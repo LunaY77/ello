@@ -1,181 +1,426 @@
-"""MemoryService：后台记忆抽取调度与执行。
+# pyright: strict
+"""`MemoryCoordinator`：Bot/Project 记忆协调、独立 `SOUL.md`、前置快照 `memTidy` 与一键 `Undo tidy-up` 门面。"""
 
-主助手任务结束进入空闲 `extract_idle_minutes` 后，从上次抽取之后的会话记录中补写记忆。一个会话同时最多一个运行中的
-抽取加一个待运行：运行期间的再次触发只做标记，结束后再跑一次，读到最新的记录。抽取的失败只写日志，不影响会话。
-"""
+from __future__ import annotations
 
 import asyncio
-import time
-from importlib import resources
 from pathlib import Path
 
-from loguru import logger
+from ello.core.database import Database
+from ello.core.errors import ResourceNotFoundError
+from ello.core.uris import bot_memory_uri, project_memory_uri
+from ello.services.realtime import RealtimeHub
+from ello_agent.memory import MemoryMaintenance, MemoryStore, MemoryType, TopicDraft
 
-from ello.core.settings import MemoryPolicy
-from ello_agent import AgentDefinition, AgentRuntime, create_agent
-from ello_agent.errors import ElloError, ModelConfigError, SessionNotFoundError
-from ello_agent.memory import MemoryStore, project_root, render_index
-from ello_agent.session import EnvironmentFactory, HeaderRecord, SessionRecord, SessionStore
+from .hot_reload import MemoryHotReloader
+from .layout import MemoryLayout
+from .models import (
+    BotMemoryListView,
+    BotMemoryStats,
+    MemoryProblemItem,
+    MemoryTidyRunPage,
+    MemoryTidyRunView,
+    MemoryTopicDetail,
+    ProjectMemoryListView,
+    SoulDocument,
+    TidyPlan,
+    UndoScope,
+    UndoTidyResult,
+)
+from .repository import MemoryTidyRunRepository
+from .soul import SoulStore
+from .store import (
+    MemorySnapshotStore,
+    count_inferred_sync,
+    loaded_to_detail,
+    paginate_topics,
+    topic_to_item,
+    validate_topic_name,
+)
+from .tidy import DEFAULT_MAX_SNAPSHOTS, MemoryTidyExecutor, TidyPlanner, row_to_tidy_view
 
-from .extract import extraction_input, render_conversation, select_window
-from .state import MemoryState, read_state, set_cursor, update_state
 
-EXTRACT_MAX_RUNTIME = 300.0
-_PROMPT = resources.files("ello.services.memory").joinpath("prompts/extract.md").read_text(encoding="utf-8")
-
-
-class MemoryService:
-    """一个记忆目录上的后台抽取；进程内一个实例。"""
+class MemoryCoordinator:
+    """统一管理 Bot/Project 记忆、独立 `SOUL.md`、前置快照 `memTidy` 与一键 `Undo tidy-up`。"""
 
     def __init__(
         self,
-        store: MemoryStore,
+        db: Database,
+        home: Path,
         *,
-        policy: MemoryPolicy,
-        model: str,
-        runtime: AgentRuntime,
-        sessions: SessionStore,
-        environment: EnvironmentFactory,
+        realtime: RealtimeHub | None = None,
+        planner: TidyPlanner | None = None,
+        max_snapshots: int = DEFAULT_MAX_SNAPSHOTS,
+        hot_reloader: MemoryHotReloader | None = None,
     ) -> None:
-        self.store = store
-        self._policy = policy
-        self._runtime = runtime
-        self._sessions = sessions
-        self._environment = environment
-        self._definition = AgentDefinition(
-            name="memory-extractor",
-            prompt=_PROMPT,
-            model=model,
-            tools=("memory_read", "memory_write", "memory_delete"),
-            max_turns=policy.extract_max_turns,
-            max_runtime=EXTRACT_MAX_RUNTIME,
+        if max_snapshots < 1:
+            raise ValueError("max_snapshots must be >= 1")
+        self._db = db
+        self._layout = MemoryLayout(home)
+        self._repo = MemoryTidyRunRepository(db)
+        self._realtime = realtime
+        self._bot_locks: dict[str, asyncio.Lock] = {}
+        self._hot_reloader = hot_reloader or MemoryHotReloader(db, self._layout, realtime=realtime)
+        self._soul_store = SoulStore(
+            db,
+            self._layout,
+            realtime=realtime,
+            on_soul_updated=self._on_soul_api_updated,
         )
-        self._idle: dict[str, asyncio.TimerHandle] = {}
-        self._running: dict[str, asyncio.Task[None]] = {}
-        self._again: set[str] = set()
-        self._stopping = False
-        self._model_warned = False
+        self._snapshots = MemorySnapshotStore(self._layout, max_snapshots=max_snapshots)
+        self._tidy = MemoryTidyExecutor(
+            db,
+            self._layout,
+            self._repo,
+            self._snapshots,
+            self._hot_reloader,
+            self._bot_lock,
+            realtime=realtime,
+            planner=planner,
+        )
 
-    # 进程入口
+    @property
+    def layout(self) -> MemoryLayout:
+        """底层 `$ELLO_HOME` 标准化目录布局管理器。"""
+        return self._layout
 
-    async def start(self) -> None:
-        """重新调度上次停止时未完成的抽取。"""
-        if not self._policy.extract:
-            return
-        pending: list[str] = []
+    @property
+    def soul(self) -> SoulStore:
+        """独立 `SOUL.md` 强 ETag 原子存储实例。"""
+        return self._soul_store
 
-        def take(state: MemoryState) -> None:
-            pending.extend(state.pending)
-            state.pending = []
+    @property
+    def hot_reloader(self) -> MemoryHotReloader:
+        """`SOUL.md` / `MEMORY.md` 尾部 `<system-update>` 热重载协调器。"""
+        return self._hot_reloader
 
-        if (await read_state(self.store)).pending:
-            await update_state(self.store, take)
-        for session_id in pending:
-            self.schedule(session_id)
+    def _bot_lock(self, bot_id: str) -> asyncio.Lock:
+        """获取或惰性创建指定 Bot 的进程内写互斥锁。"""
+        lock = self._bot_locks.get(bot_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._bot_locks[bot_id] = lock
+        return lock
 
-    async def drain(self, timeout: float) -> None:
-        """等待进行中与待运行的抽取，最多 timeout 秒；之后取消剩余的，把它们的会话记进 pending。"""
-        for sid in tuple(self._idle):
-            self.busy(sid)
-            self.schedule(sid)
-        deadline = time.monotonic() + timeout
-        while self._running and (left := deadline - time.monotonic()) > 0:
-            await asyncio.wait(set(self._running.values()), timeout=left)
-        self._stopping = True
-        residual_idle = tuple(self._idle)
-        for sid in residual_idle:
-            self.busy(sid)
-        unfinished = sorted({*self._running, *self._again, *residual_idle})
-        for task in self._running.values():
-            task.cancel()
-        await asyncio.gather(*self._running.values(), return_exceptions=True)
-        if unfinished:
+    def forget_bot(self, bot_id: str) -> None:
+        """清理已硬删 Bot 的进程内并发锁与热重载缓存状态。"""
+        self._bot_locks.pop(bot_id, None)
+        self._hot_reloader.forget_bot(bot_id)
 
-            def keep(state: MemoryState) -> None:
-                state.pending = sorted({*state.pending, *unfinished})
+    async def _on_soul_api_updated(self, bot_id: str, _content: str, _etag: str) -> None:
+        """在 `SOUL.md` 经 API 写入后通知热重载器生成尾部 `<system-update>`。"""
+        paths = self._layout.bot_paths(bot_id)
+        await self._hot_reloader.on_files_changed(bot_id, [paths.soul_file], source="api")
 
-            await update_state(self.store, keep)
+    async def _require_bot(self, bot_id: str) -> None:
+        """校验目标 Bot 存在，否则抛出 `ResourceNotFoundError`。"""
+        if await self._repo.get_bot(bot_id) is None:
+            raise ResourceNotFoundError(entity="bot", entity_id=bot_id)
 
-    # 调度（同步，不做 IO）
+    async def _require_project(self, project_id: str) -> None:
+        """校验目标 Project 存在，否则抛出 `ResourceNotFoundError`。"""
+        if not await self._repo.project_exists(project_id):
+            raise ResourceNotFoundError(entity="project", entity_id=project_id)
 
-    def busy(self, session_id: str) -> None:
-        """主助手开始处理新输入，取消尚未到期的空闲计时。"""
-        if timer := self._idle.pop(session_id, None):
-            timer.cancel()
+    def bot_memory_store(self, bot_id: str) -> MemoryStore:
+        """返回绑定到 `$ELLO_HOME/bots/<bot_id>/memory/` 的独立 `MemoryStore`。"""
+        return MemoryStore(self._layout.bot_paths(bot_id).memory_dir)
 
-    def idle(self, session_id: str) -> None:
-        """主助手释放任务后再开始计时；会话可继续接收新消息。"""
-        self.busy(session_id)
-        if not self._policy.extract or self._stopping:
-            return
+    def project_memory_store(self, project_id: str) -> MemoryStore:
+        """返回绑定到 `$ELLO_HOME/projects/<project_id>/memory/` 的独立 `MemoryStore`。"""
+        return MemoryStore(self._layout.project_memory_dir(project_id))
 
-        def expired() -> None:
-            del self._idle[session_id]
-            self.schedule(session_id)
+    # ==================== SOUL.md ====================
 
-        self._idle[session_id] = asyncio.get_running_loop().call_later(self._policy.extract_idle_minutes * 60, expired)
+    async def read_soul(self, bot_id: str) -> SoulDocument:
+        """读取指定 Bot 的 `SOUL.md` 正文与强 ETag。"""
+        return await self._soul_store.read(bot_id)
 
-    def schedule(self, session_id: str) -> None:
-        """调度一次抽取；同一会话已有抽取在运行时只标记，结束后再跑一次。停止后忽略。"""
-        if self._stopping or not self._policy.extract:
-            return
-        if session_id in self._running:
-            self._again.add(session_id)
-            return
-        task = asyncio.create_task(self._extract_safely(session_id), name=f"memory-extract-{session_id}")
-        self._running[session_id] = task
-        task.add_done_callback(lambda _: self._finished(session_id))
+    async def write_soul(self, bot_id: str, *, content: str, expected_etag: str) -> SoulDocument:
+        """按强 ETag 乐观锁原子写入指定 Bot 的 `SOUL.md`。"""
+        return await self._soul_store.write(bot_id, content=content, expected_etag=expected_etag)
 
-    def _finished(self, session_id: str) -> None:
-        self._running.pop(session_id, None)
-        if session_id in self._again and not self._stopping:
-            self._again.discard(session_id)
-            self.schedule(session_id)
+    # ==================== Bot Memory CRUD ====================
 
-    # 抽取
+    async def get_bot_memory_stats(self, bot_id: str) -> BotMemoryStats:
+        """采集 Bot 记忆轻统计（供 `GET /v1/bots/{id}` 展示，不含正文）。"""
+        await self._require_bot(bot_id)
+        paths = self._layout.bot_paths(bot_id)
+        listed = await MemoryStore(paths.memory_dir).list(include_manual=True)
+        inferred_count = await asyncio.to_thread(count_inferred_sync, paths.inferred_dir)
+        recent = await self._repo.list_by_bot(bot_id, limit=1)
+        return BotMemoryStats(
+            topic_count=len(listed.topics),
+            manual_topic_count=sum(1 for t in listed.topics if t.maintenance == "manual"),
+            problem_count=len(listed.problems),
+            inferred_count=inferred_count,
+            last_tidy_run=row_to_tidy_view(recent[0]) if recent else None,
+        )
 
-    async def _extract_safely(self, session_id: str) -> None:
-        try:
-            await self._extract(session_id)
-        except asyncio.CancelledError:
-            raise
-        except SessionNotFoundError:
-            pass
-        except ModelConfigError as exc:
-            if not self._model_warned:
-                self._model_warned = True
-                logger.warning("Memory extraction is unavailable: {}", exc.message)
-        except ElloError as exc:
-            logger.warning("Memory extraction for session {} failed: {} {}", session_id, exc.code.value, exc.message)
-        except Exception:
-            logger.exception("Memory extraction for session {} failed", session_id)
+    async def list_bot_memory(
+        self,
+        bot_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        include_manual: bool = True,
+    ) -> BotMemoryListView:
+        """游标分页列出 Bot 记忆主题，附带损坏条目、待审 `inferred` 数量与最近整理摘要。"""
+        await self._require_bot(bot_id)
+        paths = self._layout.bot_paths(bot_id)
+        listed = await MemoryStore(paths.memory_dir).list(include_manual=include_manual)
+        all_items = [topic_to_item(t, bot_memory_uri(bot_id, t.name)) for t in listed.topics]
+        page_items, next_cursor, has_more = paginate_topics(all_items, cursor=cursor, limit=limit)
+        problems = tuple(
+            MemoryProblemItem(file=p.file, message=p.message, revision=p.revision) for p in listed.problems
+        )
+        inferred_count = await asyncio.to_thread(count_inferred_sync, paths.inferred_dir)
+        recent = await self._repo.list_by_bot(bot_id, limit=1)
+        return BotMemoryListView(
+            bot_id=bot_id,
+            items=page_items,
+            next_cursor=next_cursor,
+            has_more=has_more,
+            problems=problems,
+            inferred_count=inferred_count,
+            latest_tidy_run=row_to_tidy_view(recent[0]) if recent else None,
+        )
 
-    async def _extract(self, session_id: str) -> None:
-        records: list[SessionRecord] = await self._sessions.read(session_id)
-        state = await read_state(self.store)
-        cursor = state.sessions.get(session_id)
-        window = select_window(records, cursor.extracted_seq if cursor is not None else 0)
-        if not window.messages or window.wrote_memory:
-            if cursor is None or cursor.extracted_seq != window.end_seq:
-                await set_cursor(self.store, session_id, window.end_seq)
-            return
-        header = records[0]
-        assert isinstance(header, HeaderRecord)
-        environment = self._environment(Path(header.data.cwd))
-        try:
-            visible = await self.store.list(await project_root(environment))
-            conversation = render_conversation(window.messages, self._policy.extract_max_window_tokens)
-            agent = create_agent(
-                self._definition,
-                self._runtime,
-                environment=environment,
-                agent_id=f"memory-extract-{session_id}",
+    async def get_bot_topic(self, bot_id: str, topic: str) -> MemoryTopicDetail:
+        """读取指定 Bot 的单个记忆主题完整详情。"""
+        await self._require_bot(bot_id)
+        validate_topic_name(topic)
+        loaded = await self.bot_memory_store(bot_id).read(topic)
+        return loaded_to_detail(loaded, bot_memory_uri(bot_id, loaded.topic.name))
+
+    async def put_bot_topic(
+        self,
+        bot_id: str,
+        topic: str,
+        *,
+        description: str,
+        memory_type: MemoryType,
+        body: str,
+        expected_revision: str | None,
+        maintenance: MemoryMaintenance = "auto",
+    ) -> MemoryTopicDetail:
+        """创建或更新 Bot 单个记忆主题（受 `expected_revision` 乐观锁与 `FileLock` 保护），同步顶层 `MEMORY.md`。"""
+        await self._require_bot(bot_id)
+        validate_topic_name(topic)
+        await self._layout.ensure_bot_layout(bot_id)
+        draft = TopicDraft(
+            name=topic,
+            description=description,
+            type=memory_type,
+            body=body,
+            maintenance=maintenance,
+        )
+        store = self.bot_memory_store(bot_id)
+        async with self._bot_lock(bot_id):
+            change = await store.write(draft, expected_revision=expected_revision, auto_tidy=False)
+            loaded = await store.read(topic)
+            await asyncio.to_thread(self._snapshots.sync_bot_top_index_locked_sync, bot_id)
+
+        uri = bot_memory_uri(bot_id, topic)
+        if self._realtime is not None and not self._realtime.is_closed:
+            op = "created" if change.operation == "created" else "updated"
+            self._realtime.publish_global(
+                "memory",
+                uri,
+                op,
+                scope={"bot_id": bot_id},
+                payload={"uri": uri, "topic": topic, "revision": change.revision, "maintenance": maintenance},
             )
-            try:
-                await agent.run(extraction_input(render_index(visible.topics), conversation))
-            finally:
-                await agent.aclose()
-        finally:
-            await environment.aclose()
-        await set_cursor(self.store, session_id, window.end_seq)
-        logger.info("Memory extraction completed for session {}", session_id)
+        paths = self._layout.bot_paths(bot_id)
+        await self._hot_reloader.on_files_changed(
+            bot_id,
+            [paths.memory_index_file, paths.memory_dir / f"{topic}.md"],
+            source="api",
+        )
+        return loaded_to_detail(loaded, uri)
+
+    async def delete_bot_topic(
+        self,
+        bot_id: str,
+        topic: str,
+        *,
+        expected_revision: str,
+    ) -> None:
+        """按 `expected_revision` 删除 Bot 单个记忆主题并同步顶层 `MEMORY.md`。"""
+        await self._require_bot(bot_id)
+        validate_topic_name(topic)
+        store = self.bot_memory_store(bot_id)
+        async with self._bot_lock(bot_id):
+            await store.delete(topic, expected_revision=expected_revision, auto_tidy=False)
+            await asyncio.to_thread(self._snapshots.sync_bot_top_index_locked_sync, bot_id)
+
+        uri = bot_memory_uri(bot_id, topic)
+        if self._realtime is not None and not self._realtime.is_closed:
+            self._realtime.publish_global(
+                "memory",
+                uri,
+                "deleted",
+                scope={"bot_id": bot_id},
+                payload={"uri": uri, "topic": topic},
+            )
+        paths = self._layout.bot_paths(bot_id)
+        await self._hot_reloader.on_files_changed(
+            bot_id,
+            [paths.memory_index_file, paths.memory_dir / f"{topic}.md"],
+            source="api",
+        )
+
+    # ==================== Project Shared Memory ====================
+
+    async def list_project_memory(
+        self,
+        project_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        include_manual: bool = True,
+    ) -> ProjectMemoryListView:
+        """游标分页列出项目共享记忆（严格位于 `$ELLO_HOME/projects/<pid>/memory/`）。"""
+        await self._require_project(project_id)
+        listed = await self.project_memory_store(project_id).list(include_manual=include_manual)
+        all_items = [topic_to_item(t, project_memory_uri(project_id, t.name)) for t in listed.topics]
+        page_items, next_cursor, has_more = paginate_topics(all_items, cursor=cursor, limit=limit)
+        problems = tuple(
+            MemoryProblemItem(file=p.file, message=p.message, revision=p.revision) for p in listed.problems
+        )
+        return ProjectMemoryListView(
+            project_id=project_id,
+            items=page_items,
+            next_cursor=next_cursor,
+            has_more=has_more,
+            problems=problems,
+        )
+
+    async def get_project_topic(self, project_id: str, topic: str) -> MemoryTopicDetail:
+        """读取项目共享记忆单个主题详情。"""
+        await self._require_project(project_id)
+        validate_topic_name(topic)
+        loaded = await self.project_memory_store(project_id).read(topic)
+        return loaded_to_detail(loaded, project_memory_uri(project_id, loaded.topic.name))
+
+    async def put_project_topic(
+        self,
+        project_id: str,
+        topic: str,
+        *,
+        description: str,
+        memory_type: MemoryType,
+        body: str,
+        expected_revision: str | None,
+        maintenance: MemoryMaintenance = "auto",
+    ) -> MemoryTopicDetail:
+        """创建或更新 `$ELLO_HOME/projects/<pid>/memory/<topic>.md` 项目共享记忆主题。"""
+        await self._require_project(project_id)
+        validate_topic_name(topic)
+        await self._layout.ensure_project_memory(project_id)
+        draft = TopicDraft(
+            name=topic,
+            description=description,
+            type=memory_type,
+            body=body,
+            maintenance=maintenance,
+        )
+        store = self.project_memory_store(project_id)
+        change = await store.write(draft, expected_revision=expected_revision, auto_tidy=False)
+        loaded = await store.read(topic)
+        uri = project_memory_uri(project_id, topic)
+        if self._realtime is not None and not self._realtime.is_closed:
+            op = "created" if change.operation == "created" else "updated"
+            self._realtime.publish_global(
+                "memory",
+                uri,
+                op,
+                scope={"project_id": project_id},
+                payload={"uri": uri, "topic": topic, "revision": change.revision, "maintenance": maintenance},
+            )
+        return loaded_to_detail(loaded, uri)
+
+    async def delete_project_topic(
+        self,
+        project_id: str,
+        topic: str,
+        *,
+        expected_revision: str,
+    ) -> None:
+        """删除 `$ELLO_HOME/projects/<pid>/memory/<topic>.md` 项目共享记忆主题。"""
+        await self._require_project(project_id)
+        validate_topic_name(topic)
+        await self.project_memory_store(project_id).delete(topic, expected_revision=expected_revision, auto_tidy=False)
+        uri = project_memory_uri(project_id, topic)
+        if self._realtime is not None and not self._realtime.is_closed:
+            self._realtime.publish_global(
+                "memory",
+                uri,
+                "deleted",
+                scope={"project_id": project_id},
+                payload={"uri": uri, "topic": topic},
+            )
+
+    # ==================== memTidy + Undo tidy-up ====================
+
+    async def prepare_tidy(
+        self,
+        bot_id: str,
+        *,
+        session_id: str | None = None,
+    ) -> MemoryTidyRunView:
+        """预创建 `memory_tidy_runs(status='running')` 审计记录，供异步 `202 Accepted` 触发使用。"""
+        return await self._tidy.prepare_tidy(bot_id, session_id=session_id)
+
+    async def execute_prepared_tidy(
+        self,
+        tidy_run_id: str,
+        *,
+        plan: TidyPlan | None = None,
+        planner: TidyPlanner | None = None,
+    ) -> MemoryTidyRunView:
+        """执行已预创建的整理任务：前置快照 -> 跳过 `maintenance: manual` -> 应用变更 -> 写审计与 SSE。"""
+        return await self._tidy.execute_prepared_tidy(tidy_run_id, plan=plan, planner=planner)
+
+    async def run_tidy(
+        self,
+        bot_id: str,
+        *,
+        plan: TidyPlan | None = None,
+        planner: TidyPlanner | None = None,
+        session_id: str | None = None,
+    ) -> MemoryTidyRunView:
+        """端到端执行一次完整记忆整理并返回审计视图。"""
+        prepared = await self._tidy.prepare_tidy(bot_id, session_id=session_id)
+        return await self._tidy.execute_prepared_tidy(prepared.id, plan=plan, planner=planner)
+
+    async def get_tidy_run(self, bot_id: str, tidy_run_id: str) -> MemoryTidyRunView:
+        """查询指定 Bot 下的单次记忆整理审计详情。"""
+        return await self._tidy.get_tidy_run(bot_id, tidy_run_id)
+
+    async def list_tidy_runs(
+        self,
+        bot_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 20,
+    ) -> MemoryTidyRunPage:
+        """按创建时间倒序游标分页查询指定 Bot 的记忆整理审计历史。"""
+        return await self._tidy.list_tidy_runs(bot_id, cursor=cursor, limit=limit)
+
+    async def undo_tidy_run(
+        self,
+        bot_id: str,
+        tidy_run_id: str,
+        *,
+        scope: UndoScope = "index_only",
+    ) -> UndoTidyResult:
+        """一键撤回记忆整理：`index_only` 仅还原 `MEMORY.md`，`full` 同时回滚未二次人工编辑的主题文件。"""
+        return await self._tidy.undo_tidy_run(bot_id, tidy_run_id, scope=scope)
+
+
+__all__ = [
+    "DEFAULT_MAX_SNAPSHOTS",
+    "MemoryCoordinator",
+    "TidyPlanner",
+]

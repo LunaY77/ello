@@ -5,30 +5,32 @@
 ## 1. 仓库目录布局
 
 ```text
-ello-refactor/
-├── Makefile                        # 顶层统一校验、端到端与打包命令
+ello/
+├── Makefile                        # 顶层统一校验、OpenAPI 导出、端到端与桌面构建命令
 ├── python/                         # Python uv workspace（两个包共享一个 uv.lock）
-│   ├── pyproject.toml              # workspace 根：成员、Ruff、Pyright、pytest 配置
+│   ├── pyproject.toml              # workspace 根：成员、Ruff、Pyright（全局 strict）、pytest 配置
 │   ├── uv.lock
 │   ├── packages/
 │   │   ├── ello-agent/             # 纯 Python 内核包（导入名 ello_agent）
-│   │   └── ello/                   # 常驻服务与 CLI 包（导入名 ello，入口 ello serve / ello token）
+│   │   └── ello/                   # 常驻控制面与 CLI 包（导入名 ello）
 │   └── tests/                      # 覆盖两个包的统一测试树（unit / integration / live）
 ├── client/                         # 前端工程根（pnpm workspace，Node >= 22.18.0）
 │   ├── pnpm-workspace.yaml
 │   ├── package.json
 │   └── packages/
-│       └── app/                    # @ello/app：React + Tauri v2 桌面与 Web 控制台
+│       ├── app/                    # @ello/app：React 19 Web 与桌面渲染层 SPA
+│       └── desktop-electron/       # @ello/desktop-electron：Electron 桌面壳、本地 Token 与 API/CDP 代理
 ├── integrations/
 │   └── magpie/                     # Magpie 模型切换插件（通过 models.json 对接服务）
 ├── deploy/                         # 常驻部署模板与验收脚本
-│   ├── docker/                     # Dockerfile、compose.yaml、冒烟脚本
+│   ├── docker/                     # Dockerfile、compose.yaml、compose.langfuse.yaml
 │   ├── launchd/                    # macOS launchd plist
 │   └── systemd/                    # Linux systemd service
-└── docs/                           # 顶层设计、模块设计与工具契约文档
+├── scripts/                        # 冒烟、全栈 E2E、live 测试与 worktree 管理脚本
+└── docs/                           # 顶层设计、模块设计、SOP 与权威 openapi.json
 ```
 
-Python 依赖完全收口在 `python/` 的 uv workspace，前端与 Tauri 依赖收口在 `client/` 的 pnpm workspace 与 `src-tauri/Cargo.lock`，两者不混用。
+Python 依赖完全收口在 `python/` 的 uv workspace，前端与 Electron 桌面壳依赖收口在 `client/` 的 pnpm workspace，两者不混用。
 
 ## 2. 技术栈
 
@@ -36,33 +38,34 @@ Python 依赖完全收口在 `python/` 的 uv workspace，前端与 Tauri 依赖
 
 | 领域 | 选型 | 用途 |
 | --- | --- | --- |
-| 运行时与数据校验 | `asyncio`、Pydantic v2 | 异步事件循环、配置/工具参数/记录强类型校验 |
+| 运行时与数据校验 | `asyncio`、Pydantic 2（`>=2.12`）、`pydantic-settings` | 异步事件循环、配置/工具参数/HTTP DTO 强类型校验 |
 | 模型接入 | 官方 `openai` SDK（`>=2.54,<3`）、`httpx` | 无状态 Responses API 流式调用（关闭 SDK 重试，由内核统一重试） |
-| HTTP / SSE 服务 | Starlette、uvicorn | Ello 服务本地/远端 REST API、长轮询 `/v1/changes`、SSE 流式输出 |
-| 控制面与正文存储 | 异步 SQLAlchemy 2.0（`sqlite+aiosqlite`）+ Alembic、JSONL v3 | `ello.db` 控制面 ORM/UoW/EventBus 与 `SessionStore` 追加式会话正文 |
-| 渠道与定时 | `lark-oapi`、`cronsim` | 飞书长连接收发、标准五段 cron 表达式求值 |
+| HTTP / SSE / WS 服务 | FastAPI、Starlette、`sse-starlette`、uvicorn | 公开控制面 `/v1/*`（112 条路径 / 151 个操作）、Global/Session SSE、终端/浏览器 WS 与本机 `/internal/v1/*` 桥接 |
+| 控制面与正文存储 | 异步 SQLAlchemy 2.0（`sqlite+aiosqlite`）+ Alembic、JSONL v3 | `ello.db` 控制面 29 张表 ORM/UoW/EventBus 与 `DagJsonlSessionStore` 追加式会话正文 |
+| CLI 与渠道定时 | Typer、`lark-oapi`、`cronsim` | `ello serve` / `ello token` / Agent 原语 CLI、飞书长连接收发、标准五段 cron 求值 |
 | 工具与配置 | `pyyaml`、`ripgrep-bin` | Markdown frontmatter 解析、内置 bundled `rg` |
-| 日志与追踪 | Loguru、可选 `ello[tracing]`（OpenTelemetry SDK / OTLP HTTP） | 结构化 JSON 日志（stdout + 10 MB 轮转文件）、可选 Trace 导出 |
-| 构建与质量工具 | uv、setuptools、Ruff、Pyright、pytest、pytest-asyncio | 包管理、静态检查、格式化、类型检查与异步测试 |
+| 日志与追踪 | Loguru、可选 `ello[tracing]`（OpenTelemetry SDK / Langfuse v4 OTLP） | 结构化 JSON 日志（stdout + 10 MB 轮转文件）、可选单根 Trace 导出与 Scores 客户端 |
+| 构建与质量工具 | uv、setuptools、Ruff、Pyright（全局 `strict`）、pytest、pytest-asyncio | 包管理、静态检查、格式化、强类型检查与异步测试 |
 
-### 2.2 前端与桌面端（`client/packages/app`）
+### 2.2 前端与桌面端（`client/packages/{app,desktop-electron}`）
 
 | 领域 | 选型 | 用途 |
 | --- | --- | --- |
-| 应用框架与状态 | React 19、React Router 8（HashRouter）、TypeScript（严格模式）、Zustand 5 | 单页控制台、三库状态分层（prefs / shell / ui） |
+| 应用框架与状态 | React 19、React Router 8（HashRouter）、TypeScript 5.9（严格模式）、TanStack Query 5、Zustand 5 | 单页控制台、服务端缓存同步与本地状态分层 |
+| 强类型 API 客户端 | `openapi-typescript`、`openapi-fetch`、`eventsource-parser`、Zod 4 | 从 `docs/openapi.json` 生成 `schema.d.ts`，零漂移对接 `/v1/*` 与 SSE/WS |
 | 构建与样式 | Vite 8、Tailwind CSS 4、Radix UI / shadcn、Lucide Icons、Sonner | Web 构建、亮暗语义 token 与可访问基础组件 |
-| 内容渲染 | Streamdown（`@streamdown/code` Shiki、`@streamdown/cjk`）、`diff` | Markdown / 代码高亮与文件 diff 词级渲染 |
-| 桌面壳 | Tauri v2（Rust、`@tauri-apps/api`、notification / opener 插件） | macOS 桌面封装、读取本机 Token、系统通知与外链打开 |
-| 质量与测试工具 | ESLint、Prettier、Vitest、Testing Library、axe-core、Storybook、Playwright、Cargo test | 静态规则、对比度与可访问性测试、组件文档、E2E 与 Rust 单元测试 |
+| 内容与专业面板 | Streamdown（`@streamdown/code` Shiki、`@streamdown/cjk`）、TipTap 3、`@xterm/xterm`、`diff` | Markdown/代码高亮、富输入编辑器、内置终端与词级 Diff 视图 |
+| 桌面壳 | Electron 40（`@ello/desktop-electron`，TypeScript） | macOS 桌面窗口管理、主进程 API/SSE/CDP 代理、本机 Token 读取与 HostBridge 通道 |
+| 质量与测试工具 | ESLint（`--max-warnings 0`）、Prettier、Vitest、Testing Library、axe-core、Storybook 10、Playwright | 静态规则、组件单测、五态 Story 亮暗与 a11y 巡检、Fake 与全栈 E2E |
 
 ### 2.3 外围集成与部署
 
 - `integrations/magpie`：纯 JavaScript ESM 模块，使用 Node.js 内置 `node --test` 校验。
-- `deploy/`：提供 Docker（含 compose 冒烟测试）、macOS `launchd` 与 Linux `systemd` 三种托管方式，见[部署与运维](../modules/deployment.md)。
+- `deploy/`：提供 Docker（含 `compose.langfuse.yaml`）、macOS `launchd` 与 Linux `systemd` 托管模板。
 
 ## 3. Python 包结构与依赖边界
 
-Python 工作区包含两个包：`ello-agent` 是纯内核框架，`ello` 是常驻服务。两者均由 setuptools 构建，版本取自各自 `__version__`。`ello_agent` 绝不导入 `ello`，由 `python/tests/unit/packaging/test_boundaries.py` 强制校验。
+Python 工作区包含两个包：`ello-agent` 是纯内核框架，`ello` 是常驻控制面服务与 CLI。两者均由 setuptools 构建，`ello_agent` 绝不导入 `ello`，由 `python/tests/unit/packaging/test_boundaries.py` 强制校验。
 
 ```text
 python/packages/
@@ -78,7 +81,7 @@ python/packages/
 │   ├── memory/              # 记忆模型、文件存储与 MemoryIndexSource
 │   ├── skills/              # Skill 发现校验与 SkillCatalogSource
 │   ├── environment/         # Environment 端口、LocalEnvironment、进程组回收
-│   ├── session/             # Session、SessionDeps、JSONL v3 记录、崩溃修补、JsonlSessionStore / MemorySessionStore
+│   ├── session/             # Session、SessionDeps、JSONL v3 记录、崩溃修补、DagJsonlSessionStore / MemorySessionStore
 │   ├── errors/              # 统一异常分类与 A/B/C 五位错误码
 │   ├── events.py            # AgentEvent 判别联合（公开模块）
 │   ├── messages.py          # Message、ItemMeta、ResponseUsage、UsageTotals、project()
@@ -87,31 +90,34 @@ python/packages/
 │   ├── frontmatter.py       # YAML frontmatter 解析辅助
 │   └── runtime.py           # AgentRuntime、EventSink
 └── ello/src/ello/
-    ├── core/                # 统一配置 Settings/.env（settings.py）、连接器配置（connectors.py）、Loguru/logging 桥接（logging.py）、实例锁（lock.py）、时区（timezone.py）、会话钩子（hooks.py）
-    ├── db/                  # 控制面异步 SQLAlchemy 2.0 ORM、UoW/EventBus 与 Alembic 迁移（models.py、uow.py、event_bus.py、migrations/）
-    ├── repositories/        # 数据访问仓储包
-    ├── services/            # 核心领域服务（worker、inbox、outbox、timers、permissions、delegation、facade_tools、boundary、recovery、attachments、streams、title、shell、memory/）
-    ├── harness/             # Harness 协议、NativeHarness、ClaudeCodeHarness、AntigravityHarness、RawWriter、孤儿进程组回收
-    ├── connectors/          # ConnectorSource / ConnectorSender、AppSender、飞书长连接与 API
-    ├── api/                 # HTTP 路由（api.py、delegation_api.py、memory_api.py、proactive_api.py）
-    ├── cli/                 # CLI 入口（serve.py：ello serve / ello token）
-    ├── assembly/            # 装配根（Paths、build、Assembly）
-    ├── config/              # 导出配置模型（转发 ello.core.settings）
-    ├── agents/              # AgentCatalog 与内置定义（ello.md、coder.md、claude-coder.md、agy-coder.md）
-    ├── tracing/             # OpenTelemetry Trace 管线与导出器（file / langfuse）
+    ├── main.py              # FastAPI create_app()、create_openapi_app() 与 make_lifespan() 入口
+    ├── core/                # 跨领域基础设施：runtime.py（AppRuntime）、database.py、errors.py（DomainError）、logging.py、settings.py、lifespan.py、lock.py、supervisor.py、hooks.py、timezone.py、uris.py 等
+    ├── middleware/          # 通用 HTTP 中间件：request_context.py、trace_context.py、body_limit.py
+    ├── models/              # 按领域拆分的 29 张 SQLAlchemy 2.0 ORM 表（base、enums、bot、browser、connector、inbox、session、swarm、system、workflow、workspace）
+    ├── migrations/          # 单一 Alembic 迁移目录（alembic.ini、env.py、versions/0001_initial.py）
+    ├── schemas/             # 公共 HTTP Request / Response / Error Pydantic DTO（common、bootstrap、bots、sessions、memory、projects、worktrees、workspace_files、terminals、browser、connectors、inbox、workflows、swarm、harnesses、events、settings、observability）
+    ├── api/                 # 薄路由层：deps.py 集中依赖图、errors.py 单一异常出口、auth.py、pagination.py、v1/ 静态公开路由、internal/ 本机 Agent Bridge 路由
+    ├── services/            # 领域内聚包（各领域自带 repository.py 与子模块）：bots、memory、sessions、runs、inbox、permissions、swarm、usage、workflows、workspace、browser、connectors、harness、host_bridge、realtime、attachments.py、settings.py
+    ├── assembly/            # 环境路径（paths.py）、基础装配（build.py）与桥接辅助（bridges.py）
+    ├── config/              # 配置导出转发层（转发 ello.core.settings）
+    ├── observability/       # Loguru Trace 上下文关联（context.py、loguru.py）与审计日志（audit.py）
+    ├── tracing/             # OpenTelemetry / Langfuse v4 追踪管线、导出健康与 Scores 客户端
+    ├── cli/                 # Typer CLI（serve.py、agent_cli.py、swarm_cli.py）
+    ├── skills_builtin/      # 内置宿主原语 Skill（ello-memory、ello-inbox、ello-browser、ello-swarm）
     └── devtools/            # 工程命令入口（check、lint、test-live）
 ```
 
 ### 3.1 模块组织与编码约定
 
-- **窄公共出口**：每个能力包通过 `__init__.py` 暴露公共接口，调用方不穿透导入内部私有文件。
-- **能力包分层**：不套用 MVC 模板；按真实职责拆分为领域模型、服务协调、协议端口与外部集成实现，不为形式制造空层。
-- **中文文档与注释**：模块、公共类和公共函数使用中文 docstring，说明当前真实行为；注释解释设计理由，不写迁移历史。
-- **异常与日志约束**：
-  - 共享异常分类位于 `ello_agent.errors`；工具与环境业务失败转为 `outcome="failed"` 的工具消息，未知异常在运行边界收敛为 `InternalError` 并在日志中记录调用栈。
-  - 模型请求重试只在内核按 `RetryPolicy` 执行一层，provider SDK 重试关闭。
-  - 日志只在 `ello/core/logging.py` 集中配置；两库在各自 `__init__.py` 中默认 `logger.disable("ello_agent")`、`logger.disable("ello")`，由装配根启用；全 sink `diagnose=False`。
-- **可测试性**：离线测试使用 `ello_agent.models.ScriptedCompletion` 与 `StaticResolver`；涉及时间与调度的逻辑注入可控时钟，不依赖真实睡眠等待。
+- **单向分层与领域内聚**：严格遵守 `api/` → `services/<domain>/` → `models/` & `core/`；路由层不写业务规则，数据访问 `repository.py` 内聚在所属领域服务包内；不为单一实现制造空抽象层。
+- **静态路由与集中依赖图**：`api/v1/*.py` 只声明静态 `router = APIRouter(...)`，依赖统一通过 `api/deps.py` 的 `Annotated[..., Depends(...)]` 注入；所有 HTTP 错误统一由 `api/errors.py` 映射。
+- **窄公共出口**：每个能力包通过 `__init__.py` 暴露公共接口，调用方不穿透导入私有实现。
+- **中文文档与当前术语**：模块、公共类和公共函数使用中文 docstring，说明当前真实行为；注释与文档只用当前术语，不写迁移叙事。
+- **异常、类型与日志约束**：
+  - 后端全局启用 Pyright `strict` 与 `ruff format`；前端严禁 `as any` / `@ts-ignore` 与硬编码颜色字面量，界面文案支持中英双语。
+  - 领域异常继承 `ello.core.errors.DomainError`，共享内核异常位于 `ello_agent.errors`；未知异常在边界收敛为 `InternalError`。
+  - 日志统一由 `ello/core/logging.py` 与 `ello/observability/` 配置；两库导入时默认 `logger.disable(...)`，全 sink `diagnose=False`。
+- **可测试性**：离线测试使用 `ello_agent.models.ScriptedCompletion` 与 `StaticResolver`；前端单测与 Playwright 冒烟使用严格对齐 `docs/openapi.json` 的 `FakeBackend`。
 
 ## 4. 校验、测试与构建命令
 
@@ -120,41 +126,53 @@ python/packages/
 | 命令 | 底层执行 | 说明 |
 | --- | --- | --- |
 | `make check` | `python-check` + `client-check` + `magpie-check` | 全仓离线质量门禁，提交前必跑 |
-| `make python-check` | `cd python && uv run check` | Ruff lint + Ruff format `--check` + Pyright + `pytest -q` |
-| `make client-check` | `pnpm --dir client typecheck` / `lint` / `test` / `--filter @ello/app build` + `cargo test --locked` | 前端类型检查、ESLint、Prettier、Vitest、Web 生产构建与 Tauri Rust 单元测试 |
+| `make python-check` | `cd python && uv run check` | Ruff lint + Ruff format `--check` + Pyright strict + `pytest -q` |
+| `make openapi` | `cd python && uv run python scripts/export_openapi.py` | 导出控制面 OpenAPI 3.1 Schema 到 `docs/openapi.json` |
+| `make client-check` | `pnpm --dir client typecheck` / `lint` / `test` + `@ello/desktop-electron build` + `@ello/app build` | 前端与 Electron 桌面壳类型检查、ESLint、Prettier、Vitest 与生产构建 |
+| `make storybook-check` | `pnpm --dir client --filter @ello/app build-storybook` + `verify-storybook` | 构建 Storybook 并自动巡检全部 Story 的亮暗渲染与 a11y |
 | `make magpie-check` | `cd integrations/magpie && node --test` | Magpie 插件单元测试 |
-| `make test-live` | `cd python && uv run test-live` | 调用配置中真实模型的 live 测试（`ELLO_LIVE_TESTS=1`），不纳入 `make check` |
-| `make app-smoke` | `pnpm --dir client --filter @ello/app e2e` | Web 版对接 `scripts/fake-backend.ts` 的 Playwright Chromium 冒烟测试，不调用模型 |
-| `make app-live` | `pnpm --dir client --filter @ello/app e2e:live` | 在临时 `ELLO_HOME` 启动真 `ello serve` 与真实模型的 Playwright E2E，不读写 `~/.ello` |
-| `make app-desktop` | `pnpm --dir client --filter @ello/app tauri:build` | 构建未签名 macOS 桌面包（`client/packages/app/src-tauri/target/release/bundle/macos/Ello.app`） |
+| `make app-smoke` | `pnpm --dir client --filter @ello/app e2e` | Web 版对接 `scripts/fake-backend.ts` 的 Playwright Chromium 冒烟测试 |
+| `make test-live` | `cd python && uv run test-live` | 调用真实模型的 live 测试（推荐经 `scripts/run-live.sh python` 运行），不纳入 `make check` |
+| `make app-live` | `pnpm --dir client --filter @ello/app e2e:live` | 临时 `ELLO_HOME` 下真 `ello serve` + 真实模型的 Playwright E2E，不读写 `~/.ello` |
+| `make app-desktop` | `pnpm --dir client --filter @ello/desktop-electron build` + `--filter @ello/app build` | 构建 Electron 桌面壳与渲染层产物 |
+| `make langfuse-up` / `langfuse-down` | `docker compose -f deploy/docker/compose.langfuse.yaml up -d / down` | 启停本地 Langfuse v4 开发追踪服务（仅监听 `127.0.0.1:3000`） |
+
+另提供 `./scripts/run-fullstack-smoke.sh`：在独立临时 `ELLO_HOME` 与动态空闲端口上启动真实 Python `AppRuntime`（`ello serve`）+ `@ello/app`，执行零 LLM 费用的全栈 Playwright 冒烟验收。
 
 ### 4.2 常用单包开发命令
 
 - **Python**（在 `python/` 目录下）：
   - `uv run lint`：自动修复 Ruff lint 问题并格式化代码；
-  - `uv run ello serve`：启动常驻服务；`uv run ello token`：输出当前 `ELLO_HOME` 的 API Token。
-- **前端 App**（在 `client/` 目录下或通过 `pnpm --dir client --filter @ello/app`）：
-  - `dev`：启动 Vite 开发服务器；`fake-backend`：启动本地模拟后端；
-  - `lint:fix` / `format`：修复 ESLint 与格式化；
-  - `storybook`：启动组件文档与无障碍审查（端口 6006）；`tauri:dev`：启动桌面开发窗口。
+  - `uv run ello serve`：启动常驻控制面服务；`uv run ello token`：输出当前 `ELLO_HOME` 的 API Token。
+- **前端与桌面端**（在 `client/` 目录下或通过 `pnpm --dir client --filter @ello/app`）：
+  - `gen:api`：从 `docs/openapi.json` 重新生成 `src/lib/api/schema.d.ts` 并格式化；
+  - `dev` / `fake-backend`：启动 Vite 开发服务器与本地模拟后端；
+  - `lint:fix` / `format`：修复 ESLint 与 Prettier 格式；
+  - `storybook`：启动组件文档与无障碍审查（端口 6006）；
+  - `pnpm --dir client desktop:dev`（或 `desktop:dev:mock`）：启动 Electron 桌面开发环境。
 
 ## 5. 测试布局
 
 ```text
 python/tests/
-├── unit/                   # 离线单元测试，按模块分目录
+├── unit/                   # 离线单元测试，镜像源码分层组织
 │   ├── agent/              # ReActLoop、Context、Compaction、Tools、Queue、Tasks 等
-│   ├── assembly/           # 装配根与 Paths
+│   ├── api/                # FastAPI 路由、deps、统一异常出口与鉴权
+│   ├── assembly/           # Paths 与装配辅助
+│   ├── cli/                # serve、agent_cli、swarm_cli
 │   ├── config/             # config.toml 与 FileResolver
+│   ├── core/               # AppRuntime、Database、DomainError、Lifespan 等
 │   ├── environment/        # LocalEnvironment、边界与进程组回收
-│   ├── memory/             # 记忆存储、索引与抽取服务
-│   ├── models/             # Responses 客户端、投影、解析与重试
+│   ├── internal_bridge/    # Internal Agent Bridge 路由与单 Run 凭据
+│   ├── models/             # ORM 模型与 Alembic 迁移
+│   ├── observability/      # Loguru Trace 关联与审计日志
 │   ├── packaging/          # 包边界检查（ello_agent 不导入 ello）
+│   ├── services/           # 各领域服务与仓储单测
 │   ├── session/            # Session、JSONL v3、修补与恢复
-│   ├── storage/            # 控制面与服务存储相关测试
-│   └── tracing/            # OpenTelemetry 管线与导出器
-├── integration/            # 穿过公共 API 的端到端离线集成测试（服务、API、分派、审批、恢复等）
+│   ├── storage/            # 控制面存储与幂等/并发测试
+│   └── tracing/            # OpenTelemetry / Langfuse v4 管线与导出器
+├── integration/            # 穿过公共 API 的端到端离线集成测试（控制面、调度、审批、Swarm、Trace 等）
 └── live/                   # 真实模型验收测试（仅 make test-live 运行）
 ```
 
-前端测试紧邻源码放置（`*.test.ts` / `*.test.tsx`），另有 `client/packages/app/e2e/` 存放 Playwright 冒烟与 live E2E 用例，以及 `client/packages/app/src-tauri/` 内的 Rust 单元测试。
+前端单元测试与 Story 紧邻源码放置（`*.test.ts` / `*.test.tsx` / `*.stories.tsx`）；`client/packages/app/e2e/` 存放 Playwright Fake 冒烟、全栈冒烟（`e2e/live/fullstack.spec.ts`）与真实模型 E2E 用例；`client/packages/desktop-electron/src/*.test.ts` 覆盖 Electron 主进程代理、Token 存储、窗口管理与 HostBridge 客户端。

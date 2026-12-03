@@ -71,7 +71,7 @@ async def test_file_source(tmp_path: Path):
         "efforts": ["high", "medium", "low"],
         "unknown": 42,
     }
-    catalog = {
+    catalog: dict[str, object] = {
         "default": "a",
         "api_key": "",
         "base_url": "http://example.invalid/v1",
@@ -108,17 +108,33 @@ async def test_file_source(tmp_path: Path):
 
 
 async def test_missing_file_fails_the_run_not_session_creation(tmp_path: Path):
-    from ello.assembly import Paths, build
+    from ello.core.settings import ElloConfig
+    from ello_agent import AgentDefinition, AgentRuntime, DirectoryLibrary, TaskRegistry
+    from ello_agent.environment import LocalEnvironment
     from ello_agent.events import RunFailed
-    from ello_agent.session import RunEndedRecord, Session
+    from ello_agent.session import JsonlSessionStore, RunEndedRecord, Session, SessionDeps
 
     (tmp_path / "config.toml").write_text('[models]\nsource="file"')
-    assembly = build(Paths(tmp_path))
-    try:
-        async with await Session.create(assembly.deps, cwd=tmp_path, agent="coder") as session:
-            events = [event async for event in session.stream("test")]
-        assert isinstance(events[-1], RunFailed) and events[-1].error.code.value == "A0004"
-        ended = (await assembly.sessions.read(session.id))[-1]
-        assert isinstance(ended, RunEndedRecord) and ended.data.status == "failed"
-    finally:
-        await assembly.close()
+    config = ElloConfig.load(tmp_path / "config.toml", cwd_env=None)
+    resolver = config.models.resolver(tmp_path)
+    store = JsonlSessionStore(tmp_path / "sessions")
+    runtime = AgentRuntime(model_resolver=resolver, task_registry=TaskRegistry(), library=DirectoryLibrary(tmp_path))
+
+    class _Defs:
+        def load(self, ref: str) -> AgentDefinition:
+            return AgentDefinition(name=ref, prompt="p", model="primary")
+
+    async def _rt(_env: object) -> AgentRuntime:
+        return runtime
+
+    deps = SessionDeps(
+        store=store,
+        environment=lambda cwd: LocalEnvironment(cwd),
+        definitions=_Defs(),
+        runtime=_rt,
+    )
+    async with await Session.create(deps, cwd=tmp_path, agent="coder") as session:
+        events = [event async for event in session.stream("test")]
+    assert isinstance(events[-1], RunFailed) and events[-1].error.code.value == "A0004"
+    ended = (await store.read(session.id))[-1]
+    assert isinstance(ended, RunEndedRecord) and ended.data.status == "failed"

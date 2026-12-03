@@ -32,6 +32,8 @@ def test_live() -> None:
 def _run(*commands: list[str], env: dict[str, str] | None = None) -> None:
     for command in commands:
         print(f"$ {' '.join(command)}", flush=True)
-        result = subprocess.run(command, cwd=ROOT, env={**os.environ, **(env or {})})
+        result = subprocess.run(  # noqa: S603  # 仅运行内置静态工具链命令
+            command, cwd=ROOT, env={**os.environ, **(env or {})}
+        )
         if result.returncode != 0:
             sys.exit(result.returncode)

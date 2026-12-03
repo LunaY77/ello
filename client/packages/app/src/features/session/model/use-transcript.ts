@@ -49,7 +49,7 @@ export function useTranscript(sessionId: string): TranscriptState {
       if (existing && existing.last_seq !== null) {
         const nextPage = await shell.api.records(
           sessionId,
-          { after: existing.last_seq, limit: 200 },
+          { after_seq: existing.last_seq, limit: 200 },
           signal,
         );
         if (nextPage.records.length === 0) return existing;
@@ -58,12 +58,19 @@ export function useTranscript(sessionId: string): TranscriptState {
           ...existing.records,
           ...nextPage.records.filter((r) => !seen.has(r.seq)),
         ];
+        const seenItems = new Set(existing.items.map((r) => r.seq));
+        const mergedItems = [
+          ...existing.items,
+          ...nextPage.items.filter((r) => !seenItems.has(r.seq)),
+        ];
         return {
           records: merged,
+          items: mergedItems,
           first_seq: existing.first_seq ?? nextPage.first_seq,
           last_seq: nextPage.last_seq ?? existing.last_seq,
           has_more_before: existing.has_more_before,
           has_more_after: nextPage.has_more_after,
+          next_cursor: nextPage.next_cursor,
         };
       }
       return shell.api.records(sessionId, { limit: 200 }, signal);
@@ -95,7 +102,7 @@ export function useTranscript(sessionId: string): TranscriptState {
     try {
       const older = await shell.api.records(
         sessionId,
-        { before, limit: 200 },
+        { before_seq: before, limit: 200 },
         shell.signal,
       );
       if (
@@ -116,12 +123,18 @@ export function useTranscript(sessionId: string): TranscriptState {
           if (!prev) return older;
           const seen = new Set(prev.records.map((r) => r.seq));
           const prepended = older.records.filter((r) => !seen.has(r.seq));
+          const seenItems = new Set(prev.items.map((r) => r.seq));
+          const prependedItems = older.items.filter(
+            (r) => !seenItems.has(r.seq),
+          );
           return {
             records: [...prepended, ...prev.records],
+            items: [...prependedItems, ...prev.items],
             first_seq: older.first_seq ?? prev.first_seq,
             last_seq: prev.last_seq ?? older.last_seq,
             has_more_before: older.has_more_before,
             has_more_after: prev.has_more_after,
+            next_cursor: prev.next_cursor,
           };
         },
       );

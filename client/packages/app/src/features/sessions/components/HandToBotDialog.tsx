@@ -14,9 +14,16 @@ import {
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESSES, type WorkbenchBot } from '@/lib/api';
+import type { Bot } from '@/lib/api';
 import { isMac } from '@/lib/platform';
 import { cn } from '@/utils/cn';
+
+const HARNESS_SHORT: Record<string, string> = {
+  native: 'Native',
+  claude: 'Claude',
+  codex: 'Codex',
+  agy: 'AGY',
+};
 
 export interface HandToBotDialogProps {
   open: boolean;
@@ -25,7 +32,7 @@ export interface HandToBotDialogProps {
   targetName: string;
   /** 当前负责的 Bot ID（在列表中置灰标注“当前负责”）。 */
   currentBotId: string | null;
-  bots: readonly WorkbenchBot[];
+  bots: readonly Bot[];
   /** 提交回调；抛错时留在弹窗内展示错误且保留用户输入的交接说明。 */
   onHandOver: (targetBotId: string, instruction: string) => Promise<void>;
   /** 外部注入加载态（供 Storybook / 受控场景使用）。 */
@@ -34,7 +41,7 @@ export interface HandToBotDialogProps {
   errorOverride?: string | null;
 }
 
-/** 零中断移交弹窗：明确说明运行中的 Agent 不会中断，支持选择目标 Bot 与可选交接指令（⌘↵）。 */
+/** 零中断移交弹窗：明确说明运行中的 Agent 不会中断，支持选择目标 Bot（传不可变 `bot.id`，UI 展示 `@handle`）与可选交接指令（⌘↵）。 */
 export function HandToBotDialog({
   open,
   onOpenChange,
@@ -45,10 +52,13 @@ export function HandToBotDialog({
   loadingOverride = false,
   errorOverride = null,
 }: HandToBotDialogProps) {
-  const { t, pick } = useI18n();
+  const { t } = useI18n();
   const instructionId = useId();
   const eligibleBots = useMemo(
-    () => bots.filter((bot) => bot.enabled && bot.id !== currentBotId),
+    () =>
+      bots.filter(
+        (bot) => bot.enabled && !bot.archived_at && bot.id !== currentBotId,
+      ),
     [bots, currentBotId],
   );
   const [selectedBotId, setSelectedBotId] = useState<string>('');
@@ -100,7 +110,6 @@ export function HandToBotDialog({
             />
             <span className="min-w-0 flex-1 truncate">{titleText}</span>
           </DialogTitle>
-          {/* Zero-interrupt guarantee callout */}
           <DialogDescription asChild>
             <div
               role="note"
@@ -135,9 +144,14 @@ export function HandToBotDialog({
           >
             {bots.map((bot) => {
               const isCurrent = bot.id === currentBotId;
-              const disabled = isCurrent || !bot.enabled || effectiveSubmitting;
+              const disabled =
+                isCurrent ||
+                !bot.enabled ||
+                Boolean(bot.archived_at) ||
+                effectiveSubmitting;
               const selected = selectedBotId === bot.id && !disabled;
-              const harness = HARNESSES[bot.engine];
+              const harnessShort =
+                HARNESS_SHORT[bot.default_harness_id] ?? bot.default_harness_id;
               return (
                 <button
                   key={bot.id}
@@ -160,20 +174,20 @@ export function HandToBotDialog({
                   <BotAvatar
                     icon={bot.icon}
                     color={bot.color}
-                    avatar={bot.avatar}
+                    avatar={bot.avatar_ref}
                     size="sm"
                   />
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="flex items-center gap-1.5">
                       <span className="truncate font-mono text-sm font-medium text-foreground">
-                        @{bot.id}
+                        @{bot.handle}
                       </span>
                       <span className="shrink-0 text-2xs text-muted-foreground">
-                        {harness.short}
+                        {harnessShort}
                       </span>
                     </span>
                     <span className="truncate text-xs text-muted-foreground">
-                      {pick(bot.role)}
+                      {bot.role}
                     </span>
                   </span>
                   {isCurrent ? (

@@ -370,22 +370,17 @@ def extract_trace_context(
     traceparent_val: str | None = None
     tracestate_parts: list[str] = []
 
-    if isinstance(headers, Mapping):
-        for raw_key, raw_val in headers.items():
-            lowered = raw_key.lower()
-            if lowered == TRACEPARENT_HEADER and traceparent_val is None:
-                traceparent_val = raw_val
-            elif lowered == TRACESTATE_HEADER and raw_val.strip():
-                tracestate_parts.append(raw_val.strip())
-    else:
-        for raw_key, raw_val in headers:
-            lowered = _decode_header_part(raw_key).lower()
-            if lowered == TRACEPARENT_HEADER and traceparent_val is None:
-                traceparent_val = _decode_header_part(raw_val)
-            elif lowered == TRACESTATE_HEADER:
-                decoded = _decode_header_part(raw_val).strip()
-                if decoded:
-                    tracestate_parts.append(decoded)
+    pairs = (
+        headers.items()
+        if isinstance(headers, Mapping)
+        else ((_decode_header_part(raw_key), _decode_header_part(raw_val)) for raw_key, raw_val in headers)
+    )
+    for raw_key, raw_val in pairs:
+        lowered = raw_key.lower()
+        if lowered == TRACEPARENT_HEADER and traceparent_val is None:
+            traceparent_val = raw_val
+        elif lowered == TRACESTATE_HEADER and raw_val.strip():
+            tracestate_parts.append(raw_val.strip())
 
     if traceparent_val is None:
         return None

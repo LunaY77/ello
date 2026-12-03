@@ -2,8 +2,8 @@ import { SlidersHorizontal } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 
 import type {
+  SidebarWorktree,
   WorktreeDetailsPatch,
-  WorktreeItem,
   WorktreeStatus,
 } from '../model/workbench-worktrees';
 
@@ -38,11 +38,14 @@ const STATUS_OPTIONS: readonly {
 export interface WorktreeDetailsDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  worktree: WorktreeItem | null;
-  onSave: (worktreeId: string, patch: WorktreeDetailsPatch) => void;
+  worktree: SidebarWorktree | null;
+  onSave: (
+    worktree: SidebarWorktree,
+    patch: WorktreeDetailsPatch,
+  ) => Promise<void> | void;
 }
 
-/** 工作树富元数据编辑弹窗：支持自定义展示名、标签/Emoji、PR 关联、看板状态与 Markdown 备注。 */
+/** 工作树富元数据编辑弹窗：对应 `PATCH /v1/worktrees/{wid}`（带 `expected_revision` 乐观锁）。 */
 export function WorktreeDetailsDialog({
   open,
   onOpenChange,
@@ -57,26 +60,40 @@ export function WorktreeDetailsDialog({
   const statusId = `${baseId}-status`;
   const notesId = `${baseId}-notes`;
   const [displayName, setDisplayName] = useState('');
-  const [tag, setTag] = useState('');
-  const [linkedPr, setLinkedPr] = useState('');
+  const [emoji, setEmoji] = useState('');
+  const [prUrl, setPrUrl] = useState('');
   const [status, setStatus] = useState<WorktreeStatus>('in_progress');
   const [notes, setNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!open || !worktree) return;
-    setDisplayName(worktree.displayName ?? '');
-    setTag(worktree.tag ?? '');
-    setLinkedPr(worktree.linkedPr ?? '');
-    setStatus(worktree.status);
-    setNotes(worktree.notes ?? '');
+    setDisplayName(worktree.display_name ?? '');
+    setEmoji(worktree.emoji ?? '');
+    setPrUrl(worktree.pr_url ?? '');
+    setStatus(worktree.kanban_status);
+    setNotes(worktree.notes_md ?? '');
+    setSubmitting(false);
   }, [open, worktree]);
 
   if (!worktree) return null;
 
-  const handleSubmit = (event: React.SyntheticEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: React.SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
-    onSave(worktree.id, { displayName, tag, linkedPr, status, notes });
-    onOpenChange(false);
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      await onSave(worktree, {
+        display_name: displayName.trim() || null,
+        emoji: emoji.trim() || null,
+        pr_url: prUrl.trim() || null,
+        kanban_status: status,
+        notes_md: notes.trim() || null,
+      });
+      onOpenChange(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -94,13 +111,18 @@ export function WorktreeDetailsDialog({
           </DialogTitle>
           <DialogDescription className="min-w-0 break-words">
             <span className="font-mono text-xs text-foreground">
-              {worktree.name}
+              {worktree.name || worktree.branch}
             </span>{' '}
             · {t('wt.detailsHint')}
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="grid min-w-0 gap-3">
+        <form
+          onSubmit={(event) => {
+            void handleSubmit(event);
+          }}
+          className="grid min-w-0 gap-3"
+        >
           <div className="grid min-w-0 gap-3 sm:grid-cols-3">
             <div className="grid min-w-0 gap-1.5 sm:col-span-2">
               <Label htmlFor={nameId} className="text-xs">
@@ -112,7 +134,7 @@ export function WorktreeDetailsDialog({
                 onChange={(event) => {
                   setDisplayName(event.target.value);
                 }}
-                placeholder={worktree.name}
+                placeholder={worktree.name || worktree.branch}
               />
             </div>
             <div className="grid min-w-0 gap-1.5">
@@ -121,12 +143,12 @@ export function WorktreeDetailsDialog({
               </Label>
               <Input
                 id={tagId}
-                value={tag}
+                value={emoji}
                 maxLength={8}
                 onChange={(event) => {
-                  setTag(event.target.value);
+                  setEmoji(event.target.value);
                 }}
-                placeholder="PR / v2"
+                placeholder="PR / feat"
               />
             </div>
           </div>
@@ -138,11 +160,11 @@ export function WorktreeDetailsDialog({
               </Label>
               <Input
                 id={prId}
-                value={linkedPr}
+                value={prUrl}
                 onChange={(event) => {
-                  setLinkedPr(event.target.value);
+                  setPrUrl(event.target.value);
                 }}
-                placeholder="128"
+                placeholder="https://github.com/..."
                 className="font-mono text-xs"
               />
             </div>
@@ -195,13 +217,16 @@ export function WorktreeDetailsDialog({
             <Button
               type="button"
               variant="outline"
+              disabled={submitting}
               onClick={() => {
                 onOpenChange(false);
               }}
             >
               {t('common.cancel')}
             </Button>
-            <Button type="submit">{t('common.save')}</Button>
+            <Button type="submit" disabled={submitting}>
+              {t('common.save')}
+            </Button>
           </DialogFooter>
         </form>
       </DialogContent>

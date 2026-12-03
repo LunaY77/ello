@@ -4,14 +4,14 @@ import { useState, type ReactNode } from 'react';
 import { WorkspaceDiffPanel } from './WorkspaceDiffPanel';
 
 import { ConnectionProvider } from '@/features/connection';
-import type { WorkspaceDiffFile } from '@/lib/api';
+import type { DiffFileEntry } from '@/lib/api';
 import { FakeBackend } from '@/testing/fake-backend';
 import { createTestShell } from '@/testing/RenderWithProviders';
 
 function EmptyDiffBoundary({ children }: { children: ReactNode }) {
   const [shell] = useState(() => {
     const backend = new FakeBackend();
-    backend.workbench.diffs = [];
+    backend.diffs = [];
     return createTestShell(backend);
   });
   return (
@@ -24,41 +24,50 @@ function EmptyDiffBoundary({ children }: { children: ReactNode }) {
   );
 }
 
-const OVERFLOW_DIFFS: WorkspaceDiffFile[] = Array.from(
-  { length: 6 },
-  (_, idx) => ({
-    file: `python/packages/ello/src/ello/workspace/nested_multi_repo_diff_service_${idx + 1}.py`,
-    added: 14 + idx * 3,
-    deleted: 4 + idx,
-    lines: [
-      {
-        kind: 'hunk',
-        text: `@@ -10,6 +10,9 @@ def resolve_multi_repo_scope_${idx + 1}(worktree_id: str):`,
-      },
-      {
-        kind: 'ctx',
-        oldLine: 10,
-        newLine: 10,
-        text: '    entries = discover_nested_repositories(root_path, max_depth=3)',
-      },
-      {
-        kind: 'del',
-        oldLine: 11,
-        text: '    return [entry for entry in entries if not entry.is_bare]',
-      },
-      {
-        kind: 'add',
-        newLine: 11,
-        text: '    return [entry for entry in entries if not entry.is_bare and entry.branch != "HEAD"]',
-      },
-      {
-        kind: 'add',
-        newLine: 12,
-        text: '    # Strip AI co-author trailers automatically when merging branch commits',
-      },
-    ],
-  }),
-);
+const OVERFLOW_DIFFS: DiffFileEntry[] = Array.from({ length: 6 }, (_, idx) => ({
+  path: `python/packages/ello/src/ello/workspace/nested_multi_repo_diff_service_${idx + 1}.py`,
+  old_path: null,
+  status: 'modified',
+  is_binary: false,
+  truncated: false,
+  added: 14 + idx * 3,
+  deleted: 4 + idx,
+  hunks: [
+    {
+      header: `@@ -10,6 +10,9 @@ def resolve_multi_repo_scope_${idx + 1}(worktree_id: str):`,
+      old_start: 10,
+      old_count: 6,
+      new_start: 10,
+      new_count: 9,
+      lines: [
+        {
+          kind: 'ctx',
+          old_line: 10,
+          new_line: 10,
+          text: '    entries = discover_nested_repositories(root_path, max_depth=3)',
+        },
+        {
+          kind: 'del',
+          old_line: 11,
+          new_line: null,
+          text: '    return [entry for entry in entries if not entry.is_bare]',
+        },
+        {
+          kind: 'add',
+          old_line: null,
+          new_line: 11,
+          text: '    return [entry for entry in entries if not entry.is_bare and entry.branch != "HEAD"]',
+        },
+        {
+          kind: 'add',
+          old_line: null,
+          new_line: 12,
+          text: '    # Strip AI co-author trailers automatically when merging branch commits',
+        },
+      ],
+    },
+  ],
+}));
 
 const meta = {
   title: 'CodeReview/WorkspaceDiffPanel',

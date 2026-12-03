@@ -33,13 +33,21 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
     const first = items[0];
     if (!first) throw new Error('missing first workflow');
     expect(first).toHaveTextContent('每日技术早报');
-    expect(first).toHaveTextContent('每天 08:00');
+    expect(first).toHaveTextContent('0 8 * * *');
     expect(first).toHaveTextContent('@daily-brief');
     expect(first).toHaveTextContent('QQ');
 
-    // Run now -> displays '刚刚运行'
+    // Run now -> dispatches POST /v1/workflows/{id}/run (202 Accepted)
     await user.click(within(first).getByRole('button', { name: '立即运行' }));
-    expect(await within(first).findByText('刚刚运行')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'POST' &&
+            /^\/v1\/workflows\/[^/]+\/run$/.test(req.path),
+        ),
+      ).toBe(true);
+    });
 
     // Disable switch -> run button becomes disabled
     const toggle = within(first).getByRole('switch', { name: '每日技术早报' });
@@ -77,16 +85,14 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
       expect(screen.queryByRole('dialog')).toBeNull();
     });
     expect(await screen.findByText('周五发布巡检')).toBeInTheDocument();
-    expect(
-      backend.workbench.workflows.some(
-        (wf) => wf.name.zh === '周五发布巡检' && wf.days === 'friday',
-      ),
-    ).toBe(true);
+    expect(backend.workflows.some((wf) => wf.name === '周五发布巡检')).toBe(
+      true,
+    );
   });
 
   it('renders empty state when no workflows exist', async () => {
     const backend = new FakeBackend();
-    backend.workbench.workflows = [];
+    backend.workflows = [];
     renderWithProviders(<WorkflowsView />, {
       shell: createTestShell(backend),
     });

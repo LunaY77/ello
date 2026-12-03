@@ -3,11 +3,11 @@ import { Check, FileDiff } from 'lucide-react';
 import { baseName } from '../model/syntax-highlight';
 
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkspaceDiffFile } from '@/lib/api';
+import type { DiffFileEntry } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 export interface DiffFileTreeProps {
-  diffs: readonly WorkspaceDiffFile[];
+  diffs: readonly DiffFileEntry[];
   stagedFiles: ReadonlySet<string>;
   activeFile: string | null;
   onSelectFile: (filePath: string) => void;
@@ -28,16 +28,16 @@ export function DiffFileTree({
       className="flex w-48 shrink-0 flex-col gap-0.5 overflow-y-auto border-l border-border bg-sidebar/60 p-2 text-xs"
     >
       {diffs.map((diff) => {
-        const isStaged = stagedFiles.has(diff.file);
-        const isActive = activeFile === diff.file;
+        const isStaged = stagedFiles.has(diff.path);
+        const isActive = activeFile === diff.path;
         return (
           <button
-            key={diff.file}
+            key={diff.path}
             type="button"
             aria-current={isActive ? 'true' : undefined}
-            title={diff.file}
+            title={diff.path}
             onClick={() => {
-              onSelectFile(diff.file);
+              onSelectFile(diff.path);
             }}
             className={cn(
               'flex w-full items-center gap-1.5 rounded-sm px-2 py-1.5 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -51,7 +51,7 @@ export function DiffFileTree({
               className="size-3.5 shrink-0 text-muted-foreground"
             />
             <span className="min-w-0 flex-1 truncate font-mono text-2xs">
-              {baseName(diff.file)}
+              {baseName(diff.path)}
             </span>
             {isStaged ? (
               <Check

@@ -12,7 +12,7 @@ import type {
   SystemNotification,
 } from '@/lib/notify';
 import { getPrefsState } from '@/store/prefs';
-import { brokenModels, FakeBackend } from '@/testing/fake-backend';
+import { FakeBackend } from '@/testing/fake-backend';
 import { createTestShell, TEST_BASE_URL } from '@/testing/RenderWithProviders';
 
 interface HarnessProps {
@@ -36,7 +36,7 @@ function NotificationHarness({
 
   const testShell = useMemo(() => {
     const backend = new FakeBackend();
-    if (triggerDegraded) backend.modelSource = brokenModels();
+    if (triggerDegraded) backend.degradedHealth = true;
     return createTestShell(backend);
   }, [triggerDegraded]);
 

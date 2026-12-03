@@ -29,7 +29,8 @@ from ello.api.internal import (
     require_run_scope,
     validate_bridge_bind_target,
 )
-from ello.browser.models import (
+from ello.core.errors import HardBlockedL3Error, RevisionConflictError
+from ello.services.browser.models import (
     BrowserActionEffects,
     BrowserActionRequest,
     BrowserActionResult,
@@ -40,7 +41,6 @@ from ello.browser.models import (
     BrowserSnapshotResult,
     BrowserTabView,
 )
-from ello.core.errors import HardBlockedL3Error, RevisionConflictError
 
 
 class _FakeMemoryPort:

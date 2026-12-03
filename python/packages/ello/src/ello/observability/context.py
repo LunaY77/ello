@@ -8,8 +8,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
-from ello.tracing.context import trace_identity
-
 LOG_CORRELATION_FIELDS: tuple[str, ...] = (
     "trace_id",
     "span_id",
@@ -63,6 +61,8 @@ def get_log_context(*, include_active_trace: bool = True) -> LogCorrelationConte
     current = _current_log_context.get()
     if not include_active_trace or (current.trace_id and current.span_id):
         return current
+    from ello.tracing.context import trace_identity
+
     active = trace_identity()
     if active is None:
         return current

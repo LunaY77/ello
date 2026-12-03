@@ -2,9 +2,10 @@ import type {
   ConnectionSessionOptions,
   Credentials,
 } from '@/features/connection';
-import type { Agent, Health, ModelSource } from '@/lib/api';
+import type { Bot, HarnessInfo, Health } from '@/lib/api';
 import type { NotificationPermission, NotificationSink } from '@/lib/notify';
 import type { ConnectionView } from '@/store/shell';
+import { createDefaultBots, createDefaultHarnesses } from '@/testing/fake-seed';
 
 export const IDLE_CREDENTIALS: Credentials = {
   localAvailable: true,
@@ -16,7 +17,6 @@ export const IDLE_CREDENTIALS: Credentials = {
 export const IDLE_SHELL_OPTIONS: ConnectionSessionOptions = {
   fetch: () => new Promise(() => undefined),
   sleep: () => new Promise(() => undefined),
-  wait: 25,
   healthInterval: 0,
 };
 
@@ -35,235 +35,115 @@ export function createNotificationSink(
   };
 }
 
-export const SAMPLE_AGENTS: Record<string, Agent> = {
-  ello: {
-    name: 'ello',
-    description: '默认主助手 Agent，负责与你对话并协调任务分派。',
-    harness: 'native',
-    boundary: 'workspace',
-    grants: [],
-    model: 'primary',
-    resolved_model: 'gpt-5.4',
-    tools: ['read', 'grep', 'glob', 'bash', 'memory_read', 'memory_write'],
-    delegable: false,
-    origin: 'builtin',
-    path: 'builtin://ello',
-  },
-  'claude-coder': {
-    name: 'claude-coder',
-    description: '调用本机 Claude Code 执行复杂代码修改与测试。',
-    harness: 'claude-code',
-    boundary: 'workspace',
-    grants: [],
-    model: null,
-    resolved_model: null,
-    tools: null,
-    delegable: true,
-    origin: 'builtin',
-    path: 'builtin://claude-coder',
-  },
-  reviewer: {
-    name: 'reviewer',
-    description: '只读审查代码改动、类型安全与无障碍规范。',
-    harness: 'native',
-    boundary: 'full',
-    grants: [],
-    model: 'fast',
-    resolved_model: 'gpt-5.4-mini',
-    tools: [
-      'read',
-      'glob',
-      'grep',
-      'bash',
-      'skill',
-      'memory_read',
-      'edit',
-      'write',
-    ],
-    delegable: true,
-    origin: 'user',
-    path: '/Users/owner/.ello/agents/reviewer.md',
-  },
-};
+const STAMP = '2026-12-02T08:00:00.000Z';
+const DEFAULT_BOTS = createDefaultBots(STAMP);
 
-export const OVERFLOW_AGENTS: Record<string, Agent> = {
+export const SAMPLE_AGENTS: Record<string, Bot> = Object.fromEntries(
+  DEFAULT_BOTS.map((bot) => [bot.handle, bot]),
+);
+
+export const OVERFLOW_AGENTS: Record<string, Bot> = {
   ...SAMPLE_AGENTS,
   ...Object.fromEntries(
     Array.from({ length: 5 }, (_, index) => {
-      const name = `custom-specialist-agent-${index + 1}`;
+      const handle = `custom-specialist-${index + 1}`;
+      const base = DEFAULT_BOTS[0];
+      if (!base) throw new Error('Missing base seeded bot');
       return [
-        name,
+        handle,
         {
-          name,
-          description: `第 ${index + 1} 个自定义领域 Agent：负责跨仓库分析、文档校验与长链路自动化任务执行，用于验证多卡片滚动与长路径折行。`,
-          harness: 'native',
-          boundary: 'workspace',
-          grants: [
-            '/Users/owner/Documents/Code/ello/repos/ello-refactor',
-            '/Users/owner/Documents/Shared/knowledge-base-archive',
-            '~/Downloads/exports',
-          ],
-          model: 'reasoning-high',
-          resolved_model: 'claude-sonnet-4-6-20260217-extended',
-          tools: Array.from(
-            { length: 14 },
-            (__, t) => `tool_capability_${t + 1}`,
-          ),
-          delegable: true,
-          origin: 'user' as const,
-          path: `/Users/owner/.ello/agents/nested/team/very-long-agent-definition-name-${index + 1}.md`,
-        } satisfies Agent,
+          ...base,
+          id: `01JBOTOVERFLOWSTORY000000${index + 1}`,
+          handle,
+          display_name: `Custom Specialist ${index + 1}`,
+          role: `第 ${index + 1} 个自定义领域 Bot：负责跨仓库分析、文档校验与长链路自动化任务执行，用于验证多卡片滚动与长路径折行。`,
+        } satisfies Bot,
       ];
     }),
   ),
 };
 
-export const SAMPLE_MODEL_SOURCE: ModelSource = {
-  source: 'file',
-  path: '/Users/owner/.ello/models.json',
-  ok: true,
-  error: null,
-  primary: 'gpt-5.4',
-  auxiliary: 'gpt-5.4-mini',
-  models: [
-    {
-      id: 'gpt-5.4',
-      name: 'GPT-5.4',
-      context: 256_000,
-      output: 32_768,
-      images: true,
-      efforts: ['low', 'medium', 'high'],
-    },
-    {
-      id: 'gpt-5.4-mini',
-      name: 'GPT-5.4 Mini',
-      context: 128_000,
-      output: 16_384,
-      images: true,
-      efforts: ['low', 'medium'],
-    },
-    {
-      id: 'claude-sonnet-4-6',
-      name: 'Claude Sonnet 4.6',
-      context: 200_000,
-      output: 16_384,
-      images: false,
-      efforts: [],
-    },
-  ],
-};
+export const SAMPLE_MODEL_SOURCE: HarnessInfo[] = createDefaultHarnesses(STAMP);
 
-export const EMPTY_MODEL_SOURCE: ModelSource = {
-  source: 'config',
-  path: '/Users/owner/.ello/config.toml',
-  ok: true,
-  error: null,
-  primary: null,
-  auxiliary: null,
+export const EMPTY_MODEL_SOURCE: HarnessInfo[] = [];
+
+export const BROKEN_MODEL_SOURCE: HarnessInfo[] = createDefaultHarnesses(
+  STAMP,
+).map((h) => ({
+  ...h,
+  healthy: false,
+  installed: false,
   models: [],
-};
+}));
 
-export const BROKEN_MODEL_SOURCE: ModelSource = {
-  source: 'file',
-  path: '/Users/owner/.ello/models.json',
-  ok: false,
-  error: 'invalid_json: unexpected token at line 12',
-  primary: null,
-  auxiliary: null,
-  models: [],
-};
+export const OVERFLOW_MODEL_SOURCE: HarnessInfo[] = createDefaultHarnesses(
+  STAMP,
+).map((h, idx) =>
+  idx === 0
+    ? {
+        ...h,
+        models: Array.from({ length: 12 }, (_, mIdx) => ({
+          model_id: `upstream/custom-model-identifier-with-long-suffix-${mIdx + 1}`,
+          display_name: `自定义模型 ${mIdx + 1}（超长名称用于验证换行与对齐）`,
+          available: true,
+          context_window: 1_000_000,
+          effort_levels: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+          fast: true,
+          ultracode: false,
+          supports_vision: mIdx % 2 === 0,
+          provider_commands: [],
+        })),
+      }
+    : h,
+);
 
-export const OVERFLOW_MODEL_SOURCE: ModelSource = {
-  source: 'file',
-  path: '/Users/owner/.ello/configurations/production/multi-provider-models-registry.json',
-  ok: true,
-  error: null,
-  primary: 'provider/very-long-primary-model-identifier-v2-2026',
-  auxiliary: 'provider/very-long-auxiliary-model-identifier-fast',
-  models: Array.from({ length: 12 }, (_, index) => ({
-    id: `upstream/custom-model-identifier-with-long-suffix-${index + 1}`,
-    name: `自定义模型 ${index + 1}（超长名称用于验证换行与对齐）`,
-    context: 1_000_000,
-    output: 65_536,
-    images: index % 2 === 0,
-    efforts: ['minimal', 'low', 'medium', 'high', 'xhigh'],
-  })),
+const BASE_OBS = {
+  enabled: false,
+  exporter: 'none' as const,
+  content_policy: 'metadata' as const,
+  langfuse_configured: false,
+  langfuse_base_url: null,
+  exported_spans: 0,
+  failed_exports: 0,
+  trace_url_template: null,
 };
 
 export const HEALTHY_HEALTH: Health = {
   status: 'ok',
-  version: '0.4.2',
-  started_at: '2026-11-26T02:00:00Z',
-  timezone: 'Asia/Shanghai',
-  model_source: {
-    source: 'file',
-    ok: true,
-    error: null,
-    primary: 'gpt-5.4',
-  },
-  connectors: {
-    feishu: { enabled: true, connected: true, error: null },
-  },
-  counts: {
-    running_runs: 1,
-    pending_events: 2,
-    outbox_pending: 0,
-    outbox_dead: 0,
-    outbox_uncertain: 0,
-    approvals_pending: 0,
-  },
-  quiet_hours: { active: false, until: null },
+  version: '2.0.0',
+  api_schema_version: 2,
+  db_ok: true,
+  draining: false,
+  active_runs: 1,
+  connectors_connected: 2,
+  desktop_host_online: false,
+  server_time: '2026-12-02T08:00:00Z',
+  observability: BASE_OBS,
 };
 
 export const DEGRADED_HEALTH: Health = {
   status: 'degraded',
-  version: '0.4.2-rc1',
-  started_at: '2026-11-25T10:00:00Z',
-  timezone: 'Asia/Shanghai',
-  model_source: {
-    source: 'file',
-    ok: false,
-    error: 'missing_api_key',
-    primary: null,
+  version: '2.0.0-rc1',
+  api_schema_version: 2,
+  db_ok: false,
+  draining: false,
+  active_runs: 3,
+  connectors_connected: 0,
+  desktop_host_online: false,
+  server_time: '2026-12-02T08:00:00Z',
+  observability: {
+    ...BASE_OBS,
+    enabled: true,
+    exporter: 'langfuse',
+    failed_exports: 4,
   },
-  connectors: {
-    feishu: {
-      enabled: true,
-      connected: false,
-      error: 'WebSocket handshake timed out (408)',
-    },
-  },
-  counts: {
-    running_runs: 3,
-    pending_events: 14,
-    outbox_pending: 2,
-    outbox_dead: 4,
-    outbox_uncertain: 1,
-    approvals_pending: 2,
-  },
-  quiet_hours: { active: true, until: '2026-11-26T23:00:00Z' },
 };
 
 export const OVERFLOW_HEALTH: Health = {
   ...DEGRADED_HEALTH,
-  version: '0.4.2-nightly+20261126.abcdef123456',
-  timezone: 'America/Argentina/Buenos_Aires',
-  connectors: {
-    feishu: {
-      enabled: true,
-      connected: false,
-      error:
-        'Upstream gateway returned HTTP 502 Bad Gateway while refreshing tenant_access_token after 5 retries',
-    },
-  },
-  counts: {
-    running_runs: 128,
-    pending_events: 4096,
-    outbox_pending: 312,
-    outbox_dead: 99,
-    outbox_uncertain: 47,
-    approvals_pending: 25,
-  },
+  version: '2.0.0-nightly+20261202.abcdef123456',
+  active_runs: 128,
+  connectors_connected: 12,
 };
 
 export function connectionOf(

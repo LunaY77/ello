@@ -8,6 +8,7 @@ import {
 import { baseName, resolveSessionContext } from './session-meta';
 
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 
 describe('context-stats', () => {
   it('computes 7-row idle breakdown and switches to prev tokens while running', () => {
@@ -48,42 +49,48 @@ describe('context-stats', () => {
 describe('resolveSessionContext', () => {
   it('strictly scopes model to the owning bot harness', () => {
     const backend = new FakeBackend();
-    backend.workbench.setSessionMeta({
-      sessionId: 's-mismatch',
-      botId: 'researcher', // agy engine
-      projectId: 'ello',
-      branch: 'master',
-      pinned: false,
-      unread: false,
-      muted: false,
-      archived: false,
-      model: 'Claude Opus 5.5', // does not belong to agy!
-      effort: 'low',
-      fast: true,
-      perm: 'ask',
-      ctxTokens: 80,
-      ctxPrevTokens: 70,
+    const session = backend.addSession({
+      id: 's-mismatch',
+      bot_id: SEED_BOT_IDS.researcher, // agy engine
+      project_id: SEED_PROJECT_IDS.ello,
+      harness_id: 'agy',
+      effective_config: {
+        model: 'claude-opus-4-6', // does not belong to agy!
+        effort: 'low',
+        fast: true,
+        permission_mode: 'ask',
+        computer_target: 'local',
+      },
+      context: { tokens: 80_000, prev_tokens: 70_000, window: 1_000_000 },
     });
-    const ctx = resolveSessionContext(
-      backend.workbench.snapshot(),
-      's-mismatch',
-    );
-    expect(ctx.bot?.id).toBe('researcher');
+    const ctx = resolveSessionContext({
+      session,
+      bots: backend.bots,
+      projects: backend.projects,
+      harnesses: backend.harnesses,
+      sessionId: 's-mismatch',
+    });
+    expect(ctx.bot?.id).toBe(SEED_BOT_IDS.researcher);
+    expect(ctx.bot?.handle).toBe('researcher');
     expect(ctx.engine).toBe('agy');
-    expect(ctx.model).toBe('Gemini 4 Hydrogen');
-    expect(ctx.effort).toBe('high');
+    expect(ctx.model).toBe(ctx.bot?.default_model);
+    expect(ctx.effort).toBe('low');
     expect(ctx.project?.name).toBe('ello');
     expect(ctx.isHome).toBe(false);
   });
 
-  it('detects home chat sessions from home-<botId> prefix', () => {
+  it('detects home chat sessions from session_kind or home-<botId> prefix', () => {
     const backend = new FakeBackend();
-    const ctx = resolveSessionContext(
-      backend.workbench.snapshot(),
-      'home-qa-watch',
-    );
+    const ctx = resolveSessionContext({
+      session: null,
+      bots: backend.bots,
+      projects: backend.projects,
+      harnesses: backend.harnesses,
+      sessionId: `home-${SEED_BOT_IDS.qaWatch}`,
+    });
     expect(ctx.isHome).toBe(true);
-    expect(ctx.bot?.id).toBe('qa-watch');
+    expect(ctx.bot?.id).toBe(SEED_BOT_IDS.qaWatch);
+    expect(ctx.bot?.handle).toBe('qa-watch');
     expect(ctx.engine).toBe('codex');
   });
 

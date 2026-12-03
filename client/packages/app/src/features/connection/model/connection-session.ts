@@ -2,6 +2,7 @@ import { QueryClient } from '@tanstack/react-query';
 
 import { ChangeSyncBridge, type ChangeListener } from './change-sync-bridge';
 import { ImageCache } from './image-cache';
+import type { OutgoingMessageOptions } from './outgoing-body';
 import { OutgoingDeliveryService } from './outgoing-delivery-service';
 import { queryKeys } from './query-keys';
 import { SessionStreamService } from './session-stream-service';
@@ -10,20 +11,17 @@ import {
   ApiClient,
   ApiError,
   type ApiTarget,
-  type Approval,
-  type ApprovalDecision,
   type Fetch,
-  type InstructionFile,
-  type InstructionKey,
-  type Instructions,
-  type MemoryContent,
-  type MemoryTopic,
-  type OutboxRow,
-  type ResolveAction,
+  type InboxResolveRequest,
+  type InboxResolveResponse,
+  type MemoryTopicDetail,
+  type MemoryTopicPutRequest,
   type Session,
+  type SessionCreateRequest,
+  type SessionPatchRequest,
   type Sleep,
-  type Timer,
-  type TimerStatus,
+  type SoulDocument,
+  type StopSessionResponse,
   type Visibility,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
@@ -34,7 +32,6 @@ export interface ConnectionSessionOptions {
   fetch?: Fetch;
   sleep?: Sleep;
   visibility?: Visibility;
-  wait?: number;
   hiddenInterval?: number;
   backoff?: { initial: number; max: number };
   healthInterval?: number;
@@ -42,7 +39,7 @@ export interface ConnectionSessionOptions {
 }
 
 /**
- * 单次连接的生命周期容器：持有独立 `QueryClient`、传输客户端与 3 个子服务。
+ * 单次连接的生命周期容器：持有独立 `QueryClient`、`ApiClient` 与三通道实时子服务。
  * 断线或切服务器时整体销毁并清空 `QueryClient`，杜绝跨实例泄漏。
  */
 export class ConnectionSession {
@@ -53,6 +50,7 @@ export class ConnectionSession {
   readonly #streams: SessionStreamService;
   readonly #delivery: OutgoingDeliveryService;
   readonly #images: ImageCache;
+  readonly #sessionPatchChains = new Map<string, Promise<void>>();
 
   constructor(target: ApiTarget, options: ConnectionSessionOptions = {}) {
     const onUnauthorized = (error?: ApiError) => {
@@ -60,7 +58,7 @@ export class ConnectionSession {
       this.#sync.stop();
       this.#streams.stop();
       getShellState().markUnauthorized(
-        describeError(error ?? new ApiError(401, 'A0005', '未授权')),
+        describeError(error ?? new ApiError(401, 'UNAUTHORIZED', '未授权')),
       );
     };
 
@@ -92,19 +90,10 @@ export class ConnectionSession {
       signal: this.#life.signal,
       sleep: options.sleep,
       visibility: options.visibility,
-      wait: options.wait,
       hiddenInterval: options.hiddenInterval,
       backoff: options.backoff,
       healthInterval: options.healthInterval,
       onUnauthorized,
-    });
-    this.#sync.onChanges((changes) => {
-      if (
-        changes === 'reset' ||
-        changes.some((c) => c.entity === 'run' || c.entity === 'session')
-      ) {
-        void this.#delivery.reconcileQueued();
-      }
     });
     this.#streams = new SessionStreamService({
       api: this.api,
@@ -135,6 +124,7 @@ export class ConnectionSession {
     this.#sync.stop();
     this.#streams.stop();
     this.#images.clear();
+    this.#sessionPatchChains.clear();
     this.queryClient.clear();
   }
 
@@ -168,38 +158,95 @@ export class ConnectionSession {
     sessionId: string,
     text: string,
     attachments: readonly Attachment[] = [],
+    options: OutgoingMessageOptions = {},
   ): Promise<void> {
-    return this.#delivery.send(sessionId, text, attachments);
+    return this.#delivery.send(sessionId, text, attachments, options);
   }
 
   sendNew(
+    createInput: SessionCreateRequest,
     text: string,
     attachments: readonly Attachment[] = [],
+    options: OutgoingMessageOptions = {},
   ): Promise<{ session: Session | null }> {
-    return this.#delivery.sendNew(text, attachments);
+    return this.#delivery.sendNew(createInput, text, attachments, options);
   }
 
-  retryOutgoing(clientId: string): Promise<{ session: Session | null }> {
-    return this.#delivery.retry(clientId);
+  retryOutgoing(
+    clientId: string,
+    defaultBotId?: string,
+  ): Promise<{ session: Session | null }> {
+    return this.#delivery.retry(clientId, defaultBotId);
   }
 
-  resendDropped(clientId: string): Promise<void> {
-    return this.#delivery.resendDropped(clientId);
+  resendDropped(clientId: string, defaultBotId?: string): Promise<void> {
+    return this.#delivery.resendDropped(clientId, defaultBotId);
   }
 
   discardOutgoing(clientId: string): void {
     this.#delivery.discard(clientId);
   }
 
-  async renameSession(id: string, title: string | null): Promise<Session> {
-    const updated = await this.api.renameSession(id, title, this.#life.signal);
-    this.queryClient.setQueryData(queryKeys.session(id), updated);
-    void this.queryClient.invalidateQueries({ queryKey: ['sessions'] });
-    return updated;
+  patchSession(
+    sid: string,
+    patch: Omit<SessionPatchRequest, 'expected_revision'> & {
+      expected_revision?: number;
+    },
+  ): Promise<Session> {
+    const previous = this.#sessionPatchChains.get(sid) ?? Promise.resolve();
+    const run = previous.then(() => this.#executePatchSession(sid, patch));
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#sessionPatchChains.set(sid, settled);
+    void settled.finally(() => {
+      if (this.#sessionPatchChains.get(sid) === settled) {
+        this.#sessionPatchChains.delete(sid);
+      }
+    });
+    return run;
   }
 
-  async cancelSession(id: string): Promise<{ cancelled: boolean }> {
-    const result = await this.api.cancelSession(id, this.#life.signal);
+  async #executePatchSession(
+    sid: string,
+    patch: Omit<SessionPatchRequest, 'expected_revision'> & {
+      expected_revision?: number;
+    },
+  ): Promise<Session> {
+    const cached = this.queryClient.getQueryData<Session>(
+      queryKeys.session(sid),
+    );
+    const expectedRevision =
+      patch.expected_revision ??
+      cached?.revision ??
+      (await this.api.getSession(sid, this.#life.signal)).revision;
+    try {
+      const updated = await this.api.patchSession(
+        sid,
+        { ...patch, expected_revision: expectedRevision },
+        this.#life.signal,
+      );
+      this.queryClient.setQueryData(queryKeys.session(sid), updated);
+      void this.queryClient.invalidateQueries({ queryKey: ['sessions'] });
+      return updated;
+    } catch (error) {
+      if (error instanceof ApiError && error.conflict) {
+        void this.queryClient.invalidateQueries({
+          queryKey: queryKeys.session(sid),
+        });
+        void this.queryClient.invalidateQueries({ queryKey: ['sessions'] });
+      }
+      throw error;
+    }
+  }
+
+  async renameSession(id: string, title: string | null): Promise<Session> {
+    return this.patchSession(id, { title: title ?? '' });
+  }
+
+  async cancelSession(id: string): Promise<StopSessionResponse> {
+    const result = await this.api.stopSession(id, this.#life.signal);
     void this.queryClient.invalidateQueries({
       queryKey: queryKeys.session(id),
     });
@@ -207,150 +254,108 @@ export class ConnectionSession {
     return result;
   }
 
-  async cancelRun(id: string): Promise<{ cancelled: boolean }> {
-    const result = await this.api.cancelRun(id, this.#life.signal);
-    void this.queryClient.invalidateQueries({ queryKey: ['runs'] });
+  async resolveInboxItem(
+    itemId: string,
+    body: InboxResolveRequest,
+  ): Promise<InboxResolveResponse> {
+    const result = await this.api.resolveInboxItem(
+      itemId,
+      body,
+      this.#life.signal,
+    );
+    this.queryClient.setQueryData(queryKeys.inboxItem(itemId), result.item);
+    void this.queryClient.invalidateQueries({ queryKey: ['inbox'] });
+    void this.queryClient.invalidateQueries({
+      queryKey: queryKeys.bootstrap(),
+    });
+    void this.#sync.refreshHealth();
     return result;
   }
 
-  async setTimerStatus(
-    id: number,
-    status: Extract<TimerStatus, 'active' | 'paused'>,
-  ): Promise<Timer> {
-    const updated = await this.api.setTimerStatus(
-      id,
-      status,
-      this.#life.signal,
-    );
-    void this.queryClient.invalidateQueries({ queryKey: ['timers'] });
-    return updated;
-  }
-
-  async deleteTimer(id: number): Promise<void> {
-    await this.api.deleteTimer(id, this.#life.signal);
-    void this.queryClient.invalidateQueries({ queryKey: ['timers'] });
-  }
-
-  async resolveOutbox(id: number, action: ResolveAction): Promise<OutboxRow> {
-    const updated = await this.api.resolveOutbox(id, action, this.#life.signal);
-    void this.queryClient.invalidateQueries({ queryKey: ['outbox'] });
-    void this.queryClient.invalidateQueries({ queryKey: ['sessionOutbox'] });
-    void this.#sync.refreshHealth();
-    return updated;
-  }
-
-  async answerApproval(
-    id: number,
-    decision: ApprovalDecision,
-  ): Promise<Approval> {
-    const updated = await this.api.answerApproval(
-      id,
-      decision,
-      this.#life.signal,
-    );
-    this.queryClient.setQueryData(queryKeys.approvalById(id), updated);
-    void this.queryClient.invalidateQueries({ queryKey: ['approvals'] });
-    void this.#sync.refreshHealth();
-    return updated;
-  }
-
-  async saveMemory(
-    name: string,
-    content: MemoryContent,
-    expectedRevision: string | null,
-  ): Promise<MemoryTopic> {
+  async saveBotSoul(
+    botId: string,
+    content: string,
+    expectedEtag: string,
+  ): Promise<SoulDocument> {
     try {
-      const updated = await this.api.saveMemory(
-        name,
-        content,
-        expectedRevision,
+      const updated = await this.api.putBotSoul(
+        botId,
+        { content, expected_etag: expectedEtag },
         this.#life.signal,
       );
-      this.queryClient.setQueryData(queryKeys.memoryTopic(name), updated);
+      this.queryClient.setQueryData(queryKeys.botSoul(botId), updated);
       void this.queryClient.invalidateQueries({
-        queryKey: queryKeys.memoryList(),
+        queryKey: queryKeys.botDetail(botId),
       });
       return updated;
     } catch (error) {
-      if (error instanceof ApiError && error.code === 'B2302') {
-        await this.queryClient.refetchQueries({
-          queryKey: queryKeys.memoryTopic(name),
+      if (error instanceof ApiError && error.conflict) {
+        void this.queryClient.refetchQueries({
+          queryKey: queryKeys.botSoul(botId),
         });
       }
       throw error;
     }
   }
 
-  async deleteMemory(name: string, expectedRevision: string): Promise<void> {
-    await this.api.deleteMemory(name, expectedRevision, this.#life.signal);
-    this.queryClient.removeQueries({ queryKey: queryKeys.memoryTopic(name) });
-    void this.queryClient.invalidateQueries({
-      queryKey: queryKeys.memoryList(),
+  async saveBotMemoryTopic(
+    botId: string,
+    topic: string,
+    body: MemoryTopicPutRequest,
+  ): Promise<MemoryTopicDetail> {
+    try {
+      const updated = await this.api.putBotMemoryTopic(
+        botId,
+        topic,
+        body,
+        this.#life.signal,
+      );
+      this.queryClient.setQueryData(
+        queryKeys.botMemoryTopic(botId, topic),
+        updated,
+      );
+      void this.queryClient.invalidateQueries({
+        queryKey: queryKeys.botMemory(botId),
+      });
+      return updated;
+    } catch (error) {
+      if (error instanceof ApiError && error.conflict) {
+        void this.queryClient.refetchQueries({
+          queryKey: queryKeys.botMemoryTopic(botId, topic),
+        });
+      }
+      throw error;
+    }
+  }
+
+  async deleteBotMemoryTopic(
+    botId: string,
+    topic: string,
+    expectedRevision: string,
+  ): Promise<void> {
+    await this.api.deleteBotMemoryTopic(
+      botId,
+      topic,
+      expectedRevision,
+      this.#life.signal,
+    );
+    this.queryClient.removeQueries({
+      queryKey: queryKeys.botMemoryTopic(botId, topic),
     });
-  }
-
-  async saveInstruction(
-    key: InstructionKey,
-    text: string,
-    expectedRevision: string | null,
-  ): Promise<InstructionFile> {
-    try {
-      const updated = await this.api.saveInstruction(
-        key,
-        text,
-        expectedRevision,
-        this.#life.signal,
-      );
-      this.queryClient.setQueryData<Instructions>(
-        queryKeys.instructions(),
-        (prev) => (prev ? { ...prev, [key]: updated } : prev),
-      );
-      void this.queryClient.invalidateQueries({
-        queryKey: queryKeys.instructions(),
-      });
-      return updated;
-    } catch (error) {
-      if (error instanceof ApiError && error.code === 'B2302') {
-        await this.queryClient.refetchQueries({
-          queryKey: queryKeys.instructions(),
-        });
-      }
-      throw error;
-    }
-  }
-
-  async latestOutboxId(): Promise<number> {
-    const page = await this.api.listOutbox({ limit: 1 }, this.#life.signal);
-    return page.items[0]?.id ?? 0;
-  }
-
-  async outboxAfter(afterId: number): Promise<OutboxRow[]> {
-    const collected: OutboxRow[] = [];
-    let cursor: string | null = null;
-    for (let pageIndex = 0; pageIndex < 3; pageIndex += 1) {
-      const page = await this.api.listOutbox(
-        { cursor, limit: 50 },
-        this.#life.signal,
-      );
-      for (const row of page.items) {
-        if (row.id <= afterId) return collected.reverse();
-        collected.push(row);
-      }
-      if (!page.next_cursor || page.next_cursor === cursor) break;
-      cursor = page.next_cursor;
-    }
-    return collected.reverse();
+    void this.queryClient.invalidateQueries({
+      queryKey: queryKeys.botMemory(botId),
+    });
   }
 
   async titleOf(sessionId: string): Promise<string | null> {
     const cached = this.queryClient.getQueryData<Session>(
       queryKeys.session(sessionId),
     );
-    if (cached) return cached.title ?? null;
+    if (cached) return cached.title || null;
     try {
       const session = await this.api.getSession(sessionId, this.#life.signal);
       this.queryClient.setQueryData(queryKeys.session(sessionId), session);
-      return session.title ?? null;
+      return session.title || null;
     } catch {
       return null;
     }

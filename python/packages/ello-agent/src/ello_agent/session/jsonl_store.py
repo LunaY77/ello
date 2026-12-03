@@ -435,7 +435,7 @@ class _Handoff[T]:
         except asyncio.CancelledError:
             self._abandon(loop)
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001  # 后台线程已失败，无需再丢弃结果
             return  # 线程失败，没有需要丢弃的结果
         await asyncio.shield(loop.run_in_executor(None, _discard_quietly, self._discard, result))
 
@@ -453,7 +453,7 @@ def _discard_quietly[T](discard: Callable[[T], None], result: T) -> None:
     # 在线程里执行，没有调用方可以接收异常；取消已经在传播，这里只记录。
     try:
         discard(result)
-    except Exception:
+    except Exception:  # noqa: BLE001  # 后台线程清理失败仅记录日志，避免覆盖取消传播
         logger.exception("Failed to discard a session left by a cancelled create/open")
 
 

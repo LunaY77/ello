@@ -9,31 +9,24 @@ import { useShellStore, type ConnectionView } from '@/store/shell';
 function baseHealth(overrides: Partial<Health> = {}): Health {
   return {
     status: 'ok',
-    version: '0.1.0',
-    started_at: '2026-11-23T08:00:00.000Z',
-    timezone: 'Asia/Shanghai',
-    model_source: {
-      source: 'file',
-      ok: true,
-      error: null,
-      primary: 'gpt-5',
+    version: '2.0.0',
+    api_schema_version: 2,
+    db_ok: true,
+    draining: false,
+    active_runs: 0,
+    connectors_connected: 2,
+    desktop_host_online: false,
+    server_time: '2026-12-02T08:00:00.000Z',
+    observability: {
+      enabled: false,
+      exporter: 'none',
+      content_policy: 'metadata',
+      langfuse_configured: false,
+      langfuse_base_url: null,
+      exported_spans: 0,
+      failed_exports: 0,
+      trace_url_template: null,
     },
-    connectors: {
-      feishu: {
-        enabled: true,
-        connected: true,
-        error: null,
-      },
-    },
-    counts: {
-      running_runs: 0,
-      pending_events: 0,
-      outbox_pending: 0,
-      outbox_dead: 0,
-      outbox_uncertain: 0,
-      approvals_pending: 0,
-    },
-    quiet_hours: null,
     ...overrides,
   };
 }
@@ -112,7 +105,7 @@ export const Empty: Story = {
   ),
 };
 
-/** 运行态：多个任务与待处理事件排队，同时处于免打扰时段。 */
+/** 运行态：多个任务并发运行。 */
 export const Loading: Story = {
   render: () => (
     <StatusSeed
@@ -125,15 +118,8 @@ export const Loading: Story = {
         nextRetryAt: null,
         everLive: true,
         health: baseHealth({
-          counts: {
-            running_runs: 2,
-            pending_events: 3,
-            outbox_pending: 1,
-            outbox_dead: 0,
-            outbox_uncertain: 0,
-            approvals_pending: 0,
-          },
-          quiet_hours: { active: true, until: '2026-11-24T00:00:00.000Z' },
+          active_runs: 3,
+          connectors_connected: 2,
         }),
       }}
     >
@@ -142,7 +128,7 @@ export const Loading: Story = {
   ),
 };
 
-/** 异常态：模型配置出错、飞书未连接、消息投递不确定或失败。 */
+/** 异常态：服务降级、数据库连接异常。 */
 export const Error: Story = {
   render: () => (
     <StatusSeed
@@ -156,27 +142,8 @@ export const Error: Story = {
         everLive: true,
         health: baseHealth({
           status: 'degraded',
-          model_source: {
-            source: 'file',
-            ok: false,
-            error: 'A0004: models.json 解析失败',
-            primary: null,
-          },
-          connectors: {
-            feishu: {
-              enabled: true,
-              connected: false,
-              error: 'WebSocket 握手超时',
-            },
-          },
-          counts: {
-            running_runs: 0,
-            pending_events: 0,
-            outbox_pending: 0,
-            outbox_dead: 2,
-            outbox_uncertain: 1,
-            approvals_pending: 0,
-          },
+          db_ok: false,
+          connectors_connected: 0,
         }),
       }}
     >
@@ -206,24 +173,9 @@ export const Overflow: Story = {
         everLive: true,
         health: baseHealth({
           status: 'degraded',
-          model_source: {
-            source: 'file',
-            ok: false,
-            error: '配置字段缺失',
-            primary: null,
-          },
-          connectors: {
-            feishu: { enabled: true, connected: false, error: '连接断开' },
-          },
-          counts: {
-            running_runs: 12,
-            pending_events: 99,
-            outbox_pending: 4,
-            outbox_dead: 15,
-            outbox_uncertain: 7,
-            approvals_pending: 3,
-          },
-          quiet_hours: { active: true, until: '2026-11-24T00:00:00.000Z' },
+          draining: true,
+          active_runs: 12,
+          connectors_connected: 0,
         }),
       }}
     >

@@ -1,0 +1,449 @@
+# pyright: strict
+"""NativeRunHandle：进程内 `ello_agent` 显式状态机运行句柄。"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+from pydantic import JsonValue
+
+from ello.services.realtime import SessionEventType
+from ello_agent import (
+    Agent,
+    AgentConfig,
+    AgentRuntime,
+    AgentSpec,
+    Message,
+    MessageSource,
+)
+from ello_agent.context import ContextBuildRequest, estimate_tokens
+from ello_agent.environment import Environment, LocalEnvironment
+from ello_agent.errors import ElloError, SessionNotFoundError
+from ello_agent.events import RunCancelled, RunCompleted, RunFailed
+from ello_agent.models import ResolvedModel
+from ello_agent.session import DagSessionWriter, RunEndedData, RunStartedData, SessionHeaderV4
+from ello_agent.skills import SkillLoader
+
+from ._tracing_bridge import HarnessSpanBridge, to_bridge_run_status
+from .base import (
+    HarnessEvent,
+    HarnessRunRequest,
+    HarnessRunResult,
+    RunInput,
+    RunLifecycleState,
+    RunTerminalStatus,
+    UsageSnapshot,
+    redact_harness_event,
+    render_run_inputs,
+    resolve_w3c_trace_context,
+)
+from .native_context import (
+    compute_exact_context,
+    count_text_tokens,
+    merge_inputs_for_agent,
+    usage_from_totals,
+)
+from .native_events import NativeEventForwarder, build_native_tool_gate
+
+if TYPE_CHECKING:
+    from .native import NativeHarness
+
+
+class _FixedResolver:
+    def __init__(self, resolved: ResolvedModel) -> None:
+        self._resolved = resolved
+
+    async def resolve(self, ref: str) -> ResolvedModel:
+        return self._resolved
+
+    async def aclose(self) -> None:
+        return None
+
+
+class NativeRunHandle:
+    """NativeHarness 的显式状态机运行句柄（`pending -> starting -> streaming -> closing`）。
+
+    在 `pending`/`starting` 阶段取消可直接中断底层任务，零死锁窗口。
+    """
+
+    def __init__(
+        self,
+        harness: NativeHarness,
+        request: HarnessRunRequest,
+        *,
+        effective_model: str,
+        resolved_model: ResolvedModel,
+    ) -> None:
+        self._harness = harness
+        self._request = request
+        self._effective_model = effective_model
+        self._resolved_model = resolved_model
+        self._state: RunLifecycleState = "pending"
+        self._cancelled = False
+        self._agent: Agent | None = None
+        self._run_redactor = harness.redactor_for_request(request)
+        self._span_bridge = HarnessSpanBridge(
+            harness="native",
+            run_id=request.run_id,
+            session_id=request.session_id,
+            bot_id=request.bot_id,
+            model=effective_model,
+            swarm_id=request.swarm_id,
+            dispatch_id=request.dispatch_id,
+            worktree_id=request.worktree_id,
+            input_text=render_run_inputs(request.inputs) or None,
+            parent_context=resolve_w3c_trace_context(request),
+            borrowed_run_span=request.run_span,
+            tracing=harness.tracing,
+        )
+        self._forwarder = NativeEventForwarder(
+            request=request,
+            effective_model=effective_model,
+            redactor=self._run_redactor,
+            span_bridge=self._span_bridge,
+            emit=self._emit,
+        )
+        self._driver: asyncio.Task[HarnessRunResult] = asyncio.create_task(self._drive())
+
+    @property
+    def run_id(self) -> str:
+        """当前运行 ID。"""
+        return self._request.run_id
+
+    @property
+    def state(self) -> RunLifecycleState:
+        """当前显式生命周期状态。"""
+        return self._state
+
+    def _emit(self, event: HarnessEvent) -> None:
+        sink = self._request.event_sink
+        if sink is not None:
+            sink.emit(redact_harness_event(event, self._run_redactor))
+
+    def _transition(self, target: RunLifecycleState, *, reason: str | None = None) -> None:
+        if self._state == target:
+            return
+        self._state = target
+        payload: dict[str, JsonValue] = {"state": target}
+        if reason is not None:
+            payload["reason"] = reason
+        self._emit(
+            HarnessEvent(
+                event=SessionEventType.RUN_STATE,
+                session_id=self._request.session_id,
+                harness="native",
+                run_id=self._request.run_id,
+                payload=payload,
+            )
+        )
+
+    async def steer(self, item: RunInput) -> bool:
+        """在运行中向 `ello_agent.Agent` 实时注入插话输入。"""
+        if self._state != "streaming" or self._cancelled or self._agent is None:
+            return False
+        await self._agent.steer(item.content, idempotency_id=item.input_id)
+        return True
+
+    async def cancel(self) -> None:
+        """立即取消运行（任何状态零阻塞死锁）并等待收尾完成。"""
+        if self._cancelled and self._driver.done():
+            return
+        self._cancelled = True
+        self._transition("closing", reason="cancelled")
+        if not self._driver.done():
+            self._driver.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._driver
+
+    async def wait(self) -> HarnessRunResult:
+        """等待进程内运行结束并返回规范化结果。"""
+        return await self._driver
+
+    async def _estimate_aux_tokens(
+        self,
+        env: Environment,
+        memory_sources: Sequence[MessageSource],
+    ) -> tuple[int, int]:
+        skill_loader = SkillLoader(env, None, allowed_skills=self._request.agent_spec.allowed_skills)
+        skill_list = await skill_loader.list()
+        skills_text = "\n".join(f"{item.name}: {item.description}" for item in skill_list.skills)
+        skills_tokens = count_text_tokens(skills_text) if skills_text else 0
+        memory_tokens = await _sum_memory_source_tokens(memory_sources)
+        return skills_tokens, memory_tokens
+
+    def _build_spec_and_settings(self) -> tuple[AgentSpec, dict[str, Any]]:
+        spec = self._request.agent_spec
+        extra_names = tuple(tool.name for tool in self._harness.extra_tools)
+        base_tools = spec.tools or ()
+        merged_tools = tuple(dict.fromkeys((*base_tools, *extra_names)))
+        effective_spec = spec.model_copy(
+            update={
+                "model": self._effective_model,
+                "fast": self._request.fast or spec.fast,
+                "tools": merged_tools,
+            }
+        )
+        overrides: dict[str, Any] = dict(spec.model_settings or {})
+        if self._request.effort is not None:
+            overrides["reasoning_effort"] = self._request.effort
+        if self._request.fast or spec.fast:
+            overrides["fast"] = True
+        return effective_spec, overrides
+
+    async def _open_or_create_writer(self, spec: AgentSpec) -> tuple[DagSessionWriter, Sequence[Message], int]:
+        store = self._harness.session_store
+        sid = self._request.session_id
+        try:
+            writer, _ = await store.open(sid)
+        except SessionNotFoundError:
+            writer = await store.create(
+                SessionHeaderV4(
+                    id=sid,
+                    created_at=datetime.now(UTC),
+                    cwd=str(self._request.boundary.cwd),
+                    agent=spec.name,
+                    model=self._effective_model,
+                )
+            )
+            return writer, (), 0
+        ctx_state = await store.build_context_state(sid)
+        return writer, ctx_state.messages, ctx_state.pruned_before
+
+    def _build_result(
+        self,
+        status: RunTerminalStatus,
+        *,
+        output: str = "",
+        usage: UsageSnapshot | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> HarnessRunResult:
+        safe_output = self._run_redactor.redact_text(output) if output else ""
+        safe_error_message = self._run_redactor.redact_text(error_message) if error_message is not None else None
+        return HarnessRunResult(
+            run_id=self._request.run_id,
+            session_id=self._request.session_id,
+            harness="native",
+            status=status,
+            output=safe_output,
+            harness_ref=None,
+            cli_resume_command=None,
+            usage=usage or UsageSnapshot(),
+            context=self._forwarder.latest_context,
+            error_code=error_code,
+            error_message=safe_error_message,
+            transport_mode="in_process",
+        )
+
+    async def _finalize_terminal_event(
+        self,
+        terminal: RunCompleted | RunFailed | RunCancelled | None,
+        agent: Agent,
+        writer: DagSessionWriter,
+        *,
+        skills_tokens: int,
+        memory_tokens: int,
+    ) -> HarnessRunResult:
+        if isinstance(terminal, RunCompleted):
+            if self._forwarder.latest_context is None:
+                self._forwarder.latest_context = compute_exact_context(
+                    agent,
+                    prev_tokens=self._forwarder.prev_context_tokens,
+                    memory_tokens=memory_tokens,
+                    skills_tokens=skills_tokens,
+                )
+            writer.append_run_ended(
+                RunEndedData(
+                    run_id=self._request.run_id,
+                    at=datetime.now(UTC),
+                    status="completed",
+                    usage=terminal.result.usage,
+                )
+            )
+            await writer.sync()
+            reasoning_sum = sum(
+                msg.meta.usage.reasoning_tokens
+                for msg in agent.context.history
+                if msg.meta.run_id == self._request.run_id and msg.meta.usage is not None
+            )
+            return self._build_result(
+                "completed",
+                output=terminal.result.output,
+                usage=usage_from_totals(terminal.result.usage, reasoning_tokens=reasoning_sum),
+            )
+
+        if isinstance(terminal, RunCancelled):
+            writer.append_run_ended(
+                RunEndedData(
+                    run_id=self._request.run_id,
+                    at=datetime.now(UTC),
+                    status="cancelled",
+                    aborted_usage=terminal.aborted_usage,
+                )
+            )
+            await writer.sync()
+            return self._build_result("cancelled")
+
+        err = terminal.error if isinstance(terminal, RunFailed) else ElloError("Native run ended unexpectedly")
+        safe_err_msg = self._run_redactor.redact_text(err.message)
+        writer.append_run_ended(
+            RunEndedData(
+                run_id=self._request.run_id,
+                at=datetime.now(UTC),
+                status="failed",
+                error_code=err.code,
+                error_message=safe_err_msg,
+                aborted_usage=terminal.aborted_usage if isinstance(terminal, RunFailed) else None,
+            )
+        )
+        await writer.sync()
+        self._emit(
+            HarnessEvent(
+                event=SessionEventType.ERROR,
+                session_id=self._request.session_id,
+                harness="native",
+                run_id=self._request.run_id,
+                payload={"code": err.code.value, "message": safe_err_msg},
+            )
+        )
+        return self._build_result("failed", error_code=err.code.value, error_message=safe_err_msg)
+
+    async def _run_agent(self) -> HarnessRunResult:
+        spec, model_overrides = self._build_spec_and_settings()
+        sanitized_env = self._harness.build_env(self._request, active_trace=self._span_bridge.trace_context)
+        env = LocalEnvironment(self._request.boundary.cwd, env=sanitized_env, roots=self._request.boundary.roots)
+        writer: DagSessionWriter | None = None
+        try:
+            writer, history, pruned_before = await self._open_or_create_writer(spec)
+            writer.append_run_started(RunStartedData(run_id=self._request.run_id, at=datetime.now(UTC)))
+            await writer.sync()
+
+            memory_sources = self._harness.build_memory_sources(self._request)
+            skills_tokens, memory_tokens = await self._estimate_aux_tokens(env, memory_sources)
+            tool_gate = build_native_tool_gate(
+                self._request.approval_bridge,
+                request=self._request,
+                emit=self._emit,
+                redactor=self._run_redactor,
+                span_bridge=self._span_bridge,
+            )
+            runtime = AgentRuntime(
+                model_resolver=_FixedResolver(self._resolved_model),
+                client_pool=self._harness.client_pool,
+                tools=self._harness.extra_tools,
+                compaction=self._harness.compaction_policy,
+                tool_gate=tool_gate,
+            )
+            agent = Agent(
+                spec,
+                runtime,
+                config=AgentConfig(
+                    environment=env,
+                    log=writer,
+                    history=history,
+                    pruned_before=pruned_before,
+                    sources=memory_sources,
+                    model_settings=model_overrides or None,
+                    agent_id=self._request.bot_id,
+                    session_id=self._request.session_id,
+                ),
+            )
+            self._agent = agent
+            self._transition("streaming")
+            user_input = merge_inputs_for_agent(self._request)
+            self._span_bridge.start_turn_llm(
+                model=self._effective_model,
+                input_payload=render_run_inputs(self._request.inputs) or None,
+            )
+            terminal: RunCompleted | RunFailed | RunCancelled | None = None
+            async for ev in agent.stream(user_input, run_id=self._request.run_id):
+                self._forwarder.forward(ev, agent, skills_tokens=skills_tokens, memory_tokens=memory_tokens)
+                if isinstance(ev, (RunCompleted, RunFailed, RunCancelled)):
+                    terminal = ev
+            return await self._finalize_terminal_event(
+                terminal, agent, writer, skills_tokens=skills_tokens, memory_tokens=memory_tokens
+            )
+        finally:
+            self._agent = None
+            if writer is not None:
+                await writer.close()
+            await env.aclose()
+
+    async def _run_inside_gate(self) -> HarnessRunResult:
+        async with self._harness.concurrency_gate.acquire():
+            if self._cancelled:
+                self._transition("closing", reason="cancelled")
+                self._span_bridge.finish_run(status="cancelled")
+                return self._build_result("cancelled")
+            self._transition("starting")
+            timeout = self._request.timeout_seconds
+            if timeout is not None and timeout > 0:
+                async with asyncio.timeout(timeout):
+                    result = await self._run_agent()
+            else:
+                result = await self._run_agent()
+            self._span_bridge.finish_run(
+                status=to_bridge_run_status(result.status),
+                output=result.output or None,
+                error_type=result.error_code,
+                error_message=result.error_message,
+            )
+            self._transition("closing", reason=result.status)
+            return result
+
+    async def _drive(self) -> HarnessRunResult:
+        try:
+            if self._cancelled:
+                self._transition("closing", reason="cancelled")
+                self._span_bridge.finish_run(status="cancelled")
+                return self._build_result("cancelled")
+            return await self._run_inside_gate()
+        except TimeoutError:
+            return self._handle_timeout()
+        except asyncio.CancelledError:
+            self._cancelled = True
+            self._transition("closing", reason="cancelled")
+            self._span_bridge.finish_run(status="cancelled")
+            return self._build_result("cancelled")
+        except BaseException as exc:
+            self._span_bridge.finish_run(status="failed", error_type=type(exc).__name__, error_message=str(exc))
+            raise
+        finally:
+            self._span_bridge.finish_run(status="cancelled")
+            if self._state != "closing":
+                self._transition("closing")
+
+    def _handle_timeout(self) -> HarnessRunResult:
+        self._transition("closing", reason="timeout")
+        self._span_bridge.finish_run(status="failed", error_type="RUN_TIMEOUT", error_message="Native run timed out")
+        self._emit(
+            HarnessEvent(
+                event=SessionEventType.ERROR,
+                session_id=self._request.session_id,
+                harness="native",
+                run_id=self._request.run_id,
+                payload={"code": "RUN_TIMEOUT", "message": "Native run timed out"},
+            )
+        )
+        return self._build_result("timeout", error_code="RUN_TIMEOUT", error_message="Native run timed out")
+
+
+async def _sum_memory_source_tokens(memory_sources: Sequence[MessageSource]) -> int:
+    if not memory_sources:
+        return 0
+    probe_req = ContextBuildRequest(0)
+    total = 0
+    for source in memory_sources:
+        for contribution in await source.contribute(probe_req):
+            if isinstance(contribution, str):
+                total += count_text_tokens(contribution)
+            else:
+                total += estimate_tokens((contribution,))
+    return total
+
+
+__all__ = ["NativeRunHandle"]

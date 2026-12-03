@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   BookMarked,
   Bot,
@@ -10,6 +11,7 @@ import { memo } from 'react';
 import './transcript-tokens.css';
 
 import {
+  collectTreeFilePaths,
   openBotRef,
   openChatRef,
   openWorkspaceFileRef,
@@ -22,12 +24,30 @@ import {
 } from './user-message-tokens';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { useWorkbench } from '@/features/connection';
+import { useBots, useProjects, useSessions } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESSES } from '@/lib/api';
+import type { TreeResponse } from '@/lib/api';
+import { harnessText } from '@/lib/delegation';
 import { cn } from '@/utils/cn';
 
 type TokenSegment = Exclude<UserMessageSegment, { type: 'text' }>;
+
+function readCachedFilePaths(
+  queryClient: ReturnType<typeof useQueryClient>,
+): string[] {
+  const entries = queryClient.getQueriesData<TreeResponse>({
+    queryKey: ['worktree'],
+  });
+  const paths = new Set<string>();
+  for (const [, data] of entries) {
+    if (data && Array.isArray(data.entries)) {
+      for (const filePath of collectTreeFilePaths(data.entries)) {
+        paths.add(filePath);
+      }
+    }
+  }
+  return Array.from(paths);
+}
 
 function tokenStyleClass(kind: UserMessageTokenKind): string {
   switch (kind) {
@@ -56,12 +76,15 @@ function BotMentionChip({
   segment: Extract<UserMessageSegment, { type: 'bot_mention' }>;
   displayLabel: string;
 }) {
-  const { t, pick } = useI18n();
-  const { data: workbench } = useWorkbench();
-  const bot = workbench?.bots.find((item) => item.id === segment.bot_id);
+  const { t } = useI18n();
+  const { bots } = useBots({ include_paused: true });
+  const bot = bots.find(
+    (item) => item.id === segment.bot_id || item.handle === segment.bot_id,
+  );
+  const resolvedLabel = bot?.handle ?? displayLabel;
   const title = bot
-    ? `@${bot.id} · ${pick(HARNESSES[bot.engine].label)}`
-    : segment.raw || `@${displayLabel}`;
+    ? `@${bot.handle} · ${harnessText(bot.default_harness_id)}`
+    : segment.raw || `@${resolvedLabel}`;
 
   return (
     <button
@@ -70,12 +93,12 @@ function BotMentionChip({
       data-token-kind="bot_mention"
       data-token-raw={segment.raw}
       title={title}
-      aria-label={t('ref.openBot', { bot: displayLabel })}
+      aria-label={t('ref.openBot', { bot: resolvedLabel })}
       onClick={() => {
         openBotRef(
           segment.bot_id,
-          workbench,
-          t('ref.botNotFound', { bot: displayLabel }),
+          { bots },
+          t('ref.botNotFound', { bot: resolvedLabel }),
         );
       }}
       className={cn(
@@ -88,14 +111,14 @@ function BotMentionChip({
         <BotAvatar
           icon={bot.icon}
           color={bot.color}
-          avatar={bot.avatar}
+          avatar={bot.avatar_ref}
           size="xs"
           className="size-3.5 shrink-0 [&>svg]:size-2.5"
         />
       ) : (
         <Bot aria-hidden className="size-3 shrink-0 text-primary" />
       )}
-      <span className="truncate">{displayLabel}</span>
+      <span className="truncate">{resolvedLabel}</span>
     </button>
   );
 }
@@ -108,7 +131,8 @@ function FileMentionChip({
   displayLabel: string;
 }) {
   const { t } = useI18n();
-  const { data: workbench } = useWorkbench();
+  const queryClient = useQueryClient();
+  const { projects } = useProjects();
   const parsed = parseFilePathWithLines(segment.path);
 
   return (
@@ -124,7 +148,10 @@ function FileMentionChip({
           : t('ref.openFile', { path: segment.path })
       }
       onClick={() => {
-        openWorkspaceFileRef(parsed, workbench);
+        openWorkspaceFileRef(parsed, {
+          filePaths: readCachedFilePaths(queryClient),
+          projects,
+        });
       }}
       className={cn(
         BASE_CHIP_CLASS,
@@ -148,8 +175,8 @@ function ChatMentionChip({
   segment: Extract<UserMessageSegment, { type: 'chat_mention' }>;
   displayLabel: string;
 }) {
-  const { data: workbench } = useWorkbench();
-  const exists = Boolean(workbench?.sessionMeta[segment.session_id]);
+  const { sessions } = useSessions();
+  const exists = sessions.some((item) => item.id === segment.session_id);
 
   if (exists) {
     return (
@@ -160,7 +187,7 @@ function ChatMentionChip({
         data-token-raw={segment.raw}
         title={segment.raw || `#${displayLabel}`}
         onClick={() => {
-          openChatRef(segment.session_id, workbench);
+          openChatRef(segment.session_id, { sessions });
         }}
         className={cn(
           BASE_CHIP_CLASS,

@@ -11,19 +11,25 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  useBots,
+  useConnectors,
+  useShell,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkbenchConnector } from '@/lib/api';
+import type { Connector, UpdateConnectorInput } from '@/lib/api';
+import { describeError, isConflict } from '@/lib/errors';
 
 const CONNECTOR_PRESETS: readonly {
-  id: string;
+  kind: string;
   name: string;
   mark: string;
 }[] = [
-  { id: 'slack', name: 'Slack', mark: 'SL' },
-  { id: 'discord', name: 'Discord', mark: 'DC' },
-  { id: 'telegram', name: 'Telegram', mark: 'TG' },
-  { id: 'webhook', name: 'Webhook', mark: 'WH' },
+  { kind: 'feishu', name: 'Feishu', mark: 'FS' },
+  { kind: 'qq', name: 'QQ', mark: 'QQ' },
+  { kind: 'slack', name: 'Slack', mark: 'SL' },
+  { kind: 'webhook', name: 'Webhook', mark: 'WH' },
 ];
 
 export interface ConnectorsViewProps {
@@ -31,57 +37,130 @@ export interface ConnectorsViewProps {
   defaultExpandFirst?: boolean;
 }
 
-/** 连接器管理页：管理 QQ、飞书及其他渠道的连接配置与 Bot 路由权限。 */
+/** 连接器管理页：管理多渠道热启停、只写密钥边界、白名单成员 CRUD 与 Bot 路由权限。 */
 export function ConnectorsView({
   defaultExpandFirst = false,
 }: ConnectorsViewProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
-  const { data: workbench, isLoading, refresh } = useWorkbench();
+  const { connectors, isLoading, refetch } = useConnectors();
+  const { bots } = useBots();
   const [adding, setAdding] = useState(false);
 
-  const connectors = workbench?.connectors ?? [];
-  const bots = workbench?.bots ?? [];
+  const invalidateConnectors = async () => {
+    if (!shell) return;
+    await shell.queryClient.invalidateQueries({ queryKey: ['connectors'] });
+    await refetch();
+  };
 
   const handleAddConnector = async (preset: {
-    id: string;
+    kind: string;
     name: string;
     mark: string;
   }) => {
     if (!shell || adding) return;
     setAdding(true);
     try {
-      const existing = connectors.some((item) => item.id === preset.id);
-      await shell.api.addConnector({
-        id: existing ? undefined : preset.id,
+      await shell.api.createConnector({
+        kind: preset.kind,
         name: preset.name,
         mark: preset.mark,
+        default_bot_id: bots[0]?.id ?? null,
+        enabled: true,
+        auto_start: false,
       });
-      await refresh();
+      await invalidateConnectors();
       toast.success(t('conn.added'));
-    } catch {
-      toast.error(
-        pick({ zh: '添加连接器失败，请重试', en: 'Failed to add connector' }),
-      );
+    } catch (error) {
+      toast.error(describeError(error).text);
     } finally {
       setAdding(false);
     }
   };
 
   const handleUpdateConnector = async (
-    id: string,
-    patch: Partial<WorkbenchConnector>,
+    connector: Connector,
+    patch: Partial<Omit<UpdateConnectorInput, 'expected_revision'>>,
     toastMessage?: string,
   ) => {
     if (!shell) return;
     try {
-      await shell.api.updateConnector(id, patch);
-      await refresh();
+      await shell.api.updateConnector(connector.id, {
+        clear_secret: false,
+        clear_encrypt_key: false,
+        ...patch,
+        expected_revision: connector.revision,
+      });
+      await invalidateConnectors();
       if (toastMessage) toast.success(toastMessage);
-    } catch {
-      toast.error(
-        pick({ zh: '更新连接器失败', en: 'Failed to update connector' }),
-      );
+    } catch (error) {
+      if (isConflict(error)) {
+        await invalidateConnectors();
+        toast.error(
+          pick({
+            zh: '连接器已被其他端更新，已自动刷新最新状态',
+            en: 'Connector changed concurrently; refreshed latest state',
+          }),
+        );
+      } else {
+        toast.error(describeError(error).text);
+      }
+    }
+  };
+
+  const handleToggleBotAcl = async (
+    connector: Connector,
+    botId: string,
+    currentlyAllowed: boolean,
+  ) => {
+    if (!shell) return;
+    try {
+      if (currentlyAllowed) {
+        await shell.api.revokeConnectorBotAcl(connector.id, botId);
+      } else {
+        await shell.api.grantConnectorBotAcl(connector.id, botId);
+      }
+      await shell.queryClient.invalidateQueries({
+        queryKey: queryKeys.connectorBotAcl(connector.id),
+      });
+      await invalidateConnectors();
+    } catch (error) {
+      toast.error(describeError(error).text);
+    }
+  };
+
+  const handleLifecycle = async (
+    connector: Connector,
+    action: 'start' | 'stop' | 'probe',
+  ) => {
+    if (!shell) return;
+    try {
+      if (action === 'start') {
+        await shell.api.startConnector(connector.id);
+      } else if (action === 'stop') {
+        await shell.api.stopConnector(connector.id);
+      } else {
+        const res = await shell.api.probeConnector(connector.id);
+        if (res.ok) {
+          toast.success(
+            pick({
+              zh: `${connector.name} 连通性自检通过`,
+              en: `${connector.name} probe succeeded`,
+            }),
+          );
+        } else {
+          toast.error(
+            res.error ??
+              pick({
+                zh: `${connector.name} 自检失败`,
+                en: `${connector.name} probe failed`,
+              }),
+          );
+        }
+      }
+      await invalidateConnectors();
+    } catch (error) {
+      toast.error(describeError(error).text);
     }
   };
 
@@ -107,7 +186,7 @@ export function ConnectorsView({
             <DropdownMenuContent align="end" className="min-w-44">
               {CONNECTOR_PRESETS.map((preset) => (
                 <DropdownMenuItem
-                  key={preset.id}
+                  key={preset.kind}
                   onSelect={() => {
                     void handleAddConnector(preset);
                   }}
@@ -143,8 +222,14 @@ export function ConnectorsView({
                 connector={connector}
                 bots={bots}
                 defaultExpanded={defaultExpandFirst && index === 0}
-                onUpdate={(id, patch, toastMessage) => {
-                  void handleUpdateConnector(id, patch, toastMessage);
+                onUpdate={(patch, toastMessage) => {
+                  void handleUpdateConnector(connector, patch, toastMessage);
+                }}
+                onToggleBotAcl={(botId, allowed) => {
+                  void handleToggleBotAcl(connector, botId, allowed);
+                }}
+                onLifecycle={(action) => {
+                  void handleLifecycle(connector, action);
                 }}
               />
             ))}

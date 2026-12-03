@@ -31,7 +31,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useWorkbench } from '@/features/connection';
+import {
+  useBootstrap,
+  useBootstrapWorktrees,
+  useSession,
+  useWorktreeGitDiff,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { shortcutText } from '@/lib/keymap';
 import { usePrefsStore } from '@/store/prefs';
@@ -71,7 +76,16 @@ export function WorkspacePanel({
   renderDiffTab,
 }: WorkspacePanelProps) {
   const { t } = useI18n();
-  const { data: workbench } = useWorkbench();
+  const { data: bootstrap } = useBootstrap();
+  const { data: session } = useSession(sessionId);
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const effectiveWorktreeId =
+    session?.worktree_id ?? bootstrapWorktrees[0]?.id ?? null;
+  const diffQuery = useWorktreeGitDiff(
+    effectiveWorktreeId,
+    { include_hunks: false },
+    Boolean(effectiveWorktreeId),
+  );
 
   const rpTabs = useUiStore((s) => s.rpTabs);
   const activeTab = useUiStore((s) => s.activeTab);
@@ -124,7 +138,7 @@ export function WorkspacePanel({
     }
   }, [effectiveActiveTab, rpTabs.length]);
 
-  const diffsCount = workbench?.diffs.length ?? 0;
+  const diffsCount = diffQuery.data?.total_files ?? 0;
 
   const getTabLabel = (tab: PanelTab): { label: string; mono: boolean } => {
     switch (tab.kind) {
@@ -158,6 +172,7 @@ export function WorkspacePanel({
       return (
         <NewTabLauncher
           botId={botId}
+          worktreeId={effectiveWorktreeId}
           browserUrl={browserUrl}
           onOpenBrowserUrl={handleOpenBrowserUrl}
         />
@@ -167,6 +182,7 @@ export function WorkspacePanel({
       return (
         <NewTabLauncher
           botId={botId}
+          worktreeId={effectiveWorktreeId}
           browserUrl={browserUrl}
           onOpenBrowserUrl={handleOpenBrowserUrl}
         />
@@ -174,16 +190,11 @@ export function WorkspacePanel({
     }
     switch (activeObj.kind) {
       case 'code': {
-        const filePath =
-          activeObj.file ??
-          Object.keys(workbench?.files ?? {})[0] ??
-          'python/ello/agents/__init__.py';
+        const filePath = activeObj.file ?? 'README.md';
         if (renderCodeTab) return renderCodeTab(filePath);
-        const fileObj = workbench?.files[filePath];
         return (
           <div className="h-full overflow-auto p-4 font-mono text-xs text-foreground">
             <div className="mb-2 text-muted-foreground">{filePath}</div>
-            <pre className="whitespace-pre-wrap">{fileObj?.source ?? ''}</pre>
           </div>
         );
       }
@@ -194,12 +205,12 @@ export function WorkspacePanel({
             <div>
               {diffsCount} {t('diff.files')}
             </div>
-            {(workbench?.diffs ?? []).map((item) => (
+            {(diffQuery.data?.files ?? []).map((item) => (
               <div
-                key={item.file}
+                key={item.path}
                 className="flex items-center justify-between rounded-md border border-border bg-card px-3 py-2 font-mono text-xs text-foreground"
               >
-                <span className="truncate">{item.file}</span>
+                <span className="truncate">{item.path}</span>
                 <span className="shrink-0">
                   <span className="text-diff-add-fg">+{item.added}</span>{' '}
                   <span className="text-diff-del-fg">-{item.deleted}</span>
@@ -210,9 +221,13 @@ export function WorkspacePanel({
         );
       }
       case 'terminal':
-        return <TerminalTab sessionId={sessionId} />;
+        return (
+          <TerminalTab sessionId={sessionId} worktreeId={effectiveWorktreeId} />
+        );
       case 'pr':
-        return <PrTab prNumber={activeObj.pr} />;
+        return (
+          <PrTab prNumber={activeObj.pr} worktreeId={effectiveWorktreeId} />
+        );
       case 'browser':
         return (
           <BrowserTab
@@ -222,21 +237,16 @@ export function WorkspacePanel({
           />
         );
       case 'soul': {
-        const targetBotId = activeObj.botId ?? botId;
-        const soulBot =
-          (targetBotId
-            ? workbench?.bots.find((b) => b.id === targetBotId)
-            : null) ??
-          workbench?.bots[0] ??
-          null;
-        if (!soulBot) {
+        const targetBotId =
+          activeObj.botId ?? botId ?? bootstrap?.bots[0]?.id ?? null;
+        if (!targetBotId) {
           return (
             <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
               {t('panel.noResults')}
             </div>
           );
         }
-        return <SoulCard bot={soulBot} standalone />;
+        return <SoulCard botId={targetBotId} standalone />;
       }
       case 'fork':
         return <ForkThreadTab tab={activeObj} fallbackBotId={botId} />;

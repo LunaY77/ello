@@ -1,71 +1,50 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useState } from 'react';
 
 import { SoulCard } from './SoulCard';
 
-import type { WorkbenchBot } from '@/lib/api';
+import { ConnectionProvider } from '@/features/connection';
 import { useUiStore } from '@/store/ui';
-
-const SAMPLE_BOT: WorkbenchBot = {
-  id: 'dev-lead',
-  icon: 'code',
-  color: 'indigo',
-  role: { zh: '代码开发与评审', en: 'Codes and reviews PRs' },
-  status: 'running',
-  enabled: true,
-  engine: 'claude',
-  model: 'Claude Opus 5.5',
-  effort: 'medium',
-  fast: false,
-  perm: 'inherit',
-  computer: 'local',
-  projects: ['ello'],
-  skills: ['review', 'pr-sum'],
-  tools: { web: true, browser: true, term: true },
-  patrol: { on: true, every: '4h' },
-  memTidy: { on: true },
-  mute: false,
-  notify: { ask: true, done: true, fail: true },
-  soul: `# @dev-lead
-
-你是这个仓库的开发负责人。
-
-## 擅长
-- Python 后端与连接器
-- 代码评审：先指出风险，再给修改建议
-
-## 配合方式
-- 改动前先说明计划，超过 3 个文件时先确认
-- 推送、删除文件之前一定先征求同意
-- 回复保持简短，附上关键 \`diff\`
-`,
-  memory: [],
-};
+import { FakeBackend, SEED_BOT_IDS } from '@/testing/fake-backend';
+import { createTestShell } from '@/testing/RenderWithProviders';
 
 function SoulCardStoryHost({
-  bot,
+  empty = false,
   mode = 'read',
   standalone = false,
   popout = false,
 }: {
-  bot: WorkbenchBot;
+  empty?: boolean;
   mode?: 'read' | 'edit';
   standalone?: boolean;
   popout?: boolean;
 }) {
+  const [shell] = useState(() => {
+    const backend = new FakeBackend();
+    if (empty) {
+      backend.souls[SEED_BOT_IDS.devLead] = '';
+    }
+    return createTestShell(backend);
+  });
+
   useLayoutEffect(() => {
     useUiStore.setState({ soulMode: mode });
   }, [mode]);
 
   return (
-    <div className="h-[520px] w-[420px] max-w-full bg-sidebar p-3">
-      <SoulCard
-        bot={bot}
-        standalone={standalone}
-        popout={popout}
-        onPopout={popout ? () => undefined : undefined}
-      />
-    </div>
+    <ConnectionProvider
+      credentials={shell.credentials}
+      shellOptions={shell.shellOptions}
+    >
+      <div className="h-[520px] w-[420px] max-w-full bg-sidebar p-3">
+        <SoulCard
+          botId={SEED_BOT_IDS.devLead}
+          standalone={standalone}
+          popout={popout}
+          onPopout={popout ? () => undefined : undefined}
+        />
+      </div>
+    </ConnectionProvider>
   );
 }
 
@@ -80,7 +59,6 @@ type Story = StoryObj<typeof SoulCardStoryHost>;
 
 export const ReadMode: Story = {
   args: {
-    bot: SAMPLE_BOT,
     mode: 'read',
     popout: true,
   },
@@ -88,7 +66,6 @@ export const ReadMode: Story = {
 
 export const EditMode: Story = {
   args: {
-    bot: SAMPLE_BOT,
     mode: 'edit',
     popout: true,
   },
@@ -96,7 +73,6 @@ export const EditMode: Story = {
 
 export const StandaloneTab: Story = {
   args: {
-    bot: SAMPLE_BOT,
     mode: 'read',
     standalone: true,
   },
@@ -104,7 +80,7 @@ export const StandaloneTab: Story = {
 
 export const EmptySoul: Story = {
   args: {
-    bot: { ...SAMPLE_BOT, soul: '' },
+    empty: true,
     mode: 'read',
   },
 };

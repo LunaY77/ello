@@ -17,7 +17,7 @@ from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ello.core.settings import LangfuseExporter
-from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor, SecretRegistry
+from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor, SecretRegistry
 
 SCORES_API_PATH = "/api/public/scores"
 DEFAULT_SCORES_TIMEOUT_SECONDS = 5.0

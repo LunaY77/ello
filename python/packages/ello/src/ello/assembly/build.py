@@ -1,131 +1,66 @@
-"""装配根：读取用户层配置并构造进程内共享的依赖。"""
+# pyright: strict
+"""进程级装配快捷入口：封装 ``AppRuntime`` 构造与配置/日志初始化。"""
 
-import os
-from collections.abc import Sequence
+from __future__ import annotations
+
+from collections.abc import Mapping
 from pathlib import Path
-
-from loguru import logger
-
-from ello.agents import AgentCatalog
-from ello.core.logging import configure_logging
-from ello.core.settings import ElloConfig
-from ello.services.boundary import CredentialFilter, process_env
-from ello.services.memory import MemoryService
-from ello.tracing import build_tracing
-from ello_agent import (
-    AgentDefinition,
-    AgentRuntime,
-    DirectoryLibrary,
-    MessageSource,
-    TaskRegistry,
-)
-from ello_agent.environment import Environment, LocalEnvironment, link_bundled_tools
-from ello_agent.memory import MemoryIndexSource
-from ello_agent.models import CatalogResolver, ModelResolver
-from ello_agent.session import EnvironmentFactory, JsonlSessionStore, SessionDeps
-from ello_agent.skills import SkillCatalogSource
+from typing import TYPE_CHECKING, Any
 
 from .paths import Paths
 
+if TYPE_CHECKING:
+    from ello.core.runtime import AppRuntime, build_runtime
+    from ello.core.settings import ElloConfig
+    from ello.services.realtime import RealtimeHubConfig
+    from ello_agent.models import ModelResolver
 
-class Assembly:
-    """一次 build 的结果：进程内共享的依赖。只由 build 构造。"""
-
-    def __init__(
-        self,
-        paths: Paths,
-        config: ElloConfig,
-        environment: EnvironmentFactory,
-        credentials: CredentialFilter,
-        resolver: ModelResolver | None = None,
-    ) -> None:
-        self.credentials = credentials
-        self.paths = paths
-        self.config = config
-        self.sessions = JsonlSessionStore(paths.sessions)
-        """会话记录：`<home>/sessions` 下的 JSONL。"""
-        self.library = DirectoryLibrary(paths.home)
-        """用户级指令、skill 与 Agent 定义：`<home>` 下的 `AGENTS.md`、`ELLO.md`、`skills/`、`agents/`。"""
-        resolver = resolver or config.models.resolver(paths.home)
-        if config.models.source == "config" and isinstance(resolver, CatalogResolver):
-            resolver.resolve_sync("primary")
-        self._runtime = AgentRuntime(
-            model_resolver=resolver,
-            task_registry=TaskRegistry(),
-            retry=config.model_retry,
-            compaction=config.context,
-            library=self.library,
-            web_search=config.web_search,
-        )
-        self.tracing = build_tracing(config.tracing, traces_dir=paths.traces)
-        """`[tracing]` 的 Trace 管线；exporter 为 none 时为 None。"""
-        self.memory: MemoryService | None = None
-        """后台记忆抽取；`[memory] enabled = false` 时为 None。抽取 Agent 用用户层配置，不受项目层影响。"""
-        if config.memory.enabled:
-            self.memory = MemoryService(
-                self.library.memory(),
-                policy=config.memory,
-                model=config.memory_model,
-                runtime=self._runtime,
-                sessions=self.sessions,
-                environment=environment,
-            )
-        self.agents = AgentCatalog(paths.home / "agents")
-        self.deps = SessionDeps(
-            store=self.sessions,
-            environment=environment,
-            definitions=self.agents,
-            runtime=self.runtime_for,
-            sources=self._sources,
-        )
-
-    async def close(self) -> None:
-        """导出剩余的 span；进程退出前调用。"""
-        if self.tracing is not None:
-            await self.tracing.aclose()
-
-    # Skill catalog 与记忆索引只在定义选择了对应工具时装配：模型拿不到工具时列表没有用处。
-    def _sources(self, environment: Environment, definition: AgentDefinition) -> Sequence[MessageSource]:
-        tools = definition.tools or ()
-        found: list[MessageSource] = []
-        if "skill" in tools:
-            found.append(SkillCatalogSource(environment, self.library))
-        if self.memory is not None and "memory_read" in tools:
-            found.append(
-                MemoryIndexSource(
-                    self.memory.store, environment, feedback_max_chars=self.config.memory.feedback_max_chars
-                )
-            )
-        return found
-
-    async def runtime_for(self, environment: Environment) -> AgentRuntime:
-        """所有执行目录使用同一份用户配置。"""
-        return self._runtime
+    Assembly = AppRuntime
+    build_control_plane = build_runtime
 
 
-def build(paths: Paths, *, resolver: ModelResolver | None = None) -> Assembly:
-    """进程级装配：启用库日志、读取用户层配置、日志写入 `<home>/logs/ello.log`、构造共享资源。在事件循环外调用。
+def build(
+    paths: Paths,
+    *,
+    config: ElloConfig | None = None,
+    resolver: ModelResolver | None = None,
+    api_token: str | None = None,
+    internal_bridge_host: str | None = "127.0.0.1",
+    internal_bridge_port: int = 0,
+    internal_bridge_uds_path: Path | None = None,
+    realtime_config: RealtimeHubConfig | None = None,
+    shutdown_grace_sec: float | None = None,
+    configure_logs: bool = True,
+    environ: Mapping[str, str] | None = None,
+) -> AppRuntime:
+    """进程级装配：加载配置、启用日志并构造完整 ``AppRuntime`` 组合根。"""
+    from ello.core.runtime import build_runtime
 
-    命令只继承工作区允许的环境变量，PATH 末尾追加只含 bundled rg 的 `run/bin`：系统和项目的可执行文件优先。
+    return build_runtime(
+        paths,
+        config=config,
+        resolver=resolver,
+        api_token=api_token,
+        internal_bridge_host=internal_bridge_host,
+        internal_bridge_port=internal_bridge_port,
+        internal_bridge_uds_path=internal_bridge_uds_path,
+        realtime_config=realtime_config,
+        shutdown_grace_sec=shutdown_grace_sec,
+        configure_logs=configure_logs,
+        environ=environ,
+    )
 
-    Raises:
-        ValueError: 用户配置不合法；消息以 `Invalid <配置文件路径>:` 开头。
-        OSError: 日志目录或 `run/bin` 无法创建。
-    """
-    logger.enable("ello_agent")
-    logger.enable("ello")
-    configure_logging(paths.logs / "ello.log")
-    config = ElloConfig.load(paths.config)
-    if config.logging.level != "INFO":
-        configure_logging(paths.logs / "ello.log", level=config.logging.level)
-    bin_dir = link_bundled_tools(paths.run / "bin")
 
-    credentials = CredentialFilter()
-    process_env(paths.home, config, "workspace", known=credentials)
+def __getattr__(name: str) -> Any:
+    if name in ("AppRuntime", "Assembly"):
+        from ello.core.runtime import AppRuntime
 
-    def environment(cwd: Path) -> LocalEnvironment:
-        env = process_env(paths.home, config, "workspace", known=credentials)
-        env["PATH"] = os.pathsep.join(filter(None, (env.get("PATH"), str(bin_dir))))
-        return LocalEnvironment(cwd, env=env)
+        return AppRuntime
+    if name in ("build_runtime", "build_control_plane"):
+        from ello.core.runtime import build_runtime
 
-    return Assembly(paths, config, environment, credentials, resolver)
+        return build_runtime
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = ["AppRuntime", "Assembly", "build", "build_control_plane", "build_runtime"]

@@ -1,7 +1,6 @@
-import type { HarnessId } from '@/lib/api';
-import type { LocalizedText } from '@/lib/i18n';
+import type { HarnessId, UsageWindow } from '@/lib/api';
 
-export type UsageRange = '24h' | '7d' | '30d' | '90d';
+export type UsageRange = UsageWindow;
 export type UsageViewTab = 'cost' | 'tokens' | 'limits';
 export type UsageBreakdownMode = 'model' | 'day';
 
@@ -61,10 +60,10 @@ export interface UsageModelBreakdown {
 export interface UsageLimitWindow {
   id: string;
   harness: HarnessId;
-  windowLabel: LocalizedText;
+  windowLabel: string;
   usedPercent: number;
-  usedDetail: LocalizedText;
-  resetsIn: LocalizedText;
+  usedDetail: string;
+  resetsIn: string;
 }
 
 export interface UsageReport {

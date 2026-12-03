@@ -10,15 +10,21 @@ from uuid import uuid4
 import pytest
 
 from ello_agent.environment import PROCESS_BUFFER_CHARS, LocalEnvironment, Process
-from ello_agent.environment import _process as process_module
+from ello_agent.environment import _process as process_module  # pyright: ignore[reportPrivateUsage]
 from tests.support import delay_pipe_connection, kill_markers, marker_pids, wait_gone, wait_marker
+
+
+def _read_pids(path: Path) -> list[int]:
+    if not path.exists():
+        return []
+    return [int(line) for line in path.read_text(encoding="utf-8").split()]
 
 
 async def pids(path: Path, count: int) -> list[int]:
     """等待命令把 count 个 pid 写入 path（每行一个）。"""
     for _ in range(200):
-        if path.exists() and len(lines := path.read_text().split()) >= count:
-            return [int(line) for line in lines]
+        if len(lines := await asyncio.to_thread(_read_pids, path)) >= count:
+            return lines
         await asyncio.sleep(0.02)
     raise AssertionError(f"{path} did not get {count} pids")
 
@@ -244,7 +250,7 @@ async def test_cancelled_spawn_kills_the_whole_group(env: LocalEnvironment, monk
 
 
 def test_buffer_since_fast_path_and_tail_slice() -> None:
-    buf = process_module._Buffer(limit=10)
+    buf = process_module._Buffer(limit=10)  # pyright: ignore[reportPrivateUsage]
     buf.append("abc")
     buf.append("def")
     buf.append("ghi")

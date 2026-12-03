@@ -15,7 +15,7 @@ export interface RewindReceipt {
   targetExcerpt: string;
 }
 
-/** 吸附在输入框上方的引用回复锚点（对应 v2 `reply_to_node_id`）。 */
+/** 吸附在输入框上方的引用回复锚点（对应 `reply_to_node_id`）。 */
 export interface ReplyQuote {
   nodeId: string;
   stepKey: string;
@@ -99,7 +99,7 @@ export interface ResumeBannerOverride {
   resolved?: boolean;
 }
 
-interface TranscriptV2State {
+interface TranscriptState {
   noiseLevel: ProcessNoiseLevel;
   rewindReceipts: Record<string, RewindReceipt | undefined>;
   replyQuotes: Record<string, ReplyQuote | undefined>;
@@ -214,7 +214,7 @@ const initialState = {
   dismissedResumeRuns: {} as Record<string, string | undefined>,
 };
 
-export const useTranscriptV2Store = create<TranscriptV2State>((set, get) => ({
+export const useTranscriptStore = create<TranscriptState>((set, get) => ({
   ...initialState,
 
   setNoiseLevel: (noiseLevel) => {
@@ -328,6 +328,6 @@ export const useTranscriptV2Store = create<TranscriptV2State>((set, get) => ({
   },
 }));
 
-export function getTranscriptV2State(): TranscriptV2State {
-  return useTranscriptV2Store.getState();
+export function getTranscriptState(): TranscriptState {
+  return useTranscriptStore.getState();
 }

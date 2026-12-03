@@ -1,20 +1,26 @@
 export {
   ApiClient,
+  createIdempotencyKey,
   DEFAULT_TIMEOUT_MS,
   isAllowedBaseUrl,
   isLoopbackUrl,
   normalizeBaseUrl,
+  normalizeRecordsPage,
   type ApiTarget,
   type Fetch,
-  type StreamHandlers,
+  type GlobalStreamHandlers,
+  type SessionStreamHandlers,
 } from './client';
 export { ApiError, isAbort, NetworkError, RequestTimeoutError } from './errors';
+export {
+  decodeGlobalEvent,
+  decodeSessionStreamEvent,
+  SseParser,
+  type SseFrame,
+} from './sse';
 export * from './types';
-export * from './workbench-types';
 export {
   documentVisibility,
-  EMPTY_INTERVAL,
-  PollTimeoutError,
   realSleep,
   watchChanges,
   type Sleep,

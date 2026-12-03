@@ -30,7 +30,7 @@ def load_agent_definition(path: Path) -> AgentDefinition:
 def _load[SpecT: AgentSpec](path: Path, model_type: type[SpecT]) -> SpecT:
     try:
         loaded = _parse(path, model_type)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         logger.debug("Failed to load {} from {}: {}", model_type.__name__, path, exc)
         raise ValueError(f"{path}: {exc}") from exc
     logger.debug("Loaded {} name={} path={}", model_type.__name__, loaded.name, path)

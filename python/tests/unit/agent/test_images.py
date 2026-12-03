@@ -1,7 +1,7 @@
 """图片输入：校验、模型能力、视图降级、队列输入、token 估算与下游失败。"""
 
 from collections.abc import AsyncIterator, Sequence
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -49,7 +49,10 @@ def user_contents(messages: Sequence[JsonObject | Message]) -> list[Any]:
                 result.append(message.content)
         elif message.get("role") == "user":
             content = message["content"]
-            result.append([coerce_part(p) for p in content] if isinstance(content, list) else content)
+            if isinstance(content, list):
+                result.append([coerce_part(p) for p in cast(list[JsonObject], content)])
+            else:
+                result.append(content)
     return result
 
 

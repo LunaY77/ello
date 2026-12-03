@@ -18,7 +18,7 @@ import { ComposerBotsProvider } from './composer-bots-context';
 import { ComposerTokenView } from './ComposerTokenView';
 import './composer.css';
 
-import type { HarnessId, WorkbenchBot, WorkspaceFile } from '@/lib/api';
+import type { Bot, HarnessId, SlashCommandSpec } from '@/lib/api';
 import {
   COMPOSER_TOKEN_NODE_NAME,
   ComposerTokenNode,
@@ -62,10 +62,11 @@ export interface ComposerEditorProps {
   placeholder: string;
   initialText?: string;
   initialSegments?: readonly ComposerSegment[];
-  bots: readonly WorkbenchBot[];
+  bots: readonly Bot[];
   /** 用于粘贴纯文本自动解析 `@file`、`$` 技能、`/` 命令与 `#chat` 的上下文目录。 */
-  workspaceFiles?: Record<string, WorkspaceFile>;
+  filePaths?: readonly string[];
   skills?: readonly ComposerSkill[];
+  providerCommands?: readonly SlashCommandSpec[];
   chatsByBot?: ReadonlyMap<string, readonly ComposerChatRef[]>;
   engine?: HarnessId;
   onChange: (
@@ -128,8 +129,9 @@ export const ComposerEditor = forwardRef<
     initialText = '',
     initialSegments,
     bots,
-    workspaceFiles,
+    filePaths,
     skills,
+    providerCommands,
     chatsByBot,
     engine = 'claude',
     onChange,
@@ -141,8 +143,9 @@ export const ComposerEditor = forwardRef<
   ref,
 ) {
   const botsRef = useRef(bots);
-  const workspaceFilesRef = useRef(workspaceFiles);
+  const filePathsRef = useRef(filePaths);
   const skillsRef = useRef(skills);
+  const providerCommandsRef = useRef(providerCommands);
   const chatsByBotRef = useRef(chatsByBot);
   const engineRef = useRef(engine);
   const onChangeRef = useRef(onChange);
@@ -154,8 +157,9 @@ export const ComposerEditor = forwardRef<
   const [composing, setComposing] = useState(false);
 
   botsRef.current = bots;
-  workspaceFilesRef.current = workspaceFiles;
+  filePathsRef.current = filePaths;
   skillsRef.current = skills;
+  providerCommandsRef.current = providerCommands;
   chatsByBotRef.current = chatsByBot;
   engineRef.current = engine;
   onChangeRef.current = onChange;
@@ -242,8 +246,9 @@ export const ComposerEditor = forwardRef<
 
         const segments = parsePlainTextToSegments(plain, {
           bots: botsRef.current,
-          files: workspaceFilesRef.current,
+          filePaths: filePathsRef.current,
           skills: skillsRef.current,
+          providerCommands: providerCommandsRef.current,
           chatsByBot: chatsByBotRef.current,
           engine: engineRef.current,
         });

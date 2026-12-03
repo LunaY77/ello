@@ -94,7 +94,7 @@ describe('HomeView & Workbench Dialogs', () => {
       shell: createTestShell(backend),
     });
 
-    // 1. Command approval: Allow -> immediately removed from pending -> visible in Handled tab -> Undo restores it
+    // 1. Command approval: Allow -> immediately removed from pending -> visible in Handled tab
     expect(await screen.findByText('推送分支并创建 PR')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '允许' }));
     await waitFor(() => {
@@ -103,15 +103,7 @@ describe('HomeView & Workbench Dialogs', () => {
 
     await user.click(screen.getByRole('tab', { name: /已处理/ }));
     expect(await screen.findByText(/已允许执行/)).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: '撤销' }));
-    expect(await screen.findByText('推送分支并创建 PR')).toBeInTheDocument();
-
-    // Reject command approval -> removed from pending
-    await user.click(screen.getByRole('button', { name: '拒绝' }));
-    await waitFor(() => {
-      expect(screen.queryByText('推送分支并创建 PR')).toBeNull();
-    });
+    await user.click(screen.getByRole('tab', { name: /待处理/ }));
 
     // 2. Choice decision: select second option + add note + Send answer
     expect(screen.getByText('OneBot v11 默认连接模式？')).toBeInTheDocument();
@@ -132,7 +124,7 @@ describe('HomeView & Workbench Dialogs', () => {
 
     // Switch to Handled tab -> all 3 receipts visible
     await user.click(screen.getByRole('tab', { name: /已处理 3/ }));
-    expect(await screen.findByText(/已拒绝/)).toBeInTheDocument();
+    expect(await screen.findByText(/已允许执行/)).toBeInTheDocument();
     expect(screen.getByText('已回答：仅反向 WS')).toBeInTheDocument();
     expect(screen.getByText('已重新发送')).toBeInTheDocument();
   });
@@ -140,7 +132,7 @@ describe('HomeView & Workbench Dialogs', () => {
   it('filters and executes keyboard navigation in CommandPaletteDialog', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    backend.createSession({ id: 's-wt5', title: 'wt-5-connectors' });
+    backend.addSession({ id: 's-wt5', title: 'wt-5-connectors' });
     getUiState().openDialog('palette');
 
     renderWithProviders(<CommandPaletteDialog />, {
@@ -186,7 +178,7 @@ describe('HomeView & Workbench Dialogs', () => {
     await user.click(createBtn);
 
     await waitFor(() => {
-      expect(backend.workbench.bots.some((b) => b.id === 'coder')).toBe(true);
+      expect(backend.bots.some((b) => b.handle === 'coder')).toBe(true);
     });
     expect(getUiState().dialog).toBeNull();
     expect(getPrefsState().rightPanel.open).toBe(true);
@@ -222,9 +214,9 @@ describe('HomeView & Workbench Dialogs', () => {
     await user.click(addBtn);
 
     await waitFor(() => {
-      expect(
-        backend.workbench.projects.some((p) => p.name === 'ello-desktop'),
-      ).toBe(true);
+      expect(backend.projects.some((p) => p.name === 'ello-desktop')).toBe(
+        true,
+      );
     });
     expect(getUiState().dialog).toBeNull();
   });

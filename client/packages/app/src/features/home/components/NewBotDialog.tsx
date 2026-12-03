@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Check, ChevronDown, Shield } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -39,44 +40,55 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { Textarea } from '@/components/ui/textarea';
-import { useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  useBots,
+  useConnectors,
+  useHarnesses,
+  useProjects,
+  useShell,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   EFFORT_SHORT,
   HARNESS_ORDER,
-  HARNESSES,
   REASONING_EFFORTS,
   type BotColorToken,
   type BotIconName,
+  type BotPermissionMode,
   type HarnessId,
-  type PermissionMode,
   type ReasoningEffort,
 } from '@/lib/api';
+import { buildHarnessCapabilityCatalog } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
+import type { MessageKey } from '@/lib/i18n';
 import { navigateBot } from '@/lib/navigation';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState, useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
-const PERM_LABEL_KEYS: Record<
-  PermissionMode,
-  | 'bot.permInherit'
-  | 'composer.permAsk'
-  | 'composer.permDefault'
-  | 'composer.permTurbo'
-> = {
+const PERM_LABEL_KEYS: Record<BotPermissionMode, MessageKey> = {
   inherit: 'bot.permInherit',
-  ask: 'composer.permAsk',
-  default: 'composer.permDefault',
-  turbo: 'composer.permTurbo',
+  ask: 'composer.permAskLabel',
+  accept_edits: 'composer.permAcceptEditsLabel',
+  smart_auto: 'composer.permSmartAutoLabel',
+  full_access: 'composer.permFullAccessLabel',
 };
 
-const PERM_ORDER: readonly PermissionMode[] = [
+const PERM_ORDER: readonly BotPermissionMode[] = [
   'inherit',
   'ask',
-  'default',
-  'turbo',
+  'accept_edits',
+  'smart_auto',
+  'full_access',
 ];
+
+const HARNESS_DISPLAY_NAMES: Record<HarnessId, string> = {
+  native: 'Ello Native',
+  claude: 'Claude Code',
+  codex: 'Codex',
+  agy: 'Antigravity',
+};
 
 interface DraftBotForm {
   template: BotTemplateKey;
@@ -90,10 +102,10 @@ interface DraftBotForm {
   model: string;
   effort: ReasoningEffort;
   fast: boolean;
-  perm: PermissionMode;
+  perm: BotPermissionMode;
   projects: string[];
-  tools: { web: boolean; browser: boolean; term: boolean };
-  channels: string[];
+  tools: { web: boolean; browser: boolean; terminal: boolean };
+  connectorIds: string[];
 }
 
 const TEMPLATE_AVATARS: Record<BotTemplateKey, string> = {
@@ -104,7 +116,7 @@ const TEMPLATE_AVATARS: Record<BotTemplateKey, string> = {
   qa: 'preset:shiba',
 };
 
-function initialForm(): DraftBotForm {
+function initialForm(defaultModel = ''): DraftBotForm {
   const blank = BOT_TEMPLATES[0];
   return {
     template: 'blank',
@@ -115,25 +127,42 @@ function initialForm(): DraftBotForm {
     role: '',
     soul: '',
     engine: blank?.engine ?? 'native',
-    model: blank?.model ?? 'Ello Lite',
-    effort: blank?.effort ?? 'default',
+    model: defaultModel,
+    effort: blank?.effort ?? 'medium',
     fast: false,
-    perm: 'default',
+    perm: blank?.perm ?? 'accept_edits',
     projects: [],
-    tools: { web: false, browser: false, term: false },
-    channels: [],
+    tools: { web: false, browser: false, terminal: false },
+    connectorIds: [],
   };
 }
 
-/** 新建 Bot 对话框：模板预设、头像与色盘、@handle 校验、引擎/模型、权限、范围与人设说明。 */
+/** 新建 Bot 对话框：模板预设、头像与色盘、@handle 校验、动态 `/v1/harnesses` 引擎/模型、五级权限、范围与人设说明。 */
 export function NewBotDialog() {
   const open = useUiStore((state) => state.dialog === 'new-bot');
   const openDialog = useUiStore((state) => state.openDialog);
   const shell = useShell();
-  const workbench = useWorkbench();
+  const queryClient = useQueryClient();
+  const { bots } = useBots();
+  const { projects } = useProjects();
+  const { connectors } = useConnectors();
+  const { harnesses } = useHarnesses();
   const { t, pick } = useI18n();
 
-  const [form, setForm] = useState<DraftBotForm>(initialForm);
+  const harnessCatalog = useMemo(
+    () => buildHarnessCapabilityCatalog(harnesses),
+    [harnesses],
+  );
+
+  const pickDefaultModel = useCallback(
+    (engineId: HarnessId): string => {
+      const cap = harnessCatalog[engineId];
+      return cap.models[0]?.id ?? '';
+    },
+    [harnessCatalog],
+  );
+
+  const [form, setForm] = useState<DraftBotForm>(() => initialForm());
   const [handleError, setHandleError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const handleInputRef = useRef<HTMLInputElement>(null);
@@ -146,19 +175,9 @@ export function NewBotDialog() {
     };
   }, []);
 
-  const bots = useMemo(
-    () => workbench.data?.bots ?? [],
-    [workbench.data?.bots],
-  );
-  const projects = useMemo(
-    () => workbench.data?.projects ?? [],
-    [workbench.data?.projects],
-  );
-  const connectors = useMemo(
-    () => workbench.data?.connectors ?? [],
-    [workbench.data?.connectors],
-  );
-  const existingBotIds = useMemo(() => bots.map((b) => b.id), [bots]);
+  const existingHandles = useMemo(() => bots.map((b) => b.handle), [bots]);
+
+  const effectiveModel = form.model || pickDefaultModel(form.engine);
 
   const close = useCallback(() => {
     openDialog(null);
@@ -170,32 +189,30 @@ export function NewBotDialog() {
     (key: BotTemplateKey) => {
       const tpl = BOT_TEMPLATES.find((item) => item.key === key);
       if (!tpl) return;
-      const availableProjectIds = new Set(projects.map((p) => p.id));
-      const availableChannelIds = new Set(connectors.map((c) => c.id));
       setForm({
         template: key,
         icon: tpl.icon,
         color: tpl.color,
         avatar: TEMPLATE_AVATARS[key],
-        handle: uniqueTemplateHandle(tpl.id, existingBotIds),
+        handle: uniqueTemplateHandle(tpl.handle, existingHandles),
         role: pick(tpl.role),
         soul: pick(tpl.soul),
         engine: tpl.engine,
-        model: tpl.model,
+        model: pickDefaultModel(tpl.engine),
         effort: tpl.effort,
         fast: tpl.fast,
         perm: tpl.perm,
-        projects: tpl.projects.filter((id) => availableProjectIds.has(id)),
+        projects: [],
         tools: { ...tpl.tools },
-        channels: tpl.channels.filter((id) => availableChannelIds.has(id)),
+        connectorIds: [],
       });
       setHandleError(null);
     },
-    [connectors, existingBotIds, pick, projects],
+    [existingHandles, pick, pickDefaultModel],
   );
 
   const handleSubmit = useCallback(async () => {
-    const check = validateBotHandle(form.handle, existingBotIds);
+    const check = validateBotHandle(form.handle, existingHandles);
     if (check.errorKey) {
       setHandleError(t(check.errorKey));
       handleInputRef.current?.focus();
@@ -205,30 +222,49 @@ export function NewBotDialog() {
     setSubmitting(true);
     try {
       const created = await shell.api.createBot({
-        id: check.handle,
+        handle: check.handle,
+        display_name: check.handle,
+        role: form.role.trim() || check.handle,
         icon: form.icon,
         color: form.color,
-        avatar: form.avatar,
-        role: form.role.trim() || check.handle,
-        engine: form.engine,
-        model: form.model,
-        effort: form.effort,
-        fast: form.fast,
-        perm: form.perm,
-        projects: form.projects,
-        tools: form.tools,
-        channels: form.channels,
-        soul: form.soul.trim()
+        avatar_ref: form.avatar ?? null,
+        default_harness_id: form.engine,
+        default_model: effectiveModel || null,
+        default_effort: form.effort,
+        default_fast: form.fast,
+        default_permission_mode: form.perm,
+        computer_target: 'local',
+        who_can_ask: 'owner_only',
+        allowed_skills: [],
+        enabled: true,
+        muted: false,
+        paused: false,
+        project_ids: form.projects,
+        tools_config: {
+          web: form.tools.web,
+          browser: form.tools.browser,
+          terminal: form.tools.terminal,
+          computer_use: false,
+        },
+        initial_soul: form.soul.trim()
           ? `# @${check.handle}\n\n${form.soul.trim()}\n`
           : `# @${check.handle}\n\n`,
       });
-      await workbench.refresh();
+      if (form.connectorIds.length > 0) {
+        await Promise.allSettled(
+          form.connectorIds.map((cid) =>
+            shell.api.grantConnectorBotAcl(cid, created.id),
+          ),
+        );
+      }
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
       if (!mountedRef.current) return;
       close();
       getPrefsState().setRightPanelOpen(true);
       getUiState().setActiveTab('info');
       navigateBot(created.id);
-      toast(`${t('bot.created')} @${created.id}`);
+      toast(`${t('bot.created')} @${created.handle}`);
     } catch (error: unknown) {
       if (mountedRef.current) {
         toast.error(describeError(error).text);
@@ -238,10 +274,25 @@ export function NewBotDialog() {
         setSubmitting(false);
       }
     }
-  }, [close, existingBotIds, form, shell, submitting, t, workbench]);
+  }, [
+    close,
+    effectiveModel,
+    existingHandles,
+    form,
+    queryClient,
+    shell,
+    submitting,
+    t,
+  ]);
 
-  const activeHarness = HARNESSES[form.engine];
+  const activeHarnessName = HARNESS_DISPLAY_NAMES[form.engine];
   const activePermLabelKey = PERM_LABEL_KEYS[form.perm];
+
+  const orderedHarnessIds = useMemo(() => {
+    const present = new Set(harnesses.map((h) => h.harness_id));
+    if (present.size === 0) return HARNESS_ORDER;
+    return HARNESS_ORDER.filter((id) => present.has(id));
+  }, [harnesses]);
 
   return (
     <Dialog
@@ -399,7 +450,7 @@ export function NewBotDialog() {
             />
           </div>
 
-          {/* Harness + Model + Permission */}
+          {/* Harness + Model + Effort + Permission */}
           <div className="flex flex-col gap-2">
             <span className="text-xs font-semibold text-muted-foreground">
               {t('bot.agentAndModel')}
@@ -416,13 +467,17 @@ export function NewBotDialog() {
                   >
                     <span className="inline-flex items-center gap-1.5 truncate">
                       <HarnessIcon engine={form.engine} />
-                      <span>{pick(activeHarness.label)}</span>
-                      <span aria-hidden className="text-muted-foreground">
-                        ·
-                      </span>
-                      <span className="truncate font-normal text-muted-foreground">
-                        {form.model}
-                      </span>
+                      <span>{activeHarnessName}</span>
+                      {effectiveModel && (
+                        <>
+                          <span aria-hidden className="text-muted-foreground">
+                            ·
+                          </span>
+                          <span className="truncate font-normal text-muted-foreground">
+                            {effectiveModel}
+                          </span>
+                        </>
+                      )}
                     </span>
                     <ChevronDown className="size-3.5 text-muted-foreground" />
                   </Button>
@@ -431,33 +486,53 @@ export function NewBotDialog() {
                   align="start"
                   className="max-h-72 w-64 overflow-y-auto"
                 >
-                  {HARNESS_ORDER.map((engineId, idx) => {
-                    const spec = HARNESSES[engineId];
+                  {orderedHarnessIds.map((engineId, idx) => {
+                    const cap = harnessCatalog[engineId];
+                    const models = cap.models;
                     return (
                       <div key={engineId}>
                         {idx > 0 && <DropdownMenuSeparator />}
                         <DropdownMenuLabel className="flex items-center gap-1.5 text-2xs text-muted-foreground">
                           <HarnessIcon engine={engineId} />
-                          {pick(spec.label)}
+                          {HARNESS_DISPLAY_NAMES[engineId]}
                         </DropdownMenuLabel>
-                        {spec.models.map((modelName) => (
+                        {models.length > 0 ? (
+                          models.map((model) => (
+                            <DropdownMenuItem
+                              key={`${engineId}:${model.id}`}
+                              onSelect={() => {
+                                setForm((prev) => ({
+                                  ...prev,
+                                  engine: engineId,
+                                  model: model.id,
+                                }));
+                              }}
+                            >
+                              <span className="flex-1">{model.name}</span>
+                              {form.engine === engineId &&
+                                effectiveModel === model.id && (
+                                  <Check className="size-3.5 text-primary" />
+                                )}
+                            </DropdownMenuItem>
+                          ))
+                        ) : (
                           <DropdownMenuItem
-                            key={`${engineId}:${modelName}`}
                             onSelect={() => {
                               setForm((prev) => ({
                                 ...prev,
                                 engine: engineId,
-                                model: modelName,
+                                model: '',
                               }));
                             }}
                           >
-                            <span className="flex-1">{modelName}</span>
-                            {form.engine === engineId &&
-                              form.model === modelName && (
-                                <Check className="size-3.5 text-primary" />
-                              )}
+                            <span className="flex-1">
+                              {HARNESS_DISPLAY_NAMES[engineId]}
+                            </span>
+                            {form.engine === engineId && (
+                              <Check className="size-3.5 text-primary" />
+                            )}
                           </DropdownMenuItem>
-                        ))}
+                        )}
                       </div>
                     );
                   })}
@@ -506,7 +581,7 @@ export function NewBotDialog() {
                     <ChevronDown className="size-3.5 text-muted-foreground" />
                   </Button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-48">
+                <DropdownMenuContent align="end" className="w-52">
                   {PERM_ORDER.map((choice) => (
                     <DropdownMenuItem
                       key={choice}
@@ -557,7 +632,7 @@ export function NewBotDialog() {
                 [
                   ['web', 'bot.tWeb'],
                   ['browser', 'bot.tBrowser'],
-                  ['term', 'bot.tTerm'],
+                  ['terminal', 'bot.tTerm'],
                 ] as const
               ).map(([toolKey, labelKey]) => {
                 const on = form.tools[toolKey];
@@ -580,7 +655,7 @@ export function NewBotDialog() {
 
             <ScopeRow label={t('nav.connectors')}>
               {connectors.map((connector) => {
-                const on = form.channels.includes(connector.id);
+                const on = form.connectorIds.includes(connector.id);
                 return (
                   <ToggleChip
                     key={connector.id}
@@ -588,13 +663,15 @@ export function NewBotDialog() {
                     onClick={() => {
                       setForm((prev) => ({
                         ...prev,
-                        channels: on
-                          ? prev.channels.filter((id) => id !== connector.id)
-                          : [...prev.channels, connector.id],
+                        connectorIds: on
+                          ? prev.connectorIds.filter(
+                              (id) => id !== connector.id,
+                            )
+                          : [...prev.connectorIds, connector.id],
                       }));
                     }}
                   >
-                    {pick(connector.name)}
+                    {connector.name}
                   </ToggleChip>
                 );
               })}

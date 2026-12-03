@@ -22,24 +22,41 @@ import { ComposerSuggestPopover } from './ComposerSuggestPopover';
 import { ContextPopover } from './ContextPopover';
 import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
 
-import { queryKeys, useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  useBootstrapWorktrees,
+  useBots,
+  useCodeComments,
+  useHarnesses,
+  usePrimaryWorktreeId,
+  useProjects,
+  useSession,
+  useSessionQueue,
+  useSessions,
+  useShell,
+  useSkills,
+  useWorktreeTree,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type {
+  Bot,
   CodeComment,
+  ContextBreakdown,
   HarnessId,
+  QueueItem,
   ReasoningEffort,
-  WorkbenchBot,
+  TreeNode,
 } from '@/lib/api';
 import {
+  buildHarnessCapabilityCatalog,
   buildTriSuggestItems,
-  DEFAULT_COMPOSER_SKILLS,
-  DEFAULT_HARNESS_CAPABILITIES,
+  composerSegmentsToApiSegments,
   fileBaseName,
   formatCompactTokens,
   normalizePermissionMode,
   resolveModelCapability,
+  skillDescriptorToComposerSkill,
   stripTokenTriggerPrefix,
-  toSessionMetaPermission,
   type ComposerChatRef,
   type ComposerPermissionMode,
   type ComposerSegment,
@@ -47,7 +64,6 @@ import {
   type ComposerSubmitMeta,
   type ComposerSuggestItem,
   type ComposerTriggerMatch,
-  type ExactContextInput,
   type FollowUpDeliveryMode,
   type HarnessCapabilitySchema,
   type QueuedComposerItem,
@@ -69,6 +85,30 @@ import { cn } from '@/utils/cn';
 
 const EMPTY_CHIPS: readonly ComposerChip[] = [];
 
+function flattenTreeFiles(nodes: readonly TreeNode[] | undefined): string[] {
+  if (!nodes || nodes.length === 0) return [];
+  const out: string[] = [];
+  const walk = (list: readonly TreeNode[]) => {
+    for (const node of list) {
+      if (node.kind === 'file') out.push(node.path);
+      if (node.children?.length) walk(node.children);
+    }
+  };
+  walk(nodes);
+  return out;
+}
+
+function mapQueueItemToComposer(item: QueueItem): QueuedComposerItem {
+  return {
+    id: item.id,
+    segments: item.text ? [{ type: 'text', text: item.text }] : [],
+    plainText: item.text,
+    attachments: [],
+    deliveryMode: item.delivery_mode === 'steer' ? 'steer' : 'queue',
+    createdAt: Date.parse(item.created_at) || Date.now(),
+  };
+}
+
 export interface ComposerProps {
   /** 新会话为 null。 */
   sessionId: string | null;
@@ -81,14 +121,14 @@ export interface ComposerProps {
   busy?: boolean;
   /** 分屏副面板中使用：不绑定全局 `#composer` ID，避免重复 ID。 */
   isSplitPane?: boolean;
-  /** 可选自定义 Skills 列表（默认加载内置四源目录）。 */
+  /** 可选自定义 Skills 列表（缺省自动消费 `GET /v1/skills`）。 */
   skills?: readonly ComposerSkill[];
   /** 可选自定义按 Bot 分组的可引用会话列表（用于 `@bot > Chats` 钻取）。 */
   chatsByBotOverride?: ReadonlyMap<string, readonly ComposerChatRef[]>;
-  /** 可选自定义模型能力目录。 */
+  /** 可选自定义模型能力目录（缺省自动消费 `GET /v1/harnesses`）。 */
   harnessCatalog?: Record<HarnessId, HarnessCapabilitySchema>;
-  /** 可选精确整型上下文明细。 */
-  contextBreakdown?: ExactContextInput;
+  /** 可选精确整型上下文明细覆盖（用于 Storybook/测试）。 */
+  contextBreakdown?: ContextBreakdown;
   /** 可选默认运行中追问策略（默认 `steer`）。 */
   defaultFollowUpMode?: FollowUpDeliveryMode;
   /** 仅用于 Storybook/测试预置结构化片段。 */
@@ -110,7 +150,8 @@ export interface ComposerProps {
 }
 
 /**
- * 富文本输入器：极简 Tiptap 内核、内联 `@bot` 保序混排（无顶部悬浮 Bot 栏）、`/` 与 `$` 原子块单键整删、四级权限分段条与运行中 `Stop ↔ Steer/Queue` 平滑变形。
+ * 富文本输入器：极简 Tiptap 内核、内联 `@bot` 保序混排、`/` 与 `$` 原子块单键整删、
+ * 四级权限分段条、精确整型 Context 进度环与运行中 `Stop ↔ Steer/Queue` 平滑变形。
  */
 export function Composer({
   sessionId,
@@ -119,9 +160,9 @@ export function Composer({
   placeholder,
   busy = false,
   isSplitPane = false,
-  skills = DEFAULT_COMPOSER_SKILLS,
+  skills: skillsProp,
   chatsByBotOverride,
-  harnessCatalog = DEFAULT_HARNESS_CAPABILITIES,
+  harnessCatalog: harnessCatalogProp,
   contextBreakdown,
   defaultFollowUpMode = 'steer',
   initialSegments,
@@ -134,8 +175,52 @@ export function Composer({
   const key = draftKey(sessionId);
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { t, pick } = useI18n();
-  const { data: workbench, refresh: refreshWorkbench } = useWorkbench();
+  const { t } = useI18n();
+
+  const { data: session } = useSession(sessionId);
+  const { bots } = useBots();
+  const { projects } = useProjects();
+  const { harnesses } = useHarnesses();
+  const { sessions: allSessions } = useSessions({
+    include_archived: false,
+    limit: 100,
+  });
+  const { comments: sessionComments } = useCodeComments(
+    sessionId ? { session_id: sessionId, status: 'open' } : {},
+    Boolean(sessionId),
+  );
+  const { items: serverQueueItems } = useSessionQueue(sessionId);
+
+  const ctx = useMemo(
+    () =>
+      resolveSessionContext({
+        session,
+        bots,
+        projects,
+        harnesses,
+        sessionId,
+      }),
+    [session, bots, projects, harnesses, sessionId],
+  );
+
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const primaryWorktreeId = usePrimaryWorktreeId(ctx.project?.id ?? null);
+  const effectiveWorktreeId =
+    ctx.worktreeId ?? primaryWorktreeId ?? bootstrapWorktrees[0]?.id ?? null;
+  const treeQuery = useWorktreeTree(
+    effectiveWorktreeId,
+    '',
+    Boolean(effectiveWorktreeId),
+  );
+  const filePaths = useMemo(
+    () => flattenTreeFiles(treeQuery.data?.entries),
+    [treeQuery.data?.entries],
+  );
+
+  const harnessCatalog = useMemo(
+    () => harnessCatalogProp ?? buildHarnessCapabilityCatalog(harnesses),
+    [harnessCatalogProp, harnesses],
+  );
 
   const draft = useUiStore((state) => state.drafts[key] ?? EMPTY_DRAFT);
   const setDraft = useUiStore((state) => state.setDraft);
@@ -154,7 +239,6 @@ export function Composer({
   const removeComposerChip = useUiStore((state) => state.removeComposerChip);
   const clearComposerChips = useUiStore((state) => state.clearComposerChips);
 
-  // 彻底移除悬浮在 Composer 上方的 Bot 栏：仅展示同步代码批注与外部非 Bot 引用。
   const externalNonBotChips = useMemo(
     () =>
       rawChips.filter(
@@ -188,11 +272,24 @@ export function Composer({
   const [compacting, setCompacting] = useState(false);
   const [followUpMode, setFollowUpMode] =
     useState<FollowUpDeliveryMode>(defaultFollowUpMode);
-  const [queue, setQueue] = useState<QueuedComposerItem[]>(() =>
+  const [localQueue, setLocalQueue] = useState<QueuedComposerItem[]>(() =>
     initialQueuedItems ? [...initialQueuedItems] : [],
   );
+
+  const queue = useMemo<QueuedComposerItem[]>(() => {
+    if (shell && sessionId && !initialQueuedItems) {
+      return serverQueueItems
+        .filter(
+          (item) => item.status === 'queued' || item.status === 'steering',
+        )
+        .map(mapQueueItemToComposer);
+    }
+    return localQueue;
+  }, [initialQueuedItems, localQueue, serverQueueItems, sessionId, shell]);
+
   const queueRef = useRef<QueuedComposerItem[]>(queue);
   queueRef.current = queue;
+
   const [localModelOverride, setLocalModelOverride] =
     useState<ModelSelection | null>(null);
   const [effortByModel, setEffortByModel] = useState<
@@ -203,8 +300,33 @@ export function Composer({
   const [trigger, setTrigger] = useState<ComposerTriggerMatch | null>(null);
   const triggerRef = useRef<ComposerTriggerMatch | null>(trigger);
   triggerRef.current = trigger;
-  const [drillBot, setDrillBot] = useState<WorkbenchBot | null>(null);
+  const [drillBot, setDrillBot] = useState<Bot | null>(null);
   const [suggestIndex, setSuggestIndex] = useState(0);
+
+  const activeEngine = localModelOverride?.engine ?? ctx.engine;
+  const activeModel = localModelOverride?.model ?? ctx.model;
+  const activeEffort = localModelOverride?.effort ?? ctx.effort;
+  const activeFast = localModelOverride?.fast ?? ctx.fast;
+  const activeUltracode = localModelOverride?.ultracode ?? false;
+  const activePerm: ComposerPermissionMode =
+    localPermOverride ?? normalizePermissionMode(ctx.perm);
+
+  const { skills: fetchedSkills } = useSkills(
+    {
+      harness_id: activeEngine,
+      bot_id: ctx.bot?.id,
+      project_id: ctx.project?.id,
+    },
+    skillsProp === undefined,
+  );
+  const skills = useMemo<readonly ComposerSkill[]>(
+    () => skillsProp ?? fetchedSkills.map(skillDescriptorToComposerSkill),
+    [fetchedSkills, skillsProp],
+  );
+  const providerCommands = useMemo(() => {
+    const info = harnesses.find((item) => item.harness_id === activeEngine);
+    return info?.provider_commands ?? [];
+  }, [activeEngine, harnesses]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -241,53 +363,26 @@ export function Composer({
     }
   }, [draft.text]);
 
-  const ctx = useMemo(
-    () => resolveSessionContext(workbench, sessionId),
-    [workbench, sessionId],
-  );
-  const sessionComments = useMemo(
-    () =>
-      sessionId && workbench
-        ? workbench.comments.filter((item) => item.sessionId === sessionId)
-        : [],
-    [sessionId, workbench],
-  );
-  const bots = useMemo(() => workbench?.bots ?? [], [workbench?.bots]);
-  const workspaceFiles = useMemo(
-    () => workbench?.files ?? {},
-    [workbench?.files],
-  );
-
   // 为 `@bot > Chats` 钻取构建按 Bot 分组的其他会话列表。
   const chatsByBot = useMemo(() => {
     if (chatsByBotOverride) return chatsByBotOverride;
     const map = new Map<string, ComposerChatRef[]>();
-    const metaMap = workbench?.sessionMeta ?? {};
-    for (const meta of Object.values(metaMap)) {
-      if (meta.sessionId === sessionId || meta.archived) continue;
-      const list = map.get(meta.botId) ?? [];
+    for (const item of allSessions) {
+      if (item.id === sessionId || item.archived_at) continue;
+      const list = map.get(item.bot_id) ?? [];
       list.push({
-        sessionId: meta.sessionId,
-        botId: meta.botId,
-        title: meta.isHome
-          ? t('composer.homeChatTitle', { bot: meta.botId })
-          : meta.branch && meta.branch !== 'master'
-            ? meta.branch
-            : meta.sessionId,
-        branch: meta.branch,
+        sessionId: item.id,
+        botId: item.bot_id,
+        title:
+          item.session_kind === 'home'
+            ? t('composer.homeChatTitle', { bot: item.bot_handle })
+            : item.title || item.branch || item.id,
+        branch: item.branch ?? undefined,
       });
-      map.set(meta.botId, list);
+      map.set(item.bot_id, list);
     }
     return map;
-  }, [chatsByBotOverride, sessionId, t, workbench?.sessionMeta]);
-
-  const activeEngine = localModelOverride?.engine ?? ctx.engine;
-  const activeModel = localModelOverride?.model ?? ctx.model;
-  const activeEffort = localModelOverride?.effort ?? ctx.effort;
-  const activeFast = localModelOverride?.fast ?? ctx.fast;
-  const activeUltracode = localModelOverride?.ultracode ?? false;
-  const activePerm: ComposerPermissionMode =
-    localPermOverride ?? normalizePermissionMode(ctx.perm);
+  }, [allSessions, chatsByBotOverride, sessionId, t]);
 
   const hasContent =
     serialized.hasContent ||
@@ -340,8 +435,9 @@ export function Composer({
             query: trigger.query,
             engine: activeEngine,
             bots,
-            files: workspaceFiles,
+            filePaths,
             skills,
+            providerCommands,
             chatsByBot,
             drillBotId: drillBot?.id ?? null,
           })
@@ -351,9 +447,10 @@ export function Composer({
       bots,
       chatsByBot,
       drillBot?.id,
+      filePaths,
+      providerCommands,
       skills,
       trigger,
-      workspaceFiles,
     ],
   );
   const safeSuggestIndex =
@@ -365,13 +462,15 @@ export function Composer({
     setCompacting(true);
     try {
       const result = await shell.api.compactSession(sessionId);
-      const freed = Math.max(0, result.before - result.after);
+      const freed = Math.max(0, result.saved_tokens);
       const fresh = await shell.api.records(sessionId, { limit: 200 });
       queryClient.setQueryData(queryKeys.transcript(sessionId), fresh);
-      await refreshWorkbench();
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.session(sessionId),
+      });
       toast.success(
         t('ctx.compacted', {
-          amount: formatCompactTokens(Math.round(freed * 1000)),
+          amount: formatCompactTokens(freed),
         }),
       );
     } catch (err: unknown) {
@@ -380,7 +479,7 @@ export function Composer({
       compactingRef.current = false;
       if (mountedRef.current) setCompacting(false);
     }
-  }, [queryClient, refreshWorkbench, running, sessionId, shell, t]);
+  }, [queryClient, running, sessionId, shell, t]);
 
   const runStandaloneWorkbenchCommand = useCallback(
     (command: string): boolean => {
@@ -469,18 +568,36 @@ export function Composer({
           : followUpMode
         : undefined;
 
+      const apiSegments = composerSegmentsToApiSegments(currentDoc.segments);
+
       if (running && effectiveDelivery === 'queue') {
-        const queued: QueuedComposerItem = {
-          id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-          segments: currentDoc.segments,
-          plainText: composed.text,
-          attachments: composed.attachments,
-          deliveryMode: 'queue',
-          createdAt: Date.now(),
-        };
-        const nextQueue = [...queueRef.current, queued];
-        queueRef.current = nextQueue;
-        setQueue(nextQueue);
+        if (shell && sessionId && !initialQueuedItems) {
+          void shell
+            .send(sessionId, composed.text, composed.attachments, {
+              deliveryMode: 'queue',
+              segments: apiSegments,
+            })
+            .then(() =>
+              queryClient.invalidateQueries({
+                queryKey: queryKeys.sessionQueue(sessionId),
+              }),
+            )
+            .catch((err: unknown) => {
+              toast.error(describeError(err).text);
+            });
+        } else {
+          const queued: QueuedComposerItem = {
+            id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            segments: currentDoc.segments,
+            plainText: composed.text,
+            attachments: composed.attachments,
+            deliveryMode: 'queue',
+            createdAt: Date.now(),
+          };
+          const nextQueue = [...queueRef.current, queued];
+          queueRef.current = nextQueue;
+          setLocalQueue(nextQueue);
+        }
         editorRef.current?.clear();
         clearDraft(key);
         clearComposerChips(key, true);
@@ -491,6 +608,7 @@ export function Composer({
 
       onSubmit(composed.text, composed.attachments, {
         segments: currentDoc.segments,
+        apiSegments,
         mentionedBotIds: currentDoc.mentionedBotIds,
         deliveryMode: effectiveDelivery,
         permissionMode: activePerm,
@@ -507,21 +625,39 @@ export function Composer({
       clearComposerChips,
       clearDraft,
       followUpMode,
+      initialQueuedItems,
       key,
       onSubmit,
+      queryClient,
       runStandaloneWorkbenchCommand,
       running,
       serialized,
+      sessionId,
+      shell,
     ],
   );
 
   const promoteQueueHead = useCallback(() => {
     const [head, ...rest] = queueRef.current;
     if (!head) return;
+    if (shell && sessionId && !initialQueuedItems) {
+      void shell.api
+        .promoteQueueItem(sessionId, head.id)
+        .then(() =>
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.sessionQueue(sessionId),
+          }),
+        )
+        .catch((err: unknown) => {
+          toast.error(describeError(err).text);
+        });
+      return;
+    }
     queueRef.current = rest;
-    setQueue(rest);
+    setLocalQueue(rest);
     onSubmit(head.plainText, head.attachments, {
       segments: head.segments,
+      apiSegments: composerSegmentsToApiSegments(head.segments),
       mentionedBotIds: head.segments
         .filter(
           (seg): seg is Extract<ComposerSegment, { type: 'bot_mention' }> =>
@@ -531,28 +667,60 @@ export function Composer({
       deliveryMode: 'steer',
       permissionMode: activePerm,
     });
-  }, [activePerm, onSubmit]);
+  }, [activePerm, initialQueuedItems, onSubmit, queryClient, sessionId, shell]);
 
-  const recallQueuedItem = useCallback((id?: string) => {
-    const list = queueRef.current;
-    if (list.length === 0) return;
-    const targetIndex = id
-      ? list.findIndex((item) => item.id === id)
-      : list.length - 1;
-    if (targetIndex < 0) return;
-    const target = list[targetIndex];
-    if (!target) return;
-    const nextQueue = list.filter((_, idx) => idx !== targetIndex);
-    queueRef.current = nextQueue;
-    setQueue(nextQueue);
-    editorRef.current?.setSegments(target.segments);
-  }, []);
+  const recallQueuedItem = useCallback(
+    (id?: string) => {
+      const list = queueRef.current;
+      if (list.length === 0) return;
+      const targetIndex = id
+        ? list.findIndex((item) => item.id === id)
+        : list.length - 1;
+      if (targetIndex < 0) return;
+      const target = list[targetIndex];
+      if (!target) return;
+      if (shell && sessionId && !initialQueuedItems) {
+        void shell.api
+          .deleteQueueItem(sessionId, target.id)
+          .then(() =>
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.sessionQueue(sessionId),
+            }),
+          )
+          .catch((err: unknown) => {
+            toast.error(describeError(err).text);
+          });
+      } else {
+        const nextQueue = list.filter((_, idx) => idx !== targetIndex);
+        queueRef.current = nextQueue;
+        setLocalQueue(nextQueue);
+      }
+      editorRef.current?.setSegments(target.segments);
+    },
+    [initialQueuedItems, queryClient, sessionId, shell],
+  );
 
-  const removeQueuedItem = useCallback((id: string) => {
-    const nextQueue = queueRef.current.filter((item) => item.id !== id);
-    queueRef.current = nextQueue;
-    setQueue(nextQueue);
-  }, []);
+  const removeQueuedItem = useCallback(
+    (id: string) => {
+      if (shell && sessionId && !initialQueuedItems) {
+        void shell.api
+          .deleteQueueItem(sessionId, id)
+          .then(() =>
+            queryClient.invalidateQueries({
+              queryKey: queryKeys.sessionQueue(sessionId),
+            }),
+          )
+          .catch((err: unknown) => {
+            toast.error(describeError(err).text);
+          });
+        return;
+      }
+      const nextQueue = queueRef.current.filter((item) => item.id !== id);
+      queueRef.current = nextQueue;
+      setLocalQueue(nextQueue);
+    },
+    [initialQueuedItems, queryClient, sessionId, shell],
+  );
 
   const addFiles = useCallback(
     async (files: readonly File[]) => {
@@ -609,13 +777,12 @@ export function Composer({
     });
     setLocalModelOverride(next);
     if (!shell || !sessionId) return;
-    void shell.api
-      .updateSessionMeta(sessionId, {
-        model: next.model,
-        effort: next.effort,
-        fast: next.fast,
+    void shell
+      .patchSession(sessionId, {
+        model_override: next.model,
+        effort_override: next.effort,
+        fast_override: next.fast,
       })
-      .then(() => refreshWorkbench())
       .catch((err: unknown) => {
         toast.error(describeError(err).text);
       });
@@ -625,9 +792,10 @@ export function Composer({
     setLocalPermOverride(next);
     onPermissionChange?.(next);
     if (!shell || !sessionId) return;
-    void shell.api
-      .updateSessionMeta(sessionId, { perm: toSessionMetaPermission(next) })
-      .then(() => refreshWorkbench())
+    void shell
+      .patchSession(sessionId, {
+        permission_mode_override: next,
+      })
       .catch((err: unknown) => {
         toast.error(describeError(err).text);
       });
@@ -638,20 +806,26 @@ export function Composer({
     void shell.api
       .deleteCodeComment(comment.id)
       .then(async () => {
-        await refreshWorkbench();
+        await queryClient.invalidateQueries({ queryKey: ['code-comments'] });
         toast.success(t('cmt.remove'), {
           action: {
             label: t('common.undo'),
             onClick: () => {
               void shell.api
-                .addCodeComment({
-                  sessionId: comment.sessionId,
-                  file: comment.file,
-                  startLine: comment.startLine,
-                  endLine: comment.endLine,
-                  text: pick(comment.text),
+                .createCodeComment({
+                  session_id: comment.session_id,
+                  worktree_id: comment.worktree_id,
+                  file_path: comment.file_path,
+                  start_line: comment.start_line,
+                  end_line: comment.end_line,
+                  side: comment.side,
+                  body: comment.body,
                 })
-                .then(() => refreshWorkbench())
+                .then(() =>
+                  queryClient.invalidateQueries({
+                    queryKey: ['code-comments'],
+                  }),
+                )
                 .catch((err: unknown) => {
                   toast.error(describeError(err).text);
                 });
@@ -664,96 +838,99 @@ export function Composer({
       });
   };
 
-  const handleSelectSuggest = useCallback((item: ComposerSuggestItem) => {
-    const activeTrigger = triggerRef.current;
-    triggerRef.current = null;
-    setTrigger(null);
-    setDrillBot(null);
-    setSuggestIndex(0);
+  const handleSelectSuggest = useCallback(
+    (item: ComposerSuggestItem) => {
+      const activeTrigger = triggerRef.current;
+      triggerRef.current = null;
+      setTrigger(null);
+      setDrillBot(null);
+      setSuggestIndex(0);
 
-    const insertOrReplace = (
-      attrs: Parameters<ComposerEditorHandle['insertToken']>[0],
-    ) => {
-      if (activeTrigger) {
-        editorRef.current?.replaceRangeWithToken(
-          activeTrigger.from,
-          activeTrigger.to,
-          attrs,
-        );
-      } else {
-        editorRef.current?.insertToken(attrs);
+      const insertOrReplace = (
+        attrs: Parameters<ComposerEditorHandle['insertToken']>[0],
+      ) => {
+        if (activeTrigger) {
+          editorRef.current?.replaceRangeWithToken(
+            activeTrigger.from,
+            activeTrigger.to,
+            attrs,
+          );
+        } else {
+          editorRef.current?.insertToken(attrs);
+        }
+      };
+
+      if (item.kind === 'bot') {
+        insertOrReplace({
+          kind: 'bot_mention',
+          id: item.bot.id,
+          label: item.bot.handle,
+          botId: item.bot.id,
+          handle: item.bot.handle,
+        });
+        return;
       }
-    };
 
-    if (item.kind === 'bot') {
+      if (item.kind === 'file') {
+        insertOrReplace({
+          kind: 'file_mention',
+          id: item.path,
+          label: fileBaseName(item.path),
+          path: item.path,
+        });
+        return;
+      }
+
+      if (item.kind === 'chat') {
+        const targetBot = bots.find((b) => b.id === item.chat.botId);
+        const handle = targetBot?.handle ?? item.chat.botId;
+        insertOrReplace({
+          kind: 'bot_mention',
+          id: `${item.chat.botId}:${item.chat.sessionId}`,
+          label: handle,
+          botId: item.chat.botId,
+          handle,
+          sessionId: item.chat.sessionId,
+          title: item.chat.title,
+        });
+        return;
+      }
+
+      if (item.kind === 'skill') {
+        insertOrReplace({
+          kind: 'skill_ref',
+          id: item.skill.id,
+          label: item.skill.name,
+          skillId: item.skill.id,
+          skillName: item.skill.name,
+          skillSource: item.skill.source,
+        });
+        return;
+      }
+
+      if (item.command.source === 'skill_mirror' && item.command.skill) {
+        insertOrReplace({
+          kind: 'skill_ref',
+          id: item.command.skill.id,
+          label: item.command.skill.name,
+          skillId: item.command.skill.id,
+          skillName: item.command.skill.name,
+          skillSource: item.command.skill.source,
+        });
+        return;
+      }
+
       insertOrReplace({
-        kind: 'bot_mention',
-        id: item.bot.id,
-        label: item.bot.id,
-        botId: item.bot.id,
-        handle: item.bot.id,
+        kind: 'slash_command',
+        id: item.command.command,
+        label: stripTokenTriggerPrefix(item.command.command),
+        command: item.command.command,
+        commandSource:
+          item.command.source === 'provider' ? 'provider' : 'builtin',
       });
-      return;
-    }
-
-    if (item.kind === 'file') {
-      insertOrReplace({
-        kind: 'file_mention',
-        id: item.path,
-        label: fileBaseName(item.path),
-        path: item.path,
-      });
-      return;
-    }
-
-    if (item.kind === 'chat') {
-      // 从 `@bot > 会话 ▸` 钻取选中的具体会话生成带可选 `session_id` / `session_title` 的精准 `bot_mention`。
-      insertOrReplace({
-        kind: 'bot_mention',
-        id: `${item.chat.botId}:${item.chat.sessionId}`,
-        label: item.chat.botId,
-        botId: item.chat.botId,
-        handle: item.chat.botId,
-        sessionId: item.chat.sessionId,
-        title: item.chat.title,
-      });
-      return;
-    }
-
-    if (item.kind === 'skill') {
-      insertOrReplace({
-        kind: 'skill_ref',
-        id: item.skill.id,
-        label: item.skill.name,
-        skillId: item.skill.id,
-        skillName: item.skill.name,
-        skillSource: item.skill.source,
-      });
-      return;
-    }
-
-    // `/` 触发的命令与 `/skill:<name>` 镜像均转化为无前导符号的行内原子块，支持单键整删。
-    if (item.command.source === 'skill_mirror' && item.command.skill) {
-      insertOrReplace({
-        kind: 'skill_ref',
-        id: item.command.skill.id,
-        label: item.command.skill.name,
-        skillId: item.command.skill.id,
-        skillName: item.command.skill.name,
-        skillSource: item.command.skill.source,
-      });
-      return;
-    }
-
-    insertOrReplace({
-      kind: 'slash_command',
-      id: item.command.command,
-      label: stripTokenTriggerPrefix(item.command.command),
-      command: item.command.command,
-      commandSource:
-        item.command.source === 'provider' ? 'provider' : 'builtin',
-    });
-  }, []);
+    },
+    [bots],
+  );
 
   const handleAttachCommand = (cmd: SlashCommand) => {
     triggerRef.current = null;
@@ -1007,7 +1184,6 @@ export function Composer({
               {sessionId && sessionComments.length > 0 && (
                 <CommentChipPopover
                   comments={sessionComments}
-                  files={workspaceFiles}
                   onDelete={shell ? handleDeleteComment : undefined}
                 />
               )}
@@ -1045,8 +1221,9 @@ export function Composer({
               initialText={draft.text}
               initialSegments={initialSegments}
               bots={bots}
-              workspaceFiles={workspaceFiles}
+              filePaths={filePaths}
               skills={skills}
+              providerCommands={providerCommands}
               chatsByBot={chatsByBot}
               engine={activeEngine}
               onChange={handleEditorChange}
@@ -1062,7 +1239,7 @@ export function Composer({
           <div className="ello-composer-toolbar">
             <div className="ello-composer-toolbar-row flex items-center gap-1 px-2 pb-2">
               <AttachMenu
-                files={workspaceFiles}
+                filePaths={filePaths}
                 onAddFile={(path) => {
                   editorRef.current?.insertToken({
                     kind: 'file_mention',
@@ -1113,8 +1290,9 @@ export function Composer({
                   <ContextPopover
                     ctxTokens={ctx.ctxTokens}
                     ctxPrevTokens={ctx.ctxPrevTokens}
+                    ctxWindow={ctx.ctxWindow}
                     running={running}
-                    exactBreakdown={contextBreakdown}
+                    breakdown={contextBreakdown ?? ctx.ctxBreakdown}
                     compacting={compacting}
                     onCompact={
                       shell

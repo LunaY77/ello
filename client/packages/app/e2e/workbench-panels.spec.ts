@@ -7,6 +7,19 @@ import {
   type FakeShell,
 } from './fake-shell';
 
+async function resolvePrimaryShortcut(
+  page: Page,
+  key: string,
+): Promise<string> {
+  return page.evaluate((k) => {
+    const navObj = navigator as Navigator & {
+      userAgentData?: { platform?: string };
+    };
+    const mac = /mac/i.test(navObj.userAgentData?.platform ?? navObj.userAgent);
+    return mac ? `Meta+${k}` : `Control+${k}`;
+  }, key);
+}
+
 let shell: FakeShell | null = null;
 
 test.afterEach(async () => {
@@ -37,14 +50,22 @@ test('deduplicated Bots × Projects sidebar, multi-repo worktree, Hand to bot, a
   const projectsSec = nav.getByRole('region', { name: '项目' });
 
   // Hide bot workspaces ON by default: Connectors daemon appears only under @dev-lead
-  await expect(botsSec.getByText('Connectors daemon')).toBeVisible();
-  await expect(projectsSec.getByText('Connectors daemon')).toBeHidden();
-  await expect(projectsSec.getByText('DAG v4 latency eval')).toBeVisible();
+  await expect(
+    botsSec.getByText('Connectors daemon', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    projectsSec.getByText('Connectors daemon', { exact: true }),
+  ).toBeHidden();
+  await expect(
+    projectsSec.getByText('DAG v4 latency eval', { exact: true }),
+  ).toBeVisible();
 
   // Toggle Hide bot workspaces OFF -> Connectors daemon appears in Projects too
   await projectsSec.getByRole('button', { name: '筛选' }).click();
   await page.getByRole('menuitemcheckbox', { name: '隐藏 Bot 工作区' }).click();
-  await expect(projectsSec.getByText('Connectors daemon')).toBeVisible();
+  await expect(
+    projectsSec.getByText('Connectors daemon', { exact: true }),
+  ).toBeVisible();
 
   // Open Live Ports pill popover on DAG v4 latency eval
   await projectsSec
@@ -54,7 +75,9 @@ test('deduplicated Bots × Projects sidebar, multi-repo worktree, Hand to bot, a
   await page.keyboard.press('Escape');
 
   // Hand to bot zero-interrupt modal
-  await projectsSec.getByText('DAG v4 latency eval').click({ button: 'right' });
+  await projectsSec
+    .getByText('DAG v4 latency eval', { exact: true })
+    .click({ button: 'right' });
   await page.getByRole('menuitem', { name: '移交给 Bot…' }).click();
   const handDialog = page.getByRole('dialog');
   await expect(handDialog.getByText(/运行中的 Agent 不会中断/)).toBeVisible();
@@ -130,8 +153,12 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
   await searchInput.fill('PermissionMode');
   await expect(page.getByText(/处匹配/)).toBeVisible();
 
-  // Toggle unified right-panel Terminal tab via dock button (⌘J equivalent) -> split horizontally & run command
-  await nav.getByRole('button', { name: '终端', exact: true }).click();
+  // Verify sidebar bottom dock does not render a Terminal button; toggle unified right-panel Terminal tab via ⌘J / Ctrl+J
+  await expect(
+    nav.getByRole('button', { name: '终端', exact: true }),
+  ).toHaveCount(0);
+  const terminalShortcut = await resolvePrimaryShortcut(page, 'j');
+  await page.keyboard.press(terminalShortcut);
   const rightAside = page.getByRole('complementary', { name: '右侧栏' });
   const terminalSection = rightAside.getByRole('region', { name: '终端' });
   await expect(terminalSection).toBeVisible();
@@ -172,8 +199,8 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
   await guardDialog.getByRole('button', { name: '取消' }).click();
   await expect(guardDialog).toBeHidden();
 
-  // Click Terminal dock button again -> cleanly collapses right panel
-  await nav.getByRole('button', { name: '终端', exact: true }).click();
+  // Press ⌘J / Ctrl+J again -> cleanly collapses right panel
+  await page.keyboard.press(terminalShortcut);
   await expect(terminalSection).toBeHidden();
 
   // Open Usage FinOps dialog (⌘U equivalent) -> T3 Code layout + GitHub Activity heatmap + Tokens + Limits
@@ -194,7 +221,7 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
   ).toBeVisible();
   await usageDialog.getByRole('tab', { name: '限额' }).click();
   await expect(usageDialog.getByText('订阅配额窗口')).toBeVisible();
-  await expect(usageDialog.getByText('5 小时滚动窗口')).toBeVisible();
+  await expect(usageDialog.getByText('Claude 5h Window')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(usageDialog).toBeHidden();
 });

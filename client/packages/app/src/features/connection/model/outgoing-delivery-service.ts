@@ -1,6 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 
-import { messageBody } from './outgoing-body';
+import { messageBody, type OutgoingMessageOptions } from './outgoing-body';
 import { queryKeys } from './query-keys';
 
 import {
@@ -9,8 +9,9 @@ import {
   type ApiClient,
   type RecordsPage,
   type Session,
+  type SessionCreateRequest,
 } from '@/lib/api';
-import { describeCode, describeError } from '@/lib/errors';
+import { describeError } from '@/lib/errors';
 import { getShellState, type Outgoing } from '@/store/shell';
 import type { Attachment } from '@/store/types';
 
@@ -21,10 +22,11 @@ export interface OutgoingDeliveryOptions {
   onUnauthorized: (error: ApiError) => void;
 }
 
-const REJECTED_STATUSES = new Set([400, 403, 413]);
+const REJECTED_STATUSES = new Set([400, 403, 413, 422]);
 
 /**
- * 负责你发送与重发消息、写入待发队列（`outgoing`），并在 202 / 失败时推进状态。
+ * 负责发送与重发消息（`POST /v1/sessions/{sid}/messages` + `Idempotency-Key`），
+ * 维护待发队列（`outgoing`）并在 202 / 失败时推进状态。
  */
 export class OutgoingDeliveryService {
   readonly #opts: OutgoingDeliveryOptions;
@@ -37,36 +39,53 @@ export class OutgoingDeliveryService {
     sessionId: string,
     text: string,
     attachments: readonly Attachment[] = [],
+    options: OutgoingMessageOptions = {},
     existingClientId?: string,
   ): Promise<void> {
     const isAborted = () => this.#opts.signal.aborted;
     if (isAborted()) return;
     const clientId = existingClientId ?? crypto.randomUUID();
-    const store = getShellState();
-    store.putOutgoing(createOutgoing(clientId, sessionId, text, attachments));
+    const isQueuedSend = options.deliveryMode === 'queue';
+    if (!isQueuedSend) {
+      getShellState().putOutgoing(
+        createOutgoing(clientId, sessionId, text, attachments),
+      );
+    }
 
     try {
-      const body = await messageBody(clientId, text, attachments);
+      const body = await messageBody(text, attachments, options);
       const result = await this.#opts.api.sendMessage(
         sessionId,
         body,
         this.#opts.signal,
+        clientId,
       );
       if (isAborted()) return;
-      const page = this.#opts.queryClient.getQueryData<RecordsPage>(
-        queryKeys.transcript(sessionId),
-      );
-      getShellState().outgoingAccepted(
-        clientId,
-        result.event_id,
-        sessionId,
-        page?.records,
-      );
+      if (
+        result.delivery_mode === 'queue' ||
+        Boolean(result.queue_item_id) ||
+        isQueuedSend
+      ) {
+        getShellState().discardOutgoing(clientId);
+      } else {
+        const page = this.#opts.queryClient.getQueryData<RecordsPage>(
+          queryKeys.transcript(sessionId),
+        );
+        getShellState().outgoingAccepted(
+          clientId,
+          result.input_id,
+          sessionId,
+          page?.records,
+        );
+      }
       void this.#opts.queryClient.invalidateQueries({
         queryKey: queryKeys.transcript(sessionId),
       });
       void this.#opts.queryClient.invalidateQueries({
         queryKey: queryKeys.session(sessionId),
+      });
+      void this.#opts.queryClient.invalidateQueries({
+        queryKey: queryKeys.sessionQueue(sessionId),
       });
     } catch (error) {
       this.#handleFailure(clientId, error);
@@ -74,8 +93,10 @@ export class OutgoingDeliveryService {
   }
 
   async sendNew(
+    createInput: SessionCreateRequest,
     text: string,
     attachments: readonly Attachment[] = [],
+    options: OutgoingMessageOptions = {},
     existingClientId?: string,
   ): Promise<{ session: Session | null }> {
     const isAborted = () => this.#opts.signal.aborted;
@@ -85,27 +106,40 @@ export class OutgoingDeliveryService {
     store.putOutgoing(createOutgoing(clientId, null, text, attachments));
 
     try {
-      const body = await messageBody(clientId, text, attachments);
-      const result = await this.#opts.api.newMessage(body, this.#opts.signal);
+      const session = await this.#opts.api.createSession(
+        createInput,
+        this.#opts.signal,
+        `sess_${clientId}`,
+      );
       if (isAborted()) return { session: null };
       this.#opts.queryClient.setQueryData(
-        queryKeys.session(result.session.id),
-        result.session,
+        queryKeys.session(session.id),
+        session,
       );
       void this.#opts.queryClient.invalidateQueries({ queryKey: ['sessions'] });
-      getShellState().outgoingAccepted(
+      const body = await messageBody(text, attachments, options);
+      const result = await this.#opts.api.sendMessage(
+        session.id,
+        body,
+        this.#opts.signal,
         clientId,
-        result.event_id,
-        result.session.id,
       );
-      return { session: result.session };
+      if (isAborted()) return { session };
+      getShellState().outgoingAccepted(clientId, result.input_id, session.id);
+      void this.#opts.queryClient.invalidateQueries({
+        queryKey: queryKeys.transcript(session.id),
+      });
+      return { session };
     } catch (error) {
       this.#handleFailure(clientId, error);
       return { session: null };
     }
   }
 
-  async retry(clientId: string): Promise<{ session: Session | null }> {
+  async retry(
+    clientId: string,
+    defaultBotId?: string,
+  ): Promise<{ session: Session | null }> {
     const item = getShellState().outgoing[clientId];
     if (!item || item.status !== 'failed') return { session: null };
     if (item.sessionId) {
@@ -113,51 +147,38 @@ export class OutgoingDeliveryService {
         item.sessionId,
         item.text,
         item.attachments,
+        {},
         item.clientId,
       );
       return { session: null };
     }
-    return this.sendNew(item.text, item.attachments, item.clientId);
+    if (!defaultBotId) return { session: null };
+    return this.sendNew(
+      { bot_id: defaultBotId, session_kind: 'project', title: '' },
+      item.text,
+      item.attachments,
+      {},
+      item.clientId,
+    );
   }
 
-  async resendDropped(clientId: string): Promise<void> {
+  async resendDropped(clientId: string, defaultBotId?: string): Promise<void> {
     const item = getShellState().outgoing[clientId];
     if (!item || item.status !== 'dropped') return;
     getShellState().discardOutgoing(clientId);
     if (item.sessionId) {
       await this.send(item.sessionId, item.text, item.attachments);
-    } else {
-      await this.sendNew(item.text, item.attachments);
+    } else if (defaultBotId) {
+      await this.sendNew(
+        { bot_id: defaultBotId, session_kind: 'project', title: '' },
+        item.text,
+        item.attachments,
+      );
     }
   }
 
   discard(clientId: string): void {
     getShellState().discardOutgoing(clientId);
-  }
-
-  async reconcileQueued(): Promise<void> {
-    const isAborted = () => this.#opts.signal.aborted;
-    if (isAborted()) return;
-    const queued = Object.values(getShellState().outgoing).filter(
-      (item) => item.status === 'queued' && item.eventId !== null,
-    );
-    for (const item of queued) {
-      if (item.eventId === null || isAborted()) continue;
-      try {
-        const status = await this.#opts.api.event(
-          item.eventId,
-          this.#opts.signal,
-        );
-        if (status.status === 'failed') {
-          getShellState().outgoingDropped(
-            item.clientId,
-            describeCode(status.error ?? 'A0001'),
-          );
-        }
-      } catch (error) {
-        if (isAbort(error) || isAborted()) return;
-      }
-    }
   }
 
   #handleFailure(clientId: string, error: unknown): void {
@@ -184,7 +205,7 @@ function createOutgoing(
     text,
     attachments,
     status: 'sending',
-    eventId: null,
+    inputId: null,
     error: null,
     createdAt: Date.now(),
   };

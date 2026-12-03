@@ -84,7 +84,7 @@ def test_embedding_does_not_import_config_or_assembly(tmp_path: Path) -> None:
         "print(sorted(m for m in ('ello.config', 'ello.assembly') if m in sys.modules))\n"
     )
     env = {"HOME": str(home), "ELLO_HOME": str(home / ".ello"), "PATH": "/usr/bin:/bin"}
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603  # 测试子进程执行受控 Python 脚本
         [sys.executable, "-c", script, str(tmp_path / "embed")],
         cwd=Path(__file__).parents[2],
         env=env,

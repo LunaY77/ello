@@ -12,7 +12,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Protocol, overload
 
-type OutputHandler = Callable[[str], None | Awaitable[None]]
+type OutputHandler = Callable[[str], Awaitable[None] | None]
 
 DEFAULT_MAX_OUTPUT_BYTES = 1_048_576
 PROCESS_BUFFER_CHARS = 1_000_000

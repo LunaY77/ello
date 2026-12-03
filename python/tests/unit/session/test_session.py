@@ -49,7 +49,7 @@ from ello_agent.session import (
     fixed_runtime,
 )
 from ello_agent.session.records import RECORD, MessageRecord
-from tests.support import EchoTool, agent_of, call_of, chats, output, tool_call, tool_results, wait_gone
+from tests.support import EchoTool, agent_of, call_of, chats, output, tool_call, tool_results, wait_gone, wait_pid_file
 from tests.unit.storage.builders import usage
 
 type Chunk = str | JsonObject
@@ -227,7 +227,7 @@ class BlockedThread:
             # 阻塞事件循环等线程交出结果：完成回调还没被处理，取消仍落在等待线程的 await 上。
             self.release.set()
             self.done.wait()
-            time.sleep(0.05)
+            time.sleep(0.05)  # noqa: ASYNC251  # 刻意阻塞事件循环以命中完成回调尚未调度的竞态窗口
         for _ in range(cancels):
             task.cancel()
             await asyncio.sleep(0)
@@ -265,7 +265,7 @@ async def test_create_cancelled_again_after_the_thread_delivered_leaves_no_sessi
     await asyncio.sleep(0)  # 进入 settle，等待线程
     blocked.release.set()
     blocked.done.wait()
-    time.sleep(0.05)  # 线程已交出结果，完成回调还没被处理
+    time.sleep(0.05)  # noqa: ASYNC251  # 刻意阻塞事件循环：线程已交出结果，完成回调还没被处理
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -278,7 +278,7 @@ async def test_create_cancelled_once_deletes_the_header_before_the_cancel_propag
     deps: SessionDeps, tmp_path: Path, workdir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     discarded = threading.Event()
-    original = JsonlSessionStore._discard_created
+    original = JsonlSessionStore._discard_created  # pyright: ignore[reportPrivateUsage]
 
     def slow(store: JsonlSessionStore, writer: Any) -> None:
         time.sleep(0.1)
@@ -360,7 +360,7 @@ asyncio.run(JsonlSessionStore(Path(sys.argv[1])).create(header))
 
 def test_double_ctrl_c_during_create_leaves_no_session(tmp_path: Path) -> None:
     """asyncio.run 中两次 SIGINT：第二次会让 Runner 取消全部任务，store 仍不留下会话。"""
-    process = subprocess.Popen(
+    process = subprocess.Popen(  # noqa: S603  # 测试子进程执行受控 Python 脚本验证双 SIGINT
         [sys.executable, "-c", SLOW_CREATE, str(tmp_path / "sessions")],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -642,7 +642,7 @@ async def test_failed_resume_leaves_records_unchanged_and_releases_the_lock(
     before = path.read_bytes()
     with pytest.raises(FileNotFoundError):
         await Session.resume(deps, session_id, agent="no-such-builtin")
-    workdir.rmdir()
+    await asyncio.to_thread(workdir.rmdir)
     with pytest.raises(FileNotFoundError):
         await Session.resume(deps, session_id)
     assert path.read_bytes() == before
@@ -723,11 +723,8 @@ async def test_close_ends_processes_started_by_background_bash(tmp_path: Path, w
     deps = make_deps(tmp_path, echo_runtime(model), sh=AgentDefinition(name="sh", prompt="test", tools=("bash",)))
     async with await Session.create(deps, cwd=workdir, agent="sh") as session:
         assert (await session.run("go")).output == "started"
-        pid_file = workdir / "child.pid"
-        async with asyncio.timeout(5):
-            while not pid_file.exists() or not pid_file.read_text():
-                await asyncio.sleep(0.02)
-    await wait_gone(int(pid_file.read_text()))
+        pid = await wait_pid_file(workdir / "child.pid")
+    await wait_gone(pid)
     assert kinds(await deps.store.read(session.id))[-1] == "run.ended"
 
 
@@ -854,7 +851,7 @@ async def test_stream_records_failed_on_exception_and_no_orphan_when_start_write
             raise RuntimeError("boom")
             yield  # pragma: no cover
 
-        monkeypatch.setattr(session._agent, "stream", broken_stream)
+        monkeypatch.setattr(session._agent, "stream", broken_stream)  # pyright: ignore[reportPrivateUsage]
         with pytest.raises(RuntimeError, match="boom"):
             await session.run("hi")
     records = await deps.store.read(session.id)
@@ -866,7 +863,7 @@ async def test_stream_records_failed_on_exception_and_no_orphan_when_start_write
         def fail_write(data: object) -> None:
             raise OSError("disk full")
 
-        monkeypatch.setattr(session2._writer, "write", fail_write)
+        monkeypatch.setattr(session2._writer, "write", fail_write)  # pyright: ignore[reportPrivateUsage]
         with pytest.raises(OSError, match="disk full"):
             await session2.run("hi")
     records2 = await deps.store.read(session2.id)

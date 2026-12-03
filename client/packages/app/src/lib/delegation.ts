@@ -1,8 +1,7 @@
 import type { Session } from '@/lib/api';
 
 /**
- * 分派出去的任务（子会话）现在怎样：在跑、等待开始（分派出去了还没有执行，可能在排队）、
- * 或者最近一次执行的结果。
+ * 分派出去的任务（子会话）现在怎样：在跑、排队、等待开始，或最近一次执行的结果。
  */
 export type ChildStatus =
   | 'running'
@@ -34,24 +33,31 @@ export function doneStatus(status: string): ChildStatus {
 }
 
 /**
- * 子会话对象 -> 状态。优先消费服务返回的 `running_run_id` 与 `last_run_status`（排队中被撤销的
- * 子会话直接返回 `last_run_status: 'cancelled'`）；两者皆为空时，若有从父会话回执补上的状态则用之，
- * 否则是“等待开始”。
+ * 子会话对象 -> 状态（基于 `session.active_run`）。
  */
 export function childStatus(
   session: Session,
   receipt: string | null = null,
 ): ChildStatus {
-  if (session.running_run_id !== null) return 'running';
-  const last = session.last_run_status;
-  if (!last || last === 'running')
-    return receipt ? doneStatus(receipt) : 'waiting';
-  return last;
+  const active = session.active_run;
+  if (active) {
+    if (
+      active.status === 'running' ||
+      active.status === 'waiting_for_user' ||
+      active.status === 'waiting_for_peer'
+    ) {
+      return 'running';
+    }
+    if (active.status === 'queued') return 'queued';
+    return active.status;
+  }
+  if (receipt) return doneStatus(receipt);
+  return session.latest_seq > 0 ? 'completed' : 'waiting';
 }
 
-/** 子会话还没有执行记录也还没有终态：可能仍在排队，或在旧数据里排队时被撤销。 */
+/** 子会话还没有执行记录也还没有活跃运行。 */
 export function neverRan(session: Session): boolean {
-  return session.running_run_id === null && session.last_run_status === null;
+  return !session.active_run && session.latest_seq === 0;
 }
 
 /** 回执里的状态（`delegation.done` 的 `status`）-> 一句人话：“coder 已完成”。 */
@@ -72,12 +78,13 @@ export function doneText(agent: string, status: string): string {
 }
 
 const HARNESS_TEXT: Record<string, string> = {
-  native: '原生',
-  'claude-code': 'Claude Code',
-  antigravity: 'Antigravity',
+  native: 'Ello Native',
+  claude: 'Claude Code',
+  codex: 'Codex',
+  agy: 'Antigravity',
 };
 
-/** Harness 的名字：原生、Claude Code、Antigravity；未知的原样显示。 */
+/** Harness 的名字：原生、Claude Code、Codex、Antigravity；未知的原样显示。 */
 export function harnessText(harness: string): string {
   return HARNESS_TEXT[harness] ?? harness;
 }
@@ -87,7 +94,7 @@ const BOUNDARY_TEXT: Record<string, string> = {
   full: '不限目录',
 };
 
-/** 执行边界（Agent 定义的 `boundary`）。 */
+/** 执行边界。 */
 export function boundaryText(boundary: string): string {
   return BOUNDARY_TEXT[boundary] ?? boundary;
 }

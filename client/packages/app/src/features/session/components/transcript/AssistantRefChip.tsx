@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Bot,
   FileCode2,
@@ -10,13 +11,35 @@ import { memo } from 'react';
 
 import './transcript-tokens.css';
 
-import { openBotRef, openWorkspaceFileRef } from './transcript-ref-actions';
+import {
+  collectTreeFilePaths,
+  openBotRef,
+  openWorkspaceFileRef,
+} from './transcript-ref-actions';
 import { fileBaseName } from './user-message-tokens';
 
 import { BotAvatar } from '@/components/bot-avatar';
-import { useWorkbench } from '@/features/connection';
+import { useBots, useProjects } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESSES } from '@/lib/api';
+import type { TreeResponse } from '@/lib/api';
+import { harnessText } from '@/lib/delegation';
+
+function readCachedFilePaths(
+  queryClient: ReturnType<typeof useQueryClient>,
+): string[] {
+  const entries = queryClient.getQueriesData<TreeResponse>({
+    queryKey: ['worktree'],
+  });
+  const paths = new Set<string>();
+  for (const [, data] of entries) {
+    if (data && Array.isArray(data.entries)) {
+      for (const filePath of collectTreeFilePaths(data.entries)) {
+        paths.add(filePath);
+      }
+    }
+  }
+  return Array.from(paths);
+}
 
 function FileTypeIcon({ name, isDir }: { name: string; isDir: boolean }) {
   if (isDir) {
@@ -68,7 +91,7 @@ export interface AssistantFileRefChipProps {
 }
 
 /**
- * Assistant 回复中的行内文件/目录引用芯片（对标 T3 Code 极简无厚框风格）：
+ * Assistant 回复中的行内文件/目录引用芯片：
  * 带语义文件/目录图标、简洁文件名与可选行号徽标，点击立即展开右侧文件浏览器并高亮对应行。
  */
 export const AssistantFileRefChip = memo(function AssistantFileRefChip({
@@ -79,7 +102,8 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
   label,
 }: AssistantFileRefChipProps) {
   const { t } = useI18n();
-  const { data: workbench } = useWorkbench();
+  const queryClient = useQueryClient();
+  const { projects } = useProjects();
 
   const baseName = fileBaseName(path) || path;
   const displayName =
@@ -105,7 +129,13 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
       title={fullPathLabel}
       aria-label={ariaLabel}
       onClick={() => {
-        openWorkspaceFileRef({ path, isDir, startLine, endLine }, workbench);
+        openWorkspaceFileRef(
+          { path, isDir, startLine, endLine },
+          {
+            filePaths: readCachedFilePaths(queryClient),
+            projects,
+          },
+        );
       }}
       className="mx-0.5 inline-flex max-w-[300px] cursor-pointer items-center gap-1 rounded-[5px] px-1 py-px align-[-2px] font-mono text-[0.875em] leading-[1.35] font-medium text-link transition-colors duration-[150ms] hover:bg-accent/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
     >
@@ -131,27 +161,30 @@ export interface AssistantBotRefChipProps {
 export const AssistantBotRefChip = memo(function AssistantBotRefChip({
   handle,
 }: AssistantBotRefChipProps) {
-  const { t, pick } = useI18n();
-  const { data: workbench } = useWorkbench();
+  const { t } = useI18n();
+  const { bots } = useBots({ include_paused: true });
 
   const cleanHandle = handle.replace(/^@+/, '');
-  const bot = workbench?.bots.find((item) => item.id === cleanHandle);
+  const bot = bots.find(
+    (item) => item.handle === cleanHandle || item.id === cleanHandle,
+  );
+  const displayHandle = bot?.handle ?? cleanHandle;
   const title = bot
-    ? `@${bot.id} · ${pick(HARNESSES[bot.engine].label)}`
+    ? `@${bot.handle} · ${harnessText(bot.default_harness_id)}`
     : `@${cleanHandle}`;
 
   return (
     <button
       type="button"
       data-assistant-ref="bot"
-      data-ref-bot={cleanHandle}
+      data-ref-bot={displayHandle}
       title={title}
-      aria-label={t('ref.openBot', { bot: cleanHandle })}
+      aria-label={t('ref.openBot', { bot: displayHandle })}
       onClick={() => {
         openBotRef(
           cleanHandle,
-          workbench,
-          t('ref.botNotFound', { bot: cleanHandle }),
+          { bots },
+          t('ref.botNotFound', { bot: displayHandle }),
         );
       }}
       className="ello-transcript-token--bot mx-0.5 inline-flex h-[21px] max-w-[220px] cursor-pointer items-center gap-1 rounded-md border px-1.5 align-[-3px] font-mono text-xs leading-none font-medium text-foreground transition-colors duration-[150ms] hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-ring"
@@ -160,14 +193,14 @@ export const AssistantBotRefChip = memo(function AssistantBotRefChip({
         <BotAvatar
           icon={bot.icon}
           color={bot.color}
-          avatar={bot.avatar}
+          avatar={bot.avatar_ref}
           size="xs"
           className="size-3.5 shrink-0 [&>svg]:size-2.5"
         />
       ) : (
         <Bot aria-hidden className="size-3 shrink-0 text-primary" />
       )}
-      <span className="truncate">{cleanHandle}</span>
+      <span className="truncate">{displayHandle}</span>
     </button>
   );
 });

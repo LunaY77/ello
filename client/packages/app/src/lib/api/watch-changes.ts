@@ -1,6 +1,6 @@
-import type { ApiClient } from './client';
-import { ApiError } from './errors';
-import type { Change, ChangesResponse } from './types';
+import type { ApiClient, GlobalStreamHandlers } from './client';
+import { ApiError, isAbort } from './errors';
+import type { ChangeEvent, GlobalDeltaEvent } from './types';
 
 import { logger } from '@/lib/logger';
 
@@ -14,52 +14,37 @@ export interface Visibility {
 }
 
 export type WatchState =
-  /** 拿到了响应。`recovered` 表示这是一次失败之后的第一次成功。 */
+  /** 拿到了实时流或兜底响应。`recovered` 表示这是一次失败之后的第一次成功。 */
   | { kind: 'live'; recovered: boolean }
-  /** 请求失败，delay 毫秒后第 attempt 次重试。 */
+  /** 连接失败，delay 毫秒后第 attempt 次重试。 */
   | { kind: 'retrying'; error: unknown; attempt: number; delay: number }
   /** token 被拒（401），循环停止，等用户改连接。 */
   | { kind: 'stopped'; error: ApiError };
 
 export interface WatchOptions {
-  client: Pick<ApiClient, 'changes'>;
-  /** 实体变了：调用方去重新读对应的资源。 */
-  onChanges(changes: Change[]): void;
-  /** cursor 过期（`reset: true`）或服务的 seq 倒退：调用方重新加载全部视图。 */
+  client: Pick<ApiClient, 'streamGlobalEvents' | 'listChanges'>;
+  /** 初始游标（通常来自 `GET /v1/bootstrap` 的 `latest_change_seq`）。 */
+  initialSeq?: number;
+  /** 收到增量变更事件（SSE Delta 或兜底 `/v1/events/changes` 批量转换）。 */
+  onDeltas(deltas: GlobalDeltaEvent[]): void;
+  /** 服务端下发 `resync_required` 或游标倒退：调用方定向重拉最新快照。 */
   onReset(): void;
   onState(state: WatchState): void;
   sleep?: Sleep;
   visibility?: Visibility;
-  /** 长轮询的 wait 秒数，0 到 25。 */
-  wait?: number;
-  /** 窗口在后台时两次请求之间至少隔多久。 */
+  /** 窗口在后台时断流后的重连间隔。 */
   hiddenInterval?: number;
   backoff?: { initial: number; max: number };
 }
 
 export interface Watcher {
   stop(): void;
-  /** 立即结束当前的等待（退避或后台节流），马上发下一次请求。 */
+  /** 立即结束当前退避等待并重连。 */
   poke(): void;
 }
 
-const DEFAULT_WAIT = 25;
-const HIDDEN_INTERVAL = 60_000;
+const HIDDEN_INTERVAL = 30_000;
 const BACKOFF = { initial: 1000, max: 30_000 };
-/**
- * 服务的 seq 还是 0（从没有过变化）时，`after=0` 会被当成首次连接立即返回，挂不住；
- * 这时每隔这么久问一次，直到 seq 大于 0。
- */
-export const EMPTY_INTERVAL = 5000;
-/** 长轮询比 wait 多等这么久仍没有响应，按网络错误处理。 */
-const GRACE = 10_000;
-
-export class PollTimeoutError extends Error {
-  constructor() {
-    super('长轮询超时');
-    this.name = 'PollTimeoutError';
-  }
-}
 
 export const realSleep: Sleep = (ms, signal) =>
   new Promise((resolve) => {
@@ -96,14 +81,39 @@ function safeDispatch(label: string, fn: () => void): void {
   }
 }
 
+function changeEventToDelta(item: ChangeEvent): GlobalDeltaEvent {
+  const op: GlobalDeltaEvent['op'] =
+    item.action === 'created' ||
+    item.action === 'updated' ||
+    item.action === 'deleted'
+      ? item.action
+      : 'updated';
+  const scope: Record<string, string> = {};
+  if (item.scope) {
+    for (const [k, v] of Object.entries(item.scope)) {
+      if (typeof v === 'string') scope[k] = v;
+    }
+  }
+  return {
+    seq: item.seq,
+    event: 'entity.changed',
+    entity: item.entity,
+    entity_id: item.entity_id,
+    op,
+    revision: item.revision ?? null,
+    payload: item.patch ?? {},
+    scope,
+    at: item.created_at,
+  };
+}
+
 /**
- * `GET /v1/changes` 的长轮询循环。第一次用 `after=0` 取当前 seq，之后每次用上次的 seq。
- * 失败时指数退避重试（1s 起，最多 30s）；401 停止；窗口在后台时降低频率，回到前台立即续上。
+ * 通道一实时同步循环：主通道为 `GET /v1/events/stream`（Global Delta SSE + `Last-Event-ID`），
+ * 断流或首次补偿时自动通过 `GET /v1/events/changes` 兜底追平，失败按指数退避重连，401 停止。
  */
 export function watchChanges(options: WatchOptions): Watcher {
   const sleep = options.sleep ?? realSleep;
   const visibility = options.visibility ?? documentVisibility;
-  const wait = options.wait ?? DEFAULT_WAIT;
   const hiddenInterval = options.hiddenInterval ?? HIDDEN_INTERVAL;
   const backoff = options.backoff ?? BACKOFF;
   const life = new AbortController();
@@ -122,99 +132,130 @@ export function watchChanges(options: WatchOptions): Watcher {
     await sleep(ms, AbortSignal.any([signal, life.signal]));
   };
 
-  const request = async (after: number, seconds: number) => {
-    const attempt = new AbortController();
-    const stopTimer = new AbortController();
-    const state = { timedOut: false };
-    void sleep(
-      (seconds * 1000 || 0) + GRACE,
-      AbortSignal.any([stopTimer.signal, life.signal]),
-    ).then(() => {
-      if (stopTimer.signal.aborted || life.signal.aborted) return;
-      state.timedOut = true;
-      attempt.abort();
-    });
-    try {
-      return await options.client.changes(
-        after,
-        seconds,
-        AbortSignal.any([attempt.signal, life.signal]),
-      );
-    } catch (error) {
-      if (state.timedOut) throw new PollTimeoutError();
-      throw error;
-    } finally {
-      stopTimer.abort();
-    }
-  };
-
   const isAborted = () => life.signal.aborted;
 
   void (async () => {
-    let after: number | null = null;
+    let lastSeq = options.initialSeq ?? 0;
     let failures = 0;
-    while (!isAborted()) {
-      let response: ChangesResponse;
+
+    const catchUpViaChanges = async (): Promise<boolean> => {
       try {
-        // 首次连接和失败之后的第一次用 wait=0：服务一恢复就立即知道，不用等满一次长轮询。
-        response = await request(
-          after ?? 0,
-          after === null || failures > 0 ? 0 : wait,
+        const res = await options.client.listChanges(
+          { after: lastSeq, limit: 200 },
+          life.signal,
         );
+        if (isAborted()) return false;
+        const recovered = failures > 0;
+        failures = 0;
+        safeDispatch('onState', () => {
+          options.onState({ kind: 'live', recovered });
+        });
+        if (res.resync_required || res.latest_seq < lastSeq) {
+          lastSeq = res.latest_seq;
+          safeDispatch('onReset', () => {
+            options.onReset();
+          });
+        } else {
+          if (res.items.length > 0) {
+            const deltas = res.items.map(changeEventToDelta);
+            lastSeq = Math.max(lastSeq, res.latest_seq);
+            safeDispatch('onDeltas', () => {
+              options.onDeltas(deltas);
+            });
+          } else {
+            lastSeq = Math.max(lastSeq, res.latest_seq);
+          }
+        }
+        return true;
       } catch (error) {
+        if (isAbort(error) || isAborted()) return false;
+        if (error instanceof ApiError && error.unauthorized) {
+          safeDispatch('onState', () => {
+            options.onState({ kind: 'stopped', error });
+          });
+          life.abort();
+          return false;
+        }
+        return false;
+      }
+    };
+
+    while (!isAborted()) {
+      const streamState = { opened: false };
+      const handlers: GlobalStreamHandlers = {
+        onOpen: () => {
+          streamState.opened = true;
+          const recovered = failures > 0;
+          failures = 0;
+          safeDispatch('onState', () => {
+            options.onState({ kind: 'live', recovered });
+          });
+        },
+        onFrame: (frame) => {
+          if (isAborted()) return;
+          if (frame.kind === 'resync') {
+            lastSeq = frame.data.latest_seq;
+            safeDispatch('onReset', () => {
+              options.onReset();
+            });
+            return;
+          }
+          if (frame.data.seq <= lastSeq) return;
+          lastSeq = frame.data.seq;
+          safeDispatch('onDeltas', () => {
+            options.onDeltas([frame.data]);
+          });
+        },
+      };
+
+      try {
+        await options.client.streamGlobalEvents(
+          lastSeq > 0 ? lastSeq : undefined,
+          handlers,
+          life.signal,
+        );
         if (isAborted()) return;
+        // 服务端优雅断开 SSE（如超时或排水）：先做一次 changes 兜底补偿，再按轻量退避重连
+        if (!streamState.opened) {
+          const ok = await catchUpViaChanges();
+          if (isAborted()) return;
+          if (!ok) failures += 1;
+        }
+      } catch (error) {
+        if (isAbort(error) || isAborted()) return;
         if (error instanceof ApiError && error.unauthorized) {
           safeDispatch('onState', () => {
             options.onState({ kind: 'stopped', error });
           });
           return;
         }
-        failures += 1;
-        const delay = Math.min(
-          backoff.max,
-          backoff.initial * 2 ** (failures - 1),
-        );
-        safeDispatch('onState', () => {
-          options.onState({
-            kind: 'retrying',
-            error,
-            attempt: failures,
-            delay,
+        // SSE 失败时尝试 `/v1/events/changes` 兜底（兼容非流式环境或代理中断）
+        const fallbackOk = await catchUpViaChanges();
+        if (isAborted()) return;
+        if (!fallbackOk) {
+          failures += 1;
+          const delay = Math.min(
+            backoff.max,
+            backoff.initial * 2 ** (failures - 1),
+          );
+          safeDispatch('onState', () => {
+            options.onState({
+              kind: 'retrying',
+              error,
+              attempt: failures,
+              delay,
+            });
           });
-        });
-        await pause(delay);
-        continue;
-      }
-
-      if (isAborted()) return;
-      const previousAfter = after;
-      const recovered = failures > 0;
-      failures = 0;
-      // 先推进游标，再隔离派发回调：下游回调异常绝不触发假断线死循环。
-      after = response.seq;
-
-      safeDispatch('onState', () => {
-        options.onState({ kind: 'live', recovered });
-      });
-
-      if (previousAfter !== null) {
-        if (
-          response.reset ||
-          response.seq < previousAfter ||
-          (previousAfter === 0 && response.seq > 0)
-        ) {
-          safeDispatch('onReset', () => {
-            options.onReset();
-          });
-        } else if (response.changes.length) {
-          safeDispatch('onChanges', () => {
-            options.onChanges(response.changes);
-          });
+          await pause(delay);
+          continue;
         }
       }
 
-      if (visibility.hidden()) await pause(hiddenInterval);
-      else if (after === 0) await pause(EMPTY_INTERVAL);
+      if (isAborted()) return;
+      const pauseMs = visibility.hidden()
+        ? hiddenInterval
+        : Math.min(backoff.max, backoff.initial * 2 ** Math.max(0, failures));
+      await pause(pauseMs);
     }
   })();
 

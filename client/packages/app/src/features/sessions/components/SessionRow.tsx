@@ -8,7 +8,6 @@ import {
   Columns2,
   Copy,
   ExternalLink,
-  GitPullRequest,
   Loader2,
   MoreHorizontal,
   PanelBottom,
@@ -22,7 +21,11 @@ import { memo, useCallback, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { toast } from 'sonner';
 
-import { sessionDisplayTitle } from '../model/workbench-sessions';
+import {
+  isSessionArchived,
+  isSessionUnread,
+  sessionDisplayTitle,
+} from '../model/workbench-sessions';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { InlineEdit } from '@/components/inline-edit';
@@ -51,12 +54,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { routeHref } from '@/config/paths';
 import { useI18n } from '@/hooks/use-i18n';
-import type {
-  Session,
-  SessionWorkbenchMeta,
-  WorkbenchBot,
-  WorkbenchProject,
-} from '@/lib/api';
+import type { Bot, Project, Session, SessionPatchRequest } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { describeError } from '@/lib/errors';
 import { getPrefsState } from '@/store/prefs';
@@ -65,36 +63,31 @@ import { cn } from '@/utils/cn';
 
 const AUTO_COLLAPSE_PANEL_WIDTH = 1600;
 
+export type SessionRowPatch = Omit<SessionPatchRequest, 'expected_revision'>;
+
 export interface SessionRowProps {
   session: Session;
-  meta?: SessionWorkbenchMeta | null;
-  bot?: WorkbenchBot;
-  project?: WorkbenchProject;
+  bot?: Bot;
+  project?: Project;
   /** `bot` 视图在尾部展示项目标签；`project` 视图在头部展示负责 Bot 头像。 */
   context?: 'bot' | 'project';
   current: boolean;
   now?: number;
-  onRename: (id: string, title: string) => Promise<void>;
-  onUpdateMeta: (
-    id: string,
-    patch: Partial<SessionWorkbenchMeta>,
-  ) => Promise<void>;
+  onPatchSession: (session: Session, patch: SessionRowPatch) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
-  onHandToBot?: (session: Session, currentBotId: string | null) => void;
+  onHandToBot?: (session: Session) => void;
   onNavigate?: () => void;
 }
 
-/** 同步会话行：承载 9 项右键菜单与 `···` 菜单，以及 Bot / 项目双视图高亮同步。 */
+/** 统一会话行：直接消费 `Session` 全部字段，经单一 `PATCH /v1/sessions/{sid}` 更新元数据。 */
 export const SessionRow = memo(function SessionRow({
   session,
-  meta,
   bot,
   project,
   context = 'project',
   current,
   now,
-  onRename,
-  onUpdateMeta,
+  onPatchSession,
   onDelete,
   onHandToBot,
   onNavigate,
@@ -104,40 +97,48 @@ export const SessionRow = memo(function SessionRow({
   const linkRef = useRef<HTMLAnchorElement>(null);
 
   const title = sessionDisplayTitle(session, t('nav.newChat'));
-  const pinned = Boolean(meta?.pinned);
-  const unread = Boolean(meta?.unread);
-  const muted = Boolean(meta?.muted);
-  const archived = Boolean(meta?.archived);
-  const running = session.running_run_id !== null;
-  const branch = meta?.branch ?? 'master';
-  const projectPath = project?.path ?? '~/code/ello';
+  const pinned = session.pinned;
+  const unread = isSessionUnread(session);
+  const muted = session.muted;
+  const archived = isSessionArchived(session);
+  const running =
+    session.active_run?.status === 'running' ||
+    session.active_run?.status === 'queued' ||
+    session.active_run?.status === 'waiting_for_user' ||
+    session.active_run?.status === 'waiting_for_peer';
+  const branch = session.branch ?? 'main';
+  const projectPath = project?.root_path ?? '~';
 
-  const handleMetaUpdate = useCallback(
-    async (patch: Partial<SessionWorkbenchMeta>, onSuccess?: () => void) => {
+  const handlePatch = useCallback(
+    async (patch: SessionRowPatch, onSuccess?: () => void) => {
       try {
-        await onUpdateMeta(session.id, patch);
+        await onPatchSession(session, patch);
         onSuccess?.();
       } catch (error: unknown) {
         toast.error(describeError(error).text);
       }
     },
-    [onUpdateMeta, session.id],
+    [onPatchSession, session],
   );
 
   const handleTogglePin = useCallback(() => {
-    void handleMetaUpdate({ pinned: !pinned });
-  }, [handleMetaUpdate, pinned]);
+    void handlePatch({ pinned: !pinned });
+  }, [handlePatch, pinned]);
 
   const handleToggleUnread = useCallback(() => {
-    void handleMetaUpdate({ unread: !unread });
-  }, [handleMetaUpdate, unread]);
+    // 标记已读：mark_read_seq = latest_seq；标记未读：回退 1 位
+    const nextReadSeq = unread
+      ? session.latest_seq
+      : Math.max(0, session.latest_seq - 1);
+    void handlePatch({ mark_read_seq: nextReadSeq });
+  }, [handlePatch, session.latest_seq, unread]);
 
   const handleToggleMute = useCallback(() => {
     const nextMuted = !muted;
-    void handleMetaUpdate({ muted: nextMuted }, () => {
+    void handlePatch({ muted: nextMuted }, () => {
       toast(t(nextMuted ? 'session.mutedOn' : 'session.mutedOff'));
     });
-  }, [handleMetaUpdate, muted, t]);
+  }, [handlePatch, muted, t]);
 
   const handleSplit = useCallback(
     (direction: 'right' | 'down') => {
@@ -163,13 +164,13 @@ export const SessionRow = memo(function SessionRow({
 
   const handleToggleArchive = useCallback(() => {
     const nextArchived = !archived;
-    void handleMetaUpdate({ archived: nextArchived }, () => {
+    void handlePatch({ archived: nextArchived }, () => {
       if (nextArchived) {
         toast(t('session.archived'), {
           action: {
             label: t('common.undo'),
             onClick: () => {
-              void handleMetaUpdate({ archived: false });
+              void handlePatch({ archived: false });
             },
           },
         });
@@ -177,7 +178,7 @@ export const SessionRow = memo(function SessionRow({
         toast(t('session.unarchive'));
       }
     });
-  }, [archived, handleMetaUpdate, t]);
+  }, [archived, handlePatch, t]);
 
   const handleDelete = useCallback(() => {
     void onDelete(session.id)
@@ -207,7 +208,7 @@ export const SessionRow = memo(function SessionRow({
           onDone={(value) => {
             setRenaming(false);
             if (value !== null && value !== title) {
-              void onRename(session.id, value)
+              void onPatchSession(session, { title: value })
                 .then(() => {
                   toast(t('session.renamed'));
                 })
@@ -249,11 +250,11 @@ export const SessionRow = memo(function SessionRow({
             )}
           >
             {context === 'project' && bot && (
-              <span title={`@${bot.id}`} className="inline-flex shrink-0">
+              <span title={`@${bot.handle}`} className="inline-flex shrink-0">
                 <BotAvatar
                   icon={bot.icon}
                   color={bot.color}
-                  avatar={bot.avatar}
+                  avatar={bot.avatar_ref}
                   size="xs"
                 />
               </span>
@@ -285,12 +286,6 @@ export const SessionRow = memo(function SessionRow({
                   aria-label={t('session.markUnread')}
                   className="size-1.5 rounded-full bg-primary"
                 />
-              )}
-              {meta?.pr && (
-                <span className="inline-flex items-center gap-0.5 font-mono text-2xs text-muted-foreground">
-                  <GitPullRequest aria-hidden className="size-3" />
-                  {meta.pr}
-                </span>
               )}
               {running && (
                 <Loader2
@@ -347,7 +342,7 @@ export const SessionRow = memo(function SessionRow({
               {onHandToBot ? (
                 <DropdownMenuItem
                   onSelect={() => {
-                    onHandToBot(session, meta?.botId ?? bot?.id ?? null);
+                    onHandToBot(session);
                   }}
                 >
                   <ArrowRightLeft />
@@ -474,7 +469,7 @@ export const SessionRow = memo(function SessionRow({
         {onHandToBot ? (
           <ContextMenuItem
             onSelect={() => {
-              onHandToBot(session, meta?.botId ?? bot?.id ?? null);
+              onHandToBot(session);
             }}
           >
             <ArrowRightLeft />

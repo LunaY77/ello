@@ -1,18 +1,21 @@
 import {
-  HARNESSES,
+  isHarnessId,
+  isReasoningEffort,
+  type Bot,
+  type ContextBreakdown,
   type HarnessId,
+  type HarnessInfo,
+  type Project,
   type ReasoningEffort,
+  type Session,
   type SessionPermissionMode,
-  type SessionWorkbenchMeta,
-  type WorkbenchBot,
-  type WorkbenchProject,
-  type WorkbenchSnapshot,
 } from '@/lib/api';
 
 export interface ResolvedSessionContext {
-  meta: SessionWorkbenchMeta | null;
-  bot: WorkbenchBot | null;
-  project: WorkbenchProject | null;
+  session: Session | null;
+  bot: Bot | null;
+  project: Project | null;
+  worktreeId: string | null;
   isHome: boolean;
   engine: HarnessId;
   model: string;
@@ -21,57 +24,98 @@ export interface ResolvedSessionContext {
   perm: SessionPermissionMode;
   ctxTokens: number;
   ctxPrevTokens: number;
+  ctxWindow: number;
+  ctxBreakdown: ContextBreakdown | null;
 }
 
 const DEFAULT_ENGINE: HarnessId = 'claude';
-const DEFAULT_CTX_TOKENS = 52.8;
-const DEFAULT_CTX_PREV_TOKENS = 47.5;
+const DEFAULT_CTX_WINDOW = 200_000;
 
-/** 从工作台快照解析会话归属的 Bot、项目、Harness 作用域模型、权限与上下文统计。 */
-export function resolveSessionContext(
-  workbench: WorkbenchSnapshot | null,
-  sessionId: string | null,
-): ResolvedSessionContext {
-  const meta =
-    sessionId && workbench ? (workbench.sessionMeta[sessionId] ?? null) : null;
+export interface ResolveSessionContextInput {
+  session: Session | null | undefined;
+  bots: readonly Bot[];
+  projects: readonly Project[];
+  harnesses: readonly HarnessInfo[];
+  sessionId?: string | null;
+}
+
+/** 从统一 Session + Bot + Project + Harness 能力解析会话上下文与有效模型配置。 */
+export function resolveSessionContext({
+  session,
+  bots,
+  projects,
+  harnesses,
+  sessionId,
+}: ResolveSessionContextInput): ResolvedSessionContext {
+  const effectiveSession = session ?? null;
   const homeBotId = sessionId?.startsWith('home-')
     ? sessionId.slice('home-'.length)
     : null;
-  const botId = meta?.botId ?? homeBotId ?? workbench?.bots[0]?.id ?? null;
+  const botId = effectiveSession?.bot_id ?? homeBotId ?? bots[0]?.id ?? null;
   const bot =
-    (botId ? workbench?.bots.find((item) => item.id === botId) : null) ??
-    workbench?.bots[0] ??
-    null;
-  const project =
-    meta?.projectId && workbench
-      ? (workbench.projects.find((item) => item.id === meta.projectId) ?? null)
-      : null;
-  const isHome = meta?.isHome === true || homeBotId !== null;
-  const engine: HarnessId = bot?.engine ?? DEFAULT_ENGINE;
-  const harnessModels = HARNESSES[engine].models;
-  const modelValid = Boolean(meta?.model && harnessModels.includes(meta.model));
+    (botId ? bots.find((item) => item.id === botId) : null) ?? bots[0] ?? null;
+  const project = effectiveSession?.project_id
+    ? (projects.find((item) => item.id === effectiveSession.project_id) ?? null)
+    : null;
+  const isHome =
+    effectiveSession?.session_kind === 'home' || homeBotId !== null;
+
+  const rawEngine =
+    effectiveSession?.harness_id ?? bot?.default_harness_id ?? DEFAULT_ENGINE;
+  const engine: HarnessId = isHarnessId(rawEngine) ? rawEngine : DEFAULT_ENGINE;
+
+  const harnessInfo = harnesses.find((item) => item.harness_id === engine);
+  const harnessModelIds = harnessInfo?.models.map((m) => m.model_id) ?? [];
+
+  const effModel = effectiveSession?.effective_config.model ?? null;
+  const botModel = bot?.default_model ?? null;
   const model =
-    modelValid && meta?.model
-      ? meta.model
-      : (bot?.model ?? harnessModels[0] ?? '');
-  const effort: ReasoningEffort =
-    modelValid && meta?.effort ? meta.effort : (bot?.effort ?? 'medium');
+    (effModel &&
+    (harnessModelIds.length === 0 || harnessModelIds.includes(effModel))
+      ? effModel
+      : null) ??
+    botModel ??
+    harnessModelIds[0] ??
+    '';
+
+  const rawEffort =
+    effectiveSession?.effective_config.effort ??
+    bot?.default_effort ??
+    'medium';
+  const effort: ReasoningEffort = isReasoningEffort(rawEffort)
+    ? rawEffort
+    : 'medium';
+
   const fast =
-    modelValid && meta?.fast !== undefined ? meta.fast : (bot?.fast ?? false);
+    effectiveSession?.effective_config.fast ?? bot?.default_fast ?? false;
+
   const perm: SessionPermissionMode =
-    meta?.perm ?? (bot && bot.perm !== 'inherit' ? bot.perm : 'default');
+    effectiveSession?.effective_config.permission_mode ??
+    (bot && bot.default_permission_mode !== 'inherit'
+      ? bot.default_permission_mode
+      : 'ask');
+
+  const modelSpec = harnessInfo?.models.find((m) => m.model_id === model);
+  const ctxWindow =
+    effectiveSession?.context.window && effectiveSession.context.window > 0
+      ? effectiveSession.context.window
+      : (modelSpec?.context_window ?? DEFAULT_CTX_WINDOW);
+
   return {
-    meta,
+    session: effectiveSession,
     bot,
     project,
+    worktreeId: effectiveSession?.worktree_id ?? null,
     isHome,
     engine,
     model,
     effort,
     fast,
     perm,
-    ctxTokens: meta?.ctxTokens ?? DEFAULT_CTX_TOKENS,
-    ctxPrevTokens: meta?.ctxPrevTokens ?? DEFAULT_CTX_PREV_TOKENS,
+    ctxTokens: effectiveSession?.context.tokens ?? 0,
+    ctxPrevTokens: effectiveSession?.context.prev_tokens ?? 0,
+    ctxWindow,
+    ctxBreakdown: effectiveSession?.context.breakdown ?? null,
   };
 }
 

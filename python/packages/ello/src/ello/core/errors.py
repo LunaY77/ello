@@ -1,4 +1,5 @@
-"""Ello v2 控制面领域错误码、异常层级与统一错误信封。"""
+# pyright: strict
+"""控制面唯一领域错误码、异常层级与统一错误信封。"""
 
 from __future__ import annotations
 
@@ -12,8 +13,18 @@ from ello_agent.errors import ElloError
 
 @unique
 class DomainErrorCode(StrEnum):
-    """Ello v2 控制面稳定领域错误码。"""
+    """控制面稳定领域错误码。"""
 
+    INVALID_REQUEST = "INVALID_REQUEST"
+    VALIDATION_ERROR = "VALIDATION_ERROR"
+    UNAUTHORIZED = "UNAUTHORIZED"
+    MISSING_AUTH = "MISSING_AUTH"
+    FORBIDDEN = "FORBIDDEN"
+    CONFLICT = "CONFLICT"
+    PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
+    RATE_LIMITED = "RATE_LIMITED"
+    SERVICE_UNAVAILABLE = "SERVICE_UNAVAILABLE"
+    INTERNAL_ERROR = "INTERNAL_ERROR"
     REVISION_CONFLICT = "REVISION_CONFLICT"
     ETAG_CONFLICT = "ETAG_CONFLICT"
     BOT_PROJECT_FORBIDDEN = "BOT_PROJECT_FORBIDDEN"
@@ -29,9 +40,10 @@ class DomainErrorCode(StrEnum):
 
 
 class DomainError(ElloError):
-    """Ello v2 控制面领域异常基类，携带 HTTP 状态码、可重试标记与结构化详情。"""
+    """控制面唯一领域异常基类，携带错误码、HTTP 状态码、可重试标记与结构化详情。"""
 
-    code: DomainErrorCode = DomainErrorCode.RESOURCE_NOT_FOUND  # type: ignore[assignment]
+    code: DomainErrorCode = DomainErrorCode.INTERNAL_ERROR  # type: ignore[assignment]
+    error_code: str = ""
     http_status: int = 400
     retryable: bool = False
     default_message: str = "Domain error"
@@ -40,25 +52,116 @@ class DomainError(ElloError):
         self,
         message: str | None = None,
         *,
+        code: DomainErrorCode | str | None = None,
+        http_status: int | None = None,
         details: dict[str, JsonValue] | None = None,
         retryable: bool | None = None,
     ) -> None:
+        if isinstance(code, DomainErrorCode):
+            self.error_code = code.value
+        elif isinstance(code, str):
+            self.error_code = code
+        if http_status is not None:
+            self.http_status = http_status
         payload: dict[str, JsonValue] = dict(details) if details is not None else {}
         super().__init__(message or self.default_message, data=payload)
         self.details: dict[str, JsonValue] = payload
         if retryable is not None:
             self.retryable = retryable
 
+    @property
+    def public_code(self) -> str:
+        """返回对外序列化使用的稳定字符串错误码。"""
+        if self.error_code:
+            return self.error_code
+        return self.code.value
+
     def to_envelope(self) -> dict[str, Any]:
-        """构造符合 v2 协议约定的统一错误信封。"""
+        """构造统一错误信封结构。"""
         return {
             "error": {
-                "code": self.code.value,
+                "code": self.public_code,
                 "message": self.message,
                 "retryable": self.retryable,
                 "details": dict(self.details),
             }
         }
+
+
+class InvalidRequestError(DomainError):
+    """客户端请求参数或语义非法。"""
+
+    code = DomainErrorCode.INVALID_REQUEST
+    http_status = 400
+    retryable = False
+    default_message = "Invalid request."
+
+
+class UnauthorizedError(DomainError):
+    """缺少有效身份凭据或鉴权失败。"""
+
+    code = DomainErrorCode.UNAUTHORIZED
+    http_status = 401
+    retryable = False
+    default_message = "Unauthorized"
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        missing: bool = False,
+        details: dict[str, JsonValue] | None = None,
+    ) -> None:
+        super().__init__(
+            message or self.default_message,
+            code=DomainErrorCode.MISSING_AUTH if missing else DomainErrorCode.UNAUTHORIZED,
+            details=details,
+        )
+
+
+class ForbiddenError(DomainError):
+    """调用方无权访问目标资源或执行当前操作。"""
+
+    code = DomainErrorCode.FORBIDDEN
+    http_status = 403
+    retryable = False
+    default_message = "Operation is forbidden."
+
+
+class ConflictError(DomainError):
+    """资源状态冲突，无法完成当前变更。"""
+
+    code = DomainErrorCode.CONFLICT
+    http_status = 409
+    retryable = False
+    default_message = "Resource state conflict."
+
+
+class PayloadTooLargeError(DomainError):
+    """请求载荷超过服务端允许的最大字节限制。"""
+
+    code = DomainErrorCode.PAYLOAD_TOO_LARGE
+    http_status = 413
+    retryable = False
+    default_message = "Request too large"
+
+
+class RateLimitedError(DomainError):
+    """请求命中限流策略，建议按 retry_after_ms 退避重试。"""
+
+    code = DomainErrorCode.RATE_LIMITED
+    http_status = 429
+    retryable = True
+    default_message = "Too many requests; retry later."
+
+
+class ServiceUnavailableError(DomainError):
+    """控制面或其依赖组件当前不可用。"""
+
+    code = DomainErrorCode.SERVICE_UNAVAILABLE
+    http_status = 503
+    retryable = True
+    default_message = "Service is temporarily unavailable."
 
 
 class RevisionConflictError(DomainError):
@@ -249,17 +352,24 @@ class InvalidUriError(DomainError):
 
 __all__ = [
     "BotProjectForbiddenError",
+    "ConflictError",
     "DesktopHostUnavailableError",
     "DomainError",
     "DomainErrorCode",
     "EtagConflictError",
+    "ForbiddenError",
     "HardBlockedL3Error",
     "IdempotencyConflictError",
+    "InvalidRequestError",
     "InvalidUriError",
     "ModelUnavailableError",
+    "PayloadTooLargeError",
+    "RateLimitedError",
     "ResourceNotFoundError",
     "RevisionConflictError",
     "RunActiveError",
     "ServerDrainingError",
+    "ServiceUnavailableError",
     "TosViolationError",
+    "UnauthorizedError",
 ]

@@ -11,41 +11,44 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESSES, type WorkbenchBot } from '@/lib/api';
+import type { Bot } from '@/lib/api';
+import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 
 interface Props {
   sessionId: string;
-  bot: WorkbenchBot;
-  bots: readonly WorkbenchBot[];
+  sessionRevision?: number;
+  bot: Bot;
+  bots: readonly Bot[];
   onUpdated: () => Promise<void> | void;
 }
 
-/** 新建空白项目会话的空态与负责 Bot 快捷切换器。 */
+/** 新建空白项目会话的空态与负责 Bot 快捷切换器（走 `POST /v1/sessions/{sid}/handover`）。 */
 export function EmptySessionOwnerPicker({
   sessionId,
+  sessionRevision,
   bot,
   bots,
   onUpdated,
 }: Props) {
   const shell = useShell();
-  const { t, pick } = useI18n();
+  const { t } = useI18n();
   const [updating, setUpdating] = useState(false);
 
-  const enabledBots = bots.filter((item) => item.enabled);
+  const enabledBots = bots.filter((item) => item.enabled && !item.archived_at);
 
-  const handleSelectBot = async (nextBot: WorkbenchBot) => {
+  const handleSelectBot = async (nextBot: Bot) => {
     if (!shell || updating || nextBot.id === bot.id) return;
     setUpdating(true);
     try {
-      await shell.api.updateSessionMeta(sessionId, {
-        botId: nextBot.id,
-        model: nextBot.model,
-        effort: nextBot.effort,
-        fast: nextBot.fast,
+      await shell.api.handoverSession(sessionId, {
+        target_bot_id: nextBot.id,
+        handoff_strategy: 'latest_status',
+        harness_policy: 'switch_on_next_turn',
+        expected_revision: sessionRevision,
       });
       await onUpdated();
-      toast.success(`${t('session.ownerSet')} @${nextBot.id}`);
+      toast.success(`${t('session.ownerSet')} @${nextBot.handle}`);
     } catch (error: unknown) {
       toast.error(describeError(error).text);
     } finally {
@@ -73,18 +76,18 @@ export function EmptySessionOwnerPicker({
             <button
               type="button"
               disabled={updating}
-              aria-label={`${t('session.owner')} @${bot.id}`}
+              aria-label={`${t('session.owner')} @${bot.handle}`}
               className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
             >
               <BotAvatar
                 icon={bot.icon}
                 color={bot.color}
-                avatar={bot.avatar}
+                avatar={bot.avatar_ref}
                 size="xs"
               />
-              <span>@{bot.id}</span>
+              <span>@{bot.handle}</span>
               <span className="text-2xs font-normal text-muted-foreground">
-                {HARNESSES[bot.engine].short}
+                {harnessText(bot.default_harness_id)}
               </span>
               <ChevronDown
                 aria-hidden
@@ -106,19 +109,19 @@ export function EmptySessionOwnerPicker({
                   <BotAvatar
                     icon={candidate.icon}
                     color={candidate.color}
-                    avatar={candidate.avatar}
+                    avatar={candidate.avatar_ref}
                     size="xs"
                   />
                   <div className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate text-xs font-medium">
-                      @{candidate.id}
+                      @{candidate.handle}
                     </span>
                     <span className="truncate text-2xs text-muted-foreground">
-                      {pick(candidate.role)}
+                      {candidate.role}
                     </span>
                   </div>
                   <span className="shrink-0 text-2xs text-muted-foreground">
-                    {HARNESSES[candidate.engine].short}
+                    {harnessText(candidate.default_harness_id)}
                   </span>
                   {selected && (
                     <Check

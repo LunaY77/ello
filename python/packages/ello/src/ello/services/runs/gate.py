@@ -9,7 +9,7 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from loguru import logger
+from ello.core.logging import log
 
 from .policy import HarnessConcurrencyPolicy
 
@@ -165,15 +165,16 @@ class ConcurrencyGate:
                 if self._waiters:
                     self._cond.notify_all()
 
-        logger.debug(
-            "并发槽获取成功 run_id={} bot_id={} harness={} global={}/{} harness_active={}/{}",
-            run_id,
-            bot_id,
-            harness_id,
-            self._active_global,
-            self._policy.max_global_runs,
-            self._active_by_harness.get(harness_id, 0),
-            self._policy.limit_for_harness(harness_id),
+        log.debug(
+            "并发槽获取成功",
+            event_name="run_slot_acquired",
+            run_id=run_id,
+            bot_id=bot_id,
+            harness_id=harness_id,
+            active_global=self._active_global,
+            max_global=self._policy.max_global_runs,
+            active_harness=self._active_by_harness.get(harness_id, 0),
+            max_harness=self._policy.limit_for_harness(harness_id),
         )
         return SlotPermit(run_id=run_id, bot_id=bot_id, harness_id=harness_id, is_background=is_background)
 
@@ -182,13 +183,14 @@ class ConcurrencyGate:
         async with self._cond:
             self._release_locked(permit)
             self._cond.notify_all()
-        logger.debug(
-            "并发槽已释放 run_id={} bot_id={} harness={} global={}/{}",
-            permit.run_id,
-            permit.bot_id,
-            permit.harness_id,
-            self._active_global,
-            self._policy.max_global_runs,
+        log.debug(
+            "并发槽已释放",
+            event_name="run_slot_released",
+            run_id=permit.run_id,
+            bot_id=permit.bot_id,
+            harness_id=permit.harness_id,
+            active_global=self._active_global,
+            max_global=self._policy.max_global_runs,
         )
 
     async def apply_launch_stagger(self, harness_id: str) -> float:
@@ -215,7 +217,12 @@ class ConcurrencyGate:
             self._last_launch_at[harness_id] = self._monotonic()
             self._last_launch_at.move_to_end(harness_id)
             if waited > 0:
-                logger.debug("外部 Harness 启动错峰等待 harness={} waited_ms={:.1f}", harness_id, waited * 1000.0)
+                log.debug(
+                    "外部 Harness 启动错峰等待",
+                    event_name="run_harness_stagger_waited",
+                    harness_id=harness_id,
+                    waited_ms=round(waited * 1000.0, 1),
+                )
             return waited
 
     def _evict_stale_stagger_entries(self) -> None:

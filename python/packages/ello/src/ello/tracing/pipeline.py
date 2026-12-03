@@ -16,8 +16,8 @@ from opentelemetry.trace import get_current_span
 
 from ello import __version__
 from ello.core.settings import ContentPolicy
-from ello.realtime.redaction import SecretRedactor
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.redaction import SecretRedactor
+from ello.services.realtime.session_bus import HarnessId
 from ello_agent import AgentDefinition
 
 from .attributes import ATTR_LANGFUSE_SESSION_ID, ATTR_SESSION_ID

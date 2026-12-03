@@ -15,7 +15,8 @@ import {
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Textarea } from '@/components/ui/textarea';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESSES, type WorkbenchBot } from '@/lib/api';
+import type { Bot } from '@/lib/api';
+import { harnessText } from '@/lib/delegation';
 import { cn } from '@/utils/cn';
 
 export interface HandoffDialogProps {
@@ -23,7 +24,7 @@ export interface HandoffDialogProps {
   onOpenChange: (open: boolean) => void;
   sourceLabel: string;
   currentBotId: string | null;
-  bots: readonly WorkbenchBot[];
+  bots: readonly Bot[];
   submitting?: boolean;
   error?: string | null;
   onConfirm: (payload: {
@@ -62,7 +63,7 @@ const STRATEGIES: readonly {
 ];
 
 /**
- * 跨 Harness `Hand off to agent` 弹窗（FE-P1-6 / D3）：
+ * 跨 Harness `Hand off to agent` 弹窗：
  * 原会话保持不变，选择目标 Bot/Harness 与 3 档交接策略，开启关联新会话。
  */
 export function HandoffDialog({
@@ -75,7 +76,7 @@ export function HandoffDialog({
   error = null,
   onConfirm,
 }: HandoffDialogProps) {
-  const { t, pick } = useI18n();
+  const { t } = useI18n();
   const noteId = useId();
   const strategyPrefix = useId();
   const defaultBot =
@@ -126,7 +127,6 @@ export function HandoffDialog({
           >
             {bots.map((bot) => {
               const selected = bot.id === resolvedTargetBotId;
-              const harnessSpec = HARNESSES[bot.engine];
               return (
                 <button
                   key={bot.id}
@@ -147,15 +147,16 @@ export function HandoffDialog({
                   <BotAvatar
                     icon={bot.icon}
                     color={bot.color}
-                    avatar={bot.avatar}
+                    avatar={bot.avatar_ref}
                     size="sm"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-medium text-foreground">
-                      @{bot.id}
+                      @{bot.handle}
                     </div>
                     <div className="truncate text-2xs text-muted-foreground">
-                      {pick(harnessSpec.label)} · {bot.model}
+                      {harnessText(bot.default_harness_id)}
+                      {bot.default_model ? ` · ${bot.default_model}` : ''}
                     </div>
                   </div>
                 </button>

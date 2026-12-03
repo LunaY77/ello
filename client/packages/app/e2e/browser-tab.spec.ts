@@ -429,7 +429,11 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
   await editor.fill('请按这两条网页批注优化界面');
   await page.getByRole('button', { name: '发送' }).click();
 
-  const lastUserMsg = page.getByTestId('user-message').last();
+  const lastUserMsg = page
+    .getByTestId('user-message')
+    .filter({ hasText: '请按这两条网页批注优化界面' })
+    .last();
+  await expect(lastUserMsg).toHaveAttribute('data-pending', 'false');
   await expect(
     lastUserMsg.getByTestId('user-message-browser-comments-trigger'),
   ).toContainText('2 条网页批注');

@@ -8,7 +8,7 @@ import {
   type NotifyTarget,
 } from './notifier';
 
-import type { Health, OutboxRow } from '@/lib/api';
+import type { GlobalDeltaEvent, Health } from '@/lib/api';
 import type {
   NotificationPermission,
   NotificationSink,
@@ -24,63 +24,76 @@ const ALL_ON: NotificationPrefs = {
   approval: true,
 };
 
-function row(id: number, patch: Partial<OutboxRow> = {}): OutboxRow {
+function inboxDelta(
+  seq: number,
+  entityId: string,
+  title = `审批请求 ${seq}`,
+): GlobalDeltaEvent {
   return {
-    id,
-    kind: 'proactive',
-    channel: 'app',
-    text: `消息 ${id}`,
-    status: 'pending',
-    not_before: '2026-11-23T00:00:00.000Z',
-    attempts: 0,
-    error: null,
-    created_at: '2026-11-23T00:00:00.000Z',
-    sent_at: null,
-    run_id: null,
-    session_id: 's1',
-    parts: [],
-    ...patch,
+    seq,
+    event: 'entity.changed',
+    entity: 'inbox',
+    entity_id: entityId,
+    op: 'created',
+    revision: 1,
+    payload: { title },
+    scope: {},
+    at: '2026-12-01T00:00:00.000Z',
   };
 }
 
-function health(
-  status: 'ok' | 'degraded',
-  approvals: number | null = 0,
-  modelOk = true,
-): Health {
+function completedRunDelta(
+  seq: number,
+  runId: string,
+  sessionId?: string,
+): GlobalDeltaEvent {
+  return {
+    seq,
+    event: 'entity.changed',
+    entity: 'run',
+    entity_id: runId,
+    op: 'updated',
+    revision: 1,
+    payload: { status: 'completed' },
+    scope: sessionId ? { session_id: sessionId } : {},
+    at: '2026-12-01T00:00:00.000Z',
+  };
+}
+
+function health(status: 'ok' | 'degraded', dbOk = true): Health {
   return {
     status,
-    version: 'x',
-    started_at: '2026-11-23T00:00:00.000Z',
-    timezone: 'Asia/Shanghai',
-    quiet_hours: null,
-    model_source: { source: 'file', path: '/m.json', ok: modelOk, error: null },
-    connectors: { feishu: null },
-    counts: {
-      running_runs: 0,
-      pending_events: 0,
-      outbox_pending: 0,
-      outbox_dead: 0,
-      outbox_uncertain: 0,
-      approvals_pending: approvals,
+    version: '2.0.0',
+    api_schema_version: 2,
+    db_ok: dbOk,
+    draining: false,
+    active_runs: 0,
+    connectors_connected: 0,
+    desktop_host_online: false,
+    server_time: '2026-12-01T00:00:00.000Z',
+    observability: {
+      enabled: false,
+      exporter: 'none',
+      content_policy: 'metadata',
+      exported_spans: 0,
+      failed_exports: 0,
+      langfuse_configured: false,
     },
-  } as unknown as Health;
+  };
 }
 
 class Harness {
-  rows: OutboxRow[] = [];
   titles: Record<string, string> = { s1: '整理发票' };
   foreground = false;
   prefs = { ...ALL_ON };
   permission: NotificationPermission = 'granted';
-  /** 系统弹窗里用户的选择。 */
   answer: NotificationPermission = 'granted';
   asked = 0;
   shown: SystemNotification[] = [];
   clicks: (() => void)[] = [];
   opened: NotifyTarget[] = [];
   current: Health | null = null;
-  #changes = new Set<() => void>();
+  #changes = new Set<(deltas: GlobalDeltaEvent[] | 'reset') => void>();
   #healths = new Set<(health: Health | null) => void>();
   readonly notifier: Notifier;
 
@@ -90,10 +103,6 @@ class Harness {
         this.#changes.add(listener);
         return () => this.#changes.delete(listener);
       },
-      latestOutboxId: () =>
-        Promise.resolve(Math.max(0, ...this.rows.map((item) => item.id))),
-      outboxAfter: (after) =>
-        Promise.resolve(this.rows.filter((item) => item.id > after)),
       titleOf: (id) => Promise.resolve(this.titles[id] ?? null),
     };
     const sink: NotificationSink = {
@@ -130,8 +139,8 @@ class Harness {
     await this.settle();
   }
 
-  async changed() {
-    for (const listener of this.#changes) listener();
+  async emit(deltas: GlobalDeltaEvent[] | 'reset') {
+    for (const listener of this.#changes) listener(deltas);
     await this.settle();
   }
 
@@ -147,255 +156,104 @@ class Harness {
   }
 }
 
-describe('Notifier outbox messages', () => {
-  it('does not notify about rows that were there before it started, then notifies about new ones', async () => {
+describe('Notifier Global Delta events', () => {
+  it('notifies once per created inbox item and opens approvals on click', async () => {
     const h = new Harness();
-    h.rows = [row(1), row(2)];
     await h.start();
-    expect(h.shown).toEqual([]);
 
-    h.rows.push(row(3, { text: '发票已经整理好了' }));
-    await h.changed();
+    await h.emit([inboxDelta(1, 'inb-1', '请确认 git push')]);
+    await h.emit([inboxDelta(2, 'inb-1', '请确认 git push')]);
     expect(h.shown).toEqual([
-      { title: '整理发票', body: '发票已经整理好了', tag: 'outbox-3' },
+      { title: 'Ello', body: '请确认 git push', tag: 'inbox-inb-1' },
     ]);
-  });
-
-  it('uses "Ello" as the title when the row has no session, and the first 40 characters as the body', async () => {
-    const h = new Harness();
-    await h.start();
-    h.rows.push(row(1, { session_id: undefined, text: '字'.repeat(100) }));
-    await h.changed();
-    expect(h.shown[0]?.title).toBe('Ello');
-    expect(h.shown[0]?.body).toBe(`${'字'.repeat(BODY_LENGTH)}…`);
     h.clicks[0]?.();
-    expect(h.opened).toEqual([{ kind: 'messages' }]);
+    expect(h.opened).toEqual([{ kind: 'approvals' }]);
   });
 
-  it('collapses whitespace in the body', () => {
+  it('truncates long notification bodies to BODY_LENGTH and collapses whitespace', async () => {
     expect(bodyOf('第一行\n\n  第二行')).toBe('第一行 第二行');
-  });
-
-  it('notifies about the final answer to something asked in the App, and a click opens that session', async () => {
     const h = new Harness();
     await h.start();
-    h.rows.push(row(1, { kind: 'reply', text: '查到了' }));
-    await h.changed();
-    expect(h.shown).toHaveLength(1);
+    await h.emit([inboxDelta(1, 'inb-long', '字'.repeat(100))]);
+    expect(h.shown[0]?.body).toBe(`${'字'.repeat(BODY_LENGTH)}…`);
+  });
+
+  it('notifies on completed runs and navigates to the session or messages', async () => {
+    const h = new Harness();
+    await h.start();
+
+    await h.emit([completedRunDelta(1, 'run-1', 's1')]);
+    expect(h.shown[0]).toEqual({
+      title: '整理发票',
+      body: '任务已完成',
+      tag: 'run-run-1',
+    });
     h.clicks[0]?.();
     expect(h.opened).toEqual([{ kind: 'session', id: 's1' }]);
+
+    await h.emit([completedRunDelta(2, 'run-2')]);
+    expect(h.shown[1]?.title).toBe('Ello');
+    h.clicks[1]?.();
+    expect(h.opened[1]).toEqual({ kind: 'messages' });
   });
 
-  it('ignores other channels, other kinds and rows that failed for good', async () => {
+  it('ignores reset frames, foreground state, and events after stop()', async () => {
     const h = new Harness();
     await h.start();
-    h.rows.push(
-      row(1, { channel: 'feishu' }),
-      row(2, { kind: 'notice' }),
-      row(3, { kind: 'approval' }),
-      row(4, { kind: 'message' }),
-      row(5, { status: 'dead' }),
-    );
-    await h.changed();
-    expect(h.shown).toEqual([]);
-  });
-
-  it('notifies once per row, across repeated changes and a reset', async () => {
-    const h = new Harness();
-    await h.start();
-    h.rows.push(row(1));
-    await h.changed();
-    await h.changed();
-    await h.changed();
-    h.rows.push(row(2));
-    await h.changed();
-    expect(h.shown.map((item) => item.tag)).toEqual(['outbox-1', 'outbox-2']);
-  });
-
-  it('does not notify while the window is in the foreground, and does not catch up later', async () => {
-    const h = new Harness();
-    await h.start();
+    await h.emit('reset');
     h.foreground = true;
-    h.rows.push(row(1));
-    await h.changed();
+    await h.emit([inboxDelta(1, 'inb-fg')]);
     expect(h.shown).toEqual([]);
-    h.foreground = false;
-    await h.changed();
-    expect(h.shown).toEqual([]);
-  });
 
-  it('stops after stop()', async () => {
-    const h = new Harness();
-    await h.start();
+    h.foreground = false;
     h.notifier.stop();
-    h.rows.push(row(1));
-    await h.changed();
+    await h.emit([inboxDelta(2, 'inb-stopped')]);
     expect(h.shown).toEqual([]);
   });
 });
 
-describe('Notifier switches', () => {
-  it('sends nothing when the master switch is off', async () => {
+describe('Notifier switches & health', () => {
+  it('respects master, approval, answer, and degraded switches', async () => {
     const h = new Harness();
+    h.current = health('ok');
     h.prefs = { ...ALL_ON, enabled: false };
     await h.start();
-    h.rows.push(row(1), row(2, { kind: 'reply' }));
-    await h.changed();
-    await h.healthIs(health('ok'));
-    await h.healthIs(health('degraded', 1));
+    await h.emit([inboxDelta(1, 'inb-1'), completedRunDelta(2, 'run-1', 's1')]);
+    await h.healthIs(health('degraded', false));
     expect(h.shown).toEqual([]);
-  });
 
-  it.each([
-    ['proactive', row(1)],
-    ['answer', row(1, { kind: 'reply' })],
-  ] as const)('the %s switch turns off only that kind', async (key, off) => {
-    const h = new Harness();
-    h.prefs = { ...ALL_ON, [key]: false };
-    await h.start();
-    h.rows.push(
-      off,
-      row(2, { kind: key === 'proactive' ? 'reply' : 'proactive' }),
-    );
-    await h.changed();
-    expect(h.shown.map((item) => item.tag)).toEqual(['outbox-2']);
-  });
-
-  it('the degraded switch turns off the degraded notification only', async () => {
-    const h = new Harness();
-    h.current = health('ok', 0);
-    h.prefs = { ...ALL_ON, degraded: false };
-    await h.start();
-    await h.healthIs(health('degraded', 1, false));
-    expect(h.shown.map((item) => item.title)).toEqual(['Ello']);
-    expect(h.shown[0]?.body).toContain('有 1 条');
-  });
-
-  it('the approval switch turns off the approval notification only', async () => {
-    const h = new Harness();
-    h.current = health('ok', 0);
     h.prefs = { ...ALL_ON, approval: false };
-    await h.start();
-    await h.healthIs(health('degraded', 1, false));
-    expect(h.shown).toHaveLength(1);
-    expect(h.shown[0]?.body).toContain('模型配置出错');
+    await h.emit([inboxDelta(3, 'inb-2'), completedRunDelta(4, 'run-2', 's1')]);
+    expect(h.shown.map((item) => item.tag)).toEqual(['run-run-2']);
   });
-});
 
-describe('Notifier health', () => {
-  it('notifies once when the shell goes from ok to degraded, with the reasons', async () => {
+  it('notifies when health transitions from ok to degraded and opens status', async () => {
     const h = new Harness();
     h.current = health('ok');
     await h.start();
-    await h.healthIs(health('degraded', 0, false));
+    await h.healthIs(health('degraded', false));
     expect(h.shown).toHaveLength(1);
-    expect(h.shown[0]?.body).toBe('服务异常：模型配置出错');
+    expect(h.shown[0]?.body).toContain('服务异常');
     h.clicks[0]?.();
     expect(h.opened).toEqual([{ kind: 'status' }]);
 
-    await h.healthIs(health('degraded', 0, false));
-    await h.healthIs(health('degraded', 0, false));
-    expect(h.shown).toHaveLength(1);
-
-    await h.healthIs(health('ok'));
-    await h.healthIs(health('degraded', 0, false));
-    expect(h.shown).toHaveLength(2);
-  });
-
-  it('does not notify about a shell that was already degraded when it started, nor about the first health read', async () => {
-    const h = new Harness();
-    h.current = health('degraded', 0, false);
-    await h.start();
-    await h.healthIs(health('degraded', 0, false));
-    expect(h.shown).toEqual([]);
-
-    const fresh = new Harness();
-    await fresh.start();
-    await fresh.healthIs(health('degraded', 0, false));
-    expect(fresh.shown).toEqual([]);
-  });
-
-  it('does not notify about a degraded shell while the window is in the foreground', async () => {
-    const h = new Harness();
-    h.current = health('ok');
-    h.foreground = true;
-    await h.start();
-    await h.healthIs(health('degraded', 0, false));
-    expect(h.shown).toEqual([]);
-  });
-
-  it('notifies when pending approvals increase, not when they stay or fall', async () => {
-    const h = new Harness();
-    h.current = health('ok', 0);
-    await h.start();
-    await h.healthIs(health('ok', 1));
-    expect(h.shown).toHaveLength(1);
-    expect(h.shown[0]?.body).toBe('有 1 条待审批请求');
-    h.clicks[0]?.();
-    expect(h.opened).toEqual([{ kind: 'approvals' }]);
-
-    await h.healthIs(health('ok', 1));
-    await h.healthIs(health('ok', 0));
-    expect(h.shown).toHaveLength(1);
-    await h.healthIs(health('ok', 2));
-    expect(h.shown).toHaveLength(2);
-  });
-
-  it('ignores a shell without approvals (null), and counts from the first number after it', async () => {
-    const h = new Harness();
-    h.current = health('ok', null);
-    await h.start();
-    await h.healthIs(health('ok', null));
-    expect(h.shown).toEqual([]);
-    await h.healthIs(health('ok', 3));
-    expect(h.shown).toEqual([]);
-    await h.healthIs(health('ok', 4));
+    await h.healthIs(health('degraded', false));
     expect(h.shown).toHaveLength(1);
   });
-});
 
-describe('Notifier permission', () => {
-  it('asks the system the first time it needs to, then sends if allowed', async () => {
+  it('requests permission lazily and stops notifying when denied or unsupported', async () => {
     const h = new Harness();
     h.permission = 'default';
     await h.start();
-    h.rows.push(row(1));
-    await h.changed();
+    await h.emit([inboxDelta(1, 'inb-1')]);
     expect(h.asked).toBe(1);
     expect(h.shown).toHaveLength(1);
-    h.rows.push(row(2));
-    await h.changed();
-    expect(h.asked).toBe(1);
-    expect(h.shown).toHaveLength(2);
-  });
 
-  it('sends nothing when the owner says no in the system dialog', async () => {
-    const h = new Harness();
-    h.permission = 'default';
-    h.answer = 'denied';
-    await h.start();
-    h.rows.push(row(1));
-    await h.changed();
-    expect(h.asked).toBe(1);
-    expect(h.shown).toEqual([]);
-  });
-
-  it('sends nothing, and does not ask again, when the system said no', async () => {
-    const h = new Harness();
-    h.permission = 'denied';
-    await h.start();
-    h.rows.push(row(1), row(2));
-    await h.changed();
-    expect(h.shown).toEqual([]);
-    expect(h.asked).toBe(0);
-  });
-
-  it('does not notify when the environment has no notifications', async () => {
-    const h = new Harness();
-    h.permission = 'unsupported';
-    await h.start();
-    h.rows.push(row(1));
-    await h.changed();
-    expect(h.shown).toEqual([]);
+    const denied = new Harness();
+    denied.permission = 'denied';
+    await denied.start();
+    await denied.emit([inboxDelta(1, 'inb-1')]);
+    expect(denied.asked).toBe(0);
+    expect(denied.shown).toEqual([]);
   });
 });

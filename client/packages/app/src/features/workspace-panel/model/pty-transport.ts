@@ -6,18 +6,11 @@ export interface PtyLogEntry {
   text: string;
 }
 
-export interface PtyCommandResult {
-  output: string;
-  ok: boolean;
-}
-
 export interface PtyTransportOptions {
   cwd: string;
   branch: string;
-  /** 可选真实 WS PTY 端点（如 ws://127.0.0.1:8765/v1/terminals/{tid}/ws）。 */
+  /** 真实 PTY WebSocket 端点（`ws(s)://.../v1/terminals/{tid}/ws?ticket=...`）。 */
   wsUrl?: string | null;
-  /** 离线或 fake-backend 下可选的命令执行器（如 shell.api.runTerminalCommand）。 */
-  runCommand?: (command: string) => Promise<PtyCommandResult>;
   onOutput: (chunk: string) => void;
   onLog: (entry: PtyLogEntry) => void;
   onClear: () => void;
@@ -40,7 +33,30 @@ function nextLogId(): string {
   return `pty-log-${logSeq}`;
 }
 
-/** 创建真实 WS PTY 传输，连接不可用或离线时无缝回退至交互式本地 Mock PTY 流。 */
+interface PtyControlFrame {
+  type?: string;
+  code?: number | string | null;
+  message?: string;
+  data?: string;
+}
+
+function parseControlFrame(raw: string): PtyControlFrame | null {
+  if (!raw.startsWith('{')) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === 'object' && parsed !== null) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 创建真实 PTY WebSocket 传输（对齐 `WS /v1/terminals/{tid}/ws`：二进制 UTF-8 输出帧 + JSON 控制帧），
+ * 当处于 Storybook / 离线无 WS 地址时安全降级为本地交互式 Mock PTY。
+ */
 export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
   const state = { disposed: false };
   const isDisposed = () => state.disposed;
@@ -49,6 +65,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
   let lineBuffer = '';
   let activeProcessTimer: ReturnType<typeof setInterval> | null = null;
   let activeProcessName: string | null = null;
+  const decoder = new TextDecoder('utf-8');
 
   const setMode = (next: PtyConnectionMode) => {
     if (isDisposed()) return;
@@ -84,7 +101,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
     }
   };
 
-  const executeMockCommand = async (raw: string) => {
+  const executeOfflineCommand = (raw: string) => {
     if (isDisposed()) return;
     const trimmed = raw.trim();
     if (!trimmed) {
@@ -101,7 +118,6 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
 
     options.onLog({ id: nextLogId(), kind: 'cmd', text: trimmed });
 
-    // Long-running command simulation to exercise active-process close guard
     if (
       /^(?:pnpm\s+dev|npm\s+run\s+dev|vite|uvicorn|watch|sleep\b|tail\s+-f)/.test(
         trimmed,
@@ -110,7 +126,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
       stopActiveProcess(false);
       activeProcessName = trimmed;
       options.onActiveProcessChange(true, trimmed);
-      const startMsg = `Started "${trimmed}" (PID 4821) — press Ctrl+C to stop`;
+      const startMsg = `Started "${trimmed}" — press Ctrl+C to stop`;
       options.onOutput(`\r\n\x1b[32m${startMsg}\x1b[0m`);
       options.onLog({ id: nextLogId(), kind: 'ok', text: startMsg });
       let tick = 1;
@@ -139,31 +155,6 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
       return;
     }
 
-    if (options.runCommand) {
-      try {
-        const res = await options.runCommand(trimmed);
-        if (isDisposed()) return;
-        if (res.output) {
-          const color = res.ok ? '\x1b[32m' : '\x1b[31m';
-          options.onOutput(
-            `\r\n${color}${res.output.replace(/\n/g, '\r\n')}\x1b[0m`,
-          );
-          options.onLog({
-            id: nextLogId(),
-            kind: res.ok ? 'ok' : 'err',
-            text: res.output,
-          });
-        }
-      } catch (err: unknown) {
-        if (isDisposed()) return;
-        const text = err instanceof Error ? err.message : String(err);
-        options.onOutput(`\r\n\x1b[31m${text}\x1b[0m`);
-        options.onLog({ id: nextLogId(), kind: 'err', text });
-      }
-      writePrompt();
-      return;
-    }
-
     const fallback = trimmed.startsWith('pytest')
       ? '42 passed in 2.74s'
       : trimmed === 'git status'
@@ -174,11 +165,11 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
     writePrompt();
   };
 
-  // Optional WS handshake when a real PTY WebSocket URL is provided
   if (options.wsUrl && typeof WebSocket !== 'undefined') {
     setMode('connecting');
     try {
       const ws = new WebSocket(options.wsUrl);
+      ws.binaryType = 'arraybuffer';
       socket = ws;
       ws.addEventListener('open', () => {
         if (isDisposed()) {
@@ -189,7 +180,50 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
       });
       ws.addEventListener('message', (event) => {
         if (isDisposed()) return;
+        if (event.data instanceof ArrayBuffer) {
+          const text = decoder.decode(new Uint8Array(event.data), {
+            stream: true,
+          });
+          if (text) {
+            options.onOutput(text);
+            options.onLog({ id: nextLogId(), kind: 'out', text });
+          }
+          return;
+        }
         if (typeof event.data === 'string') {
+          const ctrl = parseControlFrame(event.data);
+          if (ctrl?.type === 'ping') {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'pong' }));
+            }
+            return;
+          }
+          if (ctrl?.type === 'replay_done') {
+            return;
+          }
+          if (ctrl?.type === 'exit') {
+            const code = ctrl.code ?? 0;
+            const exitMsg = `\r\n[process exited with code ${String(code)}]`;
+            options.onActiveProcessChange(false);
+            options.onOutput(exitMsg);
+            options.onLog({
+              id: nextLogId(),
+              kind: code === 0 ? 'ok' : 'err',
+              text: `[process exited with code ${String(code)}]`,
+            });
+            return;
+          }
+          if (ctrl?.type === 'error') {
+            const errMsg = ctrl.message ?? 'PTY error';
+            options.onOutput(`\r\n\x1b[31m${errMsg}\x1b[0m`);
+            options.onLog({ id: nextLogId(), kind: 'err', text: errMsg });
+            return;
+          }
+          if (ctrl?.type === 'output' && typeof ctrl.data === 'string') {
+            options.onOutput(ctrl.data);
+            options.onLog({ id: nextLogId(), kind: 'out', text: ctrl.data });
+            return;
+          }
           options.onOutput(event.data);
           options.onLog({ id: nextLogId(), kind: 'out', text: event.data });
         }
@@ -234,7 +268,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
       if (data === '\r' || data === '\n') {
         const cmd = lineBuffer;
         lineBuffer = '';
-        void executeMockCommand(cmd);
+        executeOfflineCommand(cmd);
         return;
       }
       if (data === '\x7f' || data === '\b') {
@@ -248,14 +282,25 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
       options.onOutput(data);
     },
 
-    sendCommand: async (command) => {
-      if (isDisposed()) return;
+    sendCommand: (command) => {
+      if (isDisposed()) return Promise.resolve();
       if (socket && socket.readyState === WebSocket.OPEN) {
+        const trimmed = command.trim();
+        options.onLog({ id: nextLogId(), kind: 'cmd', text: command });
+        if (
+          /^(?:pnpm\s+dev|npm\s+run\s+dev|vite|uvicorn|watch|sleep\b|tail\s+-f)/.test(
+            trimmed,
+          )
+        ) {
+          activeProcessName = trimmed;
+          options.onActiveProcessChange(true, trimmed);
+        }
         socket.send(JSON.stringify({ type: 'input', data: `${command}\n` }));
-        return;
+        return Promise.resolve();
       }
       options.onOutput(command);
-      await executeMockCommand(command);
+      executeOfflineCommand(command);
+      return Promise.resolve();
     },
 
     resize: (cols, rows) => {
@@ -266,6 +311,10 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
 
     interrupt: () => {
       if (socket && socket.readyState === WebSocket.OPEN) {
+        if (activeProcessName !== null) {
+          activeProcessName = null;
+          options.onActiveProcessChange(false);
+        }
         socket.send(JSON.stringify({ type: 'signal', signal: 'SIGINT' }));
         return;
       }
@@ -275,7 +324,9 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
     clear: () => {
       options.onClear();
       options.onOutput('\x1b[2J\x1b[H');
-      writePrompt();
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
+        writePrompt();
+      }
     },
 
     dispose: () => {

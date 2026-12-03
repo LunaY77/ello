@@ -37,51 +37,7 @@ markers = [
 include = ["packages", "tests"]
 extraPaths = ["packages/ello-agent/src", "packages/ello/src"]
 pythonVersion = "3.12"
-strict = [
-    "packages/ello-agent/src/ello_agent/__init__.py",
-    "packages/ello-agent/src/ello_agent/messages.py",
-    "packages/ello-agent/src/ello_agent/events.py",
-    "packages/ello-agent/src/ello_agent/runtime.py",
-    "packages/ello-agent/src/ello_agent/images.py",
-    "packages/ello-agent/src/ello_agent/library.py",
-    "packages/ello-agent/src/ello_agent/errors",
-    "packages/ello-agent/src/ello_agent/api",
-    "packages/ello-agent/src/ello_agent/loop",
-    "packages/ello-agent/src/ello_agent/models",
-    "packages/ello-agent/src/ello_agent/context",
-    "packages/ello-agent/src/ello_agent/environment/local.py",
-    "packages/ello-agent/src/ello_agent/tools/builtin/_ripgrep.py",
-    "packages/ello-agent/src/ello_agent/tools/builtin/_search.py",
-    "packages/ello-agent/src/ello_agent/tools/builtin/web_search.py",
-    "packages/ello/src/ello/harness/process.py",
-    "packages/ello/src/ello/harness/antigravity.py",
-    "packages/ello/src/ello/harness/claude_code.py",
-    "packages/ello/src/ello/harness/native.py",
-    "packages/ello/src/ello/connectors/__init__.py",
-    "packages/ello/src/ello/connectors/feishu.py",
-    "packages/ello/src/ello/connectors/feishu_api.py",
-    "packages/ello/src/ello/connectors/feishu_socket.py",
-    "packages/ello/src/ello/services/permissions.py",
-    "packages/ello/src/ello/core",
-    "packages/ello/src/ello/cli",
-    "packages/ello/src/ello/tracing/observer.py",
-    "packages/ello/src/ello/services/title.py",
-    "packages/ello/src/ello/services/boundary.py",
-    "packages/ello/src/ello/services/streams.py",
-    "packages/ello/src/ello/services/memory/extract.py",
-    "packages/ello/src/ello/services/memory/service.py",
-    "packages/ello/src/ello/db",
-    "packages/ello/src/ello/repositories",
-    "packages/ello/src/ello/harness/raw.py",
-    "packages/ello/src/ello/services/inbox.py",
-    "packages/ello/src/ello/services/outbox.py",
-    "packages/ello/src/ello/services/timers.py",
-    "packages/ello/src/ello/services/delegation.py",
-    "packages/ello/src/ello/services/worker.py",
-    "packages/ello/src/ello/services/recovery.py",
-    "packages/ello/src/ello/services/shell.py",
-    "packages/ello/src/ello/api",
-]
+typeCheckingMode = "strict"
 
 [tool.ruff]
 target-version = "py312"
@@ -93,72 +49,6 @@ ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "ASYNC109"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
-# 未触及的 M1-M3 遗留文件，待对应阶段重构时逐个移除
-"packages/ello-agent/src/ello_agent/definition/loader.py" = ["TRY301"]
-"packages/ello-agent/src/ello_agent/environment/_process.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/environment/base.py" = ["RUF036"]
-"packages/ello-agent/src/ello_agent/errors/__init__.py" = ["S105"]
-"packages/ello-agent/src/ello_agent/frontmatter.py" = ["TRY004"]
-"packages/ello-agent/src/ello_agent/memory/source.py" = ["C901"]
-"packages/ello-agent/src/ello_agent/memory/store.py" = ["C901"]
-"packages/ello-agent/src/ello_agent/session/jsonl_store.py" = ["BLE001", "TRY300", "TRY301"]
-"packages/ello-agent/src/ello_agent/session/records.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/session/session.py" = ["BLE001", "S101"]
-"packages/ello-agent/src/ello_agent/session/store.py" = ["BLE001"]
-"packages/ello-agent/src/ello_agent/session/summary.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/skills/loader.py" = ["ASYNC240", "TRY004"]
-"packages/ello-agent/src/ello_agent/tasks/registry.py" = ["BLE001", "S101"]
-"packages/ello-agent/src/ello_agent/tools/__init__.py" = ["RUF022"]
-"packages/ello-agent/src/ello_agent/tools/base.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/tools/builtin/_shell.py" = ["S101"]
-"packages/ello-agent/src/ello_agent/tools/builtin/memory_write.py" = ["SIM108"]
-"packages/ello-agent/src/ello_agent/tools/scheduler.py" = ["BLE001"]
-"packages/ello/src/ello/agents/__init__.py" = ["C901", "SIM300"]
-"packages/ello/src/ello/connectors/feishu.py" = ["BLE001", "C901"]
-"packages/ello/src/ello/connectors/feishu_socket.py" = ["BLE001"]
-"packages/ello/src/ello/devtools/scripts.py" = ["S603"]
-"packages/ello/src/ello/harness/antigravity.py" = ["BLE001"]
-"packages/ello/src/ello/harness/claude_code.py" = ["BLE001"]
-"packages/ello/src/ello/harness/native.py" = ["BLE001"]
-"packages/ello/src/ello/services/boundary.py" = ["C901", "TRY004"]
-"packages/ello/src/ello/services/delegation.py" = ["C901"]
-"packages/ello/src/ello/services/facade_tools.py" = ["S101"]
-"packages/ello/src/ello/services/memory/service.py" = ["BLE001", "S101"]
-"packages/ello/src/ello/services/outbox.py" = ["BLE001"]
-"packages/ello/src/ello/services/recovery.py" = ["C901"]
-"packages/ello/src/ello/services/shell.py" = ["BLE001"]
-"packages/ello/src/ello/services/worker.py" = ["ASYNC110", "BLE001"]
-"packages/ello/src/ello/tracing/build.py" = ["S101"]
-"packages/ello/src/ello/tracing/observer.py" = ["C901"]
-"tests/integration/test_agent.py" = ["PERF401"]
-"tests/integration/test_agent_control.py" = ["RUF100"]
-"tests/integration/test_agent_pruning.py" = ["PERF401"]
-"tests/integration/test_sdk.py" = ["S603"]
-"tests/live/test_live_approval.py" = ["ASYNC110"]
-"tests/live/test_live_delegation.py" = ["ASYNC110", "C901"]
-"tests/live/test_live_dream.py" = ["ASYNC110", "C901"]
-"tests/live/test_live_kernel.py" = ["ASYNC221", "S607"]
-"tests/live/test_live_memory.py" = ["ASYNC221", "S603", "S607"]
-"tests/support.py" = ["S607"]
-"tests/test_approval.py" = ["S608"]
-"tests/test_delegation.py" = ["ASYNC110", "ASYNC240", "S108"]
-"tests/test_feishu.py" = ["S106"]
-"tests/test_feishu_backlog.py" = ["S106"]
-"tests/test_feishu_proactive.py" = ["S106"]
-"tests/test_feishu_process.py" = ["ASYNC110", "S106", "TRY300"]
-"tests/test_shell_recovery.py" = ["C901"]
-"tests/unit/agent/test_sources.py" = ["ASYNC221", "S607", "SIM905"]
-"tests/unit/agent/test_tools.py" = ["S106"]
-"tests/unit/agent/tools/test_bash.py" = ["ASYNC110"]
-"tests/unit/agent/tools/test_bash_background.py" = ["ASYNC110"]
-"tests/unit/agent/tools/test_files.py" = ["ASYNC230", "RUF043"]
-"tests/unit/agent/tools/test_memory_tools.py" = ["RUF043"]
-"tests/unit/assembly/test_build.py" = ["S603"]
-"tests/unit/environment/test_local.py" = ["ASYNC110", "ASYNC240"]
-"tests/unit/environment/test_process.py" = ["ASYNC240"]
-"tests/unit/session/test_session.py" = ["ASYNC110", "ASYNC240", "ASYNC251", "S603"]
-"tests/unit/test_logging.py" = ["S105"]
-"tests/unit/tracing/test_tracing.py" = ["RUF059", "S105"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["ello", "ello_agent", "tests"]

@@ -12,7 +12,7 @@ import { createTestShell } from '@/testing/RenderWithProviders';
 function EmptyWorkflowsBoundary({ children }: { children: ReactNode }) {
   const [shell] = useState(() => {
     const backend = new FakeBackend();
-    backend.workbench.workflows = [];
+    backend.workflows = [];
     return createTestShell(backend);
   });
   return (

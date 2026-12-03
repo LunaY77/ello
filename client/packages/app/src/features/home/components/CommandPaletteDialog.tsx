@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Folder,
   Globe,
@@ -27,9 +27,15 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { paths } from '@/config/paths';
-import { queryKeys, useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  useBootstrap,
+  useBots,
+  useProjects,
+  useSessions,
+  useShell,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Page, Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate, navigateBot, navigateTo } from '@/lib/navigation';
 import { usePrefsStore } from '@/store/prefs';
@@ -45,29 +51,25 @@ interface PaletteItem {
   onSelect: () => void | Promise<void>;
 }
 
-const ROOT_QUERY = { parent: 'root' } as const;
-
 /** 命令面板（⌘K）：支持对 Bots、对话、项目与快捷操作的即时搜索与键盘导航。 */
 export function CommandPaletteDialog() {
   const open = useUiStore((state) => state.dialog === 'palette');
   const openDialog = useUiStore((state) => state.openDialog);
   const shell = useShell();
-  const workbench = useWorkbench();
-  const { locale, setLocale, t, pick } = useI18n();
+  const queryClient = useQueryClient();
+  const { bots } = useBots();
+  const { projects } = useProjects();
+  const { data: bootstrap } = useBootstrap();
+  const { sessions } = useSessions({
+    include_archived: false,
+    limit: 50,
+  });
+  const { locale, setLocale, t } = useI18n();
   const resolvedTheme = useResolvedTheme();
   const setTheme = usePrefsStore((state) => state.setTheme);
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
-
-  const sessionsQuery = useQuery<Page<Session>>({
-    queryKey: queryKeys.sessions(ROOT_QUERY),
-    queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
-      return shell.api.listSessions({ ...ROOT_QUERY, limit: 50 }, signal);
-    },
-    enabled: open && shell !== null,
-  });
 
   const close = useCallback(() => {
     openDialog(null);
@@ -76,58 +78,64 @@ export function CommandPaletteDialog() {
   }, [openDialog]);
 
   const handleOpenProject = useCallback(
-    async (projectId: string, defaultBot: string) => {
+    async (projectId: string, defaultBotId: string | null | undefined) => {
       close();
-      const allSessions = sessionsQuery.data?.items ?? [];
-      const metaMap = workbench.data?.sessionMeta;
-      const latest = allSessions.find((session) => {
-        const meta = metaMap?.[session.id];
-        return (
-          meta && !meta.isHome && !meta.archived && meta.projectId === projectId
-        );
-      });
+      const latest = sessions.find(
+        (session) =>
+          session.session_kind === 'project' &&
+          !session.archived_at &&
+          session.project_id === projectId,
+      );
       if (latest) {
         navigate(latest.id);
         return;
       }
       if (!shell) return;
+      const targetBotId = defaultBotId || bots[0]?.id;
+      if (!targetBotId) {
+        toast.info(t('home.needBot'));
+        return;
+      }
+      const projSummary = bootstrap?.projects.find((p) => p.id === projectId);
+      const primaryWt =
+        projSummary?.worktrees.find((w) => w.is_primary) ??
+        projSummary?.worktrees[0] ??
+        null;
       try {
-        const created = await shell.api.createWorkbenchSession({
-          botId: defaultBot || workbench.data?.bots[0]?.id || 'dev-lead',
-          projectId,
+        const created = await shell.api.createSession({
+          bot_id: targetBotId,
+          project_id: projectId,
+          worktree_id: primaryWt?.id ?? null,
+          session_kind: 'project',
+          title: '',
         });
-        await workbench.refresh();
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions() });
         navigate(created.id);
       } catch (error: unknown) {
         toast.error(describeError(error).text);
       }
     },
-    [close, sessionsQuery.data?.items, shell, workbench],
+    [bootstrap?.projects, bots, close, queryClient, sessions, shell, t],
   );
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
-    const bots = workbench.data?.bots ?? [];
-    const projects = workbench.data?.projects ?? [];
-    const metaMap = workbench.data?.sessionMeta;
-    const sessions = sessionsQuery.data?.items ?? [];
-
     const result: PaletteItem[] = [];
 
     for (const bot of bots) {
-      const role = pick(bot.role);
-      const hay = `@${bot.id} ${bot.role.zh} ${bot.role.en}`.toLowerCase();
+      const hay =
+        `@${bot.handle} ${bot.display_name} ${bot.role}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
       result.push({
         id: `bot:${bot.id}`,
         group: 'bots',
-        label: `@${bot.id}`,
-        subtitle: role,
+        label: `@${bot.handle}`,
+        subtitle: bot.role,
         icon: (
           <BotAvatar
             icon={bot.icon}
             color={bot.color}
-            avatar={bot.avatar}
+            avatar={bot.avatar_ref}
             size="xs"
           />
         ),
@@ -139,20 +147,19 @@ export function CommandPaletteDialog() {
     }
 
     for (const session of sessions) {
-      const meta = metaMap?.[session.id];
-      if (meta?.isHome || meta?.archived || session.id.startsWith('home-')) {
+      if (session.session_kind === 'home' || session.archived_at) {
         continue;
       }
-      const title = session.title?.trim() || t('nav.newChat');
-      const botId = meta?.botId ?? '';
-      const branch = meta?.branch ?? '';
-      const hay = `${title} ${botId} ${branch}`.toLowerCase();
+      const title = session.title.trim() || t('nav.newChat');
+      const handle = session.bot_handle;
+      const branch = session.branch ?? '';
+      const hay = `${title} ${handle} ${branch}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
       result.push({
         id: `session:${session.id}`,
         group: 'sessions',
         label: title,
-        subtitle: botId ? `@${botId}` : undefined,
+        subtitle: handle ? `@${handle}` : undefined,
         icon: <MessageSquare className="size-3.5 text-muted-foreground" />,
         onSelect: () => {
           close();
@@ -162,15 +169,15 @@ export function CommandPaletteDialog() {
     }
 
     for (const project of projects) {
-      const hay = `${project.name} ${project.path}`.toLowerCase();
+      const hay = `${project.name} ${project.root_path}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
       result.push({
         id: `project:${project.id}`,
         group: 'projects',
         label: project.name,
-        subtitle: project.path,
+        subtitle: project.root_path,
         icon: <Folder className="size-3.5 text-muted-foreground" />,
-        onSelect: () => handleOpenProject(project.id, project.defaultBot),
+        onSelect: () => handleOpenProject(project.id, project.default_bot_id),
       });
     }
 
@@ -238,20 +245,18 @@ export function CommandPaletteDialog() {
 
     return result;
   }, [
+    bots,
     close,
     handleOpenProject,
     locale,
     openDialog,
-    pick,
+    projects,
     query,
     resolvedTheme,
-    sessionsQuery.data?.items,
+    sessions,
     setLocale,
     setTheme,
     t,
-    workbench.data?.bots,
-    workbench.data?.projects,
-    workbench.data?.sessionMeta,
   ]);
 
   const safeIndex = items.length > 0 ? activeIndex % items.length : 0;

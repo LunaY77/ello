@@ -9,18 +9,14 @@ import type {
   ComposerSlashCommand,
 } from './types';
 
-import {
-  HARNESS_ORDER,
-  type HarnessId,
-  type WorkbenchBot,
-  type WorkspaceFile,
-} from '@/lib/api';
+import type { Bot, HarnessId, SlashCommandSpec } from '@/lib/api';
 
 /** 粘贴纯文本自动解析为原子芯片时的上下文选项。 */
 export interface ParseComposerPasteOptions {
-  bots?: readonly WorkbenchBot[];
-  files?: Record<string, WorkspaceFile>;
+  bots?: readonly Bot[];
+  filePaths?: readonly string[];
   skills?: readonly ComposerSkill[];
+  providerCommands?: readonly SlashCommandSpec[];
   chatsByBot?: ReadonlyMap<string, readonly ComposerChatRef[]>;
   engine?: HarnessId;
 }
@@ -120,7 +116,6 @@ function trimTokenTrailingPunctuation(raw: string): {
     core = core.slice(0, -punctMatch[0].length);
   }
 
-  // 句尾单独句号（如 `@dev-lead.`）剥离为普通文本，保留文件扩展名（如 `@README.md`）。
   while (core.endsWith('.')) {
     trailing = '.' + trailing;
     core = core.slice(0, -1);
@@ -142,19 +137,15 @@ function pushText(segments: ComposerSegment[], text: string): void {
 function collectKnownCommands(
   engine: HarnessId,
   skills: readonly ComposerSkill[],
+  providerCommands: readonly SlashCommandSpec[],
 ): Map<string, ComposerSlashCommand> {
   const map = new Map<string, ComposerSlashCommand>();
-  for (const cmd of buildProviderSlashCommands(engine, skills)) {
+  for (const cmd of buildProviderSlashCommands(
+    engine,
+    skills,
+    providerCommands,
+  )) {
     map.set(cmd.command.toLowerCase(), cmd);
-  }
-  for (const harness of HARNESS_ORDER) {
-    if (harness === engine) continue;
-    for (const cmd of buildProviderSlashCommands(harness, skills)) {
-      const key = cmd.command.toLowerCase();
-      if (!map.has(key)) {
-        map.set(key, cmd);
-      }
-    }
   }
   return map;
 }
@@ -168,7 +159,6 @@ function collectKnownChats(
       list.push(chat);
     }
   }
-  // 长标题优先匹配，避免前缀截断含空格的会话名。
   list.sort((a, b) => b.title.length - a.title.length);
   return list;
 }
@@ -179,9 +169,7 @@ function isChatTitleTerminator(ch: string | undefined): boolean {
 }
 
 /**
- * 将粘贴进输入框的纯文本按词边界解析为保序 `ComposerSegment[]`：
- * 自动将 `@bot`、`@path/file.ts`、`/cmd`、`/skill:<name>`、`$skill`、`#chat` 转为原子块，
- * 同时严格避免误伤邮箱、URL、货币金额、环境变量、普通路径与 Markdown 标题/十六进制色值。
+ * 将粘贴进输入框的纯文本按词边界解析为保序 `ComposerSegment[]`。
  */
 export function parsePlainTextToSegments(
   rawText: string,
@@ -191,18 +179,19 @@ export function parsePlainTextToSegments(
   if (!normalized) return [];
 
   const bots = options.bots ?? [];
-  const files = options.files ?? {};
+  const filePaths = options.filePaths ?? [];
   const skills = options.skills ?? [];
+  const providerCommands = options.providerCommands ?? [];
   const engine = options.engine ?? 'claude';
   const chatsByBot =
     options.chatsByBot ?? new Map<string, readonly ComposerChatRef[]>();
 
-  const botById = new Map<string, WorkbenchBot>();
+  const botByKey = new Map<string, Bot>();
   for (const bot of bots) {
-    botById.set(bot.id.toLowerCase(), bot);
+    botByKey.set(bot.handle.toLowerCase(), bot);
+    botByKey.set(bot.id.toLowerCase(), bot);
   }
 
-  const filePaths = Object.keys(files);
   const fileByLowerPath = new Map<string, string>();
   const fileByLowerBase = new Map<string, string>();
   for (const p of filePaths) {
@@ -219,7 +208,7 @@ export function parsePlainTextToSegments(
     skillByName.set(skill.id.toLowerCase(), skill);
   }
 
-  const knownCommands = collectKnownCommands(engine, skills);
+  const knownCommands = collectKnownCommands(engine, skills, providerCommands);
   const knownChats = collectKnownChats(chatsByBot);
 
   const segments: ComposerSegment[] = [];
@@ -237,7 +226,6 @@ export function parsePlainTextToSegments(
       const ch = line[cursor] ?? '';
       const prevChar = cursor > 0 ? line[cursor - 1] : undefined;
 
-      // 1. `@` 触发：优先已知 Bot -> 已知文件 -> 文件路径形态 -> 合理 Bot 句柄（严禁误伤邮箱）
       if (
         ch === '@' &&
         (prevChar === undefined ||
@@ -251,12 +239,12 @@ export function parsePlainTextToSegments(
           const { core, trailing } = trimTokenTrailingPunctuation(rawMatch[1]);
           if (core.length > 0) {
             const lowerCore = core.toLowerCase();
-            const matchedBot = botById.get(lowerCore);
+            const matchedBot = botByKey.get(lowerCore);
             if (matchedBot) {
               segments.push({
                 type: 'bot_mention',
                 bot_id: matchedBot.id,
-                handle: matchedBot.id,
+                handle: matchedBot.handle,
               });
               pushText(segments, trailing);
               cursor += 1 + rawMatch[1].length;
@@ -301,7 +289,6 @@ export function parsePlainTextToSegments(
         }
       }
 
-      // 2. `/` 触发：仅行首或空白后，单个斜杠命令（排除 URL、路径如 `/usr/bin`、带点文件名）
       if (
         ch === '/' &&
         (prevChar === undefined || WHITESPACE_RE.test(prevChar))
@@ -310,7 +297,6 @@ export function parsePlainTextToSegments(
         const rawMatch = /^([a-zA-Z][a-zA-Z0-9_:-]*)/.exec(rest);
         if (rawMatch?.[1]) {
           const nextAfter = rest[rawMatch[1].length];
-          // 若紧跟 `/` 或 `.`，属于路径或文件名而非斜杠命令
           if (nextAfter !== '/' && nextAfter !== '.') {
             const { core, trailing } = trimTokenTrailingPunctuation(
               rawMatch[1],
@@ -373,7 +359,6 @@ export function parsePlainTextToSegments(
         }
       }
 
-      // 3. `$` 触发：技能引用（严禁误伤货币金额 `$100` / `$12.5`、正文内 `cost$50` 与全大写环境变量 `$HOME`）
       if (
         ch === '$' &&
         (prevChar === undefined ||
@@ -415,7 +400,6 @@ export function parsePlainTextToSegments(
         }
       }
 
-      // 4. `#` 触发：优先匹配已知会话标题（支持含空格标题），否则匹配合理引用（排除 `# Title`、`##`、十六进制色值与纯数字编号）
       if (
         ch === '#' &&
         (prevChar === undefined ||
@@ -481,10 +465,6 @@ export function parsePlainTextToSegments(
   return segments;
 }
 
-/**
- * 规整粘贴解析后的片段间距：在相邻原子块之间或原子块与非空白/非标点文本之间补单空格，
- * 并按需在末尾原子块后补一个空格，确保粘贴后紧接打字不与芯片粘连。
- */
 export function normalizePastedSegmentSpacing(
   segments: readonly ComposerSegment[],
   ensureTrailingSpace = false,
@@ -524,9 +504,6 @@ export function normalizePastedSegmentSpacing(
   return out;
 }
 
-/**
- * 将单行结构化片段转为行内 Tiptap JSON 节点数组（用于行内原地粘贴，不拆断当前段落）。
- */
 export function segmentsToInlineTiptapNodes(
   segments: readonly ComposerSegment[],
 ): JSONContent[] {

@@ -1,7 +1,7 @@
 import type {
   BotColorToken,
   BotIconName,
-  PermissionMode,
+  BotPermissionMode,
   SessionPermissionMode,
 } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
@@ -30,17 +30,22 @@ export const SESSION_PERMS: readonly {
   {
     id: 'ask',
     labelKey: 'composer.permAsk',
-    descKey: 'composer.permAsk',
+    descKey: 'composer.permAskDesc',
   },
   {
-    id: 'default',
+    id: 'accept_edits',
+    labelKey: 'composer.permAcceptEditsLabel',
+    descKey: 'composer.permAcceptEditsDesc',
+  },
+  {
+    id: 'smart_auto',
     labelKey: 'composer.permDefault',
-    descKey: 'composer.permDefault',
+    descKey: 'composer.permSmartAutoDesc',
   },
   {
-    id: 'turbo',
+    id: 'full_access',
     labelKey: 'composer.permTurbo',
-    descKey: 'composer.permTurbo',
+    descKey: 'composer.permFullAccessDesc',
   },
 ];
 
@@ -68,45 +73,34 @@ export function normalizeBrowserUrl(raw: string): string {
   return `https://${trimmed}`;
 }
 
-export function permLabelKey(perm: PermissionMode): MessageKey {
+export function permLabelKey(
+  perm: BotPermissionMode | SessionPermissionMode,
+): MessageKey {
   switch (perm) {
     case 'inherit':
       return 'bot.permInherit';
     case 'ask':
       return 'composer.permAsk';
-    case 'default':
+    case 'accept_edits':
+      return 'composer.permAcceptEditsLabel';
+    case 'smart_auto':
       return 'composer.permDefault';
-    case 'turbo':
+    case 'full_access':
       return 'composer.permTurbo';
-  }
-}
-
-export function workflowDaysKey(
-  days: 'everyDay' | 'weekdays' | 'monday' | 'friday',
-): MessageKey {
-  switch (days) {
-    case 'everyDay':
-      return 'wf.everyDay';
-    case 'weekdays':
-      return 'wf.weekdays';
-    case 'monday':
-      return 'wf.monday';
-    case 'friday':
-      return 'wf.friday';
   }
 }
 
 export function validateBotHandle(
   raw: string,
-  selfId: string,
-  existingIds: readonly string[],
+  selfHandle: string,
+  existingHandles: readonly string[],
 ): { handle: string } | { errorKey: MessageKey } {
   const handle = raw.trim().toLowerCase().replace(/^@/, '');
   if (!handle) return { errorKey: 'bot.handleRequired' };
   if (!/^[a-z0-9][a-z0-9-]{1,19}$/.test(handle)) {
     return { errorKey: 'bot.handleBad' };
   }
-  if (existingIds.some((id) => id === handle && id !== selfId)) {
+  if (existingHandles.some((h) => h === handle && h !== selfHandle)) {
     return { errorKey: 'bot.handleTaken' };
   }
   return { handle };

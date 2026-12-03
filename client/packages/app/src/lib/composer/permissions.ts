@@ -1,6 +1,6 @@
 import type { ComposerPermissionMode } from './types';
 
-import type { SessionPermissionMode } from '@/lib/api';
+import type { BotPermissionMode, SessionPermissionMode } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
 
 /** 四级权限元数据定义，供分段切换条与无障碍提示复用。 */
@@ -50,46 +50,23 @@ export function getPermissionSpec(
   for (const item of COMPOSER_PERMISSION_SPECS) {
     if (item.id === mode) return item;
   }
-  const fallback: ComposerPermissionSpec = {
-    id: 'ask',
-    labelKey: 'composer.permAskLabel',
-    shortLabelKey: 'composer.permAskShort',
-    descKey: 'composer.permAskDesc',
-  };
-  return fallback;
+  return COMPOSER_PERMISSION_SPECS[0] as ComposerPermissionSpec;
 }
 
-/** 将会话存储中的权限枚举归一化为四级权限。 */
+/** 将会话或 Bot 权限枚举归一化为四级权限。 */
 export function normalizePermissionMode(
-  mode: SessionPermissionMode | ComposerPermissionMode | undefined,
+  mode: SessionPermissionMode | BotPermissionMode | null | undefined,
 ): ComposerPermissionMode {
   switch (mode) {
     case 'ask':
       return 'ask';
     case 'accept_edits':
-    case 'default':
       return 'accept_edits';
     case 'smart_auto':
       return 'smart_auto';
     case 'full_access':
-    case 'turbo':
       return 'full_access';
     default:
       return 'accept_edits';
-  }
-}
-
-/** 映射为当前工作台元数据接口接受的权限值。 */
-export function toSessionMetaPermission(
-  mode: ComposerPermissionMode,
-): SessionPermissionMode {
-  switch (mode) {
-    case 'ask':
-      return 'ask';
-    case 'accept_edits':
-    case 'smart_auto':
-      return 'default';
-    case 'full_access':
-      return 'turbo';
   }
 }

@@ -10,7 +10,7 @@ export interface ShellOutgoingAction {
   putOutgoing: (item: Outgoing) => void;
   outgoingAccepted: (
     clientId: string,
-    eventId: number,
+    inputId: string,
     sessionId?: string,
     records?: readonly RecordLine[],
   ) => void;
@@ -24,6 +24,25 @@ export interface ShellOutgoingAction {
   confirmDelivered: (records: readonly RecordLine[]) => void;
 }
 
+const MAX_DELIVERED_CLIENT_ENTRIES = 32;
+
+function rememberDeliveredClient(
+  existing: Record<string, string>,
+  inputId: string,
+  clientId: string,
+): Record<string, string> {
+  if (!inputId) return existing;
+  const next: Record<string, string> = { ...existing, [inputId]: clientId };
+  const keys = Object.keys(next);
+  if (keys.length <= MAX_DELIVERED_CLIENT_ENTRIES) return next;
+  const trimmed: Record<string, string> = {};
+  for (const key of keys.slice(-MAX_DELIVERED_CLIENT_ENTRIES)) {
+    const value = next[key];
+    if (value !== undefined) trimmed[key] = value;
+  }
+  return trimmed;
+}
+
 export function filterDeliveredOutgoing(
   outgoing: Record<string, Outgoing>,
   records: readonly RecordLine[],
@@ -32,13 +51,13 @@ export function filterDeliveredOutgoing(
   for (const line of records) {
     if (line.kind !== 'item') continue;
     const inputId = line.data.meta.input_id;
-    if (inputId?.startsWith('event:')) delivered.add(inputId);
+    if (inputId) delivered.add(inputId);
   }
   if (!delivered.size) return outgoing;
   let changed = false;
   const next: Record<string, Outgoing> = {};
   for (const [key, item] of Object.entries(outgoing)) {
-    if (item.eventId !== null && delivered.has(`event:${item.eventId}`)) {
+    if (item.inputId !== null && delivered.has(item.inputId)) {
       changed = true;
       continue;
     }
@@ -76,7 +95,7 @@ export const createOutgoingSlice: SliceCreator<
       });
     },
 
-    outgoingAccepted: (clientId, eventId, sessionId, records) => {
+    outgoingAccepted: (clientId, inputId, sessionId, records) => {
       set((state) => {
         const item = state.outgoing[clientId];
         if (!item) return {};
@@ -84,7 +103,7 @@ export const createOutgoingSlice: SliceCreator<
         const accepted: Outgoing = {
           ...item,
           status: 'queued',
-          eventId,
+          inputId,
           error: null,
           sessionId: target,
         };
@@ -93,6 +112,11 @@ export const createOutgoingSlice: SliceCreator<
           outgoing: records
             ? filterDeliveredOutgoing(outgoing, records)
             : outgoing,
+          deliveredClientByInputId: rememberDeliveredClient(
+            state.deliveredClientByInputId,
+            inputId,
+            clientId,
+          ),
         };
       });
     },

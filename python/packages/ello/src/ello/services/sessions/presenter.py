@@ -11,9 +11,10 @@ from typing import cast
 
 from sqlalchemy import func, select
 
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import BotRow, RunQueueItemRow, RunRow, SessionRow, WorktreeRow
-from ello.db.v2_schema import (
+from ello.core.database import Database
+from ello.core.uris import session_uri
+from ello.models import BotRow, RunQueueItemRow, RunRow, SessionNodeRow, SessionRow, WorktreeRow
+from ello.models.enums import (
     ComputerTarget,
     ContextBreakdown,
     RunStatus,
@@ -21,9 +22,11 @@ from ello.db.v2_schema import (
     SessionPermissionMode,
 )
 from ello.services.runs.errors import SessionOperationError
+from ello_agent.session import SessionRecordV4
 
 from .models import (
     ActiveRunSummary,
+    RecordItemResponse,
     SessionContextStats,
     SessionEffectiveConfig,
     SessionOverrides,
@@ -123,7 +126,7 @@ def _resolve_computer_target(row: SessionRow, bot: BotRow | None) -> ComputerTar
     return "local"
 
 
-async def hydrate_sessions(db: V2Database, rows: Sequence[SessionRow]) -> list[SessionResponse]:
+async def hydrate_sessions(db: Database, rows: Sequence[SessionRow]) -> list[SessionResponse]:
     """批量加载关联 Bot、Worktree、活跃 Run、排队计数与 `btw` 旁路索引，构造完整 `SessionResponse` 列表。"""
     if not rows:
         return []
@@ -298,8 +301,45 @@ def _assemble_session_response(
     )
 
 
+def build_record_items(
+    session_id: str,
+    page_rows: Sequence[SessionNodeRow],
+    records: Sequence[SessionRecordV4],
+    *,
+    max_changed_seq: int | None,
+) -> tuple[RecordItemResponse, ...]:
+    """将 SQLite 节点偏移行与 pread 得到的 JSONL 记录组装为 `RecordItemResponse` 元组。"""
+    return tuple(
+        RecordItemResponse(
+            node_id=row.node_id,
+            parent_node_id=row.parent_node_id,
+            seq=row.seq,
+            kind=row.kind,
+            role=row.role,
+            uri=session_uri(session_id, row.node_id),
+            reply_to_node_id=row.reply_to_node_id,
+            run_id=row.run_id,
+            input_id=row.input_id,
+            source_kind=row.source_kind,
+            source_connector_id=row.source_connector_id,
+            git_checkpoint_ref=row.git_checkpoint_ref,
+            has_file_changes=bool(row.has_file_changes),
+            has_file_changes_after=bool(
+                row.is_on_active_branch and max_changed_seq is not None and max_changed_seq >= row.seq
+            ),
+            has_images=bool(row.has_images),
+            token_estimate=row.token_estimate,
+            is_on_active_branch=bool(row.is_on_active_branch),
+            created_at=row.created_at,
+            data=record.data.model_dump(mode="json", exclude_none=True),
+        )
+        for row, record in zip(page_rows, records, strict=True)
+    )
+
+
 __all__ = [
     "build_cli_resume_command",
+    "build_record_items",
     "decode_seq_cursor",
     "decode_session_cursor",
     "encode_seq_cursor",

@@ -255,8 +255,7 @@ async def test_cancel_during_tool_pairs_the_call() -> None:
     events: list[AgentEvent] = []
 
     async def consume() -> None:
-        async for event in agent.stream("go"):
-            events.append(event)
+        events.extend([event async for event in agent.stream("go")])
 
     running = asyncio.create_task(consume())
     await entered.wait()
@@ -279,7 +278,7 @@ async def test_closing_stream_early_cancels_run_and_frees_agent() -> None:
             break
     await stream.aclose()  # type: ignore[attr-defined]
     assert len(agent.context.history) == 1
-    assert agent._active is None
+    assert agent._active is None  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_concurrent_run_is_busy() -> None:

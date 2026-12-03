@@ -16,8 +16,8 @@ class ErrorCode(StrEnum):
     UNAUTHORIZED = "A0005"
     FORBIDDEN = "A0006"
     NOT_FOUND = "A0007"
-    TOKEN_EXPIRED = "A0008"
-    TOKEN_INVALID = "A0009"
+    TOKEN_EXPIRED = "A0008"  # noqa: S105  # 错误码常量，非凭证
+    TOKEN_INVALID = "A0009"  # noqa: S105  # 错误码常量，非凭证
     PROTOCOL_UNSUPPORTED = "A0010"
     METHOD_NOT_FOUND = "A0011"
     SESSION_NOT_FOUND = "B2001"

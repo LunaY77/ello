@@ -17,7 +17,8 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESSES, type HarnessId } from '@/lib/api';
+import type { HarnessId } from '@/lib/api';
+import { HARNESS_UI_META } from '@/lib/composer';
 import { cn } from '@/utils/cn';
 
 export interface UsageTelemetryViewProps {
@@ -314,7 +315,7 @@ export function UsageTelemetryView({ mode, report }: UsageTelemetryViewProps) {
                     />
                     <ProviderIcon harness={prov.harness} />
                     <span className="truncate font-medium text-foreground">
-                      {pick(HARNESSES[prov.harness].label)}
+                      {pick(HARNESS_UI_META[prov.harness].label)}
                     </span>
                     <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                       {t('usage.sessionsCount', { n: prov.sessions })}

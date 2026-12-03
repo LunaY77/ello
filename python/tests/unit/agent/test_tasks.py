@@ -126,7 +126,7 @@ async def test_task_registry_evicts_terminal_records_and_on_complete_error_does_
     for i in range(4):
         ref = registry.submit(quick, owner_agent_id="a", task_id=f"t{i}")
         await registry.wait(ref.task_id)
-    assert len(registry._records) == 2
+    assert len(registry._records) == 2  # pyright: ignore[reportPrivateUsage]
     with pytest.raises(KeyError):
         registry.status("t0")
     assert registry.status("t3") == TaskStatus.COMPLETED

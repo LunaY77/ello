@@ -8,8 +8,12 @@ import {
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
-import { buildUsageReport } from '../model/usage-data';
-import type { UsageRange, UsageViewTab } from '../model/usage-types';
+import { adaptApiUsageReport, emptyUsageReport } from '../model/usage-data';
+import type {
+  UsageRange,
+  UsageReport,
+  UsageViewTab,
+} from '../model/usage-types';
 
 import { UsageCostView } from './UsageCostView';
 import { UsageLimitsView } from './UsageLimitsView';
@@ -34,9 +38,11 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useWorkbench } from '@/features/connection';
+import { useBots, useUsage } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESS_ORDER, HARNESSES, type HarnessId } from '@/lib/api';
+import { HARNESS_ORDER, type HarnessId } from '@/lib/api';
+import { HARNESS_UI_META } from '@/lib/composer';
+import { describeError } from '@/lib/errors';
 import { getUiState, useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
@@ -69,12 +75,13 @@ export interface UsageDialogProps {
   loadingOverride?: boolean;
   errorOverride?: string | null;
   emptyOverride?: boolean;
-  overflowOverride?: boolean;
+  /** 供 Storybook 注入静态演示报告；生产模式直接消费 `GET /v1/usage`。 */
+  reportOverride?: UsageReport;
 }
 
 /**
- * 全局 Usage 看板弹窗（⌘U）：像素级复刻 T3 Code 极简单行顶栏与双栏 FinOps 布局，
- * 并集成 GitHub 风格 Contribution 活跃度热力图；零多余副标题与无意义单键提示。
+ * 全局 FinOps Usage 看板弹窗（⌘U）：完整接入 `GET /v1/usage` 实时账本、缓存节省、
+ * 精确整型 4 类 Token、每日趋势曲线、热力图与配额上限。
  */
 export function UsageDialog({
   openOverride,
@@ -84,10 +91,10 @@ export function UsageDialog({
   loadingOverride = false,
   errorOverride = null,
   emptyOverride = false,
-  overflowOverride = false,
+  reportOverride,
 }: UsageDialogProps) {
   const { t, pick } = useI18n();
-  const { data: workbench } = useWorkbench();
+  const { bots } = useBots();
   const dialog = useUiStore((s) => s.dialog);
 
   const open = openOverride ?? dialog === 'usage';
@@ -105,27 +112,50 @@ export function UsageDialog({
   const [harnessFilter, setHarnessFilter] = useState<HarnessId | 'all'>('all');
   const [refreshTick, setRefreshTick] = useState(0);
 
-  const bots = workbench?.bots ?? [];
-  const report = useMemo(
-    () =>
-      buildUsageReport({
-        range,
-        botId: emptyOverride ? '__none__' : botFilter,
-        harness: harnessFilter,
-        overflow: overflowOverride,
-      }),
-    [range, emptyOverride, botFilter, harnessFilter, overflowOverride],
+  const usageQuery = useUsage(
+    {
+      window: range,
+      harness: harnessFilter === 'all' ? undefined : harnessFilter,
+      bot_id: botFilter === 'all' ? undefined : botFilter,
+    },
+    open &&
+      !reportOverride &&
+      !loadingOverride &&
+      !errorOverride &&
+      !emptyOverride,
   );
 
-  const isEmpty =
-    !loadingOverride && !errorOverride && report.models.length === 0;
+  const report = useMemo<UsageReport>(() => {
+    if (emptyOverride) return emptyUsageReport(range);
+    if (reportOverride) return reportOverride;
+    if (usageQuery.data) return adaptApiUsageReport(usageQuery.data);
+    return emptyUsageReport(range);
+  }, [emptyOverride, range, reportOverride, usageQuery.data]);
 
+  const isLoading =
+    loadingOverride || (!reportOverride && usageQuery.isLoading);
+  const errorMessage =
+    errorOverride ??
+    (!reportOverride && usageQuery.error
+      ? describeError(usageQuery.error).text
+      : null);
+
+  const isEmpty =
+    !isLoading &&
+    !errorMessage &&
+    report.totalSessions === 0 &&
+    report.tokens.total === 0 &&
+    report.models.length === 0;
+
+  const selectedBot = bots.find((b) => b.id === botFilter);
   const activeBotLabel =
-    botFilter === 'all' ? t('usage.allBots') : `@${botFilter}`;
+    botFilter === 'all'
+      ? t('usage.allBots')
+      : `@${selectedBot?.handle ?? botFilter}`;
   const activeHarnessLabel =
     harnessFilter === 'all'
       ? t('usage.allHarnesses')
-      : pick(HARNESSES[harnessFilter].label);
+      : pick(HARNESS_UI_META[harnessFilter].label);
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -134,15 +164,13 @@ export function UsageDialog({
         data-refresh-tick={refreshTick}
         className="flex h-[min(86vh,780px)] max-h-[86vh] flex-col gap-0 overflow-hidden bg-background p-0 sm:max-w-[920px]"
       >
-        {/* Accessible-only title & description (zero visual pixels, Radix a11y compliant) */}
         <DialogTitle className="sr-only">{t('usage.title')}</DialogTitle>
         <DialogDescription className="sr-only">
           {t('usage.subtitle')}
         </DialogDescription>
 
-        {/* T3 Code minimalist single-row header */}
+        {/* Minimalist single-row header */}
         <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-1.5">
-          {/* Left: breadcrumb frameless dropdown filters */}
           <div className="flex min-w-0 items-center gap-1 text-xs">
             <span className="font-medium text-muted-foreground">
               {t('usage.title')}
@@ -185,7 +213,7 @@ export function UsageDialog({
                     }}
                     className="justify-between font-mono text-xs"
                   >
-                    <span>@{bot.id}</span>
+                    <span>@{bot.handle}</span>
                     {botFilter === bot.id ? (
                       <Check aria-hidden className="size-3.5 text-primary" />
                     ) : null}
@@ -234,7 +262,7 @@ export function UsageDialog({
                     }}
                     className="justify-between text-xs"
                   >
-                    <span>{pick(HARNESSES[hid].label)}</span>
+                    <span>{pick(HARNESS_UI_META[hid].label)}</span>
                     {harnessFilter === hid ? (
                       <Check aria-hidden className="size-3.5 text-primary" />
                     ) : null}
@@ -244,7 +272,6 @@ export function UsageDialog({
             </DropdownMenu>
           </div>
 
-          {/* Right: Time range (Cost/Tokens only) + View segmented control + Refresh + Close */}
           <div className="flex shrink-0 flex-wrap items-center gap-2">
             {tab !== 'limits' ? (
               <div
@@ -308,6 +335,7 @@ export function UsageDialog({
                   aria-label={t('usage.refresh')}
                   onClick={() => {
                     setRefreshTick((n) => n + 1);
+                    void usageQuery.refetch();
                   }}
                 >
                   <RotateCw aria-hidden className="size-3.5" />
@@ -332,10 +360,9 @@ export function UsageDialog({
           </div>
         </div>
 
-        {/* Spacious centered content column */}
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto w-full max-w-[760px] px-6 py-7">
-            {errorOverride ? (
+            {errorMessage ? (
               <div
                 role="alert"
                 className="flex flex-col items-center justify-center gap-2 py-16 text-center"
@@ -345,7 +372,7 @@ export function UsageDialog({
                   {t('usage.errorTitle')}
                 </p>
                 <p className="max-w-sm text-xs text-muted-foreground">
-                  {errorOverride || t('usage.errorDesc')}
+                  {errorMessage || t('usage.errorDesc')}
                 </p>
                 <Button
                   type="button"
@@ -355,13 +382,14 @@ export function UsageDialog({
                     setBotFilter('all');
                     setHarnessFilter('all');
                     setRefreshTick((n) => n + 1);
+                    void usageQuery.refetch();
                   }}
                 >
                   <RotateCcw aria-hidden className="size-3" />
                   <span>{t('diff.errorRetry')}</span>
                 </Button>
               </div>
-            ) : loadingOverride ? (
+            ) : isLoading ? (
               <div className="space-y-8" aria-busy="true">
                 <div className="grid grid-cols-1 gap-8 md:grid-cols-[minmax(0,38%)_minmax(0,62%)]">
                   <div className="space-y-4">

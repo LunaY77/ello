@@ -20,8 +20,11 @@ export type Step =
       key: string;
       turn: true;
       seq: number;
+      nodeId?: string;
+      hasFileChangesAfter?: boolean;
       at: Timestamp;
       eventId: number | null;
+      inputId?: string | null;
       input: EventInput;
       images: InputImage[];
     }
@@ -48,6 +51,7 @@ export type Step =
       key: string;
       turn: false;
       seq: number;
+      nodeId?: string;
       at: Timestamp;
       text: string;
       refusal: boolean;
@@ -178,7 +182,7 @@ export interface DelegationRound {
  * 历史记录中执行失败仍标为 `executed` 时，正文解析不了 JSON 同样落到 `error`。
  */
 export interface HeldApproval {
-  id: number;
+  id: string;
   state: 'waiting' | 'executed' | 'failed' | 'denied' | 'uncertain';
 }
 

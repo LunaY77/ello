@@ -1,393 +1,291 @@
-"""会话管理、消息入站、记录分页、图片下载、SSE 流式输出与待发送队列路由。"""
+# pyright: strict
+"""统一 Session 控制面 FastAPI 路由（纯 string、UTC ISO 8601、extra='forbid'）。"""
 
-import asyncio
-import base64
-import json
+from __future__ import annotations
+
 from collections.abc import AsyncIterator
-from typing import Annotated, Any, cast
-from weakref import WeakValueDictionary
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
-from sse_starlette.event import ServerSentEvent
-from sse_starlette.sse import EventSourceResponse
+from fastapi import APIRouter, Depends, Header, Query, Response, status
+from fastapi.responses import StreamingResponse
 
-from ello.repositories import EventRepository, OutboxRepository, SessionRepository
-from ello.services.attachments import save_attachment
-from ello.services.shell import Shell
-from ello_agent.images import MAX_IMAGE_BYTES, decode_data_url, sniff_image_type
-from ello_agent.session import SessionRecord
-
-from ..deps import (
-    get_event_repo,
-    get_outbox_repo,
-    get_session_repo,
-    get_shell,
-    require_auth,
-)
-from ..errors import ErrorResponse, Fault
-from ..pagination import decode_pair_cursor, encode_cursor
-from ..schemas import (
-    AppEventResponse,
-    MessageAcceptedResponse,
-    MessageCreateRequest,
-    NewMessageAcceptedResponse,
-    RecordsResponse,
+from ello.api.deps import OptionalRealtimeHubDep, SessionManagerDep, require_auth, require_stream_auth
+from ello.models.enums import SessionKind
+from ello.schemas.sessions import (
+    CompactSessionRequest,
+    CompactSessionResponse,
+    ForkRequest,
+    ForkResponse,
+    HandoverRequest,
+    HandoverResponse,
+    MergeSideChatRequest,
+    MergeSideChatResponse,
+    MessageIngressRequest,
+    MessageIngressResponse,
+    PromoteSessionRequest,
+    QueueItemPatchRequest,
+    QueueItemResponse,
+    QueueListResponse,
+    RecordBranchMode,
+    RestoreRequest,
+    RestoreResponse,
+    ResumeSessionRequest,
+    ResumeSessionResponse,
+    RewindRequest,
+    RewindResponse,
     SessionCreateRequest,
-    SessionItem,
     SessionListResponse,
-    SessionOutboxListResponse,
     SessionPatchRequest,
+    SessionRecordsResponse,
+    SessionResponse,
+    StopSessionResponse,
 )
-from ..serializers import serialize_outbox
+from ello.services.runs import SessionOperationError
 
-router = APIRouter(tags=["sessions"], dependencies=[Depends(require_auth)])
-
-
-async def _require_session(session_repo: SessionRepository, sid: str) -> dict[str, Any]:
-    row = await session_repo.get_view(sid)
-    if row is None:
-        raise Fault(404, "B2001", "Session not found")
-    return row
+router = APIRouter(tags=["sessions"])
+_http_router = APIRouter(dependencies=[Depends(require_auth)])
+_stream_router = APIRouter(dependencies=[Depends(require_stream_auth)])
 
 
-def _decode_attachments(payload: MessageCreateRequest) -> list[tuple[bytes, str, str | None]]:
-    pending: list[tuple[bytes, str, str | None]] = []
-    for image in payload.images:
-        try:
-            raw = base64.b64decode(image.data, validate=True)
-        except ValueError as exc:
-            raise Fault(400, "A0004", "Invalid image data") from exc
-        media = sniff_image_type(raw)
-        if not media or media != image.media_type or len(raw) > MAX_IMAGE_BYTES:
-            raise Fault(400, "A0004", "Invalid image attachment")
-        pending.append((raw, f"image.{media.split('/')[1]}", media))
-
-    for file_item in payload.files:
-        try:
-            raw = base64.b64decode(file_item.data, validate=True)
-        except ValueError as exc:
-            raise Fault(400, "A0004", "Invalid file data") from exc
-        pending.append((raw, file_item.name, None))
-    return pending
-
-
-def _write_attachments(
-    shell: Shell,
-    pending: list[tuple[bytes, str, str | None]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    stamp = shell.db.clock().astimezone(shell.zone).strftime("%Y%m%d-%H%M%S")
-    images: list[dict[str, Any]] = []
-    files: list[dict[str, Any]] = []
-    for raw, name, media in pending:
-        path, saved_name = save_attachment(shell.home, stamp, name, raw)
-        if media:
-            images.append({"path": path, "media_type": media})
-        else:
-            files.append({"path": path, "name": saved_name, "size": len(raw)})
-    return images, files
-
-
-async def _ingest_message(
-    request: Request,
-    shell: Shell,
-    event_repo: EventRepository,
-    payload: MessageCreateRequest,
-    sid: str | None,
-) -> tuple[int, bool, str]:
-    external = str(payload.client_id)
-    pending = _decode_attachments(payload)
-    prior = await event_repo.get_by_source_external("app", external)
-    if prior is not None:
-        return prior.id, True, prior.session_id
-
-    # 仅对相同 client_id 串行化以防并发重复写盘，跨会话与不同消息完全并发执行。
-    locks = cast(WeakValueDictionary[str, asyncio.Lock], request.app.state.message_locks)
-    lock = locks.get(external)
-    if lock is None:
-        lock = asyncio.Lock()
-        locks[external] = lock
-
-    async with lock:
-        prior = await event_repo.get_by_source_external("app", external)
-        if prior is not None:
-            return prior.id, True, prior.session_id
-        images, files = await asyncio.to_thread(_write_attachments, shell, pending) if pending else ([], [])
-        async with shell.db.uow():
-            target_sid = sid or await shell.inbox.create_session()
-            eid = await shell.inbox.write(
-                "app",
-                external,
-                "owner.message",
-                target_sid,
-                {
-                    "channel": "app",
-                    "text": payload.text,
-                    "images": images,
-                    "files": files,
-                    "reply_to": None,
-                    "quoted": None,
-                    "carried": [],
-                },
-            )
-            if eid is None:
-                existing = await event_repo.get_by_source_external("app", external)
-                if existing is not None:
-                    return existing.id, True, existing.session_id
-                raise Fault(500, "A0001", "Failed to persist event")
-            return eid, False, target_sid
-
-
-async def _serialize_record(
-    record: SessionRecord,
-    sid: str,
-    event_repo: EventRepository,
-) -> dict[str, Any]:
-    item = record.model_dump(mode="json", exclude_none=True)
-    data = item["data"].get("item", {})
-    raw_parts = data.get("content", data.get("output"))
-    if isinstance(raw_parts, list):
-        parts = cast(list[dict[str, Any]], raw_parts)
-        for idx, part in enumerate(parts):
-            if part.get("type") == "input_image":
-                parts[idx] = {"type": "input_image", "image_ref": f"{record.seq}:{idx}"}
-    meta = item["data"].get("meta", {})
-    ref = meta.get("input_id", "")
-    if ref.startswith("event:") and ref[6:].isdigit():
-        origin = await event_repo.get_origin_event(int(ref[6:]), sid)
-        if origin is not None:
-            meta["event"] = {
-                "id": origin.id,
-                "kind": origin.kind,
-                "source": origin.source,
-                "external_id": origin.external_id,
-                "payload": json.loads(origin.payload),
-            }
-    return item
-
-
-@router.get("/sessions", response_model=SessionListResponse)
+@_http_router.get("/sessions", response_model=SessionListResponse)
 async def list_sessions(
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-    parent: Annotated[str | None, Query()] = "root",
-    timer: Annotated[int | None, Query(ge=0)] = None,
-    agent: Annotated[str | None, Query()] = None,
-    cursor: Annotated[str | None, Query()] = None,
+    manager: SessionManagerDep,
+    bot_id: str | None = None,
+    project_id: str | None = None,
+    worktree_id: str | None = None,
+    session_kind: SessionKind | None = None,
+    include_ephemeral: bool = False,
+    include_archived: bool = False,
+    unread_only: bool = False,
+    q: str | None = None,
+    cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
-) -> dict[str, Any]:
-    """分页查询会话聚合视图列表。"""
-    decoded_cursor = decode_pair_cursor(cursor)
-    rows = await session_repo.list_views(
-        parent=parent,
-        timer_id=timer,
-        agent=agent,
-        cursor=decoded_cursor,
+) -> SessionListResponse:
+    """游标分页列出符合筛选条件的会话。"""
+    return await manager.list_sessions(
+        bot_id=bot_id,
+        project_id=project_id,
+        worktree_id=worktree_id,
+        session_kind=session_kind,
+        include_ephemeral=include_ephemeral,
+        include_archived=include_archived,
+        unread_only=unread_only,
+        q=q,
+        cursor=cursor,
         limit=limit,
     )
-    items = rows[:limit]
-    next_cur = encode_cursor(items[-1]["updated_at"], items[-1]["id"]) if len(rows) > limit else None
-    return {"items": items, "next_cursor": next_cur}
 
 
-@router.post("/sessions", status_code=201, response_model=SessionItem)
+@_http_router.post("/sessions", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
 async def create_session(
-    shell: Annotated[Shell, Depends(get_shell)],
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-    payload: SessionCreateRequest | None = None,
-) -> dict[str, Any]:
-    """新建主助手会话。"""
-    title = payload.title if payload is not None else None
-    sid = await shell.inbox.create_session(title)
-    return await _require_session(session_repo, sid)
+    body: SessionCreateRequest,
+    manager: SessionManagerDep,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> SessionResponse:
+    """创建新会话（支持 `Idempotency-Key` 幂等键）。"""
+    return await manager.create_session(body, idempotency_key=idempotency_key)
 
 
-@router.post(
-    "/sessions/new-message",
-    status_code=202,
-    response_model=NewMessageAcceptedResponse,
-)
-async def create_session_with_message(
-    request: Request,
-    payload: MessageCreateRequest,
-    shell: Annotated[Shell, Depends(get_shell)],
-    event_repo: Annotated[EventRepository, Depends(get_event_repo)],
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-) -> dict[str, Any]:
-    """原子创建主助手会话并写入首条消息。"""
-    eid, duplicate, sid = await _ingest_message(request, shell, event_repo, payload, None)
-    return {"event_id": eid, "duplicate": duplicate, "session": await _require_session(session_repo, sid)}
+@_http_router.get("/sessions/{sid}", response_model=SessionResponse)
+async def get_session(sid: str, manager: SessionManagerDep) -> SessionResponse:
+    """读取单个会话元数据详情。"""
+    return await manager.get_session(sid)
 
 
-@router.get(
-    "/sessions/{sid}",
-    response_model=SessionItem,
-    responses={404: {"model": ErrorResponse}},
-)
-async def get_session(
+@_http_router.patch("/sessions/{sid}", response_model=SessionResponse)
+async def patch_session(sid: str, body: SessionPatchRequest, manager: SessionManagerDep) -> SessionResponse:
+    """按乐观锁更新会话元数据。"""
+    return await manager.patch_session(sid, body)
+
+
+@_http_router.delete("/sessions/{sid}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_session(sid: str, manager: SessionManagerDep) -> Response:
+    """软删除或移除指定会话。"""
+    await manager.delete_session(sid)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@_http_router.get("/sessions/{sid}/records", response_model=SessionRecordsResponse)
+async def list_records(
     sid: str,
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-) -> dict[str, Any]:
-    """获取单会话聚合视图。"""
-    return await _require_session(session_repo, sid)
-
-
-@router.patch(
-    "/sessions/{sid}",
-    response_model=SessionItem,
-    responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
-)
-async def patch_session(
-    sid: str,
-    payload: SessionPatchRequest,
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-) -> dict[str, Any]:
-    """修改会话标题；子会话只读返回 403。"""
-    item = await _require_session(session_repo, sid)
-    if item["parent_id"] is not None:
-        raise Fault(403, "A0006", "Child session is read-only")
-    await session_repo.update_title(sid, payload.title)
-    return await _require_session(session_repo, sid)
-
-
-@router.post(
-    "/sessions/{sid}/messages",
-    status_code=202,
-    response_model=MessageAcceptedResponse,
-    responses={403: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
-)
-async def post_session_message(
-    sid: str,
-    request: Request,
-    payload: MessageCreateRequest,
-    shell: Annotated[Shell, Depends(get_shell)],
-    event_repo: Annotated[EventRepository, Depends(get_event_repo)],
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-) -> dict[str, Any]:
-    """向已有会话发送消息；子会话返回 403。"""
-    item = await _require_session(session_repo, sid)
-    if item["parent_id"] is not None:
-        raise Fault(403, "A0006", "Child session is read-only")
-    eid, duplicate, _ = await _ingest_message(request, shell, event_repo, payload, sid)
-    return {"event_id": eid, "duplicate": duplicate}
-
-
-@router.get(
-    "/events/{eid}",
-    response_model=AppEventResponse,
-    responses={404: {"model": ErrorResponse}},
-)
-async def get_app_event(
-    eid: Annotated[int, Path(ge=0)],
-    event_repo: Annotated[EventRepository, Depends(get_event_repo)],
-) -> dict[str, Any]:
-    """查询 App 发送的事件状态。"""
-    row = await event_repo.get_app_event(eid)
-    if row is None:
-        raise Fault(404, "A0007", "Event not found")
-    return row
-
-
-@router.get(
-    "/sessions/{sid}/records",
-    response_model=RecordsResponse,
-    responses={404: {"model": ErrorResponse}},
-)
-async def get_session_records(
-    sid: str,
-    request: Request,
-    shell: Annotated[Shell, Depends(get_shell)],
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-    event_repo: Annotated[EventRepository, Depends(get_event_repo)],
-    after: Annotated[int, Query(ge=-1)] = -1,
-    before: Annotated[int, Query(ge=0)] = 2**63 - 1,
-    limit: Annotated[int, Query(ge=1, le=1000)] = 200,
-) -> dict[str, Any]:
-    """分页读取会话 JSONL v3 记录，并将内联图片替换为 image_ref。"""
-    await _require_session(session_repo, sid)
-    rows = await shell.worker.records(sid)
-    subset = rows[after + 1 : before]
-    chosen = subset[:limit] if "after" in request.query_params else subset[-limit:]
-    serialized = [await _serialize_record(record, sid, event_repo) for record in chosen]
-    return {
-        "records": serialized,
-        "first_seq": chosen[0].seq if chosen else None,
-        "last_seq": chosen[-1].seq if chosen else None,
-        "has_more_before": bool(chosen and chosen[0].seq > 0),
-        "has_more_after": bool(chosen and chosen[-1].seq < len(rows) - 1),
-    }
-
-
-@router.get(
-    "/sessions/{sid}/images/{seq}/{index}",
-    responses={404: {"model": ErrorResponse}},
-)
-async def get_session_image(
-    sid: str,
-    seq: Annotated[int, Path(ge=0)],
-    index: Annotated[int, Path(ge=0)],
-    shell: Annotated[Shell, Depends(get_shell)],
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-) -> Response:
-    """按 seq 与 part index 下载原始二进制图片。"""
-    await _require_session(session_repo, sid)
-    rows = await shell.worker.records(sid)
-    if seq >= len(rows):
-        raise Fault(404, "A0007", "Image not found")
-    item = rows[seq].model_dump(mode="json", exclude_none=True)
-    data = item["data"].get("item", {})
-    raw_parts = data.get("content", data.get("output"))
-    if not isinstance(raw_parts, list):
-        raise Fault(404, "A0007", "Image not found")
-    parts = cast(list[dict[str, Any]], raw_parts)
-    if index >= len(parts):
-        raise Fault(404, "A0007", "Image not found")
-    part = parts[index]
-    if part.get("type") != "input_image":
-        raise Fault(404, "A0007", "Image not found")
-    decoded = decode_data_url(str(part.get("image_url", "")))
-    if decoded is None:
-        raise Fault(404, "A0007", "Image not found")
-    return Response(content=decoded[1], media_type=decoded[0])
-
-
-@router.get(
-    "/sessions/{sid}/stream",
-    responses={404: {"model": ErrorResponse}},
-)
-async def stream_session_drafts(
-    sid: str,
-    shell: Annotated[Shell, Depends(get_shell)],
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-) -> EventSourceResponse:
-    """SSE 流式输出（text/event-stream），每 15 秒发送保活心跳。"""
-    await _require_session(session_repo, sid)
-
-    async def _frames() -> AsyncIterator[ServerSentEvent]:
-        with shell.drafts.subscribe(sid) as queue:
-            while not shell.worker.stopping:
-                try:
-                    data = await asyncio.wait_for(queue.get(), timeout=1.0)
-                except TimeoutError:
-                    continue
-                yield ServerSentEvent(event=str(data["event"]), data=json.dumps(data, ensure_ascii=False))
-
-    return EventSourceResponse(
-        _frames(),
-        ping=15,
-        headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+    manager: SessionManagerDep,
+    after_seq: Annotated[int | None, Query(ge=0)] = None,
+    before_seq: Annotated[int | None, Query(ge=0)] = None,
+    cursor: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    branch: RecordBranchMode = "active",
+) -> SessionRecordsResponse:
+    """分页读取会话记录（支持活动分支与全量分支视图）。"""
+    return await manager.list_records(
+        sid,
+        after_seq=after_seq,
+        before_seq=before_seq,
+        cursor=cursor,
+        limit=limit,
+        branch=branch,
     )
 
 
-@router.get(
-    "/sessions/{sid}/outbox",
-    response_model=SessionOutboxListResponse,
-    responses={404: {"model": ErrorResponse}},
-)
-async def get_session_outbox(
+@_stream_router.get("/sessions/{sid}/stream")
+async def stream_session(
     sid: str,
-    session_repo: Annotated[SessionRepository, Depends(get_session_repo)],
-    outbox_repo: Annotated[OutboxRepository, Depends(get_outbox_repo)],
-) -> dict[str, Any]:
-    """按 ID 升序返回指定会话的全部待发送队列记录及分片。"""
-    await _require_session(session_repo, sid)
-    rows = await outbox_repo.list_for_session(sid)
-    return {"items": [serialize_outbox(row, parts) for row, parts in rows]}
+    manager: SessionManagerDep,
+    hub: OptionalRealtimeHubDep,
+    last_event_id_header: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+    last_event_id_query: Annotated[str | None, Query(alias="last_event_id")] = None,
+) -> StreamingResponse:
+    """订阅单会话实时事件 SSE 流（支持 `Last-Event-ID` 断点续传）。"""
+    await manager.get_session(sid)
+    if hub is None:
+        raise SessionOperationError(
+            "STREAM_UNAVAILABLE",
+            "RealtimeHub is not attached to this router.",
+            http_status=503,
+            retryable=True,
+        )
+    cursor = last_event_id_header if last_event_id_header is not None else last_event_id_query
+
+    async def _events() -> AsyncIterator[str]:
+        async for frame in hub.stream_session_sse(sid, last_event_id=cursor):
+            yield frame
+
+    return StreamingResponse(
+        _events(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@_http_router.post(
+    "/sessions/{sid}/messages",
+    response_model=MessageIngressResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def send_message(
+    sid: str,
+    body: MessageIngressRequest,
+    manager: SessionManagerDep,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> MessageIngressResponse:
+    """向会话提交用户消息并触发异步运行或排队。"""
+    return await manager.send_message(sid, body, idempotency_key=idempotency_key)
+
+
+@_http_router.get("/sessions/{sid}/queue", response_model=QueueListResponse)
+async def list_queue(sid: str, manager: SessionManagerDep) -> QueueListResponse:
+    """列举会话待执行消息队列。"""
+    return await manager.list_queue(sid)
+
+
+@_http_router.patch("/sessions/{sid}/queue/{qid}", response_model=QueueItemResponse)
+async def patch_queue_item(
+    sid: str,
+    qid: str,
+    body: QueueItemPatchRequest,
+    manager: SessionManagerDep,
+) -> QueueItemResponse:
+    """更新排队消息内容或投递模式。"""
+    return await manager.patch_queue_item(sid, qid, body)
+
+
+@_http_router.delete("/sessions/{sid}/queue/{qid}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_queue_item(sid: str, qid: str, manager: SessionManagerDep) -> Response:
+    """取消并删除单条排队消息。"""
+    await manager.delete_queue_item(sid, qid)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@_http_router.post("/sessions/{sid}/queue/{qid}/promote", response_model=QueueItemResponse)
+async def promote_queue_item(sid: str, qid: str, manager: SessionManagerDep) -> QueueItemResponse:
+    """将指定排队消息置顶或立即插队执行。"""
+    return await manager.promote_queue_item(sid, qid)
+
+
+@_http_router.post("/sessions/{sid}/stop", response_model=StopSessionResponse)
+async def stop_session(sid: str, manager: SessionManagerDep) -> StopSessionResponse:
+    """停止会话当前活跃运行。"""
+    return await manager.stop_session(sid)
+
+
+@_http_router.post("/sessions/{sid}/cancel", response_model=StopSessionResponse)
+async def cancel_session(sid: str, manager: SessionManagerDep) -> StopSessionResponse:
+    """取消会话当前活跃运行（`stop` 等价入口）。"""
+    return await manager.stop_session(sid)
+
+
+@_http_router.post(
+    "/sessions/{sid}/resume",
+    response_model=ResumeSessionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def resume_session(
+    sid: str,
+    manager: SessionManagerDep,
+    body: ResumeSessionRequest | None = None,
+) -> ResumeSessionResponse:
+    """恢复中断或等待中的会话运行。"""
+    return await manager.resume_session(sid, body or ResumeSessionRequest())
+
+
+@_http_router.post("/sessions/{sid}/compact", response_model=CompactSessionResponse)
+async def compact_session(
+    sid: str,
+    manager: SessionManagerDep,
+    body: CompactSessionRequest | None = None,
+) -> CompactSessionResponse:
+    """显式手动压缩会话上下文并返回压缩前后精确整型 Token 统计。"""
+    return await manager.compact_session(sid, body or CompactSessionRequest())
+
+
+@_http_router.post("/sessions/{sid}/rewind", response_model=RewindResponse)
+async def rewind_session(sid: str, body: RewindRequest, manager: SessionManagerDep) -> RewindResponse:
+    """将对话历史回退至指定轮次。"""
+    return await manager.rewind_session(sid, body)
+
+
+@_http_router.post("/sessions/{sid}/restore", response_model=RestoreResponse)
+async def restore_session(sid: str, body: RestoreRequest, manager: SessionManagerDep) -> RestoreResponse:
+    """将对话或工作区文件恢复至指定检查点。"""
+    return await manager.restore_session(sid, body)
+
+
+@_http_router.post("/sessions/{sid}/fork", response_model=ForkResponse, status_code=status.HTTP_201_CREATED)
+async def fork_session(sid: str, body: ForkRequest, manager: SessionManagerDep) -> ForkResponse:
+    """从指定记录分叉创建新会话。"""
+    return await manager.fork_session(sid, body)
+
+
+@_http_router.post("/sessions/{sid}/promote", response_model=SessionResponse)
+async def promote_session(
+    sid: str,
+    manager: SessionManagerDep,
+    body: PromoteSessionRequest | None = None,
+) -> SessionResponse:
+    """将临时或侧栏会话晋升为正式会话。"""
+    return await manager.promote_session(sid, body or PromoteSessionRequest())
+
+
+@_http_router.post("/sessions/{sid}/side-chats/{side_id}/merge", response_model=MergeSideChatResponse)
+async def merge_side_chat(
+    sid: str,
+    side_id: str,
+    manager: SessionManagerDep,
+    body: MergeSideChatRequest | None = None,
+) -> MergeSideChatResponse:
+    """将侧栏对话摘要合并回主会话上下文。"""
+    return await manager.merge_side_chat(sid, side_id, body or MergeSideChatRequest())
+
+
+@_http_router.post("/sessions/{sid}/handover", response_model=HandoverResponse)
+async def handover_session(sid: str, body: HandoverRequest, manager: SessionManagerDep) -> HandoverResponse:
+    """将会话移交至另一 Bot 或 Harness。"""
+    return await manager.handover_session(sid, body)
+
+
+router.include_router(_http_router)
+router.include_router(_stream_router)
+
+__all__ = ["router"]

@@ -1,6 +1,6 @@
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import {
-  Bot,
+  Bot as BotIcon,
   ChevronRight,
   Folder,
   FolderGit2,
@@ -29,23 +29,22 @@ import {
   findProject,
   getBotConversations,
   getProjectConversations,
-  resolveSessionMeta,
   sessionDisplayTitle,
 } from '../model/workbench-sessions';
 import {
-  getBotExtra,
-  getNestedReposForProject,
   getVisibleWorktreesForBot,
   getVisibleWorktreesForProject,
   useWorkbenchWorktreesStore,
-  type WorktreeItem,
+  type CreateWorktreesInput,
+  type SidebarWorktree,
+  type WorktreeDetailsPatch,
 } from '../model/workbench-worktrees';
 
 import { BotRow } from './BotRow';
 import { CreateWorktreeDialog } from './CreateWorktreeDialog';
 import { DeleteBotDialog } from './DeleteBotDialog';
 import { HandToBotDialog } from './HandToBotDialog';
-import { SessionRow } from './SessionRow';
+import { SessionRow, type SessionRowPatch } from './SessionRow';
 import { SidebarDock } from './SidebarDock';
 import { WorktreeDetailsDialog } from './WorktreeDetailsDialog';
 import { WorktreeRow } from './WorktreeRow';
@@ -67,30 +66,36 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { paths } from '@/config/paths';
-import { queryKeys, useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  useBootstrap,
+  useBootstrapWorktrees,
+  useBots,
+  useInbox,
+  useProjects,
+  useSessions,
+  useShell,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type {
-  Page,
-  Session,
-  SessionWorkbenchMeta,
-  WorkbenchBot,
-  WorkbenchProject,
+import {
+  ApiError,
+  type Bot,
+  type NestedRepoInfo,
+  type Project,
+  type Session,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, navigateBot, navigateTo, useRoute } from '@/lib/navigation';
 import { isDesktop, isMac } from '@/lib/platform';
-import { toPagedList } from '@/lib/query-list';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState, useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
-const ROOT_QUERY = { parent: 'root' } as const;
-
 type HandoffTarget =
-  | { kind: 'worktree'; worktree: WorktreeItem }
-  | { kind: 'session'; session: Session; currentBotId: string | null }
-  | { kind: 'bot'; bot: WorkbenchBot };
+  | { kind: 'worktree'; worktree: SidebarWorktree }
+  | { kind: 'session'; session: Session }
+  | { kind: 'bot'; bot: Bot };
 
 export interface SidebarProps {
   /** 可选底部槽（例如连接状态）。 */
@@ -104,7 +109,7 @@ export interface SidebarProps {
   errorOverride?: string | null;
 }
 
-/** 工作台左侧栏：Ello 极简呼吸两栏壳、中性待办卡、Bots × Projects 工作树去重树与全量弹窗闭环。 */
+/** 工作台左侧栏：全面基于独立资源查询（`/v1/bootstrap`、`/v1/bots`、`/v1/projects`、`/v1/sessions`、`/v1/inbox`）与乐观锁写接口。 */
 export function Sidebar({
   footer,
   onNavigate,
@@ -113,9 +118,9 @@ export function Sidebar({
   errorOverride = null,
 }: SidebarProps) {
   const shell = useShell();
+  const queryClient = useQueryClient();
   const route = useRoute();
-  const { t, pick } = useI18n();
-  const workbench = useWorkbench();
+  const { t } = useI18n();
   const split = useUiStore((state) => state.split);
   const sidebarFilter = useUiStore((state) => state.sidebarFilter);
   const toggleUnreadFilter = useUiStore((state) => state.toggleUnreadFilter);
@@ -123,9 +128,6 @@ export function Sidebar({
     (state) => state.toggleArchivedFilter,
   );
 
-  const nestedRepos = useWorkbenchWorktreesStore((s) => s.nestedRepos);
-  const worktrees = useWorkbenchWorktreesStore((s) => s.worktrees);
-  const botExtras = useWorkbenchWorktreesStore((s) => s.botExtras);
   const wtPrefs = useWorkbenchWorktreesStore((s) => s.prefs);
   const toggleHideBotWorkspaces = useWorkbenchWorktreesStore(
     (s) => s.toggleHideBotWorkspaces,
@@ -136,25 +138,18 @@ export function Sidebar({
   const toggleHideSleepingWorktrees = useWorkbenchWorktreesStore(
     (s) => s.toggleHideSleepingWorktrees,
   );
-  const createWorktrees = useWorkbenchWorktreesStore((s) => s.createWorktrees);
-  const updateWorktreeDetails = useWorkbenchWorktreesStore(
-    (s) => s.updateWorktreeDetails,
-  );
-  const toggleWorktreeSleep = useWorkbenchWorktreesStore(
-    (s) => s.toggleWorktreeSleep,
-  );
-  const handWorktreeToBot = useWorkbenchWorktreesStore(
-    (s) => s.handWorktreeToBot,
-  );
-  const recordHandoff = useWorkbenchWorktreesStore((s) => s.recordHandoff);
-  const toggleBotPaused = useWorkbenchWorktreesStore((s) => s.toggleBotPaused);
-  const toggleBotUnread = useWorkbenchWorktreesStore((s) => s.toggleBotUnread);
-  const archiveBotLocal = useWorkbenchWorktreesStore((s) => s.archiveBot);
-  const hardDeleteBotLocal = useWorkbenchWorktreesStore((s) => s.hardDeleteBot);
 
-  const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({
-    'dev-lead': true,
+  const bootstrapQuery = useBootstrap();
+  const botsQuery = useBots({ include_paused: true });
+  const projectsQuery = useProjects();
+  const sessionsQuery = useSessions({
+    include_archived: sidebarFilter.showArchived,
+    limit: 50,
   });
+  const inboxQuery = useInbox({ state: 'pending', limit: 20 });
+  const worktrees = useBootstrapWorktrees();
+
+  const [expandedBots, setExpandedBots] = useState<Record<string, boolean>>({});
   const [expandedProjects, setExpandedProjects] = useState<
     Record<string, boolean>
   >({});
@@ -163,45 +158,18 @@ export function Sidebar({
   const [handoffTarget, setHandoffTarget] = useState<HandoffTarget | null>(
     null,
   );
-  const [deleteBotTarget, setDeleteBotTarget] = useState<WorkbenchBot | null>(
+  const [deleteBotTarget, setDeleteBotTarget] = useState<Bot | null>(null);
+  const [createWtProject, setCreateWtProject] = useState<Project | null>(null);
+  const [createWtRepos, setCreateWtRepos] = useState<NestedRepoInfo[]>([]);
+  const [editWtTarget, setEditWtTarget] = useState<SidebarWorktree | null>(
     null,
   );
-  const [createWtProject, setCreateWtProject] =
-    useState<WorkbenchProject | null>(null);
-  const [editWtTarget, setEditWtTarget] = useState<WorktreeItem | null>(null);
 
-  const sessionsQuery = useInfiniteQuery<
-    Page<Session>,
-    Error,
-    { pages: Page<Session>[]; pageParams: (string | null)[] },
-    ReturnType<typeof queryKeys.sessions>,
-    string | null
-  >({
-    queryKey: queryKeys.sessions(ROOT_QUERY),
-    initialPageParam: null,
-    queryFn: ({ pageParam, signal }) => {
-      if (!shell) throw new Error('未连接');
-      return shell.api.listSessions(
-        { ...ROOT_QUERY, cursor: pageParam, limit: 50 },
-        signal,
-      );
-    },
-    getNextPageParam: (lastPage, _allPages, lastParam) => {
-      if (!lastPage.next_cursor || lastPage.next_cursor === lastParam) {
-        return undefined;
-      }
-      return lastPage.next_cursor;
-    },
-    enabled: shell !== null,
-  });
-
-  const list = toPagedList(sessionsQuery);
-  const sessions = list.items;
   const sentinel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const node = sentinel.current;
-    if (!node || !list.nextCursor || !shell) return;
+    if (!node || !sessionsQuery.hasNextPage || !shell) return;
     if (typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(
       (records) => {
@@ -219,34 +187,67 @@ export function Sidebar({
     return () => {
       observer.disconnect();
     };
-  }, [shell, list.nextCursor, sessionsQuery]);
+  }, [shell, sessionsQuery]);
 
-  const bots = useMemo(
-    () => workbench.data?.bots ?? [],
-    [workbench.data?.bots],
-  );
+  // 懒加载项目嵌套子仓列表供新建工作树弹窗使用
+  useEffect(() => {
+    if (!createWtProject) {
+      setCreateWtRepos([]);
+      return;
+    }
+    const fallbackRepo: NestedRepoInfo = {
+      rel_path: '.',
+      path: createWtProject.root_path,
+      branch: createWtProject.default_branch ?? 'main',
+      default_branch: createWtProject.default_branch ?? 'main',
+      is_dirty: false,
+      is_worktree: false,
+    };
+    if (!shell) {
+      setCreateWtRepos([fallbackRepo]);
+      return;
+    }
+    let active = true;
+    void shell.api
+      .listProjectRepos(createWtProject.id)
+      .then((res) => {
+        if (!active) return;
+        setCreateWtRepos(res.items.length > 0 ? res.items : [fallbackRepo]);
+      })
+      .catch(() => {
+        if (active) setCreateWtRepos([fallbackRepo]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [createWtProject, shell]);
+
+  const bots = botsQuery.bots;
+  const projects = projectsQuery.projects;
+  const sessions = sessionsQuery.sessions;
+  const pendingInbox = inboxQuery.items;
+
+  // 首次加载时默认展开第一个 Bot
+  useEffect(() => {
+    const first = bots[0];
+    if (!first) return;
+    setExpandedBots((prev) =>
+      Object.keys(prev).length === 0 ? { [first.id]: true } : prev,
+    );
+  }, [bots]);
+
   const visibleBots = useMemo(
     () =>
       bots.filter((bot) => {
-        const extra = getBotExtra(botExtras, bot.id);
-        if (extra.archived) return false;
-        if (wtPrefs.hidePausedBots && (extra.paused || !bot.enabled)) {
+        if (bot.archived_at) return false;
+        if (wtPrefs.hidePausedBots && (bot.paused || !bot.enabled)) {
           return false;
         }
         return true;
       }),
-    [bots, botExtras, wtPrefs.hidePausedBots],
+    [bots, wtPrefs.hidePausedBots],
   );
-  const projects = useMemo(
-    () => workbench.data?.projects ?? [],
-    [workbench.data?.projects],
-  );
-  const sessionMeta = workbench.data?.sessionMeta;
-  const pendingInbox = useMemo(
-    () =>
-      (workbench.data?.inbox ?? []).filter((item) => item.state === 'pending'),
-    [workbench.data?.inbox],
-  );
+
   const fallbackBotId = bots[0]?.id ?? null;
 
   const activeSessionId = route?.kind === 'session' ? route.sessionId : null;
@@ -256,21 +257,33 @@ export function Sidebar({
     [activeSessionId, split?.sessionId],
   );
 
-  const handleRename = useCallback(
-    async (id: string, title: string) => {
-      if (!shell) return;
-      await shell.renameSession(id, title);
-    },
-    [shell],
-  );
+  const refreshSidebarData = useCallback(() => {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.projects() });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.sessions() });
+  }, [queryClient]);
 
-  const handleUpdateMeta = useCallback(
-    async (id: string, patch: Partial<SessionWorkbenchMeta>) => {
+  const handlePatchSession = useCallback(
+    async (session: Session, patch: SessionRowPatch) => {
       if (!shell) return;
-      await shell.api.updateSessionMeta(id, patch);
-      await workbench.refresh();
+      try {
+        await shell.api.patchSession(session.id, {
+          expected_revision: session.revision,
+          ...patch,
+        });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions() });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.session(session.id),
+        });
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.conflict) {
+          refreshSidebarData();
+        }
+        throw error;
+      }
     },
-    [shell, workbench],
+    [queryClient, refreshSidebarData, shell],
   );
 
   const handleDeleteSession = useCallback(
@@ -280,34 +293,41 @@ export function Sidebar({
       if (getUiState().split?.sessionId === id) {
         getUiState().setSplit(null);
       }
-      if (route?.sessionId === id) {
+      if (route?.kind === 'session' && route.sessionId === id) {
         navigate(null);
       }
-      await workbench.refresh();
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions() });
     },
-    [route?.sessionId, shell, workbench],
+    [queryClient, route, shell],
   );
 
   const handleCreateChat = useCallback(
     async (botId: string, projectId: string | null) => {
       if (!shell) return;
+      const primaryWt = projectId
+        ? (worktrees.find((w) => w.project_id === projectId && w.is_primary) ??
+          worktrees.find((w) => w.project_id === projectId))
+        : undefined;
       try {
-        const created = await shell.api.createWorkbenchSession({
-          botId,
-          projectId,
+        const created = await shell.api.createSession({
+          bot_id: botId,
+          project_id: projectId,
+          worktree_id: primaryWt?.id ?? null,
+          session_kind: projectId ? 'project' : 'home',
+          title: '',
         });
         setExpandedBots((prev) => ({ ...prev, [botId]: true }));
         if (projectId) {
           setExpandedProjects((prev) => ({ ...prev, [projectId]: true }));
         }
-        await workbench.refresh();
+        void queryClient.invalidateQueries({ queryKey: queryKeys.sessions() });
         navigate(created.id);
         onNavigate?.();
       } catch (error: unknown) {
         toast.error(describeError(error).text);
       }
     },
-    [onNavigate, shell, workbench],
+    [onNavigate, queryClient, shell, worktrees],
   );
 
   const handleOpenBotSettings = useCallback(
@@ -320,108 +340,235 @@ export function Sidebar({
     [onNavigate],
   );
 
-  const handleToggleBotMute = useCallback(
-    async (bot: WorkbenchBot) => {
+  const handleToggleBotPause = useCallback(
+    async (bot: Bot) => {
       if (!shell) return;
       try {
-        await shell.api.updateBot(bot.id, { mute: !bot.mute });
-        await workbench.refresh();
-        toast(t(!bot.mute ? 'session.mutedOn' : 'session.mutedOff'));
+        if (bot.paused) {
+          await shell.api.resumeBot(bot.id, bot.revision);
+        } else {
+          await shell.api.pauseBot(bot.id, bot.revision);
+        }
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+        toast(
+          t(bot.paused ? 'bot.resumedToast' : 'bot.pausedToast', {
+            id: bot.handle,
+          }),
+        );
       } catch (error: unknown) {
+        if (error instanceof ApiError && error.conflict) {
+          refreshSidebarData();
+        }
         toast.error(describeError(error).text);
       }
     },
-    [shell, t, workbench],
+    [queryClient, refreshSidebarData, shell, t],
+  );
+
+  const handleToggleBotMute = useCallback(
+    async (bot: Bot) => {
+      if (!shell) return;
+      try {
+        if (bot.muted) {
+          await shell.api.unmuteBot(bot.id, bot.revision);
+        } else {
+          await shell.api.muteBot(bot.id, bot.revision);
+        }
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+        toast(t(!bot.muted ? 'session.mutedOn' : 'session.mutedOff'));
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.conflict) {
+          refreshSidebarData();
+        }
+        toast.error(describeError(error).text);
+      }
+    },
+    [queryClient, refreshSidebarData, shell, t],
   );
 
   const handleHandOver = useCallback(
     async (targetBotId: string, instruction: string) => {
-      if (!handoffTarget) return;
-      if (handoffTarget.kind === 'worktree') {
-        const wt = handoffTarget.worktree;
-        handWorktreeToBot(wt.id, targetBotId, instruction);
-        if (wt.linkedSessionId && shell) {
-          await shell.api.updateSessionMeta(wt.linkedSessionId, {
-            botId: targetBotId,
+      if (!handoffTarget || !shell) return;
+      const targetBot = findBot(bots, targetBotId);
+      const targetHandle = targetBot?.handle ?? targetBotId;
+      try {
+        if (handoffTarget.kind === 'worktree') {
+          const wt = handoffTarget.worktree;
+          await shell.api.handoverWorktree(wt.id, {
+            target_bot_id: targetBotId,
+            harness_policy: 'keep_current',
+            instruction: instruction || null,
+            expected_revision: wt.revision,
           });
-          if (instruction) {
-            await shell.send(wt.linkedSessionId, instruction);
+        } else if (handoffTarget.kind === 'session') {
+          const s = handoffTarget.session;
+          await shell.api.handoverSession(s.id, {
+            target_bot_id: targetBotId,
+            handoff_strategy: 'latest_status',
+            harness_policy: 'keep_current',
+            instruction: instruction || null,
+            expected_revision: s.revision,
+          });
+        } else {
+          const botWorktrees = worktrees.filter(
+            (wt) => wt.owner_bot_id === handoffTarget.bot.id,
+          );
+          for (const wt of botWorktrees) {
+            await shell.api.handoverWorktree(wt.id, {
+              target_bot_id: targetBotId,
+              harness_policy: 'keep_current',
+              instruction: instruction || null,
+              expected_revision: wt.revision,
+            });
           }
-          await workbench.refresh();
         }
-      } else if (handoffTarget.kind === 'session') {
-        const s = handoffTarget.session;
-        if (shell) {
-          await shell.api.updateSessionMeta(s.id, { botId: targetBotId });
-          if (instruction) {
-            await shell.send(s.id, instruction);
-          }
-          await workbench.refresh();
+        refreshSidebarData();
+        setExpandedBots((prev) => ({ ...prev, [targetBotId]: true }));
+        toast.success(t('bot.handToBotDone', { id: targetHandle }));
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.conflict) {
+          refreshSidebarData();
         }
-        recordHandoff(
-          sessionDisplayTitle(s, t('nav.newChat')),
-          targetBotId,
-          instruction,
-        );
-      } else {
-        const botWorktrees = worktrees.filter(
-          (wt) => wt.ownerBotId === handoffTarget.bot.id,
-        );
-        for (const wt of botWorktrees) {
-          handWorktreeToBot(wt.id, targetBotId, instruction);
-        }
-        recordHandoff(`@${handoffTarget.bot.id}`, targetBotId, instruction);
+        throw error;
       }
-      setExpandedBots((prev) => ({ ...prev, [targetBotId]: true }));
-      toast.success(t('bot.handToBotDone', { id: targetBotId }));
     },
-    [
-      handWorktreeToBot,
-      handoffTarget,
-      recordHandoff,
-      shell,
-      t,
-      workbench,
-      worktrees,
-    ],
+    [bots, handoffTarget, refreshSidebarData, shell, t, worktrees],
   );
 
   const handleArchiveBot = useCallback(
     async (botId: string) => {
-      if (shell) {
-        await shell.api.updateBot(botId, { enabled: false });
-        await workbench.refresh();
-      }
-      archiveBotLocal(botId);
-      toast.success(t('bot.archivedToast', { id: botId }));
+      if (!shell) return;
+      const target = findBot(bots, botId);
+      await shell.api.deleteBot(botId, { mode: 'archive' });
+      refreshSidebarData();
+      toast.success(t('bot.archivedToast', { id: target?.handle ?? botId }));
     },
-    [archiveBotLocal, shell, t, workbench],
+    [bots, refreshSidebarData, shell, t],
   );
 
   const handleHardDeleteBot = useCallback(
     async (botId: string, reassignToBotId: string) => {
-      if (shell) {
-        // Reassign owned sessions before removing the Bot.
-        const metaEntries = Object.values(workbench.data?.sessionMeta ?? {});
-        for (const meta of metaEntries) {
-          if (meta.botId === botId && !meta.isHome) {
-            await shell.api.updateSessionMeta(meta.sessionId, {
-              botId: reassignToBotId,
-            });
-          }
-        }
-        await shell.api.deleteBot(botId);
-        await workbench.refresh();
-      }
-      hardDeleteBotLocal(botId, reassignToBotId);
+      if (!shell) return;
+      const target = findBot(bots, botId);
+      const nextOwner = findBot(bots, reassignToBotId);
+      await shell.api.deleteBot(botId, {
+        mode: 'hard',
+        reassign_to_bot_id: reassignToBotId,
+      });
+      refreshSidebarData();
       if (route?.kind === 'bot' && route.botId === botId) {
         navigateTo(paths.root.getHref());
       }
       toast.success(
-        t('bot.hardDeletedToast', { id: botId, target: reassignToBotId }),
+        t('bot.hardDeletedToast', {
+          id: target?.handle ?? botId,
+          target: nextOwner?.handle ?? reassignToBotId,
+        }),
       );
     },
-    [hardDeleteBotLocal, route, shell, t, workbench],
+    [bots, refreshSidebarData, route, shell, t],
+  );
+
+  const handleToggleWorktreeSleep = useCallback(
+    async (wt: SidebarWorktree) => {
+      if (!shell) return;
+      const wasSleeping = wt.sleep_state === 'sleeping';
+      try {
+        if (wasSleeping) {
+          await shell.api.wakeWorktree(wt.id, wt.revision);
+        } else {
+          await shell.api.sleepWorktree(wt.id, wt.revision);
+        }
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+        void queryClient.invalidateQueries({
+          queryKey: queryKeys.worktrees(wt.project_id),
+        });
+        toast(t(wasSleeping ? 'wt.wokeToast' : 'wt.sleptToast'));
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.conflict) {
+          refreshSidebarData();
+        }
+        toast.error(describeError(error).text);
+      }
+    },
+    [queryClient, refreshSidebarData, shell, t],
+  );
+
+  const handleCreateWorktrees = useCallback(
+    async (input: CreateWorktreesInput) => {
+      if (!shell) return;
+      const slug = input.name
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9-_]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const branch = `${input.baseBranch.trim() || 'feat'}/${slug || 'worktree'}`;
+      try {
+        const res = await shell.api.createWorktree(input.projectId, {
+          branch,
+          base_branch: input.baseBranch,
+          create_branch: true,
+          start_from_remote: false,
+          display_name: input.name,
+          owner_bot_id: input.ownerBotId,
+          repo_rel_paths: [...input.repos],
+        });
+        refreshSidebarData();
+        if (input.ownerBotId) {
+          setExpandedBots((prev) => ({
+            ...prev,
+            [input.ownerBotId as string]: true,
+          }));
+        }
+        setExpandedProjects((prev) => ({
+          ...prev,
+          [input.projectId]: true,
+        }));
+        toast.success(t('wt.created', { n: res.items.length || 1 }));
+      } catch (error: unknown) {
+        toast.error(describeError(error).text);
+      }
+    },
+    [refreshSidebarData, shell, t],
+  );
+
+  const handleSaveWorktreeDetails = useCallback(
+    async (wt: SidebarWorktree, patch: WorktreeDetailsPatch) => {
+      if (!shell) return;
+      try {
+        await shell.api.updateWorktree(wt.id, {
+          expected_revision: wt.revision,
+          ...patch,
+        });
+        refreshSidebarData();
+        toast.success(t('wt.detailsSaved'));
+      } catch (error: unknown) {
+        if (error instanceof ApiError && error.conflict) {
+          refreshSidebarData();
+        }
+        toast.error(describeError(error).text);
+      }
+    },
+    [refreshSidebarData, shell, t],
+  );
+
+  const handleOpenEditWorktree = useCallback(
+    async (wt: SidebarWorktree) => {
+      setEditWtTarget(wt);
+      if (!shell) return;
+      try {
+        const full = await shell.api.getWorktree(wt.id);
+        setEditWtTarget({
+          ...wt,
+          ...full,
+          name: wt.name,
+        });
+      } catch {
+        // 保留已打开的轻量摘要
+      }
+    },
+    [shell],
   );
 
   const filterActive =
@@ -435,25 +582,32 @@ export function Sidebar({
 
   const handoffTargetName = handoffTarget
     ? handoffTarget.kind === 'worktree'
-      ? handoffTarget.worktree.displayName || handoffTarget.worktree.name
+      ? handoffTarget.worktree.display_name ||
+        handoffTarget.worktree.name ||
+        handoffTarget.worktree.branch
       : handoffTarget.kind === 'session'
         ? sessionDisplayTitle(handoffTarget.session, t('nav.newChat'))
-        : `@${handoffTarget.bot.id}`
+        : `@${handoffTarget.bot.handle}`
     : '';
   const handoffCurrentBotId = handoffTarget
     ? handoffTarget.kind === 'worktree'
-      ? handoffTarget.worktree.ownerBotId
+      ? (handoffTarget.worktree.owner_bot_id ?? null)
       : handoffTarget.kind === 'session'
-        ? handoffTarget.currentBotId
+        ? handoffTarget.session.bot_id
         : handoffTarget.bot.id
     : null;
 
   const showError =
     Boolean(errorOverride) ||
-    (list.status === 'error' && sessions.length === 0);
+    (sessionsQuery.isError &&
+      sessions.length === 0 &&
+      botsQuery.isError &&
+      bots.length === 0);
   const showLoading =
     loadingOverride ||
-    ((shell === null || workbench.isLoading) && !workbench.data);
+    ((shell === null || bootstrapQuery.isLoading || botsQuery.isLoading) &&
+      bots.length === 0 &&
+      projects.length === 0);
 
   return (
     <nav
@@ -480,7 +634,7 @@ export function Sidebar({
               aria-hidden
               className="inline-grid size-5 place-items-center rounded-[6px] bg-primary text-primary-foreground shadow-sm"
             >
-              <Bot className="size-3.5" />
+              <BotIcon className="size-3.5" />
             </span>
             <span>Ello</span>
           </button>
@@ -530,7 +684,7 @@ export function Sidebar({
           </div>
         </div>
 
-        {/* Search trigger (zero shortcut text on button face) */}
+        {/* Search trigger */}
         <Tooltip>
           <TooltipTrigger asChild>
             <button
@@ -581,19 +735,22 @@ export function Sidebar({
           </span>
           {pendingInbox.length > 0 ? (
             <span className="flex flex-col gap-1">
-              {pendingInbox.slice(0, 2).map((item) => (
-                <span
-                  key={item.id}
-                  className="flex items-baseline gap-1.5 text-2xs text-muted-foreground"
-                >
-                  <span className="shrink-0 font-mono font-medium text-foreground">
-                    @{item.botId}
+              {pendingInbox.slice(0, 2).map((item) => {
+                const itemBot = findBot(bots, item.bot_id);
+                return (
+                  <span
+                    key={item.id}
+                    className="flex items-baseline gap-1.5 text-2xs text-muted-foreground"
+                  >
+                    <span className="shrink-0 font-mono font-medium text-foreground">
+                      @{itemBot?.handle ?? (item.bot_id || 'ello')}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {item.title}
+                    </span>
                   </span>
-                  <span className="min-w-0 flex-1 truncate">
-                    {pick(item.title)}
-                  </span>
-                </span>
-              ))}
+                );
+              })}
             </span>
           ) : (
             <span className="text-2xs text-muted-foreground">
@@ -608,13 +765,13 @@ export function Sidebar({
         {showError ? (
           <div className="flex flex-col items-start gap-1.5 px-3 py-3 text-sm">
             <p role="alert" className="text-xs text-destructive">
-              {errorOverride ?? list.error?.text ?? 'Error'}
+              {errorOverride ??
+                describeError(sessionsQuery.error ?? botsQuery.error).text}
             </p>
             <button
               type="button"
               onClick={() => {
-                void sessionsQuery.refetch();
-                void workbench.refetch();
+                refreshSidebarData();
               }}
               className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
             >
@@ -711,18 +868,12 @@ export function Sidebar({
               ) : (
                 <div className="flex flex-col gap-0.5">
                   {visibleBots.map((bot) => {
-                    const extra = getBotExtra(botExtras, bot.id);
                     const botWorktrees = getVisibleWorktreesForBot(
                       bot.id,
                       worktrees,
                       wtPrefs,
                     );
-                    const botSessions = getBotConversations(
-                      bot.id,
-                      sessions,
-                      sessionMeta,
-                      fallbackBotId,
-                    );
+                    const botSessions = getBotConversations(bot.id, sessions);
                     const expanded = Boolean(expandedBots[bot.id]);
                     const botCurrent =
                       route?.kind === 'bot' && route.botId === bot.id;
@@ -732,7 +883,6 @@ export function Sidebar({
                       <div key={bot.id} className="flex flex-col">
                         <BotRow
                           bot={bot}
-                          extra={extra}
                           current={botCurrent}
                           childCount={childCount}
                           expanded={expanded}
@@ -749,29 +899,17 @@ export function Sidebar({
                           onNewChat={() => {
                             void handleCreateChat(
                               bot.id,
-                              bot.projects[0] ?? null,
+                              bot.project_ids[0] ?? null,
                             );
                           }}
                           onOpenSettings={() => {
                             handleOpenBotSettings(bot.id);
                           }}
                           onTogglePause={() => {
-                            const nextPaused = !extra.paused;
-                            toggleBotPaused(bot.id);
-                            toast(
-                              t(
-                                nextPaused
-                                  ? 'bot.pausedToast'
-                                  : 'bot.resumedToast',
-                                { id: bot.id },
-                              ),
-                            );
+                            void handleToggleBotPause(bot);
                           }}
                           onToggleMute={() => {
                             void handleToggleBotMute(bot);
-                          }}
-                          onToggleUnread={() => {
-                            toggleBotUnread(bot.id);
                           }}
                           onHandToBot={() => {
                             setHandoffTarget({ kind: 'bot', bot });
@@ -783,65 +921,57 @@ export function Sidebar({
 
                         {expanded ? (
                           <>
-                            {botWorktrees.map((wt) => (
-                              <WorktreeRow
-                                key={`bot-wt-${bot.id}-${wt.id}`}
-                                worktree={wt}
-                                project={findProject(projects, wt.projectId)}
-                                context="bot"
-                                onHandToBot={(target) => {
-                                  setHandoffTarget({
-                                    kind: 'worktree',
-                                    worktree: target,
-                                  });
-                                }}
-                                onEditDetails={setEditWtTarget}
-                                onToggleSleep={(target) => {
-                                  toggleWorktreeSleep(target.id);
-                                  toast(
-                                    t(
-                                      target.sleeping
-                                        ? 'wt.wokeToast'
-                                        : 'wt.sleptToast',
-                                    ),
-                                  );
-                                }}
-                                onNavigate={onNavigate}
-                              />
-                            ))}
-
-                            {botSessions.map((session) => {
-                              const meta = resolveSessionMeta(
-                                session,
-                                sessionMeta,
-                                fallbackBotId,
+                            {botWorktrees.map((wt) => {
+                              const linked = sessions.find(
+                                (s) => s.worktree_id === wt.id,
                               );
                               return (
-                                <SessionRow
-                                  key={`bot-${bot.id}-${session.id}`}
-                                  session={session}
-                                  meta={meta}
-                                  bot={bot}
-                                  project={findProject(
-                                    projects,
-                                    meta?.projectId,
-                                  )}
+                                <WorktreeRow
+                                  key={`bot-wt-${bot.id}-${wt.id}`}
+                                  worktree={wt}
+                                  ownerBotHandle={bot.handle}
+                                  project={findProject(projects, wt.project_id)}
+                                  linkedSessionId={linked?.id}
                                   context="bot"
-                                  current={isSessionCurrent(session.id)}
-                                  onRename={handleRename}
-                                  onUpdateMeta={handleUpdateMeta}
-                                  onDelete={handleDeleteSession}
-                                  onHandToBot={(target, curBotId) => {
+                                  onHandToBot={(target) => {
                                     setHandoffTarget({
-                                      kind: 'session',
-                                      session: target,
-                                      currentBotId: curBotId,
+                                      kind: 'worktree',
+                                      worktree: target,
                                     });
+                                  }}
+                                  onEditDetails={(target) => {
+                                    void handleOpenEditWorktree(target);
+                                  }}
+                                  onToggleSleep={(target) => {
+                                    void handleToggleWorktreeSleep(target);
                                   }}
                                   onNavigate={onNavigate}
                                 />
                               );
                             })}
+
+                            {botSessions.map((session) => (
+                              <SessionRow
+                                key={`bot-${bot.id}-${session.id}`}
+                                session={session}
+                                bot={bot}
+                                project={findProject(
+                                  projects,
+                                  session.project_id,
+                                )}
+                                context="bot"
+                                current={isSessionCurrent(session.id)}
+                                onPatchSession={handlePatchSession}
+                                onDelete={handleDeleteSession}
+                                onHandToBot={(target) => {
+                                  setHandoffTarget({
+                                    kind: 'session',
+                                    session: target,
+                                  });
+                                }}
+                                onNavigate={onNavigate}
+                              />
+                            ))}
                           </>
                         ) : null}
                       </div>
@@ -982,10 +1112,9 @@ export function Sidebar({
               ) : (
                 <div className="flex flex-col gap-0.5">
                   {projects.map((project) => {
-                    const repos = getNestedReposForProject(
-                      project.id,
-                      project.name,
-                      nestedRepos,
+                    const repoCount = Math.max(
+                      1,
+                      project.nested_repos?.length ?? 0,
                     );
                     const projectWorktrees = getVisibleWorktreesForProject(
                       project.id,
@@ -995,18 +1124,19 @@ export function Sidebar({
                     const projectSessions = getProjectConversations(
                       project.id,
                       sessions,
-                      sessionMeta,
                       sidebarFilter,
                     );
                     const expanded = expandedProjects[project.id] ?? true;
                     const hasAnyItems =
                       projectWorktrees.length > 0 || projectSessions.length > 0;
+                    const defaultBot = findBot(bots, project.default_bot_id);
 
                     return (
                       <div key={project.id} className="flex flex-col">
                         <ProjectRow
                           project={project}
-                          repoCount={repos.length}
+                          defaultBotHandle={defaultBot?.handle}
+                          repoCount={repoCount}
                           expanded={expanded}
                           onToggle={() => {
                             setExpandedProjects((prev) => ({
@@ -1018,67 +1148,68 @@ export function Sidebar({
                             setCreateWtProject(project);
                           }}
                           onNewChat={() => {
-                            const targetBot =
-                              project.defaultBot || fallbackBotId || 'dev-lead';
-                            void handleCreateChat(targetBot, project.id);
+                            const targetBotId =
+                              project.default_bot_id || fallbackBotId;
+                            if (!targetBotId) {
+                              toast.info(t('home.needBot'));
+                              return;
+                            }
+                            void handleCreateChat(targetBotId, project.id);
                           }}
                         />
 
                         {expanded ? (
                           hasAnyItems ? (
                             <>
-                              {projectWorktrees.map((wt) => (
-                                <WorktreeRow
-                                  key={`proj-wt-${project.id}-${wt.id}`}
-                                  worktree={wt}
-                                  project={project}
-                                  context="project"
-                                  onHandToBot={(target) => {
-                                    setHandoffTarget({
-                                      kind: 'worktree',
-                                      worktree: target,
-                                    });
-                                  }}
-                                  onEditDetails={setEditWtTarget}
-                                  onToggleSleep={(target) => {
-                                    toggleWorktreeSleep(target.id);
-                                    toast(
-                                      t(
-                                        target.sleeping
-                                          ? 'wt.wokeToast'
-                                          : 'wt.sleptToast',
-                                      ),
-                                    );
-                                  }}
-                                  onNavigate={onNavigate}
-                                />
-                              ))}
-
-                              {projectSessions.map((session) => {
-                                const meta = sessionMeta?.[session.id];
+                              {projectWorktrees.map((wt) => {
+                                const ownerBot = findBot(bots, wt.owner_bot_id);
+                                const linked = sessions.find(
+                                  (s) => s.worktree_id === wt.id,
+                                );
                                 return (
-                                  <SessionRow
-                                    key={`proj-${project.id}-${session.id}`}
-                                    session={session}
-                                    meta={meta}
-                                    bot={findBot(bots, meta?.botId)}
+                                  <WorktreeRow
+                                    key={`proj-wt-${project.id}-${wt.id}`}
+                                    worktree={wt}
+                                    ownerBotHandle={ownerBot?.handle}
                                     project={project}
+                                    linkedSessionId={linked?.id}
                                     context="project"
-                                    current={isSessionCurrent(session.id)}
-                                    onRename={handleRename}
-                                    onUpdateMeta={handleUpdateMeta}
-                                    onDelete={handleDeleteSession}
-                                    onHandToBot={(target, curBotId) => {
+                                    onHandToBot={(target) => {
                                       setHandoffTarget({
-                                        kind: 'session',
-                                        session: target,
-                                        currentBotId: curBotId,
+                                        kind: 'worktree',
+                                        worktree: target,
                                       });
+                                    }}
+                                    onEditDetails={(target) => {
+                                      void handleOpenEditWorktree(target);
+                                    }}
+                                    onToggleSleep={(target) => {
+                                      void handleToggleWorktreeSleep(target);
                                     }}
                                     onNavigate={onNavigate}
                                   />
                                 );
                               })}
+
+                              {projectSessions.map((session) => (
+                                <SessionRow
+                                  key={`proj-${project.id}-${session.id}`}
+                                  session={session}
+                                  bot={findBot(bots, session.bot_id)}
+                                  project={project}
+                                  context="project"
+                                  current={isSessionCurrent(session.id)}
+                                  onPatchSession={handlePatchSession}
+                                  onDelete={handleDeleteSession}
+                                  onHandToBot={(target) => {
+                                    setHandoffTarget({
+                                      kind: 'session',
+                                      session: target,
+                                    });
+                                  }}
+                                  onNavigate={onNavigate}
+                                />
+                              ))}
                             </>
                           ) : (
                             <div className="flex items-center gap-1 px-6 py-1 text-2xs text-muted-foreground">
@@ -1087,11 +1218,16 @@ export function Sidebar({
                               <button
                                 type="button"
                                 onClick={() => {
-                                  const targetBot =
-                                    project.defaultBot ||
-                                    fallbackBotId ||
-                                    'dev-lead';
-                                  void handleCreateChat(targetBot, project.id);
+                                  const targetBotId =
+                                    project.default_bot_id || fallbackBotId;
+                                  if (!targetBotId) {
+                                    toast.info(t('home.needBot'));
+                                    return;
+                                  }
+                                  void handleCreateChat(
+                                    targetBotId,
+                                    project.id,
+                                  );
                                 }}
                                 className="text-link underline-offset-2 hover:underline"
                               >
@@ -1126,7 +1262,7 @@ export function Sidebar({
         onHandOver={handleHandOver}
       />
 
-      {/* D6 Two-step Bot deletion modal */}
+      {/* Two-step Bot deletion modal */}
       <DeleteBotDialog
         open={deleteBotTarget !== null}
         onOpenChange={(open) => {
@@ -1136,7 +1272,7 @@ export function Sidebar({
         allBots={bots}
         ownedWorktreeCount={
           deleteBotTarget
-            ? worktrees.filter((wt) => wt.ownerBotId === deleteBotTarget.id)
+            ? worktrees.filter((wt) => wt.owner_bot_id === deleteBotTarget.id)
                 .length
             : 0
         }
@@ -1151,31 +1287,9 @@ export function Sidebar({
           if (!open) setCreateWtProject(null);
         }}
         project={createWtProject}
-        repos={
-          createWtProject
-            ? getNestedReposForProject(
-                createWtProject.id,
-                createWtProject.name,
-                nestedRepos,
-              )
-            : []
-        }
+        repos={createWtRepos}
         bots={bots}
-        onCreate={(input) => {
-          const created = createWorktrees(input);
-          const owner = input.ownerBotId;
-          if (owner) {
-            setExpandedBots((prev) => ({
-              ...prev,
-              [owner]: true,
-            }));
-          }
-          setExpandedProjects((prev) => ({
-            ...prev,
-            [input.projectId]: true,
-          }));
-          toast.success(t('wt.created', { n: created.length }));
-        }}
+        onCreate={handleCreateWorktrees}
       />
 
       {/* Worktree Edit Details dialog */}
@@ -1185,10 +1299,7 @@ export function Sidebar({
           if (!open) setEditWtTarget(null);
         }}
         worktree={editWtTarget}
-        onSave={(worktreeId, patch) => {
-          updateWorktreeDetails(worktreeId, patch);
-          toast.success(t('wt.detailsSaved'));
-        }}
+        onSave={handleSaveWorktreeDetails}
       />
     </nav>
   );
@@ -1196,13 +1307,15 @@ export function Sidebar({
 
 function ProjectRow({
   project,
+  defaultBotHandle,
   repoCount,
   expanded,
   onToggle,
   onCreateWorktree,
   onNewChat,
 }: {
-  project: WorkbenchProject;
+  project: Project;
+  defaultBotHandle?: string;
   repoCount: number;
   expanded: boolean;
   onToggle: () => void;
@@ -1245,7 +1358,7 @@ function ProjectRow({
           </Tooltip>
         ) : null}
         <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
-          {project.path}
+          {project.root_path}
         </span>
       </button>
 
@@ -1276,7 +1389,9 @@ function ProjectRow({
             </Button>
           </TooltipTrigger>
           <TooltipContent>
-            {t('nav.newChat')} · @{project.defaultBot}
+            {defaultBotHandle
+              ? `${t('nav.newChat')} · @${defaultBotHandle}`
+              : t('nav.newChat')}
           </TooltipContent>
         </Tooltip>
       </div>

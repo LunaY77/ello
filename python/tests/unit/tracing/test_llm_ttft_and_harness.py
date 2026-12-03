@@ -8,7 +8,7 @@ from typing import cast
 import pytest
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
-from ello.realtime.session_bus import HarnessId
+from ello.services.realtime.session_bus import HarnessId
 from ello.tracing import (
     ATTR_ELLO_DURATION_MS,
     ATTR_ELLO_HARNESS,

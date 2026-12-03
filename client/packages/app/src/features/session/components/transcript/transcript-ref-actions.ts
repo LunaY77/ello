@@ -1,6 +1,6 @@
 import { toast } from 'sonner';
 
-import type { WorkbenchSnapshot } from '@/lib/api';
+import type { Bot, Project, Session, TreeNode } from '@/lib/api';
 import { navigate, navigateBot } from '@/lib/navigation';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
@@ -11,6 +11,29 @@ export interface WorkspaceFileRef {
   startLine?: number;
   endLine?: number;
   label?: string;
+}
+
+export interface WorkspaceRefContext {
+  filePaths?: readonly string[];
+  projects?: readonly Pick<Project, 'id' | 'name'>[];
+  bots?: readonly Pick<Bot, 'id' | 'handle'>[];
+  sessions?: readonly Pick<Session, 'id'>[];
+}
+
+/** 递归扁平化工作区树节点中的文件路径列表。 */
+export function collectTreeFilePaths(nodes: readonly TreeNode[]): string[] {
+  const out: string[] = [];
+  const walk = (list: readonly TreeNode[]) => {
+    for (const node of list) {
+      if (node.kind === 'file') {
+        out.push(node.path);
+      } else if (node.children?.length) {
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return out;
 }
 
 const LINE_HASH_RE = /#L(\d+)(?:-L?(\d+))?$/i;
@@ -61,51 +84,49 @@ export function parseFilePathWithLines(rawPath: string): WorkspaceFileRef {
   };
 }
 
-/** 将引用路径解析到当前工作台已索引的工作区文件路径（支持精确、去项目名前缀、后缀及目录首文件匹配）。 */
+/** 将引用路径解析到当前工作区已索引的文件路径（支持精确、去项目名前缀、后缀及目录首文件匹配）。 */
 export function resolveWorkspaceFilePath(
   path: string,
   isDir: boolean,
-  workbench: WorkbenchSnapshot | null,
+  ctx: WorkspaceRefContext | null | undefined,
 ): { file: string; isDir: boolean } {
   const normalized = path
     .replaceAll('\\', '/')
     .replace(/^\.\//, '')
     .replace(/\/+$/, '');
-  if (!workbench) {
-    return { file: normalized, isDir };
-  }
-
-  const allFiles = Object.keys(workbench.files);
+  const allFiles = ctx?.filePaths ?? [];
   if (allFiles.length === 0) {
     return { file: normalized, isDir };
   }
 
+  const fileSet = new Set(allFiles);
+
   // 1. 精确命中
-  if (workbench.files[normalized]) {
+  if (fileSet.has(normalized)) {
     return { file: normalized, isDir: false };
   }
 
-  // 2. 去掉项目名前缀后命中（如 `ello/python/ello/agents/permissions.py` -> `python/ello/agents/permissions.py`）
+  // 2. 去掉项目名前缀后命中
   const slashIdx = normalized.indexOf('/');
-  if (slashIdx > 0) {
+  if (slashIdx > 0 && ctx?.projects?.length) {
     const head = normalized.slice(0, slashIdx);
     const tail = normalized.slice(slashIdx + 1);
-    const matchesProject = workbench.projects.some(
+    const matchesProject = ctx.projects.some(
       (project) => project.id === head || project.name === head,
     );
-    if (matchesProject && workbench.files[tail]) {
+    if (matchesProject && fileSet.has(tail)) {
       return { file: tail, isDir: false };
     }
   }
 
-  // 3. 绝对路径或深层路径末尾匹配（如 `/Users/.../ello/python/ello/agents/permissions.py`）
+  // 3. 绝对路径或深层路径末尾匹配
   for (const candidate of allFiles) {
     if (normalized.endsWith(`/${candidate}`)) {
       return { file: candidate, isDir: false };
     }
   }
 
-  // 4. 相对后缀匹配（如 `permissions.py` 或 `agents/permissions.py`）
+  // 4. 相对后缀匹配
   const suffixMatches = allFiles.filter(
     (candidate) =>
       candidate === normalized || candidate.endsWith(`/${normalized}`),
@@ -114,7 +135,7 @@ export function resolveWorkspaceFilePath(
     return { file: suffixMatches[0], isDir: false };
   }
 
-  // 5. 目录前缀匹配（如 `python/ello/agents/` 或 `ello/python/ello/agents/`）
+  // 5. 目录前缀匹配
   const dirCandidates = [normalized];
   if (slashIdx > 0) {
     dirCandidates.push(normalized.slice(slashIdx + 1));
@@ -136,14 +157,14 @@ export function resolveWorkspaceFilePath(
 }
 
 /**
- * 点击对话流中的文件/目录引用芯片（同时服务 Assistant Markdown 与 UserMessage）：
+ * 点击对话流中的文件/目录引用芯片：
  * 自动展开右侧工作区面板、打开对应代码浏览标签页；若带行号则触发高亮定位；若为目录则展开文件树。
  */
 export function openWorkspaceFileRef(
   ref: WorkspaceFileRef,
-  workbench: WorkbenchSnapshot | null,
+  ctx: WorkspaceRefContext | null | undefined,
 ): void {
-  const resolved = resolveWorkspaceFilePath(ref.path, ref.isDir, workbench);
+  const resolved = resolveWorkspaceFilePath(ref.path, ref.isDir, ctx);
   if (!resolved.file) return;
 
   getPrefsState().setRightPanelOpen(true);
@@ -172,18 +193,19 @@ export function openWorkspaceFileRef(
 
 /**
  * 点击对话流中的 `@bot` 引用芯片：
- * 若该 Bot 存在于当前工作台，则展开右侧 Bot 信息面板并跳转到其 Home Chat；
- * 否则给出清晰轻量反馈（绝不静默失效）。
+ * 按不可变 ULID `bot.id` 或 `bot.handle` 匹配并跳转到该 Bot 的 Home Chat。
  */
 export function openBotRef(
-  botId: string,
-  workbench: WorkbenchSnapshot | null,
+  botIdOrHandle: string,
+  ctx: WorkspaceRefContext | null | undefined,
   notFoundMessage: string,
 ): void {
-  const cleanId = botId.replace(/^@+/, '').trim();
+  const cleanId = botIdOrHandle.replace(/^@+/, '').trim();
   if (!cleanId) return;
 
-  const matched = workbench?.bots.find((item) => item.id === cleanId);
+  const matched = ctx?.bots?.find(
+    (item) => item.id === cleanId || item.handle === cleanId,
+  );
   if (matched) {
     getUiState().setActiveTab('info');
     getPrefsState().setRightPanelOpen(true);
@@ -194,19 +216,17 @@ export function openBotRef(
   toast.info(notFoundMessage);
 }
 
-/** 点击 `#chat` 引用芯片：若匹配到当前工作台的会话则直接跳转。 */
+/** 点击 `#chat` 引用芯片：若匹配到已知会话则直接跳转。 */
 export function openChatRef(
-  sessionIdOrTitle: string,
-  workbench: WorkbenchSnapshot | null,
+  sessionId: string,
+  ctx: WorkspaceRefContext | null | undefined,
 ): boolean {
-  const clean = sessionIdOrTitle.replace(/^#+/, '').trim();
-  if (!clean || !workbench) return false;
+  const clean = sessionId.replace(/^#+/, '').trim();
+  if (!clean || !ctx?.sessions?.length) return false;
 
-  const matched = Object.keys(workbench.sessionMeta).find(
-    (sid) => sid === clean,
-  );
+  const matched = ctx.sessions.find((item) => item.id === clean);
   if (matched) {
-    navigate(matched);
+    navigate(matched.id);
     return true;
   }
   return false;

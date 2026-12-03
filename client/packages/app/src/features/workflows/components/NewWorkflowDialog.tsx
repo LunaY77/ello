@@ -1,5 +1,5 @@
 import { Check, ChevronDown } from 'lucide-react';
-import { useEffect, useMemo, useState, type SyntheticEvent } from 'react';
+import { useEffect, useState, type SyntheticEvent } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -19,14 +19,17 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { useShell, useWorkbench } from '@/features/connection';
+import { useBots, useConnectors, useShell } from '@/features/connection';
 import { useI18n, type MessageKey } from '@/hooks/use-i18n';
-import type { WorkbenchWorkflow } from '@/lib/api';
+import type { WorkflowTriggerKind } from '@/lib/api';
+import { describeError } from '@/lib/errors';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
-const DAY_OPTIONS: readonly {
-  value: WorkbenchWorkflow['days'];
+type SchedulePreset = 'everyDay' | 'weekdays' | 'monday' | 'friday' | 'custom';
+
+const PRESET_OPTIONS: readonly {
+  value: SchedulePreset;
   key: MessageKey;
 }[] = [
   { value: 'everyDay', key: 'wf.everyDay' },
@@ -35,40 +38,59 @@ const DAY_OPTIONS: readonly {
   { value: 'friday', key: 'wf.friday' },
 ];
 
-/** 新建工作流弹窗（挂载到 dialog === 'new-workflow'）。 */
+function presetToCron(preset: SchedulePreset, time: string): string {
+  const [hRaw = '09', mRaw = '00'] = time.split(':');
+  const hour = Number(hRaw) || 9;
+  const minute = Number(mRaw) || 0;
+  switch (preset) {
+    case 'weekdays':
+      return `${minute} ${hour} * * 1-5`;
+    case 'monday':
+      return `${minute} ${hour} * * 1`;
+    case 'friday':
+      return `${minute} ${hour} * * 5`;
+    default:
+      return `${minute} ${hour} * * *`;
+  }
+}
+
+/** 新建工作流弹窗（支持 Cron/间隔/事件触发器、提示词与零 Token `precheck_cmd`）。 */
 export function NewWorkflowDialog() {
   const { t, pick } = useI18n();
   const shell = useShell();
-  const { data: workbench, refresh } = useWorkbench();
+  const { bots } = useBots();
+  const { connectors } = useConnectors();
 
   const open = useUiStore((state) => state.dialog === 'new-workflow');
   const openDialog = useUiStore((state) => state.openDialog);
 
-  const bots = useMemo(() => workbench?.bots ?? [], [workbench?.bots]);
-  const connectors = useMemo(
-    () => workbench?.connectors ?? [],
-    [workbench?.connectors],
-  );
-
   const [name, setName] = useState('');
-  const [days, setDays] = useState<WorkbenchWorkflow['days']>('everyDay');
+  const [triggerKind, setTriggerKind] = useState<WorkflowTriggerKind>('cron');
+  const [preset, setPreset] = useState<SchedulePreset>('everyDay');
   const [time, setTime] = useState('09:00');
+  const [customExpr, setCustomExpr] = useState('0 9 * * *');
+  const [prompt, setPrompt] = useState('');
+  const [precheckCmd, setPrecheckCmd] = useState('');
   const [botId, setBotId] = useState('');
-  const [toConnector, setToConnector] = useState('');
+  const [toConnectorId, setToConnectorId] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  // 打开弹窗时初始化表单默认值。
   useEffect(() => {
     if (!open) return;
     setName('');
-    setDays('everyDay');
+    setTriggerKind('cron');
+    setPreset('everyDay');
     setTime('09:00');
-    setBotId(bots[0]?.id ?? 'dev-lead');
-    setToConnector(connectors[0]?.id ?? 'qq');
-  }, [open, bots, connectors]);
+    setCustomExpr('0 9 * * *');
+    setPrompt('');
+    setPrecheckCmd('');
+    setBotId('');
+    setToConnectorId('');
+  }, [open]);
 
-  const effectiveBotId = botId || bots[0]?.id || 'dev-lead';
-  const effectiveConnectorId = toConnector || connectors[0]?.id || 'qq';
+  const effectiveBotId = botId || bots[0]?.id || '';
+  const selectedBot = bots.find((b) => b.id === effectiveBotId);
+  const effectiveConnectorId = toConnectorId || connectors[0]?.id || '';
   const selectedConnector = connectors.find(
     (item) => item.id === effectiveConnectorId,
   );
@@ -76,23 +98,40 @@ export function NewWorkflowDialog() {
   const handleSubmit = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || !shell || submitting) return;
+    if (!trimmed || !effectiveBotId || !shell || submitting) return;
     setSubmitting(true);
     try {
+      const scheduleExpr =
+        triggerKind === 'cron'
+          ? preset === 'custom'
+            ? customExpr.trim() || '0 9 * * *'
+            : presetToCron(preset, time || '09:00')
+          : triggerKind === 'interval'
+            ? customExpr.trim() || '3600'
+            : triggerKind === 'event'
+              ? customExpr.trim() || 'git.push'
+              : null;
+
       await shell.api.createWorkflow({
         name: trimmed,
-        days,
-        time: time || '09:00',
-        botId: effectiveBotId,
-        toConnector: effectiveConnectorId,
+        bot_id: effectiveBotId,
+        trigger_kind: triggerKind,
+        schedule_expr: scheduleExpr,
+        prompt: prompt.trim() || trimmed,
+        precheck_cmd: precheckCmd.trim() || null,
+        precheck_timeout_s: 30,
+        target_connector_id: effectiveConnectorId || null,
+        delivery_policy: 'on_non_empty',
+        overlap_policy: 'skip',
+        timezone:
+          Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+        enabled: true,
       });
-      await refresh();
+      await shell.queryClient.invalidateQueries({ queryKey: ['workflows'] });
       openDialog(null);
       toast.success(t('wf.added'));
-    } catch {
-      toast.error(
-        pick({ zh: '新建工作流失败，请重试', en: 'Failed to create workflow' }),
-      );
+    } catch (error) {
+      toast.error(describeError(error).text);
     } finally {
       setSubmitting(false);
     }
@@ -137,41 +176,150 @@ export function NewWorkflowDialog() {
             <div className="flex flex-wrap items-center gap-2">
               <div
                 role="group"
-                aria-label={t('wf.when')}
+                aria-label={pick({ zh: '触发方式', en: 'Trigger kind' })}
                 className="inline-flex rounded-md border border-border bg-muted/50 p-0.5"
               >
-                {DAY_OPTIONS.map((option) => {
-                  const active = days === option.value;
-                  return (
+                {(['cron', 'interval', 'event', 'manual'] as const).map(
+                  (kind) => (
                     <button
-                      key={option.value}
+                      key={kind}
                       type="button"
-                      aria-pressed={active}
+                      aria-pressed={triggerKind === kind}
                       onClick={() => {
-                        setDays(option.value);
+                        setTriggerKind(kind);
+                        if (kind === 'interval') setCustomExpr('3600');
+                        if (kind === 'event') setCustomExpr('pr.failed');
+                        if (kind === 'cron') setCustomExpr('0 9 * * *');
                       }}
                       className={cn(
-                        'rounded-sm px-2.5 py-1 text-xs font-medium transition-colors',
-                        active
+                        'rounded-sm px-2 py-1 text-xs font-medium transition-colors',
+                        triggerKind === kind
                           ? 'bg-background text-foreground shadow-sm'
                           : 'text-muted-foreground hover:text-foreground',
                       )}
                     >
-                      {t(option.key)}
+                      {kind}
                     </button>
-                  );
-                })}
+                  ),
+                )}
               </div>
-              <Input
-                type="time"
-                aria-label={pick({ zh: '执行时刻', en: 'Time' })}
-                value={time}
-                onChange={(event) => {
-                  setTime(event.target.value);
-                }}
-                className="w-28 font-mono text-xs tabular-nums"
-              />
             </div>
+
+            {triggerKind === 'cron' && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <div
+                  role="group"
+                  aria-label={t('wf.when')}
+                  className="inline-flex rounded-md border border-border bg-muted/50 p-0.5"
+                >
+                  {PRESET_OPTIONS.map((option) => {
+                    const active = preset === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setPreset(option.value);
+                        }}
+                        className={cn(
+                          'rounded-sm px-2 py-1 text-xs font-medium transition-colors',
+                          active
+                            ? 'bg-background text-foreground shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {t(option.key)}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    aria-pressed={preset === 'custom'}
+                    onClick={() => {
+                      setPreset('custom');
+                    }}
+                    className={cn(
+                      'rounded-sm px-2 py-1 text-xs font-medium transition-colors',
+                      preset === 'custom'
+                        ? 'bg-background text-foreground shadow-sm'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    Cron
+                  </button>
+                </div>
+                {preset === 'custom' ? (
+                  <Input
+                    value={customExpr}
+                    onChange={(event) => {
+                      setCustomExpr(event.target.value);
+                    }}
+                    placeholder="0 9 * * 1-5"
+                    aria-label="Cron expression"
+                    className="w-36 font-mono text-xs"
+                  />
+                ) : (
+                  <Input
+                    type="time"
+                    aria-label={pick({ zh: '执行时刻', en: 'Time' })}
+                    value={time}
+                    onChange={(event) => {
+                      setTime(event.target.value);
+                    }}
+                    className="w-28 font-mono text-xs tabular-nums"
+                  />
+                )}
+              </div>
+            )}
+
+            {(triggerKind === 'interval' || triggerKind === 'event') && (
+              <Input
+                value={customExpr}
+                onChange={(event) => {
+                  setCustomExpr(event.target.value);
+                }}
+                placeholder={
+                  triggerKind === 'interval' ? '3600 (seconds)' : 'pr.failed'
+                }
+                className="mt-1 font-mono text-xs"
+              />
+            )}
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="wf-prompt">
+              {pick({ zh: '执行指令（可选）', en: 'Prompt (optional)' })}
+            </Label>
+            <Input
+              id="wf-prompt"
+              value={prompt}
+              onChange={(event) => {
+                setPrompt(event.target.value);
+              }}
+              placeholder={pick({
+                zh: '留空则默认使用工作流名称作为提示词',
+                en: 'Defaults to workflow name if empty',
+              })}
+            />
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="wf-precheck">
+              {pick({
+                zh: 'Precheck 命令（可选，非零跳过零 Token）',
+                en: 'Precheck command (optional, skips LLM on non-zero)',
+              })}
+            </Label>
+            <Input
+              id="wf-precheck"
+              value={precheckCmd}
+              onChange={(event) => {
+                setPrecheckCmd(event.target.value);
+              }}
+              placeholder="git status --porcelain | grep ."
+              className="font-mono text-xs"
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -186,7 +334,9 @@ export function NewWorkflowDialog() {
                     aria-label={t('wf.bot')}
                     className="w-full justify-between font-mono text-xs"
                   >
-                    <span className="truncate">@{effectiveBotId}</span>
+                    <span className="truncate">
+                      @{selectedBot?.handle ?? (effectiveBotId || '—')}
+                    </span>
                     <ChevronDown className="size-3.5 text-muted-foreground" />
                   </Button>
                 </DropdownMenuTrigger>
@@ -199,7 +349,7 @@ export function NewWorkflowDialog() {
                       }}
                       className="justify-between font-mono text-xs"
                     >
-                      <span>@{bot.id}</span>
+                      <span>@{bot.handle}</span>
                       {bot.id === effectiveBotId && (
                         <Check className="size-3.5 text-primary" />
                       )}
@@ -221,9 +371,8 @@ export function NewWorkflowDialog() {
                     className="w-full justify-between text-xs"
                   >
                     <span className="truncate">
-                      {selectedConnector
-                        ? pick(selectedConnector.name)
-                        : effectiveConnectorId}
+                      {selectedConnector?.name ??
+                        pick({ zh: '仅工作台内', en: 'In-app only' })}
                     </span>
                     <ChevronDown className="size-3.5 text-muted-foreground" />
                   </Button>
@@ -233,11 +382,11 @@ export function NewWorkflowDialog() {
                     <DropdownMenuItem
                       key={connector.id}
                       onSelect={() => {
-                        setToConnector(connector.id);
+                        setToConnectorId(connector.id);
                       }}
                       className="justify-between text-xs"
                     >
-                      <span>{pick(connector.name)}</span>
+                      <span>{connector.name}</span>
                       {connector.id === effectiveConnectorId && (
                         <Check className="size-3.5 text-primary" />
                       )}
@@ -263,7 +412,7 @@ export function NewWorkflowDialog() {
             <Button
               type="submit"
               size="sm"
-              disabled={!name.trim() || submitting}
+              disabled={!name.trim() || !effectiveBotId || submitting}
             >
               {t('common.create')}
             </Button>

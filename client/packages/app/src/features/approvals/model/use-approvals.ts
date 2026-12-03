@@ -1,77 +1,53 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
-
-import { queryKeys, useShell } from '@/features/connection';
-import type { Approval, Page } from '@/lib/api';
+import { useInbox } from '@/features/connection';
+import type { InboxItem } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { toPagedList, type PagedList } from '@/lib/query-list';
+import type { PagedList } from '@/lib/query-list';
 
 export interface ApprovalLists {
-  pending: PagedList<Approval>;
-  history: PagedList<Approval>;
+  pending: PagedList<InboxItem>;
+  history: PagedList<InboxItem>;
   reload: () => void;
   loadMoreHistory: () => void;
 }
 
 export function findApproval(
   lists: Pick<ApprovalLists, 'pending' | 'history'>,
-  id: number,
-): Approval | undefined {
+  id: string,
+): InboxItem | undefined {
   return (
     lists.pending.items.find((item) => item.id === id) ??
     lists.history.items.find((item) => item.id === id)
   );
 }
 
-/** 声明“我在看审批”：使用 TanStack Query 读取待审批与历史（`exclude_status=pending`）。 */
+/** 读取统一收件箱中的命令审批（待处理与已处理历史）。 */
 export function useWatchApprovals(): ApprovalLists {
-  const shell = useShell();
+  const pendingQuery = useInbox({ state: 'pending', kind: 'cmd', limit: 100 });
+  const historyQuery = useInbox({ kind: 'cmd', limit: 50 });
 
-  const pendingQuery = useQuery({
-    queryKey: queryKeys.approvals('pending'),
-    queryFn: ({ signal }) => {
-      if (!shell) throw new Error('未连接');
-      return shell.api.listApprovals({ status: 'pending', limit: 200 }, signal);
-    },
-    enabled: shell !== null,
-  });
-
-  const historyQuery = useInfiniteQuery<
-    Page<Approval>,
-    Error,
-    { pages: Page<Approval>[]; pageParams: (string | null)[] },
-    ReturnType<typeof queryKeys.approvals>,
-    string | null
-  >({
-    queryKey: queryKeys.approvals('history'),
-    initialPageParam: null,
-    queryFn: ({ pageParam, signal }) => {
-      if (!shell) throw new Error('未连接');
-      return shell.api.listApprovals(
-        { exclude_status: 'pending', cursor: pageParam, limit: 50 },
-        signal,
-      );
-    },
-    getNextPageParam: (lastPage, _allPages, lastParam) => {
-      if (!lastPage.next_cursor || lastPage.next_cursor === lastParam)
-        return undefined;
-      return lastPage.next_cursor;
-    },
-    enabled: shell !== null,
-  });
-
-  const pending: PagedList<Approval> = {
-    items: pendingQuery.data?.items ?? [],
+  const pending: PagedList<InboxItem> = {
+    items: pendingQuery.items,
     status: pendingQuery.isError
       ? 'error'
       : pendingQuery.data
         ? 'ready'
         : 'loading',
     error: pendingQuery.error ? describeError(pendingQuery.error) : null,
-    nextCursor: pendingQuery.data?.next_cursor ?? null,
-    loadingMore: false,
+    nextCursor: pendingQuery.data?.pages.at(-1)?.next_cursor ?? null,
+    loadingMore: pendingQuery.isFetchingNextPage,
   };
 
-  const history = toPagedList(historyQuery);
+  const history: PagedList<InboxItem> = {
+    items: historyQuery.items.filter((item) => item.state !== 'pending'),
+    status: historyQuery.isError
+      ? 'error'
+      : historyQuery.data
+        ? 'ready'
+        : 'loading',
+    error: historyQuery.error ? describeError(historyQuery.error) : null,
+    nextCursor: historyQuery.data?.pages.at(-1)?.next_cursor ?? null,
+    loadingMore: historyQuery.isFetchingNextPage,
+  };
 
   return {
     pending,

@@ -23,7 +23,7 @@ describe('WorkspaceDiffPanel 5-scope, Split view, Hide test files & Git actions'
   it('switches across 5 scopes, filters test files, toggles Split view, and shows Strip AI Co-Authored-By checked by default', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: 'Diff 5-scope test' });
+    const session = backend.addSession({ title: 'Diff 5-scope test' });
 
     renderWithProviders(<WorkspaceDiffPanel sessionId={session.id} />, {
       shell: createTestShell(backend),
@@ -119,6 +119,7 @@ describe('CodeBrowserPanel lazy directory tree & rg Contents search', () => {
     // Search exact symbol PermissionMode and click hit in permissions.py
     await user.clear(searchInput);
     await user.type(searchInput, 'PermissionMode');
+    await within(drawer).findByText(/StrEnum/);
     const hitButtons = within(drawer)
       .getAllByRole('button')
       .filter((btn) => btn.textContent.includes('StrEnum'));

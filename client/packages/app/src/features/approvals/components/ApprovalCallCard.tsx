@@ -3,6 +3,11 @@ import { useId, useState } from 'react';
 import { Link } from 'react-router';
 
 import { actionView, headline } from '../model/action';
+import {
+  approvalArgumentsOf,
+  approvalStatusOf,
+  approvalToolOf,
+} from '../model/status';
 import { findApproval, useWatchApprovals } from '../model/use-approvals';
 
 import { ActionDetail } from './ActionDetail';
@@ -11,20 +16,15 @@ import { ResultBlock } from './ResultBlock';
 import { StatusBadge } from './StatusBadge';
 
 import { paths } from '@/config/paths';
-import type { Approval } from '@/lib/api';
+import type { InboxItem } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
-/**
- * 对话里被询问的那次工具调用（结果的 `metadata.approval_id`）：不是一次普通的成功调用，
- * 而是一张“等你批准”的卡片，可以直接允许或拒绝；状态随审批变化，批复之后收成一行。
- * 读不到这条审批（比已读的历史更早）时只说明已处理，并链接到审批页。
- */
 export function ApprovalCallCard({
   approvalId,
   tool,
   args,
 }: {
-  approvalId: number;
+  approvalId: string;
   tool: string;
   args: string;
 }) {
@@ -80,15 +80,18 @@ function Card({
   tool,
   args,
 }: {
-  approval: Approval;
+  approval: InboxItem;
   tool: string;
   args: string;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
-  // 以审批请求上存的参数为准；它还没读到参数以外的内容时用对话里的调用。
-  const view = actionView(approval.tool || tool, approval.arguments || args);
-  if (approval.status === 'pending')
+  const view = actionView(
+    approvalToolOf(approval) || tool,
+    approvalArgumentsOf(approval) || args,
+  );
+  const status = approvalStatusOf(approval);
+  if (status === 'pending')
     return (
       <section
         aria-label={`等你批准 #${approval.id}`}
@@ -108,7 +111,7 @@ function Card({
           </span>
         </div>
         <ActionDetail view={view} />
-        <AnswerButtons id={approval.id} />
+        <AnswerButtons id={approval.id} expectedRevision={approval.revision} />
       </section>
     );
   return (
@@ -143,7 +146,7 @@ function Card({
           {headline(view)}
         </span>
         <span className="ml-auto pl-2">
-          <StatusBadge status={approval.status} />
+          <StatusBadge status={status} />
         </span>
       </button>
       <div id={id} hidden={!open} className="ml-6 flex flex-col gap-3">

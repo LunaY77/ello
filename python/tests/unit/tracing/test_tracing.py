@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import sys
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,11 +20,12 @@ from ello.tracing.pipeline import Tracing
 from ello_agent import AgentDefinition, AgentRuntime
 from ello_agent.environment import LocalEnvironment
 from ello_agent.errors import ElloError
-from ello_agent.models import ResolvedModel, ScriptedCompletion, tool_call
+from ello_agent.messages import JsonObject
+from ello_agent.models import ResolvedModel, ScriptedCompletion, ScriptInfo, tool_call
 from ello_agent.session import JsonlSessionStore, RunStartedRecord, SessionDeps, fixed_runtime
 from tests.support import EchoTool, HookedSessions
 
-SECRET = "MARKER-user-input-7d1f"
+USER_INPUT_MARKER = "MARKER-user-input-7d1f"
 TOOL_ARG = "MARKER-tool-arg-91ac"
 
 
@@ -34,7 +36,7 @@ class Replies:
     items: list[str | tuple[str, str]]
 
     async def resolve(self, ref: str) -> ResolvedModel:
-        async def script(messages, info):
+        async def script(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
             reply = self.items.pop(0)
             yield tool_call(*reply, call_id="c1") if isinstance(reply, tuple) else reply
 
@@ -49,7 +51,7 @@ class Catalog:
         return AgentDefinition(name="tracer-test", prompt="test", model="primary", tools=("echo",))
 
 
-async def run_once(tmp_path: Path, tracing: Tracing, replies: Replies, text: str = SECRET) -> str:
+async def run_once(tmp_path: Path, tracing: Tracing, replies: Replies, text: str = USER_INPUT_MARKER) -> str:
     """挂上 tracing 打开一个会话，跑一次运行后关闭；返回该运行的 run_id。"""
     store = JsonlSessionStore(tmp_path / "sessions")
     runtime = AgentRuntime(model_resolver=replies, tools=(EchoTool(),))
@@ -116,7 +118,7 @@ async def test_metadata_policy_exports_no_content(tmp_path: Path, exporter: InMe
     await run_once(tmp_path, tracing, Replies([("echo", json.dumps({"value": TOOL_ARG})), "done"]))
 
     dumped = "".join(span.to_json() for span in exporter.get_finished_spans())
-    assert SECRET not in dumped and TOOL_ARG not in dumped and "sk-test" not in dumped
+    assert USER_INPUT_MARKER not in dumped and TOOL_ARG not in dumped and "sk-test" not in dumped
 
 
 async def test_full_policy_exports_content(tmp_path: Path, exporter: InMemorySpanExporter) -> None:
@@ -126,7 +128,8 @@ async def test_full_policy_exports_content(tmp_path: Path, exporter: InMemorySpa
     spans = {span.name: span for span in exporter.get_finished_spans()}
     run = spans["invoke_agent tracer-test"].attributes or {}
     tool = spans["execute_tool echo"].attributes or {}
-    assert run["langfuse.observation.input"] == SECRET and run["langfuse.observation.output"] == "final answer"
+    assert run["langfuse.observation.input"] == USER_INPUT_MARKER
+    assert run["langfuse.observation.output"] == "final answer"
     assert TOOL_ARG in str(tool["gen_ai.tool.call.arguments"]) and tool["gen_ai.tool.call.result"] == TOOL_ARG
     assert "sk-test" not in "".join(span.to_json() for span in spans.values())
 
@@ -179,7 +182,7 @@ async def test_tracing_off_does_not_import_the_sdk(tmp_path: Path) -> None:
         "from pathlib import Path\n"
         "from ello.assembly import Paths, build\n"
         f"assembly = build(Paths(Path({str(tmp_path)!r})))\n"
-        "assert assembly.tracing is None and assembly.memory is not None\n"
+        "assert assembly.tracing is None and assembly.memory_coordinator is not None\n"
         "assert not any(name.startswith('opentelemetry.sdk') for name in sys.modules), 'sdk imported'\n"
     )
     proc = await asyncio.create_subprocess_exec(
@@ -223,113 +226,12 @@ async def test_langfuse_exporter_posts_otlp_with_basic_auth(tmp_path: Path) -> N
     finally:
         server.shutdown()
 
-    path, auth, body = received[0]
+    path, auth, _body = received[0]
     assert path == "/api/public/otel/v1/traces"
     assert auth == "Basic " + base64.b64encode(b"pk-lf:sk-lf").decode()
     request = ExportTraceServiceRequest.FromString(b"".join(item[2] for item in received[:1]))
     spans = [span for resource in request.resource_spans for scope in resource.scope_spans for span in scope.spans]
     assert any(span.name == "invoke_agent tracer-test" and span.trace_id.hex() == run_id for span in spans)
-
-
-async def test_shell_native_harness_exports_spans_and_cleans_up_observer(tmp_path: Path) -> None:
-    from ello.assembly import Paths, build
-    from ello.services.shell import Shell
-    from ello_agent.models import StaticResolver
-    from tests.test_delegation import until
-    from tests.test_shell import Clock
-
-    (tmp_path / "config.toml").write_text(
-        '[models]\nsource="file"\n[worker]\nmerge_window_seconds=0\n'
-        '[memory]\nenabled=false\n[tracing]\nexporter="file"\n'
-    )
-    (tmp_path / "workspace").mkdir()
-    (tmp_path / "workspace/note.txt").write_text("hello tracing\n")
-    step = 0
-
-    async def script(items, info):
-        nonlocal step
-        step += 1
-        if step == 1:
-            yield tool_call("read", json.dumps({"file_path": "note.txt"}), "r1")
-        else:
-            yield "读取完成"
-
-    assembly = build(Paths(tmp_path), resolver=StaticResolver(ScriptedCompletion(script).resolved()))
-    assert assembly.tracing is not None
-    shell = Shell(assembly, Clock())
-    await shell.start()
-    try:
-        from tests.support import db_scalar
-
-        sid = await shell.inbox.create_session("追踪")
-        await shell.inbox.write("app", "m1", "owner.message", sid, {"text": "请读 note.txt"})
-        await until(lambda: db_scalar(shell, "SELECT 1 FROM runs WHERE session_id=? AND status='completed'", (sid,)))
-        # 运行结束后 observer 已从 tracing 清理，无泄漏。
-        assert not assembly.tracing._observers  # pyright: ignore[reportPrivateUsage]
-        run_id = db_scalar(shell, "SELECT id FROM runs WHERE session_id=?", (sid,))
-    finally:
-        await shell.close()
-
-    [trace_file] = (tmp_path / "traces").glob("traces-*.jsonl")
-    exported = [json.loads(line) for line in trace_file.read_text().splitlines()]
-    names = [span["name"] for span in exported]
-    assert "invoke_agent ello" in names
-    assert "execute_tool read" in names
-    assert names.count("llm.request") == 2
-    by_id = {span["context"]["span_id"]: span for span in exported}
-    root = next(span for span in exported if span["name"] == "invoke_agent ello")
-    assert root["context"]["trace_id"] == f"0x{run_id}"
-    assert root["attributes"]["ello.run.status"] == "completed"
-    assert all(span["attributes"].get("session.id") == sid for span in exported)
-    for child_span in exported:
-        if child_span is not root:
-            assert by_id[child_span["parent_id"]]["name"] == "invoke_agent ello"
-
-
-async def test_native_run_cleans_up_tracing_and_draft_when_session_close_fails(tmp_path: Path) -> None:
-    from ello.harness import ExecutionBoundary, HarnessRequest, ModelEvent, RunInput
-    from ello.harness.native import NativeRun
-    from ello_agent.events import ModelStream
-
-    closed: list[tuple[str, bool]] = []
-    model_events: list[ModelEvent] = []
-
-    class FakeTracing:
-        def attach(self, session_id: str, definition: AgentDefinition):
-            raise AssertionError("not called")
-
-        def closed(self, session_id: str, *, deleted: bool) -> None:
-            closed.append((session_id, deleted))
-
-    class BrokenCloseSession:
-        async def steer(self, content: object, *, idempotency_id: str | None = None) -> None:
-            pass
-
-        async def stream(self, content: object, *, run_id: str):
-            yield ModelStream(kind="text", item_index=0, text="草稿")
-
-        def withdraw_inputs(self) -> None:
-            pass
-
-        async def close(self) -> None:
-            raise RuntimeError("close boom")
-
-    req = HarnessRequest(
-        run_id="r1",
-        session_id="s1",
-        harness_ref=None,
-        definition=AgentDefinition(name="ello", prompt="p"),
-        cwd=tmp_path,
-        boundary=ExecutionBoundary(mode="workspace", cwd=tmp_path, roots=(), env={}),
-        inputs=[RunInput("event:1", "hi")],
-        raw=None,
-        model=model_events.append,
-    )
-    run = NativeRun(BrokenCloseSession(), req, tracing=FakeTracing())  # type: ignore[arg-type]
-    with pytest.raises(RuntimeError, match="close boom"):
-        await run.result()
-    assert closed == [("s1", False)]
-    assert [e.kind for e in model_events] == ["text", "end"]
 
 
 def test_trace_observer_detaches_and_ends_overwritten_spans(tmp_path: Path) -> None:

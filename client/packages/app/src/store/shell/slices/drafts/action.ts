@@ -2,13 +2,13 @@ import type { ShellStore } from '../../store';
 
 import { EMPTY_DRAFTS, type Draft, type DraftItem } from './initial-state';
 
-import type { StreamEvent, StreamItem } from '@/lib/api';
+import type { SessionStreamEvent, StreamKind } from '@/lib/api';
 import type { SliceCreator } from '@/store/types';
 
 export interface ShellDraftsAction {
   applyStreamEvent: (
     sessionId: string,
-    event: StreamEvent,
+    event: SessionStreamEvent,
     baseline: number | null,
   ) => void;
   dropOpenDraft: (sessionId: string) => void;
@@ -20,26 +20,46 @@ export interface ShellDraftsAction {
   clearDrafts: (sessionId?: string) => void;
 }
 
-function draftItem(item: StreamItem): DraftItem {
-  return { kind: item.kind, itemIndex: item.item_index, text: item.text };
-}
-
-function append(
+function appendText(
   items: readonly DraftItem[],
-  delta: Extract<StreamEvent, { event: 'delta' }>,
+  kind: StreamKind,
+  itemIndex: number,
+  text: string,
 ): DraftItem[] {
   const index = items.findIndex(
-    (item) => item.kind === delta.kind && item.itemIndex === delta.item_index,
+    (item) => item.kind === kind && item.itemIndex === itemIndex,
   );
-  if (index < 0)
-    return [
-      ...items,
-      { kind: delta.kind, itemIndex: delta.item_index, text: delta.text },
-    ];
+  if (index < 0) {
+    return [...items, { kind, itemIndex, text }];
+  }
   return items.map((item, at) =>
-    at === index ? { ...item, text: item.text + delta.text } : item,
+    at === index ? { ...item, text: item.text + text } : item,
   );
 }
+
+function extractDeltaText(payload: Record<string, unknown>): string {
+  if (typeof payload.delta === 'string') return payload.delta;
+  if (typeof payload.text === 'string') return payload.text;
+  return '';
+}
+
+function extractItemIndex(payload: Record<string, unknown>): number {
+  if (
+    typeof payload.item_index === 'number' &&
+    Number.isInteger(payload.item_index) &&
+    payload.item_index >= 0
+  ) {
+    return payload.item_index;
+  }
+  return 0;
+}
+
+const TERMINAL_RUN_STATES = new Set([
+  'completed',
+  'failed',
+  'cancelled',
+  'interrupted',
+]);
 
 export const createDraftsSlice: SliceCreator<ShellStore, ShellDraftsAction> = (
   set,
@@ -53,43 +73,68 @@ export const createDraftsSlice: SliceCreator<ShellStore, ShellDraftsAction> = (
         const last = drafts.at(-1);
         const open = last?.ended === false ? last : null;
         const closed = open ? drafts.slice(0, -1) : drafts;
+        const runId = event.run_id ?? open?.runId ?? `run_${event.seq}`;
+
         const fresh = (items: readonly DraftItem[]): Draft => ({
           id: nextDraftId++,
-          runId: event.run_id,
+          runId,
           items,
           ended: false,
           baseline,
         });
-        let next: readonly Draft[];
+
+        let next: readonly Draft[] | null = null;
+
         switch (event.event) {
-          case 'full': {
-            const items = event.items
-              .map(draftItem)
-              .filter((item) => item.text);
-            const same = open?.runId === event.run_id ? open : null;
-            if (!items.length) next = closed;
-            else if (same) next = [...closed, { ...same, items }];
-            else next = [...closed, fresh(items)];
-            break;
-          }
-          case 'delta': {
-            if (!event.text) return {};
-            const target = open?.runId === event.run_id ? open : fresh([]);
+          case 'text.delta': {
+            const text = extractDeltaText(event.payload);
+            if (!text) return {};
+            const itemIndex = extractItemIndex(event.payload);
+            const target = open?.runId === runId ? open : fresh([]);
             next = [
               ...closed,
-              { ...target, items: append(target.items, event) },
+              {
+                ...target,
+                items: appendText(target.items, 'text', itemIndex, text),
+              },
             ];
             break;
           }
-          case 'discard':
-            if (open?.runId !== event.run_id) return {};
-            next = closed;
+          case 'thinking.delta': {
+            const text = extractDeltaText(event.payload);
+            if (!text) return {};
+            const itemIndex = extractItemIndex(event.payload);
+            const target = open?.runId === runId ? open : fresh([]);
+            next = [
+              ...closed,
+              {
+                ...target,
+                items: appendText(target.items, 'reasoning', itemIndex, text),
+              },
+            ];
             break;
-          case 'end':
-            if (open?.runId !== event.run_id) return {};
-            next = [...closed, { ...open, ended: true }];
+          }
+          case 'run.state': {
+            const status =
+              typeof event.payload.status === 'string'
+                ? event.payload.status
+                : '';
+            if (TERMINAL_RUN_STATES.has(status) && open) {
+              next = [...closed, { ...open, ended: true }];
+            }
             break;
+          }
+          case 'error': {
+            if (open) {
+              next = [...closed, { ...open, ended: true }];
+            }
+            break;
+          }
+          default:
+            return {};
         }
+
+        if (!next) return {};
         return { drafts: { ...state.drafts, [sessionId]: next } };
       });
     },

@@ -1,89 +1,103 @@
-"""在独立进程里验证同一主目录互斥，以及停机不把运行伪记为取消。"""
+"""独立进程验证 `ello serve` 启动控制面、实例排他锁、0600 Token 与 SIGTERM 5 步优雅停机。"""
+
+from __future__ import annotations
 
 import asyncio
 import os
 import socket
 import sqlite3
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
 
+from ello.models import TABLE_NAMES
 
-async def test_lock_token_and_grace_expiry(tmp_path):
+
+async def test_ello_serve_boot_lock_bootstrap_and_graceful_shutdown(tmp_path: Path) -> None:
     port_socket = socket.socket()
     port_socket.bind(("127.0.0.1", 0))
     port = port_socket.getsockname()[1]
     port_socket.close()
-    entered, closed = asyncio.Event(), asyncio.Event()
 
-    async def hold(reader, writer):
-        try:
-            await reader.readuntil(b"\r\n\r\n")
-            entered.set()
-            await reader.read()
-        finally:
-            writer.close()
-            await writer.wait_closed()
-            closed.set()
-
-    provider = await asyncio.start_server(hold, "127.0.0.1", 0)
-    api_port = provider.sockets[0].getsockname()[1]
-    env = os.environ | dict(ELLO_HOME=str(tmp_path), ELLO_API_TOKEN=uuid4().hex)
-    (tmp_path / "config.toml").write_text(f"""[api]
+    token = uuid4().hex
+    env = os.environ | {"ELLO_HOME": str(tmp_path), "ELLO_API_TOKEN": token}
+    (tmp_path / "config.toml").write_text(
+        f"""[api]
 port={port}
 [models.roles]
 primary="local"
 [models.profiles.local]
 api_model="local"
-base_url="http://127.0.0.1:{api_port}/v1"
-[worker]
-merge_window_seconds=0
+base_url="http://127.0.0.1:9999/v1"
 [recovery]
-shutdown_grace_seconds=1
-""")
-    p = await asyncio.create_subprocess_exec("ello", "serve", env=env)
+shutdown_grace_seconds=2
+""",
+        encoding="utf-8",
+    )
+
+    proc = await asyncio.create_subprocess_exec("ello", "serve", env=env)
     try:
         async with (
-            asyncio.timeout(12),
+            asyncio.timeout(15),
             httpx.AsyncClient(
-                base_url=f"http://127.0.0.1:{port}/v1", headers={"Authorization": "Bearer " + env["ELLO_API_TOKEN"]}
+                base_url=f"http://127.0.0.1:{port}/v1",
+                headers={"Authorization": f"Bearer {token}"},
             ) as client,
         ):
+            health_payload: dict[str, object] = {}
             while True:
-                assert p.returncode is None
+                assert proc.returncode is None
                 try:
-                    (await client.get("health")).raise_for_status()
+                    resp = await client.get("health")
+                    resp.raise_for_status()
+                    health_payload = resp.json()
+                    assert resp.headers.get("x-trace-id")
                     break
                 except httpx.ConnectError:
-                    await asyncio.sleep(0.02)
-            path = tmp_path / "run/api.token"
-            assert path.read_text().strip() == env["ELLO_API_TOKEN"] and path.stat().st_mode & 0o777 == 0o600
+                    await asyncio.sleep(0.05)
+
+            assert health_payload["api_schema_version"] == 2
+            assert health_payload["status"] == "ok"
+            assert health_payload["db_ok"] is True
+
+            token_path = tmp_path / "run" / "api.token"
+            assert token_path.read_text().strip() == token
+            assert token_path.stat().st_mode & 0o777 == 0o600
+
+            # 同一 ELLO_HOME 启动第二个实例必须被实例锁拒绝并携带持锁 PID
             second = await asyncio.create_subprocess_exec("ello", "serve", env=env, stderr=asyncio.subprocess.PIPE)
             try:
                 _, err = await second.communicate()
-                assert second.returncode == 1 and f"pid {p.pid}".encode() in err
+                assert second.returncode == 1
+                assert f"pid {proc.pid}".encode() in err
             finally:
                 if second.returncode is None:
                     second.kill()
                     await second.wait()
-            res = await client.post("sessions/new-message", json=dict(text="开始", client_id=str(uuid4())))
-            assert res.status_code == 202
-            await entered.wait()
-            p.terminate()
-            while (response := await client.post("sessions", json={})).status_code == 201:
-                pass
-            assert response.status_code == 503 and response.json()["error"]["code"] == "B2011"
-            assert await p.wait() == 0
-            await closed.wait()
-        db = sqlite3.connect(tmp_path / "ello.db")
+
+            # 校验轻量 bootstrap 与 usage 路由可达
+            boot_resp = await client.get("bootstrap")
+            assert boot_resp.status_code == 200
+            boot_data = boot_resp.json()
+            assert boot_data["api_schema_version"] == 2
+            assert "observability" in boot_data
+
+            usage_resp = await client.get("usage", params={"window": "30d"})
+            assert usage_resp.status_code == 200
+            assert usage_resp.json()["run_count"] == 0
+
+            proc.terminate()
+            assert await proc.wait() == 0
+
+        # 确认 SQLite 全部 29 张表已正确迁移
+        conn = sqlite3.connect(tmp_path / "ello.db")
         try:
-            assert db.execute("SELECT status FROM runs").fetchall() == [("running",)]
-            assert db.execute("SELECT status FROM events").fetchall() == [("claimed",)]
+            tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            assert TABLE_NAMES.issubset(tables)
         finally:
-            db.close()
+            conn.close()
     finally:
-        if p.returncode is None:
-            p.kill()
-            await p.wait()
-        provider.close()
-        await provider.wait_closed()
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()

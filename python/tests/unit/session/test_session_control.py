@@ -32,8 +32,8 @@ DEFINITION = AgentDefinition(name="test", prompt="test", model="a", tools=())
 class Observer:
     """按到达顺序记下记录与事件。"""
 
-    seen: list[SessionRecord | AgentEvent] = field(default_factory=list)
-    records: list[SessionRecord] = field(default_factory=list)
+    seen: list[SessionRecord | AgentEvent] = field(default_factory=list[SessionRecord | AgentEvent])
+    records: list[SessionRecord] = field(default_factory=list[SessionRecord])
 
     def record(self, record: SessionRecord) -> None:
         self.seen.append(record)

@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { placeOutbox } from './outbox-placement';
+import { placeOutbox, type OutboxRow } from './outbox-placement';
 import type { Step } from './steps';
-
-import type { OutboxRow } from '@/lib/api';
 
 const start = (runId: string, at: string, key: string): Step => ({
   kind: 'run.started',

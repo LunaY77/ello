@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ello.core.settings import TracingConfig
-from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor
 
 from .health import TracingExportHealth
 

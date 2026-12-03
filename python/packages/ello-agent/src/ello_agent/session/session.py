@@ -413,11 +413,11 @@ class Session:
         self._closed = True
         try:
             await self._agent.aclose()
-        except Exception:
+        except Exception:  # noqa: BLE001  # 关闭阶段需隔离异常以确保后续资源继续清理
             logger.exception("Closing the background tasks of session {} failed", self.id)
         try:
             await self._environment.aclose()
-        except Exception:
+        except Exception:  # noqa: BLE001  # 关闭阶段需隔离异常以确保 writer 仍被关闭
             logger.exception("Closing the environment of session {} failed", self.id)
         finally:
             await self._writer.close()
@@ -469,7 +469,7 @@ class _ObservedWriter:
     def _notify(self, record: SessionRecord) -> None:
         try:
             self._observer.record(record)
-        except Exception:
+        except Exception:  # noqa: BLE001  # 观察者异常隔离，避免中断会话写入
             logger.exception("Session observer failed on record {}", record.seq)
 
 
@@ -533,16 +533,16 @@ async def _rollback_create(
                 writer.release()
             else:
                 await writer.close()
-        except Exception:
+        except Exception:  # noqa: BLE001  # 回滚阶段隔离单步失败，继续释放其余资源
             logger.exception("Failed to release writer during create rollback for session_id={}", session_id)
     if session_id is not None:
         try:
             await store.delete(session_id)
-        except Exception:
+        except Exception:  # noqa: BLE001  # 回滚阶段隔离单步失败，继续释放其余资源
             logger.exception("Failed to delete session during create rollback for session_id={}", session_id)
     try:
         await environment.aclose()
-    except Exception:
+    except Exception:  # noqa: BLE001  # 回滚阶段隔离单步失败，避免掩盖原始创建异常
         logger.exception("Failed to close environment during create rollback for session_id={}", session_id)
 
 
@@ -550,9 +550,9 @@ async def _rollback_resume(writer: SessionWriter, environment: Environment | Non
     if environment is not None:
         try:
             await environment.aclose()
-        except Exception:
+        except Exception:  # noqa: BLE001  # 回滚阶段隔离单步失败，确保 writer 仍释放
             logger.exception("Failed to close environment during resume rollback for session_id={}", session_id)
     try:
         await writer.close()
-    except Exception:
+    except Exception:  # noqa: BLE001  # 回滚阶段隔离单步失败，避免掩盖原始恢复异常
         logger.exception("Failed to close writer during resume rollback for session_id={}", session_id)

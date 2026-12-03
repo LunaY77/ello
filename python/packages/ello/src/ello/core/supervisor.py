@@ -100,6 +100,12 @@ class Supervisor:
         if self._on_fatal is not None:
             self._on_fatal(name, exc)
 
+    def _should_stop_after_error(self, spec: ServiceSpec, exc: Exception) -> bool:
+        if spec.fatal:
+            self._notify_fatal(spec.name, exc)
+            return True
+        return self._stopping or spec.restart == "never"
+
     async def _supervise(self, spec: ServiceSpec) -> None:
         restarts = 0
         while not self._stopping:
@@ -110,9 +116,7 @@ class Supervisor:
                 raise
             except Exception as exc:  # noqa: BLE001  # 监督循环必须捕获所有服务异常并决定重启或停机
                 logger.exception("后台服务 {} 异常退出", spec.name)
-                if self._stopping or spec.restart == "never" or spec.fatal:
-                    if spec.fatal:
-                        self._notify_fatal(spec.name, exc)
+                if self._should_stop_after_error(spec, exc):
                     return
                 if time.monotonic() - started >= self._stable_after:
                     restarts = 0

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   Columns2,
@@ -11,10 +12,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
-  DIFF_COMMITS,
-  DIFF_TURNS,
   isTestFile,
-  resolveScopedDiffs,
   type DiffScopeKind,
   type DiffViewMode,
 } from '../model/diff-scopes';
@@ -30,9 +28,17 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  useBootstrapWorktrees,
+  useSession,
+  useShell,
+  useWorktreeGitDiff,
+  useWorktreeGitStatus,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkspaceDiffFile } from '@/lib/api';
+import type { DiffFileEntry } from '@/lib/api';
+import { describeError } from '@/lib/errors';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
@@ -54,16 +60,18 @@ const SCOPE_OPTIONS: readonly {
 
 export interface WorkspaceDiffPanelProps {
   sessionId: string | null;
+  worktreeId?: string | null;
   initialScope?: DiffScopeKind;
   initialViewMode?: DiffViewMode;
-  diffsOverride?: readonly WorkspaceDiffFile[];
+  diffsOverride?: readonly DiffFileEntry[];
   loadingOverride?: boolean;
   errorOverride?: string | null;
 }
 
-/** 5 维作用域 Diff 评审面板：支持 Changes/Uncommitted/Latest turn/Turn/Commits、Stacked/Split、隐藏测试、文件树、行级批注与 Git 提交合并。 */
+/** 5 维作用域 Diff 评审面板：直连 `GET /v1/worktrees/{wid}/git/diff` + `stage/unstage/commit/merge`，支持 Stacked/Split、隐藏测试、文件树与行级批注回传。 */
 export function WorkspaceDiffPanel({
   sessionId,
+  worktreeId: worktreeIdProp,
   initialScope = 'changes',
   initialViewMode = 'stacked',
   diffsOverride,
@@ -72,20 +80,21 @@ export function WorkspaceDiffPanel({
 }: WorkspaceDiffPanelProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
-  const { data: workbench, isLoading, refetch } = useWorkbench();
+  const queryClient = useQueryClient();
+
+  const { data: session } = useSession(sessionId);
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const effectiveWorktreeId =
+    worktreeIdProp ?? session?.worktree_id ?? bootstrapWorktrees[0]?.id ?? null;
 
   const [scope, setScope] = useState<DiffScopeKind>(initialScope);
-  const [selectedTurnId, setSelectedTurnId] = useState(
-    DIFF_TURNS[0]?.id ?? 'turn-3',
-  );
-  const [selectedCommitSha, setSelectedCommitSha] = useState(
-    DIFF_COMMITS[0]?.sha ?? 'a91e4c2',
-  );
+  const [turnRef, setTurnRef] = useState('');
+  const [commitRef, setCommitRef] = useState('');
   const [viewMode, setViewMode] = useState<DiffViewMode>(initialViewMode);
   const [hideTests, setHideTests] = useState(false);
   const [treeOpen, setTreeOpen] = useState(false);
   const [activeFile, setActiveFile] = useState<string | null>(null);
-  const [stagedFiles, setStagedFiles] = useState<Set<string>>(() => new Set());
+  const [localStaged, setLocalStaged] = useState<Set<string>>(() => new Set());
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [notes, setNotes] = useState<DiffReviewNote[]>([]);
   const [editingKey, setEditingKey] = useState<string | null>(null);
@@ -95,38 +104,57 @@ export function WorkspaceDiffPanel({
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
+  const apiScope = useMemo(() => {
+    if (scope === 'changes') return 'branch';
+    if (scope === 'turn' && turnRef.trim()) return `turn:${turnRef.trim()}`;
+    if (scope === 'commits' && commitRef.trim())
+      return `commit:${commitRef.trim()}`;
+    return scope;
+  }, [commitRef, scope, turnRef]);
+
+  const diffQuery = useWorktreeGitDiff(
+    effectiveWorktreeId,
+    {
+      scope: apiScope,
+      exclude_tests: hideTests,
+      include_hunks: true,
+    },
+    !diffsOverride && Boolean(effectiveWorktreeId),
+  );
+  const statusQuery = useWorktreeGitStatus(
+    effectiveWorktreeId,
+    undefined,
+    !diffsOverride && Boolean(effectiveWorktreeId),
+  );
+
   useEffect(() => {
     if (editingKey) {
       editorRef.current?.focus({ preventScroll: true });
     }
   }, [editingKey]);
 
-  const baseDiffs = useMemo(
-    () => diffsOverride ?? workbench?.diffs ?? [],
-    [diffsOverride, workbench],
+  const stagedFiles = useMemo(() => {
+    if (diffsOverride || !statusQuery.data) return localStaged;
+    return new Set((statusQuery.data.staged ?? []).map((entry) => entry.path));
+  }, [diffsOverride, localStaged, statusQuery.data]);
+
+  const rawDiffs = useMemo(
+    () => diffsOverride ?? diffQuery.data?.files ?? [],
+    [diffsOverride, diffQuery.data],
   );
 
-  const scopedDiffs = useMemo(
-    () =>
-      resolveScopedDiffs(scope, baseDiffs, selectedTurnId, selectedCommitSha),
-    [scope, baseDiffs, selectedTurnId, selectedCommitSha],
-  );
+  const hiddenTestsCount = useMemo(() => {
+    if (!hideTests) return 0;
+    if (!diffsOverride && diffQuery.data) {
+      return diffQuery.data.excluded_test_files;
+    }
+    return rawDiffs.filter((item) => isTestFile(item.path)).length;
+  }, [diffQuery.data, diffsOverride, hideTests, rawDiffs]);
 
-  const hiddenTestsCount = useMemo(
-    () =>
-      hideTests
-        ? scopedDiffs.filter((item) => isTestFile(item.file)).length
-        : 0,
-    [hideTests, scopedDiffs],
-  );
-
-  const diffs = useMemo(
-    () =>
-      hideTests
-        ? scopedDiffs.filter((item) => !isTestFile(item.file))
-        : scopedDiffs,
-    [hideTests, scopedDiffs],
-  );
+  const diffs = useMemo(() => {
+    if (!hideTests) return rawDiffs;
+    return rawDiffs.filter((item) => !isTestFile(item.path));
+  }, [hideTests, rawDiffs]);
 
   const totals = useMemo(() => {
     let added = 0;
@@ -146,31 +174,108 @@ export function WorkspaceDiffPanel({
     return map;
   }, [notes]);
 
+  const refreshGit = async () => {
+    if (!effectiveWorktreeId) return;
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.worktreeGitStatus(effectiveWorktreeId),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ['worktree-git-diff', effectiveWorktreeId],
+      }),
+    ]);
+  };
+
   const toggleFile = (filePath: string) => {
     setCollapsed((prev) => ({ ...prev, [filePath]: !prev[filePath] }));
   };
 
-  const toggleStageFile = (filePath: string) => {
-    setStagedFiles((prev) => {
-      const next = new Set(prev);
-      if (next.has(filePath)) next.delete(filePath);
-      else next.add(filePath);
-      return next;
-    });
+  const toggleStageFile = async (filePath: string) => {
+    const currentlyStaged = stagedFiles.has(filePath);
+    if (diffsOverride || !shell || !effectiveWorktreeId) {
+      setLocalStaged((prev) => {
+        const next = new Set(prev);
+        if (next.has(filePath)) next.delete(filePath);
+        else next.add(filePath);
+        return next;
+      });
+      return;
+    }
+    try {
+      if (currentlyStaged) {
+        await shell.api.unstageWorktreeFiles(effectiveWorktreeId, {
+          all_files: false,
+          paths: [filePath],
+        });
+      } else {
+        await shell.api.stageWorktreeFiles(effectiveWorktreeId, {
+          all_files: false,
+          paths: [filePath],
+        });
+      }
+      await refreshGit();
+    } catch (err) {
+      toast.error(describeError(err).text);
+    }
   };
 
   const stagedInView = useMemo(
-    () => diffs.filter((d) => stagedFiles.has(d.file)).length,
+    () => diffs.filter((d) => stagedFiles.has(d.path)).length,
     [diffs, stagedFiles],
   );
   const allStaged = diffs.length > 0 && stagedInView === diffs.length;
 
-  const toggleStageAll = () => {
-    if (allStaged) {
-      setStagedFiles(new Set());
-    } else {
-      setStagedFiles(new Set(diffs.map((d) => d.file)));
+  const toggleStageAll = async () => {
+    if (diffsOverride || !shell || !effectiveWorktreeId) {
+      if (allStaged) setLocalStaged(new Set());
+      else setLocalStaged(new Set(diffs.map((d) => d.path)));
+      return;
     }
+    try {
+      if (allStaged) {
+        await shell.api.unstageWorktreeFiles(effectiveWorktreeId, {
+          all_files: true,
+        });
+      } else {
+        await shell.api.stageWorktreeFiles(effectiveWorktreeId, {
+          all_files: true,
+        });
+      }
+      await refreshGit();
+    } catch (err) {
+      toast.error(describeError(err).text);
+    }
+  };
+
+  const handleCommit = async (message: string) => {
+    if (diffsOverride || !shell || !effectiveWorktreeId) {
+      setLocalStaged(new Set());
+      return;
+    }
+    await shell.api.commitWorktree(effectiveWorktreeId, {
+      message,
+      strip_agent_coauthors: true,
+      amend: false,
+      allow_empty: false,
+    });
+    await refreshGit();
+  };
+
+  const handleMerge = async (
+    targetBranch: string,
+    stripAiCoAuthors: boolean,
+  ) => {
+    if (diffsOverride || !shell || !effectiveWorktreeId) {
+      setLocalStaged(new Set());
+      return;
+    }
+    await shell.api.mergeWorktree(effectiveWorktreeId, {
+      source_branch: targetBranch,
+      strategy: 'merge',
+      no_ff: false,
+      strip_agent_coauthors: stripAiCoAuthors,
+    });
+    await refreshGit();
   };
 
   const handleSelectTreeFile = (filePath: string) => {
@@ -238,8 +343,14 @@ export function WorkspaceDiffPanel({
     }
   };
 
+  const effectiveError =
+    errorOverride ??
+    (!diffsOverride && diffQuery.error
+      ? describeError(diffQuery.error).text
+      : null);
   const effectiveLoading =
-    loadingOverride || (isLoading && !diffsOverride && baseDiffs.length === 0);
+    loadingOverride ||
+    (!diffsOverride && diffQuery.isLoading && rawDiffs.length === 0);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
@@ -270,37 +381,29 @@ export function WorkspaceDiffPanel({
         </select>
 
         {scope === 'turn' ? (
-          <select
+          <input
+            type="text"
             aria-label={t('diff.scopeTurn')}
-            value={selectedTurnId}
+            value={turnRef}
             onChange={(event) => {
-              setSelectedTurnId(event.target.value);
+              setTurnRef(event.target.value);
             }}
-            className="h-7 max-w-44 truncate rounded-md border border-border bg-card px-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            {DIFF_TURNS.map((turn) => (
-              <option key={turn.id} value={turn.id}>
-                {turn.label} · {turn.summary}
-              </option>
-            ))}
-          </select>
+            placeholder="turn_id…"
+            className="h-7 w-32 rounded-md border border-border bg-card px-2 font-mono text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          />
         ) : null}
 
         {scope === 'commits' ? (
-          <select
+          <input
+            type="text"
             aria-label={t('diff.scopeCommits')}
-            value={selectedCommitSha}
+            value={commitRef}
             onChange={(event) => {
-              setSelectedCommitSha(event.target.value);
+              setCommitRef(event.target.value);
             }}
-            className="h-7 max-w-48 truncate rounded-md border border-border bg-card px-2 font-mono text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            {DIFF_COMMITS.map((commit) => (
-              <option key={commit.sha} value={commit.sha}>
-                {commit.sha} {commit.message}
-              </option>
-            ))}
-          </select>
+            placeholder="commit SHA…"
+            className="h-7 w-32 rounded-md border border-border bg-card px-2 font-mono text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          />
         ) : null}
 
         {/* Summary counts */}
@@ -395,13 +498,11 @@ export function WorkspaceDiffPanel({
           stagedCount={stagedInView}
           totalCount={diffs.length}
           allStaged={allStaged}
-          onToggleStageAll={toggleStageAll}
-          onCommit={() => {
-            setStagedFiles(new Set());
+          onToggleStageAll={() => {
+            void toggleStageAll();
           }}
-          onMerge={() => {
-            setStagedFiles(new Set());
-          }}
+          onCommit={handleCommit}
+          onMerge={handleMerge}
         />
       </div>
 
@@ -426,7 +527,7 @@ export function WorkspaceDiffPanel({
             </div>
           ) : null}
 
-          {errorOverride ? (
+          {effectiveError ? (
             <div
               role="alert"
               className="flex flex-col items-center justify-center gap-2 rounded-lg border border-destructive/30 bg-card px-4 py-10 text-center"
@@ -436,14 +537,14 @@ export function WorkspaceDiffPanel({
                 {t('diff.errorTitle')}
               </p>
               <p className="max-w-xs text-xs text-muted-foreground">
-                {errorOverride}
+                {effectiveError}
               </p>
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
                 onClick={() => {
-                  void refetch();
+                  void diffQuery.refetch();
                 }}
               >
                 {t('diff.errorRetry')}
@@ -490,21 +591,21 @@ export function WorkspaceDiffPanel({
           ) : (
             diffs.map((diffFile, fileIdx) => (
               <DiffFileCard
-                key={diffFile.file}
+                key={diffFile.path}
                 diffFile={diffFile}
                 fileIdx={fileIdx}
                 viewMode={viewMode}
-                isOpen={!collapsed[diffFile.file]}
-                isStaged={stagedFiles.has(diffFile.file)}
+                isOpen={!collapsed[diffFile.path]}
+                isStaged={stagedFiles.has(diffFile.path)}
                 noteByKey={noteByKey}
                 editingKey={editingKey}
                 draftText={draftText}
                 editorRef={editorRef}
                 onToggleOpen={() => {
-                  toggleFile(diffFile.file);
+                  toggleFile(diffFile.path);
                 }}
                 onToggleStage={() => {
-                  toggleStageFile(diffFile.file);
+                  void toggleStageFile(diffFile.path);
                 }}
                 onOpenNoteEditor={openNoteEditor}
                 onDraftChange={setDraftText}

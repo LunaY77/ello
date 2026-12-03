@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from ello.core.settings import LangfuseExporter
-from ello.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
 from ello.tracing import (
     SCORES_API_PATH,
     LangfuseScoresClient,

@@ -10,7 +10,7 @@ import threading
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from ello.realtime.redaction import SecretRedactor
+from ello.services.realtime.redaction import SecretRedactor
 
 _MAX_ERROR_CHARS = 512
 

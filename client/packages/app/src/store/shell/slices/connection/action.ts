@@ -37,6 +37,7 @@ export const createConnectionSlice: SliceCreator<
       set({
         connection: initialConnection,
         outgoing: {},
+        deliveredClientByInputId: {},
         drafts: {},
       });
     },

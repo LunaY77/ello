@@ -10,19 +10,26 @@ from datetime import UTC, datetime
 from pathlib import Path
 from weakref import WeakValueDictionary
 
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import SessionNodeRow
-from ello.repositories.v2 import SessionNodeRepository
-from ello_agent.errors import SessionInvalidError
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from ello.core.database import Database
+from ello.core.logging import log
+from ello.models import BotRow, SessionNodeRow, SessionRow, WorktreeRow
+from ello.services.sessions.node_repository import SessionNodeRepository
+from ello_agent.errors import SessionInvalidError, SessionNotFoundError
 from ello_agent.messages import Message, SourceCitation
 from ello_agent.session import (
+    CheckpointV4,
     DagJsonlSessionStore,
+    DagSessionWriter,
     ForkResult,
     NodeIndexEntry,
     RestoreResult,
     RewindResult,
     RunEndedData,
     RunStartedData,
+    SessionDagIndex,
     SessionHeaderV4,
     SessionRecordV4,
     SystemNoticeData,
@@ -56,7 +63,7 @@ class SessionJournal:
     事务写入 `session_nodes`，确保零慢盘 I/O 持数据库锁且不在长 Run 期间常驻 `flock`。
     """
 
-    def __init__(self, db: V2Database, store: DagJsonlSessionStore) -> None:
+    def __init__(self, db: Database, store: DagJsonlSessionStore) -> None:
         self._db = db
         self._store = store
         self._node_repo = SessionNodeRepository(db)
@@ -100,8 +107,87 @@ class SessionJournal:
                 entry = writer.index.entries_by_seq[0]
             finally:
                 await writer.close()
-        await self._record_entry(session_id, entry, is_on_active_branch=False, advance_head=False)
+        try:
+            await self._record_entry(session_id, entry, is_on_active_branch=False, advance_head=False)
+        except BaseException:
+            await asyncio.to_thread(self._store.path(session_id).unlink, True)
+            raise
         return entry
+
+    async def _load_bootstrap_header(self, session_id: str) -> SessionHeaderV4 | None:
+        """若 SQLite 存在有效 `SessionRow`，构造用于补建缺失 `.v4.jsonl` 的头记录。"""
+        async with self._db.read_session() as session:
+            session_row = await session.get(SessionRow, session_id)
+            if session_row is None:
+                return None
+            bot_row = await session.get(BotRow, session_row.bot_id)
+            worktree_row = (
+                await session.get(WorktreeRow, session_row.worktree_id) if session_row.worktree_id is not None else None
+            )
+        cwd = (
+            worktree_row.path
+            if worktree_row is not None
+            else str(self._db.home / "bots" / session_row.bot_id / "workspace")
+        )
+        agent = bot_row.handle if bot_row is not None else session_row.bot_id
+        model = session_row.model_override or (bot_row.default_model if bot_row is not None else None) or "default"
+        return SessionHeaderV4(
+            id=session_id,
+            created_at=datetime.now(UTC),
+            cwd=cwd,
+            agent=agent,
+            model=model,
+            parent_session_id=session_row.parent_session_id or session_row.forked_from_session_id,
+            forked_from_node_id=session_row.forked_at_node_id,
+        )
+
+    async def _record_header_if_absent(self, session_id: str, entry: NodeIndexEntry) -> None:
+        """幂等补录 `seq=0` 头节点偏移索引（若 SQLite 已存在则跳过）。"""
+        async with self._db.read_session() as session:
+            existing = (
+                await session.execute(
+                    select(SessionNodeRow.node_id).where(
+                        SessionNodeRow.session_id == session_id,
+                        SessionNodeRow.seq == 0,
+                    )
+                )
+            ).scalar_one_or_none()
+        if existing is not None:
+            return
+        try:
+            await self._record_entry(session_id, entry, is_on_active_branch=False, advance_head=False)
+        except IntegrityError:
+            return
+
+    async def _bootstrap_missing_file_locked(self, session_id: str) -> bool:
+        """在已持会话锁前提下，对 SQLite 已存在但磁盘缺失的 `.v4.jsonl` 执行幂等补建。"""
+        header = await self._load_bootstrap_header(session_id)
+        if header is None:
+            return False
+        try:
+            writer = await self._store.create(header)
+        except FileExistsError:
+            return True
+        try:
+            entry = writer.index.entries_by_seq[0]
+        finally:
+            await writer.close()
+        await self._record_header_if_absent(session_id, entry)
+        log.warning(
+            "为既有会话补建缺失的 v4 日志文件",
+            event_name="session_journal_bootstrapped",
+            session_id=session_id,
+        )
+        return True
+
+    async def _open_writer_locked(self, session_id: str) -> tuple[DagSessionWriter, SessionDagIndex]:
+        """打开 `.v4.jsonl` 写入句柄；若 SQLite 存在该会话但磁盘文件缺失，则幂等补建后再打开。"""
+        try:
+            return await self._store.open(session_id)
+        except SessionNotFoundError:
+            if not await self._bootstrap_missing_file_locked(session_id):
+                raise
+            return await self._store.open(session_id)
 
     async def append_message(
         self,
@@ -119,7 +205,7 @@ class SessionJournal:
     ) -> NodeIndexEntry:
         """追加消息节点至 DAG v4 并同步写入 `session_nodes` 索引。"""
         async with self._lock_for(session_id):
-            writer, _ = await self._store.open(session_id)
+            writer, _ = await self._open_writer_locked(session_id)
             try:
                 entry = await asyncio.to_thread(
                     writer.append_item,
@@ -148,9 +234,27 @@ class SessionJournal:
     ) -> NodeIndexEntry:
         """在会话尾部追加轻量 `system.notice`（如 handover / side_chat.merged / harness.epoch）。"""
         async with self._lock_for(session_id):
-            writer, _ = await self._store.open(session_id)
+            writer, _ = await self._open_writer_locked(session_id)
             try:
                 entry = await asyncio.to_thread(writer.append_notice, data, run_id=run_id)
+                await writer.sync()
+            finally:
+                await writer.close()
+        await self._record_entry(session_id, entry, is_on_active_branch=True, advance_head=True)
+        return entry
+
+    async def append_compaction(
+        self,
+        session_id: str,
+        checkpoint: CheckpointV4,
+        *,
+        run_id: str | None = None,
+    ) -> NodeIndexEntry:
+        """在会话尾部追加以 `first_kept_node_id` 锚定的 `compaction` 检查点并同步索引。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._open_writer_locked(session_id)
+            try:
+                entry = await asyncio.to_thread(writer.append_compaction_v4, checkpoint, run_id=run_id)
                 await writer.sync()
             finally:
                 await writer.close()
@@ -160,7 +264,7 @@ class SessionJournal:
     async def append_run_started(self, session_id: str, data: RunStartedData) -> NodeIndexEntry:
         """追加 `run.started` 记录并同步索引。"""
         async with self._lock_for(session_id):
-            writer, _ = await self._store.open(session_id)
+            writer, _ = await self._open_writer_locked(session_id)
             try:
                 entry = await asyncio.to_thread(writer.append_run_started, data)
                 await writer.sync()
@@ -178,7 +282,7 @@ class SessionJournal:
     ) -> NodeIndexEntry:
         """追加 `run.ended` 记录并同步索引。"""
         async with self._lock_for(session_id):
-            writer, _ = await self._store.open(session_id)
+            writer, _ = await self._open_writer_locked(session_id)
             try:
                 entry = await asyncio.to_thread(writer.append_run_ended, data, has_file_changes=has_file_changes)
                 await writer.sync()
@@ -197,7 +301,7 @@ class SessionJournal:
     ) -> tuple[RewindResult, NodeIndexEntry]:
         """向 `.v4.jsonl` 追加非破坏性 `rewind.applied` 控制记录，返回结果与控制节点偏移。"""
         async with self._lock_for(session_id):
-            writer, _ = await self._store.open(session_id)
+            writer, _ = await self._open_writer_locked(session_id)
             try:
                 result = await writer.rewind(
                     before_node_id,
@@ -219,7 +323,7 @@ class SessionJournal:
     ) -> tuple[RestoreResult, NodeIndexEntry, list[str]]:
         """向 `.v4.jsonl` 追加 `rewind.restored` 控制记录，返回结果、控制节点偏移与恢复后活跃分支 ID 列表。"""
         async with self._lock_for(session_id):
-            writer, _ = await self._store.open(session_id)
+            writer, _ = await self._open_writer_locked(session_id)
             try:
                 result = await writer.restore(rewind_id, restored_git_ref=restored_git_ref)
                 control_entry = writer.index.entries_by_seq[-1]
@@ -241,14 +345,26 @@ class SessionJournal:
     ) -> tuple[ForkResult, list[NodeIndexEntry], frozenset[str]]:
         """非破坏性分叉 DAG v4 文件并返回新会话全部节点索引及活跃分支集合。"""
         async with self._lock_for(source_session_id):
-            fork_result = await self._store.fork(
-                source_session_id,
-                new_session_id=new_session_id,
-                up_to_node_id=up_to_node_id,
-                cwd=cwd,
-                agent=agent,
-                model=model,
-            )
+            try:
+                fork_result = await self._store.fork(
+                    source_session_id,
+                    new_session_id=new_session_id,
+                    up_to_node_id=up_to_node_id,
+                    cwd=cwd,
+                    agent=agent,
+                    model=model,
+                )
+            except SessionNotFoundError:
+                if not await self._bootstrap_missing_file_locked(source_session_id):
+                    raise
+                fork_result = await self._store.fork(
+                    source_session_id,
+                    new_session_id=new_session_id,
+                    up_to_node_id=up_to_node_id,
+                    cwd=cwd,
+                    agent=agent,
+                    model=model,
+                )
             new_index = await self._store.get_index(new_session_id)
         active_ids = frozenset(entry.node_id for entry in new_index.active_branch())
         return fork_result, list(new_index.entries_by_seq), active_ids
@@ -262,7 +378,13 @@ class SessionJournal:
 
     async def read_active_records(self, session_id: str) -> list[SessionRecordV4]:
         """沿当前活跃链读取完整记录（用于 Handoff 编译与旁路回并总结）。"""
-        return await self._store.active_records(session_id)
+        try:
+            return await self._store.active_records(session_id)
+        except SessionNotFoundError:
+            async with self._lock_for(session_id):
+                if not await self._bootstrap_missing_file_locked(session_id):
+                    raise
+            return await self._store.active_records(session_id)
 
     async def _record_entry(
         self,

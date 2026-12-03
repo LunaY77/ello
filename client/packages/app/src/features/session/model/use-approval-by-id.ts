@@ -3,16 +3,15 @@ import { useCallback, useEffect, useState } from 'react';
 
 import type { HeldApproval } from './steps';
 
-import { queryKeys } from '@/features/connection';
-import type { Approval, Page } from '@/lib/api';
+import type { InboxItem, InboxListResponse } from '@/lib/api';
 
 /**
- * 精细化审批请求选择器：仅当存在等待中的 `ids` 时才订阅审批缓存变更，
- * 避免无等待审批的卡片随全局审批列表重渲染，且不会在状态切换时卸载子组件。
+ * 精细化审批/收件箱选择器：仅当存在等待中的 `ids` 时才订阅 `inbox` 缓存变更，
+ * 避免无等待审批的卡片随全局列表重渲染，且不会在状态切换时卸载子组件。
  */
 export function useApprovalById(
-  ids: readonly number[],
-): (id: number) => Approval | undefined {
+  ids: readonly string[],
+): (id: string) => InboxItem | undefined {
   const queryClient = useQueryClient();
   const [version, setVersion] = useState(0);
   const idKey = ids.join(',');
@@ -23,7 +22,7 @@ export function useApprovalById(
       if (
         event.type === 'updated' &&
         Array.isArray(event.query.queryKey) &&
-        event.query.queryKey[0] === 'approvals'
+        event.query.queryKey[0] === 'inbox'
       ) {
         setVersion((v) => v + 1);
       }
@@ -31,20 +30,24 @@ export function useApprovalById(
   }, [queryClient, idKey]);
 
   return useCallback(
-    (id: number) => {
+    (id: string) => {
       if (!idKey || version < 0) return undefined;
-      const pending = queryClient.getQueryData<Page<Approval>>(
-        queryKeys.approvals('pending'),
-      );
-      const hit = pending?.items.find((a) => a.id === id);
-      if (hit) return hit;
-      const history = queryClient.getQueryData<InfiniteData<Page<Approval>>>(
-        queryKeys.approvals('history'),
-      );
-      if (!history) return undefined;
-      for (const page of history.pages) {
-        const found = page.items.find((a) => a.id === id);
-        if (found) return found;
+      const queries = queryClient.getQueriesData<
+        InfiniteData<InboxListResponse> | InboxListResponse
+      >({
+        queryKey: ['inbox'],
+      });
+      for (const [, data] of queries) {
+        if (!data) continue;
+        if ('pages' in data && Array.isArray(data.pages)) {
+          for (const page of data.pages) {
+            const hit = page.items.find((item) => item.id === id);
+            if (hit) return hit;
+          }
+        } else if ('items' in data && Array.isArray(data.items)) {
+          const hit = data.items.find((item) => item.id === id);
+          if (hit) return hit;
+        }
       }
       return undefined;
     },

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import {
   ChevronRight,
   FileCode2,
@@ -33,9 +34,20 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  useBootstrapWorktrees,
+  useCodeComments,
+  useSession,
+  useShell,
+  useWorktreeFile,
+  useWorktreeGitDiff,
+  useWorktreeGitStatus,
+  useWorktreeTree,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { CodeComment } from '@/lib/api';
+import { describeError } from '@/lib/errors';
 import { isMac } from '@/lib/platform';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
@@ -63,13 +75,39 @@ interface EditingRange {
 export interface CodeBrowserPanelProps {
   file: string;
   sessionId: string | null;
+  worktreeId?: string | null;
 }
 
-/** 代码浏览器：左侧代码区（自由拖拽选行 + Shift 扩展 + 浮动批注/引用条）+ 右侧可折叠目录树。 */
-export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
+/** 代码浏览器：按 worktree_id 懒加载源码/目录树/搜索/批注，支持自由拖拽选行 + Shift 扩展 + 浮动批注/引用条。 */
+export function CodeBrowserPanel({
+  file,
+  sessionId,
+  worktreeId: worktreeIdProp,
+}: CodeBrowserPanelProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
-  const { data: workbench, isLoading, refresh } = useWorkbench();
+  const queryClient = useQueryClient();
+
+  const { data: session } = useSession(sessionId);
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const effectiveWorktreeId =
+    worktreeIdProp ?? session?.worktree_id ?? bootstrapWorktrees[0]?.id ?? null;
+
+  const fileQuery = useWorktreeFile(effectiveWorktreeId, file);
+  const treeQuery = useWorktreeTree(effectiveWorktreeId);
+  const statusQuery = useWorktreeGitStatus(effectiveWorktreeId);
+  const fileDiffQuery = useWorktreeGitDiff(
+    effectiveWorktreeId,
+    { path: file, include_hunks: true },
+    Boolean(effectiveWorktreeId && file),
+  );
+  const commentsQuery = useCodeComments(
+    {
+      session_id: sessionId ?? undefined,
+      worktree_id: effectiveWorktreeId ?? undefined,
+    },
+    Boolean(effectiveWorktreeId || sessionId),
+  );
 
   const codeTreeOpen = useUiStore((state) => state.codeTreeOpen);
   const toggleCodeTree = useUiStore((state) => state.toggleCodeTree);
@@ -79,7 +117,6 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
   const setCodeFlash = useUiStore((state) => state.setCodeFlash);
 
   const [drawerMode, setDrawerMode] = useState<CodeDrawerMode>('files');
-
   const [selection, setSelection] = useState<LineSelection | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [editing, setEditing] = useState<EditingRange | null>(null);
@@ -93,7 +130,7 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
   const dragAnchorRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  const workspaceFile = workbench?.files[file] ?? null;
+  const workspaceFile = fileQuery.data ?? null;
   const activeSessionKey = sessionId ?? '__new__';
   const modKey = isMac() ? '⌘' : 'Ctrl+';
 
@@ -147,27 +184,45 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
   }, [codeFlash, file, setCodeFlash]);
 
   const lines = useMemo(() => {
-    if (!workspaceFile) return [];
-    return workspaceFile.source.replace(/\n$/, '').split('\n');
+    if (!workspaceFile || workspaceFile.content === null) return [];
+    return workspaceFile.content.replace(/\n$/, '').split('\n');
   }, [workspaceFile]);
 
-  const modifiedSet = useMemo(
-    () => new Set(workspaceFile?.modifiedLines ?? []),
-    [workspaceFile],
-  );
+  const modifiedFiles = useMemo(() => {
+    const set = new Set<string>();
+    const st = statusQuery.data;
+    if (!st) return set;
+    for (const item of st.staged ?? []) set.add(item.path);
+    for (const item of st.unstaged ?? []) set.add(item.path);
+    for (const item of st.untracked ?? []) set.add(item);
+    return set;
+  }, [statusQuery.data]);
+
+  const modifiedLineSet = useMemo(() => {
+    const set = new Set<number>();
+    const entry = fileDiffQuery.data?.files?.find((f) => f.path === file);
+    if (!entry) return set;
+    for (const hunk of entry.hunks ?? []) {
+      for (const line of hunk.lines ?? []) {
+        if (line.kind === 'add' && typeof line.new_line === 'number') {
+          set.add(line.new_line);
+        }
+      }
+    }
+    return set;
+  }, [fileDiffQuery.data, file]);
 
   const commentsByEndLine = useMemo(() => {
     const map = new Map<number, CodeComment[]>();
-    if (!workbench) return map;
-    for (const comment of workbench.comments) {
-      if (comment.file !== file) continue;
-      if (comment.sessionId !== activeSessionKey) continue;
-      const bucket = map.get(comment.endLine) ?? [];
+    for (const comment of commentsQuery.comments) {
+      if (comment.file_path !== file) continue;
+      if (sessionId && comment.session_id !== sessionId) continue;
+      const bucket = map.get(comment.end_line) ?? [];
       bucket.push(comment);
-      map.set(comment.endLine, bucket);
+      map.set(comment.end_line, bucket);
     }
     return map;
-  }, [workbench, file, activeSessionKey]);
+  }, [commentsQuery.comments, file, sessionId]);
 
   const selBounds = useMemo(() => {
     if (!selection) return null;
@@ -176,6 +231,15 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
       hi: Math.max(selection.anchor, selection.focus),
     };
   }, [selection]);
+
+  const handleRefresh = useCallback(async () => {
+    await Promise.all([
+      fileQuery.refetch(),
+      treeQuery.refetch(),
+      statusQuery.refetch(),
+      commentsQuery.refetch(),
+    ]);
+  }, [commentsQuery, fileQuery, statusQuery, treeQuery]);
 
   const handleQuoteSelection = useCallback(() => {
     if (!selBounds) return;
@@ -196,29 +260,43 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
 
   const handleSaveComment = useCallback(
     async (text: string) => {
-      if (!editing || !shell || submitting) return;
+      if (!editing || !shell || !effectiveWorktreeId || submitting) return;
       setSubmitting(true);
       try {
-        await shell.api.addCodeComment({
-          sessionId: activeSessionKey,
-          file,
-          startLine: editing.start,
-          endLine: editing.end,
-          text,
+        await shell.api.createCodeComment({
+          session_id: sessionId ?? activeSessionKey,
+          worktree_id: effectiveWorktreeId,
+          project_id: session?.project_id ?? null,
+          file_path: file,
+          side: 'file',
+          start_line: editing.start,
+          end_line: editing.end,
+          body: text,
         });
-        await refresh();
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.codeCommentsRoot(),
+        });
         setEditing(null);
         setSelection(null);
         toast.success(t('cmt.saved'));
-      } catch {
-        toast.error(
-          pick({ zh: '保存批注失败，请重试', en: 'Failed to save comment' }),
-        );
+      } catch (err) {
+        toast.error(describeError(err).text);
       } finally {
         setSubmitting(false);
       }
     },
-    [activeSessionKey, editing, file, pick, refresh, shell, submitting, t],
+    [
+      activeSessionKey,
+      editing,
+      effectiveWorktreeId,
+      file,
+      queryClient,
+      session?.project_id,
+      sessionId,
+      shell,
+      submitting,
+      t,
+    ],
   );
 
   const handleDeleteComment = useCallback(
@@ -227,16 +305,16 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
       setDeletingId(id);
       try {
         await shell.api.deleteCodeComment(id);
-        await refresh();
-      } catch {
-        toast.error(
-          pick({ zh: '删除批注失败，请重试', en: 'Failed to delete comment' }),
-        );
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.codeCommentsRoot(),
+        });
+      } catch (err) {
+        toast.error(describeError(err).text);
       } finally {
         setDeletingId(null);
       }
     },
-    [deletingId, pick, refresh, shell],
+    [deletingId, queryClient, shell],
   );
 
   const handleLinePointerDown = (
@@ -318,7 +396,7 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
               size="icon-sm"
               aria-label={t('code.refresh')}
               onClick={() => {
-                void refresh();
+                void handleRefresh();
               }}
             >
               <RefreshCw className="size-3.5" />
@@ -404,13 +482,13 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
           }}
           className="relative min-w-0 flex-1 overflow-auto py-2 font-mono text-xs outline-none select-none"
         >
-          {isLoading && !workspaceFile && (
+          {fileQuery.isLoading && !workspaceFile && (
             <div className="px-4 py-8 text-center font-sans text-xs text-muted-foreground">
               {pick({ zh: '正在加载文件…', en: 'Loading file…' })}
             </div>
           )}
 
-          {!isLoading && !workspaceFile && (
+          {!fileQuery.isLoading && !workspaceFile && (
             <div className="flex flex-col items-center justify-center gap-2 px-4 py-12 text-center font-sans text-xs text-muted-foreground">
               <FileCode2 className="size-5 opacity-60" />
               <span>
@@ -419,10 +497,23 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
             </div>
           )}
 
+          {workspaceFile?.is_binary && (
+            <div className="flex flex-col items-center justify-center gap-2 px-4 py-12 text-center font-sans text-xs text-muted-foreground">
+              <FileCode2 className="size-5 opacity-60" />
+              <span>
+                {pick({
+                  zh: '二进制文件，无法在代码视图中直接预览',
+                  en: 'Binary file cannot be previewed in the code viewer',
+                })}
+              </span>
+            </div>
+          )}
+
           {workspaceFile &&
+            !workspaceFile.is_binary &&
             lines.map((lineText, index) => {
               const lineNum = index + 1;
-              const isModified = modifiedSet.has(lineNum);
+              const isModified = modifiedLineSet.has(lineNum);
               const isSelected =
                 selBounds !== null &&
                 lineNum >= selBounds.lo &&
@@ -455,7 +546,6 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
                       !isSelected && !isFlashing && 'hover:bg-accent/50',
                     )}
                   >
-                    {/* Modified line gutter marker */}
                     <span
                       aria-hidden="true"
                       className={cn(
@@ -463,11 +553,9 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
                         isModified ? 'bg-success' : 'bg-transparent',
                       )}
                     />
-                    {/* Line number */}
                     <span className="w-10 shrink-0 pr-3 text-right text-muted-foreground tabular-nums">
                       {lineNum}
                     </span>
-                    {/* Highlighted code text */}
                     <span className="min-w-0 flex-1 whitespace-pre">
                       {tokens.map((token, tokenIdx) => (
                         <span
@@ -479,7 +567,6 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
                       ))}
                     </span>
 
-                    {/* Floating glass pill anchored to selection */}
                     {renderPillHere && (
                       <div
                         role="toolbar"
@@ -530,7 +617,6 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
                     )}
                   </div>
 
-                  {/* Saved inline comments attached to this line */}
                   {lineComments.map((comment) => (
                     <SavedCommentCard
                       key={comment.id}
@@ -542,7 +628,6 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
                     />
                   ))}
 
-                  {/* Inline editor card below last selected line */}
                   {editing && editing.end === lineNum && (
                     <InlineCommentEditor
                       startLine={editing.start}
@@ -561,11 +646,12 @@ export function CodeBrowserPanel({ file, sessionId }: CodeBrowserPanelProps) {
             })}
         </div>
 
-        {/* Collapsible RIGHT file tree + rg Contents search */}
-        {codeTreeOpen && workbench && (
+        {/* Collapsible RIGHT file tree + backend Contents search */}
+        {codeTreeOpen && (
           <CodeTreeDrawer
-            tree={workbench.tree}
-            files={workbench.files}
+            worktreeId={effectiveWorktreeId}
+            tree={treeQuery.data?.entries ?? []}
+            modifiedFiles={modifiedFiles}
             activeFile={file}
             mode={drawerMode}
             onModeChange={setDrawerMode}

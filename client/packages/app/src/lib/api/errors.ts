@@ -4,14 +4,16 @@ const ApiErrorBodySchema = z.object({
   error: z.object({
     code: z.string(),
     message: z.string().optional(),
+    retryable: z.boolean().optional(),
     details: z.unknown().optional(),
   }),
 });
 
-/** 服务返回的错误（带 HTTP 状态与错误码）。 */
+/** 服务返回的错误（带 HTTP 状态、错误码、可重试标志与详情）。 */
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly retryable: boolean;
   readonly details: unknown;
 
   constructor(
@@ -19,27 +21,34 @@ export class ApiError extends Error {
     code: string,
     message: string,
     details?: unknown,
+    retryable = false,
   ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.retryable = retryable;
     this.details = details;
   }
 
-  /** 401：缺少 Token（A0005）或 Token 无效（A0009）。 */
+  /** 401：缺少或无效 Bearer Token。 */
   get unauthorized(): boolean {
     return this.status === 401;
   }
 
-  /** 503：服务正在停止（B2011），或代理报告后端不可用。 */
+  /** 503：服务正在排水或后端不可用。 */
   get unavailable(): boolean {
     return this.status === 503;
   }
 
-  /** 403 A0006：例如往子会话发消息。 */
+  /** 403：权限拒绝或项目未授权。 */
   get forbidden(): boolean {
     return this.status === 403;
+  }
+
+  /** 409：乐观锁版本冲突（`expected_revision` / `expected_etag`）或并发状态冲突。 */
+  get conflict(): boolean {
+    return this.status === 409;
   }
 }
 
@@ -85,20 +94,29 @@ export async function errorFromResponse(
   }
   const parsed = ApiErrorBodySchema.safeParse(body);
   if (parsed.success) {
-    const { code, message, details } = parsed.data.error;
-    return new ApiError(response.status, code, message ?? '', details);
+    const { code, message, details, retryable } = parsed.data.error;
+    return new ApiError(
+      response.status,
+      code,
+      message ?? '',
+      details,
+      retryable ?? response.status === 409,
+    );
   }
   return new ApiError(
     response.status,
-    FALLBACK_CODES[response.status] ?? 'A0001',
+    FALLBACK_CODES[response.status] ?? 'INTERNAL_ERROR',
     response.statusText || `HTTP ${response.status}`,
+    undefined,
+    response.status === 409 || response.status === 503,
   );
 }
 
 const FALLBACK_CODES: Record<number, string> = {
-  401: 'A0005',
-  403: 'A0006',
-  404: 'A0007',
-  413: 'A0004',
-  503: 'B2011',
+  401: 'UNAUTHORIZED',
+  403: 'FORBIDDEN',
+  404: 'NOT_FOUND',
+  409: 'CONFLICT_REVISION',
+  413: 'PAYLOAD_TOO_LARGE',
+  503: 'SERVICE_UNAVAILABLE',
 };

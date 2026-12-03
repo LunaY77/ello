@@ -33,7 +33,7 @@ describe('ConnectorsView', () => {
 
     // Expand QQ connection config
     await user.click(within(qqCard).getByRole('button', { name: '连接配置' }));
-    expect(within(qqCard).getByText('12 人')).toBeInTheDocument();
+    expect(within(qqCard).getByText('2 人')).toBeInTheDocument();
 
     // Switch to Reverse WS
     const revBtn = within(qqCard).getByRole('button', { name: '反向 WS' });
@@ -41,7 +41,7 @@ describe('ConnectorsView', () => {
     await waitFor(() => {
       expect(revBtn).toHaveAttribute('aria-pressed', 'true');
     });
-    expect(backend.workbench.connectors[0]?.mode).toBe('reverse');
+    expect(backend.connectors[0]?.transport_mode).toBe('reverse');
 
     // Edit endpoint and blur
     const epInput = within(qqCard).getByLabelText('地址');
@@ -50,9 +50,7 @@ describe('ConnectorsView', () => {
     await user.tab();
 
     await waitFor(() => {
-      expect(backend.workbench.connectors[0]?.endpoint).toBe(
-        'ws://127.0.0.1:4002',
-      );
+      expect(backend.connectors[0]?.endpoint).toBe('ws://127.0.0.1:4002');
     });
   });
 
@@ -81,7 +79,9 @@ describe('ConnectorsView', () => {
       await screen.findByRole('menuitem', { name: '@researcher' }),
     );
     await waitFor(() => {
-      expect(backend.workbench.connectors[0]?.defaultBot).toBe('researcher');
+      expect(backend.connectors[0]?.default_bot_id).toBe(
+        backend.botIdByHandle('researcher'),
+      );
     });
 
     // Add a new connector from dropdown

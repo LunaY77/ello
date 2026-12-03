@@ -10,6 +10,8 @@ import type {
   SkillSource,
 } from './types';
 
+import type { MessageSegment } from '@/lib/api';
+
 /** 节点类型名，供 Tiptap 节点定义与序列化器共享。 */
 export const COMPOSER_TOKEN_NODE_NAME = 'composerToken';
 
@@ -28,8 +30,43 @@ function isSkillSource(value: unknown): value is SkillSource {
     value === 'project' ||
     value === 'personal' ||
     value === 'bot' ||
-    value === 'plugin'
+    value === 'plugin' ||
+    value === 'builtin'
   );
+}
+
+/** 将前端 `ComposerSegment[]` 转换为 OpenAPI `MessageSegment[]`。 */
+export function composerSegmentsToApiSegments(
+  segments: readonly ComposerSegment[],
+): MessageSegment[] {
+  return segments.map((seg): MessageSegment => {
+    switch (seg.type) {
+      case 'text':
+        return { type: 'text', text: seg.text };
+      case 'bot_mention':
+        return { type: 'bot', bot_id: seg.bot_id, handle: seg.handle };
+      case 'file_mention':
+        return { type: 'file', path: seg.path };
+      case 'chat_mention':
+        return {
+          type: 'chat',
+          session_id: seg.session_id,
+          title: seg.title,
+        };
+      case 'slash_command':
+        return {
+          type: 'cmd',
+          name: seg.command.replace(/^\//, ''),
+          args: '',
+        };
+      case 'skill_ref':
+        return {
+          type: 'skill',
+          name: seg.name,
+          source: seg.source === 'builtin' ? null : seg.source,
+        };
+    }
+  });
 }
 
 function stringAttr(attrs: Record<string, unknown>, key: string): string {

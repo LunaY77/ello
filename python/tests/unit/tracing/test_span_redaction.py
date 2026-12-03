@@ -9,7 +9,7 @@ from pathlib import Path
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from ello.config import TracingConfig
-from ello.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
 from ello.tracing import (
     ATTR_GEN_AI_TOOL_ARGUMENTS,
     ATTR_GEN_AI_TOOL_RESULT,

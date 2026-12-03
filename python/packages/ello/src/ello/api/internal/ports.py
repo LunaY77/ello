@@ -8,7 +8,8 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from ello.browser.models import (
+from ello.models.enums import BotMessageKind, BotMessageStatus, SwarmTaskStatus
+from ello.services.browser.models import (
     BrowserActionRequest,
     BrowserActionResult,
     BrowserBatchRequest,
@@ -17,7 +18,6 @@ from ello.browser.models import (
     BrowserSnapshotResult,
     BrowserTabView,
 )
-from ello.db.v2_schema import BotMessageKind, BotMessageStatus, SwarmTaskStatus
 from ello.services.swarm.models import (
     BotMessageView,
     MailAskResult,
@@ -153,7 +153,7 @@ class SlotReleaser(Protocol):
 
 
 class InternalBrowserPort(Protocol):
-    """对接 W4-1 `ello.browser.BrowserService` 的解耦协议（结构化兼容 `BrowserService`）。"""
+    """对接 W4-1 `ello.services.browser.BrowserService` 的解耦协议（结构化兼容 `BrowserService`）。"""
 
     async def list_tabs(
         self,

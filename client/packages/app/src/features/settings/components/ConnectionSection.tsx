@@ -24,13 +24,13 @@ export function ConnectionSection() {
           </dd>
           {health && (
             <>
-              <dt className="text-muted-foreground">时区</dt>
-              <dd>{health.timezone}</dd>
-              <dt className="text-muted-foreground">模型配置</dt>
+              <dt className="text-muted-foreground">服务版本</dt>
+              <dd className="font-mono text-xs">
+                {health.version} (API v{health.api_schema_version})
+              </dd>
+              <dt className="text-muted-foreground">状态</dt>
               <dd>
-                {health.model_source.source}
-                {health.model_source.primary &&
-                  ` · ${health.model_source.primary}`}
+                {health.status} · 活跃运行 {health.active_runs}
               </dd>
             </>
           )}

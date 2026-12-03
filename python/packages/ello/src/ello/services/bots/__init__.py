@@ -1,5 +1,5 @@
 # pyright: strict
-"""Ello v2 多 Bot 注册与生命周期管理服务包。"""
+"""多 Bot 注册与生命周期管理服务包。"""
 
 from .errors import (
     BotArchivedError,
@@ -27,7 +27,8 @@ from .models import (
     UpdateBotInput,
     validate_bot_handle,
 )
-from .registry import BotRegistry
+from .repository import BotProjectRepository, BotRepository
+from .service import BotRegistry
 
 __all__ = [
     "BOT_HANDLE_PATTERN",
@@ -41,7 +42,9 @@ __all__ = [
     "BotPage",
     "BotPatrolConfig",
     "BotProjectGrant",
+    "BotProjectRepository",
     "BotRegistry",
+    "BotRepository",
     "BotRuntimeSummary",
     "BotServiceError",
     "BotToolsConfig",

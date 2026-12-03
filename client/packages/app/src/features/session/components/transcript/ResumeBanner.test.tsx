@@ -6,57 +6,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { HandoffDialog } from './HandoffDialog';
 import { ResumeBanner } from './ResumeBanner';
 
-import type { WorkbenchBot } from '@/lib/api';
+import type { Bot } from '@/lib/api';
+import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-seed';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
-const SAMPLE_BOTS: WorkbenchBot[] = [
-  {
-    id: 'dev-lead',
-    icon: 'code',
-    color: 'indigo',
-    role: { zh: '开发负责人', en: 'Dev lead' },
-    status: 'idle',
-    enabled: true,
-    engine: 'claude',
-    model: 'Claude Opus 5.5',
-    effort: 'medium',
-    fast: false,
-    perm: 'default',
-    computer: 'local',
-    projects: ['ello'],
-    skills: [],
-    tools: { web: true, browser: true, term: true },
-    patrol: { on: false, every: '4h' },
-    memTidy: { on: true },
-    mute: false,
-    notify: { ask: true, done: true, fail: true },
-    soul: '',
-    memory: [],
-  },
-  {
-    id: 'researcher',
-    icon: 'telescope',
-    color: 'jade',
-    role: { zh: '技术调研', en: 'Researcher' },
-    status: 'idle',
-    enabled: true,
-    engine: 'agy',
-    model: 'Gemini 4 Hydrogen',
-    effort: 'high',
-    fast: false,
-    perm: 'ask',
-    computer: 'local',
-    projects: ['ello'],
-    skills: [],
-    tools: { web: true, browser: false, term: false },
-    patrol: { on: false, every: '4h' },
-    memTidy: { on: true },
-    mute: false,
-    notify: { ask: true, done: true, fail: true },
-    soul: '',
-    memory: [],
-  },
-];
+const SAMPLE_BOTS: Bot[] = createDefaultBots('2026-12-02T08:00:00.000Z').slice(
+  0,
+  2,
+);
 
 describe('ResumeBanner & HandoffDialog (FE-P1-6 / D3 / D12)', () => {
   it('renders interrupted banner with one-click Resume CTA', async () => {
@@ -118,7 +75,7 @@ describe('ResumeBanner & HandoffDialog (FE-P1-6 / D3 / D12)', () => {
         open
         onOpenChange={vi.fn()}
         sourceLabel="@dev-lead · Claude Code"
-        currentBotId="dev-lead"
+        currentBotId={SEED_BOT_IDS.devLead}
         bots={SAMPLE_BOTS}
         onConfirm={onConfirm}
       />,
@@ -144,7 +101,7 @@ describe('ResumeBanner & HandoffDialog (FE-P1-6 / D3 / D12)', () => {
     );
 
     expect(onConfirm).toHaveBeenCalledWith({
-      targetBotId: 'researcher',
+      targetBotId: SAMPLE_BOTS[1]?.id,
       strategy: 'recent_turns',
       note: '请继续排查 SQLite 事务边界',
     });

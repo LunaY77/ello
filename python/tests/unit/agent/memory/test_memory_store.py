@@ -206,7 +206,9 @@ async def test_concurrent_creates_in_two_processes_both_reach_the_index(store: M
 
 
 @pytest.mark.parametrize("stop", [None, "error", "zero"])
-async def test_short_writes_never_install_partial_files(store: MemoryStore, monkeypatch, stop):
+async def test_short_writes_never_install_partial_files(
+    store: MemoryStore, monkeypatch: pytest.MonkeyPatch, stop: str | None
+) -> None:
     original = await store.write(draft(), expected_revision=None)
     path = store.root / "commit-prefix.md"
     index = store.root / "MEMORY.md"
@@ -214,7 +216,7 @@ async def test_short_writes_never_install_partial_files(store: MemoryStore, monk
     real_write = os.write
     calls = 0
 
-    def short_write(fd, data):
+    def short_write(fd: int, data: bytes) -> int:
         nonlocal calls
         calls += 1
         if calls == 2:

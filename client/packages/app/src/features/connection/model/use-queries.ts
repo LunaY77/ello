@@ -1,0 +1,653 @@
+import {
+  useInfiniteQuery,
+  useQuery,
+  type UseInfiniteQueryResult,
+} from '@tanstack/react-query';
+import { useMemo } from 'react';
+
+import { useShell } from './context';
+import { queryKeys } from './query-keys';
+
+import type {
+  AppSettings,
+  Bootstrap,
+  Bot,
+  BotDetail,
+  BotMemoryList,
+  BotPage,
+  CodeCommentListResponse,
+  Connector,
+  ConnectorListResponse,
+  FileContentResponse,
+  GitDiffResult,
+  GitStatusResult,
+  HarnessId,
+  HarnessInfo,
+  HarnessListResponse,
+  InboxItem,
+  InboxListResponse,
+  InboxQuery,
+  ListeningPortListResponse,
+  MemoryTidyRunPage,
+  ObservabilityStatus,
+  PrListResult,
+  Project,
+  ProjectListResponse,
+  QueueListResponse,
+  SearchMode,
+  SearchResponse,
+  Session,
+  SessionListResponse,
+  SessionQuery,
+  SkillListResponse,
+  SoulDocument,
+  TerminalListResponse,
+  TreeResponse,
+  UsageQuery,
+  UsageReport,
+  WhitelistListResponse,
+  Workflow,
+  WorkflowPage,
+  WorkflowRunPage,
+  Worktree,
+  WorktreeListResponse,
+} from '@/lib/api';
+
+function flattenPages<T>(
+  query: UseInfiniteQueryResult<{ pages: { items: T[] }[] }>,
+): T[] {
+  if (!query.data) return [];
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const page of query.data.pages) {
+    for (const item of page.items) {
+      const key =
+        typeof item === 'object' &&
+        item !== null &&
+        'id' in item &&
+        typeof (item as { id: unknown }).id === 'string'
+          ? (item as { id: string }).id
+          : null;
+      if (key !== null) {
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+/** 轻首屏引导聚合（`GET /v1/bootstrap`）：严禁夹带源码/Diff/PR/长消息。 */
+export function useBootstrap() {
+  const shell = useShell();
+  return useQuery<Bootstrap>({
+    queryKey: queryKeys.bootstrap(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.bootstrap(signal);
+    },
+    enabled: shell !== null,
+  });
+}
+
+/** 全局控制面设置（`GET /v1/settings`）。 */
+export function useSettings() {
+  const shell = useShell();
+  return useQuery<AppSettings>({
+    queryKey: queryKeys.settings(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.getSettings(signal);
+    },
+    enabled: shell !== null,
+  });
+}
+
+/** 动态探测的 4 大 Harness 与模型能力矩阵（`GET /v1/harnesses`）。 */
+export function useHarnesses() {
+  const shell = useShell();
+  const query = useQuery<HarnessListResponse>({
+    queryKey: queryKeys.harnesses(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listHarnesses({}, signal);
+    },
+    enabled: shell !== null,
+  });
+  const byId = useMemo(() => {
+    const map = new Map<HarnessId, HarnessInfo>();
+    for (const item of query.data?.items ?? []) {
+      map.set(item.harness_id, item);
+    }
+    return map;
+  }, [query.data]);
+  return {
+    ...query,
+    harnesses: query.data?.items ?? [],
+    byId,
+  };
+}
+
+/** 本机动态扫描 Skills 列表（`GET /v1/skills`）。 */
+export function useSkills(
+  query: {
+    harness_id?: HarnessId;
+    bot_id?: string;
+    project_id?: string;
+    q?: string;
+  } = {},
+  enabled = true,
+) {
+  const shell = useShell();
+  const result = useQuery<SkillListResponse>({
+    queryKey: queryKeys.skills(query),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listSkills(query, signal);
+    },
+    enabled: shell !== null && enabled,
+  });
+  return {
+    ...result,
+    skills: result.data?.items ?? [],
+  };
+}
+
+/** FinOps 全局用量与缓存节省聚合（`GET /v1/usage`）。 */
+export function useUsage(query: UsageQuery = {}, enabled = true) {
+  const shell = useShell();
+  return useQuery<UsageReport>({
+    queryKey: queryKeys.usage(query),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.getUsage(query, signal);
+    },
+    enabled: shell !== null && enabled,
+  });
+}
+
+/** 可观测性 / Langfuse 导出状态（`GET /v1/observability/status`）。 */
+export function useObservabilityStatus(enabled = true) {
+  const shell = useShell();
+  return useQuery<ObservabilityStatus>({
+    queryKey: queryKeys.observabilityStatus(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.getObservabilityStatus(signal);
+    },
+    enabled: shell !== null && enabled,
+  });
+}
+
+/** 游标分页 Bot 列表（`GET /v1/bots`）。 */
+export function useBots(
+  query: { include_archived?: boolean; include_paused?: boolean } = {},
+) {
+  const shell = useShell();
+  const result = useInfiniteQuery<BotPage>({
+    queryKey: queryKeys.bots(query),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listBots(
+        {
+          ...query,
+          cursor: typeof pageParam === 'string' ? pageParam : undefined,
+          limit: 100,
+        },
+        signal,
+      );
+    },
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
+    enabled: shell !== null,
+  });
+  const bots = useMemo(() => flattenPages<Bot>(result), [result]);
+  return { ...result, bots };
+}
+
+export function useBotDetail(botId: string | null) {
+  const shell = useShell();
+  return useQuery<BotDetail>({
+    queryKey: queryKeys.botDetail(botId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !botId) throw new Error('未连接');
+      return shell.api.getBot(botId, signal);
+    },
+    enabled: shell !== null && Boolean(botId),
+  });
+}
+
+export function useBotSoul(botId: string | null) {
+  const shell = useShell();
+  return useQuery<SoulDocument>({
+    queryKey: queryKeys.botSoul(botId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !botId) throw new Error('未连接');
+      return shell.api.getBotSoul(botId, signal);
+    },
+    enabled: shell !== null && Boolean(botId),
+  });
+}
+
+export function useBotMemory(botId: string | null) {
+  const shell = useShell();
+  return useQuery<BotMemoryList>({
+    queryKey: queryKeys.botMemory(botId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !botId) throw new Error('未连接');
+      return shell.api.listBotMemory(botId, { limit: 100 }, signal);
+    },
+    enabled: shell !== null && Boolean(botId),
+  });
+}
+
+export function useBotMemoryTidyRuns(botId: string | null) {
+  const shell = useShell();
+  return useQuery<MemoryTidyRunPage>({
+    queryKey: queryKeys.botMemoryTidyRuns(botId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !botId) throw new Error('未连接');
+      return shell.api.listBotMemoryTidyRuns(botId, { limit: 20 }, signal);
+    },
+    enabled: shell !== null && Boolean(botId),
+  });
+}
+
+/** 游标分页 Project 列表（`GET /v1/projects`）。 */
+export function useProjects(query: { include_archived?: boolean } = {}) {
+  const shell = useShell();
+  const result = useInfiniteQuery<ProjectListResponse>({
+    queryKey: queryKeys.projects(query),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listProjects(
+        {
+          ...query,
+          cursor: typeof pageParam === 'string' ? pageParam : undefined,
+          limit: 100,
+        },
+        signal,
+      );
+    },
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
+    enabled: shell !== null,
+  });
+  const projects = useMemo(() => flattenPages<Project>(result), [result]);
+  return { ...result, projects };
+}
+
+export function useProjectWorktrees(projectId: string | null) {
+  const shell = useShell();
+  const result = useQuery<WorktreeListResponse>({
+    queryKey: queryKeys.worktrees(projectId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !projectId) throw new Error('未连接');
+      return shell.api.listWorktrees(projectId, { limit: 100 }, signal);
+    },
+    enabled: shell !== null && Boolean(projectId),
+  });
+  return {
+    ...result,
+    worktrees: result.data?.items ?? [],
+  };
+}
+
+/** 游标分页统一 Session 列表（`GET /v1/sessions`）。 */
+export function useSessions(query: Omit<SessionQuery, 'cursor'> = {}) {
+  const shell = useShell();
+  const result = useInfiniteQuery<SessionListResponse>({
+    queryKey: queryKeys.sessions(query),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listSessions(
+        {
+          ...query,
+          cursor: typeof pageParam === 'string' ? pageParam : undefined,
+          limit: query.limit ?? 100,
+        },
+        signal,
+      );
+    },
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
+    enabled: shell !== null,
+  });
+  const sessions = useMemo(() => flattenPages<Session>(result), [result]);
+  return { ...result, sessions };
+}
+
+export function useSession(sid: string | null) {
+  const shell = useShell();
+  return useQuery<Session>({
+    queryKey: queryKeys.session(sid ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !sid) throw new Error('未连接');
+      return shell.api.getSession(sid, signal);
+    },
+    enabled: shell !== null && Boolean(sid),
+  });
+}
+
+export function useSessionQueue(sid: string | null) {
+  const shell = useShell();
+  const result = useQuery<QueueListResponse>({
+    queryKey: queryKeys.sessionQueue(sid ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !sid) throw new Error('未连接');
+      return shell.api.listQueue(sid, signal);
+    },
+    enabled: shell !== null && Boolean(sid),
+  });
+  return { ...result, items: result.data?.items ?? [] };
+}
+
+/** 统一收件箱（`GET /v1/inbox` 游标分页）。 */
+export function useInbox(query: Omit<InboxQuery, 'cursor'> = {}) {
+  const shell = useShell();
+  const result = useInfiniteQuery<InboxListResponse>({
+    queryKey: queryKeys.inbox(query),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listInbox(
+        {
+          ...query,
+          cursor: typeof pageParam === 'string' ? pageParam : undefined,
+          limit: query.limit ?? 50,
+        },
+        signal,
+      );
+    },
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
+    enabled: shell !== null,
+  });
+  const items = useMemo(() => flattenPages<InboxItem>(result), [result]);
+  return { ...result, items };
+}
+
+/** 工作流（`GET /v1/workflows` 游标分页）。 */
+export function useWorkflows(
+  query: { bot_id?: string; project_id?: string; enabled?: boolean } = {},
+) {
+  const shell = useShell();
+  const result = useInfiniteQuery<WorkflowPage>({
+    queryKey: queryKeys.workflows(query),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listWorkflows(
+        {
+          ...query,
+          cursor: typeof pageParam === 'string' ? pageParam : undefined,
+          limit: 50,
+        },
+        signal,
+      );
+    },
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
+    enabled: shell !== null,
+  });
+  const workflows = useMemo(() => flattenPages<Workflow>(result), [result]);
+  return { ...result, workflows };
+}
+
+export function useWorkflowRuns(wfId: string | null) {
+  const shell = useShell();
+  return useQuery<WorkflowRunPage>({
+    queryKey: queryKeys.workflowRuns(wfId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !wfId) throw new Error('未连接');
+      return shell.api.listWorkflowRuns(wfId, { limit: 30 }, signal);
+    },
+    enabled: shell !== null && Boolean(wfId),
+  });
+}
+
+/** 连接器（`GET /v1/connectors` 游标分页）。 */
+export function useConnectors(query: { kind?: string } = {}) {
+  const shell = useShell();
+  const result = useInfiniteQuery<ConnectorListResponse>({
+    queryKey: queryKeys.connectors(query),
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam, signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listConnectors(
+        {
+          ...query,
+          cursor: typeof pageParam === 'string' ? pageParam : undefined,
+          limit: 50,
+        },
+        signal,
+      );
+    },
+    getNextPageParam: (lastPage) =>
+      lastPage.has_more ? (lastPage.next_cursor ?? undefined) : undefined,
+    enabled: shell !== null,
+  });
+  const connectors = useMemo(() => flattenPages<Connector>(result), [result]);
+  return { ...result, connectors };
+}
+
+export function useConnectorWhitelist(cid: string | null, enabled = true) {
+  const shell = useShell();
+  const result = useQuery<WhitelistListResponse>({
+    queryKey: queryKeys.connectorWhitelist(cid ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !cid) throw new Error('未连接');
+      return shell.api.listConnectorWhitelist(cid, signal);
+    },
+    enabled: shell !== null && Boolean(cid) && enabled,
+  });
+  return { ...result, members: result.data?.items ?? [] };
+}
+
+/** 行级代码批注（`GET /v1/code-comments`）。 */
+export function useCodeComments(
+  query: {
+    session_id?: string;
+    worktree_id?: string;
+    status?: 'open' | 'sent' | 'resolved';
+  } = {},
+  enabled = true,
+) {
+  const shell = useShell();
+  const result = useQuery<CodeCommentListResponse>({
+    queryKey: queryKeys.codeComments(query),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listCodeComments({ ...query, limit: 100 }, signal);
+    },
+    enabled: shell !== null && enabled,
+  });
+  return { ...result, comments: result.data?.items ?? [] };
+}
+
+// ---- 按 worktree_id 懒加载的研发工作台工具 ----
+
+export function useWorktreeTree(
+  worktreeId: string | null,
+  path = '',
+  enabled = true,
+) {
+  const shell = useShell();
+  return useQuery<TreeResponse>({
+    queryKey: queryKeys.worktreeTree(worktreeId ?? '', path),
+    queryFn: ({ signal }) => {
+      if (!shell || !worktreeId) throw new Error('未连接');
+      return shell.api.getWorktreeTree(worktreeId, { path, depth: 3 }, signal);
+    },
+    enabled: shell !== null && Boolean(worktreeId) && enabled,
+  });
+}
+
+export function useWorktreeFile(
+  worktreeId: string | null,
+  filePath: string | null,
+  enabled = true,
+) {
+  const shell = useShell();
+  return useQuery<FileContentResponse>({
+    queryKey: queryKeys.worktreeFile(worktreeId ?? '', filePath ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !worktreeId || !filePath) throw new Error('未连接');
+      return shell.api.getWorktreeFile(worktreeId, filePath, signal);
+    },
+    enabled:
+      shell !== null && Boolean(worktreeId) && Boolean(filePath) && enabled,
+  });
+}
+
+export function useWorktreeSearch(
+  worktreeId: string | null,
+  query: {
+    mode?: SearchMode;
+    q: string;
+    case_sensitive?: boolean;
+    whole_word?: boolean;
+  },
+  enabled = true,
+) {
+  const shell = useShell();
+  return useQuery<SearchResponse>({
+    queryKey: queryKeys.worktreeSearch(worktreeId ?? '', query),
+    queryFn: ({ signal }) => {
+      if (!shell || !worktreeId) throw new Error('未连接');
+      return shell.api.searchWorktree(
+        worktreeId,
+        { ...query, limit: 100 },
+        signal,
+      );
+    },
+    enabled:
+      shell !== null &&
+      Boolean(worktreeId) &&
+      query.q.trim().length > 0 &&
+      enabled,
+  });
+}
+
+export function useWorktreeGitStatus(
+  worktreeId: string | null,
+  repoPath?: string,
+  enabled = true,
+) {
+  const shell = useShell();
+  return useQuery<GitStatusResult>({
+    queryKey: queryKeys.worktreeGitStatus(worktreeId ?? '', repoPath ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !worktreeId) throw new Error('未连接');
+      return shell.api.getWorktreeGitStatus(worktreeId, repoPath, signal);
+    },
+    enabled: shell !== null && Boolean(worktreeId) && enabled,
+  });
+}
+
+export function useWorktreeGitDiff(
+  worktreeId: string | null,
+  query: {
+    scope?: string;
+    repo_path?: string;
+    base_ref?: string;
+    exclude_tests?: boolean;
+    path?: string;
+    include_hunks?: boolean;
+  } = {},
+  enabled = true,
+) {
+  const shell = useShell();
+  return useQuery<GitDiffResult>({
+    queryKey: queryKeys.worktreeGitDiff(worktreeId ?? '', query),
+    queryFn: ({ signal }) => {
+      if (!shell || !worktreeId) throw new Error('未连接');
+      return shell.api.getWorktreeGitDiff(
+        worktreeId,
+        { include_hunks: true, ...query },
+        signal,
+      );
+    },
+    enabled: shell !== null && Boolean(worktreeId) && enabled,
+  });
+}
+
+export function useWorktreePrs(worktreeId: string | null, enabled = true) {
+  const shell = useShell();
+  return useQuery<PrListResult>({
+    queryKey: queryKeys.worktreePrs(worktreeId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !worktreeId) throw new Error('未连接');
+      return shell.api.listWorktreePrs(worktreeId, false, signal);
+    },
+    enabled: shell !== null && Boolean(worktreeId) && enabled,
+  });
+}
+
+export function useWorktreePorts(worktreeId: string | null, enabled = true) {
+  const shell = useShell();
+  const result = useQuery<ListeningPortListResponse>({
+    queryKey: queryKeys.worktreePorts(worktreeId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !worktreeId) throw new Error('未连接');
+      return shell.api.listWorktreePorts(worktreeId, false, signal);
+    },
+    enabled: shell !== null && Boolean(worktreeId) && enabled,
+  });
+  return { ...result, ports: result.data?.items ?? [] };
+}
+
+export function useWorktreeTerminals(
+  worktreeId: string | null,
+  enabled = true,
+) {
+  const shell = useShell();
+  const result = useQuery<TerminalListResponse>({
+    queryKey: queryKeys.worktreeTerminals(worktreeId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !worktreeId) throw new Error('未连接');
+      return shell.api.listWorktreeTerminals(worktreeId, false, signal);
+    },
+    enabled: shell !== null && Boolean(worktreeId) && enabled,
+  });
+  return { ...result, terminals: result.data?.items ?? [] };
+}
+
+/** 根据项目与引导摘要快速查出某 Project 的主 Worktree ID（或按 ID 查找 Worktree）。 */
+export function usePrimaryWorktreeId(
+  projectId: string | null | undefined,
+): string | null {
+  const { data: bootstrap } = useBootstrap();
+  return useMemo(() => {
+    if (!projectId || !bootstrap) return null;
+    const proj = bootstrap.projects.find((p) => p.id === projectId);
+    if (!proj || proj.worktrees.length === 0) return null;
+    const primary =
+      proj.worktrees.find((w) => w.is_primary) ?? proj.worktrees[0];
+    return primary?.id ?? null;
+  }, [bootstrap, projectId]);
+}
+
+/** 从 bootstrap 汇总所有项目下的轻量 Worktree 列表（用于侧栏与工作区定位）。 */
+export function useBootstrapWorktrees(): readonly (Pick<
+  Worktree,
+  'id' | 'project_id' | 'branch' | 'path' | 'revision'
+> & {
+  name: string;
+  display_name?: string | null;
+  emoji?: string | null;
+  is_primary: boolean;
+  owner_bot_id?: string | null;
+  kanban_status: 'todo' | 'in_progress' | 'in_review' | 'done';
+  sleep_state: 'active' | 'sleeping';
+})[] {
+  const { data: bootstrap } = useBootstrap();
+  return useMemo(() => {
+    if (!bootstrap) return [];
+    return bootstrap.projects.flatMap((p) => p.worktrees);
+  }, [bootstrap]);
+}

@@ -1,0 +1,204 @@
+# pyright: strict
+"""Internal Agent Bridge 受控浏览器子路由（`/internal/v1/browser/{action}`）。"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Annotated, Any, cast
+
+from fastapi import APIRouter, Body, status
+from pydantic import JsonValue
+
+from ello.core.logging import log
+from ello.services.browser.models import BrowserBatchRequest, BrowserExecutionContext
+from ello.services.permissions.models import PermissionPolicy
+from ello.services.realtime.redaction import redact_tool_output
+
+from .deps import InternalBridgeHttpError, InternalDepsDep, RunScopeDep
+from .models import (
+    InternalBrowserActionRequest,
+    InternalBrowserActionRoute,
+    InternalBrowserBatchRequest,
+    InternalBrowserCloseRequest,
+    InternalBrowserHandoffResumeRequest,
+    InternalBrowserOpenRequest,
+    InternalBrowserResponse,
+    InternalBrowserSnapshotRequest,
+    InternalBrowserTabsRequest,
+)
+from .ports import InternalBrowserPort
+from .tokens import RunTokenScope
+
+router = APIRouter(tags=["internal-bridge"])
+
+
+def _build_browser_context(
+    scope: RunTokenScope,
+    *,
+    computer_target: str | None = None,
+    is_background_workflow: bool = False,
+    preferred_host_id: str | None = None,
+) -> BrowserExecutionContext:
+    return BrowserExecutionContext(
+        bot_id=scope.bot_id,
+        session_id=scope.session_id,
+        run_id=scope.run_id,
+        session_permission_mode=scope.permission_mode,
+        permission_policy=PermissionPolicy(allow_full_access=scope.allow_full_access),
+        computer_target=computer_target,
+        is_background_workflow=is_background_workflow,
+        preferred_host_id=preferred_host_id,
+        harness=scope.harness,
+        actor=f"bot:{scope.bot_id}",
+    )
+
+
+async def _handle_tabs_action(
+    payload: Mapping[str, Any],
+    scope: RunTokenScope,
+    browser_port: InternalBrowserPort,
+) -> JsonValue:
+    req = InternalBrowserTabsRequest.model_validate(payload)
+    if req.session_id is not None and req.session_id != scope.session_id:
+        log.warning(
+            "拒绝跨会话列举浏览器标签页",
+            event_name="internal_browser_scope_mismatch",
+            run_id=scope.run_id,
+            requested_session_id=req.session_id,
+            scope_session_id=scope.session_id,
+        )
+        raise InternalBridgeHttpError(
+            status.HTTP_403_FORBIDDEN,
+            "SCOPE_MISMATCH",
+            "Requested session_id does not match the authenticated run scope.",
+            details={"requested_session_id": req.session_id, "scope_session_id": scope.session_id},
+        )
+    if req.project_id is not None and req.project_id != scope.project_id:
+        log.warning(
+            "拒绝跨项目列举浏览器标签页",
+            event_name="internal_browser_scope_mismatch",
+            run_id=scope.run_id,
+            requested_project_id=req.project_id,
+            scope_project_id=scope.project_id,
+        )
+        raise InternalBridgeHttpError(
+            status.HTTP_403_FORBIDDEN,
+            "SCOPE_MISMATCH",
+            "Requested project_id does not match the authenticated run scope.",
+            details={"requested_project_id": req.project_id, "scope_project_id": scope.project_id},
+        )
+    tabs = await browser_port.list_tabs(session_id=scope.session_id, project_id=scope.project_id)
+    return cast(JsonValue, {"items": [tab.model_dump(mode="json") for tab in tabs]})
+
+
+async def _dispatch_browser_action(
+    action: InternalBrowserActionRoute,
+    payload: Mapping[str, Any],
+    scope: RunTokenScope,
+    browser_port: InternalBrowserPort,
+) -> JsonValue:
+    if action == "tabs":
+        return await _handle_tabs_action(payload, scope, browser_port)
+
+    if action == "open":
+        req = InternalBrowserOpenRequest.model_validate(payload)
+        tab = await browser_port.create_tab(
+            profile_id=req.profile_id,
+            session_id=scope.session_id,
+            project_id=scope.project_id,
+            url=req.url,
+            title=req.title,
+            is_pinned=req.is_pinned,
+            opened_by=f"bot:{scope.bot_id}",
+            computer_target=req.computer_target,
+            is_background_workflow=req.is_background_workflow,
+            preferred_host_id=req.preferred_host_id,
+        )
+        return cast(JsonValue, tab.model_dump(mode="json"))
+
+    if action == "snapshot":
+        req = InternalBrowserSnapshotRequest.model_validate(payload)
+        ctx = _build_browser_context(
+            scope,
+            computer_target=req.computer_target,
+            is_background_workflow=req.is_background_workflow,
+            preferred_host_id=req.preferred_host_id,
+        )
+        snap = await browser_port.capture_snapshot(
+            req.browser_tab_id,
+            delta=req.delta,
+            interactive_only=req.interactive_only,
+            compact=req.compact,
+            selector=req.selector,
+            ctx=ctx,
+        )
+        return cast(JsonValue, snap.model_dump(mode="json"))
+
+    if action == "action":
+        req = InternalBrowserActionRequest.model_validate(payload)
+        ctx = _build_browser_context(
+            scope,
+            computer_target=req.computer_target,
+            is_background_workflow=req.is_background_workflow,
+            preferred_host_id=req.preferred_host_id,
+        )
+        res = await browser_port.execute_action(req.browser_tab_id, req.to_domain_action(), ctx=ctx)
+        return cast(JsonValue, res.model_dump(mode="json"))
+
+    if action == "batch":
+        req = InternalBrowserBatchRequest.model_validate(payload)
+        ctx = _build_browser_context(
+            scope,
+            computer_target=req.computer_target,
+            is_background_workflow=req.is_background_workflow,
+            preferred_host_id=req.preferred_host_id,
+        )
+        batch_req = BrowserBatchRequest(steps=req.steps, bail=req.bail, expect_url=req.expect_url)
+        res = await browser_port.execute_batch(req.browser_tab_id, batch_req, ctx=ctx)
+        return cast(JsonValue, res.model_dump(mode="json"))
+
+    if action == "close":
+        req = InternalBrowserCloseRequest.model_validate(payload)
+        await browser_port.close_tab(req.browser_tab_id, actor=f"bot:{scope.bot_id}", force=req.force)
+        return cast(JsonValue, {"browser_tab_id": req.browser_tab_id, "closed": True})
+
+    req = InternalBrowserHandoffResumeRequest.model_validate(payload)
+    tab, resolved_id = await browser_port.resume_handoff(
+        req.browser_tab_id,
+        action=req.action,
+        note=req.note,
+        expected_args_hash=req.expected_args_hash,
+        decided_via=req.decided_via,
+    )
+    return cast(JsonValue, {"tab": tab.model_dump(mode="json"), "resolved_inbox_item_id": resolved_id})
+
+
+@router.post("/browser/{action}", response_model=InternalBrowserResponse)
+async def handle_browser(
+    action: InternalBrowserActionRoute,
+    scope: RunScopeDep,
+    deps: InternalDepsDep,
+    body: Annotated[dict[str, Any] | None, Body()] = None,
+) -> InternalBrowserResponse:
+    """分派单 Run 作用域内的受控浏览器操作并返回脱敏结果。"""
+    if deps.browser_port is None:
+        raise InternalBridgeHttpError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "BROWSER_PORT_UNAVAILABLE",
+            "Browser service port is not configured.",
+        )
+    payload: Mapping[str, Any] = body if body is not None else {}
+    raw_data = await _dispatch_browser_action(action, payload, scope, deps.browser_port)
+    safe_data = redact_tool_output(f"browser_{action}", raw_data, redactor=deps.redactor)
+    log.debug(
+        "内部桥接浏览器操作完成",
+        event_name="internal_browser_action",
+        action=action,
+        run_id=scope.run_id,
+        bot_id=scope.bot_id,
+        session_id=scope.session_id,
+    )
+    return InternalBrowserResponse(action=action, data=safe_data)
+
+
+__all__ = ["router"]

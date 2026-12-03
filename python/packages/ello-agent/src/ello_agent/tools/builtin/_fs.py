@@ -1,7 +1,7 @@
 """文件类工具共用的路径解析、路径显示、异常转换和行号格式。"""
 
 import os
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -27,7 +27,7 @@ def display_arg(path: str, cwd: Path | None) -> str:
 
 
 @contextmanager
-def file_errors(display: str) -> Iterator[None]:
+def file_errors(display: str) -> Generator[None]:
     """把 Environment 的内置文件异常转换为给模型看的 ToolError。"""
     try:
         yield

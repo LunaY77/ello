@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import {
   useCallback,
@@ -29,19 +30,28 @@ import {
 } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
 import { paths } from '@/config/paths';
-import { useShell, useWorkbench } from '@/features/connection';
 import {
-  DeleteBotDialog,
-  getBotExtra,
-  useWorkbenchWorktreesStore,
-  type BotWhoCanAsk,
-} from '@/features/sessions';
+  queryKeys,
+  useBootstrapWorktrees,
+  useBotDetail,
+  useBots,
+  useConnectors,
+  useProjects,
+  useShell,
+} from '@/features/connection';
+import { DeleteBotDialog } from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
 import {
-  HARNESSES,
-  type WorkbenchBot,
-  type WorkbenchConnector,
+  isBotColorToken,
+  isBotIconName,
+  isHarnessId,
+  type Connector,
+  type MemoryTopicItem,
+  type UpdateBotInput,
+  type WhoCanAskMode,
 } from '@/lib/api';
+import { harnessText } from '@/lib/delegation';
+import { describeError } from '@/lib/errors';
 import { useUiStore, type BotDrillSection } from '@/store/ui';
 
 function SectionGroup({
@@ -99,31 +109,39 @@ function ControlRow({ label, control }: { label: string; control: ReactNode }) {
   );
 }
 
+function formatPatrolEvery(sec: number): string {
+  if (sec < 60) return `${sec}s`;
+  if (sec < 3600) return `${Math.round(sec / 60)}m`;
+  return `${Math.round(sec / 3600)}h`;
+}
+
 export interface BotInfoPanelProps {
   botId: string;
 }
 
 export function BotInfoPanel({ botId }: BotInfoPanelProps) {
-  const { t, pick } = useI18n();
+  const { t } = useI18n();
   const shell = useShell();
   const navigate = useNavigate();
-  const { data: workbench, refresh } = useWorkbench();
+  const queryClient = useQueryClient();
+
+  const botDetailQuery = useBotDetail(botId);
+  const { bots } = useBots({ include_paused: true });
+  const { projects } = useProjects();
+  const { connectors } = useConnectors();
+  const worktrees = useBootstrapWorktrees();
 
   const botDrill = useUiStore((s) => s.botDrill);
   const setBotDrill = useUiStore((s) => s.setBotDrill);
   const openPanelTab = useUiStore((s) => s.openPanelTab);
 
-  const bot = workbench?.bots.find((b) => b.id === botId) ?? null;
+  const bot = botDetailQuery.data ?? bots.find((b) => b.id === botId) ?? null;
 
   const [avatarOpen, setAvatarOpen] = useState(false);
-  const [handleDraft, setHandleDraft] = useState(`@${botId}`);
+  const [handleDraft, setHandleDraft] = useState(
+    bot ? `@${bot.handle}` : `@${botId}`,
+  );
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-
-  const botExtras = useWorkbenchWorktreesStore((s) => s.botExtras);
-  const worktrees = useWorkbenchWorktreesStore((s) => s.worktrees);
-  const setBotWhoCanAsk = useWorkbenchWorktreesStore((s) => s.setBotWhoCanAsk);
-  const archiveBotLocal = useWorkbenchWorktreesStore((s) => s.archiveBot);
-  const hardDeleteBotLocal = useWorkbenchWorktreesStore((s) => s.hardDeleteBot);
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -134,88 +152,134 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
   }, []);
 
   useEffect(() => {
-    setHandleDraft(`@${botId}`);
+    setHandleDraft(bot ? `@${bot.handle}` : `@${botId}`);
     setDeleteDialogOpen(false);
-  }, [botId]);
+  }, [bot, botId]);
+
+  const invalidateBot = useCallback(async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.botDetail(botId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.botsRoot() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
+    ]);
+  }, [botId, queryClient]);
 
   const updateBot = useCallback(
-    async (patch: Partial<WorkbenchBot> & { newId?: string }) => {
+    async (patch: Omit<UpdateBotInput, 'expected_revision'>) => {
       if (!shell || !bot) return;
       try {
-        await shell.api.updateBot(bot.id, patch);
-        await refresh();
+        await shell.api.updateBot(bot.id, {
+          ...patch,
+          expected_revision: bot.revision,
+        });
+        await invalidateBot();
       } catch (err) {
         if (mountedRef.current) {
-          toast.error(err instanceof Error ? err.message : String(err));
+          toast.error(describeError(err).text);
         }
       }
     },
-    [bot, refresh, shell],
+    [bot, invalidateBot, shell],
+  );
+
+  const toggleProject = useCallback(
+    async (projectId: string, currentlyLinked: boolean) => {
+      if (!shell || !bot) return;
+      try {
+        if (currentlyLinked) {
+          await shell.api.revokeBotProject(bot.id, projectId);
+        } else {
+          await shell.api.grantBotProject(bot.id, projectId, 'member');
+        }
+        await invalidateBot();
+      } catch (err) {
+        if (mountedRef.current) {
+          toast.error(describeError(err).text);
+        }
+      }
+    },
+    [bot, invalidateBot, shell],
   );
 
   const toggleConnector = useCallback(
-    async (conn: WorkbenchConnector) => {
+    async (conn: Connector) => {
       if (!shell || !bot) return;
-      const allowed = conn.allowBots.includes(bot.id);
-      const allowBots = allowed
-        ? conn.allowBots.filter((id) => id !== bot.id)
-        : [...conn.allowBots, bot.id];
+      const allowed = conn.allowed_bot_ids.includes(bot.id);
       try {
-        await shell.api.updateConnector(conn.id, { allowBots });
-        await refresh();
+        if (allowed) {
+          await shell.api.revokeConnectorBotAcl(conn.id, bot.id);
+        } else {
+          await shell.api.grantConnectorBotAcl(conn.id, bot.id);
+        }
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.connectorsRoot(),
+        });
       } catch (err) {
         if (mountedRef.current) {
-          toast.error(err instanceof Error ? err.message : String(err));
+          toast.error(describeError(err).text);
         }
       }
     },
-    [bot, refresh, shell],
+    [bot, queryClient, shell],
   );
 
-  const deleteMemory = useCallback(
-    async (memId: string) => {
+  const deleteMemoryTopic = useCallback(
+    async (topic: MemoryTopicItem) => {
       if (!shell || !bot) return;
       try {
-        await shell.api.deleteBotMemory(bot.id, memId);
-        await refresh();
+        await shell.api.deleteBotMemoryTopic(
+          bot.id,
+          topic.name,
+          topic.revision,
+        );
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.botMemory(bot.id),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.botDetail(bot.id),
+          }),
+        ]);
       } catch (err) {
         if (mountedRef.current) {
-          toast.error(err instanceof Error ? err.message : String(err));
+          toast.error(describeError(err).text);
         }
       }
     },
-    [bot, refresh, shell],
+    [bot, queryClient, shell],
   );
 
   const commitHandle = async () => {
-    if (!bot || !workbench) return;
+    if (!bot) return;
     const result = validateBotHandle(
       handleDraft,
-      bot.id,
-      workbench.bots.map((b) => b.id),
+      bot.handle,
+      bots.map((b) => b.handle),
     );
     if ('errorKey' in result) {
       toast.error(t(result.errorKey));
-      setHandleDraft(`@${bot.id}`);
+      setHandleDraft(`@${bot.handle}`);
       return;
     }
-    if (result.handle === bot.id) {
-      setHandleDraft(`@${bot.id}`);
+    if (result.handle === bot.handle) {
+      setHandleDraft(`@${bot.handle}`);
       return;
     }
     if (!shell) return;
     try {
-      await shell.api.updateBot(bot.id, { newId: result.handle });
-      await refresh();
+      await shell.api.updateBot(bot.id, {
+        handle: result.handle,
+        expected_revision: bot.revision,
+      });
+      await invalidateBot();
       if (mountedRef.current) {
         setHandleDraft(`@${result.handle}`);
         toast.success(t('bot.updated'));
-        void navigate(paths.bot.getHref(result.handle), { replace: true });
       }
     } catch (err) {
       if (mountedRef.current) {
-        toast.error(err instanceof Error ? err.message : String(err));
-        setHandleDraft(`@${bot.id}`);
+        toast.error(describeError(err).text);
+        setHandleDraft(`@${bot.handle}`);
       }
     }
   };
@@ -225,19 +289,18 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
       event.preventDefault();
       event.currentTarget.blur();
     } else if (event.key === 'Escape' && bot) {
-      setHandleDraft(`@${bot.id}`);
+      setHandleDraft(`@${bot.handle}`);
       event.currentTarget.blur();
     }
   };
 
   const handleArchiveBot = async (targetBotId: string) => {
     if (shell) {
-      await shell.api.updateBot(targetBotId, { enabled: false });
-      await refresh();
+      await shell.api.deleteBot(targetBotId, { mode: 'archive' });
+      await invalidateBot();
     }
-    archiveBotLocal(targetBotId);
     if (mountedRef.current) {
-      toast.success(t('bot.archivedToast', { id: targetBotId }));
+      toast.success(t('bot.archivedToast', { id: bot?.handle ?? targetBotId }));
       void navigate(paths.root.getHref());
     }
   };
@@ -247,23 +310,21 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
     reassignToBotId: string,
   ) => {
     if (shell) {
-      const metaEntries = Object.values(workbench?.sessionMeta ?? {});
-      for (const meta of metaEntries) {
-        if (meta.botId === targetBotId && !meta.isHome) {
-          await shell.api.updateSessionMeta(meta.sessionId, {
-            botId: reassignToBotId,
-          });
-        }
-      }
-      await shell.api.deleteBot(targetBotId);
-      await refresh();
+      await shell.api.deleteBot(targetBotId, {
+        mode: 'hard',
+        reassign_to_bot_id: reassignToBotId || null,
+      });
+      await Promise.all([
+        invalidateBot(),
+        queryClient.invalidateQueries({ queryKey: queryKeys.sessionsRoot() }),
+      ]);
     }
-    hardDeleteBotLocal(targetBotId, reassignToBotId);
+    const targetBot = bots.find((b) => b.id === reassignToBotId);
     if (mountedRef.current) {
       toast.success(
         t('bot.hardDeletedToast', {
-          id: targetBotId,
-          target: reassignToBotId,
+          id: bot?.handle ?? targetBotId,
+          target: targetBot?.handle ?? reassignToBotId,
         }),
       );
       void navigate(paths.root.getHref());
@@ -320,7 +381,7 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
             aria-label="breadcrumb"
             className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-sm whitespace-nowrap text-muted-foreground"
           >
-            <span className="truncate">@{bot.id}</span>
+            <span className="truncate">@{bot.handle}</span>
             <span aria-hidden className="opacity-60">
               /
             </span>
@@ -338,7 +399,7 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
           <BotAgentPicker bot={bot} onUpdate={updateBot} />
         ) : botDrill === 'soul' ? (
           <SoulCard
-            bot={bot}
+            botId={bot.id}
             popout
             onPopout={() => {
               openPanelTab({
@@ -352,22 +413,32 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
           <BotInfoDrills
             drill={botDrill}
             bot={bot}
-            projects={workbench?.projects ?? []}
-            connectors={workbench?.connectors ?? []}
+            projects={projects}
+            connectors={connectors}
             onUpdateBot={updateBot}
+            onToggleProject={toggleProject}
             onToggleConnector={toggleConnector}
-            onDeleteMemory={deleteMemory}
+            onDeleteMemoryTopic={deleteMemoryTopic}
           />
         )}
       </div>
     );
   }
 
-  const harnessSpec = HARNESSES[bot.engine];
-  const connCount = (workbench?.connectors ?? []).filter((c) =>
-    c.allowBots.includes(bot.id),
+  const harnessId = isHarnessId(bot.default_harness_id)
+    ? bot.default_harness_id
+    : 'native';
+  const harnessLabel = harnessText(harnessId);
+  const connCount = connectors.filter((c) =>
+    c.allowed_bot_ids.includes(bot.id),
   ).length;
-  const toolCount = Object.values(bot.tools).filter(Boolean).length;
+  const toolCount = [
+    bot.tools_config.web,
+    bot.tools_config.browser,
+    bot.tools_config.terminal,
+    bot.tools_config.computer_use,
+  ].filter(Boolean).length;
+  const memoryTopicCount = botDetailQuery.data?.memory_stats.topic_count ?? 0;
   const unitGe = t('bot.unitGe');
   const formatCount = (count: number) =>
     unitGe ? `${count} ${unitGe}` : String(count);
@@ -384,20 +455,25 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
               className="shrink-0 rounded-[12px] transition-transform hover:scale-[1.04]"
             >
               <BotAvatar
-                icon={bot.icon}
-                color={bot.color}
-                avatar={bot.avatar}
+                icon={isBotIconName(bot.icon) ? bot.icon : 'code'}
+                color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
+                avatar={bot.avatar_ref ?? undefined}
                 size="lg"
               />
             </button>
           </PopoverTrigger>
           <PopoverContent align="start" className="w-64 p-3">
             <BotAvatarPicker
-              avatar={bot.avatar}
-              icon={bot.icon}
-              color={bot.color}
+              avatar={bot.avatar_ref ?? undefined}
+              icon={isBotIconName(bot.icon) ? bot.icon : 'code'}
+              color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
               onChange={(patch) => {
-                void updateBot(patch);
+                void updateBot({
+                  icon: patch.icon,
+                  color: patch.color,
+                  avatar_ref:
+                    'avatar' in patch ? (patch.avatar ?? null) : undefined,
+                });
               }}
             />
           </PopoverContent>
@@ -423,7 +499,7 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
             className="-ml-1.5 w-full rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold tracking-tight text-foreground transition-colors hover:bg-accent/50 focus:border-primary focus:bg-muted/60 focus:outline-none"
           />
           <span className="truncate text-xs text-muted-foreground">
-            {pick(bot.role)}
+            {bot.role}
           </span>
         </div>
       </div>
@@ -434,8 +510,8 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
           label={t('bot.agent')}
           value={
             <span className="inline-flex items-center gap-1.5 text-foreground/85">
-              <HarnessIcon engine={bot.engine} className="size-3.5" />
-              <span>{pick(harnessSpec.label)}</span>
+              <HarnessIcon engine={harnessId} className="size-3.5" />
+              <span>{harnessLabel}</span>
             </span>
           }
           onClick={() => {
@@ -444,7 +520,7 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
         />
         <DrillTriggerRow
           label={t('bot.permissions')}
-          value={t(permLabelKey(bot.perm))}
+          value={t(permLabelKey(bot.default_permission_mode))}
           onClick={() => {
             setBotDrill('perm');
           }}
@@ -452,7 +528,9 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
         <DrillTriggerRow
           label={t('bot.computer')}
           value={
-            bot.computer === 'local' ? t('bot.localMac') : t('bot.cloudBox')
+            bot.computer_target === 'local'
+              ? t('bot.localMac')
+              : t('bot.cloudBox')
           }
           onClick={() => {
             setBotDrill('computer');
@@ -479,13 +557,15 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
           control={
             <>
               <span className="text-xs text-muted-foreground tabular-nums">
-                {bot.patrol.every}
+                {formatPatrolEvery(bot.patrol_config.every_sec)}
               </span>
               <Switch
-                checked={bot.patrol.on}
+                checked={bot.patrol_config.enabled}
                 aria-label={t('bot.patrol')}
-                onCheckedChange={(on) => {
-                  void updateBot({ patrol: { ...bot.patrol, on } });
+                onCheckedChange={(enabled) => {
+                  void updateBot({
+                    patrol_config: { ...bot.patrol_config, enabled },
+                  });
                 }}
               />
             </>
@@ -499,10 +579,12 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
                 {t('bot.nightly')}
               </span>
               <Switch
-                checked={bot.memTidy.on}
+                checked={bot.mem_tidy_config.enabled}
                 aria-label={t('bot.memTidy')}
-                onCheckedChange={(on) => {
-                  void updateBot({ memTidy: { on } });
+                onCheckedChange={(enabled) => {
+                  void updateBot({
+                    mem_tidy_config: { ...bot.mem_tidy_config, enabled },
+                  });
                 }}
               />
             </>
@@ -514,14 +596,14 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
       <SectionGroup title={t('bot.soulMem')}>
         <DrillTriggerRow
           label={t('bot.soul')}
-          value={<span className="font-mono text-xs">Soul</span>}
+          value={<span className="font-mono text-xs">SOUL.md</span>}
           onClick={() => {
             setBotDrill('soul');
           }}
         />
         <DrillTriggerRow
           label={t('bot.memory')}
-          value={`${bot.memory.length} ${t('bot.items')}`}
+          value={`${memoryTopicCount} ${t('bot.items')}`}
           onClick={() => {
             setBotDrill('memory');
           }}
@@ -535,22 +617,24 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
           control={
             <select
               aria-label={t('bot.whoCanAsk')}
-              value={getBotExtra(botExtras, bot.id).whoCanAsk}
+              value={bot.who_can_ask}
               onChange={(event) => {
                 const next = event.target.value;
                 if (
-                  next === 'only_you' ||
-                  next === 'workspace' ||
-                  next === 'connectors'
+                  next === 'owner_only' ||
+                  next === 'whitelist' ||
+                  next === 'any_connector_peer'
                 ) {
-                  setBotWhoCanAsk(bot.id, next satisfies BotWhoCanAsk);
+                  void updateBot({ who_can_ask: next satisfies WhoCanAskMode });
                 }
               }}
               className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
-              <option value="only_you">{t('bot.whoOnlyYou')}</option>
-              <option value="workspace">{t('bot.whoWorkspace')}</option>
-              <option value="connectors">{t('bot.whoConnectors')}</option>
+              <option value="owner_only">{t('bot.whoOnlyYou')}</option>
+              <option value="whitelist">{t('bot.whoWorkspace')}</option>
+              <option value="any_connector_peer">
+                {t('bot.whoConnectors')}
+              </option>
             </select>
           }
         />
@@ -563,7 +647,7 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
         />
         <DrillTriggerRow
           label={t('bot.linkedProj')}
-          value={formatCount(bot.projects.length)}
+          value={formatCount(bot.project_ids.length)}
           onClick={() => {
             setBotDrill('projects');
           }}
@@ -577,7 +661,7 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
         />
         <DrillTriggerRow
           label={t('bot.skills')}
-          value={String(bot.skills.length)}
+          value={String(bot.allowed_skills.length)}
           onClick={() => {
             setBotDrill('skills');
           }}
@@ -590,10 +674,10 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
           label={t('bot.muteNotif')}
           control={
             <Switch
-              checked={bot.mute}
+              checked={bot.muted}
               aria-label={t('bot.muteNotif')}
-              onCheckedChange={(mute) => {
-                void updateBot({ mute });
+              onCheckedChange={(muted) => {
+                void updateBot({ muted });
               }}
             />
           }
@@ -610,12 +694,12 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
             label={t(labelKey)}
             control={
               <Switch
-                checked={bot.notify[key] && !bot.mute}
-                disabled={bot.mute}
+                checked={bot.notify_prefs[key] && !bot.muted}
+                disabled={bot.muted}
                 aria-label={t(labelKey)}
                 onCheckedChange={(checked) => {
                   void updateBot({
-                    notify: { ...bot.notify, [key]: checked },
+                    notify_prefs: { ...bot.notify_prefs, [key]: checked },
                   });
                 }}
               />
@@ -624,7 +708,7 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
         ))}
       </SectionGroup>
 
-      {/* Delete Bot Zone (D6 two-step modal: Archive vs Hard Delete & Reassign) */}
+      {/* Delete Bot Zone (two-step modal: Archive vs Hard Delete & Reassign) */}
       <div className="mt-6 flex flex-wrap items-center gap-2">
         <Button
           type="button"
@@ -644,9 +728,9 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
         open={deleteDialogOpen}
         onOpenChange={setDeleteDialogOpen}
         bot={bot}
-        allBots={workbench?.bots ?? []}
+        allBots={bots}
         ownedWorktreeCount={
-          worktrees.filter((wt) => wt.ownerBotId === bot.id).length
+          worktrees.filter((wt) => wt.owner_bot_id === bot.id).length
         }
         onArchive={handleArchiveBot}
         onHardDelete={handleHardDeleteBot}

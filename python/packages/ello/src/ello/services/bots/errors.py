@@ -1,47 +1,19 @@
 # pyright: strict
-"""Ello v2 Bot 注册与生命周期服务领域异常定义。"""
+"""Bot 注册与生命周期服务领域异常定义，统一继承 `DomainError`。"""
 
 from __future__ import annotations
 
-from typing import Any
-
-from pydantic import JsonValue
-
-from ello_agent.errors import ElloError, ErrorCode
+from ello.core.errors import DomainError, DomainErrorCode
 
 
-class BotServiceError(ElloError):
-    """Bot 控制面服务领域异常基类，可直接序列化为 v2 统一错误信封。"""
+class BotServiceError(DomainError):
+    """Bot 控制面服务领域异常基类，由全局异常处理器映射为统一错误信封。"""
 
-    code = ErrorCode.INVALID_PARAMETER
+    code = DomainErrorCode.INVALID_REQUEST
     error_code: str = "BOT_ERROR"
     http_status: int = 400
     retryable: bool = False
     default_message: str = "Bot service error."
-
-    def __init__(
-        self,
-        message: str | None = None,
-        *,
-        details: dict[str, JsonValue] | None = None,
-        retryable: bool | None = None,
-    ) -> None:
-        payload: dict[str, JsonValue] = dict(details) if details is not None else {}
-        super().__init__(message or self.default_message, data=payload)
-        self.details: dict[str, JsonValue] = payload
-        if retryable is not None:
-            self.retryable = retryable
-
-    def to_envelope(self) -> dict[str, Any]:
-        """构造符合 v2 协议约定的统一错误信封。"""
-        return {
-            "error": {
-                "code": self.error_code,
-                "message": self.message,
-                "retryable": self.retryable,
-                "details": dict(self.details),
-            }
-        }
 
 
 class InvalidBotHandleError(BotServiceError):
@@ -55,6 +27,7 @@ class InvalidBotHandleError(BotServiceError):
 class BotHandleConflictError(BotServiceError):
     """目标 `handle` 已被其他 Bot 占用。"""
 
+    code = DomainErrorCode.CONFLICT
     error_code = "BOT_HANDLE_CONFLICT"
     http_status = 409
     retryable = False
@@ -79,6 +52,7 @@ class BotDeletePolicyError(BotServiceError):
 class BotArchivedError(BotServiceError):
     """目标 Bot 已归档停用，无法执行该操作或作为硬删接管目标。"""
 
+    code = DomainErrorCode.CONFLICT
     error_code = "BOT_ARCHIVED"
     http_status = 409
     retryable = False

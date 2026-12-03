@@ -302,10 +302,10 @@ async def test_cache_lru_ttl_and_scan_prune(tmp_path: Path) -> None:
     await store.get_session(h2.id)
     await store.get_session(h1.id)  # refresh h1
     await store.get_session(h3.id)  # evicts h2
-    assert list(store._cache) == [h1.id, h3.id]
+    assert list(store._cache) == [h1.id, h3.id]  # pyright: ignore[reportPrivateUsage]
     session_file(tmp_path, h1.id).unlink()
     await store.list_sessions()
-    assert h1.id not in store._cache
+    assert h1.id not in store._cache  # pyright: ignore[reportPrivateUsage]
 
 
 async def test_concurrent_thread_and_loop_access_to_writers_and_cache(store: JsonlSessionStore) -> None:
@@ -341,7 +341,10 @@ async def test_lock_and_verify_detects_unlinked_or_replaced_file(
             self.st_dev = wrapped.st_dev
             self.st_ino = wrapped.st_ino
 
-    monkeypatch.setattr(js.os, "fstat", lambda fd: ZeroLinkStat(real_fstat(fd)))
+    def _zero_link_fstat(fd: int) -> ZeroLinkStat:
+        return ZeroLinkStat(real_fstat(fd))
+
+    monkeypatch.setattr(js.os, "fstat", _zero_link_fstat)
     with pytest.raises(SessionNotFoundError):
         await store.open(h.id)
     with pytest.raises(SessionNotFoundError):

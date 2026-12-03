@@ -15,7 +15,7 @@ from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
 from ello.core.settings import LangfuseExporter
-from ello.realtime.redaction import SecretRedactor
+from ello.services.realtime.redaction import SecretRedactor
 
 from .health import TracingExportHealth, get_process_export_health
 

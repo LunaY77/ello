@@ -1,6 +1,9 @@
+# pyright: strict
 """导出 Server 配置模型；实现位于 `ello.core.settings` 与 `ello.core.connectors`。"""
 
-from ello.core.connectors import ConnectorsConfig, FeishuConfig
+from __future__ import annotations
+
+from ello.core.connectors import ConnectorsConfig
 from ello.core.settings import (
     ContentPolicy,
     ElloConfig,
@@ -16,7 +19,6 @@ __all__ = [
     "ContentPolicy",
     "DeepSeekSearchConfig",
     "ElloConfig",
-    "FeishuConfig",
     "GoogleSearchConfig",
     "LangfuseExporter",
     "MemoryPolicy",

@@ -288,10 +288,12 @@ function applyResult(
   if (child) delegations.byChild.set(child, step);
 }
 
-function heldId(metadata: unknown): number | null {
+function heldId(metadata: unknown): string | null {
   if (typeof metadata !== 'object' || metadata === null) return null;
   const id = (metadata as { approval_id?: unknown }).approval_id;
-  return typeof id === 'number' && Number.isInteger(id) ? id : null;
+  if (typeof id === 'string' && id.trim().length > 0) return id;
+  if (typeof id === 'number' && Number.isInteger(id)) return String(id);
+  return null;
 }
 
 /** 被拦下的分派的审批终结了（`approval.answered`，正文是执行器的结果）。 */

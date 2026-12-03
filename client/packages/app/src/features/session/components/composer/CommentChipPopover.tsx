@@ -14,14 +14,14 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import type { CodeComment, WorkspaceFile } from '@/lib/api';
+import type { CodeComment } from '@/lib/api';
 import { formatCommentCount } from '@/lib/i18n';
 import { usePrefsStore } from '@/store/prefs';
 import { useUiStore } from '@/store/ui';
 
 export interface CommentChipPopoverProps {
   comments: readonly CodeComment[];
-  files?: Record<string, WorkspaceFile>;
+  modifiedLinesByFile?: Readonly<Record<string, readonly number[]>>;
   onJump?: (comment: CodeComment) => void;
   onDelete?: (comment: CodeComment) => void;
   /** 仅用于 Storybook/测试默认展开浮层。 */
@@ -31,12 +31,12 @@ export interface CommentChipPopoverProps {
 /** 输入区顶部同步批注 Chip：按文件分组展示代码批注，支持跳转定位与移除。 */
 export function CommentChipPopover({
   comments,
-  files = {},
+  modifiedLinesByFile = {},
   onJump,
   onDelete,
   defaultOpen = false,
 }: CommentChipPopoverProps) {
-  const { locale, t, pick } = useI18n();
+  const { locale, t } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
   const setCodeFlash = useUiStore((state) => state.setCodeFlash);
   const openPanelTab = useUiStore((state) => state.openPanelTab);
@@ -46,11 +46,11 @@ export function CommentChipPopover({
     const order: string[] = [];
     const byFile = new Map<string, CodeComment[]>();
     for (const comment of comments) {
-      let bucket = byFile.get(comment.file);
+      let bucket = byFile.get(comment.file_path);
       if (!bucket) {
         bucket = [];
-        byFile.set(comment.file, bucket);
-        order.push(comment.file);
+        byFile.set(comment.file_path, bucket);
+        order.push(comment.file_path);
       }
       bucket.push(comment);
     }
@@ -68,14 +68,14 @@ export function CommentChipPopover({
       return;
     }
     setCodeFlash({
-      file: comment.file,
-      start: comment.startLine,
-      end: comment.endLine,
+      file: comment.file_path,
+      start: comment.start_line,
+      end: comment.end_line,
     });
     openPanelTab({
-      id: `file:${comment.file}`,
+      id: `file:${comment.file_path}`,
       kind: 'code',
-      file: comment.file,
+      file: comment.file_path,
     });
     setRightPanelOpen(true);
   };
@@ -98,7 +98,7 @@ export function CommentChipPopover({
       >
         <div className="max-h-72 divide-y divide-border overflow-y-auto">
           {groups.map(({ file, items }) => {
-            const modified = files[file]?.modifiedLines ?? [];
+            const modified = modifiedLinesByFile[file] ?? [];
             return (
               <div key={file} className="p-2">
                 <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
@@ -118,14 +118,13 @@ export function CommentChipPopover({
                 <div className="flex flex-col gap-1">
                   {items.map((comment) => {
                     const range =
-                      comment.startLine === comment.endLine
-                        ? `L${comment.startLine}`
-                        : `L${comment.startLine}-${comment.endLine}`;
+                      comment.start_line === comment.end_line
+                        ? `L${comment.start_line}`
+                        : `L${comment.start_line}-${comment.end_line}`;
                     const overlapsModified = modified.some(
                       (line) =>
-                        line >= comment.startLine && line <= comment.endLine,
+                        line >= comment.start_line && line <= comment.end_line,
                     );
-                    const body = pick(comment.text);
                     return (
                       <div
                         key={comment.id}
@@ -150,7 +149,7 @@ export function CommentChipPopover({
                             )}
                           </span>
                           <span className="line-clamp-2 text-xs leading-snug text-foreground">
-                            {body}
+                            {comment.body}
                           </span>
                         </button>
                         {onDelete && (

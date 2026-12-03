@@ -1,17 +1,15 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 
-import { StatusBadge } from './StatusBadge';
+import type { ApprovalStatus } from '../model/status';
 
-import type { ApprovalStatus } from '@/lib/api';
+import { StatusBadge } from './StatusBadge';
 
 const ALL_STATUSES: readonly ApprovalStatus[] = [
   'pending',
-  'allowed',
-  'executing',
-  'executed',
-  'denied',
-  'failed',
-  'uncertain',
+  'resolved',
+  'rejected',
+  'ignored',
+  'expired',
 ];
 
 const meta = {
@@ -31,25 +29,25 @@ export const Default: Story = {};
 /** 空/未执行态：已拒绝。 */
 export const Empty: Story = {
   args: {
-    status: 'denied',
+    status: 'rejected',
   },
 };
 
-/** 进行中：执行中带呼吸点。 */
+/** 已处理态：已通过。 */
 export const Loading: Story = {
   args: {
-    status: 'executing',
+    status: 'resolved',
   },
 };
 
-/** 异常态：执行失败。 */
+/** 异常态：已过期。 */
 export const Error: Story = {
   args: {
-    status: 'failed',
+    status: 'expired',
   },
 };
 
-/** 边界与全状态矩阵：窄容器下全部 7 种审批状态换行展示。 */
+/** 边界与全状态矩阵：窄容器下全部 5 种审批状态换行展示。 */
 export const Overflow: Story = {
   render: () => (
     <div className="flex w-[220px] flex-wrap items-center gap-3 rounded-md border border-border p-3">
