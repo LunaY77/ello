@@ -372,7 +372,6 @@ class CodexDualTrackHandle:
             if self._request.timeout_seconds is not None
             else self._harness.default_timeout_seconds
         )
-        result: HarnessRunResult | None = None
         try:
             if self._cancelled:
                 self._transition("closing", reason="cancelled")
@@ -399,13 +398,12 @@ class CodexDualTrackHandle:
             err_code = exc.code.value if isinstance(exc, DomainError) else type(exc).__name__
             self._span_bridge.finish_run(status="failed", error_type=err_code, error_message=str(exc))
             raise
-        else:
-            return result
         finally:
             await self._cleanup_active_tracks()
             self._span_bridge.finish_run(status="cancelled")
             if self._state != "closing":
                 self._transition("closing")
+        return result
 
     async def _handle_timeout(self) -> HarnessRunResult:
         self._transition("closing", reason="timeout")

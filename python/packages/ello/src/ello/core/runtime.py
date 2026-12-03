@@ -798,34 +798,39 @@ class AppRuntime:
         if self.resources.tracing is not None:
             await self.resources.tracing.aclose()
 
+    def _publish_db_change_event(self, event: ChangeEvent) -> bool:
+        if self.resources.realtime_hub.is_closed:
+            return False
+        scope_map = {str(k): str(v) for k, v in event.scope.items() if v is not None}
+        payload_map: dict[str, JsonValue] = (
+            dict(cast(Mapping[str, JsonValue], event.patch)) if event.patch is not None else {}
+        )
+        payload_map.setdefault("db_seq", event.seq)
+        target_seq = event.seq if event.seq > self.resources.realtime_hub.global_bus.latest_seq else None
+        try:
+            self.resources.realtime_hub.publish_global(
+                event.entity,
+                event.entity_id,
+                _to_delta_op(event.action),
+                revision=event.revision,
+                payload=payload_map,
+                scope=scope_map or None,
+                seq=target_seq,
+                at=event.created_at,
+                authoritative=True,
+            )
+        except RuntimeError:
+            if self.resources.realtime_hub.is_closed:
+                return False
+            raise
+        return True
+
     async def _forward_db_changes_to_realtime(self, queue: asyncio.Queue[ChangeEvent]) -> None:
         try:
             while True:
                 event: ChangeEvent = await queue.get()
-                if self.resources.realtime_hub.is_closed:
+                if not self._publish_db_change_event(event):
                     break
-                scope_map = {str(k): str(v) for k, v in event.scope.items() if v is not None}
-                payload_map: dict[str, JsonValue] = (
-                    dict(cast(Mapping[str, JsonValue], event.patch)) if event.patch is not None else {}
-                )
-                payload_map.setdefault("db_seq", event.seq)
-                target_seq = event.seq if event.seq > self.resources.realtime_hub.global_bus.latest_seq else None
-                try:
-                    self.resources.realtime_hub.publish_global(
-                        event.entity,
-                        event.entity_id,
-                        _to_delta_op(event.action),
-                        revision=event.revision,
-                        payload=payload_map,
-                        scope=scope_map or None,
-                        seq=target_seq,
-                        at=event.created_at,
-                        authoritative=True,
-                    )
-                except RuntimeError:
-                    if self.resources.realtime_hub.is_closed:
-                        break
-                    raise
         finally:
             self.resources.database.event_bus.close_subscription(queue)
 

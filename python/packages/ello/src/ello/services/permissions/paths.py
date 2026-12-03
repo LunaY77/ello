@@ -190,16 +190,14 @@ def _anchor_paths(
         lexical_raw = Path(os.path.normpath(os.path.join(str(raw_cwd), expanded)))
 
     # 将位于 raw_root 下的路径映射到对应的 real_root（消除 macOS /var -> /private/var 干扰）
-    lexical_mapped = lexical_raw
     for raw_root, real_root in root_pairs:
         if _is_relative_to(lexical_raw, raw_root):
             rel = lexical_raw.relative_to(raw_root)
-            lexical_mapped = Path(os.path.normpath(os.path.join(str(real_root), str(rel))))
-            break
-    else:
-        if not os.path.isabs(expanded):
-            lexical_mapped = Path(os.path.normpath(os.path.join(str(real_cwd), expanded)))
-    return unnormalized, lexical_mapped
+            return unnormalized, Path(os.path.normpath(os.path.join(str(real_root), str(rel))))
+
+    if not os.path.isabs(expanded):
+        return unnormalized, Path(os.path.normpath(os.path.join(str(real_cwd), expanded)))
+    return unnormalized, lexical_raw
 
 
 def _has_symlink_component_inside_root(lexical_mapped: Path, real_root: Path) -> bool:

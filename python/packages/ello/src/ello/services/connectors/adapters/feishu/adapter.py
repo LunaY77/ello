@@ -314,11 +314,13 @@ class FeishuAdapter:
             async def _on_frame(frame: dict[str, Any]) -> None:
                 await self._dispatch_frame(ctx, frame)
 
+            failed = False
             try:
                 await self._listen_fn(app_id, app_secret, _mark_connected, _on_frame, ctx.redactor)
             except asyncio.CancelledError:
                 raise
             except _SOCKET_ERRORS as exc:
+                failed = True
                 safe_err = ctx.redactor.redact_text(f"{type(exc).__name__}: {exc}", extra_secrets=(app_secret,))
                 self._state = "error"
                 self._last_error = safe_err
@@ -330,14 +332,12 @@ class FeishuAdapter:
                     error=safe_err,
                 )
                 await ctx.on_state_change("error", safe_err)
-            else:
-                if self._stopping:
-                    return
-                self._state = "connecting"
-                await ctx.on_state_change("connecting", None)
 
             if self._stopping:
                 return
+            if not failed:
+                self._state = "connecting"
+                await ctx.on_state_change("connecting", None)
             await self._sleep_fn(self._adapter_config.reconnect_backoff_sec)
 
     async def _dispatch_frame(self, ctx: ConnectorContext, frame: dict[str, Any]) -> None:

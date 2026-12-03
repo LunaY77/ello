@@ -341,8 +341,7 @@ class PtyManager:
         except BaseException:
             await self._cleanup_failed_spawn(slave_fd, master_fd, proc)
             raise
-        else:
-            return session
+        return session
 
     def get_session(self, terminal_id: str) -> PtySession:
         """按终端 ID 获取内存中的 PtySession，不存在时抛出 404 ResourceNotFoundError。"""

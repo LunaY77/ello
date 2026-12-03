@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from ello.core.errors import DesktopHostUnavailableError
+from ello.core.logging import log
 from ello.models.enums import BrowserHostKind
 from ello.services.host_bridge import ExecutionHostRouter
 from ello_agent.secrets import ResolvedSecret
@@ -136,7 +137,7 @@ class BrowserBatchExecutor:
         )
         if route.target == "desktop" and route.cdp_ws_url:
             try:
-                raw_steps = await self._driver.execute_batch(
+                return "desktop", await self._driver.execute_batch(
                     batch_req.steps,
                     bail=batch_req.bail,
                     expect_url=batch_req.expect_url,
@@ -144,10 +145,17 @@ class BrowserBatchExecutor:
                     headless=False,
                     resolved_secrets=resolved_secrets,
                 )
-            except DesktopHostUnavailableError:
-                pass
-            else:
-                return "desktop", raw_steps
+            except DesktopHostUnavailableError as exc:
+                log.warning(
+                    "桌面宿主不可用，浏览器合批动作降级为无头模式执行",
+                    event_name="browser_desktop_fallback_headless",
+                    operation="batch",
+                    browser_tab_id=tab.browser_tab_id,
+                    profile_id=tab.profile_id,
+                    host_id=route.host_id,
+                    step_count=len(batch_req.steps),
+                    reason=str(exc),
+                )
 
         raw_steps = await self._headless_pool.execute_batch(
             tab.profile_id,

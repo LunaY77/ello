@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pydantic import JsonValue
 
 from ello.core.errors import DesktopHostUnavailableError
+from ello.core.logging import log
 from ello.models.enums import BrowserHostKind
 from ello.services.host_bridge import ExecutionHostRouter, ExecutionRouteDecision
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
@@ -123,11 +124,20 @@ class BrowserActionExecutor:
         )
         if route.target == "desktop" and route.host_id is not None:
             try:
-                out = await self._run_desktop_action(route.host_id, route.cdp_ws_url, tab, req, resolved_secret)
-            except DesktopHostUnavailableError:
-                pass
-            else:
-                return "desktop", out
+                return "desktop", await self._run_desktop_action(
+                    route.host_id, route.cdp_ws_url, tab, req, resolved_secret
+                )
+            except DesktopHostUnavailableError as exc:
+                log.warning(
+                    "桌面宿主不可用，单步浏览器动作降级为无头模式执行",
+                    event_name="browser_desktop_fallback_headless",
+                    operation="action",
+                    browser_tab_id=tab.browser_tab_id,
+                    profile_id=tab.profile_id,
+                    host_id=route.host_id,
+                    action=req.action,
+                    reason=str(exc),
+                )
         output = await self._headless_pool.execute_action(
             tab.profile_id,
             req,
@@ -316,7 +326,7 @@ class BrowserActionExecutor:
     ) -> tuple[BrowserHostKind, DriverOutput]:
         if route.target == "desktop" and route.cdp_ws_url:
             try:
-                out = await self._driver.execute_snapshot(
+                return "desktop", await self._driver.execute_snapshot(
                     cdp_ws_url=route.cdp_ws_url,
                     headless=False,
                     delta=delta,
@@ -324,10 +334,15 @@ class BrowserActionExecutor:
                     compact=compact,
                     selector=selector,
                 )
-            except DesktopHostUnavailableError:
-                pass
-            else:
-                return "desktop", out
+            except DesktopHostUnavailableError as exc:
+                log.warning(
+                    "桌面宿主不可用，浏览器快照采集降级为无头模式执行",
+                    event_name="browser_desktop_fallback_headless",
+                    operation="snapshot",
+                    profile_id=profile_id,
+                    host_id=route.host_id,
+                    reason=str(exc),
+                )
 
         out = await self._headless_pool.execute_snapshot(
             profile_id,

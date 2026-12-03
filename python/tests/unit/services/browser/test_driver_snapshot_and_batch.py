@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -18,6 +20,7 @@ from ello.services.browser import (
     HeadlessBrowserPool,
     InvalidProfileIdError,
     SnapshotDeltaTracker,
+    SubprocessResult,
     compact_snapshot_text,
     normalize_password_masks,
 )
@@ -214,3 +217,116 @@ async def test_async_subprocess_runner_process_group_timeout_cleanup() -> None:
         await runner.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=0.15)
     assert runner.active_process_count == 0
     await runner.close()
+
+
+class _GatedHeadlessBrowserPool(HeadlessBrowserPool):
+    """在 `ensure_profile_dir` 处按事件门控挂起的测试子类，用于确定性复现异步 TOCTOU 竞态。"""
+
+    def __init__(
+        self,
+        *,
+        ello_home: Path,
+        driver: AgentBrowserDriver,
+        expected_entries: int,
+    ) -> None:
+        super().__init__(ello_home=ello_home, driver=driver)
+        self._expected_entries = expected_entries
+        self._entries = 0
+        self.all_entered = asyncio.Event()
+        self.release_mkdir = asyncio.Event()
+
+    async def ensure_profile_dir(self, profile_id: str) -> Path:
+        self._entries += 1
+        if self._entries >= self._expected_entries:
+            self.all_entered.set()
+        await self.release_mkdir.wait()
+        return await super().ensure_profile_dir(profile_id)
+
+    async def acquire_lease_for_test(self, profile_id: str) -> tuple[object, asyncio.Lock]:
+        lease = await self._acquire_lease(profile_id)
+        return lease, lease.lock
+
+
+class _ConcurrencyTrackingRunner:
+    """追踪同一 Profile 并发执行数，并在首次调用处短暂挂起以暴露互斥锁失效。"""
+
+    def __init__(self) -> None:
+        self.in_flight = 0
+        self.max_in_flight = 0
+        self.total_calls = 0
+
+    async def run(
+        self,
+        argv: Sequence[str],
+        *,
+        stdin_data: bytes | None = None,
+        env: Mapping[str, str] | None = None,
+        cwd: Path | None = None,
+        timeout: float = 30.0,
+    ) -> SubprocessResult:
+        _ = (argv, stdin_data, env, cwd, timeout)
+        self.in_flight += 1
+        self.total_calls += 1
+        self.max_in_flight = max(self.max_in_flight, self.in_flight)
+        try:
+            await asyncio.sleep(0.05)
+        finally:
+            self.in_flight -= 1
+        return SubprocessResult(
+            returncode=0,
+            stdout=json.dumps({"ok": True, "url": "http://localhost:5173", "title": "Local"}),
+            pid=4242,
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_headless_pool_concurrent_cold_start_shares_lease_and_serializes(tmp_path: Path) -> None:
+    """回归：同一冷启动 profile_id 并发进入 _acquire_lease 必须共享同一租约与同一把互斥锁并串行执行。"""
+    tracking_runner = _ConcurrencyTrackingRunner()
+    driver = AgentBrowserDriver(runner=tracking_runner)
+    pool = _GatedHeadlessBrowserPool(ello_home=tmp_path, driver=driver, expected_entries=2)
+
+    lease_task_1 = asyncio.create_task(pool.acquire_lease_for_test("bprof_race_lease"))
+    lease_task_2 = asyncio.create_task(pool.acquire_lease_for_test("bprof_race_lease"))
+    await asyncio.wait_for(pool.all_entered.wait(), timeout=2.0)
+    pool.release_mkdir.set()
+    (lease_1, lock_1), (lease_2, lock_2) = await asyncio.gather(lease_task_1, lease_task_2)
+    assert lease_1 is lease_2
+    assert lock_1 is lock_2
+    assert pool.active_profile_count == 1
+
+    # 再验证冷启动并发 execute_action 确实串行互斥（max_in_flight == 1）
+    pool_exec = _GatedHeadlessBrowserPool(ello_home=tmp_path, driver=driver, expected_entries=2)
+    req = BrowserActionRequest(action="click", ref="@e1")
+    exec_task_1 = asyncio.create_task(pool_exec.execute_action("bprof_race_exec", req))
+    exec_task_2 = asyncio.create_task(pool_exec.execute_action("bprof_race_exec", req))
+    await asyncio.wait_for(pool_exec.all_entered.wait(), timeout=2.0)
+    pool_exec.release_mkdir.set()
+    out_1, out_2 = await asyncio.gather(exec_task_1, exec_task_2)
+    assert out_1.ok is True
+    assert out_2.ok is True
+    assert tracking_runner.total_calls == 2
+    assert tracking_runner.max_in_flight == 1
+    assert pool_exec.active_profile_count == 1
+    await pool.close()
+    await pool_exec.close()
+
+
+async def test_headless_pool_close_during_ensure_profile_dir_rejects_without_lease_leak(tmp_path: Path) -> None:
+    """回归：在 ensure_profile_dir 挂起期间调用 close()，恢复后必须抛 RuntimeError 且不泄漏租约。"""
+    runner = FakeCommandRunner()
+    driver = AgentBrowserDriver(runner=runner)
+    pool = _GatedHeadlessBrowserPool(ello_home=tmp_path, driver=driver, expected_entries=1)
+
+    acquire_task = asyncio.create_task(pool.acquire_lease_for_test("bprof_closing"))
+    await asyncio.wait_for(pool.all_entered.wait(), timeout=2.0)
+
+    await pool.close()
+    assert pool.is_closed is True
+    pool.release_mkdir.set()
+
+    with pytest.raises(RuntimeError, match="HeadlessBrowserPool is closed"):
+        await acquire_task
+    assert pool.active_profile_count == 0

@@ -116,17 +116,21 @@ class EventBus:
         finally:
             self.close_subscription(queue)
 
+    @staticmethod
+    def _push_bounded(queue: asyncio.Queue[ChangeEvent], item: ChangeEvent) -> None:
+        if queue.full():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+        with contextlib.suppress(asyncio.QueueFull):
+            queue.put_nowait(item)
+
     def publish(self, events: Sequence[ChangeEvent]) -> None:
         """在写事务提交后向全部订阅者广播增量事件。"""
         if not events:
             return
         for queue in self._subscribers:
             for item in events:
-                if queue.full():
-                    with contextlib.suppress(asyncio.QueueEmpty):
-                        queue.get_nowait()
-                with contextlib.suppress(asyncio.QueueFull):
-                    queue.put_nowait(item)
+                self._push_bounded(queue, item)
         self._changed.set()
         self._changed = asyncio.Event()
 
@@ -317,6 +321,12 @@ class Database:
         """当前变更唤醒事件（由 EventBus 在提交后轮换）。"""
         return self.event_bus.changed
 
+    async def _verify_foreign_keys(self) -> None:
+        async with self.write_engine.connect() as check_conn:
+            violations = (await check_conn.exec_driver_sql("PRAGMA foreign_key_check")).all()
+            if violations:
+                raise RuntimeError(f"数据库迁移后外键校验失败: {violations}")
+
     async def init(self) -> None:
         """幂等执行 Alembic upgrade head，初始化控制面数据库并校验外键完整性。"""
         async with self._init_lock:
@@ -346,10 +356,7 @@ class Database:
             try:
                 async with mig_engine.begin() as conn:
                     await conn.run_sync(run_alembic_upgrade, ini_path)
-                async with self.write_engine.connect() as check_conn:
-                    violations = (await check_conn.exec_driver_sql("PRAGMA foreign_key_check")).all()
-                    if violations:
-                        raise RuntimeError(f"数据库迁移后外键校验失败: {violations}")
+                await self._verify_foreign_keys()
             finally:
                 await mig_engine.dispose()
             self._initialized = True
@@ -381,21 +388,29 @@ class Database:
         return True
 
     @asynccontextmanager
-    async def uow(self) -> AsyncGenerator[UnitOfWork]:
-        """进入显式 ``BEGIN IMMEDIATE`` 写事务；同一协程内嵌套调用自动使用 SAVEPOINT。"""
-        await self.ensure_initialized()
-        current = self._current_uow.get(None)
-        if current is not None:
-            nested = current.fork()
-            async with current.session.begin_nested():
-                token = self._current_uow.set(nested)
-                try:
-                    yield nested
-                finally:
-                    self._current_uow.reset(token)
-            current.merge(nested)
-            return
+    async def _run_nested_uow(self, current: UnitOfWork) -> AsyncGenerator[UnitOfWork]:
+        nested = current.fork()
+        async with current.session.begin_nested():
+            token = self._current_uow.set(nested)
+            try:
+                yield nested
+            finally:
+                self._current_uow.reset(token)
+        current.merge(nested)
 
+    @asynccontextmanager
+    async def _open_tx_unit(self) -> AsyncGenerator[UnitOfWork]:
+        async with self.write_session_factory() as session, session.begin():
+            unit = UnitOfWork(session, self.now)
+            token = self._current_uow.set(unit)
+            try:
+                yield unit
+                await unit.flush_changes()
+            finally:
+                self._current_uow.reset(token)
+
+    @asynccontextmanager
+    async def _run_top_level_uow(self) -> AsyncGenerator[UnitOfWork]:
         unit: UnitOfWork | None = None
         exc_occurred = False
         is_slow = False
@@ -404,15 +419,10 @@ class Database:
         async with self._tx_lock:
             started: float | None = None
             try:
-                async with self.write_session_factory() as session, session.begin():
+                async with self._open_tx_unit() as active_unit:
                     started = self._monotonic()
-                    unit = UnitOfWork(session, self.now)
-                    token = self._current_uow.set(unit)
-                    try:
-                        yield unit
-                        await unit.flush_changes()
-                    finally:
-                        self._current_uow.reset(token)
+                    unit = active_unit
+                    yield active_unit
             except BaseException:
                 exc_occurred = True
                 raise
@@ -426,6 +436,18 @@ class Database:
 
         if is_slow and not exc_occurred and self.strict_slow_tx:
             raise SlowTransactionError(elapsed_ms, self.slow_tx_threshold_ms)
+
+    @asynccontextmanager
+    async def uow(self) -> AsyncGenerator[UnitOfWork]:
+        """进入显式 ``BEGIN IMMEDIATE`` 写事务；同一协程内嵌套调用自动使用 SAVEPOINT。"""
+        await self.ensure_initialized()
+        current = self._current_uow.get(None)
+        if current is not None:
+            async with self._run_nested_uow(current) as nested:
+                yield nested
+            return
+        async with self._run_top_level_uow() as unit:
+            yield unit
 
     @asynccontextmanager
     async def read_session(self) -> AsyncGenerator[AsyncSession]:

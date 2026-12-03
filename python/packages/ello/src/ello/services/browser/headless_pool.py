@@ -114,19 +114,25 @@ class HeadlessBrowserPool:
             self._evict_oldest_unlocked()
 
         profile_dir = await self.ensure_profile_dir(safe_id)
-        lease = _ProfileLease(
+        if self._closed:
+            raise RuntimeError("HeadlessBrowserPool is closed")
+
+        now = self._monotonic()
+        new_lease = _ProfileLease(
             profile_id=safe_id,
             profile_dir=profile_dir,
             lock=asyncio.Lock(),
-            last_used_mono=self._monotonic(),
+            last_used_mono=now,
         )
-        self._leases[safe_id] = lease
-        log.debug(
-            "HeadlessBrowserPool 已初始化隔离 Profile 目录",
-            event_name="headless_profile_initialized",
-            profile_id=safe_id,
-            profile_dir=str(profile_dir),
-        )
+        lease = self._leases.setdefault(safe_id, new_lease)
+        lease.last_used_mono = now
+        if lease is new_lease:
+            log.debug(
+                "HeadlessBrowserPool 已初始化隔离 Profile 目录",
+                event_name="headless_profile_initialized",
+                profile_id=safe_id,
+                profile_dir=str(profile_dir),
+            )
         return lease
 
     def _evict_idle_leases(self) -> int:

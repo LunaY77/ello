@@ -162,13 +162,13 @@ async def _handle_stdout_line(
             reason=str(message["malformed"]),
         )
         return
+    ack = b"ok\n"
     try:
         await receive(message)
     except _RECEIVE_ERRORS:
         log.exception("飞书事件处理失败，拒绝 ACK", event_name="feishu_event_handler_failed")
-        stdin.write(b"failed\n")
-    else:
-        stdin.write(b"ok\n")
+        ack = b"failed\n"
+    stdin.write(ack)
     await stdin.drain()
 
 

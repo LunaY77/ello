@@ -13,6 +13,7 @@ from typing import Any, Protocol, cast
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from ello.core.logging import log
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
 
 from .errors import BrowserDriverError
@@ -95,23 +96,25 @@ class DriverBatchStepOutput(BaseModel):
 
 
 def _signal_process_or_group(proc: asyncio.subprocess.Process, sig: int) -> bool:
-    if os.name == "posix":
-        try:
+    try:
+        if os.name == "posix":
             pgid = os.getpgid(proc.pid)
             os.killpg(pgid, sig)
-        except ProcessLookupError:
-            return False
-        else:
-            return True
-    try:
-        if sig == signal.SIGTERM:
+        elif sig == signal.SIGTERM:
             proc.terminate()
         else:
             proc.kill()
     except ProcessLookupError:
         return False
-    else:
-        return True
+    return True
+
+
+async def _wait_for_process_exit(proc: asyncio.subprocess.Process, timeout: float) -> bool:
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=timeout)
+    except TimeoutError:
+        return False
+    return True
 
 
 async def terminate_process_group(
@@ -125,13 +128,15 @@ async def terminate_process_group(
     if not _signal_process_or_group(proc, signal.SIGTERM):
         return
 
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=grace_sec)
-    except TimeoutError:
-        pass
-    else:
+    if await _wait_for_process_exit(proc, grace_sec):
         return
 
+    log.warning(
+        "子进程组优雅退出超时，升级发送 SIGKILL",
+        event_name="browser_driver_sigkill_escalation",
+        pid=proc.pid,
+        grace_sec=grace_sec,
+    )
     if not _signal_process_or_group(proc, signal.SIGKILL):
         return
     await proc.wait()

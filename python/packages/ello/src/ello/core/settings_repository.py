@@ -8,7 +8,7 @@ from typing import Any
 
 from sqlalchemy import CursorResult, delete, select, update
 
-from ello.core.database import Database
+from ello.core.database import Database, UnitOfWork
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError
 from ello.models.system import AppSettingRow
 
@@ -40,6 +40,39 @@ class AppSettingRepository:
             stmt = select(AppSettingRow).order_by(AppSettingRow.key.asc())
             return list((await session.execute(stmt)).scalars().all())
 
+    async def _update_with_optimistic_lock(
+        self,
+        uow: UnitOfWork,
+        *,
+        key: str,
+        value: Any,
+        value_json: str,
+        now: str,
+        expected_revision: int,
+    ) -> AppSettingRow:
+        stmt = (
+            update(AppSettingRow)
+            .where(AppSettingRow.key == key, AppSettingRow.revision == expected_revision)
+            .values(value_json=value_json, updated_at=now, revision=AppSettingRow.revision + 1)
+        )
+        result = await uow.session.execute(stmt)
+        if _rowcount(result) == 0:
+            existing_rev = await uow.session.get(AppSettingRow, key)
+            if existing_rev is None:
+                raise ResourceNotFoundError(entity="app_setting", entity_id=key)
+            raise RevisionConflictError(
+                entity="app_setting",
+                entity_id=key,
+                expected_revision=expected_revision,
+                current_revision=existing_rev.revision,
+            )
+        updated = await uow.session.get(AppSettingRow, key)
+        if updated is None:
+            raise ResourceNotFoundError(entity="app_setting", entity_id=key)
+        await uow.session.refresh(updated)
+        uow.track("settings", "updated", key, revision=updated.revision, patch={"key": key, "value": value})
+        return updated
+
     async def set(
         self,
         key: str,
@@ -52,28 +85,14 @@ class AppSettingRepository:
         value_json = _dumps_json(value)
         async with self.db.uow() as uow:
             if expected_revision is not None:
-                stmt = (
-                    update(AppSettingRow)
-                    .where(AppSettingRow.key == key, AppSettingRow.revision == expected_revision)
-                    .values(value_json=value_json, updated_at=now, revision=AppSettingRow.revision + 1)
+                return await self._update_with_optimistic_lock(
+                    uow,
+                    key=key,
+                    value=value,
+                    value_json=value_json,
+                    now=now,
+                    expected_revision=expected_revision,
                 )
-                result = await uow.session.execute(stmt)
-                if _rowcount(result) == 0:
-                    existing_rev = await uow.session.get(AppSettingRow, key)
-                    if existing_rev is None:
-                        raise ResourceNotFoundError(entity="app_setting", entity_id=key)
-                    raise RevisionConflictError(
-                        entity="app_setting",
-                        entity_id=key,
-                        expected_revision=expected_revision,
-                        current_revision=existing_rev.revision,
-                    )
-                updated = await uow.session.get(AppSettingRow, key)
-                if updated is None:
-                    raise ResourceNotFoundError(entity="app_setting", entity_id=key)
-                await uow.session.refresh(updated)
-                uow.track("settings", "updated", key, revision=updated.revision, patch={"key": key, "value": value})
-                return updated
 
             existing = await uow.session.get(AppSettingRow, key)
             if existing is not None:

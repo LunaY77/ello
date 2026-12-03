@@ -138,12 +138,11 @@ async def _pump_pty_to_ws(queue: asyncio.Queue[PtyStreamItem], managed: ManagedW
     try:
         while not managed.is_closed:
             item = await queue.get()
-            if item.kind == "output":
-                if item.data:
-                    await managed.send_bytes(item.data)
-            else:
+            if item.kind != "output":
                 await managed.send_json({"type": "exit", "code": item.exit_code})
                 return
+            if item.data:
+                await managed.send_bytes(item.data)
     except (WebSocketDisconnect, RuntimeError, OSError):
         return
 
@@ -160,6 +159,28 @@ async def _handle_inbound_text(raw_text: str, managed: ManagedWebSocket, session
         await session.write(raw_text)
 
 
+async def _dispatch_ws_frame(
+    message: Mapping[str, object],
+    managed: ManagedWebSocket,
+    session: PtySession,
+) -> bool:
+    msg_type = message.get("type")
+    if msg_type == "websocket.disconnect":
+        return False
+    if msg_type != "websocket.receive":
+        return True
+    managed.record_activity()
+    raw_bytes = message.get("bytes")
+    if isinstance(raw_bytes, bytes):
+        with contextlib.suppress(PtyExitedError):
+            await session.write(raw_bytes)
+        return True
+    raw_text = message.get("text")
+    if isinstance(raw_text, str):
+        await _handle_inbound_text(raw_text, managed, session)
+    return True
+
+
 async def _pump_ws_to_pty(
     websocket: WebSocket,
     managed: ManagedWebSocket,
@@ -168,20 +189,8 @@ async def _pump_ws_to_pty(
     try:
         while not managed.is_closed:
             message = await websocket.receive()
-            msg_type = message.get("type")
-            if msg_type == "websocket.disconnect":
+            if not await _dispatch_ws_frame(message, managed, session):
                 return
-            if msg_type != "websocket.receive":
-                continue
-            managed.record_activity()
-            raw_bytes = message.get("bytes")
-            if isinstance(raw_bytes, bytes):
-                with contextlib.suppress(PtyExitedError):
-                    await session.write(raw_bytes)
-                continue
-            raw_text = message.get("text")
-            if isinstance(raw_text, str):
-                await _handle_inbound_text(raw_text, managed, session)
     except (WebSocketDisconnect, RuntimeError, OSError):
         return
 
@@ -253,6 +262,28 @@ async def _accept_terminal_ws(
     return managed, session
 
 
+async def _run_duplex_pumps(
+    websocket: WebSocket,
+    managed: ManagedWebSocket,
+    session: PtySession,
+    queue: asyncio.Queue[PtyStreamItem],
+) -> None:
+    out_task = asyncio.create_task(_pump_pty_to_ws(queue, managed), name=f"pty-ws-out:{session.id}")
+    in_task = asyncio.create_task(_pump_ws_to_pty(websocket, managed, session), name=f"pty-ws-in:{session.id}")
+    try:
+        done, pending = await asyncio.wait({out_task, in_task}, return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.gather(*done, return_exceptions=True)
+    finally:
+        for task in (out_task, in_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(out_task, in_task, return_exceptions=True)
+
+
 async def _stream_terminal_session(
     websocket: WebSocket,
     managed: ManagedWebSocket,
@@ -275,20 +306,7 @@ async def _stream_terminal_session(
             await managed.send_json({"type": "exit", "code": sub.exit_code})
             return
 
-        out_task = asyncio.create_task(_pump_pty_to_ws(sub.queue, managed), name=f"pty-ws-out:{session.id}")
-        in_task = asyncio.create_task(_pump_ws_to_pty(websocket, managed, session), name=f"pty-ws-in:{session.id}")
-        try:
-            done, pending = await asyncio.wait({out_task, in_task}, return_when=asyncio.FIRST_COMPLETED)
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-            await asyncio.gather(*done, return_exceptions=True)
-        finally:
-            for task in (out_task, in_task):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(out_task, in_task, return_exceptions=True)
+        await _run_duplex_pumps(websocket, managed, session, sub.queue)
     except (WebSocketDisconnect, RuntimeError, OSError) as exc:
         log.debug(
             "PTY WebSocket 会话断开连接，终端保持存活",
