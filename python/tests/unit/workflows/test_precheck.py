@@ -11,8 +11,8 @@ from pathlib import Path
 import psutil
 import pytest
 
-from ello.harness.v2.subprocess_base import CredentialFilter
-from ello.workflows import (
+from ello.services.harness.subprocess_base import CredentialFilter
+from ello.services.workflows import (
     DEFAULT_PRECHECK_MAX_OUTPUT_BYTES,
     PrecheckRunner,
     WorkflowValidationError,

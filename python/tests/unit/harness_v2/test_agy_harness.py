@@ -13,7 +13,7 @@ import psutil
 import pytest
 
 from ello.core.errors import TosViolationError
-from ello.harness.v2 import (
+from ello.services.harness import (
     AGY_CLIENT_NAME,
     AGY_DISABLE_AUTO_UPDATE_ENV,
     AGY_TOS_APPEAL_URL,

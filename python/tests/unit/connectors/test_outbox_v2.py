@@ -6,28 +6,28 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from ello.connectors.v2 import (
+from ello.core.database import Database
+from ello.realtime.hub import RealtimeHub
+from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
+from ello.repositories.v2.bots import BotRepository
+from ello.services.connectors import (
     AdapterHealth,
     AdapterProbeResult,
     AdapterRegistry,
     ConnectorConfig,
     ConnectorContext,
     ConnectorManager,
+    ConnectorOutbox,
     CreateConnectorInput,
     DeliveryError,
     DeliveryReceipt,
     OutboundPayload,
-    OutboxV2,
-    OutboxV2Config,
+    OutboxConfig,
+    OutboxRepository,
     SecretStore,
     utc_now_iso,
 )
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
-from ello.repositories.v2.bots import BotRepository
-from ello.repositories.v2.connectors import OutboxV2Repository
-from ello.services.inbox_v2 import InboxService
+from ello.services.inbox import InboxService
 
 
 class _StepClock:
@@ -111,7 +111,7 @@ class _ProgrammableFactory:
 
 async def test_outbox_chunking_idempotency_and_secret_redaction(tmp_path: Path) -> None:
     """验证分片投递、`idem_key` 去重与出站 `SecretRedactor` 脱敏。"""
-    db = V2Database(tmp_path, _StepClock())
+    db = Database(tmp_path, _StepClock())
     registry = AdapterRegistry()
     factory = _ProgrammableFactory(chunk_limit=24)
     registry.register(factory)
@@ -121,7 +121,7 @@ async def test_outbox_chunking_idempotency_and_secret_redaction(tmp_path: Path) 
     try:
         await db.init()
         manager = ConnectorManager(db, registry, redactor=redactor)
-        outbox = OutboxV2(db, manager, redactor=redactor)
+        outbox = ConnectorOutbox(db, manager, redactor=redactor)
 
         conn = await manager.create_connector(CreateConnectorInput(kind="prog_im", name="Outbox IM"))
         await manager.start(conn.id)
@@ -168,7 +168,7 @@ async def test_outbox_chunking_idempotency_and_secret_redaction(tmp_path: Path) 
 async def test_outbox_dead_and_uncertain_create_inbox_fail_items(tmp_path: Path) -> None:
     """验证出站投递进入 `dead` 与 `uncertain` 终态时自动创建统一 `inbox_items(kind='fail')`。"""
     clock = _StepClock()
-    db = V2Database(tmp_path, clock)
+    db = Database(tmp_path, clock)
     hub = RealtimeHub()
     registry = AdapterRegistry()
     factory = _ProgrammableFactory(
@@ -187,10 +187,10 @@ async def test_outbox_dead_and_uncertain_create_inbox_fail_items(tmp_path: Path)
         bot = await bots.create(handle="ops-bot", display_name="Ops Bot", default_harness_id="native")
         inbox = InboxService(db, hub=hub)
         manager = ConnectorManager(db, registry, realtime=hub)
-        outbox = OutboxV2(
+        outbox = ConnectorOutbox(
             db,
             manager,
-            config=OutboxV2Config(max_attempts=2, backoff_seconds=(1.0,)),
+            config=OutboxConfig(max_attempts=2, backoff_seconds=(1.0,)),
             inbox=inbox,
             realtime=hub,
         )
@@ -242,7 +242,7 @@ async def test_outbox_dead_and_uncertain_create_inbox_fail_items(tmp_path: Path)
         await outbox.retry_item(uncertain_row.id)
         retried_res = await outbox.deliver_item(uncertain_row.id)
         assert retried_res.status == "sent"
-        outbox_repo = OutboxV2Repository(db)
+        outbox_repo = OutboxRepository(db)
         stored = await outbox_repo.get(uncertain_row.id)
         assert stored is not None
         assert stored.status == "sent"

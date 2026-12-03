@@ -8,8 +8,15 @@ from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from ello.db.v2_models import BotMessageRow, SwarmDispatchRow, SwarmTaskRow
-from ello.db.v2_schema import BotMessageKind, BotMessageStatus, SwarmDispatchStatus, SwarmTaskStatus
+from ello.models import (
+    BotMessageKind,
+    BotMessageRow,
+    BotMessageStatus,
+    SwarmDispatchRow,
+    SwarmDispatchStatus,
+    SwarmTaskRow,
+    SwarmTaskStatus,
+)
 from ello.realtime.redaction import SecretRedactor, redact_tool_output
 
 type PeerResolutionScope = Literal["explicit_session", "swarm_existing", "worktree_existing", "swarm_created"]

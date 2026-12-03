@@ -12,22 +12,21 @@ from pathlib import Path
 
 import pytest
 
+from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator
-from ello.db.v2_database import V2Database
 from ello.realtime.global_bus import GlobalDeltaEvent
 from ello.realtime.hub import RealtimeHub, RealtimeHubConfig
 from ello.realtime.session_bus import HarnessId
 from ello.repositories.v2 import (
     BotRepository,
-    ConnectorRepository,
-    InboxRepository,
-    OutboxV2Repository,
     ProjectRepository,
     SessionV2Repository,
-    WorkflowRunRepository,
     WorktreeRepository,
 )
-from ello.services.inbox_v2 import InboxService
+from ello.services.connectors.outbox_repository import OutboxRepository
+from ello.services.connectors.repository import ConnectorRepository
+from ello.services.inbox import InboxService
+from ello.services.inbox.repository import InboxRepository
 from ello.services.runs import (
     HarnessCapabilitiesView,
     HarnessExecutionRequest,
@@ -38,7 +37,7 @@ from ello.services.runs import (
     RunScheduler,
     SessionJournal,
 )
-from ello.workflows import (
+from ello.services.workflows import (
     CreateWorkflowInput,
     OutboxDeliveryAdapter,
     SchedulerWorkflowExecutor,
@@ -48,6 +47,7 @@ from ello.workflows import (
     WorkflowEngine,
     WorkflowExecutionOutcome,
     WorkflowExecutionRequest,
+    WorkflowRunRepository,
 )
 from ello_agent.session import DagJsonlSessionStore
 
@@ -113,7 +113,7 @@ class _RecordingDelivery:
 async def test_precheck_nonzero_short_circuits_with_zero_tokens_and_no_session(tmp_path: Path) -> None:
     """`precheck_cmd` 非 0 退出立即落盘 `skipped_precheck`、消耗 0 Token 且不创建冗余 Session。"""
     clock = _StepClock()
-    db = V2Database(tmp_path, clock=clock)
+    db = Database(tmp_path, clock=clock)
     hub = RealtimeHub(config=RealtimeHubConfig(sse_heartbeat_interval=None))
     executor = _RecordingExecutor()
     try:
@@ -185,7 +185,7 @@ async def test_precheck_nonzero_short_circuits_with_zero_tokens_and_no_session(t
 async def test_precheck_zero_exit_injects_output_and_emits_session_sse(tmp_path: Path) -> None:
     """`precheck_cmd` 返回 0 时注入 `precheck_output` 到 Prompt，执行 Bot Run 并通过 SSE 广播 `session_id`。"""
     clock = _StepClock()
-    db = V2Database(tmp_path, clock=clock)
+    db = Database(tmp_path, clock=clock)
     hub = RealtimeHub(config=RealtimeHubConfig(sse_heartbeat_interval=None))
     delivery = _RecordingDelivery()
     try:
@@ -259,7 +259,7 @@ async def test_precheck_zero_exit_injects_output_and_emits_session_sse(tmp_path:
 
 async def test_overlap_policies_skip_queue_and_parallel(tmp_path: Path) -> None:
     """完整覆盖三种 `overlap_policy`：`skip` 跳过重叠、`queue` 严格 FIFO 串行、`parallel` 真并发执行。"""
-    db = V2Database(tmp_path, clock=_StepClock())
+    db = Database(tmp_path, clock=_StepClock())
     try:
         await db.init()
         bot = await BotRepository(db).create(handle="multi-bot", display_name="Multi", default_harness_id="native")
@@ -366,7 +366,7 @@ async def test_overlap_policies_skip_queue_and_parallel(tmp_path: Path) -> None:
 
 async def test_delivery_policies_and_failure_creates_inbox_fail_items(tmp_path: Path) -> None:
     """验证 4 种投递策略、`OutboxDeliveryAdapter`、执行失败与投递失败均生成统一 `inbox_items(kind='fail')`。"""
-    db = V2Database(tmp_path, clock=_StepClock())
+    db = Database(tmp_path, clock=_StepClock())
     try:
         await db.init()
         bot = await BotRepository(db).create(handle="ops-bot", display_name="Ops", default_harness_id="native")
@@ -440,7 +440,7 @@ async def test_delivery_policies_and_failure_creates_inbox_fail_items(tmp_path: 
         assert (await run_repo.get(r_alert.workflow_run_id or "")).delivery_status == "sent"  # type: ignore[union-attr]
         assert (await run_repo.get(r_never.workflow_run_id or "")).delivery_status == "skipped"  # type: ignore[union-attr]
         assert (await run_repo.get(r_always.workflow_run_id or "")).delivery_status == "sent"  # type: ignore[union-attr]
-        outbox_repo = OutboxV2Repository(db)
+        outbox_repo = OutboxRepository(db)
         assert await outbox_repo.get_by_idem_key(f"workflow:{r_ok.workflow_run_id}") is None
         assert await outbox_repo.get_by_idem_key(f"workflow:{r_alert.workflow_run_id}") is not None
         assert await outbox_repo.get_by_idem_key(f"workflow:{r_never.workflow_run_id}") is None
@@ -484,7 +484,7 @@ async def test_delivery_policies_and_failure_creates_inbox_fail_items(tmp_path: 
 async def test_scheduler_tick_event_trigger_and_zero_leak_lifespan_shutdown(tmp_path: Path) -> None:
     """验证定时调度 `tick_due`、事件触发、`LifespanCoordinator` 0 泄漏有序停机与运行期 CLI 合规复检。"""
     clock = _StepClock(datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC))
-    db = V2Database(tmp_path, clock=clock)
+    db = Database(tmp_path, clock=clock)
     lifespan = LifespanCoordinator(shutdown_grace_sec=3.0)
     executor = _RecordingExecutor()
     try:
@@ -600,7 +600,7 @@ class _StubHarnessRunner:
 
 async def test_scheduler_workflow_executor_integrates_with_wave1_run_scheduler(tmp_path: Path) -> None:
     """集成验证：`SchedulerWorkflowExecutor` 对接 Wave 1 `RunScheduler` 创建 workflow 会话并完成执行。"""
-    db = V2Database(tmp_path, clock=_StepClock())
+    db = Database(tmp_path, clock=_StepClock())
     hub = RealtimeHub(config=RealtimeHubConfig(sse_heartbeat_interval=None))
     lifespan = LifespanCoordinator(shutdown_grace_sec=3.0)
     try:

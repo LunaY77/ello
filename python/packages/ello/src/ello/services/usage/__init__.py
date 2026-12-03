@@ -13,6 +13,7 @@ from .models import (
     UsageReportResponse,
     UsageWindow,
 )
+from .repository import UsageRepository
 from .service import UsageService
 
 __all__ = [
@@ -23,6 +24,7 @@ __all__ = [
     "UsageHeatmapDay",
     "UsageLimitItem",
     "UsageReportResponse",
+    "UsageRepository",
     "UsageService",
     "UsageWindow",
 ]

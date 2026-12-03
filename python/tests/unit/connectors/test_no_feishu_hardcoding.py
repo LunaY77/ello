@@ -7,8 +7,8 @@ import ast
 from pathlib import Path
 
 _REPO_PYTHON_SRC = Path(__file__).resolve().parents[3] / "packages" / "ello" / "src" / "ello"
-_CONNECTORS_V2_ROOT = _REPO_PYTHON_SRC / "connectors" / "v2"
-_FEISHU_ADAPTER_DIR = _CONNECTORS_V2_ROOT / "adapters" / "feishu"
+_CONNECTORS_ROOT = _REPO_PYTHON_SRC / "services" / "connectors"
+_FEISHU_ADAPTER_DIR = _CONNECTORS_ROOT / "adapters" / "feishu"
 _CONNECTORS_API_FILE = _REPO_PYTHON_SRC / "api" / "v1" / "connectors.py"
 
 _FORBIDDEN_PLATFORM_TOKEN = "fei" + "shu"
@@ -17,7 +17,7 @@ _FORBIDDEN_SCOPE_TOKENS = ("qq_onebot", "onebot")
 
 def _iter_non_adapter_python_files() -> list[Path]:
     files: list[Path] = []
-    for path in sorted(_CONNECTORS_V2_ROOT.rglob("*.py")):
+    for path in sorted(_CONNECTORS_ROOT.rglob("*.py")):
         if _FEISHU_ADAPTER_DIR in path.parents:
             continue
         files.append(path)
@@ -64,9 +64,9 @@ def test_zero_feishu_hardcoding_outside_feishu_adapter() -> None:
 
 def test_zero_qq_connector_code_in_scope() -> None:
     """严守范围红线：本任务范围禁止出现任何 QQ / OneBot 适配器实现。"""
-    all_v2_files = [*sorted(_CONNECTORS_V2_ROOT.rglob("*.py")), _CONNECTORS_API_FILE]
+    all_files = [*sorted(_CONNECTORS_ROOT.rglob("*.py")), _CONNECTORS_API_FILE]
     violations: list[str] = []
-    for path in all_v2_files:
+    for path in all_files:
         text = path.read_text(encoding="utf-8").lower()
         violations.extend(
             f"{path.relative_to(_REPO_PYTHON_SRC)}:{token}" for token in _FORBIDDEN_SCOPE_TOKENS if token in text

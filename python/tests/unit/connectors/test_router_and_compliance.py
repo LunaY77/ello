@@ -10,7 +10,11 @@ from pathlib import Path
 import pytest
 from pydantic import JsonValue
 
-from ello.connectors.v2 import (
+from ello.core.database import Database
+from ello.models import SessionPermissionMode
+from ello.repositories.v2.bots import BotRepository
+from ello.repositories.v2.sessions import SessionV2Repository
+from ello.services.connectors import (
     AdapterHealth,
     AdapterProbeResult,
     AdapterRegistry,
@@ -19,25 +23,21 @@ from ello.connectors.v2 import (
     ConnectorConfig,
     ConnectorContext,
     ConnectorManager,
+    ConnectorOutbox,
     ConnectorPermissionEscalationError,
+    ConnectorRouteRepository,
     CreateConnectorInput,
     DeliveryReceipt,
     InboundAttachment,
     InboundMessage,
     OutboundPayload,
-    OutboxV2,
     SecretStore,
     StaticHarnessAuthResolver,
     UpdateConnectorInput,
     WhitelistMemberInput,
     utc_now_iso,
 )
-from ello.db.v2_database import V2Database
-from ello.db.v2_schema import SessionPermissionMode
-from ello.repositories.v2.bots import BotRepository
-from ello.repositories.v2.connectors import ConnectorRouteRepository
-from ello.repositories.v2.sessions import SessionV2Repository
-from ello.services.inbox_v2 import CmdInboxPayload, InboxService
+from ello.services.inbox import CmdInboxPayload, InboxService
 
 
 class _FakeClock:
@@ -84,7 +84,7 @@ class _StubFactory:
 
 
 class _RecordingGateway:
-    def __init__(self, db: V2Database) -> None:
+    def __init__(self, db: Database) -> None:
         self._sessions = SessionV2Repository(db)
         self.dispatched: list[dict[str, object]] = []
 
@@ -135,7 +135,7 @@ async def test_personal_subscription_cli_force_locks_owner_only_and_rejects_mult
     cli_harness: str,
 ) -> None:
     """个人订阅制 CLI 引擎（agy/claude/codex）强制锁定 `who_can_ask='owner_only'`，拒绝多人与群聊共享。"""
-    db = V2Database(tmp_path, _FakeClock())
+    db = Database(tmp_path, _FakeClock())
     registry = AdapterRegistry()
     registry.register(_StubFactory())
 
@@ -226,7 +226,7 @@ async def test_personal_subscription_cli_force_locks_owner_only_and_rejects_mult
 
 async def test_native_and_verified_api_key_bots_allow_multi_user_whitelist(tmp_path: Path) -> None:
     """`native` 引擎及显式验证为 `api_key` 模式的引擎允许向多联系人白名单开放。"""
-    db = V2Database(tmp_path, _FakeClock())
+    db = Database(tmp_path, _FakeClock())
     registry = AdapterRegistry()
     registry.register(_StubFactory())
     auth_resolver = StaticHarnessAuthResolver({"agy": "api_key"})
@@ -261,7 +261,7 @@ async def test_native_and_verified_api_key_bots_allow_multi_user_whitelist(tmp_p
 
 async def test_multi_bot_mention_routing_commands_inbox_approval_and_permission_guard(tmp_path: Path) -> None:
     """验证 `@handle` 多 Bot 路由、`/new`、`/bot @handle`、Inbox 审批回复与禁止 `full_access` 提权。"""
-    db = V2Database(tmp_path, _FakeClock())
+    db = Database(tmp_path, _FakeClock())
     registry = AdapterRegistry()
     registry.register(_StubFactory())
 
@@ -270,7 +270,7 @@ async def test_multi_bot_mention_routing_commands_inbox_approval_and_permission_
         bots = BotRepository(db)
         inbox = InboxService(db)
         manager = ConnectorManager(db, registry)
-        outbox = OutboxV2(db, manager, inbox=inbox)
+        outbox = ConnectorOutbox(db, manager, inbox=inbox)
         gateway = _RecordingGateway(db)
         router = ChannelRouter(db, session_gateway=gateway, outbox=outbox, inbox=inbox)
 
@@ -396,7 +396,7 @@ async def test_multi_bot_mention_routing_commands_inbox_approval_and_permission_
 
 async def test_patch_owner_peer_id_validates_acl_bound_personal_cli_bots(tmp_path: Path) -> None:
     """回归测试：`PATCH` 修改 `config.owner_peer_id` 时必须校验全部 ACL 绑定的个人订阅 CLI Bot。"""
-    db = V2Database(tmp_path, _FakeClock())
+    db = Database(tmp_path, _FakeClock())
     registry = AdapterRegistry()
     registry.register(_StubFactory())
 

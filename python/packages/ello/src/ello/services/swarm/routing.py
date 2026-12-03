@@ -6,39 +6,29 @@ from __future__ import annotations
 import asyncio
 from weakref import WeakValueDictionary
 
-from loguru import logger
-
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import BotRow
-from ello.db.v2_schema import ID_PREFIX_BOT, ID_PREFIX_SESSION
-from ello.repositories.v2 import BotRepository, SessionV2Repository, SwarmTaskRepository, WorktreeRepository
+from ello.core.database import Database
+from ello.core.logging import log
+from ello.models import ID_PREFIX_BOT, ID_PREFIX_SESSION, BotRow
 from ello.services.runs.journal import SessionJournal
 
 from .errors import SwarmScopeError, SwarmTargetNotFoundError
+from .message_repository import SwarmPeerDirectory
 from .models import ResolvedPeerTarget
+from .task_repository import SwarmTaskRepository
 
 
 class ScopedBotRouter:
-    """将 `@handle`/`bot_id`/`session_id` 解析为严格限定在当前 Swarm 作用域内的目标会话。
+    """将 `@handle`/`bot_id`/`session_id` 解析为严格限定在当前 Swarm 作用域内的目标会话。"""
 
-    隔离保证：
-    1. 显式指定 `session_id` 时校验其不属于其他 `swarm_id`；
-    2. 仅指定 `bot_id`/`handle` 时，优先复用当前 `swarm_id` 内该 Bot 的子会话；
-    3. 次之在相同 `worktree_id` 下复用**未绑定其他 Swarm** 的 `delegation` 子会话；
-    4. 否则在当前 `swarm_id` 下自动创建该 Bot 的专属 `delegation` 子会话
-       （标记 `parent_call_id=swarm:<swarm_id>:<bot_id>`），确保两个独立 Swarm 绝不串消息。
-    """
-
-    def __init__(self, db: V2Database, *, journal: SessionJournal | None = None) -> None:
+    def __init__(self, db: Database, *, journal: SessionJournal | None = None) -> None:
         self._db = db
         self._journal = journal
-        self._bot_repo = BotRepository(db)
-        self._session_repo = SessionV2Repository(db)
+        self._peers = SwarmPeerDirectory(db)
         self._task_repo = SwarmTaskRepository(db)
-        self._worktree_repo = WorktreeRepository(db)
         self._route_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
 
     def _lock_for(self, swarm_id: str, bot_id: str) -> asyncio.Lock:
+        """获取指定 `(swarm_id, bot_id)` 的并发路由互斥锁（弱引用自动回收）。"""
         key = (swarm_id, bot_id)
         lock = self._route_locks.get(key)
         if lock is None:
@@ -73,17 +63,19 @@ class ScopedBotRouter:
         )
 
     async def _resolve_explicit_session(self, *, swarm_id: str, session_id: str) -> ResolvedPeerTarget:
-        session_row = await self._session_repo.get(session_id)
+        """校验显式 `session_id` 存在且未绑定其他 Swarm。"""
+        session_row = await self._peers.get_session(session_id)
         if session_row is None or session_row.archived_at is not None:
             raise SwarmTargetNotFoundError(entity="session", target=session_id)
 
         bound_swarm = await self._task_repo.find_swarm_id_for_session(session_id)
         if bound_swarm is not None and bound_swarm != swarm_id:
-            logger.warning(
-                "拒绝跨 Swarm 路由到异构会话 target_session={} bound_swarm={} caller_swarm={}",
-                session_id,
-                bound_swarm,
-                swarm_id,
+            log.warning(
+                "拒绝跨 Swarm 路由到异构会话",
+                event_name="swarm_cross_scope_route_rejected",
+                target_session_id=session_id,
+                bound_swarm_id=bound_swarm,
+                caller_swarm_id=swarm_id,
             )
             raise SwarmScopeError(
                 f"Session '{session_id}' belongs to swarm '{bound_swarm}', not '{swarm_id}'.",
@@ -94,7 +86,7 @@ class ScopedBotRouter:
                 },
             )
 
-        bot = await self._bot_repo.get(session_row.bot_id)
+        bot = await self._peers.get_bot(session_row.bot_id)
         if bot is None:
             raise SwarmTargetNotFoundError(entity="bot", target=session_row.bot_id)
 
@@ -108,17 +100,36 @@ class ScopedBotRouter:
         )
 
     async def _resolve_bot(self, raw_target: str) -> BotRow:
+        """按 `bot_id` 或 `@handle` 查找活跃 Bot。"""
         normalized = raw_target.lstrip("@").strip()
         bot: BotRow | None = None
         if normalized.startswith(ID_PREFIX_BOT):
-            bot = await self._bot_repo.get(normalized)
+            bot = await self._peers.get_bot(normalized)
         if bot is None:
-            bot = await self._bot_repo.get_by_handle(normalized)
+            bot = await self._peers.get_bot_by_handle(normalized)
         if bot is None and not normalized.startswith(ID_PREFIX_BOT):
-            bot = await self._bot_repo.get(normalized)
+            bot = await self._peers.get_bot(normalized)
         if bot is None or bot.archived_at is not None:
             raise SwarmTargetNotFoundError(entity="bot", target=raw_target)
         return bot
+
+    async def _resolve_effective_context(
+        self,
+        *,
+        caller_session_id: str | None,
+        worktree_id: str | None,
+        project_id: str | None,
+    ) -> tuple[str | None, str | None]:
+        """缺省时从调用者会话继承 `worktree_id` 与 `project_id`。"""
+        if caller_session_id is None or (worktree_id is not None and project_id is not None):
+            return worktree_id, project_id
+        caller_session = await self._peers.get_session(caller_session_id)
+        if caller_session is None:
+            return worktree_id, project_id
+        return (
+            worktree_id if worktree_id is not None else caller_session.worktree_id,
+            project_id if project_id is not None else caller_session.project_id,
+        )
 
     async def _resolve_bot_session(
         self,
@@ -129,6 +140,7 @@ class ScopedBotRouter:
         worktree_id: str | None,
         project_id: str | None,
     ) -> ResolvedPeerTarget:
+        """在 `(swarm_id, bot_id)` 互斥保护下复用或创建目标 Bot 的专属子会话。"""
         async with self._lock_for(swarm_id, bot.id):
             existing_in_swarm = await self._task_repo.find_session_for_bot_in_swarm(swarm_id, bot.id)
             if existing_in_swarm is not None:
@@ -141,15 +153,11 @@ class ScopedBotRouter:
                     resolution_scope="swarm_existing",
                 )
 
-            effective_worktree_id = worktree_id
-            effective_project_id = project_id
-            if caller_session_id is not None and (effective_worktree_id is None or effective_project_id is None):
-                caller_session = await self._session_repo.get(caller_session_id)
-                if caller_session is not None:
-                    if effective_worktree_id is None:
-                        effective_worktree_id = caller_session.worktree_id
-                    if effective_project_id is None:
-                        effective_project_id = caller_session.project_id
+            effective_worktree_id, effective_project_id = await self._resolve_effective_context(
+                caller_session_id=caller_session_id,
+                worktree_id=worktree_id,
+                project_id=project_id,
+            )
 
             if effective_worktree_id is not None:
                 unbound_wt_session = await self._find_unbound_worktree_session(
@@ -167,8 +175,7 @@ class ScopedBotRouter:
                         resolution_scope="worktree_existing",
                     )
 
-            created = await self._session_repo.create(
-                session_kind="delegation",
+            created = await self._peers.create_delegation_session(
                 bot_id=bot.id,
                 harness_id=bot.default_harness_id,
                 project_id=effective_project_id,
@@ -177,25 +184,20 @@ class ScopedBotRouter:
                 parent_call_id=f"swarm:{swarm_id}:{bot.id}",
                 title=f"Swarm @{bot.handle}",
             )
-            if self._journal is not None:
-                worktree = (
-                    await self._worktree_repo.get(effective_worktree_id) if effective_worktree_id is not None else None
-                )
-                cwd = worktree.path if worktree is not None else str(self._db.home / "bots" / bot.id / "workspace")
-                await self._journal.init_session(
-                    created.id,
-                    cwd=cwd,
-                    agent=bot.handle,
-                    model=bot.default_model or "default",
-                    parent_session_id=caller_session_id,
-                )
-            logger.info(
-                "已为 Swarm 自动创建专属 Bot 子会话 swarm_id={} bot_id={} handle={} session_id={} worktree_id={}",
-                swarm_id,
-                bot.id,
-                bot.handle,
-                created.id,
-                effective_worktree_id,
+            await self._init_journal_if_configured(
+                session_id=created.id,
+                bot=bot,
+                worktree_id=effective_worktree_id,
+                caller_session_id=caller_session_id,
+            )
+            log.info(
+                "已为 Swarm 自动创建专属 Bot 子会话",
+                event_name="swarm_bot_session_created",
+                swarm_id=swarm_id,
+                bot_id=bot.id,
+                bot_handle=bot.handle,
+                session_id=created.id,
+                worktree_id=effective_worktree_id,
             )
             return ResolvedPeerTarget(
                 bot_id=bot.id,
@@ -206,6 +208,27 @@ class ScopedBotRouter:
                 resolution_scope="swarm_created",
             )
 
+    async def _init_journal_if_configured(
+        self,
+        *,
+        session_id: str,
+        bot: BotRow,
+        worktree_id: str | None,
+        caller_session_id: str | None,
+    ) -> None:
+        """若启用会话日志则初始化新创建子会话的本地 JSONL 日志文件。"""
+        if self._journal is None:
+            return
+        worktree = await self._peers.get_worktree(worktree_id) if worktree_id is not None else None
+        cwd = worktree.path if worktree is not None else str(self._db.home / "bots" / bot.id / "workspace")
+        await self._journal.init_session(
+            session_id,
+            cwd=cwd,
+            agent=bot.handle,
+            model=bot.default_model or "default",
+            parent_session_id=caller_session_id,
+        )
+
     async def _find_unbound_worktree_session(
         self,
         *,
@@ -213,12 +236,10 @@ class ScopedBotRouter:
         bot_id: str,
         worktree_id: str,
     ) -> str | None:
-        candidates = await self._session_repo.list(
+        """在指定工作树下查找尚未绑定其他 Swarm 的 delegation 会话。"""
+        candidates = await self._peers.list_worktree_delegation_sessions(
             bot_id=bot_id,
             worktree_id=worktree_id,
-            session_kind="delegation",
-            include_ephemeral=False,
-            include_archived=False,
             limit=20,
         )
         for cand in candidates:

@@ -1,5 +1,5 @@
 # pyright: strict
-"""全局 Usage FinOps 聚合服务：基于 SQLite v2 `runs` 表免锁 WAL 快照聚合费用、Token、趋势、热力图与限额。"""
+"""全局 Usage FinOps 聚合服务：基于 SQLite `runs` 表免锁 WAL 快照聚合费用、Token、趋势、热力图与限额。"""
 
 from __future__ import annotations
 
@@ -9,12 +9,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
-from loguru import logger
-from sqlalchemy import select
-
-from ello.db.uow import utc
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import BotRow, RunRow
+from ello.core.database import Database, utc
+from ello.core.logging import log
+from ello.models import BotRow, RunRow
 from ello.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.runs.gate import ConcurrencySnapshot
 from ello.services.runs.policy import HarnessConcurrencyPolicy
@@ -29,6 +26,7 @@ from .models import (
     UsageReportResponse,
     UsageWindow,
 )
+from .repository import UsageRepository
 
 _HEATMAP_DAYS = 44 * 7  # 44 周 = 308 天，直接匹配前端 T3 Code UsageDialog 44x7 活跃度热力图
 _USD_ROUND_DIGITS = 6
@@ -214,17 +212,19 @@ def _build_limit_items(
 
 
 class UsageService:
-    """基于 SQLite v2 `runs` 表的全局 FinOps 用量与缓存节省聚合服务。"""
+    """基于 SQLite `runs` 表的全局 FinOps 用量与缓存节省聚合服务。"""
 
     def __init__(
         self,
-        db: V2Database,
+        db: Database,
         *,
+        repository: UsageRepository | None = None,
         policy_provider: Callable[[], HarnessConcurrencyPolicy] | None = None,
         concurrency_provider: Callable[[], ConcurrencySnapshot] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._db = db
+        self._repo = repository or UsageRepository(db)
         self._policy_provider = policy_provider
         self._concurrency_provider = concurrency_provider
         self._clock = clock or db.clock
@@ -247,7 +247,7 @@ class UsageService:
         heatmap_start_iso = utc(datetime.combine(heatmap_start_date, datetime.min.time(), tzinfo=UTC))
         query_since_iso = min(window_start_iso, heatmap_start_iso)
 
-        runs, bots_by_id = await self._load_runs_and_bots(
+        runs, bots_by_id = await self._repo.load_runs_and_bots(
             since_iso=query_since_iso,
             until_iso=window_end_iso,
             bot_id=bot_id,
@@ -283,14 +283,15 @@ class UsageService:
         snapshot = self._concurrency_provider() if self._concurrency_provider is not None else None
         limits = _build_limit_items(policy, snapshot)
 
-        logger.debug(
-            "Aggregated usage window={} bot_id={} harness={} runs={} total_tokens={} cost_usd_est={:.6f}",
-            window,
-            bot_id,
-            harness,
-            total_acc.run_count,
-            total_acc.total_tokens,
-            total_acc.cost_usd_est,
+        log.debug(
+            "完成全局用量聚合",
+            event_name="usage_aggregated",
+            window=window,
+            bot_id=bot_id,
+            harness=harness,
+            run_count=total_acc.run_count,
+            total_tokens=total_acc.total_tokens,
+            cost_usd_est=round(total_acc.cost_usd_est, _USD_ROUND_DIGITS),
         )
         return UsageReportResponse(
             window=window,
@@ -315,25 +316,6 @@ class UsageService:
             current_streak=current_streak,
             limits=limits,
         )
-
-    async def _load_runs_and_bots(
-        self,
-        *,
-        since_iso: str,
-        until_iso: str,
-        bot_id: str | None,
-        harness: HarnessId | None,
-    ) -> tuple[list[RunRow], dict[str, BotRow]]:
-        async with self._db.read_session() as session:
-            stmt = select(RunRow).where(RunRow.created_at >= since_iso, RunRow.created_at <= until_iso)
-            if bot_id is not None:
-                stmt = stmt.where(RunRow.bot_id == bot_id)
-            if harness is not None:
-                stmt = stmt.where(RunRow.harness_id == harness)
-            stmt = stmt.order_by(RunRow.created_at.asc(), RunRow.id.asc())
-            runs = list((await session.execute(stmt)).scalars().all())
-            bots = list((await session.execute(select(BotRow))).scalars().all())
-        return runs, {bot.id: bot for bot in bots}
 
     @staticmethod
     def _build_by_bot(

@@ -12,7 +12,8 @@ import pytest
 from pydantic import BaseModel
 
 from ello.core.errors import ModelUnavailableError
-from ello.harness.v2 import (
+from ello.realtime import RealtimeHub, SessionEventType
+from ello.services.harness import (
     ApprovalDecision,
     ApprovalRequest,
     ExecutionBoundary,
@@ -25,7 +26,6 @@ from ello.harness.v2 import (
     RealtimeHubEventSink,
     RunInput,
 )
-from ello.realtime import RealtimeHub, SessionEventType
 from ello_agent import AgentSpec, Tool, ToolContext
 from ello_agent.errors import ModelConfigError
 from ello_agent.messages import JsonObject

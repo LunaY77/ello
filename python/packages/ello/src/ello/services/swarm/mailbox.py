@@ -4,121 +4,53 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import json
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 
-from loguru import logger
 from pydantic import JsonValue
 
-from ello.core.errors import ServerDrainingError
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import BotMessageRow
-from ello.db.v2_schema import (
+from ello.core.database import Database
+from ello.core.logging import log
+from ello.models import (
     ID_PREFIX_MAIL_THREAD,
     ID_PREFIX_SWARM,
     BotMessageKind,
+    BotMessageRow,
     BotMessageStatus,
     generate_id,
 )
-from ello.realtime.global_bus import BotMessageEventPayload
 from ello.realtime.hub import RealtimeHub
-from ello.repositories.v2 import BotMessageRepository, BotRepository, SwarmTaskRepository
-from ello.services.runs import RunInputItem, RunScheduler
-from ello.tracing.context import get_current_trace_context, normalize_tracestate, parse_traceparent
+from ello.services.runs import RunScheduler
 
 from .errors import SwarmScopeError, SwarmTargetNotFoundError
+from .events import publish_message_event, resolve_outbound_trace
+from .message_repository import BotMessageRepository, SwarmPeerDirectory
 from .models import (
     BotMessageView,
     MailAskResult,
     MailSendResult,
-    parse_json_object,
     row_to_message_view,
 )
 from .routing import ScopedBotRouter
+from .task_repository import SwarmTaskRepository
+from .wakeup import (
+    PeerWaiter,
+    await_hot_peer_reply,
+    deliver_mailbox_via_scheduler,
+    verify_reply_scope,
+)
 
 DEFAULT_HOT_WAIT_TIMEOUT_SECONDS = 120.0
 DEFAULT_MAX_PENDING_WAITERS = 1024
 
 
-@dataclass(slots=True)
-class _PeerWaiter:
-    question_msg_id: str
-    swarm_id: str
-    caller_session_id: str
-    caller_run_id: str | None
-    future: asyncio.Future[BotMessageRow]
-    created_mono: float
-
-
-def _resolve_outbound_trace(
-    traceparent: str | None,
-    tracestate: str | None,
-) -> tuple[str | None, str | None]:
-    if traceparent and traceparent.strip():
-        parsed = parse_traceparent(traceparent, tracestate=tracestate)
-        if parsed is not None:
-            return parsed.traceparent, parsed.tracestate
-        return traceparent.strip(), normalize_tracestate(tracestate)
-    active = get_current_trace_context()
-    if active is not None:
-        return active.traceparent, normalize_tracestate(tracestate) or active.tracestate
-    return None, normalize_tracestate(tracestate)
-
-
-def _format_mailbox_input(
-    row: BotMessageRow,
-    *,
-    from_handle: str,
-) -> RunInputItem:
-    payload = parse_json_object(row.payload_json)
-    body_text = payload.get("body") or payload.get("question") or payload.get("text")
-    if isinstance(body_text, str) and body_text.strip():
-        rendered_body = body_text.strip()
-    else:
-        rendered_body = json.dumps(payload, ensure_ascii=False)
-
-    header_parts = [
-        f"[mail:{row.kind}]",
-        f"from=@{from_handle}",
-        f"msg_id={row.id}",
-        f"swarm_id={row.swarm_id}",
-    ]
-    if row.thread_id:
-        header_parts.append(f"thread_id={row.thread_id}")
-    if row.reply_to_msg_id:
-        header_parts.append(f"reply_to={row.reply_to_msg_id}")
-    if row.dispatch_id:
-        header_parts.append(f"dispatch_id={row.dispatch_id}")
-
-    prompt_lines = [" ".join(header_parts), rendered_body]
-    if row.kind == "question":
-        prompt_lines.append(f"Reply using: ello mail reply --to-msg {row.id} --body '<answer>' --json")
-
-    return RunInputItem(
-        input_id=f"bmsg:{row.id}",
-        text="\n".join(prompt_lines),
-        source_kind="mailbox",
-    )
-
-
 class MailboxService:
-    """持久化 Bot Mailbox 与热/冷双路径唤醒协调器。
-
-    - **热路径**：Worker A 调用 `ask_peer(..., wait=True)`，同事务落库 `bot_messages(status='pending')`，
-      唤醒目标 Worker B，自身 Run 切入 `waiting_for_peer` 并释放 LLM 并发槽；收到 `reply_message` 后
-      直接唤醒内存 Future、重获并发槽并原地继续执行；
-    - **冷路径**：热等待超时或守护进程重启后，消息持久留存于 SQLite；回复到达时若原 Worker 已退出，
-      通过 `RunScheduler.submit_message(..., trigger_kind='mailbox_wake')` 复用既有 `harness_ref`/
-      `session_harness_threads` 自动拉起续跑。
-    """
+    """持久化 Bot Mailbox 与热/冷双路径唤醒协调器。"""
 
     def __init__(
         self,
         *,
-        db: V2Database,
+        db: Database,
         scheduler: RunScheduler,
         realtime: RealtimeHub,
         router: ScopedBotRouter | None = None,
@@ -134,11 +66,11 @@ class MailboxService:
         self._realtime = realtime
         self._router = router if router is not None else ScopedBotRouter(db, journal=scheduler.journal)
         self._msg_repo = BotMessageRepository(db)
-        self._bot_repo = BotRepository(db)
+        self._peers = SwarmPeerDirectory(db)
         self._task_repo = SwarmTaskRepository(db)
         self._hot_wait_default_timeout = hot_wait_default_timeout
         self._max_pending_waiters = max_pending_waiters
-        self._pending_waiters: dict[str, _PeerWaiter] = {}
+        self._pending_waiters: dict[str, PeerWaiter] = {}
 
     @property
     def pending_waiter_count(self) -> int:
@@ -169,7 +101,7 @@ class MailboxService:
             caller_session_id=from_session_id,
             worktree_id=worktree_id,
         )
-        resolved_tp, resolved_ts = _resolve_outbound_trace(traceparent, tracestate)
+        resolved_tp, resolved_ts = resolve_outbound_trace(traceparent, tracestate)
         row = await self._msg_repo.create(
             swarm_id=resolved_swarm,
             from_session_id=from_session_id,
@@ -184,7 +116,7 @@ class MailboxService:
             traceparent=resolved_tp,
             tracestate=resolved_ts,
         )
-        self._publish_message_event(row, created=True)
+        publish_message_event(self._realtime, row, created=True)
 
         woke_session_id: str | None = None
         woke_run_id: str | None = None
@@ -192,14 +124,15 @@ class MailboxService:
         if wake_target:
             woke_session_id, woke_run_id, disposition, row = await self._deliver_via_scheduler(row)
 
-        logger.info(
-            "Bot Mailbox 已发送消息 msg_id={} swarm_id={} kind={} from_bot={} to_session={} disposition={}",
-            row.id,
-            row.swarm_id,
-            row.kind,
-            from_bot_id,
-            target.session_id,
-            disposition,
+        log.info(
+            "Bot Mailbox 已发送消息",
+            event_name="mailbox_message_sent",
+            msg_id=row.id,
+            swarm_id=row.swarm_id,
+            kind=row.kind,
+            from_bot_id=from_bot_id,
+            to_session_id=target.session_id,
+            disposition=disposition,
         )
         return MailSendResult(
             message=row_to_message_view(row, redactor=self._realtime.redactor),
@@ -238,7 +171,7 @@ class MailboxService:
         merged_payload: dict[str, JsonValue] = dict(payload) if payload is not None else {}
         merged_payload["question"] = question
 
-        resolved_tp, resolved_ts = _resolve_outbound_trace(traceparent, tracestate)
+        resolved_tp, resolved_ts = resolve_outbound_trace(traceparent, tracestate)
         question_row = await self._msg_repo.create(
             swarm_id=resolved_swarm,
             from_session_id=from_session_id,
@@ -254,7 +187,7 @@ class MailboxService:
             tracestate=resolved_ts,
         )
 
-        waiter: _PeerWaiter | None = None
+        waiter: PeerWaiter | None = None
         if wait:
             waiter = self._register_waiter(
                 question_msg_id=question_row.id,
@@ -263,7 +196,7 @@ class MailboxService:
                 caller_run_id=caller_run_id,
             )
 
-        self._publish_message_event(question_row, created=True)
+        publish_message_event(self._realtime, question_row, created=True)
 
         try:
             _woke_sid, _woke_rid, _disp, question_row = await self._deliver_via_scheduler(question_row)
@@ -311,7 +244,7 @@ class MailboxService:
         merged_payload: dict[str, JsonValue] = dict(payload) if payload is not None else {}
         merged_payload["body"] = body
 
-        resolved_tp, resolved_ts = _resolve_outbound_trace(traceparent, tracestate)
+        resolved_tp, resolved_ts = resolve_outbound_trace(traceparent, tracestate)
         reply_row, consumed_original = await self._msg_repo.create_reply_and_consume_original(
             original_message_id=original.id,
             from_bot_id=from_bot_id,
@@ -321,18 +254,19 @@ class MailboxService:
             traceparent=resolved_tp,
             tracestate=resolved_ts,
         )
-        self._publish_message_event(consumed_original, created=False)
-        self._publish_message_event(reply_row, created=True)
+        publish_message_event(self._realtime, consumed_original, created=False)
+        publish_message_event(self._realtime, reply_row, created=True)
 
         waiter = self._pending_waiters.get(original.id)
         if waiter is not None and not waiter.future.done():
             waiter.future.set_result(reply_row)
-            logger.info(
-                "Bot Mailbox 命中热路径原地唤醒 reply_msg_id={} original_msg_id={} caller_run_id={} caller_session={}",
-                reply_row.id,
-                original.id,
-                waiter.caller_run_id,
-                waiter.caller_session_id,
+            log.info(
+                "Bot Mailbox 命中热路径原地唤醒",
+                event_name="mailbox_reply_hot_woken",
+                reply_msg_id=reply_row.id,
+                original_msg_id=original.id,
+                caller_run_id=waiter.caller_run_id,
+                caller_session_id=waiter.caller_session_id,
             )
             return MailSendResult(
                 message=row_to_message_view(reply_row, redactor=self._realtime.redactor),
@@ -344,12 +278,13 @@ class MailboxService:
         if original.from_session_id is not None:
             woke_sid, woke_rid, disp, reply_row = await self._deliver_via_scheduler(reply_row)
             cold_disp = f"cold_{disp}" if disp is not None else "cold_persisted"
-            logger.info(
-                "Bot Mailbox 触发冷路径唤醒续跑 reply_msg_id={} original_msg_id={} target_session={} disposition={}",
-                reply_row.id,
-                original.id,
-                original.from_session_id,
-                cold_disp,
+            log.info(
+                "Bot Mailbox 触发冷路径唤醒续跑",
+                event_name="mailbox_reply_cold_woken",
+                reply_msg_id=reply_row.id,
+                original_msg_id=original.id,
+                target_session_id=original.from_session_id,
+                disposition=cold_disp,
             )
             return MailSendResult(
                 message=row_to_message_view(reply_row, redactor=self._realtime.redactor),
@@ -394,7 +329,7 @@ class MailboxService:
             consumed_rows = await self._msg_repo.mark_consumed([r.id for r in rows])
             by_id = {r.id: r for r in consumed_rows}
             for consumed_row in consumed_rows:
-                self._publish_message_event(consumed_row, created=False)
+                publish_message_event(self._realtime, consumed_row, created=False)
             rows = [by_id.get(r.id, r) for r in rows]
         return [row_to_message_view(row, redactor=self._realtime.redactor) for row in rows]
 
@@ -427,7 +362,11 @@ class MailboxService:
             if not waiter.future.done():
                 waiter.future.cancel()
         if waiters:
-            logger.info("MailboxService 已关闭并取消 {} 个热路径挂起等待", len(waiters))
+            log.info(
+                "MailboxService 已关闭并取消挂起等待",
+                event_name="mailbox_closed",
+                cancelled_waiters=len(waiters),
+            )
 
     def _register_waiter(
         self,
@@ -436,11 +375,12 @@ class MailboxService:
         swarm_id: str,
         caller_session_id: str,
         caller_run_id: str | None,
-    ) -> _PeerWaiter:
+    ) -> PeerWaiter:
+        """在容量上限内注册热路径等待器。"""
         if len(self._pending_waiters) >= self._max_pending_waiters:
             raise RuntimeError(f"MailboxService hot waiter capacity reached (max={self._max_pending_waiters}).")
         loop = asyncio.get_running_loop()
-        waiter = _PeerWaiter(
+        waiter = PeerWaiter(
             question_msg_id=question_msg_id,
             swarm_id=swarm_id,
             caller_session_id=caller_session_id,
@@ -455,123 +395,34 @@ class MailboxService:
         self,
         *,
         question_row: BotMessageRow,
-        waiter: _PeerWaiter,
+        waiter: PeerWaiter,
         timeout_seconds: float | None,
     ) -> MailAskResult:
+        """释放 LLM 并发槽并挂起等待热路径回复，超时或取消时安全降级为冷路径。"""
         effective_timeout = self._hot_wait_default_timeout if timeout_seconds is None else timeout_seconds
-        slot_released = False
-        run_id = waiter.caller_run_id
-        wait_started = time.monotonic()
-        should_release_slot = not waiter.future.done() and run_id is not None and self._scheduler.is_run_active(run_id)
-        if should_release_slot and run_id is not None:
-            self._scheduler.record_mailbox_event(
-                run_id,
-                "waiting",
-                mailbox_id=question_row.id,
-                sender=question_row.to_bot_id,
-                attributes={"ello.swarm_id": question_row.swarm_id},
-            )
-            await self._scheduler.release_llm_slot(
-                run_id,
-                status="waiting_for_peer",
-                event_id=question_row.id,
-                sender=question_row.to_bot_id,
-            )
-            slot_released = True
-
-        resumed_sender: str | None = None
-        resumed_count = 0
-        try:
-            reply_row = await asyncio.wait_for(waiter.future, timeout=effective_timeout)
-            resumed_sender = reply_row.from_bot_id
-            resumed_count = 1
-        except TimeoutError:
-            logger.info(
-                "Bot Mailbox 热路径等待超时，降级冷路径持久化等待 question_msg_id={} caller_run_id={} timeout={}s",
-                question_row.id,
-                run_id,
-                effective_timeout,
-            )
-            return MailAskResult(
-                message=row_to_message_view(question_row, redactor=self._realtime.redactor),
-                status="timeout",
-                reply=None,
-                wake_mode="cold_fallback",
-            )
-        except asyncio.CancelledError:
-            logger.info(
-                "Bot Mailbox 热路径等待被取消 question_msg_id={} caller_run_id={}",
-                question_row.id,
-                run_id,
-            )
-            return MailAskResult(
-                message=row_to_message_view(question_row, redactor=self._realtime.redactor),
-                status="cancelled",
-                reply=None,
-                wake_mode="cold_fallback",
-            )
-        finally:
-            if slot_released and run_id is not None and self._scheduler.is_run_active(run_id):
-                self._scheduler.record_mailbox_event(
-                    run_id,
-                    "resumed",
-                    mailbox_id=question_row.id,
-                    sender=resumed_sender,
-                    message_count=resumed_count,
-                    wait_ms=(time.monotonic() - wait_started) * 1000.0,
-                    attributes={"ello.swarm_id": question_row.swarm_id},
-                )
-                with contextlib.suppress(asyncio.CancelledError):
-                    await asyncio.shield(
-                        self._scheduler.reacquire_llm_slot(
-                            run_id,
-                            event_id=question_row.id,
-                            message_count=resumed_count,
-                        )
-                    )
-
-        consumed_list = await self._msg_repo.mark_consumed([reply_row.id])
-        final_reply = consumed_list[0] if consumed_list else reply_row
-        self._publish_message_event(final_reply, created=False)
-        return MailAskResult(
-            message=row_to_message_view(question_row, redactor=self._realtime.redactor),
-            status="replied",
-            reply=row_to_message_view(final_reply, redactor=self._realtime.redactor),
-            wake_mode="hot",
+        return await await_hot_peer_reply(
+            scheduler=self._scheduler,
+            realtime=self._realtime,
+            msg_repo=self._msg_repo,
+            question_row=question_row,
+            waiter=waiter,
+            effective_timeout=effective_timeout,
         )
 
     async def _deliver_via_scheduler(
         self,
         row: BotMessageRow,
     ) -> tuple[str | None, str | None, str | None, BotMessageRow]:
-        target_session_id = row.to_session_id
-        if target_session_id is None:
-            return None, None, None, row
-
-        from_bot = await self._bot_repo.get(row.from_bot_id)
-        from_handle = from_bot.handle if from_bot is not None else row.from_bot_id
-        input_item = _format_mailbox_input(row, from_handle=from_handle)
-
-        try:
-            submission = await self._scheduler.submit_message(
-                target_session_id,
-                input_item,
-                delivery_mode="auto",
-                trigger_kind="mailbox_wake",
-                traceparent=row.traceparent,
-                tracestate=row.tracestate,
-                swarm_id=row.swarm_id,
-                dispatch_id=row.dispatch_id,
-            )
-        except ServerDrainingError:
-            logger.warning("服务排水中，邮箱消息暂留 SQLite pending 等待下次恢复 msg_id={}", row.id)
-            return None, None, "deferred_draining", row
-
-        delivered_rows = await self._msg_repo.mark_delivered([row.id])
-        updated_row = delivered_rows[0] if delivered_rows else row
-        return target_session_id, submission.run_id, submission.disposition, updated_row
+        """将持久化消息投递到目标会话调度队列并标记为 `delivered`。"""
+        return await deliver_mailbox_via_scheduler(
+            row,
+            peers=self._peers,
+            scheduler=self._scheduler,
+            msg_repo=self._msg_repo,
+        )
 
     async def _resolve_caller_swarm_id(self, caller_session_id: str, *, explicit_swarm_id: str | None) -> str:
+        """校验调用者会话归属并解析有效 `swarm_id`。"""
         bound = await self._task_repo.find_swarm_id_for_session(caller_session_id)
         if explicit_swarm_id is not None:
             if bound is not None and bound != explicit_swarm_id:
@@ -594,47 +445,13 @@ class MailboxService:
         from_session_id: str,
         expected_swarm_id: str | None,
     ) -> None:
-        if expected_swarm_id is not None and original.swarm_id != expected_swarm_id:
-            raise SwarmScopeError(
-                f"Message '{original.id}' belongs to swarm '{original.swarm_id}', not '{expected_swarm_id}'.",
-                details={"message_id": original.id, "message_swarm_id": original.swarm_id},
-            )
-        if original.to_bot_id != from_bot_id:
-            raise SwarmScopeError(
-                f"Bot '{from_bot_id}' is not the recipient of message '{original.id}'.",
-                details={"message_id": original.id, "from_bot_id": from_bot_id, "to_bot_id": original.to_bot_id},
-            )
-        if original.to_session_id is not None and original.to_session_id != from_session_id:
-            raise SwarmScopeError(
-                f"Session '{from_session_id}' is not the recipient session of message '{original.id}'.",
-                details={
-                    "message_id": original.id,
-                    "from_session_id": from_session_id,
-                    "to_session_id": original.to_session_id,
-                },
-            )
-
-    def _publish_message_event(self, row: BotMessageRow, *, created: bool) -> None:
-        if self._realtime.is_closed:
-            return
-        payload = BotMessageEventPayload(
-            message_id=row.id,
-            swarm_id=row.swarm_id,
-            from_bot_id=row.from_bot_id,
-            from_session_id=row.from_session_id,
-            to_bot_id=row.to_bot_id,
-            to_session_id=row.to_session_id,
-            thread_id=row.thread_id,
-            reply_to_msg_id=row.reply_to_msg_id,
-            kind=row.kind,
-            status=row.status,
-            dispatch_id=row.dispatch_id,
-            payload=parse_json_object(row.payload_json),
+        """校验回复发送者是原消息合法的收件 Bot 与目标会话。"""
+        verify_reply_scope(
+            original,
+            from_bot_id=from_bot_id,
+            from_session_id=from_session_id,
+            expected_swarm_id=expected_swarm_id,
         )
-        if created:
-            self._realtime.publish_bot_message_created(payload)
-        else:
-            self._realtime.publish_bot_message_consumed(payload)
 
 
 __all__ = [

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ello.services.permissions_v2 import (
+from ello.services.permissions import (
     PermissionAction,
     PermissionEngine,
     PermissionPolicy,

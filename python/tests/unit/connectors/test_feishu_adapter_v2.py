@@ -11,7 +11,10 @@ from typing import Any, cast
 
 import httpx
 
-from ello.connectors.v2 import (
+from ello.core.database import Database
+from ello.realtime.hub import RealtimeHub
+from ello.realtime.redaction import SecretRedactor
+from ello.services.connectors import (
     AdapterRegistry,
     ConnectorConfig,
     ConnectorContext,
@@ -21,16 +24,13 @@ from ello.connectors.v2 import (
     OutboundPayload,
     PluggableSecretStore,
 )
-from ello.connectors.v2.adapters.feishu import (
+from ello.services.connectors.adapters.feishu import (
     FEISHU_KIND,
     FeishuAdapter,
     FeishuApiClient,
     parse_feishu_inbound_frame,
     register_feishu_adapter,
 )
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import SecretRedactor
 
 
 def _make_mock_transport(
@@ -260,7 +260,7 @@ class _TestClock:
 
 async def test_feishu_slow_handshake_and_reconnect_recovery_syncs_db_and_sse(tmp_path: Path) -> None:
     """回归测试：慢建连期间保持 `connecting` 不提前误报，断线异常后重连恢复同步写回 DB 与 Global SSE。"""
-    db = V2Database(tmp_path, _TestClock())
+    db = Database(tmp_path, _TestClock())
     hub = RealtimeHub()
     calls: list[dict[str, Any]] = []
     transport = _make_mock_transport(calls)

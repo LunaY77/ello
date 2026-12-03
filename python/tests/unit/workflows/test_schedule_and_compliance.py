@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ello.workflows import (
+from ello.services.workflows import (
     CLI_MIN_CADENCE_SECONDS,
     WorkflowComplianceError,
     WorkflowScheduleError,
