@@ -57,7 +57,9 @@ from ello.observability import install_loguru_trace_patcher
 from ello.realtime import RealtimeHub, RealtimeHubConfig
 from ello.realtime.global_bus import DeltaOp
 from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
+from ello.realtime.ws import TokenVerifier, verify_ws_token
 from ello.repositories.v2 import (
+    ChangeEventRepository,
     IdempotencyKeyRepository,
     RunV2Repository,
     WorktreeRepository,
@@ -104,6 +106,44 @@ from .bridges import (
     SessionManagerConnectorGateway,
 )
 from .paths import Paths
+
+_DB_TRACKED_GLOBAL_ENTITIES: frozenset[str] = frozenset(
+    {
+        "bot",
+        "bot_message",
+        "browser",
+        "code_comment",
+        "connector",
+        "design",
+        "inbox",
+        "memory_tidy",
+        "outbox",
+        "project",
+        "run",
+        "run_queue",
+        "session",
+        "settings",
+        "swarm_dispatch",
+        "swarm_task",
+        "workflow",
+        "workflow_run",
+        "worktree",
+    }
+)
+
+
+def _make_ws_token_verifier(expected_token: str | bytes, stream_tickets: StreamTicketStore) -> TokenVerifier:
+    """构造常时 Bearer Token 与一次性短票据双通道 WebSocket 鉴权校验器。"""
+    token_bytes = expected_token.encode("utf-8") if isinstance(expected_token, str) else expected_token
+
+    def _verify(presented: str | None) -> bool:
+        if not presented:
+            return False
+        if token_bytes and verify_ws_token(presented, token_bytes):
+            return True
+        return stream_tickets.consume(presented)
+
+    return _verify
 
 
 def _to_delta_op(action: str) -> DeltaOp:
@@ -165,12 +205,16 @@ class ControlPlaneV2:
         )
 
         # 实时三通道总线与票据存储
+        self.stream_tickets = StreamTicketStore()
+        ws_verifier = _make_ws_token_verifier(api_token, self.stream_tickets) if api_token else None
         self.realtime_hub = RealtimeHub(
             config=realtime_config,
             redactor=self.redactor,
             ws_token=api_token,
+            ws_token_verifier=ws_verifier,
         )
-        self.stream_tickets = StreamTicketStore()
+        # 持久化实体统一由 `change_events` 桥接器权威发布，杜绝与业务层双发和序号漂移
+        self.realtime_hub.global_bus.set_authoritative_only_entities(_DB_TRACKED_GLOBAL_ENTITIES)
 
         # Langfuse v4 + OTel 可观测链路与评分客户端
         self.tracing: Tracing | None = build_tracing(
@@ -530,8 +574,8 @@ class ControlPlaneV2:
         if self.tracing is not None:
             await self.tracing.aclose()
 
-    async def _forward_db_changes_to_realtime(self) -> None:
-        with self.db.event_bus.subscribe() as queue:
+    async def _forward_db_changes_to_realtime(self, queue: asyncio.Queue[V2ChangeEvent]) -> None:
+        try:
             while True:
                 event: V2ChangeEvent = await queue.get()
                 if self.realtime_hub.is_closed:
@@ -541,6 +585,7 @@ class ControlPlaneV2:
                     dict(cast(Mapping[str, JsonValue], event.patch)) if event.patch is not None else {}
                 )
                 payload_map.setdefault("db_seq", event.seq)
+                target_seq = event.seq if event.seq > self.realtime_hub.global_bus.latest_seq else None
                 try:
                     self.realtime_hub.publish_global(
                         event.entity,
@@ -549,12 +594,16 @@ class ControlPlaneV2:
                         revision=event.revision,
                         payload=payload_map,
                         scope=scope_map or None,
+                        seq=target_seq,
                         at=event.created_at,
+                        authoritative=True,
                     )
                 except RuntimeError:
                     if self.realtime_hub.is_closed:
                         break
                     raise
+        finally:
+            self.db.event_bus.close_subscription(queue)
 
     @property
     def internal_bridge_url(self) -> str | None:
@@ -584,16 +633,20 @@ class ControlPlaneV2:
                 return self.recovery_report
 
             await self.db.init()
+            self.recovery_report = await self.scheduler.recover_on_startup()
+
+            # 以持久化 change_events 最新序号对齐 GlobalEventBus 基线，再同步预订阅变更队列
+            latest_db_seq = await ChangeEventRepository(self.db).latest_seq()
+            self.realtime_hub.global_bus.seed_seq(latest_db_seq)
 
             if start_internal_bridge and self._internal_bridge_url is None:
                 self._internal_bridge_url = await self.internal_bridge.start()
 
+            db_queue = self.db.event_bus.open_subscription()
             self.lifespan.registry.spawn_background(
                 "db-change-bridge",
-                self._forward_db_changes_to_realtime(),
+                self._forward_db_changes_to_realtime(db_queue),
             )
-
-            self.recovery_report = await self.scheduler.recover_on_startup()
 
             if start_workflows:
                 self.workflow_engine.start()
@@ -675,6 +728,7 @@ def bind_control_plane_state(app_state: object, cp: ControlPlaneV2, *, token: st
     setter(app_state, "realtime_hub", cp.realtime_hub)
     setter(app_state, "ws_manager", cp.realtime_hub.ws)
     setter(app_state, "stream_tickets", cp.stream_tickets)
+    setter(app_state, "ws_token_verifier", _make_ws_token_verifier(token, cp.stream_tickets))
     setter(app_state, "bot_registry", cp.bot_registry)
     setter(app_state, "memory_coordinator", cp.memory_coordinator)
     setter(app_state, "session_manager", cp.session_manager)

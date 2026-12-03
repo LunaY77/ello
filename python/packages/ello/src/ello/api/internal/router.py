@@ -421,15 +421,24 @@ async def _handle_ask(
         body.wait,
     )
     if not body.wait:
+        discard_fn = getattr(deps.ask_port, "discard_waiter", None)
+        if callable(discard_fn):
+            discard_fn(created.inbox_item_id)
         return InternalAskResponse(inbox_item_id=created.inbox_item_id, status="pending")
 
-    response = await _wait_for_ask_with_slot_release(
-        ask_port=deps.ask_port,
-        slot_releaser=deps.slot_releaser,
-        scope=scope,
-        inbox_item_id=created.inbox_item_id,
-        timeout_seconds=body.timeout_seconds,
-    )
+    try:
+        response = await _wait_for_ask_with_slot_release(
+            ask_port=deps.ask_port,
+            slot_releaser=deps.slot_releaser,
+            scope=scope,
+            inbox_item_id=created.inbox_item_id,
+            timeout_seconds=body.timeout_seconds,
+        )
+    except BaseException:
+        discard_fn = getattr(deps.ask_port, "discard_waiter", None)
+        if callable(discard_fn):
+            discard_fn(created.inbox_item_id)
+        raise
     safe_choice = deps.redactor.redact_text(response.choice) if response.choice is not None else None
     safe_note = deps.redactor.redact_text(response.note) if response.note is not None else None
     return response.model_copy(update={"choice": safe_choice, "note": safe_note})

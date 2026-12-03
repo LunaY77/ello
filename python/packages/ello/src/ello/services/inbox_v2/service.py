@@ -158,6 +158,12 @@ class InboxService:
         self._durable_resume = durable_resume
         self._trace_observer = trace_observer
         self._waiters: dict[str, _PendingWaiter] = {}
+        self._closed = False
+
+    @property
+    def is_closed(self) -> bool:
+        """收件箱服务是否已进入停机关闭状态。"""
+        return self._closed
 
     @property
     def db(self) -> V2Database:
@@ -239,6 +245,7 @@ class InboxService:
         expires_at: str | None = None,
         item_id: str | None = None,
         harness: HarnessId = "native",
+        register_waiter: bool = False,
     ) -> InboxItemView:
         """创建持久化收件箱条目、计算确定性 `args_hash` 并广播 `inbox.item_created` 事件。"""
         normalized_payload = validate_inbox_payload(kind, payload)
@@ -257,9 +264,98 @@ class InboxService:
             expires_at=expires_at,
         )
         view = _row_to_view(row)
+        if register_waiter and not self._closed:
+            self._register_waiter_for_view(view)
         self._broadcast_created(view, harness=harness)
         logger.info("创建统一收件箱条目 id={} kind={} bot_id={} session_id={}", view.id, view.kind, bot_id, session_id)
         return view
+
+    def _register_waiter_for_view(self, view: InboxItemView) -> asyncio.Future[InboxResolutionResult]:
+        existing = self._waiters.get(view.id)
+        if existing is not None and not existing.future.done():
+            return existing.future
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[InboxResolutionResult] = loop.create_future()
+        self._waiters[view.id] = _PendingWaiter(
+            item_id=view.id,
+            future=future,
+            bot_id=view.bot_id,
+            session_id=view.session_id,
+            run_id=view.run_id,
+            expires_at=view.expires_at,
+        )
+        return future
+
+    def discard_waiter(self, item_id: str) -> None:
+        """移除尚未被消费的内存热路径等待器（用于非阻塞创建或放弃等待时防止泄漏）。"""
+        self._waiters.pop(item_id, None)
+
+    async def await_item_resolution(
+        self,
+        item_id: str,
+        *,
+        timeout: float | None = None,
+    ) -> InboxResolutionResult | None:
+        """等待指定条目的热路径决议；若条目已决议直接返回，超时抛出 `TimeoutError`，停机或不存在返回 `None`。"""
+        future = await self._acquire_waiter_future(item_id)
+        if isinstance(future, InboxResolutionResult):
+            return future
+        if future is None:
+            return None
+
+        try:
+            return await asyncio.wait_for(future, timeout=timeout) if timeout is not None else await future
+        except TimeoutError:
+            self._waiters.pop(item_id, None)
+            raise
+        except asyncio.CancelledError:
+            self._waiters.pop(item_id, None)
+            current = asyncio.current_task()
+            if self._closed or (future.cancelled() and (current is None or current.cancelling() == 0)):
+                return None
+            raise
+
+    async def _acquire_waiter_future(
+        self,
+        item_id: str,
+    ) -> asyncio.Future[InboxResolutionResult] | InboxResolutionResult | None:
+        waiter = self._waiters.get(item_id)
+        if waiter is not None:
+            if waiter.future.done():
+                self._waiters.pop(item_id, None)
+                if waiter.future.cancelled():
+                    return None
+                return waiter.future.result()
+            return waiter.future
+
+        view = await self.get_item(item_id)
+        if view is None:
+            return None
+        if view.state != "pending":
+            return InboxResolutionResult(
+                item=view,
+                outcome=view.outcome or "dismissed",
+                resolution=view.resolution or {},
+                resumed_via="inline",
+            )
+        if self._closed:
+            return None
+
+        future = self._register_waiter_for_view(view)
+        # Double-check：防止注册等待器前后的并发决议丢失唤醒
+        rechecked = await self.get_item(item_id)
+        if rechecked is None:
+            self._waiters.pop(item_id, None)
+            return None
+        if rechecked.state != "pending":
+            self._waiters.pop(item_id, None)
+            return InboxResolutionResult(
+                item=rechecked,
+                outcome=rechecked.outcome or "dismissed",
+                resolution=rechecked.resolution or {},
+                resumed_via="inline",
+            )
+        return future
 
     async def create_tos_violation_alert(
         self,
@@ -548,6 +644,7 @@ class InboxService:
 
     def close(self) -> None:
         """服务停机时取消并清理所有尚未唤醒的内存等待器，确保零游离 Future。"""
+        self._closed = True
         pending = list(self._waiters.values())
         self._waiters.clear()
         for waiter in pending:

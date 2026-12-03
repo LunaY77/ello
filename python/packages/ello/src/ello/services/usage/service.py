@@ -164,10 +164,13 @@ def _heatmap_level(value: int, max_value: int) -> HeatmapLevel:
 
 def _compute_streak(days_ordered: Sequence[UsageHeatmapDay]) -> int:
     streak = 0
-    for item in reversed(days_ordered):
+    for idx, item in enumerate(reversed(days_ordered)):
         if item.run_count > 0:
             streak += 1
-        elif streak > 0:
+        elif idx == 0:
+            # 仅宽容今天尚未产生 Run，从昨天起遇到零活跃天立即终止连击
+            continue
+        else:
             break
     return streak
 

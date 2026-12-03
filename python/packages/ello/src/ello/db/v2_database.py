@@ -74,15 +74,24 @@ class V2EventBus:
         """挂起等待下一次任意提交事件。"""
         await self._changed.wait()
 
+    def open_subscription(self) -> asyncio.Queue[V2ChangeEvent]:
+        """同步创建并注册增量变更队列（适用于后台任务启动前的零窗口预订阅）。"""
+        queue: asyncio.Queue[V2ChangeEvent] = asyncio.Queue(maxsize=_MAX_SUBSCRIBER_QUEUE)
+        self._subscribers.add(queue)
+        return queue
+
+    def close_subscription(self, queue: asyncio.Queue[V2ChangeEvent]) -> None:
+        """注销由 `open_subscription()` 创建的变更队列。"""
+        self._subscribers.discard(queue)
+
     @contextmanager
     def subscribe(self) -> Generator[asyncio.Queue[V2ChangeEvent]]:
         """订阅已提交的增量变更流，退出上下文自动注销。"""
-        queue: asyncio.Queue[V2ChangeEvent] = asyncio.Queue(maxsize=_MAX_SUBSCRIBER_QUEUE)
-        self._subscribers.add(queue)
+        queue = self.open_subscription()
         try:
             yield queue
         finally:
-            self._subscribers.discard(queue)
+            self.close_subscription(queue)
 
     def publish(self, events: Sequence[V2ChangeEvent]) -> None:
         """在写事务提交后向全部订阅者广播增量事件。"""

@@ -169,6 +169,7 @@ class RealtimeHub:
         scope: Mapping[str, str] | None = None,
         seq: int | None = None,
         at: str | None = None,
+        authoritative: bool = False,
     ) -> GlobalDeltaEvent:
         """发布通道一全局增量事件。"""
         return self._global_bus.publish(
@@ -181,6 +182,7 @@ class RealtimeHub:
             scope=scope,
             seq=seq,
             at=at,
+            authoritative=authoritative,
         )
 
     def publish_browser_tab_updated(
@@ -191,6 +193,7 @@ class RealtimeHub:
         revision: int | None = None,
         scope: Mapping[str, str] | None = None,
         seq: int | None = None,
+        authoritative: bool = False,
     ) -> GlobalDeltaEvent:
         """发布全局 `browser.tab_updated` 事件（强制 `browser_tab_id`）。"""
         return self._global_bus.publish_browser_tab_updated(
@@ -199,6 +202,7 @@ class RealtimeHub:
             revision=revision,
             scope=scope,
             seq=seq,
+            authoritative=authoritative,
         )
 
     def publish_design_annotations_changed(

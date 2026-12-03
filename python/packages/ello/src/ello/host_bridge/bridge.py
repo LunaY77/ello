@@ -169,7 +169,7 @@ class HostBridge:
                         JSONRPC_INVALID_PARAMS,
                         f"Invalid browser.tab_updated payload: {exc.errors(include_url=False)}",
                     ) from exc
-                self._hub.publish_browser_tab_updated(tab_payload)
+                self._hub.publish_browser_tab_updated(tab_payload, authoritative=True)
         if self._on_host_event is not None:
             res = self._on_host_event(event_name, raw)
             if inspect.isawaitable(res):

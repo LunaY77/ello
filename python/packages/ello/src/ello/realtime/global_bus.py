@@ -344,7 +344,19 @@ class GlobalEventBus:
         self._latest_seq = 0
         self._ring: deque[GlobalDeltaEvent] = deque(maxlen=max_replay)
         self._subscribers: dict[str, BoundedSubscriber[GlobalDeltaEvent]] = {}
+        self._authoritative_only_entities: frozenset[str] = frozenset()
         self._closed = False
+
+    def seed_seq(self, seq: int) -> None:
+        """以持久化 `change_events` 的最新序号初始化/推进基线序号，避免重启后游标超前误报。"""
+        if seq < 0:
+            raise ValueError("seed seq must be >= 0")
+        if seq > self._latest_seq:
+            self._latest_seq = seq
+
+    def set_authoritative_only_entities(self, entities: frozenset[str]) -> None:
+        """声明由持久化 `change_events` 桥接器权威发布的实体集合，抑制业务层重复广播与序号漂移。"""
+        self._authoritative_only_entities = frozenset(entities)
 
     @property
     def latest_seq(self) -> int:
@@ -402,10 +414,24 @@ class GlobalEventBus:
         scope: Mapping[str, str] | None = None,
         seq: int | None = None,
         at: str | None = None,
+        authoritative: bool = False,
     ) -> GlobalDeltaEvent:
         """发布全局增量事件并向所有活跃订阅者广播；校验失败不污染单调序号，慢消费者被确定性驱逐。"""
         if self._closed:
             raise RuntimeError("GlobalEventBus is closed")
+
+        if not authoritative and entity in self._authoritative_only_entities:
+            return GlobalDeltaEvent(
+                seq=max(1, self._latest_seq),
+                event=event,
+                entity=entity,
+                entity_id=entity_id,
+                op=op,
+                revision=revision,
+                payload=dict(payload) if payload is not None else {},
+                scope=dict(scope) if scope is not None else {},
+                at=at or utc_now_iso(self._clock),
+            )
 
         candidate_seq = self._resolve_next_seq(seq)
         delta = GlobalDeltaEvent(
@@ -448,6 +474,7 @@ class GlobalEventBus:
         revision: int | None = None,
         scope: Mapping[str, str] | None = None,
         seq: int | None = None,
+        authoritative: bool = False,
     ) -> GlobalDeltaEvent:
         """发布 `browser.tab_updated` 事件（载荷统一采用 `browser_tab_id`）。"""
         derived_scope = dict(scope) if scope is not None else {}
@@ -464,6 +491,7 @@ class GlobalEventBus:
             event="browser.tab_updated",
             scope=derived_scope,
             seq=seq,
+            authoritative=authoritative,
         )
 
     def publish_design_annotations_changed(

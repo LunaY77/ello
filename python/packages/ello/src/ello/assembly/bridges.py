@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from loguru import logger
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from ello.api.internal import (
     AskCreatedItem,
@@ -20,6 +20,7 @@ from ello.api.internal import (
     RunTokenRegistry,
 )
 from ello.connectors.v2 import InboundAttachment
+from ello.core.errors import ResourceNotFoundError
 from ello.db.v2_database import V2Database
 from ello.db.v2_schema import ID_PREFIX_RUN_QUEUE, SessionPermissionMode, generate_id
 from ello.db.v2_schema import ContextBreakdown as DbContextBreakdown
@@ -98,6 +99,46 @@ class _RunContextEventSink:
         self._ctx.emit(event.event, event.payload)
 
 
+def _parse_cmd_resolution(raw: Mapping[str, JsonValue] | CmdResolution | None) -> CmdResolution | None:
+    if isinstance(raw, CmdResolution):
+        return raw
+    if not isinstance(raw, Mapping):
+        return None
+    normalized = {key: val for key, val in raw.items() if key != "outcome"}
+    try:
+        return CmdResolution.model_validate(normalized)
+    except ValidationError as exc:
+        logger.warning("Invalid CmdResolution payload in approval bridge: {}", exc)
+        return None
+
+
+def _parse_choice_resolution(raw: Mapping[str, JsonValue] | ChoiceResolution | None) -> ChoiceResolution | None:
+    if isinstance(raw, ChoiceResolution):
+        return raw
+    if not isinstance(raw, Mapping):
+        return None
+    normalized = {key: val for key, val in raw.items() if key != "outcome"}
+    try:
+        return ChoiceResolution.model_validate(normalized)
+    except ValidationError as exc:
+        logger.warning("Invalid ChoiceResolution payload in ask port: {}", exc)
+        return None
+
+
+def _resolve_choice_label(payload: Mapping[str, JsonValue], option_id: str) -> str:
+    raw_options = payload.get("options")
+    if not isinstance(raw_options, list):
+        return option_id
+    for entry in raw_options:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("id") == option_id:
+            label = entry.get("label")
+            if isinstance(label, str) and label:
+                return label
+    return option_id
+
+
 class _InboxApprovalBridge:
     """将各 Harness 的工具审批/决策请求统一桥接至 `PermissionEngine` + `InboxService` 内联挂起。"""
 
@@ -164,9 +205,9 @@ class _InboxApprovalBridge:
             summary=request.summary,
             harness=request.harness,
         )
-        raw_res = resolved.resolution
-        if isinstance(raw_res, CmdResolution):
-            return ApprovalDecision(approved=raw_res.decision == "allow", reason=resolved.outcome)
+        cmd_res = _parse_cmd_resolution(resolved.resolution)
+        if cmd_res is not None:
+            return ApprovalDecision(approved=cmd_res.decision == "allow", reason=cmd_res.note or resolved.outcome)
         return ApprovalDecision(approved=False, reason="Approval not granted.")
 
 
@@ -340,7 +381,15 @@ class HarnessRegistryRunner:
         try:
             soul_doc = await self._memory.read_soul(request.bot_id)
             soul_prompt = soul_doc.content
-        except Exception:  # noqa: BLE001  # 未初始化 SOUL.md 时退化为空提示词
+        except (ResourceNotFoundError, FileNotFoundError):
+            soul_prompt = ""
+        except Exception as exc:  # noqa: BLE001  # SOUL 读取异常降级为空提示词并告警
+            logger.warning(
+                "Failed to read SOUL.md for bot_id={} run_id={}: {}",
+                request.bot_id,
+                request.run_id,
+                exc,
+            )
             soul_prompt = ""
 
         allowed_skills: tuple[str, ...] = ()
@@ -487,8 +536,12 @@ class SchedulerSlotAdapter:
         bot_id: str,
         inbox_item_id: str,
     ) -> None:
-        if self._scheduler is not None:
+        if self._scheduler is None or not run_id:
+            return
+        try:
             await self._scheduler.release_llm_slot(run_id, status="waiting_for_user")
+        except ResourceNotFoundError:
+            logger.debug("Skipping LLM slot release for non-active run_id={} inbox_item_id={}", run_id, inbox_item_id)
 
     async def reacquire_slot(
         self,
@@ -498,8 +551,16 @@ class SchedulerSlotAdapter:
         bot_id: str,
         inbox_item_id: str,
     ) -> None:
-        if self._scheduler is not None:
+        if self._scheduler is None or not run_id:
+            return
+        try:
             await self._scheduler.reacquire_llm_slot(run_id)
+        except ResourceNotFoundError:
+            logger.debug(
+                "Skipping LLM slot reacquire for non-active run_id={} inbox_item_id={}",
+                run_id,
+                inbox_item_id,
+            )
 
     async def release_llm_slot(
         self,
@@ -663,11 +724,14 @@ class MemoryCoordinatorInternalPort:
 
 
 class InboxServiceAskPort:
-    """将 `/internal/v1/ask` 桥接至 `InboxService` 的 `choice` 类型收件箱项与内联等待。"""
+    """将 `/internal/v1/ask` 桥接至 `InboxService` 的 `choice` 类型收件箱项与内联热路径等待。"""
 
     def __init__(self, inbox_service: InboxService) -> None:
         self._inbox = inbox_service
-        self._pending_futures: dict[str, asyncio.Future[AskResolution]] = {}
+
+    def discard_waiter(self, inbox_item_id: str) -> None:
+        """移除指定条目的预注册热路径等待器（供非阻塞 `wait=False` 或异常回滚路径调用）。"""
+        self._inbox.discard_waiter(inbox_item_id)
 
     async def create_choice_item(
         self,
@@ -695,6 +759,7 @@ class InboxServiceAskPort:
             options=choice_options,
             allow_note=True,
         )
+        # 在广播 SSE 前同步注册热路径等待器，消除创建与决议之间的竞态与误触发 durable_resume
         item = await self._inbox.create_item(
             kind="choice",
             bot_id=bot_id,
@@ -703,6 +768,7 @@ class InboxServiceAskPort:
             session_id=session_id,
             run_id=run_id,
             summary=note or question[:200],
+            register_waiter=True,
         )
         return AskCreatedItem(
             inbox_item_id=item.id,
@@ -719,28 +785,30 @@ class InboxServiceAskPort:
         *,
         timeout_seconds: float | None = None,
     ) -> AskResolution:
-        deadline = (asyncio.get_running_loop().time() + timeout_seconds) if timeout_seconds is not None else None
-        while True:
-            item = await self._inbox.get_item(inbox_item_id)
-            if item is None:
-                return AskResolution(inbox_item_id=inbox_item_id, status="cancelled", approved=False)
-            if item.state != "pending":
-                status_val: AskResolutionStatus = "resolved" if item.state == "resolved" else "cancelled"
-                choice_val: str | None = None
-                note_val: str | None = None
-                if isinstance(item.resolution, ChoiceResolution):
-                    choice_val = item.resolution.selected_option_ids[0] if item.resolution.selected_option_ids else None
-                    note_val = item.resolution.note
-                return AskResolution(
-                    inbox_item_id=inbox_item_id,
-                    status=status_val,
-                    approved=item.state == "resolved",
-                    choice=choice_val,
-                    note=note_val,
-                )
-            if deadline is not None and asyncio.get_running_loop().time() >= deadline:
-                return AskResolution(inbox_item_id=inbox_item_id, status="timeout", approved=False)
-            await asyncio.sleep(0.05)
+        try:
+            resolved = await self._inbox.await_item_resolution(inbox_item_id, timeout=timeout_seconds)
+        except TimeoutError:
+            return AskResolution(inbox_item_id=inbox_item_id, status="timeout", approved=False)
+
+        if resolved is None:
+            return AskResolution(inbox_item_id=inbox_item_id, status="cancelled", approved=False)
+
+        item = resolved.item
+        status_val: AskResolutionStatus = "resolved" if item.state == "resolved" else "cancelled"
+        choice_res = _parse_choice_resolution(resolved.resolution or item.resolution)
+        choice_val: str | None = None
+        note_val: str | None = None
+        if choice_res is not None:
+            if choice_res.selected_option_ids:
+                choice_val = _resolve_choice_label(item.payload, choice_res.selected_option_ids[0])
+            note_val = choice_res.note
+        return AskResolution(
+            inbox_item_id=inbox_item_id,
+            status=status_val,
+            approved=item.state == "resolved",
+            choice=choice_val,
+            note=note_val,
+        )
 
 
 class SessionManagerConnectorGateway:
