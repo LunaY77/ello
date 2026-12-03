@@ -405,3 +405,135 @@ test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion with single S
   expect(promotePostCount).toBe(1);
   expect(consoleErrors).toEqual([]);
 });
+
+test('32-model ModelPickerPopover scrolls internally and dynamically aligns & clamps thinking-effort flyout across top, middle, and bottom rows', async ({
+  page,
+}) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  shell = await startFakeShell();
+
+  // Intercept /v1/harnesses to provide 32 Claude Code models matching real-world long catalog
+  await page.route('**/v1/harnesses*', async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as {
+      items?: Array<{
+        harness_id: string;
+        models: Array<Record<string, unknown>>;
+      }>;
+    };
+    const claudeHarness = json.items?.find(
+      (item) => item.harness_id === 'claude',
+    );
+    if (claudeHarness) {
+      const generatedModels = Array.from({ length: 32 }, (_, idx) => ({
+        model_id: `claude-long-model-${String(idx + 1).padStart(2, '0')} (pool-${idx % 4})`,
+        display_name: `claude-long-model-${String(idx + 1).padStart(2, '0')} (pool-${idx % 4})`,
+        effort_levels: ['low', 'medium', 'high'],
+        fast: true,
+        ultracode: false,
+        available: true,
+        context_window: 1_000_000,
+        supports_vision: true,
+        provider_commands: [],
+      }));
+      claudeHarness.models = generatedModels;
+    }
+    await route.fulfill({ response, json });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await connectAndOpenSession(page);
+
+  await page.getByTestId('model-picker-trigger').click();
+  const menu = page.getByTestId('model-picker-menu');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitemradio')).toHaveCount(32);
+
+  // 1. Menu height is bounded and internally scrollable
+  const scrollMetrics = await menu.evaluate((el) => ({
+    clientHeight: el.clientHeight,
+    scrollHeight: el.scrollHeight,
+    overflowY: window.getComputedStyle(el).overflowY,
+  }));
+  expect(scrollMetrics.overflowY).toBe('auto');
+  expect(scrollMetrics.clientHeight).toBeLessThanOrEqual(400);
+  expect(scrollMetrics.scrollHeight).toBeGreaterThan(
+    scrollMetrics.clientHeight + 400,
+  );
+
+  const menuBox = await menu.boundingBox();
+  expect(menuBox).not.toBeNull();
+
+  // 2. Hover top row (#2): flyout aligns near top row rather than pinned at menu bottom
+  const topRow = menu.getByRole('menuitemradio', {
+    name: /claude-long-model-02/,
+  });
+  await topRow.hover();
+  const flyout = page.getByTestId('thinking-effort-flyout');
+  await expect(flyout).toBeVisible();
+
+  const topRowBox = await topRow.boundingBox();
+  const topFlyoutBox = await flyout.boundingBox();
+  expect(topRowBox).not.toBeNull();
+  expect(topFlyoutBox).not.toBeNull();
+  expect(Math.abs((topFlyoutBox?.y ?? 0) - (topRowBox?.y ?? 0))).toBeLessThan(
+    24,
+  );
+  expect(topFlyoutBox?.y ?? 0).toBeGreaterThanOrEqual(8);
+  expect(
+    (topFlyoutBox?.y ?? 0) + (topFlyoutBox?.height ?? 0),
+  ).toBeLessThanOrEqual(820);
+
+  // 3. Hover middle visible row (#5): flyout shifts down to follow the row
+  const midRow = menu.getByRole('menuitemradio', {
+    name: /claude-long-model-05/,
+  });
+  await midRow.hover();
+  const midRowBox = await midRow.boundingBox();
+  const midFlyoutBox = await flyout.boundingBox();
+  expect(midRowBox).not.toBeNull();
+  expect(midFlyoutBox).not.toBeNull();
+  expect(midFlyoutBox?.y ?? 0).toBeGreaterThan((topFlyoutBox?.y ?? 0) + 40);
+  expect(Math.abs((midFlyoutBox?.y ?? 0) - (midRowBox?.y ?? 0))).toBeLessThan(
+    24,
+  );
+
+  // 4. Scroll to bottom of list and hover last row (#32): flyout clamps cleanly inside viewport & menu bottom
+  const bottomRow = menu.getByRole('menuitemradio', {
+    name: /claude-long-model-32/,
+  });
+  await bottomRow.scrollIntoViewIfNeeded();
+  await bottomRow.hover();
+  const bottomRowBox = await bottomRow.boundingBox();
+  const bottomFlyoutBox = await flyout.boundingBox();
+  expect(bottomRowBox).not.toBeNull();
+  expect(bottomFlyoutBox).not.toBeNull();
+  // Bottom row is vertically covered by the clamped flyout (easy horizontal entry)
+  expect(bottomFlyoutBox?.y ?? 0).toBeLessThanOrEqual(
+    (bottomRowBox?.y ?? 0) + 2,
+  );
+  expect(
+    (bottomFlyoutBox?.y ?? 0) + (bottomFlyoutBox?.height ?? 0),
+  ).toBeGreaterThanOrEqual(
+    (bottomRowBox?.y ?? 0) + (bottomRowBox?.height ?? 0) - 4,
+  );
+  expect(
+    (bottomFlyoutBox?.y ?? 0) + (bottomFlyoutBox?.height ?? 0),
+  ).toBeLessThanOrEqual(820);
+  expect(
+    (bottomFlyoutBox?.y ?? 0) + (bottomFlyoutBox?.height ?? 0),
+  ).toBeLessThanOrEqual((menuBox?.y ?? 0) + (menuBox?.height ?? 0) + 12);
+
+  // 5. Select thinking effort on scrolled bottom model -> updates trigger cleanly
+  await flyout.getByRole('menuitemradio', { name: '高', exact: true }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByTestId('model-picker-trigger')).toContainText(
+    'claude-long-model-32',
+  );
+  await expect(page.getByTestId('model-picker-trigger')).toContainText('高');
+
+  expect(consoleErrors).toEqual([]);
+});

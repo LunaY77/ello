@@ -7,6 +7,19 @@ import {
   type FakeShell,
 } from './fake-shell';
 
+async function resolvePrimaryShortcut(
+  page: Page,
+  key: string,
+): Promise<string> {
+  return page.evaluate((k) => {
+    const navObj = navigator as Navigator & {
+      userAgentData?: { platform?: string };
+    };
+    const mac = /mac/i.test(navObj.userAgentData?.platform ?? navObj.userAgent);
+    return mac ? `Meta+${k}` : `Control+${k}`;
+  }, key);
+}
+
 let shell: FakeShell | null = null;
 
 test.afterEach(async () => {
@@ -140,8 +153,12 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
   await searchInput.fill('PermissionMode');
   await expect(page.getByText(/处匹配/)).toBeVisible();
 
-  // Toggle unified right-panel Terminal tab via dock button (⌘J equivalent) -> split horizontally & run command
-  await nav.getByRole('button', { name: '终端', exact: true }).click();
+  // Verify sidebar bottom dock does not render a Terminal button; toggle unified right-panel Terminal tab via ⌘J / Ctrl+J
+  await expect(
+    nav.getByRole('button', { name: '终端', exact: true }),
+  ).toHaveCount(0);
+  const terminalShortcut = await resolvePrimaryShortcut(page, 'j');
+  await page.keyboard.press(terminalShortcut);
   const rightAside = page.getByRole('complementary', { name: '右侧栏' });
   const terminalSection = rightAside.getByRole('region', { name: '终端' });
   await expect(terminalSection).toBeVisible();
@@ -182,8 +199,8 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
   await guardDialog.getByRole('button', { name: '取消' }).click();
   await expect(guardDialog).toBeHidden();
 
-  // Click Terminal dock button again -> cleanly collapses right panel
-  await nav.getByRole('button', { name: '终端', exact: true }).click();
+  // Press ⌘J / Ctrl+J again -> cleanly collapses right panel
+  await page.keyboard.press(terminalShortcut);
   await expect(terminalSection).toBeHidden();
 
   // Open Usage FinOps dialog (⌘U equivalent) -> T3 Code layout + GitHub Activity heatmap + Tokens + Limits

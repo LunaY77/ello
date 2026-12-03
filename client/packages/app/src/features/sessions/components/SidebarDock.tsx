@@ -1,12 +1,4 @@
-import {
-  BarChart3,
-  Moon,
-  Plug,
-  Settings,
-  Sun,
-  Terminal,
-  Workflow,
-} from 'lucide-react';
+import { BarChart3, Moon, Plug, Settings, Sun, Workflow } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { useResolvedTheme } from '@/components/theme';
@@ -21,7 +13,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigateTo } from '@/lib/navigation';
 import { isDesktop } from '@/lib/platform';
-import { getPrefsState, usePrefsStore } from '@/store/prefs';
+import { usePrefsStore } from '@/store/prefs';
 import { getUiState, useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
@@ -31,14 +23,11 @@ interface SidebarDockProps {
   onNavigate?: () => void;
 }
 
-/** 左侧栏底部 Dock：工作流、连接器、用量看板（⌘U）、右侧终端（⌘J）、设置、语言切换与亮暗主题切换。 */
+/** 左侧栏底部 Dock：工作流、连接器、用量看板（⌘U）、设置、语言切换与亮暗主题切换。 */
 export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
   const { locale, setLocale, t } = useI18n();
   const resolvedTheme = useResolvedTheme();
   const setTheme = usePrefsStore((state) => state.setTheme);
-  const rightPanelOpen = usePrefsStore((state) => state.rightPanel.open);
-  const activeTab = useUiStore((state) => state.activeTab);
-  const terminalOpen = rightPanelOpen && activeTab === 'terminal';
   const usageOpen = useUiStore((state) => state.dialog === 'usage');
 
   const onWorkflows = route?.kind === 'workflows';
@@ -122,38 +111,6 @@ export function SidebarDock({ route, footer, onNavigate }: SidebarDockProps) {
             </TooltipTrigger>
             <TooltipContent>
               {t('nav.usage')} {shortcutText('app.usage')}
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t('nav.terminal')}
-                aria-pressed={terminalOpen}
-                aria-keyshortcuts={ariaShortcut('app.terminal')}
-                className={cn(
-                  'w-[22px] @[220px]:w-6',
-                  terminalOpen &&
-                    'bg-sidebar-accent text-sidebar-accent-foreground',
-                )}
-                onClick={() => {
-                  const prefs = getPrefsState();
-                  const ui = getUiState();
-                  if (prefs.rightPanel.open && ui.activeTab === 'terminal') {
-                    prefs.setRightPanelOpen(false);
-                  } else {
-                    ui.openPanelTab({ id: 'terminal', kind: 'terminal' });
-                    prefs.setRightPanelOpen(true);
-                  }
-                }}
-              >
-                <Terminal />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {t('nav.terminal')} {shortcutText('app.terminal')}
             </TooltipContent>
           </Tooltip>
 

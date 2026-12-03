@@ -10,10 +10,18 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from 'react';
+
+import {
+  computeFlyoutSide,
+  computeFlyoutTop,
+  FLYOUT_ESTIMATED_HEIGHT,
+  isRowVisibleInScrollContainer,
+} from './flyout-position';
 
 import {
   Popover,
@@ -136,13 +144,16 @@ export function ModelPickerPopover({
     return match?.id ?? null;
   });
   const [flyoutSide, setFlyoutSide] = useState<'right' | 'left'>('right');
+  const [flyoutTop, setFlyoutTop] = useState(0);
 
-  const panelRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const flyoutRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const flyoutItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const closeTimerRef = useRef<number | null>(null);
+  const focusFlyoutRafRef = useRef<number | null>(null);
 
   const models = useMemo<readonly ModelCapabilitySchema[]>(
     () => catalog[engine].models,
@@ -185,16 +196,109 @@ export function ModelPickerPopover({
     }
   }, []);
 
-  useEffect(() => clearCloseTimer, [clearCloseTimer]);
-
-  const computeFlyoutPlacement = useCallback(() => {
-    const panelEl = panelRef.current;
-    if (!panelEl) return;
-    const panelRect = panelEl.getBoundingClientRect();
-    const spaceRight = window.innerWidth - panelRect.right;
-    const spaceLeft = panelRect.left;
-    setFlyoutSide(spaceRight < 208 && spaceLeft > 208 ? 'left' : 'right');
+  const clearFocusFlyoutRaf = useCallback(() => {
+    if (focusFlyoutRafRef.current !== null) {
+      window.cancelAnimationFrame(focusFlyoutRafRef.current);
+      focusFlyoutRafRef.current = null;
+    }
   }, []);
+
+  useEffect(
+    () => () => {
+      clearCloseTimer();
+      clearFocusFlyoutRaf();
+    },
+    [clearCloseTimer, clearFocusFlyoutRaf],
+  );
+
+  const updateFlyoutPosition = useCallback(
+    (
+      targetModelId: string | null,
+      options?: { closeIfOutOfView?: boolean },
+    ) => {
+      if (!targetModelId) return;
+      const containerEl = contentRef.current;
+      if (!containerEl) return;
+
+      const targetIdx = models.findIndex((item) => item.id === targetModelId);
+      const rowEl = targetIdx >= 0 ? rowRefs.current[targetIdx] : null;
+      if (!rowEl) return;
+
+      const rowRect = rowEl.getBoundingClientRect();
+      const menuEl = menuRef.current;
+      if (options?.closeIfOutOfView && menuEl) {
+        const menuRect = menuEl.getBoundingClientRect();
+        if (
+          !isRowVisibleInScrollContainer(
+            rowRect.top,
+            rowRect.bottom,
+            menuRect.top,
+            menuRect.bottom,
+          )
+        ) {
+          setFlyoutModelId(null);
+          return;
+        }
+      }
+
+      const containerRect = containerEl.getBoundingClientRect();
+      const nextSide = computeFlyoutSide(
+        containerRect.left,
+        containerRect.right,
+        window.innerWidth,
+      );
+      setFlyoutSide((prev) => (prev === nextSide ? prev : nextSide));
+
+      const measuredFlyoutHeight =
+        flyoutRef.current?.getBoundingClientRect().height ?? 0;
+      const containerHeight = containerRect.bottom - containerRect.top;
+      if (containerHeight <= 0 && measuredFlyoutHeight <= 0) {
+        return;
+      }
+
+      const flyoutHeight =
+        measuredFlyoutHeight > 0
+          ? measuredFlyoutHeight
+          : FLYOUT_ESTIMATED_HEIGHT;
+      const nextTop = computeFlyoutTop({
+        containerTop: containerRect.top,
+        containerBottom: containerRect.bottom,
+        containerBorderTop: containerEl.clientTop,
+        rowTop: rowRect.top,
+        flyoutHeight,
+        viewportHeight: window.innerHeight,
+      });
+      setFlyoutTop((prev) => (prev === nextTop ? prev : nextTop));
+    },
+    [models],
+  );
+
+  useLayoutEffect(() => {
+    if (!open || !flyoutModelId) return;
+    updateFlyoutPosition(flyoutModelId);
+    const rafId = window.requestAnimationFrame(() => {
+      updateFlyoutPosition(flyoutModelId);
+    });
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [flyoutModelId, open, updateFlyoutPosition]);
+
+  useEffect(() => {
+    if (!open || !flyoutModelId) return;
+    const handleResize = () => {
+      updateFlyoutPosition(flyoutModelId);
+    };
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [flyoutModelId, open, updateFlyoutPosition]);
+
+  const handleMenuScroll = useCallback(() => {
+    if (!flyoutModelId) return;
+    updateFlyoutPosition(flyoutModelId, { closeIfOutOfView: true });
+  }, [flyoutModelId, updateFlyoutPosition]);
 
   const openFlyoutFor = useCallback(
     (item: ModelCapabilitySchema) => {
@@ -203,10 +307,10 @@ export function ModelPickerPopover({
         setFlyoutModelId(null);
         return;
       }
-      computeFlyoutPlacement();
+      updateFlyoutPosition(item.id);
       setFlyoutModelId(item.id);
     },
-    [clearCloseTimer, computeFlyoutPlacement],
+    [clearCloseTimer, updateFlyoutPosition],
   );
 
   const scheduleCloseFlyout = useCallback(() => {
@@ -218,6 +322,7 @@ export function ModelPickerPopover({
 
   const handleOpenChange = (nextOpen: boolean) => {
     clearCloseTimer();
+    clearFocusFlyoutRaf();
     setOpen(nextOpen);
     if (!nextOpen) {
       setFlyoutModelId(null);
@@ -279,7 +384,9 @@ export function ModelPickerPopover({
     if (models.length === 0) return;
     const normalized =
       ((index % models.length) + models.length) % models.length;
-    rowRefs.current[normalized]?.focus();
+    const targetRow = rowRefs.current[normalized];
+    targetRow?.scrollIntoView({ block: 'nearest' });
+    targetRow?.focus();
   };
 
   const handleMainMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -315,7 +422,9 @@ export function ModelPickerPopover({
       if (target && hasFlyoutOptions(target)) {
         event.preventDefault();
         openFlyoutFor(target);
-        window.requestAnimationFrame(() => {
+        clearFocusFlyoutRaf();
+        focusFlyoutRafRef.current = window.requestAnimationFrame(() => {
+          focusFlyoutRafRef.current = null;
           flyoutItemRefs.current[0]?.focus();
         });
       }
@@ -410,20 +519,20 @@ export function ModelPickerPopover({
       </PopoverTrigger>
 
       <PopoverContent
+        ref={contentRef}
         side="top"
         align="start"
         sideOffset={8}
+        collisionPadding={8}
+        onMouseLeave={scheduleCloseFlyout}
+        onMouseEnter={clearCloseTimer}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           menuRef.current?.focus();
         }}
         className="relative w-[276px] max-w-[calc(100vw-2rem)] overflow-visible rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
       >
-        <div
-          ref={panelRef}
-          onMouseLeave={scheduleCloseFlyout}
-          onMouseEnter={clearCloseTimer}
-        >
+        <div>
           <div className="px-2.5 pt-1 pb-1.5 text-xs font-medium text-muted-foreground">
             {t('composer.model')}
           </div>
@@ -435,7 +544,8 @@ export function ModelPickerPopover({
             aria-label={t('composer.model')}
             data-testid="model-picker-menu"
             onKeyDown={handleMainMenuKeyDown}
-            className="flex flex-col gap-0.5 outline-none"
+            onScroll={handleMenuScroll}
+            className="flex max-h-[min(360px,calc(100vh-140px),calc(var(--radix-popover-content-available-height,100vh)-44px))] flex-col gap-0.5 overflow-y-auto overscroll-contain outline-none"
           >
             {models.length === 0 ? (
               <p
@@ -520,15 +630,17 @@ export function ModelPickerPopover({
             )}
           </div>
 
-          {/* 右侧独立悬浮 Thinking effort 二级浮层（底部齐平主菜单防止 720px 视口下溢，带透明桥接垫片防止对角线移入误关闭） */}
+          {/* 右侧独立悬浮 Thinking effort 二级浮层（随悬浮/聚焦行动态垂直对齐，并受主菜单与视口上下边界 clamp，带透明桥接垫片防止对角线移入误关闭） */}
           {flyoutModel && (
             <div
+              ref={flyoutRef}
               data-testid="thinking-effort-flyout"
               data-flyout-side={flyoutSide}
+              data-flyout-model={flyoutModel.id}
               onMouseEnter={clearCloseTimer}
-              onMouseLeave={scheduleCloseFlyout}
+              style={{ top: `${flyoutTop}px` }}
               className={cn(
-                'absolute bottom-0 z-50',
+                'absolute z-50',
                 flyoutSide === 'right'
                   ? 'left-full pl-1.5'
                   : 'right-full pr-1.5',
