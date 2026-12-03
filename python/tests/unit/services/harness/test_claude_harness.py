@@ -18,6 +18,7 @@ from ello.services.harness import (
     ApprovalRequest,
     ClaudeHarness,
     ExecutionBoundary,
+    HarnessAuthRequiredError,
     HarnessConcurrencyGate,
     HarnessEvent,
     HarnessForkRequest,
@@ -27,6 +28,7 @@ from ello.services.harness import (
     RealtimeHubEventSink,
     RunInput,
 )
+from ello.services.harness.claude_parser import classify_claude_error_text
 from ello.services.realtime import RealtimeHub, SessionEventType
 from ello_agent import AgentSpec
 
@@ -75,6 +77,94 @@ def test_claude_permission_mapping_and_prompt_suggestions_default_off(tmp_path: 
     assert "bypassPermissions" in full_argv
     assert "--prompt-suggestions" in full_argv
     assert "--resume" in full_argv and "cl_ref_123" in full_argv
+
+
+@pytest.mark.parametrize(
+    ("boundary_mode", "os_sandbox", "permission_mode", "allow_full"),
+    [
+        ("workspace", True, "ask", False),
+        ("workspace", True, "accept_edits", False),
+        ("workspace", True, "smart_auto", False),
+        ("workspace", True, "full_access", True),
+        ("workspace", False, "accept_edits", False),
+        ("full", True, "accept_edits", False),
+    ],
+)
+def test_claude_build_argv_never_passes_restricted_and_keeps_workspace_roots(
+    tmp_path: Path,
+    boundary_mode: str,
+    os_sandbox: bool,
+    permission_mode: PermissionMode,
+    allow_full: bool,
+) -> None:
+    """回归：ClaudeHarness 绝不附加 `--restricted`（避免屏蔽 `~/.claude/settings.json` 与移除工具）。"""
+    harness = ClaudeHarness(binary="claude")
+    extra_root = tmp_path / "bot_home"
+    extra_root.mkdir()
+    boundary = ExecutionBoundary(
+        cwd=tmp_path,
+        roots=(tmp_path, extra_root),
+        mode="full" if boundary_mode == "full" else "workspace",
+        allow_full_access=allow_full,
+        os_sandbox=os_sandbox,
+    )
+    req = HarnessRunRequest(
+        run_id="r_boundary",
+        session_id="s1",
+        bot_id="b1",
+        permission_mode=permission_mode,
+        boundary=boundary,
+        agent_spec=AgentSpec(name="coder"),
+        inputs=(RunInput("i1", "hello"),),
+    )
+
+    argv = harness.build_argv(req, executable="/usr/local/bin/claude")
+    assert "--restricted" not in argv
+    assert argv.count("--add-dir") == 1
+    add_dir_idx = argv.index("--add-dir")
+    assert argv[add_dir_idx + 1] == str(extra_root)
+
+
+def test_claude_build_env_strips_host_secrets_and_preserves_home_and_run_scope(tmp_path: Path) -> None:
+    """回归：CredentialFilter 保留剥离宿主密钥的安全边界，同时透传 HOME/PATH 与单 Run 作用域变量。"""
+    harness = ClaudeHarness(binary="claude")
+    ephemeral_run_val = "ephemeral_claude_" + "run_val_123456"
+    req = HarnessRunRequest(
+        run_id="r_env_1",
+        session_id="s_env_1",
+        bot_id="b_env_1",
+        run_token=ephemeral_run_val,
+        permission_mode="accept_edits",
+        boundary=ExecutionBoundary(
+            cwd=tmp_path,
+            env={
+                "HOME": str(tmp_path),
+                "PATH": "/usr/local/bin:/usr/bin:/bin",
+                "ANTHROPIC_API_KEY": "sk-ant-host-secret-123456",
+                "ELLO_API_TOKEN": "ello-master-token-999999",
+                "OPENAI_API_KEY": "sk-openai-host-secret-123456",
+            },
+        ),
+        agent_spec=AgentSpec(name="coder"),
+        inputs=(RunInput("i1", "hello"),),
+    )
+
+    env = harness.build_env(req)
+    assert "ANTHROPIC_API_KEY" not in env
+    assert "ELLO_API_TOKEN" not in env
+    assert "OPENAI_API_KEY" not in env
+    assert env["HOME"] == str(tmp_path)
+    assert env["PATH"] == "/usr/local/bin:/usr/bin:/bin"
+    assert env["ELLO_RUN_ID"] == "r_env_1"
+    assert env["ELLO_SESSION_ID"] == "s_env_1"
+    assert env["ELLO_BOT_ID"] == "b_env_1"
+    assert env["ELLO_RUN_TOKEN"] == ephemeral_run_val
+
+
+def test_claude_error_classifier_recognizes_not_logged_in_message() -> None:
+    """回归：Claude CLI 返回 `Not logged in · Please run /login` 时应归类为认证缺失而非内部错误。"""
+    err = classify_claude_error_text("Not logged in · Please run /login")
+    assert isinstance(err, HarnessAuthRequiredError)
 
 
 async def test_claude_full_access_requires_host_flag(tmp_path: Path) -> None:

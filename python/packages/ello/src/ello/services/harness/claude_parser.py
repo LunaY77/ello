@@ -151,7 +151,14 @@ def extract_claude_control_request(frame: Mapping[str, Any]) -> tuple[str, str, 
 def classify_claude_error_text(text: str, *, fallback_model: str | None = None) -> DomainError | None:
     """将 Claude 错误文本分类为认证、限流或返回 None 交由通用进程错误兜底。"""
     lowered = text.lower()
-    auth_markers = ("401", "unauthorized", "authentication required", "please run `claude login`")
+    auth_markers = (
+        "401",
+        "unauthorized",
+        "authentication required",
+        "not logged in",
+        "please run /login",
+        "please run `claude login`",
+    )
     if any(token in lowered for token in auth_markers):
         return HarnessAuthRequiredError(
             "Claude Code authentication required; run 'claude auth login' in terminal.",

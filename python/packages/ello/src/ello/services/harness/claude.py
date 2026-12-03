@@ -186,7 +186,15 @@ class ClaudeHarness(SubprocessHarness):
         )
 
     def build_argv(self, request: HarnessRunRequest, *, executable: str) -> list[str]:
-        """构造 `claude -p --input-format stream-json --output-format stream-json` 参数数组（严禁 `-p=`）。"""
+        """构造 `claude -p --input-format stream-json --output-format stream-json` 参数数组（严禁 `-p=`）。
+
+        安全边界说明：
+        工作区访问范围与工具执行权限由 `cwd`、`--add-dir`、`--permission-mode`/`--permission-prompts host`
+        （交互审批桥接）、`enforce_permission_baseline` 与 `CredentialFilter` 共同守卫；
+        严禁在 `workspace` 模式下追加 `--restricted`，因为 Claude CLI 的 `--restricted` 会忽略
+        user/project/local settings（屏蔽 `~/.claude/settings.json` 中的企业代理与认证配置导致 `Not logged in`）、
+        移除 Bash/命令执行与 WebFetch 工具，并拒绝 `bypassPermissions`。
+        """
         argv: list[str] = [
             executable,
             "-p",
@@ -208,8 +216,6 @@ class ClaudeHarness(SubprocessHarness):
             argv.extend(["--resume", request.harness_ref])
         if request.prompt_suggestions:
             argv.extend(["--prompt-suggestions", "true"])
-        if request.boundary.os_sandbox and request.boundary.mode == "workspace":
-            argv.append("--restricted")
         for root in request.boundary.roots:
             if root != request.boundary.cwd:
                 argv.extend(["--add-dir", str(root)])
