@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from ello.realtime import (
+from ello.services.realtime import (
     HARNESS_IDS,
     REDACTED,
     BrowserAgentCursorPayload,

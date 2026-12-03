@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from ello.realtime import WS_CLOSE_NORMAL
+from ello.services.realtime import WS_CLOSE_NORMAL
 
 
 class FakeWebSocketTransport:

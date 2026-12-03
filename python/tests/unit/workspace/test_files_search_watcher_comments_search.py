@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from ello.workspace.search import InvalidSearchQueryError, SearchService, SearchServiceConfig
+from ello.services.workspace.search import InvalidSearchQueryError, SearchService, SearchServiceConfig
 
 
 async def _setup_search_workspace(tmp_path: Path) -> tuple[Path, Path]:

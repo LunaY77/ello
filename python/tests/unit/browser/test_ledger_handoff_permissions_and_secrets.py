@@ -10,7 +10,11 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from ello.browser import (
+from ello.core.database import Database as V2Database
+from ello.core.errors import DomainErrorCode, HardBlockedL3Error
+from ello.repositories.v2.bots import BotRepository
+from ello.repositories.v2.sessions import SessionV2Repository
+from ello.services.browser import (
     HANDOFF_CATEGORIES,
     AgentBrowserDriver,
     BrowserActionRequest,
@@ -23,14 +27,10 @@ from ello.browser import (
     PageLedger,
     TabOwnershipError,
 )
-from ello.core.errors import DomainErrorCode, HardBlockedL3Error
-from ello.db.v2_database import V2Database
-from ello.host_bridge import ExecutionHostRouter, HostBridge
-from ello.realtime import GlobalDeltaEvent, RealtimeHub, SessionEventType, SessionStreamEvent
-from ello.repositories.v2.bots import BotRepository
-from ello.repositories.v2.sessions import SessionV2Repository
+from ello.services.host_bridge import ExecutionHostRouter, HostBridge
 from ello.services.inbox_v2 import BrowserHandoffInboxPayload, BrowserWriteResolution, InboxService
 from ello.services.permissions_v2 import PermissionEngine, PermissionPolicy
+from ello.services.realtime import GlobalDeltaEvent, RealtimeHub, SessionEventType, SessionStreamEvent
 from ello_agent.secrets import MappingSecretResolver, SecretRef
 
 from ._fakes import FakeClock, FakeCommandRunner

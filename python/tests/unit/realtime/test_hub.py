@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 
-import ello.realtime as realtime_pkg
-from ello.realtime import (
+import ello.services.realtime as realtime_pkg
+from ello.services.realtime import (
     REDACTED,
     BrowserAgentCursorPayload,
     BrowserHandoffRequiredPayload,

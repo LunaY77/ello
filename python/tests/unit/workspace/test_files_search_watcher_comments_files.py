@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from ello.core.errors import EtagConflictError, HardBlockedL3Error, ResourceNotFoundError
-from ello.workspace.files import (
+from ello.services.workspace.files import (
     FileService,
     FileServiceConfig,
     FileTooLargeError,

@@ -8,7 +8,7 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from ello.workspace.ports import (
+from ello.services.workspace.ports import (
     CommandOutput,
     PortScanConfig,
     PortScanner,
@@ -16,7 +16,7 @@ from ello.workspace.ports import (
     build_port_url,
     parse_lsof_output,
 )
-from ello.workspace.pty import PtyConfig, PtyManager
+from ello.services.workspace.pty import PtyConfig, PtyManager
 
 
 class _StaticPidProvider:

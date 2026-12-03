@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from ello.realtime import (
+from ello.services.realtime import (
     KNOWN_GLOBAL_ENTITIES,
     REDACTED,
     RESERVED_V3_ENTITIES,
