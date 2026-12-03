@@ -99,4 +99,38 @@ describe('ConnectionSession & ImageCache', () => {
     expect(revoke).toHaveBeenCalledWith('blob:img-1');
     expect(revoke).toHaveBeenCalledWith('blob:img-3');
   });
+
+  it('serializes concurrent patchSession calls on the same session without 409 conflicts', async () => {
+    const backend = new FakeBackend();
+    const s = backend.addSession({ title: 'Concurrent patch' });
+    backend.appendOwnerMessage(s.id, 'hello');
+
+    const session = new ConnectionSession(
+      { baseUrl: TEST_BASE_URL, token: backend.token },
+      {
+        fetch: backend.fetch,
+        sleep: new ManualSleep().sleep,
+        visibility: new ManualVisibility(),
+        healthInterval: 0,
+      },
+    );
+
+    try {
+      await session.queryClient.query({
+        queryKey: queryKeys.session(s.id),
+        queryFn: ({ signal }) => session.api.getSession(s.id, signal),
+      });
+
+      const [first, second] = await Promise.all([
+        session.patchSession(s.id, { mark_read_seq: 1 }),
+        session.patchSession(s.id, { pinned: true }),
+      ]);
+
+      expect(first.last_read_seq).toBe(1);
+      expect(second.pinned).toBe(true);
+      expect(second.revision).toBe(first.revision + 1);
+    } finally {
+      session.stop();
+    }
+  });
 });

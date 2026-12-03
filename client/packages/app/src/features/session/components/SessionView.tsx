@@ -312,18 +312,53 @@ function SessionPane({
 
   useEffect(() => shell?.openStream(sessionId), [shell, sessionId]);
 
-  const markReadSeqRef = useRef<number>(0);
+  const runningRunId =
+    session?.active_run &&
+    (session.active_run.status === 'running' ||
+      session.active_run.status === 'waiting_for_user' ||
+      session.active_run.status === 'waiting_for_peer' ||
+      session.active_run.status === 'queued')
+      ? session.active_run.id
+      : null;
+
+  const markReadStateRef = useRef<{
+    sessionId: string;
+    seq: number;
+    inFlight: boolean;
+  }>({ sessionId, seq: 0, inFlight: false });
+  const [markReadFlushTick, setMarkReadFlushTick] = useState(0);
   useEffect(() => {
-    if (!shell || !session) return;
+    if (markReadStateRef.current.sessionId !== sessionId) {
+      markReadStateRef.current = { sessionId, seq: 0, inFlight: false };
+    }
+    if (!shell || !session || runningRunId !== null) return;
     if (session.latest_seq <= session.last_read_seq) return;
-    if (markReadSeqRef.current >= session.latest_seq) return;
-    markReadSeqRef.current = session.latest_seq;
+    if (
+      markReadStateRef.current.inFlight ||
+      markReadStateRef.current.seq >= session.latest_seq
+    ) {
+      return;
+    }
+    const targetSeq = session.latest_seq;
+    markReadStateRef.current = {
+      sessionId,
+      seq: targetSeq,
+      inFlight: true,
+    };
     void shell
-      .patchSession(sessionId, { mark_read_seq: session.latest_seq })
+      .patchSession(sessionId, { mark_read_seq: targetSeq })
+      .then((updated) => {
+        if (markReadStateRef.current.sessionId !== sessionId) return;
+        markReadStateRef.current.inFlight = false;
+        if (updated.latest_seq > updated.last_read_seq) {
+          setMarkReadFlushTick((n) => n + 1);
+        }
+      })
       .catch(() => {
-        markReadSeqRef.current = 0;
+        if (markReadStateRef.current.sessionId !== sessionId) return;
+        markReadStateRef.current = { sessionId, seq: 0, inFlight: false };
       });
-  }, [shell, session, sessionId]);
+  }, [markReadFlushTick, runningRunId, session, sessionId, shell]);
 
   useRunAnnouncements(session);
 
@@ -467,15 +502,6 @@ function SessionPane({
     }
     return null;
   }, [stepsResult.steps]);
-
-  const runningRunId =
-    session?.active_run &&
-    (session.active_run.status === 'running' ||
-      session.active_run.status === 'waiting_for_user' ||
-      session.active_run.status === 'waiting_for_peer' ||
-      session.active_run.status === 'queued')
-      ? session.active_run.id
-      : null;
 
   const activeResumeState = useMemo(() => {
     if (resumeOverride) {

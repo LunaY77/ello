@@ -355,8 +355,8 @@ test('running Stop ↔ Steer morphing and ⌘Enter Queue inversion with single S
     }
   });
   shell = await startFakeShell({
-    FAKE_BACKEND_STEP_MS: '1500',
-    FAKE_BACKEND_CHAR_MS: '120',
+    FAKE_BACKEND_STEP_MS: '8000',
+    FAKE_BACKEND_CHAR_MS: '300',
   });
   await page.setViewportSize({ width: 1440, height: 900 });
   const composer = await connectAndOpenSession(page);

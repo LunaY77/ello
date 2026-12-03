@@ -59,6 +59,14 @@ describe('FakeBackend pure v2 OpenAPI contract', () => {
     ).rejects.toMatchObject({ status: 409 });
 
     const session = backend.addSession({ title: 'Lock test' });
+    const initialRevision = session.revision;
+    backend.startRun(session.id);
+    backend.appendOwnerMessage(session.id, 'in-flight record');
+    backend.endRun(session.id);
+    const afterRun = await api.getSession(session.id);
+    expect(afterRun.revision).toBe(initialRevision);
+    expect(afterRun.latest_seq).toBeGreaterThan(0);
+
     await expect(
       api.patchSession(session.id, {
         title: 'Stale',

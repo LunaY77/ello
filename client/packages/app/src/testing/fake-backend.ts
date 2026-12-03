@@ -433,7 +433,6 @@ export class FakeBackend {
     if (s) {
       s.latest_seq = seq;
       s.updated_at = this.stamp();
-      s.revision += 1;
       this.#emitChange('session', sessionId, 'updated', s.revision, {
         latest_seq: seq,
       });
@@ -516,7 +515,6 @@ export class FakeBackend {
     const at = this.stamp();
     s.active_run = { id: runId, status: 'running', started_at: at };
     s.updated_at = at;
-    s.revision += 1;
     this.appendRecord(sessionId, {
       kind: 'run.started',
       data: { run_id: runId, at },
@@ -537,7 +535,6 @@ export class FakeBackend {
     const at = this.stamp();
     s.active_run = null;
     s.updated_at = at;
-    s.revision += 1;
     this.appendRecord(sessionId, {
       kind: 'run.ended',
       data: {
@@ -2466,8 +2463,14 @@ export class FakeBackend {
         list.push(item);
         this.#queues.set(sid, list);
         session.queued_count = list.length;
-        session.revision += 1;
-        this.#emitChange('session', sid, 'updated', session.revision);
+        this.#emitChange(
+          'run_queue',
+          qid,
+          'created',
+          null,
+          {},
+          { session_id: sid },
+        );
         return jsonOk(
           {
             session_id: sid,
@@ -2526,6 +2529,14 @@ export class FakeBackend {
         if (!subAction && req.method === 'DELETE') {
           list.splice(idx, 1);
           session.queued_count = list.length;
+          this.#emitChange(
+            'run_queue',
+            subId,
+            'deleted',
+            null,
+            {},
+            { session_id: sid },
+          );
           return new Response(null, { status: 204 });
         }
         if (subAction === 'promote' && req.method === 'POST') {
@@ -2534,6 +2545,14 @@ export class FakeBackend {
           existingItem.delivery_mode = 'steer';
           existingItem.status = 'steering';
           this.appendOwnerMessage(sid, existingItem.text);
+          this.#emitChange(
+            'run_queue',
+            subId,
+            'updated',
+            null,
+            {},
+            { session_id: sid },
+          );
           if (this.#onMessage) {
             this.#onMessage(sid, existingItem.text);
           }

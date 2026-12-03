@@ -50,6 +50,7 @@ export class ConnectionSession {
   readonly #streams: SessionStreamService;
   readonly #delivery: OutgoingDeliveryService;
   readonly #images: ImageCache;
+  readonly #sessionPatchChains = new Map<string, Promise<void>>();
 
   constructor(target: ApiTarget, options: ConnectionSessionOptions = {}) {
     const onUnauthorized = (error?: ApiError) => {
@@ -123,6 +124,7 @@ export class ConnectionSession {
     this.#sync.stop();
     this.#streams.stop();
     this.#images.clear();
+    this.#sessionPatchChains.clear();
     this.queryClient.clear();
   }
 
@@ -185,7 +187,28 @@ export class ConnectionSession {
     this.#delivery.discard(clientId);
   }
 
-  async patchSession(
+  patchSession(
+    sid: string,
+    patch: Omit<SessionPatchRequest, 'expected_revision'> & {
+      expected_revision?: number;
+    },
+  ): Promise<Session> {
+    const previous = this.#sessionPatchChains.get(sid) ?? Promise.resolve();
+    const run = previous.then(() => this.#executePatchSession(sid, patch));
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#sessionPatchChains.set(sid, settled);
+    void settled.finally(() => {
+      if (this.#sessionPatchChains.get(sid) === settled) {
+        this.#sessionPatchChains.delete(sid);
+      }
+    });
+    return run;
+  }
+
+  async #executePatchSession(
     sid: string,
     patch: Omit<SessionPatchRequest, 'expected_revision'> & {
       expected_revision?: number;
