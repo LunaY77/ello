@@ -1,22 +1,48 @@
-"""核心基础设施：配置、日志、时区、实例锁、错误域、资源 URI 与停机协调。"""
+# pyright: strict
+"""核心基础设施：组合根、数据库引擎、配置、日志、时区、实例锁、错误域、资源 URI 与停机协调。"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
 
 from .antigravity_config import AntigravityConfig
 from .connectors import ConnectorsConfig
+from .database import (
+    DEFAULT_BUSY_TIMEOUT_MS,
+    DEFAULT_SLOW_TX_THRESHOLD_MS,
+    ChangeAction,
+    ChangeEvent,
+    Database,
+    EventBus,
+    SlowTransactionError,
+    UnitOfWork,
+    resolve_alembic_ini_path,
+    resolve_orm_base,
+    run_alembic_upgrade,
+    utc,
+)
 from .errors import (
     BotProjectForbiddenError,
+    ConflictError,
     DesktopHostUnavailableError,
     DomainError,
     DomainErrorCode,
     EtagConflictError,
+    ForbiddenError,
     HardBlockedL3Error,
     IdempotencyConflictError,
+    InvalidRequestError,
     InvalidUriError,
     ModelUnavailableError,
+    PayloadTooLargeError,
+    RateLimitedError,
     ResourceNotFoundError,
     RevisionConflictError,
     RunActiveError,
     ServerDrainingError,
+    ServiceUnavailableError,
     TosViolationError,
+    UnauthorizedError,
 )
 from .hooks import SessionHook
 from .lifespan import (
@@ -35,7 +61,18 @@ from .lifespan import (
     ShutdownReport,
 )
 from .lock import InstanceLock, InstanceLockedError
-from .logging import LogFormat, configure_logging
+from .logging import (
+    InterceptHandler,
+    LogFormat,
+    StructuredLogger,
+    bind_request_context,
+    clear_request_context,
+    configure_logging,
+    log,
+    log_context,
+    resolve_log_format,
+    shutdown_logging,
+)
 from .settings import (
     ApiConfig,
     ContentPolicy,
@@ -76,8 +113,50 @@ from .uris import (
 )
 from .web_search import DeepSeekSearchConfig, GoogleSearchConfig, SearchProviderName, WebSearchConfig
 
+if TYPE_CHECKING:
+    from .runtime import (
+        DEFAULT_MAX_STREAM_TICKETS,
+        DEFAULT_STREAM_TICKET_TTL_SEC,
+        AppRuntime,
+        RuntimeModules,
+        RuntimeRegistries,
+        RuntimeResources,
+        RuntimeState,
+        StreamTicketStore,
+        bind_runtime_state,
+        build_runtime,
+    )
+
+_RUNTIME_EXPORTS = frozenset(
+    {
+        "DEFAULT_MAX_STREAM_TICKETS",
+        "DEFAULT_STREAM_TICKET_TTL_SEC",
+        "AppRuntime",
+        "RuntimeModules",
+        "RuntimeRegistries",
+        "RuntimeResources",
+        "RuntimeState",
+        "StreamTicketStore",
+        "bind_runtime_state",
+        "build_runtime",
+    }
+)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _RUNTIME_EXPORTS:
+        from . import runtime as runtime_module
+
+        return getattr(runtime_module, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
+    "DEFAULT_BUSY_TIMEOUT_MS",
+    "DEFAULT_MAX_STREAM_TICKETS",
     "DEFAULT_SHUTDOWN_GRACE_SEC",
+    "DEFAULT_SLOW_TX_THRESHOLD_MS",
+    "DEFAULT_STREAM_TICKET_TTL_SEC",
     "ELLO_URI_SCHEME",
     "SUBSYSTEM_ORDER_CONNECTORS",
     "SUBSYSTEM_ORDER_FS_WATCHER",
@@ -87,12 +166,17 @@ __all__ = [
     "SUBSYSTEM_ORDER_TRACING",
     "AntigravityConfig",
     "ApiConfig",
+    "AppRuntime",
     "ArtifactUri",
     "BotMemoryUri",
     "BotProjectForbiddenError",
     "CanvasUri",
+    "ChangeAction",
+    "ChangeEvent",
+    "ConflictError",
     "ConnectorsConfig",
     "ContentPolicy",
+    "Database",
     "DeepSeekSearchConfig",
     "DesktopHostUnavailableError",
     "DomainError",
@@ -101,53 +185,81 @@ __all__ = [
     "ElloConfig",
     "ElloUri",
     "EtagConflictError",
+    "EventBus",
     "FileResolver",
+    "ForbiddenError",
     "GoogleSearchConfig",
     "HardBlockedL3Error",
     "HighlightUri",
     "IdempotencyConflictError",
     "InstanceLock",
     "InstanceLockedError",
+    "InterceptHandler",
+    "InvalidRequestError",
     "InvalidUriError",
     "LangfuseExporter",
     "LifespanCoordinator",
     "LogFormat",
     "MemoryPolicy",
     "ModelUnavailableError",
+    "PayloadTooLargeError",
     "PermissionsConfig",
     "ProjectFileUri",
     "ProjectKbUri",
     "ProjectMemoryUri",
+    "RateLimitedError",
     "ResourceNotFoundError",
     "RevisionConflictError",
     "RunActiveError",
     "RunTaskRegistry",
+    "RuntimeModules",
+    "RuntimeRegistries",
+    "RuntimeResources",
+    "RuntimeState",
     "SearchProviderName",
     "ServerDrainingError",
     "ServiceSpec",
+    "ServiceUnavailableError",
     "SessionHook",
     "SessionUri",
     "Settings",
     "ShutdownHook",
     "ShutdownPhase",
     "ShutdownReport",
+    "SlowTransactionError",
+    "StreamTicketStore",
+    "StructuredLogger",
     "Supervisor",
     "TosViolationError",
     "TracingConfig",
+    "UnauthorizedError",
+    "UnitOfWork",
     "VaultKbUri",
     "WebSearchConfig",
     "artifact_uri",
+    "bind_request_context",
+    "bind_runtime_state",
     "bot_memory_uri",
+    "build_runtime",
     "canvas_uri",
+    "clear_request_context",
     "configure_logging",
     "format_ello_uri",
     "highlight_uri",
+    "log",
+    "log_context",
     "owner_zone",
     "parse_ello_uri",
     "project_file_uri",
     "project_kb_uri",
     "project_memory_uri",
+    "resolve_alembic_ini_path",
     "resolve_env_ref",
+    "resolve_log_format",
+    "resolve_orm_base",
+    "run_alembic_upgrade",
     "session_uri",
+    "shutdown_logging",
+    "utc",
     "vault_kb_uri",
 ]

@@ -1,19 +1,23 @@
 # pyright: strict
-"""进程级装配快捷入口：封装 `ControlPlaneV2` 构造与 v2 配置/日志初始化（零遗留 v1 依赖）。"""
+"""进程级装配快捷入口：封装 ``AppRuntime`` 构造与配置/日志初始化。"""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from ello.core.settings import ElloConfig
-from ello.realtime import RealtimeHubConfig
-from ello_agent.models import ModelResolver
-
-from .control_plane import ControlPlaneV2, build_control_plane
 from .paths import Paths
 
-Assembly = ControlPlaneV2
+if TYPE_CHECKING:
+    from ello.core.runtime import AppRuntime, build_runtime
+    from ello.core.settings import ElloConfig
+    from ello.realtime import RealtimeHubConfig
+    from ello_agent.models import ModelResolver
+
+    Assembly = AppRuntime
+    ControlPlaneV2 = AppRuntime
+    build_control_plane = build_runtime
 
 
 def build(
@@ -29,9 +33,11 @@ def build(
     shutdown_grace_sec: float | None = None,
     configure_logs: bool = True,
     environ: Mapping[str, str] | None = None,
-) -> ControlPlaneV2:
-    """进程级装配：加载配置、启用 Loguru Trace 补丁与文件日志并构造完整 `ControlPlaneV2`。"""
-    return build_control_plane(
+) -> AppRuntime:
+    """进程级装配：加载配置、启用日志并构造完整 ``AppRuntime`` 组合根。"""
+    from ello.core.runtime import build_runtime
+
+    return build_runtime(
         paths,
         config=config,
         resolver=resolver,
@@ -46,4 +52,16 @@ def build(
     )
 
 
-__all__ = ["Assembly", "ControlPlaneV2", "build", "build_control_plane"]
+def __getattr__(name: str) -> Any:
+    if name in ("AppRuntime", "Assembly", "ControlPlaneV2"):
+        from ello.core.runtime import AppRuntime
+
+        return AppRuntime
+    if name in ("build_runtime", "build_control_plane"):
+        from ello.core.runtime import build_runtime
+
+        return build_runtime
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = ["AppRuntime", "Assembly", "ControlPlaneV2", "build", "build_control_plane", "build_runtime"]

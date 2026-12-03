@@ -1,19 +1,37 @@
-"""集中配置 Loguru 与标准库 logging 桥接；业务模块只使用 logger，不自行添加 sink。"""
+# pyright: strict
+"""集中配置结构化日志入口、Loguru 与标准库 logging 桥接。
+
+业务与基础设施模块统一使用本模块导出的 ``log``，不直接操作底层 Loguru sink。
+每条结构化日志强制携带小写蛇形 ``event_name``，并自动注入活跃的 Trace 与请求关联上下文。
+"""
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import Token
 from pathlib import Path
 from types import FrameType
-from typing import Literal, TextIO
+from typing import Any, Literal, TextIO
 
 from loguru import logger
 
+from ello.observability.context import (
+    LogCorrelationContext,
+    bind_log_context,
+    get_log_context,
+    log_context_scope,
+    reset_log_context,
+)
 from ello.observability.loguru import install_loguru_trace_patcher
 
 type LogFormat = Literal["dev", "json"]
+
+_EVENT_NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 _INTERCEPTED_LOGGERS = (
     "uvicorn",
@@ -31,6 +49,117 @@ _DEV_FORMAT = (
     "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> | "
     "{extra} - <level>{message}</level>"
 )
+
+
+def _validate_event_name(event_name: str) -> str:
+    """校验结构化日志事件名为非空小写蛇形命名。"""
+    if not _EVENT_NAME_RE.match(event_name):
+        raise ValueError(f"event_name must be lowercase snake_case, got {event_name!r}")
+    return event_name
+
+
+def _active_otel_trace_fields() -> dict[str, str]:
+    """若当前进程已加载 OpenTelemetry API 且存在有效 Span，提取 trace_id 与 span_id。"""
+    otel_trace = sys.modules.get("opentelemetry.trace")
+    if otel_trace is None:
+        return {}
+    get_current_span = getattr(otel_trace, "get_current_span", None)
+    if not callable(get_current_span):
+        return {}
+    span = get_current_span()
+    get_span_context = getattr(span, "get_span_context", None)
+    if not callable(get_span_context):
+        return {}
+    ctx = get_span_context()
+    if not getattr(ctx, "is_valid", False):
+        return {}
+    trace_id = getattr(ctx, "trace_id", 0)
+    span_id = getattr(ctx, "span_id", 0)
+    if not isinstance(trace_id, int) or not isinstance(span_id, int):
+        return {}
+    return {
+        "trace_id": f"{trace_id:032x}",
+        "span_id": f"{span_id:016x}",
+    }
+
+
+class StructuredLogger:
+    """统一结构化日志入口，封装 Loguru、Trace 关联与小写蛇形 ``event_name`` 契约。"""
+
+    def __init__(self, *, bound_fields: dict[str, Any] | None = None) -> None:
+        self._bound_fields: dict[str, Any] = dict(bound_fields) if bound_fields else {}
+
+    def bind(self, **fields: Any) -> StructuredLogger:
+        """返回预绑定静态结构化字段的子日志器。"""
+        merged = {**self._bound_fields, **fields}
+        return StructuredLogger(bound_fields=merged)
+
+    def _emit(
+        self,
+        level: str,
+        message: str,
+        *,
+        event_name: str,
+        exc_info: Any = None,
+        fields: dict[str, Any],
+    ) -> None:
+        validated_event = _validate_event_name(event_name)
+        extra: dict[str, Any] = {}
+        extra.update(_active_otel_trace_fields())
+        extra.update(get_log_context(include_active_trace=True).to_extra())
+        extra.update(self._bound_fields)
+        extra.update(fields)
+        extra["event_name"] = validated_event
+        logger.opt(depth=2, exception=exc_info).bind(**extra).log(level, message)
+
+    def trace(self, message: str, *, event_name: str = "app_trace", **fields: Any) -> None:
+        """输出 TRACE 级结构化日志。"""
+        self._emit("TRACE", message, event_name=event_name, fields=fields)
+
+    def debug(self, message: str, *, event_name: str = "app_debug", **fields: Any) -> None:
+        """输出 DEBUG 级结构化日志。"""
+        self._emit("DEBUG", message, event_name=event_name, fields=fields)
+
+    def info(self, message: str, *, event_name: str = "app_info", **fields: Any) -> None:
+        """输出 INFO 级结构化日志。"""
+        self._emit("INFO", message, event_name=event_name, fields=fields)
+
+    def success(self, message: str, *, event_name: str = "app_success", **fields: Any) -> None:
+        """输出 SUCCESS 级结构化日志。"""
+        self._emit("SUCCESS", message, event_name=event_name, fields=fields)
+
+    def warning(self, message: str, *, event_name: str = "app_warning", **fields: Any) -> None:
+        """输出 WARNING 级结构化日志。"""
+        self._emit("WARNING", message, event_name=event_name, fields=fields)
+
+    def error(
+        self,
+        message: str,
+        *,
+        event_name: str = "app_error",
+        exc_info: Any = None,
+        **fields: Any,
+    ) -> None:
+        """输出 ERROR 级结构化日志。"""
+        self._emit("ERROR", message, event_name=event_name, exc_info=exc_info, fields=fields)
+
+    def critical(
+        self,
+        message: str,
+        *,
+        event_name: str = "app_critical",
+        exc_info: Any = None,
+        **fields: Any,
+    ) -> None:
+        """输出 CRITICAL 级结构化日志。"""
+        self._emit("CRITICAL", message, event_name=event_name, exc_info=exc_info, fields=fields)
+
+    def exception(self, message: str, *, event_name: str = "app_exception", **fields: Any) -> None:
+        """输出携带当前异常堆栈的 ERROR 级结构化日志。"""
+        self._emit("ERROR", message, event_name=event_name, exc_info=True, fields=fields)
+
+
+log = StructuredLogger()
 
 
 class InterceptHandler(logging.Handler):
@@ -116,3 +245,78 @@ def configure_logging(
         retention=5,
         compression="gz",
     )
+
+
+def shutdown_logging() -> None:
+    """刷盘并移除所有 Loguru sink，释放异步队列与文件句柄。"""
+    logger.complete()
+    logger.remove()
+
+
+def bind_request_context(
+    *,
+    request_id: str | None = None,
+    trace_id: str | None = None,
+    span_id: str | None = None,
+    run_id: str | None = None,
+    session_id: str | None = None,
+    bot_id: str | None = None,
+) -> Token[LogCorrelationContext]:
+    """将当前请求关联字段绑定到协程日志上下文并返回还原 Token。"""
+    return bind_log_context(
+        request_id=request_id,
+        trace_id=trace_id,
+        span_id=span_id,
+        run_id=run_id,
+        session_id=session_id,
+        bot_id=bot_id,
+    )
+
+
+def clear_request_context(token: Token[LogCorrelationContext] | None = None) -> None:
+    """清理或还原当前协程的请求日志上下文。"""
+    if token is not None:
+        reset_log_context(token)
+        return
+    bind_log_context(replace=True)
+
+
+@contextmanager
+def log_context(
+    *,
+    request_id: str | None = None,
+    trace_id: str | None = None,
+    span_id: str | None = None,
+    run_id: str | None = None,
+    session_id: str | None = None,
+    bot_id: str | None = None,
+    replace: bool = False,
+) -> Generator[LogCorrelationContext]:
+    """在作用域内同时绑定协程关联上下文与 Loguru extra，退出时自动还原。"""
+    with (
+        log_context_scope(
+            request_id=request_id,
+            trace_id=trace_id,
+            span_id=span_id,
+            run_id=run_id,
+            session_id=session_id,
+            bot_id=bot_id,
+            replace=replace,
+        ) as ctx,
+        logger.contextualize(**ctx.to_extra()),
+    ):
+        yield ctx
+
+
+__all__ = [
+    "InterceptHandler",
+    "LogFormat",
+    "StructuredLogger",
+    "bind_request_context",
+    "clear_request_context",
+    "configure_logging",
+    "log",
+    "log_context",
+    "resolve_log_format",
+    "shutdown_logging",
+]

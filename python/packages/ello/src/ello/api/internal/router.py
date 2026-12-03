@@ -26,10 +26,10 @@ from fastapi.responses import JSONResponse
 from loguru import logger
 from pydantic import JsonValue, ValidationError
 
-from ello.api.v1.observability import TraceContextMiddleware
 from ello.browser.errors import BrowserServiceError
 from ello.browser.models import BrowserBatchRequest, BrowserExecutionContext
 from ello.core.errors import DomainError
+from ello.middleware.trace_context import TraceContextMiddleware
 from ello.observability.context import log_context_scope
 from ello.realtime.redaction import SecretRedactor, redact_tool_output
 from ello.services.permissions_v2.models import PermissionPolicy

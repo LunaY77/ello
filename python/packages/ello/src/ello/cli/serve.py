@@ -19,15 +19,16 @@ from typing import Any
 
 import typer
 import uvicorn
-from loguru import logger
 
-from ello.api import create_app
-from ello.assembly import ControlPlaneV2, Paths, build_control_plane
+from ello.assembly import Paths
 from ello.cli.agent_cli import register_agent_cli
 from ello.cli.swarm_cli import register_swarm_cli
+from ello.core.database import Database
 from ello.core.lock import InstanceLock, InstanceLockedError
+from ello.core.logging import log
+from ello.core.runtime import AppRuntime, build_runtime
 from ello.core.settings import ElloConfig, resolve_env_ref
-from ello.db import V2Database
+from ello.main import create_app
 from ello_agent.errors import ElloError
 
 app = typer.Typer(name="ello", help="Ello 常驻服务与运维命令行工具。", no_args_is_help=True)
@@ -79,27 +80,28 @@ class _SignalLessServer(uvicorn.Server):
         yield
 
 
-def _make_lifespan(cp: ControlPlaneV2, server: uvicorn.Server, host: str, port: int) -> Any:
+def _make_lifespan(runtime: AppRuntime, server: uvicorn.Server, host: str, port: int) -> Any:
     shutdown_tasks: list[asyncio.Task[None]] = []
 
     async def _trigger_graceful_stop() -> None:
-        await cp.close()
+        await runtime.close()
         server.should_exit = True
 
     def on_signal() -> None:
-        cp.lifespan.registry.begin_draining()
+        runtime.lifespan.registry.begin_draining()
         if not shutdown_tasks:
             shutdown_tasks.append(asyncio.create_task(_trigger_graceful_stop(), name="graceful-shutdown"))
 
     @asynccontextmanager
     async def lifespan(_app: Any) -> AsyncGenerator[None]:
-        report = await cp.start()
-        logger.info(
-            "Ello v2 控制面已完成启动恢复，准备监听 {}:{} (bridge={} interrupted={})",
-            host,
-            port,
-            cp.internal_bridge_url or "disabled",
-            len(report.interrupted_run_ids),
+        report = await runtime.start()
+        log.info(
+            "控制面已完成启动恢复，准备监听请求",
+            event_name="server_listening",
+            host=host,
+            port=port,
+            bridge=runtime.internal_bridge_url or "disabled",
+            interrupted_runs=len(report.interrupted_run_ids),
         )
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -111,21 +113,21 @@ def _make_lifespan(cp: ControlPlaneV2, server: uvicorn.Server, host: str, port: 
                 loop.remove_signal_handler(sig)
             if shutdown_tasks and not shutdown_tasks[0].done():
                 await asyncio.gather(shutdown_tasks[0], return_exceptions=True)
-            await cp.close()
+            await runtime.close()
 
     return lifespan
 
 
 async def serve(paths: Paths) -> None:
-    """装配 Ello v2 控制面并通过 FastAPI lifespan 与 `LifespanCoordinator` 运行常驻服务。"""
+    """装配控制面并通过 FastAPI lifespan 与 ``AppRuntime`` 运行常驻服务。"""
     config = ElloConfig.load(paths.config)
     api = config.api
     _validate_listen_host(api.host, api.allow_remote)
 
     token = token_file(paths.run / "api.token", resolve_env_ref(f"${{{api.token_env}}}") or None)
-    control_plane = build_control_plane(paths, config=config, api_token=token)
+    runtime = build_runtime(paths, config=config, api_token=token)
 
-    asgi_app = create_app(control_plane, token)
+    asgi_app = create_app(runtime, token)
     server = _SignalLessServer(
         uvicorn.Config(
             asgi_app,
@@ -136,12 +138,12 @@ async def serve(paths: Paths) -> None:
             timeout_graceful_shutdown=1,
         )
     )
-    asgi_app.router.lifespan_context = _make_lifespan(control_plane, server, api.host, api.port)
+    asgi_app.router.lifespan_context = _make_lifespan(runtime, server, api.host, api.port)
     await server.serve()
 
 
 async def _migrate(paths: Paths) -> None:
-    db = V2Database(paths.home)
+    db = Database(paths.home)
     try:
         await db.init()
     finally:

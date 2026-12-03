@@ -18,9 +18,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, TypeVar
 
-from loguru import logger
-
 from .errors import ServerDrainingError
+from .logging import log
 
 T = TypeVar("T")
 
@@ -116,6 +115,7 @@ class RunTaskRegistry:
         self._runs: dict[str, _RunEntry] = {}
         self._ptys: dict[str, _PtyGroupEntry] = {}
         self._background: dict[asyncio.Task[Any], str] = {}
+        self._captured_exceptions: list[BaseException] = []
 
     @property
     def is_draining(self) -> bool:
@@ -136,6 +136,11 @@ class RunTaskRegistry:
     def active_task_count(self) -> int:
         """当前所有未完成的托管 asyncio.Task 总数（含 Run 与后台任务）。"""
         return len(self.active_tasks())
+
+    @property
+    def captured_exceptions(self) -> tuple[BaseException, ...]:
+        """最近一次排水阶段捕获的全部原始异常。"""
+        return tuple(self._captured_exceptions)
 
     def active_tasks(self) -> frozenset[asyncio.Task[Any]]:
         """返回当前所有未完成的托管任务集合。"""
@@ -245,8 +250,9 @@ class RunTaskRegistry:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001  # 停机钩子必须隔离异常以继续回收其余资源
-            logger.exception("停机钩子执行失败 target={}", label)
+            log.exception("停机钩子执行失败", event_name="shutdown_hook_failed", target=label)
             errors.append((label, repr(exc)))
+            self._captured_exceptions.append(exc)
 
     async def _escalate_force_kills(
         self,
@@ -288,6 +294,7 @@ class RunTaskRegistry:
     async def drain_with_deadline(self, deadline: float) -> DrainCancelReport:
         """在共享截止时间 `deadline` 内并发取消全部 Run、PTY 与后台任务，超时升级强杀。"""
         self._draining = True
+        self._captured_exceptions.clear()
         errors: list[tuple[str, str]] = []
 
         run_entries = [entry for entry in list(self._runs.values()) if not entry.task.done()]
@@ -327,7 +334,11 @@ class RunTaskRegistry:
             _done, pending = await asyncio.wait(wait_tasks, timeout=remaining)
             if pending:
                 grace_exceeded = True
-                logger.warning("停机优雅宽限期耗尽，剩余 {} 个任务升级强制终止", len(pending))
+                log.warning(
+                    "停机优雅宽限期耗尽，升级强制终止剩余任务",
+                    event_name="shutdown_grace_exceeded",
+                    pending_count=len(pending),
+                )
                 force_killed = await self._escalate_force_kills(run_entries, pty_stop_map, pending, errors)
             await asyncio.gather(*wait_tasks, return_exceptions=True)
 
@@ -362,6 +373,7 @@ class LifespanCoordinator:
         self._phase = ShutdownPhase.RUNNING
         self._shutdown_lock = asyncio.Lock()
         self._report: ShutdownReport | None = None
+        self._last_exceptions: list[BaseException] = []
         self._seq = 0
         self._ingress_stoppers: list[_HookEntry] = []
         self._jsonl_flushers: list[_HookEntry] = []
@@ -394,6 +406,11 @@ class LifespanCoordinator:
         """关联的 Run 与后台任务注册表。"""
         return self._registry
 
+    @property
+    def last_exceptions(self) -> tuple[BaseException, ...]:
+        """最近一次有序停机期间捕获的全部原始异常。"""
+        return tuple(self._last_exceptions)
+
     def assert_accepting(self) -> None:
         """在 HTTP/WS/Connector 入口校验服务尚未进入排水，否则抛出 503 ServerDrainingError。"""
         if self.is_draining:
@@ -423,94 +440,116 @@ class LifespanCoordinator:
         """注册第 5 步数据库最终关闭钩子（恒定最后执行）。"""
         self._database_closers.append(_HookEntry(name=name, hook=hook, order=0, seq=self._next_seq()))
 
-    async def _run_step_hook(self, entry: _HookEntry, errors: list[tuple[str, str]]) -> bool:
+    async def _run_step_hook(
+        self,
+        entry: _HookEntry,
+        errors: list[tuple[str, str]],
+        exceptions: list[BaseException],
+    ) -> bool:
         try:
             await _invoke_hook(entry.hook)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001  # 单个子系统关闭失败不得阻断后续池与 DB 清理
-            logger.exception("停机关闭失败 step={} name={}", self._phase.value, entry.name)
+            log.exception(
+                "停机关闭失败",
+                event_name="shutdown_step_failed",
+                step=self._phase.value,
+                target=entry.name,
+            )
             errors.append((entry.name, repr(exc)))
+            exceptions.append(exc)
             return False
         return True
 
-    async def shutdown(self) -> ShutdownReport:
-        """幂等执行 5 步有序停机并返回完整停机报告。"""
+    async def _run_hook_list(
+        self,
+        entries: list[_HookEntry],
+        errors: list[tuple[str, str]],
+        exceptions: list[BaseException],
+    ) -> int:
+        succeeded = 0
+        for entry in entries:
+            if await self._run_step_hook(entry, errors, exceptions):
+                succeeded += 1
+        return succeeded
+
+    async def _execute_shutdown(self) -> ShutdownReport:
+        started = time.monotonic()
+        deadline = started + self._shutdown_grace_sec
+        phases: list[ShutdownPhase] = []
+        errors: list[tuple[str, str]] = []
+        exceptions: list[BaseException] = []
+
+        # Step 1: draining -> 停止接入新 HTTP/WS/Connector 事件
+        self._phase = ShutdownPhase.DRAINING
+        phases.append(self._phase)
+        self._registry.begin_draining()
+        await self._run_hook_list(self._ingress_stoppers, errors, exceptions)
+
+        # Step 2: 并发取消全部活跃 Run、PTY 进程组与后台协程（共享单一 grace 预算）
+        self._phase = ShutdownPhase.CANCELLING_RUNS
+        phases.append(self._phase)
+        cancel_report = await self._registry.drain_with_deadline(deadline)
+        errors.extend(cancel_report.errors)
+        exceptions.extend(self._registry.captured_exceptions)
+
+        # Step 3: 刷盘全部 JSONL v4 Writer 并等待 DB 后台通知队列排空
+        self._phase = ShutdownPhase.FLUSHING_PERSISTENCE
+        phases.append(self._phase)
+        flushed = await self._run_hook_list(self._jsonl_flushers, errors, exceptions)
+        await self._run_hook_list(self._db_notify_drainers, errors, exceptions)
+
+        # Step 4: 按顺序关闭 connectors / host_bridge / fs_watcher / headless_browser / model_pool / tracing
+        self._phase = ShutdownPhase.CLOSING_SUBSYSTEMS
+        phases.append(self._phase)
+        ordered_subsystems = sorted(self._subsystems, key=lambda item: (item.order, item.seq))
+        await self._run_hook_list(ordered_subsystems, errors, exceptions)
+        closed_subsystems = tuple(entry.name for entry in ordered_subsystems)
+
+        # Step 5: 最后关闭数据库连接池
+        self._phase = ShutdownPhase.CLOSING_DATABASE
+        phases.append(self._phase)
+        db_closed = await self._run_hook_list(self._database_closers, errors, exceptions) > 0
+
+        self._phase = ShutdownPhase.STOPPED
+        phases.append(self._phase)
+        self._last_exceptions = exceptions
+
+        elapsed = time.monotonic() - started
+        report = ShutdownReport(
+            phases_executed=tuple(phases),
+            elapsed_sec=elapsed,
+            grace_exceeded=cancel_report.grace_exceeded,
+            cancelled_runs=cancel_report.cancelled_runs,
+            stopped_ptys=cancel_report.stopped_ptys,
+            cancelled_background=cancel_report.cancelled_background,
+            force_killed_handles=cancel_report.force_killed_handles,
+            flushed_writers=flushed,
+            closed_subsystems=closed_subsystems,
+            db_closed=db_closed,
+            remaining_tasks=self._registry.active_task_count,
+            errors=tuple(errors),
+        )
+        log.info(
+            "控制面有序停机完成",
+            event_name="lifespan_shutdown_completed",
+            elapsed_sec=round(elapsed, 2),
+            cancelled_runs=cancel_report.cancelled_runs,
+            stopped_ptys=cancel_report.stopped_ptys,
+            remaining_tasks=report.remaining_tasks,
+            db_closed=db_closed,
+            error_count=len(errors),
+        )
+        return report
+
+    async def shutdown(self, *, raise_on_error: bool = False) -> ShutdownReport:
+        """幂等执行 5 步有序停机并返回完整停机报告；`raise_on_error=True` 时以 `BaseExceptionGroup` 聚合异常。"""
         async with self._shutdown_lock:
-            if self._report is not None:
-                return self._report
-
-            started = time.monotonic()
-            deadline = started + self._shutdown_grace_sec
-            phases: list[ShutdownPhase] = []
-            errors: list[tuple[str, str]] = []
-
-            # Step 1: draining -> 停止接入新 HTTP/WS/Connector 事件
-            self._phase = ShutdownPhase.DRAINING
-            phases.append(self._phase)
-            self._registry.begin_draining()
-            for entry in self._ingress_stoppers:
-                await self._run_step_hook(entry, errors)
-
-            # Step 2: 并发取消全部活跃 Run、PTY 进程组与后台协程（共享单一 grace 预算）
-            self._phase = ShutdownPhase.CANCELLING_RUNS
-            phases.append(self._phase)
-            cancel_report = await self._registry.drain_with_deadline(deadline)
-            errors.extend(cancel_report.errors)
-
-            # Step 3: 刷盘全部 JSONL v4 Writer 并等待 DB 后台通知队列排空
-            self._phase = ShutdownPhase.FLUSHING_PERSISTENCE
-            phases.append(self._phase)
-            flushed = 0
-            for entry in self._jsonl_flushers:
-                if await self._run_step_hook(entry, errors):
-                    flushed += 1
-            for entry in self._db_notify_drainers:
-                await self._run_step_hook(entry, errors)
-
-            # Step 4: 按顺序关闭 connectors / host_bridge / fs_watcher / headless_browser / model_pool / tracing
-            self._phase = ShutdownPhase.CLOSING_SUBSYSTEMS
-            phases.append(self._phase)
-            closed_subsystems: list[str] = []
-            ordered_subsystems = sorted(self._subsystems, key=lambda item: (item.order, item.seq))
-            for entry in ordered_subsystems:
-                await self._run_step_hook(entry, errors)
-                closed_subsystems.append(entry.name)
-
-            # Step 5: 最后关闭数据库连接池
-            self._phase = ShutdownPhase.CLOSING_DATABASE
-            phases.append(self._phase)
-            db_closed = False
-            for entry in self._database_closers:
-                if await self._run_step_hook(entry, errors):
-                    db_closed = True
-
-            self._phase = ShutdownPhase.STOPPED
-            phases.append(self._phase)
-
-            elapsed = time.monotonic() - started
-            self._report = ShutdownReport(
-                phases_executed=tuple(phases),
-                elapsed_sec=elapsed,
-                grace_exceeded=cancel_report.grace_exceeded,
-                cancelled_runs=cancel_report.cancelled_runs,
-                stopped_ptys=cancel_report.stopped_ptys,
-                cancelled_background=cancel_report.cancelled_background,
-                force_killed_handles=cancel_report.force_killed_handles,
-                flushed_writers=flushed,
-                closed_subsystems=tuple(closed_subsystems),
-                db_closed=db_closed,
-                remaining_tasks=self._registry.active_task_count,
-                errors=tuple(errors),
-            )
-            logger.info(
-                "控制面有序停机完成 elapsed={:.2f}s runs={} ptys={} remaining_tasks={} db_closed={}",
-                elapsed,
-                cancel_report.cancelled_runs,
-                cancel_report.stopped_ptys,
-                self._report.remaining_tasks,
-                db_closed,
-            )
+            if self._report is None:
+                self._report = await self._execute_shutdown()
+            if raise_on_error and self._last_exceptions:
+                raise BaseExceptionGroup("lifespan shutdown failed", list(self._last_exceptions))
             return self._report
 
 
