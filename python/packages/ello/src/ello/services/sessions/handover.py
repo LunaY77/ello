@@ -1,0 +1,464 @@
+# pyright: strict
+"""会话分叉（`btw` / `handoff` / `branch`）、`btw` 双出口与零中断 `Hand to bot` 移交服务（D3）。"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Sequence
+from typing import TYPE_CHECKING, Literal, cast
+
+from ello.core.database import Database
+from ello.core.errors import ResourceNotFoundError
+from ello.core.logging import log
+from ello.models import BotRow, SessionRow, WorktreeRow
+from ello.models.enums import (
+    ID_PREFIX_SESSION,
+    ComputerTarget,
+    SessionKind,
+    SessionPermissionMode,
+    generate_id,
+)
+from ello.services.runs.errors import SessionOperationError
+from ello.services.runs.ports import RunInputItem
+from ello_agent.session import SessionRecordV4, SystemNoticeData, SystemNoticeRecordV4
+
+if TYPE_CHECKING:
+    from ello.services.runs.journal import SessionJournal
+    from ello.services.runs.scheduler import RunScheduler
+
+from .handoff import compile_handoff_pack, compile_side_chat_merge
+from .ingress import as_harness_id
+from .models import (
+    ForkRequest,
+    ForkResponse,
+    HandoverRequest,
+    HandoverResponse,
+    MergeSideChatRequest,
+    MergeSideChatResponse,
+    PromoteSessionRequest,
+    SessionResponse,
+)
+from .node_repository import SessionNodeRepository
+from .repository import UNSET, SessionRepository
+
+
+def _is_handoff_pack_from(record: SessionRecordV4, main_session_id: str) -> bool:
+    """判断记录是否为来自指定主会话的交接摘要节点。"""
+    if not isinstance(record, SystemNoticeRecordV4) or record.data.code != "handoff.pack":
+        return False
+    meta = record.data.metadata
+    return isinstance(meta, dict) and meta.get("source_session_id") == main_session_id
+
+
+def _default_fork_title(source: SessionRow, mode: str) -> str:
+    """按分叉模式生成默认标题。"""
+    base = source.title.strip() or source.id
+    if mode == "btw":
+        return f"btw: {base}"[:200]
+    if mode == "handoff":
+        return f"Handoff: {base}"[:200]
+    return f"Branch: {base}"[:200]
+
+
+class SessionHandoverService:
+    """协调会话分叉、`btw` 转正/回并与零中断 `Hand to bot` 移交。"""
+
+    def __init__(
+        self,
+        *,
+        db: Database,
+        journal: SessionJournal,
+        scheduler: RunScheduler,
+        session_repo: SessionRepository,
+        node_repo: SessionNodeRepository,
+        require_session: Callable[[str], Awaitable[SessionRow]],
+        require_bot: Callable[[str], Awaitable[BotRow]],
+        hydrate_one: Callable[[SessionRow], Awaitable[SessionResponse]],
+        get_session: Callable[[str], Awaitable[SessionResponse]],
+    ) -> None:
+        self._db = db
+        self._journal = journal
+        self._scheduler = scheduler
+        self._session_repo = session_repo
+        self._node_repo = node_repo
+        self._require_session = require_session
+        self._require_bot = require_bot
+        self._hydrate_one = hydrate_one
+        self._get_session = get_session
+
+    async def fork_session(self, session_id: str, request: ForkRequest) -> ForkResponse:
+        """分叉会话：`btw` 创建真实临时旁路会话，`handoff` 创建结构化交接新会话（原会话零修改），`branch` 无损分支。"""
+        source = await self._require_session(session_id)
+        target_bot = await self._require_bot(request.target_bot_id or source.bot_id)
+        if request.up_to_node_id is not None:
+            fork_node = await self._node_repo.get(request.up_to_node_id)
+            if fork_node is None or fork_node.session_id != session_id:
+                raise ResourceNotFoundError(entity="session_node", entity_id=request.up_to_node_id)
+
+        target_harness = request.target_harness or as_harness_id(
+            target_bot.default_harness_id if request.target_bot_id else source.harness_id
+        )
+        new_kind: SessionKind = "btw" if request.mode == "btw" else "project"
+        is_ephemeral = request.mode == "btw"
+        fork_point = request.up_to_node_id if request.up_to_node_id is not None else source.active_head_node_id
+        new_title = request.title if request.title is not None else _default_fork_title(source, request.mode)
+        new_sid = generate_id(ID_PREFIX_SESSION)
+
+        worktree = await self._session_repo.get_worktree(source.worktree_id) if source.worktree_id else None
+        cwd = worktree.path if worktree is not None else str(self._db.home / "bots" / target_bot.id / "workspace")
+        effective_model = source.model_override or target_bot.default_model or "default"
+
+        use_handoff = request.mode == "handoff" or (target_harness != source.harness_id)
+        new_row = await self._session_repo.create(
+            session_id=new_sid,
+            session_kind=new_kind,
+            bot_id=target_bot.id,
+            harness_id=target_harness,
+            project_id=source.project_id,
+            worktree_id=source.worktree_id,
+            forked_from_session_id=source.id,
+            forked_at_node_id=fork_point,
+            ephemeral=is_ephemeral,
+            title=new_title,
+            model_override=source.model_override if not use_handoff else None,
+            effort_override=source.effort_override,
+            fast_override=bool(source.fast_override) if source.fast_override is not None else None,
+            permission_mode_override=cast("SessionPermissionMode | None", source.permission_mode_override),
+            computer_target_override=cast("ComputerTarget | None", source.computer_target_override),
+            context_window=source.context_window,
+        )
+
+        if use_handoff:
+            handoff_summary, copied_nodes = await self._init_handoff_session(
+                source=source,
+                target=new_row,
+                fork_point=fork_point,
+                strategy=request.handoff_strategy,
+                cwd=cwd,
+                agent=target_bot.handle,
+                model=effective_model,
+            )
+            refreshed = await self._require_session(new_sid)
+            return ForkResponse(
+                session=await self._hydrate_one(refreshed),
+                forked_from_session_id=source.id,
+                forked_at_node_id=fork_point,
+                copied_nodes=copied_nodes,
+                handoff_strategy=request.handoff_strategy,
+                handoff_summary=handoff_summary,
+            )
+
+        fork_res, entries, active_ids = await self._journal.fork_file(
+            source.id,
+            new_session_id=new_sid,
+            up_to_node_id=fork_point,
+            cwd=cwd,
+            agent=target_bot.handle,
+            model=effective_model,
+        )
+        await self._node_repo.bulk_index_forked_nodes(new_sid, entries, active_ids, fork_res.active_head_node_id)
+        refreshed = await self._require_session(new_sid)
+        return ForkResponse(
+            session=await self._hydrate_one(refreshed),
+            forked_from_session_id=source.id,
+            forked_at_node_id=fork_res.forked_from_node_id,
+            copied_nodes=fork_res.copied_nodes,
+            handoff_strategy=None,
+            handoff_summary=None,
+        )
+
+    async def promote_session(self, session_id: str, request: PromoteSessionRequest) -> SessionResponse:
+        """出口 1：将 `btw` 临时旁路会话 100% 无损转正为独立主列表会话（完整保留全部轮次）。"""
+        existing = await self._require_session(session_id)
+        if existing.session_kind != "btw" and not existing.ephemeral:
+            raise SessionOperationError(
+                "SESSION_NOT_EPHEMERAL",
+                f"Session '{session_id}' is already a standalone session.",
+                http_status=409,
+            )
+        expected_rev = request.expected_revision if request.expected_revision is not None else existing.revision
+        updated = await self._session_repo.update(
+            session_id,
+            expected_revision=expected_rev,
+            session_kind="project",
+            ephemeral=False,
+            title=request.title if request.title is not None else UNSET,
+        )
+        log.info(
+            "btw 会话无损转正完成",
+            event_name="session_btw_promoted",
+            session_id=session_id,
+            revision=updated.revision,
+        )
+        return await self._hydrate_one(updated)
+
+    async def merge_side_chat(
+        self,
+        main_session_id: str,
+        side_chat_id: str,
+        request: MergeSideChatRequest,
+    ) -> MergeSideChatResponse:
+        """出口 2（`Add to chat`）：将 `btw` 旁路结论结构化追加至主会话尾部，完整保护主会话前缀 KV Cache。"""
+        main_row = await self._require_session(main_session_id)
+        side_row = await self._require_session(side_chat_id)
+        if side_row.forked_from_session_id != main_row.id or side_row.session_kind != "btw":
+            raise SessionOperationError(
+                "INVALID_SIDE_CHAT",
+                f"Session '{side_chat_id}' is not a btw side-chat forked from '{main_session_id}'.",
+                http_status=400,
+            )
+
+        side_records = await self._journal.read_active_records(side_row.id)
+        prefix_node_count = await self._resolve_side_chat_prefix_count(main_row, side_row, side_records)
+        summary, turns_merged = compile_side_chat_merge(
+            side_records,
+            side_session_id=side_row.id,
+            prefix_node_count=prefix_node_count,
+            mode=request.mode,
+            conclusion=request.conclusion,
+        )
+        merged_entry = await self._journal.append_notice(
+            main_row.id,
+            SystemNoticeData(
+                code="side_chat.merged",
+                text=summary,
+                metadata={
+                    "side_chat_session_id": side_row.id,
+                    "mode": request.mode,
+                    "turns_merged": turns_merged,
+                },
+            ),
+        )
+        await self._session_repo.archive_side_chat_if_open(side_row.id)
+        log.info(
+            "btw 旁路回并主会话完成",
+            event_name="session_side_chat_merged",
+            main_session_id=main_row.id,
+            side_chat_id=side_row.id,
+            merged_node_id=merged_entry.node_id,
+            turns_merged=turns_merged,
+        )
+        return MergeSideChatResponse(
+            main_session_id=main_row.id,
+            side_chat_id=side_row.id,
+            merged_node_id=merged_entry.node_id,
+            merged_seq=merged_entry.seq,
+            summary=summary,
+            turns_merged=turns_merged,
+            kv_cache_preserved=True,
+        )
+
+    async def handover_session(self, session_id: str, request: HandoverRequest) -> HandoverResponse:
+        """零中断 `Hand to bot` 移交：原子更新 `bot_id`（及关联 Worktree 归属），绝不中断运行中的 Run。"""
+        source = await self._require_session(session_id)
+        target_bot = await self._require_bot(request.target_bot_id)
+        previous_bot_id = source.bot_id
+
+        if request.harness_policy == "fork_new_session":
+            return await self._handover_via_fork(source, target_bot, previous_bot_id, request)
+
+        pending_switch: str | None = None
+        if request.harness_policy == "switch_on_next_turn" and target_bot.default_harness_id != source.harness_id:
+            pending_switch = target_bot.default_harness_id
+
+        worktree_updated = await self._apply_handover_in_db(
+            source.id,
+            target_bot_id=target_bot.id,
+            pending_switch=pending_switch,
+            expected_revision=request.expected_revision,
+        )
+
+        notice_text = f"Handed session ownership to @{target_bot.handle}."
+        if request.instruction and request.instruction.strip():
+            notice_text = f"{notice_text} Instruction: {request.instruction.strip()}"
+        await self._journal.append_notice(
+            source.id,
+            SystemNoticeData(
+                code="session.handover",
+                text=notice_text,
+                metadata={
+                    "from_bot_id": previous_bot_id,
+                    "to_bot_id": target_bot.id,
+                    "to_bot_handle": target_bot.handle,
+                    "harness_policy": request.harness_policy,
+                    "pending_harness_switch": pending_switch,
+                },
+            ),
+        )
+
+        instruction_run_id, instruction_qid = await self._submit_handover_instruction(source.id, request.instruction)
+        log.info(
+            "零中断 Hand to bot 完成",
+            event_name="session_handover_completed",
+            session_id=source.id,
+            from_bot_id=previous_bot_id,
+            to_bot_id=target_bot.id,
+            harness_policy=request.harness_policy,
+            worktree_updated=worktree_updated,
+        )
+        return HandoverResponse(
+            mode=request.harness_policy,
+            session=await self._get_session(source.id),
+            source_session_id=source.id,
+            previous_bot_id=previous_bot_id,
+            target_bot_id=target_bot.id,
+            worktree_owner_updated=worktree_updated,
+            pending_harness_switch=pending_switch,
+            instruction_run_id=instruction_run_id,
+            instruction_queue_item_id=instruction_qid,
+            active_run_interrupted=False,
+        )
+
+    async def _handover_via_fork(
+        self,
+        source: SessionRow,
+        target_bot: BotRow,
+        previous_bot_id: str,
+        request: HandoverRequest,
+    ) -> HandoverResponse:
+        """通过 `handoff` 分叉创建新会话并可选投递首条交接指令。"""
+        forked = await self.fork_session(
+            source.id,
+            ForkRequest(
+                mode="handoff",
+                target_bot_id=target_bot.id,
+                target_harness=as_harness_id(target_bot.default_harness_id),
+                handoff_strategy=request.handoff_strategy,
+            ),
+        )
+        inst_run_id, inst_qid = await self._submit_handover_instruction(forked.session.id, request.instruction)
+        return HandoverResponse(
+            mode="fork_new_session",
+            session=await self._get_session(forked.session.id),
+            source_session_id=source.id,
+            previous_bot_id=previous_bot_id,
+            target_bot_id=target_bot.id,
+            worktree_owner_updated=False,
+            pending_harness_switch=None,
+            instruction_run_id=inst_run_id,
+            instruction_queue_item_id=inst_qid,
+            active_run_interrupted=False,
+        )
+
+    async def _apply_handover_in_db(
+        self,
+        session_id: str,
+        *,
+        target_bot_id: str,
+        pending_switch: str | None,
+        expected_revision: int | None,
+    ) -> bool:
+        """在单一写事务内原子移交会话 `bot_id` 及关联 Worktree 的 `owner_bot_id`。"""
+        worktree_updated = False
+        async with self._db.uow() as uow:
+            live_source = await uow.session.get(SessionRow, session_id)
+            if live_source is None:
+                raise ResourceNotFoundError(entity="session", entity_id=session_id)
+            rev = expected_revision if expected_revision is not None else live_source.revision
+            updated_session = await self._session_repo.update(
+                session_id,
+                expected_revision=rev,
+                bot_id=target_bot_id,
+                pending_harness_switch=pending_switch,
+            )
+            if updated_session.worktree_id is not None:
+                worktree = await uow.session.get(WorktreeRow, updated_session.worktree_id)
+                if worktree is not None:
+                    await self._session_repo.update_worktree_owner_in_tx(
+                        uow.session,
+                        worktree.id,
+                        expected_revision=worktree.revision,
+                        owner_bot_id=target_bot_id,
+                    )
+                    uow.track(
+                        "worktree",
+                        "updated",
+                        worktree.id,
+                        scope={"project_id": worktree.project_id, "worktree_id": worktree.id},
+                        revision=worktree.revision + 1,
+                        patch={"owner_bot_id": target_bot_id},
+                    )
+                    worktree_updated = True
+        return worktree_updated
+
+    async def _submit_handover_instruction(
+        self,
+        session_id: str,
+        instruction: str | None,
+    ) -> tuple[str | None, str | None]:
+        """若有附带移交指令则向目标会话自动投递消息。"""
+        if not instruction or not instruction.strip():
+            return None, None
+        submitted = await self._scheduler.submit_message(
+            session_id,
+            RunInputItem(input_id=generate_id("inp_"), text=instruction.strip()),
+            delivery_mode="auto",
+        )
+        return submitted.run_id, submitted.queue_item_id
+
+    async def _init_handoff_session(
+        self,
+        *,
+        source: SessionRow,
+        target: SessionRow,
+        fork_point: str | None,
+        strategy: Literal["latest_status", "recent_turns", "full_transcript"],
+        cwd: str,
+        agent: str,
+        model: str,
+    ) -> tuple[str, int]:
+        """初始化跨引擎交接会话并追加剥离私有推理块后的 `handoff.pack` 通知。"""
+        await self._journal.init_session(
+            target.id,
+            cwd=cwd,
+            agent=agent,
+            model=model,
+            parent_session_id=source.id,
+            forked_from_node_id=fork_point,
+        )
+        source_index = await self._journal.store.get_index(source.id)
+        chain_entries = source_index.chain_to(fork_point)
+        source_records = await self._journal.store.read_nodes(
+            source.id,
+            [entry.node_id for entry in chain_entries],
+        )
+        summary = compile_handoff_pack(
+            source_records,
+            strategy=strategy,
+            source_session_id=source.id,
+            forked_at_node_id=fork_point,
+        )
+        await self._journal.append_notice(
+            target.id,
+            SystemNoticeData(
+                code="handoff.pack",
+                text=summary,
+                metadata={
+                    "source_session_id": source.id,
+                    "forked_at_node_id": fork_point,
+                    "strategy": strategy,
+                },
+            ),
+        )
+        return summary, len(chain_entries)
+
+    async def _resolve_side_chat_prefix_count(
+        self,
+        main_row: SessionRow,
+        side_row: SessionRow,
+        side_records: Sequence[SessionRecordV4],
+    ) -> int:
+        """定位 `btw` 旁路会话继承自主会话的前缀记录数量，仅抽取新增探索轮次。"""
+        if side_records and _is_handoff_pack_from(side_records[0], main_row.id):
+            return 1
+        side_index = await self._journal.store.get_index(side_row.id)
+        if len(side_index.entries_by_seq) > 1 and side_index.entries_by_seq[1].kind == "system.notice":
+            first_rec = (await self._journal.store.read_nodes(side_row.id, [side_index.entries_by_seq[1].node_id]))[0]
+            if _is_handoff_pack_from(first_rec, main_row.id):
+                return 0
+        if side_row.forked_at_node_id is None:
+            return 0
+        main_index = await self._journal.store.get_index(main_row.id)
+        return len(main_index.chain_to(side_row.forked_at_node_id))
+
+
+__all__ = ["SessionHandoverService"]

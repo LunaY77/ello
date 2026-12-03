@@ -1,5 +1,5 @@
 # pyright: strict
-"""Ello v2 记忆与人格服务领域模型（纯 string 字段、UTC ISO 8601、extra='forbid'）。"""
+"""记忆与人格服务领域模型（纯 string 字段、UTC ISO 8601、extra='forbid'）。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from ello.db.v2_schema import MemoryTidyStatus
+from ello.models.enums import MemoryTidyStatus
 from ello_agent.memory import MemoryMaintenance, MemoryType, TopicDraft
 
 type UndoScope = Literal["index_only", "full"]
@@ -97,7 +97,7 @@ class TidySkippedEntry(_FrozenModel):
 
 
 class TidyDiffSummary(_FrozenModel):
-    """`memory_tidy_runs.diff_summary_json` 标准化结构（对齐 RFC §3.3.3 & §5.5 #6）。"""
+    """`memory_tidy_runs.diff_summary_json` 标准化结构。"""
 
     adds: tuple[str, ...] = ()
     updates: tuple[TidyUpdateEntry, ...] = ()

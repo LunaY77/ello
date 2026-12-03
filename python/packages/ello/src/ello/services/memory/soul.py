@@ -9,11 +9,9 @@ from pathlib import Path
 
 from filelock import FileLock
 
+from ello.core.database import Database
 from ello.core.errors import EtagConflictError, ResourceNotFoundError
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import BotRow
 from ello.realtime import RealtimeHub
-from ello.repositories.v2 import BotRepository
 
 from .layout import (
     MemoryLayout,
@@ -22,6 +20,7 @@ from .layout import (
     replace_file_atomic,
 )
 from .models import SoulDocument
+from .repository import MemoryTidyRunRepository
 
 type SoulUpdatedHook = Callable[[str, str, str], Awaitable[None] | None]
 
@@ -31,14 +30,13 @@ class SoulStore:
 
     def __init__(
         self,
-        db: V2Database,
+        db: Database,
         layout: MemoryLayout,
         *,
         realtime: RealtimeHub | None = None,
         on_soul_updated: SoulUpdatedHook | None = None,
     ) -> None:
-        self._db = db
-        self._bots = BotRepository(db)
+        self._repo = MemoryTidyRunRepository(db)
         self._layout = layout
         self._realtime = realtime
         self._on_soul_updated = on_soul_updated
@@ -49,7 +47,7 @@ class SoulStore:
 
     async def read(self, bot_id: str) -> SoulDocument:
         """异步读取指定 Bot 的 `SOUL.md` 正文与 16 位强 ETag。"""
-        bot = await self._bots.get(bot_id)
+        bot = await self._repo.get_bot(bot_id)
         if bot is None:
             raise ResourceNotFoundError(entity="bot", entity_id=bot_id)
         paths = self._layout.bot_paths(bot_id)
@@ -81,7 +79,7 @@ class SoulStore:
         expected_etag: str,
     ) -> SoulDocument:
         """按强 ETag 乐观锁原子更新 `SOUL.md`，冲突时抛出 409 `EtagConflictError`。"""
-        bot = await self._bots.get(bot_id)
+        bot = await self._repo.get_bot(bot_id)
         if bot is None:
             raise ResourceNotFoundError(entity="bot", entity_id=bot_id)
 
@@ -95,25 +93,8 @@ class SoulStore:
             expected_etag,
         )
 
-        bot_revision = bot.revision
         if changed or bot.soul_revision != new_etag:
-            now = self._db.now()
-            async with self._db.uow() as uow:
-                row = await uow.session.get(BotRow, bot_id)
-                if row is None:
-                    raise ResourceNotFoundError(entity="bot", entity_id=bot_id)
-                row.soul_revision = new_etag
-                row.updated_at = now
-                bot_revision = row.revision
-                await uow.session.flush()
-                uow.track(
-                    "bot",
-                    "updated",
-                    bot_id,
-                    scope={"bot_id": bot_id},
-                    revision=bot_revision,
-                    patch={"soul_revision": new_etag},
-                )
+            bot_revision = await self._repo.update_bot_soul_revision(bot_id, new_etag)
 
             if self._realtime is not None and not self._realtime.is_closed:
                 self._realtime.publish_global(
@@ -147,6 +128,7 @@ class SoulStore:
         content: str,
         expected_etag: str,
     ) -> tuple[str, str, bool]:
+        """在进程间 `FileLock` 保护下校验 ETag 并原子替换 `SOUL.md`。"""
         bot_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         with FileLock(lock_file):
             loaded = read_regular_file_bytes(self._layout.home, soul_file)

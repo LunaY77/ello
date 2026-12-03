@@ -36,7 +36,7 @@ from ello.services.bots import (
     InvalidBotHandleError,
     UpdateBotInput,
 )
-from ello.services.memory_v2 import compute_etag
+from ello.services.memory import compute_etag
 from ello.services.runs import SessionJournal
 from ello_agent.errors import SessionNotFoundError
 from ello_agent.messages import Message

@@ -10,13 +10,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from weakref import WeakValueDictionary
 
-from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import BotRow, SessionNodeRow, SessionRow, WorktreeRow
-from ello.repositories.v2 import SessionNodeRepository
+from ello.core.database import Database
+from ello.core.logging import log
+from ello.models import BotRow, SessionNodeRow, SessionRow, WorktreeRow
+from ello.services.sessions.node_repository import SessionNodeRepository
 from ello_agent.errors import SessionInvalidError, SessionNotFoundError
 from ello_agent.messages import Message, SourceCitation
 from ello_agent.session import (
@@ -63,7 +63,7 @@ class SessionJournal:
     事务写入 `session_nodes`，确保零慢盘 I/O 持数据库锁且不在长 Run 期间常驻 `flock`。
     """
 
-    def __init__(self, db: V2Database, store: DagJsonlSessionStore) -> None:
+    def __init__(self, db: Database, store: DagJsonlSessionStore) -> None:
         self._db = db
         self._store = store
         self._node_repo = SessionNodeRepository(db)
@@ -173,7 +173,11 @@ class SessionJournal:
         finally:
             await writer.close()
         await self._record_header_if_absent(session_id, entry)
-        logger.warning("Bootstrapped missing v4 session file for existing session_id={}", session_id)
+        log.warning(
+            "为既有会话补建缺失的 v4 日志文件",
+            event_name="session_journal_bootstrapped",
+            session_id=session_id,
+        )
         return True
 
     async def _open_writer_locked(self, session_id: str) -> tuple[DagSessionWriter, SessionDagIndex]:

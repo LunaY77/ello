@@ -1,5 +1,5 @@
 # pyright: strict
-"""Ello v2 运行调度与并发控制包（RunScheduler、Per-Harness 防封号护栏与 DAG 协同日志）。"""
+"""运行调度与并发控制包（RunScheduler、内聚仓储、Per-Harness 防封号护栏与 DAG 协同日志）。"""
 
 from .errors import SessionOperationError
 from .gate import ConcurrencyGate, ConcurrencySnapshot, SlotPermit
@@ -33,18 +33,22 @@ from .ports import (
     RunExecutionContext,
     RunInputItem,
     RunLifecycleState,
+    RunSubmissionResult,
     RunTerminalStatus,
+    StartupRecoveryReport,
+    SubmissionDisposition,
     WaitSlotStatus,
     default_priority_for_trigger,
 )
-from .scheduler import (
-    SETTING_CONTINUE_THREADS_AFTER_RESTART,
-    SETTING_FOLLOW_UP_BEHAVIOR,
-    RunScheduler,
-    RunSubmissionResult,
-    StartupRecoveryReport,
-    SubmissionDisposition,
+from .recovery import SETTING_CONTINUE_THREADS_AFTER_RESTART, SETTING_FOLLOW_UP_BEHAVIOR
+from .repository import (
+    INCOMPLETE_RUN_STATUSES,
+    TERMINAL_RUN_STATUSES,
+    InterruptedRunSnapshot,
+    RunQueueRepository,
+    RunRepository,
 )
+from .scheduler import RunScheduler
 
 __all__ = [
     "BACKGROUND_TRIGGER_KINDS",
@@ -54,6 +58,7 @@ __all__ = [
     "DEFAULT_MAX_RUNS_PER_BOT",
     "DEFAULT_PER_HARNESS_LIMITS",
     "DEFAULT_STAGGERED_HARNESSES",
+    "INCOMPLETE_RUN_STATUSES",
     "PRIORITY_APPROVAL_RESUME",
     "PRIORITY_DELEGATION",
     "PRIORITY_INTERACTIVE",
@@ -63,6 +68,7 @@ __all__ = [
     "PRIORITY_WORKFLOW_SCHEDULED",
     "SETTING_CONTINUE_THREADS_AFTER_RESTART",
     "SETTING_FOLLOW_UP_BEHAVIOR",
+    "TERMINAL_RUN_STATUSES",
     "ConcurrencyGate",
     "ConcurrencySnapshot",
     "DeliveryMode",
@@ -74,9 +80,12 @@ __all__ = [
     "HarnessRunOutcome",
     "HarnessRunnerPort",
     "HarnessUsage",
+    "InterruptedRunSnapshot",
     "RunExecutionContext",
     "RunInputItem",
     "RunLifecycleState",
+    "RunQueueRepository",
+    "RunRepository",
     "RunScheduler",
     "RunSubmissionResult",
     "RunTerminalStatus",

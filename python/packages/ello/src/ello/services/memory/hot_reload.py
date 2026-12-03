@@ -9,10 +9,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ello.core.database import Database, utc
 from ello.core.uris import bot_memory_uri
-from ello.db.uow import utc
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import BotRow
+from ello.models import BotRow
 from ello.realtime import RealtimeHub
 from ello_agent.memory import MemoryStore
 
@@ -47,6 +46,7 @@ def _format_notice(
     memory_changed: bool,
     source: HotReloadSource,
 ) -> str:
+    """按变更维度与来源生成人类可读的增量变更提示语。"""
     if soul_changed and memory_changed:
         if source == "external":
             return "Updated soul applied · Memory edited outside this chat"
@@ -134,7 +134,7 @@ class MemoryHotReloader:
 
     def __init__(
         self,
-        db: V2Database,
+        db: Database,
         layout: MemoryLayout,
         *,
         realtime: RealtimeHub | None = None,
@@ -184,6 +184,7 @@ class MemoryHotReloader:
             self._session_cursors.pop(key, None)
 
     def _read_top_files_sync(self, bot_id: str) -> tuple[str, str, str, str]:
+        """同步读取 `SOUL.md` 与 `MEMORY.md` 的内容与强 ETag。"""
         paths = self._layout.bot_paths(bot_id)
         soul_loaded = read_regular_file_bytes(self._layout.home, paths.soul_file)
         soul_bytes = soul_loaded[0] if soul_loaded is not None else b""
@@ -197,6 +198,7 @@ class MemoryHotReloader:
         )
 
     async def _read_snapshot(self, bot_id: str) -> _DiskSnapshot:
+        """异步采集目标 Bot 的完整磁盘人格与记忆主题快照。"""
         soul_content, soul_etag, memory_content, memory_etag = await asyncio.to_thread(
             self._read_top_files_sync, bot_id
         )
@@ -224,6 +226,7 @@ class MemoryHotReloader:
         snap: _DiskSnapshot,
         changed_paths: Sequence[Path | str] | None,
     ) -> _ChangeDetection:
+        """将当前快照与内存基线或数据库已知修订比对，得出实质变更集合。"""
         previous = self._baselines.get(bot_id)
         if previous is not None:
             soul_changed = snap.soul_etag != previous.soul_etag
@@ -254,6 +257,7 @@ class MemoryHotReloader:
         return _ChangeDetection(soul_changed, memory_changed, changed_topics)
 
     async def _sync_external_soul_revision(self, bot_id: str, soul_etag: str) -> None:
+        """将外部编辑器写入的 `SOUL.md` ETag 同步回写到 `bots.soul_revision`。"""
         now = self._db.now()
         async with self._db.uow() as uow:
             row = await uow.session.get(BotRow, bot_id)
@@ -279,6 +283,7 @@ class MemoryHotReloader:
         changed_files: Sequence[str],
         source: HotReloadSource,
     ) -> None:
+        """向全局实时总线广播外部编辑触发的 `bot.soul_updated` / `memory.updated` 事件。"""
         if self._realtime is None or self._realtime.is_closed or source != "external":
             return
         if detection.soul_changed:

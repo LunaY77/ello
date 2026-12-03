@@ -16,7 +16,7 @@ from ello.db import V2Database
 from ello.realtime import GlobalDeltaEvent, RealtimeHub
 from ello.repositories.v2 import InboxRepository, ProjectRepository
 from ello.services.bots import BotRegistry, CreateBotInput
-from ello.services.memory_v2 import (
+from ello.services.memory import (
     InferredMemoryCandidate,
     MemoryCoordinator,
     SnapshotNotFoundError,
