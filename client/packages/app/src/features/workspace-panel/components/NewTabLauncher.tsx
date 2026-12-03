@@ -12,25 +12,35 @@ import {
   Terminal,
   Workflow,
 } from 'lucide-react';
-import { type KeyboardEvent, type ReactNode } from 'react';
+import { useMemo, type KeyboardEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 
 import {
   baseName,
   isUrlLike,
   normalizeBrowserUrl,
-  workflowDaysKey,
 } from '../model/panel-helpers';
 
 import { paths } from '@/config/paths';
-import { useWorkbench } from '@/features/connection';
+import {
+  useBootstrap,
+  useBootstrapWorktrees,
+  useBotDetail,
+  useBots,
+  useWorkflows,
+  useWorktreeGitDiff,
+  useWorktreePrs,
+  useWorktreeTree,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESSES } from '@/lib/api';
+import type { TreeNode } from '@/lib/api';
+import { harnessText } from '@/lib/delegation';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 export interface NewTabLauncherProps {
   botId: string | null;
+  worktreeId?: string | null;
   browserUrl: string;
   onOpenBrowserUrl: (url: string) => void;
 }
@@ -45,6 +55,22 @@ interface LauncherRow {
   badge?: string;
   chevron?: boolean;
   onSelect: () => void;
+}
+
+function collectFiles(nodes: readonly TreeNode[], max = 40): string[] {
+  const out: string[] = [];
+  const walk = (items: readonly TreeNode[]) => {
+    for (const node of items) {
+      if (out.length >= max) return;
+      if (node.kind === 'file') {
+        out.push(node.path);
+      } else if (node.children?.length) {
+        walk(node.children);
+      }
+    }
+  };
+  walk(nodes);
+  return out;
 }
 
 function LauncherSectionHeader({
@@ -112,12 +138,26 @@ function LauncherRowButton({ row }: { row: LauncherRow }) {
 
 export function NewTabLauncher({
   botId,
+  worktreeId: worktreeIdProp,
   browserUrl,
   onOpenBrowserUrl,
 }: NewTabLauncherProps) {
-  const { t, pick } = useI18n();
+  const { t } = useI18n();
   const navigate = useNavigate();
-  const { data: workbench } = useWorkbench();
+
+  const { data: bootstrap } = useBootstrap();
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const effectiveWorktreeId =
+    worktreeIdProp ?? bootstrapWorktrees[0]?.id ?? null;
+
+  const botDetailQuery = useBotDetail(botId);
+  const { bots } = useBots({ include_paused: true });
+  const { workflows } = useWorkflows();
+  const treeQuery = useWorktreeTree(effectiveWorktreeId);
+  const prsQuery = useWorktreePrs(effectiveWorktreeId);
+  const diffQuery = useWorktreeGitDiff(effectiveWorktreeId, {
+    include_hunks: false,
+  });
 
   const rpTabs = useUiStore((s) => s.rpTabs);
   const launcherQuery = useUiStore((s) => s.launcherQuery);
@@ -136,17 +176,24 @@ export function NewTabLauncher({
   const openBadge = (id: string) =>
     openIds.has(id) ? t('panel.opened') : undefined;
 
-  const filesMap = workbench?.files ?? {};
-  const filePaths = Object.keys(filesMap);
+  const filePaths = useMemo(
+    () => collectFiles(treeQuery.data?.entries ?? []),
+    [treeQuery.data],
+  );
   const firstOpenCodeFile =
     rpTabs.find((tab) => tab.kind === 'code' && tab.file)?.file ??
     filePaths[0] ??
-    'python/ello/agents/__init__.py';
-  const defaultProjectPath = workbench?.projects[0]?.path ?? '~/code/ello';
-  const diffsCount = workbench?.diffs.length ?? 0;
-  const bot = botId
-    ? (workbench?.bots.find((b) => b.id === botId) ?? null)
-    : null;
+    'README.md';
+  const defaultProjectPath =
+    bootstrap?.projects[0]?.root_path ??
+    bootstrapWorktrees[0]?.path ??
+    '~/code/ello';
+  const diffsCount = diffQuery.data?.total_files ?? 0;
+
+  const bot =
+    botDetailQuery.data ??
+    (botId ? (bots.find((b) => b.id === botId) ?? null) : null);
+  const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots]);
 
   const urlRow: LauncherRow | null = isUrlLike(query)
     ? {
@@ -213,11 +260,11 @@ export function NewTabLauncher({
     ] satisfies LauncherRow[]
   ).filter((row) => matches(`${row.label} ${row.sub}`));
 
-  const prRows: LauncherRow[] = (workbench?.prs ?? [])
+  const prRows: LauncherRow[] = (prsQuery.data?.items ?? [])
     .map((pr) => {
       const tabId = `pr:${pr.number}`;
-      const label = `#${pr.number} ${pick(pr.title)}`;
-      const sub = `${pr.sourceBranch} → ${pr.targetBranch}`;
+      const label = `#${pr.number} ${pr.title}`;
+      const sub = `${pr.head_branch} → ${pr.base_branch}`;
       return {
         id: tabId,
         icon: <GitPullRequest aria-hidden className="size-4" />,
@@ -226,7 +273,7 @@ export function NewTabLauncher({
         monoLabel: true,
         badge: openBadge(tabId),
         onSelect: () => {
-          openPanelTab({ id: tabId, kind: 'pr', pr: pr.number });
+          openPanelTab({ id: tabId, kind: 'pr', pr: String(pr.number) });
         },
       };
     })
@@ -250,6 +297,9 @@ export function NewTabLauncher({
     })
     .filter((row) => matches(`${row.label} ${row.sub}`));
 
+  const botHarnessLabel = bot ? harnessText(bot.default_harness_id) : '';
+  const botMemoryCount = botDetailQuery.data?.memory_stats.topic_count ?? 0;
+
   const botRows: LauncherRow[] = bot
     ? (
         [
@@ -257,7 +307,7 @@ export function NewTabLauncher({
             id: `soul:${bot.id}`,
             icon: <BookOpen aria-hidden className="size-4" />,
             label: 'SOUL.md',
-            sub: `@${bot.id}`,
+            sub: `@${bot.handle}`,
             monoLabel: true,
             badge: openBadge(`soul:${bot.id}`),
             onSelect: () => {
@@ -272,7 +322,7 @@ export function NewTabLauncher({
             id: `bot-memory:${bot.id}`,
             icon: <Brain aria-hidden className="size-4" />,
             label: t('bot.memory'),
-            sub: `${bot.memory.length} ${t('bot.items')}`,
+            sub: `${botMemoryCount} ${t('bot.items')}`,
             onSelect: () => {
               setActiveTab('info');
               setBotDrill('memory');
@@ -282,7 +332,7 @@ export function NewTabLauncher({
             id: `bot-agent:${bot.id}`,
             icon: <Sparkles aria-hidden className="size-4" />,
             label: t('bot.agentAndModel'),
-            sub: `${pick(HARNESSES[bot.engine].label)} · ${bot.model}`,
+            sub: `${botHarnessLabel} · ${bot.default_model ?? 'default'}`,
             onSelect: () => {
               setActiveTab('info');
               setBotDrill('agent');
@@ -292,17 +342,20 @@ export function NewTabLauncher({
       ).filter((row) => matches(`${row.label} ${row.sub}`))
     : [];
 
-  const workflowRows: LauncherRow[] = (workbench?.workflows ?? [])
-    .map((wf) => ({
-      id: `wf:${wf.id}`,
-      icon: <Workflow aria-hidden className="size-4" />,
-      label: pick(wf.name),
-      sub: `${t(workflowDaysKey(wf.days))} ${wf.time}`,
-      badge: `@${wf.botId}`,
-      onSelect: () => {
-        void navigate(paths.workflows.getHref());
-      },
-    }))
+  const workflowRows: LauncherRow[] = workflows
+    .map((wf) => {
+      const wfBot = botById.get(wf.bot_id);
+      return {
+        id: `wf:${wf.id}`,
+        icon: <Workflow aria-hidden className="size-4" />,
+        label: wf.name,
+        sub: wf.schedule_expr ?? wf.trigger_kind,
+        badge: `@${wfBot?.handle ?? wf.bot_id}`,
+        onSelect: () => {
+          void navigate(paths.workflows.getHref());
+        },
+      };
+    })
     .filter((row) => matches(`${row.label} ${row.sub} ${row.badge}`));
 
   const orderedRows: LauncherRow[] = [

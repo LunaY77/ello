@@ -1,0 +1,251 @@
+# pyright: strict
+"""外部 CLI Harness 子进程辅助设施：参数校验、版本探测、有界 stderr 缓冲与流状态对象。"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import os
+import re
+import shutil
+from asyncio.subprocess import PIPE
+from collections import deque
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from ello_agent.environment import stop_process_group
+
+from ._tracing_bridge import StreamLlmUsage
+from .base import ContextSnapshot, UsageSnapshot
+
+DEFAULT_STOP_GRACE_SECONDS = 5.0
+STDERR_RING_LIMIT_BYTES = 4096
+STDOUT_STREAM_LIMIT_BYTES = 4 * 1024 * 1024
+
+_FORBIDDEN_PROMPT_FLAG_PREFIXES: tuple[str, ...] = ("-p=", "--prompt=")
+_VERSION_RE = re.compile(r"(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)")
+
+
+def assert_no_prompt_cli_args(argv: Sequence[str]) -> None:
+    """强制校验启动参数数组不包含 `-p=` / `--prompt=` 等通过 argv 传递提示词的危险参数。"""
+    for arg in argv:
+        if arg.startswith(_FORBIDDEN_PROMPT_FLAG_PREFIXES):
+            raise ValueError(f"Forbidden CLI prompt argument detected ({arg[:12]!r}); prompts must use stdin pipe.")
+
+
+def parse_semver_tuple(version: str | None) -> tuple[int, int, int] | None:
+    """提取版本号中的 `(major, minor, patch)` 三元组用于最低版本比较。"""
+    if not version:
+        return None
+    match = _VERSION_RE.search(version)
+    if match is None:
+        return None
+    core = match.group(1).split("-", maxsplit=1)[0].split("+", maxsplit=1)[0]
+    parts = core.split(".")
+    if len(parts) < 3:
+        return None
+    try:
+        return (int(parts[0]), int(parts[1]), int(parts[2]))
+    except ValueError:
+        return None
+
+
+def version_is_below(installed: str | None, minimum: str) -> bool:
+    """判断已安装版本是否低于最低要求版本；版本号无法解析时返回 False。"""
+    cur = parse_semver_tuple(installed)
+    req = parse_semver_tuple(minimum)
+    if cur is None or req is None:
+        return False
+    return cur < req
+
+
+class BoundedStderrBuffer:
+    """有界字节环形缓冲（默认 4KB），防止失控子进程刷爆宿主内存。"""
+
+    def __init__(self, max_bytes: int = STDERR_RING_LIMIT_BYTES) -> None:
+        if max_bytes < 64:
+            raise ValueError("max_bytes must be >= 64")
+        self._max_bytes = max_bytes
+        self._chunks: deque[bytes] = deque()
+        self._total = 0
+
+    def append(self, chunk: bytes) -> None:
+        """追加原始字节块并淘汰超出容量上限的头部字节。"""
+        if not chunk:
+            return
+        if len(chunk) >= self._max_bytes:
+            self._chunks.clear()
+            self._chunks.append(chunk[-self._max_bytes :])
+            self._total = self._max_bytes
+            return
+        self._chunks.append(chunk)
+        self._total += len(chunk)
+        while self._total > self._max_bytes and self._chunks:
+            excess = self._total - self._max_bytes
+            head = self._chunks.popleft()
+            if len(head) > excess:
+                self._chunks.appendleft(head[excess:])
+                self._total -= excess
+            else:
+                self._total -= len(head)
+
+    def text(self) -> str:
+        """将当前环形缓冲按 UTF-8（容错替换）解码为文本。"""
+        return b"".join(self._chunks).decode("utf-8", errors="replace")
+
+
+def _empty_str_list() -> list[str]:
+    return []
+
+
+def _empty_any_dict() -> dict[str, Any]:
+    return {}
+
+
+def _empty_usage_list() -> list[StreamLlmUsage]:
+    return []
+
+
+def _empty_obj_dict() -> dict[str, object]:
+    return {}
+
+
+@dataclass
+class SubprocessStreamState:
+    """单次子进程运行期累积的流式状态对象。"""
+
+    text_chunks: list[str] = field(default_factory=_empty_str_list)
+    harness_ref: str | None = None
+    requests: int = 0
+    tool_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    context: ContextSnapshot | None = None
+    suggestion: str | None = None
+    turn_completed: bool = False
+    terminal_error: BaseException | None = None
+    extra: dict[str, Any] = field(default_factory=_empty_any_dict)
+    pending_llm_usages: list[StreamLlmUsage] = field(default_factory=_empty_usage_list)
+    tool_arguments: dict[str, object] = field(default_factory=_empty_obj_dict)
+
+    def record_llm_usage(self, usage: StreamLlmUsage) -> None:
+        """登记单轮模型请求用量，供 `SubprocessRunHandle` 写入 `llm.request` Span。"""
+        self.pending_llm_usages.append(usage)
+
+    def drain_llm_usages(self) -> list[StreamLlmUsage]:
+        """原子取出并清空已登记的模型请求用量列表。"""
+        items = list(self.pending_llm_usages)
+        self.pending_llm_usages.clear()
+        return items
+
+    def record_tool_arguments(self, call_id: str, arguments: object) -> None:
+        """暂存工具调用参数以供 `HarnessToolSpan` 按 `call_id` 关联脱敏记录。"""
+        if call_id and arguments is not None:
+            self.tool_arguments[call_id] = arguments
+
+    def pop_tool_arguments(self, call_id: str) -> object:
+        """取出指定 `call_id` 的工具调用参数。"""
+        return self.tool_arguments.pop(call_id, None)
+
+    def usage_snapshot(self) -> UsageSnapshot:
+        """构造当前累计精确整型用量快照。"""
+        return UsageSnapshot(
+            requests=self.requests,
+            tool_calls=self.tool_calls,
+            prompt_tokens=self.prompt_tokens,
+            completion_tokens=self.completion_tokens,
+            cache_read_tokens=self.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens,
+            reasoning_tokens=self.reasoning_tokens,
+        )
+
+    def output_text(self) -> str:
+        """返回拼接后的完整文本输出。"""
+        return "".join(self.text_chunks)
+
+
+def resolve_executable(binary: str, *, env: Mapping[str, str] | None = None) -> str | None:
+    """定位可执行文件路径；支持绝对路径与 PATH 查找。"""
+    candidate = Path(binary)
+    if candidate.is_absolute() or os.sep in binary:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+        return None
+    search_path = env.get("PATH") if env is not None else None
+    return shutil.which(binary, path=search_path)
+
+
+async def probe_cli_version(
+    binary: str,
+    *,
+    args: Sequence[str] = ("--version",),
+    env: Mapping[str, str] | None = None,
+    timeout: float = 5.0,
+) -> tuple[bool, str | None]:
+    """安全探测本机 CLI 可执行文件是否安装及其版本号（严格使用 `create_subprocess_exec`）。"""
+    resolved = resolve_executable(binary, env=env)
+    if resolved is None:
+        return False, None
+    proc: asyncio.subprocess.Process | None = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            resolved,
+            *args,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=PIPE,
+            stderr=PIPE,
+            env=dict(env) if env is not None else None,
+            start_new_session=True,
+        )
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError:
+        await _cleanup_probe_process(proc)
+        return True, None
+    except OSError:
+        return False, None
+
+    combined = f"{stdout_b.decode('utf-8', errors='replace')}\n{stderr_b.decode('utf-8', errors='replace')}".strip()
+    if proc.returncode != 0 and not combined:
+        return True, None
+    match = _VERSION_RE.search(combined)
+    if match is not None:
+        return True, match.group(1)
+    first_line = combined.splitlines()[0].strip() if combined else None
+    return True, first_line or None
+
+
+async def _cleanup_probe_process(proc: asyncio.subprocess.Process | None) -> None:
+    if proc is None or proc.returncode is not None:
+        return
+    await stop_process_group(proc.pid, 2.0)
+    with contextlib.suppress(ProcessLookupError):
+        await proc.wait()
+
+
+def append_raw_line(path: Path, line: str) -> None:
+    """将脱敏后的原始 NDJSON 行追加写入调试日志文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fp:
+        fp.write(line)
+        if not line.endswith("\n"):
+            fp.write("\n")
+
+
+__all__ = [
+    "DEFAULT_STOP_GRACE_SECONDS",
+    "STDERR_RING_LIMIT_BYTES",
+    "STDOUT_STREAM_LIMIT_BYTES",
+    "BoundedStderrBuffer",
+    "SubprocessStreamState",
+    "append_raw_line",
+    "assert_no_prompt_cli_args",
+    "parse_semver_tuple",
+    "probe_cli_version",
+    "resolve_executable",
+    "version_is_below",
+]

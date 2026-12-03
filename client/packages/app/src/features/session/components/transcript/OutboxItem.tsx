@@ -1,34 +1,38 @@
 import { memo } from 'react';
 
+import type { OutboxRow } from '../../model/outbox-placement';
+
 import { Markdown } from './Markdown';
 
 import { DeliveryMark, ResolveActions } from '@/components/delivery';
-import { useShell } from '@/features/connection';
-import type { OutboxRow } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 /**
  * 对话里的一行待发送队列：
  * - 主动消息（`proactive`）是 Ello 没等你开口、主动发的，显示成一张“Ello 主动发给你”的卡片，带渠道与投递状态；
  * - 其余（回复、通知）的文字已经在对话里，只在没有发出时留一行小标记；
- * - 不确定的行都给“确认已送达”“重新发送”两个按钮。
+ * - 不确定的行在提供回调时显示“确认已送达”“重新发送”两个按钮。
  */
 export const OutboxItem = memo(function OutboxItem({
   row,
   now,
+  onResolve,
 }: {
   row: OutboxRow;
   now: number;
+  onResolve?: (
+    id: string | number,
+    action: 'mark_sent' | 'resend',
+  ) => Promise<void>;
 }) {
-  const shell = useShell();
   const proactive = row.kind === 'proactive';
   if (!proactive && row.status === 'sent') return null;
   const resolve =
-    row.status === 'uncertain' ? (
+    row.status === 'uncertain' && onResolve ? (
       <ResolveActions
         row={row}
         onResolve={async (action) => {
-          await shell?.resolveOutbox(row.id, action);
+          await onResolve(row.id, action);
         }}
       />
     ) : null;

@@ -5,7 +5,7 @@ import { useState, type ReactNode } from 'react';
 import { ChildHeader } from './ChildHeader';
 
 import { queryKeys } from '@/features/connection';
-import type { Agent, Session } from '@/lib/api';
+import type { Session } from '@/lib/api';
 import { sessionOf } from '@/testing/record-builder';
 
 const parentSession = sessionOf({
@@ -13,27 +13,11 @@ const parentSession = sessionOf({
   title: '整理 inbox 里的 PDF',
 });
 
-const defaultAgent: Agent = {
-  name: 'coder',
-  description: '负责代码修改、脚本编写与单元测试的分派执行者。',
-  harness: 'claude-code',
-  boundary: 'workspace',
-  grants: [],
-  model: null,
-  resolved_model: null,
-  tools: null,
-  delegable: true,
-  origin: 'builtin',
-  path: 'builtin://coder',
-};
-
 function ChildSeed({
   parent = parentSession,
-  agent = defaultAgent,
   children,
 }: {
   parent?: Session;
-  agent?: Agent;
   children: ReactNode;
 }) {
   const [qc] = useState(() => {
@@ -41,7 +25,6 @@ function ChildSeed({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
     client.setQueryData(queryKeys.session(parent.id), parent);
-    client.setQueryData(queryKeys.agents(), { items: [agent] });
     return client;
   });
 
@@ -55,11 +38,11 @@ const meta = {
   args: {
     session: sessionOf({
       id: 's-child',
-      parent_id: 's-parent',
+      parent_session_id: 's-parent',
       title: '归档 2026 年 11 月财务发票',
-      agent: 'coder',
-      harness: 'claude-code',
-      last_run_status: 'completed',
+      bot_handle: 'dev-lead',
+      harness_id: 'claude',
+      session_kind: 'delegation',
     }),
     startedAt: '2026-11-23T08:00:00.000Z',
     endedAt: '2026-11-23T08:00:45.000Z',
@@ -76,7 +59,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认态：已完成的分派任务，显示父会话面包屑、Agent 标签与用时。 */
+/** 默认态：已完成的分派任务，显示父会话面包屑、Bot 标签与用时。 */
 export const Default: Story = {};
 
 /** 空/未开始态：子会话尚无运行记录，显示等待开始。 */
@@ -84,11 +67,11 @@ export const Empty: Story = {
   args: {
     session: sessionOf({
       id: 's-child-empty',
-      parent_id: 's-parent',
-      title: null,
-      agent: 'coder',
-      harness: 'native',
-      last_run_status: null,
+      parent_session_id: 's-parent',
+      title: '',
+      bot_handle: 'dev-lead',
+      harness_id: 'native',
+      session_kind: 'delegation',
     }),
     startedAt: null,
     endedAt: null,
@@ -100,12 +83,16 @@ export const Loading: Story = {
   args: {
     session: sessionOf({
       id: 's-child-running',
-      parent_id: 's-parent',
+      parent_session_id: 's-parent',
       title: '批量重命名并生成索引',
-      agent: 'coder',
-      harness: 'claude-code',
-      running_run_id: 'c'.repeat(32),
-      last_run_status: 'running',
+      bot_handle: 'dev-lead',
+      harness_id: 'claude',
+      session_kind: 'delegation',
+      active_run: {
+        id: 'c'.repeat(32),
+        status: 'running',
+        started_at: '2026-11-23T08:00:00.000Z',
+      },
     }),
     startedAt: '2026-11-23T08:00:00.000Z',
     endedAt: null,
@@ -117,11 +104,16 @@ export const Error: Story = {
   args: {
     session: sessionOf({
       id: 's-child-failed',
-      parent_id: 's-parent',
+      parent_session_id: 's-parent',
       title: '拉取远端构建日志',
-      agent: 'coder',
-      harness: 'claude-code',
-      last_run_status: 'failed',
+      bot_handle: 'dev-lead',
+      harness_id: 'claude',
+      session_kind: 'delegation',
+      active_run: {
+        id: 'e'.repeat(32),
+        status: 'failed',
+        started_at: '2026-11-23T08:00:00.000Z',
+      },
     }),
     startedAt: '2026-11-23T08:00:00.000Z',
     endedAt: '2026-11-23T08:01:12.000Z',
@@ -133,13 +125,17 @@ export const Overflow: Story = {
   args: {
     session: sessionOf({
       id: 's-child-overflow',
-      parent_id: 's-parent-long',
+      parent_session_id: 's-parent-long',
       title:
         '超长子任务标题：遍历所有历史归档目录并校验每一份 PDF 文件的摘要与命名规范',
-      agent: 'long-specialist-agent',
-      harness: 'claude-code',
-      running_run_id: 'd'.repeat(32),
-      last_run_status: 'running',
+      bot_handle: 'long-specialist-agent',
+      harness_id: 'claude',
+      session_kind: 'delegation',
+      active_run: {
+        id: 'd'.repeat(32),
+        status: 'running',
+        started_at: '2026-11-23T08:00:00.000Z',
+      },
     }),
     startedAt: '2026-11-23T08:00:00.000Z',
     endedAt: null,
@@ -151,11 +147,6 @@ export const Overflow: Story = {
           id: 's-parent-long',
           title: '超长父会话标题：整理全年研发周报与归档全部季度附件资料',
         })}
-        agent={{
-          ...defaultAgent,
-          name: 'long-specialist-agent',
-          boundary: 'full',
-        }}
       >
         <div className="w-[420px] border border-border">{Story()}</div>
       </ChildSeed>

@@ -1,22 +1,29 @@
 import { Check, ChevronRight, Loader2, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { BotAvatar } from '@/components/bot-avatar';
+import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { paths } from '@/config/paths';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkbenchBot, WorkbenchInboxItem } from '@/lib/api';
+import type { Bot, InboxItem, InboxResolveRequest } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigateTo } from '@/lib/navigation';
 import { cn } from '@/utils/cn';
 
 interface InboxCardProps {
-  item: WorkbenchInboxItem;
-  bot?: WorkbenchBot;
-  onUpdate: (id: string, patch: Partial<WorkbenchInboxItem>) => Promise<void>;
+  item: InboxItem;
+  bot?: Bot;
+  onResolve: (item: InboxItem, payload: InboxResolveRequest) => Promise<void>;
+}
+
+interface ParsedChoiceOption {
+  id: string;
+  label: string;
+  recommended?: boolean;
 }
 
 function summarizeCommand(command?: string): string {
@@ -26,13 +33,45 @@ function summarizeCommand(command?: string): string {
   return parts.length > 1 ? `${first} …` : first;
 }
 
-/** 单条待办卡片：支持命令审批（cmd）、单选决策（choice）、发送失败（fail），处理后就地切换为带撤销的回执。 */
-export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
+function extractCommand(payload: Record<string, unknown>): string | undefined {
+  if (typeof payload.command === 'string') return payload.command;
+  if (typeof payload.command_or_args === 'string') {
+    return payload.command_or_args;
+  }
+  return undefined;
+}
+
+function extractOptions(
+  payload: Record<string, unknown>,
+): ParsedChoiceOption[] {
+  const raw = payload.options;
+  if (!Array.isArray(raw)) return [];
+  const out: ParsedChoiceOption[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const obj = entry as Record<string, unknown>;
+    if (typeof obj.id === 'string' && typeof obj.label === 'string') {
+      out.push({
+        id: obj.id,
+        label: obj.label,
+        recommended: Boolean(obj.recommended),
+      });
+    }
+  }
+  return out;
+}
+
+/** 单条待办卡片（统一 `InboxItem`：纯 string 标题 + 实时 UTC ISO 8601 相对时间 + 强类型决议）。 */
+export function InboxCard({ item, bot, onResolve }: InboxCardProps) {
   const { t, pick } = useI18n();
+  const payload = item.payload as Record<string, unknown>;
+  const options = useMemo(() => extractOptions(payload), [payload]);
+  const command = extractCommand(payload);
+
   const [selectedOption, setSelectedOption] = useState(
-    () => item.selectedOption ?? item.options?.[0]?.id ?? '',
+    () => options.find((o) => o.recommended)?.id ?? options[0]?.id ?? '',
   );
-  const [note, setNote] = useState(() => item.note ?? '');
+  const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
 
@@ -44,11 +83,11 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
   }, []);
 
   const commit = useCallback(
-    async (patch: Partial<WorkbenchInboxItem>) => {
+    async (req: InboxResolveRequest) => {
       if (busy) return;
       setBusy(true);
       try {
-        await onUpdate(item.id, patch);
+        await onResolve(item, req);
       } catch (error: unknown) {
         if (mountedRef.current) {
           toast.error(describeError(error).text);
@@ -59,23 +98,28 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
         }
       }
     },
-    [busy, item.id, onUpdate],
+    [busy, item, onResolve],
   );
 
-  const openChatHref = item.sessionId.startsWith('home-')
-    ? paths.bot.getHref(item.botId)
-    : paths.session.getHref(item.sessionId);
+  const openChatHref = item.session_id
+    ? paths.session.getHref(item.session_id)
+    : paths.bot.getHref(item.bot_id);
 
-  // Command approval
-  if (item.kind === 'cmd') {
+  // Command approval & browser_write / computer_foreground
+  if (
+    item.kind === 'cmd' ||
+    item.kind === 'browser_write' ||
+    item.kind === 'computer_foreground'
+  ) {
     if (item.state !== 'pending') {
       return (
         <InboxReceipt
-          text={item.state === 'done' ? t('home.allowed') : t('home.rejected')}
-          code={summarizeCommand(item.command)}
-          onUndo={() => {
-            void commit({ state: 'pending' });
-          }}
+          text={
+            item.outcome === 'denied' || item.state === 'rejected'
+              ? t('home.rejected')
+              : t('home.allowed')
+          }
+          code={summarizeCommand(command)}
         />
       );
     }
@@ -90,14 +134,14 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
           id={`inbox-title-${item.id}`}
           className="text-sm font-semibold text-card-foreground"
         >
-          {pick(item.title)}
+          {item.title}
         </h3>
-        {item.command && (
+        {command && (
           <div className="overflow-x-auto rounded-lg border border-border bg-muted/70 px-3 py-2 font-mono text-xs text-foreground">
             <span aria-hidden className="text-muted-foreground select-none">
               ${' '}
             </span>
-            {item.command}
+            {command}
           </div>
         )}
         <div className="flex items-center gap-2 pt-0.5">
@@ -118,7 +162,26 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
             size="sm"
             disabled={busy}
             onClick={() => {
-              void commit({ state: 'rejected' });
+              const payload: InboxResolveRequest =
+                item.kind === 'cmd'
+                  ? {
+                      kind: 'cmd',
+                      decision: 'deny',
+                      remember_scope: 'once',
+                      decided_via: 'app',
+                    }
+                  : item.kind === 'browser_write'
+                    ? {
+                        kind: 'browser_write',
+                        decision: 'deny',
+                        decided_via: 'app',
+                      }
+                    : {
+                        kind: 'computer_foreground',
+                        decision: 'deny',
+                        decided_via: 'app',
+                      };
+              void commit(payload);
             }}
           >
             {t('home.reject')}
@@ -129,7 +192,26 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
             size="sm"
             disabled={busy}
             onClick={() => {
-              void commit({ state: 'done' });
+              const payload: InboxResolveRequest =
+                item.kind === 'cmd'
+                  ? {
+                      kind: 'cmd',
+                      decision: 'allow',
+                      remember_scope: 'once',
+                      decided_via: 'app',
+                    }
+                  : item.kind === 'browser_write'
+                    ? {
+                        kind: 'browser_write',
+                        decision: 'allow',
+                        decided_via: 'app',
+                      }
+                    : {
+                        kind: 'computer_foreground',
+                        decision: 'allow',
+                        decided_via: 'app',
+                      };
+              void commit(payload);
             }}
           >
             {t('home.allow')}
@@ -141,18 +223,15 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
 
   // Choice decision
   if (item.kind === 'choice') {
-    const options = item.options ?? [];
     if (item.state !== 'pending') {
-      const picked = options.find(
-        (opt) => opt.id === (item.selectedOption ?? selectedOption),
-      );
-      const pickedLabel = picked ? pick(picked.label) : '';
+      const resolution = item.resolution as Record<string, unknown> | null;
+      const chosenIds = Array.isArray(resolution?.selected_option_ids)
+        ? (resolution.selected_option_ids as string[])
+        : [];
+      const picked = options.find((opt) => chosenIds.includes(opt.id));
       return (
         <InboxReceipt
-          text={`${t('home.answered')}：${pickedLabel}`}
-          onUndo={() => {
-            void commit({ state: 'pending' });
-          }}
+          text={`${t('home.answered')}${picked ? `：${picked.label}` : ''}`}
         />
       );
     }
@@ -167,7 +246,7 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
           id={`inbox-title-${item.id}`}
           className="text-sm font-semibold text-card-foreground"
         >
-          {pick(item.title)}
+          {item.title}
         </h3>
         <RadioGroup
           value={selectedOption}
@@ -190,7 +269,7 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
                 )}
               >
                 <RadioGroupItem id={inputId} value={opt.id} />
-                <span className="min-w-0 flex-1">{pick(opt.label)}</span>
+                <span className="min-w-0 flex-1">{opt.label}</span>
                 {opt.recommended && (
                   <span className="rounded-full bg-secondary px-2 py-0.5 text-2xs font-medium text-muted-foreground">
                     {t('home.recommended')}
@@ -220,9 +299,11 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
             disabled={busy || !selectedOption}
             onClick={() => {
               void commit({
-                state: 'done',
-                selectedOption,
-                note: note.trim(),
+                kind: 'choice',
+                decision: 'selected',
+                selected_option_ids: [selectedOption],
+                note: note.trim() || null,
+                decided_via: 'app',
               });
             }}
           >
@@ -233,19 +314,135 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
     );
   }
 
-  // Delivery failure
-  if (item.state === 'done') {
+  // Memory candidate
+  if (item.kind === 'memory_candidate') {
+    if (item.state !== 'pending') {
+      return (
+        <InboxReceipt
+          text={
+            item.state === 'rejected' ? t('home.rejected') : t('home.allowed')
+          }
+        />
+      );
+    }
+    return (
+      <article
+        aria-labelledby={`inbox-title-${item.id}`}
+        className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-sm"
+      >
+        <CardMeta
+          item={item}
+          bot={bot}
+          kindLabel={pick({ zh: '记忆候选', en: 'Memory candidate' })}
+        />
+        <h3
+          id={`inbox-title-${item.id}`}
+          className="text-sm font-semibold text-card-foreground"
+        >
+          {item.title}
+        </h3>
+        {item.summary && (
+          <p className="text-xs text-muted-foreground">{item.summary}</p>
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              void commit({
+                kind: 'memory_candidate',
+                action: 'reject',
+                decided_via: 'app',
+              });
+            }}
+          >
+            {t('home.reject')}
+          </Button>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              void commit({
+                kind: 'memory_candidate',
+                action: 'accept',
+                decided_via: 'app',
+              });
+            }}
+          >
+            {t('home.allow')}
+          </Button>
+        </div>
+      </article>
+    );
+  }
+
+  // Browser handoff
+  if (item.kind === 'browser_handoff') {
+    if (item.state !== 'pending') {
+      return <InboxReceipt text={t('home.allowed')} />;
+    }
+    return (
+      <article
+        aria-labelledby={`inbox-title-${item.id}`}
+        className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-sm"
+      >
+        <CardMeta
+          item={item}
+          bot={bot}
+          kindLabel={pick({ zh: '浏览器接力', en: 'Browser handoff' })}
+        />
+        <h3
+          id={`inbox-title-${item.id}`}
+          className="text-sm font-semibold text-card-foreground"
+        >
+          {item.title}
+        </h3>
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              void commit({
+                kind: 'browser_handoff',
+                action: 'cancel',
+                decided_via: 'app',
+              });
+            }}
+          >
+            {t('common.cancel')}
+          </Button>
+          <Button
+            type="button"
+            variant="default"
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              void commit({
+                kind: 'browser_handoff',
+                action: 'completed',
+                decided_via: 'app',
+              });
+            }}
+          >
+            {pick({ zh: '已完成验证', en: 'Mark completed' })}
+          </Button>
+        </div>
+      </article>
+    );
+  }
+
+  // Delivery / workflow failure (`fail`)
+  if (item.state === 'resolved') {
     return <InboxReceipt text={t('home.resent')} />;
   }
   if (item.state === 'ignored') {
-    return (
-      <InboxReceipt
-        text={t('home.ignored')}
-        onUndo={() => {
-          void commit({ state: 'pending' });
-        }}
-      />
-    );
+    return <InboxReceipt text={t('home.ignored')} />;
   }
 
   return (
@@ -258,7 +455,7 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
         id={`inbox-title-${item.id}`}
         className="text-sm font-semibold text-card-foreground"
       >
-        {pick(item.title)}
+        {item.title}
       </h3>
       <div className="flex items-center gap-2">
         <button
@@ -278,7 +475,7 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
           size="sm"
           disabled={busy}
           onClick={() => {
-            void commit({ state: 'ignored' });
+            void commit({ kind: 'fail', action: 'ignore', decided_via: 'app' });
           }}
         >
           {t('home.ignore')}
@@ -289,7 +486,7 @@ export function InboxCard({ item, bot, onUpdate }: InboxCardProps) {
           size="sm"
           disabled={busy}
           onClick={() => {
-            void commit({ state: 'done' });
+            void commit({ kind: 'fail', action: 'retry', decided_via: 'app' });
           }}
         >
           {busy ? (
@@ -315,12 +512,11 @@ function CardMeta({
   kindLabel,
   isError = false,
 }: {
-  item: WorkbenchInboxItem;
-  bot?: WorkbenchBot;
+  item: InboxItem;
+  bot?: Bot;
   kindLabel: string;
   isError?: boolean;
 }) {
-  const { t } = useI18n();
   return (
     <div className="flex items-center justify-between gap-2 text-xs">
       <span
@@ -344,30 +540,23 @@ function CardMeta({
           <BotAvatar
             icon={bot.icon}
             color={bot.color}
-            avatar={bot.avatar}
+            avatar={bot.avatar_ref}
             size="xs"
           />
         )}
-        <span className="font-mono text-foreground">@{item.botId}</span>
+        <span className="font-mono text-foreground">
+          @{bot?.handle ?? item.bot_id}
+        </span>
         <span aria-hidden>·</span>
         <span className="tabular-nums">
-          {t('home.minAgo', { n: item.minsAgo })}
+          <RelativeTime value={item.created_at} mode="ago" />
         </span>
       </span>
     </div>
   );
 }
 
-function InboxReceipt({
-  text,
-  code,
-  onUndo,
-}: {
-  text: string;
-  code?: string;
-  onUndo?: () => void;
-}) {
-  const { t } = useI18n();
+function InboxReceipt({ text, code }: { text: string; code?: string }) {
   return (
     <div className="flex items-center gap-2.5 rounded-xl border border-border/80 bg-muted/40 px-4 py-2.5 text-xs text-muted-foreground">
       <span
@@ -387,15 +576,6 @@ function InboxReceipt({
           </>
         )}
       </span>
-      {onUndo && (
-        <button
-          type="button"
-          onClick={onUndo}
-          className="shrink-0 font-medium text-link underline-offset-2 hover:underline"
-        >
-          {t('common.undo')}
-        </button>
-      )}
     </div>
   );
 }

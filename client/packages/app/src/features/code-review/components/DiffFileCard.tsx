@@ -6,15 +6,19 @@ import {
   Plus,
   X,
 } from 'lucide-react';
-import { Fragment, type RefObject } from 'react';
+import { Fragment, useMemo, type RefObject } from 'react';
 
-import { pairSplitLines, type DiffViewMode } from '../model/diff-scopes';
+import {
+  flattenDiffFileLines,
+  pairSplitLines,
+  type DiffViewMode,
+} from '../model/diff-scopes';
 import { baseName } from '../model/syntax-highlight';
 
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkspaceDiffFile } from '@/lib/api';
+import type { DiffFileEntry } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 export interface DiffReviewNote {
@@ -25,7 +29,7 @@ export interface DiffReviewNote {
 }
 
 export interface DiffFileCardProps {
-  diffFile: WorkspaceDiffFile;
+  diffFile: DiffFileEntry;
   fileIdx: number;
   viewMode: DiffViewMode;
   isOpen: boolean;
@@ -62,7 +66,8 @@ export function DiffFileCard({
   onCancelEdit,
   onRemoveNote,
 }: DiffFileCardProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
+  const lines = useMemo(() => flattenDiffFileLines(diffFile), [diffFile]);
 
   const renderNoteOrEditor = (key: string, lineNum: number) => {
     const note = noteByKey.get(key);
@@ -115,7 +120,7 @@ export function DiffFileCard({
                   !event.nativeEvent.isComposing
                 ) {
                   event.preventDefault();
-                  onSaveNote(key, diffFile.file, lineNum);
+                  onSaveNote(key, diffFile.path, lineNum);
                 } else if (event.key === 'Escape') {
                   event.preventDefault();
                   onCancelEdit();
@@ -140,7 +145,7 @@ export function DiffFileCard({
                 size="xs"
                 disabled={!draftText.trim()}
                 onClick={() => {
-                  onSaveNote(key, diffFile.file, lineNum);
+                  onSaveNote(key, diffFile.path, lineNum);
                 }}
               >
                 {t('common.save')}
@@ -154,7 +159,7 @@ export function DiffFileCard({
 
   return (
     <section
-      data-diff-file={diffFile.file}
+      data-diff-file={diffFile.path}
       className="overflow-hidden rounded-lg border border-border bg-card"
     >
       <div className="flex items-center gap-1.5 bg-muted/50 px-2.5 py-1.5 text-xs">
@@ -176,7 +181,7 @@ export function DiffFileCard({
             />
           )}
           <span className="min-w-0 flex-1 truncate font-mono font-medium text-foreground">
-            {diffFile.file}
+            {diffFile.path}
           </span>
           <span className="shrink-0 font-mono text-diff-add-fg tabular-nums">
             +{diffFile.added}
@@ -202,9 +207,16 @@ export function DiffFileCard({
       </div>
 
       {isOpen ? (
-        viewMode === 'stacked' ? (
+        diffFile.is_binary ? (
+          <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+            {pick({
+              zh: '二进制文件，无法预览行级 Diff',
+              en: 'Binary file — inline diff unavailable',
+            })}
+          </div>
+        ) : viewMode === 'stacked' ? (
           <div className="divide-y divide-border/30 overflow-x-auto font-mono text-xs">
-            {diffFile.lines.map((line, lineIdx) => {
+            {lines.map((line, lineIdx) => {
               const key = `${fileIdx}:${lineIdx}`;
               const lineNum = line.newLine ?? line.oldLine ?? 0;
 
@@ -272,12 +284,11 @@ export function DiffFileCard({
             })}
           </div>
         ) : (
-          /* Split side-by-side view */
           <div
             data-diff-layout="split"
             className="divide-y divide-border/30 overflow-x-auto font-mono text-xs"
           >
-            {pairSplitLines(diffFile.lines, fileIdx).map((row) => {
+            {pairSplitLines(lines, fileIdx).map((row) => {
               if (row.kind === 'hunk') {
                 return (
                   <div
@@ -291,7 +302,6 @@ export function DiffFileCard({
               return (
                 <Fragment key={row.key}>
                   <div className="group grid min-w-[520px] grid-cols-2 divide-x divide-border/50 leading-5">
-                    {/* Old (left) side */}
                     <div
                       className={cn(
                         'flex min-h-5 items-stretch',
@@ -314,7 +324,6 @@ export function DiffFileCard({
                       </span>
                     </div>
 
-                    {/* New (right) side with gutter + */}
                     <div
                       className={cn(
                         'flex min-h-5 items-stretch',

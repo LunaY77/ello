@@ -1,5 +1,5 @@
 # pyright: strict
-"""Span 属性与事件敏感信息脱敏封装：复用 `ello.realtime.redaction.SecretRedactor`。
+"""Span 属性与事件敏感信息脱敏封装：复用 `ello.services.realtime.redaction.SecretRedactor`。
 
 确保 API Key、Bearer/Basic Token、Cookie、URL 查询凭据与动态注册凭据绝不进入 Span 属性或事件。
 本模块不导入 opentelemetry.sdk。
@@ -13,7 +13,7 @@ from typing import cast
 
 from pydantic import JsonValue
 
-from ello.realtime.redaction import REDACTED, SecretRedactor, redact_tool_output
+from ello.services.realtime.redaction import REDACTED, SecretRedactor, redact_tool_output
 
 type SpanAttributeValue = (
     str | bool | int | float | tuple[str, ...] | tuple[bool, ...] | tuple[int, ...] | tuple[float, ...]

@@ -1,4 +1,4 @@
-import type { QueryClient } from '@tanstack/react-query';
+import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from './query-keys';
 
@@ -7,16 +7,20 @@ import {
   isAbort,
   watchChanges,
   type ApiClient,
-  type Change,
+  type Bot,
+  type Connector,
+  type GlobalDeltaEvent,
+  type Session,
   type Sleep,
   type Visibility,
   type Watcher,
+  type Workflow,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import { getShellState, type OfflineReason } from '@/store/shell';
 
-export type ChangeListener = (changes: Change[] | 'reset') => void;
+export type ChangeListener = (deltas: GlobalDeltaEvent[] | 'reset') => void;
 
 export interface ChangeSyncOptions {
   api: ApiClient;
@@ -24,7 +28,6 @@ export interface ChangeSyncOptions {
   signal: AbortSignal;
   sleep?: Sleep;
   visibility?: Visibility;
-  wait?: number;
   hiddenInterval?: number;
   backoff?: { initial: number; max: number };
   healthInterval?: number;
@@ -33,8 +36,106 @@ export interface ChangeSyncOptions {
 
 const DEFAULT_HEALTH_INTERVAL = 15_000;
 
+function patchSessionRecord(
+  session: Session,
+  patch: Record<string, unknown>,
+  revision: number | null | undefined,
+): Session {
+  const next: Session = { ...session };
+  if (typeof patch.title === 'string') next.title = patch.title;
+  if (typeof patch.pinned === 'boolean') next.pinned = patch.pinned;
+  if (typeof patch.muted === 'boolean') next.muted = patch.muted;
+  if (typeof patch.unread_count === 'number')
+    next.unread_count = patch.unread_count;
+  if (typeof patch.latest_seq === 'number') next.latest_seq = patch.latest_seq;
+  if (typeof patch.last_read_seq === 'number')
+    next.last_read_seq = patch.last_read_seq;
+  if (typeof patch.queued_count === 'number')
+    next.queued_count = patch.queued_count;
+  if (typeof patch.bot_id === 'string') next.bot_id = patch.bot_id;
+  if (typeof patch.bot_handle === 'string') next.bot_handle = patch.bot_handle;
+  if (typeof patch.harness_id === 'string') next.harness_id = patch.harness_id;
+  if (typeof patch.ephemeral === 'boolean') next.ephemeral = patch.ephemeral;
+  if (typeof patch.archived_at === 'string' || patch.archived_at === null) {
+    next.archived_at = patch.archived_at;
+  }
+  if (typeof patch.updated_at === 'string') next.updated_at = patch.updated_at;
+  if (typeof revision === 'number') next.revision = revision;
+  return next;
+}
+
+function patchBotRecord(
+  bot: Bot,
+  patch: Record<string, unknown>,
+  revision: number | null | undefined,
+): Bot {
+  const next: Bot = { ...bot };
+  if (typeof patch.handle === 'string') next.handle = patch.handle;
+  if (typeof patch.display_name === 'string')
+    next.display_name = patch.display_name;
+  if (typeof patch.role === 'string') next.role = patch.role;
+  if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+  if (typeof patch.paused === 'boolean') next.paused = patch.paused;
+  if (typeof patch.muted === 'boolean') next.muted = patch.muted;
+  if (typeof patch.default_harness_id === 'string')
+    next.default_harness_id = patch.default_harness_id;
+  if (typeof patch.default_model === 'string' || patch.default_model === null) {
+    next.default_model = patch.default_model;
+  }
+  if (typeof revision === 'number') next.revision = revision;
+  return next;
+}
+
+function patchWorkflowRecord(
+  wf: Workflow,
+  patch: Record<string, unknown>,
+  revision: number | null | undefined,
+): Workflow {
+  const next: Workflow = { ...wf };
+  if (typeof patch.name === 'string') next.name = patch.name;
+  if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+  if (
+    patch.last_status === 'idle' ||
+    patch.last_status === 'running' ||
+    patch.last_status === 'completed' ||
+    patch.last_status === 'failed' ||
+    patch.last_status === 'skipped_precheck'
+  ) {
+    next.last_status = patch.last_status;
+  }
+  if (typeof revision === 'number') next.revision = revision;
+  return next;
+}
+
+function patchConnectorRecord(
+  conn: Connector,
+  patch: Record<string, unknown>,
+  revision: number | null | undefined,
+): Connector {
+  const next: Connector = { ...conn };
+  if (typeof patch.name === 'string') next.name = patch.name;
+  if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
+  if (
+    patch.connection_state === 'connected' ||
+    patch.connection_state === 'connecting' ||
+    patch.connection_state === 'disconnected' ||
+    patch.connection_state === 'error'
+  ) {
+    next.connection_state = patch.connection_state;
+  }
+  if (typeof patch.last_error === 'string' || patch.last_error === null) {
+    next.last_error = patch.last_error;
+  }
+  if (typeof patch.whitelist_count === 'number') {
+    next.whitelist_count = patch.whitelist_count;
+  }
+  if (typeof revision === 'number') next.revision = revision;
+  return next;
+}
+
 /**
- * 负责 `/v1/changes` 长轮询与 TanStack Query 精准失效；隔离下游监听异常。
+ * 通道一全局增量同步桥：消费 `GET /v1/events/stream`（断流自动兜底 `/v1/events/changes`），
+ * 对 React Query 缓存执行精准 Delta 更新而非全量 `invalidateQueries` 雪崩。
  */
 export class ChangeSyncBridge {
   readonly #opts: ChangeSyncOptions;
@@ -52,7 +153,6 @@ export class ChangeSyncBridge {
       client: this.#opts.api,
       sleep: this.#opts.sleep,
       visibility: this.#opts.visibility,
-      wait: this.#opts.wait,
       hiddenInterval: this.#opts.hiddenInterval,
       backoff: this.#opts.backoff,
       onState: (state) => {
@@ -62,7 +162,15 @@ export class ChangeSyncBridge {
           const firstOrRecovered =
             !store.connection.everLive || state.recovered;
           store.markLive();
-          if (firstOrRecovered) void this.refreshHealth();
+          if (firstOrRecovered) {
+            void this.refreshHealth();
+            void this.#opts.queryClient.invalidateQueries({
+              queryKey: queryKeys.bootstrap(),
+            });
+            if (state.recovered) {
+              void this.#opts.queryClient.refetchQueries({ type: 'active' });
+            }
+          }
           return;
         }
         if (state.kind === 'retrying') {
@@ -83,14 +191,15 @@ export class ChangeSyncBridge {
       },
       onReset: () => {
         if (this.#opts.signal.aborted) return;
-        void this.#opts.queryClient.invalidateQueries();
+        // 仅在服务端明确发出 resync_required 时定向刷新活跃查询
+        void this.#opts.queryClient.refetchQueries({ type: 'active' });
         void this.refreshHealth();
         this.#notify('reset');
       },
-      onChanges: (changes) => {
+      onDeltas: (deltas) => {
         if (this.#opts.signal.aborted) return;
-        this.#invalidateForChanges(changes);
-        this.#notify(changes);
+        this.#applyDeltas(deltas);
+        this.#notify(deltas);
       },
     });
 
@@ -139,66 +248,260 @@ export class ChangeSyncBridge {
     }
   }
 
-  #invalidateForChanges(changes: Change[]): void {
+  #applyDeltas(deltas: GlobalDeltaEvent[]): void {
     const qc = this.#opts.queryClient;
-    const entities = new Set(changes.map((c) => c.entity));
-    const sessionIds = new Set<string>();
     let needsHealth = false;
+    let needsBootstrap = false;
+    const dirtyWorktreeFs = new Set<string>();
+    const dirtyWorktreeGit = new Set<string>();
 
-    for (const change of changes) {
-      if (change.entity === 'session') {
-        sessionIds.add(change.entity_id);
-      } else if (change.entity === 'run') {
-        needsHealth = true;
-        if (change.session_id) sessionIds.add(change.session_id);
-      } else if (change.entity === 'memory') {
-        void qc.invalidateQueries({
-          queryKey: queryKeys.memoryTopic(change.entity_id),
-        });
+    for (const delta of deltas) {
+      const { entity, entity_id: id, op, payload, scope, revision } = delta;
+
+      switch (entity) {
+        case 'session': {
+          if (op === 'updated' && Object.keys(payload).length > 0) {
+            qc.setQueryData<Session>(queryKeys.session(id), (prev) =>
+              prev ? patchSessionRecord(prev, payload, revision) : prev,
+            );
+            this.#patchPagedLists<Session>(['sessions'], (s) =>
+              s.id === id ? patchSessionRecord(s, payload, revision) : s,
+            );
+            if (typeof payload.latest_seq === 'number') {
+              void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
+            }
+          } else if (op === 'deleted') {
+            qc.removeQueries({ queryKey: queryKeys.session(id) });
+            this.#filterPagedLists(['sessions'], (s) => s.id !== id);
+          } else {
+            void qc.invalidateQueries({ queryKey: ['sessions'] });
+            void qc.invalidateQueries({ queryKey: queryKeys.session(id) });
+            void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
+          }
+          break;
+        }
+        case 'run': {
+          needsHealth = true;
+          const sid = scope.session_id;
+          if (sid) {
+            void qc.invalidateQueries({ queryKey: queryKeys.session(sid) });
+            void qc.invalidateQueries({ queryKey: queryKeys.transcript(sid) });
+          }
+          void qc.invalidateQueries({ queryKey: ['sessions'] });
+          break;
+        }
+        case 'run_queue': {
+          const sid = scope.session_id ?? id;
+          void qc.invalidateQueries({ queryKey: queryKeys.sessionQueue(sid) });
+          void qc.invalidateQueries({ queryKey: queryKeys.session(sid) });
+          break;
+        }
+        case 'bot': {
+          needsBootstrap = true;
+          if (op === 'updated' && Object.keys(payload).length > 0) {
+            this.#patchPagedLists<Bot>(['bots'], (b) =>
+              b.id === id ? patchBotRecord(b, payload, revision) : b,
+            );
+            void qc.invalidateQueries({ queryKey: queryKeys.botDetail(id) });
+          } else {
+            void qc.invalidateQueries({ queryKey: ['bots'] });
+            void qc.invalidateQueries({ queryKey: queryKeys.botDetail(id) });
+          }
+          break;
+        }
+        case 'project': {
+          needsBootstrap = true;
+          void qc.invalidateQueries({ queryKey: ['projects'] });
+          void qc.invalidateQueries({ queryKey: queryKeys.project(id) });
+          break;
+        }
+        case 'worktree': {
+          needsBootstrap = true;
+          const pid = scope.project_id;
+          if (pid) {
+            void qc.invalidateQueries({ queryKey: queryKeys.worktrees(pid) });
+          } else {
+            void qc.invalidateQueries({ queryKey: ['project'] });
+          }
+          void qc.invalidateQueries({ queryKey: queryKeys.worktree(id) });
+          break;
+        }
+        case 'inbox': {
+          needsBootstrap = true;
+          void qc.invalidateQueries({ queryKey: ['inbox'] });
+          break;
+        }
+        case 'workflow': {
+          if (op === 'updated' && Object.keys(payload).length > 0) {
+            this.#patchPagedLists<Workflow>(['workflows'], (w) =>
+              w.id === id ? patchWorkflowRecord(w, payload, revision) : w,
+            );
+          } else {
+            void qc.invalidateQueries({ queryKey: ['workflows'] });
+          }
+          break;
+        }
+        case 'workflow_run': {
+          const wfId = scope.workflow_id;
+          if (wfId) {
+            void qc.invalidateQueries({
+              queryKey: queryKeys.workflowRuns(wfId),
+            });
+          }
+          void qc.invalidateQueries({ queryKey: ['workflows'] });
+          break;
+        }
+        case 'connector': {
+          needsHealth = true;
+          if (op === 'updated' && Object.keys(payload).length > 0) {
+            this.#patchPagedLists<Connector>(['connectors'], (c) =>
+              c.id === id ? patchConnectorRecord(c, payload, revision) : c,
+            );
+          } else {
+            void qc.invalidateQueries({ queryKey: ['connectors'] });
+          }
+          void qc.invalidateQueries({
+            queryKey: queryKeys.connectorWhitelist(id),
+          });
+          break;
+        }
+        case 'code_comment': {
+          void qc.invalidateQueries({ queryKey: ['code-comments'] });
+          break;
+        }
+        case 'memory':
+        case 'memory_tidy': {
+          const botId = scope.bot_id;
+          if (botId) {
+            void qc.invalidateQueries({ queryKey: queryKeys.botMemory(botId) });
+            void qc.invalidateQueries({
+              queryKey: queryKeys.botMemoryTidyRuns(botId),
+            });
+            void qc.invalidateQueries({ queryKey: queryKeys.botSoul(botId) });
+          } else {
+            void qc.invalidateQueries({ queryKey: ['bot'] });
+          }
+          break;
+        }
+        case 'settings': {
+          needsBootstrap = true;
+          void qc.invalidateQueries({ queryKey: queryKeys.settings() });
+          break;
+        }
+        case 'harness':
+        case 'models': {
+          needsBootstrap = true;
+          void qc.invalidateQueries({ queryKey: queryKeys.harnesses() });
+          break;
+        }
+        case 'fs': {
+          const wid = scope.worktree_id ?? id;
+          if (wid) dirtyWorktreeFs.add(wid);
+          break;
+        }
+        case 'git': {
+          const wid = scope.worktree_id ?? id;
+          if (wid) dirtyWorktreeGit.add(wid);
+          break;
+        }
+        case 'swarm_task':
+        case 'swarm_dispatch':
+        case 'bot_message': {
+          const swarmId = scope.swarm_id;
+          if (swarmId) {
+            void qc.invalidateQueries({
+              queryKey: queryKeys.swarmTasks(swarmId),
+            });
+            void qc.invalidateQueries({
+              queryKey: queryKeys.swarmMessages(swarmId),
+            });
+          }
+          break;
+        }
+        case 'host_bridge': {
+          needsHealth = true;
+          void qc.invalidateQueries({ queryKey: queryKeys.hosts() });
+          break;
+        }
+        default:
+          break;
       }
     }
 
-    if (entities.has('session') || entities.has('run')) {
-      void qc.invalidateQueries({ queryKey: ['sessions'] });
-      void qc.invalidateQueries({ queryKey: ['runs'] });
-      void qc.invalidateQueries({ queryKey: queryKeys.dreamRuns() });
-      for (const sid of sessionIds) {
-        void qc.invalidateQueries({ queryKey: queryKeys.session(sid) });
-        void qc.invalidateQueries({ queryKey: queryKeys.transcript(sid) });
-        void qc.invalidateQueries({ queryKey: queryKeys.raw(sid) });
-      }
+    for (const wid of dirtyWorktreeFs) {
+      void qc.invalidateQueries({ queryKey: ['worktree', wid, 'tree'] });
+      void qc.invalidateQueries({ queryKey: ['worktree', wid, 'file'] });
     }
-    if (entities.has('timer')) {
-      void qc.invalidateQueries({ queryKey: ['timers'] });
+    for (const wid of dirtyWorktreeGit) {
+      void qc.invalidateQueries({ queryKey: ['worktree', wid, 'git'] });
     }
-    if (entities.has('outbox')) {
-      needsHealth = true;
-      void qc.invalidateQueries({ queryKey: ['outbox'] });
-      void qc.invalidateQueries({ queryKey: ['sessionOutbox'] });
-    }
-    if (entities.has('approval')) {
-      needsHealth = true;
-      void qc.invalidateQueries({ queryKey: ['approvals'] });
-      void qc.invalidateQueries({ queryKey: ['approval'] });
-    }
-    if (entities.has('memory')) {
-      void qc.invalidateQueries({ queryKey: queryKeys.memoryList() });
-      void qc.invalidateQueries({ queryKey: queryKeys.instructions() });
-      void qc.invalidateQueries({ queryKey: queryKeys.dreamRuns() });
-    }
-    if (entities.has('models')) {
-      needsHealth = true;
-      void qc.invalidateQueries({ queryKey: queryKeys.models() });
-    }
-    if (entities.has('workbench') || entities.has('session')) {
-      void qc.invalidateQueries({ queryKey: queryKeys.workbench() });
+    if (needsBootstrap) {
+      void qc.invalidateQueries({ queryKey: queryKeys.bootstrap() });
     }
     if (needsHealth) {
       void this.refreshHealth();
     }
   }
 
-  #notify(payload: Change[] | 'reset'): void {
+  #patchPagedLists<T>(
+    prefix: readonly unknown[],
+    updater: (item: T) => T,
+  ): void {
+    type PageShape = { items: T[] };
+    const qc = this.#opts.queryClient;
+    qc.setQueriesData<unknown>({ queryKey: prefix }, (prev: unknown) => {
+      if (!prev || typeof prev !== 'object') return prev;
+      if (
+        'pages' in prev &&
+        Array.isArray((prev as InfiniteData<PageShape>).pages)
+      ) {
+        const inf = prev as InfiniteData<PageShape>;
+        return {
+          ...inf,
+          pages: inf.pages.map((p) => ({
+            ...p,
+            items: p.items.map(updater),
+          })),
+        };
+      }
+      if ('items' in prev && Array.isArray((prev as PageShape).items)) {
+        const page = prev as PageShape;
+        return { ...page, items: page.items.map(updater) };
+      }
+      return prev;
+    });
+  }
+
+  #filterPagedLists(
+    prefix: readonly unknown[],
+    predicate: (item: { id: string }) => boolean,
+  ): void {
+    type PageShape = { items: { id: string }[] };
+    const qc = this.#opts.queryClient;
+    qc.setQueriesData<unknown>({ queryKey: prefix }, (prev: unknown) => {
+      if (!prev || typeof prev !== 'object') return prev;
+      if (
+        'pages' in prev &&
+        Array.isArray((prev as InfiniteData<PageShape>).pages)
+      ) {
+        const inf = prev as InfiniteData<PageShape>;
+        return {
+          ...inf,
+          pages: inf.pages.map((p) => ({
+            ...p,
+            items: p.items.filter(predicate),
+          })),
+        };
+      }
+      if ('items' in prev && Array.isArray((prev as PageShape).items)) {
+        const page = prev as PageShape;
+        return { ...page, items: page.items.filter(predicate) };
+      }
+      return prev;
+    });
+  }
+
+  #notify(payload: GlobalDeltaEvent[] | 'reset'): void {
     for (const listener of this.#listeners) {
       try {
         listener(payload);

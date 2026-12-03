@@ -1,5 +1,5 @@
 # pyright: strict
-"""基于 SQLite `idempotency_keys` 表的写操作幂等去重守卫（含同键并发串行保护）。"""
+"""基于 SQLite `idempotency_keys` 表的写操作幂等去重仓储与并发守卫。"""
 
 from __future__ import annotations
 
@@ -7,13 +7,20 @@ import asyncio
 import hashlib
 import json
 from collections.abc import Awaitable, Callable
+from datetime import timedelta
 from typing import Any, TypeVar
 from weakref import WeakValueDictionary
 
 from pydantic import BaseModel
+from sqlalchemy import delete
 
-from ello.db.v2_database import V2Database
-from ello.repositories.v2 import IdempotencyKeyRepository
+from ello.core.database import Database, utc
+from ello.core.errors import IdempotencyConflictError
+from ello.models import IdempotencyKeyRow
+
+from .repository import dumps_json, rowcount_of
+
+DEFAULT_IDEMPOTENCY_TTL_SEC = 86_400
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -29,14 +36,124 @@ def compute_request_hash(*, method: str, route: str, payload: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+class IdempotencyKeyRepository:
+    """封装 `idempotency_keys` 表的幂等键查询、冲突校验、写入与过期清理。"""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    async def lookup(
+        self,
+        *,
+        idem_key: str,
+        method: str,
+        route: str,
+        request_hash: str,
+        now: str | None = None,
+    ) -> IdempotencyKeyRow | None:
+        """查询未过期的幂等响应缓存；若同 key 被用于不同请求则抛 `IdempotencyConflictError`。"""
+        current_time = now or self.db.now()
+        async with self.db.read_session() as session:
+            row = await session.get(IdempotencyKeyRow, idem_key)
+            if row is None or row.expires_at <= current_time:
+                return None
+            if row.method != method or row.route != route or row.request_hash != request_hash:
+                raise IdempotencyConflictError(idem_key=idem_key)
+            return row
+
+    async def insert(
+        self,
+        *,
+        idem_key: str,
+        method: str,
+        route: str,
+        request_hash: str,
+        status_code: int,
+        response: Any,
+        ttl_seconds: int = DEFAULT_IDEMPOTENCY_TTL_SEC,
+    ) -> IdempotencyKeyRow:
+        """写入幂等键响应快照；若已有同参数未过期缓存则直接返回，参数冲突抛 409。"""
+        now_dt = self.db.clock()
+        now_str = utc(now_dt)
+        expires_str = utc(now_dt + timedelta(seconds=ttl_seconds))
+        response_json = response if isinstance(response, str) else dumps_json(response)
+
+        async with self.db.uow() as uow:
+            existing = await uow.session.get(IdempotencyKeyRow, idem_key)
+            if existing is not None:
+                return await self._reuse_or_refresh_existing(
+                    uow.session,
+                    existing,
+                    idem_key=idem_key,
+                    method=method,
+                    route=route,
+                    request_hash=request_hash,
+                    status_code=status_code,
+                    response_json=response_json,
+                    now_str=now_str,
+                    expires_str=expires_str,
+                )
+
+            row = IdempotencyKeyRow(
+                idem_key=idem_key,
+                method=method,
+                route=route,
+                request_hash=request_hash,
+                status_code=status_code,
+                response_json=response_json,
+                created_at=now_str,
+                expires_at=expires_str,
+            )
+            uow.session.add(row)
+            await uow.session.flush()
+            return row
+
+    @staticmethod
+    async def _reuse_or_refresh_existing(
+        session: Any,
+        existing: IdempotencyKeyRow,
+        *,
+        idem_key: str,
+        method: str,
+        route: str,
+        request_hash: str,
+        status_code: int,
+        response_json: str,
+        now_str: str,
+        expires_str: str,
+    ) -> IdempotencyKeyRow:
+        """命中未过期缓存时校验一致性并返回，已过期则原地覆写为新快照。"""
+        if existing.expires_at > now_str:
+            if existing.method != method or existing.route != route or existing.request_hash != request_hash:
+                raise IdempotencyConflictError(idem_key=idem_key)
+            return existing
+        existing.method = method
+        existing.route = route
+        existing.request_hash = request_hash
+        existing.status_code = status_code
+        existing.response_json = response_json
+        existing.created_at = now_str
+        existing.expires_at = expires_str
+        await session.flush()
+        return existing
+
+    async def purge_expired(self, *, now: str | None = None) -> int:
+        """删除已过期的幂等键记录。"""
+        cutoff = now or self.db.now()
+        async with self.db.uow() as uow:
+            result = await uow.session.execute(delete(IdempotencyKeyRow).where(IdempotencyKeyRow.expires_at <= cutoff))
+            return rowcount_of(result)
+
+
 class IdempotencyGuard:
     """封装 `Idempotency-Key` 查询、并发同键串行化、响应持久化与安全回放。"""
 
-    def __init__(self, db: V2Database) -> None:
+    def __init__(self, db: Database) -> None:
         self._repo = IdempotencyKeyRepository(db)
         self._key_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def _lock_for(self, idem_key: str) -> asyncio.Lock:
+        """获取指定幂等键对应的进程内串行互斥锁。"""
         lock = self._key_locks.get(idem_key)
         if lock is None:
             lock = asyncio.Lock()
@@ -85,4 +202,9 @@ class IdempotencyGuard:
             return result, False
 
 
-__all__ = ["IdempotencyGuard", "compute_request_hash"]
+__all__ = [
+    "DEFAULT_IDEMPOTENCY_TTL_SEC",
+    "IdempotencyGuard",
+    "IdempotencyKeyRepository",
+    "compute_request_hash",
+]

@@ -12,6 +12,8 @@ export interface PanelTab {
   /** 旁路分支（btw）标签页字段。 */
   sourceSessionId?: string;
   sourceSeq?: number;
+  sourceNodeId?: string;
+  sideSessionId?: string;
   title?: string;
   excerpt?: string;
 }

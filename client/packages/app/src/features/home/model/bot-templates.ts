@@ -1,8 +1,8 @@
 import type {
   BotColorToken,
   BotIconName,
+  BotPermissionMode,
   HarnessId,
-  PermissionMode,
   ReasoningEffort,
 } from '@/lib/api';
 import type { LocalizedText, MessageKey } from '@/lib/i18n';
@@ -14,17 +14,14 @@ export interface BotTemplateSpec {
   labelKey: MessageKey;
   icon: BotIconName;
   color: BotColorToken;
-  id: string;
+  handle: string;
   role: LocalizedText;
   soul: LocalizedText;
   engine: HarnessId;
-  model: string;
   effort: ReasoningEffort;
   fast: boolean;
-  perm: PermissionMode;
-  projects: string[];
-  tools: { web: boolean; browser: boolean; term: boolean };
-  channels: string[];
+  perm: BotPermissionMode;
+  tools: { web: boolean; browser: boolean; terminal: boolean };
 }
 
 export const BOT_ICON_OPTIONS: readonly BotIconName[] = [
@@ -52,101 +49,86 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     labelKey: 'bot.tplBlank',
     icon: 'spark',
     color: 'indigo',
-    id: '',
+    handle: '',
     role: { zh: '', en: '' },
     soul: { zh: '', en: '' },
     engine: 'native',
-    model: 'Ello Lite',
-    effort: 'default',
+    effort: 'medium',
     fast: false,
-    perm: 'default',
-    projects: [],
-    tools: { web: false, browser: false, term: false },
-    channels: [],
+    perm: 'accept_edits',
+    tools: { web: false, browser: false, terminal: false },
   },
   {
     key: 'dev',
     labelKey: 'bot.tplDev',
     icon: 'code',
     color: 'indigo',
-    id: 'coder',
+    handle: 'coder',
     role: { zh: '代码开发与评审', en: 'Codes and reviews PRs' },
     soul: {
       zh: '你负责这个仓库的日常开发。改动前先说明计划，推送和删除文件前先征求同意，回复附上关键 diff。',
       en: 'You handle day-to-day development in this repo. Explain the plan before editing, ask before pushing or deleting files, and include key diffs in replies.',
     },
     engine: 'claude',
-    model: 'Claude Opus 5.5',
     effort: 'medium',
     fast: false,
-    perm: 'default',
-    projects: ['ello'],
-    tools: { web: true, browser: true, term: true },
-    channels: ['feishu'],
+    perm: 'accept_edits',
+    tools: { web: true, browser: true, terminal: true },
   },
   {
     key: 'brief',
     labelKey: 'bot.tplBrief',
     icon: 'news',
     color: 'cerulean',
-    id: 'morning-news',
+    handle: 'morning-news',
     role: { zh: '整理每日简报', en: 'Writes a daily brief' },
     soul: {
       zh: '每天早上整理过去 24 小时的重要动态。每条一句话摘要加原文链接，不超过 8 条。',
       en: 'Every morning, collect the important news from the past 24 hours. One-line summary plus link per item, at most 8 items.',
     },
     engine: 'native',
-    model: 'Ello Lite',
-    effort: 'default',
+    effort: 'low',
     fast: true,
-    perm: 'default',
-    projects: [],
-    tools: { web: true, browser: false, term: false },
-    channels: ['qq'],
+    perm: 'smart_auto',
+    tools: { web: true, browser: false, terminal: false },
   },
   {
     key: 'research',
     labelKey: 'bot.tplResearch',
     icon: 'telescope',
     color: 'iris',
-    id: 'deep-dive',
+    handle: 'deep-dive',
     role: { zh: '深度调研与资料整理', en: 'Deep research and notes' },
     soul: {
       zh: '负责深度调研。先列出信息来源，再给结论，明确区分事实和推测。',
       en: 'You run deep research. List sources first, then conclusions, and keep facts separate from speculation.',
     },
     engine: 'agy',
-    model: 'Gemini 4 Hydrogen',
     effort: 'high',
     fast: false,
     perm: 'ask',
-    projects: ['ello'],
-    tools: { web: true, browser: true, term: false },
-    channels: [],
+    tools: { web: true, browser: true, terminal: false },
   },
   {
     key: 'qa',
     labelKey: 'bot.tplQa',
     icon: 'shield',
     color: 'jade',
-    id: 'test-guard',
+    handle: 'test-guard',
     role: { zh: '测试与依赖巡检', en: 'Watches tests and deps' },
     soul: {
       zh: '盯住测试质量和依赖安全。发现高危问题立即通知，每周一出一份摘要。',
       en: 'Watch test quality and dependency security. Report high-severity issues right away and send a summary every Monday.',
     },
     engine: 'codex',
-    model: 'GPT-5.5 Codex',
     effort: 'medium',
     fast: false,
-    perm: 'default',
-    projects: ['ello', 'ello-web'],
-    tools: { web: true, browser: false, term: true },
-    channels: ['feishu'],
+    perm: 'accept_edits',
+    tools: { web: true, browser: false, terminal: true },
   },
 ];
 
-const HANDLE_RE = /^[a-z0-9][a-z0-9-]{1,19}$/;
+const HANDLE_RE = /^[a-z0-9][a-z0-9-]{1,23}$/;
 
 export function normalizeHandle(raw: string): string {
   return raw.trim().toLowerCase().replace(/^@/, '');
@@ -154,25 +136,25 @@ export function normalizeHandle(raw: string): string {
 
 export function validateBotHandle(
   raw: string,
-  existingIds: readonly string[],
+  existingHandles: readonly string[],
 ): { handle: string; errorKey: MessageKey | null } {
   const handle = normalizeHandle(raw);
   if (!handle) return { handle, errorKey: 'bot.handleRequired' };
   if (!HANDLE_RE.test(handle)) return { handle, errorKey: 'bot.handleBad' };
-  if (existingIds.includes(handle)) {
+  if (existingHandles.includes(handle)) {
     return { handle, errorKey: 'bot.handleTaken' };
   }
   return { handle, errorKey: null };
 }
 
 export function uniqueTemplateHandle(
-  baseId: string,
-  existingIds: readonly string[],
+  baseHandle: string,
+  existingHandles: readonly string[],
 ): string {
-  if (!baseId || !existingIds.includes(baseId)) return baseId;
+  if (!baseHandle || !existingHandles.includes(baseHandle)) return baseHandle;
   let suffix = 2;
-  while (existingIds.includes(`${baseId}-${suffix}`)) {
+  while (existingHandles.includes(`${baseHandle}-${suffix}`)) {
     suffix += 1;
   }
-  return `${baseId}-${suffix}`;
+  return `${baseHandle}-${suffix}`;
 }

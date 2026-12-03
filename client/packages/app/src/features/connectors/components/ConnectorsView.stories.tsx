@@ -10,7 +10,7 @@ import { createTestShell } from '@/testing/RenderWithProviders';
 function EmptyConnectorsBoundary({ children }: { children: ReactNode }) {
   const [shell] = useState(() => {
     const backend = new FakeBackend();
-    backend.workbench.connectors = [];
+    backend.connectors = [];
     return createTestShell(backend);
   });
   return (

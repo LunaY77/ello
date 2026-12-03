@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import os
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -75,9 +76,28 @@ async def wait_gone(pid: int) -> None:
     raise AssertionError(f"process {pid} still alive")
 
 
+def _read_pid_file(path: Path) -> int | None:
+    if not path.exists():
+        return None
+    text = path.read_text(encoding="utf-8").strip()
+    return int(text) if text else None
+
+
+async def wait_pid_file(path: Path, *, attempts: int = 250, interval: float = 0.02) -> int:
+    """轮询等待子进程把非空 PID 写入文件并返回整数 PID。"""
+    for _ in range(attempts):
+        if (pid := await asyncio.to_thread(_read_pid_file, path)) is not None:
+            return pid
+        await asyncio.sleep(interval)
+    raise AssertionError(f"pid file {path} remained empty")
+
+
 def marker_pids(marker: str) -> list[int]:
     """argv[0] 为 marker 的进程（由 `exec -a <marker> ...` 启动）；经 `ps` 查询，Linux 与 macOS 通用。"""
-    listing = subprocess.run(["ps", "-A", "-o", "pid=,args="], capture_output=True, text=True, check=True).stdout
+    ps_bin = shutil.which("ps") or "/bin/ps"
+    listing = subprocess.run(  # noqa: S603  # 查询测试进程列表，固定参数
+        [ps_bin, "-A", "-o", "pid=,args="], capture_output=True, text=True, check=True
+    ).stdout
     found: list[int] = []
     for line in listing.splitlines():
         pid, _, args = line.strip().partition(" ")
@@ -212,7 +232,7 @@ def agent_of(session: Session) -> Agent:
 class Relay:
     """把会话的记录与事件按顺序转发给打开之后挂上的观察者。"""
 
-    observers: list[SessionObserver] = field(default_factory=list)
+    observers: list[SessionObserver] = field(default_factory=list[SessionObserver])
 
     def record(self, record: SessionRecord) -> None:
         for observer in self.observers:
@@ -275,7 +295,7 @@ class Models:
     """按引用名解析的脚本模型；`replies` 可以在测试中替换，未登记的引用抛出 ModelConfigError。"""
 
     replies: dict[str, Reply] = field(default_factory=lambda: {"primary": echo})
-    calls: list[tuple[str, list[str]]] = field(default_factory=list)
+    calls: list[tuple[str, list[str]]] = field(default_factory=list[tuple[str, list[str]]])
 
     async def resolve(self, ref: str) -> ResolvedModel:
         if ref not in self.replies:

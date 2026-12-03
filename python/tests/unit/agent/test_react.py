@@ -1,18 +1,25 @@
 """ReAct 循环对模型流的组装。"""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 
 from ello_agent import AgentDefinition, AgentRuntime, create_agent
 from ello_agent.events import ModelRetrying, ModelStream
 from ello_agent.messages import JsonObject, Message
 from ello_agent.models import ResolvedModel, RetryPolicy, ScriptedCompletion, ScriptInfo, StaticResolver
+from ello_agent.models.base import StreamEvent
 from tests.support import EchoTool, make_agent, output, tool_call
 
 ARGS = '{"value": "x"}'
 
 
 async def test_reasoning_and_call_round_trip() -> None:
-    reasoning = {"type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "opaque", "status": "completed"}
+    reasoning: JsonObject = {
+        "type": "reasoning",
+        "id": "rs_1",
+        "summary": [],
+        "encrypted_content": "opaque",
+        "status": "completed",
+    }
 
     async def model(items: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
         assert info.params["store"] is False and info.params["include"] == ["reasoning.encrypted_content"]
@@ -43,7 +50,7 @@ async def test_reasoning_and_call_round_trip() -> None:
 async def test_retry_resets_partial_text_before_new_deltas() -> None:
     attempts = 0
 
-    async def script(messages, info):
+    async def script(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
         nonlocal attempts
         attempts += 1
         if attempts == 1:
@@ -68,7 +75,7 @@ async def test_retry_resets_partial_text_before_new_deltas() -> None:
 
 
 async def test_none_keeps_prior_reasoning_but_not_a_trailing_reasoning_item() -> None:
-    async def script(items, info):
+    async def script(items: list[JsonObject], info: ScriptInfo) -> AsyncIterator[str | JsonObject]:
         assert "include" not in info.params and info.params["reasoning"] == {"effort": "none"}
         assert [item.get("id") for item in items if item["type"] == "reasoning"] == ["keep"]
         yield "ok"
@@ -84,7 +91,7 @@ async def test_none_keeps_prior_reasoning_but_not_a_trailing_reasoning_item() ->
 
 
 async def test_gateway_reasoning_text_events_are_visible() -> None:
-    async def stream(**kwargs):
+    async def stream(**kwargs: object) -> AsyncGenerator[StreamEvent | JsonObject]:
         for delta in ("思", "考"):
             yield {"type": "response.reasoning_text.delta", "delta": delta, "output_index": 0}
         yield {

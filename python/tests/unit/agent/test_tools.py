@@ -180,7 +180,7 @@ class Echoed(BaseModel):
     """类型化输出的测试模型。"""
 
     echo: str
-    secret: str = Field(default="", exclude=True)
+    hidden: str = Field(default="", exclude=True)
 
 
 class TypedEcho(Tool[EchoArgs, Echoed]):
@@ -192,10 +192,10 @@ class TypedEcho(Tool[EchoArgs, Echoed]):
     output_type = Echoed
 
     async def call(self, args: EchoArgs, ctx: ToolContext) -> Echoed:
-        return Echoed(echo=args.value, secret="model only")
+        return Echoed(echo=args.value, hidden="model only")
 
     def to_content(self, output: Echoed) -> str:
-        return f"echo {output.echo} ({output.secret})"
+        return f"echo {output.echo} ({output.hidden})"
 
     def display(self, args: EchoArgs, cwd: Path | None) -> ToolDisplay:
         return ToolDisplay(title="Typed", summary=args.value)

@@ -8,25 +8,38 @@ from zoneinfo import TZPATH, ZoneInfo, ZoneInfoNotFoundError, available_timezone
 from loguru import logger
 
 
+def _parse_zone_tab(path: Path) -> set[str]:
+    locations: set[str] = set()
+    with suppress(OSError, UnicodeError):
+        for line in path.read_text().splitlines():
+            cols = line.split("\t")
+            if not line.startswith("#") and len(cols) >= 3:
+                locations.add(cols[2])
+    return locations
+
+
+def _find_matching_zone(name: str, data: bytes, roots: list[Path]) -> ZoneInfo | None:
+    for root in roots:
+        with suppress(OSError):
+            path = root / name
+            if path.stat().st_size == len(data) and path.read_bytes() == data:
+                return ZoneInfo(name)
+            return None
+    return None
+
+
 def _match_file(data: bytes, roots: list[Path]) -> ZoneInfo | None:
     if not data.startswith(b"TZif"):
         return None
     # 多个别名可有完全相同的内容，优先选地名表里的名字。
     locations: set[str] = set()
     for root in roots:
-        with suppress(OSError, UnicodeError):
-            for line in (root / "zone.tab").read_text().splitlines():
-                cols = line.split("\t")
-                if not line.startswith("#") and len(cols) >= 3:
-                    locations.add(cols[2])
+        locations.update(_parse_zone_tab(root / "zone.tab"))
     names = available_timezones() - {"localtime", "posixrules"}
     for name in sorted(names, key=lambda n: (n not in locations, n)):
-        for root in roots:
-            with suppress(OSError):
-                path = root / name
-                if path.stat().st_size == len(data) and path.read_bytes() == data:
-                    return ZoneInfo(name)
-                break
+        zone = _find_matching_zone(name, data, roots)
+        if zone is not None:
+            return zone
     return None
 
 
@@ -43,6 +56,19 @@ def _zone_from_tz_env(tz_env: str | None) -> ZoneInfo | None:
         return None
 
 
+def _zone_from_symlink(local: Path, roots: list[Path]) -> ZoneInfo | None:
+    if not local.is_symlink():
+        return None
+    try:
+        target = local.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    for root in roots:
+        with suppress(ValueError, ZoneInfoNotFoundError):
+            return ZoneInfo(target.relative_to(root.resolve()).as_posix())
+    return None
+
+
 def owner_zone(configured: str, etc: Path, *, tz_env: str | None = None) -> ZoneInfo:
     """依次读取显式配置、环境和系统时区，无法识别系统时区时告警。"""
     if configured:
@@ -51,12 +77,8 @@ def owner_zone(configured: str, etc: Path, *, tz_env: str | None = None) -> Zone
         return zone
     local = etc / "localtime"
     roots = [Path(d) for d in TZPATH if Path(d).is_dir()]
-    if local.is_symlink():
-        with suppress(OSError, RuntimeError):
-            target = local.resolve(strict=True)
-            for root in roots:
-                with suppress(ValueError, ZoneInfoNotFoundError):
-                    return ZoneInfo(target.relative_to(root.resolve()).as_posix())
+    if zone := _zone_from_symlink(local, roots):
+        return zone
     with suppress(OSError, ValueError, ZoneInfoNotFoundError):
         return ZoneInfo((etc / "timezone").read_text().strip())
     with suppress(OSError):

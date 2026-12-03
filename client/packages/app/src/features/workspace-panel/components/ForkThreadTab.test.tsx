@@ -14,9 +14,9 @@ import {
 } from '@/testing/RenderWithProviders';
 
 const SAMPLE_TAB: PanelTab = {
-  id: 'fork:s-main:3',
+  id: 'fork:s-local:3',
   kind: 'fork',
-  sourceSessionId: 's-main',
+  sourceSessionId: 's-local',
   sourceSeq: 3,
   botId: 'dev-lead',
   title: 'SQLite WAL 事务设计',
@@ -53,7 +53,7 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
 
     await user.click(addBtn);
     expect(onAddToChat).toHaveBeenCalledTimes(1);
-    const merged = getSideChatState().mergedBySession['s-main'] ?? [];
+    const merged = getSideChatState().mergedBySession['s-local'] ?? [];
     expect(merged).toHaveLength(1);
     expect(merged[0]?.kvCachePreserved).toBe(true);
     expect(screen.getByText(/结论已回并主对话尾部/)).toBeInTheDocument();
@@ -89,9 +89,18 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
     expect(within(approvalCard).getByText('已允许并执行')).toBeInTheDocument();
   });
 
-  it('promotes side chat losslessly preserving all side-chat turns under the new session', async () => {
-    const backend = new FakeBackend();
-    const source = backend.createSession({ id: 's-main', title: '主会话' });
+  it('promotes side chat via real fork + Per-Session SSE + promote endpoints', async () => {
+    const backend = new FakeBackend({
+      onMessage: (sid) => {
+        setTimeout(() => {
+          backend.emitSessionEvent(sid, 'text.delta', {
+            text: '这是实时旁路流式分析结论。',
+          });
+          backend.emitSessionEvent(sid, 'run.state', { status: 'completed' });
+        }, 5);
+      },
+    });
+    const source = backend.addSession({ id: 's-main', title: '主会话' });
     const onPromote = vi.fn();
     const user = userEvent.setup();
 
@@ -102,7 +111,7 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
           id: 'fork:s-main:promote',
           sourceSessionId: source.id,
         }}
-        fallbackBotId="dev-lead"
+        fallbackBotId={backend.bots[0]?.id ?? null}
         chunkDelayMs={0}
         onPromote={onPromote}
       />,
@@ -111,16 +120,27 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
 
     const input = screen.getByPlaceholderText('就此处顺便追问，不影响主对话…');
     await user.type(input, '保留这条重要结论用于转正{Enter}');
-    await screen.findByText(/主对话历史与前缀 KV Cache 保持纯净/);
+    expect(
+      await screen.findByText(/这是实时旁路流式分析结论/),
+    ).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '转正会话' }));
     await waitFor(() => {
       expect(onPromote).toHaveBeenCalledTimes(1);
     });
-    const promotedId = onPromote.mock.calls[0]?.[0] as string;
-    const preserved =
-      getSideChatState().promotedTurnsBySession[promotedId] ?? [];
-    expect(preserved).toHaveLength(2);
-    expect(preserved[0]?.text).toBe('保留这条重要结论用于转正');
+    expect(
+      backend.requests.some(
+        (req) =>
+          req.method === 'POST' &&
+          req.path === `/v1/sessions/${source.id}/fork`,
+      ),
+    ).toBe(true);
+    expect(
+      backend.requests.some(
+        (req) =>
+          req.method === 'POST' &&
+          /^\/v1\/sessions\/[^/]+\/promote$/.test(req.path),
+      ),
+    ).toBe(true);
   });
 });

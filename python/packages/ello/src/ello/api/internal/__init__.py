@@ -3,6 +3,23 @@
 
 from __future__ import annotations
 
+from .app import (
+    create_internal_bridge_app,
+    internal_router,
+    mail_router,
+    mount_internal_subrouter,
+    mount_swarm_internal_routers,
+    swarm_router,
+)
+from .deps import (
+    INTERNAL_API_PREFIX,
+    InternalBridgeDependencies,
+    InternalBridgeHttpError,
+    InternalDepsDep,
+    RunScopeDep,
+    get_internal_bridge_deps,
+    require_run_scope,
+)
 from .models import (
     InternalAskRequest,
     InternalAskResponse,
@@ -35,18 +52,7 @@ from .ports import (
     MemoryScope,
     SlotReleaser,
 )
-from .router import (
-    INTERNAL_API_PREFIX,
-    InternalBridgeDependencies,
-    InternalBridgeHttpError,
-    LocalInternalBridgeServer,
-    create_internal_bridge_app,
-    create_internal_bridge_router,
-    get_internal_bridge_deps,
-    mount_internal_subrouter,
-    require_run_scope,
-    validate_bridge_bind_target,
-)
+from .server import LocalInternalBridgeServer, validate_bridge_bind_target
 from .swarm_models import (
     InternalMailAskRequest,
     InternalMailAskResponse,
@@ -65,11 +71,6 @@ from .swarm_models import (
     InternalSwarmSpawnResponse,
     InternalSwarmStatusRequest,
     InternalSwarmStatusResponse,
-)
-from .swarm_router import (
-    create_mail_internal_router,
-    create_swarm_internal_router,
-    mount_swarm_internal_routers,
 )
 from .tokens import (
     DEFAULT_MAX_ACTIVE_RUN_TOKENS,
@@ -99,6 +100,7 @@ __all__ = [
     "InternalBrowserResponse",
     "InternalBrowserSnapshotRequest",
     "InternalBrowserTabsRequest",
+    "InternalDepsDep",
     "InternalErrorResponse",
     "InternalMailAskRequest",
     "InternalMailAskResponse",
@@ -129,16 +131,17 @@ __all__ = [
     "IssuedRunToken",
     "LocalInternalBridgeServer",
     "MemoryScope",
+    "RunScopeDep",
     "RunTokenRegistry",
     "RunTokenScope",
     "SlotReleaser",
     "create_internal_bridge_app",
-    "create_internal_bridge_router",
-    "create_mail_internal_router",
-    "create_swarm_internal_router",
     "get_internal_bridge_deps",
+    "internal_router",
+    "mail_router",
     "mount_internal_subrouter",
     "mount_swarm_internal_routers",
     "require_run_scope",
+    "swarm_router",
     "validate_bridge_bind_target",
 ]

@@ -8,7 +8,37 @@ import {
 } from './ModelPickerPopover';
 
 import type { ReasoningEffort } from '@/lib/api';
-import { DEFAULT_HARNESS_CAPABILITIES } from '@/lib/composer';
+import {
+  buildHarnessCapabilityCatalog,
+  type ModelCapabilitySchema,
+} from '@/lib/composer';
+import { createDefaultHarnesses } from '@/testing/fake-seed';
+
+const SAMPLE_HARNESS_CATALOG = buildHarnessCapabilityCatalog(
+  createDefaultHarnesses('2026-12-02T08:00:00.000Z'),
+);
+
+const LONG_CLAUDE_MODELS: readonly ModelCapabilitySchema[] = Array.from(
+  { length: 32 },
+  (_, idx) => ({
+    id: `claude-pool-model-${idx + 1}`,
+    name:
+      idx === 0
+        ? 'claude-opus-5-5 (zero-cat)'
+        : idx === 1
+          ? 'claude-sonnet-5-5 (zero-cat)'
+          : idx === 2
+            ? 'deepseek-v4.1-flash (fastai-d...)'
+            : `claude-route-${String(idx + 1).padStart(2, '0')} (pool-${idx % 4})`,
+    harness: 'claude',
+    routingGroup: `pool-${idx % 4}`,
+    contextWindow: 1_000_000,
+    effort_levels: ['low', 'medium', 'high'],
+    fast: true,
+    ultracode: false,
+    available: true,
+  }),
+);
 
 function StatefulPicker(props: ModelPickerPopoverProps) {
   const [state, setState] = useState({
@@ -103,12 +133,12 @@ export const Empty: Story = {
   args: {
     engine: 'native',
     model: 'Ello Lite',
-    effort: 'default',
+    effort: 'medium',
     defaultFlyoutModel: undefined,
     catalog: {
-      ...DEFAULT_HARNESS_CAPABILITIES,
+      ...SAMPLE_HARNESS_CATALOG,
       native: {
-        ...DEFAULT_HARNESS_CAPABILITIES.native,
+        ...SAMPLE_HARNESS_CATALOG.native,
         models: [],
       },
     },
@@ -148,11 +178,11 @@ export const OverflowEdge: Story = {
     fast: true,
     defaultFlyoutModel: 'gemini-enterprise-ultra-long-route',
     catalog: {
-      ...DEFAULT_HARNESS_CAPABILITIES,
+      ...SAMPLE_HARNESS_CATALOG,
       agy: {
-        ...DEFAULT_HARNESS_CAPABILITIES.agy,
+        ...SAMPLE_HARNESS_CATALOG.agy,
         models: [
-          ...DEFAULT_HARNESS_CAPABILITIES.agy.models,
+          ...SAMPLE_HARNESS_CATALOG.agy.models,
           {
             id: 'gemini-enterprise-ultra-long-route',
             name: 'Gemini 4 Experimental Enterprise Multi-Region Routing Preview',
@@ -169,4 +199,30 @@ export const OverflowEdge: Story = {
       },
     },
   },
+};
+
+/** LongModelList（32 个 Claude Code 模型长列表：主列表限高内滚动，右侧思考强度浮层动态对齐顶部悬浮行）。 */
+export const LongModelList: Story = {
+  args: {
+    engine: 'claude',
+    model: 'claude-pool-model-3',
+    effort: 'medium',
+    fast: false,
+    defaultOpen: true,
+    defaultFlyoutModel: 'claude-pool-model-3',
+    catalog: {
+      ...SAMPLE_HARNESS_CATALOG,
+      claude: {
+        ...SAMPLE_HARNESS_CATALOG.claude,
+        models: [...LONG_CLAUDE_MODELS],
+      },
+    },
+  },
+  decorators: [
+    (Story) => (
+      <div className="flex h-[520px] w-[540px] max-w-full items-end p-4">
+        {Story()}
+      </div>
+    ),
+  ],
 };

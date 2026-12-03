@@ -22,7 +22,7 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from ello.config import TracingConfig
-from ello.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
+from ello.services.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
 from ello.tracing import (
     ATTR_GEN_AI_CACHE_CREATION_INPUT_TOKENS,
     ATTR_GEN_AI_CACHE_READ_INPUT_TOKENS,
@@ -426,7 +426,8 @@ async def test_exporter_none_imports_zero_opentelemetry_sdk_across_all_observabi
         "from ello.config import TracingConfig\n"
         "from ello.tracing import build_tracing, LangfuseScoresClient, get_process_export_health\n"
         "from ello.observability import bind_log_context, log_context_scope, install_loguru_trace_patcher\n"
-        "from ello.api.v1.observability import TraceContextMiddleware, create_observability_router\n"
+        "from ello.middleware.trace_context import TraceContextMiddleware\n"
+        "from ello.api.v1.observability import router as observability_router\n"
         f"assert build_tracing(TracingConfig(), traces_dir=Path({str(tmp_path)!r})) is None\n"
         "assert not any(name.startswith('opentelemetry.sdk') for name in sys.modules), "
         "[name for name in sys.modules if name.startswith('opentelemetry.sdk')]\n"

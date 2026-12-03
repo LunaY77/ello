@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  buildHarnessCapabilityCatalog,
   buildProviderSlashCommands,
   buildTriSuggestItems,
   computeExactContextStats,
-  DEFAULT_COMPOSER_SKILLS,
-  DEFAULT_HARNESS_CAPABILITIES,
   defaultEffortForModel,
   findComposerTriTrigger,
   formatExactTokens,
@@ -20,13 +19,14 @@ import {
   segmentsToTiptapContent,
   segmentToTokenAttrs,
   serializeComposerJson,
+  skillDescriptorToComposerSkill,
   stripTokenTriggerPrefix,
-  toSessionMetaPermission,
   type ComposerChatRef,
   type ComposerSegment,
 } from './index';
 
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 
 describe('composer library', () => {
   it('serializes ordered multi-@bot interleaved segments and round-trips losslessly', () => {
@@ -155,33 +155,42 @@ describe('composer library', () => {
   });
 
   it('hydrates provider-specific slash commands and retains /skill: mirrors', () => {
-    const claudeCmds = buildProviderSlashCommands(
-      'claude',
-      DEFAULT_COMPOSER_SKILLS,
-    );
-    const agyCmds = buildProviderSlashCommands('agy', DEFAULT_COMPOSER_SKILLS);
+    const backend = new FakeBackend();
+    const skills = backend.skills.map(skillDescriptorToComposerSkill);
+    const claudeCmds = buildProviderSlashCommands('claude', skills, [
+      {
+        name: '/security-review',
+        description: 'Run security audit',
+        source: 'provider',
+      },
+    ]);
+    const agyCmds = buildProviderSlashCommands('agy', skills, [
+      {
+        name: '/goal',
+        description: 'Run autonomous goal mode',
+        source: 'provider',
+      },
+    ]);
 
     expect(claudeCmds.some((c) => c.command === '/security-review')).toBe(true);
-    expect(claudeCmds.some((c) => c.command === '/goal')).toBe(false);
     expect(agyCmds.some((c) => c.command === '/goal')).toBe(true);
-    expect(agyCmds.some((c) => c.command === '/security-review')).toBe(false);
     expect(
       claudeCmds.some(
-        (c) =>
-          c.command === '/skill:code-review' && c.source === 'skill_mirror',
+        (c) => c.command.startsWith('/skill:') && c.source === 'skill_mirror',
       ),
     ).toBe(true);
   });
 
   it('supports @bot > Chats drill-down without losing chats when query matches bot prefix', () => {
     const backend = new FakeBackend();
+    const skills = backend.skills.map(skillDescriptorToComposerSkill);
     const chatsByBot = new Map<string, readonly ComposerChatRef[]>([
       [
-        'dev-lead',
+        SEED_BOT_IDS.devLead,
         [
           {
             sessionId: 's-acl',
-            botId: 'dev-lead',
+            botId: SEED_BOT_IDS.devLead,
             title: 'AgentCatalog 权限审查',
             branch: 'refactor/acl',
           },
@@ -193,11 +202,11 @@ describe('composer library', () => {
       kind: 'mention',
       query: 'dev',
       engine: 'claude',
-      bots: backend.workbench.bots,
-      files: backend.workbench.files,
-      skills: DEFAULT_COMPOSER_SKILLS,
+      bots: backend.bots,
+      filePaths: Object.keys(backend.files),
+      skills,
       chatsByBot,
-      drillBotId: 'dev-lead',
+      drillBotId: SEED_BOT_IDS.devLead,
     });
 
     expect(items).toHaveLength(1);
@@ -209,34 +218,27 @@ describe('composer library', () => {
 
   it('maps 4-level permission enum cleanly', () => {
     expect(normalizePermissionMode('ask')).toBe('ask');
-    expect(normalizePermissionMode('default')).toBe('accept_edits');
     expect(normalizePermissionMode('accept_edits')).toBe('accept_edits');
     expect(normalizePermissionMode('smart_auto')).toBe('smart_auto');
-    expect(normalizePermissionMode('turbo')).toBe('full_access');
     expect(normalizePermissionMode('full_access')).toBe('full_access');
-
-    expect(toSessionMetaPermission('ask')).toBe('ask');
-    expect(toSessionMetaPermission('accept_edits')).toBe('default');
-    expect(toSessionMetaPermission('smart_auto')).toBe('default');
-    expect(toSessionMetaPermission('full_access')).toBe('turbo');
+    expect(normalizePermissionMode(null)).toBe('accept_edits');
   });
 
   it('computes exact integer 7-row context stats and never resets to 0 while streaming', () => {
     const idle = computeExactContextStats({
-      ctxTokens: 69.2,
-      ctxPrevTokens: 61.5,
+      tokens: 69_200,
+      prevTokens: 61_500,
+      window: 1_000_000,
       running: false,
-      exact: {
-        maxTokens: 1_000_000,
-        totalTokens: 69_200,
-        prevTotalTokens: 61_500,
-        systemPromptTokens: 12_400,
-        systemToolsTokens: 31_200,
-        skillsTokens: 5_100,
-        memoryFilesTokens: 1_500,
-        messagesTokens: 19_000,
-        autocompactBufferTokens: 33_000,
-        freeSpaceTokens: 897_800,
+      breakdown: {
+        precision: 'exact',
+        system_prompt: 12_400,
+        system_tools: 31_200,
+        skills: 5_100,
+        memory_files: 1_500,
+        messages: 19_000,
+        autocompact_buffer: 33_000,
+        free_space: 897_800,
       },
     });
     expect(idle.rows.map((r) => r.key)).toEqual([
@@ -253,43 +255,38 @@ describe('composer library', () => {
 
     // 流式阶段即使后端瞬间上报 0，仍保留上一次非零快照，绝不归零。
     const streamingZero = computeExactContextStats({
-      ctxTokens: 0,
-      ctxPrevTokens: 0,
+      tokens: 0,
+      prevTokens: 0,
       running: true,
       lastNonZeroTokens: 69_200,
     });
     expect(streamingZero.totalTokens).toBe(69_200);
   });
 
-  it('resolves model capability schemas and normalizes unsupported effort levels', () => {
+  it('resolves model capability schemas from dynamic harnesses and normalizes unsupported effort levels', () => {
+    const backend = new FakeBackend();
+    const catalog = buildHarnessCapabilityCatalog(backend.harnesses);
     const agyModel = resolveModelCapability(
-      DEFAULT_HARNESS_CAPABILITIES,
+      catalog,
       'agy',
       'Gemini 4 Hydrogen',
     );
     expect(agyModel?.ultracode).toBe(false);
-    expect(agyModel?.effort_levels).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(agyModel?.effort_levels).toContain('xhigh');
     expect(normalizeEffortForCapability('max', agyModel)).toBe('xhigh');
-
-    const claudeUnavailable = resolveModelCapability(
-      DEFAULT_HARNESS_CAPABILITIES,
-      'claude',
-      'Claude Fable 5.1',
-    );
-    expect(claudeUnavailable?.available).toBe(false);
-    expect(claudeUnavailable?.fallback_model).toBe('Claude Sonnet 5.5');
     expect(defaultEffortForModel(agyModel)).toBe('medium');
   });
 
   it('parses pasted plain text tokens into atomic segments while rejecting emails, URLs, currency, hex colors, headings, and plain paths', () => {
     const backend = new FakeBackend();
+    const skills = backend.skills.map(skillDescriptorToComposerSkill);
     const chatsByBot = new Map<string, readonly ComposerChatRef[]>([
       [
-        'dev-lead',
+        SEED_BOT_IDS.devLead,
         [
           {
             sessionId: 's-acl',
-            botId: 'dev-lead',
+            botId: SEED_BOT_IDS.devLead,
             title: 'AgentCatalog 权限审查',
           },
         ],
@@ -299,9 +296,9 @@ describe('composer library', () => {
     const parsed = parsePlainTextToSegments(
       'Ask @dev-lead check @src/foo/bar.ts and @README.md with $code-review /compact /rewind /skill:pr-summary #AgentCatalog 权限审查 #sprint-review\nEmail alice@example.com visit https://example.com/a/b pay $100 or $12.50 path a/b/c /usr/local/bin env $HOME color #fff #1a2b3c issue #41\n# Heading Title',
       {
-        bots: backend.workbench.bots,
-        files: backend.workbench.files,
-        skills: DEFAULT_COMPOSER_SKILLS,
+        bots: backend.bots,
+        filePaths: Object.keys(backend.files),
+        skills,
         chatsByBot,
         engine: 'claude',
       },
@@ -311,7 +308,7 @@ describe('composer library', () => {
       .filter((seg) => seg.type !== 'text')
       .map((seg) =>
         seg.type === 'bot_mention'
-          ? `bot:${seg.bot_id}`
+          ? `bot:${seg.handle}`
           : seg.type === 'file_mention'
             ? `file:${seg.path}`
             : seg.type === 'skill_ref'

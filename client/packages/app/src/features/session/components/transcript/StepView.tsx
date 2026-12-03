@@ -40,6 +40,8 @@ export const StepView = memo(function StepView({
   onRequestRewind,
   onReply,
   onJumpToStep,
+  browserCommentsOpen,
+  onBrowserCommentsOpenChange,
 }: {
   step: Step;
   sessionId: string;
@@ -50,6 +52,8 @@ export const StepView = memo(function StepView({
   onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
   onReply?: (quote: ReplyQuote) => void;
   onJumpToStep?: (stepKey: string) => void;
+  browserCommentsOpen?: boolean;
+  onBrowserCommentsOpenChange?: (open: boolean) => void;
 }) {
   switch (step.kind) {
     case 'owner':
@@ -67,6 +71,8 @@ export const StepView = memo(function StepView({
           replyQuote={replyQuote}
           onJumpToQuote={onJumpToStep}
           at={step.at}
+          browserCommentsOpen={browserCommentsOpen}
+          onBrowserCommentsOpenChange={onBrowserCommentsOpenChange}
           onRewind={
             onRequestRewind
               ? () => {
@@ -130,6 +136,7 @@ export const StepView = memo(function StepView({
             sessionId={sessionId}
             stepKey={step.key}
             seq={step.seq}
+            nodeId={step.nodeId}
             text={step.text}
             at={step.at}
             onReply={onReply}

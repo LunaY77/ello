@@ -4,14 +4,14 @@ import { toast } from 'sonner';
 
 import { CopyActionButton } from './CopyActionButton';
 import { getSideChatState } from './side-chat-store';
-import { getTranscriptV2State, type ReplyQuote } from './transcript-state';
+import { getTranscriptState, type ReplyQuote } from './transcript-state';
 
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { queryKeys, useWorkbench } from '@/features/connection';
+import { queryKeys, useBots, useSession } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { Session } from '@/lib/api';
 import { formatMessageTime } from '@/lib/i18n';
@@ -22,6 +22,7 @@ interface Props {
   sessionId: string;
   stepKey: string;
   seq: number;
+  nodeId?: string;
   text: string;
   at?: string;
   onReply?: (quote: ReplyQuote) => void;
@@ -53,48 +54,56 @@ export function AssistantActions({
   sessionId,
   stepKey,
   seq,
+  nodeId,
   text,
   at,
   onReply,
 }: Props) {
   const queryClient = useQueryClient();
-  const { data: workbench } = useWorkbench();
+  const { data: session } = useSession(sessionId);
+  const { bots } = useBots({ include_paused: true });
   const { locale, t } = useI18n();
 
+  const resolvedNodeId = nodeId ?? `nd_seq_${seq}`;
+  const currentBot =
+    (session?.bot_id
+      ? bots.find((item) => item.id === session.bot_id)
+      : null) ?? null;
+
   const handleReply = () => {
-    const meta = workbench?.sessionMeta[sessionId];
     const clean = text.replace(/\s+/g, ' ').trim();
+    const authorHandle = currentBot?.handle ?? session?.bot_handle ?? null;
     const quote: ReplyQuote = {
-      nodeId: `nd_seq_${seq}`,
+      nodeId: resolvedNodeId,
       stepKey,
       seq,
       excerpt: clean.length > 120 ? `${clean.slice(0, 117)}…` : clean,
       fullText: text,
-      authorLabel: meta?.botId ? `@${meta.botId}` : undefined,
+      authorLabel: authorHandle ? `@${authorHandle}` : undefined,
     };
     if (onReply) {
       onReply(quote);
     } else {
-      getTranscriptV2State().setReplyQuote(sessionId, quote);
+      getTranscriptState().setReplyQuote(sessionId, quote);
     }
     focusComposerInput();
   };
 
   const handleFork = () => {
-    const current = queryClient.getQueryData<Session>(
-      queryKeys.session(sessionId),
-    );
-    const baseTitle = current?.title?.trim();
-    const meta = workbench?.sessionMeta[sessionId];
+    const current =
+      session ??
+      queryClient.getQueryData<Session>(queryKeys.session(sessionId));
+    const baseTitle = current?.title.trim();
     const forkTabId = `fork:${sessionId}:${seq}`;
     const resolvedTitle = baseTitle || t('panel.tabFork');
-    const resolvedBotId = meta?.botId ?? workbench?.bots[0]?.id ?? null;
+    const resolvedBotId = current?.bot_id ?? bots[0]?.id ?? null;
     const excerpt = text.slice(0, 320);
 
     getSideChatState().ensureThread({
       id: forkTabId,
       sourceSessionId: sessionId,
       sourceSeq: seq,
+      sourceNodeId: resolvedNodeId,
       botId: resolvedBotId,
       title: resolvedTitle,
       excerpt,
@@ -106,6 +115,7 @@ export function AssistantActions({
       kind: 'fork',
       sourceSessionId: sessionId,
       sourceSeq: seq,
+      sourceNodeId: resolvedNodeId,
       botId: resolvedBotId ?? undefined,
       title: resolvedTitle,
       excerpt,

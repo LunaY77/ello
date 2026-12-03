@@ -3,6 +3,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { ApprovalCallCard } from './ApprovalCallCard';
 import { StoryShell } from './StoryShell';
 
+import { SEED_BOT_IDS } from '@/testing/fake-backend';
+
 const DEFAULT_ARGS = JSON.stringify({
   command: 'git push origin main',
   timeout: 120,
@@ -12,7 +14,7 @@ const meta = {
   title: 'Approvals/ApprovalCallCard',
   component: ApprovalCallCard,
   args: {
-    approvalId: 1,
+    approvalId: 'in-story-1',
     tool: 'bash',
     args: DEFAULT_ARGS,
   },
@@ -28,11 +30,23 @@ export const Default: Story = {
     (Story) => (
       <StoryShell
         setup={(backend) => {
-          const session = backend.createSession({ title: '发布检查' });
-          backend.approvals.add({
-            sessionId: session.id,
-            tool: 'bash',
-            arguments: JSON.parse(DEFAULT_ARGS) as Record<string, unknown>,
+          const session = backend.addSession({ title: '发布检查' });
+          backend.inbox.unshift({
+            id: 'in-story-1',
+            kind: 'cmd',
+            bot_id: SEED_BOT_IDS.devLead,
+            session_id: session.id,
+            run_id: null,
+            state: 'pending',
+            outcome: null,
+            title: '推送 main 分支',
+            summary: 'git push origin main',
+            payload: { tool: 'bash', command: 'git push origin main' },
+            resolution: null,
+            args_hash: null,
+            revision: 1,
+            created_at: backend.stamp(),
+            resolved_at: null,
           });
         }}
       >
@@ -45,7 +59,7 @@ export const Default: Story = {
 /** 空/已归档态：未在已加载审批列表里找到，提示已处理并链接到审批页。 */
 export const Empty: Story = {
   args: {
-    approvalId: 999,
+    approvalId: 'in-missing-999',
   },
   decorators: [
     (Story) => (
@@ -60,7 +74,7 @@ export const Empty: Story = {
 export const Loading: Story = {
   decorators: [
     (Story) => (
-      <StoryShell hangPath="/v1/approvals">
+      <StoryShell hangPath="/v1/inbox">
         <Story />
       </StoryShell>
     ),
@@ -73,11 +87,11 @@ export const Error: Story = {
     (Story) => (
       <StoryShell
         setup={(backend) => {
-          backend.failNext((req) => req.path === '/v1/approvals', {
+          backend.failNext((req) => req.path.startsWith('/v1/inbox'), {
             status: 500,
             code: 'A0001',
           });
-          backend.failNext((req) => req.path === '/v1/approvals', {
+          backend.failNext((req) => req.path.startsWith('/v1/inbox'), {
             status: 500,
             code: 'A0001',
           });
@@ -96,18 +110,28 @@ export const Overflow: Story = {
       <div className="w-[420px]">
         <StoryShell
           setup={(backend) => {
-            const session = backend.createSession({ title: '长命令测试' });
-            backend.approvals.add({
-              sessionId: session.id,
-              tool: 'bash',
-              arguments: {
-                command: Array.from(
-                  { length: 14 },
-                  (_, index) =>
-                    `curl -sS https://api.example.com/v1/items/${index} | jq '.data.records[].summary'`,
-                ).join('\n'),
-                run_in_background: true,
-              },
+            const session = backend.addSession({ title: '长命令测试' });
+            const longCmd = Array.from(
+              { length: 14 },
+              (_, index) =>
+                `curl -sS https://api.example.com/v1/items/${index} | jq '.data.records[].summary'`,
+            ).join('\n');
+            backend.inbox.unshift({
+              id: 'in-story-1',
+              kind: 'cmd',
+              bot_id: SEED_BOT_IDS.devLead,
+              session_id: session.id,
+              run_id: null,
+              state: 'pending',
+              outcome: null,
+              title: '批量拉取 API 摘要',
+              summary: longCmd.slice(0, 120),
+              payload: { tool: 'bash', command: longCmd },
+              resolution: null,
+              args_hash: null,
+              revision: 1,
+              created_at: backend.stamp(),
+              resolved_at: null,
             });
           }}
         >

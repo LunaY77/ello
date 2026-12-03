@@ -2,13 +2,13 @@ import { navigate } from './navigation';
 
 import type { Health } from '@/lib/api';
 
-/** 点一条原因去哪里：设置里的某一页，或“活动”里的主动消息。 */
+/** 点一条原因去哪里：设置里的某一页，或工作台主页。 */
 export type ReasonTarget =
   { kind: 'settings'; tab: 'models' | 'status' } | { kind: 'messages' };
 
-/** `degraded` 的一条原因：哪一项不对、你能做什么，以及能点到哪一页。 */
+/** `degraded` / `draining` 的一条原因：哪一项不对、你能做什么，以及能点到哪一页。 */
 export interface HealthReason {
-  id: 'model_source' | 'feishu' | 'outbox_uncertain' | 'outbox_dead';
+  id: 'db_error' | 'draining' | 'tracing_failed';
   /** 状态区的一行字，也是系统通知的正文。 */
   short: string;
   /** 哪一项不对。 */
@@ -21,48 +21,38 @@ export interface HealthReason {
 }
 
 /**
- * 服务 `status` 为 `degraded` 的原因，按契约 §10.2：模型配置出错、飞书启用了但没连上、
- * 有 `dead` 或 `uncertain` 的待发送队列行。状态区、设置里的状态页和系统通知都用这一份，说法一致。
+ * 服务健康异常原因（基于 `GET /v1/health` 响应）。
  */
 export function healthReasons(health: Health): HealthReason[] {
   const reasons: HealthReason[] = [];
-  if (!health.model_source.ok)
+  if (health.draining || health.status === 'draining') {
     reasons.push({
-      id: 'model_source',
-      short: '模型配置出错',
-      detail: '模型配置读取失败，每个需要模型的任务都会失败。',
-      todo: '去「模型配置」看出错的原因，把那份文件改好。',
-      target: { kind: 'settings', tab: 'models' },
-      raw: health.model_source.error ?? undefined,
-    });
-  const feishu = health.connectors.feishu;
-  if (feishu?.enabled && !feishu.connected)
-    reasons.push({
-      id: 'feishu',
-      short: '飞书未连接',
-      detail: `飞书渠道启用了，但没有连上${feishu.error ? `：${feishu.error}` : '。'}`,
-      todo: '检查 config.toml 里 [connectors.feishu] 的配置和网络；连不上时发给飞书的消息会留在待发送队列里。',
+      id: 'draining',
+      short: '服务正在停止',
+      detail: '控制面正在排水停机，写操作暂时受限。',
+      todo: '等待服务重启完成，或查看「状态」页确认运行情况。',
       target: { kind: 'settings', tab: 'status' },
-      raw: feishu.error ?? undefined,
     });
-  const uncertain = health.counts.outbox_uncertain;
-  if (uncertain > 0)
+  }
+  if (!health.db_ok) {
     reasons.push({
-      id: 'outbox_uncertain',
-      short: `${uncertain} 条消息不确定是否送达`,
-      detail: `${uncertain} 条消息发出后没有得到确认，服务不知道对方有没有收到。`,
-      todo: '请先在飞书中确认是否收到，再在「主动消息」里选“确认已送达”或“重新发送”。',
-      target: { kind: 'messages' },
+      id: 'db_error',
+      short: '控制面数据库异常',
+      detail: '控制面 SQLite 数据库健康检查未通过，读写可能失败。',
+      todo: '打开「状态」页检查服务状态，或重启本地 Ello 控制面。',
+      target: { kind: 'settings', tab: 'status' },
     });
-  const dead = health.counts.outbox_dead;
-  if (dead > 0)
+  }
+  const failedExports = health.observability.failed_exports;
+  if (health.observability.enabled && failedExports > 0) {
     reasons.push({
-      id: 'outbox_dead',
-      short: `${dead} 条消息发送失败`,
-      detail: `${dead} 条消息发送失败，服务不会再自动重试。`,
-      todo: '去「主动消息」看是哪几条，每条下面有失败的原因。',
-      target: { kind: 'messages' },
+      id: 'tracing_failed',
+      short: `${failedExports} 条追踪导出失败`,
+      detail: `可观测性导出器（${health.observability.exporter}）累计有 ${failedExports} 次导出失败。`,
+      todo: '打开「状态」页检查 Langfuse / 追踪配置。',
+      target: { kind: 'settings', tab: 'status' },
     });
+  }
   return reasons;
 }
 

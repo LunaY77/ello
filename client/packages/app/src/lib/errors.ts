@@ -2,30 +2,21 @@ import { ApiError, NetworkError } from './api/errors';
 
 /** 错误码 -> 友好文案；表中没有的错误码显示服务返回的 message。 */
 const MESSAGES: Record<string, string> = {
-  A0001: '服务内部错误',
-  A0002: '请求不合法',
-  A0003: '请求参数不合法',
-  A0004: '请求体太大或格式不对',
-  A0005: '缺少 Token',
-  A0006: '不允许这个操作',
-  A0007: '没有这个资源',
-  A0009: 'Token 无效',
-  B2001: '会话不存在',
-  B2003: '已取消',
-  B2006: '上下文超出模型窗口，压缩后仍放不下',
-  B2007: '会话记录已损坏',
-  B2010: '当前模型不支持图片',
-  B2011: '服务正在停止',
-  B2301: '没有这条记忆',
-  B2302: '这条记忆已被修改',
-  B2303: '记忆或指令的格式不对',
-  B2304: '记忆已经满了，先合并或删掉一些再新建',
-  B2306: '服务没有开启记忆功能',
-  B2013: '这条审批已处理',
-  C1001: '模型服务出错',
-  C1002: '模型服务鉴权失败',
-  C1003: '模型服务限流',
-  C1004: '模型请求超时',
+  INTERNAL_ERROR: '服务内部错误',
+  INVALID_PARAMETER: '请求参数不合法',
+  VALIDATION_ERROR: '请求参数校验失败',
+  PAYLOAD_TOO_LARGE: '请求体太大或格式不对',
+  MISSING_AUTH: '缺少 Token',
+  UNAUTHORIZED: 'Token 无效或未授权',
+  FORBIDDEN: '不允许这个操作',
+  BOT_PROJECT_FORBIDDEN: '该 Bot 未被授权访问此项目',
+  NOT_FOUND: '未找到请求的资源',
+  CONFLICT_REVISION: '数据已被其他端修改，请刷新后重试',
+  RUN_ACTIVE: '当前会话有任务正在运行，请先停止或等待完成',
+  MODEL_UNAVAILABLE: '所选模型当前不可用，可切换备选模型或原地交接',
+  SERVICE_UNAVAILABLE: '服务正在停止或暂不可用',
+  SERVER_DRAINING: '服务正在停止',
+  STALE_DISPATCH: '该任务已被改派或取消',
 };
 
 export interface ErrorView {
@@ -86,7 +77,7 @@ export function describeError(error: unknown): ErrorView {
   };
 }
 
-/** 服务说“现在的状态不允许这个操作”（409）：多半是界面上的内容已经过时。 */
+/** 服务返回 409 冲突（如乐观锁 `expected_revision` / `expected_etag` 过期）。 */
 export function isConflict(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409;
 }

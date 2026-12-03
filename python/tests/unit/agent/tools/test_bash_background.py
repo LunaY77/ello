@@ -24,7 +24,7 @@ from ello_agent.tools import (
     ToolScheduler,
 )
 from ello_agent.tools.builtin import bash_output
-from tests.support import EchoTool, call_of, delay_pipe_connection, kill_markers, wait_gone, wait_marker
+from tests.support import EchoTool, call_of, delay_pipe_connection, kill_markers, wait_gone, wait_marker, wait_pid_file
 
 
 class CountingRegistry(TaskRegistry):
@@ -199,15 +199,12 @@ async def test_cancelled_bash_output_keeps_the_cursor(harness: Harness) -> None:
 
 async def test_task_cancel_kills_the_whole_group(harness: Harness, tmp_path: Path) -> None:
     task_id = await harness.background("trap '' TERM; sleep 100 & echo $! > child.pid; wait")
-    pid_file = tmp_path / "child.pid"
-    async with asyncio.timeout(5):
-        while not pid_file.exists() or not pid_file.read_text():
-            await asyncio.sleep(0.02)
+    pid = await wait_pid_file(tmp_path / "child.pid")
     assert "cancel_requested" in await harness.content("task_cancel", task_id=task_id)
     result = await harness.ctx.task_registry.wait(task_id)
     assert (result.status, result.content) == (TaskStatus.CANCELLED, None)
     assert harness.notices() == [f"Background task {task_id} cancelled"]
-    await wait_gone(int(pid_file.read_text()))
+    await wait_gone(pid)
     assert (await harness.ctx.shells.process(task_id).read()).exit_code == -9
     assert await harness.content("bash_output", task_id=task_id) == "(no new output)\n[exit code: -9]"
 

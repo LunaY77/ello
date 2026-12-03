@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from ello_agent.errors import ToolTimeoutError
 from ello_agent.tools import ToolContext, ToolDisplay
 from ello_agent.tools.builtin import BashArgs, BashTool
-from tests.support import invoke, invoke_output
+from tests.support import invoke, invoke_output, wait_pid_file
 
 bash = BashTool()
 
@@ -57,13 +57,11 @@ async def test_timeout_kills_process_group(ctx: ToolContext, tmp_path: Path) -> 
 
 async def test_cancel_kills_process_group(ctx: ToolContext, tmp_path: Path) -> None:
     task = asyncio.create_task(invoke(bash, ctx, command="sleep 30 & echo $! > child.pid; wait"))
-    pid_file = tmp_path / "child.pid"
-    while not pid_file.exists() or not pid_file.read_text():
-        await asyncio.sleep(0.02)
+    pid = await wait_pid_file(tmp_path / "child.pid")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not await alive(int(pid_file.read_text()))
+    assert not await alive(pid)
 
 
 @pytest.mark.parametrize("timeout", [0, 601])

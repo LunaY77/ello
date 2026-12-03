@@ -4,8 +4,9 @@ import { toast } from 'sonner';
 import { uncertainWhich, type DeliveryRow } from './delivery-text';
 
 import { Button } from '@/components/ui/button';
-import type { ResolveAction } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
+
+export type ResolveAction = 'mark_sent' | 'resend';
 
 /**
  * 一行不确定的投递：说明哪部分不确定，提醒请先在飞书中确认是否收到，再给两个按钮——

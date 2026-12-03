@@ -140,7 +140,7 @@ class ToolScheduler:
         except ToolError as exc:
             logger.debug("Tool {} failed with {}: {}", name, exc.code.value, exc.message)
             return failed_result(call, exc)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001  # 工具调度边界统一捕获未知异常并转化为内部故障
             logger.exception("Tool {} failed unexpectedly", name)
             tool_round.fault = tool_round.fault or InternalError(exc)
             return failed_result(call, InternalError())

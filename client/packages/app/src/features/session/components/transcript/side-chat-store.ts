@@ -63,6 +63,7 @@ export interface EnsureSideChatInput {
   id: string;
   sourceSessionId: string;
   sourceSeq?: number;
+  sourceNodeId?: string;
   botId: string | null;
   title: string;
   excerpt?: string;

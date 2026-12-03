@@ -1,5 +1,3 @@
-import type { WorkspaceFile } from '@/lib/api';
-
 export type TokenKind = 'plain' | 'kw' | 'str' | 'fn' | 'cls' | 'com' | 'num';
 
 export interface CodeToken {
@@ -93,6 +91,31 @@ const TS_KEYWORDS = new Set([
   'while',
 ]);
 
+const C_LIKE_KEYWORDS = new Set([
+  ...TS_KEYWORDS,
+  'auto',
+  'chan',
+  'crate',
+  'defer',
+  'fn',
+  'func',
+  'go',
+  'impl',
+  'match',
+  'mod',
+  'mut',
+  'package',
+  'pub',
+  'range',
+  'ref',
+  'select',
+  'self',
+  'struct',
+  'trait',
+  'use',
+  'where',
+]);
+
 const PY_PATTERN =
   /(#.*$|"""[\s\S]*?"""|'''[\s\S]*?'''|f?"(?:\\.|[^"\\])*"|f?'(?:\\.|[^'\\])*'|@[A-Za-z_]\w*|\b\d+(?:\.\d+)?\b|\b[A-Za-z_]\w*\b)/g;
 
@@ -122,8 +145,17 @@ function classifyWord(
   keywords: Set<string>,
 ): TokenKind {
   if (keywords.has(word)) return 'kw';
-  if (prevWord === 'class') return 'cls';
-  if (prevWord === 'def' || prevWord === 'function') return 'fn';
+  if (prevWord === 'class' || prevWord === 'struct' || prevWord === 'trait') {
+    return 'cls';
+  }
+  if (
+    prevWord === 'def' ||
+    prevWord === 'function' ||
+    prevWord === 'fn' ||
+    prevWord === 'func'
+  ) {
+    return 'fn';
+  }
   if (nextChar === '(') return 'fn';
   if (/^[A-Z][A-Za-z0-9_]*$/.test(word)) return 'cls';
   return 'plain';
@@ -211,15 +243,61 @@ function tokenizeCss(line: string): CodeToken[] {
   return tokens;
 }
 
-/** 对单行代码执行无注入词法高亮。 */
-export function tokenizeLine(
-  line: string,
-  language: WorkspaceFile['language'],
-): CodeToken[] {
+/** 对单行代码执行无注入词法高亮（开放 language 字符串契约，兼容任意语言回退）。 */
+export function tokenizeLine(line: string, language: string): CodeToken[] {
   if (!line) return [{ text: ' ', kind: 'plain' }];
-  if (language === 'css') return tokenizeCss(line);
-  if (language === 'typescript') {
+  const lang = language.trim().toLowerCase();
+  if (lang === 'css' || lang === 'scss' || lang === 'less') {
+    return tokenizeCss(line);
+  }
+  if (
+    lang === 'typescript' ||
+    lang === 'javascript' ||
+    lang === 'tsx' ||
+    lang === 'jsx' ||
+    lang === 'ts' ||
+    lang === 'js' ||
+    lang === 'mjs' ||
+    lang === 'cjs' ||
+    lang === 'json' ||
+    lang === 'jsonc'
+  ) {
     return tokenizeCode(line, TS_PATTERN, TS_KEYWORDS, '//');
   }
-  return tokenizeCode(line, PY_PATTERN, PY_KEYWORDS, '#');
+  if (
+    lang === 'rust' ||
+    lang === 'rs' ||
+    lang === 'go' ||
+    lang === 'java' ||
+    lang === 'kotlin' ||
+    lang === 'swift' ||
+    lang === 'c' ||
+    lang === 'cpp' ||
+    lang === 'csharp'
+  ) {
+    return tokenizeCode(line, TS_PATTERN, C_LIKE_KEYWORDS, '//');
+  }
+  if (
+    lang === 'python' ||
+    lang === 'py' ||
+    lang === 'yaml' ||
+    lang === 'yml' ||
+    lang === 'toml' ||
+    lang === 'shell' ||
+    lang === 'bash' ||
+    lang === 'sh' ||
+    lang === 'zsh' ||
+    lang === 'ruby'
+  ) {
+    return tokenizeCode(line, PY_PATTERN, PY_KEYWORDS, '#');
+  }
+  if (
+    lang === 'markdown' ||
+    lang === 'md' ||
+    lang === 'text' ||
+    lang === 'plain'
+  ) {
+    return [{ text: line, kind: 'plain' }];
+  }
+  return tokenizeCode(line, TS_PATTERN, C_LIKE_KEYWORDS, '//');
 }

@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from ello.api import create_openapi_app
+from ello.main import create_openapi_app
 
 ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = ROOT / "docs" / "openapi.json"

@@ -18,7 +18,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkbenchBot } from '@/lib/api';
+import type { Bot as BotEntity } from '@/lib/api';
 import {
   formatSegmentDisplayLabel,
   type ComposerSegment,
@@ -45,7 +45,7 @@ function queueTokenClass(
 
 export interface ComposerQueueBarProps {
   items: readonly QueuedComposerItem[];
-  bots?: readonly WorkbenchBot[];
+  bots?: readonly BotEntity[];
   onPromoteHead: () => void;
   onRecallItem: (id: string) => void;
   onRemoveItem: (id: string) => void;
@@ -144,7 +144,7 @@ export function ComposerQueueBar({
                           <BotAvatar
                             icon={bot.icon}
                             color={bot.color}
-                            avatar={bot.avatar}
+                            avatar={bot.avatar_ref}
                             size="xs"
                             className="size-3 shrink-0 [&>svg]:size-2"
                           />

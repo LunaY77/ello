@@ -1,6 +1,16 @@
 import type { Step } from './steps';
 
-import type { OutboxRow } from '@/lib/api';
+import type { DeliveryRow } from '@/components/delivery';
+
+/** 会话级投递队列行（用于兼容历史外发/主动推送记录展示）。 */
+export interface OutboxRow extends DeliveryRow {
+  id: string | number;
+  kind: string;
+  text: string;
+  error?: string | null;
+  run_id?: string | null;
+  created_at: string;
+}
 
 /** 待发送队列行在对话里的位置：某一步之后、最前面（早于已加载的记录）、或最后（任务还没结束）。 */
 export interface OutboxPlacement {

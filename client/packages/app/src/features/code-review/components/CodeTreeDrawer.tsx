@@ -11,20 +11,22 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { searchWorkspaceContents } from '../model/rg-search';
+import { groupSearchMatches } from '../model/rg-search';
 import { baseName } from '../model/syntax-highlight';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useShell, useWorktreeSearch } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkspaceFile, WorkspaceTreeNode } from '@/lib/api';
+import type { TreeNode } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 export type CodeDrawerMode = 'files' | 'contents';
 
 export interface CodeTreeDrawerProps {
-  tree: readonly WorkspaceTreeNode[];
-  files: Record<string, WorkspaceFile>;
+  worktreeId: string | null;
+  tree: readonly TreeNode[];
+  modifiedFiles?: ReadonlySet<string>;
   activeFile: string;
   mode?: CodeDrawerMode;
   onModeChange?: (mode: CodeDrawerMode) => void;
@@ -40,41 +42,37 @@ const DEPTH_PADDING: readonly string[] = [
   'pl-14',
 ];
 
-interface TreeEntry {
-  node: WorkspaceTreeNode;
-  key: string;
-  parentKeys: string[];
+interface FlatTreeRow {
+  node: TreeNode;
+  depth: number;
 }
 
-function annotateTree(tree: readonly WorkspaceTreeNode[]): TreeEntry[] {
-  const entries: TreeEntry[] = [];
-  const dirStack: { depth: number; key: string }[] = [];
-
-  for (let idx = 0; idx < tree.length; idx += 1) {
-    const node = tree[idx];
-    if (!node) continue;
-    while (
-      dirStack.length > 0 &&
-      (dirStack[dirStack.length - 1]?.depth ?? -1) >= node.depth
-    ) {
-      dirStack.pop();
-    }
-    const parentKeys = dirStack.map((item) => item.key);
-    const key = node.dir
-      ? `dir:${parentKeys.join('/')}/${node.dir}`
-      : `file:${node.file ?? idx}`;
-    entries.push({ node, key, parentKeys });
-    if (node.dir) {
-      dirStack.push({ depth: node.depth, key });
+function flattenTree(
+  nodes: readonly TreeNode[],
+  collapsedDirs: Record<string, boolean>,
+  loadedChildren: Record<string, readonly TreeNode[]>,
+  depth = 0,
+): FlatTreeRow[] {
+  const rows: FlatTreeRow[] = [];
+  for (const node of nodes) {
+    rows.push({ node, depth });
+    if (node.kind === 'dir' && !collapsedDirs[node.path]) {
+      const children = loadedChildren[node.path] ?? node.children ?? [];
+      if (children.length > 0) {
+        rows.push(
+          ...flattenTree(children, collapsedDirs, loadedChildren, depth + 1),
+        );
+      }
     }
   }
-  return entries;
+  return rows;
 }
 
-/** 右侧可折叠工作区抽屉：支持懒加载目录树（Files）与 ripgrep 契约全文搜索（Contents，大小写/全词匹配）。 */
+/** 右侧可折叠工作区抽屉：支持按目录懒加载目录树（Files）与后端 `GET /v1/worktrees/{wid}/search` 全文搜索（Contents）。 */
 export function CodeTreeDrawer({
+  worktreeId,
   tree,
-  files,
+  modifiedFiles,
   activeFile,
   mode = 'files',
   onModeChange,
@@ -82,10 +80,14 @@ export function CodeTreeDrawer({
   onSelectMatch,
 }: CodeTreeDrawerProps) {
   const { t } = useI18n();
+  const shell = useShell();
   const [internalMode, setInternalMode] = useState<CodeDrawerMode>(mode);
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>(
     {},
   );
+  const [loadedChildren, setLoadedChildren] = useState<
+    Record<string, readonly TreeNode[]>
+  >({});
   const [loadingDir, setLoadingDir] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
@@ -104,24 +106,53 @@ export function CodeTreeDrawer({
     }
   }, [activeMode]);
 
-  const entries = useMemo(() => annotateTree(tree), [tree]);
+  const rows = useMemo(
+    () => flattenTree(tree, collapsedDirs, loadedChildren),
+    [tree, collapsedDirs, loadedChildren],
+  );
 
-  const toggleDir = (dirKey: string) => {
-    const currentlyCollapsed = Boolean(collapsedDirs[dirKey]);
-    if (currentlyCollapsed) {
-      setLoadingDir(dirKey);
-      window.setTimeout(() => {
-        setCollapsedDirs((prev) => ({ ...prev, [dirKey]: false }));
-        setLoadingDir((cur) => (cur === dirKey ? null : cur));
-      }, 60);
-    } else {
-      setCollapsedDirs((prev) => ({ ...prev, [dirKey]: true }));
+  const toggleDir = async (node: TreeNode) => {
+    const dirPath = node.path;
+    const isCollapsed = Boolean(collapsedDirs[dirPath]);
+    if (!isCollapsed) {
+      setCollapsedDirs((prev) => ({ ...prev, [dirPath]: true }));
+      return;
     }
+
+    const alreadyHasChildren =
+      (loadedChildren[dirPath]?.length ?? 0) > 0 ||
+      (node.children?.length ?? 0) > 0;
+    if (!alreadyHasChildren && node.has_children && shell && worktreeId) {
+      setLoadingDir(dirPath);
+      try {
+        const res = await shell.api.getWorktreeTree(worktreeId, {
+          path: dirPath,
+          depth: 2,
+        });
+        setLoadedChildren((prev) => ({ ...prev, [dirPath]: res.entries }));
+      } catch {
+        // Ignore transient directory expand failures; user can retry.
+      } finally {
+        setLoadingDir((cur) => (cur === dirPath ? null : cur));
+      }
+    }
+    setCollapsedDirs((prev) => ({ ...prev, [dirPath]: false }));
   };
 
+  const searchQuery = useWorktreeSearch(
+    worktreeId,
+    {
+      mode: 'contents',
+      q: query.trim(),
+      case_sensitive: caseSensitive,
+      whole_word: wholeWord,
+    },
+    activeMode === 'contents' && query.trim().length > 0,
+  );
+
   const searchGroups = useMemo(
-    () => searchWorkspaceContents(files, query, { caseSensitive, wholeWord }),
-    [files, query, caseSensitive, wholeWord],
+    () => groupSearchMatches(searchQuery.data?.items ?? []),
+    [searchQuery.data],
   );
   const totalHits = useMemo(
     () => searchGroups.reduce((sum, group) => sum + group.matches.length, 0),
@@ -177,23 +208,20 @@ export function CodeTreeDrawer({
 
       {activeMode === 'files' ? (
         <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
-          {entries.map(({ node, key, parentKeys }) => {
-            if (parentKeys.some((parentKey) => collapsedDirs[parentKey])) {
-              return null;
-            }
+          {rows.map(({ node, depth }) => {
             const padClass =
-              DEPTH_PADDING[Math.min(node.depth, DEPTH_PADDING.length - 1)] ??
+              DEPTH_PADDING[Math.min(depth, DEPTH_PADDING.length - 1)] ??
               'pl-14';
-            if (node.dir) {
-              const isCollapsed = Boolean(collapsedDirs[key]);
-              const isLoading = loadingDir === key;
+            if (node.kind === 'dir') {
+              const isCollapsed = Boolean(collapsedDirs[node.path]);
+              const isLoading = loadingDir === node.path;
               return (
                 <button
-                  key={key}
+                  key={`dir:${node.path}`}
                   type="button"
                   aria-expanded={!isCollapsed}
                   onClick={() => {
-                    toggleDir(key);
+                    void toggleDir(node);
                   }}
                   className={cn(
                     'flex w-full items-center gap-1.5 rounded-sm py-1 pr-2 text-left text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
@@ -221,17 +249,16 @@ export function CodeTreeDrawer({
                       className="size-3.5 shrink-0 opacity-75"
                     />
                   )}
-                  <span className="truncate font-medium">{node.dir}</span>
+                  <span className="truncate font-medium">{node.name}</span>
                 </button>
               );
             }
-            if (!node.file) return null;
-            const filePath = node.file;
+            const filePath = node.path;
             const active = filePath === activeFile;
-            const modified = (files[filePath]?.modifiedLines.length ?? 0) > 0;
+            const modified = modifiedFiles?.has(filePath) ?? false;
             return (
               <button
-                key={filePath}
+                key={`file:${filePath}`}
                 type="button"
                 aria-current={active ? 'true' : undefined}
                 onClick={() => {
@@ -247,7 +274,7 @@ export function CodeTreeDrawer({
               >
                 <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="min-w-0 flex-1 truncate font-mono">
-                  {baseName(filePath)}
+                  {node.name || baseName(filePath)}
                 </span>
                 {modified ? (
                   <span
@@ -260,7 +287,7 @@ export function CodeTreeDrawer({
           })}
         </div>
       ) : (
-        /* Contents full-text search (rg contract) */
+        /* Contents full-text search (backend /v1/worktrees/{wid}/search) */
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="flex shrink-0 flex-col gap-1.5 border-b border-border p-2">
             <div className="flex items-center gap-1">
@@ -323,6 +350,10 @@ export function CodeTreeDrawer({
               <p className="px-1 py-4 text-center text-2xs text-muted-foreground">
                 {t('code.searchEmpty')}
               </p>
+            ) : searchQuery.isLoading ? (
+              <div className="flex items-center justify-center py-6 text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" />
+              </div>
             ) : searchGroups.length === 0 ? (
               <p className="px-1 py-4 text-center text-2xs text-muted-foreground">
                 {t('code.searchNoHits')}
@@ -365,9 +396,11 @@ export function CodeTreeDrawer({
                           </span>
                           <span className="min-w-0 flex-1 truncate">
                             {before.trimStart()}
-                            <mark className="rounded-[2px] bg-primary/20 px-0.5 text-foreground">
-                              {hit}
-                            </mark>
+                            {hit ? (
+                              <mark className="rounded-[2px] bg-primary/20 px-0.5 text-foreground">
+                                {hit}
+                              </mark>
+                            ) : null}
                             {after}
                           </span>
                         </button>

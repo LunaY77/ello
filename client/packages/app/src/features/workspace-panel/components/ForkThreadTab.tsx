@@ -18,7 +18,12 @@ import { Streamdown } from 'streamdown';
 import { BotAvatar } from '@/components/bot-avatar';
 import { Breathing } from '@/components/status';
 import { Button } from '@/components/ui/button';
-import { queryKeys, useShell, useWorkbench } from '@/features/connection';
+import {
+  queryKeys,
+  useBotDetail,
+  useBots,
+  useShell,
+} from '@/features/connection';
 import {
   buildSideChatReply,
   detectSideChatApprovalCommand,
@@ -30,6 +35,7 @@ import {
   type SideChatTurn,
 } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
+import { isBotColorToken, isBotIconName } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import type { PanelTab } from '@/store/ui';
@@ -48,9 +54,10 @@ export interface ForkThreadTabProps {
 }
 
 /**
- * 真实流式 & 支持审批的 `btw` 旁路对话面板（FE-P0-7）：
- * - 支持分片流式响应、随时中止、高风险命令内联权限审批（允许/拒绝）与错态重试；
- * - 右上角提供双出口：`Add to chat`（结构化回并主对话尾部保 KV Cache）与 `Promote`（无损转正保留全部旁路轮次）。
+ * 真实流式 & 支持审批的 `btw` 旁路对话面板：
+ * - 在线时直连 `POST /v1/sessions/{sid}/fork { mode: "btw" }` + `GET /v1/sessions/{side_id}/stream` 真流式 SSE；
+ * - 右上角双出口：`Add to chat`（`POST .../side-chats/{side_id}/merge`）与 `Promote`（`POST /v1/sessions/{side_id}/promote`）；
+ * - 离线/Storybook 模式自动降级为确定性本地流。
  */
 export function ForkThreadTab({
   tab,
@@ -63,28 +70,36 @@ export function ForkThreadTab({
   const { t, locale } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { data: workbench } = useWorkbench();
 
   const sourceSessionId =
     initialThread?.sourceSessionId ?? tab.sourceSessionId ?? 's-local';
+  const { bots } = useBots({ include_paused: true });
   const botId =
-    initialThread?.botId ??
-    tab.botId ??
-    fallbackBotId ??
-    workbench?.bots[0]?.id ??
-    null;
-  const bot = botId ? workbench?.bots.find((b) => b.id === botId) : null;
+    initialThread?.botId ?? tab.botId ?? fallbackBotId ?? bots[0]?.id ?? null;
+  const botDetail = useBotDetail(botId);
+  const bot =
+    botDetail.data ??
+    (botId ? (bots.find((b) => b.id === botId) ?? null) : null);
+
+  const isLiveBackend = Boolean(
+    shell &&
+    !initialThread &&
+    tab.sourceSessionId &&
+    tab.sourceSessionId !== 's-local',
+  );
 
   const storeThread = useSideChatStore((state) => state.threads[tab.id]);
   const [input, setInput] = useState('');
   const [merging, setMerging] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [lastPrompt, setLastPrompt] = useState('');
+  const sideSessionIdRef = useRef<string | null>(tab.sideSessionId ?? null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
+    sideSessionIdRef.current = tab.sideSessionId ?? sideSessionIdRef.current;
     if (initialThread) {
       getSideChatState().upsertThread(initialThread);
     } else {
@@ -108,6 +123,7 @@ export function ForkThreadTab({
     sourceSessionId,
     tab.excerpt,
     tab.id,
+    tab.sideSessionId,
     tab.sourceSeq,
     tab.title,
     t,
@@ -120,6 +136,7 @@ export function ForkThreadTab({
         id: tab.id,
         sourceSessionId,
         sourceSeq: tab.sourceSeq,
+        sourceNodeId: tab.sourceNodeId,
         botId,
         title: tab.title || t('panel.tabFork'),
         excerpt: tab.excerpt,
@@ -134,6 +151,7 @@ export function ForkThreadTab({
       storeThread,
       tab.excerpt,
       tab.id,
+      tab.sourceNodeId,
       tab.sourceSeq,
       tab.title,
       t,
@@ -149,7 +167,22 @@ export function ForkThreadTab({
     (turn) => !turn.streaming && turn.text.trim().length > 0,
   );
 
-  const streamReply = async (
+  const ensureLiveSideSession = async (): Promise<string | null> => {
+    if (!shell || !tab.sourceSessionId) return null;
+    if (sideSessionIdRef.current) return sideSessionIdRef.current;
+    const forked = await shell.api.forkSession(tab.sourceSessionId, {
+      mode: 'btw',
+      up_to_node_id: tab.sourceNodeId ?? null,
+      title: tab.title ? `${tab.title} (btw)` : null,
+    });
+    sideSessionIdRef.current = forked.session.id;
+    await queryClient.invalidateQueries({
+      queryKey: queryKeys.session(tab.sourceSessionId),
+    });
+    return forked.session.id;
+  };
+
+  const streamOfflineReply = async (
     prompt: string,
     turnId: string,
     approvalOutcome?: 'allowed' | 'denied',
@@ -183,6 +216,145 @@ export function ForkThreadTab({
     }
   };
 
+  const streamLiveReply = async (prompt: string, turnId: string) => {
+    if (!shell) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    getSideChatState().setStatus(thread.id, 'streaming', {
+      errorMessage: undefined,
+    });
+    try {
+      const sideId = await ensureLiveSideSession();
+      if (!sideId) throw new Error('Side chat session could not be created');
+
+      let accumulated = '';
+      const streamPromise = shell.api
+        .streamSession(
+          sideId,
+          {
+            onFrame: (frame) => {
+              if (!mountedRef.current || frame.kind !== 'event') return;
+              const evt = frame.data;
+              const data = evt.payload;
+              if (evt.event === 'text.delta') {
+                const chunk =
+                  typeof data.delta === 'string'
+                    ? data.delta
+                    : typeof data.text === 'string'
+                      ? data.text
+                      : '';
+                if (chunk) {
+                  accumulated += chunk;
+                  getSideChatState().updateTurn(thread.id, turnId, (turn) => ({
+                    ...turn,
+                    text: accumulated,
+                    streaming: true,
+                  }));
+                }
+              } else if (evt.event === 'approval.requested') {
+                const approvalId =
+                  typeof data.inbox_item_id === 'string'
+                    ? data.inbox_item_id
+                    : `apr-${Date.now()}`;
+                const command =
+                  typeof data.command === 'string'
+                    ? data.command
+                    : typeof data.summary === 'string'
+                      ? data.summary
+                      : 'tool';
+                getSideChatState().updateTurn(thread.id, turnId, (turn) => ({
+                  ...turn,
+                  streaming: false,
+                  approval: {
+                    id: approvalId,
+                    tool: typeof data.tool === 'string' ? data.tool : 'bash',
+                    command,
+                    summary:
+                      typeof data.summary === 'string' ? data.summary : prompt,
+                    status: 'pending',
+                  },
+                }));
+                getSideChatState().setStatus(thread.id, 'awaiting_approval');
+              } else if (
+                evt.event === 'run.state' &&
+                (data.status === 'completed' || data.status === 'cancelled')
+              ) {
+                getSideChatState().updateTurn(thread.id, turnId, (turn) => ({
+                  ...turn,
+                  text:
+                    accumulated ||
+                    (typeof data.text === 'string' ? data.text : turn.text),
+                  streaming: false,
+                }));
+                getSideChatState().setStatus(thread.id, 'active');
+                controller.abort();
+              } else if (
+                evt.event === 'error' ||
+                (evt.event === 'run.state' && data.status === 'failed')
+              ) {
+                const msg =
+                  typeof data.error === 'string'
+                    ? data.error
+                    : typeof data.message === 'string'
+                      ? data.message
+                      : 'Side chat failed';
+                getSideChatState().updateTurn(thread.id, turnId, (turn) => ({
+                  ...turn,
+                  streaming: false,
+                }));
+                getSideChatState().setStatus(thread.id, 'error', {
+                  errorMessage: msg,
+                });
+                controller.abort();
+              }
+            },
+          },
+          controller.signal,
+        )
+        .catch(() => {
+          // Aborted on completion or stop
+        });
+
+      await shell.api.sendMessage(sideId, {
+        segments: [{ type: 'text', text: prompt }],
+        delivery_mode: 'auto',
+      });
+
+      await streamPromise;
+      if (!mountedRef.current) return;
+      getSideChatState().updateTurn(thread.id, turnId, (turn) => ({
+        ...turn,
+        streaming: false,
+      }));
+      if (getSideChatState().threads[thread.id]?.status === 'streaming') {
+        getSideChatState().setStatus(thread.id, 'active');
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (controller.signal.aborted) {
+        getSideChatState().updateTurn(thread.id, turnId, (turn) => ({
+          ...turn,
+          streaming: false,
+        }));
+        getSideChatState().setStatus(thread.id, 'active');
+        toast.message(t('fork.stopped'));
+        return;
+      }
+      getSideChatState().updateTurn(thread.id, turnId, (turn) => ({
+        ...turn,
+        streaming: false,
+      }));
+      getSideChatState().setStatus(thread.id, 'error', {
+        errorMessage: describeError(err).text,
+      });
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    }
+  };
+
   const handleSend = (overrideText?: string) => {
     const trimmed = (overrideText ?? input).trim();
     if (!trimmed || isStreaming || isAwaitingApproval || isMerged) return;
@@ -198,8 +370,20 @@ export function ForkThreadTab({
     if (overrideText === undefined) setInput('');
     getSideChatState().appendTurn(thread.id, userTurn);
 
-    const approvalCmd = detectSideChatApprovalCommand(trimmed);
     const assistantTurnId = `a-${nowId}`;
+    if (isLiveBackend) {
+      getSideChatState().appendTurn(thread.id, {
+        id: assistantTurnId,
+        role: 'assistant',
+        text: '',
+        createdAt: new Date().toISOString(),
+        streaming: true,
+      });
+      void streamLiveReply(trimmed, assistantTurnId);
+      return;
+    }
+
+    const approvalCmd = detectSideChatApprovalCommand(trimmed);
     if (approvalCmd) {
       getSideChatState().appendTurn(thread.id, {
         id: assistantTurnId,
@@ -227,11 +411,12 @@ export function ForkThreadTab({
       createdAt: new Date().toISOString(),
       streaming: true,
     });
-    void streamReply(trimmed, assistantTurnId);
+    void streamOfflineReply(trimmed, assistantTurnId);
   };
 
-  const handleApprovalDecision = (
+  const handleApprovalDecision = async (
     turnId: string,
+    approvalId: string,
     prompt: string,
     decision: 'allowed' | 'denied',
   ) => {
@@ -242,11 +427,28 @@ export function ForkThreadTab({
         ? { ...turn.approval, status: decision }
         : undefined,
     }));
-    void streamReply(prompt, turnId, decision);
+    if (isLiveBackend && shell) {
+      try {
+        await shell.api.resolveInboxItem(approvalId, {
+          kind: 'cmd',
+          decision: decision === 'allowed' ? 'allow' : 'deny',
+          remember_scope: 'once',
+          decided_via: 'app',
+        });
+        getSideChatState().setStatus(thread.id, 'active');
+      } catch (err) {
+        toast.error(describeError(err).text);
+      }
+      return;
+    }
+    void streamOfflineReply(prompt, turnId, decision);
   };
 
   const handleStop = () => {
     abortRef.current?.abort();
+    if (isLiveBackend && shell && sideSessionIdRef.current) {
+      void shell.api.stopSession(sideSessionIdRef.current).catch(() => {});
+    }
   };
 
   const handleRetry = () => {
@@ -268,20 +470,46 @@ export function ForkThreadTab({
       createdAt: new Date().toISOString(),
       streaming: true,
     });
-    void streamReply(retryPrompt, turnId);
+    if (isLiveBackend) {
+      void streamLiveReply(retryPrompt, turnId);
+    } else {
+      void streamOfflineReply(retryPrompt, turnId);
+    }
   };
 
-  const handleAddToChat = () => {
+  const handleAddToChat = async () => {
     if (!hasCompletedTurns || isStreaming || isAwaitingApproval || merging) {
       return;
     }
     setMerging(true);
     try {
+      if (
+        isLiveBackend &&
+        shell &&
+        tab.sourceSessionId &&
+        sideSessionIdRef.current
+      ) {
+        await shell.api.mergeSideChat(
+          tab.sourceSessionId,
+          sideSessionIdRef.current,
+          { mode: 'summary' },
+        );
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.session(tab.sourceSessionId),
+          }),
+          queryClient.invalidateQueries({
+            queryKey: queryKeys.transcript(tab.sourceSessionId),
+          }),
+        ]);
+      }
       const receipt = getSideChatState().mergeToMain(thread.id, 'summary');
       if (receipt) {
         onAddToChat?.(receipt);
         toast.success(t('fork.addedToChat'));
       }
+    } catch (err) {
+      toast.error(describeError(err).text);
     } finally {
       if (mountedRef.current) setMerging(false);
     }
@@ -296,22 +524,30 @@ export function ForkThreadTab({
     setPromoting(true);
     try {
       let targetSessionId: string;
-      if (shell && tab.sourceSessionId) {
-        const forked = await shell.api.forkSession(tab.sourceSessionId, {
-          upToSeq: tab.sourceSeq,
-          title: tab.title ? `${tab.title} (btw)` : undefined,
-        });
-        targetSessionId = forked.id;
+      if (isLiveBackend && shell && tab.sourceSessionId) {
+        if (sideSessionIdRef.current) {
+          const promoted = await shell.api.promoteSession(
+            sideSessionIdRef.current,
+          );
+          targetSessionId = promoted.id;
+        } else {
+          const forked = await shell.api.forkSession(tab.sourceSessionId, {
+            mode: 'standalone',
+            up_to_node_id: tab.sourceNodeId ?? null,
+            title: tab.title ? `${tab.title} (btw)` : null,
+          });
+          targetSessionId = forked.session.id;
+        }
         await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ['sessions'] }),
-          queryClient.invalidateQueries({ queryKey: queryKeys.workbench() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.sessionsRoot() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
         ]);
       } else {
         targetSessionId = `sess_promoted_${Date.now().toString(36)}`;
       }
       getSideChatState().markPromoted(thread.id, targetSessionId);
       onPromote?.(targetSessionId);
-      if (shell && tab.sourceSessionId) {
+      if (isLiveBackend) {
         navigate(targetSessionId);
       }
       toast.success(t('fork.promoted'));
@@ -321,6 +557,8 @@ export function ForkThreadTab({
       if (mountedRef.current) setPromoting(false);
     }
   };
+
+  const botHandleLabel = bot ? `@${bot.handle}` : t('panel.tabFork');
 
   return (
     <div
@@ -355,7 +593,9 @@ export function ForkThreadTab({
               merging ||
               isMerged
             }
-            onClick={handleAddToChat}
+            onClick={() => {
+              void handleAddToChat();
+            }}
             className="h-6 gap-1 px-2 text-2xs"
           >
             <CornerDownLeft aria-hidden className="size-3" />
@@ -408,13 +648,13 @@ export function ForkThreadTab({
             <div className="mb-1 flex items-center gap-1.5 text-2xs font-medium text-foreground">
               {bot && (
                 <BotAvatar
-                  icon={bot.icon}
-                  color={bot.color}
-                  avatar={bot.avatar}
+                  icon={isBotIconName(bot.icon) ? bot.icon : 'code'}
+                  color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
+                  avatar={bot.avatar_ref ?? undefined}
                   size="xs"
                 />
               )}
-              <span>{bot ? `@${bot.id}` : t('panel.tabFork')}</span>
+              <span>{botHandleLabel}</span>
             </div>
             <p className="line-clamp-4 leading-relaxed break-words whitespace-pre-wrap">
               {thread.excerpt}
@@ -450,14 +690,14 @@ export function ForkThreadTab({
                 <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
                   {bot && (
                     <BotAvatar
-                      icon={bot.icon}
-                      color={bot.color}
-                      avatar={bot.avatar}
+                      icon={isBotIconName(bot.icon) ? bot.icon : 'code'}
+                      color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
+                      avatar={bot.avatar_ref ?? undefined}
                       size="xs"
                     />
                   )}
                   <span className="font-mono">
-                    {bot ? `@${bot.id}` : t('fork.assistantFallback')}
+                    {bot ? `@${bot.handle}` : t('fork.assistantFallback')}
                   </span>
                   {turn.streaming && (
                     <span className="inline-flex items-center gap-1">
@@ -491,8 +731,9 @@ export function ForkThreadTab({
                           size="xs"
                           variant="default"
                           onClick={() => {
-                            handleApprovalDecision(
+                            void handleApprovalDecision(
                               turn.id,
+                              turn.approval?.id ?? '',
                               precedingUserText,
                               'allowed',
                             );
@@ -507,8 +748,9 @@ export function ForkThreadTab({
                           size="xs"
                           variant="outline"
                           onClick={() => {
-                            handleApprovalDecision(
+                            void handleApprovalDecision(
                               turn.id,
+                              turn.approval?.id ?? '',
                               precedingUserText,
                               'denied',
                             );

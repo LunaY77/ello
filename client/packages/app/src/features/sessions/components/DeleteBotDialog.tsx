@@ -14,22 +14,20 @@ import {
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkbenchBot } from '@/lib/api';
+import type { Bot, BotDeleteMode } from '@/lib/api';
 import { cn } from '@/utils/cn';
-
-export type BotDeleteMode = 'archive' | 'hard';
 
 export interface DeleteBotDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  bot: WorkbenchBot | null;
-  allBots: readonly WorkbenchBot[];
+  bot: Bot | null;
+  allBots: readonly Bot[];
   ownedWorktreeCount: number;
   onArchive: (botId: string) => Promise<void>;
   onHardDelete: (botId: string, reassignToBotId: string) => Promise<void>;
 }
 
-/** D6 两步 Bot 删除弹窗：第一步选择“停用归档（推荐）”或“彻底删除并显式指定 reassign_to_bot_id”，第二步默认聚焦取消确认。 */
+/** 两步 Bot 删除弹窗（缺陷 #14）：第一步默认推荐 `mode=archive` 软停用归档，或显式指定 `reassign_to_bot_id` 彻底删除；第二步默认聚焦取消按钮。 */
 export function DeleteBotDialog({
   open,
   onOpenChange,
@@ -39,7 +37,7 @@ export function DeleteBotDialog({
   onArchive,
   onHardDelete,
 }: DeleteBotDialogProps) {
-  const { t, pick } = useI18n();
+  const { t } = useI18n();
   const baseId = useId();
   const archiveId = `${baseId}-archive`;
   const hardId = `${baseId}-hard`;
@@ -53,7 +51,10 @@ export function DeleteBotDialog({
   const cancelStep2Ref = useRef<HTMLButtonElement>(null);
 
   const candidates = useMemo(
-    () => (bot ? allBots.filter((item) => item.id !== bot.id) : []),
+    () =>
+      bot
+        ? allBots.filter((item) => item.id !== bot.id && !item.archived_at)
+        : [],
     [allBots, bot],
   );
 
@@ -76,6 +77,7 @@ export function DeleteBotDialog({
 
   if (!bot) return null;
 
+  const reassignTarget = candidates.find((c) => c.id === reassignToBotId);
   const hardInvalid = mode === 'hard' && !reassignToBotId;
 
   const handleNextStep = () => {
@@ -110,7 +112,7 @@ export function DeleteBotDialog({
     }
   };
 
-  const titleText = t('bot.deleteTitle', { id: bot.id });
+  const titleText = t('bot.deleteTitle', { id: bot.handle });
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -137,11 +139,11 @@ export function DeleteBotDialog({
             {step === 1
               ? t('bot.deleteStep1Desc')
               : mode === 'archive'
-                ? t('bot.deleteStep2ArchiveDesc', { id: bot.id })
+                ? t('bot.deleteStep2ArchiveDesc', { id: bot.handle })
                 : t('bot.deleteStep2HardDesc', {
-                    id: bot.id,
+                    id: bot.handle,
                     worktrees: ownedWorktreeCount,
-                    target: reassignToBotId,
+                    target: reassignTarget?.handle ?? reassignToBotId,
                   })}
           </DialogDescription>
         </DialogHeader>
@@ -236,7 +238,7 @@ export function DeleteBotDialog({
                     </option>
                     {candidates.map((item) => (
                       <option key={item.id} value={item.id}>
-                        @{item.id} ({pick(item.role)})
+                        @{item.handle} ({item.role})
                       </option>
                     ))}
                   </select>
@@ -254,20 +256,20 @@ export function DeleteBotDialog({
             <BotAvatar
               icon={bot.icon}
               color={bot.color}
-              avatar={bot.avatar}
+              avatar={bot.avatar_ref}
               size="md"
             />
             <div className="min-w-0 flex-1">
               <div className="font-mono text-sm font-medium text-foreground">
-                @{bot.id}
+                @{bot.handle}
               </div>
               <div className="truncate text-xs text-muted-foreground">
-                {pick(bot.role)}
+                {bot.role}
               </div>
             </div>
-            {mode === 'hard' && reassignToBotId ? (
+            {mode === 'hard' && reassignTarget ? (
               <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                → @{reassignToBotId}
+                → @{reassignTarget.handle}
               </span>
             ) : null}
           </div>

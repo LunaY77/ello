@@ -6,243 +6,541 @@ export type ApiErrorBody = components['schemas']['ErrorResponse'];
 
 export interface Page<T> {
   items: T[];
-  next_cursor: string | null;
+  next_cursor?: string | null;
+  has_more?: boolean;
 }
 
-// ---- §10.2 变化与健康 ----
+// ---- UI 视觉辅助枚举（纯展示样式，非后端业务实体） ----
 
-export type ChangeEntity =
-  | 'session'
-  | 'run'
-  | 'timer'
-  | 'outbox'
-  | 'memory'
-  | 'approval'
-  | 'models'
-  | (string & {});
+export type BotColorToken = 'indigo' | 'cerulean' | 'jade' | 'iris';
+export type BotIconName =
+  'code' | 'news' | 'telescope' | 'shield' | 'spark' | 'cube';
 
-export type Change = Omit<components['schemas']['ChangeItem'], 'entity'> & {
-  entity: ChangeEntity;
+// ---- 核心枚举（直接派生自 OpenAPI Schema） ----
+
+export type HarnessId = components['schemas']['HarnessId'];
+export type BotPermissionMode = components['schemas']['BotPermissionMode'];
+export type SessionPermissionMode =
+  components['schemas']['SessionPermissionMode'];
+export type ReasoningEffort = components['schemas']['ReasoningEffortLevel'];
+export type ComputerTarget = components['schemas']['ComputerTarget'];
+export type WhoCanAskMode = components['schemas']['WhoCanAskMode'];
+export type BotDeleteMode = components['schemas']['BotDeleteMode'];
+export type RunStatus = components['schemas']['RunStatus'];
+export type SessionKind = components['schemas']['SessionKind'];
+export type DeliveryMode = components['schemas']['DeliveryMode'];
+export type QueueDeliveryMode = components['schemas']['QueueDeliveryMode'];
+export type QueueItemStatus = components['schemas']['QueueItemStatus'];
+export type ForkMode = components['schemas']['ForkMode'];
+export type HandoffStrategy = components['schemas']['HandoffStrategy'];
+export type HandoverHarnessPolicy =
+  components['schemas']['HandoverHarnessPolicy'];
+export type SideChatMergeMode = components['schemas']['SideChatMergeMode'];
+export type KanbanStatus = components['schemas']['KanbanStatus'];
+export type SleepState = components['schemas']['SleepState'];
+export type InboxKind = components['schemas']['InboxKind'];
+export type InboxState = components['schemas']['InboxState'];
+export type InboxResolutionOutcome =
+  components['schemas']['InboxResolutionOutcome'];
+export type WorkflowTriggerKind = components['schemas']['WorkflowTriggerKind'];
+export type WorkflowLastStatus = components['schemas']['WorkflowLastStatus'];
+export type WorkflowDeliveryPolicy =
+  components['schemas']['WorkflowDeliveryPolicy'];
+export type WorkflowOverlapPolicy =
+  components['schemas']['WorkflowOverlapPolicy'];
+export type WorkflowRunStatus = components['schemas']['WorkflowRunStatus'];
+export type ConnectorConnectionState =
+  components['schemas']['ConnectorConnectionState'];
+export type ConnectorTransportMode =
+  components['schemas']['ConnectorTransportMode'];
+export type SecretSource = components['schemas']['SecretSource'];
+export type PeerKind = components['schemas']['PeerKind'];
+export type PrStatus = components['schemas']['PrStatus'];
+export type PrCheckStatus = components['schemas']['PrCheckStatus'];
+export type PrUnavailableReason = components['schemas']['PrUnavailableReason'];
+export type CodeCommentSide = components['schemas']['CodeCommentSide'];
+export type CodeCommentStatus = components['schemas']['CodeCommentStatus'];
+export type UsageWindow = components['schemas']['UsageWindow'];
+export type HeatmapLevel = components['schemas']['HeatmapLevel'];
+export type MemoryType = components['schemas']['MemoryType'];
+export type MemoryMaintenance = components['schemas']['MemoryMaintenance'];
+export type UndoScope = components['schemas']['UndoScope'];
+export type SearchMode = components['schemas']['SearchMode'];
+export type TerminalSignalName = components['schemas']['TerminalSignalName'];
+export type DefaultDeliveryMode = components['schemas']['DefaultDeliveryMode'];
+export type NoiseReductionMode = components['schemas']['NoiseReductionMode'];
+
+export const HARNESS_ORDER: readonly HarnessId[] = [
+  'claude',
+  'agy',
+  'codex',
+  'native',
+];
+
+export const REASONING_EFFORTS: readonly ReasoningEffort[] = [
+  'none',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+];
+
+export const EFFORT_SHORT: Record<ReasoningEffort, string> = {
+  none: 'None',
+  minimal: 'Min',
+  low: 'Low',
+  medium: 'Med',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
+  ultra: 'Ultra',
 };
 
-export type ChangesResponse = Omit<
-  components['schemas']['ChangesResponse'],
-  'changes'
-> & {
-  changes: Change[];
-};
-
-export interface Health {
-  status: 'ok' | 'degraded';
-  version: string;
-  started_at: Timestamp;
-  timezone: string;
-  model_source: components['schemas']['ModelSourceHealth'];
-  connectors: {
-    feishu: components['schemas']['FeishuHealth'] | null;
-  };
-  counts: Omit<components['schemas']['HealthCounts'], 'approvals_pending'> & {
-    approvals_pending: number | null;
-  };
-  quiet_hours: components['schemas']['QuietHoursHealth'] | null;
+export function isHarnessId(value: string): value is HarnessId {
+  return (
+    value === 'native' ||
+    value === 'claude' ||
+    value === 'codex' ||
+    value === 'agy'
+  );
 }
 
-// ---- §10.8 审批 ----
-
-export type ApprovalStatus =
-  | 'pending'
-  | 'allowed'
-  | 'denied'
-  | 'executing'
-  | 'executed'
-  | 'failed'
-  | 'uncertain';
-
-export type ApprovalAnsweredStatus =
-  'denied' | 'executed' | 'failed' | 'uncertain';
-
-export type Approval = Omit<components['schemas']['ApprovalItem'], 'status'> & {
-  status: ApprovalStatus;
-};
-
-export interface ApprovalQuery {
-  status?: ApprovalStatus;
-  exclude_status?: ApprovalStatus | ApprovalStatus[];
-  cursor?: string | null;
-  limit?: number;
+export function isBotColorToken(value: string): value is BotColorToken {
+  return (
+    value === 'indigo' ||
+    value === 'cerulean' ||
+    value === 'jade' ||
+    value === 'iris'
+  );
 }
 
-export type ApprovalDecision =
-  components['schemas']['ApprovalAnswerRequest']['decision'];
-
-// ---- §10.5 运行、定时器与主动消息 ----
-
-export type RunStatus =
-  'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted';
-
-export type Run = Omit<components['schemas']['RunItem'], 'status'> & {
-  status: RunStatus;
-};
-
-export interface RunQuery {
-  status?: RunStatus;
-  session?: string;
-  cursor?: string | null;
-  limit?: number;
+export function isBotIconName(value: string): value is BotIconName {
+  return (
+    value === 'code' ||
+    value === 'news' ||
+    value === 'telescope' ||
+    value === 'shield' ||
+    value === 'spark' ||
+    value === 'cube'
+  );
 }
 
-export type TimerKind = 'followup' | 'schedule';
-export type TimerStatus = 'active' | 'paused' | 'done' | 'cancelled';
-
-export type Timer = Omit<
-  components['schemas']['TimerItem'],
-  'kind' | 'status' | 'created_by'
-> & {
-  kind: TimerKind;
-  status: TimerStatus;
-  created_by: 'agent' | 'system' | (string & {});
-};
-
-export interface TimerQuery {
-  /** 支持单个、数组或逗号分隔的多状态过滤，如 `done,cancelled`。 */
-  status?: TimerStatus | TimerStatus[] | (string & {});
-  kind?: TimerKind;
-  cursor?: string | null;
-  limit?: number;
+export function isReasoningEffort(value: string): value is ReasoningEffort {
+  return value in EFFORT_SHORT;
 }
 
-export type OutboxKind =
-  'reply' | 'message' | 'proactive' | 'notice' | 'approval';
-export type OutboxStatus =
-  'pending' | 'sent' | 'uncertain' | 'dead' | 'cancelled';
-export type OutboxPartStatus =
-  'pending' | 'sending' | 'sent' | 'uncertain' | 'failed';
+// ---- A. 系统引导、健康、设置、引擎与技能 ----
 
-export type OutboxPart = Omit<
-  components['schemas']['OutboxPartItem'],
-  'status'
-> & {
-  status: OutboxPartStatus;
-};
+export type Health = components['schemas']['HealthResponse'];
+export type Bootstrap = components['schemas']['BootstrapResponse'];
+export type BootstrapBotSummary = components['schemas']['BootstrapBotSummary'];
+export type BootstrapProjectSummary =
+  components['schemas']['BootstrapProjectSummary'];
+export type BootstrapWorktreeSummary =
+  components['schemas']['BootstrapWorktreeSummary'];
+export type BootstrapHarnessSummary =
+  components['schemas']['BootstrapHarnessSummary'];
+export type BootstrapObservabilitySummary =
+  components['schemas']['BootstrapObservabilitySummary'];
+export type StreamTicket = components['schemas']['StreamTicketResponse'];
+export type AppSettings = components['schemas']['AppSettingsView'];
+export type AppSettingsPatch = components['schemas']['AppSettingsPatchRequest'];
 
-export type OutboxRow = Omit<
-  components['schemas']['OutboxItem'],
-  'kind' | 'status' | 'parts'
-> & {
-  kind: OutboxKind;
-  status: OutboxStatus;
-  session_id?: string;
-  parts: OutboxPart[];
-};
+export type HarnessInfo = components['schemas']['HarnessProbeResult'];
+export type HarnessListResponse = components['schemas']['HarnessListResponse'];
+export type HarnessCapabilities = components['schemas']['HarnessCapabilities'];
+export type ModelCapability = components['schemas']['ModelCapabilitySchema'];
+export type SlashCommandSpec = components['schemas']['SlashCommandSpec'];
 
-export interface OutboxQuery {
-  kind?: OutboxKind;
-  status?: OutboxStatus;
-  cursor?: string | null;
-  limit?: number;
+export type SkillDescriptor = components['schemas']['SkillDescriptor'];
+export type SkillListResponse = components['schemas']['SkillListResponse'];
+
+export type UsageReport = components['schemas']['UsageReportResponse'];
+export type UsageDailyPoint = components['schemas']['UsageDailyPoint'];
+export type UsageHeatmapDay = components['schemas']['UsageHeatmapDay'];
+export type UsageByHarnessItem = components['schemas']['UsageByHarnessItem'];
+export type UsageByBotItem = components['schemas']['UsageByBotItem'];
+export type UsageLimitItem = components['schemas']['UsageLimitItem'];
+
+export type ObservabilityStatus =
+  components['schemas']['ObservabilityStatusResponse'];
+export type RunScoreRequest = components['schemas']['RunScoreRequest'];
+export type RunScoreResponse = components['schemas']['RunScoreResponse'];
+
+export type DesktopHostInfo = components['schemas']['DesktopHostInfo'];
+export type HostListResponse = components['schemas']['HostListResponse'];
+
+export interface UsageQuery {
+  window?: UsageWindow;
+  harness?: HarnessId;
+  bot_id?: string;
 }
 
-export type ResolveAction =
-  components['schemas']['OutboxResolveRequest']['action'];
+// ---- B. Bots、人格与记忆 ----
 
-// ---- §10.3 会话对象 ----
+export type Bot = components['schemas']['BotView'];
+export type BotDetail = components['schemas']['BotDetailView'];
+export type BotPage = components['schemas']['BotPage'];
+export type BotRuntimeSummary = components['schemas']['BotRuntimeSummary'];
+export type BotToolsConfig = components['schemas']['BotToolsConfig'];
+export type BotPatrolConfig = components['schemas']['BotPatrolConfig'];
+export type BotMemoryTidyConfig = components['schemas']['BotMemoryTidyConfig'];
+export type BotNotifyPrefs = components['schemas']['BotNotifyPrefs'];
+export type BotProjectGrant = components['schemas']['BotProjectGrant'];
+export type CreateBotInput = components['schemas']['CreateBotInput'];
+export type UpdateBotInput = components['schemas']['UpdateBotInput'];
+export type DeleteBotResult = components['schemas']['DeleteBotResult'];
 
-export type LastRunStatus =
-  'completed' | 'failed' | 'cancelled' | 'interrupted' | 'running';
+export interface DeleteBotOptions {
+  mode?: BotDeleteMode;
+  reassign_to_bot_id?: string | null;
+  force_orphan_sessions?: boolean;
+}
 
-export type Session = Omit<
-  components['schemas']['SessionItem'],
-  | 'last_run_status'
-  | 'parent_id'
-  | 'parent_call_id'
-  | 'timer_id'
-  | 'timer_name'
-  | 'title'
-  | 'raw_format'
-  | 'running_run_id'
-> & {
-  title: string | null;
-  parent_id: string | null;
-  parent_call_id: string | null;
-  timer_id: number | null;
-  timer_name: string | null;
-  raw_format: string | null;
-  running_run_id: string | null;
-  last_run_status: LastRunStatus | null;
-};
+export type SoulDocument = components['schemas']['SoulDocument'];
+export type SoulPutRequest = components['schemas']['SoulPutRequest'];
+export type BotMemoryList = components['schemas']['BotMemoryListView'];
+export type ProjectMemoryList = components['schemas']['ProjectMemoryListView'];
+export type MemoryTopicItem = components['schemas']['MemoryTopicItem'];
+export type MemoryTopicDetail = components['schemas']['MemoryTopicDetail'];
+export type MemoryTopicPutRequest =
+  components['schemas']['MemoryTopicPutRequest'];
+export type MemoryProblem = components['schemas']['MemoryProblemItem'];
+export type MemoryTidyRun = components['schemas']['MemoryTidyRunView'];
+export type MemoryTidyRunPage = components['schemas']['MemoryTidyRunPage'];
+export type MemoryTidyTriggerResponse =
+  components['schemas']['MemoryTidyTriggerResponse'];
+export type UndoTidyResult = components['schemas']['UndoTidyResult'];
+
+// ---- C. 目录浏览、Projects 与 Worktrees ----
+
+export type DirectoryEntry = components['schemas']['DirectoryEntry'];
+export type DirectoryListing = components['schemas']['DirectoryListing'];
+export type Project = components['schemas']['ProjectInfo'];
+export type ProjectListResponse = components['schemas']['ProjectListResponse'];
+export type ProjectCreateRequest =
+  components['schemas']['ProjectCreateRequest'];
+export type ProjectPatchRequest = components['schemas']['ProjectPatchRequest'];
+export type ProjectReposResponse =
+  components['schemas']['ProjectReposResponse'];
+export type NestedRepoInfo = components['schemas']['NestedRepoInfo'];
+export type CloneJob = components['schemas']['CloneJob'];
+export type ProjectCloneRequest = components['schemas']['ProjectCloneRequest'];
+export type ProjectInitRequest = components['schemas']['ProjectInitRequest'];
+export type ProjectInitResponse = components['schemas']['ProjectInitResponse'];
+
+export type Worktree = components['schemas']['WorktreeInfo'];
+export type WorktreeListResponse =
+  components['schemas']['WorktreeListResponse'];
+export type WorktreeCreateRequest =
+  components['schemas']['WorktreeCreateRequest'];
+export type WorktreeCreateResponse =
+  components['schemas']['WorktreeCreateResponse'];
+export type WorktreePatchRequest =
+  components['schemas']['WorktreePatchRequest'];
+export type WorktreeHandoverRequest =
+  components['schemas']['WorktreeHandoverRequest'];
+export type WorktreeHandoverResult =
+  components['schemas']['WorktreeHandoverResult'];
+export type LinkedRef = components['schemas']['LinkedRef'];
+
+// ---- D. 工作区研发工具（按 worktree_id 懒加载） ----
+
+export type TreeNode = components['schemas']['TreeNode'];
+export type TreeResponse = components['schemas']['TreeResponse'];
+export type FileContentResponse = components['schemas']['FileContentResponse'];
+export type WriteFileContentRequest =
+  components['schemas']['WriteFileContentRequest'];
+export type SearchMatchItem = components['schemas']['SearchMatchItem'];
+export type SearchResponse = components['schemas']['SearchResponse'];
+
+export type GitStatusResult = components['schemas']['GitStatusResult'];
+export type GitStatusEntry = components['schemas']['GitStatusEntry'];
+export type GitDiffResult = components['schemas']['GitDiffResult'];
+export type DiffFileEntry = components['schemas']['DiffFileEntry'];
+export type DiffHunk = components['schemas']['DiffHunk'];
+export type DiffLine = components['schemas']['DiffLine'];
+export type GitStageRequest = components['schemas']['GitStageRequest'];
+export type GitCommitRequest = components['schemas']['GitCommitRequest'];
+export type GitCommitResult = components['schemas']['GitCommitResult'];
+export type GitMergeRequest = components['schemas']['GitMergeRequest'];
+export type GitMergeResult = components['schemas']['GitMergeResult'];
+export type GitPushRequest = components['schemas']['GitPushRequest'];
+export type GitPushResult = components['schemas']['GitPushResult'];
+export type GitCheckpointResult = components['schemas']['GitCheckpointResult'];
+export type GitCheckpointRestoreResult =
+  components['schemas']['GitCheckpointRestoreResult'];
+
+export type PrListResult = components['schemas']['PrListResult'];
+export type PrItem = components['schemas']['PrItem'];
+export type PrCheckItem = components['schemas']['PrCheckItem'];
+
+export type CodeComment = components['schemas']['CodeComment'];
+export type CodeCommentListResponse =
+  components['schemas']['CodeCommentListResponse'];
+export type CreateCodeCommentInput =
+  components['schemas']['CreateCodeCommentInput'];
+export type UpdateCodeCommentInput =
+  components['schemas']['UpdateCodeCommentInput'];
+export type BatchSendCodeCommentsInput =
+  components['schemas']['BatchSendCodeCommentsInput'];
+export type BatchSendCodeCommentsResponse =
+  components['schemas']['BatchSendCodeCommentsResponse'];
+
+export type TerminalSnapshot = components['schemas']['TerminalSnapshot'];
+export type TerminalListResponse =
+  components['schemas']['TerminalListResponse'];
+export type CreateTerminalRequest =
+  components['schemas']['CreateTerminalRequest'];
+export type DeleteTerminalResponse =
+  components['schemas']['DeleteTerminalResponse'];
+export type ResizeTerminalRequest =
+  components['schemas']['ResizeTerminalRequest'];
+export type SignalTerminalRequest =
+  components['schemas']['SignalTerminalRequest'];
+export type SignalTerminalResponse =
+  components['schemas']['SignalTerminalResponse'];
+export type ListeningPort = components['schemas']['ListeningPort'];
+export type ListeningPortListResponse =
+  components['schemas']['ListeningPortListResponse'];
+
+// ---- E. 统一 Session、记录、队列、Rewind/Fork/Handover ----
+
+export type Session = components['schemas']['SessionResponse'];
+export type SessionListResponse = components['schemas']['SessionListResponse'];
+export type SessionCreateRequest =
+  components['schemas']['SessionCreateRequest'];
+export type SessionPatchRequest = components['schemas']['SessionPatchRequest'];
+export type SessionContextStats = components['schemas']['SessionContextStats'];
+export type ContextBreakdown = components['schemas']['ContextBreakdown'];
+export type SideChatSummary = components['schemas']['SideChatSummary'];
+export type ActiveRunSummary = components['schemas']['ActiveRunSummary'];
+export type SessionEffectiveConfig =
+  components['schemas']['SessionEffectiveConfig'];
+export type SessionOverrides = components['schemas']['SessionOverrides'];
 
 export interface SessionQuery {
-  parent?: string;
-  timer?: number;
-  agent?: string;
+  bot_id?: string;
+  project_id?: string;
+  worktree_id?: string;
+  session_kind?: SessionKind;
+  include_ephemeral?: boolean;
+  include_archived?: boolean;
+  unread_only?: boolean;
+  q?: string;
   cursor?: string | null;
   limit?: number;
 }
 
-// ---- §10.4 子会话的原始记录 ----
+export type RecordItem = components['schemas']['RecordItemResponse'];
+export type SessionRecordsResponse =
+  components['schemas']['SessionRecordsResponse'];
 
-export const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
-export const ANTIGRAVITY_FORMAT = 'antigravity/stream-json';
-
-export type RawEnvelope =
-  | {
-      seq: number;
-      at: Timestamp;
-      run_id: string;
-      format:
-        typeof CLAUDE_CODE_FORMAT | typeof ANTIGRAVITY_FORMAT | (string & {});
-      line: Record<string, unknown>;
-    }
-  | {
-      seq: number;
-      at: Timestamp;
-      run_id: string;
-      format: 'text';
-      text: string;
-    };
-
-export interface RawPage {
-  format: string;
-  lines: RawEnvelope[];
-  last_seq: number;
-  has_more_after: boolean;
+export interface RecordsQuery {
+  after_seq?: number;
+  before_seq?: number;
+  cursor?: string | null;
+  limit?: number;
+  branch?: 'active' | 'all';
 }
 
-export interface RawQuery {
-  after?: number;
+export type MessageSegment = components['schemas']['MessageSegment'];
+export type MessageIngressRequest =
+  components['schemas']['MessageIngressRequest'];
+export type MessageIngressResponse =
+  components['schemas']['MessageIngressResponse'];
+export type QueueItem = components['schemas']['QueueItemResponse'];
+export type QueueListResponse = components['schemas']['QueueListResponse'];
+export type QueueItemPatchRequest =
+  components['schemas']['QueueItemPatchRequest'];
+
+export type RewindRequest = components['schemas']['RewindRequest'];
+export type RewindResponse = components['schemas']['RewindResponse'];
+export type RestoreRequest = components['schemas']['RestoreRequest'];
+export type RestoreResponse = components['schemas']['RestoreResponse'];
+export type ForkRequest = components['schemas']['ForkRequest'];
+export type ForkResponse = components['schemas']['ForkResponse'];
+export type PromoteSessionRequest =
+  components['schemas']['PromoteSessionRequest'];
+export type MergeSideChatRequest =
+  components['schemas']['MergeSideChatRequest'];
+export type MergeSideChatResponse =
+  components['schemas']['MergeSideChatResponse'];
+export type HandoverRequest = components['schemas']['HandoverRequest'];
+export type HandoverResponse = components['schemas']['HandoverResponse'];
+export type CompactSessionRequest =
+  components['schemas']['CompactSessionRequest'];
+export type CompactSessionResponse =
+  components['schemas']['CompactSessionResponse'];
+export type ResumeSessionRequest =
+  components['schemas']['ResumeSessionRequest'];
+export type ResumeSessionResponse =
+  components['schemas']['ResumeSessionResponse'];
+export type StopSessionResponse = components['schemas']['StopSessionResponse'];
+
+// ---- F. 统一 Inbox、Workflows、Connectors 与 Swarms ----
+
+export type InboxItem = components['schemas']['InboxItemView'];
+export type InboxListResponse = components['schemas']['InboxListResponse'];
+export type InboxResolveResponse =
+  components['schemas']['InboxResolveResponse'];
+export type InboxResolveRequest =
+  | components['schemas']['CmdResolveRequest']
+  | components['schemas']['ChoiceResolveRequest']
+  | components['schemas']['FailResolveRequest']
+  | components['schemas']['MemoryCandidateResolveRequest']
+  | components['schemas']['BrowserHandoffResolveRequest']
+  | components['schemas']['BrowserWriteResolveRequest']
+  | components['schemas']['ComputerForegroundResolveRequest'];
+
+export interface InboxQuery {
+  state?: InboxState;
+  kind?: InboxKind;
+  bot_id?: string;
+  session_id?: string;
+  cursor?: string | null;
   limit?: number;
 }
 
-// ---- §10.7 Agent & 模型 ----
+export type Workflow = components['schemas']['WorkflowView'];
+export type WorkflowPage = components['schemas']['WorkflowPage'];
+export type CreateWorkflowInput = components['schemas']['CreateWorkflowInput'];
+export type UpdateWorkflowInput = components['schemas']['UpdateWorkflowInput'];
+export type TriggerWorkflowRequest =
+  components['schemas']['TriggerWorkflowRequest'];
+export type TriggerWorkflowResponse =
+  components['schemas']['TriggerWorkflowResponse'];
+export type WorkflowRun = components['schemas']['WorkflowRunView'];
+export type WorkflowRunPage = components['schemas']['WorkflowRunPage'];
 
-export type Agent = Omit<
-  components['schemas']['AgentItem'],
-  'harness' | 'boundary' | 'grants'
-> & {
-  harness: 'native' | 'claude-code' | 'antigravity' | (string & {});
-  boundary: 'workspace' | 'full' | (string & {});
-  grants: string[];
-};
+export type Connector = components['schemas']['ConnectorView'];
+export type ConnectorListResponse =
+  components['schemas']['ConnectorListResponse'];
+export type CreateConnectorInput =
+  components['schemas']['CreateConnectorInput'];
+export type UpdateConnectorInput =
+  components['schemas']['UpdateConnectorInput'];
+export type WhitelistMember = components['schemas']['WhitelistMemberView'];
+export type WhitelistMemberInput =
+  components['schemas']['WhitelistMemberInput'];
+export type WhitelistListResponse =
+  components['schemas']['WhitelistListResponse'];
+export type BotAclEntry = components['schemas']['BotAclEntryView'];
+export type BotAclListResponse = components['schemas']['BotAclListResponse'];
+export type AdapterProbeResult = components['schemas']['AdapterProbeResult'];
 
-export interface ModelEntry {
-  id: string;
-  name: string;
-  context?: number | null;
-  output?: number | null;
-  images?: boolean;
-  efforts?: string[];
-  api_model?: string;
+export type SwarmTask = components['schemas']['SwarmTaskView'];
+export type SwarmTaskListResponse =
+  components['schemas']['SwarmTaskListResponse'];
+export type BotMessage = components['schemas']['BotMessageView'];
+export type SwarmMessageListResponse =
+  components['schemas']['SwarmMessageListResponse'];
+
+// ---- G. 三通道实时同步协议（Global SSE / Changes / Session SSE） ----
+
+export type ChangeEntity =
+  | 'bot'
+  | 'project'
+  | 'worktree'
+  | 'session'
+  | 'run'
+  | 'run_queue'
+  | 'inbox'
+  | 'swarm_task'
+  | 'swarm_dispatch'
+  | 'bot_message'
+  | 'workflow'
+  | 'workflow_run'
+  | 'connector'
+  | 'outbox'
+  | 'code_comment'
+  | 'memory'
+  | 'memory_tidy'
+  | 'models'
+  | 'harness'
+  | 'fs'
+  | 'git'
+  | 'browser'
+  | 'design'
+  | 'host_bridge'
+  | 'settings'
+  | (string & {});
+
+export type ChangeEvent = components['schemas']['ChangeEventItem'];
+export type ChangeEventsResponse =
+  components['schemas']['ChangeEventsResponse'];
+
+export type DeltaOp = 'created' | 'updated' | 'deleted';
+
+export interface GlobalDeltaEvent {
+  seq: number;
+  event: string;
+  entity: ChangeEntity;
+  entity_id: string;
+  op: DeltaOp;
+  revision?: number | null;
+  payload: Record<string, unknown>;
+  scope: Record<string, string>;
+  at: Timestamp;
 }
 
-export type ModelSource = Omit<
-  components['schemas']['ModelsResponse'],
-  'source' | 'models'
-> & {
-  source: 'file' | 'config' | (string & {});
-  models: ModelEntry[];
-};
+export interface GlobalResyncEvent {
+  event: 'resync_required';
+  reason: string;
+  requested_seq?: number | null;
+  oldest_available_seq?: number | null;
+  latest_seq: number;
+  at: Timestamp;
+}
 
-// ---- §4 会话记录第 3 版 ----
+export type GlobalStreamFrame =
+  | { kind: 'delta'; data: GlobalDeltaEvent }
+  | { kind: 'resync'; data: GlobalResyncEvent };
+
+export type SessionEventType =
+  | 'run.state'
+  | 'text.delta'
+  | 'thinking.delta'
+  | 'tool.started'
+  | 'tool.delta'
+  | 'tool.finished'
+  | 'approval.requested'
+  | 'approval.resolved'
+  | 'context.updated'
+  | 'queue.updated'
+  | 'browser.agent_cursor'
+  | 'browser.handoff_required'
+  | 'suggestion.generated'
+  | 'error';
+
+export interface SessionStreamEvent {
+  seq: number;
+  event: SessionEventType;
+  session_id: string;
+  harness: HarnessId;
+  run_id?: string | null;
+  payload: Record<string, unknown>;
+  at: Timestamp;
+}
+
+export interface SessionResyncEvent {
+  event: 'resync_required';
+  session_id: string;
+  reason: string;
+  requested_seq?: number | null;
+  oldest_available_seq?: number | null;
+  latest_seq: number;
+  at: Timestamp;
+}
+
+export type SessionStreamFrame =
+  | { kind: 'event'; data: SessionStreamEvent }
+  | { kind: 'resync'; data: SessionResyncEvent };
+
+// ---- H. 会话记录 DAG v4 数据载体（供 Transcript 解析与测试复用） ----
 
 export interface Usage {
   input_tokens?: number;
@@ -253,7 +551,8 @@ export interface Usage {
 
 export type InputContent =
   | { type: 'input_text'; text: string }
-  | { type: 'input_image'; image_ref?: string; image_url?: string };
+  | { type: 'input_image'; image_ref?: string; image_url?: string }
+  | { type: string; [key: string]: unknown };
 
 export interface UserMessageItem {
   type: 'message';
@@ -301,7 +600,7 @@ export type ResponseItem =
 export type ToolOutcome = 'success' | 'failed' | 'retry';
 
 export interface EventOrigin {
-  id: number;
+  id: number | string;
   kind: string;
   source: string;
   external_id: string;
@@ -322,93 +621,87 @@ export interface ItemMeta {
 
 export type RunEndStatus = 'completed' | 'failed' | 'cancelled' | 'interrupted';
 
-interface Line<K extends string, D> {
+export interface RecordLineBase<K extends string, D> {
   seq: number;
+  node_id?: string;
+  parent_node_id?: string | null;
+  created_at?: Timestamp;
+  has_file_changes?: boolean;
+  has_file_changes_after?: boolean;
+  reply_to_node_id?: string | null;
+  uri?: string;
   kind: K;
   data: D;
 }
 
 export type RecordLine =
-  | Line<
+  | RecordLineBase<
       'session.created',
       {
-        v: 3;
+        v?: number;
         id: string;
         created_at: Timestamp;
-        cwd: string;
-        agent: string;
-        model: string | null;
-        harness: string;
+        cwd?: string;
+        agent?: string;
+        bot_id?: string;
+        model?: string | null;
+        harness?: string;
       }
     >
-  | Line<'item', { item: ResponseItem; meta: ItemMeta }>
-  | Line<'run.started', { run_id: string; at: Timestamp }>
-  | Line<
+  | RecordLineBase<'item', { item: ResponseItem; meta: ItemMeta }>
+  | RecordLineBase<'run.started', { run_id: string; at: Timestamp }>
+  | RecordLineBase<
       'run.ended',
       {
         run_id: string;
         at: Timestamp;
         status: RunEndStatus;
-        usage: unknown;
-        error_code: string | null;
-        error_message: string | null;
-        aborted_usage: unknown;
+        usage?: unknown;
+        error_code?: string | null;
+        error_message?: string | null;
+        aborted_usage?: unknown;
       }
     >
-  | Line<
+  | RecordLineBase<
       'compaction',
       {
         summary: string;
-        first_kept: number;
-        read_files: string[];
-        modified_files: string[];
-        tokens_before: number;
-        usage: unknown;
+        first_kept?: number;
+        first_kept_node_id?: string;
+        read_files?: string[];
+        modified_files?: string[];
+        tokens_before?: number;
+        usage?: unknown;
       }
     >
-  | Line<'prune', { before: number }>
-  | Line<
+  | RecordLineBase<'prune', { before?: number; before_node_id?: string }>
+  | RecordLineBase<
       'session.updated',
-      { model: string | null; model_settings: unknown; title: string | null }
+      { model?: string | null; model_settings?: unknown; title?: string | null }
+    >
+  | RecordLineBase<
+      'system.notice',
+      {
+        notice_kind?: string;
+        title?: string;
+        body?: string;
+        tidy_run_id?: string;
+        side_chat_id?: string;
+        [key: string]: unknown;
+      }
     >;
 
 export type RecordKind = RecordLine['kind'];
 
 export interface RecordsPage {
   records: RecordLine[];
+  items: RecordItem[];
   first_seq: number | null;
   last_seq: number | null;
   has_more_before: boolean;
   has_more_after: boolean;
+  next_cursor: string | null;
 }
-
-export interface RecordsQuery {
-  after?: number;
-  before?: number;
-  limit?: number;
-}
-
-// ---- §10.4 发消息 ----
-
-export type MessageBody = components['schemas']['MessageCreateRequest'];
-export type SendResult = components['schemas']['MessageAcceptedResponse'];
-export type NewMessageResult = Omit<
-  components['schemas']['NewMessageAcceptedResponse'],
-  'session'
-> & {
-  session: Session;
-};
-
-export type EventStatusValue = 'pending' | 'claimed' | 'done' | 'failed';
-
-export type EventStatus = Omit<
-  components['schemas']['AppEventResponse'],
-  'status'
-> & {
-  status: EventStatusValue;
-};
-
-// ---- §10.10 流式输出 ----
 
 export type StreamKind = 'text' | 'reasoning';
 
@@ -418,72 +711,5 @@ export interface StreamItem {
   text: string;
 }
 
-export type StreamEvent =
-  | { event: 'full'; run_id: string; items: StreamItem[] }
-  | {
-      event: 'delta';
-      run_id: string;
-      kind: StreamKind;
-      item_index: number;
-      text: string;
-    }
-  | { event: 'discard'; run_id: string }
-  | { event: 'end'; run_id: string };
-
-// ---- §10.6 记忆、指令与 Dream ----
-
-export type MemoryType =
-  'user' | 'feedback' | 'project' | 'reference' | (string & {});
-
-export type MemoryTopicSummary = Omit<
-  components['schemas']['MemoryTopicSummary'],
-  'type'
-> & {
-  type: MemoryType;
-};
-
-export type MemoryProblem = components['schemas']['MemoryProblemItem'];
-
-export type MemoryListing = {
-  topics: MemoryTopicSummary[];
-  problems: MemoryProblem[];
-};
-
-export type MemoryTopic = Omit<
-  components['schemas']['MemoryTopicResponse'],
-  'type'
-> & {
-  type: MemoryType;
-};
-
-export interface MemoryContent {
-  description: string;
-  type: MemoryType;
-  body: string;
-}
-
-export interface InstructionFile {
-  text: string;
-  revision: string | null;
-}
-
-export type InstructionKey = 'agents_md' | 'ello_md';
-
-export interface Instructions {
-  agents_md: InstructionFile;
-  ello_md: InstructionFile;
-}
-
-export type DreamWrite = components['schemas']['DreamWriteItem'];
-
-export type DreamRun = Omit<
-  components['schemas']['DreamRunItem'],
-  'last_run_status'
-> & {
-  last_run_status?: LastRunStatus | null;
-};
-
-export interface DreamRunsQuery {
-  cursor?: string | null;
-  limit?: number;
-}
+export const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
+export const ANTIGRAVITY_FORMAT = 'antigravity/stream-json';

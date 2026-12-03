@@ -11,8 +11,8 @@ from pydantic import JsonValue, ValidationError
 
 from ello.core.errors import InvalidUriError, ResourceNotFoundError
 from ello.core.uris import project_file_uri, session_uri
-from ello.db.v2_models import SessionRow
-from ello.repositories.v2 import BotRepository
+from ello.models import SessionRow
+from ello.services.bots.repository import BotRepository
 from ello.services.runs.errors import SessionOperationError
 from ello_agent.messages import coerce_part
 

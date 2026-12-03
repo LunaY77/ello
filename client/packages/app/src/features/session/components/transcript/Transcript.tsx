@@ -11,7 +11,7 @@ import {
 import { Streamdown } from 'streamdown';
 
 import { visibleDrafts } from '../../model/drafts';
-import { placeOutbox } from '../../model/outbox-placement';
+import { placeOutbox, type OutboxRow } from '../../model/outbox-placement';
 import { buildSteps, type Step, type StepsResult } from '../../model/steps';
 import {
   observeVirtualRect,
@@ -32,8 +32,7 @@ import { TurnRail, type TurnRailItem } from './TurnRail';
 import { Breathing } from '@/components/status';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
-import type { OutboxRow } from '@/lib/api';
-import type { Draft, Outgoing } from '@/store/shell';
+import { useShellStore, type Draft, type Outgoing } from '@/store/shell';
 import { cn } from '@/utils/cn';
 
 const NO_DRAFTS: readonly Draft[] = [];
@@ -94,6 +93,27 @@ type TurnSegment =
       steps: ProcessStep[];
       firstIndex: number;
     };
+
+type OpenBrowserCommentsTarget = {
+  clientId?: string;
+  inputId?: string;
+  stepKey?: string;
+};
+
+function matchesOwnerCommentsTarget(
+  target: OpenBrowserCommentsTarget | null,
+  step: Extract<Step, { kind: 'owner' }>,
+  deliveredClientByInputId: Record<string, string>,
+): boolean {
+  if (!target) return false;
+  if (target.stepKey === step.key) return true;
+  if (!step.inputId) return false;
+  if (target.inputId === step.inputId) return true;
+  return (
+    target.clientId !== undefined &&
+    deliveredClientByInputId[step.inputId] === target.clientId
+  );
+}
 
 type VirtualEntry =
   | { kind: 'leading-outbox'; key: string; row: OutboxRow }
@@ -219,6 +239,26 @@ export function Transcript({
     !transcript.loadingOlder &&
     transcript.olderError === null;
 
+  const deliveredClientByInputId = useShellStore(
+    (state) => state.deliveredClientByInputId,
+  );
+  const [openCommentsTarget, setOpenCommentsTarget] =
+    useState<OpenBrowserCommentsTarget | null>(null);
+
+  useEffect(() => {
+    setOpenCommentsTarget(null);
+  }, [sessionId]);
+
+  const deliveredInputIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const line of transcript.records) {
+      if (line.kind === 'item' && line.data.meta.input_id) {
+        ids.add(line.data.meta.input_id);
+      }
+    }
+    return ids;
+  }, [transcript.records]);
+
   const turns = useMemo(() => groupTurns(steps), [steps]);
   const entries = useMemo<VirtualEntry[]>(() => {
     const list: VirtualEntry[] = [];
@@ -254,6 +294,9 @@ export function Transcript({
       list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
     }
     for (const item of outgoing) {
+      if (item.inputId !== null && deliveredInputIds.has(item.inputId)) {
+        continue;
+      }
       list.push({ kind: 'outgoing', key: item.clientId, item });
     }
     return list;
@@ -266,6 +309,7 @@ export function Transcript({
     mergedSideChats,
     shownDrafts,
     outgoing,
+    deliveredInputIds,
   ]);
 
   const turnRailItems = useMemo<TurnRailItem[]>(() => {
@@ -509,6 +553,25 @@ export function Transcript({
                         onRequestRewind={onRequestRewind}
                         onReply={onReply}
                         onJumpToStep={jumpToStep}
+                        openCommentsTarget={openCommentsTarget}
+                        deliveredClientByInputId={deliveredClientByInputId}
+                        onOwnerCommentsOpenChange={(step, nextOpen) => {
+                          setOpenCommentsTarget((prev) => {
+                            if (nextOpen) {
+                              return {
+                                stepKey: step.key,
+                                inputId: step.inputId ?? undefined,
+                              };
+                            }
+                            return matchesOwnerCommentsTarget(
+                              prev,
+                              step,
+                              deliveredClientByInputId,
+                            )
+                              ? null
+                              : prev;
+                          });
+                        }}
                       />
                     )}
                     {entry.kind === 'tail-outbox' && (
@@ -562,7 +625,25 @@ export function Transcript({
                     )}
                     {entry.kind === 'outgoing' && (
                       <div className="mt-8">
-                        <PendingMessage item={entry.item} />
+                        <PendingMessage
+                          item={entry.item}
+                          browserCommentsOpen={
+                            openCommentsTarget?.clientId === entry.item.clientId
+                          }
+                          onBrowserCommentsOpenChange={(nextOpen) => {
+                            setOpenCommentsTarget((prev) => {
+                              if (nextOpen) {
+                                return {
+                                  clientId: entry.item.clientId,
+                                  inputId: entry.item.inputId ?? undefined,
+                                };
+                              }
+                              return prev?.clientId === entry.item.clientId
+                                ? null
+                                : prev;
+                            });
+                          }}
+                        />
                       </div>
                     )}
                   </div>
@@ -618,6 +699,9 @@ function TurnView({
   onRequestRewind,
   onReply,
   onJumpToStep,
+  openCommentsTarget,
+  deliveredClientByInputId,
+  onOwnerCommentsOpenChange,
 }: {
   sessionId: string;
   turn: Turn;
@@ -631,6 +715,12 @@ function TurnView({
   onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
   onReply?: (quote: ReplyQuote) => void;
   onJumpToStep: (stepKey: string) => void;
+  openCommentsTarget: OpenBrowserCommentsTarget | null;
+  deliveredClientByInputId: Record<string, string>;
+  onOwnerCommentsOpenChange: (
+    step: Extract<Step, { kind: 'owner' }>,
+    open: boolean,
+  ) => void;
 }) {
   const segments = useMemo(() => segmentTurnSteps(turn.steps), [turn.steps]);
   const durationMs = useMemo(() => turnDurationMs(turn), [turn]);
@@ -684,6 +774,22 @@ function TurnView({
               onRequestRewind={onRequestRewind}
               onReply={onReply}
               onJumpToStep={onJumpToStep}
+              browserCommentsOpen={
+                step.kind === 'owner'
+                  ? matchesOwnerCommentsTarget(
+                      openCommentsTarget,
+                      step,
+                      deliveredClientByInputId,
+                    )
+                  : undefined
+              }
+              onBrowserCommentsOpenChange={
+                step.kind === 'owner'
+                  ? (nextOpen) => {
+                      onOwnerCommentsOpenChange(step, nextOpen);
+                    }
+                  : undefined
+              }
             />
             {placementAfter.get(step.key)?.map((row) => (
               <div key={`outbox:${row.id}`} className="mt-3">

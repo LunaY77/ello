@@ -9,7 +9,7 @@ import {
   type Step,
 } from './steps';
 
-import type { Approval, Session } from '@/lib/api';
+import type { InboxItem, Session } from '@/lib/api';
 import { childStatus, doneStatus, type ChildStatus } from '@/lib/delegation';
 
 /** 回执的状态 -> 卡片上的状态。 */
@@ -26,10 +26,7 @@ export function delivered(round: DelegationRound): boolean {
 }
 
 /**
- * 卡片的状态：子会话在跑就是执行中；否则看最近一轮分派出去的任务（被服务拒绝、还在等批准或没被批准的
- * 追加指令没有交给子会话，不算）：已经有回执就用回执；单轮分派且子会话已有终态（含排队中被撤销时的
- * `last_run_status: 'cancelled'`）直接用子会话状态；交出时前面有人排队、还没开始就是排队中；否则看
- * 子会话最近一次运行。续接的一轮还没开始时，子会话上的是上一轮的结果，不用它。
+ * 卡片的状态：子会话在跑就是执行中；否则看最近一轮分派出去的任务。
  */
 export function cardStatus(
   step: DelegationStep,
@@ -39,15 +36,22 @@ export function cardStatus(
   const accepted = step.rounds.filter(delivered);
   const last = accepted.at(-1);
   if (!last) return null;
-  if (session?.running_run_id) return 'running';
+  if (
+    session?.active_run &&
+    (session.active_run.status === 'running' ||
+      session.active_run.status === 'waiting_for_user' ||
+      session.active_run.status === 'waiting_for_peer')
+  ) {
+    return 'running';
+  }
   if (last.done) return fromDone(last.done.status);
   if (
-    session &&
+    session?.active_run &&
     accepted.length === 1 &&
-    session.last_run_status &&
-    session.last_run_status !== 'running'
-  )
+    session.active_run.status !== 'running'
+  ) {
     return childStatus(session);
+  }
   if ((last.queuedBehind ?? 0) > 0) return 'queued';
   if (session && accepted.length === 1) return childStatus(session);
   return 'waiting';
@@ -94,15 +98,22 @@ function outcomeFromWas(was: CancelWas): CancelOutcome {
   }
 }
 
-/**
- * 停止的结局：服务没有执行（结果是错误，或审批允许后 `执行失败…`）就写原因，不说任务结束了；
- * 结果带 `was` 字段时直接按 `running`/`queued`/`already_ended` 判定；历史记录缺少 `was` 字段时，
- * 按 `cancelled` 与父会话是否收到已取消回执回退判定。记录里还没有 `approval.answered`、审批请求已执行时
- * 按审批请求的 `result` 判断。
- */
+function resolutionResultString(item: InboxItem): string {
+  const res = item.resolution;
+  if (!res) return '';
+  if (typeof res.result === 'string') return res.result;
+  if (typeof res.error === 'string') return res.error;
+  try {
+    return JSON.stringify(res);
+  } catch {
+    return '';
+  }
+}
+
+/** 停止的结局：支持 `InboxItem` 审批结果映射。 */
 export function cancelOutcome(
   step: CancelStep,
-  find: (id: number) => Approval | undefined,
+  find: (id: string) => InboxItem | undefined,
 ): CancelOutcome {
   if (step.error) return { kind: 'failed', reason: step.error };
   let was = step.was;
@@ -110,18 +121,23 @@ export function cancelOutcome(
   let withdrawn = step.withdrawn;
   if (step.approval?.state === 'waiting') {
     const approval = find(step.approval.id);
-    if (approval?.status === 'failed')
+    const state = approval ? settled(approval) : null;
+    if (state === 'failed') {
       return {
         kind: 'failed',
-        reason: executionFailure(approval.result ?? ''),
+        reason: executionFailure(
+          approval ? resolutionResultString(approval) : '',
+        ),
       };
-    if (approval?.status !== 'executed') return { kind: 'pending' };
-    const result = parseObject(approval.result ?? '');
-    if (!result)
+    }
+    if (!approval || state !== 'executed') return { kind: 'pending' };
+    const result = parseObject(resolutionResultString(approval));
+    if (!result) {
       return {
         kind: 'failed',
-        reason: executionFailure(approval.result ?? ''),
+        reason: executionFailure(resolutionResultString(approval)),
       };
+    }
     was = parseCancelWas(result.was);
     cancelled = result.cancelled === true;
     withdrawn =
@@ -146,13 +162,10 @@ export interface HeldOutcome {
   error: string | null;
 }
 
-/**
- * 记录里还没有 `approval.answered`（事件还没交付）时，用审批请求的状态补上被拦下的分派：审批请求已经终结，
- * 就按它的结果和记录里收到事件时一样处理。记录里已经终结的、读不到审批请求的返回 null，照记录显示。
- */
+/** 用统一 Inbox 审批状态补上被拦下的分派。 */
 export function heldOutcome(
   held: HeldApproval | null,
-  find: (id: number) => Approval | undefined,
+  find: (id: string) => InboxItem | undefined,
 ): HeldOutcome | null {
   if (held?.state !== 'waiting') return null;
   const approval = find(held.id);
@@ -165,12 +178,13 @@ export function heldOutcome(
     error: null,
   };
   if (state === 'failed') {
-    outcome.error = executionFailure(approval.result ?? '');
+    outcome.error = executionFailure(resolutionResultString(approval));
     return outcome;
   }
   if (state !== 'executed') return outcome;
-  const result = parseObject(approval.result ?? '');
-  if (!result) outcome.error = executionFailure(approval.result ?? '');
+  const result = parseObject(resolutionResultString(approval));
+  if (!result)
+    outcome.error = executionFailure(resolutionResultString(approval));
   if (typeof result?.child_session_id === 'string')
     outcome.childSessionId = result.child_session_id;
   if (typeof result?.queued_behind === 'number')
@@ -181,7 +195,7 @@ export function heldOutcome(
 /** 卡片按审批请求补上被拦下的几轮；没有要补的时原样返回。 */
 export function withApprovals(
   step: DelegationStep,
-  find: (id: number) => Approval | undefined,
+  find: (id: string) => InboxItem | undefined,
 ): DelegationStep {
   let { childSessionId, error } = step;
   const rounds = step.rounds.map((round, index) => {
@@ -204,17 +218,31 @@ export function withApprovals(
 }
 
 /** 审批请求终结时卡片上的状态；还没终结时为 null。 */
-function settled(approval: Approval): HeldApproval['state'] | null {
-  switch (approval.status) {
-    case 'executed':
+function settled(approval: InboxItem): HeldApproval['state'] | null {
+  if (approval.state === 'pending') {
+    return null;
+  }
+  if (approval.state === 'expired' || approval.state === 'ignored') {
+    return 'denied';
+  }
+  if (approval.state === 'rejected') {
+    return 'denied';
+  }
+  if (
+    approval.resolution &&
+    typeof approval.resolution.error === 'string' &&
+    approval.resolution.error.length > 0
+  ) {
+    return 'failed';
+  }
+  switch (approval.outcome) {
+    case 'approved':
+    case 'selected':
       return 'executed';
-    case 'failed':
-      return 'failed';
     case 'denied':
+    case 'dismissed':
       return 'denied';
-    case 'uncertain':
-      return 'uncertain';
     default:
-      return null;
+      return 'executed';
   }
 }

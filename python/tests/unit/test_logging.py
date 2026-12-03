@@ -3,6 +3,7 @@
 import io
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 from loguru import logger
@@ -39,10 +40,10 @@ def test_file_logging_rotation_retention_and_directory(tmp_path: Path, monkeypat
         tmp_path: 测试提供的独立文件目录。
         monkeypatch: 观察 sink 装配参数。
     """
-    captured = {}
+    captured: dict[str, Any] = {}
     original = logger.add
 
-    def add(sink, **options):
+    def add(sink: Any, **options: Any) -> int:
         """记录 sink 配置后执行真实 Loguru 装配。
 
         Args:
@@ -68,7 +69,7 @@ def test_file_logging_rotation_retention_and_directory(tmp_path: Path, monkeypat
     assert [path.name for path in tmp_path.iterdir()] == ["logs"]
 
 
-SECRET = "MARKER-local-value-5e2b"
+MARKER_LOCAL_VALUE = "MARKER-local-value-5e2b"
 
 
 def _fail_with(api_key: str) -> None:
@@ -78,7 +79,7 @@ def _fail_with(api_key: str) -> None:
 
 def _log_failure() -> None:
     try:
-        _fail_with(SECRET)
+        _fail_with(MARKER_LOCAL_VALUE)
     except RuntimeError:
         logger.exception("model request failed")
 
@@ -90,7 +91,7 @@ def test_exception_logs_on_a_stream_carry_the_traceback_but_no_local_values() ->
     logger.remove()
     record = json.loads(sink.getvalue())
     assert "_fail_with" in record["text"] and "RuntimeError: request failed" in record["text"]
-    assert SECRET not in sink.getvalue()
+    assert MARKER_LOCAL_VALUE not in sink.getvalue()
 
 
 def test_exception_logs_in_the_file_carry_no_local_values(tmp_path: Path) -> None:
@@ -100,7 +101,7 @@ def test_exception_logs_in_the_file_carry_no_local_values(tmp_path: Path) -> Non
     logger.remove()
     text = (tmp_path / "logs/ello.log").read_text()
     assert "RuntimeError: request failed" in json.loads(text)["text"]
-    assert SECRET not in text
+    assert MARKER_LOCAL_VALUE not in text
 
 
 def test_stdlib_intercept_dev_format_and_contextualize(monkeypatch: pytest.MonkeyPatch) -> None:

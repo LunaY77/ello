@@ -1,3 +1,5 @@
+import { createSessionRecord, SEED_BOT_IDS } from './fake-seed';
+
 import type {
   ItemMeta,
   RecordLine,
@@ -230,29 +232,22 @@ export class RecordBuilder {
   }
 }
 
-/** 一个主助手会话对象；字段按需覆盖。 */
+/** 一个会话对象；字段按需覆盖（严格 Session 契约）。 */
 export function sessionOf(patch: Partial<Session> = {}): Session {
-  return {
-    id: 's-demo',
-    agent: 'ello',
-    harness: 'native',
-    title: '明早提醒我回邮件',
-    parent_id: null,
-    parent_call_id: null,
-    timer_id: null,
-    timer_name: null,
-    cwd: '/Users/owner/.ello/workspace',
-    raw_format: null,
-    is_feishu_current: false,
-    running_run_id: null,
-    last_run_status: 'completed',
-    child_count: 0,
-    running_child_count: 0,
-    is_system_timer: false,
-    created_at: '2026-11-23T08:00:00.000Z',
-    updated_at: '2026-11-23T08:00:00.000Z',
-    ...patch,
-  };
+  return createSessionRecord(
+    {
+      id: 's-demo',
+      bot_id: SEED_BOT_IDS.devLead,
+      bot_handle: 'dev-lead',
+      title: '明早提醒我回邮件',
+      session_kind: 'project',
+      harness_id: 'native',
+      created_at: '2026-11-23T08:00:00.000Z',
+      updated_at: '2026-11-23T08:00:00.000Z',
+      ...patch,
+    },
+    '2026-11-23T08:00:00.000Z',
+  );
 }
 
 /** 一段典型的对话：用户提问，Agent 读文件、改文件，然后回答。 */

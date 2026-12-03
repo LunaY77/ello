@@ -13,6 +13,7 @@ import type { ReactNode } from 'react';
 
 import { SESSION_PERMS } from '../model/panel-helpers';
 
+import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -20,14 +21,16 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { useBotMemory, useSkills } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import {
-  BOT_SKILLS,
-  type ComputerTarget,
-  type PermissionMode,
-  type WorkbenchBot,
-  type WorkbenchConnector,
-  type WorkbenchProject,
+import type {
+  Bot,
+  BotPermissionMode,
+  ComputerTarget,
+  Connector,
+  MemoryTopicItem,
+  Project,
+  UpdateBotInput,
 } from '@/lib/api';
 import type { BotDrillSection } from '@/store/ui';
 import { cn } from '@/utils/cn';
@@ -117,12 +120,18 @@ function DrillRow({
 
 export interface BotInfoDrillsProps {
   drill: Exclude<BotDrillSection, null | 'agent' | 'soul'>;
-  bot: WorkbenchBot;
-  projects: readonly WorkbenchProject[];
-  connectors: readonly WorkbenchConnector[];
-  onUpdateBot: (patch: Partial<WorkbenchBot>) => Promise<void>;
-  onToggleConnector: (connector: WorkbenchConnector) => Promise<void>;
-  onDeleteMemory: (memId: string) => Promise<void>;
+  bot: Bot;
+  projects: readonly Project[];
+  connectors: readonly Connector[];
+  onUpdateBot: (
+    patch: Omit<UpdateBotInput, 'expected_revision'>,
+  ) => Promise<void>;
+  onToggleProject: (
+    projectId: string,
+    currentlyLinked: boolean,
+  ) => Promise<void>;
+  onToggleConnector: (connector: Connector) => Promise<void>;
+  onDeleteMemoryTopic: (topic: MemoryTopicItem) => Promise<void>;
 }
 
 export function BotInfoDrills({
@@ -131,13 +140,16 @@ export function BotInfoDrills({
   projects,
   connectors,
   onUpdateBot,
+  onToggleProject,
   onToggleConnector,
-  onDeleteMemory,
+  onDeleteMemoryTopic,
 }: BotInfoDrillsProps) {
   const { t, pick } = useI18n();
+  const { skills } = useSkills({ bot_id: bot.id }, drill === 'skills');
+  const memoryQuery = useBotMemory(drill === 'memory' ? bot.id : null);
 
   if (drill === 'perm') {
-    const items: RadioOption<PermissionMode>[] = [
+    const items: RadioOption<BotPermissionMode>[] = [
       {
         id: 'inherit',
         label: t('bot.permInherit'),
@@ -153,9 +165,9 @@ export function BotInfoDrills({
       <RadioList
         label={t('bot.permissions')}
         items={items}
-        current={bot.perm}
-        onSelect={(perm) => {
-          void onUpdateBot({ perm });
+        current={bot.default_permission_mode}
+        onSelect={(mode) => {
+          void onUpdateBot({ default_permission_mode: mode });
         }}
       />
     );
@@ -178,9 +190,9 @@ export function BotInfoDrills({
       <RadioList
         label={t('bot.computer')}
         items={items}
-        current={bot.computer}
-        onSelect={(computer) => {
-          void onUpdateBot({ computer });
+        current={bot.computer_target}
+        onSelect={(target) => {
+          void onUpdateBot({ computer_target: target });
         }}
       />
     );
@@ -190,18 +202,17 @@ export function BotInfoDrills({
     return (
       <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
         {connectors.map((conn) => {
-          const allowed = conn.allowBots.includes(bot.id);
-          const name = pick(conn.name);
+          const allowed = conn.allowed_bot_ids.includes(bot.id);
           return (
             <DrillRow
               key={conn.id}
               icon={<MessageSquare aria-hidden className="size-4" />}
-              label={name}
+              label={conn.name}
               hint={t('bot.canMsg')}
               control={
                 <Switch
                   checked={allowed}
-                  aria-label={`${name} ${t('bot.canMsg')}`}
+                  aria-label={`${conn.name} ${t('bot.canMsg')}`}
                   onCheckedChange={() => {
                     void onToggleConnector(conn);
                   }}
@@ -218,13 +229,13 @@ export function BotInfoDrills({
     return (
       <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
         {projects.map((proj) => {
-          const linked = bot.projects.includes(proj.id);
+          const linked = bot.project_ids.includes(proj.id);
           return (
             <DrillRow
               key={proj.id}
               icon={<Folder aria-hidden className="size-4" />}
               label={proj.name}
-              hint={proj.path}
+              hint={proj.root_path}
               control={
                 <button
                   type="button"
@@ -232,10 +243,7 @@ export function BotInfoDrills({
                   aria-checked={linked}
                   aria-label={proj.name}
                   onClick={() => {
-                    const next = linked
-                      ? bot.projects.filter((id) => id !== proj.id)
-                      : [...bot.projects, proj.id];
-                    void onUpdateBot({ projects: next });
+                    void onToggleProject(proj.id, linked);
                   }}
                   className={cn(
                     'grid size-4 place-items-center rounded-[4px] border transition-colors',
@@ -262,10 +270,12 @@ export function BotInfoDrills({
           label={t('bot.tWeb')}
           control={
             <Switch
-              checked={bot.tools.web}
+              checked={bot.tools_config.web}
               aria-label={t('bot.tWeb')}
               onCheckedChange={(web) => {
-                void onUpdateBot({ tools: { ...bot.tools, web } });
+                void onUpdateBot({
+                  tools_config: { ...bot.tools_config, web },
+                });
               }}
             />
           }
@@ -275,10 +285,12 @@ export function BotInfoDrills({
           label={t('bot.tBrowser')}
           control={
             <Switch
-              checked={bot.tools.browser}
+              checked={bot.tools_config.browser}
               aria-label={t('bot.tBrowser')}
               onCheckedChange={(browser) => {
-                void onUpdateBot({ tools: { ...bot.tools, browser } });
+                void onUpdateBot({
+                  tools_config: { ...bot.tools_config, browser },
+                });
               }}
             />
           }
@@ -288,10 +300,12 @@ export function BotInfoDrills({
           label={t('bot.tTerm')}
           control={
             <Switch
-              checked={bot.tools.term}
+              checked={bot.tools_config.terminal}
               aria-label={t('bot.tTerm')}
-              onCheckedChange={(term) => {
-                void onUpdateBot({ tools: { ...bot.tools, term } });
+              onCheckedChange={(terminal) => {
+                void onUpdateBot({
+                  tools_config: { ...bot.tools_config, terminal },
+                });
               }}
             />
           }
@@ -301,25 +315,35 @@ export function BotInfoDrills({
   }
 
   if (drill === 'skills') {
+    if (skills.length === 0) {
+      return (
+        <div className="rounded-lg border border-border bg-card px-4 py-8 text-center text-xs text-muted-foreground">
+          {pick({
+            zh: '未在本机扫描到可用 Skills',
+            en: 'No skills discovered on this machine',
+          })}
+        </div>
+      );
+    }
     return (
       <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
-        {BOT_SKILLS.map((skill) => {
-          const enabled = bot.skills.includes(skill.id);
-          const name = pick(skill.name);
+        {skills.map((skill) => {
+          const enabled = bot.allowed_skills.includes(skill.id);
           return (
             <DrillRow
               key={skill.id}
               icon={<Sparkles aria-hidden className="size-4" />}
-              label={name}
+              label={skill.name}
+              hint={skill.description || skill.source}
               control={
                 <Switch
                   checked={enabled}
-                  aria-label={name}
+                  aria-label={skill.name}
                   onCheckedChange={(checked) => {
                     const next = checked
-                      ? [...bot.skills, skill.id]
-                      : bot.skills.filter((id) => id !== skill.id);
-                    void onUpdateBot({ skills: next });
+                      ? [...bot.allowed_skills, skill.id]
+                      : bot.allowed_skills.filter((id) => id !== skill.id);
+                    void onUpdateBot({ allowed_skills: next });
                   }}
                 />
               }
@@ -330,8 +354,9 @@ export function BotInfoDrills({
     );
   }
 
-  // Memory drill-in
-  if (bot.memory.length === 0) {
+  // Memory drill-in (backed by GET /v1/bots/{bot_id}/memory)
+  const topics = memoryQuery.data?.items ?? [];
+  if (topics.length === 0) {
     return (
       <div className="flex flex-col items-center justify-center gap-2 rounded-lg border border-border bg-card px-4 py-10 text-muted-foreground">
         <Brain aria-hidden className="size-6 opacity-60" />
@@ -342,14 +367,26 @@ export function BotInfoDrills({
 
   return (
     <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
-      {bot.memory.map((item) => (
-        <div key={item.id} className="flex items-start gap-2.5 px-3 py-2.5">
-          <p className="min-w-0 flex-1 text-sm leading-relaxed text-foreground">
-            {pick(item.text)}
-            <span className="mt-0.5 block font-mono text-2xs text-muted-foreground">
-              {item.date}
-            </span>
-          </p>
+      {topics.map((topic) => (
+        <div key={topic.name} className="flex items-start gap-2.5 px-3 py-2.5">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <span className="truncate font-mono text-xs font-medium text-foreground">
+                {topic.name}
+              </span>
+              <span className="rounded bg-muted px-1 py-0.5 text-2xs text-muted-foreground">
+                {topic.type}
+              </span>
+            </div>
+            {topic.description ? (
+              <p className="mt-0.5 text-xs leading-relaxed text-foreground/85">
+                {topic.description}
+              </p>
+            ) : null}
+            <div className="mt-0.5 font-mono text-2xs text-muted-foreground">
+              <RelativeTime value={topic.updated_at} />
+            </div>
+          </div>
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -358,7 +395,7 @@ export function BotInfoDrills({
                 size="icon-xs"
                 aria-label={t('bot.forget')}
                 onClick={() => {
-                  void onDeleteMemory(item.id);
+                  void onDeleteMemoryTopic(topic);
                 }}
               >
                 <Trash2 aria-hidden className="size-3.5" />

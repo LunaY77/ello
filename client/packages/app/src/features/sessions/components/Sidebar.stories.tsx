@@ -10,7 +10,12 @@ import { Sidebar } from './Sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConnectionProvider } from '@/features/connection';
 import { getPrefsState } from '@/store/prefs';
-import { FakeBackend } from '@/testing/fake-backend';
+import {
+  FakeBackend,
+  SEED_BOT_IDS,
+  SEED_PROJECT_IDS,
+  SEED_WORKTREE_IDS,
+} from '@/testing/fake-backend';
 import {
   createTestShell,
   TEST_BASE_URL,
@@ -27,71 +32,55 @@ function createSeededShell(options?: {
   });
 
   if (options?.empty) {
-    backend.workbench.bots = [];
-    backend.workbench.projects = [];
-    backend.workbench.inbox = [];
+    backend.bots = [];
+    backend.projects = [];
+    backend.worktrees = [];
+    backend.inbox = [];
     return createTestShell(backend);
   }
 
-  const acl = backend.createSession({
+  backend.addSession({
     id: 's-acl',
-    title: 'AgentCatalog 权限审查',
-  });
-  backend.workbench.setSessionMeta({
-    sessionId: acl.id,
-    botId: 'dev-lead',
-    projectId: 'ello',
+    bot_id: SEED_BOT_IDS.devLead,
+    bot_handle: 'dev-lead',
+    project_id: SEED_PROJECT_IDS.ello,
+    worktree_id: SEED_WORKTREE_IDS.elloMain,
     branch: 'master',
+    title: 'AgentCatalog 权限审查',
     pinned: true,
-    unread: true,
-    muted: false,
-    archived: false,
-    ctxTokens: 52.8,
-    ctxPrevTokens: 47.5,
+    unread_count: 1,
   });
 
-  const wt5 = backend.createSession({
+  backend.addSession({
     id: 's-wt5',
-    title: 'wt-5-connectors',
-  });
-  backend.workbench.setSessionMeta({
-    sessionId: wt5.id,
-    botId: 'dev-lead',
-    projectId: 'ello',
+    bot_id: SEED_BOT_IDS.devLead,
+    bot_handle: 'dev-lead',
+    project_id: SEED_PROJECT_IDS.ello,
+    worktree_id: SEED_WORKTREE_IDS.elloConnectors,
     branch: 'refactor/5-connectors',
-    pr: '#128',
+    title: 'wt-5-connectors',
     pinned: false,
-    unread: false,
-    muted: false,
-    archived: false,
-    ctxTokens: 186.4,
-    ctxPrevTokens: 181.2,
+    unread_count: 0,
   });
 
   if (options?.overflow) {
     for (let idx = 1; idx <= 6; idx += 1) {
-      const s = backend.createSession({
+      backend.addSession({
         id: `s-overflow-${idx}`,
-        title: `enterprise-multi-repo-orchestration-worktree-sync-check-${idx}`,
-      });
-      backend.workbench.setSessionMeta({
-        sessionId: s.id,
-        botId: 'dev-lead',
-        projectId: 'ello',
+        bot_id: SEED_BOT_IDS.devLead,
+        bot_handle: 'dev-lead',
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: SEED_WORKTREE_IDS.elloMain,
         branch: `feat/long-branch-name-overflow-${idx}`,
-        pinned: false,
-        unread: idx % 2 === 0,
-        muted: false,
-        archived: false,
-        ctxTokens: 90,
-        ctxPrevTokens: 80,
+        title: `enterprise-multi-repo-orchestration-worktree-sync-check-${idx}`,
+        unread_count: idx % 2 === 0 ? 1 : 0,
       });
     }
   }
 
   if (options?.clearInbox) {
-    for (const item of backend.workbench.inbox) {
-      item.state = 'done';
+    for (const item of backend.inbox) {
+      item.state = 'resolved';
     }
   }
   return createTestShell(backend);

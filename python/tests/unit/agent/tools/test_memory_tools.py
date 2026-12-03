@@ -120,7 +120,7 @@ async def test_without_environment_update_keeps_scope_and_project_scope_fails(ho
     bare = context(None, home)
     await save(bare, body="New text.", expected_revision=await revision(home, "commit-prefix"))
     assert (await store(home).read("commit-prefix")).topic.project is not None
-    with pytest.raises(ToolError, match='This agent has no project; use scope "global".'):
+    with pytest.raises(ToolError, match=r'This agent has no project; use scope "global"\.'):
         await save(bare, "new-one", scope="project")
 
 
@@ -146,7 +146,7 @@ async def test_delete(ctx: ToolContext, home: Path) -> None:
 async def test_no_library_means_no_memory(repo: Path) -> None:
     bare = ToolContext("agent", TaskRegistry(), FileReadState(), LocalEnvironment(repo))
     for tool, args in ((read, {}), (delete, {"name": "a", "expected_revision": "b"})):
-        with pytest.raises(ToolError, match="Memory is not available for this agent."):
+        with pytest.raises(ToolError, match=r"Memory is not available for this agent\."):
             await invoke(tool, bare, **args)
 
 
@@ -200,7 +200,7 @@ def test_tool_definitions_do_not_depend_on_memory_content() -> None:
     assert read.definition()["description"].startswith("Read your persistent memory.")
 
 
-async def test_reserved_index_name_is_rejected_before_writing(ctx, home):
+async def test_reserved_index_name_is_rejected_before_writing(ctx: ToolContext, home: Path) -> None:
     with pytest.raises(ToolError, match="reserved"):
         await save(ctx, "memory")
     assert not store(home).root.exists()

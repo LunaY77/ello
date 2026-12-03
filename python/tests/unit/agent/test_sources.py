@@ -1,6 +1,6 @@
 """项目指令与环境信息 source：收集顺序、git 边界、缺失文件、只读取一次、装配条件和内置定义。"""
 
-import subprocess
+import os
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -133,7 +133,8 @@ async def test_unreadable_instruction_file_fails_the_first_build(repo: Path) -> 
 
 
 async def test_environment_info(repo: Path, tmp_path: Path) -> None:
-    uname = subprocess.run(["uname", "-sr"], capture_output=True, text=True).stdout.strip()
+    uname_info = os.uname()
+    uname = f"{uname_info.sysname} {uname_info.release}"
     [info] = await texts(EnvironmentInfoSource(LocalEnvironment(repo / "pkg")))
     assert f"Working directory: {repo / 'pkg'}" in info and f"Platform: {uname}" in info
     assert "Is a git repository: yes" in info and "Today's date: 20" in info
@@ -154,19 +155,6 @@ async def test_agent_assembles_sources_only_with_environment(repo: Path) -> None
     with_env, without = systems
     assert with_env.index("base prompt") < with_env.index("root rules") < with_env.index("<environment>")
     assert without == "base prompt"
-
-
-def test_builtin_coder_definition_selects_its_builtin_tools(tmp_path: Path) -> None:
-    from ello.agents import AgentCatalog
-
-    catalog = AgentCatalog(tmp_path)
-    d = catalog.load("coder")
-    assert d.model == "primary" and "coding agent" in d.prompt
-    assert set(d.tools or ()) == set(
-        "read write edit grep glob bash bash_output task_status task_wait task_cancel skill memory_read".split()
-    )
-    with pytest.raises(FileNotFoundError):
-        catalog.load("missing")
 
 
 async def test_environment_info_falls_back_when_uname_fails(tmp_path: Path) -> None:

@@ -3,13 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MarkdownBoundary } from './components/transcript/Markdown';
 import { Transcript } from './components/transcript/Transcript';
-import { buildRawSteps } from './model/claude-code';
+import { buildRawSteps, type RawEnvelope } from './model/claude-code';
 import { hunkLines, MAX_WORD_DIFF_LENGTH } from './model/diff';
 import { buildSteps } from './model/steps';
 import { toolView, type ToolCall } from './model/tool-view';
 import type { TranscriptState } from './model/use-transcript';
 
-import type { RawEnvelope } from '@/lib/api';
 import { RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -92,14 +91,12 @@ describe('incremental buildSteps & buildRawSteps', () => {
     const lines: RawEnvelope[] = [
       {
         seq: 1,
-        at: '',
         run_id: 'r1',
         format: 'claude-code/stream-json',
         line: { type: 'system', subtype: 'init', model: 'claude' },
       },
       {
         seq: 2,
-        at: '',
         run_id: 'r1',
         format: 'claude-code/stream-json',
         line: {
@@ -125,7 +122,6 @@ describe('incremental buildSteps & buildRawSteps', () => {
       ...lines,
       {
         seq: 3,
-        at: '',
         run_id: 'r1',
         format: 'claude-code/stream-json',
         line: {

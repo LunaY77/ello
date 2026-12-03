@@ -13,18 +13,14 @@ from alembic.config import Config as AlembicConfig
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from ello.db import V2_TABLE_NAMES, V2Base, V2Database
-from ello.repositories.v2 import (
-    BotMessageRepository,
-    BotRepository,
-    InboxRepository,
-    RunV2Repository,
-    SessionV2Repository,
-    SwarmDispatchRepository,
-    SwarmTaskRepository,
-)
-
-_V2_ALEMBIC_INI = Path(__file__).resolve().parents[3] / "packages" / "ello" / "src" / "ello" / "db" / "v2_alembic.ini"
+from ello.core.database import Database
+from ello.migrations import ALEMBIC_INI_PATH
+from ello.models import TABLE_NAMES, Base
+from ello.services.bots import BotRepository
+from ello.services.inbox import InboxRepository
+from ello.services.runs import RunRepository
+from ello.services.sessions import SessionRepository
+from ello.services.swarm import BotMessageRepository, SwarmDispatchRepository, SwarmTaskRepository
 
 
 class _Clock:
@@ -37,14 +33,14 @@ class _Clock:
 
 async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_path: Path) -> None:
     """验证 0003 升降级幂等（含已有 runs/inbox_items 行）、29 表及 traceparent/tracestate 列完整。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
-    run_repo = RunV2Repository(db)
+    sess_repo = SessionRepository(db)
+    run_repo = RunRepository(db)
     inbox_repo = InboxRepository(db)
 
     def _run_alembic(conn: Any, action: str, target: str) -> None:
-        cfg = AlembicConfig(str(_V2_ALEMBIC_INI))
+        cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
         cfg.attributes["connection"] = conn
         if action == "downgrade":
             command.downgrade(cfg, target)
@@ -74,14 +70,14 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
         )
 
         # 验证 29 表及新增列（含 traceparent/tracestate）
-        assert len(V2_TABLE_NAMES) == 29
+        assert len(TABLE_NAMES) == 29
         async with db.read_session() as session:
             tables = {
                 row[0]
                 for row in (await session.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
                 if not str(row[0]).startswith("sqlite_")
             }
-            assert tables - {"alembic_version"} == set(V2_TABLE_NAMES)
+            assert tables - {"alembic_version"} == set(TABLE_NAMES)
 
             msg_cols = {row[1] for row in (await session.execute(text("PRAGMA table_info(bot_messages)"))).all()}
             assert {"traceparent", "tracestate", "dispatch_id", "reply_to_msg_id"} <= msg_cols
@@ -89,37 +85,35 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
             dsp_cols = {row[1] for row in (await session.execute(text("PRAGMA table_info(swarm_dispatches)"))).all()}
             assert {"traceparent", "tracestate", "attempt", "task_id"} <= dsp_cols
 
-            for tbl_name, sa_table in V2Base.metadata.tables.items():
+            for tbl_name, sa_table in Base.metadata.tables.items():
                 db_cols = {row[1] for row in (await session.execute(text(f"PRAGMA table_info({tbl_name})"))).all()}
                 assert db_cols == {col.name for col in sa_table.columns}
 
-        # downgrade -1 到 0002_session_harness_threads（存在 waiting_for_peer/mailbox_wake 行也能平滑回滚）
+        # downgrade base 后清空 29 张业务表，再次 upgrade head 幂等恢复到 0001_initial
         async with db.write_engine.begin() as conn:
-            await conn.run_sync(_run_alembic, "downgrade", "-1")
-            rev = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev == "0002_session_harness_threads"
+            await conn.run_sync(_run_alembic, "downgrade", "base")
             tables_down = {
                 row[0]
                 for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
                 if not str(row[0]).startswith("sqlite_")
             }
-            assert not ({"swarm_tasks", "swarm_dispatches", "bot_messages"} & tables_down)
+            assert tables_down == {"alembic_version"}
 
             # 再次 upgrade head 幂等
             await conn.run_sync(_run_alembic, "upgrade", "head")
             await conn.run_sync(_run_alembic, "upgrade", "head")
             rev_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_up == "0003_swarm_mailbox"
+            assert rev_up == "0001_initial"
     finally:
         await db.close()
 
 
 async def test_runs_unique_active_index_enforces_waiting_for_peer_mutex(tmp_path: Path) -> None:
     """验证 `uq_runs_one_active_per_session` 覆盖 `waiting_for_peer`，杜绝同会话双活跃 Run。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
-    run_repo = RunV2Repository(db)
+    sess_repo = SessionRepository(db)
+    run_repo = RunRepository(db)
 
     try:
         await db.init()
@@ -165,9 +159,9 @@ async def test_runs_unique_active_index_enforces_waiting_for_peer_mutex(tmp_path
 
 async def test_swarm_and_mailbox_repositories_crud_and_trace_fields(tmp_path: Path) -> None:
     """验证 SwarmTaskRepository / SwarmDispatchRepository / BotMessageRepository 原子写与 traceparent 持久化。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     bot_repo = BotRepository(db)
-    sess_repo = SessionV2Repository(db)
+    sess_repo = SessionRepository(db)
     task_repo = SwarmTaskRepository(db)
     dispatch_repo = SwarmDispatchRepository(db)
     msg_repo = BotMessageRepository(db)

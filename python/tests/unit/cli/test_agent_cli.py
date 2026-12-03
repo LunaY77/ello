@@ -24,7 +24,8 @@ from ello.api.internal import (
     RunTokenRegistry,
     create_internal_bridge_app,
 )
-from ello.browser.models import (
+from ello.cli import app, bridge_transport_override
+from ello.services.browser.models import (
     BrowserActionEffects,
     BrowserActionRequest,
     BrowserActionResult,
@@ -35,7 +36,6 @@ from ello.browser.models import (
     BrowserSnapshotResult,
     BrowserTabView,
 )
-from ello.cli import app, bridge_transport_override
 
 runner = CliRunner()
 
@@ -352,7 +352,7 @@ def test_agent_cli_mock_transport_server_error_forwarding(monkeypatch: pytest.Mo
                 "--topic",
                 "arch",
                 "--content",
-                "v2",
+                "rev-2",
                 "--expected-revision",
                 "rev_1",
                 "--json",

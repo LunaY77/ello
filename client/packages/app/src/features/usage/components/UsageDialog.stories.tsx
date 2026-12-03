@@ -46,7 +46,6 @@ export const Error: Story = {
 export const Overflow: Story = {
   args: {
     initialRange: '90d',
-    overflowOverride: true,
   },
 };
 

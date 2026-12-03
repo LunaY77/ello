@@ -7,14 +7,14 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { SessionView } from './SessionView';
 import { getSideChatState } from './transcript/side-chat-store';
-import { clearMockServerRewinds } from './transcript/transcript-rewind';
-import { getTranscriptV2State } from './transcript/transcript-state';
+import { getTranscriptState } from './transcript/transcript-state';
 
 import { Toaster } from '@/components/ui/sonner';
 import { registerNavigator } from '@/lib/navigation';
 import { getPrefsState } from '@/store/prefs';
 import { draftKey, getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -49,14 +49,13 @@ function RoutedApp() {
 
 describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () => {
   beforeEach(() => {
-    getTranscriptV2State().reset();
+    getTranscriptState().reset();
     getSideChatState().reset();
-    clearMockServerRewinds();
   });
 
   it('opens safe dual-mode Rewind dialog defaulting focus to Cancel, prefills draft, and restores via top banner', async () => {
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: '回退测试' });
+    const session = backend.addSession({ title: '回退测试' });
     backend.startRun(session.id);
     backend.appendItem(session.id, {
       type: 'message',
@@ -125,7 +124,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
   it('renders AI reply bottom actions with Reply quote bar and opens a btw fork tab registered in side_chats', async () => {
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: '主分支会话' });
+    const session = backend.addSession({ title: '主分支会话' });
     backend.startRun(session.id);
     backend.appendItem(session.id, {
       type: 'message',
@@ -188,18 +187,11 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
   it('shows right panel toggle ONLY when right panel is closed and renders project breadcrumb + Bot pill', async () => {
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: 'ACL 收紧' });
-    backend.workbench.setSessionMeta({
-      sessionId: session.id,
-      botId: 'dev-lead',
-      projectId: 'ello',
-      branch: 'master',
-      pinned: false,
-      unread: false,
-      muted: false,
-      archived: false,
-      ctxTokens: 52.8,
-      ctxPrevTokens: 47.5,
+    const session = backend.addSession({
+      title: 'ACL 收紧',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      context: { tokens: 52_800, prev_tokens: 47_500, window: 1_000_000 },
     });
     getPrefsState().setRightPanelOpen(true);
 
@@ -239,31 +231,17 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
   it('renders split view with secondary header and closes split on X click', async () => {
     const backend = new FakeBackend();
-    const s1 = backend.createSession({ title: '左侧主会话' });
-    const s2 = backend.createSession({ title: '右侧对照会话' });
-    backend.workbench.setSessionMeta({
-      sessionId: s1.id,
-      botId: 'dev-lead',
-      projectId: 'ello',
-      branch: 'master',
-      pinned: false,
-      unread: false,
-      muted: false,
-      archived: false,
-      ctxTokens: 50,
-      ctxPrevTokens: 48,
+    const s1 = backend.addSession({
+      title: '左侧主会话',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      context: { tokens: 50_000, prev_tokens: 48_000, window: 1_000_000 },
     });
-    backend.workbench.setSessionMeta({
-      sessionId: s2.id,
-      botId: 'qa-watch',
-      projectId: 'ello',
-      branch: 'master',
-      pinned: false,
-      unread: false,
-      muted: false,
-      archived: false,
-      ctxTokens: 60,
-      ctxPrevTokens: 55,
+    const s2 = backend.addSession({
+      title: '右侧对照会话',
+      bot_id: SEED_BOT_IDS.qaWatch,
+      project_id: SEED_PROJECT_IDS.ello,
+      context: { tokens: 60_000, prev_tokens: 55_000, window: 1_000_000 },
     });
     getUiState().setSplit({ sessionId: s2.id, direction: 'right' });
 
@@ -288,18 +266,11 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
   it('shows responsible Bot switcher on empty project session and updates session meta', async () => {
     const backend = new FakeBackend();
-    const session = backend.createSession({ title: '空白新会话' });
-    backend.workbench.setSessionMeta({
-      sessionId: session.id,
-      botId: 'dev-lead',
-      projectId: 'ello',
-      branch: 'master',
-      pinned: false,
-      unread: false,
-      muted: false,
-      archived: false,
-      ctxTokens: 48,
-      ctxPrevTokens: 48,
+    const session = backend.addSession({
+      title: '空白新会话',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      context: { tokens: 48_000, prev_tokens: 48_000, window: 1_000_000 },
     });
 
     const user = userEvent.setup();
@@ -318,9 +289,8 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     );
 
     await waitFor(() => {
-      const meta = backend.workbench.sessionMeta.get(session.id);
-      expect(meta?.botId).toBe('qa-watch');
-      expect(meta?.model).toBe('GPT-5.5 Codex');
+      const updated = backend.session(session.id);
+      expect(updated?.bot_id).toBe(SEED_BOT_IDS.qaWatch);
     });
 
     const result = await axe.run(container, {

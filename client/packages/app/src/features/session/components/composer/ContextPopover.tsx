@@ -8,13 +8,13 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
+import type { ContextBreakdown } from '@/lib/api';
 import {
   computeExactContextStats,
   formatCompactTokens,
   formatExactContextPct,
   formatExactTokens,
   formatMaxTokensLabel,
-  type ExactContextInput,
 } from '@/lib/composer';
 import { cn } from '@/utils/cn';
 
@@ -22,14 +22,16 @@ const RING_RADIUS = 6;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export interface ContextPopoverProps {
-  /** 当前已用上下文（单位：k tokens）。 */
+  /** 当前已用上下文（精确整型 Token 数）。 */
   ctxTokens: number;
-  /** 上一条回复后的快照值（单位：k tokens），运行中展示且绝不归零。 */
+  /** 上一条回复后的快照值（精确整型 Token 数），运行中展示且绝不归零。 */
   ctxPrevTokens: number;
+  /** 上下文窗口大小（精确整型 Token 数）。 */
+  ctxWindow?: number;
   /** 是否正在运行/流式输出。 */
   running: boolean;
-  /** 可选精确整型 7 行明细（直连 v2 后端 `sessions.context_*`）。 */
-  exactBreakdown?: ExactContextInput;
+  /** 可选精确整型 7 行明细（直连后端 `session.context.breakdown`）。 */
+  breakdown?: ContextBreakdown | null;
   compacting?: boolean;
   onCompact?: () => void;
   /** 仅用于 Storybook/测试默认展开浮层。 */
@@ -43,8 +45,9 @@ export interface ContextPopoverProps {
 export function ContextPopover({
   ctxTokens,
   ctxPrevTokens,
+  ctxWindow,
   running,
-  exactBreakdown,
+  breakdown,
   compacting = false,
   onCompact,
   defaultOpen = false,
@@ -54,20 +57,19 @@ export function ContextPopover({
   const lastNonZeroRef = useRef(0);
 
   const candidateNonZero = Math.max(
-    exactBreakdown?.totalTokens ?? 0,
-    exactBreakdown?.prevTotalTokens ?? 0,
-    Math.round(Math.max(0, ctxTokens) * 1000),
-    Math.round(Math.max(0, ctxPrevTokens) * 1000),
+    Math.round(Math.max(0, ctxTokens)),
+    Math.round(Math.max(0, ctxPrevTokens)),
   );
   if (candidateNonZero > 0) {
     lastNonZeroRef.current = candidateNonZero;
   }
 
   const stats = computeExactContextStats({
-    ctxTokens,
-    ctxPrevTokens,
+    tokens: ctxTokens,
+    prevTokens: ctxPrevTokens,
+    window: ctxWindow,
     running,
-    exact: exactBreakdown,
+    breakdown,
     lastNonZeroTokens: lastNonZeroRef.current,
   });
 

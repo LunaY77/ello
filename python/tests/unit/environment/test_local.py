@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from ello_agent.environment import FileType, LocalEnvironment, link_bundled_tools
-from tests.support import wait_gone
+from ello_agent.environment import EntryInfo, FileType, LocalEnvironment, link_bundled_tools
+from tests.support import wait_gone, wait_pid_file
 
 
 def test_cwd_must_be_an_existing_directory(tmp_path: Path) -> None:
@@ -71,7 +71,7 @@ async def test_list_respects_depth_and_does_not_follow_symlinked_dirs(env: Local
     (tmp_path / "a/top.txt").write_text("x")
     (tmp_path / "linked").symlink_to("a", target_is_directory=True)
 
-    def names(entries: list) -> list[str]:
+    def names(entries: list[EntryInfo]) -> list[str]:
         return [str(entry.path.relative_to(tmp_path)) for entry in entries]
 
     assert names(await env.files.list(".")) == ["a", "linked"]
@@ -132,12 +132,11 @@ async def test_processes_ignoring_sigterm_are_killed(env: LocalEnvironment, tmp_
 
 async def test_cancel_kills_the_process_group_and_propagates(env: LocalEnvironment, tmp_path: Path) -> None:
     task = asyncio.create_task(env.commands.run("sleep 30 & echo $! > child.pid; wait"))
-    while not (tmp_path / "child.pid").exists() or not (tmp_path / "child.pid").read_text():
-        await asyncio.sleep(0.02)
+    pid = await wait_pid_file(tmp_path / "child.pid")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await wait_gone(int((tmp_path / "child.pid").read_text()))
+    await wait_gone(pid)
 
 
 async def test_env_replaces_the_inherited_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -175,7 +174,10 @@ def test_link_bundled_tools_exposes_only_rg(tmp_path: Path) -> None:
 def test_link_bundled_tools_without_ripgrep_creates_an_empty_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sysconfig, "get_path", lambda name: str(tmp_path / "no-scripts"))
+    def _missing_scripts(_name: str) -> str:
+        return str(tmp_path / "no-scripts")
+
+    monkeypatch.setattr(sysconfig, "get_path", _missing_scripts)
     assert list(link_bundled_tools(tmp_path / "bin").iterdir()) == []
 
 
@@ -201,7 +203,8 @@ async def test_remove_files_symlinks_and_directories(env: LocalEnvironment, tmp_
     await env.files.remove("file.txt")
     await env.files.remove("link")
     await env.files.remove(tmp_path / "tree")
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["outside"]
+    remaining = await asyncio.to_thread(lambda: sorted(path.name for path in tmp_path.iterdir()))
+    assert remaining == ["outside"]
     assert (outside / "keep.txt").read_text() == "x"
     with pytest.raises(FileNotFoundError):
         await env.files.remove("file.txt")

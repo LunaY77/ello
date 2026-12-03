@@ -120,7 +120,7 @@ class _Buffer:
     """合并输出最近的 limit 个字符；`start` 之前的输出已被丢弃。"""
 
     limit: int
-    chunks: deque[str] = field(default_factory=deque)
+    chunks: deque[str] = field(default_factory=deque[str])
     start: int = 0
     total: int = 0
 

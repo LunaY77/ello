@@ -24,7 +24,6 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkspaceFile } from '@/lib/api';
 import { fileBaseName, stripTokenTriggerPrefix } from '@/lib/composer';
 import type { ComposerChip } from '@/store/ui';
 
@@ -34,20 +33,19 @@ export type SlashCommand = '/compact' | '/review' | '/plan';
 
 /** 输入区底部 `+` 菜单：引用文件（插入行内原子块）、上传图片、网页链接与斜杠命令。 */
 export function AttachMenu({
-  files,
+  filePaths,
   onAddFile,
   onUploadImage,
   onAddLink,
   onCommand,
 }: {
-  files: Record<string, WorkspaceFile>;
+  filePaths: readonly string[];
   onAddFile: (path: string) => void;
   onUploadImage: () => void;
   onAddLink: () => void;
   onCommand: (cmd: SlashCommand) => void;
 }) {
   const { t } = useI18n();
-  const filePaths = Object.keys(files);
 
   return (
     <DropdownMenu>

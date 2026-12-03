@@ -1,10 +1,7 @@
-import { Check, GitBranch, FolderGit2 } from 'lucide-react';
+import { Check, FolderGit2, GitBranch } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 
-import type {
-  CreateWorktreesInput,
-  NestedRepo,
-} from '../model/workbench-worktrees';
+import type { CreateWorktreesInput } from '../model/workbench-worktrees';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -18,19 +15,19 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkbenchBot, WorkbenchProject } from '@/lib/api';
+import type { Bot, NestedRepoInfo, Project } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 export interface CreateWorktreeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  project: WorkbenchProject | null;
-  repos: readonly NestedRepo[];
-  bots: readonly WorkbenchBot[];
-  onCreate: (input: CreateWorktreesInput) => void;
+  project: Project | null;
+  repos: readonly NestedRepoInfo[];
+  bots: readonly Bot[];
+  onCreate: (input: CreateWorktreesInput) => Promise<void> | void;
 }
 
-/** 多仓协调新建工作树弹窗：自动列出嵌套子仓供多选，支持指定基线分支与归属 Bot。 */
+/** 多仓协调新建工作树弹窗：展示 `GET /v1/projects/{pid}/repos` 发现的子仓，支持指定基线分支与归属 Bot。 */
 export function CreateWorktreeDialog({
   open,
   onOpenChange,
@@ -39,7 +36,7 @@ export function CreateWorktreeDialog({
   bots,
   onCreate,
 }: CreateWorktreeDialogProps) {
-  const { t, pick } = useI18n();
+  const { t } = useI18n();
   const baseId = useId();
   const nameId = `${baseId}-name`;
   const branchId = `${baseId}-base`;
@@ -47,17 +44,21 @@ export function CreateWorktreeDialog({
   const [selectedRepos, setSelectedRepos] = useState<string[]>([]);
   const [name, setName] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
-  const [baseBranch, setBaseBranch] = useState('dev');
+  const [baseBranch, setBaseBranch] = useState('main');
   const [ownerBotId, setOwnerBotId] = useState<string>('');
+  const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setSelectedRepos(repos[0] ? [repos[0].relPath] : []);
+    setSelectedRepos(repos[0] ? [repos[0].rel_path] : ['.']);
     setName('');
     setNameTouched(false);
-    setBaseBranch(repos[0]?.defaultBranch ?? 'dev');
+    setBaseBranch(
+      repos[0]?.default_branch ?? project?.default_branch ?? 'main',
+    );
     setOwnerBotId('');
-  }, [open, repos]);
+    setSubmitting(false);
+  }, [open, project?.default_branch, repos]);
 
   if (!project) return null;
 
@@ -72,21 +73,26 @@ export function CreateWorktreeDialog({
   const nameError = nameTouched && !name.trim() ? t('wt.nameReq') : null;
   const reposError = selectedRepos.length === 0 ? t('wt.reposReq') : null;
 
-  const handleSubmit = (event: React.SyntheticEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: React.SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!name.trim()) {
       setNameTouched(true);
       return;
     }
-    if (selectedRepos.length === 0) return;
-    onCreate({
-      projectId: project.id,
-      repos: selectedRepos,
-      name: name.trim(),
-      baseBranch: baseBranch.trim() || 'dev',
-      ownerBotId: ownerBotId || null,
-    });
-    onOpenChange(false);
+    if (selectedRepos.length === 0 || submitting) return;
+    setSubmitting(true);
+    try {
+      await onCreate({
+        projectId: project.id,
+        repos: selectedRepos,
+        name: name.trim(),
+        baseBranch: baseBranch.trim() || 'main',
+        ownerBotId: ownerBotId || null,
+      });
+      onOpenChange(false);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const titleText = `${t('wt.createTitle')} · ${project.name}`;
@@ -107,21 +113,26 @@ export function CreateWorktreeDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="grid min-w-0 gap-3.5">
+        <form
+          onSubmit={(event) => {
+            void handleSubmit(event);
+          }}
+          className="grid min-w-0 gap-3.5"
+        >
           {/* Auto-discovered nested repositories multi-picker */}
           <div className="grid gap-1.5">
             <Label className="text-xs">{t('wt.reposLabel')}</Label>
             <div className="max-h-40 divide-y divide-border overflow-y-auto rounded-lg border border-border bg-card">
               {repos.map((repo) => {
-                const checked = selectedRepos.includes(repo.relPath);
+                const checked = selectedRepos.includes(repo.rel_path);
                 return (
                   <button
-                    key={repo.relPath}
+                    key={repo.rel_path}
                     type="button"
                     role="checkbox"
                     aria-checked={checked}
                     onClick={() => {
-                      toggleRepo(repo.relPath);
+                      toggleRepo(repo.rel_path);
                     }}
                     className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
                   >
@@ -140,10 +151,10 @@ export function CreateWorktreeDialog({
                       className="size-3.5 shrink-0 text-muted-foreground"
                     />
                     <span className="min-w-0 flex-1 truncate font-mono font-medium text-foreground">
-                      {repo.relPath === '.' ? repo.name : repo.relPath}
+                      {repo.rel_path === '.' ? project.name : repo.rel_path}
                     </span>
                     <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-                      {repo.defaultBranch}
+                      {repo.default_branch ?? repo.branch}
                     </span>
                   </button>
                 );
@@ -211,10 +222,10 @@ export function CreateWorktreeDialog({
             >
               <option value="">{t('wt.assignNone')}</option>
               {bots
-                .filter((b) => b.enabled)
+                .filter((b) => b.enabled && !b.archived_at)
                 .map((bot) => (
                   <option key={bot.id} value={bot.id}>
-                    @{bot.id} · {pick(bot.role)}
+                    @{bot.handle} · {bot.role}
                   </option>
                 ))}
             </select>
@@ -224,6 +235,7 @@ export function CreateWorktreeDialog({
             <Button
               type="button"
               variant="outline"
+              disabled={submitting}
               onClick={() => {
                 onOpenChange(false);
               }}
@@ -232,7 +244,9 @@ export function CreateWorktreeDialog({
             </Button>
             <Button
               type="submit"
-              disabled={!name.trim() || selectedRepos.length === 0}
+              disabled={
+                submitting || !name.trim() || selectedRepos.length === 0
+              }
             >
               {t('common.create')}
             </Button>

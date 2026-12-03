@@ -1,5 +1,5 @@
 # pyright: strict
-"""Ello v2 多 Bot 领域模型：配置态与只读 `runtime_summary` 严格分离，纯 `string` 无 `LocalizedText`。"""
+"""多 Bot 领域模型：配置态与只读 `runtime_summary` 严格分离，纯 `string` 无 `LocalizedText`。"""
 
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ello.db.v2_schema import BotPermissionMode, ComputerTarget, ProjectAccessRole, WhoCanAskMode
-from ello.services.memory_v2 import BotMemoryStats
+from ello.models.enums import BotPermissionMode, ComputerTarget, ProjectAccessRole, WhoCanAskMode
+from ello.services.memory import BotMemoryStats
 
 from .errors import InvalidBotHandleError
 
@@ -117,11 +117,13 @@ class CreateBotInput(_FrozenModel):
     @field_validator("handle")
     @classmethod
     def _check_handle(cls, value: str) -> str:
+        """校验 `handle` 符合合法字符与长度规范。"""
         return validate_bot_handle(value)
 
     @field_validator("display_name")
     @classmethod
     def _strip_display_name(cls, value: str) -> str:
+        """去除展示名首尾空白并拒绝纯空白字符串。"""
         stripped = value.strip()
         if not stripped:
             raise ValueError("display_name must not be empty")
@@ -159,6 +161,7 @@ class UpdateBotInput(_FrozenModel):
     @field_validator("handle")
     @classmethod
     def _check_handle(cls, value: str | None) -> str | None:
+        """非空时校验更新后的 `handle` 格式。"""
         if value is None:
             return None
         return validate_bot_handle(value)
@@ -166,6 +169,7 @@ class UpdateBotInput(_FrozenModel):
     @field_validator("display_name")
     @classmethod
     def _strip_display_name(cls, value: str | None) -> str | None:
+        """非空时去除展示名首尾空白并拒绝纯空白。"""
         if value is None:
             return None
         stripped = value.strip()

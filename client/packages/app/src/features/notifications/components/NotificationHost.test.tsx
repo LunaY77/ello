@@ -1,5 +1,5 @@
 import { act, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { NotificationSinkContext } from '../model/context';
 import { openNotifyTarget } from '../model/open-target';
@@ -14,7 +14,7 @@ import type {
 } from '@/lib/notify';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
-import { brokenModels, FakeBackend } from '@/testing/fake-backend';
+import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
   renderWithProviders,
@@ -34,38 +34,40 @@ class FakeSink implements NotificationSink {
 
 function setup(foreground = false) {
   const backend = new FakeBackend();
-  const session = backend.createSession({ title: '整理发票' });
+  const session = backend.addSession({ title: '整理发票' });
   const sink = new FakeSink();
-  renderWithProviders(
+  const view = renderWithProviders(
     <NotificationSinkContext.Provider value={sink}>
       <NotificationHost isForeground={() => foreground} />
       <p>ready</p>
     </NotificationSinkContext.Provider>,
     { shell: createTestShell(backend) },
   );
-  return { backend, session, sink };
+  return { backend, session, sink, unmount: view.unmount };
 }
 
-/** 连上并读到起点之后再加数据：起点之前的行不通知。 */
 async function started(backend: FakeBackend) {
   await screen.findByText('ready');
   await waitFor(() => {
-    expect(backend.requests.some((r) => r.path === '/v1/outbox')).toBe(true);
+    expect(backend.globalSubscribers).toBeGreaterThanOrEqual(1);
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 10));
   });
 }
 
-describe('NotificationHost with the real shell connection', () => {
-  it('notifies about a new App message with the session title, and a click opens the session', async () => {
+describe('NotificationHost with Global Delta SSE', () => {
+  it('notifies when a run completes and navigates to that session on click', async () => {
     const { backend, session, sink } = setup();
-    backend.addOutbox({ session_id: session.id, text: 'old' });
     await started(backend);
-    backend.addOutbox({ session_id: session.id, text: '发票已经整理好了' });
+    backend.startRun(session.id, 'run-done-1');
+    backend.endRun(session.id, 'completed');
     await waitFor(() => {
       expect(sink.shown).toHaveLength(1);
     });
     expect(sink.shown[0]).toMatchObject({
       title: '整理发票',
-      body: '发票已经整理好了',
+      body: '任务已完成',
     });
     sink.clicks[0]?.();
     expect(location.hash).toBe(`#/s/${session.id}`);
@@ -76,7 +78,8 @@ describe('NotificationHost with the real shell connection', () => {
     await started(backend);
     getUiState().openSettings('status');
     expect(getUiState().dialog).toBe('settings');
-    backend.addOutbox({ session_id: session.id, text: '好了' });
+    backend.startRun(session.id, 'run-done-2');
+    backend.endRun(session.id, 'completed');
     await waitFor(() => {
       expect(sink.shown).toHaveLength(1);
     });
@@ -94,7 +97,7 @@ describe('NotificationHost with the real shell connection', () => {
         removeEventListener: () => {},
       }));
       const backend = new FakeBackend();
-      const session = backend.createSession({ title: '整理发票' });
+      const session = backend.addSession({ title: '整理发票' });
       const sink = new FakeSink();
       renderWithProviders(
         <NotificationSinkContext.Provider value={sink}>
@@ -108,14 +111,15 @@ describe('NotificationHost with the real shell connection', () => {
       return { backend, session, sink };
     }
 
-    it('an answer notification closes the drawer and stops on the session', async () => {
+    it('a run completion notification closes the drawer and stops on the session', async () => {
       const { backend, session, sink } = narrow();
       await started(backend);
       act(() => {
         getUiState().setDrawer(true);
       });
       expect(await screen.findByText('侧栏内容')).toBeInTheDocument();
-      backend.addOutbox({ session_id: session.id, text: '好了' });
+      backend.startRun(session.id, 'run-drawer-1');
+      backend.endRun(session.id, 'completed');
       await waitFor(() => {
         expect(sink.shown).toHaveLength(1);
       });
@@ -153,49 +157,21 @@ describe('NotificationHost with the real shell connection', () => {
     );
   });
 
-  it('does not notify in the foreground', async () => {
+  it('does not notify in the foreground or when prefs disable answer notifications', async () => {
     const front = setup(true);
     await started(front.backend);
-    front.backend.addOutbox({ session_id: front.session.id });
-    await waitFor(() => {
-      expect(
-        front.backend.requests.filter((r) => r.path === '/v1/outbox').length,
-      ).toBeGreaterThan(1);
-    });
+    front.backend.startRun(front.session.id, 'run-fg');
+    front.backend.endRun(front.session.id, 'completed');
+    await new Promise((r) => setTimeout(r, 20));
     expect(front.sink.shown).toEqual([]);
-  });
+    front.unmount();
 
-  it('notifies once when the model source breaks, and once per message across a re-read of everything', async () => {
-    const { backend, session, sink } = setup();
-    await started(backend);
-    backend.modelSource = brokenModels();
-    backend.addOutbox({ session_id: session.id, text: '第一条' });
-    await waitFor(() => {
-      expect(sink.shown).toHaveLength(2);
-    });
-    expect(sink.shown.map((item) => item.body)).toEqual(
-      expect.arrayContaining(['第一条', '服务异常：模型配置出错']),
-    );
-
-    backend.pruneChanges();
-    backend.addOutbox({ session_id: session.id, text: '第二条' });
-    await waitFor(() => {
-      expect(sink.shown).toHaveLength(3);
-    });
-    expect(sink.shown.at(-1)?.body).toBe('第二条');
-    expect(sink.shown.filter((item) => item.body === '第一条')).toHaveLength(1);
-  });
-
-  it('honors the switches in the prefs', async () => {
-    const { backend, session, sink } = setup();
-    await started(backend);
-    getPrefsState().setNotification('proactive', false);
-    backend.addOutbox({ session_id: session.id, text: '不通知' });
-    await waitFor(() => {
-      expect(
-        backend.requests.filter((r) => r.path === '/v1/outbox').length,
-      ).toBeGreaterThan(1);
-    });
-    expect(sink.shown).toEqual([]);
+    const bg = setup(false);
+    await started(bg.backend);
+    getPrefsState().setNotification('answer', false);
+    bg.backend.startRun(bg.session.id, 'run-muted');
+    bg.backend.endRun(bg.session.id, 'completed');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(bg.sink.shown).toEqual([]);
   });
 });

@@ -9,17 +9,13 @@ import json
 from types import SimpleNamespace
 
 import httpx
-from fastapi import Depends, FastAPI
+from fastapi import FastAPI
 from loguru import logger
 
-from ello.api.deps import require_auth
-from ello.api.v1.observability import (
-    RunScoreAuditEvent,
-    RunScoreAuditStore,
-    TraceContextMiddleware,
-    create_observability_router,
-)
+from ello.api.errors import register_exception_handlers
+from ello.api.v1.observability import router as observability_router
 from ello.config import TracingConfig
+from ello.middleware.trace_context import TraceContextMiddleware
 from ello.observability import (
     bind_log_context,
     get_log_context,
@@ -27,7 +23,9 @@ from ello.observability import (
     log_context_scope,
     reset_log_context,
 )
-from ello.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
+from ello.observability.audit import RunScoreAuditStore
+from ello.schemas.observability import RunScoreAuditEvent
+from ello.services.realtime.redaction import REDACTED, InMemorySecretRegistry, SecretRedactor
 from ello.tracing import (
     LangfuseScoresClient,
     TracingExportHealth,
@@ -153,20 +151,17 @@ def _build_test_app(
     environ: dict[str, str],
 ) -> FastAPI:
     app = FastAPI()
+    register_exception_handlers(app)
     app.state.token = API_TOKEN.encode()
     app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
+    app.state.tracing_config = tracing_config
+    app.state.tracing_export_health = export_health
+    app.state.langfuse_scores_client = scores_client
+    app.state.score_audit_store = audit_store
+    app.state.score_audit_sink = audit_events.append
+    app.state.observability_environ = environ
     app.add_middleware(TraceContextMiddleware)
-    router = create_observability_router(
-        tracing_config=tracing_config,
-        export_health=export_health,
-        scores_client=scores_client,
-        audit_store=audit_store,
-        audit_sink=audit_events.append,
-        environ=environ,
-        prefix="/v1",
-        dependencies=[Depends(require_auth)],
-    )
-    app.include_router(router)
+    app.include_router(observability_router, prefix="/v1")
     return app
 
 

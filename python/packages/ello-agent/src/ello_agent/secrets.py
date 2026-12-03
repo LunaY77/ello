@@ -5,8 +5,8 @@
 """
 
 import os
-from collections.abc import Collection, Mapping
-from typing import Any, Protocol, Self
+from collections.abc import Collection, Mapping, Sequence
+from typing import Any, Protocol, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, GetCoreSchemaHandler, SecretStr
 from pydantic_core import CoreSchema, core_schema
@@ -140,11 +140,13 @@ def parse_secret_ref(value: object) -> SecretRef | None:
         return value
     if isinstance(value, ResolvedSecret):
         return value.ref
-    if isinstance(value, Mapping) and set(value.keys()) == {"secret_ref"}:
-        try:
-            return SecretRef.model_validate(value)
-        except ValueError:
-            return None
+    if isinstance(value, Mapping):
+        mapping = cast(Mapping[object, object], value)
+        if set(mapping.keys()) == {"secret_ref"}:
+            try:
+                return SecretRef.model_validate(mapping)
+            except ValueError:
+                return None
     return None
 
 
@@ -153,9 +155,11 @@ def contains_secret_ref(value: object) -> bool:
     if parse_secret_ref(value) is not None:
         return True
     if isinstance(value, Mapping):
-        return any(contains_secret_ref(item) for item in value.values())
+        mapping = cast(Mapping[object, object], value)
+        return any(contains_secret_ref(item) for item in mapping.values())
     if isinstance(value, (list, tuple)):
-        return any(contains_secret_ref(item) for item in value)
+        seq = cast(Sequence[object], value)
+        return any(contains_secret_ref(item) for item in seq)
     return False
 
 

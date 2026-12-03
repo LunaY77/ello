@@ -21,8 +21,8 @@ import {
 } from './transcript/side-chat-store';
 import { SideChatsPopover } from './transcript/SideChatsPopover';
 import {
-  getTranscriptV2State,
-  useTranscriptV2Store,
+  getTranscriptState,
+  useTranscriptStore,
   type HandoffStrategy,
   type ProcessNoiseLevel,
 } from './transcript/transcript-state';
@@ -43,19 +43,20 @@ import {
 } from '@/components/ui/tooltip';
 import {
   queryKeys,
+  useBots,
+  useHarnesses,
+  useProjects,
   useShell,
-  useSystemTimerIds,
-  useWorkbench,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESSES, type Session } from '@/lib/api';
+import { isHarnessId, type Session } from '@/lib/api';
+import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, navigateBot } from '@/lib/navigation';
 import { usePrefsStore } from '@/store/prefs';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
-import { timerDisplayName } from '@/utils/timer-name';
 
 const NOISE_OPTIONS: readonly {
   value: ProcessNoiseLevel;
@@ -79,9 +80,9 @@ const NOISE_OPTIONS: readonly {
   },
 ];
 
-/** 解析外部 CLI 接力命令（A9：`cli_resume_command` 仅在项目外部 Harness 会话中展示）。 */
+/** 解析外部 CLI 接力命令（`cli_resume_command` 仅在项目外部 Harness 会话中展示）。 */
 function resolveCliResumeCommand(
-  session: Session & { cli_resume_command?: string | null },
+  session: Session,
   ctx: ReturnType<typeof resolveSessionContext>,
 ): string | null {
   if (typeof session.cli_resume_command === 'string') {
@@ -102,22 +103,20 @@ function resolveCliResumeCommand(
 }
 
 /** 会话顶栏：面包屑、负责 Bot 胶囊、过程降噪三档、旁路索引、Hand off / 终端接力与右侧栏展开入口。 */
-export function SessionHeader({
-  session,
-}: {
-  session: Session & { cli_resume_command?: string | null };
-}) {
+export function SessionHeader({ session }: { session: Session }) {
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { t, pick } = useI18n();
-  const { data: workbench } = useWorkbench();
+  const { t } = useI18n();
+  const { bots } = useBots();
+  const { projects } = useProjects();
+  const { harnesses } = useHarnesses();
   const rightPanelOpen = usePrefsStore((state) => state.rightPanel.open);
   const setRightPanelOpen = usePrefsStore((state) => state.setRightPanelOpen);
   const setActiveTab = useUiStore((state) => state.setActiveTab);
   const openPanelTab = useUiStore((state) => state.openPanelTab);
 
-  const noiseLevel = useTranscriptV2Store((state) => state.noiseLevel);
-  const setNoiseLevel = useTranscriptV2Store((state) => state.setNoiseLevel);
+  const noiseLevel = useTranscriptStore((state) => state.noiseLevel);
+  const setNoiseLevel = useTranscriptStore((state) => state.setNoiseLevel);
   const allSideChats = useSideChatStore((state) => state.threads);
 
   const [renaming, setRenaming] = useState(false);
@@ -126,17 +125,24 @@ export function SessionHeader({
   const [handingOff, setHandingOff] = useState(false);
   const [handoffError, setHandoffError] = useState<string | null>(null);
 
-  const title = session.title?.trim() || '新会话';
-  const running = session.running_run_id !== null;
-  const systemTimers = useSystemTimerIds();
-  const timerName = timerDisplayName(
-    session.timer_name,
-    session.is_system_timer ||
-      (session.timer_id !== null && systemTimers.has(session.timer_id)),
-  );
+  const title = session.title.trim() || '新会话';
+  const activeRunStatus = session.active_run?.status ?? null;
+  const running =
+    activeRunStatus === 'running' ||
+    activeRunStatus === 'waiting_for_user' ||
+    activeRunStatus === 'waiting_for_peer' ||
+    activeRunStatus === 'queued';
+
   const ctx = useMemo(
-    () => resolveSessionContext(workbench, session.id),
-    [workbench, session.id],
+    () =>
+      resolveSessionContext({
+        session,
+        bots,
+        projects,
+        harnesses,
+        sessionId: session.id,
+      }),
+    [session, bots, projects, harnesses],
   );
   const sideChats = useMemo(
     () =>
@@ -193,33 +199,38 @@ export function SessionHeader({
     setHandingOff(true);
     setHandoffError(null);
     try {
-      const targetBot = workbench?.bots.find(
-        (item) => item.id === payload.targetBotId,
-      );
-      const nextSession = await shell.api.createWorkbenchSession({
-        title: `${title} → @${payload.targetBotId}`,
-        botId: payload.targetBotId,
-        projectId: ctx.project?.id ?? null,
-        branch: ctx.meta?.branch,
-        model: targetBot?.model,
-        effort: targetBot?.effort,
-        fast: targetBot?.fast,
+      const targetBot = bots.find((item) => item.id === payload.targetBotId);
+      const targetHandle = targetBot?.handle ?? payload.targetBotId;
+      const targetHarness =
+        targetBot && isHarnessId(targetBot.default_harness_id)
+          ? targetBot.default_harness_id
+          : undefined;
+      const forked = await shell.api.forkSession(session.id, {
+        mode: 'handoff',
+        handoff_strategy: payload.strategy,
+        target_bot_id: payload.targetBotId,
+        target_harness: targetHarness,
+        title: `${title} → @${targetHandle}`,
       });
-      getTranscriptV2State().setHandoffOrigin(nextSession.id, {
+      const nextSession = forked.session;
+      getTranscriptState().setHandoffOrigin(nextSession.id, {
         sourceSessionId: session.id,
         sourceTitle: title,
         sourceBotId: ctx.bot?.id ?? null,
         targetBotId: payload.targetBotId,
-        targetHarness: targetBot
-          ? pick(HARNESSES[targetBot.engine].label)
-          : session.harness,
+        targetHarness: harnessText(
+          targetBot?.default_harness_id ?? session.harness_id,
+        ),
         strategy: payload.strategy,
         note: payload.note || undefined,
         handedOffAt: new Date().toISOString(),
       });
+      if (payload.note.trim()) {
+        void shell.send(nextSession.id, payload.note.trim(), []);
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['sessions'] }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.workbench() }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
       ]);
       setHandoffOpen(false);
       navigate(nextSession.id);
@@ -231,15 +242,15 @@ export function SessionHeader({
     }
   };
 
-  const bots = workbench?.bots ?? [];
+  const botHandle = ctx.bot?.handle ?? session.bot_handle;
   const sourceLabel = ctx.bot
-    ? `@${ctx.bot.id} · ${pick(HARNESSES[ctx.engine].label)}`
+    ? `@${ctx.bot.handle} · ${harnessText(ctx.engine)}`
     : title;
 
   const hasRunStatus =
     running ||
-    session.last_run_status === 'failed' ||
-    session.last_run_status === 'interrupted';
+    activeRunStatus === 'failed' ||
+    activeRunStatus === 'interrupted';
 
   return (
     <PageHeader>
@@ -249,14 +260,14 @@ export function SessionHeader({
             <BotAvatar
               icon={ctx.bot.icon}
               color={ctx.bot.color}
-              avatar={ctx.bot.avatar}
+              avatar={ctx.bot.avatar_ref}
               size="sm"
             />
             <h1 className="shrink-0 font-medium text-foreground">
-              @{ctx.bot.id}
+              @{ctx.bot.handle}
             </h1>
             <span className="min-w-0 truncate text-xs text-muted-foreground">
-              {pick(ctx.bot.role)}
+              {ctx.bot.role}
             </span>
           </div>
         ) : (
@@ -311,7 +322,7 @@ export function SessionHeader({
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    aria-label={`${t('session.owner')} @${ctx.bot.id}`}
+                    aria-label={`${t('session.owner')} @${botHandle}`}
                     data-testid="session-owner-pill"
                     onClick={() => {
                       if (ctx.bot) handleOpenBot(ctx.bot.id);
@@ -321,30 +332,30 @@ export function SessionHeader({
                     <BotAvatar
                       icon={ctx.bot.icon}
                       color={ctx.bot.color}
-                      avatar={ctx.bot.avatar}
+                      avatar={ctx.bot.avatar_ref}
                       size="xs"
                     />
                     <span className="hidden font-medium @[420px]:inline">
-                      @{ctx.bot.id}
+                      @{botHandle}
                     </span>
                   </button>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {t('session.owner')} @{ctx.bot.id}
+                  {t('session.owner')} @{botHandle}
                 </TooltipContent>
               </Tooltip>
             )}
           </nav>
         )}
 
-        {timerName && (
-          <Tag icon={<BellRing />} title="由日程产生">
-            {timerName}
+        {session.session_kind === 'workflow' && (
+          <Tag icon={<BellRing />} title="由工作流触发产生">
+            工作流任务
           </Tag>
         )}
-        {session.is_feishu_current && (
-          <Tag icon={<MessageCircle />} title="飞书上发来的消息会进这个会话">
-            飞书当前会话
+        {session.session_kind === 'delegation' && (
+          <Tag icon={<MessageCircle />} title="由父会话分派执行">
+            子分派会话
           </Tag>
         )}
 
@@ -356,7 +367,7 @@ export function SessionHeader({
                   <Breathing label="运行中" />
                   <span className="hidden @[500px]:inline">运行中</span>
                 </>
-              ) : session.last_run_status === 'failed' ? (
+              ) : activeRunStatus === 'failed' ? (
                 <>
                   <StatusDot status="failed" />
                   <span className="hidden @[500px]:inline">上次运行失败</span>
@@ -370,7 +381,7 @@ export function SessionHeader({
             </span>
           )}
 
-          {/* Side chats index strip in session details (only shown when side chats exist) */}
+          {/* Side chats index strip in session details */}
           <SideChatsPopover
             sideChats={sideChats}
             onOpenSideChat={handleOpenSideChat}
@@ -475,7 +486,7 @@ export function SessionHeader({
             </Tooltip>
           )}
 
-          {/* Hand off to agent (D3: opens linked new session, keeps original unchanged) */}
+          {/* Hand off to agent (opens linked new session via POST /v1/sessions/{sid}/fork) */}
           {bots.length > 0 && (
             <Tooltip>
               <TooltipTrigger asChild>

@@ -20,14 +20,14 @@ interface SavedCommentCardProps {
   deleting?: boolean;
 }
 
-/** 已保存的内联代码批注卡片。 */
+/** 已保存的内联代码批注卡片（纯字符串 `body`，无实体 LocalizedText）。 */
 export function SavedCommentCard({
   comment,
   onDelete,
   deleting = false,
 }: SavedCommentCardProps) {
-  const { t, pick } = useI18n();
-  const range = formatLineRange(comment.startLine, comment.endLine);
+  const { t } = useI18n();
+  const range = formatLineRange(comment.start_line, comment.end_line);
 
   return (
     <div
@@ -60,7 +60,7 @@ export function SavedCommentCard({
         </Tooltip>
       </div>
       <p className="leading-relaxed whitespace-pre-wrap text-foreground">
-        {pick(comment.text)}
+        {comment.body}
       </p>
     </div>
   );

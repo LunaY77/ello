@@ -1,3 +1,4 @@
+import type { SessionContextStats } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
 
 /** 默认上下文上限（精确整数 Token：1,000,000）。 */
@@ -6,30 +7,18 @@ export const DEFAULT_CONTEXT_MAX_TOKENS = 1_000_000;
 /** 默认自动压缩预留比例（3.3%）。 */
 const AUTOCOMPACT_BUFFER_RATIO = 0.033;
 
-/** 精确整型 7 行上下文构成输入。 */
-export interface ExactContextInput {
-  maxTokens?: number;
-  totalTokens?: number;
-  prevTotalTokens?: number;
-  systemPromptTokens?: number;
-  systemToolsTokens?: number;
-  skillsTokens?: number;
-  memoryFilesTokens?: number;
-  messagesTokens?: number;
-  autocompactBufferTokens?: number;
-  freeSpaceTokens?: number;
-}
-
-/** 兼容千分位入参的统一计算输入。 */
+/** 精确整型上下文计算输入（直接使用后端整型 Token，彻底废弃浮点 k-tokens）。 */
 export interface ContextCalculationInput {
-  /** 当前已用（单位：k tokens）。 */
-  ctxTokens: number;
-  /** 上一轮快照（单位：k tokens）。 */
-  ctxPrevTokens: number;
+  /** 当前精确整型已用 Token 数。 */
+  tokens: number;
+  /** 上一轮快照精确整型 Token 数。 */
+  prevTokens: number;
+  /** 上下文窗口上限（精确整型 Token）。 */
+  window?: number;
   /** 是否运行/流式中。 */
   running: boolean;
-  /** 可选精确整型构成明细。 */
-  exact?: ExactContextInput;
+  /** 服务端下发的 7 行精确或估算分解。 */
+  breakdown?: SessionContextStats['breakdown'];
   /** 历史非零快照（流式中防止归零）。 */
   lastNonZeroTokens?: number;
 }
@@ -50,8 +39,10 @@ export interface ExactContextStats {
   rows: readonly ExactContextRow[];
 }
 
-function clampNonNegInt(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) return 0;
+function clampNonNegInt(value: number | undefined | null): number {
+  if (value === undefined || value === null || !Number.isFinite(value)) {
+    return 0;
+  }
   return Math.max(0, Math.round(value));
 }
 
@@ -61,17 +52,11 @@ export function computeExactContextStats(
 ): ExactContextStats {
   const maxTokens = Math.max(
     1,
-    clampNonNegInt(input.exact?.maxTokens ?? DEFAULT_CONTEXT_MAX_TOKENS),
+    clampNonNegInt(input.window ?? DEFAULT_CONTEXT_MAX_TOKENS),
   );
 
-  const exactTotal =
-    input.exact?.totalTokens !== undefined
-      ? clampNonNegInt(input.exact.totalTokens)
-      : clampNonNegInt(input.ctxTokens * 1000);
-  const exactPrev =
-    input.exact?.prevTotalTokens !== undefined
-      ? clampNonNegInt(input.exact.prevTotalTokens)
-      : clampNonNegInt(input.ctxPrevTokens * 1000);
+  const exactTotal = clampNonNegInt(input.tokens);
+  const exactPrev = clampNonNegInt(input.prevTokens);
   const fallbackNonZero = clampNonNegInt(input.lastNonZeroTokens);
 
   let effectiveTotal: number;
@@ -83,43 +68,41 @@ export function computeExactContextStats(
     effectiveTotal = exactTotal;
   }
 
+  const bd = input.breakdown;
+
   const autocompactBufferTokens =
-    input.exact?.autocompactBufferTokens !== undefined
-      ? clampNonNegInt(input.exact.autocompactBufferTokens)
+    bd?.autocompact_buffer !== undefined
+      ? clampNonNegInt(bd.autocompact_buffer)
       : Math.round(maxTokens * AUTOCOMPACT_BUFFER_RATIO);
 
   const systemPromptTokens =
-    input.exact?.systemPromptTokens !== undefined
-      ? clampNonNegInt(input.exact.systemPromptTokens)
+    bd?.system_prompt !== undefined
+      ? clampNonNegInt(bd.system_prompt)
       : Math.min(effectiveTotal, 12_000);
   const afterPrompt = Math.max(0, effectiveTotal - systemPromptTokens);
 
   const systemToolsTokens =
-    input.exact?.systemToolsTokens !== undefined
-      ? clampNonNegInt(input.exact.systemToolsTokens)
+    bd?.system_tools !== undefined
+      ? clampNonNegInt(bd.system_tools)
       : Math.min(afterPrompt, 31_000);
   const afterTools = Math.max(0, afterPrompt - systemToolsTokens);
 
   const skillsTokens =
-    input.exact?.skillsTokens !== undefined
-      ? clampNonNegInt(input.exact.skillsTokens)
+    bd?.skills !== undefined
+      ? clampNonNegInt(bd.skills)
       : Math.min(afterTools, 5_000);
   const afterSkills = Math.max(0, afterTools - skillsTokens);
 
   const memoryFilesTokens =
-    input.exact?.memoryFilesTokens !== undefined
-      ? clampNonNegInt(input.exact.memoryFilesTokens)
-      : 0;
+    bd?.memory_files !== undefined ? clampNonNegInt(bd.memory_files) : 0;
   const afterMemory = Math.max(0, afterSkills - memoryFilesTokens);
 
   const messagesTokens =
-    input.exact?.messagesTokens !== undefined
-      ? clampNonNegInt(input.exact.messagesTokens)
-      : afterMemory;
+    bd?.messages !== undefined ? clampNonNegInt(bd.messages) : afterMemory;
 
   const freeSpaceTokens =
-    input.exact?.freeSpaceTokens !== undefined
-      ? clampNonNegInt(input.exact.freeSpaceTokens)
+    bd?.free_space !== undefined
+      ? clampNonNegInt(bd.free_space)
       : Math.max(0, maxTokens - effectiveTotal - autocompactBufferTokens);
 
   const toPct = (tokens: number) => (tokens / maxTokens) * 100;
@@ -165,11 +148,12 @@ export function formatExactTokens(tokens: number): string {
   return clampNonNegInt(tokens).toLocaleString('en-US');
 }
 
-/** 格式化紧凑 Token 摘要（例如 `52.8k`、`1.0M`）。 */
+/** 格式化紧凑 Token 摘要（例如 `69.2k`、`1.0M`）。 */
 export function formatCompactTokens(tokens: number): string {
   const safe = clampNonNegInt(tokens);
   if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(1)}M`;
-  return `${(safe / 1000).toFixed(1)}k`;
+  if (safe >= 1_000) return `${(safe / 1000).toFixed(1)}k`;
+  return String(safe);
 }
 
 /** 格式化紧凑上限标签（例如 `1M`、`200k`）。 */

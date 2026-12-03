@@ -147,9 +147,13 @@ async def _project_skills(environment: Environment) -> tuple[list[Skill], list[S
     return await scan_skills(environment.files, SkillLevel.PROJECT, await _project_dir(environment))
 
 
+def _normalize_project_skills_dir(cwd: Path, root: Path) -> Path:
+    return Path(os.path.normpath(cwd / root / ".ello" / "skills"))
+
+
 async def _project_dir(environment: Environment) -> Path:
     root = await git_root(environment) or environment.cwd
-    return Path(os.path.normpath(environment.cwd / root / ".ello" / "skills"))
+    return _normalize_project_skills_dir(environment.cwd, root)
 
 
 def _origin(result: LoadedSkill | SkillProblem) -> Path:
@@ -195,7 +199,7 @@ def _parse(text: str, path: Path, level: SkillLevel) -> LoadedSkill | SkillProbl
     try:
         fields, body = split_frontmatter(text)
         description, invocable = _validate(fields, body, path.parent.name)
-    except ValueError as exc:
+    except (ValueError, TypeError) as exc:
         logger.debug("Invalid skill {}: {}", path, exc)
         return SkillProblem(path=path, message=str(exc))
     skill = Skill(name=path.parent.name, description=description, path=path, level=level, model_invocable=invocable)
@@ -216,7 +220,7 @@ def _validate(fields: dict[str, object], body: str, directory: str) -> tuple[str
     if len(description) > MAX_DESCRIPTION_CHARS:
         raise ValueError(f"description exceeds {MAX_DESCRIPTION_CHARS} characters")
     if not isinstance(disabled, bool):
-        raise ValueError("disable-model-invocation must be true or false")
+        raise TypeError("disable-model-invocation must be true or false")
     if not body:
         raise ValueError("body is empty")
     return description, not disabled
@@ -227,7 +231,7 @@ def _required_text(fields: dict[str, object], field: str) -> str:
     if value is None:
         raise ValueError(f"missing required field {field!r}")
     if not isinstance(value, str):
-        raise ValueError(f"field {field!r} must be a string")
+        raise TypeError(f"field {field!r} must be a string")
     return value
 
 
