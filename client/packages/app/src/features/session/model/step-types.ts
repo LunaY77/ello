@@ -24,6 +24,7 @@ export type Step =
       hasFileChangesAfter?: boolean;
       at: Timestamp;
       eventId: number | null;
+      inputId?: string | null;
       input: EventInput;
       images: InputImage[];
     }

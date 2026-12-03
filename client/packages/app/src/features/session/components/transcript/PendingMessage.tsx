@@ -18,8 +18,12 @@ import { getShellState, type Outgoing } from '@/store/shell';
  */
 export const PendingMessage = memo(function PendingMessage({
   item,
+  browserCommentsOpen,
+  onBrowserCommentsOpenChange,
 }: {
   item: Outgoing;
+  browserCommentsOpen?: boolean;
+  onBrowserCommentsOpenChange?: (open: boolean) => void;
 }) {
   const shell = useShell();
   const images: BubbleImage[] = item.attachments
@@ -34,6 +38,8 @@ export const PendingMessage = memo(function PendingMessage({
       images={images}
       files={files}
       pending={item.status === 'sending' || item.status === 'queued'}
+      browserCommentsOpen={browserCommentsOpen}
+      onBrowserCommentsOpenChange={onBrowserCommentsOpenChange}
       footer={
         <Status
           item={item}

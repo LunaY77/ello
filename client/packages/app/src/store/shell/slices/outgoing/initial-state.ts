@@ -17,8 +17,11 @@ export interface Outgoing {
 
 export interface ShellOutgoingState {
   outgoing: Record<string, Outgoing>;
+  /** 最近已受理发送的 `inputId -> clientId` 有界映射，用于跨乐观消息与持久化消息交接保留局部 Popover 状态。 */
+  deliveredClientByInputId: Record<string, string>;
 }
 
 export const initialOutgoingState: ShellOutgoingState = {
   outgoing: {},
+  deliveredClientByInputId: {},
 };

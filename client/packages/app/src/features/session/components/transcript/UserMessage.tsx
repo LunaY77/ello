@@ -66,6 +66,9 @@ interface Props {
   /** 气泡下方的一行状态（待发、失败）。 */
   footer?: ReactNode;
   pending?: boolean;
+  /** 可选受控网页批注 Popover 开关态（用于跨乐观发送与持久化交接保持展开）。 */
+  browserCommentsOpen?: boolean;
+  onBrowserCommentsOpenChange?: (open: boolean) => void;
 }
 
 /** 你的话：右对齐浅底气泡、保留换行、行内渲染 @bot/@file//cmd/$skill/#chat 原子芯片、无损还原 Antigravity 网页批注只读分组详情与全窗 Lightbox。 */
@@ -82,6 +85,8 @@ export const UserMessage = memo(function UserMessage({
   onRewind,
   footer,
   pending,
+  browserCommentsOpen,
+  onBrowserCommentsOpenChange,
 }: Props) {
   const { locale, t } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -170,6 +175,7 @@ export const UserMessage = memo(function UserMessage({
   return (
     <div
       data-testid="user-message"
+      data-pending={pending ? 'true' : 'false'}
       className="group/user flex flex-col items-end gap-1.5"
       tabIndex={-1}
     >
@@ -240,6 +246,8 @@ export const UserMessage = memo(function UserMessage({
                 <BrowserCommentsPopover
                   items={commentCardItems}
                   readOnly
+                  open={browserCommentsOpen}
+                  onOpenChange={onBrowserCommentsOpenChange}
                   align="end"
                   onJumpToSite={handleJumpToSite}
                   renderPreviewImage={(cardItem, openLightbox) => {

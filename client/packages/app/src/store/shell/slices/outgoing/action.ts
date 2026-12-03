@@ -24,6 +24,25 @@ export interface ShellOutgoingAction {
   confirmDelivered: (records: readonly RecordLine[]) => void;
 }
 
+const MAX_DELIVERED_CLIENT_ENTRIES = 32;
+
+function rememberDeliveredClient(
+  existing: Record<string, string>,
+  inputId: string,
+  clientId: string,
+): Record<string, string> {
+  if (!inputId) return existing;
+  const next: Record<string, string> = { ...existing, [inputId]: clientId };
+  const keys = Object.keys(next);
+  if (keys.length <= MAX_DELIVERED_CLIENT_ENTRIES) return next;
+  const trimmed: Record<string, string> = {};
+  for (const key of keys.slice(-MAX_DELIVERED_CLIENT_ENTRIES)) {
+    const value = next[key];
+    if (value !== undefined) trimmed[key] = value;
+  }
+  return trimmed;
+}
+
 export function filterDeliveredOutgoing(
   outgoing: Record<string, Outgoing>,
   records: readonly RecordLine[],
@@ -93,6 +112,11 @@ export const createOutgoingSlice: SliceCreator<
           outgoing: records
             ? filterDeliveredOutgoing(outgoing, records)
             : outgoing,
+          deliveredClientByInputId: rememberDeliveredClient(
+            state.deliveredClientByInputId,
+            inputId,
+            clientId,
+          ),
         };
       });
     },

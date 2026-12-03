@@ -31,6 +31,9 @@ export interface BrowserCommentsPopoverProps {
   trigger: ReactNode;
   readOnly?: boolean;
   defaultOpen?: boolean;
+  /** 可选受控开关态（用于跨 PendingMessage -> 持久化 StepView 交接时保持 Popover 不意外关闭）。 */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   align?: 'start' | 'center' | 'end';
   onJumpToSite: (url: string) => void;
   onEdit?: (item: BrowserCommentCardItem) => void;
@@ -76,6 +79,8 @@ export function BrowserCommentsPopover({
   trigger,
   readOnly = false,
   defaultOpen = false,
+  open: controlledOpen,
+  onOpenChange,
   align = 'start',
   onJumpToSite,
   onEdit,
@@ -84,7 +89,15 @@ export function BrowserCommentsPopover({
   renderPreviewImage,
 }: BrowserCommentsPopoverProps) {
   const { t } = useI18n();
-  const [open, setOpen] = useState(defaultOpen);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
+  const handleOpenChange = (next: boolean) => {
+    if (!isControlled) {
+      setUncontrolledOpen(next);
+    }
+    onOpenChange?.(next);
+  };
   const [lightbox, setLightbox] = useState<{
     src: string;
     title: string;
@@ -100,7 +113,7 @@ export function BrowserCommentsPopover({
 
   return (
     <>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>{trigger}</PopoverTrigger>
         <PopoverContent
           side="top"
@@ -130,7 +143,7 @@ export function BrowserCommentsPopover({
                         type="button"
                         data-testid="browser-comment-site-jump"
                         onClick={() => {
-                          setOpen(false);
+                          handleOpenChange(false);
                           onJumpToSite(group.url);
                         }}
                         className="flex min-w-0 flex-1 items-center gap-2 rounded-md py-0.5 text-left text-sm font-semibold text-foreground transition-colors duration-[120ms] hover:text-primary focus-visible:outline-2 focus-visible:outline-ring"
@@ -183,7 +196,7 @@ export function BrowserCommentsPopover({
                                       aria-label={t('browser.commentEdit')}
                                       data-testid="browser-comment-edit-btn"
                                       onClick={() => {
-                                        setOpen(false);
+                                        handleOpenChange(false);
                                         onEdit(item);
                                       }}
                                       className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-background/70 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
@@ -268,7 +281,7 @@ export function BrowserCommentsPopover({
                 type="button"
                 data-testid="composer-browser-comments-clear"
                 onClick={() => {
-                  setOpen(false);
+                  handleOpenChange(false);
                   onClearAll();
                 }}
                 className="rounded-sm px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"

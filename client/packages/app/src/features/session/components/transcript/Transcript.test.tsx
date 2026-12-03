@@ -1,6 +1,7 @@
-import { screen, within } from '@testing-library/react';
+import { act, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
@@ -11,8 +12,9 @@ import { Transcript } from './Transcript';
 import type { ProcessNoiseLevel } from './transcript-state';
 
 import type { RecordLine } from '@/lib/api';
+import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { getPrefsState } from '@/store/prefs';
-import type { Outgoing } from '@/store/shell';
+import { getShellState, type Outgoing } from '@/store/shell';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -394,5 +396,128 @@ describe('Transcript', () => {
     } finally {
       getPrefsState().setLocale('zh-CN');
     }
+  });
+
+  it('keeps browser comments Popover open and deduplicates bubbles when PendingMessage hands off to persisted owner record', async () => {
+    const user = userEvent.setup();
+    const composed = composeSubmissionWithBrowserComments(
+      '请按这两条网页批注优化界面',
+      [],
+      [
+        {
+          id: 'bcmt_1',
+          url: 'http://localhost:5173',
+          pageTitle: 'Local Dev',
+          tagName: 'button',
+          cssSelector: 'button#cta',
+          textSnippet: 'Start',
+          comment: '对齐按钮',
+          createdAt: '2026-12-03T10:00:00.000Z',
+        },
+        {
+          id: 'bcmt_2',
+          url: 'https://www.baidu.com/',
+          pageTitle: '百度一下，你就知道',
+          tagName: 'input',
+          cssSelector: '#su',
+          textSnippet: '百度一下',
+          comment: '圆角改成 8px',
+          createdAt: '2026-12-03T10:01:00.000Z',
+        },
+      ],
+    );
+
+    const pendingItem: Outgoing = {
+      clientId: 'cid-browser-comments-1',
+      sessionId: 's-demo',
+      text: composed.text,
+      attachments: [],
+      status: 'sending',
+      inputId: null,
+      error: null,
+      createdAt: 1,
+    };
+
+    const initialRecords = new RecordBuilder('s-demo').runStarted().build();
+    let updateState!: (next: {
+      records: readonly RecordLine[];
+      outgoing: Outgoing[];
+    }) => void;
+
+    function HandoffHarness() {
+      const [state, setState] = useState<{
+        records: readonly RecordLine[];
+        outgoing: Outgoing[];
+      }>({
+        records: initialRecords,
+        outgoing: [pendingItem],
+      });
+      updateState = setState;
+      return (
+        <Transcript
+          sessionId="s-demo"
+          transcript={loaded(state.records)}
+          outgoing={state.outgoing}
+          runningRunId={null}
+          noiseLevel="show_all"
+        />
+      );
+    }
+
+    renderWithProviders(<HandoffHarness />);
+
+    const pendingBubble = screen.getByTestId('user-message');
+    expect(pendingBubble).toHaveAttribute('data-pending', 'true');
+    await user.click(
+      within(pendingBubble).getByTestId(
+        'user-message-browser-comments-trigger',
+      ),
+    );
+
+    const popoverBeforeHandoff = await screen.findByTestId(
+      'browser-comments-popover',
+    );
+    expect(
+      within(popoverBeforeHandoff).getAllByTestId('browser-comment-site-group'),
+    ).toHaveLength(2);
+
+    // 服务端 202 受理并拉回持久化记录（RecordBuilder.owner(text, 7) -> input_id = 'event:7'）
+    const persistedRecords = new RecordBuilder('s-demo')
+      .runStarted()
+      .owner(composed.text, 7)
+      .build();
+
+    // 即使在 useEffect(confirmDelivered) 清理 outgoing 之前的同一帧，也不应出现重复气泡，且 Popover 保持展开
+    const queuedItem: Outgoing = {
+      ...pendingItem,
+      status: 'queued',
+      inputId: 'event:7',
+    };
+    act(() => {
+      getShellState().putOutgoing(pendingItem);
+      getShellState().outgoingAccepted(
+        pendingItem.clientId,
+        'event:7',
+        's-demo',
+      );
+      updateState({ records: persistedRecords, outgoing: [queuedItem] });
+    });
+    expect(screen.getAllByTestId('user-message')).toHaveLength(1);
+    expect(screen.getByTestId('user-message')).toHaveAttribute(
+      'data-pending',
+      'false',
+    );
+
+    // 交接完成后 outgoing 为空，Popover 仍保持展开且包含 2 个站点分组
+    act(() => {
+      updateState({ records: persistedRecords, outgoing: [] });
+    });
+    const popoverAfterHandoff = screen.getByTestId('browser-comments-popover');
+    expect(
+      within(popoverAfterHandoff).getAllByTestId('browser-comment-site-group'),
+    ).toHaveLength(2);
+    expect(
+      within(popoverAfterHandoff).queryAllByTestId('browser-comment-edit-btn'),
+    ).toHaveLength(0);
   });
 });

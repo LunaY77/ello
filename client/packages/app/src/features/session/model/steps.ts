@@ -185,6 +185,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             hasFileChangesAfter: line.has_file_changes_after,
             at: meta.at,
             eventId: Number.isFinite(eventId) ? eventId : null,
+            inputId: inputId || null,
             input,
             images,
           });
