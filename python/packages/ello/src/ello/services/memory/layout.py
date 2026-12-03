@@ -1,7 +1,7 @@
 # pyright: strict
 """`$ELLO_HOME` 标准化目录层级、原子文件写与强 ETag 计算原语。
 
-严格执行 RFC §3.3 与 §5.5 #3 目录层次：
+目录层级约束：
 - `$ELLO_HOME/bots/<bot_id>/{SOUL.md,MEMORY.md,memory/,memory/inferred/,snapshots/,workspace/}`
 - `$ELLO_HOME/projects/<project_id>/memory/`
 """
@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ello.db.uow import utc
+from ello.core.database import utc
 
 from .errors import InvalidPathSegmentError, SymlinkNotAllowedError
 
@@ -106,6 +106,20 @@ def read_regular_file_bytes(base: Path, path: Path) -> tuple[bytes, str] | None:
         return data, updated_at
 
 
+def _write_all_and_fsync(fd: int, content: bytes, tmp: Path) -> None:
+    """将完整字节流写入文件描述符并刷盘，退出时确保关闭句柄。"""
+    try:
+        view = memoryview(content)
+        while view:
+            written = os.write(fd, view)
+            if written == 0:
+                raise OSError(f"Incomplete write to {tmp}")
+            view = view[written:]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def replace_file_atomic(base: Path, target: Path, content: bytes) -> str:
     """在同一目录写入临时文件、`fsync` 后经 `os.replace` 原子替换目标文件，返回更新时间戳。"""
     assert_no_symlink_components(base, target)
@@ -115,16 +129,7 @@ def replace_file_atomic(base: Path, target: Path, content: bytes) -> str:
     tmp = target.parent / f".tmp-{uuid.uuid4().hex}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        try:
-            view = memoryview(content)
-            while view:
-                written = os.write(fd, view)
-                if written == 0:
-                    raise OSError(f"Incomplete write to {tmp}")
-                view = view[written:]
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+        _write_all_and_fsync(fd, content, tmp)
         os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)

@@ -1,14 +1,13 @@
 # pyright: strict
-"""Ello v2 记忆与独立 `SOUL.md` 服务包：目录布局、强 ETag、热重载与可撤回 `memTidy`。"""
+"""记忆与独立 `SOUL.md` 服务包：目录布局、强 ETag、热重载、内聚仓储与可撤回 `memTidy`。"""
 
-from .coordinator import DEFAULT_MAX_SNAPSHOTS, MemoryCoordinator, TidyPlanner
 from .errors import (
     ETagConflictError,
     EtagConflictError,
     InvalidMemoryCursorError,
     InvalidMemoryTopicError,
     InvalidPathSegmentError,
-    MemoryV2Error,
+    MemoryError,
     SnapshotNotFoundError,
     SymlinkNotAllowedError,
     TidyRunStateError,
@@ -48,6 +47,8 @@ from .models import (
     UndoScope,
     UndoTidyResult,
 )
+from .repository import MemoryTidyRunRepository
+from .service import DEFAULT_MAX_SNAPSHOTS, MemoryCoordinator, TidyPlanner
 from .soul import SoulStore, SoulUpdatedHook
 
 __all__ = [
@@ -67,14 +68,15 @@ __all__ = [
     "InvalidMemoryTopicError",
     "InvalidPathSegmentError",
     "MemoryCoordinator",
+    "MemoryError",
     "MemoryHotReloader",
     "MemoryLayout",
     "MemoryProblemItem",
     "MemoryTidyRunPage",
+    "MemoryTidyRunRepository",
     "MemoryTidyRunView",
     "MemoryTopicDetail",
     "MemoryTopicItem",
-    "MemoryV2Error",
     "ProjectMemoryListView",
     "SkippedModifiedTopic",
     "SnapshotNotFoundError",

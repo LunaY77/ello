@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from ello.db.v2_schema import ContextBreakdown, RunTriggerKind
+from ello.models.enums import ContextBreakdown, RunTriggerKind
 from ello.realtime.session_bus import HarnessId, SessionEventType
 from ello.tracing.context import W3CTraceContext
 
@@ -32,6 +32,7 @@ PRIORITY_MEMORY_TIDY = 10
 BACKGROUND_TRIGGER_KINDS: frozenset[RunTriggerKind] = frozenset({"workflow", "memory_tidy"})
 
 type DeliveryMode = Literal["auto", "steer", "queue", "interrupt"]
+type SubmissionDisposition = Literal["started", "steered", "queued", "interrupting"]
 type RunTerminalStatus = Literal["completed", "failed", "cancelled"]
 type WaitSlotStatus = Literal["waiting_for_user", "waiting_for_peer"]
 
@@ -153,6 +154,30 @@ class HarnessExecutionRequest:
     dispatch_id: str | None = None
     worktree_id: str | None = None
     run_span: HarnessRunSpan | None = None
+
+
+class RunSubmissionResult(BaseModel):
+    """消息入站后的调度结果。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    disposition: SubmissionDisposition
+    session_id: str
+    run_id: str | None = None
+    node_id: str | None = None
+    queue_item_id: str | None = None
+    delivery_mode: DeliveryMode
+
+
+class StartupRecoveryReport(BaseModel):
+    """服务重启恢复审计报告（对应 D12）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    interrupted_run_ids: tuple[str, ...]
+    interrupted_session_ids: tuple[str, ...]
+    auto_resumed_session_ids: tuple[str, ...]
+    continue_threads_after_restart: bool
 
 
 class RunExecutionContext:
@@ -370,7 +395,10 @@ __all__ = [
     "RunExecutionContext",
     "RunInputItem",
     "RunLifecycleState",
+    "RunSubmissionResult",
     "RunTerminalStatus",
+    "StartupRecoveryReport",
+    "SubmissionDisposition",
     "WaitSlotStatus",
     "default_priority_for_trigger",
 ]

@@ -1,9 +1,13 @@
 # pyright: strict
-"""Ello v2 统一 Session 控制面服务包（SessionManager、D8 segments、D4 Rewind/Restore、D3 btw 与 Handover）。"""
+"""统一 Session 控制面服务包（SessionManager、领域仓储、D8 segments、D4 Rewind/Restore、D3 btw 与 Handover）。"""
 
 from .handoff import compile_handoff_pack, compile_side_chat_merge
-from .idempotency import IdempotencyGuard, compute_request_hash
-from .manager import SessionManager
+from .idempotency import (
+    DEFAULT_IDEMPOTENCY_TTL_SEC,
+    IdempotencyGuard,
+    IdempotencyKeyRepository,
+    compute_request_hash,
+)
 from .models import (
     ActiveRunSummary,
     BotMentionSegment,
@@ -62,9 +66,21 @@ from .presenter import (
     encode_session_cursor,
     hydrate_sessions,
 )
+from .repository import (
+    UNSET,
+    SessionHarnessThreadRepository,
+    SessionNodeRepository,
+    SessionRepository,
+    SessionRewindRepository,
+    Unset,
+    UnsetType,
+)
 from .segments import CompiledMessagePayload, compile_message_payload
+from .service import SessionManager
 
 __all__ = [
+    "DEFAULT_IDEMPOTENCY_TTL_SEC",
+    "UNSET",
     "ActiveRunSummary",
     "BotMentionSegment",
     "ChatMentionSegment",
@@ -81,6 +97,7 @@ __all__ = [
     "HandoverRequest",
     "HandoverResponse",
     "IdempotencyGuard",
+    "IdempotencyKeyRepository",
     "MergeSideChatRequest",
     "MergeSideChatResponse",
     "MessageIngressRequest",
@@ -104,18 +121,24 @@ __all__ = [
     "SessionContextStats",
     "SessionCreateRequest",
     "SessionEffectiveConfig",
+    "SessionHarnessThreadRepository",
     "SessionListResponse",
     "SessionManager",
+    "SessionNodeRepository",
     "SessionOverrides",
     "SessionPatchRequest",
     "SessionRecordsResponse",
+    "SessionRepository",
     "SessionResponse",
+    "SessionRewindRepository",
     "SideChatMergeMode",
     "SideChatSummary",
     "SkillSegment",
     "SkillSourceKind",
     "StopSessionResponse",
     "TextSegment",
+    "Unset",
+    "UnsetType",
     "build_cli_resume_command",
     "compile_handoff_pack",
     "compile_message_payload",
