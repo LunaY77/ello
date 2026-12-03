@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-import ello.services.permissions_v2 as perm_pkg
-from ello.services.permissions_v2 import (
+import ello.services.permissions as perm_pkg
+from ello.services.permissions import (
     PermissionPolicy,
     RiskLevel,
     ShellCommandAnalyzer,

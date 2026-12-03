@@ -11,16 +11,16 @@ from pathlib import Path
 import pytest
 from sqlalchemy import update
 
+from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError
-from ello.db.v2_database import V2Database
-from ello.db.v2_models import InboxItemRow
+from ello.models import InboxItemRow
 from ello.realtime.global_bus import GlobalDeltaEvent
 from ello.realtime.hub import RealtimeHub
 from ello.realtime.session_bus import SessionEventType, SessionStreamEvent
 from ello.repositories.v2.bots import BotRepository
 from ello.repositories.v2.runs import RunV2Repository
 from ello.repositories.v2.sessions import SessionV2Repository
-from ello.services.inbox_v2 import (
+from ello.services.inbox import (
     BrowserHandoffInboxPayload,
     BrowserHandoffResolution,
     BrowserWriteInboxPayload,
@@ -83,7 +83,7 @@ class _FakeDurableResumePort:
         self.events.append(event)
 
 
-async def _seed_bot_session_run(db: V2Database) -> tuple[str, str, str]:
+async def _seed_bot_session_run(db: Database) -> tuple[str, str, str]:
     bot = await BotRepository(db).create(handle="dev-lead", display_name="Dev Lead")
     session = await SessionV2Repository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
     run = await RunV2Repository(db).create(
@@ -98,7 +98,7 @@ async def _seed_bot_session_run(db: V2Database) -> tuple[str, str, str]:
 
 async def test_all_seven_inbox_kinds_and_tos_violation_alert(tmp_path: Path) -> None:
     clock = _Clock()
-    db = V2Database(tmp_path, clock)
+    db = Database(tmp_path, clock)
     hub = RealtimeHub()
     try:
         await db.init()
@@ -265,7 +265,7 @@ async def test_all_seven_inbox_kinds_and_tos_violation_alert(tmp_path: Path) -> 
 
 async def test_browser_handoff_and_write_enforce_browser_tab_id_reject_browser_page_id(tmp_path: Path) -> None:
     """A2 裁决：强制使用 `browser_tab_id`，拒绝已废弃的 `browser_page_id`。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     try:
         await db.init()
         bot_id, session_id, _ = await _seed_bot_session_run(db)
@@ -306,7 +306,7 @@ async def test_canonical_args_hash_and_tamper_rejection(tmp_path: Path) -> None:
     h2 = compute_args_hash("cmd", {"command_or_args": {"a": 1, "b": 2}, "tool": "bash"})
     assert h1 == h2
 
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     try:
         await db.init()
         bot_id, session_id, _ = await _seed_bot_session_run(db)
@@ -355,7 +355,7 @@ async def test_canonical_args_hash_and_tamper_rejection(tmp_path: Path) -> None:
 
 async def test_hot_path_inline_suspend_releases_slot_broadcasts_and_resumes_same_coroutine(tmp_path: Path) -> None:
     """热路径 D7：挂起释放并发槽供其他会话使用、广播 Global+Session SSE，并在同一协程内恢复。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     hub = RealtimeHub()
     slot_port = _FakeSlotReleasePort()
     durable_port = _FakeDurableResumePort()
@@ -453,7 +453,7 @@ async def test_hot_path_inline_suspend_releases_slot_broadcasts_and_resumes_same
 
 async def test_cold_path_post_restart_durable_resume_preserves_read_version(tmp_path: Path) -> None:
     """冷路径 D7：守护进程重启后全新 InboxService 实例校验哈希并派发高优 approval_resume（保留 read_version）。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     hub = RealtimeHub()
     try:
         await db.init()
@@ -511,7 +511,7 @@ async def test_cold_path_post_restart_durable_resume_preserves_read_version(tmp_
 
 async def test_concurrent_double_resolve_is_atomic_and_single_winner(tmp_path: Path) -> None:
     """并发重复决议同一条目仅允许 1 个成功，其余返回 409 InboxAlreadyResolvedError 且仅派发一次。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     durable_port = _FakeDurableResumePort()
     try:
         await db.init()
@@ -555,7 +555,7 @@ async def test_concurrent_double_resolve_is_atomic_and_single_winner(tmp_path: P
 
 async def test_inline_suspend_timeout_and_cancel_cleanup(tmp_path: Path) -> None:
     """验证内联挂起超时自动标记 expired 并归还并发槽，取消时零残留 Future。"""
-    db = V2Database(tmp_path, _Clock())
+    db = Database(tmp_path, _Clock())
     slot_port = _FakeSlotReleasePort()
     try:
         await db.init()
@@ -600,7 +600,7 @@ async def test_inline_suspend_timeout_and_cancel_cleanup(tmp_path: Path) -> None
 
         # 超过 expires_at 的条目在尝试决议时返回 409 并落库为 expired
         clock = _Clock()
-        db2 = V2Database(tmp_path / "exp_db", clock)
+        db2 = Database(tmp_path / "exp_db", clock)
         try:
             await db2.init()
             bot2, sess2, _ = await _seed_bot_session_run(db2)

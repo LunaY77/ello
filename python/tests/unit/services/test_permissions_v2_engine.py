@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 
 from ello.core.errors import DomainErrorCode, HardBlockedL3Error
-from ello.services.permissions_v2 import (
+from ello.services.permissions import (
     PermissionAction,
     PermissionEngine,
     PermissionPolicy,

@@ -14,7 +14,8 @@ from typing import Any
 import psutil
 import pytest
 
-from ello.harness.v2 import (
+from ello.realtime import RealtimeHub, SessionEventType
+from ello.services.harness import (
     BoundedStderrBuffer,
     CredentialFilter,
     ExecutionBoundary,
@@ -28,10 +29,9 @@ from ello.harness.v2 import (
     SubprocessStreamState,
     assert_no_prompt_cli_args,
 )
-from ello.realtime import RealtimeHub, SessionEventType
 from ello_agent import AgentSpec
 
-HARNESS_V2_ROOT = Path(__file__).resolve().parents[3] / "packages/ello/src/ello/harness/v2"
+HARNESS_ROOT = Path(__file__).resolve().parents[3] / "packages/ello/src/ello/services/harness"
 
 
 def _write_script(path: Path, body: str) -> Path:
@@ -126,7 +126,7 @@ def test_static_architecture_and_compliance_redlines() -> None:
         "pkill",
         "killall",
     )
-    for py_file in sorted(HARNESS_V2_ROOT.glob("*.py")):
+    for py_file in sorted(HARNESS_ROOT.glob("*.py")):
         source = py_file.read_text(encoding="utf-8")
         assert "pyright: ignore" not in source, f"pyright: ignore forbidden in {py_file.name}"
         tree = ast.parse(source)
@@ -417,7 +417,7 @@ def test_credential_filter_blocks_master_token_even_in_overrides_and_allows_run_
 async def test_subprocess_and_native_inject_run_scoped_env_and_redact_run_token(tmp_path: Path) -> None:
     from collections.abc import AsyncGenerator
 
-    from ello.harness.v2 import CodexHarness, HarnessProcessError, JsonlSessionStoreV4, NativeHarness
+    from ello.services.harness import CodexHarness, HarnessProcessError, JsonlSessionStoreV4, NativeHarness
     from ello_agent.errors import ElloError
     from ello_agent.messages import JsonObject
     from ello_agent.models import ResolvedModel, StaticResolver

@@ -1,9 +1,7 @@
 # pyright: strict
-"""Swarm 协同与 Bot Mailbox 领域异常定义（对齐 v2 统一错误信封与 409 STALE_DISPATCH 契约）。"""
+"""Swarm 协同与 Bot Mailbox 领域异常定义（对齐统一错误信封与 409 STALE_DISPATCH 契约）。"""
 
 from __future__ import annotations
-
-from typing import Any
 
 from pydantic import JsonValue
 
@@ -22,20 +20,13 @@ class SwarmError(DomainError):
         retryable: bool = False,
         details: dict[str, JsonValue] | None = None,
     ) -> None:
-        super().__init__(message, details=details, retryable=retryable)
-        self.error_code = error_code
-        self.http_status = http_status
-
-    def to_envelope(self) -> dict[str, Any]:
-        """按 v2 统一错误信封格式输出错误详情。"""
-        return {
-            "error": {
-                "code": self.error_code,
-                "message": self.message,
-                "retryable": self.retryable,
-                "details": dict(self.details),
-            }
-        }
+        super().__init__(
+            message,
+            code=error_code,
+            http_status=http_status,
+            details=details,
+            retryable=retryable,
+        )
 
 
 class StaleDispatchError(SwarmError):

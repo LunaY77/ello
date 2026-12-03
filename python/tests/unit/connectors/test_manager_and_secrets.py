@@ -11,7 +11,12 @@ from pathlib import Path
 import pytest
 from sqlalchemy import text
 
-from ello.connectors.v2 import (
+from ello.core.database import Database
+from ello.core.errors import RevisionConflictError
+from ello.core.lifespan import LifespanCoordinator
+from ello.realtime.hub import RealtimeHub
+from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
+from ello.services.connectors import (
     AdapterHealth,
     AdapterProbeResult,
     AdapterRegistry,
@@ -30,11 +35,6 @@ from ello.connectors.v2 import (
     WhitelistMemberInput,
     utc_now_iso,
 )
-from ello.core.errors import RevisionConflictError
-from ello.core.lifespan import LifespanCoordinator
-from ello.db.v2_database import V2Database
-from ello.realtime.hub import RealtimeHub
-from ello.realtime.redaction import InMemorySecretRegistry, SecretRedactor
 
 
 class _FakeClock:
@@ -124,7 +124,7 @@ class _MockFactory:
 
 async def test_hot_lifecycle_sse_and_lifespan_shutdown(tmp_path: Path) -> None:
     """验证热新增、热启停/重连、配置更新热重载、Global SSE 状态广播与 Lifespan 零泄漏关闭。"""
-    db = V2Database(tmp_path, _FakeClock())
+    db = Database(tmp_path, _FakeClock())
     hub = RealtimeHub()
     lifespan = LifespanCoordinator(shutdown_grace_sec=5.0)
     registry = AdapterRegistry()
@@ -227,7 +227,7 @@ async def test_hot_lifecycle_sse_and_lifespan_shutdown(tmp_path: Path) -> None:
 
 async def test_secret_ref_never_stored_plaintext_in_sqlite_and_never_echoed(tmp_path: Path) -> None:
     """验证 SQLite 仅保存 `secret_ref` 引用句柄，`app_secret`/`encrypt_key` 明文永不落库或回显。"""
-    db = V2Database(tmp_path, _FakeClock())
+    db = Database(tmp_path, _FakeClock())
     registry = AdapterRegistry()
     registry.register(_MockFactory())
     vault = InMemoryVaultBackend()
@@ -307,7 +307,7 @@ async def test_secret_ref_never_stored_plaintext_in_sqlite_and_never_echoed(tmp_
 
 async def test_connect_failure_records_error_state_and_unknown_kind_rejected(tmp_path: Path) -> None:
     """验证连接失败写入 `error` 状态与 `last_error`，未注册适配器类型与版本冲突正确报错。"""
-    db = V2Database(tmp_path, _FakeClock())
+    db = Database(tmp_path, _FakeClock())
     registry = AdapterRegistry()
     registry.register(_MockFactory(fail_connect=True))
 
