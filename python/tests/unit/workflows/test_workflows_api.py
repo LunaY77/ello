@@ -13,7 +13,8 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, FastAPI
 
-from ello.api.v1.workflows import create_workflows_router
+from ello.api.deps import require_auth
+from ello.api.errors import register_exception_handlers
 from ello.api.v1.workflows import router as default_workflows_router
 from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator
@@ -59,6 +60,7 @@ def _build_authenticated_app(
     token: bytes = b"wf-secret-token",
 ) -> FastAPI:
     app = FastAPI()
+    register_exception_handlers(app)
     v1 = APIRouter(prefix="/v1")
     v1.include_router(default_workflows_router)
     app.include_router(v1)
@@ -162,7 +164,10 @@ async def test_workflows_api_cli_compliance_rejects_sub_15m_and_parallel_but_all
 
         engine = WorkflowEngine(db=db, executor=executor)
         app = FastAPI()
-        app.include_router(create_workflows_router(engine, prefix="/v1/workflows"))
+        register_exception_handlers(app)
+        app.dependency_overrides[require_auth] = lambda: None
+        app.state.workflow_engine = engine
+        app.include_router(default_workflows_router, prefix="/v1")
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             # 1. native 允许 1 分钟 cron + parallel
@@ -253,7 +258,10 @@ async def test_workflows_api_crud_optimistic_lock_202_idempotency_runs_paginatio
         bot = await BotRepository(db).create(handle="e2e-bot", display_name="E2E", default_harness_id="native")
         engine = WorkflowEngine(db=db, executor=executor, realtime=hub)
         app = FastAPI()
-        app.include_router(create_workflows_router(engine, prefix="/v1/workflows"))
+        register_exception_handlers(app)
+        app.dependency_overrides[require_auth] = lambda: None
+        app.state.workflow_engine = engine
+        app.include_router(default_workflows_router, prefix="/v1")
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             # 1) 创建 3 个工作流（manual / event / precheck-skip）并验证游标分页

@@ -12,8 +12,8 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, FastAPI
 
+from ello.api.deps import require_auth
 from ello.api.errors import register_exception_handlers
-from ello.api.v1.inbox import create_inbox_router
 from ello.api.v1.inbox import router as default_inbox_router
 from ello.core.database import Database
 from ello.services.bots import BotRepository
@@ -51,8 +51,10 @@ class _RecordingResumePort:
 
 def _build_asgi_app(service: InboxService) -> FastAPI:
     app = FastAPI()
+    register_exception_handlers(app)
+    app.dependency_overrides[require_auth] = lambda: None
     v1 = APIRouter(prefix="/v1")
-    v1.include_router(create_inbox_router())
+    v1.include_router(default_inbox_router)
     app.include_router(v1)
     app.state.inbox_service = service
     return app

@@ -6888,9 +6888,9 @@
         "title": "HarnessProbeResult",
         "type": "object"
       },
-      "HealthV2Response": {
+      "HealthResponse": {
         "additionalProperties": false,
-        "description": "`GET /v1/health` 控制面 v2 健康检查响应。",
+        "description": "`GET /v1/health` 控制面健康检查响应。",
         "properties": {
           "active_runs": {
             "default": 0,
@@ -6952,7 +6952,7 @@
           "db_ok",
           "observability"
         ],
-        "title": "HealthV2Response",
+        "title": "HealthResponse",
         "type": "object"
       },
       "HeatmapLevel": {
@@ -15330,7 +15330,7 @@
         ],
         "summary": "List Bot Memory",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       }
     },
@@ -15395,7 +15395,7 @@
         ],
         "summary": "Trigger Bot Memory Tidy",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       }
     },
@@ -15471,7 +15471,7 @@
         ],
         "summary": "List Bot Tidy Runs",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       }
     },
@@ -15528,7 +15528,7 @@
         ],
         "summary": "Get Bot Tidy Run",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       }
     },
@@ -15602,7 +15602,7 @@
         ],
         "summary": "Undo Bot Tidy Run",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       }
     },
@@ -15662,7 +15662,7 @@
         ],
         "summary": "Delete Bot Memory Topic",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       },
       "get": {
@@ -15717,7 +15717,7 @@
         ],
         "summary": "Get Bot Memory Topic",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       },
       "put": {
@@ -15782,7 +15782,7 @@
         ],
         "summary": "Put Bot Memory Topic",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       }
     },
@@ -16195,7 +16195,7 @@
         ],
         "summary": "Get Bot Soul",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       },
       "put": {
@@ -16251,7 +16251,7 @@
         ],
         "summary": "Put Bot Soul",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       }
     },
@@ -16322,7 +16322,8 @@
     },
     "/v1/browser/profiles": {
       "get": {
-        "operationId": "_list_profiles_v1_browser_profiles_get",
+        "description": "列举浏览器隔离 Profile。",
+        "operationId": "list_profiles_v1_browser_profiles_get",
         "parameters": [
           {
             "in": "query",
@@ -16368,14 +16369,14 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " List Profiles",
+        "summary": "List Profiles",
         "tags": [
-          "browser",
           "browser"
         ]
       },
       "post": {
-        "operationId": "_create_profile_v1_browser_profiles_post",
+        "description": "创建浏览器隔离 Profile。",
+        "operationId": "create_profile_v1_browser_profiles_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -16413,16 +16414,16 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Create Profile",
+        "summary": "Create Profile",
         "tags": [
-          "browser",
           "browser"
         ]
       }
     },
     "/v1/browser/profiles/{profile_id}": {
       "delete": {
-        "operationId": "_delete_profile_v1_browser_profiles__profile_id__delete",
+        "description": "删除指定浏览器 Profile。",
+        "operationId": "delete_profile_v1_browser_profiles__profile_id__delete",
         "parameters": [
           {
             "in": "path",
@@ -16455,14 +16456,14 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Delete Profile",
+        "summary": "Delete Profile",
         "tags": [
-          "browser",
           "browser"
         ]
       },
       "get": {
-        "operationId": "_get_profile_v1_browser_profiles__profile_id__get",
+        "description": "查询单个浏览器 Profile 详情。",
+        "operationId": "get_profile_v1_browser_profiles__profile_id__get",
         "parameters": [
           {
             "in": "path",
@@ -16502,16 +16503,16 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Get Profile",
+        "summary": "Get Profile",
         "tags": [
-          "browser",
           "browser"
         ]
       }
     },
     "/v1/browser/tabs": {
       "get": {
-        "operationId": "_list_tabs_v1_browser_tabs_get",
+        "description": "按可选会话或项目筛选列举浏览器标签页。",
+        "operationId": "list_tabs_v1_browser_tabs_get",
         "parameters": [
           {
             "in": "query",
@@ -16573,14 +16574,14 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " List Tabs",
+        "summary": "List Tabs",
         "tags": [
-          "browser",
           "browser"
         ]
       },
       "post": {
-        "operationId": "_create_tab_v1_browser_tabs_post",
+        "description": "创建受控浏览器标签页。",
+        "operationId": "create_tab_v1_browser_tabs_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -16618,16 +16619,16 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Create Tab",
+        "summary": "Create Tab",
         "tags": [
-          "browser",
           "browser"
         ]
       }
     },
     "/v1/browser/tabs/{browser_tab_id}": {
       "delete": {
-        "operationId": "_delete_tab_v1_browser_tabs__browser_tab_id__delete",
+        "description": "关闭并移除指定浏览器标签页。",
+        "operationId": "delete_tab_v1_browser_tabs__browser_tab_id__delete",
         "parameters": [
           {
             "in": "path",
@@ -16681,14 +16682,14 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Delete Tab",
+        "summary": "Delete Tab",
         "tags": [
-          "browser",
           "browser"
         ]
       },
       "get": {
-        "operationId": "_get_tab_v1_browser_tabs__browser_tab_id__get",
+        "description": "查询单个浏览器标签页详情。",
+        "operationId": "get_tab_v1_browser_tabs__browser_tab_id__get",
         "parameters": [
           {
             "in": "path",
@@ -16728,14 +16729,14 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Get Tab",
+        "summary": "Get Tab",
         "tags": [
-          "browser",
           "browser"
         ]
       },
       "patch": {
-        "operationId": "_patch_tab_v1_browser_tabs__browser_tab_id__patch",
+        "description": "更新浏览器标签页元数据。",
+        "operationId": "patch_tab_v1_browser_tabs__browser_tab_id__patch",
         "parameters": [
           {
             "in": "path",
@@ -16785,16 +16786,16 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Patch Tab",
+        "summary": "Patch Tab",
         "tags": [
-          "browser",
           "browser"
         ]
       }
     },
     "/v1/browser/tabs/{browser_tab_id}/action": {
       "post": {
-        "operationId": "_execute_tab_action_v1_browser_tabs__browser_tab_id__action_post",
+        "description": "在指定浏览器标签页执行单步受控动作。",
+        "operationId": "execute_tab_action_v1_browser_tabs__browser_tab_id__action_post",
         "parameters": [
           {
             "in": "path",
@@ -16844,16 +16845,16 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Execute Tab Action",
+        "summary": "Execute Tab Action",
         "tags": [
-          "browser",
           "browser"
         ]
       }
     },
     "/v1/browser/tabs/{browser_tab_id}/batch": {
       "post": {
-        "operationId": "_execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post",
+        "description": "在指定浏览器标签页执行多步合批动作。",
+        "operationId": "execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post",
         "parameters": [
           {
             "in": "path",
@@ -16903,16 +16904,16 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Execute Tab Batch",
+        "summary": "Execute Tab Batch",
         "tags": [
-          "browser",
           "browser"
         ]
       }
     },
     "/v1/browser/tabs/{browser_tab_id}/handoff/resume": {
       "post": {
-        "operationId": "_resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post",
+        "description": "人工完成接管后恢复浏览器标签页控制权。",
+        "operationId": "resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post",
         "parameters": [
           {
             "in": "path",
@@ -16962,16 +16963,16 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Resume Tab Handoff",
+        "summary": "Resume Tab Handoff",
         "tags": [
-          "browser",
           "browser"
         ]
       }
     },
     "/v1/browser/tabs/{browser_tab_id}/snapshot": {
       "get": {
-        "operationId": "_get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get",
+        "description": "捕获浏览器标签页可交互 DOM 快照（支持增量 delta）。",
+        "operationId": "get_tab_snapshot_v1_browser_tabs__browser_tab_id__snapshot_get",
         "parameters": [
           {
             "in": "path",
@@ -17109,9 +17110,8 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Get Tab Snapshot",
+        "summary": "Get Tab Snapshot",
         "tags": [
-          "browser",
           "browser"
         ]
       }
@@ -18741,14 +18741,14 @@
     },
     "/v1/health": {
       "get": {
-        "description": "返回 v2 控制面存活态、数据库可用性、连接器在线数、桌面 Host 与可观测状态。",
+        "description": "返回控制面存活态、数据库可用性、连接器在线数、桌面 Host 与可观测状态。",
         "operationId": "get_health_v1_health_get",
         "responses": {
           "200": {
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
-                  "$ref": "#/components/schemas/HealthV2Response"
+                  "$ref": "#/components/schemas/HealthResponse"
                 }
               }
             },
@@ -18768,7 +18768,8 @@
     },
     "/v1/hosts": {
       "get": {
-        "operationId": "_list_hosts_v1_hosts_get",
+        "description": "返回当前在线的桌面宿主清单。",
+        "operationId": "list_hosts_v1_hosts_get",
         "responses": {
           "200": {
             "content": {
@@ -18786,7 +18787,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " List Hosts",
+        "summary": "List Hosts",
         "tags": [
           "browser",
           "browser"
@@ -18796,7 +18797,7 @@
     "/v1/inbox": {
       "get": {
         "description": "按状态、类别、Bot、会话与键集游标分页查询收件箱条目。",
-        "operationId": "_list_inbox_items_v1_inbox_get",
+        "operationId": "list_inbox_items_v1_inbox_get",
         "parameters": [
           {
             "in": "query",
@@ -18918,7 +18919,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " List Inbox Items",
+        "summary": "List Inbox Items",
         "tags": [
           "inbox"
         ]
@@ -18927,7 +18928,7 @@
     "/v1/inbox/{item_id}": {
       "get": {
         "description": "按 ID 查询单条收件箱条目完整视图。",
-        "operationId": "_get_inbox_item_v1_inbox__item_id__get",
+        "operationId": "get_inbox_item_v1_inbox__item_id__get",
         "parameters": [
           {
             "in": "path",
@@ -18967,7 +18968,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Get Inbox Item",
+        "summary": "Get Inbox Item",
         "tags": [
           "inbox"
         ]
@@ -18976,7 +18977,7 @@
     "/v1/inbox/{item_id}/resolve": {
       "post": {
         "description": "提交强类型判别联合决议（支持 `Idempotency-Key`、`args_hash` 防篡改校验与 409 冲突返回）。",
-        "operationId": "_resolve_inbox_item_v1_inbox__item_id__resolve_post",
+        "operationId": "resolve_inbox_item_v1_inbox__item_id__resolve_post",
         "parameters": [
           {
             "in": "path",
@@ -19077,7 +19078,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " Resolve Inbox Item",
+        "summary": "Resolve Inbox Item",
         "tags": [
           "inbox"
         ]
@@ -20012,7 +20013,7 @@
         ],
         "summary": "List Project Memory",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       }
     },
@@ -20072,7 +20073,7 @@
         ],
         "summary": "Delete Project Memory Topic",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       },
       "get": {
@@ -20127,7 +20128,7 @@
         ],
         "summary": "Get Project Memory Topic",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       },
       "put": {
@@ -20192,7 +20193,7 @@
         ],
         "summary": "Put Project Memory Topic",
         "tags": [
-          "memory-v2"
+          "memory"
         ]
       }
     },
@@ -20258,6 +20259,7 @@
     },
     "/v1/sessions": {
       "get": {
+        "description": "游标分页列出符合筛选条件的会话。",
         "operationId": "list_sessions_v1_sessions_get",
         "parameters": [
           {
@@ -20428,10 +20430,11 @@
         ],
         "summary": "List Sessions",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       },
       "post": {
+        "description": "创建新会话（支持 `Idempotency-Key` 幂等键）。",
         "operationId": "create_session_v1_sessions_post",
         "parameters": [
           {
@@ -20490,12 +20493,13 @@
         ],
         "summary": "Create Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}": {
       "delete": {
+        "description": "软删除或移除指定会话。",
         "operationId": "delete_session_v1_sessions__sid__delete",
         "parameters": [
           {
@@ -20530,10 +20534,11 @@
         ],
         "summary": "Delete Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       },
       "get": {
+        "description": "读取单个会话元数据详情。",
         "operationId": "get_session_v1_sessions__sid__get",
         "parameters": [
           {
@@ -20575,10 +20580,11 @@
         ],
         "summary": "Get Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       },
       "patch": {
+        "description": "按乐观锁更新会话元数据。",
         "operationId": "patch_session_v1_sessions__sid__patch",
         "parameters": [
           {
@@ -20630,12 +20636,13 @@
         ],
         "summary": "Patch Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/cancel": {
       "post": {
+        "description": "取消会话当前活跃运行（`stop` 等价入口）。",
         "operationId": "cancel_session_v1_sessions__sid__cancel_post",
         "parameters": [
           {
@@ -20677,7 +20684,7 @@
         ],
         "summary": "Cancel Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
@@ -20742,12 +20749,13 @@
         ],
         "summary": "Compact Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/fork": {
       "post": {
+        "description": "从指定记录分叉创建新会话。",
         "operationId": "fork_session_v1_sessions__sid__fork_post",
         "parameters": [
           {
@@ -20799,12 +20807,13 @@
         ],
         "summary": "Fork Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/handover": {
       "post": {
+        "description": "将会话移交至另一 Bot 或 Harness。",
         "operationId": "handover_session_v1_sessions__sid__handover_post",
         "parameters": [
           {
@@ -20856,12 +20865,13 @@
         ],
         "summary": "Handover Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/messages": {
       "post": {
+        "description": "向会话提交用户消息并触发异步运行或排队。",
         "operationId": "send_message_v1_sessions__sid__messages_post",
         "parameters": [
           {
@@ -20929,12 +20939,13 @@
         ],
         "summary": "Send Message",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/promote": {
       "post": {
+        "description": "将临时或侧栏会话晋升为正式会话。",
         "operationId": "promote_session_v1_sessions__sid__promote_post",
         "parameters": [
           {
@@ -20993,12 +21004,13 @@
         ],
         "summary": "Promote Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/queue": {
       "get": {
+        "description": "列举会话待执行消息队列。",
         "operationId": "list_queue_v1_sessions__sid__queue_get",
         "parameters": [
           {
@@ -21040,12 +21052,13 @@
         ],
         "summary": "List Queue",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/queue/{qid}": {
       "delete": {
+        "description": "取消并删除单条排队消息。",
         "operationId": "delete_queue_item_v1_sessions__sid__queue__qid__delete",
         "parameters": [
           {
@@ -21089,10 +21102,11 @@
         ],
         "summary": "Delete Queue Item",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       },
       "patch": {
+        "description": "更新排队消息内容或投递模式。",
         "operationId": "patch_queue_item_v1_sessions__sid__queue__qid__patch",
         "parameters": [
           {
@@ -21153,12 +21167,13 @@
         ],
         "summary": "Patch Queue Item",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/queue/{qid}/promote": {
       "post": {
+        "description": "将指定排队消息置顶或立即插队执行。",
         "operationId": "promote_queue_item_v1_sessions__sid__queue__qid__promote_post",
         "parameters": [
           {
@@ -21209,12 +21224,13 @@
         ],
         "summary": "Promote Queue Item",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/records": {
       "get": {
+        "description": "分页读取会话记录（支持活动分支与全量分支视图）。",
         "operationId": "list_records_v1_sessions__sid__records_get",
         "parameters": [
           {
@@ -21332,12 +21348,13 @@
         ],
         "summary": "List Records",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/restore": {
       "post": {
+        "description": "将对话或工作区文件恢复至指定检查点。",
         "operationId": "restore_session_v1_sessions__sid__restore_post",
         "parameters": [
           {
@@ -21389,12 +21406,13 @@
         ],
         "summary": "Restore Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/resume": {
       "post": {
+        "description": "恢复中断或等待中的会话运行。",
         "operationId": "resume_session_v1_sessions__sid__resume_post",
         "parameters": [
           {
@@ -21453,12 +21471,13 @@
         ],
         "summary": "Resume Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/rewind": {
       "post": {
+        "description": "将对话历史回退至指定轮次。",
         "operationId": "rewind_session_v1_sessions__sid__rewind_post",
         "parameters": [
           {
@@ -21510,12 +21529,13 @@
         ],
         "summary": "Rewind Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/side-chats/{side_id}/merge": {
       "post": {
+        "description": "将侧栏对话摘要合并回主会话上下文。",
         "operationId": "merge_side_chat_v1_sessions__sid__side_chats__side_id__merge_post",
         "parameters": [
           {
@@ -21583,12 +21603,13 @@
         ],
         "summary": "Merge Side Chat",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/stop": {
       "post": {
+        "description": "停止会话当前活跃运行。",
         "operationId": "stop_session_v1_sessions__sid__stop_post",
         "parameters": [
           {
@@ -21630,12 +21651,13 @@
         ],
         "summary": "Stop Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
     "/v1/sessions/{sid}/stream": {
       "get": {
+        "description": "订阅单会话实时事件 SSE 流（支持 `Last-Event-ID` 断点续传）。",
         "operationId": "stream_session_v1_sessions__sid__stream_get",
         "parameters": [
           {
@@ -21723,7 +21745,7 @@
         ],
         "summary": "Stream Session",
         "tags": [
-          "sessions-v2"
+          "sessions"
         ]
       }
     },
@@ -21932,7 +21954,7 @@
     "/v1/swarms/{swarm_id}/messages": {
       "get": {
         "description": "只读分页查询指定 Swarm 下的 Bot Mailbox 消息流水（内容已脱敏）。",
-        "operationId": "_list_swarm_messages_v1_swarms__swarm_id__messages_get",
+        "operationId": "list_swarm_messages_v1_swarms__swarm_id__messages_get",
         "parameters": [
           {
             "in": "path",
@@ -22048,7 +22070,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " List Swarm Messages",
+        "summary": "List Swarm Messages",
         "tags": [
           "swarm"
         ]
@@ -22057,7 +22079,7 @@
     "/v1/swarms/{swarm_id}/tasks": {
       "get": {
         "description": "只读分页查询指定 Swarm 下的全部任务（内容已脱敏）。",
-        "operationId": "_list_swarm_tasks_v1_swarms__swarm_id__tasks_get",
+        "operationId": "list_swarm_tasks_v1_swarms__swarm_id__tasks_get",
         "parameters": [
           {
             "in": "path",
@@ -22141,7 +22163,7 @@
             "HTTPBearer": []
           }
         ],
-        "summary": " List Swarm Tasks",
+        "summary": "List Swarm Tasks",
         "tags": [
           "swarm"
         ]

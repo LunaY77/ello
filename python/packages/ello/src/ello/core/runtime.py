@@ -97,13 +97,13 @@ if TYPE_CHECKING:
         LocalInternalBridgeServer,
         RunTokenRegistry,
     )
-    from ello.api.v1.observability import RunScoreAuditStore
-    from ello.api.v1.settings import AppSettingsService
     from ello.assembly.bridges import (
         GitServiceCheckpointAdapter,
         HarnessRegistryRunner,
         SchedulerSlotAdapter,
     )
+    from ello.observability.audit import RunScoreAuditStore
+    from ello.services.settings import AppSettingsService
     from ello.tracing.pipeline import Tracing
 
 DEFAULT_STREAM_TICKET_TTL_SEC = 30.0
@@ -376,8 +376,6 @@ class AppRuntime:
             RunTokenRegistry,
             create_internal_bridge_app,
         )
-        from ello.api.v1.observability import RunScoreAuditStore
-        from ello.api.v1.settings import AppSettingsService
         from ello.assembly.bridges import (
             GitServiceCheckpointAdapter,
             HarnessRegistryRunner,
@@ -385,6 +383,8 @@ class AppRuntime:
             MemoryCoordinatorInternalPort,
             SessionManagerConnectorGateway,
         )
+        from ello.observability.audit import RunScoreAuditStore
+        from ello.services.settings import AppSettingsService
 
         database = Database(self.paths.home)
         secret_values: dict[str, str] = {"api_token": api_token} if api_token else {}

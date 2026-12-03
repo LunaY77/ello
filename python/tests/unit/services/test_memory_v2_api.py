@@ -12,8 +12,10 @@ from pathlib import Path
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from ello.api.v1.bots import create_bots_router
-from ello.api.v1.memory_v2 import create_memory_v2_router
+from ello.api.deps import get_bot_registry, get_memory_coordinator, require_auth
+from ello.api.errors import register_exception_handlers
+from ello.api.v1.bots import router as bots_router
+from ello.api.v1.memory import router as memory_router
 from ello.core.database import Database
 from ello.core.uris import bot_memory_uri, project_memory_uri
 from ello.services.bots import BotRegistry
@@ -77,8 +79,12 @@ async def _memory_client(
     coord = MemoryCoordinator(db, tmp_path, realtime=hub, planner=_StubPlanner())
     registry = BotRegistry(db, tmp_path, realtime=hub, memory_coordinator=coord)
     app = FastAPI()
-    app.include_router(create_bots_router(registry))
-    app.include_router(create_memory_v2_router(coord))
+    register_exception_handlers(app)
+    app.dependency_overrides[require_auth] = lambda: None
+    app.dependency_overrides[get_bot_registry] = lambda: registry
+    app.dependency_overrides[get_memory_coordinator] = lambda: coord
+    app.include_router(bots_router, prefix="/v1")
+    app.include_router(memory_router, prefix="/v1")
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         try:

@@ -1,5 +1,5 @@
 # pyright: strict
-"""Ello v2 控制面 HTTP/SSE/WebSocket 公开路由聚合（统一挂载于 `/v1`，零遗留 v1 路由，零 MCP 路由）。"""
+"""Ello 控制面 HTTP/SSE/WebSocket 公开路由聚合（统一挂载于 `/v1`）。"""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ from .events import router as events_router
 from .fs import router as fs_router
 from .harnesses import router as harnesses_router
 from .inbox import router as inbox_router
-from .memory_v2 import router as memory_v2_router
+from .memory import router as memory_router
 from .observability import router as observability_router
 from .projects import router as projects_router
-from .sessions_v2 import router as sessions_v2_router
+from .sessions import router as sessions_router
 from .settings import router as settings_router
 from .skills import router as skills_router
 from .swarm import router as swarm_router
@@ -33,14 +33,14 @@ v1_router.include_router(usage_router)
 v1_router.include_router(settings_router)
 v1_router.include_router(events_router)
 v1_router.include_router(bots_router)
-v1_router.include_router(memory_v2_router)
+v1_router.include_router(memory_router)
 v1_router.include_router(projects_router)
 v1_router.include_router(worktrees_router)
 v1_router.include_router(fs_router)
 v1_router.include_router(workspace_files_router)
 v1_router.include_router(comments_router)
 v1_router.include_router(terminals_router)
-v1_router.include_router(sessions_v2_router)
+v1_router.include_router(sessions_router)
 v1_router.include_router(inbox_router)
 v1_router.include_router(harnesses_router)
 v1_router.include_router(skills_router)

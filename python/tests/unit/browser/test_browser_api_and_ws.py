@@ -14,7 +14,8 @@ from fastapi import APIRouter, FastAPI
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from ello.api.v1.browser import create_browser_router
+from ello.api.deps import require_auth
+from ello.api.errors import register_exception_handlers
 from ello.api.v1.browser import router as default_browser_router
 from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator
@@ -62,9 +63,12 @@ async def _setup_app(
     )
 
     app = FastAPI()
+    register_exception_handlers(app)
     v1 = APIRouter(prefix="/v1")
-    v1.include_router(default_browser_router if use_default_auth_router else create_browser_router())
+    v1.include_router(default_browser_router)
     app.include_router(v1)
+    if not use_default_auth_router:
+        app.dependency_overrides[require_auth] = lambda: None
     app.state.browser_service = service
     app.state.host_bridge = bridge
     app.state.lifespan = lifespan

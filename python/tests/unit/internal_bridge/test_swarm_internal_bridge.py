@@ -15,7 +15,7 @@ from ello.api.internal import (
     RunTokenRegistry,
     create_internal_bridge_app,
 )
-from ello.api.v1.swarm import create_swarm_router
+from ello.api.v1.swarm import router as swarm_v1_router
 from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator, RunTaskRegistry
 from ello.services.bots import BotRepository
@@ -246,7 +246,6 @@ async def test_internal_bridge_swarm_mail_security_and_stale_dispatch(tmp_path: 
         from types import SimpleNamespace
 
         from ello.api.errors import register_exception_handlers
-        from ello.api.v1.swarm import router as swarm_v1_router
 
         v1_app = FastAPI()
         register_exception_handlers(v1_app)
@@ -256,7 +255,6 @@ async def test_internal_bridge_swarm_mail_security_and_stale_dispatch(tmp_path: 
         v1_app.state.mailbox_service = mailbox_svc
 
         v1_app.include_router(swarm_v1_router, prefix="/v1")
-        assert create_swarm_router() is not None
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=v1_app, raise_app_exceptions=False),

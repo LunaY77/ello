@@ -11,7 +11,9 @@ from pathlib import Path
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from ello.api.v1.bots import create_bots_router
+from ello.api.deps import get_bot_registry, require_auth
+from ello.api.errors import register_exception_handlers
+from ello.api.v1.bots import router as bots_router
 from ello.core.database import Database
 from ello.services.bots import BotRegistry
 from ello.services.realtime import RealtimeHub
@@ -37,7 +39,10 @@ async def _bots_client(tmp_path: Path) -> AsyncGenerator[tuple[AsyncClient, Data
     hub = RealtimeHub()
     registry = BotRegistry(db, tmp_path, realtime=hub)
     app = FastAPI()
-    app.include_router(create_bots_router(registry))
+    register_exception_handlers(app)
+    app.dependency_overrides[require_auth] = lambda: None
+    app.dependency_overrides[get_bot_registry] = lambda: registry
+    app.include_router(bots_router, prefix="/v1")
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         try:
@@ -187,7 +192,7 @@ async def test_bots_api_d6_delete_modes_and_pagination(tmp_path: Path) -> None:
         assert (await client.get(f"/v1/bots/{b2['id']}")).status_code == 404
 
 
-async def test_bots_router_supports_callable_provider_custom_prefix_and_dependencies(tmp_path: Path) -> None:
+async def test_bots_router_supports_dependency_overrides_custom_prefix_and_dependencies(tmp_path: Path) -> None:
     from fastapi import Depends, Header, HTTPException
 
     async def _require_header(x_caller_id: str | None = Header(default=None)) -> None:
@@ -199,9 +204,10 @@ async def test_bots_router_supports_callable_provider_custom_prefix_and_dependen
     hub = RealtimeHub()
     registry = BotRegistry(db, tmp_path, realtime=hub)
     app = FastAPI()
-    app.include_router(
-        create_bots_router(lambda: registry, prefix="/custom", dependencies=[Depends(_require_header)]),
-    )
+    register_exception_handlers(app)
+    app.dependency_overrides[require_auth] = lambda: None
+    app.dependency_overrides[get_bot_registry] = lambda: registry
+    app.include_router(bots_router, prefix="/custom", dependencies=[Depends(_require_header)])
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         try:
             assert (await client.get("/custom/bots")).status_code == 401

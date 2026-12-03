@@ -11,7 +11,7 @@ import httpx
 from fastapi import FastAPI
 from starlette.routing import BaseRoute
 
-from ello.api.errors import register_workspace_exception_handlers
+from ello.api.errors import register_exception_handlers
 from ello.api.v1 import fs as fs_api
 from ello.api.v1 import projects as projects_api
 from ello.api.v1 import worktrees as worktrees_api
@@ -61,7 +61,7 @@ def _build_default_router_app(
     app.include_router(fs_api.router, prefix="/v1")
     app.include_router(projects_api.router, prefix="/v1")
     app.include_router(worktrees_api.router, prefix="/v1")
-    register_workspace_exception_handlers(app)
+    register_exception_handlers(app)
     app.state.token = bearer_value.encode("utf-8")
     app.state.draining = draining
     app.state.directory_browser = browser

@@ -27,6 +27,7 @@ import typer.core
 from loguru import logger
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
+from ello.api.internal import INTERNAL_API_PREFIX
 from ello.api.internal.models import (
     InternalAskRequest,
     InternalBrowserActionRequest,
@@ -40,7 +41,6 @@ from ello.api.internal.models import (
     InternalMemorySearchRequest,
     InternalMemoryWriteRequest,
 )
-from ello.api.internal.router import INTERNAL_API_PREFIX
 from ello.tracing.context import (
     W3CTraceContext,
     extract_trace_from_env,

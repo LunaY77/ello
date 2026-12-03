@@ -11,9 +11,10 @@ from typing import Any
 import httpx
 from fastapi import FastAPI
 
+from ello.api.deps import require_auth
 from ello.api.errors import register_exception_handlers
-from ello.api.v1.harnesses import create_harnesses_router
-from ello.api.v1.skills import create_skills_router
+from ello.api.v1.harnesses import router as harnesses_router
+from ello.api.v1.skills import router as skills_router
 from ello.services.harness import (
     AgyCircuitBreaker,
     AgyHarness,
@@ -178,10 +179,11 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
 
     app = FastAPI()
     register_exception_handlers(app)
+    app.dependency_overrides[require_auth] = lambda: None
     app.state.harness_registry = registry
     app.state.skill_probe_service = skill_service
-    app.include_router(create_harnesses_router(), prefix="/v1")
-    app.include_router(create_skills_router(), prefix="/v1")
+    app.include_router(harnesses_router, prefix="/v1")
+    app.include_router(skills_router, prefix="/v1")
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),

@@ -12,7 +12,8 @@ from typing import Any
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from ello.api.v1.sessions_v2 import create_sessions_v2_router, register_v2_exception_handlers
+from ello.api.errors import register_exception_handlers
+from ello.api.v1.sessions import router as sessions_router
 from ello.core.database import Database
 from ello.core.lifespan import RunTaskRegistry
 from ello.models import ContextBreakdown
@@ -131,8 +132,10 @@ async def test_sessions_v2_crud_patch_optimistic_lock_pagination_and_a9_cli_resu
 
     app = FastAPI()
     app.state.token = b"test-v2-token"
-    register_v2_exception_handlers(app)
-    app.include_router(create_sessions_v2_router(manager, realtime=realtime))
+    app.state.session_manager = manager
+    app.state.realtime_hub = realtime
+    register_exception_handlers(app)
+    app.include_router(sessions_router, prefix="/v1")
 
     try:
         bot = await BotRepository(db).create(
@@ -272,8 +275,10 @@ async def test_d8_ordered_multi_bot_segments_parts_and_idempotency_replay_confli
 
     app = FastAPI()
     app.state.token = b"test-v2-token"
-    register_v2_exception_handlers(app)
-    app.include_router(create_sessions_v2_router(manager, realtime=realtime))
+    app.state.session_manager = manager
+    app.state.realtime_hub = realtime
+    register_exception_handlers(app)
+    app.include_router(sessions_router, prefix="/v1")
 
     try:
         bot_a = await BotRepository(db).create(handle="alpha", display_name="Alpha", default_harness_id="native")
@@ -504,8 +509,10 @@ async def test_sessions_v2_http_routes_rewind_btw_handover_queue_stop_resume_and
 
     app = FastAPI()
     app.state.token = b"test-v2-token"
-    register_v2_exception_handlers(app)
-    app.include_router(create_sessions_v2_router(manager, realtime=realtime))
+    app.state.session_manager = manager
+    app.state.realtime_hub = realtime
+    register_exception_handlers(app)
+    app.include_router(sessions_router, prefix="/v1")
 
     try:
         bot_codex = await BotRepository(db).create(handle="codex-bot", display_name="Codex", default_harness_id="codex")

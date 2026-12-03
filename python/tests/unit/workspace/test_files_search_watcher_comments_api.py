@@ -11,15 +11,9 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from ello.api.v1.comments import create_comments_router
+from ello.api.errors import register_exception_handlers
 from ello.api.v1.comments import router as default_comments_router
-from ello.api.v1.workspace_files import (
-    create_workspace_files_router,
-    register_v2_exception_handlers,
-)
-from ello.api.v1.workspace_files import (
-    router as default_workspace_files_router,
-)
+from ello.api.v1.workspace_files import router as default_workspace_files_router
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.lifespan import LifespanCoordinator, ShutdownPhase
@@ -212,9 +206,9 @@ async def test_asgi_default_routers_auth_draining_422_and_workspace_comment_flow
 
     # 1. 测试默认模块导出 router 必须强制鉴权（fail-closed）
     app = FastAPI()
-    register_v2_exception_handlers(app)
+    register_exception_handlers(app)
     app.state.token = _BEARER_VALUE.encode("utf-8")
-    app.state.v2_db = db
+    app.state.database = db
     app.state.realtime_hub = hub
     app.include_router(default_workspace_files_router, prefix="/v1")
     app.include_router(default_comments_router, prefix="/v1")
@@ -437,14 +431,12 @@ async def test_asgi_default_routers_auth_draining_422_and_workspace_comment_flow
 async def test_router_factories_enforce_fail_closed_auth_by_default(tmp_path: Path) -> None:
     db, _, _, worktree_id, _ = await _seed_entities(tmp_path)
     app = FastAPI()
-    register_v2_exception_handlers(app)
-    app.include_router(
-        create_workspace_files_router(
-            file_service=FileService(db),
-            search_service=SearchService(db),
-        )
-    )
-    app.include_router(create_comments_router(comment_service=CodeCommentService(db)))
+    register_exception_handlers(app)
+    app.state.file_service = FileService(db)
+    app.state.search_service = SearchService(db)
+    app.state.code_comment_service = CodeCommentService(db)
+    app.include_router(default_workspace_files_router, prefix="/v1")
+    app.include_router(default_comments_router, prefix="/v1")
 
     try:
         async with httpx.AsyncClient(
@@ -471,9 +463,9 @@ async def test_asgi_real_lifespan_coordinator_draining_blocks_all_mutations(tmp_
     coordinator.register_ingress_stopper("hold", _hold_draining)
 
     app = FastAPI()
-    register_v2_exception_handlers(app)
+    register_exception_handlers(app)
     app.state.token = _BEARER_VALUE.encode("utf-8")
-    app.state.v2_db = db
+    app.state.database = db
     app.state.lifespan = coordinator
     app.include_router(default_workspace_files_router, prefix="/v1")
     app.include_router(default_comments_router, prefix="/v1")
