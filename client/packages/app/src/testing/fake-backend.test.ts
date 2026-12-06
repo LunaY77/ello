@@ -81,7 +81,7 @@ describe('FakeBackend OpenAPI contract', () => {
         kind: 'cmd',
         decision: 'allow',
         remember_scope: 'once',
-        decided_via: 'web',
+        decided_via: 'app',
         expected_revision: 999,
       }),
     ).rejects.toMatchObject({ status: 409 });

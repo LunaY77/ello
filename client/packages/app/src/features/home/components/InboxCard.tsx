@@ -9,7 +9,12 @@ import { Input } from '@/components/ui/input';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { paths } from '@/config/paths';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Bot, InboxItem, InboxResolveRequest } from '@/lib/api';
+import {
+  createIdempotencyKey,
+  type Bot,
+  type InboxItem,
+  type InboxResolveRequest,
+} from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigateTo } from '@/lib/navigation';
 import { cn } from '@/utils/cn';
@@ -17,7 +22,11 @@ import { cn } from '@/utils/cn';
 interface InboxCardProps {
   item: InboxItem;
   bot?: Bot;
-  onResolve: (item: InboxItem, payload: InboxResolveRequest) => Promise<void>;
+  onResolve: (
+    item: InboxItem,
+    payload: InboxResolveRequest,
+    idempotencyKey?: string,
+  ) => Promise<void>;
 }
 
 interface ParsedChoiceOption {
@@ -74,6 +83,7 @@ export function InboxCard({ item, bot, onResolve }: InboxCardProps) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const mountedRef = useRef(true);
+  const idempotencyKeysRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -86,8 +96,18 @@ export function InboxCard({ item, bot, onResolve }: InboxCardProps) {
     async (req: InboxResolveRequest) => {
       if (busy) return;
       setBusy(true);
+      const enrichedReq: InboxResolveRequest =
+        item.args_hash && !req.expected_args_hash
+          ? { ...req, expected_args_hash: item.args_hash }
+          : req;
+      const cacheKey = `${item.id}:${item.revision}:${JSON.stringify(enrichedReq)}`;
+      let idempotencyKey = idempotencyKeysRef.current.get(cacheKey);
+      if (!idempotencyKey) {
+        idempotencyKey = createIdempotencyKey();
+        idempotencyKeysRef.current.set(cacheKey, idempotencyKey);
+      }
       try {
-        await onResolve(item, req);
+        await onResolve(item, enrichedReq, idempotencyKey);
       } catch (error: unknown) {
         if (mountedRef.current) {
           toast.error(describeError(error).text);
@@ -162,6 +182,9 @@ export function InboxCard({ item, bot, onResolve }: InboxCardProps) {
             size="sm"
             disabled={busy}
             onClick={() => {
+              const argsHashField = item.args_hash
+                ? { expected_args_hash: item.args_hash }
+                : {};
               const payload: InboxResolveRequest =
                 item.kind === 'cmd'
                   ? {
@@ -169,17 +192,20 @@ export function InboxCard({ item, bot, onResolve }: InboxCardProps) {
                       decision: 'deny',
                       remember_scope: 'once',
                       decided_via: 'app',
+                      ...argsHashField,
                     }
                   : item.kind === 'browser_write'
                     ? {
                         kind: 'browser_write',
                         decision: 'deny',
                         decided_via: 'app',
+                        ...argsHashField,
                       }
                     : {
                         kind: 'computer_foreground',
                         decision: 'deny',
                         decided_via: 'app',
+                        ...argsHashField,
                       };
               void commit(payload);
             }}
@@ -192,6 +218,9 @@ export function InboxCard({ item, bot, onResolve }: InboxCardProps) {
             size="sm"
             disabled={busy}
             onClick={() => {
+              const argsHashField = item.args_hash
+                ? { expected_args_hash: item.args_hash }
+                : {};
               const payload: InboxResolveRequest =
                 item.kind === 'cmd'
                   ? {
@@ -199,17 +228,20 @@ export function InboxCard({ item, bot, onResolve }: InboxCardProps) {
                       decision: 'allow',
                       remember_scope: 'once',
                       decided_via: 'app',
+                      ...argsHashField,
                     }
                   : item.kind === 'browser_write'
                     ? {
                         kind: 'browser_write',
                         decision: 'allow',
                         decided_via: 'app',
+                        ...argsHashField,
                       }
                     : {
                         kind: 'computer_foreground',
                         decision: 'allow',
                         decided_via: 'app',
+                        ...argsHashField,
                       };
               void commit(payload);
             }}

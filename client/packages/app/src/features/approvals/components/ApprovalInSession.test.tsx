@@ -29,6 +29,7 @@ function setup() {
       arguments: { command: 'touch approved.txt' },
     },
     resolution: null,
+    args_hash: 'sha256:touch-approved',
     created_at: '2026-12-02T08:00:00.000Z',
     resolved_at: null,
     expires_at: null,
@@ -92,6 +93,21 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
         'resolved',
       );
     });
+    const resolveReq = backend.requests.find(
+      (req) =>
+        req.method === 'POST' && req.path === '/v1/inbox/inb-cmd-1/resolve',
+    );
+    expect(resolveReq?.body).toMatchObject({
+      kind: 'cmd',
+      decision: 'allow',
+      decided_via: 'app',
+      expected_revision: 1,
+      expected_args_hash: 'sha256:touch-approved',
+    });
+    expect(
+      resolveReq?.headers?.['idempotency-key'] ??
+        resolveReq?.headers?.['Idempotency-Key'],
+    ).toBeTruthy();
     expect(
       await screen.findByRole('region', { name: '审批 #inb-cmd-1' }),
     ).toBeInTheDocument();

@@ -2663,6 +2663,7 @@ export class FakeBackend {
         disk_changes_kept: !body.revert_files,
         harness_context_reset_required: false,
         prefill_text: prefillText,
+        prefill_segments: [],
         prefill_attachments: [],
       });
     }

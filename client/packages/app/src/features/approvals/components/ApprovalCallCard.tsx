@@ -111,7 +111,11 @@ function Card({
           </span>
         </div>
         <ActionDetail view={view} />
-        <AnswerButtons id={approval.id} expectedRevision={approval.revision} />
+        <AnswerButtons
+          id={approval.id}
+          expectedRevision={approval.revision}
+          expectedArgsHash={approval.args_hash}
+        />
       </section>
     );
   return (

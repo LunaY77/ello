@@ -18,6 +18,8 @@ export interface SideChatApproval {
   command: string;
   summary: string;
   status: 'pending' | 'allowed' | 'denied';
+  argsHash?: string | null;
+  revision?: number;
 }
 
 export interface SideChatTurn {
