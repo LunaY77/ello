@@ -52,6 +52,10 @@ export function ComposerQueueBar({
   const { t } = useI18n();
   if (items.length === 0) return null;
 
+  const lastItem = items[items.length - 1];
+  const recallHint = t('composer.queueRecallHint');
+  const recallLabel = recallHint.replace(/^⌥↑\s*/, '');
+
   return (
     <div
       data-testid="composer-queue-bar"
@@ -62,13 +66,22 @@ export function ComposerQueueBar({
           {t('composer.queueCount', { n: items.length })}
         </span>
         <div className="flex items-center gap-2">
-          <span className="text-muted-foreground">
-            {t('composer.queueRecallHint')}
-          </span>
+          <button
+            type="button"
+            data-testid="composer-queue-recall-last"
+            aria-label={recallHint}
+            onClick={() => {
+              if (lastItem) onRecallItem(lastItem.id);
+            }}
+            className="inline-flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <span className="font-mono">⌥↑</span>
+            <span>{recallLabel}</span>
+          </button>
           <button
             type="button"
             onClick={onPromoteHead}
-            className="inline-flex h-5 items-center gap-1 rounded-sm border border-border bg-card px-1.5 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+            className="inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card px-1.5 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
           >
             <Send aria-hidden className="size-2.5" />
             <span>{t('composer.queuePromoteNow')}</span>

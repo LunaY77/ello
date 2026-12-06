@@ -52,11 +52,13 @@ import type {
   CodeComment,
   ContextBreakdown,
   HarnessId,
+  MessageSegment,
   QueueItem,
   ReasoningEffort,
   TreeNode,
 } from '@/lib/api';
 import {
+  apiSegmentsToComposerSegments,
   buildHarnessCapabilityCatalog,
   buildTriSuggestItems,
   composerSegmentsToApiSegments,
@@ -129,12 +131,286 @@ function flattenTreeFiles(nodes: readonly TreeNode[] | undefined): string[] {
   return out;
 }
 
-function mapQueueItemToComposer(item: QueueItem): QueuedComposerItem {
+const EMPTY_IMAGE_DATA_URL =
+  'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readStringField(
+  obj: Record<string, unknown>,
+  key: string,
+): string | undefined {
+  const val = obj[key];
+  return typeof val === 'string' && val.length > 0 ? val : undefined;
+}
+
+function readNumberField(
+  obj: Record<string, unknown>,
+  key: string,
+): number | undefined {
+  const val = obj[key];
+  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+}
+
+function parseMediaTypeFromDataUrl(url: string): string | undefined {
+  const match = /^data:([^;,]+)[;,]/.exec(url);
+  return match?.[1];
+}
+
+function estimateBase64Bytes(urlOrData: string): number {
+  const comma = urlOrData.indexOf(',');
+  const b64 = comma >= 0 ? urlOrData.slice(comma + 1) : urlOrData;
+  return Math.max(1, Math.floor((b64.length * 3) / 4));
+}
+
+function parseServerQueueSegments(
+  rawSegments: QueueItem['segments'],
+): ComposerSegment[] {
+  if (!Array.isArray(rawSegments) || rawSegments.length === 0) return [];
+  const apiSegments: MessageSegment[] = [];
+  for (const raw of rawSegments) {
+    if (!isRecord(raw)) continue;
+    const type = readStringField(raw, 'type');
+    if (type === 'text') {
+      const text = typeof raw.text === 'string' ? raw.text : '';
+      apiSegments.push({ type: 'text', text });
+    } else if (type === 'bot') {
+      apiSegments.push({
+        type: 'bot',
+        bot_id: readStringField(raw, 'bot_id') ?? null,
+        handle: readStringField(raw, 'handle') ?? null,
+      });
+    } else if (type === 'file') {
+      const path = readStringField(raw, 'path');
+      if (path) apiSegments.push({ type: 'file', path });
+    } else if (type === 'chat') {
+      const sid = readStringField(raw, 'session_id');
+      if (sid) {
+        apiSegments.push({
+          type: 'chat',
+          session_id: sid,
+          title: readStringField(raw, 'title') ?? null,
+        });
+      }
+    } else if (type === 'cmd') {
+      const name = readStringField(raw, 'name');
+      if (name) {
+        apiSegments.push({
+          type: 'cmd',
+          name,
+          args: typeof raw.args === 'string' ? raw.args : '',
+        });
+      }
+    } else if (type === 'skill') {
+      const name = readStringField(raw, 'name');
+      if (name) {
+        const rawSource = readStringField(raw, 'source');
+        const source =
+          rawSource === 'project' ||
+          rawSource === 'personal' ||
+          rawSource === 'bot' ||
+          rawSource === 'plugin'
+            ? rawSource
+            : null;
+        apiSegments.push({ type: 'skill', name, source });
+      }
+    } else if (type === 'image_ref') {
+      const attachmentId = readStringField(raw, 'attachment_id');
+      if (attachmentId) {
+        apiSegments.push({
+          type: 'image_ref',
+          index: readNumberField(raw, 'index') ?? 0,
+          attachment_id: attachmentId,
+        });
+      }
+    }
+  }
+  return apiSegmentsToComposerSegments(apiSegments);
+}
+
+function extractAttachmentsFromQueueItem(
+  item: QueueItem,
+  segments: readonly ComposerSegment[],
+  cachedAttachments: ReadonlyMap<string, Attachment>,
+): Attachment[] {
+  const imageRefIds: string[] = [];
+  const seenRefIds = new Set<string>();
+  for (const seg of segments) {
+    if (
+      seg.type === 'image_ref' &&
+      seg.attachment_id &&
+      !seenRefIds.has(seg.attachment_id)
+    ) {
+      seenRefIds.add(seg.attachment_id);
+      imageRefIds.push(seg.attachment_id);
+    }
+  }
+
+  const out: Attachment[] = [];
+  const seenAttIds = new Set<string>();
+  let imagePartIndex = 0;
+  let filePartIndex = 0;
+
+  for (const rawPart of item.parts) {
+    if (!isRecord(rawPart)) continue;
+    const partType = readStringField(rawPart, 'type');
+    const partKind = readStringField(rawPart, 'kind');
+    if (partType === 'input_image' || partKind === 'image') {
+      const explicitId =
+        readStringField(rawPart, 'attachment_id') ??
+        readStringField(rawPart, 'id');
+      const matchedId =
+        explicitId ??
+        imageRefIds[imagePartIndex] ??
+        `${item.id}-img-${imagePartIndex + 1}`;
+      imagePartIndex += 1;
+      if (seenAttIds.has(matchedId)) continue;
+      seenAttIds.add(matchedId);
+
+      const cached = cachedAttachments.get(matchedId);
+      if (cached) {
+        out.push(cached);
+        continue;
+      }
+
+      const rawData = readStringField(rawPart, 'data');
+      const rawUrl =
+        readStringField(rawPart, 'image_url') ??
+        readStringField(rawPart, 'preview_url') ??
+        readStringField(rawPart, 'url');
+      const mediaType =
+        readStringField(rawPart, 'media_type') ??
+        (rawUrl ? parseMediaTypeFromDataUrl(rawUrl) : undefined) ??
+        'image/png';
+      const url =
+        rawUrl ??
+        (rawData
+          ? `data:${mediaType};base64,${rawData}`
+          : EMPTY_IMAGE_DATA_URL);
+      const name =
+        readStringField(rawPart, 'filename') ??
+        readStringField(rawPart, 'name') ??
+        `Image #${imagePartIndex}`;
+      const bytes =
+        readNumberField(rawPart, 'bytes') ??
+        (rawData
+          ? estimateBase64Bytes(rawData)
+          : url.startsWith('data:')
+            ? estimateBase64Bytes(url)
+            : 0);
+
+      out.push({
+        id: matchedId,
+        kind: 'image',
+        name,
+        mediaType,
+        url,
+        bytes,
+        ...(rawData ? { data: rawData } : {}),
+      });
+    } else if (partType === 'input_file' || partKind === 'file') {
+      filePartIndex += 1;
+      const matchedId =
+        readStringField(rawPart, 'attachment_id') ??
+        readStringField(rawPart, 'id') ??
+        `${item.id}-file-${filePartIndex}`;
+      if (seenAttIds.has(matchedId)) continue;
+      seenAttIds.add(matchedId);
+
+      const cached = cachedAttachments.get(matchedId);
+      if (cached) {
+        out.push(cached);
+        continue;
+      }
+
+      const rawData = readStringField(rawPart, 'data');
+      const mediaType =
+        readStringField(rawPart, 'media_type') ?? 'application/octet-stream';
+      const url =
+        readStringField(rawPart, 'url') ??
+        (rawData ? `data:${mediaType};base64,${rawData}` : '');
+      const name =
+        readStringField(rawPart, 'filename') ??
+        readStringField(rawPart, 'name') ??
+        `File #${filePartIndex}`;
+      const bytes =
+        readNumberField(rawPart, 'bytes') ??
+        (rawData ? estimateBase64Bytes(rawData) : 0);
+
+      out.push({
+        id: matchedId,
+        kind: 'file',
+        name,
+        mediaType,
+        url,
+        bytes,
+        ...(rawData ? { data: rawData } : {}),
+      });
+    }
+  }
+
+  // 兜底：若服务端仅返回了 image_ref（未内联 parts），优先从本地缓存恢复，否则按元数据保留活图标识
+  for (let i = 0; i < imageRefIds.length; i += 1) {
+    const refId = imageRefIds[i];
+    if (!refId || seenAttIds.has(refId)) continue;
+    seenAttIds.add(refId);
+    const cached = cachedAttachments.get(refId);
+    if (cached) {
+      out.push(cached);
+    } else {
+      out.push({
+        id: refId,
+        kind: 'image',
+        name: `Image #${i + 1}`,
+        mediaType: 'image/png',
+        url: EMPTY_IMAGE_DATA_URL,
+        bytes: 0,
+      });
+    }
+  }
+
+  return out;
+}
+
+function mergeAttachmentsById(
+  existing: readonly Attachment[],
+  incoming: readonly Attachment[],
+): Attachment[] {
+  if (incoming.length === 0) return [...existing];
+  const merged: Attachment[] = [...existing];
+  const seen = new Set(existing.map((att) => att.id));
+  for (const att of incoming) {
+    if (!seen.has(att.id)) {
+      seen.add(att.id);
+      merged.push(att);
+    }
+  }
+  return merged;
+}
+
+function mapQueueItemToComposer(
+  item: QueueItem,
+  cachedAttachments: ReadonlyMap<string, Attachment>,
+): QueuedComposerItem {
+  const parsedSegments = parseServerQueueSegments(item.segments);
+  const segments: ComposerSegment[] =
+    parsedSegments.length > 0
+      ? parsedSegments
+      : item.text
+        ? [{ type: 'text', text: item.text }]
+        : [];
+  const attachments = extractAttachmentsFromQueueItem(
+    item,
+    segments,
+    cachedAttachments,
+  );
   return {
     id: item.id,
-    segments: item.text ? [{ type: 'text', text: item.text }] : [],
+    segments,
     plainText: item.text,
-    attachments: [],
+    attachments,
     deliveryMode: item.delivery_mode === 'steer' ? 'steer' : 'queue',
     createdAt: Date.parse(item.created_at) || Date.now(),
   };
@@ -310,6 +586,7 @@ export function Composer({
     extractImageRefIds(initialSegments ?? draft.segments ?? []),
   );
   const deletedAttachmentsRef = useRef<Map<string, Attachment>>(new Map());
+  const queuedAttachmentCacheRef = useRef<Map<string, Attachment>>(new Map());
   const reattachTargetIdRef = useRef<string | null>(null);
 
   const [serialized, setSerialized] = useState<SerializedComposerMessage>(
@@ -345,7 +622,9 @@ export function Composer({
         .filter(
           (item) => item.status === 'queued' || item.status === 'steering',
         )
-        .map(mapQueueItemToComposer);
+        .map((item) =>
+          mapQueueItemToComposer(item, queuedAttachmentCacheRef.current),
+        );
     }
     return localQueue;
   }, [initialQueuedItems, localQueue, serverQueueItems, sessionId, shell]);
@@ -408,21 +687,68 @@ export function Composer({
     }
   }, []);
 
+  const collectProtectedAttachmentUrls = useCallback(
+    (excludeQueueItemId?: string): Set<string> => {
+      const protectedUrls = new Set<string>();
+      const currentDraft = getUiState().drafts[key];
+      if (currentDraft) {
+        for (const att of currentDraft.attachments) {
+          protectedUrls.add(att.url);
+        }
+      }
+      for (const item of queueRef.current) {
+        if (excludeQueueItemId && item.id === excludeQueueItemId) continue;
+        for (const att of item.attachments) {
+          protectedUrls.add(att.url);
+        }
+      }
+      return protectedUrls;
+    },
+    [key],
+  );
+
+  const releaseQueuedItemAttachments = useCallback(
+    (item: QueuedComposerItem | undefined) => {
+      if (!item || item.attachments.length === 0) return;
+      const protectedUrls = collectProtectedAttachmentUrls(item.id);
+      for (const att of item.attachments) {
+        queuedAttachmentCacheRef.current.delete(att.id);
+        if (!protectedUrls.has(att.url)) {
+          revokeBlobUrlIfNeeded(att.url);
+        }
+      }
+    },
+    [collectProtectedAttachmentUrls],
+  );
+
   const flushDeletedAttachmentCache = useCallback(() => {
     const cache = deletedAttachmentsRef.current;
+    const protectedUrls = collectProtectedAttachmentUrls();
     for (const att of cache.values()) {
-      revokeBlobUrlIfNeeded(att.url);
+      if (!protectedUrls.has(att.url)) {
+        revokeBlobUrlIfNeeded(att.url);
+      }
     }
     cache.clear();
-  }, []);
+  }, [collectProtectedAttachmentUrls]);
 
   useEffect(() => {
     mountedRef.current = true;
+    const queuedCache = queuedAttachmentCacheRef.current;
     return () => {
       mountedRef.current = false;
       flushDeletedAttachmentCache();
+      const draftUrls = new Set(
+        (getUiState().drafts[key]?.attachments ?? []).map((att) => att.url),
+      );
+      for (const att of queuedCache.values()) {
+        if (!draftUrls.has(att.url)) {
+          revokeBlobUrlIfNeeded(att.url);
+        }
+      }
+      queuedCache.clear();
     };
-  }, [flushDeletedAttachmentCache]);
+  }, [flushDeletedAttachmentCache, key]);
 
   // 切页失活时自动收起已展开的补全选框（Batch 2 w-0 inert 保活契约）
   useEffect(() => {
@@ -773,6 +1099,9 @@ export function Composer({
           : (ctx.worktreeId ?? null);
 
       if (running && effectiveDelivery === 'queue') {
+        for (const att of composed.attachments) {
+          queuedAttachmentCacheRef.current.set(att.id, att);
+        }
         if (shell && sessionId && !initialQueuedItems) {
           void shell
             .send(sessionId, composed.text, composed.attachments, {
@@ -801,7 +1130,7 @@ export function Composer({
           setLocalQueue(nextQueue);
         }
         editorRef.current?.clear();
-        clearDraft(key);
+        clearDraft(key, { preserveObjectUrls: true });
         clearComposerChips(key, true);
         flushDeletedAttachmentCache();
         setError(null);
@@ -858,11 +1187,12 @@ export function Composer({
     if (shell && sessionId && !initialQueuedItems) {
       void shell.api
         .promoteQueueItem(sessionId, head.id)
-        .then(() =>
-          queryClient.invalidateQueries({
+        .then(() => {
+          releaseQueuedItemAttachments(head);
+          return queryClient.invalidateQueries({
             queryKey: queryKeys.sessionQueue(sessionId),
-          }),
-        )
+          });
+        })
         .catch((err: unknown) => {
           toast.error(describeError(err).text);
         });
@@ -872,7 +1202,10 @@ export function Composer({
     setLocalQueue(rest);
     onSubmit(head.plainText, head.attachments, {
       segments: head.segments,
-      apiSegments: composerSegmentsToApiSegments(head.segments),
+      apiSegments: composerSegmentsToApiSegments(
+        head.segments,
+        head.attachments,
+      ),
       mentionedBotIds: head.segments
         .filter(
           (seg): seg is Extract<ComposerSegment, { type: 'bot_mention' }> =>
@@ -882,7 +1215,18 @@ export function Composer({
       deliveryMode: 'steer',
       permissionMode: activePerm,
     });
-  }, [activePerm, initialQueuedItems, onSubmit, queryClient, sessionId, shell]);
+    for (const att of head.attachments) {
+      queuedAttachmentCacheRef.current.delete(att.id);
+    }
+  }, [
+    activePerm,
+    initialQueuedItems,
+    onSubmit,
+    queryClient,
+    releaseQueuedItemAttachments,
+    sessionId,
+    shell,
+  ]);
 
   const recallQueuedItem = useCallback(
     (id?: string) => {
@@ -910,21 +1254,43 @@ export function Composer({
         queueRef.current = nextQueue;
         setLocalQueue(nextQueue);
       }
+
+      // 所有权交回 draft.attachments，不 revoke ObjectURL
+      for (const att of target.attachments) {
+        queuedAttachmentCacheRef.current.delete(att.id);
+      }
+      lastEditorSegmentsRef.current = target.segments;
+      lastEditorPlainTextRef.current = target.plainText;
+      prevImageRefIdsRef.current = extractImageRefIds(target.segments);
+      updateDraft((current) => ({
+        ...current,
+        text: target.plainText,
+        segments: target.segments,
+        attachments: mergeAttachmentsById(
+          current.attachments,
+          target.attachments,
+        ),
+      }));
       editorRef.current?.setSegments(target.segments);
+      setError(null);
+      setHasMissingImageError(false);
+      editorRef.current?.focus();
     },
-    [initialQueuedItems, queryClient, sessionId, shell],
+    [initialQueuedItems, queryClient, sessionId, shell, updateDraft],
   );
 
   const removeQueuedItem = useCallback(
     (id: string) => {
+      const target = queueRef.current.find((item) => item.id === id);
       if (shell && sessionId && !initialQueuedItems) {
         void shell.api
           .deleteQueueItem(sessionId, id)
-          .then(() =>
-            queryClient.invalidateQueries({
+          .then(() => {
+            releaseQueuedItemAttachments(target);
+            return queryClient.invalidateQueries({
               queryKey: queryKeys.sessionQueue(sessionId),
-            }),
-          )
+            });
+          })
           .catch((err: unknown) => {
             toast.error(describeError(err).text);
           });
@@ -933,8 +1299,15 @@ export function Composer({
       const nextQueue = queueRef.current.filter((item) => item.id !== id);
       queueRef.current = nextQueue;
       setLocalQueue(nextQueue);
+      releaseQueuedItemAttachments(target);
     },
-    [initialQueuedItems, queryClient, sessionId, shell],
+    [
+      initialQueuedItems,
+      queryClient,
+      releaseQueuedItemAttachments,
+      sessionId,
+      shell,
+    ],
   );
 
   const addFiles = useCallback(

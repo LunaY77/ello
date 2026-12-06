@@ -450,4 +450,239 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
       await screen.findByTestId('composer-remove-all-missing-images'),
     ).toBeInTheDocument();
   });
+
+  it('UAT Bug 1 & 2 (local queue): makes top ⌥↑ recall button clickable, preserves blob ObjectURL and image on recall, and allows resending', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn<Parameters<typeof Composer>[0]['onSubmit']>();
+    const revokeSpy = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => {});
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+
+    // 预置带 blob: 预览 URL 的图片附件与行内 image_ref，验证入队不会提前 revokeObjectURL
+    const blobUrl = 'blob:http://localhost/queued-img-1';
+    getUiState().setDraft(draftKey('s1'), {
+      text: 'Check screenshot ',
+      segments: [
+        { type: 'text', text: 'Check screenshot ' },
+        { type: 'image_ref', index: 1, attachment_id: 'img-blob-1' },
+      ],
+      attachments: [
+        {
+          id: 'img-blob-1',
+          kind: 'image',
+          name: 'uat-shot.png',
+          mediaType: 'image/png',
+          bytes: 128,
+          url: blobUrl,
+          data: 'cG5nLWJ5dGVz',
+        },
+      ],
+    });
+
+    function Harness() {
+      const [running, setRunning] = useState(true);
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setRunning(false);
+            }}
+          >
+            finish-run
+          </button>
+          <Composer
+            sessionId="s1"
+            running={running}
+            defaultFollowUpMode="queue"
+            initialQueuedItems={[]}
+            onSubmit={onSubmit}
+          />
+        </>
+      );
+    }
+
+    renderWithProviders(<Harness />, { shell });
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    // 确认初始顶部缩略图与行内活图芯片存在
+    expect(
+      await screen.findByTestId('composer-attachment-image-index'),
+    ).toHaveTextContent('#1');
+
+    // 提交入队
+    await user.click(screen.getByRole('button', { name: '排队' }));
+
+    // 队列条出现，草稿被清空，但 blob URL 绝不能被提前 revoke
+    const queueBar = await screen.findByTestId('composer-queue-bar');
+    expect(
+      within(queueBar).getByTestId('composer-queue-item'),
+    ).toBeInTheDocument();
+    expect(revokeSpy).not.toHaveBeenCalledWith(blobUrl);
+    expect(screen.queryByTestId('composer-attachment-image-btn')).toBeNull();
+
+    // Bug 1: 顶部「⌥↑ 撤回编辑」必须是真实可点击的 <button>
+    const recallLastBtn = within(queueBar).getByRole('button', {
+      name: '⌥↑ 撤回编辑',
+    });
+    expect(recallLastBtn.tagName).toBe('BUTTON');
+
+    // 点击顶部「⌥↑ 撤回编辑」按钮撤回队尾带图消息
+    await user.click(recallLastBtn);
+
+    // Bug 2: 队列清空，顶部 56px 缩略图与行内 Image #1 活图芯片均无损复活，零 Image (missing)
+    await waitFor(() => {
+      expect(screen.queryByTestId('composer-queue-bar')).toBeNull();
+    });
+    expect(
+      await screen.findByTestId('composer-attachment-image-index'),
+    ).toHaveTextContent('#1');
+    const thumbImg = within(
+      screen.getByTestId('composer-attachment-image-btn'),
+    ).getByRole('img');
+    expect(thumbImg).toHaveAttribute('src', blobUrl);
+    expect(revokeSpy).not.toHaveBeenCalledWith(blobUrl);
+
+    await waitFor(() => {
+      expect(
+        box.querySelector(
+          '[data-token-kind="image_ref"][data-image-missing="true"]',
+        ),
+      ).toBeNull();
+      const liveChips = box.querySelectorAll(
+        '[data-token-kind="image_ref"]:not([data-image-missing="true"])',
+      );
+      expect(liveChips).toHaveLength(1);
+      expect(liveChips[0]).toHaveTextContent('Image #1');
+    });
+
+    // 运行结束后可立即再次发送，且携带完整附件与 image_ref
+    await user.click(screen.getByRole('button', { name: 'finish-run' }));
+    await user.click(await screen.findByRole('button', { name: '发送' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const [, submittedAttachments, submittedMeta] =
+      onSubmit.mock.calls[0] ?? [];
+    expect(submittedAttachments).toHaveLength(1);
+    expect(submittedAttachments?.[0]).toMatchObject({
+      id: 'img-blob-1',
+      kind: 'image',
+      url: blobUrl,
+    });
+    expect(
+      submittedMeta?.segments.find((seg) => seg.type === 'image_ref'),
+    ).toMatchObject({
+      type: 'image_ref',
+      index: 1,
+      attachment_id: 'img-blob-1',
+    });
+
+    revokeSpy.mockRestore();
+  });
+
+  it('UAT Bug 1 & 2 (server queue): preserves image attachments across backend queue roundtrip and recall via top button', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn<Parameters<typeof Composer>[0]['onSubmit']>();
+    const backend = new FakeBackend();
+    const botId = backend.bots[0]?.id ?? 'bot-dev';
+    const session = backend.addSession({
+      id: 's-queue-uat',
+      bot_id: botId,
+      session_kind: 'project',
+      title: 'Queue UAT',
+    });
+    const shell = createTestShell(backend);
+
+    function Harness() {
+      const [running, setRunning] = useState(true);
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setRunning(false);
+            }}
+          >
+            finish-server-run
+          </button>
+          <Composer
+            sessionId={session.id}
+            running={running}
+            defaultFollowUpMode="queue"
+            onSubmit={onSubmit}
+          />
+        </>
+      );
+    }
+
+    renderWithProviders(<Harness />, { shell });
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    const fileInput = screen.getByTestId('composer-file');
+    const imgFile = new File(['png-bytes'], 'backend-shot.png', {
+      type: 'image/png',
+    });
+    fireEvent.change(fileInput, { target: { files: [imgFile] } });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('composer-attachment-image-index'),
+      ).toHaveTextContent('#1');
+    });
+    await user.type(box, ' inspect backend queue');
+
+    // 提交进入真实后端队列
+    await user.click(screen.getByRole('button', { name: '排队' }));
+
+    // 后端队列返回并渲染排队项（含 Image #1 芯片）
+    const queueBar = await screen.findByTestId('composer-queue-bar');
+    await waitFor(() => {
+      expect(
+        queueBar.querySelector(
+          '[data-composer-queue-token="true"][data-token-kind="image_ref"]',
+        ),
+      ).toHaveTextContent('Image #1');
+    });
+
+    // 点击顶部「⌥↑ 撤回编辑」按钮撤回
+    const recallLastBtn = within(queueBar).getByTestId(
+      'composer-queue-recall-last',
+    );
+    await user.click(recallLastBtn);
+
+    // 顶部缩略图与行内 Image #1 活图芯片均无损恢复，零 Image (missing)
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('composer-attachment-image-index'),
+      ).toHaveTextContent('#1');
+    });
+    await waitFor(() => {
+      expect(
+        box.querySelector(
+          '[data-token-kind="image_ref"][data-image-missing="true"]',
+        ),
+      ).toBeNull();
+      const liveChips = box.querySelectorAll(
+        '[data-token-kind="image_ref"]:not([data-image-missing="true"])',
+      );
+      expect(liveChips).toHaveLength(1);
+      expect(liveChips[0]).toHaveTextContent('Image #1');
+    });
+
+    // 撤回后切为空闲态可立即再次发送成功
+    await user.click(screen.getByRole('button', { name: 'finish-server-run' }));
+    await user.click(await screen.findByRole('button', { name: '发送' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const [, submittedAttachments, submittedMeta] =
+      onSubmit.mock.calls[0] ?? [];
+    expect(submittedAttachments).toHaveLength(1);
+    expect(submittedAttachments?.[0]?.kind).toBe('image');
+    expect(
+      submittedMeta?.segments.find((seg) => seg.type === 'image_ref'),
+    ).toMatchObject({
+      type: 'image_ref',
+      index: 1,
+    });
+  });
 });
