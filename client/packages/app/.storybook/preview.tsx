@@ -15,7 +15,7 @@ import {
 export const storyShell = createTestShell();
 getPrefsState().saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
 
-/** 与 App 相同，在 <html> 上切换 dark class。 */
+/** 与 App 相同，在 <html> 上同步切换 dark class，避免并发校验首帧亮暗闪烁。 */
 function ThemeRoot({ dark, children }: { dark: boolean; children: ReactNode }) {
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
