@@ -137,3 +137,44 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
 });
+
+test('Radix Select causes zero horizontal shift under prefers-reduced-motion', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await connect(page);
+
+  await page.getByTestId('rail-account').click();
+  await page.getByRole('button', { name: '设置…' }).click();
+  await expect(page.getByTestId('settings-page')).toBeVisible();
+  await page.getByTestId('settings-nav-notifications').click();
+
+  // Verify reduced-motion does not attach a non-zero transition to body
+  const bodyTransitionDuration = await page.evaluate(
+    () => getComputedStyle(document.body).transitionDuration,
+  );
+  expect(bodyTransitionDuration).toBe('0s');
+
+  const scheduleToggle = page.locator('#dnd-schedule-enabled');
+  await scheduleToggle.click();
+
+  const trigger = page.getByTestId('dnd-schedule-start');
+  await expect(trigger).toBeEnabled();
+
+  const beforeBox = await trigger.boundingBox();
+  expect(beforeBox).not.toBeNull();
+
+  await trigger.click();
+  await expect(page.getByRole('listbox')).toBeVisible();
+  const openBox = await trigger.boundingBox();
+  expect(openBox).not.toBeNull();
+  expect((openBox?.x ?? 0) - (beforeBox?.x ?? 0)).toBe(0);
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('listbox')).toBeHidden();
+  const afterBox = await trigger.boundingBox();
+  expect(afterBox).not.toBeNull();
+  expect((afterBox?.x ?? 0) - (beforeBox?.x ?? 0)).toBe(0);
+});
