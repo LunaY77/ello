@@ -1,15 +1,15 @@
 import type { RunStatus } from '@/components/status';
 import type { Session } from '@/lib/api';
 
-/** 会话行的状态点：依据 `active_run` 显示运行中状态。 */
+/** 会话行的状态点：依据 `active_run` 显示待处理与运行中状态。 */
 export function rowStatus(session: Session): RunStatus {
   if (session.active_run) {
     if (session.active_run.status === 'failed') return 'failed';
     if (session.active_run.status === 'cancelled') return 'interrupted';
+    if (session.active_run.status === 'waiting_for_user') return 'needs_you';
     if (
       session.active_run.status === 'running' ||
       session.active_run.status === 'queued' ||
-      session.active_run.status === 'waiting_for_user' ||
       session.active_run.status === 'waiting_for_peer'
     ) {
       return 'running';
@@ -31,7 +31,7 @@ export type DateLabel = '今天' | '昨天' | '本周' | '更早';
 export interface Section {
   key: string;
   label: string;
-  kind: 'running' | 'date';
+  kind: 'needs_you' | 'running' | 'date';
   sessions: Session[];
 }
 
@@ -48,15 +48,21 @@ export function dateLabel(time: number, now: number): DateLabel {
 
 const ORDER: DateLabel[] = ['今天', '昨天', '本周', '更早'];
 
-/** 会话 -> 段：正在运行的单独一段，其余按日期；空段不出现。 */
+/** 会话 -> 段：等待处理最前，其次正在运行，其余按日期；空段不出现。 */
 export function buildSections(
   sessions: readonly Session[],
   now: number,
 ): Section[] {
+  const needsYou: Session[] = [];
   const running: Session[] = [];
   const byDate = new Map<DateLabel, Session[]>();
   for (const session of sessions) {
-    if (rowStatus(session) === 'running') {
+    const status = rowStatus(session);
+    if (status === 'needs_you') {
+      needsYou.push(session);
+      continue;
+    }
+    if (status === 'running') {
       running.push(session);
       continue;
     }
@@ -66,6 +72,14 @@ export function buildSections(
     byDate.set(label, list);
   }
   const sections: Section[] = [];
+  if (needsYou.length) {
+    sections.push({
+      key: 'needs_you',
+      label: '等待处理',
+      kind: 'needs_you',
+      sessions: needsYou,
+    });
+  }
   if (running.length) {
     sections.push({
       key: 'running',

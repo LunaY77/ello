@@ -1745,6 +1745,81 @@ export class FakeBackend {
       this.#emitChange('bot', bot.id, 'updated', bot.revision);
       return jsonOk(bot);
     }
+    if (sub === 'home-session' && subId === 'reset' && req.method === 'POST') {
+      const body = (req.body ?? {}) as {
+        expected_revision?: number | null;
+        force_stop?: boolean;
+      };
+      let oldHome =
+        (bot.home_session_id
+          ? this.#sessions.get(bot.home_session_id)
+          : undefined) ??
+        Array.from(this.#sessions.values()).find(
+          (s) =>
+            s.bot_id === bot.id && s.session_kind === 'home' && !s.archived_at,
+        );
+      if (!oldHome) {
+        oldHome = this.addSession({
+          id: bot.home_session_id ?? this.#nextId('01JS'),
+          bot_id: bot.id,
+          bot_handle: bot.handle,
+          session_kind: 'home',
+          title: `@${bot.handle}`,
+        });
+        bot.home_session_id = oldHome.id;
+      }
+      const activeRunId =
+        oldHome.active_run &&
+        (oldHome.active_run.status === 'running' ||
+          oldHome.active_run.status === 'queued' ||
+          oldHome.active_run.status === 'waiting_for_user' ||
+          oldHome.active_run.status === 'waiting_for_peer')
+          ? oldHome.active_run.id
+          : null;
+      const pendingInbox = this.inbox.filter(
+        (item) => item.state === 'pending' && item.session_id === oldHome.id,
+      );
+      if (
+        (activeRunId !== null || pendingInbox.length > 0) &&
+        !body.force_stop
+      ) {
+        return jsonErr(
+          409,
+          'HOME_SESSION_BUSY',
+          `Home session '${oldHome.id}' has an active run or pending inbox items.`,
+          {
+            session_id: oldHome.id,
+            active_run_id: activeRunId,
+            pending_inbox_ids: pendingInbox.map((i) => i.id),
+          },
+        );
+      }
+      if (body.force_stop) {
+        oldHome.active_run = null;
+        for (const item of pendingInbox) {
+          item.state = 'resolved';
+        }
+      }
+      oldHome.archived_at = this.stamp();
+      oldHome.revision += 1;
+      oldHome.updated_at = this.stamp();
+      const newHome = this.addSession({
+        bot_id: bot.id,
+        bot_handle: bot.handle,
+        session_kind: 'home',
+        title: `@${bot.handle}`,
+      });
+      bot.home_session_id = newHome.id;
+      bot.revision += 1;
+      bot.updated_at = this.stamp();
+      this.#emitChange('bot', bot.id, 'updated', bot.revision);
+      this.#emitChange('session', oldHome.id, 'updated', oldHome.revision);
+      this.#emitChange('session', newHome.id, 'created', newHome.revision);
+      return jsonOk({
+        session: newHome,
+        archived_session_id: oldHome.id,
+      });
+    }
     if (sub === 'projects' && subId) {
       if (req.method === 'PUT') {
         if (!bot.project_ids.includes(subId)) bot.project_ids.push(subId);
@@ -2585,9 +2660,12 @@ export class FakeBackend {
         const projectId = req.query.get('project_id');
         const kind = req.query.get('session_kind');
         const includeArchived = req.query.get('include_archived') === 'true';
+        const includeHome = req.query.get('include_home') !== 'false';
         const q = req.query.get('q')?.trim().toLowerCase();
         let items = Array.from(this.#sessions.values());
         if (!includeArchived) items = items.filter((s) => !s.archived_at);
+        if (!includeHome)
+          items = items.filter((s) => s.session_kind !== 'home');
         if (botId) items = items.filter((s) => s.bot_id === botId);
         if (projectId) items = items.filter((s) => s.project_id === projectId);
         if (kind) items = items.filter((s) => s.session_kind === kind);
@@ -2595,7 +2673,8 @@ export class FakeBackend {
           items = items.filter(
             (s) =>
               s.title.toLowerCase().includes(q) ||
-              s.bot_handle.toLowerCase().includes(q),
+              s.bot_handle.toLowerCase().includes(q) ||
+              (s.branch ?? '').toLowerCase().includes(q),
           );
         }
         items.sort((a, b) => b.updated_at.localeCompare(a.updated_at));

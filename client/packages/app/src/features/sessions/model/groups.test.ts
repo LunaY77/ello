@@ -90,4 +90,32 @@ describe('rowStatus', () => {
     ).toBe('interrupted');
     expect(rowStatus(sessionOf({ active_run: null }))).toBe('idle');
   });
+
+  it('maps waiting_for_user to needs_you instead of running and orders needs_you before running', () => {
+    const waiting = sessionOf({
+      id: 's-wait',
+      active_run: {
+        id: 'r-wait',
+        status: 'waiting_for_user',
+        started_at: at(1),
+      },
+    });
+    const running = sessionOf({
+      id: 's-run',
+      active_run: {
+        id: 'r-run',
+        status: 'running',
+        started_at: at(2),
+      },
+    });
+    expect(rowStatus(waiting)).toBe('needs_you');
+    expect(rowStatus(running)).toBe('running');
+
+    const sections = buildSections(
+      [running, waiting],
+      Date.parse('2026-11-23T10:00:00.000Z'),
+    );
+    expect(sections.map((s) => s.kind)).toEqual(['needs_you', 'running']);
+    expect(sections[0]?.sessions.map((s) => s.id)).toEqual(['s-wait']);
+  });
 });

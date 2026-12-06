@@ -33,50 +33,36 @@ async function connect(page: Page) {
   await page.getByLabel('地址').fill(SHELL_URL);
   await page.getByLabel('Token').fill(SHELL_TOKEN);
   await page.getByRole('button', { name: '连接' }).click();
-  await expect(
-    page.getByRole('navigation', { name: 'Bots & 项目' }),
-  ).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
 }
 
-test('deduplicated Bots × Projects sidebar, multi-repo worktree, Hand to bot, and D6 delete modal', async ({
+test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete modal', async ({
   page,
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   const botsSec = nav.getByRole('region', { name: 'Bots' });
-  const projectsSec = nav.getByRole('region', { name: '项目' });
 
-  // Hide bot workspaces ON by default: Connectors daemon appears only under @dev-lead
+  // Pure Bot-First sidebar: zero Projects tree, worktree mounted under owner Bot
+  await expect(nav.getByText('项目', { exact: true })).toBeHidden();
   await expect(
     botsSec.getByText('Connectors daemon', { exact: true }),
   ).toBeVisible();
-  await expect(
-    projectsSec.getByText('Connectors daemon', { exact: true }),
-  ).toBeHidden();
-  await expect(
-    projectsSec.getByText('DAG v4 latency eval', { exact: true }),
-  ).toBeVisible();
 
-  // Toggle Hide bot workspaces OFF -> Connectors daemon appears in Projects too
-  await projectsSec.getByRole('button', { name: '筛选' }).click();
-  await page.getByRole('menuitemcheckbox', { name: '隐藏 Bot 工作区' }).click();
-  await expect(
-    projectsSec.getByText('Connectors daemon', { exact: true }),
-  ).toBeVisible();
-
-  // Open Live Ports pill popover on DAG v4 latency eval
-  await projectsSec
-    .getByRole('button', { name: /DAG v4 latency eval · 活跃端口/ })
-    .click();
-  await expect(page.getByText(':3000')).toBeVisible();
+  // Open 0ms ⌘K from top Search bar and verify Create Worktree… action is reachable
+  await nav.getByTestId('sidebar-search-trigger').click();
+  const palette = page.getByRole('dialog', { name: '命令面板' });
+  await expect(palette).toBeVisible();
+  await expect(palette.getByText('新建工作树…')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(palette).toBeHidden();
 
-  // Hand to bot zero-interrupt modal
-  await projectsSec
-    .getByText('DAG v4 latency eval', { exact: true })
+  // Hand to bot zero-interrupt modal from bot-owned worktree
+  await botsSec
+    .getByText('Connectors daemon', { exact: true })
     .click({ button: 'right' });
   await page.getByRole('menuitem', { name: '移交给 Bot…' }).click();
   const handDialog = page.getByRole('dialog');
@@ -111,7 +97,7 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
   // Verify legacy Diff tab ("变更") is completely removed and pure Bot Home renders

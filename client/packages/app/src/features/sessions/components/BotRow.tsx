@@ -3,38 +3,57 @@ import {
   BellOff,
   ChevronRight,
   Copy,
-  Loader2,
-  Lock,
+  FolderInput,
+  MessageSquarePlus,
+  MoreHorizontal,
   Pause,
+  Pin,
+  PinOff,
   Play,
-  Plug,
   Plus,
+  RotateCcw,
   Settings,
   Trash2,
-  Users,
 } from 'lucide-react';
-import { memo } from 'react';
+import { memo, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { toast } from 'sonner';
 
+import type { BotAttentionSummary } from '../model/sidebar-state';
+
 import { BotAvatar } from '@/components/bot-avatar';
+import { UnreadCount } from '@/components/status';
 import { RelativeTime } from '@/components/time';
-import { Button } from '@/components/ui/button';
 import {
   ContextMenu,
   ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Bot, WhoCanAskMode } from '@/lib/api';
+import type { Bot } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
+import type { TeamFolder } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 export interface BotRowProps {
@@ -42,9 +61,24 @@ export interface BotRowProps {
   current: boolean;
   childCount: number;
   expanded: boolean;
+  pinned: boolean;
+  dndEnabled?: boolean;
+  attention: BotAttentionSummary;
+  folders: readonly TeamFolder[];
+  currentFolderId?: string | null;
+  now?: number;
+  /** Manual 排序模式下允许原生 Pointer Events 拖拽与 ⌥↑/⌥↓ 移位。 */
+  manualSortable?: boolean;
+  isDragging?: boolean;
+  dropIndicator?: 'before' | 'after' | null;
+  onDragPointerDown?: (event: PointerEvent<HTMLDivElement>) => void;
+  onMoveByKeyboard?: (delta: -1 | 1) => void;
   onToggle: () => void;
   onOpenHome: () => void;
   onNewChat: () => void;
+  onStartFreshHomeChat: () => void;
+  onTogglePin: () => void;
+  onMoveToFolder: (folderId: string | null) => void;
   onOpenSettings: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
@@ -52,85 +86,32 @@ export interface BotRowProps {
   onDeleteBot: () => void;
 }
 
-function WhoCanAskIndicator({ whoCanAsk }: { whoCanAsk: WhoCanAskMode }) {
-  const { t } = useI18n();
-  const label =
-    whoCanAsk === 'owner_only'
-      ? t('bot.whoOnlyYou')
-      : whoCanAsk === 'whitelist'
-        ? t('bot.whoWorkspace')
-        : t('bot.whoConnectors');
-  const Icon =
-    whoCanAsk === 'owner_only'
-      ? Lock
-      : whoCanAsk === 'whitelist'
-        ? Users
-        : Plug;
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          aria-hidden
-          title={`${t('bot.whoCanAsk')}: ${label}`}
-          className="inline-flex shrink-0 items-center text-muted-foreground"
-        >
-          <Icon aria-hidden className="size-2.5" />
-        </span>
-      </TooltipTrigger>
-      <TooltipContent side="right">
-        {t('bot.whoCanAsk')}: {label}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-/** 只读消费后端派生 `runtime_summary`（禁止客户端写 `bot.status`）。 */
-function BotStatusBadge({ bot }: { bot: Bot }) {
-  const { t } = useI18n();
-  if (!bot.enabled) {
-    return (
-      <span className="text-2xs text-muted-foreground">
-        {t('status.disabled')}
-      </span>
-    );
-  }
-  if (bot.paused) {
-    return (
-      <span className="inline-flex items-center gap-0.5 text-2xs text-muted-foreground">
-        <Pause aria-hidden className="size-2.5" />
-        {t('status.paused')}
-      </span>
-    );
-  }
-  if (bot.runtime_summary.active_run_count > 0) {
-    return (
-      <Loader2
-        aria-label={t('status.running')}
-        className="size-3.5 animate-spin text-running"
-      />
-    );
-  }
-  if (bot.runtime_summary.next_scheduled_at) {
-    return (
-      <RelativeTime
-        value={bot.runtime_summary.next_scheduled_at}
-        className="font-mono text-2xs text-muted-foreground tabular-nums"
-      />
-    );
-  }
-  return null;
-}
-
-/** 侧栏 Bot 行：集成右键菜单（暂停与静音解耦、移交、复制路径、两步删除）与 Who can ask 指示器。 */
+/**
+ * C11：紧凑 44px Bot 行（纯 Bot-First，去 WhoCanAsk 锁图标，32px 头像 + 同心 2px 镂空角标）。
+ * Hover 露出 1 步直达 `+`（New Side Chat）与同源 `⋯` 菜单（含 Start Fresh Home Chat）。
+ */
 export const BotRow = memo(function BotRow({
   bot,
   current,
   childCount,
   expanded,
+  pinned,
+  dndEnabled = false,
+  attention,
+  folders,
+  currentFolderId = null,
+  now,
+  manualSortable = false,
+  isDragging = false,
+  dropIndicator = null,
+  onDragPointerDown,
+  onMoveByKeyboard,
   onToggle,
   onOpenHome,
   onNewChat,
+  onStartFreshHomeChat,
+  onTogglePin,
+  onMoveToFolder,
   onOpenSettings,
   onTogglePause,
   onToggleMute,
@@ -138,9 +119,126 @@ export const BotRow = memo(function BotRow({
   onDeleteBot,
 }: BotRowProps) {
   const { t } = useI18n();
+  const [menuOpen, setMenuOpen] = useState(false);
+
   const hasChildren = childCount > 0;
-  const hasUnread = bot.runtime_summary.unread_session_count > 0;
+  const isDimmed = !bot.enabled || bot.paused;
+  const hasUnmutedUnread = !bot.muted && attention.unreadCount > 0;
   const botPath = `~/.ello/bots/${bot.handle}`;
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!manualSortable || !onMoveByKeyboard || !event.altKey) return;
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      onMoveByKeyboard(-1);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      onMoveByKeyboard(1);
+    }
+  };
+
+  const renderMenuItems = (variant: 'dropdown' | 'context') => {
+    const Item = variant === 'dropdown' ? DropdownMenuItem : ContextMenuItem;
+    const CheckboxItem =
+      variant === 'dropdown'
+        ? DropdownMenuCheckboxItem
+        : ContextMenuCheckboxItem;
+    const Sep =
+      variant === 'dropdown' ? DropdownMenuSeparator : ContextMenuSeparator;
+    const Sub = variant === 'dropdown' ? DropdownMenuSub : ContextMenuSub;
+    const SubTrigger =
+      variant === 'dropdown' ? DropdownMenuSubTrigger : ContextMenuSubTrigger;
+    const SubContent =
+      variant === 'dropdown' ? DropdownMenuSubContent : ContextMenuSubContent;
+
+    return (
+      <>
+        <Item onSelect={onNewChat}>
+          <MessageSquarePlus />
+          {t('bot.newSideChat')}
+        </Item>
+        <Item onSelect={onStartFreshHomeChat}>
+          <RotateCcw />
+          {t('bot.startFreshHome')}
+        </Item>
+        <Sep />
+        <Item onSelect={onTogglePin}>
+          {pinned ? <PinOff /> : <Pin />}
+          {t(pinned ? 'bot.unpin' : 'bot.pin')}
+        </Item>
+        <Sub>
+          <SubTrigger className="gap-2">
+            <FolderInput />
+            {t('bot.moveToFolder')}
+          </SubTrigger>
+          <SubContent className="w-44">
+            {folders.length === 0 ? (
+              <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                {t('bot.noFolders')}
+              </div>
+            ) : (
+              folders.map((folder) => {
+                const inFolder = folder.botIds.includes(bot.id);
+                return (
+                  <CheckboxItem
+                    key={folder.id}
+                    checked={inFolder}
+                    onSelect={() => {
+                      onMoveToFolder(inFolder ? null : folder.id);
+                    }}
+                  >
+                    <span className="truncate">{folder.name}</span>
+                  </CheckboxItem>
+                );
+              })
+            )}
+            {currentFolderId ? (
+              <>
+                <Sep />
+                <Item
+                  onSelect={() => {
+                    onMoveToFolder(null);
+                  }}
+                >
+                  {t('bot.removeFromFolder')}
+                </Item>
+              </>
+            ) : null}
+          </SubContent>
+        </Sub>
+        <Sep />
+        <CheckboxItem checked={bot.muted} onSelect={onToggleMute}>
+          {t('bot.muteNotif')}
+        </CheckboxItem>
+        <Item onSelect={onTogglePause}>
+          {bot.paused ? <Play /> : <Pause />}
+          {t(bot.paused ? 'bot.resume' : 'bot.pause')}
+        </Item>
+        <Item onSelect={onOpenSettings}>
+          <Settings />
+          {t('bot.settingsMenu')}
+        </Item>
+        <Item onSelect={onHandToBot}>
+          <ArrowRightLeft />
+          {t('bot.handToBot')}
+        </Item>
+        <Item
+          onSelect={() => {
+            void copyText(botPath);
+            toast(t('bot.pathCopied'));
+          }}
+        >
+          <Copy />
+          {t('bot.copyPath')}
+        </Item>
+        <Sep />
+        <Item variant="destructive" onSelect={onDeleteBot}>
+          <Trash2 />
+          {t('bot.deleteDots')}
+        </Item>
+      </>
+    );
+  };
 
   return (
     <ContextMenu>
@@ -148,89 +246,150 @@ export const BotRow = memo(function BotRow({
         <div
           data-bot-id={bot.id}
           data-bot-handle={bot.handle}
+          data-slot="bot-row"
+          onPointerDown={manualSortable ? onDragPointerDown : undefined}
+          onKeyDown={handleKeyDown}
           className={cn(
-            'group/bot relative mx-1.5 my-0.5 flex min-h-[50px] items-center gap-1 rounded-lg px-1.5 py-1.5 transition-colors duration-[120ms]',
+            'group/bot relative mx-1.5 my-0.5 flex h-[44px] items-center gap-1 rounded-[6px] px-1.5 transition-colors duration-[120ms]',
             current
-              ? 'bg-sidebar-accent text-sidebar-accent-foreground ring-1 ring-border/70'
-              : 'text-sidebar-foreground hover:bg-sidebar-accent/70',
+              ? 'bg-accent text-foreground'
+              : 'text-sidebar-foreground hover:bg-accent/60',
+            isDragging && 'opacity-50',
+            manualSortable && 'cursor-grab active:cursor-grabbing',
           )}
         >
+          {/* Manual 拖拽水平落点引导线 */}
+          {dropIndicator === 'before' ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-1 -top-[1px] z-10 h-[2px] rounded-full bg-foreground/60"
+            />
+          ) : null}
+          {dropIndicator === 'after' ? (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-1 -bottom-[1px] z-10 h-[2px] rounded-full bg-foreground/60"
+            />
+          ) : null}
+
           <button
             type="button"
             aria-current={current ? 'page' : undefined}
             onClick={onOpenHome}
-            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-md text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-[5px] text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
           >
-            <span className={cn((!bot.enabled || bot.paused) && 'opacity-65')}>
+            <span className={cn('shrink-0', isDimmed && 'opacity-60')}>
               <BotAvatar
                 icon={bot.icon}
                 color={bot.color}
                 avatar={bot.avatar_ref}
+                name={bot.display_name || bot.handle}
                 size="md"
+                status={attention.avatarStatus}
+                dnd={dndEnabled}
               />
             </span>
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="flex min-w-0 flex-1 flex-col justify-center">
               <span className="flex items-center gap-1.5">
-                <span className="min-w-0 flex-1 truncate font-mono text-sm font-medium text-foreground">
+                <span
+                  className={cn(
+                    'min-w-0 flex-1 truncate text-[13px] leading-[1.3]',
+                    isDimmed || bot.muted
+                      ? 'font-medium text-muted-foreground'
+                      : hasUnmutedUnread
+                        ? 'font-semibold text-foreground'
+                        : 'font-medium text-foreground',
+                  )}
+                >
                   @{bot.handle}
                 </span>
-                <span className="flex shrink-0 items-center gap-1 group-focus-within/bot:hidden group-hover/bot:hidden">
-                  {hasUnread ? (
-                    <span
-                      role="img"
-                      aria-label={t('bot.markUnread')}
-                      className="size-1.5 rounded-full bg-primary"
+                {/* 常态右侧区：短相对时间 + 未读微数字 / 静音图标（零实心圆点） */}
+                <span
+                  className={cn(
+                    'flex shrink-0 items-center gap-1.5',
+                    menuOpen
+                      ? 'hidden'
+                      : 'group-focus-within/bot:hidden group-hover/bot:hidden',
+                  )}
+                >
+                  {attention.unreadCount > 0 ? (
+                    <UnreadCount
+                      count={attention.unreadCount}
+                      muted={bot.muted}
+                      dnd={dndEnabled}
                     />
-                  ) : null}
-                  {bot.muted ? (
+                  ) : bot.muted ? (
                     <BellOff
                       aria-label={t('bot.muteNotif')}
-                      className="size-3 text-muted-foreground"
+                      className="size-3 text-muted-foreground/70"
                     />
                   ) : null}
-                  <BotStatusBadge bot={bot} />
+                  {attention.lastActiveAt ? (
+                    <RelativeTime
+                      value={attention.lastActiveAt}
+                      now={now}
+                      className="text-[11px] text-muted-foreground tabular-nums"
+                    />
+                  ) : null}
                 </span>
               </span>
-              <span className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-                <WhoCanAskIndicator whoCanAsk={bot.who_can_ask} />
-                <span className="min-w-0 flex-1 truncate">{bot.role}</span>
-                {hasChildren ? (
-                  <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 font-mono text-2xs leading-none tabular-nums group-focus-within/bot:hidden group-hover/bot:hidden">
-                    {childCount}
-                  </span>
-                ) : null}
+
+              {/* 第 2 行：Needs you 优先暖琥珀副文案，否则最新摘要或 role */}
+              <span
+                className={cn(
+                  'truncate text-[11px] leading-[1.35]',
+                  attention.needsYouCount > 0
+                    ? 'font-medium text-[var(--warning)]'
+                    : 'text-muted-foreground',
+                )}
+              >
+                {attention.needsYouCount > 0
+                  ? t('bot.needsYouCount', {
+                      count: String(attention.needsYouCount),
+                    })
+                  : attention.latestPreview || bot.role}
               </span>
             </span>
           </button>
 
+          {/* 右侧轻操作区 + 折叠箭头 */}
           <div className="flex shrink-0 items-center gap-0.5">
-            <div className="hidden items-center gap-0.5 group-focus-within/bot:flex group-hover/bot:flex">
+            <div
+              className={cn(
+                'flex items-center gap-0.5 transition-opacity duration-100',
+                menuOpen
+                  ? 'opacity-100'
+                  : 'opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100',
+              )}
+            >
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`${t('nav.newChat')} @${bot.handle}`}
+                  <button
+                    type="button"
+                    aria-label={`${t('bot.newSideChat')} @${bot.handle}`}
                     onClick={onNewChat}
+                    className="flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   >
-                    <Plus />
-                  </Button>
+                    <Plus aria-hidden="true" className="size-3.5" />
+                  </button>
                 </TooltipTrigger>
-                <TooltipContent>{t('nav.newChat')}</TooltipContent>
+                <TooltipContent>{t('bot.newSideChat')}</TooltipContent>
               </Tooltip>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={`${t('panel.tabInfo')} @${bot.handle}`}
-                    onClick={onOpenSettings}
+
+              <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={`${t('bot.moreActions')} @${bot.handle}`}
+                    className="flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   >
-                    <Settings />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{t('panel.tabInfo')}</TooltipContent>
-              </Tooltip>
+                    <MoreHorizontal aria-hidden="true" className="size-3.5" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  {renderMenuItems('dropdown')}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </div>
 
             {hasChildren ? (
@@ -239,11 +398,12 @@ export const BotRow = memo(function BotRow({
                 aria-expanded={expanded}
                 aria-label={`@${bot.handle}`}
                 onClick={onToggle}
-                className="flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="flex size-5 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <ChevronRight
+                  aria-hidden="true"
                   className={cn(
-                    'size-3.5 transition-transform duration-150',
+                    'size-3.5 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none',
                     expanded && 'rotate-90',
                   )}
                 />
@@ -253,38 +413,8 @@ export const BotRow = memo(function BotRow({
         </div>
       </ContextMenuTrigger>
 
-      {/* Bot Context Menu */}
-      <ContextMenuContent className="w-48">
-        <ContextMenuItem onSelect={onOpenSettings}>
-          <Settings />
-          {t('bot.settingsMenu')}
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={onTogglePause}>
-          {bot.paused ? <Play /> : <Pause />}
-          {t(bot.paused ? 'bot.resume' : 'bot.pause')}
-        </ContextMenuItem>
-        <ContextMenuCheckboxItem checked={bot.muted} onSelect={onToggleMute}>
-          {t('bot.muteNotif')}
-        </ContextMenuCheckboxItem>
-        <ContextMenuItem onSelect={onHandToBot}>
-          <ArrowRightLeft />
-          {t('bot.handToBot')}
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem
-          onSelect={() => {
-            void copyText(botPath);
-            toast(t('bot.pathCopied'));
-          }}
-        >
-          <Copy />
-          {t('bot.copyPath')}
-        </ContextMenuItem>
-        <ContextMenuSeparator />
-        <ContextMenuItem variant="destructive" onSelect={onDeleteBot}>
-          <Trash2 />
-          {t('bot.deleteDots')}
-        </ContextMenuItem>
+      <ContextMenuContent className="w-52">
+        {renderMenuItems('context')}
       </ContextMenuContent>
     </ContextMenu>
   );

@@ -22,6 +22,9 @@ export interface CreateWorktreeDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   project: Project | null;
+  /** 可选多项目列表；当存在多个项目且提供 onSelectProject 时允许在弹窗内切换目标仓库。 */
+  projects?: readonly Project[];
+  onSelectProject?: (projectId: string) => void;
   repos: readonly NestedRepoInfo[];
   bots: readonly Bot[];
   onCreate: (input: CreateWorktreesInput) => Promise<void> | void;
@@ -32,6 +35,8 @@ export function CreateWorktreeDialog({
   open,
   onOpenChange,
   project,
+  projects,
+  onSelectProject,
   repos,
   bots,
   onCreate,
@@ -119,6 +124,28 @@ export function CreateWorktreeDialog({
           }}
           className="grid min-w-0 gap-3.5"
         >
+          {projects && projects.length > 1 && onSelectProject ? (
+            <div className="grid gap-1.5">
+              <Label htmlFor={`${baseId}-project`} className="text-xs">
+                {t('nav.projects')}
+              </Label>
+              <select
+                id={`${baseId}-project`}
+                value={project.id}
+                onChange={(e) => {
+                  onSelectProject(e.target.value);
+                }}
+                className="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
           {/* Auto-discovered nested repositories multi-picker */}
           <div className="grid gap-1.5">
             <Label className="text-xs">{t('wt.reposLabel')}</Label>

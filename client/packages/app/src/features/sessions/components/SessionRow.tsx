@@ -3,12 +3,15 @@ import {
   ArchiveRestore,
   ArrowRightLeft,
   BellOff,
+  CalendarClock,
   CheckCircle2,
   CircleDot,
   Columns2,
   Copy,
-  ExternalLink,
-  Loader2,
+  GitBranch,
+  Hash,
+  Home,
+  MessageSquare,
   MoreHorizontal,
   PanelBottom,
   PanelRight,
@@ -27,8 +30,8 @@ import {
   sessionDisplayTitle,
 } from '../model/workbench-sessions';
 
-import { BotAvatar } from '@/components/bot-avatar';
 import { InlineEdit } from '@/components/inline-edit';
+import { StatusDot, type StatusDotValue } from '@/components/status';
 import { RelativeTime } from '@/components/time';
 import {
   ContextMenu,
@@ -69,7 +72,7 @@ export interface SessionRowProps {
   session: Session;
   bot?: Bot;
   project?: Project;
-  /** `bot` 视图在尾部展示项目标签；`project` 视图在头部展示负责 Bot 头像。 */
+  /** 兼容历史调用；Bot-First 侧栏统一左缩进 pl-7。 */
   context?: 'bot' | 'project';
   current: boolean;
   now?: number;
@@ -79,12 +82,46 @@ export interface SessionRowProps {
   onNavigate?: () => void;
 }
 
-/** 统一会话行：直接消费 `Session` 全部字段，经单一 `PATCH /v1/sessions/{sid}` 更新元数据。 */
+function SessionSourceIcon({ session }: { session: Session }) {
+  const cls = 'size-3 shrink-0 text-muted-foreground/75';
+  if (session.session_kind === 'home') {
+    return <Home aria-hidden="true" className={cls} />;
+  }
+  if (session.session_kind === 'workflow') {
+    return <CalendarClock aria-hidden="true" className={cls} />;
+  }
+  if (session.session_kind === 'delegation') {
+    return <Hash aria-hidden="true" className={cls} />;
+  }
+  if (session.branch || session.worktree_id) {
+    return <GitBranch aria-hidden="true" className={cls} />;
+  }
+  return <MessageSquare aria-hidden="true" className={cls} />;
+}
+
+function resolveSessionDotStatus(session: Session): StatusDotValue {
+  const status = session.active_run?.status;
+  if (status === 'waiting_for_user') return 'needs_you';
+  if (
+    status === 'running' ||
+    status === 'queued' ||
+    status === 'waiting_for_peer'
+  ) {
+    return 'running';
+  }
+  if (status === 'failed') return 'failed';
+  return 'idle';
+}
+
+/**
+ * C12：24px 紧凑会话行。
+ * - 左缩进 pl-7 与 BotRow 文本列左齐；
+ * - 严格拆分 waiting_for_user -> needs_you 暖琥珀点，杜绝误显蓝色运行态；
+ * - 抽取单一 renderSessionMenuItems 消除重复，清理假 Finder/Terminal/Editor 操作。
+ */
 export const SessionRow = memo(function SessionRow({
   session,
-  bot,
   project,
-  context = 'project',
   current,
   now,
   onPatchSession,
@@ -94,6 +131,7 @@ export const SessionRow = memo(function SessionRow({
 }: SessionRowProps) {
   const { t } = useI18n();
   const [renaming, setRenaming] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const linkRef = useRef<HTMLAnchorElement>(null);
 
   const title = sessionDisplayTitle(session, t('nav.newChat'));
@@ -101,11 +139,7 @@ export const SessionRow = memo(function SessionRow({
   const unread = isSessionUnread(session);
   const muted = session.muted;
   const archived = isSessionArchived(session);
-  const running =
-    session.active_run?.status === 'running' ||
-    session.active_run?.status === 'queued' ||
-    session.active_run?.status === 'waiting_for_user' ||
-    session.active_run?.status === 'waiting_for_peer';
+  const dotStatus = resolveSessionDotStatus(session);
   const branch = session.branch ?? 'main';
   const projectPath = project?.root_path ?? '~';
 
@@ -126,7 +160,6 @@ export const SessionRow = memo(function SessionRow({
   }, [handlePatch, pinned]);
 
   const handleToggleUnread = useCallback(() => {
-    // 标记已读：mark_read_seq = latest_seq；标记未读：回退 1 位
     const nextReadSeq = unread
       ? session.latest_seq
       : Math.max(0, session.latest_seq - 1);
@@ -190,20 +223,119 @@ export const SessionRow = memo(function SessionRow({
       });
   }, [onDelete, session.id, t]);
 
-  const handleOpenIn = useCallback(
-    (target: string) => {
-      void copyText(projectPath);
-      toast(t('session.openedIn', { target }));
-    },
-    [projectPath, t],
-  );
+  const renderSessionMenuItems = (variant: 'dropdown' | 'context') => {
+    const Item = variant === 'dropdown' ? DropdownMenuItem : ContextMenuItem;
+    const CheckboxItem =
+      variant === 'dropdown'
+        ? DropdownMenuCheckboxItem
+        : ContextMenuCheckboxItem;
+    const Sep =
+      variant === 'dropdown' ? DropdownMenuSeparator : ContextMenuSeparator;
+    const Sub = variant === 'dropdown' ? DropdownMenuSub : ContextMenuSub;
+    const SubTrigger =
+      variant === 'dropdown' ? DropdownMenuSubTrigger : ContextMenuSubTrigger;
+    const SubContent =
+      variant === 'dropdown' ? DropdownMenuSubContent : ContextMenuSubContent;
+
+    return (
+      <>
+        <Item
+          onSelect={() => {
+            setRenaming(true);
+          }}
+        >
+          <Pencil />
+          {t('session.rename')}
+        </Item>
+        <Item onSelect={handleTogglePin}>
+          {pinned ? <PinOff /> : <Pin />}
+          {t(pinned ? 'session.unpin' : 'session.pin')}
+        </Item>
+        <Item onSelect={handleToggleUnread}>
+          {unread ? <CheckCircle2 /> : <CircleDot />}
+          {t(unread ? 'session.markRead' : 'session.markUnread')}
+        </Item>
+        <CheckboxItem checked={muted} onSelect={handleToggleMute}>
+          {t('session.mute')}
+        </CheckboxItem>
+        {onHandToBot ? (
+          <Item
+            onSelect={() => {
+              onHandToBot(session);
+            }}
+          >
+            <ArrowRightLeft />
+            {t('bot.handToBot')}
+          </Item>
+        ) : null}
+        <Sep />
+        <Sub>
+          <SubTrigger className="gap-2">
+            <Columns2 />
+            {t('session.split')}
+          </SubTrigger>
+          <SubContent className="w-40">
+            <Item
+              onSelect={() => {
+                handleSplit('right');
+              }}
+            >
+              <PanelRight />
+              {t('session.splitRight')}
+            </Item>
+            <Item
+              onSelect={() => {
+                handleSplit('down');
+              }}
+            >
+              <PanelBottom />
+              {t('session.splitDown')}
+            </Item>
+          </SubContent>
+        </Sub>
+        <Sub>
+          <SubTrigger className="gap-2">
+            <Copy />
+            {t('session.copy')}
+          </SubTrigger>
+          <SubContent className="w-36">
+            <Item
+              onSelect={() => {
+                void copyText(branch);
+                toast(t('msg.copied'));
+              }}
+            >
+              {t('session.copyBranch')}
+            </Item>
+            <Item
+              onSelect={() => {
+                void copyText(projectPath);
+                toast(t('bot.pathCopied'));
+              }}
+            >
+              {t('session.copyPath')}
+            </Item>
+          </SubContent>
+        </Sub>
+        <Sep />
+        <Item onSelect={handleToggleArchive}>
+          {archived ? <ArchiveRestore /> : <Archive />}
+          {t(archived ? 'session.unarchive' : 'session.archive')}
+        </Item>
+        <Item variant="destructive" onSelect={handleDelete}>
+          <Trash2 />
+          {t('session.delete')}
+        </Item>
+      </>
+    );
+  };
 
   if (renaming) {
     return (
-      <div className={cn('mx-2 py-0.5', context === 'bot' ? 'pl-5' : 'pl-2')}>
+      <div className="mx-1.5 py-0.5 pl-7">
         <InlineEdit
           label={t('session.rename')}
-          className="h-7 text-xs"
+          className="h-6 text-[12px]"
           initial={title}
           onDone={(value) => {
             setRenaming(false);
@@ -231,12 +363,13 @@ export const SessionRow = memo(function SessionRow({
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
+          data-session-id={session.id}
+          data-slot="session-row"
           className={cn(
-            'group/row relative mx-1.5 flex h-8 items-center rounded-md transition-colors duration-[120ms]',
+            'group/row relative mx-1.5 flex h-6 items-center rounded-[6px] transition-colors duration-[120ms]',
             current
-              ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
-              : 'text-sidebar-foreground hover:bg-sidebar-accent/70',
-            archived && 'opacity-60',
+              ? 'bg-accent text-foreground'
+              : 'text-sidebar-foreground hover:bg-accent/60',
           )}
         >
           <Link
@@ -244,330 +377,79 @@ export const SessionRow = memo(function SessionRow({
             to={routeHref(session.id)}
             aria-current={current ? 'page' : undefined}
             onClick={() => onNavigate?.()}
-            className={cn(
-              'flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pr-1.5 text-sm outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
-              context === 'bot' ? 'pl-6' : 'pl-2.5',
-            )}
+            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[6px] pr-1.5 pl-7 text-[12px] outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
           >
-            {context === 'project' && bot && (
-              <span title={`@${bot.handle}`} className="inline-flex shrink-0">
-                <BotAvatar
-                  icon={bot.icon}
-                  color={bot.color}
-                  avatar={bot.avatar_ref}
-                  size="xs"
-                />
-              </span>
-            )}
-            <span className="min-w-0 flex-1 truncate" title={title}>
+            <SessionSourceIcon session={session} />
+            {dotStatus !== 'idle' ? <StatusDot status={dotStatus} /> : null}
+            <span
+              className={cn(
+                'min-w-0 flex-1 truncate',
+                muted || archived
+                  ? 'text-muted-foreground'
+                  : unread
+                    ? 'font-semibold text-foreground'
+                    : 'text-foreground/85',
+              )}
+            >
               {title}
             </span>
-            {context === 'bot' && project && (
-              <span className="shrink-0 rounded bg-sidebar-accent/90 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
-                {project.name}
-              </span>
-            )}
-            <span className="flex shrink-0 items-center gap-1 group-focus-within/row:hidden group-hover/row:hidden">
-              {muted && (
-                <BellOff
-                  aria-label={t('session.mute')}
-                  className="size-3 text-muted-foreground"
-                />
-              )}
-              {pinned && (
-                <Pin
-                  aria-label={t('session.pin')}
-                  className="size-3 text-muted-foreground"
-                />
-              )}
-              {unread && (
-                <span
-                  role="img"
-                  aria-label={t('session.markUnread')}
-                  className="size-1.5 rounded-full bg-primary"
-                />
-              )}
-              {running && (
-                <Loader2
-                  aria-label={t('status.running')}
-                  className="size-3.5 animate-spin text-running"
-                />
-              )}
-              {context === 'bot' && !running && (
-                <RelativeTime
-                  value={session.updated_at}
-                  now={now}
-                  className="text-2xs font-normal text-muted-foreground tabular-nums"
-                />
-              )}
-            </span>
+            {unread && !muted ? (
+              <span
+                aria-label={t('session.markUnread')}
+                className="size-[5px] shrink-0 rounded-full bg-foreground/75"
+              />
+            ) : null}
+            {pinned ? (
+              <Pin
+                aria-hidden="true"
+                className="size-2.5 shrink-0 text-muted-foreground/70"
+              />
+            ) : null}
+            {muted ? (
+              <BellOff
+                aria-hidden="true"
+                className="size-2.5 shrink-0 text-muted-foreground/70"
+              />
+            ) : null}
           </Link>
 
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                aria-label={t('session.moreActions')}
-                className={cn(
-                  'mr-1 hidden size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
-                  'group-focus-within/row:flex group-hover/row:flex data-[state=open]:flex [@media(pointer:coarse)]:flex',
-                )}
-              >
-                <MoreHorizontal className="size-3.5" />
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-44">
-              <DropdownMenuItem
-                onSelect={() => {
-                  setRenaming(true);
-                }}
-              >
-                <Pencil />
-                {t('session.rename')}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={handleTogglePin}>
-                {pinned ? <PinOff /> : <Pin />}
-                {t(pinned ? 'session.unpin' : 'session.pin')}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={handleToggleUnread}>
-                {unread ? <CheckCircle2 /> : <CircleDot />}
-                {t(unread ? 'session.markRead' : 'session.markUnread')}
-              </DropdownMenuItem>
-              <DropdownMenuCheckboxItem
-                checked={muted}
-                onSelect={handleToggleMute}
-              >
-                {t('session.mute')}
-              </DropdownMenuCheckboxItem>
-              {onHandToBot ? (
-                <DropdownMenuItem
-                  onSelect={() => {
-                    onHandToBot(session);
-                  }}
+          {/* 右侧：短时间与 ⋯ 原位互换 */}
+          <div className="relative mr-1 flex shrink-0 items-center">
+            <RelativeTime
+              value={session.updated_at}
+              now={now}
+              className={cn(
+                'px-0.5 text-[11px] text-muted-foreground tabular-nums',
+                menuOpen
+                  ? 'hidden'
+                  : 'group-focus-within/row:hidden group-hover/row:hidden [@media(pointer:coarse)]:hidden',
+              )}
+            />
+            <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={`${t('bot.moreActions')} ${title}`}
+                  className={cn(
+                    'size-5 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+                    menuOpen
+                      ? 'flex'
+                      : 'hidden group-focus-within/row:flex group-hover/row:flex [@media(pointer:coarse)]:flex',
+                  )}
                 >
-                  <ArrowRightLeft />
-                  {t('bot.handToBot')}
-                </DropdownMenuItem>
-              ) : null}
-              <DropdownMenuSeparator />
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>
-                  <Columns2 />
-                  {t('session.split')}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="w-36">
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      handleSplit('right');
-                    }}
-                  >
-                    <PanelRight />
-                    {t('session.splitRight')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      handleSplit('down');
-                    }}
-                  >
-                    <PanelBottom />
-                    {t('session.splitDown')}
-                  </DropdownMenuItem>
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>
-                  <Copy />
-                  {t('session.copy')}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="w-36">
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      void copyText(title);
-                    }}
-                  >
-                    {t('session.copyTitle')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      void copyText(branch);
-                    }}
-                  >
-                    {t('session.copyBranch')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      void copyText(projectPath);
-                    }}
-                  >
-                    {t('session.copyPath')}
-                  </DropdownMenuItem>
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              <DropdownMenuSub>
-                <DropdownMenuSubTrigger>
-                  <ExternalLink />
-                  {t('session.openIn')}
-                </DropdownMenuSubTrigger>
-                <DropdownMenuSubContent className="w-36">
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      handleOpenIn(t('session.finder'));
-                    }}
-                  >
-                    {t('session.finder')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      handleOpenIn(t('session.terminal'));
-                    }}
-                  >
-                    {t('session.terminal')}
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      handleOpenIn(t('session.editor'));
-                    }}
-                  >
-                    {t('session.editor')}
-                  </DropdownMenuItem>
-                </DropdownMenuSubContent>
-              </DropdownMenuSub>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={handleToggleArchive}>
-                {archived ? <ArchiveRestore /> : <Archive />}
-                {t(archived ? 'session.unarchive' : 'session.archive')}
-              </DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onSelect={handleDelete}>
-                <Trash2 />
-                {t('session.delete')}
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+                  <MoreHorizontal aria-hidden="true" className="size-3.5" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                {renderSessionMenuItems('dropdown')}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
       </ContextMenuTrigger>
 
-      <ContextMenuContent className="w-44">
-        <ContextMenuItem
-          onSelect={() => {
-            setRenaming(true);
-          }}
-        >
-          <Pencil />
-          {t('session.rename')}
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={handleTogglePin}>
-          {pinned ? <PinOff /> : <Pin />}
-          {t(pinned ? 'session.unpin' : 'session.pin')}
-        </ContextMenuItem>
-        <ContextMenuItem onSelect={handleToggleUnread}>
-          {unread ? <CheckCircle2 /> : <CircleDot />}
-          {t(unread ? 'session.markRead' : 'session.markUnread')}
-        </ContextMenuItem>
-        <ContextMenuCheckboxItem checked={muted} onSelect={handleToggleMute}>
-          {t('session.mute')}
-        </ContextMenuCheckboxItem>
-        {onHandToBot ? (
-          <ContextMenuItem
-            onSelect={() => {
-              onHandToBot(session);
-            }}
-          >
-            <ArrowRightLeft />
-            {t('bot.handToBot')}
-          </ContextMenuItem>
-        ) : null}
-        <ContextMenuSeparator />
-        <ContextMenuSub>
-          <ContextMenuSubTrigger className="gap-2">
-            <Columns2 />
-            {t('session.split')}
-          </ContextMenuSubTrigger>
-          <ContextMenuSubContent className="w-36">
-            <ContextMenuItem
-              onSelect={() => {
-                handleSplit('right');
-              }}
-            >
-              <PanelRight />
-              {t('session.splitRight')}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onSelect={() => {
-                handleSplit('down');
-              }}
-            >
-              <PanelBottom />
-              {t('session.splitDown')}
-            </ContextMenuItem>
-          </ContextMenuSubContent>
-        </ContextMenuSub>
-        <ContextMenuSub>
-          <ContextMenuSubTrigger className="gap-2">
-            <Copy />
-            {t('session.copy')}
-          </ContextMenuSubTrigger>
-          <ContextMenuSubContent className="w-36">
-            <ContextMenuItem
-              onSelect={() => {
-                void copyText(title);
-              }}
-            >
-              {t('session.copyTitle')}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onSelect={() => {
-                void copyText(branch);
-              }}
-            >
-              {t('session.copyBranch')}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onSelect={() => {
-                void copyText(projectPath);
-              }}
-            >
-              {t('session.copyPath')}
-            </ContextMenuItem>
-          </ContextMenuSubContent>
-        </ContextMenuSub>
-        <ContextMenuSub>
-          <ContextMenuSubTrigger className="gap-2">
-            <ExternalLink />
-            {t('session.openIn')}
-          </ContextMenuSubTrigger>
-          <ContextMenuSubContent className="w-36">
-            <ContextMenuItem
-              onSelect={() => {
-                handleOpenIn(t('session.finder'));
-              }}
-            >
-              {t('session.finder')}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onSelect={() => {
-                handleOpenIn(t('session.terminal'));
-              }}
-            >
-              {t('session.terminal')}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onSelect={() => {
-                handleOpenIn(t('session.editor'));
-              }}
-            >
-              {t('session.editor')}
-            </ContextMenuItem>
-          </ContextMenuSubContent>
-        </ContextMenuSub>
-        <ContextMenuSeparator />
-        <ContextMenuItem onSelect={handleToggleArchive}>
-          {archived ? <ArchiveRestore /> : <Archive />}
-          {t(archived ? 'session.unarchive' : 'session.archive')}
-        </ContextMenuItem>
-        <ContextMenuItem variant="destructive" onSelect={handleDelete}>
-          <Trash2 />
-          {t('session.delete')}
-        </ContextMenuItem>
+      <ContextMenuContent className="w-48">
+        {renderSessionMenuItems('context')}
       </ContextMenuContent>
     </ContextMenu>
   );

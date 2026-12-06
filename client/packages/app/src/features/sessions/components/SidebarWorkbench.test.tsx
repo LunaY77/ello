@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -9,226 +9,125 @@ import { Sidebar } from './Sidebar';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
-import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-seed';
+import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('Sidebar workbench: deduplication, worktrees, Hand to bot, D6 delete', () => {
+describe('Sidebar workbench: TeamFolder mute, Bot menu, WorktreeRow, and D6 delete', () => {
   beforeEach(() => {
     useWorkbenchWorktreesStore.getState().reset();
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setTheme('light');
+    const prefs = getPrefsState();
+    prefs.setLocale('zh-CN');
+    prefs.setTheme('light');
+    prefs.setSidebarSort('recent');
+    prefs.setPinnedBotIds([]);
+    prefs.setTeamFolders([]);
+    prefs.setMutedFolderIds([]);
     getUiState().openDialog(null);
   });
 
-  it('deduplicates bot-owned worktrees when Hide bot workspaces is ON by default, and shows them when OFF', async () => {
+  it('mutes an entire TeamFolder in one click and updates member bots via API', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
+    getPrefsState().setTeamFolders([
+      {
+        id: 'folder-eng',
+        name: 'Engineering',
+        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+        collapsed: false,
+      },
+    ]);
+
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
-    const botsSec = await screen.findByRole('region', { name: 'Bots' });
-    const projectsSec = screen.getByRole('region', { name: '项目' });
+    await screen.findByText('@dev-lead');
+    await screen.findByText('Engineering');
+    await user.click(
+      screen.getByRole('button', { name: 'Bot 操作 Engineering' }),
+    );
+    await user.click(
+      await screen.findByRole('menuitem', { name: '一键静音整组' }),
+    );
 
-    // Bot-owned worktree appears under @dev-lead, NOT under project ello by default
-    expect(within(botsSec).getByText('Connectors daemon')).toBeInTheDocument();
-    expect(within(projectsSec).queryByText('Connectors daemon')).toBeNull();
-    // User-owned worktree appears under project ello
-    expect(
-      within(projectsSec).getByText('DAG v4 latency eval'),
-    ).toBeInTheDocument();
-
-    // Turn OFF Hide bot workspaces -> Connectors daemon now also appears under project ello
-    await user.click(within(projectsSec).getByRole('button', { name: '筛选' }));
-    const hideToggle = await screen.findByRole('menuitemcheckbox', {
-      name: '隐藏 Bot 工作区',
+    await waitFor(() => {
+      expect(getPrefsState().notifications.mutedFolderIds).toContain(
+        'folder-eng',
+      );
+      const devLead = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
+      const qaWatch = backend.bots.find((b) => b.id === SEED_BOT_IDS.qaWatch);
+      expect(devLead?.muted).toBe(true);
+      expect(qaWatch?.muted).toBe(true);
     });
-    expect(hideToggle).toHaveAttribute('aria-checked', 'true');
-    await user.click(hideToggle);
-
-    expect(
-      await within(projectsSec).findByText('Connectors daemon'),
-    ).toBeInTheDocument();
   });
 
-  it('creates coordinated multi-repo worktrees and supports Edit Details, Sleep, and Live Ports pill', async () => {
+  it('renders bot-owned worktrees under their owner Bot and omits fake Finder/Terminal/Editor menu items', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
-    const projectsSec = await screen.findByRole('region', { name: '项目' });
-    await within(projectsSec).findByText('DAG v4 latency eval');
-
-    // Open Create worktree multi-repo picker for ello (auto-discovered nested repos)
+    expect(await screen.findByText('Connectors daemon')).toBeInTheDocument();
     await user.click(
-      within(projectsSec).getByRole('button', { name: '新建工作树… ello' }),
+      screen.getByRole('button', { name: 'Bot 操作 Connectors daemon' }),
     );
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('ello-bench')).toBeInTheDocument();
-    expect(within(dialog).getByText('integrations/magpie')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('menuitem', { name: '移交给 Bot…' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '在…中打开' })).toBeNull();
+  });
 
-    // Select second nested repo alongside root
+  it('supports Bot action menu (Pause, Mute, Archive) and Hide paused bots filter', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    expect(await screen.findByText('@qa-watch')).toBeInTheDocument();
+
+    // Pause @dev-lead (since @qa-watch starts paused in seed data)
     await user.click(
-      within(dialog).getByRole('checkbox', { name: /ello-bench/ }),
+      screen.getByRole('button', { name: 'Bot 操作 @dev-lead' }),
     );
-    await user.type(within(dialog).getByLabelText('工作树名称'), 'sync-pty');
-    await user.click(within(dialog).getByRole('button', { name: '创建' }));
-
+    await user.click(await screen.findByRole('menuitem', { name: '暂停 Bot' }));
     await waitFor(() => {
       expect(
-        backend.worktrees.filter(
-          (wt) =>
-            wt.display_name === 'sync-pty' || wt.branch.includes('sync-pty'),
-        ),
-      ).toHaveLength(2);
+        backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead)?.paused,
+      ).toBe(true);
     });
 
-    // Edit Details & Sleep via worktree action menu
-    await user.click(
-      within(projectsSec).getByRole('button', {
-        name: 'DAG v4 latency eval · 工作树操作',
-      }),
-    );
-    await user.click(
-      await screen.findByRole('menuitem', { name: '编辑详情…' }),
-    );
-    const editDialog = await screen.findByRole('dialog');
-    const nameInput = within(editDialog).getByLabelText('展示名称');
-    await user.clear(nameInput);
-    await user.type(nameInput, 'DAG v4 benchmark');
-    await user.click(within(editDialog).getByRole('button', { name: '保存' }));
-
-    expect(
-      await within(projectsSec).findByText('DAG v4 benchmark'),
-    ).toBeInTheDocument();
-
-    // Put worktree to sleep -> sleep_state becomes sleeping
-    await user.click(
-      within(projectsSec).getByRole('button', {
-        name: 'DAG v4 benchmark · 工作树操作',
-      }),
-    );
-    await user.click(
-      await screen.findByRole('menuitem', { name: '休眠工作树' }),
-    );
-    await waitFor(() => {
-      const updated = backend.worktrees.find(
-        (wt) => wt.id === SEED_WORKTREE_IDS.elloBench,
-      );
-      expect(updated?.sleep_state).toBe('sleeping');
-    });
-  });
-
-  it('hands worktree to a bot without interrupting agent and deduplicates immediately', async () => {
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
-    renderWithProviders(<Sidebar />, {
-      shell: createTestShell(backend),
-    });
-
-    const projectsSec = await screen.findByRole('region', { name: '项目' });
-    await within(projectsSec).findByText('DAG v4 latency eval');
-
-    await user.click(
-      within(projectsSec).getByRole('button', {
-        name: 'DAG v4 latency eval · 工作树操作',
-      }),
-    );
-    await user.click(
-      await screen.findByRole('menuitem', { name: '移交给 Bot…' }),
-    );
-
-    const dialog = await screen.findByRole('dialog');
-    expect(
-      within(dialog).getByText(/运行中的 Agent 不会中断/),
-    ).toBeInTheDocument();
-
-    await user.click(
-      within(dialog).getByRole('radio', { name: /@researcher/ }),
-    );
-    const note = within(dialog).getByLabelText('交接说明（可选）');
-    await user.type(note, '跑完基准后总结延迟分布');
-    await user.click(within(dialog).getByRole('button', { name: /确认移交/ }));
-
-    await waitFor(() => {
-      expect(within(projectsSec).queryByText('DAG v4 latency eval')).toBeNull();
-    });
-    const handed = backend.worktrees.find(
-      (wt) => wt.id === SEED_WORKTREE_IDS.elloBench,
-    );
-    expect(handed?.owner_bot_id).toBe(SEED_BOT_IDS.researcher);
-  });
-
-  it('supports Bot 7-action context menu (Pause, decoupled Mute, D6 Archive) and Hide paused bots filter', async () => {
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
-    renderWithProviders(<Sidebar />, {
-      shell: createTestShell(backend),
-    });
-
-    const botsSec = await screen.findByRole('region', { name: 'Bots' });
-    const qaRow = await within(botsSec).findByText('@qa-watch');
-    expect(qaRow).toBeInTheDocument();
-
-    // Hide paused bots hides @qa-watch (seeded paused=true)
-    await user.click(
-      within(botsSec).getByRole('button', { name: 'Bot 筛选选项' }),
-    );
+    // Turn on Hide paused bots -> paused @dev-lead and @qa-watch disappear
+    await user.click(screen.getByTestId('sidebar-sort-menu'));
     await user.click(
       await screen.findByRole('menuitemcheckbox', { name: '隐藏已暂停 Bot' }),
     );
     await waitFor(() => {
-      expect(within(botsSec).queryByText('@qa-watch')).toBeNull();
+      expect(screen.queryByText('@dev-lead')).toBeNull();
+      expect(screen.queryByText('@qa-watch')).toBeNull();
     });
+    await user.keyboard('{Escape}');
 
-    // Right-click @dev-lead -> 7 actions incl. Pause bot & decoupled Mute & Delete bot
-    const devLeadRow = within(botsSec).getByText('@dev-lead');
-    fireEvent.contextMenu(devLeadRow);
-
-    const menu = await screen.findByRole('menu');
-    expect(
-      within(menu).getByRole('menuitem', { name: 'Bot 设置…' }),
-    ).toBeInTheDocument();
-    expect(
-      within(menu).getByRole('menuitem', { name: '暂停 Bot' }),
-    ).toBeInTheDocument();
-    expect(
-      within(menu).getByRole('menuitemcheckbox', { name: '静音通知' }),
-    ).toBeInTheDocument();
-    expect(
-      within(menu).getByRole('menuitem', { name: '移交给 Bot…' }),
-    ).toBeInTheDocument();
-    expect(
-      within(menu).getByRole('menuitem', { name: '复制路径' }),
-    ).toBeInTheDocument();
-    expect(
-      within(menu).getByRole('menuitem', { name: '删除 Bot…' }),
-    ).toBeInTheDocument();
-
-    // Trigger Delete bot… -> D6 Step 1 defaults to Archive / Deactivate (Recommended)
-    await user.click(within(menu).getByRole('menuitem', { name: '删除 Bot…' }));
-    const deleteDialog = await screen.findByRole('dialog');
-    expect(
-      within(deleteDialog).getByRole('radio', { name: /停用归档（推荐）/ }),
-    ).toBeChecked();
+    // Archive @daily-brief via two-step DeleteBotDialog
     await user.click(
-      within(deleteDialog).getByRole('button', { name: '下一步' }),
+      screen.getByRole('button', { name: 'Bot 操作 @daily-brief' }),
     );
     await user.click(
-      within(deleteDialog).getByRole('button', { name: '确认停用归档' }),
+      await screen.findByRole('menuitem', { name: '删除 Bot…' }),
     );
-
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '下一步' }));
+    await user.click(
+      within(dialog).getByRole('button', { name: '确认停用归档' }),
+    );
     await waitFor(() => {
-      const updatedBot = backend.bots.find(
-        (b) => b.id === SEED_BOT_IDS.devLead,
-      );
-      expect(updatedBot?.enabled).toBe(false);
-      expect(updatedBot?.archived_at).not.toBeNull();
+      expect(
+        backend.bots.find((b) => b.id === SEED_BOT_IDS.dailyBrief)?.archived_at,
+      ).not.toBeNull();
     });
   });
 });

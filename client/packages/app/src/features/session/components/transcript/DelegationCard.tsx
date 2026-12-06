@@ -23,7 +23,7 @@ import {
   useApprovalById,
 } from '../../model/use-approval-by-id';
 
-import { Breathing } from '@/components/status';
+import { Breathing, StatusDot } from '@/components/status';
 import { routeHref } from '@/config/paths';
 import { ApprovalCallCard } from '@/features/approvals';
 import { useBots, useSession } from '@/features/connection';
@@ -41,6 +41,13 @@ export function StatusMark({ status }: { status: ChildStatus }) {
       return (
         <span className="flex items-center gap-1.5 text-2xs text-success">
           <Breathing />
+          {text}
+        </span>
+      );
+    case 'waiting_for_user':
+      return (
+        <span className="flex items-center gap-1.5 text-2xs text-[var(--warning)]">
+          <StatusDot status="needs_you" />
           {text}
         </span>
       );

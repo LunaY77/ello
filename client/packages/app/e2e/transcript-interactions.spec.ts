@@ -20,9 +20,7 @@ async function connect(page: Page) {
   await page.getByLabel('地址').fill(SHELL_URL);
   await page.getByLabel('Token').fill(SHELL_TOKEN);
   await page.getByRole('button', { name: '连接' }).click();
-  await expect(
-    page.getByRole('navigation', { name: 'Bots & 项目' }),
-  ).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
 }
 
 test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, and safe dual-mode Rewind/Restore', async ({
@@ -32,7 +30,7 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
   const log = page.getByRole('log', { name: '对话' });
@@ -112,7 +110,7 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
   // Open btw side chat from assistant message
@@ -173,7 +171,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav
     .getByRole('region', { name: 'Bots' })
     .getByRole('button', { name: /@dev-lead/ })
@@ -228,7 +226,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   await page.setViewportSize({ width: 1024, height: 720 });
   await connect(page);
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
   // Open btw side chat so all 3 panes + SideChatsPopover are active simultaneously at 1024x720
@@ -301,7 +299,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
     .click();
   await expect(log.getByLabel('Done').first()).toBeVisible();
 
-  const enNav = page.getByRole('navigation', { name: 'Bots & Projects' });
+  const enNav = page.getByRole('navigation', { name: 'Bots' });
   await enNav
     .getByRole('region', { name: 'Bots' })
     .getByRole('button', { name: /@dev-lead/ })
@@ -332,7 +330,7 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
   await page.evaluate(() => {
@@ -407,7 +405,7 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
   // Close right workspace panel first to verify clicking a chip auto-expands it
