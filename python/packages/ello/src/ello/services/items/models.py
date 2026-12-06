@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ello.models.enums import (
     WorkItemCommentAuthorKind,
@@ -151,6 +151,14 @@ class CreateWorkItemInput(BaseModel):
     priority: WorkItemPriority = "p2"
     depends_on_item_ids: tuple[str, ...] = ()
 
+    @field_validator("title")
+    @classmethod
+    def _validate_non_blank_title(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title must not be blank.")
+        return cleaned
+
 
 class UpdateWorkItemInput(BaseModel):
     """乐观锁更新工作项请求体。"""
@@ -170,6 +178,16 @@ class UpdateWorkItemInput(BaseModel):
     worktree_id: str | None = None
     session_id: str | None = None
     swarm_task_id: str | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _validate_optional_non_blank_title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("title must not be blank.")
+        return cleaned
 
 
 class CreateWorkItemCommentInput(BaseModel):

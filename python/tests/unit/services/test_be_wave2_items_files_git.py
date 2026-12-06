@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
 
 from ello.api.internal import (
     InternalBridgeDependencies,
@@ -51,7 +52,7 @@ from ello.services.items import (
     WorkItemScopeForbiddenError,
     WorkItemService,
 )
-from ello.services.workspace.errors import InvalidSearchQueryError, SearchTimeoutError
+from ello.services.workspace.errors import InvalidSearchQueryError, SearchTimeoutError, WorkspacePathKindError
 from ello.services.workspace.files import FileService
 from ello.services.workspace.git import (
     MAX_AI_COMMIT_DIFF_BYTES,
@@ -59,6 +60,7 @@ from ello.services.workspace.git import (
     GitService,
 )
 from ello.services.workspace.search import SearchService, SearchServiceConfig
+from ello.services.workspace.search_helpers import filter_contained_paths_sync
 
 
 async def _seed_bot(db: Database, handle: str) -> str:
@@ -554,3 +556,215 @@ async def test_c25_hunk_ops_discard_checkpoint_active_run_and_commit_draft(tmp_p
         assert big_draft.diff_bytes == MAX_AI_COMMIT_DIFF_BYTES
     finally:
         await db.close()
+
+
+# ---------------------------------------------------------------------------
+# 4. 二轮安全审计 6 项阻断缺陷回归测试（P0-1 ~ P1-6）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_p0_1_internal_items_blocks_cross_swarm_and_mutation_escalation(tmp_path: Path) -> None:
+    db = Database(tmp_path / "db_p0_1")
+    await db.init()
+    try:
+        bot_a = await _seed_bot(db, "sec-a")
+        bot_b = await _seed_bot(db, "sec-b")
+        sess_a = await _seed_session(db, bot_a)
+        sess_b = await _seed_session(db, bot_b)
+        svc = WorkItemService(db)
+
+        foreign_swarm = generate_id(ID_PREFIX_SWARM)
+        foreign_task = generate_id(ID_PREFIX_SWARM_TASK)
+        now = db.now()
+        async with db.uow() as uow:
+            uow.session.add(
+                SwarmTaskRow(
+                    id=foreign_task,
+                    swarm_id=foreign_swarm,
+                    coordinator_session_id=sess_b,
+                    title="Foreign swarm task",
+                    spec_json="{}",
+                    status="running",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        foreign_item = await svc.create_item(CreateWorkItemInput(owner_bot_id=bot_b, title="Bot B item"))
+        own_item = await svc.create_item(CreateWorkItemInput(owner_bot_id=bot_a, title="Bot A own item"))
+
+        # 1. 创建自己名下工作项但挂载他人 swarm_task_id -> 403
+        with pytest.raises(WorkItemScopeForbiddenError):
+            await svc.internal_create_item(
+                CreateWorkItemInput(owner_bot_id=bot_a, swarm_task_id=foreign_task, title="Hijack swarm"),
+                caller_bot_id=bot_a,
+                caller_session_id=sess_a,
+                token_swarm_id=None,
+            )
+
+        # 2. 创建时在 depends_on_item_ids 引用他人工作项 -> 403
+        with pytest.raises(WorkItemScopeForbiddenError):
+            await svc.internal_create_item(
+                CreateWorkItemInput(
+                    owner_bot_id=bot_a,
+                    depends_on_item_ids=(foreign_item.id,),
+                    title="Sneaky dep",
+                ),
+                caller_bot_id=bot_a,
+                caller_session_id=sess_a,
+                token_swarm_id=None,
+            )
+
+        # 3. 更新自身工作项把 parent_item_id 挂到他人工作项 -> 403
+        with pytest.raises(WorkItemScopeForbiddenError):
+            await svc.internal_update_item(
+                own_item.id,
+                UpdateWorkItemInput(expected_revision=own_item.revision, parent_item_id=foreign_item.id),
+                caller_bot_id=bot_a,
+                caller_session_id=sess_a,
+                token_swarm_id=None,
+            )
+
+        # 4. 更新自身工作项越权改派 owner_bot_id 到无共同 Swarm 的他人 Bot -> 403
+        with pytest.raises(WorkItemScopeForbiddenError):
+            await svc.internal_update_item(
+                own_item.id,
+                UpdateWorkItemInput(expected_revision=own_item.revision, owner_bot_id=bot_b),
+                caller_bot_id=bot_a,
+                caller_session_id=sess_a,
+                token_swarm_id=None,
+            )
+
+        # 5. 更新自身工作项改绑他人 swarm_task_id -> 403
+        with pytest.raises(WorkItemScopeForbiddenError):
+            await svc.internal_update_item(
+                own_item.id,
+                UpdateWorkItemInput(expected_revision=own_item.revision, swarm_task_id=foreign_task),
+                caller_bot_id=bot_a,
+                caller_session_id=sess_a,
+                token_swarm_id=None,
+            )
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_p0_2_tree_and_search_block_vcs_symlinks(tmp_path: Path) -> None:
+    repo = tmp_path / "ws_vcs_leak"
+    await _init_git_repo(repo)
+    os.symlink(repo / ".git", repo / "leak_git_dir")
+    os.symlink(repo / ".git" / "config", repo / "leak_git_cfg")
+
+    file_svc = FileService()
+    tree = await file_svc.get_tree_at(repo, include_ignored=True)
+    names = {entry.name for entry in tree.entries}
+    assert "leak_git_dir" not in names
+    assert "leak_git_cfg" not in names
+    assert ".git" not in names
+
+    # 纯 Python 检索路径与 filter_contained_paths_sync 均不得泄露 .git/config
+    search_svc = SearchService(config=SearchServiceConfig(rg_executable=""))
+    name_res = await search_svc.search_at(repo, mode="names", query="leak")
+    assert name_res.items == []
+    content_res = await search_svc.search_at(repo, mode="contents", query="repositoryformatversion")
+    assert content_res.items == []
+
+    root_real = await asyncio.to_thread(os.path.realpath, str(repo))
+    filtered = await asyncio.to_thread(
+        filter_contained_paths_sync,
+        root_real,
+        ["app.txt", "leak_git_cfg", "leak_git_dir/config", ".GIT/config"],
+    )
+    assert filtered == {"app.txt"}
+
+
+@pytest.mark.asyncio
+async def test_p0_3_hunk_patch_blocks_existing_symlink_and_c_quoted_paths(tmp_path: Path) -> None:
+    db = Database(tmp_path / "db_p0_3")
+    await db.init()
+    try:
+        repo = tmp_path / "repo_p0_3"
+        await _init_git_repo(repo)
+        os.symlink("app.txt", repo / "tracked_link")
+        await _run_git(repo, "add", "tracked_link")
+        await _run_git(repo, "commit", "-m", "chore: add symlink")
+
+        git_svc = GitService(db)
+        project = await git_svc.register_project(root_path=str(repo))
+        worktrees, _, _ = await git_svc.list_worktrees(project.id)
+        wid = worktrees[0].id
+
+        # 1. index ... 120000 篡改已有软链补丁必须拦截
+        index_symlink_patch = (
+            "diff --git a/tracked_link b/tracked_link\n"
+            "index 1111111..2222222 120000\n"
+            "--- a/tracked_link\n"
+            "+++ b/tracked_link\n"
+            "@@ -1 +1 @@\n"
+            "-app.txt\n"
+            "+/etc/passwd\n"
+        )
+        with pytest.raises(HardBlockedL3Error):
+            await git_svc.stage_hunk(wid, patch=index_symlink_patch)
+
+        # 2. 不带 mode 行但目标路径本身已是软链的补丁也必须拦截
+        no_mode_symlink_patch = (
+            "diff --git a/tracked_link b/tracked_link\n"
+            "--- a/tracked_link\n"
+            "+++ b/tracked_link\n"
+            "@@ -1 +1 @@\n"
+            "-app.txt\n"
+            "+/etc/passwd\n"
+        )
+        with pytest.raises(HardBlockedL3Error):
+            await git_svc.stage_hunk(wid, patch=no_mode_symlink_patch)
+
+        # 3. Git C-quoting 双引号路径绕过（+++ "b/.git/hooks/pre-commit"）必须拦截
+        quoted_vcs_patch = (
+            'diff --git "a/.git/hooks/pre-commit" "b/.git/hooks/pre-commit"\n'
+            "--- /dev/null\n"
+            '+++ "b/.git/hooks/pre-commit"\n'
+            "@@ -0,0 +1 @@\n"
+            "+#!/bin/sh\n"
+        )
+        with pytest.raises(HardBlockedL3Error):
+            await git_svc.stage_hunk(wid, patch=quoted_vcs_patch)
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_p0_4_and_p1_5_unified_lock_keys_rename_symlink_and_dir_error(tmp_path: Path) -> None:
+    repo = tmp_path / "ws_locks"
+    await _init_git_repo(repo)
+    file_svc = FileService()
+
+    # P0-4: 统一规范化锁键空间（不同写法与软链 root 解析到同一锁键）
+    root_alias = tmp_path / "ws_locks_alias"
+    os.symlink(repo, root_alias)
+    k1 = await asyncio.to_thread(file_svc.canonical_lock_key, repo, "sub/a.txt")
+    k2 = await asyncio.to_thread(file_svc.canonical_lock_key, root_alias, "./sub/a.txt")
+    assert k1 == k2
+
+    # P1-5: rename(overwrite=True) 目标是软链时只替换软链自身，绝不覆写目标真实文件
+    await file_svc.create_file_at(repo, "src.txt", "NEW_SRC_CONTENT\n")
+    await file_svc.create_file_at(repo, "precious_target.txt", "ORIGINAL_PRECIOUS\n")
+    dst_link = repo / "dst_link.txt"
+    os.symlink(repo / "precious_target.txt", dst_link)
+
+    renamed = await file_svc.rename_path_at(repo, "src.txt", "dst_link.txt", overwrite=True)
+    assert renamed.dst_path == "dst_link.txt"
+    assert not dst_link.is_symlink()
+    assert dst_link.read_text(encoding="utf-8") == "NEW_SRC_CONTENT\n"
+    assert (repo / "precious_target.txt").read_text(encoding="utf-8") == "ORIGINAL_PRECIOUS\n"
+
+    # P1-6 bonus: create_dir_at 父路径为普通文件时返回 WorkspacePathKindError 而非 500
+    with pytest.raises(WorkspacePathKindError):
+        await file_svc.create_dir_at(repo, "precious_target.txt/nested_dir")
+
+
+def test_p1_6_blank_title_rejected_with_validation_error() -> None:
+    with pytest.raises(ValidationError):
+        CreateWorkItemInput(owner_bot_id="bot_1", title="   \t\n  ")
+    with pytest.raises(ValidationError):
+        UpdateWorkItemInput(expected_revision=1, title="   ")
