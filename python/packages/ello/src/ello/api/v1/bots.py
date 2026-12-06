@@ -5,9 +5,9 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Body, Depends, Query, Response
+from fastapi import APIRouter, Body, Depends, Header, Query, Response
 
-from ello.api.deps import BotRegistryDep, require_auth
+from ello.api.deps import BotRegistryDep, SessionManagerDep, require_auth
 from ello.models.enums import ProjectAccessRole
 from ello.schemas.bots import (
     BotActionRequest,
@@ -20,6 +20,8 @@ from ello.schemas.bots import (
     BotView,
     CreateBotInput,
     DeleteBotResult,
+    HomeSessionResetRequest,
+    HomeSessionResetResponse,
     UpdateBotInput,
 )
 
@@ -148,6 +150,21 @@ async def revoke_bot_project(bot_id: str, project_id: str, registry: BotRegistry
     """撤销 Bot 对指定 Project 的访问权限。"""
     await registry.revoke_project(bot_id, project_id)
     return Response(status_code=204)
+
+
+@router.post("/bots/{bot_id}/home-session/reset", response_model=HomeSessionResetResponse)
+async def reset_bot_home_session(
+    bot_id: str,
+    manager: SessionManagerDep,
+    payload: Annotated[HomeSessionResetRequest | None, Body()] = None,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> HomeSessionResetResponse:
+    """原子重置指定 Bot 的 Home Chat（支持 `Idempotency-Key`、乐观锁与 `force_stop`）。"""
+    return await manager.reset_home_session(
+        bot_id,
+        payload or HomeSessionResetRequest(),
+        idempotency_key=idempotency_key,
+    )
 
 
 __all__ = ["router"]

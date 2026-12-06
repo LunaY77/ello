@@ -66,8 +66,19 @@ class InvalidProfileIdError(BrowserServiceError):
     default_message = "Invalid browser profile identifier."
 
 
+class BrowserHandoffActiveError(BrowserServiceError):
+    """当前浏览器标签页处于人类接管控制权状态（或 `control_epoch` 已变更），拒绝 AI 执行动作。"""
+
+    code = DomainErrorCode.CONFLICT
+    error_code = "BROWSER_HANDOFF_ACTIVE"
+    http_status = 409
+    retryable = False
+    default_message = "Browser tab is currently controlled by human handoff."
+
+
 __all__ = [
     "BrowserDriverError",
+    "BrowserHandoffActiveError",
     "BrowserServiceError",
     "ExpectUrlMismatchError",
     "InvalidProfileIdError",

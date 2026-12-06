@@ -33,6 +33,7 @@ from ello.schemas.sessions import (
     ResumeSessionResponse,
     RewindRequest,
     RewindResponse,
+    SessionBranchesResponse,
     SessionCreateRequest,
     SessionListResponse,
     SessionPatchRequest,
@@ -56,12 +57,13 @@ async def list_sessions(
     session_kind: SessionKind | None = None,
     include_ephemeral: bool = False,
     include_archived: bool = False,
+    include_home: bool = True,
     unread_only: bool = False,
     q: str | None = None,
     cursor: str | None = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> SessionListResponse:
-    """游标分页列出符合筛选条件的会话。"""
+    """游标分页列出符合筛选条件的会话（支持跨全量历史关键词检索与 `include_home` / `include_archived` 筛选）。"""
     return await manager.list_sessions(
         bot_id=bot_id,
         project_id=project_id,
@@ -69,6 +71,7 @@ async def list_sessions(
         session_kind=session_kind,
         include_ephemeral=include_ephemeral,
         include_archived=include_archived,
+        include_home=include_home,
         unread_only=unread_only,
         q=q,
         cursor=cursor,
@@ -256,6 +259,12 @@ async def restore_session(sid: str, body: RestoreRequest, manager: SessionManage
 async def fork_session(sid: str, body: ForkRequest, manager: SessionManagerDep) -> ForkResponse:
     """从指定记录分叉创建新会话。"""
     return await manager.fork_session(sid, body)
+
+
+@_http_router.get("/sessions/{sid}/branches", response_model=SessionBranchesResponse)
+async def list_session_branches(sid: str, manager: SessionManagerDep) -> SessionBranchesResponse:
+    """按 `forked_at_node_id` 聚合返回同源分支摘要列表，支撑 `< 1 / 2 >` 分支胶囊。"""
+    return await manager.list_branches(sid)
 
 
 @_http_router.post("/sessions/{sid}/promote", response_model=SessionResponse)

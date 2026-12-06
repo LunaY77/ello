@@ -4,19 +4,34 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Literal, cast
 
 from pydantic import JsonValue
 from sqlalchemy import and_, func, or_, select, update
 
-from ello.core.database import Database
-from ello.core.errors import ResourceNotFoundError, RevisionConflictError
-from ello.models import ID_PREFIX_INBOX, InboxItemRow, InboxKind, InboxState, RunRow, generate_id
+from ello.core.database import Database, utc
+from ello.core.errors import (
+    IdempotencyConflictError,
+    InvalidRequestError,
+    ResourceNotFoundError,
+    RevisionConflictError,
+)
+from ello.models import ID_PREFIX_INBOX, IdempotencyKeyRow, InboxItemRow, InboxKind, InboxState, RunRow, generate_id
 
 from .errors import InboxAlreadyResolvedError, InboxHashMismatchError
 from .hashing import compute_args_hash, verify_args_hash
-from .models import InboxResolution, InboxResolutionOutcome
+from .models import (
+    HIGH_RISK_INBOX_KINDS,
+    InboxItemView,
+    InboxResolution,
+    InboxResolutionOutcome,
+    InboxResolutionResult,
+    ResolveIdempotencySpec,
+    ResumeMode,
+)
 from .validation import validate_and_normalize_resolution
 
 
@@ -39,6 +54,164 @@ def parse_json_object(raw: str | None) -> dict[str, JsonValue]:
     if isinstance(loaded, dict):
         return cast(dict[str, JsonValue], loaded)
     return {}
+
+
+@dataclass(frozen=True, slots=True)
+class CommittedResolution:
+    """`commit_verified_resolution` 单事务返回结果（含是否幂等重放标志）。"""
+
+    row: InboxItemRow | None
+    outcome: InboxResolutionOutcome
+    resolution: dict[str, JsonValue]
+    computed_hash: str
+    replayed_result: InboxResolutionResult | None = None
+
+
+def _row_to_view_snapshot(row: InboxItemRow, outcome: InboxResolutionOutcome) -> InboxItemView:
+    """在写事务内构造用于持久化幂等响应快照的 `InboxItemView`。"""
+    return InboxItemView(
+        id=row.id,
+        kind=cast(InboxKind, row.kind),
+        state=cast(InboxState, row.state),
+        outcome=outcome,
+        bot_id=row.bot_id,
+        session_id=row.session_id,
+        run_id=row.run_id,
+        call_id=row.call_id,
+        title=row.title,
+        summary=row.summary,
+        payload=parse_json_object(row.payload_json),
+        args_hash=row.args_hash,
+        resolution=parse_json_object(row.resolution_json) if row.resolution_json is not None else None,
+        decided_via=row.decided_via,
+        expires_at=row.expires_at,
+        revision=row.revision,
+        created_at=row.created_at,
+        resolved_at=row.resolved_at,
+    )
+
+
+async def _lookup_idem_in_tx(
+    session: Any,
+    spec: ResolveIdempotencySpec,
+    *,
+    now: str,
+) -> InboxResolutionResult | None:
+    """在当前 UoW 事务内查询未过期幂等快照；同键参数冲突时抛出 409 `IdempotencyConflictError`。"""
+    existing = await session.get(IdempotencyKeyRow, spec.idem_key)
+    if existing is None or existing.expires_at <= now:
+        return None
+    if existing.method != spec.method or existing.route != spec.route or existing.request_hash != spec.request_hash:
+        raise IdempotencyConflictError(idem_key=spec.idem_key)
+    return InboxResolutionResult.model_validate_json(existing.response_json)
+
+
+async def _upsert_idem_in_tx(
+    session: Any,
+    spec: ResolveIdempotencySpec,
+    *,
+    response_json: str,
+    now_str: str,
+    expires_str: str,
+) -> None:
+    """在当前 UoW 事务内原子写入或刷新幂等响应快照。"""
+    existing = await session.get(IdempotencyKeyRow, spec.idem_key)
+    if existing is not None:
+        existing.method = spec.method
+        existing.route = spec.route
+        existing.request_hash = spec.request_hash
+        existing.status_code = 200
+        existing.response_json = response_json
+        existing.created_at = now_str
+        existing.expires_at = expires_str
+        await session.flush()
+        return
+    session.add(
+        IdempotencyKeyRow(
+            idem_key=spec.idem_key,
+            method=spec.method,
+            route=spec.route,
+            request_hash=spec.request_hash,
+            status_code=200,
+            response_json=response_json,
+            created_at=now_str,
+            expires_at=expires_str,
+        )
+    )
+    await session.flush()
+
+
+def _verify_pending_item_state(
+    row: InboxItemRow | None,
+    *,
+    item_id: str,
+    now: str,
+    expected_revision: int | None,
+) -> InboxItemRow:
+    """校验收件箱条目存在、处于未过期 `pending` 态且满足乐观锁版本号。"""
+    if row is None:
+        raise ResourceNotFoundError(entity="inbox_item", entity_id=item_id)
+    if row.state != "pending":
+        raise InboxAlreadyResolvedError(item_id=item_id, current_state=row.state)
+    if row.expires_at is not None and row.expires_at <= now:
+        raise InboxAlreadyResolvedError(
+            item_id=item_id,
+            current_state="expired",
+            message=f"Inbox item '{item_id}' has expired.",
+        )
+    if expected_revision is not None and row.revision != expected_revision:
+        raise RevisionConflictError(
+            entity="inbox_item",
+            entity_id=item_id,
+            expected_revision=expected_revision,
+            current_revision=row.revision,
+        )
+    return row
+
+
+def _verify_item_hashes_and_resolution(
+    row: InboxItemRow,
+    *,
+    decision: InboxResolution | Mapping[str, Any] | str,
+    expected_args_hash: str | None,
+    note: str | None,
+    require_high_risk_hash: bool,
+) -> tuple[InboxState, InboxResolutionOutcome, dict[str, JsonValue], str]:
+    """执行 `args_hash` 防篡改校验、高危必传哈希检查与判别联合决议归一化。"""
+    kind = cast(InboxKind, row.kind)
+    stored_payload = parse_json_object(row.payload_json)
+    computed_hash = compute_args_hash(kind, stored_payload)
+    if not verify_args_hash(row.args_hash, computed_hash):
+        raise InboxHashMismatchError(
+            item_id=row.id,
+            reason="stored_payload_tampered",
+            expected_hash=row.args_hash,
+            actual_hash=computed_hash,
+        )
+    new_state, outcome, resolution_dict = validate_and_normalize_resolution(
+        kind,
+        stored_payload,
+        decision,
+        note=note,
+    )
+    if (
+        require_high_risk_hash
+        and kind in HIGH_RISK_INBOX_KINDS
+        and (not expected_args_hash or not expected_args_hash.strip())
+    ):
+        raise InvalidRequestError(
+            f"expected_args_hash is required when resolving high-risk inbox item of kind '{kind}'.",
+            code="EXPECTED_ARGS_HASH_REQUIRED",
+            details={"item_id": row.id, "kind": kind},
+        )
+    if expected_args_hash is not None and not verify_args_hash(row.args_hash, expected_args_hash):
+        raise InboxHashMismatchError(
+            item_id=row.id,
+            reason="expected_args_hash_mismatch",
+            expected_hash=expected_args_hash,
+            actual_hash=row.args_hash,
+        )
+    return new_state, outcome, resolution_dict, computed_hash
 
 
 class InboxRepository:
@@ -221,53 +394,39 @@ class InboxRepository:
         expected_revision: int | None,
         decided_via: str,
         note: str | None,
-    ) -> tuple[InboxItemRow, InboxResolutionOutcome, dict[str, JsonValue], str]:
-        """在单次写事务内执行状态/过期/乐观锁/`args_hash` 全量防篡改校验并提交决议。"""
-        now = self.db.now()
+        require_high_risk_hash: bool = False,
+        idempotency: ResolveIdempotencySpec | None = None,
+        resumed_via_hint: ResumeMode = "none",
+    ) -> CommittedResolution:
+        """在单次 `BEGIN IMMEDIATE` 事务内执行幂等查重/落库、状态/过期/乐观锁/`args_hash` 校验并提交决议。"""
+        now_dt = self.db.clock()
+        now = utc(now_dt)
         async with self.db.uow() as uow:
-            row = await uow.session.get(InboxItemRow, item_id)
-            if row is None:
-                raise ResourceNotFoundError(entity="inbox_item", entity_id=item_id)
-            if row.state != "pending":
-                raise InboxAlreadyResolvedError(item_id=item_id, current_state=row.state)
-            if row.expires_at is not None and row.expires_at <= now:
-                raise InboxAlreadyResolvedError(
-                    item_id=item_id,
-                    current_state="expired",
-                    message=f"Inbox item '{item_id}' has expired.",
-                )
-            if expected_revision is not None and row.revision != expected_revision:
-                raise RevisionConflictError(
-                    entity="inbox_item",
-                    entity_id=item_id,
-                    expected_revision=expected_revision,
-                    current_revision=row.revision,
-                )
+            if idempotency is not None:
+                replayed = await _lookup_idem_in_tx(uow.session, idempotency, now=now)
+                if replayed is not None:
+                    return CommittedResolution(
+                        row=None,
+                        outcome=replayed.outcome,
+                        resolution=replayed.resolution,
+                        computed_hash=replayed.item.args_hash or "",
+                        replayed_result=replayed,
+                    )
 
-            kind = cast(InboxKind, row.kind)
-            stored_payload = parse_json_object(row.payload_json)
-            computed_hash = compute_args_hash(kind, stored_payload)
-            if not verify_args_hash(row.args_hash, computed_hash):
-                raise InboxHashMismatchError(
-                    item_id=item_id,
-                    reason="stored_payload_tampered",
-                    expected_hash=row.args_hash,
-                    actual_hash=computed_hash,
-                )
-            if expected_args_hash is not None and not verify_args_hash(row.args_hash, expected_args_hash):
-                raise InboxHashMismatchError(
-                    item_id=item_id,
-                    reason="expected_args_hash_mismatch",
-                    expected_hash=expected_args_hash,
-                    actual_hash=row.args_hash,
-                )
-
-            new_state, outcome, resolution_dict = validate_and_normalize_resolution(
-                kind,
-                stored_payload,
-                decision,
-                note=note,
+            row = _verify_pending_item_state(
+                await uow.session.get(InboxItemRow, item_id),
+                item_id=item_id,
+                now=now,
+                expected_revision=expected_revision,
             )
+            new_state, outcome, resolution_dict, computed_hash = _verify_item_hashes_and_resolution(
+                row,
+                decision=decision,
+                expected_args_hash=expected_args_hash,
+                note=note,
+                require_high_risk_hash=require_high_risk_hash,
+            )
+
             res = await uow.session.execute(
                 update(InboxItemRow)
                 .where(
@@ -297,7 +456,27 @@ class InboxRepository:
                 revision=updated_row.revision,
                 patch={"state": new_state, "outcome": outcome, "decided_via": decided_via},
             )
-            return updated_row, outcome, resolution_dict, computed_hash
+            if idempotency is not None:
+                snapshot = InboxResolutionResult(
+                    item=_row_to_view_snapshot(updated_row, outcome),
+                    outcome=outcome,
+                    resolution=resolution_dict,
+                    resumed_via=resumed_via_hint,
+                )
+                expires_str = utc(now_dt + timedelta(seconds=idempotency.ttl_seconds))
+                await _upsert_idem_in_tx(
+                    uow.session,
+                    idempotency,
+                    response_json=snapshot.model_dump_json(),
+                    now_str=now,
+                    expires_str=expires_str,
+                )
+            return CommittedResolution(
+                row=updated_row,
+                outcome=outcome,
+                resolution=resolution_dict,
+                computed_hash=computed_hash,
+            )
 
     async def expire_due(self, *, now: str | None = None) -> int:
         """将已超过 `expires_at` 的 pending 条目批量标记为 `expired`。"""
@@ -323,6 +502,49 @@ class InboxRepository:
                 .where(InboxItemRow.id == item_id, InboxItemRow.state == "pending")
                 .values(state="expired", resolved_at=now, revision=InboxItemRow.revision + 1)
             )
+
+    async def ignore_pending_for_session(
+        self,
+        session_id: str,
+        *,
+        reason: str,
+        run_ids: Sequence[str] | None = None,
+        created_at_gte: str | None = None,
+    ) -> list[InboxItemRow]:
+        """在单事务内原子将会话关联的 pending 收件箱条目置为 `ignored`。"""
+        now = self.db.now()
+        resolution_payload: dict[str, Any] = {"outcome": "dismissed", "reason": reason}
+        resolution_json = _dumps_json(resolution_payload)
+        async with self.db.uow() as uow:
+            stmt = select(InboxItemRow).where(
+                InboxItemRow.session_id == session_id,
+                InboxItemRow.state == "pending",
+            )
+            if run_ids is not None or created_at_gte is not None:
+                clauses: list[Any] = []
+                if run_ids:
+                    clauses.append(InboxItemRow.run_id.in_(list(run_ids)))
+                if created_at_gte is not None:
+                    clauses.append(InboxItemRow.created_at >= created_at_gte)
+                if clauses:
+                    stmt = stmt.where(or_(*clauses))
+            rows = list((await uow.session.execute(stmt)).scalars().all())
+            for row in rows:
+                row.state = "ignored"
+                row.resolution_json = resolution_json
+                row.decided_via = "system"
+                row.resolved_at = now
+                row.revision += 1
+                uow.track(
+                    "inbox",
+                    "state_changed",
+                    row.id,
+                    scope={"bot_id": row.bot_id, "session_id": row.session_id},
+                    revision=row.revision,
+                    patch={"state": "ignored", "outcome": "dismissed", "decided_via": "system", "reason": reason},
+                )
+            await uow.session.flush()
+            return rows
 
     async def try_transition_run(
         self,

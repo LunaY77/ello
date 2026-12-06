@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from ello.core.database import Database
@@ -25,6 +25,7 @@ from .models import (
     InboxPayload,
     InboxResolution,
     InboxResolutionResult,
+    ResolveIdempotencySpec,
     ResumeMode,
 )
 from .ports import ApprovalTraceObserver, DurableResumePort, SlotReleasePort
@@ -379,21 +380,41 @@ class InboxService:
         decided_via: str = "app",
         note: str | None = None,
         harness: HarnessId = "native",
+        require_high_risk_hash: bool = False,
+        idempotency: ResolveIdempotencySpec | None = None,
     ) -> InboxResolutionResult:
-        """原子提交决议（强校验 `args_hash` 与乐观锁），热路径唤醒 Future，冷路径派发 `approval_resume`。"""
+        """原子提交决议（强校验 `args_hash`、乐观锁与事务内幂等），热路径唤醒 Future，冷路径派发 `approval_resume`。"""
+        resumed_via_hint: ResumeMode = (
+            "inline"
+            if self._coordinator.has_active(item_id)
+            else ("durable_resume" if self._durable_resume is not None else "none")
+        )
         try:
-            row, outcome, resolution_dict, computed_hash = await self._repo.commit_verified_resolution(
+            committed = await self._repo.commit_verified_resolution(
                 item_id=item_id,
                 decision=decision,
                 expected_args_hash=expected_args_hash,
                 expected_revision=expected_revision,
                 decided_via=decided_via,
                 note=note,
+                require_high_risk_hash=require_high_risk_hash,
+                idempotency=idempotency,
+                resumed_via_hint=resumed_via_hint,
             )
         except InboxAlreadyResolvedError as exc:
             if exc.current_state == "expired":
                 await self._expire_single_and_wake(item_id)
             raise
+
+        if committed.replayed_result is not None:
+            return committed.replayed_result
+        if committed.row is None:
+            raise InboxAlreadyResolvedError(item_id=item_id, current_state="resolved")
+
+        row = committed.row
+        outcome = committed.outcome
+        resolution_dict = committed.resolution
+        computed_hash = committed.computed_hash
 
         view = row_to_view(row)
         self._broadcaster.broadcast_resolved(view, outcome=outcome, harness=harness)
@@ -465,6 +486,47 @@ class InboxService:
         expired_count = await self._repo.expire_due(now=cutoff)
         self._coordinator.wake_expired(cutoff=cutoff)
         return expired_count
+
+    async def ignore_pending_for_session(
+        self,
+        session_id: str,
+        *,
+        reason: str,
+        run_ids: Sequence[str] | None = None,
+        created_at_gte: str | None = None,
+        harness: HarnessId = "native",
+    ) -> list[InboxItemView]:
+        """原子将会话关联的 pending 条目置为 `ignored`，广播状态并释放全部内存等待器。"""
+        rows = await self._repo.ignore_pending_for_session(
+            session_id,
+            reason=reason,
+            run_ids=run_ids,
+            created_at_gte=created_at_gte,
+        )
+        views: list[InboxItemView] = []
+        for row in rows:
+            view = row_to_view(row)
+            views.append(view)
+            self._broadcaster.broadcast_resolved(view, outcome="dismissed", harness=harness)
+            waiter = self._coordinator.pop(view.id)
+            if waiter is not None and not waiter.future.done():
+                waiter.future.set_result(
+                    InboxResolutionResult(
+                        item=view,
+                        outcome="dismissed",
+                        resolution=view.resolution or {"outcome": "dismissed", "reason": reason},
+                        resumed_via="inline",
+                    )
+                )
+        if views:
+            log.info(
+                "已批量忽略会话关联 pending 收件箱条目并释放等待器",
+                event_name="inbox_session_pending_ignored",
+                session_id=session_id,
+                reason=reason,
+                ignored_count=len(views),
+            )
+        return views
 
     def close(self) -> None:
         """服务停机时取消并清理所有尚未唤醒的内存等待器，确保零游离 Future。"""

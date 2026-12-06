@@ -27,6 +27,7 @@ from ello.services.browser import (
     reject_browser_page_id,
 )
 from ello.services.host_bridge import DesktopHostInfo
+from ello.services.inbox import InboxDecidedVia
 from ello.services.permissions import PermissionPolicy
 from ello.services.realtime.session_bus import HarnessId
 from ello_agent.secrets import SecretRef
@@ -220,7 +221,7 @@ class HandoffResumeRequest(BaseModel):
     action: Literal["completed", "cancel"] = "completed"
     note: str | None = None
     expected_args_hash: str | None = Field(default=None, min_length=1)
-    decided_via: str = Field(default="app", min_length=1)
+    decided_via: InboxDecidedVia = "app"
 
 
 class HandoffResumeResponse(BaseModel):
@@ -230,6 +231,23 @@ class HandoffResumeResponse(BaseModel):
 
     tab: BrowserTabView
     resolved_inbox_item_id: str | None = None
+
+
+class HandoffTakeoverRequest(BaseModel):
+    """人类主动原子抢占浏览器标签页控制权的请求体。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    reason: str | None = Field(default=None, max_length=200)
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class HandoffTakeoverResponse(BaseModel):
+    """人类主动抢占浏览器标签页控制权后的响应体。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tab: BrowserTabView
 
 
 class HostListResponse(BaseModel):
@@ -252,6 +270,8 @@ __all__ = [
     "CreateBrowserTabRequest",
     "HandoffResumeRequest",
     "HandoffResumeResponse",
+    "HandoffTakeoverRequest",
+    "HandoffTakeoverResponse",
     "HostListResponse",
     "PatchBrowserTabRequest",
     "TabActionHttpRequest",

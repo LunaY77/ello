@@ -4,13 +4,12 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Path, Query
 
-from ello.api.deps import IdempotencyRepoDep, InboxServiceDep, require_auth
-from ello.api.errors import Fault, JSONResponse
+from ello.api.deps import InboxServiceDep, require_auth
+from ello.api.errors import Fault
 from ello.api.pagination import decode_pair_cursor, encode_cursor
 from ello.core.errors import ResourceNotFoundError
 from ello.models.enums import InboxKind, InboxState
@@ -21,30 +20,11 @@ from ello.schemas.inbox import (
     InboxResolveResponse,
     to_domain_resolution,
 )
-from ello.services.inbox import InboxAlreadyResolvedError, canonical_json_bytes
-from ello.services.sessions import IdempotencyKeyRepository
+from ello.services.inbox import HIGH_RISK_INBOX_KINDS, ResolveIdempotencySpec, canonical_json_bytes
 
 
 def _hash_request(payload: InboxResolveRequest) -> str:
     return hashlib.sha256(canonical_json_bytes(payload.model_dump(mode="json"))).hexdigest()
-
-
-async def _lookup_cached_response(
-    idem_repo: IdempotencyKeyRepository,
-    *,
-    idem_key: str,
-    route: str,
-    req_hash: str,
-) -> JSONResponse | None:
-    cached = await idem_repo.lookup(
-        idem_key=idem_key,
-        method="POST",
-        route=route,
-        request_hash=req_hash,
-    )
-    if cached is None:
-        return None
-    return JSONResponse(status_code=cached.status_code, content=json.loads(cached.response_json))
 
 
 router = APIRouter(prefix="/inbox", tags=["inbox"], dependencies=[Depends(require_auth)])
@@ -91,54 +71,47 @@ async def resolve_inbox_item(
     item_id: Annotated[str, Path(min_length=1)],
     payload: InboxResolveRequest,
     service: InboxServiceDep,
-    idem_repo: IdempotencyRepoDep,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
-) -> InboxResolveResponse | JSONResponse:
-    """提交强类型判别联合决议（支持 `Idempotency-Key`、`args_hash` 防篡改校验与 409 冲突返回）。"""
+) -> InboxResolveResponse:
+    """提交强类型判别联合决议（高危类型强制非空 `expected_args_hash` 与 `Idempotency-Key`，事务内幂等落库）。"""
     normalized_idem = idempotency_key.strip() if idempotency_key is not None else None
     if idempotency_key is not None and not normalized_idem:
         raise Fault(400, "A0004", "Idempotency-Key header must not be empty")
 
-    route = f"/v1/inbox/{item_id}/resolve"
-    req_hash = _hash_request(payload)
-
-    if normalized_idem is not None:
-        cached = await _lookup_cached_response(idem_repo, idem_key=normalized_idem, route=route, req_hash=req_hash)
-        if cached is not None:
-            return cached
-
-    try:
-        result = await service.resolve(
-            item_id,
-            to_domain_resolution(payload),
-            expected_args_hash=payload.expected_args_hash,
-            expected_revision=payload.expected_revision,
-            decided_via=payload.decided_via,
-            note=payload.note,
+    if payload.kind in HIGH_RISK_INBOX_KINDS and normalized_idem is None:
+        raise Fault(
+            400,
+            "IDEMPOTENCY_KEY_REQUIRED",
+            f"Idempotency-Key header is required when resolving high-risk inbox item of kind '{payload.kind}'.",
         )
-    except InboxAlreadyResolvedError:
-        if normalized_idem is not None:
-            cached = await _lookup_cached_response(idem_repo, idem_key=normalized_idem, route=route, req_hash=req_hash)
-            if cached is not None:
-                return cached
-        raise
 
-    response_model = InboxResolveResponse(
+    idem_spec = (
+        ResolveIdempotencySpec(
+            idem_key=normalized_idem,
+            method="POST",
+            route=f"/v1/inbox/{item_id}/resolve",
+            request_hash=_hash_request(payload),
+        )
+        if normalized_idem is not None
+        else None
+    )
+
+    result = await service.resolve(
+        item_id,
+        to_domain_resolution(payload),
+        expected_args_hash=payload.expected_args_hash,
+        expected_revision=payload.expected_revision,
+        decided_via=payload.decided_via,
+        note=payload.note,
+        require_high_risk_hash=True,
+        idempotency=idem_spec,
+    )
+    return InboxResolveResponse(
         item=result.item,
         outcome=result.outcome,
         resolution=result.resolution,
         resumed_via=result.resumed_via,
     )
-    if normalized_idem is not None:
-        await idem_repo.insert(
-            idem_key=normalized_idem,
-            method="POST",
-            route=route,
-            request_hash=req_hash,
-            status_code=200,
-            response=response_model.model_dump(mode="json"),
-        )
-    return response_model
 
 
 __all__ = ["router"]
