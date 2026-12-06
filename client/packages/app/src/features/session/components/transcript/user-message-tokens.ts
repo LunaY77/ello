@@ -10,7 +10,8 @@ export type UserMessageTokenKind =
   | 'file_mention'
   | 'chat_mention'
   | 'slash_command'
-  | 'skill_ref';
+  | 'skill_ref'
+  | 'image_ref';
 
 export type UserMessageSegment =
   | { type: 'text'; text: string }
@@ -18,7 +19,15 @@ export type UserMessageSegment =
   | { type: 'file_mention'; path: string; label: string; raw?: string }
   | { type: 'chat_mention'; session_id: string; title: string; raw?: string }
   | { type: 'slash_command'; command: string; raw?: string }
-  | { type: 'skill_ref'; skill_id: string; name: string; raw?: string };
+  | { type: 'skill_ref'; skill_id: string; name: string; raw?: string }
+  | {
+      type: 'image_ref';
+      attachment_id: string;
+      index?: number;
+      label?: string;
+      missing?: boolean;
+      raw?: string;
+    };
 
 export interface ParseUserMessageTokensOptions {
   /** 已知 Bot ID 集合（优先判定为 `bot_mention`，避免带点号的特殊 Bot 名被误判为文件）。 */
@@ -78,6 +87,10 @@ export function formatUserTokenDisplayLabel(
       return stripTokenTriggerPrefix(segment.command);
     case 'skill_ref':
       return stripTokenTriggerPrefix(segment.name || segment.skill_id);
+    case 'image_ref':
+      if (segment.missing) return 'Image (missing) · Attach again';
+      if (segment.label && segment.label.trim()) return segment.label.trim();
+      return `Image #${typeof segment.index === 'number' && segment.index > 0 ? segment.index : 1}`;
   }
 }
 

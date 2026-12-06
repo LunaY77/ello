@@ -54,7 +54,7 @@ export const Thinking = memo(function Thinking({
       <div
         id={id}
         hidden={!expanded}
-        className="mt-1 ml-1.5 border-l-2 border-border pl-3 leading-[1.6] whitespace-pre-wrap"
+        className="mt-1 ml-1.5 space-y-1 border-l border-border pl-3 leading-[1.6] whitespace-pre-wrap"
       >
         {expanded && text}
       </div>

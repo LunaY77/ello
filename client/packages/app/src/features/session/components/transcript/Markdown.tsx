@@ -14,7 +14,12 @@ import {
   rehypeTranscriptRefs,
   remarkWorkspaceFileLinks,
 } from './assistant-refs';
-import { AssistantBotRefChip, AssistantFileRefChip } from './AssistantRefChip';
+import {
+  AssistantBotRefChip,
+  AssistantFileRefChip,
+  AssistantItemRefChip,
+  type ItemChipStatus,
+} from './AssistantRefChip';
 import { sanitizeMarkdownUrl } from './markdown-url';
 
 import { Button } from '@/components/ui/button';
@@ -70,9 +75,46 @@ function RenderBotRef(props: Record<string, unknown>) {
   return <AssistantBotRefChip handle={handle} />;
 }
 
+const ITEM_CHIP_STATUSES = new Set<ItemChipStatus>([
+  'needs_you',
+  'in_progress',
+  'waiting',
+  'done',
+  'canceled',
+]);
+
+function RenderItemRef(props: Record<string, unknown>) {
+  const itemId =
+    typeof props['data-item-id'] === 'string' ? props['data-item-id'] : '';
+  const numRaw =
+    typeof props['data-number'] === 'string' ? props['data-number'] : '';
+  const number = Number.parseInt(numRaw, 10);
+  const title =
+    typeof props['data-title'] === 'string' ? props['data-title'] : '';
+  const statusRaw =
+    typeof props['data-status'] === 'string'
+      ? props['data-status']
+      : 'in_progress';
+  const status: ItemChipStatus = ITEM_CHIP_STATUSES.has(
+    statusRaw as ItemChipStatus,
+  )
+    ? (statusRaw as ItemChipStatus)
+    : 'in_progress';
+  if (!itemId || !Number.isFinite(number)) return null;
+  return (
+    <AssistantItemRefChip
+      itemId={itemId}
+      number={number}
+      title={title || `Item #${number}`}
+      status={status}
+    />
+  );
+}
+
 const MARKDOWN_COMPONENTS: Components & Record<string, unknown> = {
   'ello-file-ref': RenderFileRef,
   'ello-bot-ref': RenderBotRef,
+  'ello-item-ref': RenderItemRef,
 };
 
 const SHIKI_THEMES: ['github-light', 'github-dark'] = [
@@ -157,11 +199,12 @@ export const Markdown = memo(function Markdown({
   return (
     <MarkdownBoundary text={text}>
       <Streamdown
-        className="ello-markdown"
+        className={
+          streaming ? 'ello-markdown ello-markdown-streaming' : 'ello-markdown'
+        }
         mode="streaming"
         isAnimating={streaming}
         animated={streaming && !reducedMotion()}
-        caret={streaming ? 'circle' : undefined}
         plugins={PLUGINS}
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={REHYPE_PLUGINS}

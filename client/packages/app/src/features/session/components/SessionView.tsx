@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRightLeft, Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
@@ -61,13 +61,19 @@ import {
 } from '@/features/connection';
 import { useDelayed } from '@/hooks/use-delayed';
 import { useI18n } from '@/hooks/use-i18n';
-import type { MemoryTidyRun, Session } from '@/lib/api';
+import type { MemoryTidyRun, Session, SessionBranchGroup } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import { usePrefsStore } from '@/store/prefs';
 import { shellSelectors, useShellStore } from '@/store/shell';
-import { draftKey, EMPTY_DRAFT, getUiState, useUiStore } from '@/store/ui';
+import {
+  draftKey,
+  EMPTY_DRAFT,
+  getUiState,
+  useUiStore,
+  type Draft as UiDraft,
+} from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 const NO_MERGED = [] as const;
@@ -379,6 +385,113 @@ function SessionPane({
     ]);
   }, [queryClient, sessionId]);
 
+  const [editingTurn, setEditingTurn] = useState<{
+    turnNumber: number;
+    nodeId: string;
+    mode: 'rewind' | 'edit_fork';
+    previousDraft: UiDraft;
+  } | null>(null);
+
+  useEffect(() => {
+    setEditingTurn(null);
+  }, [sessionId]);
+
+  const branchesQuery = useQuery({
+    queryKey: ['session-branches', sessionId],
+    queryFn: ({ signal }) => {
+      if (!shell) {
+        return Promise.resolve({
+          session_id: sessionId,
+          root_session_id: sessionId,
+          groups: [],
+        });
+      }
+      return shell.api.listSessionBranches(sessionId, signal);
+    },
+    enabled: Boolean(shell && sessionId),
+    staleTime: 15_000,
+    retry: false,
+  });
+
+  const branchGroupsByNodeId = useMemo(() => {
+    const map = new Map<string, SessionBranchGroup>();
+    for (const group of branchesQuery.data?.groups ?? []) {
+      if (group.branches.length > 1) {
+        map.set(group.forked_at_node_id, group);
+      }
+    }
+    return map;
+  }, [branchesQuery.data]);
+
+  const nativeRewindSupported = useMemo(() => {
+    const info = harnesses.find((h) => h.harness_id === ctx.engine);
+    const caps = info?.capabilities as
+      | (Record<string, unknown> & { native_rewind_any_node?: boolean })
+      | undefined;
+    if (caps && typeof caps.native_rewind_any_node === 'boolean') {
+      return caps.native_rewind_any_node;
+    }
+    return true;
+  }, [ctx.engine, harnesses]);
+
+  const ownerTurnIndexByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    let n = 0;
+    for (const step of stepsResult.steps) {
+      if (step.kind === 'owner') {
+        n += 1;
+        map.set(step.key, n);
+      }
+    }
+    return map;
+  }, [stepsResult.steps]);
+
+  const handleSelectBranch = useCallback(
+    (targetSessionId: string) => {
+      if (targetSessionId && targetSessionId !== sessionId) {
+        navigate(targetSessionId);
+      }
+    },
+    [sessionId],
+  );
+
+  const handleCancelEditing = useCallback(() => {
+    if (!editingTurn) return;
+    const key = draftKey(sessionId);
+    getUiState().setDraft(key, editingTurn.previousDraft);
+    setEditingTurn(null);
+  }, [editingTurn, sessionId]);
+
+  const handleEditAndFork = useCallback(
+    (step: Extract<Step, { kind: 'owner' }>) => {
+      const key = draftKey(sessionId);
+      const previousDraft = getUiState().drafts[key] ?? EMPTY_DRAFT;
+      const turnNumber = ownerTurnIndexByKey.get(step.key) ?? 1;
+      const nodeId = step.nodeId ?? `nd_seq_${step.seq}`;
+      getUiState().setDraft(key, {
+        ...previousDraft,
+        text: step.input.body,
+        segments: undefined,
+      });
+      setEditingTurn({
+        turnNumber,
+        nodeId,
+        mode: 'edit_fork',
+        previousDraft,
+      });
+      requestAnimationFrame(() => {
+        const node = document.getElementById('composer');
+        if (node instanceof HTMLTextAreaElement) {
+          node.focus();
+          node.setSelectionRange(node.value.length, node.value.length);
+        } else if (node instanceof HTMLElement) {
+          node.focus();
+        }
+      });
+    },
+    [ownerTurnIndexByKey, sessionId],
+  );
+
   const handleRequestRewind = useCallback(
     (step: Extract<Step, { kind: 'owner' }>) => {
       setRewindError(null);
@@ -409,6 +522,8 @@ function SessionPane({
 
         const key = draftKey(sessionId);
         const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+        const turnNumber = ownerTurnIndexByKey.get(rewindTarget.key) ?? 1;
+        const nodeId = rewindTarget.nodeId ?? `nd_seq_${rewindTarget.seq}`;
         getUiState().setDraft(key, {
           ...current,
           text: result.prefillText,
@@ -417,6 +532,12 @@ function SessionPane({
               ? result.prefillAttachments
               : current.attachments,
           segments: result.prefillSegments ?? current.segments,
+        });
+        setEditingTurn({
+          turnNumber,
+          nodeId,
+          mode: 'rewind',
+          previousDraft: current,
         });
         for (const fileName of result.prefillFiles) {
           getUiState().addComposerChip(key, {
@@ -457,6 +578,7 @@ function SessionPane({
       }
     },
     [
+      ownerTurnIndexByKey,
       queryClient,
       rewindTarget,
       rewinding,
@@ -843,6 +965,10 @@ function SessionPane({
         promotedTurns={promotedTurns}
         sentReplies={sentReplies}
         onRequestRewind={shell ? handleRequestRewind : undefined}
+        onEditAndFork={shell ? handleEditAndFork : undefined}
+        nativeRewindSupported={nativeRewindSupported}
+        branchGroupsByNodeId={branchGroupsByNodeId}
+        onSelectBranch={handleSelectBranch}
         jumpHandleRef={jumpHandleRef}
         emptyState={
           showOwnerPicker && ctx.bot ? (
@@ -887,7 +1013,42 @@ function SessionPane({
         history={history}
         running={running}
         isSplitPane={isSplitPane}
+        editingBanner={
+          editingTurn
+            ? {
+                turnNumber: editingTurn.turnNumber,
+                mode: editingTurn.mode,
+                onCancel: handleCancelEditing,
+              }
+            : null
+        }
         onSubmit={(text, attachments, meta) => {
+          const activeEditing = editingTurn;
+          if (activeEditing) {
+            setEditingTurn(null);
+          }
+          if (activeEditing?.mode === 'edit_fork' && shell) {
+            void (async () => {
+              try {
+                const forked = await shell.api.forkSession(sessionId, {
+                  mode: 'edit_fork',
+                  up_to_node_id: activeEditing.nodeId,
+                });
+                void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+                void queryClient.invalidateQueries({
+                  queryKey: ['session-branches', sessionId],
+                });
+                navigate(forked.session.id);
+                await shell.send(forked.session.id, text, attachments, {
+                  deliveryMode: meta?.deliveryMode,
+                  segments: meta?.apiSegments,
+                });
+              } catch (error: unknown) {
+                toast.error(describeError(error).text);
+              }
+            })();
+            return;
+          }
           const activeQuote = getTranscriptState().replyQuotes[sessionId];
           if (activeQuote) {
             getTranscriptState().recordSentReply(sessionId, text, activeQuote);

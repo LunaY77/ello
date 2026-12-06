@@ -3132,15 +3132,109 @@ export class FakeBackend {
       });
     }
 
+    if (sub === 'branches' && req.method === 'GET') {
+      const allSessions = [...this.#sessions.values()];
+      const byId = this.#sessions;
+      // Walk to true root session (supports 3+ level nested forks)
+      const lineage: Session[] = [];
+      const visited = new Set<string>();
+      let cursor: Session | undefined = session;
+      while (cursor && !visited.has(cursor.id)) {
+        visited.add(cursor.id);
+        lineage.unshift(cursor);
+        cursor = cursor.forked_from_session_id
+          ? byId.get(cursor.forked_from_session_id)
+          : undefined;
+      }
+      const rootSession = lineage[0] ?? session;
+      const lineageIds = new Set(lineage.map((s) => s.id));
+
+      // Collect all non-btw sessions sharing this root
+      const family = allSessions.filter((s) => {
+        if (s.session_kind === 'btw') return false;
+        let curr: Session | undefined = s;
+        const seen = new Set<string>();
+        while (curr && !seen.has(curr.id)) {
+          seen.add(curr.id);
+          if (curr.id === rootSession.id) return true;
+          curr = curr.forked_from_session_id
+            ? byId.get(curr.forked_from_session_id)
+            : undefined;
+        }
+        return false;
+      });
+
+      const groups: Array<{
+        forked_at_node_id: string;
+        branches: Array<{
+          session_id: string;
+          title: string;
+          forked_at_node_id: string | null;
+          forked_from_session_id: string | null;
+          is_current: boolean;
+          latest_seq: number;
+          created_at: string;
+          updated_at: string;
+        }>;
+        current_index: number;
+        total: number;
+      }> = [];
+
+      // For every ancestor in lineage, group direct children forked at each node
+      for (const ancestor of lineage) {
+        const childrenByNode = new Map<string, Session[]>();
+        for (const candidate of family) {
+          if (
+            candidate.forked_from_session_id === ancestor.id &&
+            candidate.forked_at_node_id
+          ) {
+            const list = childrenByNode.get(candidate.forked_at_node_id) ?? [];
+            list.push(candidate);
+            childrenByNode.set(candidate.forked_at_node_id, list);
+          }
+        }
+        for (const [nodeId, children] of childrenByNode.entries()) {
+          const ordered = [ancestor, ...children];
+          let currentIndex = ordered.findIndex(
+            (b) => lineageIds.has(b.id) && b.id !== ancestor.id,
+          );
+          if (currentIndex < 0) currentIndex = 0;
+          groups.push({
+            forked_at_node_id: nodeId,
+            branches: ordered.map((b, idx) => ({
+              session_id: b.id,
+              title: b.title,
+              forked_at_node_id: b.forked_at_node_id ?? null,
+              forked_from_session_id: b.forked_from_session_id ?? null,
+              is_current: idx === currentIndex,
+              latest_seq: b.latest_seq,
+              created_at: b.created_at,
+              updated_at: b.updated_at,
+            })),
+            current_index: currentIndex,
+            total: ordered.length,
+          });
+        }
+      }
+
+      return jsonOk({
+        session_id: sid,
+        root_session_id: rootSession.id,
+        groups,
+      });
+    }
+
     if (sub === 'fork' && req.method === 'POST') {
       const body = (req.body ?? {}) as {
-        mode?: 'branch' | 'btw' | 'handoff';
+        mode?: 'branch' | 'btw' | 'handoff' | 'standalone' | 'edit_fork';
+        up_to_node_id?: string | null;
         at_node_id?: string | null;
         target_bot_id?: string | null;
         title?: string | null;
         handoff_strategy?: string | null;
       };
       const mode = body.mode ?? 'branch';
+      const forkNodeId = body.up_to_node_id ?? body.at_node_id ?? null;
       const targetBot = body.target_bot_id
         ? this.bots.find((b) => b.id === body.target_bot_id)
         : this.bots.find((b) => b.id === session.bot_id);
@@ -3154,13 +3248,13 @@ export class FakeBackend {
         ephemeral: mode === 'btw',
         title: body.title || `${session.title || 'Chat'} (${mode})`,
         forked_from_session_id: sid,
-        forked_at_node_id: body.at_node_id ?? null,
+        forked_at_node_id: forkNodeId,
       });
       if (mode === 'btw') {
         session.side_chats.push({
           id: forked.id,
           title: forked.title,
-          forked_at_node_id: body.at_node_id ?? null,
+          forked_at_node_id: forkNodeId,
           updated_at: forked.updated_at,
         });
       }
@@ -3168,7 +3262,7 @@ export class FakeBackend {
         {
           session: forked,
           forked_from_session_id: sid,
-          forked_at_node_id: body.at_node_id ?? null,
+          forked_at_node_id: forkNodeId,
           copied_nodes: 0,
           handoff_strategy: body.handoff_strategy ?? null,
           handoff_summary: null,
@@ -3296,6 +3390,30 @@ export class FakeBackend {
         body.expected_revision !== item.revision
       ) {
         return jsonErr(409, 'A0010', 'Inbox revision conflict');
+      }
+      const isHighRisk =
+        body.kind === 'cmd' ||
+        body.kind === 'browser_write' ||
+        body.kind === 'computer_foreground';
+      if (
+        isHighRisk &&
+        item.args_hash &&
+        body.expected_args_hash !== undefined
+      ) {
+        if (!body.expected_args_hash) {
+          return jsonErr(
+            400,
+            'EXPECTED_ARGS_HASH_REQUIRED',
+            'expected_args_hash is required for high-risk approvals',
+          );
+        }
+        if (body.expected_args_hash !== item.args_hash) {
+          return jsonErr(
+            409,
+            'EXPECTED_ARGS_HASH_MISMATCH',
+            'expected_args_hash mismatch',
+          );
+        }
       }
       const now = this.stamp();
       if (
