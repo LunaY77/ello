@@ -5,17 +5,18 @@ import { AppRail } from './AppRail';
 
 import { usePrefsStore } from '@/store/prefs';
 
+interface DndParam {
+  enabled: boolean;
+  allowP0Bypass: boolean;
+}
+
 function DndSeed({
   enabled,
   allowP0Bypass,
   children,
-}: {
-  enabled: boolean;
-  allowP0Bypass: boolean;
-  children: ReactNode;
-}) {
+}: DndParam & { children: ReactNode }) {
   useEffect(() => {
-    usePrefsStore.getState().setDnd({ enabled, allowP0Bypass });
+    usePrefsStore.getState().setDnd({ enabled, untilIso: null, allowP0Bypass });
     return () => {
       usePrefsStore
         .getState()
@@ -29,11 +30,19 @@ const meta = {
   title: 'Layouts/AppRail',
   component: AppRail,
   decorators: [
-    (Story) => (
-      <div className="flex h-[520px] border border-border bg-background">
-        <Story />
-      </div>
-    ),
+    (Story, context) => {
+      const dnd = (context.parameters.dnd as DndParam | undefined) ?? {
+        enabled: false,
+        allowP0Bypass: true,
+      };
+      return (
+        <DndSeed enabled={dnd.enabled} allowP0Bypass={dnd.allowP0Bypass}>
+          <div className="flex h-[520px] border border-border bg-background">
+            <Story />
+          </div>
+        </DndSeed>
+      );
+    },
   ],
 } satisfies Meta<typeof AppRail>;
 
@@ -62,15 +71,13 @@ export const ActiveTasks: Story = {
 };
 
 export const DndSuppressesDot: Story = {
+  parameters: {
+    dnd: { enabled: true, allowP0Bypass: false },
+  },
   args: {
     route: { kind: 'home', sessionId: null, botId: null },
     pendingNeedsYouCount: 5,
   },
-  render: (args) => (
-    <DndSeed enabled allowP0Bypass={false}>
-      <AppRail {...args} />
-    </DndSeed>
-  ),
 };
 
 export const WorstCase99Plus: Story = {

@@ -329,7 +329,7 @@ export function AppShell({
           跳到输入框
         </a>
 
-        <div className="flex h-dvh min-h-0 w-full flex-col overflow-hidden bg-background">
+        <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
           {/* C06 · 36px 固定全窗唯一顶栏 */}
           <header
             data-testid="top-chrome"
@@ -342,7 +342,7 @@ export function AppShell({
                 <div
                   data-testid="top-chrome-left"
                   style={{
-                    width: `calc(${APP_RAIL_WIDTH}px + ${layout.effectiveSidebarWidth}px)`,
+                    width: `calc(${APP_RAIL_WIDTH}px + ${layout.effectiveSidebarWidth}px + 1px)`,
                   }}
                   className={cn(
                     'app-drag-region flex h-full shrink-0 items-center justify-between border-r border-border bg-sidebar pr-1.5',
@@ -466,7 +466,9 @@ export function AppShell({
                 style={
                   layout.effectiveRpMax
                     ? undefined
-                    : { width: `${layout.effectiveRightPanelWidth}px` }
+                    : {
+                        width: `calc(${layout.effectiveRightPanelWidth}px + 1px)`,
+                      }
                 }
                 className={cn(
                   'flex h-full items-center bg-card',
@@ -526,7 +528,7 @@ export function AppShell({
                       >
                         <SheetContent
                           side="right"
-                          className="w-[min(calc(100vw-40px),420px)] max-w-none p-0"
+                          className="w-[min(calc(100vw-40px),420px)] max-w-none p-0 sm:max-w-none"
                         >
                           <SheetTitle className="sr-only">右侧栏</SheetTitle>
                           <SheetDescription className="sr-only">

@@ -283,6 +283,10 @@
 @layer base {
   html {
     font-size: 14px;
+    height: 100%;
+  }
+  #root {
+    height: 100dvh;
   }
   * {
     @apply border-border;

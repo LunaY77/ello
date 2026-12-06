@@ -36,6 +36,8 @@ export interface ShellStatusProps {
     'live' | 'degraded' | 'reconnecting' | 'disconnected';
   /** 供 Storybook 覆盖运行任务数。 */
   runningCountOverride?: number;
+  /** 供 Storybook 覆盖降级原因短文案（避免被 ConnectionProvider 竞态覆盖）。 */
+  degradedReasonOverride?: string;
 }
 
 function addMinutesIso(minutes: number): string {
@@ -58,6 +60,7 @@ export function ShellStatus({
   quotaPercentOverride,
   connectionPhaseOverride,
   runningCountOverride,
+  degradedReasonOverride,
 }: ShellStatusProps) {
   const { pick } = useI18n();
   const connection = useShellStore((state) => state.connection);
@@ -261,7 +264,8 @@ export function ShellStatus({
                 ? pick({ zh: `${running} 运行中`, en: `${running} running` })
                 : pick({ zh: '在线', en: 'Online' })
               : effectivePhase === 'degraded'
-                ? (reasons[0]?.short ??
+                ? (degradedReasonOverride ??
+                  reasons[0]?.short ??
                   pick({ zh: '服务降级', en: 'Degraded' }))
                 : effectivePhase === 'reconnecting'
                   ? pick({ zh: '重连中…', en: 'Reconnecting…' })
