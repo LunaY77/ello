@@ -18,6 +18,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi import FastAPI
 
 from ello.api.deps import require_auth
@@ -32,6 +33,7 @@ from ello.services.bots import BotRegistry, BotRepository, CreateBotInput
 from ello.services.browser import (
     AgentBrowserDriver,
     BrowserActionRequest,
+    BrowserBatchRequest,
     BrowserExecutionContext,
     BrowserService,
     HeadlessBrowserPool,
@@ -56,6 +58,7 @@ from ello.services.runs import (
     RunQueueRepository,
     RunScheduler,
     SessionJournal,
+    SessionOperationError,
 )
 from ello.services.runs.ports import RunExecutionContext
 from ello.services.sessions import (
@@ -668,6 +671,322 @@ async def test_c23_browser_takeover_409_post_approval_recheck_and_ledger_flush(t
         stray_tmps = await asyncio.to_thread(lambda: list(tmp_path.glob("*.tmp")))
         assert ledger_exists
         assert stray_tmps == []
+    finally:
+        await hub.close()
+        await db.close()
+
+
+# ==================== PR #71 Rework Regressions ====================
+
+
+class _StepPausingBrowserRunner:
+    """在首步执行期间发出信号并短暂停留，供并发 `takeover_handoff` 在步间抢占。"""
+
+    def __init__(self, step0_started: asyncio.Event, allow_step0_finish: asyncio.Event) -> None:
+        self.calls = 0
+        self._step0_started = step0_started
+        self._allow_step0_finish = allow_step0_finish
+
+    async def run(
+        self,
+        argv: Sequence[str],
+        *,
+        stdin_data: bytes | None = None,
+        env: Mapping[str, str] | None = None,
+        cwd: Path | None = None,
+        timeout: float = 30.0,
+    ) -> SubprocessResult:
+        _ = (argv, stdin_data, env, cwd, timeout)
+        self.calls += 1
+        if self.calls == 1:
+            self._step0_started.set()
+            await self._allow_step0_finish.wait()
+        return SubprocessResult(
+            returncode=0,
+            stdout='{"results": [{"index": 0, "ok": true, "output": "step ok", "url": "http://localhost:5173"}]}',
+            stderr="",
+        )
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_c23_batch_executor_mid_batch_takeover_interrupts_remaining_steps(tmp_path: Path) -> None:
+    """验证 batch_executor 逐 step 持锁：首步期间发起 takeover，步间即时抢占并在第 2 步中止。"""
+    db = Database(tmp_path, _Clock())
+    hub = RealtimeHub(ws_token="tok")  # noqa: S106
+    try:
+        await db.init()
+        bot = await BotRepository(db).create(handle="batch-bot", display_name="Batch Bot")
+        sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
+        inbox = InboxService(db, hub=hub)
+        step0_started = asyncio.Event()
+        allow_step0_finish = asyncio.Event()
+        runner = _StepPausingBrowserRunner(step0_started, allow_step0_finish)
+        driver = AgentBrowserDriver(runner=runner)
+        pool = HeadlessBrowserPool(ello_home=tmp_path, driver=driver)
+        bridge = HostBridge(ws_manager=hub.ws, hub=hub)
+        router = ExecutionHostRouter(bridge)
+        service = BrowserService(
+            db=db,
+            router=router,
+            driver=driver,
+            headless_pool=pool,
+            permission_engine=PermissionEngine(),
+            inbox_service=inbox,
+            hub=hub,
+            ledger=PageLedger(persist_path=tmp_path / "ledger.json"),
+        )
+        profile = await service.create_profile(name="default")
+        tab = await service.create_tab(
+            profile_id=profile.id,
+            session_id=sess.id,
+            url="http://localhost:5173/app",
+            opened_by=f"bot:{bot.id}",
+        )
+
+        batch_req = BrowserBatchRequest(
+            steps=(
+                BrowserActionRequest(action="click", ref="@e1"),
+                BrowserActionRequest(action="click", ref="@e2"),
+                BrowserActionRequest(action="click", ref="@e3"),
+            ),
+            bail=True,
+        )
+        ctx = BrowserExecutionContext(bot_id=bot.id, session_id=sess.id, session_permission_mode="smart_auto")
+        batch_task = asyncio.create_task(service.execute_batch(tab.browser_tab_id, batch_req, ctx=ctx))
+
+        await asyncio.wait_for(step0_started.wait(), timeout=2.0)
+        # 在 step 0 持锁期间发起 takeover（将排队等待 step 0 释放锁后立刻抢占）
+        takeover_task = asyncio.create_task(service.takeover_handoff(tab.browser_tab_id, reason="mid_batch"))
+        await asyncio.sleep(0.01)
+        allow_step0_finish.set()
+
+        taken = await asyncio.wait_for(takeover_task, timeout=2.0)
+        assert taken.control_owner == "human"
+        assert taken.control_epoch == 1
+
+        batch_res = await asyncio.wait_for(batch_task, timeout=2.0)
+        assert batch_res.ok is False
+        assert batch_res.paused_for_handoff is True
+        assert batch_res.error_code == "BROWSER_HANDOFF_ACTIVE"
+        assert batch_res.completed_steps == 1
+        assert batch_res.stopped_at_index == 1
+        # 步骤 1 与步骤 2 绝未被执行
+        assert runner.calls == 1
+    finally:
+        await hub.close()
+        await db.close()
+
+
+class _StubbornHandle:
+    """忽略 cancel()；可配置在 force_kill() 时退出或持续卡死以验证超时强杀与阻断归档。"""
+
+    def __init__(self, started: asyncio.Event, *, release_on_force_kill: bool) -> None:
+        self._started = started
+        self._release_on_force_kill = release_on_force_kill
+        self._gate = asyncio.Event()
+        self.force_kill_called = False
+
+    @property
+    def pid(self) -> int | None:
+        return None
+
+    async def wait(self) -> HarnessRunOutcome:
+        self._started.set()
+        while True:
+            try:
+                await self._gate.wait()
+                return HarnessRunOutcome(status="cancelled")
+            except asyncio.CancelledError:
+                if self._release_on_force_kill and self.force_kill_called:
+                    return HarnessRunOutcome(status="cancelled")
+                # 模拟不可中断阻塞，验证 scheduler 升级 force_kill 与超时阻断
+                await asyncio.sleep(0.02)
+
+    async def steer(self, item: RunInputItem) -> bool:
+        _ = item
+        return False
+
+    async def cancel(self) -> None:
+        return None
+
+    async def force_kill(self) -> None:
+        self.force_kill_called = True
+        if self._release_on_force_kill:
+            self._gate.set()
+
+    def release(self) -> None:
+        self._release_on_force_kill = True
+        self.force_kill_called = True
+        self._gate.set()
+
+
+class _StubbornRunner:
+    def __init__(self, *, release_on_force_kill: bool) -> None:
+        self._release_on_force_kill = release_on_force_kill
+        self.started = asyncio.Event()
+        self.last_handle: _StubbornHandle | None = None
+
+    def capabilities(self, harness_id: HarnessId) -> HarnessCapabilitiesView:
+        _ = harness_id
+        return HarnessCapabilitiesView(native_rewind_any_node=True, live_steer=False)
+
+    async def start(
+        self,
+        request: HarnessExecutionRequest,
+        ctx: RunExecutionContext,
+    ) -> HarnessRunHandle:
+        _ = (request, ctx)
+        handle = _StubbornHandle(self.started, release_on_force_kill=self._release_on_force_kill)
+        self.last_handle = handle
+        return handle
+
+
+async def test_c11_stop_session_locked_timeout_escalates_force_kill_and_blocks_archive(tmp_path: Path) -> None:
+    """验证 stop_session_locked 超时时升级 force_kill；若仍未退出则抛 RUN_STOP_TIMEOUT 严禁带活 Run 归档旧 Home。"""
+    # 场景 1：忽略 cancel() 但响应 force_kill() -> 升级后正常退出
+    db1 = Database(tmp_path / "case1", _Clock())
+    await db1.init()
+    hub1 = RealtimeHub()
+    runner1 = _StubbornRunner(release_on_force_kill=True)
+    try:
+        journal1 = SessionJournal(db1, DagJsonlSessionStore(tmp_path / "case1" / "sessions"))
+        scheduler1 = RunScheduler(
+            db=db1,
+            journal=journal1,
+            runner=runner1,
+            realtime=hub1,
+            task_registry=LifespanCoordinator().registry,
+        )
+        registry1 = BotRegistry(db1, tmp_path / "case1", realtime=hub1, session_journal=journal1)
+        manager1 = SessionManager(db=db1, journal=journal1, scheduler=scheduler1, runner=runner1)
+        bot1 = await registry1.create(CreateBotInput(handle="kill-ok", display_name="Kill OK"))
+        home1 = await SessionRepository(db1).get_home_for_bot(bot1.id)
+        assert home1 is not None
+
+        await manager1.send_message(home1.id, MessageIngressRequest(segments=[TextSegment(text="stubborn")]))
+        await asyncio.wait_for(runner1.started.wait(), timeout=2.0)
+
+        async with scheduler1.session_lock(home1.id):
+            await scheduler1.stop_session_locked(home1.id, wait_exit=True, wait_timeout=0.05, force_kill_timeout=1.0)
+        assert runner1.last_handle is not None
+        assert runner1.last_handle.force_kill_called is True
+        assert scheduler1.active_run_id(home1.id) is None
+    finally:
+        await hub1.close()
+        await db1.close()
+
+    # 场景 2：cancel() 与 force_kill() 均无法结束 -> 抛出 409 RUN_STOP_TIMEOUT 且旧 Home 未被归档
+    db2 = Database(tmp_path / "case2", _Clock())
+    await db2.init()
+    hub2 = RealtimeHub()
+    runner2 = _StubbornRunner(release_on_force_kill=False)
+    try:
+        journal2 = SessionJournal(db2, DagJsonlSessionStore(tmp_path / "case2" / "sessions"))
+        scheduler2 = RunScheduler(
+            db=db2,
+            journal=journal2,
+            runner=runner2,
+            realtime=hub2,
+            task_registry=LifespanCoordinator().registry,
+        )
+        registry2 = BotRegistry(db2, tmp_path / "case2", realtime=hub2, session_journal=journal2)
+        manager2 = SessionManager(db=db2, journal=journal2, scheduler=scheduler2, runner=runner2)
+        bot2 = await registry2.create(CreateBotInput(handle="kill-stuck", display_name="Kill Stuck"))
+        home2 = await SessionRepository(db2).get_home_for_bot(bot2.id)
+        assert home2 is not None
+
+        await manager2.send_message(home2.id, MessageIngressRequest(segments=[TextSegment(text="stuck forever")]))
+        await asyncio.wait_for(runner2.started.wait(), timeout=2.0)
+
+        with pytest.raises(SessionOperationError) as exc_info:
+            async with scheduler2.session_lock(home2.id):
+                await scheduler2.stop_session_locked(
+                    home2.id,
+                    wait_exit=True,
+                    wait_timeout=0.05,
+                    force_kill_timeout=0.05,
+                )
+        assert exc_info.value.error_code == "RUN_STOP_TIMEOUT"
+        assert exc_info.value.http_status == 409
+        still_open = await SessionRepository(db2).get(home2.id)
+        assert still_open is not None
+        assert still_open.archived_at is None
+    finally:
+        if runner2.last_handle is not None:
+            runner2.last_handle.release()
+        await asyncio.sleep(0.05)
+        await hub2.close()
+        await db2.close()
+
+
+async def test_c17_list_branches_three_level_nested_lineage_and_multi_anchor_isolation(tmp_path: Path) -> None:
+    """验证 list_branches 3 层嵌套分叉（A -> B -> C）不丢真根，不混入无关分叉点，且 current_index 精确。"""
+    db, hub, _inbox, registry, manager, _scheduler, _runner = await _make_session_stack(tmp_path)
+    try:
+        bot = await registry.create(CreateBotInput(handle="tree-bot", display_name="Tree Bot"))
+        sess_a = await manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Root A"))
+
+        msg_a1 = await manager.send_message(sess_a.id, MessageIngressRequest(segments=[TextSegment(text="turn 1")]))
+        await asyncio.sleep(0.05)
+        msg_a2 = await manager.send_message(sess_a.id, MessageIngressRequest(segments=[TextSegment(text="turn 2")]))
+        await asyncio.sleep(0.05)
+        assert msg_a1.node_id is not None
+        assert msg_a2.node_id is not None
+
+        # A 在 n1 分叉出 B1、B2；在无关锚点 n2 分叉出 D1
+        b1 = (
+            await manager.fork_session(
+                sess_a.id, ForkRequest(mode="edit_fork", up_to_node_id=msg_a1.node_id, title="B1")
+            )
+        ).session
+        b2 = (
+            await manager.fork_session(
+                sess_a.id, ForkRequest(mode="edit_fork", up_to_node_id=msg_a1.node_id, title="B2")
+            )
+        ).session
+        d1 = (
+            await manager.fork_session(
+                sess_a.id, ForkRequest(mode="edit_fork", up_to_node_id=msg_a2.node_id, title="D1")
+            )
+        ).session
+
+        # B1 追加节点后在第 3 层分叉出 C1、C2
+        msg_b1 = await manager.send_message(b1.id, MessageIngressRequest(segments=[TextSegment(text="b1 turn")]))
+        await asyncio.sleep(0.05)
+        assert msg_b1.node_id is not None
+        c1 = (
+            await manager.fork_session(b1.id, ForkRequest(mode="edit_fork", up_to_node_id=msg_b1.node_id, title="C1"))
+        ).session
+        c2 = (
+            await manager.fork_session(b1.id, ForkRequest(mode="edit_fork", up_to_node_id=msg_b1.node_id, title="C2"))
+        ).session
+
+        # 1. 查询第 3 层 C2：root_session_id 必须为真正的根 A，不含无关锚点 n2，两组 current_index 均精确
+        c2_branches = await manager.list_branches(c2.id)
+        assert c2_branches.root_session_id == sess_a.id
+        assert [g.forked_at_node_id for g in c2_branches.groups] == [msg_a1.node_id, msg_b1.node_id]
+        g_n1, g_bn1 = c2_branches.groups
+        assert [b.session_id for b in g_n1.branches] == [sess_a.id, b1.id, b2.id]
+        assert g_n1.current_index == 1  # 指向通往 C2 的祖先分支 B1
+        assert [b.session_id for b in g_bn1.branches] == [b1.id, c1.id, c2.id]
+        assert g_bn1.current_index == 2  # 精确指向 C2
+
+        # 2. 查询 B2：只看到 n1 分支组（不混入 A 的 n2 与 B1 的 b_n1），且 current_index == 2
+        b2_branches = await manager.list_branches(b2.id)
+        assert b2_branches.root_session_id == sess_a.id
+        assert [g.forked_at_node_id for g in b2_branches.groups] == [msg_a1.node_id]
+        assert b2_branches.groups[0].current_index == 2
+
+        # 3. 查询根 A：看到 n1 与 n2 两个直接分叉组，current_index 均为 0
+        a_branches = await manager.list_branches(sess_a.id)
+        assert a_branches.root_session_id == sess_a.id
+        by_anchor = {g.forked_at_node_id: g for g in a_branches.groups}
+        assert set(by_anchor.keys()) == {msg_a1.node_id, msg_a2.node_id}
+        assert by_anchor[msg_a1.node_id].current_index == 0
+        assert [b.session_id for b in by_anchor[msg_a2.node_id].branches] == [sess_a.id, d1.id]
+        assert by_anchor[msg_a2.node_id].current_index == 0
     finally:
         await hub.close()
         await db.close()

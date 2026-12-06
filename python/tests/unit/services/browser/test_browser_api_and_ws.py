@@ -185,13 +185,13 @@ async def test_browser_api_auth_401_validation_422_l3_403_and_draining_503(tmp_p
             assert "[ref=e25]" in snap2.json()["snapshot"]
             assert snap2.json()["savings_ratio"] > 0.7
 
-            # 8. Batch + Handoff + Handoff Resume
+            # 8. Batch + Handoff + Handoff Resume（逐 step 持锁派发，每步各自返回结果）
+            runner.enqueue_json({"results": [{"index": 0, "ok": True, "output": "filled"}]})
             runner.enqueue_json(
                 {
                     "results": [
-                        {"index": 0, "ok": True, "output": "filled"},
                         {
-                            "index": 1,
+                            "index": 0,
                             "ok": True,
                             "url": "http://localhost:5173/checkout",
                             "output": "card prompt",

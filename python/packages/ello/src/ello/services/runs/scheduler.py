@@ -14,6 +14,7 @@ from weakref import WeakValueDictionary
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.lifespan import RunTaskRegistry
+from ello.core.logging import log
 from ello.models import RunQueueItemRow, RunRow, SessionRow
 from ello.models.enums import ID_PREFIX_RUN, QueueDeliveryMode, RunTriggerKind, generate_id
 from ello.services.bots.repository import BotRepository
@@ -24,6 +25,7 @@ from ello.services.sessions.repository import SessionRepository
 from ello.tracing.context import W3CTraceContext
 
 from .consistency import WritebackConsistencyGuard
+from .errors import SessionOperationError
 from .executor import RunExecutor
 from .gate import ConcurrencyGate, ConcurrencySnapshot
 from .journal import SessionJournal
@@ -33,6 +35,7 @@ from .ports import (
     PRIORITY_INTERACTIVE,
     DeliveryMode,
     GitCheckpointPort,
+    HarnessRunHandle,
     HarnessRunnerPort,
     HarnessRunOutcome,
     RunInputItem,
@@ -395,18 +398,97 @@ class RunScheduler:
         drain_queue_on_exit: bool = False,
         wait_exit: bool = False,
         wait_timeout: float = 10.0,
+        force_kill_timeout: float = 2.0,
     ) -> RunRow | None:
-        """在调用方已持有 `session_lock(session_id)` 前提下取消活跃 Run，可选等待任务彻底退出。"""
+        """在已持 `session_lock` 前提下取消活跃 Run；等待超时升级 `force_kill`，仍存活则抛错。"""
         await self._require_session(session_id)
         active = self._active_by_session.get(session_id)
         if active is None:
             return await self._recovery.cancel_orphan_active_row(session_id)
         active.drain_queue_on_exit = drain_queue_on_exit
         await self._executor.cancel_active_run(active)
-        if wait_exit and active.task is not None and not active.task.done():
-            with contextlib.suppress(asyncio.CancelledError, TimeoutError):
-                await asyncio.wait_for(asyncio.shield(active.task), timeout=wait_timeout)
+        if wait_exit:
+            await self._await_cancelled_run_exit(
+                session_id,
+                active,
+                wait_timeout=wait_timeout,
+                force_kill_timeout=force_kill_timeout,
+            )
         return await self._run_repo.get(active.run_id)
+
+    async def _await_cancelled_run_exit(
+        self,
+        session_id: str,
+        active: ActiveRun,
+        *,
+        wait_timeout: float,
+        force_kill_timeout: float,
+    ) -> None:
+        """等待被取消的 Run 退出；超时触发 `force_kill` 复等，仍存活则抛出 `RUN_STOP_TIMEOUT` 阻断后续破坏性操作。"""
+        task = active.task
+        if task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=wait_timeout)
+            except asyncio.CancelledError:
+                pass
+            except TimeoutError:
+                await self._escalate_force_kill_and_wait(
+                    session_id,
+                    active,
+                    wait_timeout=wait_timeout,
+                    force_kill_timeout=force_kill_timeout,
+                )
+        if (task is not None and not task.done()) or self._active_by_session.get(session_id) is active:
+            log.error(
+                "活跃 Run 取消与强杀后仍未退出，阻断会话重置",
+                event_name="run_stop_force_kill_timeout",
+                session_id=session_id,
+                run_id=active.run_id,
+                force_kill_timeout=force_kill_timeout,
+            )
+            raise SessionOperationError(
+                "RUN_STOP_TIMEOUT",
+                f"Active run '{active.run_id}' did not exit after cancel and force_kill.",
+                http_status=409,
+                retryable=True,
+                details={"session_id": session_id, "run_id": active.run_id},
+            )
+
+    async def _escalate_force_kill_and_wait(
+        self,
+        session_id: str,
+        active: ActiveRun,
+        *,
+        wait_timeout: float,
+        force_kill_timeout: float,
+    ) -> None:
+        """取消等待超时时记录告警、升级调用句柄 `force_kill()` 并等待短确认窗口。"""
+        log.warning(
+            "等待活跃 Run 取消退出超时，升级触发 force_kill",
+            event_name="run_stop_wait_timeout",
+            session_id=session_id,
+            run_id=active.run_id,
+            wait_timeout=wait_timeout,
+        )
+        handle: HarnessRunHandle | None = None
+        async with active.lock:
+            handle = active.handle
+        if handle is not None:
+            try:
+                await handle.force_kill()
+            except Exception as exc:  # noqa: BLE001
+                log.warning(
+                    "升级调用 force_kill 失败",
+                    event_name="run_force_kill_failed",
+                    session_id=session_id,
+                    run_id=active.run_id,
+                    error=str(exc),
+                )
+        task = active.task
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(asyncio.shield(task), timeout=force_kill_timeout)
 
     async def cancel_pending_queue_locked(self, session_id: str) -> list[RunQueueItemRow]:
         """在调用方已持有 `session_lock(session_id)` 前提下取消会话全部待处理队列项。"""

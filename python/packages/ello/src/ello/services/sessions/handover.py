@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, cast
 
 from ello.core.database import Database
@@ -60,6 +61,42 @@ def _default_fork_title(source: SessionRow, mode: str) -> str:
     if mode == "handoff":
         return f"Handoff: {base}"[:200]
     return f"Branch: {base}"[:200]
+
+
+_MAX_BRANCH_ANCESTOR_HOPS = 64
+
+
+def _build_branch_group(
+    *,
+    anchor_node_id: str,
+    rows: Sequence[SessionRow],
+    current_session_id: str,
+    active_branch_session_id: str,
+) -> SessionBranchGroup:
+    """将同一分叉锚点下的分支行列表转换为 `SessionBranchGroup` 并精确计算 `current_index`。"""
+    summaries = tuple(
+        SessionBranchSummary(
+            session_id=row.id,
+            title=row.title,
+            forked_from_session_id=row.forked_from_session_id,
+            forked_at_node_id=row.forked_at_node_id,
+            is_current=(row.id == current_session_id),
+            latest_seq=row.latest_seq,
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+        )
+        for row in rows
+    )
+    active_idx = next(
+        (idx for idx, item in enumerate(summaries) if item.session_id == active_branch_session_id),
+        0,
+    )
+    return SessionBranchGroup(
+        forked_at_node_id=anchor_node_id,
+        branches=summaries,
+        total=len(summaries),
+        current_index=active_idx,
+    )
 
 
 class SessionHandoverService:
@@ -174,55 +211,75 @@ class SessionHandoverService:
             handoff_summary=None,
         )
 
+    async def _resolve_ancestor_lineage(self, current: SessionRow) -> list[SessionRow]:
+        """沿 `forked_from_session_id` 有界循环上溯至真正根会话（带环检测），返回 `[root, ..., current]`。"""
+        chain: list[SessionRow] = [current]
+        visited: set[str] = {current.id}
+        cursor = current
+        for _ in range(_MAX_BRANCH_ANCESTOR_HOPS):
+            parent_id = cursor.forked_from_session_id
+            if parent_id is None or parent_id in visited:
+                break
+            parent = await self._session_repo.get(parent_id)
+            if parent is None:
+                break
+            visited.add(parent.id)
+            chain.append(parent)
+            cursor = parent
+        chain.reverse()
+        return chain
+
     async def list_branches(self, session_id: str) -> SessionBranchesResponse:
-        """按 `forked_at_node_id` 聚合返回同源分支摘要列表，支撑 `< 1 / 2 >` 分支切换胶囊。"""
+        """沿祖先链回溯真正根会话，按当前会话所属分叉锚点精准聚合分支组并计算 `current_index`。"""
         current = await self._require_session(session_id)
-        root = current
-        if current.forked_from_session_id is not None:
-            parent = await self._session_repo.get(current.forked_from_session_id)
-            if parent is not None:
-                root = parent
-
-        groups_map: dict[str, list[SessionRow]] = {}
-        root_children = await self._session_repo.list_forked_from(root.id)
-        for child in root_children:
-            node_id = child.forked_at_node_id
-            if node_id is None:
-                continue
-            groups_map.setdefault(node_id, [root]).append(child)
-
-        if root.id != current.id:
-            direct_children = await self._session_repo.list_forked_from(current.id)
-            for child in direct_children:
-                node_id = child.forked_at_node_id
-                if node_id is None:
-                    continue
-                groups_map.setdefault(node_id, [current]).append(child)
+        lineage = await self._resolve_ancestor_lineage(current)
+        root = lineage[0]
 
         groups: list[SessionBranchGroup] = []
-        for node_id, rows in groups_map.items():
-            summaries = tuple(
-                SessionBranchSummary(
-                    session_id=row.id,
-                    title=row.title,
-                    forked_from_session_id=row.forked_from_session_id,
-                    forked_at_node_id=row.forked_at_node_id,
-                    is_current=(row.id == current.id),
-                    latest_seq=row.latest_seq,
-                    created_at=row.created_at,
-                    updated_at=row.updated_at,
-                )
-                for row in rows
-            )
-            current_idx = next((idx for idx, item in enumerate(summaries) if item.is_current), 0)
+        seen_anchors: set[tuple[str, str]] = set()
+
+        # 1. 沿 `[root -> ... -> current]` 每跳分叉锚点收集同源兄弟分支（绝不混入祖先无关分叉点）
+        for parent_row, child_row in pairwise(lineage):
+            anchor_node_id = child_row.forked_at_node_id
+            if anchor_node_id is None or (parent_row.id, anchor_node_id) in seen_anchors:
+                continue
+            seen_anchors.add((parent_row.id, anchor_node_id))
+            siblings = [
+                row
+                for row in await self._session_repo.list_forked_from(parent_row.id)
+                if row.forked_at_node_id == anchor_node_id
+            ]
+            branch_rows: list[SessionRow] = [parent_row, *siblings]
+            if all(row.id != child_row.id for row in branch_rows):
+                branch_rows.append(child_row)
             groups.append(
-                SessionBranchGroup(
-                    forked_at_node_id=node_id,
-                    branches=summaries,
-                    total=len(summaries),
-                    current_index=current_idx,
+                _build_branch_group(
+                    anchor_node_id=anchor_node_id,
+                    rows=branch_rows,
+                    current_session_id=current.id,
+                    active_branch_session_id=child_row.id,
                 )
             )
+
+        # 2. 追加从当前会话直接分叉出的子分支组（当前会话位于索引 0）
+        direct_by_anchor: dict[str, list[SessionRow]] = {}
+        for child in await self._session_repo.list_forked_from(current.id):
+            if child.forked_at_node_id is None:
+                continue
+            direct_by_anchor.setdefault(child.forked_at_node_id, []).append(child)
+        for anchor_node_id, children in direct_by_anchor.items():
+            if (current.id, anchor_node_id) in seen_anchors:
+                continue
+            seen_anchors.add((current.id, anchor_node_id))
+            groups.append(
+                _build_branch_group(
+                    anchor_node_id=anchor_node_id,
+                    rows=[current, *children],
+                    current_session_id=current.id,
+                    active_branch_session_id=current.id,
+                )
+            )
+
         return SessionBranchesResponse(
             session_id=current.id,
             root_session_id=root.id,
