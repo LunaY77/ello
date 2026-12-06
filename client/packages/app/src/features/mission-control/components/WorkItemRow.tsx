@@ -195,9 +195,12 @@ export function WorkItemRow({
             {item.origin_bot_handle && (
               <span
                 data-slot="mc-origin-handle"
-                className="hidden max-w-[104px] truncate @[680px]/mc-list:inline"
+                className="hidden items-center gap-1 @[680px]/mc-list:inline-flex"
               >
-                · from @{item.origin_bot_handle}
+                <span aria-hidden="true">· from</span>
+                <span className="max-w-[104px] truncate">
+                  @{item.origin_bot_handle}
+                </span>
               </span>
             )}
           </span>
@@ -223,14 +226,14 @@ export function WorkItemRow({
         }}
         className="relative mx-1.5 flex h-[34px] cursor-pointer items-center outline-none"
       >
-        {/* 1px 垂直竖干：left-[19px] 精准对齐父项箭头中轴；末项截断至 h-[17px] 无悬尾 */}
+        {/* 1px 垂直竖干：left-[19px] 精准对齐父项箭头中轴；-top-[2px] 消除 gap-0.5 2px 断口，末项止于 top 17px L 臂交点（h-[19px]）无悬尾 */}
         <span
           aria-hidden="true"
           data-slot="tree-stem"
           data-last={isLastChild ? 'true' : 'false'}
           className={cn(
-            'pointer-events-none absolute top-0 left-[19px] w-px bg-border',
-            isLastChild ? 'h-[17px]' : 'bottom-0',
+            'pointer-events-none absolute -top-[2px] left-[19px] w-px bg-border',
+            isLastChild ? 'h-[19px]' : 'bottom-0',
           )}
         />
         {/* 1px 水平 L 折臂：指向子项状态图标 */}

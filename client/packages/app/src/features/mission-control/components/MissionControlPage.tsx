@@ -229,6 +229,31 @@ export function MissionControlPage({
     ],
   );
 
+  const effectiveSelectedRowKey = useMemo(() => {
+    if (
+      selectedRowKey &&
+      visibleRows.some((r) => r.rowKey === selectedRowKey)
+    ) {
+      return selectedRowKey;
+    }
+    if (openDetailItemId) {
+      return (
+        visibleRows.find((r) => r.item.id === openDetailItemId)?.rowKey ??
+        selectedRowKey
+      );
+    }
+    return selectedRowKey;
+  }, [openDetailItemId, selectedRowKey, visibleRows]);
+
+  const handleSelectItemFromDetail = useCallback(
+    (id: string) => {
+      setOpenDetailItemId(id);
+      const matched = visibleRows.find((r) => r.item.id === id);
+      setSelectedRowKey(matched ? matched.rowKey : `item:${id}`);
+    },
+    [visibleRows],
+  );
+
   // Refs：列表行焦点、搜索输入框、Detail 容器
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -432,8 +457,8 @@ export function MissionControlPage({
 
       if (visibleRows.length === 0) return;
 
-      const currentIndex = selectedRowKey
-        ? visibleRows.findIndex((r) => r.rowKey === selectedRowKey)
+      const currentIndex = effectiveSelectedRowKey
+        ? visibleRows.findIndex((r) => r.rowKey === effectiveSelectedRowKey)
         : -1;
 
       if (event.key === 'j' || event.key === 'ArrowDown') {
@@ -496,12 +521,12 @@ export function MissionControlPage({
     };
   }, [
     compactHeader,
+    effectiveSelectedRowKey,
     focusRow,
     handleCloseDetail,
     handleQuickComplete,
     openDetailItemId,
     paneActive,
-    selectedRowKey,
     visibleRows,
     wideLayout,
   ]);
@@ -658,7 +683,7 @@ export function MissionControlPage({
                           <WorkItemRow
                             key={entry.rowKey}
                             entry={entry}
-                            selected={selectedRowKey === entry.rowKey}
+                            selected={effectiveSelectedRowKey === entry.rowKey}
                             expanded={expandedParentIds.has(entry.item.id)}
                             mutedAttention={mutedAttention}
                             onSelect={handleSelectRow}
@@ -734,10 +759,7 @@ export function MissionControlPage({
             <MissionControlDetailPanel
               itemId={openDetailItemId}
               onClose={handleCloseDetail}
-              onSelectItem={(id) => {
-                setOpenDetailItemId(id);
-                setSelectedRowKey(`item:${id}`);
-              }}
+              onSelectItem={handleSelectItemFromDetail}
               focusBlockerToken={focusBlockerToken}
               containerRef={(el) => {
                 detailContainerRef.current = el;
@@ -765,10 +787,7 @@ export function MissionControlPage({
               <MissionControlDetailPanel
                 itemId={openDetailItemId}
                 onClose={handleCloseDetail}
-                onSelectItem={(id) => {
-                  setOpenDetailItemId(id);
-                  setSelectedRowKey(`item:${id}`);
-                }}
+                onSelectItem={handleSelectItemFromDetail}
                 focusBlockerToken={focusBlockerToken}
                 containerRef={(el) => {
                   detailContainerRef.current = el;

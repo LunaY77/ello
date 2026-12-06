@@ -326,9 +326,11 @@ describe('MissionControlPage integration', () => {
     const firstStem = childRows[0]?.querySelector('[data-slot="tree-stem"]');
     const lastStem = childRows[2]?.querySelector('[data-slot="tree-stem"]');
     expect(firstStem).toHaveAttribute('data-last', 'false');
+    expect(firstStem?.className).toContain('-top-[2px]');
     expect(firstStem?.className).toContain('bottom-0');
     expect(lastStem).toHaveAttribute('data-last', 'true');
-    expect(lastStem?.className).toContain('h-[17px]');
+    expect(lastStem?.className).toContain('-top-[2px]');
+    expect(lastStem?.className).toContain('h-[19px]');
 
     // Highlight box lives inside ml-[32px] content box so stem is never cut
     expect(
@@ -457,6 +459,14 @@ describe('MissionControlPage integration', () => {
     );
 
     const allowBtn = await screen.findByRole('button', { name: '允许' });
+
+    // Regression assertion: status select trigger renders exactly 1 status glyph (no double icon)
+    const statusSelect = screen.getByTestId('mc-detail-status-select');
+    const statusGlyphs = statusSelect.querySelectorAll(
+      '[data-slot="bot-item-status-icon"], [data-slot="work-item-status-planned"], [data-slot="work-item-status-icon"]',
+    );
+    expect(statusGlyphs).toHaveLength(1);
+
     await user.click(allowBtn);
 
     await waitFor(() => {
