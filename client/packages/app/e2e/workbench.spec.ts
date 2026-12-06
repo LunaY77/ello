@@ -20,9 +20,7 @@ async function connect(page: Page) {
   await page.getByLabel('地址').fill(SHELL_URL);
   await page.getByLabel('Token').fill(SHELL_TOKEN);
   await page.getByRole('button', { name: '连接' }).click();
-  await expect(
-    page.getByRole('navigation', { name: 'Bots & 项目' }),
-  ).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
 }
 
 test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async ({
@@ -34,7 +32,7 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
 
   await expect(page.getByTestId('home-bot-picker')).toBeVisible();
   await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await expect(nav.getByText('@dev-lead').first()).toBeVisible();
   await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
 
@@ -65,7 +63,7 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
   // AI reply bottom actions & Composer pre-seeded comment chip

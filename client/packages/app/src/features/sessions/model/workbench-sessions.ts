@@ -34,19 +34,27 @@ export function sortSessions(sessions: readonly Session[]): Session[] {
   });
 }
 
-/** 某个 Bot 下挂载的非主聊、未归档、顶层会话列表。 */
+/** 某个 Bot 下挂载的非主聊、顶层会话列表；可选响应“只看未读 / 显示已归档”筛选器。 */
 export function getBotConversations(
   botId: string,
   sessions: readonly Session[],
+  filter?: SidebarFilterState,
 ): Session[] {
-  const matched = sessions.filter(
-    (session) =>
-      session.parent_session_id === null &&
-      session.session_kind !== 'home' &&
-      session.session_kind !== 'btw' &&
-      !session.archived_at &&
-      session.bot_id === botId,
-  );
+  const showArchived = filter?.showArchived ?? false;
+  const unreadOnly = filter?.unreadOnly ?? false;
+  const matched = sessions.filter((session) => {
+    if (
+      session.parent_session_id !== null ||
+      session.session_kind === 'home' ||
+      session.session_kind === 'btw' ||
+      session.bot_id !== botId
+    ) {
+      return false;
+    }
+    if (!showArchived && session.archived_at) return false;
+    if (unreadOnly && session.unread_count <= 0) return false;
+    return true;
+  });
   return sortSessions(matched);
 }
 

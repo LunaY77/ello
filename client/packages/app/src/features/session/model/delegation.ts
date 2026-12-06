@@ -36,10 +36,12 @@ export function cardStatus(
   const accepted = step.rounds.filter(delivered);
   const last = accepted.at(-1);
   if (!last) return null;
+  if (session?.active_run?.status === 'waiting_for_user') {
+    return 'waiting_for_user';
+  }
   if (
     session?.active_run &&
     (session.active_run.status === 'running' ||
-      session.active_run.status === 'waiting_for_user' ||
       session.active_run.status === 'waiting_for_peer')
   ) {
     return 'running';

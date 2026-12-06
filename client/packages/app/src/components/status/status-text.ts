@@ -1,5 +1,6 @@
-/** 会话的运行状态：空闲、运行中、上次运行失败、上次运行被打断。 */
-export type RunStatus = 'idle' | 'running' | 'failed' | 'interrupted';
+/** 会话的运行状态：空闲、待处理、运行中、上次运行失败、上次运行被打断。 */
+export type RunStatus =
+  'idle' | 'needs_you' | 'running' | 'failed' | 'interrupted';
 
 /** 头像右下角同心状态角标（或 xs/sm 同行点）语义态。 */
 export type AvatarBadgeStatus = 'none' | 'needs_you' | 'running' | 'failed';
@@ -10,6 +11,7 @@ export type BotItemStatus =
 
 export const STATUS_TEXT: Record<RunStatus, string> = {
   idle: '',
+  needs_you: '待处理',
   running: '运行中',
   failed: '上次运行失败',
   interrupted: '上次运行被打断',

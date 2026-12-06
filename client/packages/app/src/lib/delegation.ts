@@ -5,6 +5,7 @@ import type { Session } from '@/lib/api';
  */
 export type ChildStatus =
   | 'running'
+  | 'waiting_for_user'
   | 'queued'
   | 'waiting'
   | 'completed'
@@ -14,6 +15,7 @@ export type ChildStatus =
 
 export const CHILD_STATUS_TEXT: Record<ChildStatus, string> = {
   running: '运行中',
+  waiting_for_user: '等待确认',
   queued: '排队中',
   waiting: '等待开始',
   completed: '完成',
@@ -41,11 +43,10 @@ export function childStatus(
 ): ChildStatus {
   const active = session.active_run;
   if (active) {
-    if (
-      active.status === 'running' ||
-      active.status === 'waiting_for_user' ||
-      active.status === 'waiting_for_peer'
-    ) {
+    if (active.status === 'waiting_for_user') {
+      return 'waiting_for_user';
+    }
+    if (active.status === 'running' || active.status === 'waiting_for_peer') {
       return 'running';
     }
     if (active.status === 'queued') return 'queued';

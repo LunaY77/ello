@@ -126,9 +126,9 @@ export function SessionHeader({ session }: { session: Session }) {
 
   const title = session.title.trim() || '新会话';
   const activeRunStatus = session.active_run?.status ?? null;
+  const waitingForUser = activeRunStatus === 'waiting_for_user';
   const running =
     activeRunStatus === 'running' ||
-    activeRunStatus === 'waiting_for_user' ||
     activeRunStatus === 'waiting_for_peer' ||
     activeRunStatus === 'queued';
 
@@ -247,6 +247,7 @@ export function SessionHeader({ session }: { session: Session }) {
     : title;
 
   const hasRunStatus =
+    waitingForUser ||
     running ||
     activeRunStatus === 'failed' ||
     activeRunStatus === 'interrupted';
@@ -361,7 +362,14 @@ export function SessionHeader({ session }: { session: Session }) {
         <div className="flex shrink-0 items-center gap-0.5 @[440px]:gap-1">
           {hasRunStatus && (
             <span className="mr-0.5 flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground @[500px]:mr-1">
-              {running ? (
+              {waitingForUser ? (
+                <>
+                  <StatusDot status="needs_you" />
+                  <span className="hidden text-[var(--warning)] @[500px]:inline">
+                    等待处理
+                  </span>
+                </>
+              ) : running ? (
                 <>
                   <Breathing label="运行中" />
                   <span className="hidden @[500px]:inline">运行中</span>

@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -26,7 +26,6 @@ function seedBackend(): FakeBackend {
     project_id: SEED_PROJECT_IDS.ello,
     session_kind: 'project',
     unread_count: 1,
-    context: { tokens: 52_800, prev_tokens: 47_500, window: 1_000_000 },
   });
 
   backend.addSession({
@@ -36,7 +35,11 @@ function seedBackend(): FakeBackend {
     project_id: SEED_PROJECT_IDS.ello,
     session_kind: 'project',
     unread_count: 0,
-    context: { tokens: 186_400, prev_tokens: 181_200, window: 1_000_000 },
+    active_run: {
+      id: 'w'.repeat(32),
+      status: 'waiting_for_user',
+      started_at: '2026-11-23T09:59:00.000Z',
+    },
   });
 
   backend.addSession({
@@ -46,248 +49,202 @@ function seedBackend(): FakeBackend {
     project_id: SEED_PROJECT_IDS.ello,
     session_kind: 'project',
     archived_at: '2026-11-22T10:00:00.000Z',
-    context: { tokens: 20_000, prev_tokens: 20_000, window: 1_000_000 },
   });
 
   return backend;
 }
 
-describe('Sidebar', () => {
+describe('Sidebar (C09-C12 pure Bot-First)', () => {
   beforeEach(() => {
     useWorkbenchWorktreesStore.getState().reset();
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setTheme('light');
-    getPrefsState().setRightPanelOpen(false);
-    getUiState().openDialog(null);
-    getUiState().setSplit(null);
+    const prefs = getPrefsState();
+    prefs.setLocale('zh-CN');
+    prefs.setTheme('light');
+    prefs.setRightPanelOpen(false);
+    prefs.setSidebarSort('recent');
+    prefs.setPinnedBotIds([]);
+    prefs.setManualBotOrder([]);
+    prefs.setTeamFolders([]);
+    prefs.setMutedFolderIds([]);
     const ui = getUiState();
+    ui.openDialog(null);
+    ui.setSplit(null);
     if (ui.sidebarFilter.unreadOnly) ui.toggleUnreadFilter();
     if (ui.sidebarFilter.showArchived) ui.toggleArchivedFilter();
   });
 
-  it('renders search trigger, zero printed shortcuts, neutral Inbox card, Bots and Projects without right border', async () => {
+  it('renders pure Bot-First sidebar without Projects tree, Inbox card, or border-r, and opens ⌘K from top Search bar', async () => {
+    const user = userEvent.setup();
     const backend = seedBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
-    const nav = await screen.findByRole('navigation', { name: 'Bots & 项目' });
-    expect(nav.className).not.toContain('border-r');
-    expect(nav.querySelectorAll('kbd')).toHaveLength(0);
+    const aside = await screen.findByRole('navigation', { name: 'Bots' });
+    expect(aside.className).not.toContain('border-r');
+    expect(within(aside).queryByText('项目')).toBeNull();
+    expect(within(aside).queryByText('待办')).toBeNull();
 
-    // Search trigger opens command palette without shortcut printed on face
-    const searchBtn = within(nav).getByRole('button', { name: '搜索' });
-    expect(searchBtn.textContent).toBe('搜索');
-    await userEvent.click(searchBtn);
+    const searchBtn = within(aside).getByTestId('sidebar-search-trigger');
+    await user.click(searchBtn);
     expect(getUiState().dialog).toBe('palette');
-
-    // Neutral Inbox card shows count 3 and at most 2 pending previews
-    const inboxCard = within(nav).getByRole('button', { name: /待办/ });
-    expect(within(inboxCard).getByText('待办')).toBeInTheDocument();
-    expect(within(inboxCard).getByText('3')).toBeInTheDocument();
-    expect(
-      within(inboxCard).getByText('推送分支并创建 PR'),
-    ).toBeInTheDocument();
-    expect(
-      within(inboxCard).getByText('OneBot v11 默认连接模式？'),
-    ).toBeInTheDocument();
-    expect(
-      within(inboxCard).queryByText('每日技术早报发送到 QQ 超时'),
-    ).toBeNull();
   });
 
-  it('synchronizes active highlight across Bots and Projects views', async () => {
+  it('deduplicates pinned Bots so they do not appear twice in TeamFolders', async () => {
+    const backend = seedBackend();
+    getPrefsState().setTeamFolders([
+      {
+        id: 'f-core',
+        name: 'Core Squad',
+        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+        collapsed: false,
+      },
+    ]);
+    getPrefsState().setPinnedBotIds([SEED_BOT_IDS.devLead]);
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('Core Squad');
+    await screen.findByText('@dev-lead');
+    // @dev-lead must appear exactly once (in Pinned, not duplicated in Core Squad)
+    expect(screen.getAllByText('@dev-lead')).toHaveLength(1);
+    expect(screen.getByText('@qa-watch')).toBeInTheDocument();
+  });
+
+  it('renders waiting_for_user session with amber needs_you StatusDot instead of blue running spinner', async () => {
     const backend = seedBackend();
     renderWithProviders(<Sidebar />, {
       route: '/s/s-wt5',
       shell: createTestShell(backend),
     });
 
-    const links = await screen.findAllByRole('link', {
-      name: /wt-5-connectors/,
-    });
-    expect(links).toHaveLength(2);
-    for (const link of links) {
-      expect(link).toHaveAttribute('aria-current', 'page');
-    }
+    const link = await screen.findByRole('link', { name: /wt-5-connectors/ });
+    expect(link).toHaveAttribute('aria-current', 'page');
+    const dot = link.querySelector('[data-slot="status-dot"]');
+    expect(dot).toHaveAttribute('data-status', 'needs_you');
   });
 
-  it('filters project conversations by unreadOnly and showArchived', async () => {
+  it('matches collapsed older sessions during inline search and temporarily expands them without mutating collapsed state', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    for (let idx = 1; idx <= 6; idx += 1) {
+      backend.addSession({
+        id: `s-old-${idx}`,
+        title: idx === 1 ? 'Deep Needle Legacy Task' : `Routine Sync ${idx}`,
+        bot_id: SEED_BOT_IDS.devLead,
+        project_id: SEED_PROJECT_IDS.ello,
+        session_kind: 'project',
+        updated_at: `2026-11-20T0${idx}:00:00.000Z`,
+      });
+    }
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('@dev-lead');
+    // Older session is collapsed behind "展开其余 ... 条旧会话"
+    expect(screen.queryByText('Deep Needle Legacy Task')).toBeNull();
+
+    // Open inline search and type needle -> automatically expands older sessions
+    await user.click(screen.getByTestId('sidebar-inline-search-toggle'));
+    const input = screen.getByLabelText('筛选 Bot 或会话…');
+    await user.type(input, 'Needle');
+
+    expect(
+      await screen.findByText('Deep Needle Legacy Task'),
+    ).toBeInTheDocument();
+
+    // Esc clears & collapses inline search, restoring collapsed older sessions
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByText('Deep Needle Legacy Task')).toBeNull();
+    });
+  });
+
+  it('filters conversations by unreadOnly and showArchived via sort & view menu', async () => {
     const user = userEvent.setup();
     const backend = seedBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
-    const projectsSec = await screen.findByRole('region', { name: '项目' });
-    await within(projectsSec).findByText('wt-5-connectors');
-    expect(within(projectsSec).queryByText('已归档历史重构')).toBeNull();
-
-    await user.click(within(projectsSec).getByRole('button', { name: '筛选' }));
-    await user.click(
-      await screen.findByRole('menuitemcheckbox', { name: '只看未读' }),
-    );
-    await waitFor(() => {
-      expect(within(projectsSec).queryByText('wt-5-connectors')).toBeNull();
-    });
     expect(
-      within(projectsSec).getByText('AgentCatalog 权限审查'),
+      await screen.findByText('AgentCatalog 权限审查'),
     ).toBeInTheDocument();
+    expect(screen.queryByText('已归档历史重构')).toBeNull();
 
-    // Uncheck unreadOnly and enable showArchived
-    await user.click(within(projectsSec).getByRole('button', { name: '筛选' }));
-    await user.click(
-      await screen.findByRole('menuitemcheckbox', { name: '只看未读' }),
-    );
-    await user.click(within(projectsSec).getByRole('button', { name: '筛选' }));
+    await user.click(screen.getByTestId('sidebar-sort-menu'));
     await user.click(
       await screen.findByRole('menuitemcheckbox', { name: '显示已归档' }),
     );
-    expect(
-      await within(projectsSec).findByText('已归档历史重构'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('已归档历史重构')).toBeInTheDocument();
+
+    await user.click(
+      await screen.findByRole('menuitemcheckbox', { name: '只看未读' }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText('wt-5-connectors')).toBeNull();
+    });
+    expect(screen.getByText('AgentCatalog 权限审查')).toBeInTheDocument();
   });
 
-  it('supports 9-item SessionRow menu: pin, split right (auto-collapsing right panel), archive, delete', async () => {
+  it('starts fresh Home Chat directly on 200 OK and shows 409 HOME_SESSION_BUSY AlertDialog focusing Cancel first', async () => {
     const user = userEvent.setup();
     const backend = seedBackend();
-    getPrefsState().setRightPanelOpen(true);
-    Object.defineProperty(window, 'innerWidth', {
-      configurable: true,
-      value: 1400,
-    });
+    // Make @dev-lead home session busy with a pending inbox item
+    const devLead = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
+    const firstInbox = backend.inbox[0];
+    if (devLead?.home_session_id && firstInbox) {
+      firstInbox.state = 'pending';
+      firstInbox.session_id = devLead.home_session_id;
+    }
 
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
-    const projectsSec = await screen.findByRole('region', { name: '项目' });
-    await within(projectsSec).findByText('wt-5-connectors');
+    await screen.findByText('@dev-lead');
+    await user.click(
+      screen.getByRole('button', { name: 'Bot 操作 @dev-lead' }),
+    );
+    await user.click(
+      await screen.findByRole('menuitem', { name: '开启全新主会话' }),
+    );
 
-    const moreButtons = within(projectsSec).getAllByRole('button', {
-      name: '更多操作',
-    });
-    const secondMore = moreButtons[1];
-    if (!secondMore) throw new Error('missing more button');
+    // 409 HOME_SESSION_BUSY triggers AlertDialog with focus on Cancel button
+    const dialog = await screen.findByRole('alertdialog');
+    expect(within(dialog).getByText('当前主会话正在运行')).toBeInTheDocument();
+    const cancelBtn = within(dialog).getByRole('button', { name: '取消' });
+    expect(document.activeElement).toBe(cancelBtn);
 
-    // Pin
-    await user.click(secondMore);
-    await user.click(await screen.findByRole('menuitem', { name: '置顶' }));
+    // Force confirm resets home session
+    await user.click(
+      within(dialog).getByRole('button', {
+        name: '强制停止并开启全新主会话',
+      }),
+    );
     await waitFor(() => {
-      expect(backend.session('s-wt5')?.pinned).toBe(true);
-    });
-
-    // Split right auto-collapses right panel on < 1600px
-    const updatedMore = within(projectsSec).getAllByRole('button', {
-      name: '更多操作',
-    })[0];
-    if (!updatedMore) throw new Error('missing updated more button');
-    await user.click(updatedMore);
-    const splitTrigger = await screen.findByRole('menuitem', {
-      name: '拆分视图',
-    });
-    act(() => {
-      splitTrigger.focus();
-    });
-    await user.keyboard('{ArrowRight}');
-    const splitRightItem = await screen.findByRole('menuitem', {
-      name: '向右拆分',
-    });
-    act(() => {
-      splitRightItem.focus();
-    });
-    await user.keyboard('{Enter}');
-    expect(getUiState().split).toEqual({
-      sessionId: 's-wt5',
-      direction: 'right',
-    });
-    expect(getPrefsState().rightPanel.open).toBe(false);
-
-    // Archive hides session from project list
-    await user.click(updatedMore);
-    await user.click(await screen.findByRole('menuitem', { name: '归档' }));
-    await waitFor(() => {
-      expect(backend.session('s-wt5')?.archived_at).not.toBeNull();
-    });
-    await waitFor(() => {
-      expect(within(projectsSec).queryByText('wt-5-connectors')).toBeNull();
-    });
-
-    // Delete remaining session
-    const remainingMore = within(projectsSec).getAllByRole('button', {
-      name: '更多操作',
-    })[0];
-    if (!remainingMore) throw new Error('missing remaining more button');
-    await user.click(remainingMore);
-    await user.click(await screen.findByRole('menuitem', { name: '删除' }));
-    await waitFor(() => {
-      expect(
-        within(projectsSec).queryByText('AgentCatalog 权限审查'),
-      ).toBeNull();
+      expect(screen.queryByRole('alertdialog')).toBeNull();
     });
   });
 
-  it('creates new workbench session from Bot + and opens Bot info panel from gear button', async () => {
+  it('creates a new Side Chat in 1 click from BotRow + button', async () => {
     const user = userEvent.setup();
     const backend = seedBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
-    const botsSec = await screen.findByRole('region', { name: 'Bots' });
-    const newChatBtn = await within(botsSec).findByRole('button', {
-      name: '新建对话 @dev-lead',
-    });
-    await user.click(newChatBtn);
-
+    await screen.findByText('@dev-lead');
+    const beforeCount = backend.allSessions().length;
+    await user.click(
+      screen.getByRole('button', { name: '新建侧聊 @dev-lead' }),
+    );
     await waitFor(() => {
-      expect(
-        backend.requests.some(
-          (req) => req.method === 'POST' && req.path === '/v1/sessions',
-        ),
-      ).toBe(true);
+      expect(backend.allSessions().length).toBe(beforeCount + 1);
     });
-
-    const gearBtn = within(botsSec).getByRole('button', {
-      name: 'Bot 信息 @dev-lead',
-    });
-    await user.click(gearBtn);
-    expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getUiState().activeTab).toBe('info');
-  });
-
-  it('omits legacy SidebarDock controls now migrated to AppRail and StatusBar', async () => {
-    const backend = seedBackend();
-    renderWithProviders(<Sidebar />, {
-      shell: createTestShell(backend),
-    });
-
-    const nav = await screen.findByRole('navigation', { name: 'Bots & 项目' });
-    await screen.findByText('待办');
-
-    expect(within(nav).queryByRole('button', { name: '工作流' })).toBeNull();
-    expect(within(nav).queryByRole('button', { name: '连接器' })).toBeNull();
-    expect(within(nav).queryByRole('button', { name: '用量' })).toBeNull();
-    expect(within(nav).queryByRole('button', { name: '终端' })).toBeNull();
-  });
-
-  it('picks up a session created elsewhere through Global Delta SSE', async () => {
-    const backend = seedBackend();
-    renderWithProviders(<Sidebar />, {
-      shell: createTestShell(backend),
-    });
-    await screen.findAllByText('wt-5-connectors');
-    await waitFor(() => {
-      expect(backend.globalSubscribers).toBeGreaterThanOrEqual(1);
-    });
-    backend.addSession({
-      title: '飞书上新开的',
-      bot_id: SEED_BOT_IDS.devLead,
-      project_id: SEED_PROJECT_IDS.ello,
-      session_kind: 'project',
-    });
-    expect(
-      (await screen.findAllByText('飞书上新开的')).length,
-    ).toBeGreaterThanOrEqual(1);
   });
 });

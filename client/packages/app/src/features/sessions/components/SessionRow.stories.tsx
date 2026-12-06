@@ -40,25 +40,42 @@ const meta = {
     }),
     bot: devLeadBot,
     project: elloProject,
-    context: 'project',
+    context: 'bot',
     current: false,
     now,
     onPatchSession: fn(() => Promise.resolve()),
     onDelete: fn(() => Promise.resolve()),
   },
   decorators: [
-    (Story) => <div className="w-[280px] bg-sidebar py-2">{Story()}</div>,
+    (Story) => <div className="w-[252px] bg-sidebar py-2">{Story()}</div>,
   ],
 } satisfies Meta<typeof SessionRow>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const ProjectContextRunning: Story = {};
+export const Running: Story = {};
 
-export const BotContextCurrent: Story = {
+export const NeedsYouWaitingForUser: Story = {
   args: {
-    context: 'bot',
+    session: sessionOf({
+      id: 's-needs-you',
+      title: '审批生产发布变更单',
+      project_id: SEED_PROJECT_IDS.ello,
+      worktree_id: SEED_WORKTREE_IDS.elloMain,
+      branch: 'release/v2.4',
+      active_run: {
+        id: 'b'.repeat(32),
+        status: 'waiting_for_user',
+        started_at: minutesAgo(1),
+      },
+      updated_at: minutesAgo(1),
+    }),
+  },
+};
+
+export const CurrentPinnedUnread: Story = {
+  args: {
     current: true,
     session: sessionOf({
       id: 's-acl',
@@ -73,9 +90,8 @@ export const BotContextCurrent: Story = {
   },
 };
 
-export const ArchivedMutedOverflow: Story = {
+export const WorstCaseArchivedMutedOverflow: Story = {
   args: {
-    context: 'project',
     session: sessionOf({
       id: 's-long',
       title:
@@ -88,4 +104,7 @@ export const ArchivedMutedOverflow: Story = {
       updated_at: minutesAgo(240),
     }),
   },
+  decorators: [
+    (Story) => <div className="w-[200px] bg-sidebar py-2">{Story()}</div>,
+  ],
 };
