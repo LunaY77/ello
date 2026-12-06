@@ -93,3 +93,46 @@ export const Overflow: Story = {
     ),
   ],
 };
+
+export const Light: Story = {
+  decorators: [
+    (Story) => (
+      <SettingsStoryBoundary
+        connection={connectionOf({ phase: 'live', health: HEALTHY_HEALTH })}
+        theme="light"
+      >
+        <Story />
+      </SettingsStoryBoundary>
+    ),
+  ],
+};
+
+export const Dark: Story = {
+  decorators: [
+    (Story) => (
+      <div className="dark rounded-xl bg-background p-6 text-foreground">
+        <SettingsStoryBoundary
+          connection={connectionOf({ phase: 'live', health: HEALTHY_HEALTH })}
+          theme="dark"
+        >
+          <Story />
+        </SettingsStoryBoundary>
+      </div>
+    ),
+  ],
+};
+
+export const WorstCase: Story = {
+  decorators: [
+    (Story) => (
+      <div className="w-[360px] border border-border bg-background p-4">
+        <SettingsStoryBoundary
+          connection={connectionOf({ phase: 'live', health: OVERFLOW_HEALTH })}
+          theme="light"
+        >
+          <Story />
+        </SettingsStoryBoundary>
+      </div>
+    ),
+  ],
+};

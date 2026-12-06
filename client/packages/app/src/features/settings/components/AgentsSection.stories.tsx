@@ -78,3 +78,46 @@ export const Overflow: Story = {
     ),
   ],
 };
+
+export const Light: Story = {
+  decorators: [
+    (Story) => (
+      <SettingsStoryBoundary
+        agents={{ byName: SAMPLE_AGENTS, status: 'ready' }}
+        theme="light"
+      >
+        <Story />
+      </SettingsStoryBoundary>
+    ),
+  ],
+};
+
+export const Dark: Story = {
+  decorators: [
+    (Story) => (
+      <div className="dark rounded-xl bg-background p-6 text-foreground">
+        <SettingsStoryBoundary
+          agents={{ byName: SAMPLE_AGENTS, status: 'ready' }}
+          theme="dark"
+        >
+          <Story />
+        </SettingsStoryBoundary>
+      </div>
+    ),
+  ],
+};
+
+export const WorstCase: Story = {
+  decorators: [
+    (Story) => (
+      <div className="w-[360px] border border-border bg-background p-4">
+        <SettingsStoryBoundary
+          agents={{ byName: OVERFLOW_AGENTS, status: 'ready' }}
+          theme="light"
+        >
+          <Story />
+        </SettingsStoryBoundary>
+      </div>
+    ),
+  ],
+};

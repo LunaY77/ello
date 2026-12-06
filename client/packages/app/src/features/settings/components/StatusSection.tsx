@@ -1,117 +1,317 @@
-import { Fact, Facts, Page, WhereToChange } from './SettingsParts';
+import { useState } from 'react';
+
+import {
+  CollapsibleSettingsList,
+  SettingsGroup,
+  SettingsInlineError,
+  SettingsRow,
+  SettingsSectionHeader,
+  SettingsStatusBadge,
+  WhereToChange,
+  type SettingsStatusTone,
+} from './SettingsParts';
 
 import { Button } from '@/components/ui/button';
 import { useObservabilityStatus } from '@/features/connection';
+import { useI18n } from '@/hooks/use-i18n';
 import type { Health } from '@/lib/api';
-import { healthReasons, openReason } from '@/lib/health';
+import { healthReasons, openReason, type HealthReason } from '@/lib/health';
 import { shellSelectors, useShellStore } from '@/store/shell';
 import { getUiState } from '@/store/ui';
 
-/** 设置里的“服务状态”：展示控制面健康度、数据库、运行中任务、在线连接器与 Langfuse 可观测状态。 */
+/** C31 · 服务状态：统一迁入 SettingsGroup，含 3 档中性状态微标、诊断明细超 5 行截断与宽锁重试。 */
 export function StatusSection() {
+  const { pick } = useI18n();
   const health = useShellStore(shellSelectors.health);
   const phase = useShellStore((state) => state.connection.phase);
-  const { data: obs } = useObservabilityStatus(phase === 'live');
+  const {
+    data: obs,
+    isError: obsError,
+    refetch: refetchObs,
+  } = useObservabilityStatus(phase === 'live');
+  const [retryingObs, setRetryingObs] = useState(false);
+
+  const handleRetryObs = async () => {
+    if (retryingObs) return;
+    setRetryingObs(true);
+    try {
+      await refetchObs();
+    } finally {
+      setRetryingObs(false);
+    }
+  };
+
+  const reasons = health ? healthReasons(health) : [];
+
+  const verdictTone: SettingsStatusTone = !health
+    ? phase === 'live'
+      ? 'neutral'
+      : 'error'
+    : health.status === 'ok'
+      ? 'ready'
+      : 'error';
+  const verdictLabel = !health
+    ? phase === 'live'
+      ? pick({ zh: '读取中', en: 'Loading' })
+      : pick({ zh: '未连接', en: 'Offline' })
+    : health.status === 'ok'
+      ? pick({ zh: '一切正常', en: 'Healthy' })
+      : health.status === 'draining'
+        ? pick({ zh: '服务正在停止', en: 'Draining' })
+        : pick({ zh: '服务异常', en: 'Degraded' });
+
+  const langfuseUrl =
+    obs?.langfuse_base_url ?? health?.observability.langfuse_base_url ?? null;
 
   return (
-    <Page
-      title="服务状态"
-      intro="Ello 控制面运行状态、活跃任务计数与可观测性导出健康度。"
-    >
+    <div className="flex flex-col gap-5">
+      <SettingsSectionHeader
+        title={pick({ zh: '服务状态', en: 'Service status' })}
+        description={pick({
+          zh: 'Ello 控制面运行状态、活跃任务计数与可观测性导出健康度。',
+          en: 'Control-plane health, active runs, and observability export telemetry.',
+        })}
+      />
+
       {!health ? (
-        <p className="text-muted-foreground">
-          {phase === 'live'
-            ? '正在读取服务状态…'
-            : '现在没有连上服务，读不到它的状态。'}
-        </p>
+        <SettingsGroup title={pick({ zh: '连接诊断', en: 'Diagnostics' })}>
+          <SettingsRow
+            title={
+              phase === 'live'
+                ? '正在读取服务状态…'
+                : '现在没有连上服务，读不到它的状态。'
+            }
+            control={
+              <SettingsStatusBadge tone={verdictTone}>
+                {verdictLabel}
+              </SettingsStatusBadge>
+            }
+          />
+        </SettingsGroup>
       ) : (
         <>
-          <Verdict health={health} />
-          <Facts>
-            <Fact label="版本">{health.version}</Fact>
-            <Fact label="API 协议">v{health.api_schema_version}</Fact>
-            <Fact label="数据库">{health.db_ok ? '正常 (WAL)' : '异常'}</Fact>
-            <Fact label="进行中的任务">{health.active_runs}</Fact>
-            <Fact label="在线连接器">{health.connectors_connected}</Fact>
-            <Fact label="桌面 Host">
-              {health.desktop_host_online ? '在线' : '离线 / 纯 Web 模式'}
-            </Fact>
-            <Fact label="可观测性导出">
-              {obs
-                ? `${obs.exporter} (${obs.export_health.exported_spans} spans / ${obs.export_health.failed_exports} failed)`
-                : `${health.observability.exporter} (${health.observability.exported_spans} spans)`}
-            </Fact>
-            {(obs?.langfuse_base_url ??
-              health.observability.langfuse_base_url) && (
-              <Fact label="Langfuse 端点" mono>
-                {obs?.langfuse_base_url ??
-                  health.observability.langfuse_base_url}
-              </Fact>
+          <SettingsGroup title={pick({ zh: '整体健康度', en: 'Health' })}>
+            <SettingsRow
+              title={pick({ zh: '控制面状态', en: 'Control plane' })}
+              description={
+                health.status === 'ok'
+                  ? pick({
+                      zh: '所有核心检查项均通过。',
+                      en: 'All core health checks are passing.',
+                    })
+                  : reasons.length === 0
+                    ? pick({
+                        zh: '服务报告了异常，但没有说明是哪一项。',
+                        en: 'The server reported a degraded state without detailed reasons.',
+                      })
+                    : pick({
+                        zh: `检测到 ${reasons.length} 项需要关注的诊断异常。`,
+                        en: `${reasons.length} diagnostic issues require attention.`,
+                      })
+              }
+              control={
+                <SettingsStatusBadge tone={verdictTone}>
+                  {verdictLabel}
+                </SettingsStatusBadge>
+              }
+            />
+          </SettingsGroup>
+
+          {health.status !== 'ok' && (
+            <DiagnosticReasonsSection reasons={reasons} />
+          )}
+
+          <SettingsGroup title={pick({ zh: '运行指标', en: 'Metrics' })}>
+            <SettingsRow
+              title={pick({ zh: '版本', en: 'Version' })}
+              control={
+                <span className="font-mono text-[12px] text-foreground">
+                  {health.version}
+                </span>
+              }
+            />
+            <SettingsRow
+              title={pick({ zh: 'API 协议', en: 'API schema' })}
+              control={
+                <span className="font-mono text-[12px] text-foreground tabular-nums">
+                  v{health.api_schema_version}
+                </span>
+              }
+            />
+            <SettingsRow
+              title={pick({ zh: '数据库', en: 'Database' })}
+              control={
+                <SettingsStatusBadge tone={health.db_ok ? 'ready' : 'error'}>
+                  {health.db_ok ? '正常 (WAL)' : '异常'}
+                </SettingsStatusBadge>
+              }
+            />
+            <SettingsRow
+              title={pick({ zh: '进行中的任务', en: 'Active runs' })}
+              control={
+                <span className="font-mono text-[13px] font-medium text-foreground tabular-nums">
+                  {health.active_runs}
+                </span>
+              }
+            />
+            <SettingsRow
+              title={pick({ zh: '在线连接器', en: 'Connected connectors' })}
+              control={
+                <span className="font-mono text-[13px] font-medium text-foreground tabular-nums">
+                  {health.connectors_connected}
+                </span>
+              }
+            />
+            <SettingsRow
+              title={pick({ zh: '桌面 Host', en: 'Desktop host' })}
+              control={
+                <SettingsStatusBadge
+                  tone={health.desktop_host_online ? 'ready' : 'neutral'}
+                >
+                  {health.desktop_host_online
+                    ? pick({ zh: '在线', en: 'Online' })
+                    : pick({ zh: '离线 / 纯 Web 模式', en: 'Offline / Web' })}
+                </SettingsStatusBadge>
+              }
+            />
+            <SettingsRow
+              title={pick({ zh: '可观测性导出', en: 'Observability export' })}
+              control={
+                <span className="font-mono text-[12px] text-foreground tabular-nums">
+                  {obs
+                    ? `${obs.exporter} (${obs.export_health.exported_spans} spans / ${obs.export_health.failed_exports} failed)`
+                    : `${health.observability.exporter} (${health.observability.exported_spans} spans)`}
+                </span>
+              }
+            />
+            {langfuseUrl && (
+              <SettingsRow
+                title={pick({ zh: 'Langfuse 端点', en: 'Langfuse endpoint' })}
+                control={
+                  <span className="max-w-[360px] text-right font-mono text-[12px] break-all text-foreground">
+                    {langfuseUrl}
+                  </span>
+                }
+              />
             )}
-          </Facts>
+          </SettingsGroup>
+
+          {obsError && (
+            <SettingsGroup
+              title={pick({ zh: '可观测性查询失败', en: 'Telemetry error' })}
+            >
+              <SettingsInlineError
+                message={pick({
+                  zh: '读取可观测性详情失败。',
+                  en: 'Failed to fetch observability details.',
+                })}
+                retrying={retryingObs}
+                retryLabel={pick({ zh: '重试', en: 'Retry' })}
+                onRetry={() => {
+                  void handleRetryObs();
+                }}
+              />
+            </SettingsGroup>
+          )}
         </>
       )}
+
       <WhereToChange>
-        基础引导与追踪配置位于服务所在机器的 $ELLO_HOME/config.toml。
+        {pick({
+          zh: '基础引导与追踪配置位于服务所在机器的 $ELLO_HOME/config.toml。',
+          en: 'Bootstrap and tracing configuration live in $ELLO_HOME/config.toml on the server host.',
+        })}
       </WhereToChange>
-    </Page>
+    </div>
   );
 }
 
-function Verdict({ health }: { health: Health }) {
-  const reasons = healthReasons(health);
-  if (health.status === 'ok')
-    return (
-      <p className="flex items-center gap-2 font-medium">
-        <span aria-hidden className="size-2 rounded-full bg-success" />
-        一切正常
-      </p>
-    );
+function DiagnosticReasonsSection({
+  reasons,
+}: {
+  reasons: readonly HealthReason[];
+}) {
+  const { pick } = useI18n();
+
   return (
-    <section aria-label="异常项" className="flex flex-col gap-2">
-      <p className="flex items-center gap-2 font-medium text-warning">
-        <span aria-hidden className="size-2 rounded-full bg-warning" />
-        {health.status === 'draining' ? '服务正在停止' : '服务异常'}
-      </p>
-      {!reasons.length && (
-        <p className="text-muted-foreground">
-          服务报告了异常，但没有说明是哪一项。
-        </p>
-      )}
-      <ul className="flex flex-col gap-2">
-        {reasons.map((reason) => (
-          <li
-            key={reason.id}
-            className="flex flex-col gap-1 rounded-lg border border-warning/40 px-3 py-2.5"
-          >
-            <p className="font-medium">{reason.short}</p>
-            <p>{reason.detail}</p>
-            <p className="text-muted-foreground">{reason.todo}</p>
-            {!(
-              reason.target.kind === 'settings' &&
-              reason.target.tab === 'status'
-            ) && (
-              <div>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    const ui = getUiState();
-                    openReason(reason.target, {
-                      openSettings: ui.openSettings,
-                      closeDialogs: () => {
-                        ui.openDialog(null);
-                      },
-                    });
-                  }}
-                >
-                  {reason.target.kind === 'messages' ? '去主页' : '去模型配置'}
-                </Button>
+    <section aria-label="异常项" className="flex flex-col">
+      <SettingsGroup
+        title={
+          <span className="inline-flex items-center gap-1.5">
+            <span>{pick({ zh: '异常项', en: 'Issues' })}</span>
+            <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
+              {reasons.length}
+            </span>
+          </span>
+        }
+      >
+        {reasons.length > 0 ? (
+          <CollapsibleSettingsList
+            items={reasons}
+            limit={5}
+            ariaLabel={pick({ zh: '异常诊断明细', en: 'Diagnostic issues' })}
+            testIdPrefix="status-reasons"
+            getKey={(reason) => reason.id}
+            expandLabel={(remaining) =>
+              pick({
+                zh: `展开其余 ${remaining} 项`,
+                en: `Show ${remaining} more`,
+              })
+            }
+            collapseLabel={pick({ zh: '收起', en: 'Show less' })}
+            renderItem={(reason) => (
+              <div className="flex flex-col gap-1.5 px-4 py-3 text-[12px]">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-medium text-foreground">{reason.short}</p>
+                  <SettingsStatusBadge tone="error">
+                    {pick({ zh: '异常', en: 'Issue' })}
+                  </SettingsStatusBadge>
+                </div>
+                <p className="[overflow-wrap:anywhere] text-foreground/90">
+                  {reason.detail}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  {reason.todo}
+                </p>
+                {!(
+                  reason.target.kind === 'settings' &&
+                  reason.target.tab === 'status'
+                ) && (
+                  <div className="pt-0.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const ui = getUiState();
+                        openReason(reason.target, {
+                          openSettings: ui.openSettings,
+                          closeDialogs: () => {
+                            ui.openDialog(null);
+                          },
+                        });
+                      }}
+                    >
+                      {reason.target.kind === 'messages'
+                        ? pick({ zh: '去主页', en: 'Go home' })
+                        : pick({ zh: '去模型配置', en: 'Open models' })}
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
-          </li>
-        ))}
-      </ul>
+          />
+        ) : (
+          <div className="px-4 py-3 text-[12px] text-muted-foreground">
+            {pick({
+              zh: '服务报告了异常，但没有说明是哪一项。',
+              en: 'No detailed diagnostic reasons were reported.',
+            })}
+          </div>
+        )}
+      </SettingsGroup>
     </section>
   );
 }
+
+export type { Health };
