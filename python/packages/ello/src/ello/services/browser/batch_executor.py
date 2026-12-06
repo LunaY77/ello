@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 
 from ello.core.errors import DesktopHostUnavailableError
@@ -248,21 +249,65 @@ class BrowserBatchExecutor:
         return False
 
     @staticmethod
-    def _handoff_blocked_batch(tab: BrowserTabView, batch_req: BrowserBatchRequest) -> BrowserBatchResult:
-        """构造因人工接管或 `control_epoch` 变更中止的合批结果。"""
+    def _handoff_blocked_batch(
+        tab: BrowserTabView,
+        batch_req: BrowserBatchRequest,
+        *,
+        acc: _BatchAccumulator | None = None,
+        stopped_at_index: int = 0,
+    ) -> BrowserBatchResult:
+        """构造因人工接管或 `control_epoch` 变更中止的合批结果（保留已完成步骤明细）。"""
+        prior_results = tuple(acc.step_results) if acc is not None else ()
         return BrowserBatchResult(
             browser_tab_id=tab.browser_tab_id,
             host_kind=tab.host_kind,
             ok=False,
             bail=batch_req.bail,
-            completed_steps=0,
+            completed_steps=sum(1 for item in prior_results if item.ok),
             total_steps=len(batch_req.steps),
-            stopped_at_index=0,
+            stopped_at_index=stopped_at_index,
             paused_for_handoff=True,
             handoff_inbox_item_id=tab.handoff_inbox_item_id,
             error_code="BROWSER_HANDOFF_ACTIVE",
             error_message="Tab is paused awaiting human handoff completion.",
-            results=(),
+            results=prior_results,
+        )
+
+    async def _dispatch_single_step(
+        self,
+        tab: BrowserTabView,
+        step_index: int,
+        batch_req: BrowserBatchRequest,
+        context: BrowserExecutionContext,
+        resolved_secret: ResolvedSecret | None,
+    ) -> tuple[BrowserHostKind, DriverBatchStepOutput]:
+        """在单步锁边界内派发合批中的单个步骤，返回 `(host_kind, step_output)`。"""
+        step = batch_req.steps[step_index]
+        single_req = BrowserBatchRequest(
+            steps=(step,),
+            bail=batch_req.bail,
+            expect_url=batch_req.expect_url if step_index == 0 else step.expect_url,
+        )
+        step_secrets: dict[int, ResolvedSecret] = {0: resolved_secret} if resolved_secret is not None else {}
+        host_kind, raw_steps = await self._dispatch_driver(tab, single_req, context, step_secrets)
+        if not raw_steps:
+            return host_kind, DriverBatchStepOutput(index=step_index, ok=True)
+        raw = raw_steps[0]
+        return host_kind, DriverBatchStepOutput(
+            index=step_index,
+            ok=raw.ok,
+            output=raw.output,
+            url=raw.url,
+            title=raw.title,
+            navigated=raw.navigated,
+            snapshot=raw.snapshot,
+            console_errors=raw.console_errors,
+            dialogs=raw.dialogs,
+            downloads=raw.downloads,
+            blocked_print=raw.blocked_print,
+            signals=raw.signals,
+            error_code=raw.error_code,
+            error_message=raw.error_message,
         )
 
     async def execute_batch(
@@ -272,7 +317,7 @@ class BrowserBatchExecutor:
         *,
         ctx: BrowserExecutionContext | None = None,
     ) -> BrowserBatchResult:
-        """执行 `browser_batch` 单轮多步合批：每步与审批恢复后均持锁重检 `control_owner`/`control_epoch`。"""
+        """执行 `browser_batch` 单轮合批：逐 step 持锁重检 `control_owner`/`control_epoch`，步间释放锁允许即时抢占。"""
         context = ctx or BrowserExecutionContext()
 
         async with self._tabs.tab_lock(browser_tab_id):
@@ -294,36 +339,43 @@ class BrowserBatchExecutor:
         if blocked is not None:
             return blocked
 
-        async with self._tabs.tab_lock(browser_tab_id):
-            live_tab = await self._tabs.get_tab(browser_tab_id)
-            if live_tab.control_owner != "agent" or live_tab.handoff_active or live_tab.control_epoch != captured_epoch:
-                return self._handoff_blocked_batch(live_tab, batch_req)
+        resolved_secrets: dict[int, ResolvedSecret] = {}
+        for idx, step in enumerate(batch_req.steps):
+            if step.secret_ref is not None:
+                resolved_secrets[idx] = await self._guards.resolve_secret_at_execution_boundary(step.secret_ref)
 
-            resolved_secrets: dict[int, ResolvedSecret] = {}
-            for idx, step in enumerate(batch_req.steps):
-                if step.secret_ref is not None:
-                    resolved_secrets[idx] = await self._guards.resolve_secret_at_execution_boundary(step.secret_ref)
-
-            host_kind, raw_steps = await self._dispatch_driver(live_tab, batch_req, context, resolved_secrets)
-            acc = _BatchAccumulator(latest_url=live_tab.url, latest_title=live_tab.title)
-            for raw in raw_steps:
-                step_tab = await self._tabs.get_tab(browser_tab_id)
+        acc = _BatchAccumulator(latest_url=tab.url, latest_title=tab.title)
+        host_kind: BrowserHostKind = tab.host_kind
+        for idx in range(len(batch_req.steps)):
+            async with self._tabs.tab_lock(browser_tab_id):
+                live_tab = await self._tabs.get_tab(browser_tab_id)
                 if (
-                    step_tab.control_owner != "agent"
-                    or step_tab.handoff_active
-                    or step_tab.control_epoch != captured_epoch
+                    live_tab.control_owner != "agent"
+                    or live_tab.handoff_active
+                    or live_tab.control_epoch != captured_epoch
                 ):
-                    return self._handoff_blocked_batch(step_tab, batch_req)
-                should_stop = await self._process_step(acc, raw, tab=live_tab, batch_req=batch_req, context=context)
-                if should_stop:
-                    break
+                    return self._handoff_blocked_batch(live_tab, batch_req, acc=acc, stopped_at_index=idx)
 
-            await self._tabs.update_tab(
-                live_tab.browser_tab_id,
-                url=acc.latest_url,
-                title=acc.latest_title,
-                host_kind=host_kind,
-            )
+                host_kind, step_raw = await self._dispatch_single_step(
+                    live_tab,
+                    idx,
+                    batch_req,
+                    context,
+                    resolved_secrets.get(idx),
+                )
+                should_stop = await self._process_step(
+                    acc, step_raw, tab=live_tab, batch_req=batch_req, context=context
+                )
+                await self._tabs.update_tab(
+                    live_tab.browser_tab_id,
+                    url=acc.latest_url,
+                    title=acc.latest_title,
+                    host_kind=host_kind,
+                )
+            if should_stop:
+                break
+            # 步间主动让出事件循环，确保并发 `handoff/takeover` 可立即获取每页锁抢占
+            await asyncio.sleep(0)
 
         overall_ok = (not acc.paused_handoff) and all(item.ok for item in acc.step_results) and bool(acc.step_results)
         final_effects = BrowserActionEffects(
@@ -338,7 +390,7 @@ class BrowserBatchExecutor:
             handoff_detected=acc.final_detection,
         )
         return BrowserBatchResult(
-            browser_tab_id=live_tab.browser_tab_id,
+            browser_tab_id=tab.browser_tab_id,
             host_kind=host_kind,
             ok=overall_ok,
             bail=batch_req.bail,
