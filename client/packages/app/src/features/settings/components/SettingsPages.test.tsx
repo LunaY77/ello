@@ -3,6 +3,9 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
 import { AgentsSection } from './AgentsSection';
+import { validateConnectionUrl } from './connection-validation';
+import { ConnectionSection } from './ConnectionSection';
+import { EnginesSection } from './EnginesSection';
 import { ModelsSection } from './ModelsSection';
 import { SettingsPage } from './SettingsPage';
 import { StatusSection } from './StatusSection';
@@ -118,5 +121,72 @@ describe('SettingsPage full-page framework', () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole('tab', { name: '服务状态' }));
     expect(await screen.findByText('一切正常')).toBeInTheDocument();
+  });
+});
+
+describe('C31 technical sections unification', () => {
+  it('truncates long model lists at 5 items and expands smoothly on demand', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const firstHarness = backend.harnesses[0];
+    if (!firstHarness) throw new Error('expected at least one harness');
+    backend.harnesses = [
+      {
+        ...firstHarness,
+        models: Array.from({ length: 8 }, (_, idx) => ({
+          model_id: `model-${idx + 1}`,
+          display_name: `Model ${idx + 1}`,
+          available: idx !== 7,
+          context_window: 200_000,
+          effort_levels: ['medium'],
+          fast: false,
+          ultracode: false,
+          supports_vision: true,
+          provider_commands: [],
+        })),
+      },
+    ];
+
+    render(<ModelsSection />, backend);
+    const list = await screen.findByRole('list', { name: '可用模型' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(5);
+
+    const toggle = screen.getByTestId('models-toggle');
+    expect(toggle).toHaveTextContent('展开其余 3 项');
+    await user.click(toggle);
+    expect(within(list).getAllByRole('listitem')).toHaveLength(8);
+    expect(toggle).toHaveTextContent('收起');
+  });
+
+  it('validates connection URL and token with aria-invalid', async () => {
+    const user = userEvent.setup();
+    expect(validateConnectionUrl('ftp://bad')).toContain('http://');
+    expect(validateConnectionUrl('https://ello.example.com')).toBeNull();
+
+    render(<ConnectionSection />);
+    const urlInput = await screen.findByLabelText('服务端地址');
+    await user.clear(urlInput);
+    await user.type(urlInput, 'not-a-url');
+    await user.click(screen.getByRole('button', { name: '测试并连接' }));
+
+    expect(urlInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByLabelText('访问 Token')).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    );
+    expect(screen.getByText('请填写访问 Token')).toBeInTheDocument();
+  });
+
+  it('shows inline retry when engine probe fails', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.failNext((req) => req.path === '/v1/harnesses/probe', 'network');
+
+    render(<EnginesSection />, backend);
+    await user.click(
+      await screen.findByRole('button', { name: '重新探测引擎' }),
+    );
+    expect(await screen.findByText('重新探测引擎失败')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
 });

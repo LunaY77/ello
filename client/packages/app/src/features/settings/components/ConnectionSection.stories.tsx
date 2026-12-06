@@ -102,3 +102,59 @@ export const Overflow: Story = {
     ),
   ],
 };
+
+export const Light: Story = {
+  decorators: [
+    (Story) => (
+      <SettingsStoryBoundary
+        savedConnection={{ source: 'local', baseUrl: 'http://127.0.0.1:8765' }}
+        connection={connectionOf({ health: HEALTHY_HEALTH })}
+        theme="light"
+      >
+        <Story />
+      </SettingsStoryBoundary>
+    ),
+  ],
+};
+
+export const Dark: Story = {
+  decorators: [
+    (Story) => (
+      <div className="dark rounded-xl bg-background p-6 text-foreground">
+        <SettingsStoryBoundary
+          savedConnection={{
+            source: 'manual',
+            baseUrl: 'https://ello.example.com',
+          }}
+          connection={connectionOf({ health: HEALTHY_HEALTH })}
+          theme="dark"
+        >
+          <Story />
+        </SettingsStoryBoundary>
+      </div>
+    ),
+  ],
+};
+
+export const WorstCase: Story = {
+  decorators: [
+    (Story) => (
+      <div className="w-[360px] border border-border bg-background p-4">
+        <SettingsStoryBoundary
+          savedConnection={{
+            source: 'manual',
+            baseUrl:
+              'https://ello-gateway.internal.example.com:18765/workspaces/team-alpha/environments/production/shell',
+          }}
+          connection={connectionOf({
+            phase: 'offline',
+            health: OVERFLOW_HEALTH,
+          })}
+          theme="light"
+        >
+          <Story />
+        </SettingsStoryBoundary>
+      </div>
+    ),
+  ],
+};
