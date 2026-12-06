@@ -313,7 +313,10 @@
     *::after {
       animation-duration: 0.01ms !important;
       animation-iteration-count: 1 !important;
-      transition-duration: 0.01ms !important;
+      /* 必须使用 0s 而非 0.01ms：否则会给 body 隐式加上 transition: all 0.01ms，
+         导致 Radix Select 锁滚时 margin-right 补白晚于 overflow: hidden 一帧生效而产生水平抖动 */
+      transition-duration: 0s !important;
+      transition-delay: 0s !important;
     }
     .animate-breathe,
     .animate-spin,
