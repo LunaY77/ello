@@ -72,6 +72,19 @@ type PageAnnotationIntent = Literal["change", "question"]
 type PageAnnotationPriority = Literal["low", "normal", "high"]
 type PageAnnotationStatus = Literal["draft", "sent", "resolved"]
 type ChangeAction = Literal["created", "updated", "deleted", "state_changed"]
+type WorkItemStatus = Literal["planned", "in_progress", "needs_you", "waiting", "done", "cancelled"]
+type WorkItemPriority = Literal["p0", "p1", "p2", "p3"]
+type WorkItemCommentAuthorKind = Literal["user", "bot", "system"]
+type WorkItemLinkKind = Literal[
+    "session",
+    "inbox_item",
+    "swarm_task",
+    "swarm_dispatch",
+    "github_pr",
+    "github_issue",
+    "browser_tab",
+    "url",
+]
 
 SESSION_PERMISSION_MODES: tuple[SessionPermissionMode, ...] = (
     "ask",
@@ -113,6 +126,10 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "swarm_tasks",
     "swarm_dispatches",
     "bot_messages",
+    "work_items",
+    "work_item_comments",
+    "work_item_links",
+    "item_dependencies",
 )
 
 BROWSER_RESERVED_TABLES: tuple[str, ...] = (
@@ -154,6 +171,9 @@ ID_PREFIX_SWARM_TASK = "stask_"
 ID_PREFIX_SWARM_DISPATCH = "sdsp_"
 ID_PREFIX_BOT_MESSAGE = "bmsg_"
 ID_PREFIX_MAIL_THREAD = "mthd_"
+ID_PREFIX_WORK_ITEM = "witem_"
+ID_PREFIX_WORK_ITEM_COMMENT = "wicmt_"
+ID_PREFIX_WORK_ITEM_LINK = "wilnk_"
 
 _CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -251,6 +271,9 @@ __all__ = [
     "ID_PREFIX_WORKFLOW",
     "ID_PREFIX_WORKFLOW_RUN",
     "ID_PREFIX_WORKTREE",
+    "ID_PREFIX_WORK_ITEM",
+    "ID_PREFIX_WORK_ITEM_COMMENT",
+    "ID_PREFIX_WORK_ITEM_LINK",
     "RESERVED_TABLE_PREFIXES",
     "SESSION_PERMISSION_MODES",
     "SYSTEM_TABLES",
@@ -289,6 +312,10 @@ __all__ = [
     "SwarmDispatchStatus",
     "SwarmTaskStatus",
     "WhoCanAskMode",
+    "WorkItemCommentAuthorKind",
+    "WorkItemLinkKind",
+    "WorkItemPriority",
+    "WorkItemStatus",
     "WorkflowDeliveryPolicy",
     "WorkflowDeliveryStatus",
     "WorkflowLastStatus",

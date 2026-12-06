@@ -13,9 +13,14 @@ from ello.schemas.worktrees import (
     GitCheckpointRestoreRequest,
     GitCheckpointRestoreResult,
     GitCheckpointResult,
+    GitCommitMessageDraftRequest,
+    GitCommitMessageDraftResult,
     GitCommitRequest,
     GitCommitResult,
     GitDiffResult,
+    GitDiscardRequest,
+    GitDiscardResult,
+    GitHunkPatchRequest,
     GitMergeRequest,
     GitMergeResult,
     GitPushRequest,
@@ -240,6 +245,47 @@ async def git_restore_checkpoint(
         clean_untracked=payload.clean_untracked,
         repo_path=payload.repo_path,
     )
+
+
+@router.post("/{wid}/git/hunks/stage", response_model=GitStatusResult)
+async def git_stage_hunk(wid: str, payload: GitHunkPatchRequest, svc: GitServiceDep) -> GitStatusResult:
+    """校验补丁路径、软链与新鲜度后暂存单个 Hunk。"""
+    return await svc.stage_hunk(wid, patch=payload.patch, repo_path=payload.repo_path)
+
+
+@router.post("/{wid}/git/hunks/unstage", response_model=GitStatusResult)
+async def git_unstage_hunk(wid: str, payload: GitHunkPatchRequest, svc: GitServiceDep) -> GitStatusResult:
+    """校验补丁路径、软链与新鲜度后取消暂存单个 Hunk。"""
+    return await svc.unstage_hunk(wid, patch=payload.patch, repo_path=payload.repo_path)
+
+
+@router.post("/{wid}/git/hunks/discard", response_model=GitDiscardResult)
+async def git_discard_hunk(wid: str, payload: GitHunkPatchRequest, svc: GitServiceDep) -> GitDiscardResult:
+    """校验无活跃 Run 并强制创建备份 Checkpoint 后丢弃单个 Hunk。"""
+    return await svc.discard_hunk(wid, patch=payload.patch, repo_path=payload.repo_path)
+
+
+@router.post("/{wid}/git/discard", response_model=GitDiscardResult)
+async def git_discard_files(wid: str, payload: GitDiscardRequest, svc: GitServiceDep) -> GitDiscardResult:
+    """校验无活跃 Run 并强制创建备份 Checkpoint 后丢弃指定或全部文件改动。"""
+    return await svc.discard_files(
+        wid,
+        paths=payload.paths,
+        all_files=payload.all_files,
+        include_untracked=payload.include_untracked,
+        repo_path=payload.repo_path,
+    )
+
+
+@router.post("/{wid}/git/commit-message", response_model=GitCommitMessageDraftResult)
+async def git_draft_commit_message(
+    wid: str,
+    svc: GitServiceDep,
+    payload: GitCommitMessageDraftRequest | None = None,
+) -> GitCommitMessageDraftResult:
+    """基于 <= 64KB 暂存 Diff 生成 Conventional Commit 草稿（仅出草稿，不自动提交，强制剥离 AI 署名行）。"""
+    body = payload or GitCommitMessageDraftRequest()
+    return await svc.draft_commit_message(wid, hint=body.hint, repo_path=body.repo_path)
 
 
 @router.get("/{wid}/prs", response_model=PrListResult)
