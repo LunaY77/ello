@@ -85,7 +85,27 @@ export const ErrorHotUsage: Story = {
   },
 };
 
-/** Overflow / Compacting（极限满载 96.7% + 压缩中防重入禁用态）。 */
+/** Warning 92%（C16 90%–94% 琥珀警告环 `--warning-dot` + `--warning` 文字）。 */
+export const Warning92Percent: Story = {
+  args: {
+    ctxTokens: 920_000,
+    ctxPrevTokens: 905_000,
+    ctxWindow: 1_000_000,
+    running: false,
+    breakdown: {
+      system_prompt: 14_000,
+      system_tools: 31_000,
+      skills: 10_000,
+      memory_files: 12_000,
+      messages: 853_000,
+      autocompact_buffer: 33_000,
+      free_space: 47_000,
+      precision: 'exact',
+    },
+  },
+};
+
+/** Overflow / Compacting（极限满载 96.7% `--destructive` + 压缩中防重入禁用态）。 */
 export const OverflowCompacting: Story = {
   args: {
     ctxTokens: 967_000,

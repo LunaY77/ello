@@ -12,7 +12,23 @@ import {
   SearchCheck,
   Terminal,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import {
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
+
+import {
+  computeSuggestPlacement,
+  SUGGEST_MAX_LIST_HEIGHT_PX,
+  suggestOptionDomId,
+} from './flyout-position';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { useI18n } from '@/hooks/use-i18n';
@@ -41,23 +57,11 @@ function skillSourceKey(source: SkillSource): MessageKey {
   }
 }
 
-function skillSourceBadgeClass(source: SkillSource): string {
-  switch (source) {
-    case 'project':
-      return 'border-primary/25 bg-primary/10 text-primary';
-    case 'personal':
-      return 'border-success/25 bg-success/10 text-success';
-    case 'bot':
-      return 'border-running/30 bg-running/10 text-foreground';
-    case 'plugin':
-    case 'builtin':
-      return 'border-border bg-secondary text-muted-foreground';
-  }
-}
-
 function commandIcon(command: string): ReactNode {
   if (command.startsWith('/skill:')) {
-    return <BookMarked aria-hidden className="size-3.5 text-success" />;
+    return (
+      <BookMarked aria-hidden className="size-3.5 text-muted-foreground" />
+    );
   }
   switch (command) {
     case '/compact':
@@ -87,7 +91,12 @@ export interface ComposerSuggestPopoverProps {
   items: readonly ComposerSuggestItem[];
   activeIndex: number;
   drillBot: Bot | null;
+  /** 外层无 overflow 裁切的锚点容器引用（用于 ResizeObserver + 确定性翻转）。 */
+  anchorRef?: RefObject<HTMLDivElement | null>;
+  /** 可选强制方向（供 Storybook/测试验证）。 */
   placement?: 'top' | 'bottom';
+  /** 与输入框 `aria-activedescendant` 对齐的 ID 前缀。 */
+  optionIdPrefix?: string;
   onHover: (index: number) => void;
   onSelect: (item: ComposerSuggestItem) => void;
   onDrillBot: (bot: Bot) => void;
@@ -95,7 +104,11 @@ export interface ComposerSuggestPopoverProps {
 }
 
 /**
- * 三触发器补全弹层（`@` Bots+Chats>/Files、`$` Skills+上方完整描述浮卡、`/` Harness 动态指令+/skill: 镜像）。
+ * C15 全宽静默补全弹层（仅 `@` 与 `/`）：
+ * - 全宽贴合 Composer 外壳，确定性翻转 + ResizeObserver `width === 0 || height === 0` 早退；
+ * - `/` 零匹配静默关闭不弹空框；
+ * - 95% 纯单色列表、`onMouseMove` 坐标差分防指针抢焦、`scrollIntoView({ block: 'nearest' })`；
+ * - 条件底部描述条（仅高亮项携带描述时显示，零 `aria-live="polite"`，由 `aria-activedescendant` + `aria-describedby` 单次播报）。
  */
 export function ComposerSuggestPopover({
   kind,
@@ -103,18 +116,118 @@ export function ComposerSuggestPopover({
   items,
   activeIndex,
   drillBot,
-  placement = 'top',
+  anchorRef,
+  placement: placementOverride,
+  optionIdPrefix: optionIdPrefixProp,
   onHover,
   onSelect,
   onDrillBot,
   onExitDrill,
 }: ComposerSuggestPopoverProps) {
   const { t } = useI18n();
+  const autoId = useId();
+  const optionIdPrefix = optionIdPrefixProp ?? `composer-suggest-${autoId}`;
+  const descId = `${optionIdPrefix}-desc`;
   const harnessShort = HARNESS_UI_META[engine].short;
 
+  const [measured, setMeasured] = useState<{
+    placement: 'top' | 'bottom';
+    maxHeight: number;
+  }>({
+    placement: placementOverride ?? 'top',
+    maxHeight: SUGGEST_MAX_LIST_HEIGHT_PX,
+  });
+
+  const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
+
+  const measureAnchor = useCallback(() => {
+    if (placementOverride) {
+      setMeasured((prev) =>
+        prev.placement === placementOverride
+          ? prev
+          : { ...prev, placement: placementOverride },
+      );
+      return;
+    }
+    const anchor = anchorRef?.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    const next = computeSuggestPlacement(
+      rect.top,
+      rect.bottom,
+      window.innerHeight,
+    );
+    setMeasured((prev) =>
+      prev.placement === next.placement && prev.maxHeight === next.maxHeight
+        ? prev
+        : next,
+    );
+  }, [anchorRef, placementOverride]);
+
+  useLayoutEffect(() => {
+    measureAnchor();
+  }, [measureAnchor, items.length, kind]);
+
+  useEffect(() => {
+    const anchor = anchorRef?.current;
+    let observer: ResizeObserver | null = null;
+    if (anchor && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const { width, height } = entry.contentRect;
+        if (width === 0 || height === 0) return;
+        measureAnchor();
+      });
+      observer.observe(anchor);
+    }
+    const onResize = () => {
+      measureAnchor();
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
+  }, [anchorRef, measureAnchor]);
+
+  useEffect(() => {
+    const activeEl = optionRefs.current[activeIndex];
+    if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+      activeEl.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex, items.length]);
+
+  const handleOptionMouseMove = useCallback(
+    (idx: number, event: MouseEvent<HTMLButtonElement>) => {
+      const prev = lastPointerRef.current;
+      if (prev && prev.x === event.clientX && prev.y === event.clientY) {
+        return;
+      }
+      lastPointerRef.current = { x: event.clientX, y: event.clientY };
+      if (idx !== activeIndex) {
+        onHover(idx);
+      }
+    },
+    [activeIndex, onHover],
+  );
+
+  // `/` 零匹配静默不弹空框（杜绝 `/Users` 等路径输入视觉打扰）
+  if (kind === 'slash' && items.length === 0) {
+    return null;
+  }
+
   const activeItem = items[activeIndex] ?? null;
-  const activeSkill =
-    kind === 'skill' && activeItem?.kind === 'skill' ? activeItem.skill : null;
+  const activeDescription =
+    activeItem?.kind === 'skill'
+      ? activeItem.skill.description || activeItem.skill.summary
+      : activeItem?.kind === 'command'
+        ? activeItem.command.description
+        : '';
+  const activeSourcePath =
+    activeItem?.kind === 'skill' ? activeItem.skill.sourcePath : undefined;
 
   const botItems = items
     .map((item, idx) => ({ item, idx }))
@@ -132,63 +245,42 @@ export function ComposerSuggestPopover({
         entry.item.kind === 'command' &&
         entry.item.command.source !== 'skill_mirror',
     );
-  const mirrorItems = items
+  const skillItems = items
     .map((item, idx) => ({ item, idx }))
     .filter(
       (entry) =>
-        entry.item.kind === 'command' &&
-        entry.item.command.source === 'skill_mirror',
+        entry.item.kind === 'skill' ||
+        (entry.item.kind === 'command' &&
+          entry.item.command.source === 'skill_mirror'),
     );
 
   const listboxLabel =
     kind === 'slash'
       ? t('composer.slashCommands')
-      : kind === 'skill'
-        ? t('composer.skillsHeading')
-        : drillBot
-          ? `${drillBot.handle} ${t('composer.mentionChats')}`
-          : t('composer.pickBot');
+      : drillBot
+        ? `${drillBot.handle} ${t('composer.mentionChats')}`
+        : t('composer.pickBot');
+
+  const rowClass = (highlighted: boolean) =>
+    cn(
+      'flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[12px] transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
+      highlighted
+        ? 'bg-[color-mix(in_srgb,var(--foreground)_11%,var(--popover))] text-foreground dark:bg-accent dark:text-accent-foreground'
+        : 'text-foreground hover:bg-accent/60',
+    );
+
+  const effectivePlacement = placementOverride ?? measured.placement;
 
   return (
     <div
+      data-testid="composer-suggest-popover"
+      data-placement={effectivePlacement}
       className={cn(
-        'absolute left-3 z-40 flex w-[360px] max-w-[calc(100%-24px)] flex-col gap-1.5',
-        placement === 'top' ? 'bottom-full mb-2' : 'top-full mt-1.5',
+        'absolute inset-x-0 z-40 w-full',
+        effectivePlacement === 'top' ? 'bottom-full mb-1' : 'top-full mt-1',
       )}
     >
-      {/* `$` Skills 导航时在列表正上方独立浮出完整多行描述卡 + 来源标 */}
-      {activeSkill && (
-        <div
-          data-testid="skill-description-card"
-          aria-live="polite"
-          className="rounded-xl border border-border bg-popover px-3 py-2.5 text-popover-foreground shadow-lg"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="truncate font-mono text-xs font-semibold text-foreground">
-              ${activeSkill.name}
-            </span>
-            <span
-              data-testid="skill-source-badge"
-              className={cn(
-                'shrink-0 rounded-sm border px-1.5 py-0.5 text-2xs leading-none font-medium',
-                skillSourceBadgeClass(activeSkill.source),
-              )}
-            >
-              {t(skillSourceKey(activeSkill.source))}
-            </span>
-          </div>
-          <p className="mt-1.5 text-xs leading-relaxed whitespace-normal text-foreground/90">
-            {activeSkill.description}
-          </p>
-          {activeSkill.sourcePath && (
-            <p className="mt-1.5 truncate font-mono text-2xs text-muted-foreground">
-              {activeSkill.sourcePath}
-            </p>
-          )}
-        </div>
-      )}
-
-      <div className="overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-lg">
+      <div className="overflow-hidden rounded-[8px] border border-border bg-popover text-popover-foreground shadow-none">
         {drillBot && kind === 'mention' && (
           <div className="flex items-center gap-1.5 border-b border-border px-2 py-1.5">
             <button
@@ -220,7 +312,8 @@ export function ComposerSuggestPopover({
         <div
           role="listbox"
           aria-label={listboxLabel}
-          className="max-h-72 overflow-y-auto p-1"
+          style={{ maxHeight: `${measured.maxHeight}px` }}
+          className="overflow-y-auto p-1"
         >
           {items.length === 0 ? (
             <div
@@ -228,59 +321,6 @@ export function ComposerSuggestPopover({
               className="px-2.5 py-2.5 text-xs text-muted-foreground"
             >
               {drillBot ? t('composer.noChatsForBot') : t('composer.noMatches')}
-            </div>
-          ) : kind === 'skill' ? (
-            <div role="group" aria-label={t('composer.skillsHeading')}>
-              <div
-                role="presentation"
-                className="px-2 py-1 text-2xs font-medium text-muted-foreground"
-              >
-                {t('composer.skillsHeading')}
-              </div>
-              {items.map((item, idx) => {
-                if (item.kind !== 'skill') return null;
-                const highlighted = idx === activeIndex;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="option"
-                    aria-selected={highlighted}
-                    onMouseEnter={() => {
-                      onHover(idx);
-                    }}
-                    onMouseDown={(event) => {
-                      event.preventDefault();
-                      onSelect(item);
-                    }}
-                    className={cn(
-                      'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
-                      highlighted
-                        ? 'bg-accent text-accent-foreground'
-                        : 'hover:bg-accent/60',
-                    )}
-                  >
-                    <BookMarked
-                      aria-hidden
-                      className="size-3.5 shrink-0 text-success"
-                    />
-                    <span className="shrink-0 font-mono text-xs font-medium">
-                      ${item.skill.name}
-                    </span>
-                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                      {item.skill.summary}
-                    </span>
-                    <span
-                      className={cn(
-                        'shrink-0 rounded-sm border px-1.5 py-0.5 text-2xs leading-none font-medium',
-                        skillSourceBadgeClass(item.skill.source),
-                      )}
-                    >
-                      {t(skillSourceKey(item.skill.source))}
-                    </span>
-                  </button>
-                );
-              })}
             </div>
           ) : kind === 'slash' ? (
             <>
@@ -293,7 +333,7 @@ export function ComposerSuggestPopover({
                 >
                   <div
                     role="presentation"
-                    className="px-2 py-1 text-2xs font-medium text-muted-foreground"
+                    className="px-2 py-1 text-[11px] font-medium text-muted-foreground"
                   >
                     {t('composer.providerCommands', { harness: harnessShort })}
                   </div>
@@ -303,30 +343,32 @@ export function ComposerSuggestPopover({
                     return (
                       <button
                         key={item.id}
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        id={suggestOptionDomId(optionIdPrefix, idx)}
                         type="button"
                         role="option"
                         aria-selected={highlighted}
-                        onMouseEnter={() => {
-                          onHover(idx);
+                        aria-describedby={
+                          highlighted && activeDescription ? descId : undefined
+                        }
+                        onMouseMove={(event) => {
+                          handleOptionMouseMove(idx, event);
                         }}
                         onMouseDown={(event) => {
                           event.preventDefault();
                           onSelect(item);
                         }}
-                        className={cn(
-                          'flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
-                          highlighted
-                            ? 'bg-accent text-accent-foreground'
-                            : 'hover:bg-accent/60',
-                        )}
+                        className={rowClass(highlighted)}
                       >
                         <span className="inline-flex shrink-0 text-muted-foreground">
                           {commandIcon(item.command.command)}
                         </span>
-                        <span className="shrink-0 font-mono text-xs font-medium">
+                        <span className="shrink-0 font-mono text-[12px] font-medium">
                           {item.command.command}
                         </span>
-                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                        <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">
                           {item.command.description}
                         </span>
                       </button>
@@ -335,10 +377,10 @@ export function ComposerSuggestPopover({
                 </div>
               )}
 
-              {mirrorItems.length > 0 && (
+              {skillItems.length > 0 && (
                 <div
                   role="group"
-                  aria-label={t('composer.skillMirrors')}
+                  aria-label={t('composer.skillsHeading')}
                   className={cn(
                     commandItems.length > 0 &&
                       'mt-1 border-t border-border pt-1',
@@ -346,53 +388,57 @@ export function ComposerSuggestPopover({
                 >
                   <div
                     role="presentation"
-                    className="px-2 py-1 text-2xs font-medium text-muted-foreground"
+                    className="px-2 py-1 text-[11px] font-medium text-muted-foreground"
                   >
-                    {t('composer.skillMirrors')}
+                    {t('composer.skillsHeading')}
                   </div>
-                  {mirrorItems.map(({ item, idx }) => {
-                    if (item.kind !== 'command') return null;
+                  {skillItems.map(({ item, idx }) => {
+                    const skill =
+                      item.kind === 'skill'
+                        ? item.skill
+                        : item.kind === 'command'
+                          ? item.command.skill
+                          : undefined;
+                    if (!skill) return null;
                     const highlighted = idx === activeIndex;
-                    const skillSource = item.command.skill?.source;
                     return (
                       <button
                         key={item.id}
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        id={suggestOptionDomId(optionIdPrefix, idx)}
                         type="button"
                         role="option"
                         aria-selected={highlighted}
-                        onMouseEnter={() => {
-                          onHover(idx);
+                        aria-describedby={
+                          highlighted && activeDescription ? descId : undefined
+                        }
+                        onMouseMove={(event) => {
+                          handleOptionMouseMove(idx, event);
                         }}
                         onMouseDown={(event) => {
                           event.preventDefault();
                           onSelect(item);
                         }}
-                        className={cn(
-                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
-                          highlighted
-                            ? 'bg-accent text-accent-foreground'
-                            : 'hover:bg-accent/60',
-                        )}
+                        className={rowClass(highlighted)}
                       >
-                        <span className="inline-flex shrink-0">
-                          {commandIcon(item.command.command)}
+                        <BookMarked
+                          aria-hidden
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                        <span className="shrink-0 font-mono text-[12px] font-medium">
+                          /{skill.name}
                         </span>
-                        <span className="shrink-0 font-mono text-xs font-medium">
-                          {item.command.command}
+                        <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">
+                          {skill.summary}
                         </span>
-                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                          {item.command.description}
+                        <span
+                          data-testid="skill-source-label"
+                          className="shrink-0 text-[11px] text-muted-foreground"
+                        >
+                          {t(skillSourceKey(skill.source))}
                         </span>
-                        {skillSource && (
-                          <span
-                            className={cn(
-                              'shrink-0 rounded-sm border px-1.5 py-0.5 text-2xs leading-none font-medium',
-                              skillSourceBadgeClass(skillSource),
-                            )}
-                          >
-                            {t(skillSourceKey(skillSource))}
-                          </span>
-                        )}
                       </button>
                     );
                   })}
@@ -407,32 +453,31 @@ export function ComposerSuggestPopover({
                 return (
                   <button
                     key={item.id}
+                    ref={(el) => {
+                      optionRefs.current[idx] = el;
+                    }}
+                    id={suggestOptionDomId(optionIdPrefix, idx)}
                     type="button"
                     role="option"
                     aria-selected={highlighted}
-                    onMouseEnter={() => {
-                      onHover(idx);
+                    onMouseMove={(event) => {
+                      handleOptionMouseMove(idx, event);
                     }}
                     onMouseDown={(event) => {
                       event.preventDefault();
                       onSelect(item);
                     }}
-                    className={cn(
-                      'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
-                      highlighted
-                        ? 'bg-accent text-accent-foreground'
-                        : 'hover:bg-accent/60',
-                    )}
+                    className={rowClass(highlighted)}
                   >
                     <MessageSquare
                       aria-hidden
                       className="size-3.5 shrink-0 text-muted-foreground"
                     />
-                    <span className="min-w-0 flex-1 truncate text-xs font-medium">
+                    <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
                       {item.chat.title}
                     </span>
                     {item.chat.branch && (
-                      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-2xs text-muted-foreground">
+                      <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-muted-foreground">
                         <GitBranch aria-hidden className="size-3" />
                         {item.chat.branch}
                       </span>
@@ -447,7 +492,7 @@ export function ComposerSuggestPopover({
                 <div role="group" aria-label={t('composer.mentionBots')}>
                   <div
                     role="presentation"
-                    className="px-2 py-1 text-2xs font-medium text-muted-foreground"
+                    className="px-2 py-1 text-[11px] font-medium text-muted-foreground"
                   >
                     {t('composer.mentionBots')}
                   </div>
@@ -457,33 +502,32 @@ export function ComposerSuggestPopover({
                     return (
                       <button
                         key={item.id}
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        id={suggestOptionDomId(optionIdPrefix, idx)}
                         type="button"
                         role="option"
                         aria-selected={highlighted}
-                        onMouseEnter={() => {
-                          onHover(idx);
+                        onMouseMove={(event) => {
+                          handleOptionMouseMove(idx, event);
                         }}
                         onMouseDown={(event) => {
                           event.preventDefault();
                           onSelect(item);
                         }}
-                        className={cn(
-                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
-                          highlighted
-                            ? 'bg-accent text-accent-foreground'
-                            : 'hover:bg-accent/60',
-                        )}
+                        className={rowClass(highlighted)}
                       >
                         <BotAvatar
                           icon={item.bot.icon}
                           color={item.bot.color}
                           avatar={item.bot.avatar_ref}
-                          size="sm"
+                          size="xs"
                         />
-                        <span className="shrink-0 font-mono text-xs font-medium">
+                        <span className="shrink-0 font-mono text-[12px] font-medium">
                           @{item.bot.handle}
                         </span>
-                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                        <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">
                           {item.bot.role}
                         </span>
                         <span
@@ -495,7 +539,7 @@ export function ComposerSuggestPopover({
                             event.stopPropagation();
                             onDrillBot(item.bot);
                           }}
-                          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-card hover:text-foreground"
+                          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[11px] font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-card hover:text-foreground"
                         >
                           <span>{t('composer.chatsDrillHint')}</span>
                           <ChevronRight aria-hidden className="size-3" />
@@ -516,7 +560,7 @@ export function ComposerSuggestPopover({
                 >
                   <div
                     role="presentation"
-                    className="px-2 py-1 text-2xs font-medium text-muted-foreground"
+                    className="px-2 py-1 text-[11px] font-medium text-muted-foreground"
                   >
                     {t('composer.mentionFiles')}
                   </div>
@@ -526,31 +570,30 @@ export function ComposerSuggestPopover({
                     return (
                       <button
                         key={item.id}
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        id={suggestOptionDomId(optionIdPrefix, idx)}
                         type="button"
                         role="option"
                         aria-selected={highlighted}
-                        onMouseEnter={() => {
-                          onHover(idx);
+                        onMouseMove={(event) => {
+                          handleOptionMouseMove(idx, event);
                         }}
                         onMouseDown={(event) => {
                           event.preventDefault();
                           onSelect(item);
                         }}
-                        className={cn(
-                          'flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
-                          highlighted
-                            ? 'bg-accent text-accent-foreground'
-                            : 'hover:bg-accent/60',
-                        )}
+                        className={rowClass(highlighted)}
                       >
                         <FileCode2
                           aria-hidden
                           className="size-3.5 shrink-0 text-muted-foreground"
                         />
-                        <span className="shrink-0 font-mono text-xs font-medium">
+                        <span className="shrink-0 font-mono text-[12px] font-medium">
                           {fileBaseName(item.path)}
                         </span>
-                        <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
+                        <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-muted-foreground">
                           {item.path}
                         </span>
                       </button>
@@ -561,6 +604,24 @@ export function ComposerSuggestPopover({
             </>
           )}
         </div>
+
+        {/* 条件底部描述条：仅高亮项携带描述文案时渲染，零 aria-live="polite" 防重复播报 */}
+        {activeDescription && (
+          <div
+            id={descId}
+            data-testid="suggest-description-bar"
+            className="border-t border-border bg-sidebar/60 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+          >
+            <p className="line-clamp-2 leading-snug text-foreground/85">
+              {activeDescription}
+            </p>
+            {activeSourcePath && (
+              <p className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">
+                {activeSourcePath}
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

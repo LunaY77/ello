@@ -1,21 +1,6 @@
 /* Rich Composer semantic tokens (zero hardcoded literals), Tiptap canvas, and restrained motion. */
 
 :root {
-  --composer-caution: color-mix(
-    in oklch,
-    var(--destructive) 54%,
-    var(--success)
-  );
-  --composer-caution-bg: color-mix(
-    in srgb,
-    var(--composer-caution) 11%,
-    var(--card)
-  );
-  --composer-caution-border: color-mix(
-    in srgb,
-    var(--composer-caution) 34%,
-    transparent
-  );
   --composer-steer: color-mix(in srgb, var(--running) 82%, var(--foreground));
   --composer-steer-hover: color-mix(
     in srgb,
@@ -23,64 +8,15 @@
     var(--foreground)
   );
   --composer-steer-fg: var(--primary-foreground);
-  --composer-token-bot-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
-    transparent
-  );
-  --composer-token-bot-border: color-mix(
+  --composer-token-bg: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --composer-token-border: color-mix(
     in srgb,
     var(--foreground) 12%,
-    transparent
-  );
-  --composer-token-file-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
-    transparent
-  );
-  --composer-token-cmd-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
-    transparent
-  );
-  --composer-token-cmd-border: color-mix(
-    in srgb,
-    var(--foreground) 12%,
-    transparent
-  );
-  --composer-token-skill-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
-    transparent
-  );
-  --composer-token-skill-border: color-mix(
-    in srgb,
-    var(--foreground) 12%,
-    transparent
-  );
-  --composer-token-chat-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
     transparent
   );
 }
 
 .dark {
-  --composer-caution: color-mix(
-    in oklch,
-    var(--destructive) 52%,
-    var(--success)
-  );
-  --composer-caution-bg: color-mix(
-    in srgb,
-    var(--composer-caution) 15%,
-    var(--card)
-  );
-  --composer-caution-border: color-mix(
-    in srgb,
-    var(--composer-caution) 36%,
-    transparent
-  );
   --composer-steer: var(--running);
   --composer-steer-hover: color-mix(
     in srgb,
@@ -88,51 +24,23 @@
     var(--foreground)
   );
   --composer-steer-fg: var(--background);
-  --composer-token-bot-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
-    transparent
-  );
-  --composer-token-bot-border: color-mix(
+  --composer-token-bg: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --composer-token-border: color-mix(
     in srgb,
     var(--foreground) 12%,
-    transparent
-  );
-  --composer-token-file-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
-    transparent
-  );
-  --composer-token-cmd-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
-    transparent
-  );
-  --composer-token-cmd-border: color-mix(
-    in srgb,
-    var(--foreground) 12%,
-    transparent
-  );
-  --composer-token-skill-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
-    transparent
-  );
-  --composer-token-skill-border: color-mix(
-    in srgb,
-    var(--foreground) 12%,
-    transparent
-  );
-  --composer-token-chat-bg: color-mix(
-    in srgb,
-    var(--foreground) 7%,
     transparent
   );
 }
 
+/* C13: 纯键盘落焦才显示克制焦点环，鼠标点击不闪烁边框或抬升阴影 */
+.ello-composer-card:has(.ProseMirror:focus-visible),
+.ello-composer-card:has(:focus-visible) {
+  box-shadow: 0 0 0 1px var(--ring);
+}
+
 .ello-composer-editor {
-  min-height: calc(24rem / 14);
-  max-height: 40vh;
+  min-height: 1.6lh;
+  max-height: min(14lh, 40vh);
   overflow-y: auto;
   outline: none;
   caret-color: var(--foreground);
@@ -154,14 +62,23 @@
 }
 
 @container (max-width: 520px) {
-  .ello-composer-inner {
+  .ello-composer-inner--dock {
     padding-inline: 12px;
   }
 }
 
 @container (max-width: 400px) {
-  .ello-composer-inner {
+  .ello-composer-inner--dock {
     padding-inline: 8px;
+  }
+  .ello-composer-footer-project {
+    display: none;
+  }
+  .ello-composer-footer-hint {
+    display: none;
+  }
+  .ello-composer-footer-stop-label {
+    display: none;
   }
 }
 
@@ -212,20 +129,6 @@
   transform: scale(0.97);
 }
 
-.ello-composer-caution-active {
-  color: var(--composer-caution);
-  background-color: var(--composer-caution-bg);
-  border-color: var(--composer-caution-border);
-}
-
-.ello-composer-caution-text {
-  color: var(--composer-caution);
-}
-
-.ello-composer-caution-dot {
-  background-color: var(--composer-caution);
-}
-
 .ello-composer-steer-btn {
   background-color: var(--composer-steer);
   color: var(--composer-steer-fg);
@@ -235,29 +138,10 @@
   background-color: var(--composer-steer-hover);
 }
 
-.ello-composer-token--bot {
-  background-color: var(--composer-token-bot-bg);
-  border-color: var(--composer-token-bot-border);
-}
-
-.ello-composer-token--file {
-  background-color: var(--composer-token-file-bg);
-  border-color: var(--border);
-}
-
-.ello-composer-token--chat {
-  background-color: var(--composer-token-chat-bg);
-  border-color: var(--border);
-}
-
-.ello-composer-token--cmd {
-  background-color: var(--composer-token-cmd-bg);
-  border-color: var(--composer-token-cmd-border);
-}
-
-.ello-composer-token--skill {
-  background-color: var(--composer-token-skill-bg);
-  border-color: var(--composer-token-skill-border);
+/* C13/C14: 全部行内原子芯片统一 95% 纯中性微底 */
+.ello-composer-token--neutral {
+  background-color: var(--composer-token-bg);
+  border-color: var(--composer-token-border);
 }
 
 @media (prefers-reduced-motion: reduce) {

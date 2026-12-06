@@ -128,29 +128,43 @@ describe('composer library', () => {
     ).toBe('dev-lead');
   });
 
-  it('detects @, $, and / triggers after start, whitespace, or adjacent atomic chip only', () => {
+  it('detects @ and / triggers after start, whitespace, or adjacent atomic chip only (zero $ trigger)', () => {
     expect(findComposerTriTrigger('@dev', 1)).toEqual({
       kind: 'mention',
       from: 1,
       to: 5,
       query: 'dev',
     });
-    expect(findComposerTriTrigger('Ask \uFFFC$code', 1)).toEqual({
-      kind: 'skill',
-      from: 6,
-      to: 11,
-      query: 'code',
+    // C15: 彻底移除 `$` 触发器
+    expect(findComposerTriTrigger('Ask \uFFFC$code', 1)).toBeNull();
+    expect(findComposerTriTrigger('$review', 1)).toBeNull();
+    expect(findComposerTriTrigger('/plan', 1, false)).toEqual({
+      kind: 'slash',
+      from: 1,
+      to: 6,
+      query: 'plan',
+      isDocumentStart: true,
     });
-    expect(findComposerTriTrigger('hello /skill:rev', 1)).toEqual({
+    expect(findComposerTriTrigger('hello /skill:rev', 1, false)).toEqual({
       kind: 'slash',
       from: 7,
       to: 17,
       query: 'skill:rev',
+      isDocumentStart: false,
+    });
+    // 第 2 行行首 `/` 视为非文档首
+    expect(findComposerTriTrigger('/rev', 10, true)).toEqual({
+      kind: 'slash',
+      from: 10,
+      to: 14,
+      query: 'rev',
+      isDocumentStart: false,
     });
 
-    // 邮箱、URL 与普通价格文本不应误触发。
+    // 邮箱、URL、路径（含第二个 `/`）与普通价格文本不应误触发。
     expect(findComposerTriTrigger('user@example.com', 1)).toBeNull();
     expect(findComposerTriTrigger('https://example.com/path', 1)).toBeNull();
+    expect(findComposerTriTrigger('/Users/foo/bar', 1)).toBeNull();
     expect(findComposerTriTrigger('cost$50', 1)).toBeNull();
   });
 
@@ -315,14 +329,15 @@ describe('composer library', () => {
               ? `skill:${seg.name}`
               : seg.type === 'slash_command'
                 ? `cmd:${seg.command}`
-                : `chat:${seg.title}`,
+                : seg.type === 'image_ref'
+                  ? `image:${seg.attachment_id}`
+                  : `chat:${seg.title}`,
       );
 
     expect(tokenTypes).toEqual([
       'bot:dev-lead',
       'file:src/foo/bar.ts',
       'file:README.md',
-      'skill:code-review',
       'cmd:/compact',
       'cmd:/rewind',
       'skill:pr-summary',
@@ -330,11 +345,12 @@ describe('composer library', () => {
       'chat:sprint-review',
     ]);
 
-    // 确认所有反例均原样保留在 text 片段中，零误伤
+    // 确认所有反例及 `$code-review` 均原样保留在 text 片段中，零误伤
     const combinedText = parsed
       .filter((seg) => seg.type === 'text')
       .map((seg) => seg.text)
       .join('');
+    expect(combinedText).toContain('$code-review');
     expect(combinedText).toContain('alice@example.com');
     expect(combinedText).toContain('https://example.com/a/b');
     expect(combinedText).toContain('$100');

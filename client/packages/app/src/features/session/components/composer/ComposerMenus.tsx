@@ -31,18 +31,16 @@ export { PermissionPopover } from './PermissionPopover';
 
 export type SlashCommand = '/compact' | '/review' | '/plan';
 
-/** 输入区底部 `+` 菜单：引用文件（插入行内原子块）、上传图片、网页链接与斜杠命令。 */
+/** 输入区底部 `+` 菜单：引用文件（插入行内原子块）、上传图片与斜杠命令。 */
 export function AttachMenu({
   filePaths,
   onAddFile,
   onUploadImage,
-  onAddLink,
   onCommand,
 }: {
   filePaths: readonly string[];
   onAddFile: (path: string) => void;
   onUploadImage: () => void;
-  onAddLink: () => void;
   onCommand: (cmd: SlashCommand) => void;
 }) {
   const { t } = useI18n();
@@ -104,15 +102,6 @@ export function AttachMenu({
         >
           <ImageIcon aria-hidden className="size-4" />
           <span>{t('composer.uploadImg')}</span>
-        </DropdownMenuItem>
-
-        <DropdownMenuItem
-          onSelect={() => {
-            onAddLink();
-          }}
-        >
-          <Link2 aria-hidden className="size-4" />
-          <span>{t('composer.webLink')}</span>
         </DropdownMenuItem>
 
         <DropdownMenuSeparator />

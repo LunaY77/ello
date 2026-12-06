@@ -14,7 +14,10 @@ import {
   useState,
 } from 'react';
 
-import { ComposerBotsProvider } from './composer-bots-context';
+import {
+  ComposerBotsProvider,
+  ComposerImageProvider,
+} from './composer-bots-context';
 import { ComposerTokenView } from './ComposerTokenView';
 import './composer.css';
 
@@ -38,6 +41,7 @@ import {
   type ComposerTriggerMatch,
   type SerializedComposerMessage,
 } from '@/lib/composer';
+import type { Attachment } from '@/store/ui';
 
 /** 命令式暴露给 Composer 外层的编辑器控制句柄。 */
 export interface ComposerEditorHandle {
@@ -46,6 +50,12 @@ export interface ComposerEditorHandle {
   setPlainText: (text: string) => void;
   setSegments: (segments: readonly ComposerSegment[]) => void;
   insertToken: (attrs: ComposerTokenAttrs) => void;
+  insertImageRefToken: (attachmentId: string) => void;
+  removeImageRefTokens: (attachmentId: string) => void;
+  removeMissingImageRefTokens: (liveAttachmentIds: ReadonlySet<string>) => void;
+  focusFirstMissingImageRef: (
+    liveAttachmentIds: ReadonlySet<string>,
+  ) => boolean;
   replaceRangeWithToken: (
     from: number,
     to: number,
@@ -65,7 +75,11 @@ export interface ComposerEditorProps {
   initialText?: string;
   initialSegments?: readonly ComposerSegment[];
   bots: readonly Bot[];
-  /** 用于粘贴纯文本自动解析 `@file`、`$` 技能、`/` 命令与 `#chat` 的上下文目录。 */
+  attachments?: readonly Attachment[];
+  onReattachImage?: (attachmentId: string) => void;
+  activeDescendantId?: string;
+  suggestOpen?: boolean;
+  /** 用于粘贴纯文本自动解析 `@file`、`/` 命令与 `#chat` 的上下文目录。 */
   filePaths?: readonly string[];
   skills?: readonly ComposerSkill[];
   providerCommands?: readonly SlashCommandSpec[];
@@ -113,7 +127,8 @@ function detectTriggerFromEditor(
     undefined,
     '\uFFFC',
   );
-  return findComposerTriTrigger(textBefore, $from.start());
+  const hasPrecedingBlocks = $from.index(0) > 0;
+  return findComposerTriTrigger(textBefore, $from.start(), hasPrecedingBlocks);
 }
 
 /**
@@ -132,6 +147,10 @@ export const ComposerEditor = forwardRef<
     initialText = '',
     initialSegments,
     bots,
+    attachments = [],
+    onReattachImage,
+    activeDescendantId,
+    suggestOpen = false,
     filePaths,
     skills,
     providerCommands,
@@ -340,12 +359,30 @@ export const ComposerEditor = forwardRef<
   const editorRef = useRef(editor);
   editorRef.current = editor;
 
-  // 语言或占位符文案切换时即时同步无障碍属性。
+  // 禁用态变化时才切换 editable（避免每次 aria-activedescendant 变更都重入 ProseMirror 事务）
+  useEffect(() => {
+    if (editor.isDestroyed) return;
+    if (editor.isEditable !== !disabled) {
+      editor.setEditable(!disabled, false);
+    }
+    if (disabled) {
+      editor.view.dom.setAttribute('aria-disabled', 'true');
+    } else {
+      editor.view.dom.removeAttribute('aria-disabled');
+    }
+  }, [editor, disabled]);
+
+  // 语言、占位符文案与无障碍活动项同步。
   useEffect(() => {
     if (editor.isDestroyed) return;
     editor.view.dom.setAttribute('aria-label', ariaLabel);
     editor.view.dom.setAttribute('aria-placeholder', placeholder);
-  }, [editor, ariaLabel, placeholder]);
+    if (suggestOpen && activeDescendantId) {
+      editor.view.dom.setAttribute('aria-activedescendant', activeDescendantId);
+    } else {
+      editor.view.dom.removeAttribute('aria-activedescendant');
+    }
+  }, [editor, ariaLabel, placeholder, suggestOpen, activeDescendantId]);
 
   useImperativeHandle(
     ref,
@@ -418,6 +455,124 @@ export const ComposerEditor = forwardRef<
         setIsEmpty(isComposerDocEmpty(active.state.doc));
         onTriggerRef.current(null);
       },
+      insertImageRefToken: (attachmentId: string) => {
+        const active = editorRef.current;
+        if (active.isDestroyed) return;
+        const attrs: ComposerTokenAttrs = {
+          kind: 'image_ref',
+          id: attachmentId,
+          label: 'Image',
+          attachmentId,
+        };
+        const isCurrentlyFocused = active.isFocused;
+        if (!isCurrentlyFocused) {
+          active.commands.focus('end');
+        }
+        const { to } = active.state.selection;
+        const hasTrailingSpace = nextCharIsWhitespace(active.state.doc, to);
+        const nodes: JSONContent[] = hasTrailingSpace
+          ? [{ type: COMPOSER_TOKEN_NODE_NAME, attrs }]
+          : [
+              { type: COMPOSER_TOKEN_NODE_NAME, attrs },
+              { type: 'text', text: ' ' },
+            ];
+        active.chain().focus().insertContent(nodes).run();
+        setIsEmpty(isComposerDocEmpty(active.state.doc));
+        onTriggerRef.current(null);
+      },
+      removeImageRefTokens: (attachmentId: string) => {
+        const active = editorRef.current;
+        if (active.isDestroyed) return;
+        const { state } = active;
+        const ranges: Array<{ from: number; to: number }> = [];
+        state.doc.descendants((node, pos) => {
+          if (
+            node.type.name === COMPOSER_TOKEN_NODE_NAME &&
+            node.attrs.kind === 'image_ref'
+          ) {
+            const nodeAttId =
+              (typeof node.attrs.attachmentId === 'string' &&
+                node.attrs.attachmentId) ||
+              (typeof node.attrs.id === 'string' ? node.attrs.id : '');
+            if (nodeAttId === attachmentId) {
+              ranges.push({ from: pos, to: pos + node.nodeSize });
+            }
+          }
+        });
+        if (ranges.length === 0) return;
+        const tr = state.tr;
+        for (let i = ranges.length - 1; i >= 0; i -= 1) {
+          const range = ranges[i];
+          if (range) tr.delete(range.from, range.to);
+        }
+        active.view.dispatch(tr);
+        setIsEmpty(isComposerDocEmpty(active.state.doc));
+      },
+      removeMissingImageRefTokens: (liveAttachmentIds: ReadonlySet<string>) => {
+        const active = editorRef.current;
+        if (active.isDestroyed) return;
+        const { state } = active;
+        const ranges: Array<{ from: number; to: number }> = [];
+        state.doc.descendants((node, pos) => {
+          if (
+            node.type.name === COMPOSER_TOKEN_NODE_NAME &&
+            node.attrs.kind === 'image_ref'
+          ) {
+            const nodeAttId =
+              (typeof node.attrs.attachmentId === 'string' &&
+                node.attrs.attachmentId) ||
+              (typeof node.attrs.id === 'string' ? node.attrs.id : '');
+            if (!liveAttachmentIds.has(nodeAttId)) {
+              ranges.push({ from: pos, to: pos + node.nodeSize });
+            }
+          }
+        });
+        if (ranges.length === 0) return;
+        const tr = state.tr;
+        for (let i = ranges.length - 1; i >= 0; i -= 1) {
+          const range = ranges[i];
+          if (range) tr.delete(range.from, range.to);
+        }
+        active.view.dispatch(tr);
+        setIsEmpty(isComposerDocEmpty(active.state.doc));
+      },
+      focusFirstMissingImageRef: (liveAttachmentIds: ReadonlySet<string>) => {
+        const active = editorRef.current;
+        if (active.isDestroyed) return false;
+        const found: number[] = [];
+        active.state.doc.descendants((node, pos) => {
+          if (found.length > 0) return false;
+          if (
+            node.type.name === COMPOSER_TOKEN_NODE_NAME &&
+            node.attrs.kind === 'image_ref'
+          ) {
+            const nodeAttId =
+              (typeof node.attrs.attachmentId === 'string' &&
+                node.attrs.attachmentId) ||
+              (typeof node.attrs.id === 'string' ? node.attrs.id : '');
+            if (!liveAttachmentIds.has(nodeAttId)) {
+              found.push(pos);
+              return false;
+            }
+          }
+          return true;
+        });
+        const targetPos = found[0];
+        if (targetPos === undefined) return false;
+        const domEl = active.view.dom.querySelector<HTMLElement>(
+          '[data-token-kind="image_ref"][data-image-missing="true"]',
+        );
+        if (domEl && typeof domEl.scrollIntoView === 'function') {
+          domEl.scrollIntoView({ block: 'nearest' });
+        }
+        const reattachBtn = domEl?.querySelector<HTMLButtonElement>('button');
+        if (reattachBtn) {
+          reattachBtn.focus();
+        } else {
+          active.commands.focus(targetPos);
+        }
+        return true;
+      },
       replaceRangeWithToken: (
         from: number,
         to: number,
@@ -477,25 +632,32 @@ export const ComposerEditor = forwardRef<
     [],
   );
 
+  const imageContextValue = useMemo(
+    () => ({ attachments, onReattachImage }),
+    [attachments, onReattachImage],
+  );
+
   const showPlaceholder = isEmpty && !composing;
 
   return (
     <ComposerBotsProvider value={bots}>
-      <div className="grid items-start">
-        {showPlaceholder && (
-          <div
-            aria-hidden="true"
-            data-testid="composer-placeholder"
-            className="pointer-events-none col-start-1 row-start-1 py-1 text-base leading-[1.6] text-muted-foreground select-none"
-          >
-            {placeholder}
-          </div>
-        )}
-        <EditorContent
-          editor={editor}
-          className="col-start-1 row-start-1 min-w-0"
-        />
-      </div>
+      <ComposerImageProvider value={imageContextValue}>
+        <div className="grid items-start">
+          {showPlaceholder && (
+            <div
+              aria-hidden="true"
+              data-testid="composer-placeholder"
+              className="pointer-events-none col-start-1 row-start-1 py-1 text-base leading-[1.6] text-muted-foreground select-none"
+            >
+              {placeholder}
+            </div>
+          )}
+          <EditorContent
+            editor={editor}
+            className="col-start-1 row-start-1 min-w-0"
+          />
+        </div>
+      </ComposerImageProvider>
     </ComposerBotsProvider>
   );
 });

@@ -15,7 +15,8 @@ function resolveTokenKind(value: unknown): ComposerTokenKind {
     value === 'file_mention' ||
     value === 'chat_mention' ||
     value === 'slash_command' ||
-    value === 'skill_ref'
+    value === 'skill_ref' ||
+    value === 'image_ref'
   ) {
     return value;
   }
@@ -138,6 +139,13 @@ export const ComposerTokenNode = Node.create({
         renderHTML: (attrs: Record<string, unknown>) =>
           typeof attrs.skillSource === 'string' && attrs.skillSource
             ? { 'data-token-skill-source': attrs.skillSource }
+            : {},
+      },
+      attachmentId: {
+        ...attrSpec('data-token-attachment-id', ''),
+        renderHTML: (attrs: Record<string, unknown>) =>
+          typeof attrs.attachmentId === 'string' && attrs.attachmentId
+            ? { 'data-token-attachment-id': attrs.attachmentId }
             : {},
       },
     };

@@ -343,6 +343,10 @@ describe('Composer Workbench features', () => {
     expect(streamingExact.textContent).not.toMatch(/^0\s*\//);
     expect(screen.queryByRole('button', { name: '压缩历史' })).toBeNull();
 
+    // 等待 C13 280ms 防误停保护窗过去后再点击停止
+    await new Promise((resolve) => {
+      window.setTimeout(resolve, 310);
+    });
     await user.click(screen.getByRole('button', { name: '停止' }));
     await waitFor(() => {
       expect(
@@ -465,7 +469,7 @@ describe('Composer Workbench features', () => {
     await user.keyboard('{ArrowDown}{Enter}');
     expect(onPermissionChange).toHaveBeenCalledWith('full_access');
     expect(permTrigger).toHaveAttribute('data-perm-mode', 'full_access');
-    expect(permTrigger.className).toContain('ello-composer-caution-active');
+    expect(permTrigger.className).toContain('text-[var(--warning)]');
 
     await waitFor(() => {
       expect(

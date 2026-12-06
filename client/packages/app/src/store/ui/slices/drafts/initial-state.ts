@@ -1,3 +1,4 @@
+import type { ComposerSegment } from '@/lib/composer/types';
 import type { Attachment, BrowserElementComment } from '@/store/types';
 
 export type { Attachment, BrowserElementComment };
@@ -6,8 +7,8 @@ export interface Draft {
   text: string;
   attachments: readonly Attachment[];
   browserComments?: readonly BrowserElementComment[];
-  /** 预留结构化片段草稿字段（Batch 4 收窄为 ComposerDraftSegment[]）。 */
-  segments?: unknown[];
+  /** 结构化片段草稿字段（切会话与 Rewind 保活，禁用纯文本降级）。 */
+  segments?: readonly ComposerSegment[];
 }
 
 /** 草稿：每个会话一份输入（刷新后丢失）。 */

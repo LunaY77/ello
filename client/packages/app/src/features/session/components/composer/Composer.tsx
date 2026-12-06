@@ -1,6 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Square } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { toast } from 'sonner';
 
 import { checkAttachment, readAttachment } from '../../model/images';
@@ -11,6 +17,7 @@ import { BrowserCommentsBar } from './BrowserCommentsBar';
 import { CommentChipPopover } from './CommentChipPopover';
 import { ComposerActionButton } from './ComposerActionButton';
 import { ComposerEditor, type ComposerEditorHandle } from './ComposerEditor';
+import { ComposerFooterBar } from './ComposerFooterBar';
 import {
   AttachMenu,
   PermissionPopover,
@@ -20,8 +27,10 @@ import {
 import { ComposerQueueBar } from './ComposerQueueBar';
 import { ComposerSuggestPopover } from './ComposerSuggestPopover';
 import { ContextPopover } from './ContextPopover';
+import { suggestOptionDomId } from './flyout-position';
 import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
 
+import { usePaneActive } from '@/components/layouts';
 import {
   queryKeys,
   useBootstrapWorktrees,
@@ -54,6 +63,7 @@ import {
   fileBaseName,
   formatCompactTokens,
   normalizePermissionMode,
+  resolveImageRefSegments,
   resolveModelCapability,
   skillDescriptorToComposerSkill,
   stripTokenTriggerPrefix,
@@ -71,7 +81,7 @@ import {
 } from '@/lib/composer';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsState, usePrefsStore } from '@/store/prefs';
 import {
   draftKey,
   EMPTY_DRAFT,
@@ -84,6 +94,27 @@ import {
 import { cn } from '@/utils/cn';
 
 const EMPTY_CHIPS: readonly ComposerChip[] = [];
+const DELETED_ATTACHMENT_CACHE_MAX = 30;
+
+function extractImageRefIds(segments: readonly ComposerSegment[]): Set<string> {
+  const ids = new Set<string>();
+  for (const seg of segments) {
+    if (seg.type === 'image_ref' && seg.attachment_id) {
+      ids.add(seg.attachment_id);
+    }
+  }
+  return ids;
+}
+
+function revokeBlobUrlIfNeeded(url: string): void {
+  if (
+    url.startsWith('blob:') &&
+    typeof URL !== 'undefined' &&
+    typeof URL.revokeObjectURL === 'function'
+  ) {
+    URL.revokeObjectURL(url);
+  }
+}
 
 function flattenTreeFiles(nodes: readonly TreeNode[] | undefined): string[] {
   if (!nodes || nodes.length === 0) return [];
@@ -141,6 +172,8 @@ export interface ComposerProps {
   initialQueuedItems?: readonly QueuedComposerItem[];
   /** 仅用于 Storybook/测试预置错误提示。 */
   initialError?: string | null;
+  /** 仅用于 Storybook/测试覆盖 0 项目冷启动态。 */
+  emptyProjectsOverride?: boolean;
   /** 停止当前运行的可选回调（缺省调用 `shell.cancelSession(sessionId)`）。 */
   onStop?: () => void;
   /** 权限变更回调（返回完整四级权限值）。 */
@@ -174,6 +207,7 @@ export function Composer({
   initialSegments,
   initialQueuedItems,
   initialError = null,
+  emptyProjectsOverride = false,
   onStop,
   onPermissionChange,
   onSubmit,
@@ -182,10 +216,17 @@ export function Composer({
   const shell = useShell();
   const queryClient = useQueryClient();
   const { t } = useI18n();
+  const paneActive = usePaneActive();
+  const sendKeyMode = usePrefsStore((state) => state.composer.sendKeyMode);
+  const suggestOptionPrefix = useId();
 
   const { data: session } = useSession(sessionId);
   const { bots } = useBots();
-  const { projects } = useProjects();
+  const projectsQuery = useProjects();
+  const projects = useMemo(
+    () => (emptyProjectsOverride ? [] : projectsQuery.projects),
+    [emptyProjectsOverride, projectsQuery.projects],
+  );
   const { harnesses } = useHarnesses();
   const { sessions: allSessions } = useSessions({
     include_archived: false,
@@ -241,7 +282,6 @@ export function Composer({
   const rawChips = useUiStore(
     (state) => state.composerChips[key] ?? EMPTY_CHIPS,
   );
-  const addComposerChip = useUiStore((state) => state.addComposerChip);
   const removeComposerChip = useUiStore((state) => state.removeComposerChip);
   const clearComposerChips = useUiStore((state) => state.clearComposerChips);
 
@@ -254,6 +294,7 @@ export function Composer({
     [rawChips],
   );
 
+  const composerCardRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<ComposerEditorHandle>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const browsing = useRef<{ index: number; saved: string } | null>(null);
@@ -262,25 +303,38 @@ export function Composer({
   const compactingRef = useRef(false);
   const prevKeyRef = useRef(key);
   const lastEditorPlainTextRef = useRef(draft.text);
+  const lastEditorSegmentsRef = useRef<readonly ComposerSegment[] | undefined>(
+    initialSegments ?? draft.segments,
+  );
+  const prevImageRefIdsRef = useRef<Set<string>>(
+    extractImageRefIds(initialSegments ?? draft.segments ?? []),
+  );
+  const deletedAttachmentsRef = useRef<Map<string, Attachment>>(new Map());
+  const reattachTargetIdRef = useRef<string | null>(null);
 
   const [serialized, setSerialized] = useState<SerializedComposerMessage>(
     () => ({
-      segments: initialSegments ?? [],
+      segments: initialSegments ?? draft.segments ?? [],
       plainText: draft.text,
       mentionedBotIds: [],
       hasContent:
-        (initialSegments?.length ?? 0) > 0 || draft.text.trim().length > 0,
+        (initialSegments?.length ?? draft.segments?.length ?? 0) > 0 ||
+        draft.text.trim().length > 0,
     }),
   );
   const [error, setError] = useState<string | null>(initialError);
+  const [hasMissingImageError, setHasMissingImageError] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [focused, setFocused] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [followUpMode, setFollowUpMode] =
     useState<FollowUpDeliveryMode>(defaultFollowUpMode);
   const [localQueue, setLocalQueue] = useState<QueuedComposerItem[]>(() =>
     initialQueuedItems ? [...initialQueuedItems] : [],
   );
+  const [localWorktreeOverride, setLocalWorktreeOverride] = useState<{
+    projectId: string;
+    worktreeId: string | null;
+  } | null>(null);
 
   const queue = useMemo<QueuedComposerItem[]>(() => {
     if (shell && sessionId && !initialQueuedItems) {
@@ -334,40 +388,95 @@ export function Composer({
     return info?.provider_commands ?? [];
   }, [activeEngine, harnesses]);
 
+  const cacheDeletedAttachment = useCallback((att: Attachment) => {
+    const cache = deletedAttachmentsRef.current;
+    if (cache.has(att.id)) {
+      cache.delete(att.id);
+    }
+    cache.set(att.id, att);
+    while (cache.size > DELETED_ATTACHMENT_CACHE_MAX) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      if (oldest) {
+        revokeBlobUrlIfNeeded(oldest.url);
+      }
+    }
+  }, []);
+
+  const flushDeletedAttachmentCache = useCallback(() => {
+    const cache = deletedAttachmentsRef.current;
+    for (const att of cache.values()) {
+      revokeBlobUrlIfNeeded(att.url);
+    }
+    cache.clear();
+  }, []);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      flushDeletedAttachmentCache();
     };
-  }, []);
+  }, [flushDeletedAttachmentCache]);
+
+  // 切页失活时自动收起已展开的补全选框（Batch 2 w-0 inert 保活契约）
+  useEffect(() => {
+    if (!paneActive) {
+      triggerRef.current = null;
+      setTrigger(null);
+      setDrillBot(null);
+    }
+  }, [paneActive]);
 
   useEffect(() => {
     setLocalModelOverride(null);
     setLocalPermOverride(null);
+    setLocalWorktreeOverride(null);
     setDrillBot(null);
     triggerRef.current = null;
     setTrigger(null);
   }, [sessionId]);
 
-  // 切换会话时同步对应草稿并聚焦主输入框。
+  // 切换会话时同步对应结构化草稿（禁用 setPlainText 降级）并聚焦主输入框。
   useEffect(() => {
     if (prevKeyRef.current !== key) {
       prevKeyRef.current = key;
       const nextDraft = getUiState().drafts[key] ?? EMPTY_DRAFT;
       lastEditorPlainTextRef.current = nextDraft.text;
-      editorRef.current?.setPlainText(nextDraft.text);
+      lastEditorSegmentsRef.current = nextDraft.segments;
+      prevImageRefIdsRef.current = extractImageRefIds(nextDraft.segments ?? []);
+      if (nextDraft.segments && nextDraft.segments.length > 0) {
+        editorRef.current?.setSegments(nextDraft.segments);
+      } else {
+        editorRef.current?.setPlainText(nextDraft.text);
+      }
     }
     if (!isSplitPane) editorRef.current?.focus();
     browsing.current = null;
   }, [key, isSplitPane]);
 
-  // 响应同会话内来自外部（如 Rewind 预填）的草稿写入。
+  // 响应同会话内来自外部（如 Rewind 预填 `prefill_segments` + `prefill_attachments`）的草稿写入。
   useEffect(() => {
+    if (
+      draft.segments &&
+      draft.segments.length > 0 &&
+      draft.segments !== lastEditorSegmentsRef.current
+    ) {
+      lastEditorSegmentsRef.current = draft.segments;
+      lastEditorPlainTextRef.current = draft.text;
+      prevImageRefIdsRef.current = extractImageRefIds(draft.segments);
+      editorRef.current?.setSegments(draft.segments);
+      return;
+    }
     if (draft.text !== lastEditorPlainTextRef.current) {
       lastEditorPlainTextRef.current = draft.text;
+      lastEditorSegmentsRef.current = draft.segments;
+      prevImageRefIdsRef.current = extractImageRefIds(draft.segments ?? []);
       editorRef.current?.setPlainText(draft.text);
     }
-  }, [draft.text]);
+  }, [draft.segments, draft.text]);
 
   // 为 `@bot > Chats` 钻取构建按 Bot 分组的其他会话列表。
   const chatsByBot = useMemo(() => {
@@ -408,10 +517,48 @@ export function Composer({
     (next: SerializedComposerMessage, source: 'user' | 'programmatic') => {
       if (source === 'user') browsing.current = null;
       lastEditorPlainTextRef.current = next.plainText;
+      lastEditorSegmentsRef.current = next.segments;
       setSerialized(next);
-      updateDraft((current) => ({ ...current, text: next.plainText }));
+
+      const nextImageIds = extractImageRefIds(next.segments);
+      const prevImageIds = prevImageRefIdsRef.current;
+      prevImageRefIdsRef.current = nextImageIds;
+
+      updateDraft((current) => {
+        let nextAttachments = current.attachments;
+        if (source === 'user') {
+          // 退格/剪切/点芯片 × 删除行内芯片：若文档已无同 attachmentId 引用，移出附件并入对称缓存
+          for (const prevId of prevImageIds) {
+            if (!nextImageIds.has(prevId)) {
+              const found = nextAttachments.find((a) => a.id === prevId);
+              if (found) {
+                cacheDeletedAttachment(found);
+                nextAttachments = nextAttachments.filter(
+                  (a) => a.id !== prevId,
+                );
+              }
+            }
+          }
+          // ⌘Z 撤销 / ⇧⌘Z 重做 / ⌘X→⌘V 剪切粘贴：文档重新出现 attachmentId 时从缓存无损复活
+          for (const nextId of nextImageIds) {
+            if (!nextAttachments.some((a) => a.id === nextId)) {
+              const cached = deletedAttachmentsRef.current.get(nextId);
+              if (cached) {
+                deletedAttachmentsRef.current.delete(nextId);
+                nextAttachments = [...nextAttachments, cached];
+              }
+            }
+          }
+        }
+        return {
+          ...current,
+          text: next.plainText,
+          segments: next.segments,
+          attachments: nextAttachments,
+        };
+      });
     },
-    [updateDraft],
+    [cacheDeletedAttachment, updateDraft],
   );
 
   const handleTriggerChange = useCallback(
@@ -446,6 +593,7 @@ export function Composer({
             providerCommands,
             chatsByBot,
             drillBotId: drillBot?.id ?? null,
+            isDocumentStart: trigger.isDocumentStart,
           })
         : [],
     [
@@ -459,8 +607,15 @@ export function Composer({
       trigger,
     ],
   );
+  const suggestVisible = Boolean(
+    trigger && (trigger.kind !== 'slash' || suggestItems.length > 0),
+  );
   const safeSuggestIndex =
     suggestItems.length > 0 ? suggestIndex % suggestItems.length : 0;
+  const activeSuggestOptionId =
+    suggestVisible && suggestItems.length > 0
+      ? suggestOptionDomId(suggestOptionPrefix, safeSuggestIndex)
+      : undefined;
 
   const handleCompact = useCallback(async () => {
     if (!shell || !sessionId || running || compactingRef.current) return;
@@ -537,6 +692,23 @@ export function Composer({
         latestBrowserComments.length > 0;
       if (!contentReady || busy) return;
 
+      // C14 发送前门禁：若存在未重绑的失效 `image_ref`，阻断发送并聚焦首个失效芯片
+      const liveImageIds = new Set(
+        latestDraft.attachments
+          .filter((att) => att.kind === 'image')
+          .map((att) => att.id),
+      );
+      const hasMissingImageRef = currentDoc.segments.some(
+        (seg) =>
+          seg.type === 'image_ref' && !liveImageIds.has(seg.attachment_id),
+      );
+      if (hasMissingImageRef) {
+        editorRef.current?.focusFirstMissingImageRef(liveImageIds);
+        setError(t('composer.missingImageBlockError'));
+        setHasMissingImageError(true);
+        return;
+      }
+
       // 若整条消息仅包含单个工作台直达指令（无额外文本），直接执行工作台动作。
       if (
         !running &&
@@ -549,12 +721,18 @@ export function Composer({
           editorRef.current?.clear();
           clearDraft(key);
           clearComposerChips(key, true);
+          flushDeletedAttachmentCache();
           setError(null);
+          setHasMissingImageError(false);
           browsing.current = null;
           return;
         }
       }
 
+      const resolvedSegments = resolveImageRefSegments(
+        currentDoc.segments,
+        latestDraft.attachments,
+      );
       const composed = composeSubmissionWithBrowserComments(
         currentDoc.plainText,
         latestDraft.attachments,
@@ -569,7 +747,16 @@ export function Composer({
           : followUpMode
         : undefined;
 
-      const apiSegments = composerSegmentsToApiSegments(currentDoc.segments);
+      const apiSegments = composerSegmentsToApiSegments(
+        resolvedSegments,
+        latestDraft.attachments,
+      );
+      const resolvedProjectId =
+        localWorktreeOverride?.projectId ?? ctx.project?.id ?? null;
+      const resolvedWorktreeId =
+        localWorktreeOverride !== null
+          ? localWorktreeOverride.worktreeId
+          : (ctx.worktreeId ?? null);
 
       if (running && effectiveDelivery === 'queue') {
         if (shell && sessionId && !initialQueuedItems) {
@@ -589,7 +776,7 @@ export function Composer({
         } else {
           const queued: QueuedComposerItem = {
             id: `q-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
-            segments: currentDoc.segments,
+            segments: resolvedSegments,
             plainText: composed.text,
             attachments: composed.attachments,
             deliveryMode: 'queue',
@@ -602,22 +789,29 @@ export function Composer({
         editorRef.current?.clear();
         clearDraft(key);
         clearComposerChips(key, true);
+        flushDeletedAttachmentCache();
         setError(null);
+        setHasMissingImageError(false);
         browsing.current = null;
         return;
       }
 
       onSubmit(composed.text, composed.attachments, {
-        segments: currentDoc.segments,
+        segments: resolvedSegments,
         apiSegments,
         mentionedBotIds: currentDoc.mentionedBotIds,
         deliveryMode: effectiveDelivery,
         permissionMode: activePerm,
+        modelOverride: localModelOverride ?? undefined,
+        projectId: resolvedProjectId,
+        worktreeId: resolvedWorktreeId,
       });
       editorRef.current?.clear();
       clearDraft(key);
       clearComposerChips(key, true);
+      flushDeletedAttachmentCache();
       setError(null);
+      setHasMissingImageError(false);
       browsing.current = null;
     },
     [
@@ -625,9 +819,14 @@ export function Composer({
       busy,
       clearComposerChips,
       clearDraft,
+      ctx.project?.id,
+      ctx.worktreeId,
+      flushDeletedAttachmentCache,
       followUpMode,
       initialQueuedItems,
       key,
+      localModelOverride,
+      localWorktreeOverride,
       onSubmit,
       queryClient,
       runStandaloneWorkbenchCommand,
@@ -635,6 +834,7 @@ export function Composer({
       serialized,
       sessionId,
       shell,
+      t,
     ],
   );
 
@@ -727,29 +927,95 @@ export function Composer({
     async (files: readonly File[]) => {
       if (!files.length) return;
       const isMounted = () => mountedRef.current;
-      for (const file of files) {
-        if (!isMounted()) return;
+      const pendingReattachId = reattachTargetIdRef.current;
+      reattachTargetIdRef.current = null;
+
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        if (!file || !isMounted()) return;
         const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
         const problem = checkAttachment(file, current.attachments);
         if (problem) {
           setError(problem);
+          setHasMissingImageError(false);
           continue;
         }
         try {
-          const added = await readAttachment(file);
+          const rawAdded = await readAttachment(file);
           if (!isMounted()) return;
+          const isReattach =
+            i === 0 && pendingReattachId !== null && rawAdded.kind === 'image';
+          const added: Attachment = isReattach
+            ? { ...rawAdded, id: pendingReattachId }
+            : rawAdded;
           updateDraft((latest) => ({
             ...latest,
             attachments: [...latest.attachments, added],
           }));
+          if (added.kind === 'image' && !isReattach) {
+            editorRef.current?.insertImageRefToken(added.id);
+          }
           setError(null);
+          setHasMissingImageError(false);
         } catch {
           if (!isMounted()) return;
           setError(t('composer.readFailed', { name: file.name }));
+          setHasMissingImageError(false);
         }
       }
     },
     [key, t, updateDraft],
+  );
+
+  const handleRemoveAttachment = useCallback(
+    (id: string) => {
+      const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+      const target = current.attachments.find((item) => item.id === id);
+      if (target) {
+        cacheDeletedAttachment(target);
+      }
+      updateDraft((latest) => ({
+        ...latest,
+        attachments: latest.attachments.filter((item) => item.id !== id),
+      }));
+      if (target?.kind === 'image') {
+        editorRef.current?.removeImageRefTokens(id);
+      }
+    },
+    [cacheDeletedAttachment, key, updateDraft],
+  );
+
+  const handleReattachImage = useCallback((attachmentId: string) => {
+    reattachTargetIdRef.current = attachmentId;
+    fileInput.current?.click();
+  }, []);
+
+  const handleRemoveAllMissingImages = useCallback(() => {
+    const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+    const liveImageIds = new Set(
+      current.attachments
+        .filter((att) => att.kind === 'image')
+        .map((att) => att.id),
+    );
+    editorRef.current?.removeMissingImageRefTokens(liveImageIds);
+    setError(null);
+    setHasMissingImageError(false);
+  }, [key]);
+
+  const handleSelectFooterWorktree = useCallback(
+    (projectId: string, worktreeId: string | null) => {
+      setLocalWorktreeOverride({ projectId, worktreeId });
+      if (!shell || !sessionId) return;
+      void shell
+        .patchSession(sessionId, {
+          project_id: projectId,
+          worktree_id: worktreeId,
+        })
+        .catch((err: unknown) => {
+          toast.error(describeError(err).text);
+        });
+    },
+    [sessionId, shell],
   );
 
   const handleModelChange = (next: ModelSelection) => {
@@ -964,7 +1230,7 @@ export function Composer({
     (event: KeyboardEvent): boolean => {
       const mod = event.metaKey || event.ctrlKey;
 
-      if (trigger) {
+      if (suggestVisible && trigger) {
         if (event.key === 'ArrowDown') {
           event.preventDefault();
           if (suggestItems.length > 0) {
@@ -1000,7 +1266,18 @@ export function Composer({
           setSuggestIndex(0);
           return true;
         }
-        if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
+        // 补全选框展开期按 ⌘Enter / Ctrl+Enter：收起选框而不误发消息
+        if (event.key === 'Enter' && mod && !event.shiftKey) {
+          event.preventDefault();
+          triggerRef.current = null;
+          setTrigger(null);
+          setDrillBot(null);
+          return true;
+        }
+        if (
+          (event.key === 'Enter' && !event.shiftKey && !mod) ||
+          event.key === 'Tab'
+        ) {
           const picked = suggestItems[safeSuggestIndex];
           if (picked) {
             event.preventDefault();
@@ -1028,13 +1305,6 @@ export function Composer({
         return true;
       }
 
-      // ⌘Enter：运行中单次反转 Steer ↔ Queue；空闲态直接发送
-      if (event.key === 'Enter' && mod && !event.shiftKey) {
-        event.preventDefault();
-        submitCurrent(true);
-        return true;
-      }
-
       // ⌥Up：撤回队列最后一条到编辑器继续修改
       if (event.key === 'ArrowUp' && event.altKey && !mod && queue.length > 0) {
         event.preventDefault();
@@ -1042,18 +1312,46 @@ export function Composer({
         return true;
       }
 
-      // Shift+Enter：换行
-      if (event.key === 'Enter' && event.shiftKey) {
-        event.preventDefault();
-        editorRef.current?.insertNewline();
-        return true;
-      }
+      if (sendKeyMode === 'cmd-enter') {
+        // ⌥⌘Enter / Ctrl+Alt+Enter：运行中单次反转 Steer ↔ Queue；空闲态直接发送
+        if (event.key === 'Enter' && mod && event.altKey && !event.shiftKey) {
+          event.preventDefault();
+          submitCurrent(true);
+          return true;
+        }
+        // ⌘Enter / Ctrl+Enter：发送（运行中按默认 Steer/Queue）
+        if (event.key === 'Enter' && mod && !event.altKey && !event.shiftKey) {
+          event.preventDefault();
+          submitCurrent(false);
+          return true;
+        }
+        // Enter / Shift+Enter（无 Mod）：插入换行，永不误发
+        if (event.key === 'Enter' && !mod) {
+          event.preventDefault();
+          editorRef.current?.insertNewline();
+          return true;
+        }
+      } else {
+        // ⌘Enter：运行中单次反转 Steer ↔ Queue；空闲态直接发送
+        if (event.key === 'Enter' && mod && !event.shiftKey) {
+          event.preventDefault();
+          submitCurrent(true);
+          return true;
+        }
 
-      // Enter：提交
-      if (event.key === 'Enter' && !event.shiftKey) {
-        event.preventDefault();
-        submitCurrent(false);
-        return true;
+        // Shift+Enter：换行
+        if (event.key === 'Enter' && event.shiftKey) {
+          event.preventDefault();
+          editorRef.current?.insertNewline();
+          return true;
+        }
+
+        // Enter：提交
+        if (event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          submitCurrent(false);
+          return true;
+        }
       }
 
       // 空输入态按 ↑/↓ 浏览历史消息
@@ -1099,8 +1397,10 @@ export function Composer({
       queue.length,
       recallQueuedItem,
       safeSuggestIndex,
+      sendKeyMode,
       submitCurrent,
       suggestItems,
+      suggestVisible,
       trigger,
     ],
   );
@@ -1108,27 +1408,34 @@ export function Composer({
   const showContextStrip =
     sessionComments.length > 0 || externalNonBotChips.length > 0;
   const activeHarnessSpec = harnessCatalog[activeEngine];
+  const selectedFooterProjectId =
+    localWorktreeOverride?.projectId ?? ctx.project?.id ?? null;
+  const selectedFooterWorktreeId =
+    localWorktreeOverride !== null
+      ? localWorktreeOverride.worktreeId
+      : (ctx.worktreeId ?? null);
 
   return (
     <div
-      className={cn(
-        'ello-composer-shell w-full',
-        disabled && 'pointer-events-none opacity-60',
-      )}
+      className="ello-composer-shell w-full"
       aria-disabled={disabled || undefined}
       data-disabled={disabled ? 'true' : undefined}
     >
       <div
         className={cn(
           'ello-composer-inner mx-auto w-full',
-          flush ? '' : 'max-w-[calc(720rem/14+48rem/14)] px-4 pb-4 sm:px-6',
+          flush
+            ? 'px-0'
+            : 'ello-composer-inner--dock max-w-[calc(720rem/14+48rem/14)] px-5 pb-4',
         )}
       >
         <div
+          ref={composerCardRef}
+          data-testid="composer-card"
           className={cn(
-            'relative rounded-xl border bg-card shadow-sm transition-[border-color,box-shadow] duration-[120ms]',
-            focused ? 'border-ring shadow-md' : 'border-input',
+            'ello-composer-card relative rounded-xl border border-border bg-card shadow-none transition-[border-color] duration-[120ms] hover:border-[var(--input)]',
             dragging && 'border-dashed border-ring',
+            disabled && 'pointer-events-none opacity-60',
           )}
           onDragEnter={(event) => {
             if (event.dataTransfer.types.includes('Files')) {
@@ -1153,14 +1460,15 @@ export function Composer({
             void addFiles([...event.dataTransfer.files]);
           }}
         >
-          {trigger && (
+          {suggestVisible && trigger && (
             <ComposerSuggestPopover
               kind={trigger.kind}
               engine={activeEngine}
               items={suggestItems}
               activeIndex={safeSuggestIndex}
               drillBot={drillBot}
-              placement="top"
+              anchorRef={composerCardRef}
+              optionIdPrefix={suggestOptionPrefix}
               onHover={setSuggestIndex}
               onSelect={handleSelectSuggest}
               onDrillBot={(bot) => {
@@ -1215,14 +1523,10 @@ export function Composer({
           <Attachments
             items={draft.attachments}
             error={error}
-            onRemove={(id) => {
-              updateDraft((latest) => ({
-                ...latest,
-                attachments: latest.attachments.filter(
-                  (item) => item.id !== id,
-                ),
-              }));
-            }}
+            onRemove={handleRemoveAttachment}
+            onRemoveAllMissingImages={
+              hasMissingImageError ? handleRemoveAllMissingImages : undefined
+            }
           />
 
           <div className="px-3 pt-2.5 pb-1.5">
@@ -1233,8 +1537,12 @@ export function Composer({
               ariaLabel={t('composer.inputLabel')}
               placeholder={placeholder ?? t('composer.replyPh')}
               initialText={draft.text}
-              initialSegments={initialSegments}
+              initialSegments={initialSegments ?? draft.segments}
               bots={bots}
+              attachments={draft.attachments}
+              onReattachImage={handleReattachImage}
+              activeDescendantId={activeSuggestOptionId}
+              suggestOpen={suggestVisible}
               filePaths={filePaths}
               skills={skills}
               providerCommands={providerCommands}
@@ -1243,7 +1551,9 @@ export function Composer({
               onChange={handleEditorChange}
               onTriggerChange={handleTriggerChange}
               onKeyDown={handleEditorKeyDown}
-              onFocusChange={setFocused}
+              onFocusChange={() => {
+                /* 焦点环由 CSS :has(:focus-visible) 控制，鼠标点击不闪烁边框 */
+              }}
               onPasteFiles={(files) => {
                 void addFiles(files);
               }}
@@ -1263,14 +1573,8 @@ export function Composer({
                   });
                 }}
                 onUploadImage={() => {
+                  reattachTargetIdRef.current = null;
                   fileInput.current?.click();
-                }}
-                onAddLink={() => {
-                  addComposerChip(key, {
-                    id: 'link:docs.anthropic.com/agents',
-                    type: 'link',
-                    label: 'docs.anthropic.com/agents',
-                  });
                 }}
                 onCommand={handleAttachCommand}
               />
@@ -1286,37 +1590,33 @@ export function Composer({
                 }}
               />
 
-              {sessionId !== null && (
-                <ModelPickerPopover
-                  engine={activeEngine}
-                  model={activeModel}
-                  effort={activeEffort}
-                  fast={activeFast}
-                  ultracode={activeUltracode}
-                  catalog={harnessCatalog}
-                  effortByModel={effortByModel}
-                  onChange={handleModelChange}
-                />
-              )}
+              <ModelPickerPopover
+                engine={activeEngine}
+                model={activeModel}
+                effort={activeEffort}
+                fast={activeFast}
+                ultracode={activeUltracode}
+                catalog={harnessCatalog}
+                effortByModel={effortByModel}
+                onChange={handleModelChange}
+              />
 
               <div className="ello-composer-toolbar-right ml-auto flex shrink-0 items-center gap-1">
-                {sessionId !== null && (
-                  <ContextPopover
-                    ctxTokens={ctx.ctxTokens}
-                    ctxPrevTokens={ctx.ctxPrevTokens}
-                    ctxWindow={ctx.ctxWindow}
-                    running={running}
-                    breakdown={contextBreakdown ?? ctx.ctxBreakdown}
-                    compacting={compacting}
-                    onCompact={
-                      shell
-                        ? () => {
-                            void handleCompact();
-                          }
-                        : undefined
-                    }
-                  />
-                )}
+                <ContextPopover
+                  ctxTokens={ctx.ctxTokens}
+                  ctxPrevTokens={ctx.ctxPrevTokens}
+                  ctxWindow={ctx.ctxWindow}
+                  running={running}
+                  breakdown={contextBreakdown ?? ctx.ctxBreakdown}
+                  compacting={compacting}
+                  onCompact={
+                    sessionId && shell
+                      ? () => {
+                          void handleCompact();
+                        }
+                      : undefined
+                  }
+                />
 
                 <PermissionPopover
                   value={activePerm}
@@ -1329,6 +1629,7 @@ export function Composer({
                   hasContent={hasContent}
                   canSend={canSend && !disabled}
                   followUpMode={followUpMode}
+                  sendKeyMode={sendKeyMode}
                   onSend={() => {
                     submitCurrent(false);
                   }}
@@ -1339,42 +1640,25 @@ export function Composer({
           </div>
         </div>
 
-        {running && (
-          <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-2xs text-muted-foreground">
-            <span>
-              {followUpMode === 'steer'
-                ? t('composer.runningStatusSteer')
-                : t('composer.runningStatusQueue')}
-            </span>
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                aria-label={`${t('composer.followUpDefault')}: ${followUpMode === 'steer' ? t('composer.steer') : t('composer.queue')}`}
-                onClick={() => {
-                  setFollowUpMode((prev) =>
-                    prev === 'steer' ? 'queue' : 'steer',
-                  );
-                }}
-                className="rounded-sm px-1.5 py-0.5 text-2xs font-medium text-foreground/80 transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                {followUpMode === 'steer'
-                  ? t('composer.steer')
-                  : t('composer.queue')}
-              </button>
-              {hasContent && (
-                <button
-                  type="button"
-                  aria-label={t('composer.stop')}
-                  onClick={handleStop}
-                  className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-2xs font-medium text-destructive transition-colors duration-[120ms] hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  <Square aria-hidden className="size-2.5 fill-current" />
-                  <span>{t('composer.stop')}</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
+        <ComposerFooterBar
+          projects={projects}
+          projectsPending={projectsQuery.isPending}
+          hasProjectsData={
+            emptyProjectsOverride || projectsQuery.data !== undefined
+          }
+          worktrees={bootstrapWorktrees}
+          selectedProjectId={selectedFooterProjectId}
+          selectedWorktreeId={selectedFooterWorktreeId}
+          sendKeyMode={sendKeyMode}
+          running={running}
+          hasContent={hasContent}
+          followUpMode={followUpMode}
+          onSelectWorktree={handleSelectFooterWorktree}
+          onToggleFollowUpMode={() => {
+            setFollowUpMode((prev) => (prev === 'steer' ? 'queue' : 'steer'));
+          }}
+          onStop={handleStop}
+        />
       </div>
     </div>
   );

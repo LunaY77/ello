@@ -3,6 +3,7 @@ import {
   Bot,
   CornerDownRight,
   FileCode2,
+  ImageIcon,
   ListEnd,
   MessageSquare,
   Pencil,
@@ -27,20 +28,9 @@ import {
 import { cn } from '@/utils/cn';
 
 function queueTokenClass(
-  type: Exclude<ComposerSegment, { type: 'text' }>['type'],
+  _type: Exclude<ComposerSegment, { type: 'text' }>['type'],
 ): string {
-  switch (type) {
-    case 'bot_mention':
-      return 'ello-composer-token--bot';
-    case 'file_mention':
-      return 'ello-composer-token--file';
-    case 'chat_mention':
-      return 'ello-composer-token--chat';
-    case 'slash_command':
-      return 'ello-composer-token--cmd';
-    case 'skill_ref':
-      return 'ello-composer-token--skill';
-  }
+  return 'ello-composer-token--neutral';
 }
 
 export interface ComposerQueueBarProps {
@@ -151,7 +141,7 @@ export function ComposerQueueBar({
                         ) : (
                           <Bot
                             aria-hidden
-                            className="size-2.5 shrink-0 text-primary"
+                            className="size-2.5 shrink-0 text-muted-foreground"
                           />
                         )
                       ) : segment.type === 'file_mention' ? (
@@ -167,12 +157,17 @@ export function ComposerQueueBar({
                       ) : segment.type === 'slash_command' ? (
                         <Terminal
                           aria-hidden
-                          className="size-2.5 shrink-0 text-running"
+                          className="size-2.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : segment.type === 'image_ref' ? (
+                        <ImageIcon
+                          aria-hidden
+                          className="size-2.5 shrink-0 text-muted-foreground"
                         />
                       ) : (
                         <BookMarked
                           aria-hidden
-                          className="size-2.5 shrink-0 text-success"
+                          className="size-2.5 shrink-0 text-muted-foreground"
                         />
                       )}
                       <span className="truncate">{label}</span>

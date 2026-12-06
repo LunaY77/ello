@@ -1,6 +1,7 @@
 import { Minimize2 } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { usePaneActive } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import {
   Popover,
@@ -20,6 +21,8 @@ import { cn } from '@/utils/cn';
 
 const RING_RADIUS = 6;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+const HOVER_OPEN_DELAY_MS = 150;
+const HOVER_CLOSE_DELAY_MS = 180;
 
 export interface ContextPopoverProps {
   /** 当前已用上下文（精确整型 Token 数）。 */
@@ -39,8 +42,11 @@ export interface ContextPopoverProps {
 }
 
 /**
- * 双态精确整型 Context 进度环与 7 行明细弹层：
- * 空闲展示 7 行精确整型分布并保留 Ello 内嵌 `Compact` 按钮；流式运行中保留上一轮非零快照。
+ * C16 双态精确整型 Context 进度环与 7 行明细弹层：
+ * - `<90%` 中性灰、`90%–94%` `--warning-dot` 环 + `--warning` 字、`>=95%` `--destructive`；
+ * - 仅 Hover 预览态不抢编辑器焦点；点击/键盘固定态正常移焦，`Esc` 归还触发钮；
+ * - 透明鼠标过渡桥随 Radix `data-side`（`top` / `bottom`）动态贴合；
+ * - `usePaneActive() === false` 自动收起。
  */
 export function ContextPopover({
   ctxTokens,
@@ -53,8 +59,65 @@ export function ContextPopover({
   defaultOpen = false,
 }: ContextPopoverProps) {
   const { t } = useI18n();
+  const paneActive = usePaneActive();
   const [open, setOpen] = useState(defaultOpen);
+  const pinnedRef = useRef(defaultOpen);
   const lastNonZeroRef = useRef(0);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+
+  const clearHoverTimers = useCallback(() => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearHoverTimers, [clearHoverTimers]);
+
+  useEffect(() => {
+    if (!paneActive) {
+      clearHoverTimers();
+      pinnedRef.current = false;
+      setOpen(false);
+    }
+  }, [clearHoverTimers, paneActive]);
+
+  const scheduleHoverOpen = () => {
+    if (pinnedRef.current) return;
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    if (open) return;
+    if (hoverOpenTimerRef.current !== null) return;
+    hoverOpenTimerRef.current = window.setTimeout(() => {
+      hoverOpenTimerRef.current = null;
+      pinnedRef.current = false;
+      setOpen(true);
+    }, HOVER_OPEN_DELAY_MS);
+  };
+
+  const scheduleHoverClose = () => {
+    if (pinnedRef.current) return;
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      if (!pinnedRef.current) {
+        setOpen(false);
+      }
+    }, HOVER_CLOSE_DELAY_MS);
+  };
 
   const candidateNonZero = Math.max(
     Math.round(Math.max(0, ctxTokens)),
@@ -73,17 +136,55 @@ export function ContextPopover({
     lastNonZeroTokens: lastNonZeroRef.current,
   });
 
+  const isCritical = stats.usedPct >= 95;
+  const isWarning = stats.usedPct >= 90 && stats.usedPct < 95;
+
+  const ringStrokeClass = isCritical
+    ? 'stroke-[var(--destructive)]'
+    : isWarning
+      ? 'stroke-[var(--warning-dot)]'
+      : 'stroke-foreground/80';
+  const barFillClass = isCritical
+    ? 'bg-[var(--destructive)]'
+    : isWarning
+      ? 'bg-[var(--warning-dot)]'
+      : 'bg-foreground/80';
+  const summaryToneClass = isCritical
+    ? 'text-[var(--destructive)]'
+    : isWarning
+      ? 'text-[var(--warning)]'
+      : 'text-muted-foreground';
+
   const dashOffset = RING_CIRCUMFERENCE * (1 - stats.usedPct / 100);
   const compactTotal = formatCompactTokens(stats.totalTokens);
   const maxLabel = formatMaxTokensLabel(stats.maxTokens);
   const summaryLabel = `${t('ctx.title')} ${compactTotal}/${maxLabel}`;
+  const showCompactAction = Boolean(onCompact) && stats.totalTokens > 0;
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        clearHoverTimers();
+        if (nextOpen) {
+          pinnedRef.current = true;
+          setOpen(true);
+        } else {
+          pinnedRef.current = false;
+          setOpen(false);
+        }
+      }}
+    >
       <PopoverTrigger asChild>
         <button
           type="button"
           aria-label={summaryLabel}
+          data-testid="context-popover-trigger"
+          data-context-tone={
+            isCritical ? 'critical' : isWarning ? 'warning' : 'normal'
+          }
+          onMouseEnter={scheduleHoverOpen}
+          onMouseLeave={scheduleHoverClose}
           className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
           <svg
@@ -108,20 +209,41 @@ export function ContextPopover({
               strokeLinecap="round"
               strokeDasharray={RING_CIRCUMFERENCE.toFixed(2)}
               strokeDashoffset={dashOffset.toFixed(2)}
+              data-testid="context-ring-progress"
               className={cn(
-                'transition-[stroke-dashoffset] duration-300',
-                stats.hot ? 'stroke-destructive' : 'stroke-primary',
+                'transition-[stroke-dashoffset] duration-300 motion-reduce:transition-none',
+                ringStrokeClass,
               )}
             />
           </svg>
         </button>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="w-[292px] p-3">
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        collisionPadding={8}
+        onMouseEnter={scheduleHoverOpen}
+        onMouseLeave={scheduleHoverClose}
+        onOpenAutoFocus={(event) => {
+          // 仅 Hover 预览态不抢编辑器焦点；点击/键盘固定态正常移焦
+          if (!pinnedRef.current) {
+            event.preventDefault();
+          }
+        }}
+        className="group relative w-[288px] max-w-[calc(100vw-16px)] rounded-[8px] border border-border bg-popover p-3 text-popover-foreground shadow-none"
+      >
+        {/* 动态透明 Hover 过渡桥：随 Radix data-side 贴合触发钮与弹层间隙 */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-auto absolute inset-x-0 h-3 group-data-[side=bottom]:-top-3 group-data-[side=top]:-bottom-3"
+        />
+
         <div className="flex items-baseline justify-between gap-2 text-xs">
           <span className="font-medium text-foreground">{t('ctx.title')}</span>
           <span
             data-testid="context-total-summary"
-            className="font-mono text-xs text-muted-foreground tabular-nums"
+            className={cn('font-mono text-xs tabular-nums', summaryToneClass)}
           >
             {compactTotal}/{maxLabel}
           </span>
@@ -137,8 +259,8 @@ export function ContextPopover({
         >
           <div
             className={cn(
-              'h-full rounded-full transition-[width] duration-300',
-              stats.hot ? 'bg-destructive' : 'bg-primary',
+              'h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none',
+              barFillClass,
             )}
             style={{ width: `${Math.max(1, stats.usedPct).toFixed(2)}%` }}
           />
@@ -179,7 +301,7 @@ export function ContextPopover({
                 </div>
               ))}
             </dl>
-            {onCompact && (
+            {showCompactAction && onCompact && (
               <div className="mt-3 border-t border-border pt-2.5">
                 <Button
                   type="button"

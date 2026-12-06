@@ -6,7 +6,7 @@ import {
   NetworkError,
   RequestTimeoutError,
 } from './errors';
-import type { paths } from './schema';
+import type { components, paths } from './schema';
 import { decodeGlobalEvent, decodeSessionStreamEvent, SseParser } from './sse';
 import type {
   AdapterProbeResult,
@@ -1467,7 +1467,7 @@ export class ApiClient {
     return this.#unwrap(
       this.#client.POST('/v1/sessions/{sid}/messages', {
         params: { path: { sid } },
-        body,
+        body: body as components['schemas']['MessageIngressRequest'],
         headers: { 'Idempotency-Key': idempotencyKey },
         signal,
       }),

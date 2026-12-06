@@ -226,3 +226,28 @@ export const LongModelList: Story = {
     ),
   ],
 };
+
+/** ManyModelsNarrowFallback（C16 20+ 模型含顶部轻搜 + 320px 窄容器防溢出降级态）。 */
+export const ManyModelsNarrowFallback: Story = {
+  args: {
+    engine: 'claude',
+    model: 'claude-pool-model-1',
+    effort: 'high',
+    fast: true,
+    defaultOpen: true,
+    catalog: {
+      ...SAMPLE_HARNESS_CATALOG,
+      claude: {
+        ...SAMPLE_HARNESS_CATALOG.claude,
+        models: [...LONG_CLAUDE_MODELS],
+      },
+    },
+  },
+  decorators: [
+    (Story) => (
+      <div className="flex h-[480px] w-[320px] max-w-full items-end p-2">
+        {Story()}
+      </div>
+    ),
+  ],
+};

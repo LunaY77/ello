@@ -2763,6 +2763,18 @@ export class FakeBackend {
               body.computer_target_override;
           }
         }
+        if (body.project_id !== undefined) {
+          session.project_id = body.project_id;
+        }
+        if (body.worktree_id !== undefined) {
+          session.worktree_id = body.worktree_id;
+          if (body.worktree_id) {
+            const wt = this.worktrees.find((w) => w.id === body.worktree_id);
+            if (wt) {
+              session.branch = wt.branch;
+            }
+          }
+        }
         session.revision += 1;
         session.updated_at = this.stamp();
         this.#emitChange('session', sid, 'updated', session.revision);
@@ -3097,6 +3109,7 @@ export class FakeBackend {
         prefill_text: prefillText,
         prefill_segments: [],
         prefill_attachments: [],
+        prefill_segments: [],
       });
     }
 

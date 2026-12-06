@@ -1,4 +1,4 @@
-import { ChevronDown, FolderGit2, Plus } from 'lucide-react';
+import { ChevronDown, Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'react-router';
 
@@ -114,7 +114,6 @@ export function HomeView({
   }
 
   const zeroBots = bots.length === 0;
-  const zeroProjects = projects.length === 0;
 
   return (
     <div
@@ -187,12 +186,13 @@ export function HomeView({
           ) : null}
         </div>
 
-        {/* 2. Real Tiptap Composer */}
+        {/* 2. Real Tiptap Composer（含 C13 统一收口的底部工作目录/冷启动条） */}
         <Composer
           sessionId={null}
           flush
           disabled={zeroBots}
           busy={submitting || !activeBot}
+          emptyProjectsOverride={emptyProjectsOverride}
           placeholder={
             zeroBots || !activeBot
               ? pick({
@@ -207,13 +207,22 @@ export function HomeView({
           onSubmit={(text, attachments, meta) => {
             if (!activeBot || submitting) return;
             setSubmitting(true);
+            const targetProjectId =
+              meta?.projectId !== undefined
+                ? meta.projectId
+                : (projects[0]?.id ?? null);
             void shell
               .sendNew(
                 {
                   bot_id: activeBot.id,
-                  project_id: projects[0]?.id ?? null,
-                  session_kind: projects[0] ? 'project' : 'home',
+                  project_id: targetProjectId,
+                  worktree_id: meta?.worktreeId ?? null,
+                  session_kind: targetProjectId ? 'project' : 'home',
                   title: '',
+                  model_override: meta?.modelOverride?.model ?? null,
+                  effort_override: meta?.modelOverride?.effort ?? null,
+                  fast_override: meta?.modelOverride?.fast ?? null,
+                  permission_mode_override: meta?.permissionMode ?? null,
                 },
                 text,
                 attachments,
@@ -231,36 +240,6 @@ export function HomeView({
               });
           }}
         />
-
-        {/* 3. 0-project cold-start single-line action strip */}
-        {zeroProjects && (
-          <div
-            data-testid="home-zero-projects-strip"
-            className="mt-1 flex items-center justify-between gap-3 rounded-[8px] border border-border bg-card px-3 py-2 text-[12px]"
-          >
-            <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
-              <FolderGit2 aria-hidden className="size-3.5 shrink-0" />
-              <span className="truncate">
-                {pick({
-                  zh: '添加本地代码仓库后，Bot 可直接读码、改代码并运行测试。',
-                  en: 'Add a local repository so Bots can read code, edit files, and run tests.',
-                })}
-              </span>
-            </div>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              data-testid="home-add-project"
-              className="shrink-0"
-              onClick={() => {
-                getUiState().openDialog('add-project');
-              }}
-            >
-              {pick({ zh: '添加本地仓库', en: 'Add local repo' })}
-            </Button>
-          </div>
-        )}
       </div>
     </div>
   );

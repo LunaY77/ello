@@ -38,7 +38,7 @@ async function clearComposer(page: Page, composer: Locator) {
   await expect(composer.locator('[data-composer-token="true"]')).toHaveCount(0);
 }
 
-test('inline @bot, $skill (with floating description card), /cmd atomic chips and single-keystroke Backspace delete', async ({
+test('inline @bot, /skill (with conditional description bar), /cmd atomic chips and single-keystroke Backspace delete', async ({
   page,
 }) => {
   const consoleErrors: string[] = [];
@@ -78,13 +78,14 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await page.keyboard.press('Backspace');
   await expect(planToken).toHaveCount(0);
 
-  // 2. `$` 独立触发 Skills：列表正上方浮出完整说明卡 + 键盘上下切换 + 选中为无 `$` 符号的原子块 + 单次 Backspace 整删
-  await page.keyboard.type('$');
-  const skillCard = page.getByTestId('skill-description-card');
-  await expect(skillCard).toBeVisible();
-  await expect(skillCard).toContainText('$review');
+  // 2. C15: `$` 彻底静默不弹窗；句中 `/` 仅展示 Skills + 底部条件描述条 + 选中为 `skill_ref` 原子块 + 单次 Backspace 整删
+  await page.keyboard.type('$100 ');
+  await expect(page.getByRole('listbox')).toHaveCount(0);
+  await page.keyboard.type('/');
+  const descBar = page.getByTestId('suggest-description-bar');
+  await expect(descBar).toBeVisible();
   await page.keyboard.press('ArrowDown');
-  await expect(skillCard).toContainText('$pr-sum');
+  await expect(descBar).toBeVisible();
   await page.keyboard.press('Enter');
   const skillToken = composer.locator(
     '[data-token-kind="skill_ref"][data-token-id="skill:pr-sum"]',
@@ -93,6 +94,9 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(skillToken).toHaveText('pr-sum');
   await page.keyboard.press('Backspace');
   await expect(skillToken).toHaveCount(0);
+  // 清空 `$100 ` 前缀，为后续 @bot 混排断言做准备
+  await page.keyboard.press('Meta+a');
+  await page.keyboard.press('Backspace');
 
   // 3. 多 @bot + @file 内联保序混排：芯片后自动补单空格（无需手动敲空格），且支持行右侧 `会话 ▸` 渐进钻取
   await page.keyboard.type('Ask @dev');
@@ -148,7 +152,7 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await expect(permMenu.getByRole('menuitemradio')).toHaveCount(4);
   await permMenu.getByRole('menuitemradio', { name: /完全放行/ }).click();
   await expect(permTrigger).toHaveAttribute('data-perm-mode', 'full_access');
-  await expect(permTrigger).toHaveClass(/ello-composer-caution-active/);
+  await expect(permTrigger).toHaveClass(/text-\[var\(--warning\)\]/);
 
   const modelBoxAfterPerm = await modelBtn.boundingBox();
   const ctxBoxAfterPerm = await ctxBtn.boundingBox();
@@ -245,13 +249,13 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: '压缩历史' })).toHaveCount(0);
 
-  // 6. 问题 4：粘贴含 @bot / @file / $skill / /cmd 与邮箱/金额/色值反例的纯文本回 Composer，验证自动解析为无符号原子块且可单键整删
+  // 6. 问题 4：粘贴含 @bot / @file / /skill: / /cmd 与邮箱/金额/色值反例的纯文本回 Composer，验证自动解析为无符号原子块且可单键整删
   await clearComposer(page, composer);
   await composer.evaluate((el) => {
     const dt = new DataTransfer();
     dt.setData(
       'text/plain',
-      'Ask @dev-lead check @src/foo/bar.ts with $review /plan email alice@example.com $100 #fff',
+      'Ask @dev-lead check @src/foo/bar.ts with /skill:review /plan email alice@example.com $100 #fff',
     );
     el.dispatchEvent(
       new ClipboardEvent('paste', {

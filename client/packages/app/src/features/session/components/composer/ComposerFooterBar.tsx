@@ -1,0 +1,334 @@
+import { Check, FolderGit2, GitBranch, Plus, Square } from 'lucide-react';
+import { type MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+
+import { STOP_GUARD_WINDOW_MS } from './ComposerActionButton';
+
+import { usePaneActive } from '@/components/layouts';
+import { Button } from '@/components/ui/button';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
+import { useI18n } from '@/hooks/use-i18n';
+import type { Project } from '@/lib/api';
+import type { FollowUpDeliveryMode } from '@/lib/composer';
+import type { SendKeyMode } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
+
+export interface FooterWorktreeOption {
+  id: string;
+  project_id: string;
+  branch: string;
+  is_primary?: boolean;
+}
+
+export interface ComposerFooterBarProps {
+  projects: readonly Project[];
+  projectsPending: boolean;
+  hasProjectsData: boolean;
+  worktrees: readonly FooterWorktreeOption[];
+  selectedProjectId: string | null;
+  selectedWorktreeId: string | null;
+  sendKeyMode: SendKeyMode;
+  running: boolean;
+  hasContent: boolean;
+  followUpMode: FollowUpDeliveryMode;
+  onSelectWorktree: (projectId: string, worktreeId: string | null) => void;
+  onToggleFollowUpMode: () => void;
+  onStop: () => void;
+}
+
+/**
+ * C13 底部可交互工作目录/分支条（统一收口 C08 冷启动条）：
+ * - 零首帧闪烁守卫（`projectsPending && !hasProjectsData` 不渲染 0 项目 CTA）；
+ * - `projects.length === 0` 时独立可用（即使上方 Composer 因 0 Bot 被禁用）；
+ * - `projects.length > 0` 时左侧 `260px` Popover 切换 Project + Worktree，`320px` 窄屏自动隐藏项目名与空闲提示不挤爆。
+ */
+export function ComposerFooterBar({
+  projects,
+  projectsPending,
+  hasProjectsData,
+  worktrees,
+  selectedProjectId,
+  selectedWorktreeId,
+  sendKeyMode,
+  running,
+  hasContent,
+  followUpMode,
+  onSelectWorktree,
+  onToggleFollowUpMode,
+  onStop,
+}: ComposerFooterBarProps) {
+  const { t } = useI18n();
+  const paneActive = usePaneActive();
+  const [open, setOpen] = useState(false);
+
+  const prevRunningRef = useRef(running);
+  const runningTransitionAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!prevRunningRef.current && running) {
+      runningTransitionAtRef.current = Date.now();
+    } else if (!running) {
+      runningTransitionAtRef.current = null;
+    }
+    prevRunningRef.current = running;
+  }, [running]);
+
+  useEffect(() => {
+    if (!paneActive) {
+      setOpen(false);
+    }
+  }, [paneActive]);
+
+  const handleStopClick = (event: MouseEvent<HTMLButtonElement>) => {
+    if (event.detail > 1) return;
+    const startedAt = runningTransitionAtRef.current;
+    if (startedAt !== null && Date.now() - startedAt < STOP_GUARD_WINDOW_MS) {
+      return;
+    }
+    onStop();
+  };
+
+  const activeWorktree = useMemo(
+    () => worktrees.find((wt) => wt.id === selectedWorktreeId) ?? null,
+    [selectedWorktreeId, worktrees],
+  );
+  const activeProject = useMemo(() => {
+    const pid = activeWorktree?.project_id ?? selectedProjectId;
+    if (pid) {
+      const found = projects.find((p) => p.id === pid);
+      if (found) return found;
+    }
+    return projects[0] ?? null;
+  }, [activeWorktree?.project_id, projects, selectedProjectId]);
+
+  const activeBranch = useMemo(() => {
+    if (activeWorktree?.branch) return activeWorktree.branch;
+    if (activeProject) {
+      const primary = worktrees.find(
+        (wt) => wt.project_id === activeProject.id && wt.is_primary,
+      );
+      if (primary?.branch) return primary.branch;
+      const first = worktrees.find((wt) => wt.project_id === activeProject.id);
+      if (first?.branch) return first.branch;
+    }
+    return 'main';
+  }, [activeProject, activeWorktree?.branch, worktrees]);
+
+  // 零首帧闪烁守卫：projects 仍在首次加载且无数据时不渲染 0 项目 CTA
+  if (projects.length === 0 && projectsPending && !hasProjectsData) {
+    return null;
+  }
+
+  const sendHint =
+    sendKeyMode === 'cmd-enter'
+      ? t('composer.sendHintCmdEnter')
+      : t('composer.sendHintEnter');
+
+  return (
+    <div
+      data-testid="composer-footer-bar"
+      className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[11px] text-muted-foreground"
+    >
+      {projects.length === 0 ? (
+        <>
+          <div
+            data-testid="composer-zero-projects-strip"
+            className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
+          >
+            <FolderGit2 aria-hidden className="size-3 shrink-0" />
+            <span className="truncate">{t('composer.unboundWorkspace')}</span>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={false}
+            data-testid="composer-add-project"
+            onClick={() => {
+              getUiState().openDialog('add-project');
+            }}
+            className="shrink-0"
+          >
+            <Plus aria-hidden className="size-3" />
+            <span>{t('composer.addLocalRepo')}</span>
+          </Button>
+        </>
+      ) : (
+        <>
+          <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                data-testid="composer-worktree-trigger"
+                title={t('composer.selectWorktree')}
+                className="inline-flex h-6 min-w-0 flex-1 items-center gap-1.5 overflow-hidden rounded-[6px] px-1.5 text-left transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <GitBranch aria-hidden className="size-3 shrink-0" />
+                {activeProject && (
+                  <span className="ello-composer-footer-project shrink-0 truncate font-medium text-foreground/80">
+                    {activeProject.name}
+                    <span className="mx-1 text-muted-foreground">/</span>
+                  </span>
+                )}
+                <span
+                  data-testid="composer-worktree-branch"
+                  className="min-w-0 truncate font-mono"
+                >
+                  {activeBranch}
+                </span>
+              </button>
+            </PopoverTrigger>
+            <PopoverContent
+              side="top"
+              align="start"
+              sideOffset={6}
+              collisionPadding={8}
+              data-testid="composer-worktree-popover"
+              className="w-[260px] max-w-[calc(100vw-16px)] rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
+            >
+              <div className="flex max-h-60 flex-col gap-1 overflow-y-auto">
+                {projects.map((project) => {
+                  const projectWts = worktrees.filter(
+                    (wt) => wt.project_id === project.id,
+                  );
+                  return (
+                    <div key={project.id} className="flex flex-col gap-0.5">
+                      <div className="flex items-center gap-1.5 px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                        <FolderGit2 aria-hidden className="size-3 shrink-0" />
+                        <span className="truncate">{project.name}</span>
+                      </div>
+                      {projectWts.length > 0 ? (
+                        projectWts.map((wt) => {
+                          const isSelected =
+                            selectedWorktreeId === wt.id ||
+                            (!selectedWorktreeId &&
+                              activeProject?.id === project.id &&
+                              wt.is_primary);
+                          return (
+                            <button
+                              key={wt.id}
+                              type="button"
+                              data-worktree-id={wt.id}
+                              onClick={() => {
+                                onSelectWorktree(project.id, wt.id);
+                                setOpen(false);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                            >
+                              <GitBranch
+                                aria-hidden
+                                className="size-3 shrink-0 text-muted-foreground"
+                              />
+                              <span className="min-w-0 flex-1 truncate font-mono">
+                                {wt.branch}
+                              </span>
+                              {isSelected && (
+                                <Check
+                                  aria-hidden
+                                  className="size-3.5 shrink-0 text-foreground"
+                                />
+                              )}
+                            </button>
+                          );
+                        })
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectWorktree(project.id, null);
+                            setOpen(false);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+                        >
+                          <GitBranch
+                            aria-hidden
+                            className="size-3 shrink-0 text-muted-foreground"
+                          />
+                          <span className="min-w-0 flex-1 truncate font-mono">
+                            main
+                          </span>
+                          {activeProject?.id === project.id && (
+                            <Check
+                              aria-hidden
+                              className="size-3.5 shrink-0 text-foreground"
+                            />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="mt-1 flex flex-col gap-0.5 border-t border-border pt-1">
+                <button
+                  type="button"
+                  data-testid="composer-popover-add-repo"
+                  onClick={() => {
+                    setOpen(false);
+                    getUiState().openDialog('add-project');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:outline-none"
+                >
+                  <Plus aria-hidden className="size-3.5 shrink-0" />
+                  <span>{t('composer.addLocalRepoEllipsis')}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="composer-popover-new-worktree"
+                  onClick={() => {
+                    setOpen(false);
+                    getUiState().openDialog('add-project');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:outline-none"
+                >
+                  <GitBranch aria-hidden className="size-3.5 shrink-0" />
+                  <span>{t('composer.newWorktreeEllipsis')}</span>
+                </button>
+              </div>
+            </PopoverContent>
+          </Popover>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            {running ? (
+              <>
+                <button
+                  type="button"
+                  aria-label={`${t('composer.followUpDefault')}: ${followUpMode === 'steer' ? t('composer.steer') : t('composer.queue')}`}
+                  onClick={onToggleFollowUpMode}
+                  className="rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-foreground/80 transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {followUpMode === 'steer'
+                    ? t('composer.steer')
+                    : t('composer.queue')}
+                </button>
+                {hasContent && (
+                  <button
+                    type="button"
+                    aria-label={t('composer.stop')}
+                    onClick={handleStopClick}
+                    className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-destructive transition-colors duration-[120ms] hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <Square aria-hidden className="size-2.5 fill-current" />
+                    <span className="ello-composer-footer-stop-label">
+                      {t('composer.stop')}
+                    </span>
+                  </button>
+                )}
+              </>
+            ) : (
+              <span
+                data-testid="composer-send-hint"
+                className="ello-composer-footer-hint shrink-0 font-mono text-[11px] text-muted-foreground"
+              >
+                {sendHint}
+              </span>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

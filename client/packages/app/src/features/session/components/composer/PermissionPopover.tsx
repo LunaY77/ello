@@ -1,6 +1,13 @@
 import { FilePenLine, Hand, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { type KeyboardEvent, type ReactNode, useRef, useState } from 'react';
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 
+import { usePaneActive } from '@/components/layouts';
 import {
   Popover,
   PopoverContent,
@@ -57,9 +64,16 @@ export function PermissionPopover({
   defaultOpen = false,
 }: PermissionPopoverProps) {
   const { t } = useI18n();
+  const paneActive = usePaneActive();
   const [open, setOpen] = useState(defaultOpen);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  useEffect(() => {
+    if (!paneActive) {
+      setOpen(false);
+    }
+  }, [paneActive]);
 
   const activeSpec = getPermissionSpec(value);
   const activeLabel = t(activeSpec.labelKey);
@@ -129,7 +143,7 @@ export function PermissionPopover({
               className={cn(
                 'flex size-7 shrink-0 items-center justify-center rounded-md border border-transparent transition-[background-color,color,border-color] duration-[120ms] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50',
                 activeIsCaution
-                  ? 'ello-composer-caution-active hover:opacity-90'
+                  ? 'border-[var(--warning-dot)]/40 bg-[var(--warning-surface)] text-[var(--warning)] hover:opacity-90'
                   : open
                     ? 'bg-accent text-foreground'
                     : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -151,6 +165,7 @@ export function PermissionPopover({
         side="top"
         align="end"
         sideOffset={8}
+        collisionPadding={8}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           const activeIndex = COMPOSER_PERMISSION_SPECS.findIndex(
@@ -158,7 +173,7 @@ export function PermissionPopover({
           );
           focusItemAt(activeIndex >= 0 ? activeIndex : 0);
         }}
-        className="w-auto max-w-[280px] min-w-[216px] rounded-xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
+        className="w-auto max-w-[280px] min-w-[216px] rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
       >
         <div
           role="menu"
@@ -188,8 +203,8 @@ export function PermissionPopover({
                   selectMode(spec.id);
                 }}
                 className={cn(
-                  'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
-                  isCaution ? 'ello-composer-caution-text' : 'text-foreground',
+                  'flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-left transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
+                  isCaution ? 'text-[var(--warning)]' : 'text-foreground',
                 )}
               >
                 <span
@@ -201,7 +216,7 @@ export function PermissionPopover({
                       data-testid="permission-active-dot"
                       className={cn(
                         'size-1.5 rounded-full',
-                        isCaution ? 'ello-composer-caution-dot' : 'bg-primary',
+                        isCaution ? 'bg-[var(--warning-dot)]' : 'bg-primary',
                       )}
                     />
                   )}
@@ -211,7 +226,7 @@ export function PermissionPopover({
                   className={cn(
                     'inline-flex shrink-0',
                     isCaution
-                      ? 'ello-composer-caution-text'
+                      ? 'text-[var(--warning)]'
                       : 'text-muted-foreground',
                   )}
                 >

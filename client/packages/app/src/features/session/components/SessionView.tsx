@@ -412,6 +412,11 @@ function SessionPane({
         getUiState().setDraft(key, {
           ...current,
           text: result.prefillText,
+          attachments:
+            result.prefillAttachments.length > 0
+              ? result.prefillAttachments
+              : current.attachments,
+          segments: result.prefillSegments ?? current.segments,
         });
         for (const fileName of result.prefillFiles) {
           getUiState().addComposerChip(key, {
