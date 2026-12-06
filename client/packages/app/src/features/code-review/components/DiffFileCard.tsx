@@ -350,33 +350,39 @@ export function DiffFileCard({
             data-diff-layout="split"
             data-gutter-ch={gutterCh}
             tabIndex={0}
-            className="divide-y divide-border/30 overflow-x-auto font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="overflow-x-auto font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            {pairSplitLines(lines, fileIdx).map((row) => {
-              if (row.kind === 'hunk') {
-                hunkSeq += 1;
-                const hunkKey = `${diffFile.path}::hunk:${hunkSeq}`;
-                const isActiveHunk = activeHunkKey === hunkKey;
-                return (
-                  <div
-                    key={row.key}
-                    data-diff-hunk={hunkKey}
-                    data-active-hunk={isActiveHunk ? 'true' : undefined}
-                    className={cn(
-                      'min-w-[520px] bg-muted/60 px-3 py-0.5 text-muted-foreground',
-                      isActiveHunk && 'ring-1 ring-ring ring-inset',
-                    )}
-                  >
-                    {row.hunkText}
-                  </div>
-                );
-              }
-              return (
-                <Fragment key={row.key}>
-                  <div className="group grid min-w-[520px] grid-cols-2 divide-x divide-border/50 leading-5">
+            <div
+              data-diff-split-grid="true"
+              className="grid w-max min-w-full grid-cols-[minmax(260px,max-content)_minmax(260px,max-content)]"
+            >
+              {pairSplitLines(lines, fileIdx).map((row) => {
+                if (row.kind === 'hunk') {
+                  hunkSeq += 1;
+                  const hunkKey = `${diffFile.path}::hunk:${hunkSeq}`;
+                  const isActiveHunk = activeHunkKey === hunkKey;
+                  return (
                     <div
+                      key={row.key}
+                      data-diff-hunk={hunkKey}
+                      data-active-hunk={isActiveHunk ? 'true' : undefined}
                       className={cn(
-                        'flex min-h-5 min-w-0 items-stretch',
+                        'col-span-2 border-b border-border/30 bg-muted/60 px-3 py-0.5 whitespace-nowrap text-muted-foreground',
+                        isActiveHunk && 'ring-1 ring-ring ring-inset',
+                      )}
+                    >
+                      {row.hunkText}
+                    </div>
+                  );
+                }
+                const hasNoteOrEditor =
+                  noteByKey.has(row.key) || editingKey === row.key;
+                return (
+                  <Fragment key={row.key}>
+                    <div
+                      data-diff-split-col="left"
+                      className={cn(
+                        'flex min-h-5 min-w-0 items-stretch overflow-hidden border-r border-b border-border/30 border-r-border/50 leading-5',
                         row.left?.kind === 'del'
                           ? 'bg-diff-del-bg text-diff-del-fg'
                           : row.left
@@ -390,7 +396,7 @@ export function DiffFileCard({
                       >
                         {row.left?.oldLine ?? ''}
                       </span>
-                      <span className="min-w-0 flex-1 pr-2 whitespace-pre">
+                      <span className="min-w-0 flex-1 pr-3 whitespace-pre">
                         {row.left
                           ? row.left.kind === 'del'
                             ? `-${row.left.text}`
@@ -400,8 +406,9 @@ export function DiffFileCard({
                     </div>
 
                     <div
+                      data-diff-split-col="right"
                       className={cn(
-                        'flex min-h-5 min-w-0 items-stretch',
+                        'group flex min-h-5 min-w-0 items-stretch overflow-hidden border-b border-border/30 leading-5',
                         row.right?.kind === 'add'
                           ? 'bg-diff-add-bg text-diff-add-fg'
                           : row.right
@@ -427,7 +434,7 @@ export function DiffFileCard({
                       >
                         {row.right?.newLine ?? ''}
                       </span>
-                      <span className="min-w-0 flex-1 pr-2 whitespace-pre">
+                      <span className="min-w-0 flex-1 pr-3 whitespace-pre">
                         {row.right
                           ? row.right.kind === 'add'
                             ? `+${row.right.text}`
@@ -435,11 +442,16 @@ export function DiffFileCard({
                           : ''}
                       </span>
                     </div>
-                  </div>
-                  {renderNoteOrEditor(row.key, row.lineNum)}
-                </Fragment>
-              );
-            })}
+
+                    {hasNoteOrEditor ? (
+                      <div className="col-span-2 border-b border-border/30">
+                        {renderNoteOrEditor(row.key, row.lineNum)}
+                      </div>
+                    ) : null}
+                  </Fragment>
+                );
+              })}
+            </div>
           </div>
         )
       ) : null}

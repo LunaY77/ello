@@ -251,7 +251,7 @@ export function SoulCard({
             className={cn(
               'h-6 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
               soulMode === 'read'
-                ? 'bg-card text-foreground shadow-sm'
+                ? 'bg-card text-foreground'
                 : 'text-muted-foreground hover:text-foreground',
             )}
           >
@@ -266,7 +266,7 @@ export function SoulCard({
             className={cn(
               'h-6 rounded-[5px] px-2.5 text-xs font-medium transition-colors',
               soulMode === 'edit'
-                ? 'bg-card text-foreground shadow-sm'
+                ? 'bg-card text-foreground'
                 : 'text-muted-foreground hover:text-foreground',
             )}
           >
@@ -351,9 +351,9 @@ export function SoulCard({
                 </Streamdown>
               </SoulMarkdownBoundary>
             ) : (
-              <p className="text-xs text-muted-foreground">
+              <div className="text-xs text-muted-foreground">
                 {t('bot.personaPh')}
-              </p>
+              </div>
             )}
           </div>
         )}
