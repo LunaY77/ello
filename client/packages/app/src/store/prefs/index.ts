@@ -5,12 +5,7 @@ export {
   usePrefsStore,
   type PrefsStore,
 } from './store';
-export {
-  ACCENTS,
-  FONT_SIZE,
-  type Accent,
-  type Theme,
-} from './slices/appearance/initial-state';
+export { FONT_SIZE, type Theme } from './slices/appearance/initial-state';
 export {
   DEFAULT_BASE_URL,
   type SavedConnection,

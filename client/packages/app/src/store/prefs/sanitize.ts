@@ -1,5 +1,5 @@
 import type { PrefsState } from './initial-state';
-import { ACCENTS, FONT_SIZE } from './slices/appearance/initial-state';
+import { FONT_SIZE } from './slices/appearance/initial-state';
 import {
   RIGHT_PANEL_WIDTH,
   SIDEBAR_WIDTH,
@@ -15,12 +15,6 @@ export function sanitize(raw: unknown): Partial<PrefsState> {
   const out: Partial<PrefsState> = {};
   if (raw.theme === 'system' || raw.theme === 'light' || raw.theme === 'dark')
     out.theme = raw.theme;
-  if (
-    typeof raw.accent === 'string' &&
-    (ACCENTS as readonly string[]).includes(raw.accent)
-  ) {
-    out.accent = raw.accent as PrefsState['accent'];
-  }
   if (raw.locale === 'zh-CN' || raw.locale === 'en') out.locale = raw.locale;
   if (typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize))
     out.fontSize = clamp(raw.fontSize, FONT_SIZE.min, FONT_SIZE.max);

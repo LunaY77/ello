@@ -30,7 +30,7 @@ export type PrefsStore = PrefsState & PrefsAction;
 
 export const PREFS_KEY = 'ello.prefs';
 /** 改动时同步 `public/theme-boot.js` 里的版本判断。 */
-const VERSION = 3;
+const VERSION = 4;
 
 const createStore: StateCreator<PrefsStore> = (...args) => ({
   ...initialState,
@@ -40,17 +40,19 @@ const createStore: StateCreator<PrefsStore> = (...args) => ({
   ...createNotificationsSlice(...args),
 });
 
-/** 持久化到 localStorage 的 `ello.prefs`（version 3）；token 不在这里；版本不对的数据丢弃，回到缺省值。 */
+/** 持久化到 localStorage 的 `ello.prefs`（version 4）；token 不在这里；v3 迁移时静默丢弃旧 accent，更旧版本回缺省值。 */
 export const usePrefsStore = create<PrefsStore>()(
   persist(createStore, {
     name: PREFS_KEY,
     version: VERSION,
     storage: createJSONStorage(() => localStorage),
-    migrate: () => initialState,
+    migrate: (persisted, version) =>
+      version === 3
+        ? { ...initialState, ...sanitize(persisted) }
+        : initialState,
     merge: (persisted, current) => ({ ...current, ...sanitize(persisted) }),
     partialize: ({
       theme,
-      accent,
       locale,
       fontSize,
       sidebar,
@@ -59,7 +61,6 @@ export const usePrefsStore = create<PrefsStore>()(
       notifications,
     }) => ({
       theme,
-      accent,
       locale,
       fontSize,
       sidebar,

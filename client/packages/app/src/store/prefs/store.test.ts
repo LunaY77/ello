@@ -15,19 +15,39 @@ beforeEach(() => {
 });
 
 describe('prefs store', () => {
-  it('persists theme, locale, accent and panel widths across restarts', async () => {
+  it('persists theme, locale and panel widths across restarts', async () => {
     const first = await freshStore();
     first.getState().setTheme('light');
     first.getState().setLocale('en');
-    first.getState().setAccent('jade');
     first.getState().setSidebarWidth(320);
     first.getState().setRightPanelWidth(520);
     const second = await freshStore();
     expect(second.getState().theme).toBe('light');
     expect(second.getState().locale).toBe('en');
-    expect(second.getState().accent).toBe('jade');
     expect(second.getState().sidebar.width).toBe(320);
     expect(second.getState().rightPanel.width).toBe(520);
+  });
+
+  it('migrates v3 prefs by silently dropping legacy accent without losing other fields', async () => {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        version: 3,
+        state: {
+          theme: 'light',
+          accent: 'jade',
+          locale: 'en',
+          fontSize: 16,
+          sidebar: { collapsed: false, width: 310 },
+        },
+      }),
+    );
+    const store = await freshStore();
+    expect(store.getState().theme).toBe('light');
+    expect(store.getState().locale).toBe('en');
+    expect(store.getState().fontSize).toBe(16);
+    expect(store.getState().sidebar.width).toBe(310);
+    expect('accent' in store.getState()).toBe(false);
   });
 
   it('clamps sidebar width, right panel width and font size', async () => {
@@ -75,7 +95,7 @@ describe('prefs store', () => {
     localStorage.setItem(
       PREFS_KEY,
       JSON.stringify({
-        version: 3,
+        version: 4,
         state: {
           theme: 'neon',
           fontSize: 40,
@@ -114,7 +134,7 @@ describe('notification prefs', () => {
     localStorage.setItem(
       PREFS_KEY,
       JSON.stringify({
-        version: 3,
+        version: 4,
         state: { notifications: { enabled: 'no', approval: false } },
       }),
     );

@@ -293,7 +293,7 @@ describe('WorkspacePanel', () => {
     expect(screen.getByTestId('browser-external-btn')).toBeEnabled();
   });
 
-  it('updates Bot avatar icon/color via popover and renames handle inline', async () => {
+  it('updates Bot avatar preset via popover and renames handle inline', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(
@@ -307,13 +307,11 @@ describe('WorkspacePanel', () => {
     const handleInput = await screen.findByDisplayValue('@dev-lead');
 
     await user.click(screen.getByRole('button', { name: '更换头像' }));
-    await user.click(screen.getByRole('button', { name: 'shield' }));
-    await user.click(screen.getByRole('button', { name: 'jade' }));
+    await user.click(screen.getByRole('button', { name: '设计师' }));
 
     await waitFor(() => {
       const updated = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
-      expect(updated?.icon).toBe('shield');
-      expect(updated?.color).toBe('jade');
+      expect(updated?.avatar_ref).toBe('preset:fox');
     });
 
     await user.clear(handleInput);

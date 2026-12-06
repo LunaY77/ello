@@ -23,34 +23,46 @@
     var(--foreground)
   );
   --composer-steer-fg: var(--primary-foreground);
-  --composer-token-bot-bg: color-mix(in srgb, var(--primary) 11%, var(--card));
+  --composer-token-bot-bg: color-mix(
+    in srgb,
+    var(--foreground) 7%,
+    transparent
+  );
   --composer-token-bot-border: color-mix(
     in srgb,
-    var(--primary) 26%,
+    var(--foreground) 12%,
     transparent
   );
   --composer-token-file-bg: color-mix(
     in srgb,
-    var(--secondary) 85%,
-    var(--card)
+    var(--foreground) 7%,
+    transparent
   );
-  --composer-token-cmd-bg: color-mix(in srgb, var(--running) 11%, var(--card));
+  --composer-token-cmd-bg: color-mix(
+    in srgb,
+    var(--foreground) 7%,
+    transparent
+  );
   --composer-token-cmd-border: color-mix(
     in srgb,
-    var(--running) 28%,
+    var(--foreground) 12%,
     transparent
   );
   --composer-token-skill-bg: color-mix(
     in srgb,
-    var(--success) 11%,
-    var(--card)
+    var(--foreground) 7%,
+    transparent
   );
   --composer-token-skill-border: color-mix(
     in srgb,
-    var(--success) 28%,
+    var(--foreground) 12%,
     transparent
   );
-  --composer-token-chat-bg: color-mix(in srgb, var(--accent) 75%, var(--card));
+  --composer-token-chat-bg: color-mix(
+    in srgb,
+    var(--foreground) 7%,
+    transparent
+  );
 }
 
 .dark {
@@ -76,34 +88,46 @@
     var(--foreground)
   );
   --composer-steer-fg: var(--background);
-  --composer-token-bot-bg: color-mix(in srgb, var(--primary) 18%, var(--card));
+  --composer-token-bot-bg: color-mix(
+    in srgb,
+    var(--foreground) 7%,
+    transparent
+  );
   --composer-token-bot-border: color-mix(
     in srgb,
-    var(--primary) 38%,
+    var(--foreground) 12%,
     transparent
   );
   --composer-token-file-bg: color-mix(
     in srgb,
-    var(--secondary) 92%,
-    var(--card)
+    var(--foreground) 7%,
+    transparent
   );
-  --composer-token-cmd-bg: color-mix(in srgb, var(--running) 16%, var(--card));
+  --composer-token-cmd-bg: color-mix(
+    in srgb,
+    var(--foreground) 7%,
+    transparent
+  );
   --composer-token-cmd-border: color-mix(
     in srgb,
-    var(--running) 34%,
+    var(--foreground) 12%,
     transparent
   );
   --composer-token-skill-bg: color-mix(
     in srgb,
-    var(--success) 15%,
-    var(--card)
+    var(--foreground) 7%,
+    transparent
   );
   --composer-token-skill-border: color-mix(
     in srgb,
-    var(--success) 34%,
+    var(--foreground) 12%,
     transparent
   );
-  --composer-token-chat-bg: color-mix(in srgb, var(--accent) 85%, var(--card));
+  --composer-token-chat-bg: color-mix(
+    in srgb,
+    var(--foreground) 7%,
+    transparent
+  );
 }
 
 .ello-composer-editor {
@@ -111,7 +135,7 @@
   max-height: 40vh;
   overflow-y: auto;
   outline: none;
-  caret-color: var(--primary);
+  caret-color: var(--foreground);
   word-break: break-word;
   white-space: pre-wrap;
 }
