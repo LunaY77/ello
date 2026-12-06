@@ -10,6 +10,19 @@ export const PRESET_TIERS: Record<
   'p0-only': { p0: true, p1: false, p2: false },
 };
 
+/**
+ * 规范化用户键入的时间字符串：支持 `H:MM` / `HH:MM`（如 `8:05` → `08:05`、`23:15` → `23:15`）；
+ * 非法格式或越界时间返回 `null`。
+ */
+export function normalizeTimeInput(raw: string): string | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(raw.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
 /** 将 `HH:MM` 解析为自午夜起的分钟数；非法格式返回 `null`。 */
 export function parseTimeToMinutes(hhmm: string): number | null {
   const match = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());

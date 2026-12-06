@@ -21,6 +21,7 @@ import {
   WhereToChange,
   type SettingsStatusTone,
 } from './SettingsParts';
+import { TimePickerInput } from './TimePickerInput';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -45,12 +46,8 @@ import {
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
-/** 30 分钟步长的时间选项（00:00 – 23:30）。 */
-const TIME_OPTIONS: readonly string[] = Array.from({ length: 48 }, (_, idx) => {
-  const hours = String(Math.floor(idx / 2)).padStart(2, '0');
-  const minutes = idx % 2 === 0 ? '00' : '30';
-  return `${hours}:${minutes}`;
-});
+const START_TIME_PRESETS = ['22:00', '23:00'] as const;
+const END_TIME_PRESETS = ['07:00', '08:00'] as const;
 
 function formatUntilLabel(untilIso: string | null): string | null {
   if (!untilIso) return null;
@@ -109,6 +106,10 @@ export function NotificationsSection() {
     end: prefs.dnd.schedule.end,
   });
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const [scheduleFormatInvalid, setScheduleFormatInvalid] = useState({
+    start: false,
+    end: false,
+  });
   const [pendingBotIds, setPendingBotIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -129,13 +130,6 @@ export function NotificationsSection() {
     () => new Map<string, Bot>(bots.map((bot) => [bot.id, bot])),
     [bots],
   );
-
-  const timeChoices = useMemo(() => {
-    const set = new Set<string>(TIME_OPTIONS);
-    set.add(scheduleDraft.start);
-    set.add(scheduleDraft.end);
-    return Array.from(set).sort();
-  }, [scheduleDraft.start, scheduleDraft.end]);
 
   const syncLegacyKinds = (tiers: NotificationTiers) => {
     setNotification('approval', tiers.p0);
@@ -160,6 +154,15 @@ export function NotificationsSection() {
     setNotificationPreset('custom');
     syncLegacyKinds(nextTiers);
   };
+
+  const hasScheduleFormatError =
+    scheduleFormatInvalid.start || scheduleFormatInvalid.end;
+  const displayedScheduleError = hasScheduleFormatError
+    ? pick({
+        zh: '请输入有效时间（HH:MM，如 23:15）',
+        en: 'Enter a valid time (HH:MM, e.g. 23:15)',
+      })
+    : scheduleError;
 
   const handleScheduleTimeChange = (field: 'start' | 'end', value: string) => {
     const next = { ...scheduleDraft, [field]: value };
@@ -668,10 +671,10 @@ export function NotificationsSection() {
                 {pick({ zh: '定时免打扰', en: 'Scheduled DND' })}
               </div>
               <div className="mt-0.5 text-[12px] text-muted-foreground">
-                {scheduleError
+                {displayedScheduleError
                   ? pick({
-                      zh: '请选择不同的起止时间以启用定时免打扰',
-                      en: 'Choose different start and end times for scheduled DND',
+                      zh: '请选择不同的有效起止时间以启用定时免打扰',
+                      en: 'Choose different valid start and end times for scheduled DND',
                     })
                   : overnight
                     ? pick({
@@ -700,73 +703,49 @@ export function NotificationsSection() {
             <span className="text-[12px] text-muted-foreground">
               {pick({ zh: '开始', en: 'Start' })}
             </span>
-            <Select
+            <TimePickerInput
               value={scheduleDraft.start}
               disabled={!prefs.dnd.schedule.enabled}
-              onValueChange={(value) => {
+              invalid={Boolean(scheduleError)}
+              ariaLabel={pick({
+                zh: '免打扰开始时间',
+                en: 'DND start time',
+              })}
+              testId="dnd-schedule-start"
+              presets={START_TIME_PRESETS}
+              onChange={(value) => {
                 handleScheduleTimeChange('start', value);
               }}
-            >
-              <SelectTrigger
-                size="sm"
-                aria-label={pick({
-                  zh: '免打扰开始时间',
-                  en: 'DND start time',
-                })}
-                aria-invalid={Boolean(scheduleError) || undefined}
-                data-testid="dnd-schedule-start"
-                className="w-[92px] font-mono tabular-nums"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {timeChoices.map((time) => (
-                  <SelectItem
-                    key={`start-${time}`}
-                    value={time}
-                    className="font-mono tabular-nums"
-                  >
-                    {time}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              onFormatInvalidChange={(invalid) => {
+                setScheduleFormatInvalid((prev) =>
+                  prev.start === invalid ? prev : { ...prev, start: invalid },
+                );
+              }}
+            />
 
             <span className="text-[12px] text-muted-foreground">–</span>
 
             <span className="text-[12px] text-muted-foreground">
               {pick({ zh: '结束', en: 'End' })}
             </span>
-            <Select
+            <TimePickerInput
               value={scheduleDraft.end}
               disabled={!prefs.dnd.schedule.enabled}
-              onValueChange={(value) => {
+              invalid={Boolean(scheduleError)}
+              ariaLabel={pick({ zh: '免打扰结束时间', en: 'DND end time' })}
+              testId="dnd-schedule-end"
+              presets={END_TIME_PRESETS}
+              onChange={(value) => {
                 handleScheduleTimeChange('end', value);
               }}
-            >
-              <SelectTrigger
-                size="sm"
-                aria-label={pick({ zh: '免打扰结束时间', en: 'DND end time' })}
-                aria-invalid={Boolean(scheduleError) || undefined}
-                data-testid="dnd-schedule-end"
-                className="w-[92px] font-mono tabular-nums"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {timeChoices.map((time) => (
-                  <SelectItem
-                    key={`end-${time}`}
-                    value={time}
-                    className="font-mono tabular-nums"
-                  >
-                    {time}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+              onFormatInvalidChange={(invalid) => {
+                setScheduleFormatInvalid((prev) =>
+                  prev.end === invalid ? prev : { ...prev, end: invalid },
+                );
+              }}
+            />
 
-            {overnight && !scheduleError && (
+            {overnight && !displayedScheduleError && (
               <span
                 data-testid="dnd-overnight-hint"
                 className="text-[11px] font-medium text-muted-foreground tabular-nums"
@@ -779,13 +758,13 @@ export function NotificationsSection() {
             )}
           </div>
 
-          {scheduleError && (
+          {displayedScheduleError && (
             <p
               role="alert"
               data-testid="dnd-schedule-error"
               className="text-[11px] text-[var(--destructive)]"
             >
-              {scheduleError}
+              {displayedScheduleError}
             </p>
           )}
         </div>
