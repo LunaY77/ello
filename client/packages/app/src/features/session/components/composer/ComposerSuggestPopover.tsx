@@ -276,7 +276,7 @@ export function ComposerSuggestPopover({
       data-testid="composer-suggest-popover"
       data-placement={effectivePlacement}
       className={cn(
-        'absolute inset-x-0 z-40 w-full',
+        'absolute -inset-x-px z-40 w-[calc(100%+2px)]',
         effectivePlacement === 'top' ? 'bottom-full mb-1' : 'top-full mt-1',
       )}
     >

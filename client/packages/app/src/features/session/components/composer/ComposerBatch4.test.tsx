@@ -350,6 +350,8 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
     await user.click(trigger);
     expect(getUiState().nativeBrowserOccludedCount).toBe(1);
     const searchInput = await screen.findByTestId('model-picker-search');
+    expect(searchInput.getAttribute('placeholder')).not.toContain('{harness}');
+    expect(searchInput.getAttribute('aria-label')).not.toContain('{harness}');
     await user.type(searchInput, 'Model 9');
     expect(
       within(screen.getByTestId('model-picker-menu')).getByText(
@@ -363,5 +365,42 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
     const ctxTriggers = screen.getAllByTestId('context-popover-trigger');
     expect(ctxTriggers[0]).toHaveAttribute('data-context-tone', 'warning');
     expect(ctxTriggers[1]).toHaveAttribute('data-context-tone', 'critical');
+  });
+
+  it('Rework P1-1/P1-3/P1-4: preserves structured tokens on attachment-only draft update, removes $ from replyPh, and tracks pointer vs keyboard focus modality', async () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+
+    renderWithProviders(
+      <Composer
+        sessionId="s1"
+        initialSegments={[
+          { type: 'text', text: 'Inspect ' },
+          { type: 'image_ref', index: 1, attachment_id: 'keep-img-1' },
+        ]}
+        onSubmit={vi.fn()}
+      />,
+      { shell },
+    );
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    expect(box.getAttribute('aria-placeholder')).not.toContain('$');
+    expect(box.getAttribute('aria-placeholder')).toContain('指令与技能');
+
+    const card = screen.getByTestId('composer-card');
+    expect(card).toHaveAttribute('data-focus-modality', 'pointer');
+    fireEvent.keyDown(card, { key: 'Tab' });
+    expect(card).toHaveAttribute('data-focus-modality', 'keyboard');
+    fireEvent.pointerDown(card);
+    expect(card).toHaveAttribute('data-focus-modality', 'pointer');
+
+    // 仅更新 draft.attachments + text（未携带 segments）时绝不洗掉结构化 image_ref 原子块
+    getUiState().setDraft(draftKey('s1'), {
+      text: 'Inspect [Image #1]',
+      attachments: [],
+    });
+    await waitFor(() => {
+      expect(box.querySelector('[data-token-kind="image_ref"]')).not.toBeNull();
+    });
   });
 });

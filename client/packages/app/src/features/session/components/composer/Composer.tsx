@@ -325,6 +325,9 @@ export function Composer({
   const [error, setError] = useState<string | null>(initialError);
   const [hasMissingImageError, setHasMissingImageError] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [focusModality, setFocusModality] = useState<'pointer' | 'keyboard'>(
+    'pointer',
+  );
   const [compacting, setCompacting] = useState(false);
   const [followUpMode, setFollowUpMode] =
     useState<FollowUpDeliveryMode>(defaultFollowUpMode);
@@ -471,6 +474,17 @@ export function Composer({
       return;
     }
     if (draft.text !== lastEditorPlainTextRef.current) {
+      // 外部仅更新 attachments / 未携带 segments 时，严禁用 setPlainText 洗掉已有结构化原子节点
+      const hasStructuredTokens = Boolean(
+        lastEditorSegmentsRef.current?.some((seg) => seg.type !== 'text'),
+      );
+      if (
+        hasStructuredTokens &&
+        draft.segments === undefined &&
+        draft.text !== ''
+      ) {
+        return;
+      }
       lastEditorPlainTextRef.current = draft.text;
       lastEditorSegmentsRef.current = draft.segments;
       prevImageRefIdsRef.current = extractImageRefIds(draft.segments ?? []);
@@ -1432,6 +1446,15 @@ export function Composer({
         <div
           ref={composerCardRef}
           data-testid="composer-card"
+          data-focus-modality={focusModality}
+          onPointerDownCapture={() => {
+            setFocusModality('pointer');
+          }}
+          onKeyDownCapture={(event) => {
+            if (event.key === 'Tab') {
+              setFocusModality('keyboard');
+            }
+          }}
           className={cn(
             'ello-composer-card relative rounded-xl border border-border bg-card shadow-none transition-[border-color] duration-[120ms] hover:border-[var(--input)]',
             dragging && 'border-dashed border-ring',

@@ -4,11 +4,22 @@ import { fn } from 'storybook/test';
 
 import { Composer } from './Composer';
 
+import type { ComposerSegment } from '@/lib/composer';
 import { getPrefsState } from '@/store/prefs';
 import { draftKey, getUiState } from '@/store/ui';
 
-const TINY_PNG_DATA_URL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+/** 低对比中性构图 SVG Data URI（base64 编码，Light/Dark 均无纯白刺眼块且零硬编码字面量）。 */
+const NEUTRAL_DIAGRAM_DATA_URL =
+  'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1NiIgaGVpZ2h0PSI1NiIgdmlld0JveD0iMCAwIDU2IDU2Ij48cmVjdCB3aWR0aD0iNTYiIGhlaWdodD0iNTYiIGZpbGw9InJnYmEoMTI4LDEyOCwxMjgsMC4xNCkiLz48cmVjdCB4PSI4IiB5PSIxMCIgd2lkdGg9IjQwIiBoZWlnaHQ9IjE0IiByeD0iMyIgZmlsbD0icmdiYSgxMjgsMTI4LDEyOCwwLjI4KSIvPjxyZWN0IHg9IjgiIHk9IjMwIiB3aWR0aD0iMTgiIGhlaWdodD0iMTYiIHJ4PSIzIiBmaWxsPSJyZ2JhKDEyOCwxMjgsMTI4LDAuMjIpIi8+PHJlY3QgeD0iMzAiIHk9IjMwIiB3aWR0aD0iMTgiIGhlaWdodD0iMTYiIHJ4PSIzIiBmaWxsPSJyZ2JhKDEyOCwxMjgsMTI4LDAuMjIpIi8+PC9zdmc+';
+
+const MIXED_IMAGE_SEGMENTS: readonly ComposerSegment[] = [
+  { type: 'text', text: '对比 ' },
+  { type: 'image_ref', index: 1, attachment_id: 'story-img-1' },
+  { type: 'text', text: ' 与 ' },
+  { type: 'image_ref', index: 2, attachment_id: 'story-img-2' },
+  { type: 'text', text: ' 以及失效引用 ' },
+  { type: 'image_ref', index: 0, attachment_id: 'story-img-missing' },
+];
 
 const meta = {
   title: 'Session/Composer',
@@ -195,14 +206,7 @@ export const Narrow320pxWorstCase: Story = {
 export const MixedImagesAndMissingRef: Story = {
   args: {
     sessionId: 's-mixed-images',
-    initialSegments: [
-      { type: 'text', text: '对比 ' },
-      { type: 'image_ref', index: 1, attachment_id: 'story-img-1' },
-      { type: 'text', text: ' 与 ' },
-      { type: 'image_ref', index: 2, attachment_id: 'story-img-2' },
-      { type: 'text', text: ' 以及失效引用 ' },
-      { type: 'image_ref', index: 0, attachment_id: 'story-img-missing' },
-    ],
+    initialSegments: MIXED_IMAGE_SEGMENTS,
     initialError: '存在失效图片引用，请点击重新绑定或移除后再发送',
   },
   decorators: [
@@ -210,14 +214,15 @@ export const MixedImagesAndMissingRef: Story = {
       useEffect(() => {
         const key = draftKey('s-mixed-images');
         getUiState().setDraft(key, {
-          text: '对比 [Image #1] 与 [Image #2]',
+          text: '对比 [Image #1] 与 [Image #2] 以及失效引用 [Image]',
+          segments: MIXED_IMAGE_SEGMENTS,
           attachments: [
             {
               id: 'story-img-1',
               kind: 'image',
               name: 'architecture-v1.png',
               mediaType: 'image/png',
-              url: TINY_PNG_DATA_URL,
+              url: NEUTRAL_DIAGRAM_DATA_URL,
               bytes: 24_000,
             },
             {
@@ -233,7 +238,7 @@ export const MixedImagesAndMissingRef: Story = {
               kind: 'image',
               name: 'architecture-v2.png',
               mediaType: 'image/png',
-              url: TINY_PNG_DATA_URL,
+              url: NEUTRAL_DIAGRAM_DATA_URL,
               bytes: 31_500,
             },
           ],
