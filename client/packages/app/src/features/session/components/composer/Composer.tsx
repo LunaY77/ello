@@ -462,15 +462,15 @@ export function Composer({
 
   // 响应同会话内来自外部（如 Rewind 预填 `prefill_segments` + `prefill_attachments`）的草稿写入。
   useEffect(() => {
-    if (
-      draft.segments &&
-      draft.segments.length > 0 &&
-      draft.segments !== lastEditorSegmentsRef.current
-    ) {
-      lastEditorSegmentsRef.current = draft.segments;
-      lastEditorPlainTextRef.current = draft.text;
-      prevImageRefIdsRef.current = extractImageRefIds(draft.segments);
-      editorRef.current?.setSegments(draft.segments);
+    if (draft.segments && draft.segments.length > 0) {
+      if (draft.segments !== lastEditorSegmentsRef.current) {
+        lastEditorSegmentsRef.current = draft.segments;
+        lastEditorPlainTextRef.current = draft.text;
+        prevImageRefIdsRef.current = extractImageRefIds(draft.segments);
+        editorRef.current?.setSegments(draft.segments);
+      } else {
+        lastEditorPlainTextRef.current = draft.text;
+      }
       return;
     }
     if (draft.text !== lastEditorPlainTextRef.current) {
