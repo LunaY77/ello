@@ -58,6 +58,51 @@ export type PeerKind = components['schemas']['PeerKind'];
 export type PrStatus = components['schemas']['PrStatus'];
 export type PrCheckStatus = components['schemas']['PrCheckStatus'];
 export type PrUnavailableReason = components['schemas']['PrUnavailableReason'];
+
+// ---- Work Items（C26 / C27 全局工作项控制面） ----
+
+export type WorkItemStatus = components['schemas']['WorkItemStatus'];
+export type WorkItemPriority = components['schemas']['WorkItemPriority'];
+export type WorkItemLinkKind = components['schemas']['WorkItemLinkKind'];
+export type WorkItemCommentAuthorKind =
+  components['schemas']['WorkItemCommentAuthorKind'];
+export type WorkItemProgressSummary =
+  components['schemas']['WorkItemProgressSummary'];
+export type WorkItemView = components['schemas']['WorkItemView'];
+export type WorkItemDetailView = components['schemas']['WorkItemDetailView'];
+export type WorkItemListResponse =
+  components['schemas']['WorkItemListResponse'];
+export type WorkItemCommentView = components['schemas']['WorkItemCommentView'];
+export type WorkItemCommentListResponse =
+  components['schemas']['WorkItemCommentListResponse'];
+export type WorkItemLinkView = components['schemas']['WorkItemLinkView'];
+export type WorkItemDependencyView =
+  components['schemas']['WorkItemDependencyView'];
+export type CreateWorkItemInput = components['schemas']['CreateWorkItemInput'];
+export type UpdateWorkItemInput = components['schemas']['UpdateWorkItemInput'];
+export type CreateWorkItemCommentInput =
+  components['schemas']['CreateWorkItemCommentInput'];
+export type CreateWorkItemLinkInput =
+  components['schemas']['CreateWorkItemLinkInput'];
+export type CreateWorkItemDependencyInput =
+  components['schemas']['CreateWorkItemDependencyInput'];
+
+export interface WorkItemQuery {
+  status?: WorkItemStatus | null;
+  owner_bot_id?: string | null;
+  origin_bot_id?: string | null;
+  project_id?: string | null;
+  parent_item_id?: string | null;
+  root_only?: boolean;
+  q?: string | null;
+  cursor?: string | null;
+  limit?: number;
+}
+
+export interface WorkItemCommentQuery {
+  cursor?: string | null;
+  limit?: number;
+}
 export type CodeCommentSide = components['schemas']['CodeCommentSide'];
 export type CodeCommentStatus = components['schemas']['CodeCommentStatus'];
 export type UsageWindow = components['schemas']['UsageWindow'];
