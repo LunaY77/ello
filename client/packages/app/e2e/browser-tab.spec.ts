@@ -457,9 +457,9 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
   );
   await page.keyboard.press('Escape');
 
-  // 3. Opening Settings modal dialog hides WebContentsView (visible: false), closing restores visible: true
+  // 3a. Opening a modal dialog (Shortcuts) hides WebContentsView via DOM overlay observer, closing restores visible: true
   await page.getByTestId('rail-account').click();
-  await page.getByRole('button', { name: /^设置…/ }).click();
+  await page.getByRole('button', { name: /^快捷键/ }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect
     .poll(async () =>
@@ -473,6 +473,34 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
     .toBe(false);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toBeHidden();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __elloBoundsCalls?: { bounds: { visible: boolean } }[];
+        };
+        return w.__elloBoundsCalls?.at(-1)?.bounds.visible;
+      }),
+    )
+    .toBe(true);
+
+  // 3b. Opening full-page Settings hides WebContentsView (visible: false), pressing Esc returns to session and restores visible: true
+  await page.getByTestId('rail-account').click();
+  await page.getByRole('button', { name: /^设置…/ }).click();
+  await expect(page.getByTestId('settings-page')).toBeVisible();
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __elloBoundsCalls?: { bounds: { visible: boolean } }[];
+        };
+        return w.__elloBoundsCalls?.at(-1)?.bounds.visible;
+      }),
+    )
+    .toBe(false);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('settings-page')).toBeHidden();
+  await expect(page.getByTestId('browser-tab')).toBeVisible();
   await expect
     .poll(async () =>
       page.evaluate(() => {
