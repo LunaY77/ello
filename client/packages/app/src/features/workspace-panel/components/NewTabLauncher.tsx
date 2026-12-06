@@ -147,8 +147,7 @@ export function NewTabLauncher({
 
   const { data: bootstrap } = useBootstrap();
   const bootstrapWorktrees = useBootstrapWorktrees();
-  const effectiveWorktreeId =
-    worktreeIdProp ?? bootstrapWorktrees[0]?.id ?? null;
+  const effectiveWorktreeId = worktreeIdProp ?? null;
 
   const botDetailQuery = useBotDetail(botId);
   const { bots } = useBots({ include_paused: true });
@@ -184,10 +183,11 @@ export function NewTabLauncher({
     rpTabs.find((tab) => tab.kind === 'code' && tab.file)?.file ??
     filePaths[0] ??
     'README.md';
+  const boundWorktree = effectiveWorktreeId
+    ? bootstrapWorktrees.find((wt) => wt.id === effectiveWorktreeId)
+    : undefined;
   const defaultProjectPath =
-    bootstrap?.projects[0]?.root_path ??
-    bootstrapWorktrees[0]?.path ??
-    '~/code/ello';
+    boundWorktree?.path ?? bootstrap?.projects[0]?.root_path ?? '~/code/ello';
   const diffsCount = diffQuery.data?.total_files ?? 0;
 
   const bot =

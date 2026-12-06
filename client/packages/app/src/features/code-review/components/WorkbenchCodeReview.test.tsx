@@ -8,6 +8,7 @@ import { WorkspaceDiffPanel } from './WorkspaceDiffPanel';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
+import { SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import {
   createTestShell,
   renderWithProviders,
@@ -90,6 +91,7 @@ describe('CodeBrowserPanel lazy directory tree & rg Contents search', () => {
       <CodeBrowserPanel
         file="python/ello/agents/__init__.py"
         sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
       />,
     );
 

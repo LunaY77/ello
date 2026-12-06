@@ -22,25 +22,20 @@ import type { TreeNode } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 export type CodeDrawerMode = 'files' | 'contents';
+export type FileGitBadge = 'M' | 'A' | 'D';
 
 export interface CodeTreeDrawerProps {
   worktreeId: string | null;
   tree: readonly TreeNode[];
   modifiedFiles?: ReadonlySet<string>;
+  fileStatuses?: ReadonlyMap<string, FileGitBadge>;
   activeFile: string;
   mode?: CodeDrawerMode;
+  overlay?: boolean;
   onModeChange?: (mode: CodeDrawerMode) => void;
   onSelectFile: (filePath: string) => void;
   onSelectMatch?: (filePath: string, line: number) => void;
 }
-
-const DEPTH_PADDING: readonly string[] = [
-  'pl-2',
-  'pl-5',
-  'pl-8',
-  'pl-11',
-  'pl-14',
-];
 
 interface FlatTreeRow {
   node: TreeNode;
@@ -68,13 +63,27 @@ function flattenTree(
   return rows;
 }
 
-/** 右侧可折叠工作区抽屉：支持按目录懒加载目录树（Files）与后端 `GET /v1/worktrees/{wid}/search` 全文搜索（Contents）。 */
+const BADGE_CLASS: Record<FileGitBadge, string> = {
+  M: 'text-muted-foreground',
+  A: 'text-success',
+  D: 'text-destructive',
+};
+
+/**
+ * C22 · 高密度 24px 可折叠目录树与全文搜索抽屉（严格只读 MVP）：
+ * - 默认 220px 侧栏；窄右栏（< 460px）自动切换为顶部覆盖层避免挤扁代码区
+ * - 支持任意深层缩进（上限 10 级视觉夹紧）+ 完整路径 Tooltip
+ * - 行尾仅克制单字母状态微标（M / A / D），绝不染整行底色
+ * - 复用既有后端 `GET /v1/worktrees/{wid}/search` 全文检索
+ */
 export function CodeTreeDrawer({
   worktreeId,
   tree,
   modifiedFiles,
+  fileStatuses,
   activeFile,
   mode = 'files',
+  overlay = false,
   onModeChange,
   onSelectFile,
   onSelectMatch,
@@ -162,14 +171,21 @@ export function CodeTreeDrawer({
   return (
     <nav
       aria-label={t('code.workspace')}
-      className="flex w-60 shrink-0 flex-col border-l border-border bg-sidebar/60 text-xs"
+      data-testid="code-tree-drawer"
+      data-drawer-layout={overlay ? 'overlay' : 'side'}
+      className={cn(
+        'flex shrink-0 flex-col text-[12px]',
+        overlay
+          ? 'absolute inset-x-0 top-0 z-30 max-h-[65%] border-b border-border bg-card shadow-md'
+          : 'w-[220px] border-l border-border bg-sidebar/60',
+      )}
     >
-      {/* Files / Contents mode switch */}
+      {/* Compact segmented mode switch: Files | Search */}
       <div className="flex shrink-0 items-center gap-1 border-b border-border p-1.5">
         <div
           role="tablist"
           aria-label={t('code.workspace')}
-          className="grid w-full grid-cols-2 rounded-md bg-muted/70 p-0.5"
+          className="grid w-full grid-cols-2 rounded-[6px] bg-muted/70 p-0.5"
         >
           <button
             type="button"
@@ -179,7 +195,7 @@ export function CodeTreeDrawer({
               setMode('files');
             }}
             className={cn(
-              'rounded-sm py-1 text-2xs font-medium transition-colors',
+              'rounded-[5px] py-1 text-2xs font-medium transition-colors',
               activeMode === 'files'
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -195,7 +211,7 @@ export function CodeTreeDrawer({
               setMode('contents');
             }}
             className={cn(
-              'rounded-sm py-1 text-2xs font-medium transition-colors',
+              'rounded-[5px] py-1 text-2xs font-medium transition-colors',
               activeMode === 'contents'
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -207,11 +223,12 @@ export function CodeTreeDrawer({
       </div>
 
       {activeMode === 'files' ? (
-        <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto p-1.5">
           {rows.map(({ node, depth }) => {
-            const padClass =
-              DEPTH_PADDING[Math.min(depth, DEPTH_PADDING.length - 1)] ??
-              'pl-14';
+            const indentStyle = {
+              paddingLeft: `${8 + Math.min(depth, 10) * 12}px`,
+            };
+
             if (node.kind === 'dir') {
               const isCollapsed = Boolean(collapsedDirs[node.path]);
               const isLoading = loadingDir === node.path;
@@ -219,14 +236,13 @@ export function CodeTreeDrawer({
                 <button
                   key={`dir:${node.path}`}
                   type="button"
+                  title={node.path}
                   aria-expanded={!isCollapsed}
+                  style={indentStyle}
                   onClick={() => {
                     void toggleDir(node);
                   }}
-                  className={cn(
-                    'flex w-full items-center gap-1.5 rounded-sm py-1 pr-2 text-left text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
-                    padClass,
-                  )}
+                  className="flex h-6 w-full shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[12px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   {isLoading ? (
                     <Loader2
@@ -249,38 +265,54 @@ export function CodeTreeDrawer({
                       className="size-3.5 shrink-0 opacity-75"
                     />
                   )}
-                  <span className="truncate font-medium">{node.name}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium">
+                    {node.name}
+                  </span>
                 </button>
               );
             }
+
             const filePath = node.path;
             const active = filePath === activeFile;
-            const modified = modifiedFiles?.has(filePath) ?? false;
+            const statusBadge: FileGitBadge | null =
+              fileStatuses?.get(filePath) ??
+              (modifiedFiles?.has(filePath) ? 'M' : null);
+
             return (
               <button
                 key={`file:${filePath}`}
                 type="button"
+                title={filePath}
                 aria-current={active ? 'true' : undefined}
+                style={indentStyle}
                 onClick={() => {
                   onSelectFile(filePath);
                 }}
                 className={cn(
-                  'flex w-full items-center gap-1.5 rounded-sm py-1 pr-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  padClass,
+                  'flex h-6 w-full shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[12px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   active
                     ? 'bg-accent font-medium text-accent-foreground'
                     : 'text-foreground/85 hover:bg-accent/60',
                 )}
               >
-                <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate font-mono">
+                <FileCode2
+                  aria-hidden
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span className="min-w-0 flex-1 truncate font-mono text-[11px]">
                   {node.name || baseName(filePath)}
                 </span>
-                {modified ? (
+                {statusBadge ? (
                   <span
-                    className="size-1.5 shrink-0 rounded-full bg-success"
+                    data-git-status={statusBadge}
                     aria-label={t('cmt.agentEdits')}
-                  />
+                    className={cn(
+                      'shrink-0 font-mono text-[10px] font-medium tabular-nums',
+                      BADGE_CLASS[statusBadge],
+                    )}
+                  >
+                    {statusBadge}
+                  </span>
                 ) : null}
               </button>
             );
@@ -305,7 +337,7 @@ export function CodeTreeDrawer({
                   }}
                   aria-label={t('code.searchPh')}
                   placeholder={t('code.searchPh')}
-                  className="h-7 pl-7 text-xs"
+                  className="h-7 border-border pl-7 text-[12px] hover:border-[var(--input)]"
                 />
               </div>
               <Button
@@ -345,7 +377,7 @@ export function CodeTreeDrawer({
             ) : null}
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto p-2">
+          <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
             {!query.trim() ? (
               <p className="px-1 py-4 text-center text-2xs text-muted-foreground">
                 {t('code.searchEmpty')}
@@ -362,7 +394,10 @@ export function CodeTreeDrawer({
               <div className="space-y-2.5">
                 {searchGroups.map((group) => (
                   <div key={group.file} className="space-y-0.5">
-                    <div className="flex items-center gap-1.5 px-1 text-2xs font-medium text-muted-foreground">
+                    <div
+                      title={group.file}
+                      className="flex items-center gap-1.5 px-1 text-2xs font-medium text-muted-foreground"
+                    >
                       <FileCode2 aria-hidden className="size-3 shrink-0" />
                       <span className="min-w-0 flex-1 truncate font-mono text-foreground">
                         {baseName(group.file)}
@@ -389,7 +424,7 @@ export function CodeTreeDrawer({
                               onSelectFile(match.file);
                             }
                           }}
-                          className="flex w-full items-baseline gap-1.5 rounded-sm px-1.5 py-1 text-left font-mono text-2xs text-foreground/85 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                          className="flex h-6 w-full items-center gap-1.5 rounded-[5px] px-1.5 text-left font-mono text-2xs text-foreground/85 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                         >
                           <span className="w-6 shrink-0 text-right text-muted-foreground tabular-nums">
                             {match.line}

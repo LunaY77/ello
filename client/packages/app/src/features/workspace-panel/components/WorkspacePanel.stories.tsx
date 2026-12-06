@@ -142,3 +142,64 @@ export const WithoutPinnedBot: Story = {
     activeTab: 'launcher',
   },
 };
+
+export const DarkMode: Story = {
+  globals: { theme: 'dark' },
+  args: {
+    botId: 'dev-lead',
+    sessionId: 'home-dev-lead',
+    activeTab: 'info',
+  },
+};
+
+const TWELVE_OVERFLOW_TABS: PanelTab[] = [
+  {
+    id: 'file:python/ello/agents/__init__.py',
+    kind: 'code',
+    file: 'python/ello/agents/__init__.py',
+  },
+  {
+    id: 'file:python/ello/agents/permissions.py',
+    kind: 'code',
+    file: 'python/ello/agents/permissions.py',
+  },
+  {
+    id: 'file:python/ello/connectors/onebot.py',
+    kind: 'code',
+    file: 'python/ello/connectors/onebot.py',
+  },
+  { id: 'diff', kind: 'diff' },
+  { id: 'terminal', kind: 'terminal' },
+  { id: 'pr:128', kind: 'pr', pr: '128' },
+  { id: 'soul:dev-lead', kind: 'soul', botId: 'dev-lead' },
+  { id: 'browser', kind: 'browser' },
+  { id: 'fork:audit', kind: 'fork', title: 'Security Audit Fork' },
+  { id: 'items:sprint', kind: 'items', title: 'Sprint Items' },
+  { id: 'artifacts:deck', kind: 'artifacts', title: 'Design Deck' },
+  {
+    id: 'file:client/packages/app/src/features/workspace-panel/components/WorkspaceTabBar.tsx',
+    kind: 'code',
+    file: 'client/packages/app/src/features/workspace-panel/components/WorkspaceTabBar.tsx',
+  },
+];
+
+export const WorstCase12TabsNarrow320px: Story = {
+  args: {
+    botId: 'dev-lead',
+    sessionId: 'home-dev-lead',
+    widthClass: 'w-[320px]',
+    tabs: TWELVE_OVERFLOW_TABS,
+    activeTab: 'pr:128',
+  },
+};
+
+export const WorstCase12TabsNarrow320pxDark: Story = {
+  globals: { theme: 'dark' },
+  args: {
+    botId: 'dev-lead',
+    sessionId: 'home-dev-lead',
+    widthClass: 'w-[320px]',
+    tabs: TWELVE_OVERFLOW_TABS,
+    activeTab: 'pr:128',
+  },
+};

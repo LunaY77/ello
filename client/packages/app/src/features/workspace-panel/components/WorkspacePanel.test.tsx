@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { WorkspacePanel } from './WorkspacePanel';
 
+import { useAnnounceStore } from '@/components/announcer/announce-store';
 import { useWorkbenchWorktreesStore } from '@/features/sessions';
 import { getPrefsState } from '@/store/prefs';
 import { DEFAULT_RP_TABS, getUiState, useUiStore } from '@/store/ui';
@@ -109,10 +110,15 @@ describe('WorkspacePanel', () => {
   it('opens NewTabLauncher via +, filters sections, opens URL in browser, and opens PR / SOUL.md tabs', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
+    const boundSession = backend.addSession({
+      id: 's-bound-launcher',
+      title: 'Bound session',
+      worktree_id: SEED_WORKTREE_IDS.elloMain,
+    });
     renderWithProviders(
       <WorkspacePanel
         botId={SEED_BOT_IDS.devLead}
-        sessionId={`home-${SEED_BOT_IDS.devLead}`}
+        sessionId={boundSession.id}
       />,
       { shell: createTestShell(backend) },
     );
@@ -317,5 +323,101 @@ describe('WorkspacePanel', () => {
       const updated = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
       expect(updated?.handle).toBe('code-lead');
     });
+  });
+
+  it('closes dynamic tab on middle-click (auxclick button=1) and supports Space/Arrows/Enter/Esc keyboard reorder with announce()', () => {
+    const backend = new FakeBackend();
+    useUiStore.setState({
+      rpTabs: [
+        { id: 'diff', kind: 'diff' },
+        { id: 'terminal', kind: 'terminal' },
+        { id: 'browser', kind: 'browser' },
+      ],
+      activeTab: 'diff',
+    });
+
+    renderWithProviders(
+      <WorkspacePanel
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={`home-${SEED_BOT_IDS.devLead}`}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const diffBtn = screen.getByRole('button', { name: '变更' });
+    diffBtn.focus();
+
+    // Space grabs tab and announces
+    fireEvent.keyDown(diffBtn, { key: ' ' });
+    expect(diffBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(useAnnounceStore.getState().message).toContain('已抓取标签页');
+
+    // ArrowRight moves diff from index 0 -> 1
+    fireEvent.keyDown(diffBtn, { key: 'ArrowRight' });
+    expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
+      'terminal',
+      'diff',
+      'browser',
+    ]);
+    expect(useAnnounceStore.getState().message).toContain('第 2 / 3 位');
+
+    // Enter confirms drop
+    fireEvent.keyDown(diffBtn, { key: 'Enter' });
+    expect(diffBtn).not.toHaveAttribute('aria-pressed', 'true');
+    expect(useAnnounceStore.getState().message).toContain('已放下标签页');
+
+    // Grab again, move right, then Escape cancels and restores order
+    fireEvent.keyDown(diffBtn, { key: ' ' });
+    fireEvent.keyDown(diffBtn, { key: 'ArrowRight' });
+    expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
+      'terminal',
+      'browser',
+      'diff',
+    ]);
+    fireEvent.keyDown(diffBtn, { key: 'Escape' });
+    expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
+      'terminal',
+      'diff',
+      'browser',
+    ]);
+    expect(useAnnounceStore.getState().message).toContain('已取消移动标签页');
+
+    // Middle-click closes dynamic tab
+    const terminalWrap = screen
+      .getByRole('button', { name: '终端' })
+      .closest('[data-tab-id="terminal"]');
+    if (!terminalWrap) throw new Error('missing terminal tab wrapper');
+    fireEvent(
+      terminalWrap,
+      new MouseEvent('auxclick', { bubbles: true, button: 1 }),
+    );
+    expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
+      'diff',
+      'browser',
+    ]);
+  });
+
+  it('does not leak bootstrapWorktrees[0] into NewTabLauncher when session has no bound worktree', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const unboundSession = backend.addSession({
+      id: 's-unbound-panel',
+      title: 'Unbound session',
+      worktree_id: null,
+    });
+
+    renderWithProviders(
+      <WorkspacePanel
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={unboundSession.id}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    await screen.findByDisplayValue('@dev-lead');
+    await user.click(screen.getByRole('button', { name: '新标签页' }));
+
+    // PR #128 belongs to elloMain worktree and must NOT leak when worktree_id is null
+    expect(screen.queryByRole('button', { name: /#128/ })).toBeNull();
   });
 });
