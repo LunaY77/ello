@@ -21,7 +21,7 @@ export function PageHeader({ children }: { children: ReactNode }) {
 
   return (
     <header className="app-drag-region flex h-9 shrink-0 items-center gap-2 border-b border-border bg-background px-3">
-      <div className="app-drag-region flex min-w-0 flex-1 items-center gap-2 text-[13px]">
+      <div className="app-drag-region flex h-full min-w-0 flex-1 items-center gap-2 text-[13px]">
         {children}
       </div>
     </header>

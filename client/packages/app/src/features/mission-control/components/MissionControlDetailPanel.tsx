@@ -103,12 +103,14 @@ export function MissionControlDetailPanel({
   const [resolvingInboxId, setResolvingInboxId] = useState<string | null>(null);
 
   const blockerSectionRef = useRef<HTMLDivElement | null>(null);
+  const subitemsSectionRef = useRef<HTMLDivElement | null>(null);
   const replyIdempotencyRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (focusBlockerToken > 0) {
-      blockerSectionRef.current?.focus();
-      blockerSectionRef.current?.scrollIntoView({ block: 'nearest' });
+      const target = blockerSectionRef.current ?? subitemsSectionRef.current;
+      target?.focus();
+      target?.scrollIntoView({ block: 'nearest' });
     }
   }, [focusBlockerToken]);
 
@@ -267,13 +269,7 @@ export function MissionControlDetailPanel({
                 data-testid="mc-detail-status-select"
                 className="h-7 min-w-[116px]"
               >
-                <span className="inline-flex items-center gap-1.5">
-                  <WorkItemStatusGlyph
-                    status={detail.status}
-                    pendingInboxCount={0}
-                  />
-                  <SelectValue />
-                </span>
+                <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 {ALL_STATUSES.map((st) => (
@@ -523,7 +519,12 @@ export function MissionControlDetailPanel({
 
             {/* 子项列表 */}
             {detail.children.length > 0 && (
-              <div className="flex flex-col gap-1.5">
+              <div
+                ref={subitemsSectionRef}
+                tabIndex={-1}
+                data-testid="mc-detail-subitems-section"
+                className="flex flex-col gap-1.5 outline-none"
+              >
                 <span className="text-[11px] font-medium text-muted-foreground">
                   {t('mc.detailSubitems')} ({detail.children.length})
                 </span>
