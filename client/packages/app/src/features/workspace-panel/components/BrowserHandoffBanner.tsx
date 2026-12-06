@@ -136,7 +136,10 @@ export function BrowserHandoffBanner({
               </span>
             ) : null}
             {isRequestedHandoff && handoff.origin ? (
-              <span className="max-w-full truncate font-mono text-2xs text-muted-foreground">
+              <span
+                title={handoff.origin}
+                className="max-w-full truncate font-mono text-2xs text-muted-foreground"
+              >
                 {handoff.origin}
               </span>
             ) : null}

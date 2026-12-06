@@ -102,9 +102,16 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
   await expect(
     page.getByRole('button', { name: 'Add screenshot to conversation' }),
   ).toBeVisible();
+  const moreBtn = page.getByRole('button', { name: 'More actions' });
+  await expect(moreBtn).toBeVisible();
+  await moreBtn.click();
   await expect(
-    page.getByRole('button', { name: 'Open in external browser' }),
+    page.getByRole('menuitem', { name: 'Open in external browser' }),
   ).toBeVisible();
+  await expect(
+    page.getByRole('menuitem', { name: 'Open detached DevTools' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
 
   expect(consoleErrors).toEqual([]);
   expect(pageErrors).toEqual([]);
@@ -129,6 +136,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
     const commentDeletedListeners: ((payload: unknown) => void)[] = [];
     const boundsCalls: unknown[] = [];
     const focusCalls: unknown[] = [];
+    let savedRemoteToken: string | null = null;
     const snap = (overrides: Record<string, unknown> = {}) => ({
       browser_tab_id: 'btab_home-dev-lead',
       profile_id: 'default',
@@ -177,9 +185,15 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
           tabs: [],
         }),
       readLocalToken: () => Promise.resolve('dev-token'),
-      loadRemoteToken: () => Promise.resolve(null),
-      saveRemoteToken: () => Promise.resolve({ ok: true }),
-      clearRemoteToken: () => Promise.resolve({ ok: true }),
+      loadRemoteToken: () => Promise.resolve(savedRemoteToken),
+      saveRemoteToken: (token: string) => {
+        savedRemoteToken = token;
+        return Promise.resolve({ ok: true });
+      },
+      clearRemoteToken: () => {
+        savedRemoteToken = null;
+        return Promise.resolve({ ok: true });
+      },
       proxyHasToken: () => Promise.resolve(false),
       proxyHttp: () =>
         Promise.resolve({ status: 200, headers: [], bodyBase64: '' }),

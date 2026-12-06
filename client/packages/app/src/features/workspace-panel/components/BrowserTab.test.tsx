@@ -1029,4 +1029,154 @@ describe('BrowserTab', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('keeps native WebContentsView hidden when ResizeObserver fires during an active loadError state', async () => {
+    const { bridge, makeSnap, emitTabUpdated } = installMockElectronBridge();
+    let observedCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observedCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    try {
+      renderWithProviders(
+        <ControlledBrowserTab
+          sessionId="s1"
+          browserTabId="btab_err_resize"
+          initialUrl="http://localhost:4173"
+        />,
+      );
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_err_resize',
+          expect.objectContaining({ visible: true }),
+        );
+      });
+
+      act(() => {
+        emitTabUpdated(
+          makeSnap({
+            browser_tab_id: 'btab_err_resize',
+            url: 'http://localhost:4173',
+            load_error: {
+              code: 'ERR_CONNECTION_REFUSED',
+              message: 'Connection refused',
+              url: 'http://localhost:4173',
+            },
+          }),
+        );
+      });
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_err_resize',
+          expect.objectContaining({ visible: false }),
+        );
+      });
+
+      vi.mocked(bridge.setBrowserTabBounds).mockClear();
+
+      act(() => {
+        const entry = {
+          contentRect: { width: 480, height: 640 },
+        } as unknown as ResizeObserverEntry;
+        observedCallback?.([entry], {} as ResizeObserver);
+      });
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_err_resize',
+          expect.objectContaining({ visible: false }),
+        );
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('guards handoff actions with synchronous lock, catches cancel errors, and preserves handoff banner on 409 when still active', async () => {
+    const user = userEvent.setup();
+    let resolveTakeover:
+      | ((val: Awaited<ReturnType<BrowserHandoffApi['takeover']>>) => void)
+      | null = null;
+    const handoffApi: BrowserHandoffApi = {
+      getTab: vi.fn(),
+      takeover: vi.fn<BrowserHandoffApi['takeover']>(
+        () =>
+          new Promise((resolve) => {
+            resolveTakeover = resolve;
+          }),
+      ),
+      resume: vi
+        .fn<BrowserHandoffApi['resume']>()
+        .mockRejectedValueOnce(new Error('network blip'))
+        .mockResolvedValueOnce({
+          conflicted: true,
+          tab: {
+            browser_tab_id: 'btab_guard01',
+            control_owner: 'human',
+            control_epoch: 9,
+            handoff_active: true,
+            handoff_inbox_item_id: 'inb_still_pending',
+          },
+        }),
+    };
+
+    const first = renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_guard01"
+        initialUrl="http://localhost:5173"
+        initialControlOwner="agent"
+        initialControlEpoch={1}
+        agentActive
+        handoffApi={handoffApi}
+      />,
+    );
+
+    const takeoverBtn = screen.getByTestId('browser-takeover-btn');
+    // Double-click in rapid succession should only invoke takeover once
+    await user.click(takeoverBtn);
+    await user.click(takeoverBtn);
+    expect(handoffApi.takeover).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      resolveTakeover?.({
+        conflicted: false,
+        tab: {
+          browser_tab_id: 'btab_guard01',
+          control_owner: 'human',
+          control_epoch: 2,
+          handoff_active: true,
+          handoff_inbox_item_id: null,
+        },
+      });
+    });
+
+    await screen.findByTestId('browser-handoff-banner');
+
+    // First cancel rejects -> handled gracefully without unhandled rejection, banner stays visible
+    await user.click(screen.getByTestId('browser-handoff-cancel-btn'));
+    await waitFor(() => {
+      expect(handoffApi.resume).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId('browser-handoff-banner')).toBeInTheDocument();
+
+    // Second resume returns 409 with handoff_active still true -> banner preserved and synced to epoch 9
+    await user.click(screen.getByTestId('browser-handoff-resume-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('browser-handoff-banner')).toHaveAttribute(
+        'data-control-epoch',
+        '9',
+      );
+    });
+
+    first.unmount();
+  });
 });

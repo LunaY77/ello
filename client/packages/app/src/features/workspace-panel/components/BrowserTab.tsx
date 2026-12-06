@@ -279,6 +279,7 @@ export function BrowserTab({
   const tabCreatedRef = useRef(false);
   const occludedRef = useRef(nativeBrowserOccludedCount > 0);
   const paneActiveRef = useRef(paneActive);
+  const handoffBusyRef = useRef(false);
   const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -390,6 +391,12 @@ export function BrowserTab({
     Boolean(effectiveUrl.trim()) &&
     !loadError;
 
+  const nativeViewVisibleRef = useRef(nativeViewVisible);
+
+  useEffect(() => {
+    nativeViewVisibleRef.current = nativeViewVisible;
+  }, [nativeViewVisible]);
+
   const pushCurrentBounds = useCallback(
     (visible: boolean) => {
       const hostEl = hostRef.current;
@@ -417,7 +424,7 @@ export function BrowserTab({
     const initialUrl = latestUrlRef.current.trim();
     const initialVisible =
       Boolean(initialUrl) &&
-      paneActiveRef.current &&
+      nativeViewVisibleRef.current &&
       !hasActiveDomOverlay() &&
       !occludedRef.current;
 
@@ -456,10 +463,9 @@ export function BrowserTab({
           return;
         }
         pushCurrentBounds(
-          paneActiveRef.current &&
+          nativeViewVisibleRef.current &&
             !hasActiveDomOverlay() &&
-            !occludedRef.current &&
-            Boolean(latestUrlRef.current.trim()),
+            !occludedRef.current,
         );
       });
       resizeObserver.observe(hostEl);
@@ -1019,7 +1025,8 @@ export function BrowserTab({
   };
 
   const handleTakeover = async () => {
-    if (handoffBusy) return;
+    if (handoffBusyRef.current) return;
+    handoffBusyRef.current = true;
     setHandoffBusy(true);
     try {
       if (onTakeover) {
@@ -1063,13 +1070,15 @@ export function BrowserTab({
         toast.error(err instanceof Error ? err.message : String(err));
       }
     } finally {
+      handoffBusyRef.current = false;
       if (mountedRef.current) setHandoffBusy(false);
     }
   };
 
   const handleHandoffContinue = async () => {
-    if (handoffBusy) return;
+    if (handoffBusyRef.current) return;
     if (!liveHandoff && controlOwner !== 'human') return;
+    handoffBusyRef.current = true;
     setHandoffBusy(true);
     try {
       if (liveHandoff && onHandoffContinue) {
@@ -1091,10 +1100,10 @@ export function BrowserTab({
         });
         if (!mountedRef.current) return;
         applyTabControlState(result.tab);
-        setLiveHandoff(null);
         if (result.conflicted) {
           toast.info(t('browser.handoffConflictSynced'));
         } else {
+          setLiveHandoff(null);
           toast.success(t('browser.handoffResumed'));
         }
         return;
@@ -1111,13 +1120,15 @@ export function BrowserTab({
         toast.error(err instanceof Error ? err.message : String(err));
       }
     } finally {
+      handoffBusyRef.current = false;
       if (mountedRef.current) setHandoffBusy(false);
     }
   };
 
   const handleHandoffCancel = async () => {
-    if (handoffBusy) return;
+    if (handoffBusyRef.current) return;
     if (!liveHandoff && controlOwner !== 'human') return;
+    handoffBusyRef.current = true;
     setHandoffBusy(true);
     try {
       if (liveHandoff && onHandoffCancel) {
@@ -1138,10 +1149,10 @@ export function BrowserTab({
         });
         if (!mountedRef.current) return;
         applyTabControlState(result.tab);
-        setLiveHandoff(null);
         if (result.conflicted) {
           toast.info(t('browser.handoffConflictSynced'));
         } else {
+          setLiveHandoff(null);
           toast(t('browser.handoffCancelled'));
         }
         return;
@@ -1152,7 +1163,12 @@ export function BrowserTab({
         setControlOwner('agent');
         toast(t('browser.handoffCancelled'));
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      handoffBusyRef.current = false;
       if (mountedRef.current) setHandoffBusy(false);
     }
   };
@@ -1172,59 +1188,61 @@ export function BrowserTab({
         <nav
           aria-label={t('browser.subTabListLabel')}
           data-testid="browser-subtabs"
-          className="flex h-7 min-w-0 items-center gap-0.5 overflow-x-auto border-b border-border bg-sidebar px-1.5"
+          className="flex h-7 min-w-0 items-center gap-0.5 border-b border-border bg-sidebar px-1.5"
         >
-          {subTabs.map((subTab) => {
-            const isActive = subTab.browser_tab_id === browserTabId;
-            const label =
-              subTab.title.trim() ||
-              (subTab.url.trim()
-                ? formatCompactHost(subTab.url)
-                : t('browser.blankTabTitle'));
+          <div className="flex min-w-0 flex-1 [scrollbar-width:none] items-center gap-0.5 overflow-x-auto">
+            {subTabs.map((subTab) => {
+              const isActive = subTab.browser_tab_id === browserTabId;
+              const label =
+                subTab.title.trim() ||
+                (subTab.url.trim()
+                  ? formatCompactHost(subTab.url)
+                  : t('browser.blankTabTitle'));
 
-            return (
-              <div
-                key={subTab.browser_tab_id}
-                data-browser-tab-id={subTab.browser_tab_id}
-                className={cn(
-                  'group flex h-6 max-w-[160px] min-w-[88px] shrink-0 items-center gap-1 rounded-[5px] px-2 text-[11px] transition-colors',
-                  isActive
-                    ? 'bg-accent/85 font-medium text-foreground'
-                    : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
-                )}
-              >
-                <button
-                  type="button"
-                  aria-current={isActive ? 'page' : undefined}
-                  data-testid={`browser-subtab-${subTab.browser_tab_id}`}
-                  title={subTab.url || label}
-                  onClick={() => {
-                    handleSelectSubTab(subTab.browser_tab_id);
-                  }}
-                  className="min-w-0 flex-1 truncate text-left focus:outline-none"
-                >
-                  {label}
-                </button>
-                <button
-                  type="button"
-                  aria-label={t('browser.closeSubTab', { title: label })}
-                  data-testid={`browser-subtab-close-${subTab.browser_tab_id}`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    handleCloseSubTab(subTab.browser_tab_id);
-                  }}
+              return (
+                <div
+                  key={subTab.browser_tab_id}
+                  data-browser-tab-id={subTab.browser_tab_id}
                   className={cn(
-                    'inline-grid size-4 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground',
+                    'group flex h-6 max-w-[160px] min-w-[88px] shrink-0 items-center gap-1 rounded-[5px] px-2 text-[11px] transition-colors',
                     isActive
-                      ? 'opacity-80 hover:opacity-100'
-                      : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-100',
+                      ? 'bg-accent/85 font-medium text-foreground'
+                      : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
                   )}
                 >
-                  <X aria-hidden className="size-3" />
-                </button>
-              </div>
-            );
-          })}
+                  <button
+                    type="button"
+                    aria-current={isActive ? 'page' : undefined}
+                    data-testid={`browser-subtab-${subTab.browser_tab_id}`}
+                    title={subTab.url || label}
+                    onClick={() => {
+                      handleSelectSubTab(subTab.browser_tab_id);
+                    }}
+                    className="min-w-0 flex-1 truncate text-left focus:outline-none"
+                  >
+                    {label}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('browser.closeSubTab', { title: label })}
+                    data-testid={`browser-subtab-close-${subTab.browser_tab_id}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleCloseSubTab(subTab.browser_tab_id);
+                    }}
+                    className={cn(
+                      'inline-grid size-4 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground',
+                      isActive
+                        ? 'opacity-80 hover:opacity-100'
+                        : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-100',
+                    )}
+                  >
+                    <X aria-hidden className="size-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
 
           <Button
             type="button"

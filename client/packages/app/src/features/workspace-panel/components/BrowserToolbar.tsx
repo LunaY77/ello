@@ -179,7 +179,7 @@ export function BrowserToolbar({
       data-testid="browser-toolbar"
       className="relative min-w-0 border-b border-border bg-card"
     >
-      <div className="flex h-9 min-w-0 items-center gap-1 px-1.5">
+      <div className="relative flex h-9 min-w-0 items-center gap-1 px-1.5">
         {/* Left: Back / Forward / Reload(Stop) */}
         <div className="flex shrink-0 items-center gap-0.5">
           <Tooltip>
@@ -404,16 +404,15 @@ export function BrowserToolbar({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
+        {/* 2px slim progress hairline anchored to the 36px toolbar row */}
+        {loading ? (
+          <div
+            aria-hidden
+            data-testid="browser-loading-bar"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-running motion-safe:animate-pulse"
+          />
+        ) : null}
       </div>
-
-      {/* 2px slim progress hairline while navigating */}
-      {loading ? (
-        <div
-          aria-hidden
-          data-testid="browser-loading-bar"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-running motion-safe:animate-pulse"
-        />
-      ) : null}
 
       {urlError ? (
         <p

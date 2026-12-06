@@ -190,7 +190,10 @@ export function BrowserViewportStage({
             <h3 className="text-sm font-semibold text-foreground">
               {errorTitle}
             </h3>
-            <p className="truncate font-mono text-xs text-muted-foreground">
+            <p
+              title={error.url}
+              className="truncate font-mono text-xs text-muted-foreground"
+            >
               {error.url}
             </p>
             <p className="pt-0.5 text-xs leading-relaxed text-muted-foreground">

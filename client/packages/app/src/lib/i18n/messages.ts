@@ -1148,7 +1148,7 @@ export const MESSAGES = {
   'browser.retry': ['重试', 'Retry'],
   'browser.handoffBadge': ['需要你接管', 'Needs You'],
   'browser.handoffTitle': [
-    '代理已暂停，等待你完成验证',
+    'Agent 已暂停，等待你完成验证',
     'Agent paused for human verification',
   ],
   'browser.handoffContinue': ['继续执行', 'Continue Agent'],
@@ -1169,16 +1169,16 @@ export const MESSAGES = {
   ],
   'browser.handoffReasonOther': ['人工操作确认', 'Manual verification'],
   'browser.handoffDefaultMsg': [
-    '请在当前页面完成 {origin} 的验证，完成后点击“继续执行”交回代理。',
+    '请在当前页面完成 {origin} 的验证，完成后点击“继续执行”交回 Agent。',
     'Complete verification on {origin}, then select Continue Agent to resume.',
   ],
-  'browser.handoffResumed': ['已交回代理继续执行', 'Handed back to agent'],
+  'browser.handoffResumed': ['已交回 Agent 继续执行', 'Handed back to agent'],
   'browser.handoffCancelled': [
     '已取消本次浏览器操作',
     'Browser action cancelled',
   ],
   'browser.agentCursorActive': [
-    '代理操作中：{action}',
+    'Agent 操作中：{action}',
     'Agent active: {action}',
   ],
   'browser.webModeGuideTitle': [
