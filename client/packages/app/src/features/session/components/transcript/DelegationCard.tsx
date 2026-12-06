@@ -314,10 +314,10 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
 
       {/* 第 2 行：单行任务摘要 + 隔离分支胶囊 + 直达动作（窄宽优雅换行零碰撞） */}
       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+        <div className="flex min-w-[min(100%,180px)] flex-1 items-center gap-1.5 overflow-hidden">
           <span
             title={first.task}
-            className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground"
+            className="min-w-[72px] flex-1 truncate text-[12px] text-muted-foreground"
           >
             {summaryText}
           </span>
@@ -341,7 +341,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
         </div>
 
         {(step.childSessionId || showDiffAction) && (
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             {step.childSessionId && (
               <span
                 className={cn(
