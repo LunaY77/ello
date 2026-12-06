@@ -2896,7 +2896,7 @@ export class FakeBackend {
           session_id: sid,
           input_id: qid,
           text: plainText,
-          parts: [],
+          parts: body.parts ?? [],
           segments: body.segments ?? [],
           delivery_mode: 'queue',
           status: 'queued',

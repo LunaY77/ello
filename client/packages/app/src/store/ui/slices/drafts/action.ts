@@ -11,9 +11,14 @@ import type { SliceCreator } from '@/store/types';
 
 export const MAX_DRAFTS = 100;
 
+export interface ClearDraftOptions {
+  /** 保留附件的 blob ObjectURL（例如消息移入待发队列时，由队列继续持有所有权）。 */
+  preserveObjectUrls?: boolean;
+}
+
 export interface UiDraftsAction {
   setDraft: (key: string, draft: Draft) => void;
-  clearDraft: (key: string) => void;
+  clearDraft: (key: string, options?: ClearDraftOptions) => void;
   addBrowserComment: (key: string, comment: BrowserElementComment) => void;
   updateBrowserComment: (
     key: string,
@@ -56,10 +61,12 @@ export const createDraftsSlice: SliceCreator<UiStore, UiDraftsAction> = (
       };
     });
   },
-  clearDraft: (key) => {
+  clearDraft: (key, options) => {
     set((state) => {
       const { [key]: removed, ...drafts } = state.drafts;
-      revokeUnusedUrls(removed, undefined);
+      if (!options?.preserveObjectUrls) {
+        revokeUnusedUrls(removed, undefined);
+      }
       return { drafts };
     });
   },
