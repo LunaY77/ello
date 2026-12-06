@@ -265,6 +265,37 @@ export const MESSAGES = {
   'msg.forked': ['已从此回复创建分支', 'Forked from this response'],
   'msg.scrollTop': ['滚动到顶部', 'Scroll to top'],
   'msg.rewind': ['回退到此处', 'Rewind to here'],
+  'msg.rewindRunning': [
+    '当前运行中，请先停止后再回退',
+    'Stop the current run before rewinding',
+  ],
+  'msg.editAndFork': ['编辑并分叉', 'Edit & Fork'],
+  'msg.editAndForkTooltip': [
+    '从此处编辑并在新分支继续',
+    'Edit from here on a new branch',
+  ],
+  'msg.editAndForkFallbackTooltip': [
+    '当前引擎不支持原地回退，将从此处分叉新分支编辑',
+    'This engine does not support in-place rewind; editing will continue on a new branch',
+  ],
+  'msg.editingTurn': [
+    '正在编辑第 #{n} 轮 · Esc 取消',
+    'Editing turn #{n} · Esc to cancel',
+  ],
+  'msg.editingTurnForkNote': [
+    '将在新分支继续',
+    'Will continue on a new branch',
+  ],
+  'msg.branchPrev': ['切换到上一个分支', 'Previous branch'],
+  'msg.branchNext': ['切换到下一个分支', 'Next branch'],
+  'msg.branchCount': [
+    '分支 {current} / {total}',
+    'Branch {current} of {total}',
+  ],
+  'msg.imageMissing': [
+    '图片缺失 · 请重新附加',
+    'Image (missing) · Attach again',
+  ],
   'msg.rewound': [
     '已回退到此消息，内容已填回输入框',
     'Rewound to this message',

@@ -1,9 +1,11 @@
 import {
   ArrowUpRight,
+  Bot,
   Check,
   CircleAlert,
   CircleSlash,
   CornerDownRight,
+  FileDiff,
   GitBranch,
   X,
 } from 'lucide-react';
@@ -23,6 +25,7 @@ import {
   useApprovalById,
 } from '../../model/use-approval-by-id';
 
+import { BotAvatar } from '@/components/bot-avatar';
 import { Breathing, StatusDot } from '@/components/status';
 import { routeHref } from '@/config/paths';
 import { ApprovalCallCard } from '@/features/approvals';
@@ -32,87 +35,159 @@ import {
   taskSummary,
   type ChildStatus,
 } from '@/lib/delegation';
+import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 export function StatusMark({ status }: { status: ChildStatus }) {
-  const text = CHILD_STATUS_TEXT[status];
   switch (status) {
     case 'running':
       return (
-        <span className="flex items-center gap-1.5 text-2xs text-success">
+        <span
+          data-status="running"
+          className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground"
+        >
           <Breathing />
-          {text}
+          运行中
+        </span>
+      );
+    case 'queued':
+      return (
+        <span
+          data-status="queued"
+          className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground"
+        >
+          <span
+            aria-hidden
+            className="inline-block size-1.5 rounded-full bg-muted-foreground/60"
+          />
+          排队中
         </span>
       );
     case 'waiting_for_user':
       return (
-        <span className="flex items-center gap-1.5 text-2xs text-[var(--warning)]">
+        <span
+          data-status="waiting_for_user"
+          className="inline-flex shrink-0 items-center gap-1.5 text-2xs font-medium text-[var(--warning)]"
+        >
           <StatusDot status="needs_you" />
-          {text}
+          待你处理
         </span>
       );
     case 'completed':
       return (
-        <span className="flex items-center gap-1 text-2xs text-muted-foreground">
-          <Check aria-hidden className="size-3" />
-          {text}
+        <span
+          data-status="completed"
+          className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground"
+        >
+          <Check aria-hidden className="size-3 text-muted-foreground/70" />
+          已完成
         </span>
       );
     case 'failed':
       return (
-        <span className="flex items-center gap-1 text-2xs text-destructive">
-          <X aria-hidden className="size-3" />
-          {text}
+        <span
+          data-status="failed"
+          className="inline-flex shrink-0 items-center gap-1 text-2xs text-[var(--destructive)]"
+        >
+          <X aria-hidden className="size-3 text-[var(--destructive)]" />
+          失败
         </span>
       );
     case 'cancelled':
       return (
-        <span className="flex items-center gap-1 text-2xs text-muted-foreground">
-          <CircleSlash aria-hidden className="size-3" />
-          {text}
+        <span
+          data-status="cancelled"
+          className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground"
+        >
+          <CircleSlash aria-hidden className="size-3 text-muted-foreground" />
+          已取消
         </span>
       );
     case 'interrupted':
       return (
-        <span className="flex items-center gap-1 text-2xs text-warning">
+        <span
+          data-status="interrupted"
+          className="inline-flex shrink-0 items-center gap-1 text-2xs text-[var(--warning)]"
+        >
           <CircleAlert aria-hidden className="size-3" />
-          {text}
+          {CHILD_STATUS_TEXT[status]}
         </span>
       );
     default:
-      return <span className="text-2xs text-muted-foreground">{text}</span>;
+      return (
+        <span className="shrink-0 text-2xs text-muted-foreground">
+          {CHILD_STATUS_TEXT[status]}
+        </span>
+      );
   }
 }
 
-/** 整张卡片可点时是一个链接，否则是一个区块。 */
+/**
+ * 扁平二层派发卡外框：
+ * - 无额外按钮时直接用 `<Link>` 包裹；
+ * - 存在并列操作按钮（如「看 Diff」）时采用 `<section>` + 兄弟 `<Link>` 与 `<button>`，严禁 `<Link>` 内嵌套 `<button>`（保证 axe-core 0 违规）。
+ */
 function CardShell({
   to,
   label,
+  useNaturalLinkName = false,
   className,
+  siblingAction,
   children,
 }: {
   to: string | null;
   label: string;
+  useNaturalLinkName?: boolean;
   className?: string;
+  siblingAction?: ReactNode;
   children: ReactNode;
 }) {
   const shape = cn(
-    'block max-w-[88%] rounded-lg border border-border bg-card px-3 py-2',
+    'max-w-[min(88%,620px)] rounded-[8px] border border-border bg-card px-3 py-2',
     className,
   );
-  if (!to)
+  const linkAriaLabel = useNaturalLinkName ? undefined : `${label}，打开看过程`;
+  if (!to) {
     return (
-      <section aria-label={label} className={shape}>
+      <section
+        aria-label={label}
+        data-testid="delegation-card"
+        className={cn('block', shape)}
+      >
         {children}
       </section>
     );
+  }
+  if (siblingAction) {
+    return (
+      <section
+        aria-label={label}
+        data-testid="delegation-card"
+        className={cn(
+          'flex items-stretch justify-between gap-2 transition-colors duration-[120ms] hover:border-ring/40',
+          shape,
+        )}
+      >
+        <Link
+          to={to}
+          aria-label={linkAriaLabel}
+          className="group/card block min-w-0 flex-1 rounded-[4px] outline-none focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          {children}
+        </Link>
+        <div className="flex shrink-0 items-end">{siblingAction}</div>
+      </section>
+    );
+  }
   return (
     <Link
       to={to}
-      aria-label={`${label}，打开看过程`}
+      aria-label={linkAriaLabel}
+      data-testid="delegation-card"
       className={cn(
+        'group/card block transition-colors duration-[120ms] outline-none hover:border-ring/40 hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring',
         shape,
-        'group/card transition-colors duration-[120ms] outline-none hover:border-ring/40 hover:bg-accent/40 focus-visible:outline-2 focus-visible:outline-ring',
       )}
     >
       {children}
@@ -121,8 +196,10 @@ function CardShell({
 }
 
 /**
- * 主助手的一次分派（`delegate` 调用）：“分派给 coder：<任务摘要>”的卡片，带子会话的实时状态与
- * Bot 角色说明；追加指令的任务列在同一张卡片里。点卡片打开子会话。
+ * Coordinator vs Executor 扁平二层派发卡（C19）：
+ * - 严格扁平二层零套娃（子派发仅在末尾以低对比纯文本 `· 含 N 项子执行` 轻示）；
+ * - 第 1 行：`xs (18px)` 执行器头像 + `@executor` + `· from @coordinator` + 精确五态签；
+ * - 第 2 行：单行任务摘要 + `worktree_branch` 胶囊 + 直达动作（`查看会话 ↗` / `去审批 ↗` / 并列「看 Diff」）。
  */
 export const DelegationCard = memo(function DelegationCard({
   step: recorded,
@@ -153,54 +230,150 @@ export const DelegationCard = memo(function DelegationCard({
 const Card = memo(function Card({ step }: { step: DelegationStep }) {
   const { data: session } = useSession(step.childSessionId);
   const { bots } = useBots({ include_paused: true });
-  const bot = step.agent
-    ? bots.find((item) => item.id === step.agent || item.handle === step.agent)
+  const executorKey = step.assignedBotHandle || step.agent;
+  const bot = executorKey
+    ? bots.find(
+        (item) => item.id === executorKey || item.handle === executorKey,
+      )
     : undefined;
   const first = step.rounds[0];
   if (!first) return null;
   const denied = first.approval?.state === 'denied';
   const refused = Boolean(step.error && first.approval);
-  const status = refused ? 'failed' : cardStatus(step, session);
-  const agentLabel = bot ? `@${bot.handle}` : step.agent || 'Agent';
-  const label = `分派给 ${agentLabel}：${taskSummary(first.task)}`;
+  const status =
+    step.statusOverride ?? (refused ? 'failed' : cardStatus(step, session));
+  const rawExecutorHandle =
+    step.assignedBotHandle || bot?.handle || step.agent || 'agent';
+  const executorDisplay = rawExecutorHandle.startsWith('@')
+    ? rawExecutorHandle
+    : `@${rawExecutorHandle}`;
+  const originHandle = step.originBotHandle
+    ? step.originBotHandle.startsWith('@')
+      ? step.originBotHandle
+      : `@${step.originBotHandle}`
+    : null;
+  const worktreeBranch = step.worktreeBranch || session?.branch || null;
+  const summaryText = taskSummary(first.task);
+  const label = `分派给 ${bot ? `@${bot.handle}` : step.agent || 'Agent'}：${summaryText}`;
   const last = step.rounds.filter((round) => !round.error).at(-1) ?? first;
+  const isWaitingUser = status === 'waiting_for_user';
+  const showDiffAction =
+    status === 'completed' &&
+    Boolean(step.hasDiffChanges) &&
+    Boolean(step.childSessionId);
+  const subCount = step.subDelegationCount ?? 0;
+
+  const openDiffPanel = () => {
+    getPrefsState().setRightPanelOpen(true);
+    getUiState().openPanelTab({ id: 'diff', kind: 'diff' });
+  };
+
   return (
     <CardShell
       to={step.childSessionId ? routeHref(step.childSessionId) : null}
       label={label}
-      className={cn(step.error && 'border-destructive/40')}
+      useNaturalLinkName={Boolean(
+        step.assignedBotHandle || step.originBotHandle,
+      )}
+      className={cn(
+        isWaitingUser &&
+          'border-[var(--warning-dot)]/45 bg-[var(--warning-surface)]',
+        step.error && 'border-destructive/40',
+      )}
+      siblingAction={
+        showDiffAction ? (
+          <button
+            type="button"
+            data-testid="delegation-view-diff-btn"
+            onClick={openDiffPanel}
+            className="inline-flex h-6 items-center gap-1 rounded-[5px] border border-border bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <FileDiff aria-hidden className="size-3" />
+            <span>看 Diff</span>
+          </button>
+        ) : undefined
+      }
     >
-      <div className="flex items-center gap-1.5 text-xs">
-        <GitBranch
-          aria-hidden
-          className="size-3.5 shrink-0 text-muted-foreground"
-        />
-        <span className="min-w-0 flex-1 truncate">
-          <span className="text-muted-foreground">分派给 </span>
-          <span className="font-medium">{agentLabel}</span>
-          <span className="text-muted-foreground">：</span>
-          <span title={first.task}>{taskSummary(first.task)}</span>
-        </span>
+      {/* 第 1 行：显式归属 + 五态进度 */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {bot ? (
+            <BotAvatar
+              icon={bot.icon}
+              color={bot.color}
+              avatar={bot.avatar_ref}
+              size="xs"
+            />
+          ) : (
+            <span
+              aria-hidden
+              className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-full border border-border bg-muted text-muted-foreground"
+            >
+              <Bot className="size-3" />
+            </span>
+          )}
+          <span className="truncate font-mono text-[12px] font-medium text-foreground">
+            {executorDisplay}
+          </span>
+          {originHandle && (
+            <span className="shrink-0 text-[11px] text-muted-foreground">
+              · from {originHandle}
+            </span>
+          )}
+        </div>
         {status && <StatusMark status={status} />}
+      </div>
+
+      {/* 第 2 行：单行任务摘要 + 隔离分支胶囊 + 直达动作 */}
+      <div className="mt-1.5 flex items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span
+            title={first.task}
+            className="min-w-0 truncate text-[12px] text-muted-foreground"
+          >
+            {summaryText}
+          </span>
+          {worktreeBranch && (
+            <span
+              data-testid="delegation-branch-pill"
+              className="inline-flex h-[18px] max-w-[160px] shrink-0 items-center gap-1 rounded-[4px] border border-border/80 bg-muted/60 px-1.5 font-mono text-[11px] text-muted-foreground"
+            >
+              <GitBranch aria-hidden className="size-3 shrink-0" />
+              <span className="truncate">{worktreeBranch}</span>
+            </span>
+          )}
+          {subCount > 0 && (
+            <span
+              data-testid="delegation-sub-count"
+              className="shrink-0 text-[11px] text-muted-foreground/80"
+            >
+              · 含 {subCount} 项子执行
+            </span>
+          )}
+        </div>
+
         {step.childSessionId && (
-          <ArrowUpRight
-            aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/card:opacity-100 group-focus-visible/card:opacity-100"
-          />
+          <span
+            className={cn(
+              'inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium',
+              isWaitingUser
+                ? 'text-[var(--warning)]'
+                : 'text-muted-foreground group-hover/card:text-foreground',
+            )}
+          >
+            <span>{isWaitingUser ? '去审批' : '查看会话'}</span>
+            <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+          </span>
         )}
       </div>
-      {bot?.role && (
-        <p className="mt-0.5 truncate pl-5 text-2xs text-muted-foreground">
-          {bot.role}
-        </p>
-      )}
+
       {status === 'queued' && last.queuedBehind !== null && (
-        <p className="mt-1 pl-5 text-2xs text-muted-foreground">
+        <p className="mt-1 text-2xs text-muted-foreground">
           同时能做的任务数满了，提交时前面有 {last.queuedBehind} 个任务
         </p>
       )}
       {step.rounds.length > 1 && (
-        <ol className="mt-1.5 flex flex-col gap-0.5 border-t border-border pt-1.5 pl-5">
+        <ol className="mt-1.5 flex flex-col gap-0.5 border-t border-border pt-1.5 pl-4">
           {step.rounds.slice(1).map((round) => {
             const rStatus = roundStatus(round);
             const held = heldText(round);
@@ -216,7 +389,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
                     <span
                       className={cn(
                         'shrink-0',
-                        held !== DENIED_TEXT && 'text-warning',
+                        held !== DENIED_TEXT && 'text-[var(--warning)]',
                       )}
                     >
                       {held}
@@ -226,7 +399,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
                     <span
                       className={cn(
                         'shrink-0',
-                        rStatus === 'failed' && 'text-destructive',
+                        rStatus === 'failed' && 'text-[var(--destructive)]',
                       )}
                     >
                       {CHILD_STATUS_TEXT[rStatus]}
@@ -234,7 +407,7 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
                   )}
                 </div>
                 {round.error && (
-                  <p className="pl-4.5 break-words text-destructive">
+                  <p className="pl-4.5 break-words text-[var(--destructive)]">
                     {round.approval ? '批准后服务未执行' : '分派失败'}：
                     {round.error}
                   </p>
@@ -245,10 +418,10 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
         </ol>
       )}
       {denied && (
-        <p className="mt-1 pl-5 text-xs text-muted-foreground">{DENIED_TEXT}</p>
+        <p className="mt-1 text-xs text-muted-foreground">{DENIED_TEXT}</p>
       )}
       {step.error && (
-        <p className="mt-1 pl-5 text-xs break-words text-destructive">
+        <p className="mt-1 text-xs break-words text-[var(--destructive)]">
           {refused ? '批准后服务未执行' : '分派失败'}：{step.error}
         </p>
       )}

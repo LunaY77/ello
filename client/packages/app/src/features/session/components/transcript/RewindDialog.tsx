@@ -5,7 +5,7 @@ import {
   Paperclip,
   RotateCcw,
 } from 'lucide-react';
-import { useId, useRef } from 'react';
+import { useId, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -60,6 +60,9 @@ export function RewindDialog({
   const { t } = useI18n();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const revertHintId = useId();
+  const [activeAction, setActiveAction] = useState<'revert' | 'keep' | null>(
+    null,
+  );
 
   const preview = messageText.trim();
   const actionsDisabled = submitting || running;
@@ -159,10 +162,12 @@ export function RewindDialog({
           <Button
             type="button"
             variant="outline"
+            loading={submitting && activeAction === 'revert'}
             disabled={actionsDisabled || !hasFileChangesAfter}
             title={!hasFileChangesAfter ? t('rewind.noFileChanges') : undefined}
             aria-describedby={revertHintId}
             onClick={() => {
+              setActiveAction('revert');
               onConfirm(true);
             }}
             className={cn(
@@ -175,8 +180,10 @@ export function RewindDialog({
           <Button
             type="button"
             variant="default"
+            loading={submitting && activeAction !== 'revert'}
             disabled={actionsDisabled}
             onClick={() => {
+              setActiveAction('keep');
               onConfirm(false);
             }}
           >

@@ -40,8 +40,8 @@ import type {
   DeleteTerminalResponse,
   DirectoryListing,
   FileContentResponse,
-  ForkRequest,
   ForkResponse,
+  ForkSessionInput,
   GitCheckpointRestoreResult,
   GitCheckpointResult,
   GitCommitRequest,
@@ -107,6 +107,7 @@ import type {
   SearchMode,
   SearchResponse,
   Session,
+  SessionBranchesResponse,
   SessionCreateRequest,
   SessionListResponse,
   SessionPatchRequest,
@@ -1612,25 +1613,40 @@ export class ApiClient {
 
   forkSession(
     sid: string,
-    body: Partial<ForkRequest> = {},
+    body: ForkSessionInput = {},
     signal?: AbortSignal,
     idempotencyKey = createIdempotencyKey(),
   ): Promise<ForkResponse> {
+    const requestBody = {
+      mode: body.mode ?? 'standalone',
+      handoff_strategy: body.handoff_strategy ?? 'recent_turns',
+      up_to_node_id: body.up_to_node_id ?? null,
+      target_bot_id: body.target_bot_id ?? null,
+      target_harness: body.target_harness ?? null,
+      title: body.title ?? null,
+    } as unknown as components['schemas']['ForkRequest'];
     return this.#unwrap(
       this.#client.POST('/v1/sessions/{sid}/fork', {
         params: { path: { sid } },
-        body: {
-          mode: body.mode ?? 'standalone',
-          handoff_strategy: body.handoff_strategy ?? 'recent_turns',
-          up_to_node_id: body.up_to_node_id ?? null,
-          target_bot_id: body.target_bot_id ?? null,
-          target_harness: body.target_harness ?? null,
-          title: body.title ?? null,
-        },
+        body: requestBody,
         headers: { 'Idempotency-Key': idempotencyKey },
         signal,
       }),
     );
+  }
+
+  async listSessionBranches(
+    sid: string,
+    signal?: AbortSignal,
+  ): Promise<SessionBranchesResponse> {
+    const url = `${this.baseUrl}/v1/sessions/${encodeURIComponent(sid)}/branches`;
+    const response = await this.#transport(
+      new Request(url, { method: 'GET', signal }),
+    );
+    if (!response.ok) {
+      throw await errorFromResponse(response);
+    }
+    return (await response.json()) as SessionBranchesResponse;
   }
 
   promoteSession(
@@ -1710,7 +1726,7 @@ export class ApiClient {
     return this.#unwrap(
       this.#client.POST('/v1/inbox/{item_id}/resolve', {
         params: { path: { item_id: itemId } },
-        body,
+        body: body as components['schemas']['CmdResolveRequest'],
         headers: { 'Idempotency-Key': idempotencyKey },
         signal,
       }),

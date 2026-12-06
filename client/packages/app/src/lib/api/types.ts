@@ -403,7 +403,38 @@ export type RewindResponse = Omit<
 export type RestoreRequest = components['schemas']['RestoreRequest'];
 export type RestoreResponse = components['schemas']['RestoreResponse'];
 export type ForkRequest = components['schemas']['ForkRequest'];
+export type ForkRequestMode = ForkRequest['mode'] | 'edit_fork';
+export type ForkSessionInput = Omit<Partial<ForkRequest>, 'mode'> & {
+  mode?: ForkRequestMode;
+};
 export type ForkResponse = components['schemas']['ForkResponse'];
+
+/** 同源分叉分支摘要（对接 BE-Wave 1 `GET /v1/sessions/{sid}/branches`）。 */
+export interface SessionBranchSummary {
+  session_id: string;
+  title: string;
+  forked_at_node_id?: string | null;
+  forked_from_session_id?: string | null;
+  is_current: boolean;
+  latest_seq: number;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 按 `forked_at_node_id` 聚合的同源分支组。 */
+export interface SessionBranchGroup {
+  forked_at_node_id: string;
+  branches: SessionBranchSummary[];
+  current_index: number;
+  total: number;
+}
+
+/** `GET /v1/sessions/{sid}/branches` 分支聚合查询响应。 */
+export interface SessionBranchesResponse {
+  session_id: string;
+  root_session_id: string;
+  groups: SessionBranchGroup[];
+}
 export type PromoteSessionRequest =
   components['schemas']['PromoteSessionRequest'];
 export type MergeSideChatRequest =
@@ -424,18 +455,23 @@ export type StopSessionResponse = components['schemas']['StopSessionResponse'];
 
 // ---- F. 统一 Inbox、Workflows、Connectors 与 Swarms ----
 
-export type InboxItem = components['schemas']['InboxItemView'];
+export type InboxItem = components['schemas']['InboxItemView'] & {
+  args_hash?: string | null;
+};
 export type InboxListResponse = components['schemas']['InboxListResponse'];
 export type InboxResolveResponse =
   components['schemas']['InboxResolveResponse'];
-export type InboxResolveRequest =
+export type InboxResolveRequest = (
   | components['schemas']['CmdResolveRequest']
   | components['schemas']['ChoiceResolveRequest']
   | components['schemas']['FailResolveRequest']
   | components['schemas']['MemoryCandidateResolveRequest']
   | components['schemas']['BrowserHandoffResolveRequest']
   | components['schemas']['BrowserWriteResolveRequest']
-  | components['schemas']['ComputerForegroundResolveRequest'];
+  | components['schemas']['ComputerForegroundResolveRequest']
+) & {
+  expected_args_hash?: string | null;
+};
 
 export interface InboxQuery {
   state?: InboxState;

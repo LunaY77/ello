@@ -152,7 +152,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     await waitFor(() => expect(card).toHaveTextContent('已经处理过了'));
     expect(
       within(card).getByRole('link', { name: '去待办查看' }),
-    ).toHaveAttribute('href', '/');
+    ).toHaveAttribute('href', '/mission-control');
   });
 
   it('shows retry prompt when inbox query fails', async () => {
@@ -173,5 +173,42 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     expect(
       await screen.findByRole('region', { name: '等你批准 #inb-cmd-1' }),
     ).toBeInTheDocument();
+  });
+
+  it('wraps pending card in .security-surface, forwards expected_args_hash + Idempotency-Key + decided_via, and smoothly converges on 409 conflict', async () => {
+    const { backend, session, approval } = setup();
+    approval.args_hash = 'a'.repeat(64);
+    const user = userEvent.setup();
+    open(backend, session.id);
+
+    const card = await screen.findByTestId('approval-call-card');
+    expect(card).toHaveClass('security-surface');
+
+    // Simulate another client resolving the item before this click -> 409 conflict
+    backend.failNext((req) => req.path === `/v1/inbox/${approval.id}/resolve`, {
+      status: 409,
+      code: 'B2013',
+    });
+    await user.click(
+      within(card).getByRole('button', { name: '允许 #inb-cmd-1' }),
+    );
+
+    // Smoothly converges to permanent inline resolved row with "已在其他端处理" (no crash alert)
+    expect(
+      await screen.findByTestId('approval-resolved-elsewhere'),
+    ).toHaveTextContent('已在其他端处理');
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    const resolveReq = backend.requests.find(
+      (req) => req.path === `/v1/inbox/${approval.id}/resolve`,
+    );
+    expect(resolveReq).toBeDefined();
+    expect(resolveReq?.body).toMatchObject({
+      kind: 'cmd',
+      decision: 'allow',
+      decided_via: 'app',
+      expected_revision: 1,
+      expected_args_hash: 'a'.repeat(64),
+    });
   });
 });

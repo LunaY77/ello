@@ -37,7 +37,7 @@ export const DraftView = memo(function DraftView({
         ) : (
           <div
             key={`text:${item.itemIndex}`}
-            className="text-base leading-[1.6]"
+            className="max-w-[min(72ch,100%)] text-[14px] leading-[1.65]"
           >
             <Markdown text={item.text} streaming={live} draft />
           </div>

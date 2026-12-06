@@ -32,6 +32,7 @@ import { TurnRail, type TurnRailItem } from './TurnRail';
 import { Breathing } from '@/components/status';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
+import type { SessionBranchGroup } from '@/lib/api';
 import { useShellStore, type Draft, type Outgoing } from '@/store/shell';
 import { cn } from '@/utils/cn';
 
@@ -72,6 +73,14 @@ interface Props {
   sentReplies?: Record<string, ReplyQuote>;
   /** 请求打开安全双模式 Rewind 弹窗。 */
   onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  /** 请求编辑并分叉（`Edit & Fork`）。 */
+  onEditAndFork?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  /** 当前引擎是否支持原生任意节点回退。 */
+  nativeRewindSupported?: boolean;
+  /** 按 `forked_at_node_id` 索引的同源分支组映射（用于 `< 1 / 2 >` 胶囊）。 */
+  branchGroupsByNodeId?: ReadonlyMap<string, SessionBranchGroup>;
+  /** 切换到同源兄弟分支的回调。 */
+  onSelectBranch?: (sessionId: string) => void;
   /** 点击 AI 回复上的 Reply 按钮。 */
   onReply?: (quote: ReplyQuote) => void;
   /** 暴露回跳句柄，供 ReplyQuoteBar 一键平滑定位并高亮目标消息。 */
@@ -216,6 +225,10 @@ export function Transcript({
   promotedTurns = NO_PROMOTED,
   sentReplies,
   onRequestRewind,
+  onEditAndFork,
+  nativeRewindSupported = true,
+  branchGroupsByNodeId,
+  onSelectBranch,
   onReply,
   jumpHandleRef,
   emptyState,
@@ -551,6 +564,11 @@ export function Transcript({
                         clockNow={clockNow}
                         sentReplies={sentReplies}
                         onRequestRewind={onRequestRewind}
+                        onEditAndFork={onEditAndFork}
+                        nativeRewindSupported={nativeRewindSupported}
+                        running={running}
+                        branchGroupsByNodeId={branchGroupsByNodeId}
+                        onSelectBranch={onSelectBranch}
                         onReply={onReply}
                         onJumpToStep={jumpToStep}
                         openCommentsTarget={openCommentsTarget}
@@ -697,6 +715,11 @@ function TurnView({
   clockNow,
   sentReplies,
   onRequestRewind,
+  onEditAndFork,
+  nativeRewindSupported,
+  running,
+  branchGroupsByNodeId,
+  onSelectBranch,
   onReply,
   onJumpToStep,
   openCommentsTarget,
@@ -713,6 +736,11 @@ function TurnView({
   clockNow: number;
   sentReplies?: Record<string, ReplyQuote>;
   onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  onEditAndFork?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  nativeRewindSupported: boolean;
+  running: boolean;
+  branchGroupsByNodeId?: ReadonlyMap<string, SessionBranchGroup>;
+  onSelectBranch?: (sessionId: string) => void;
   onReply?: (quote: ReplyQuote) => void;
   onJumpToStep: (stepKey: string) => void;
   openCommentsTarget: OpenBrowserCommentsTarget | null;
@@ -772,6 +800,15 @@ function TurnView({
               highlighted={highlightedStepKey === step.key}
               replyQuote={matchedReply}
               onRequestRewind={onRequestRewind}
+              onEditAndFork={onEditAndFork}
+              nativeRewindSupported={nativeRewindSupported}
+              running={running}
+              branchGroup={
+                step.kind === 'owner' && step.nodeId && branchGroupsByNodeId
+                  ? branchGroupsByNodeId.get(step.nodeId)
+                  : undefined
+              }
+              onSelectBranch={onSelectBranch}
               onReply={onReply}
               onJumpToStep={onJumpToStep}
               browserCommentsOpen={

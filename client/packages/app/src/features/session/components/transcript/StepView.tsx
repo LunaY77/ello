@@ -27,6 +27,7 @@ import { UserMessage } from './UserMessage';
 
 import { Breathing } from '@/components/status';
 import { useNow } from '@/hooks/use-now';
+import type { SessionBranchGroup } from '@/lib/api';
 import { cn } from '@/utils/cn';
 import { clock } from '@/utils/format';
 
@@ -38,6 +39,11 @@ export const StepView = memo(function StepView({
   highlighted = false,
   replyQuote,
   onRequestRewind,
+  onEditAndFork,
+  nativeRewindSupported = true,
+  running = false,
+  branchGroup,
+  onSelectBranch,
   onReply,
   onJumpToStep,
   browserCommentsOpen,
@@ -50,6 +56,11 @@ export const StepView = memo(function StepView({
   highlighted?: boolean;
   replyQuote?: ReplyQuote;
   onRequestRewind?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  onEditAndFork?: (step: Extract<Step, { kind: 'owner' }>) => void;
+  nativeRewindSupported?: boolean;
+  running?: boolean;
+  branchGroup?: SessionBranchGroup;
+  onSelectBranch?: (sessionId: string) => void;
   onReply?: (quote: ReplyQuote) => void;
   onJumpToStep?: (stepKey: string) => void;
   browserCommentsOpen?: boolean;
@@ -73,10 +84,21 @@ export const StepView = memo(function StepView({
           at={step.at}
           browserCommentsOpen={browserCommentsOpen}
           onBrowserCommentsOpenChange={onBrowserCommentsOpenChange}
+          nativeRewindSupported={nativeRewindSupported}
+          running={running}
+          branchGroup={branchGroup}
+          onSelectBranch={onSelectBranch}
           onRewind={
             onRequestRewind
               ? () => {
                   onRequestRewind(step);
+                }
+              : undefined
+          }
+          onEditAndFork={
+            onEditAndFork
+              ? () => {
+                  onEditAndFork(step);
                 }
               : undefined
           }
@@ -126,7 +148,7 @@ export const StepView = memo(function StepView({
         >
           <div
             className={cn(
-              'text-base leading-[1.6]',
+              'max-w-[min(72ch,100%)] text-[14px] leading-[1.65]',
               step.refusal && 'text-muted-foreground italic',
             )}
           >

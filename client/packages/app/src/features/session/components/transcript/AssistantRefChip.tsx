@@ -19,10 +19,13 @@ import {
 import { fileBaseName } from './user-message-tokens';
 
 import { BotAvatar } from '@/components/bot-avatar';
+import { BotItemStatusIcon, type BotItemStatus } from '@/components/status';
 import { useBots, useProjects } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { TreeResponse } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
+import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 
 function readCachedFilePaths(
   queryClient: ReturnType<typeof useQueryClient>,
@@ -201,6 +204,53 @@ export const AssistantBotRefChip = memo(function AssistantBotRefChip({
         <Bot aria-hidden className="size-3 shrink-0 text-primary" />
       )}
       <span className="truncate">{displayHandle}</span>
+    </button>
+  );
+});
+
+export type ItemChipStatus = BotItemStatus;
+
+export interface AssistantItemRefChipProps {
+  itemId: string;
+  number: number;
+  title: string;
+  status: ItemChipStatus;
+  onSelect?: (itemId: string) => void;
+}
+
+/**
+ * C20 内联 `ItemChip`（挂载于 Markdown & 对话流）：
+ * - 紧凑单色微件（`h-[20px] max-w-[240px]`），左侧复用 Batch 1 `BotItemStatusIcon`（10×10px）实时映射五态 + `#N` + `truncate` 标题；
+ * - 点击联动右侧工作台：`setRightPanelOpen(true)` + `openPanelTab({ id: 'items', kind: 'items' })` + `setActiveTab('items')` + 选中该 `itemId`。
+ */
+export const AssistantItemRefChip = memo(function AssistantItemRefChip({
+  itemId,
+  number,
+  title,
+  status,
+  onSelect,
+}: AssistantItemRefChipProps) {
+  return (
+    <button
+      type="button"
+      data-assistant-ref="item"
+      data-item-id={itemId}
+      data-item-status={status}
+      title={`#${number} ${title}`}
+      aria-label={`打开工作项 #${number}：${title}`}
+      onClick={() => {
+        getPrefsState().setRightPanelOpen(true);
+        getUiState().openPanelTab({ id: 'items', kind: 'items' });
+        getUiState().setActiveTab('items');
+        onSelect?.(itemId);
+      }}
+      className="mx-0.5 inline-flex h-[20px] max-w-[240px] cursor-pointer items-center gap-1.5 rounded-[5px] border border-border bg-secondary/70 px-1.5 align-baseline text-[11px] font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+    >
+      <BotItemStatusIcon status={status} />
+      <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
+        #{number}
+      </span>
+      <span className="min-w-0 truncate">{title}</span>
     </button>
   );
 });

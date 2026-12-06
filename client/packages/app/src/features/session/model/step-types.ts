@@ -151,6 +151,24 @@ export interface DelegationStep {
   childSessionId: string | null;
   /** 工具调用失败（Agent 不存在、目录不在边界内……）时的原因。 */
   error: string | null;
+  /** BE-Wave 1 水合字段：发起派发的 Coordinator handle（如 `lead`）。 */
+  originBotHandle?: string | null;
+  /** BE-Wave 1 水合字段：承接执行的 Executor handle（如 `backend-dev`）。 */
+  assignedBotHandle?: string | null;
+  /** BE-Wave 1 水合字段：隔离工作树分支名（如 `feat/91-batch5`）。 */
+  worktreeBranch?: string | null;
+  /** 子执行器再派发的子任务数量（扁平二层铁律：仅以纯文本轻示，严禁套娃卡片）。 */
+  subDelegationCount?: number;
+  /** 子执行完成后是否存在代码改动（用于并列显示「看 Diff」轻钮）。 */
+  hasDiffChanges?: boolean;
+  /** 可选覆盖展示状态（用于 Storybook/测试矩阵）。 */
+  statusOverride?:
+    | 'queued'
+    | 'running'
+    | 'waiting_for_user'
+    | 'completed'
+    | 'failed'
+    | 'cancelled';
 }
 
 export interface DelegationRound {

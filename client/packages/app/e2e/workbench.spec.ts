@@ -120,7 +120,7 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
     'aria-pressed',
     'true',
   );
-  await page.getByRole('button', { name: '编辑' }).click();
+  await page.getByRole('button', { name: '编辑', exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'SOUL.md' })).toBeVisible();
 
   // AppRail pages: Automations & Connectors + Locale switch via account popover

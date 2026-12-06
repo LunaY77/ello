@@ -1,4 +1,12 @@
-import { FileText, MessageSquareText, Reply, Undo2 } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  GitBranchPlus,
+  MessageSquareText,
+  Reply,
+  Undo2,
+} from 'lucide-react';
 import {
   Fragment,
   memo,
@@ -31,6 +39,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
+import type { SessionBranchGroup } from '@/lib/api';
 import { parseAntigravityBrowserComments } from '@/lib/desktop';
 import { formatMessageTime } from '@/lib/i18n';
 import { getPrefsState } from '@/store/prefs';
@@ -63,6 +72,16 @@ interface Props {
   at?: string;
   /** 点击回退到此处（打开双模式安全 Rewind 弹窗）。 */
   onRewind?: () => void;
+  /** 当前引擎是否原生支持任意节点回退（false 时隐藏 Rewind，由 Edit & Fork 承接）。 */
+  nativeRewindSupported?: boolean;
+  /** 当前会话是否正在运行（运行中禁用 Rewind 并附 Tooltip）。 */
+  running?: boolean;
+  /** 点击 Edit & Fork（始终可用；非原生回退引擎下为唯一回溯编辑入口）。 */
+  onEditAndFork?: () => void;
+  /** 同源分叉分支组（仅 `branches.length > 1` 时在气泡左下角渲染 `< 1 / 2 >` 胶囊）。 */
+  branchGroup?: SessionBranchGroup;
+  /** 切换到同源兄弟分支的回调。 */
+  onSelectBranch?: (sessionId: string) => void;
   /** 气泡下方的一行状态（待发、失败）。 */
   footer?: ReactNode;
   pending?: boolean;
@@ -83,6 +102,11 @@ export const UserMessage = memo(function UserMessage({
   onJumpToQuote,
   at,
   onRewind,
+  nativeRewindSupported = true,
+  running = false,
+  onEditAndFork,
+  branchGroup,
+  onSelectBranch,
   footer,
   pending,
   browserCommentsOpen,
@@ -143,9 +167,16 @@ export const UserMessage = memo(function UserMessage({
 
   const long = displayText.split('\n').length > COLLAPSE_LINES;
   const source = channel && channel !== 'app' ? channelLabel(channel) : null;
+  const showRewindAction = Boolean(onRewind) && nativeRewindSupported;
+  const showBranchCapsule = Boolean(
+    branchGroup && branchGroup.branches.length > 1,
+  );
   const showActions =
     !pending &&
-    (Boolean(displayText || text) || Boolean(at) || Boolean(onRewind));
+    (Boolean(displayText || text) ||
+      Boolean(at) ||
+      showRewindAction ||
+      Boolean(onEditAndFork));
 
   const renderedSegments = useMemo<readonly UserMessageSegment[]>(() => {
     if (segments && segments.length > 0) {
@@ -176,7 +207,7 @@ export const UserMessage = memo(function UserMessage({
     <div
       data-testid="user-message"
       data-pending={pending ? 'true' : 'false'}
-      className="group/user flex flex-col items-end gap-1.5"
+      className="group/msg group/user flex flex-col items-end gap-1.5"
       tabIndex={-1}
     >
       {replyQuote && (
@@ -232,7 +263,7 @@ export const UserMessage = memo(function UserMessage({
         <div className="flex w-full justify-end">
           <div
             className={cn(
-              'max-w-[80%] rounded-xl border border-border/60 bg-muted px-3.5 py-2.5 text-sm text-foreground',
+              'max-w-[min(82%,560px)] rounded-[12px] border border-border bg-muted px-3.5 py-2.5 text-[14px] leading-[1.6] text-foreground shadow-none',
               pending && 'opacity-70',
             )}
           >
@@ -329,23 +360,58 @@ export const UserMessage = memo(function UserMessage({
         </div>
       )}
 
-      {showActions && (
-        <div className="flex items-center justify-end gap-1 opacity-0 transition-opacity duration-[150ms] group-focus-within/user:opacity-100 group-hover/user:opacity-100">
-          {(displayText || text) && (
-            <CopyActionButton
-              text={displayText || text}
-              label={t('msg.copy')}
-            />
-          )}
-          {at && (
-            <span className="px-1 text-xs text-muted-foreground tabular-nums">
-              {formatMessageTime(locale, at)}
-            </span>
-          )}
-          {onRewind && (
-            <IconAction label={t('msg.rewind')} onClick={onRewind}>
-              <Undo2 aria-hidden className="size-3.5" />
-            </IconAction>
+      {(showActions || showBranchCapsule) && (
+        <div className="mt-1 flex w-full items-center justify-between gap-2">
+          <div className="flex items-center">
+            {showBranchCapsule && branchGroup && (
+              <BranchSwitcherCapsule
+                group={branchGroup}
+                onSelectBranch={onSelectBranch}
+              />
+            )}
+          </div>
+          {showActions && (
+            <div
+              data-testid="user-message-actions"
+              className="flex h-6 items-center justify-end gap-0.5 text-muted-foreground opacity-0 transition-opacity duration-[120ms] group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 [@media(pointer:coarse)]:opacity-100"
+            >
+              {(displayText || text) && (
+                <CopyActionButton
+                  text={displayText || text}
+                  label={t('msg.copy')}
+                />
+              )}
+              {at && (
+                <span className="px-1 text-xs text-muted-foreground tabular-nums">
+                  {formatMessageTime(locale, at)}
+                </span>
+              )}
+              {showRewindAction && onRewind && (
+                <IconAction
+                  label={t('msg.rewind')}
+                  tooltip={running ? t('msg.rewindRunning') : t('msg.rewind')}
+                  disabled={running}
+                  onClick={onRewind}
+                  testId="user-message-rewind-btn"
+                >
+                  <Undo2 aria-hidden className="size-3.5" />
+                </IconAction>
+              )}
+              {onEditAndFork && (
+                <IconAction
+                  label={t('msg.editAndFork')}
+                  tooltip={
+                    nativeRewindSupported
+                      ? t('msg.editAndForkTooltip')
+                      : t('msg.editAndForkFallbackTooltip')
+                  }
+                  onClick={onEditAndFork}
+                  testId="user-message-edit-fork-btn"
+                >
+                  <GitBranchPlus aria-hidden className="size-3.5" />
+                </IconAction>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -465,28 +531,104 @@ function useImageUrl(image: BubbleImage): string | null {
   return loaded && loaded.key === refKey ? loaded.url : null;
 }
 
+function BranchSwitcherCapsule({
+  group,
+  onSelectBranch,
+}: {
+  group: SessionBranchGroup;
+  onSelectBranch?: (sessionId: string) => void;
+}) {
+  const { t } = useI18n();
+  const total = group.branches.length;
+  const currentIndex = Math.max(0, Math.min(group.current_index, total - 1));
+  const prevBranch = currentIndex > 0 ? group.branches[currentIndex - 1] : null;
+  const nextBranch =
+    currentIndex < total - 1 ? group.branches[currentIndex + 1] : null;
+
+  return (
+    <div
+      data-testid="branch-switcher-capsule"
+      aria-label={t('msg.branchCount', {
+        current: currentIndex + 1,
+        total,
+      })}
+      className="inline-flex h-5 items-center gap-0.5 rounded-[5px] border border-border/70 bg-background px-1 font-mono text-[11px] text-muted-foreground tabular-nums"
+    >
+      <button
+        type="button"
+        aria-label={t('msg.branchPrev')}
+        data-testid="branch-switcher-prev"
+        disabled={!prevBranch || !onSelectBranch}
+        onClick={() => {
+          if (prevBranch && onSelectBranch) {
+            onSelectBranch(prevBranch.session_id);
+          }
+        }}
+        className="inline-flex size-4 items-center justify-center rounded-[3px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+      >
+        <ChevronLeft aria-hidden className="size-3" />
+      </button>
+      <span className="px-0.5 select-none">
+        {currentIndex + 1} / {total}
+      </span>
+      <button
+        type="button"
+        aria-label={t('msg.branchNext')}
+        data-testid="branch-switcher-next"
+        disabled={!nextBranch || !onSelectBranch}
+        onClick={() => {
+          if (nextBranch && onSelectBranch) {
+            onSelectBranch(nextBranch.session_id);
+          }
+        }}
+        className="inline-flex size-4 items-center justify-center rounded-[3px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+      >
+        <ChevronRight aria-hidden className="size-3" />
+      </button>
+    </div>
+  );
+}
+
 function IconAction({
   label,
+  tooltip,
+  disabled = false,
+  testId,
   onClick,
   children,
 }: {
   label: string;
+  tooltip?: string;
+  disabled?: boolean;
+  testId?: string;
   onClick: () => void;
   children: ReactNode;
 }) {
+  const button = (
+    <button
+      type="button"
+      aria-label={label}
+      data-testid={testId}
+      disabled={disabled}
+      onClick={onClick}
+      className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-40"
+    >
+      {children}
+    </button>
+  );
+
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={label}
-          onClick={onClick}
-          className="flex size-6 items-center justify-center rounded-sm text-muted-foreground transition-colors duration-[150ms] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          {children}
-        </button>
+        {disabled ? (
+          <span tabIndex={0} className="inline-flex">
+            {button}
+          </span>
+        ) : (
+          button
+        )}
       </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
+      <TooltipContent>{tooltip ?? label}</TooltipContent>
     </Tooltip>
   );
 }
