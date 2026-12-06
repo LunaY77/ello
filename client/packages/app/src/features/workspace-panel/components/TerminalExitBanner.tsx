@@ -36,13 +36,13 @@ export function TerminalExitBanner({
       role={isError ? 'alert' : 'status'}
       data-testid="terminal-exit-banner"
       className={cn(
-        'flex items-center justify-between gap-2 border-t border-border bg-sidebar px-3 py-1.5 text-xs',
+        'flex min-w-0 items-center justify-between gap-2 overflow-hidden border-t border-border bg-sidebar px-2.5 py-1.5 text-xs',
         className,
       )}
     >
       <span
         className={cn(
-          'min-w-0 truncate tabular-nums',
+          'min-w-0 flex-1 truncate tabular-nums',
           isError ? 'text-destructive' : 'text-muted-foreground',
         )}
       >
