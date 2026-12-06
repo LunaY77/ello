@@ -217,4 +217,54 @@ describe('C25 WorkspaceDiffPanel MVP', () => {
       within(errBanner).getByRole('button', { name: '重试' }),
     ).toBeInTheDocument();
   });
+
+  it('isolates Split diff left/right columns with overflow-hidden inside a unified w-max grid and suppresses counts/commit bar on load error', () => {
+    const { container, unmount } = renderWithProviders(
+      <WorkspaceDiffPanel
+        sessionId={null}
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+        initialViewMode="split"
+        diffsOverride={TWO_HUNK_DIFF}
+      />,
+    );
+
+    const splitOuter = container.querySelector('[data-diff-layout="split"]');
+    expect(splitOuter).toHaveClass('overflow-x-auto');
+    expect(splitOuter).toHaveAttribute('data-gutter-ch', '5');
+
+    const splitGrid = container.querySelector('[data-diff-split-grid="true"]');
+    expect(splitGrid).not.toBeNull();
+    expect(splitGrid).toHaveClass('grid', 'w-max', 'min-w-full');
+
+    const hunks = container.querySelectorAll('[data-diff-hunk]');
+    expect(hunks.length).toBe(2);
+    for (const hunk of hunks) {
+      expect(hunk).toHaveClass('col-span-2', 'whitespace-nowrap');
+    }
+
+    const leftCells = container.querySelectorAll(
+      '[data-diff-split-col="left"]',
+    );
+    const rightCells = container.querySelectorAll(
+      '[data-diff-split-col="right"]',
+    );
+    expect(leftCells.length).toBeGreaterThan(0);
+    expect(leftCells.length).toBe(rightCells.length);
+    for (const cell of [...leftCells, ...rightCells]) {
+      expect(cell).toHaveClass('overflow-hidden');
+    }
+
+    unmount();
+
+    // Error state suppresses stale top counts & bottom commit footer
+    renderWithProviders(
+      <WorkspaceDiffPanel
+        sessionId={null}
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+        errorOverride="git diff exited with status 128"
+      />,
+    );
+    expect(screen.queryByTestId('diff-commit-footer')).toBeNull();
+    expect(screen.queryByText(/个文件/)).toBeNull();
+  });
 });
