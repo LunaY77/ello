@@ -12,7 +12,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from ello.core.errors import EtagConflictError, HardBlockedL3Error, ResourceNotFoundError
+from ello.core.errors import (
+    ConflictError,
+    EtagConflictError,
+    HardBlockedL3Error,
+    InvalidRequestError,
+    ResourceNotFoundError,
+)
 from ello.services.workspace.errors import (
     FileTooLargeError,
     InvalidWorkspacePathError,
@@ -33,6 +39,7 @@ DEFAULT_TREE_DEPTH = 2
 MAX_TREE_DEPTH = 10
 DEFAULT_MAX_TREE_ENTRIES = 1000
 MAX_TREE_ENTRIES = 5000
+MAX_DELETE_NODES = 2000
 
 _VCS_DIR_NAMES: frozenset[str] = frozenset({".git", ".hg", ".svn", ".jj"})
 
@@ -66,7 +73,7 @@ class TreeResponse(BaseModel):
 
 
 class FileContentResponse(BaseModel):
-    """`GET / PUT /v1/worktrees/{wid}/files/content` 响应结构。"""
+    """`GET / PUT / POST /v1/worktrees/{wid}/files` 响应结构。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -77,6 +84,25 @@ class FileContentResponse(BaseModel):
     is_binary: bool
     truncated: bool
     content: str | None
+
+
+class DirectoryCreateResponse(BaseModel):
+    """`POST /v1/worktrees/{wid}/dirs` 响应结构。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: str
+    kind: Literal["dir"] = "dir"
+
+
+class RenamePathResponse(BaseModel):
+    """`POST /v1/worktrees/{wid}/files/rename` 响应结构。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    src_path: str
+    dst_path: str
+    kind: Literal["file", "dir", "symlink"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +125,15 @@ class RawDirEntry:
     resolved_path: Path
     is_dir: bool
     size_bytes: int | None
+
+
+def _assert_no_vcs_segment(segments: list[str], raw_path: str) -> None:
+    for segment in segments:
+        if segment.lower() in _VCS_DIR_NAMES:
+            raise HardBlockedL3Error(
+                f"Access to VCS metadata directory '{segment}' is forbidden.",
+                details={"path": raw_path, "segment": segment},
+            )
 
 
 def _validate_relative_segments(raw_path: str, *, allow_root: bool) -> list[str]:
@@ -129,11 +164,12 @@ def _validate_relative_segments(raw_path: str, *, allow_root: bool) -> list[str]
                 path=raw_path,
                 reason="Path must not contain empty or '.' segments.",
             )
+    _assert_no_vcs_segment(segments, raw_path)
     return segments
 
 
 def resolve_contained_path(root: Path | str, raw_rel_path: str, *, allow_root: bool = False) -> ContainedPath:
-    """将工作区相对路径解析为规范路径，拦截 `../`、悬空逃逸软链与中间软链跳出。"""
+    """将工作区相对路径解析为规范路径，硬阻断 `../`、逃逸软链与 `.git`/`.hg`/`.svn`/`.jj` 访问。"""
     root_real_str = os.path.realpath(str(root))
     if not os.path.isdir(root_real_str):
         raise ResourceNotFoundError(entity="worktree_root", entity_id=str(root))
@@ -155,6 +191,10 @@ def resolve_contained_path(root: Path | str, raw_rel_path: str, *, allow_root: b
         resolved_str = os.path.realpath(current)
         if not is_within_root(root_real_str, resolved_str):
             raise HardBlockedL3Error("Path escapes worktree root boundary.", details={"path": raw_rel_path})
+        rel_resolved = os.path.relpath(resolved_str, root_real_str)
+        if rel_resolved != ".":
+            resolved_parts = rel_resolved.replace("\\", "/").split("/")
+            _assert_no_vcs_segment(resolved_parts, raw_rel_path)
 
     return ContainedPath(
         root_real=Path(root_real_str),
@@ -347,22 +387,262 @@ def write_file_sync(
     )
 
 
+def _resolve_logical_target_without_following_leaf(root: Path | str, raw_rel_path: str) -> tuple[Path, Path, str]:
+    """校验父目录安全边界与末段文件名（不跟随末段软链），用于安全删除与重命名。"""
+    root_real_str = os.path.realpath(str(root))
+    if not os.path.isdir(root_real_str):
+        raise ResourceNotFoundError(entity="worktree_root", entity_id=str(root))
+    segments = _validate_relative_segments(raw_rel_path, allow_root=False)
+    if not segments:
+        raise HardBlockedL3Error("Worktree root path cannot be modified or deleted.", details={"path": raw_rel_path})
+
+    parent_rel = "/".join(segments[:-1])
+    parent_contained = resolve_contained_path(root_real_str, parent_rel, allow_root=True)
+    leaf = segments[-1]
+    logical_target = parent_contained.resolved / leaf
+    return Path(root_real_str), logical_target, "/".join(segments)
+
+
+def create_file_sync(
+    root: Path,
+    raw_rel_path: str,
+    content: str,
+    *,
+    create_parents: bool,
+    max_file_bytes: int,
+) -> FileContentResponse:
+    """安全新建单文件（阻断 VCS 与越界，目标已存在时返回 409）。"""
+    contained = resolve_contained_path(root, raw_rel_path, allow_root=False)
+    payload = content.encode("utf-8")
+    if len(payload) > max_file_bytes:
+        raise FileTooLargeError(path=contained.rel_posix, size_bytes=len(payload), max_bytes=max_file_bytes)
+
+    if os.path.lexists(contained.logical) or contained.resolved.exists():
+        raise ConflictError(
+            f"Path '{contained.rel_posix}' already exists.",
+            details={"path": contained.rel_posix},
+        )
+
+    parent_dir = contained.resolved.parent
+    if not parent_dir.exists():
+        if not create_parents:
+            raise ResourceNotFoundError(entity="directory", entity_id=str(contained.rel_posix.rsplit("/", 1)[0]))
+        parent_dir.mkdir(parents=True, exist_ok=True)
+    elif not parent_dir.is_dir():
+        raise WorkspacePathKindError(path=contained.rel_posix, expected="dir", actual="file")
+
+    parent_real = Path(os.path.realpath(str(parent_dir)))
+    if not is_within_root(str(contained.root_real), str(parent_real)):
+        raise HardBlockedL3Error(
+            "Target parent directory escapes worktree root.",
+            details={"path": contained.rel_posix},
+        )
+
+    _atomic_write_bytes(contained.resolved, payload, existing_mode=None)
+    return FileContentResponse(
+        path=contained.rel_posix,
+        language=detect_language(contained.rel_posix, is_binary=False),
+        etag=compute_etag(payload),
+        size_bytes=len(payload),
+        is_binary=False,
+        truncated=False,
+        content=content,
+    )
+
+
+def create_dir_sync(
+    root: Path,
+    raw_rel_path: str,
+    *,
+    parents: bool = True,
+) -> DirectoryCreateResponse:
+    """安全新建目录（阻断 VCS 与越界，已存在返回 409）。"""
+    contained = resolve_contained_path(root, raw_rel_path, allow_root=False)
+    if os.path.lexists(contained.logical) or contained.resolved.exists():
+        raise ConflictError(
+            f"Path '{contained.rel_posix}' already exists.",
+            details={"path": contained.rel_posix},
+        )
+    parent_dir = contained.resolved.parent
+    if not parent_dir.exists() and not parents:
+        raise ResourceNotFoundError(entity="directory", entity_id=str(contained.rel_posix.rsplit("/", 1)[0]))
+    contained.resolved.mkdir(parents=parents, exist_ok=False)
+    return DirectoryCreateResponse(path=contained.rel_posix, kind="dir")
+
+
+def _validate_rename_destination(dst_contained: ContainedPath, *, overwrite: bool) -> None:
+    dst_parent = dst_contained.resolved.parent
+    if not dst_parent.is_dir():
+        raise ResourceNotFoundError(entity="directory", entity_id=str(dst_contained.rel_posix.rsplit("/", 1)[0]))
+    if not os.path.lexists(dst_contained.resolved):
+        return
+    if not overwrite:
+        raise ConflictError(
+            f"Destination path '{dst_contained.rel_posix}' already exists.",
+            details={"dst_path": dst_contained.rel_posix},
+        )
+    if os.path.isdir(dst_contained.resolved) and not os.path.islink(dst_contained.resolved):
+        raise ConflictError(
+            f"Cannot overwrite existing directory '{dst_contained.rel_posix}'.",
+            details={"dst_path": dst_contained.rel_posix},
+        )
+
+
+def _kind_from_lstat(mode: int) -> Literal["file", "dir", "symlink"]:
+    if stat.S_ISLNK(mode):
+        return "symlink"
+    if stat.S_ISDIR(mode):
+        return "dir"
+    return "file"
+
+
+def rename_path_sync(
+    root: Path,
+    src_rel_path: str,
+    dst_rel_path: str,
+    *,
+    overwrite: bool = False,
+) -> RenamePathResponse:
+    """双向边界与 VCS 校验后重命名/移动文件或目录。"""
+    _, src_logical, src_posix = _resolve_logical_target_without_following_leaf(root, src_rel_path)
+    dst_contained = resolve_contained_path(root, dst_rel_path, allow_root=False)
+    if src_posix == dst_contained.rel_posix:
+        raise InvalidWorkspacePathError(path=dst_rel_path, reason="Source and destination paths must differ.")
+    if dst_contained.rel_posix.startswith(f"{src_posix}/"):
+        raise InvalidWorkspacePathError(path=dst_rel_path, reason="Cannot move a directory into itself.")
+
+    try:
+        src_lstat = os.lstat(src_logical)
+    except FileNotFoundError as exc:
+        raise ResourceNotFoundError(entity="path", entity_id=src_posix) from exc
+
+    if not stat.S_ISLNK(src_lstat.st_mode):
+        resolve_contained_path(root, src_rel_path, allow_root=False)
+    _validate_rename_destination(dst_contained, overwrite=overwrite)
+    os.replace(src_logical, dst_contained.resolved)
+    return RenamePathResponse(
+        src_path=src_posix,
+        dst_path=dst_contained.rel_posix,
+        kind=_kind_from_lstat(src_lstat.st_mode),
+    )
+
+
+def _collect_dir_tree_no_follow(target_dir: Path, *, max_nodes: int) -> tuple[list[Path], list[Path]]:
+    """不跟随软链收集待删文件/软链与目录列表，超出节点上限立即报错拒绝删除。"""
+    files_to_unlink: list[Path] = []
+    dirs_to_rmdir: list[Path] = [target_dir]
+    stack: list[Path] = [target_dir]
+    total_nodes = 1
+
+    while stack:
+        current = stack.pop()
+        with os.scandir(current) as it:
+            for entry in it:
+                total_nodes += 1
+                if total_nodes > max_nodes:
+                    raise InvalidRequestError(
+                        f"Recursive delete exceeds safety limit of {max_nodes} nodes.",
+                        details={"max_delete_nodes": max_nodes},
+                    )
+                entry_path = Path(entry.path)
+                if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+                    files_to_unlink.append(entry_path)
+                else:
+                    dirs_to_rmdir.append(entry_path)
+                    stack.append(entry_path)
+    return files_to_unlink, dirs_to_rmdir
+
+
+def _delete_regular_file_sync(target: Path, rel_posix: str, *, expected_etag: str | None) -> None:
+    if expected_etag is None or not expected_etag.strip():
+        raise InvalidRequestError(
+            "expected_etag is required when deleting a file.",
+            details={"path": rel_posix},
+        )
+    current_etag = hash_file_streaming(target)
+    if current_etag != expected_etag:
+        raise EtagConflictError(
+            path=rel_posix,
+            expected_etag=expected_etag,
+            current_etag=current_etag,
+        )
+    os.unlink(target)
+
+
+def _delete_directory_sync(target: Path, rel_posix: str, *, recursive: bool, max_delete_nodes: int) -> None:
+    with os.scandir(target) as it:
+        has_entries = next(it, None) is not None
+    if has_entries and not recursive:
+        raise ConflictError(
+            f"Directory '{rel_posix}' is not empty; pass recursive=true to delete.",
+            details={"path": rel_posix},
+        )
+    if not has_entries:
+        os.rmdir(target)
+        return
+    files_to_unlink, dirs_to_rmdir = _collect_dir_tree_no_follow(target, max_nodes=max_delete_nodes)
+    for file_path in files_to_unlink:
+        os.unlink(file_path)
+    for dir_path in reversed(dirs_to_rmdir):
+        os.rmdir(dir_path)
+
+
+def delete_path_sync(
+    root: Path,
+    raw_rel_path: str,
+    *,
+    recursive: bool = False,
+    expected_etag: str | None = None,
+    max_delete_nodes: int = MAX_DELETE_NODES,
+) -> None:
+    """安全删除文件、软链或目录：禁删根目录、软链只 unlink 自身、单文件强验 ETag、递归删限节点数。"""
+    _, logical_target, rel_posix = _resolve_logical_target_without_following_leaf(root, raw_rel_path)
+    if not rel_posix:
+        raise HardBlockedL3Error("Deleting worktree root is forbidden.", details={"path": raw_rel_path})
+
+    try:
+        lst = os.lstat(logical_target)
+    except FileNotFoundError as exc:
+        raise ResourceNotFoundError(entity="path", entity_id=rel_posix) from exc
+
+    if stat.S_ISLNK(lst.st_mode):
+        os.unlink(logical_target)
+        return
+
+    contained = resolve_contained_path(root, raw_rel_path, allow_root=False)
+    if stat.S_ISREG(lst.st_mode):
+        _delete_regular_file_sync(contained.resolved, rel_posix, expected_etag=expected_etag)
+        return
+    if stat.S_ISDIR(lst.st_mode):
+        _delete_directory_sync(contained.resolved, rel_posix, recursive=recursive, max_delete_nodes=max_delete_nodes)
+        return
+
+    raise WorkspacePathKindError(path=rel_posix, expected="file_or_dir", actual="special")
+
+
 __all__ = [
     "DEFAULT_MAX_FILE_BYTES",
     "DEFAULT_MAX_TREE_ENTRIES",
     "DEFAULT_PREVIEW_BYTES",
     "DEFAULT_TREE_DEPTH",
+    "MAX_DELETE_NODES",
     "MAX_TREE_DEPTH",
     "MAX_TREE_ENTRIES",
     "ContainedPath",
+    "DirectoryCreateResponse",
     "FileContentResponse",
     "RawDirEntry",
+    "RenamePathResponse",
     "TreeNode",
     "TreeResponse",
     "compute_etag",
+    "create_dir_sync",
+    "create_file_sync",
+    "delete_path_sync",
     "detect_language",
     "is_binary_sample",
     "read_file_sync",
+    "rename_path_sync",
     "resolve_contained_path",
     "scan_dir_entries_sync",
     "write_file_sync",

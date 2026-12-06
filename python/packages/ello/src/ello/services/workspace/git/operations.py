@@ -46,13 +46,14 @@ class GitMutationOps:
     ) -> GitStatusResult:
         """暂存指定路径或全部改动。"""
         repo_dir, _ = await self._ctx.resolve_worktree_repo_dir(worktree_id, repo_path)
-        if all_files:
-            await self._ctx.run_git(repo_dir, ["add", "-A"])
-        else:
-            if not paths:
-                raise InvalidWorkspacePathError("paths must not be empty when all_files=false.")
-            safe_paths = [validate_git_pathspec(p, label="paths") for p in paths]
-            await self._ctx.run_git(repo_dir, ["add", "--", *safe_paths])
+        async with self._ctx.repo_lock(repo_dir):
+            if all_files:
+                await self._ctx.run_git(repo_dir, ["add", "-A"])
+            else:
+                if not paths:
+                    raise InvalidWorkspacePathError("paths must not be empty when all_files=false.")
+                safe_paths = [validate_git_pathspec(p, label="paths") for p in paths]
+                await self._ctx.run_git(repo_dir, ["add", "--", *safe_paths])
         return await self._status.get_status(worktree_id, repo_path=repo_path)
 
     async def unstage_files(
@@ -65,20 +66,23 @@ class GitMutationOps:
     ) -> GitStatusResult:
         """取消暂存指定路径或全部改动。"""
         repo_dir, _ = await self._ctx.resolve_worktree_repo_dir(worktree_id, repo_path)
-        has_head = (await self._ctx.run_git(repo_dir, ["rev-parse", "--verify", "HEAD"], check=False)).returncode == 0
-        if all_files:
-            if has_head:
-                await self._ctx.run_git(repo_dir, ["reset", "HEAD"])
+        async with self._ctx.repo_lock(repo_dir):
+            has_head = (
+                await self._ctx.run_git(repo_dir, ["rev-parse", "--verify", "HEAD"], check=False)
+            ).returncode == 0
+            if all_files:
+                if has_head:
+                    await self._ctx.run_git(repo_dir, ["reset", "HEAD"])
+                else:
+                    await self._ctx.run_git(repo_dir, ["rm", "--cached", "-r", "--quiet", "--", "."], check=False)
             else:
-                await self._ctx.run_git(repo_dir, ["rm", "--cached", "-r", "--quiet", "--", "."], check=False)
-        else:
-            if not paths:
-                raise InvalidWorkspacePathError("paths must not be empty when all_files=false.")
-            safe_paths = [validate_git_pathspec(p, label="paths") for p in paths]
-            if has_head:
-                await self._ctx.run_git(repo_dir, ["reset", "HEAD", "--", *safe_paths])
-            else:
-                await self._ctx.run_git(repo_dir, ["rm", "--cached", "--quiet", "--", *safe_paths])
+                if not paths:
+                    raise InvalidWorkspacePathError("paths must not be empty when all_files=false.")
+                safe_paths = [validate_git_pathspec(p, label="paths") for p in paths]
+                if has_head:
+                    await self._ctx.run_git(repo_dir, ["reset", "HEAD", "--", *safe_paths])
+                else:
+                    await self._ctx.run_git(repo_dir, ["rm", "--cached", "--quiet", "--", *safe_paths])
         return await self._status.get_status(worktree_id, repo_path=repo_path)
 
     async def commit(
@@ -105,12 +109,12 @@ class GitMutationOps:
             args.append("--amend")
         if allow_empty:
             args.append("--allow-empty")
-        await self._ctx.run_git(repo_dir, args, stdin_data=final_message.encode("utf-8"))
-
-        sha = (await self._ctx.run_git(repo_dir, ["rev-parse", "HEAD"])).stdout_text.strip()
-        short_sha = (await self._ctx.run_git(repo_dir, ["rev-parse", "--short", "HEAD"])).stdout_text.strip()
-        branch_res = await self._ctx.run_git(repo_dir, ["symbolic-ref", "--short", "HEAD"], check=False)
-        branch = branch_res.stdout_text.strip() if branch_res.returncode == 0 else ""
+        async with self._ctx.repo_lock(repo_dir):
+            await self._ctx.run_git(repo_dir, args, stdin_data=final_message.encode("utf-8"))
+            sha = (await self._ctx.run_git(repo_dir, ["rev-parse", "HEAD"])).stdout_text.strip()
+            short_sha = (await self._ctx.run_git(repo_dir, ["rev-parse", "--short", "HEAD"])).stdout_text.strip()
+            branch_res = await self._ctx.run_git(repo_dir, ["symbolic-ref", "--short", "HEAD"], check=False)
+            branch = branch_res.stdout_text.strip() if branch_res.returncode == 0 else ""
 
         self._ctx.emit_global(
             "git",
@@ -143,25 +147,36 @@ class GitMutationOps:
         """合并或 Squash 指定分支，默认自动剥离 AI `Co-Authored-By:` 署名行。"""
         repo_dir, norm_rel = await self._ctx.resolve_worktree_repo_dir(worktree_id, repo_path)
         safe_source = validate_git_ref_arg(source_branch, label="source_branch")
-        branch_res = await self._ctx.run_git(repo_dir, ["symbolic-ref", "--short", "HEAD"], check=False)
-        target_branch = branch_res.stdout_text.strip() if branch_res.returncode == 0 else ""
+        async with self._ctx.repo_lock(repo_dir):
+            branch_res = await self._ctx.run_git(repo_dir, ["symbolic-ref", "--short", "HEAD"], check=False)
+            target_branch = branch_res.stdout_text.strip() if branch_res.returncode == 0 else ""
 
-        if strategy == "ff_only":
-            await self._ctx.run_git(repo_dir, ["merge", "--ff-only", "--", safe_source])
-            sha = (await self._ctx.run_git(repo_dir, ["rev-parse", "HEAD"])).stdout_text.strip()
-            return GitMergeResult(
-                worktree_id=worktree_id,
-                repo_path=norm_rel,
-                commit_sha=sha,
-                source_branch=safe_source,
-                target_branch=target_branch,
-                strategy=strategy,
-                fast_forward=True,
-                stripped_coauthors_count=0,
-            )
+            if strategy == "ff_only":
+                await self._ctx.run_git(repo_dir, ["merge", "--ff-only", "--", safe_source])
+                sha = (await self._ctx.run_git(repo_dir, ["rev-parse", "HEAD"])).stdout_text.strip()
+                return GitMergeResult(
+                    worktree_id=worktree_id,
+                    repo_path=norm_rel,
+                    commit_sha=sha,
+                    source_branch=safe_source,
+                    target_branch=target_branch,
+                    strategy=strategy,
+                    fast_forward=True,
+                    stripped_coauthors_count=0,
+                )
 
-        if strategy == "squash":
-            return await self._merge_squash(
+            if strategy == "squash":
+                return await self._merge_squash(
+                    worktree_id=worktree_id,
+                    repo_dir=repo_dir,
+                    norm_rel=norm_rel,
+                    safe_source=safe_source,
+                    target_branch=target_branch,
+                    message=message,
+                    strip_coauthors=strip_agent_coauthors_flag,
+                )
+
+            return await self._merge_regular(
                 worktree_id=worktree_id,
                 repo_dir=repo_dir,
                 norm_rel=norm_rel,
@@ -169,18 +184,8 @@ class GitMutationOps:
                 target_branch=target_branch,
                 message=message,
                 strip_coauthors=strip_agent_coauthors_flag,
+                no_ff=no_ff,
             )
-
-        return await self._merge_regular(
-            worktree_id=worktree_id,
-            repo_dir=repo_dir,
-            norm_rel=norm_rel,
-            safe_source=safe_source,
-            target_branch=target_branch,
-            message=message,
-            strip_coauthors=strip_agent_coauthors_flag,
-            no_ff=no_ff,
-        )
 
     async def push(
         self,
@@ -207,7 +212,8 @@ class GitMutationOps:
         if force_with_lease:
             args.append("--force-with-lease")
         args.extend(["--", safe_remote, safe_branch])
-        res = await self._ctx.run_git(repo_dir, args, timeout=60.0)
+        async with self._ctx.repo_lock(repo_dir):
+            res = await self._ctx.run_git(repo_dir, args, timeout=60.0)
         return GitPushResult(
             worktree_id=worktree_id,
             repo_path=norm_rel,
@@ -216,15 +222,15 @@ class GitMutationOps:
             output=(res.stdout_text + res.stderr_text).strip(),
         )
 
-    async def create_checkpoint(
+    async def create_checkpoint_unlocked(
         self,
         worktree_id: str,
         *,
+        repo_dir: str,
+        norm_rel: str,
         message: str = "ello-checkpoint",
-        repo_path: str | None = None,
     ) -> GitCheckpointResult:
-        """通过 `git stash create` 生成非侵入轻量快照，不污染用户分支历史与 stash 列表。"""
-        repo_dir, norm_rel = await self._ctx.resolve_worktree_repo_dir(worktree_id, repo_path)
+        """在调用方已持有 `repo_lock(repo_dir)` 的前提下创建非侵入轻量快照。"""
         head_res = await self._ctx.run_git(repo_dir, ["rev-parse", "--verify", "HEAD"], check=False)
         if head_res.returncode != 0:
             raise GitCommandError(
@@ -254,6 +260,23 @@ class GitMutationOps:
             created_at=utc_iso_now(),
         )
 
+    async def create_checkpoint(
+        self,
+        worktree_id: str,
+        *,
+        message: str = "ello-checkpoint",
+        repo_path: str | None = None,
+    ) -> GitCheckpointResult:
+        """通过 `git stash create` 生成非侵入轻量快照，不污染用户分支历史与 stash 列表。"""
+        repo_dir, norm_rel = await self._ctx.resolve_worktree_repo_dir(worktree_id, repo_path)
+        async with self._ctx.repo_lock(repo_dir):
+            return await self.create_checkpoint_unlocked(
+                worktree_id,
+                repo_dir=repo_dir,
+                norm_rel=norm_rel,
+                message=message,
+            )
+
     async def restore_checkpoint(
         self,
         worktree_id: str,
@@ -266,26 +289,32 @@ class GitMutationOps:
         """将工作区精准回滚到指定 Checkpoint 快照（支持 D4 `revert_files=true` 且自动留存回滚前备份）。"""
         repo_dir, norm_rel = await self._ctx.resolve_worktree_repo_dir(worktree_id, repo_path)
         safe_ref = validate_git_ref_arg(checkpoint_ref, label="checkpoint_ref")
-        verify = await self._ctx.run_git(repo_dir, ["rev-parse", "--verify", f"{safe_ref}^{{commit}}"], check=False)
-        if verify.returncode != 0:
-            raise ResourceNotFoundError(entity="git_checkpoint", entity_id=safe_ref)
-        resolved_ref = verify.stdout_text.strip()
+        async with self._ctx.repo_lock(repo_dir):
+            verify = await self._ctx.run_git(repo_dir, ["rev-parse", "--verify", f"{safe_ref}^{{commit}}"], check=False)
+            if verify.returncode != 0:
+                raise ResourceNotFoundError(entity="git_checkpoint", entity_id=safe_ref)
+            resolved_ref = verify.stdout_text.strip()
 
-        backup_ref: str | None = None
-        if create_backup:
-            backup = await self.create_checkpoint(worktree_id, message="ello-pre-restore", repo_path=repo_path)
-            backup_ref = backup.checkpoint_ref
+            backup_ref: str | None = None
+            if create_backup:
+                backup = await self.create_checkpoint_unlocked(
+                    worktree_id,
+                    repo_dir=repo_dir,
+                    norm_rel=norm_rel,
+                    message="ello-pre-restore",
+                )
+                backup_ref = backup.checkpoint_ref
 
-        await self._ctx.run_git(repo_dir, ["read-tree", "--reset", "-u", f"{resolved_ref}^{{tree}}"])
+            await self._ctx.run_git(repo_dir, ["read-tree", "--reset", "-u", f"{resolved_ref}^{{tree}}"])
 
-        index_tree = await self._resolve_stash_index_tree(repo_dir, resolved_ref)
-        if index_tree is not None:
-            await self._ctx.run_git(repo_dir, ["read-tree", index_tree])
-        else:
-            await self._ctx.run_git(repo_dir, ["read-tree", "HEAD"])
+            index_tree = await self._resolve_stash_index_tree(repo_dir, resolved_ref)
+            if index_tree is not None:
+                await self._ctx.run_git(repo_dir, ["read-tree", index_tree])
+            else:
+                await self._ctx.run_git(repo_dir, ["read-tree", "HEAD"])
 
-        if clean_untracked:
-            await self._ctx.run_git(repo_dir, ["clean", "-fd"])
+            if clean_untracked:
+                await self._ctx.run_git(repo_dir, ["clean", "-fd"])
 
         self._ctx.emit_global(
             "git",

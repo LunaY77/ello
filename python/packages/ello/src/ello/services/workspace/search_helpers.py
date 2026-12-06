@@ -28,6 +28,9 @@ type SearchEngine = Literal["rg", "python"]
 
 DEFAULT_SEARCH_LIMIT = 100
 MAX_SEARCH_LIMIT = 200
+MAX_SEARCH_QUERY_LENGTH = 256
+DEFAULT_MAX_CONCURRENT_SEARCHES = 8
+DEFAULT_MAX_CONCURRENT_PER_WORKTREE = 2
 DEFAULT_RG_MAX_COUNT = 200
 DEFAULT_SEARCH_TIMEOUT_SECONDS = 15.0
 DEFAULT_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
@@ -62,6 +65,9 @@ class SearchServiceConfig(BaseModel):
     max_line_chars: int = Field(default=DEFAULT_MAX_LINE_CHARS, ge=32)
     max_file_bytes: int = Field(default=DEFAULT_MAX_FILE_BYTES, ge=1)
     max_scanned_files: int = Field(default=DEFAULT_MAX_SCANNED_FILES, ge=1)
+    max_query_length: int = Field(default=MAX_SEARCH_QUERY_LENGTH, ge=1, le=1024)
+    max_concurrent_searches: int = Field(default=DEFAULT_MAX_CONCURRENT_SEARCHES, ge=1, le=64)
+    max_concurrent_per_worktree: int = Field(default=DEFAULT_MAX_CONCURRENT_PER_WORKTREE, ge=1, le=16)
     rg_executable: str | None = None
 
 

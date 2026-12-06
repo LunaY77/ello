@@ -4519,6 +4519,53 @@
         "title": "CreateConnectorInput",
         "type": "object"
       },
+      "CreateDirRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/worktrees/{wid}/dirs` 请求载荷。",
+        "properties": {
+          "parents": {
+            "default": true,
+            "title": "Parents",
+            "type": "boolean"
+          },
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "CreateDirRequest",
+        "type": "object"
+      },
+      "CreateFileRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/worktrees/{wid}/files` 请求载荷。",
+        "properties": {
+          "content": {
+            "default": "",
+            "title": "Content",
+            "type": "string"
+          },
+          "create_parents": {
+            "default": false,
+            "title": "Create Parents",
+            "type": "boolean"
+          },
+          "path": {
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "CreateFileRequest",
+        "type": "object"
+      },
       "CreateTerminalRequest": {
         "additionalProperties": false,
         "description": "创建工作区 PTY 终端的严格请求体。",
@@ -4573,6 +4620,229 @@
           }
         },
         "title": "CreateTerminalRequest",
+        "type": "object"
+      },
+      "CreateWorkItemCommentInput": {
+        "additionalProperties": false,
+        "description": "追加工作项评论请求体。",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "author_bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Bot Id"
+          },
+          "author_kind": {
+            "$ref": "#/components/schemas/WorkItemCommentAuthorKind",
+            "default": "user"
+          },
+          "body": {
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "title": "CreateWorkItemCommentInput",
+        "type": "object"
+      },
+      "CreateWorkItemDependencyInput": {
+        "additionalProperties": false,
+        "description": "新增工作项依赖边请求体。",
+        "properties": {
+          "depends_on_item_id": {
+            "minLength": 1,
+            "title": "Depends On Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "depends_on_item_id"
+        ],
+        "title": "CreateWorkItemDependencyInput",
+        "type": "object"
+      },
+      "CreateWorkItemInput": {
+        "additionalProperties": false,
+        "description": "创建工作项请求体。",
+        "properties": {
+          "depends_on_item_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Depends On Item Ids",
+            "type": "array"
+          },
+          "description": {
+            "default": "",
+            "maxLength": 32000,
+            "title": "Description",
+            "type": "string"
+          },
+          "done_means": {
+            "default": "",
+            "maxLength": 4000,
+            "title": "Done Means",
+            "type": "string"
+          },
+          "origin_bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Id"
+          },
+          "owner_bot_id": {
+            "minLength": 1,
+            "title": "Owner Bot Id",
+            "type": "string"
+          },
+          "parent_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Item Id"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/WorkItemPriority",
+            "default": "p2"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkItemStatus",
+            "default": "planned"
+          },
+          "swarm_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swarm Task Id"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "waiting_note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting Note"
+          },
+          "worktree_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Id"
+          }
+        },
+        "required": [
+          "owner_bot_id",
+          "title"
+        ],
+        "title": "CreateWorkItemInput",
+        "type": "object"
+      },
+      "CreateWorkItemLinkInput": {
+        "additionalProperties": false,
+        "description": "绑定工作项外部资源/审批/会话链接请求体。",
+        "properties": {
+          "inbox_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inbox Item Id"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 240,
+            "title": "Label",
+            "type": "string"
+          },
+          "link_kind": {
+            "$ref": "#/components/schemas/WorkItemLinkKind"
+          },
+          "target_ref": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Target Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "link_kind",
+          "target_ref"
+        ],
+        "title": "CreateWorkItemLinkInput",
         "type": "object"
       },
       "CreateWorkflowInput": {
@@ -5105,6 +5375,27 @@
         "title": "DiffLine",
         "type": "object"
       },
+      "DirectoryCreateResponse": {
+        "additionalProperties": false,
+        "description": "`POST /v1/worktrees/{wid}/dirs` 响应结构。",
+        "properties": {
+          "kind": {
+            "const": "dir",
+            "default": "dir",
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "DirectoryCreateResponse",
+        "type": "object"
+      },
       "DirectoryEntry": {
         "additionalProperties": false,
         "description": "单个本地目录项视图，标识是否为 Git 仓库或关联 Worktree。",
@@ -5353,7 +5644,7 @@
       },
       "FileContentResponse": {
         "additionalProperties": false,
-        "description": "`GET / PUT /v1/worktrees/{wid}/files/content` 响应结构。",
+        "description": "`GET / PUT / POST /v1/worktrees/{wid}/files` 响应结构。",
         "properties": {
           "content": {
             "anyOf": [
@@ -5763,6 +6054,101 @@
         "title": "GitCheckpointResult",
         "type": "object"
       },
+      "GitCommitMessageDraftRequest": {
+        "additionalProperties": false,
+        "description": "AI Commit 草稿生成请求体（仅生成草稿，绝不执行提交）。",
+        "properties": {
+          "hint": {
+            "anyOf": [
+              {
+                "maxLength": 240,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hint"
+          },
+          "repo_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo Path"
+          }
+        },
+        "title": "GitCommitMessageDraftRequest",
+        "type": "object"
+      },
+      "GitCommitMessageDraftResult": {
+        "additionalProperties": false,
+        "description": "AI Commit 草稿生成结果（仅出草稿，绝不自动提交，强制剥离 AI 署名行）。",
+        "properties": {
+          "body": {
+            "default": "",
+            "title": "Body",
+            "type": "string"
+          },
+          "diff_bytes": {
+            "minimum": 0.0,
+            "title": "Diff Bytes",
+            "type": "integer"
+          },
+          "diff_truncated": {
+            "default": false,
+            "title": "Diff Truncated",
+            "type": "boolean"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          },
+          "repo_path": {
+            "default": "",
+            "title": "Repo Path",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "model",
+              "heuristic"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stripped_coauthors_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Stripped Coauthors Count",
+            "type": "integer"
+          },
+          "subject": {
+            "minLength": 1,
+            "title": "Subject",
+            "type": "string"
+          },
+          "worktree_id": {
+            "minLength": 1,
+            "title": "Worktree Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worktree_id",
+          "message",
+          "subject",
+          "source",
+          "diff_bytes"
+        ],
+        "title": "GitCommitMessageDraftResult",
+        "type": "object"
+      },
       "GitCommitRequest": {
         "additionalProperties": false,
         "description": "Git 提交请求体（默认 `strip_agent_coauthors=true` 自动剥离 AI 署名行）。",
@@ -5939,6 +6325,80 @@
         "title": "GitDiffResult",
         "type": "object"
       },
+      "GitDiscardRequest": {
+        "additionalProperties": false,
+        "description": "文件级安全丢弃请求体（执行前强制创建备份 Checkpoint）。",
+        "properties": {
+          "all_files": {
+            "default": false,
+            "title": "All Files",
+            "type": "boolean"
+          },
+          "include_untracked": {
+            "default": false,
+            "title": "Include Untracked",
+            "type": "boolean"
+          },
+          "paths": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paths"
+          },
+          "repo_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo Path"
+          }
+        },
+        "title": "GitDiscardRequest",
+        "type": "object"
+      },
+      "GitDiscardResult": {
+        "additionalProperties": false,
+        "description": "文件级或 Hunk 级破坏性丢弃结果（强制包含操作前备份 Checkpoint 引用）。",
+        "properties": {
+          "backup_checkpoint_ref": {
+            "minLength": 1,
+            "title": "Backup Checkpoint Ref",
+            "type": "string"
+          },
+          "repo_path": {
+            "default": "",
+            "title": "Repo Path",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/GitStatusResult"
+          },
+          "worktree_id": {
+            "minLength": 1,
+            "title": "Worktree Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "worktree_id",
+          "backup_checkpoint_ref",
+          "status"
+        ],
+        "title": "GitDiscardResult",
+        "type": "object"
+      },
       "GitFileStatus": {
         "enum": [
           "added",
@@ -5950,6 +6410,33 @@
           "unmerged"
         ],
         "type": "string"
+      },
+      "GitHunkPatchRequest": {
+        "additionalProperties": false,
+        "description": "Git Hunk 级暂存/取消暂存/丢弃请求体（Unified Diff 补丁）。",
+        "properties": {
+          "patch": {
+            "minLength": 1,
+            "title": "Patch",
+            "type": "string"
+          },
+          "repo_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repo Path"
+          }
+        },
+        "required": [
+          "patch"
+        ],
+        "title": "GitHunkPatchRequest",
+        "type": "object"
       },
       "GitMergeRequest": {
         "additionalProperties": false,
@@ -9656,6 +10143,63 @@
           "data"
         ],
         "title": "RecordItemResponse",
+        "type": "object"
+      },
+      "RenamePathRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/worktrees/{wid}/files/rename` 请求载荷。",
+        "properties": {
+          "dst_path": {
+            "minLength": 1,
+            "title": "Dst Path",
+            "type": "string"
+          },
+          "overwrite": {
+            "default": false,
+            "title": "Overwrite",
+            "type": "boolean"
+          },
+          "src_path": {
+            "minLength": 1,
+            "title": "Src Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "src_path",
+          "dst_path"
+        ],
+        "title": "RenamePathRequest",
+        "type": "object"
+      },
+      "RenamePathResponse": {
+        "additionalProperties": false,
+        "description": "`POST /v1/worktrees/{wid}/files/rename` 响应结构。",
+        "properties": {
+          "dst_path": {
+            "title": "Dst Path",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "file",
+              "dir",
+              "symlink"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "src_path": {
+            "title": "Src Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "src_path",
+          "dst_path",
+          "kind"
+        ],
+        "title": "RenamePathResponse",
         "type": "object"
       },
       "ResizeTerminalRequest": {
@@ -13366,6 +13910,158 @@
         "title": "UpdateConnectorInput",
         "type": "object"
       },
+      "UpdateWorkItemInput": {
+        "additionalProperties": false,
+        "description": "乐观锁更新工作项请求体。",
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 32000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "done_means": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Done Means"
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "owner_bot_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Bot Id"
+          },
+          "parent_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Item Id"
+          },
+          "priority": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemPriority"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WorkItemStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "swarm_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swarm Task Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 240,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "waiting_note": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting Note"
+          },
+          "worktree_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Id"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "title": "UpdateWorkItemInput",
+        "type": "object"
+      },
       "UpdateWorkflowInput": {
         "additionalProperties": false,
         "description": "按乐观锁 `expected_revision` 更新工作流的严格 PATCH 模型（禁止修改只读衍生字段）。",
@@ -14188,6 +14884,745 @@
           "any_connector_peer"
         ],
         "type": "string"
+      },
+      "WorkItemCommentAuthorKind": {
+        "enum": [
+          "user",
+          "bot",
+          "system"
+        ],
+        "type": "string"
+      },
+      "WorkItemCommentListResponse": {
+        "additionalProperties": false,
+        "description": "键集游标分页工作项评论列表响应。",
+        "properties": {
+          "has_more": {
+            "default": false,
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WorkItemCommentView"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "title": "WorkItemCommentListResponse",
+        "type": "object"
+      },
+      "WorkItemCommentView": {
+        "additionalProperties": false,
+        "description": "工作项单条评论视图。",
+        "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "author_bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author Bot Id"
+          },
+          "author_kind": {
+            "$ref": "#/components/schemas/WorkItemCommentAuthorKind"
+          },
+          "body": {
+            "maxLength": 16000,
+            "minLength": 1,
+            "title": "Body",
+            "type": "string"
+          },
+          "created_at": {
+            "minLength": 1,
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "item_id": {
+            "minLength": 1,
+            "title": "Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "item_id",
+          "author_kind",
+          "body",
+          "created_at"
+        ],
+        "title": "WorkItemCommentView",
+        "type": "object"
+      },
+      "WorkItemDependencyView": {
+        "additionalProperties": false,
+        "description": "工作项单条依赖边视图。",
+        "properties": {
+          "created_at": {
+            "minLength": 1,
+            "title": "Created At",
+            "type": "string"
+          },
+          "depends_on_item_id": {
+            "minLength": 1,
+            "title": "Depends On Item Id",
+            "type": "string"
+          },
+          "item_id": {
+            "minLength": 1,
+            "title": "Item Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "item_id",
+          "depends_on_item_id",
+          "created_at"
+        ],
+        "title": "WorkItemDependencyView",
+        "type": "object"
+      },
+      "WorkItemDetailView": {
+        "additionalProperties": false,
+        "description": "工作项详情视图（附加子项摘要、依赖列表与资源链接）。",
+        "properties": {
+          "blocked_by_item_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked By Item Ids",
+            "type": "array"
+          },
+          "children": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WorkItemView"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "created_at": {
+            "minLength": 1,
+            "title": "Created At",
+            "type": "string"
+          },
+          "dependencies": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WorkItemDependencyView"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          },
+          "depth": {
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Depth",
+            "type": "integer"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "done_means": {
+            "default": "",
+            "title": "Done Means",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "links": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WorkItemLinkView"
+            },
+            "title": "Links",
+            "type": "array"
+          },
+          "origin_bot_handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Handle"
+          },
+          "origin_bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Id"
+          },
+          "owner_bot_handle": {
+            "minLength": 1,
+            "title": "Owner Bot Handle",
+            "type": "string"
+          },
+          "owner_bot_id": {
+            "minLength": 1,
+            "title": "Owner Bot Id",
+            "type": "string"
+          },
+          "parent_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Item Id"
+          },
+          "pending_inbox_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Pending Inbox Count",
+            "type": "integer"
+          },
+          "pending_inbox_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Pending Inbox Ids",
+            "type": "array"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/WorkItemPriority"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/WorkItemProgressSummary"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "revision": {
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkItemStatus"
+          },
+          "swarm_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swarm Task Id"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "minLength": 1,
+            "title": "Updated At",
+            "type": "string"
+          },
+          "waiting_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting Note"
+          },
+          "worktree_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Branch"
+          },
+          "worktree_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Id"
+          }
+        },
+        "required": [
+          "id",
+          "depth",
+          "owner_bot_id",
+          "owner_bot_handle",
+          "title",
+          "status",
+          "priority",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "WorkItemDetailView",
+        "type": "object"
+      },
+      "WorkItemLinkKind": {
+        "enum": [
+          "session",
+          "inbox_item",
+          "swarm_task",
+          "swarm_dispatch",
+          "github_pr",
+          "github_issue",
+          "browser_tab",
+          "url"
+        ],
+        "type": "string"
+      },
+      "WorkItemLinkView": {
+        "additionalProperties": false,
+        "description": "工作项单条外部资源/审批/会话关联视图。",
+        "properties": {
+          "created_at": {
+            "minLength": 1,
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "inbox_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inbox Item Id"
+          },
+          "item_id": {
+            "minLength": 1,
+            "title": "Item Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "link_kind": {
+            "$ref": "#/components/schemas/WorkItemLinkKind"
+          },
+          "target_ref": {
+            "minLength": 1,
+            "title": "Target Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "item_id",
+          "link_kind",
+          "target_ref",
+          "created_at"
+        ],
+        "title": "WorkItemLinkView",
+        "type": "object"
+      },
+      "WorkItemListResponse": {
+        "additionalProperties": false,
+        "description": "键集游标分页工作项列表响应。",
+        "properties": {
+          "has_more": {
+            "default": false,
+            "title": "Has More",
+            "type": "boolean"
+          },
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/WorkItemView"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "title": "WorkItemListResponse",
+        "type": "object"
+      },
+      "WorkItemPriority": {
+        "enum": [
+          "p0",
+          "p1",
+          "p2",
+          "p3"
+        ],
+        "type": "string"
+      },
+      "WorkItemProgressSummary": {
+        "additionalProperties": false,
+        "description": "工作项子项聚合进度摘要（`cancelled` 不计入完成率分母 `total - cancelled`）。",
+        "properties": {
+          "cancelled": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Cancelled",
+            "type": "integer"
+          },
+          "done": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Done",
+            "type": "integer"
+          },
+          "in_progress": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "In Progress",
+            "type": "integer"
+          },
+          "needs_you": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Needs You",
+            "type": "integer"
+          },
+          "total": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          },
+          "waiting": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "title": "WorkItemProgressSummary",
+        "type": "object"
+      },
+      "WorkItemStatus": {
+        "enum": [
+          "planned",
+          "in_progress",
+          "needs_you",
+          "waiting",
+          "done",
+          "cancelled"
+        ],
+        "type": "string"
+      },
+      "WorkItemView": {
+        "additionalProperties": false,
+        "description": "工作项列表与基础视图（含 `inbox_items` 只读投影与上游阻塞列表）。",
+        "properties": {
+          "blocked_by_item_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked By Item Ids",
+            "type": "array"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "created_at": {
+            "minLength": 1,
+            "title": "Created At",
+            "type": "string"
+          },
+          "depth": {
+            "maximum": 3.0,
+            "minimum": 1.0,
+            "title": "Depth",
+            "type": "integer"
+          },
+          "description": {
+            "default": "",
+            "title": "Description",
+            "type": "string"
+          },
+          "done_means": {
+            "default": "",
+            "title": "Done Means",
+            "type": "string"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "origin_bot_handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Handle"
+          },
+          "origin_bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Id"
+          },
+          "owner_bot_handle": {
+            "minLength": 1,
+            "title": "Owner Bot Handle",
+            "type": "string"
+          },
+          "owner_bot_id": {
+            "minLength": 1,
+            "title": "Owner Bot Id",
+            "type": "string"
+          },
+          "parent_item_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Item Id"
+          },
+          "pending_inbox_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Pending Inbox Count",
+            "type": "integer"
+          },
+          "pending_inbox_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Pending Inbox Ids",
+            "type": "array"
+          },
+          "priority": {
+            "$ref": "#/components/schemas/WorkItemPriority"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/WorkItemProgressSummary"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "revision": {
+            "minimum": 1.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkItemStatus"
+          },
+          "swarm_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Swarm Task Id"
+          },
+          "title": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "minLength": 1,
+            "title": "Updated At",
+            "type": "string"
+          },
+          "waiting_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting Note"
+          },
+          "worktree_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Branch"
+          },
+          "worktree_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Id"
+          }
+        },
+        "required": [
+          "id",
+          "depth",
+          "owner_bot_id",
+          "owner_bot_handle",
+          "title",
+          "status",
+          "priority",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "WorkItemView",
+        "type": "object"
       },
       "WorkflowDeliveryPolicy": {
         "enum": [
@@ -19568,6 +21003,760 @@
         ]
       }
     },
+    "/v1/items": {
+      "get": {
+        "description": "按 `(updated_at DESC, id DESC)` 键集游标分页列举工作项（支持跨 Bot 过滤与搜索）。",
+        "operationId": "list_work_items_v1_items_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/WorkItemStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "owner_bot_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Owner Bot Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "origin_bot_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Origin Bot Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "parent_item_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Parent Item Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "root_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Root Only",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Work Items",
+        "tags": [
+          "items"
+        ]
+      },
+      "post": {
+        "description": "创建工作项（支持 `Idempotency-Key`、父子树深校验与初始依赖有界环检测）。",
+        "operationId": "create_work_item_v1_items_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkItemInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Work Item",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/v1/items/{item_id}": {
+      "delete": {
+        "description": "删除工作项；存在未终态子项或被其他项依赖时需显式 `force=true`，否则返回 409。",
+        "operationId": "delete_work_item_v1_items__item_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "force",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Force",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Work Item",
+        "tags": [
+          "items"
+        ]
+      },
+      "get": {
+        "description": "读取工作项完整详情（含子项摘要、依赖列表、外部链接与只读 `pending_inbox_ids` 投影）。",
+        "operationId": "get_work_item_v1_items__item_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemDetailView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Work Item",
+        "tags": [
+          "items"
+        ]
+      },
+      "patch": {
+        "description": "按 `expected_revision` 乐观锁更新工作项属性、状态或父节点。",
+        "operationId": "update_work_item_v1_items__item_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateWorkItemInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Work Item",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/comments": {
+      "get": {
+        "description": "按 `(created_at ASC, id ASC)` 键集游标分页读取工作项评论。",
+        "operationId": "list_work_item_comments_v1_items__item_id__comments_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemCommentListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Work Item Comments",
+        "tags": [
+          "items"
+        ]
+      },
+      "post": {
+        "description": "追加工作项评论（支持 `Idempotency-Key`）。",
+        "operationId": "add_work_item_comment_v1_items__item_id__comments_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkItemCommentInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemCommentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Add Work Item Comment",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/dependencies": {
+      "post": {
+        "description": "在 `BEGIN IMMEDIATE` 事务内执行有界环检测并新增工作项依赖边。",
+        "operationId": "add_work_item_dependency_v1_items__item_id__dependencies_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkItemDependencyInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemDependencyView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Add Work Item Dependency",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/dependencies/{depends_on_item_id}": {
+      "delete": {
+        "description": "移除工作项依赖边。",
+        "operationId": "remove_work_item_dependency_v1_items__item_id__dependencies__depends_on_item_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "depends_on_item_id",
+            "required": true,
+            "schema": {
+              "title": "Depends On Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Remove Work Item Dependency",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/links": {
+      "post": {
+        "description": "绑定工作项外部资源、审批项或会话关联。",
+        "operationId": "add_work_item_link_v1_items__item_id__links_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateWorkItemLinkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkItemLinkView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Add Work Item Link",
+        "tags": [
+          "items"
+        ]
+      }
+    },
+    "/v1/items/{item_id}/links/{link_id}": {
+      "delete": {
+        "description": "解除单条工作项资源关联。",
+        "operationId": "delete_work_item_link_v1_items__item_id__links__link_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "item_id",
+            "required": true,
+            "schema": {
+              "title": "Item Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "title": "Link Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Work Item Link",
+        "tags": [
+          "items"
+        ]
+      }
+    },
     "/v1/observability/status": {
       "get": {
         "description": "返回当前 tracing 导出器、脱敏后的 Langfuse 地址、Trace 深链模板与本进程导出健康计数。",
@@ -23789,6 +25978,71 @@
         ]
       }
     },
+    "/v1/worktrees/{wid}/git/commit-message": {
+      "post": {
+        "description": "基于 <= 64KB 暂存 Diff 生成 Conventional Commit 草稿（仅出草稿，不自动提交，强制剥离 AI 署名行）。",
+        "operationId": "git_draft_commit_message_v1_worktrees__wid__git_commit_message_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "title": "Wid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/GitCommitMessageDraftRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitCommitMessageDraftResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Draft Commit Message",
+        "tags": [
+          "worktrees"
+        ]
+      }
+    },
     "/v1/worktrees/{wid}/git/diff": {
       "get": {
         "description": "返回 5 维作用域结构化 Diff（`branch | uncommitted | latest_turn | turn:{id} | commit:{sha}`）。",
@@ -23910,6 +26164,238 @@
           }
         ],
         "summary": "Get Git Diff",
+        "tags": [
+          "worktrees"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/discard": {
+      "post": {
+        "description": "校验无活跃 Run 并强制创建备份 Checkpoint 后丢弃指定或全部文件改动。",
+        "operationId": "git_discard_files_v1_worktrees__wid__git_discard_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "title": "Wid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitDiscardRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitDiscardResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Discard Files",
+        "tags": [
+          "worktrees"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/hunks/discard": {
+      "post": {
+        "description": "校验无活跃 Run 并强制创建备份 Checkpoint 后丢弃单个 Hunk。",
+        "operationId": "git_discard_hunk_v1_worktrees__wid__git_hunks_discard_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "title": "Wid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHunkPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitDiscardResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Discard Hunk",
+        "tags": [
+          "worktrees"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/hunks/stage": {
+      "post": {
+        "description": "校验补丁路径、软链与新鲜度后暂存单个 Hunk。",
+        "operationId": "git_stage_hunk_v1_worktrees__wid__git_hunks_stage_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "title": "Wid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHunkPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitStatusResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Stage Hunk",
+        "tags": [
+          "worktrees"
+        ]
+      }
+    },
+    "/v1/worktrees/{wid}/git/hunks/unstage": {
+      "post": {
+        "description": "校验补丁路径、软链与新鲜度后取消暂存单个 Hunk。",
+        "operationId": "git_unstage_hunk_v1_worktrees__wid__git_hunks_unstage_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "wid",
+            "required": true,
+            "schema": {
+              "title": "Wid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GitHunkPatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitStatusResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Git Unstage Hunk",
         "tags": [
           "worktrees"
         ]
@@ -24720,6 +27206,197 @@
         ]
       }
     },
+    "/v1/worktrees/{worktree_id}/dirs": {
+      "post": {
+        "description": "在 Worktree 内安全新建目录（硬阻断 `.git`/`.hg`/`.svn`/`.jj` 与越界路径）。",
+        "operationId": "create_worktree_dir_v1_worktrees__worktree_id__dirs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "title": "Worktree Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateDirRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryCreateResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Worktree Dir",
+        "tags": [
+          "workspace-files"
+        ]
+      }
+    },
+    "/v1/worktrees/{worktree_id}/files": {
+      "delete": {
+        "description": "安全删除文件、软链或目录（禁删根目录、软链只 unlink 自身、文件强验 ETag、非空目录需 `recursive=true`）。",
+        "operationId": "delete_worktree_path_v1_worktrees__worktree_id__files_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "title": "Worktree Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Path",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "recursive",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Recursive",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_etag",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Etag"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Worktree Path",
+        "tags": [
+          "workspace-files"
+        ]
+      },
+      "post": {
+        "description": "在 Worktree 内安全新建文件（硬阻断 `.git`/`.hg`/`.svn`/`.jj` 与越界路径）。",
+        "operationId": "create_worktree_file_v1_worktrees__worktree_id__files_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "title": "Worktree Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFileRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileContentResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Worktree File",
+        "tags": [
+          "workspace-files"
+        ]
+      }
+    },
     "/v1/worktrees/{worktree_id}/files/content": {
       "get": {
         "description": "读取单文件内容、强 ETag、语言标识与二进制标记（超 2MB 默认返回 413）。",
@@ -24844,6 +27521,64 @@
         ]
       }
     },
+    "/v1/worktrees/{worktree_id}/files/rename": {
+      "post": {
+        "description": "双向边界与 VCS 校验后重命名或移动 Worktree 内文件/目录。",
+        "operationId": "rename_worktree_path_v1_worktrees__worktree_id__files_rename_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "worktree_id",
+            "required": true,
+            "schema": {
+              "title": "Worktree Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenamePathRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenamePathResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rename Worktree Path",
+        "tags": [
+          "workspace-files"
+        ]
+      }
+    },
     "/v1/worktrees/{worktree_id}/search": {
       "get": {
         "description": "在指定 Worktree 内执行 `names` 或 `contents` 检索（支持 `rg` 与纯 Python 扫描）。",
@@ -24873,6 +27608,7 @@
             "required": false,
             "schema": {
               "default": "",
+              "maxLength": 256,
               "title": "Q",
               "type": "string"
             }

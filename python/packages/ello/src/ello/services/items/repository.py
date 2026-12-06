@@ -1,0 +1,1015 @@
+# pyright: strict
+"""工作项域仓储实现：`BEGIN IMMEDIATE` 树深/有界 BFS 环检测、键集游标分页与只读投影水合。"""
+
+from __future__ import annotations
+
+import json
+from collections import deque
+from collections.abc import Sequence
+from typing import Any, Literal, cast
+
+from pydantic import JsonValue
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from ello.api.pagination import decode_pair_cursor, encode_cursor
+from ello.core.database import Database, UnitOfWork
+from ello.core.errors import (
+    ConflictError,
+    InvalidRequestError,
+    ResourceNotFoundError,
+    RevisionConflictError,
+)
+from ello.core.logging import log
+from ello.models import (
+    ID_PREFIX_WORK_ITEM,
+    ID_PREFIX_WORK_ITEM_COMMENT,
+    ID_PREFIX_WORK_ITEM_LINK,
+    BotRow,
+    InboxItemRow,
+    ItemDependencyRow,
+    ProjectRow,
+    SessionRow,
+    SwarmTaskRow,
+    WorkItemCommentRow,
+    WorkItemLinkRow,
+    WorkItemRow,
+    WorktreeRow,
+    generate_id,
+)
+from ello.models.enums import (
+    WorkItemCommentAuthorKind,
+    WorkItemLinkKind,
+    WorkItemPriority,
+    WorkItemStatus,
+)
+
+from .errors import (
+    ItemDependencyCycleError,
+    ItemHierarchyCycleError,
+    ItemTreeDepthExceededError,
+)
+from .models import (
+    DEFAULT_ITEMS_PAGE_LIMIT,
+    MAX_DAG_TRAVERSAL_NODES,
+    MAX_ITEM_DEPENDENCIES_PER_NODE,
+    MAX_ITEM_TREE_DEPTH,
+    MAX_ITEMS_PAGE_LIMIT,
+    CreateWorkItemCommentInput,
+    CreateWorkItemInput,
+    CreateWorkItemLinkInput,
+    UpdateWorkItemInput,
+    WorkItemCommentListResponse,
+    WorkItemCommentView,
+    WorkItemDependencyView,
+    WorkItemDetailView,
+    WorkItemLinkView,
+    WorkItemListResponse,
+    WorkItemProgressSummary,
+    WorkItemView,
+)
+
+_TERMINAL_STATUSES: frozenset[str] = frozenset({"done", "cancelled"})
+
+
+def _item_scope(row: WorkItemRow) -> dict[str, Any]:
+    scope: dict[str, Any] = {"bot_id": row.owner_bot_id, "item_id": row.id}
+    if row.project_id is not None:
+        scope["project_id"] = row.project_id
+    if row.session_id is not None:
+        scope["session_id"] = row.session_id
+    return scope
+
+
+def _parse_attachments(raw: str) -> tuple[str, ...]:
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return ()
+    if not isinstance(parsed, list):
+        return ()
+    items = cast(list[object], parsed)
+    return tuple(item for item in items if isinstance(item, str))
+
+
+def _clamp_limit(limit: int) -> int:
+    if limit < 1:
+        return 1
+    if limit > MAX_ITEMS_PAGE_LIMIT:
+        return MAX_ITEMS_PAGE_LIMIT
+    return limit
+
+
+class WorkItemRepository:
+    """工作项域 SQLite 持久化与投影查询仓储。"""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def get_row(self, item_id: str) -> WorkItemRow | None:
+        """按主键读取原始工作项行。"""
+        async with self._db.read_session() as session:
+            return await session.get(WorkItemRow, item_id)
+
+    async def get_swarm_id_for_item(self, row: WorkItemRow) -> str | None:
+        """查询工作项关联的 `swarm_task` 所属 `swarm_id`（未关联返回 None）。"""
+        if row.swarm_task_id is None:
+            return None
+        async with self._db.read_session() as session:
+            task = await session.get(SwarmTaskRow, row.swarm_task_id)
+            return task.swarm_id if task is not None else None
+
+    @staticmethod
+    def _build_list_conditions(
+        *,
+        status: WorkItemStatus | None,
+        owner_bot_id: str | None,
+        origin_bot_id: str | None,
+        project_id: str | None,
+        parent_item_id: str | None,
+        root_only: bool,
+        q: str | None,
+        decoded: tuple[str, str] | None,
+        scoped_bot_id: str | None,
+        scoped_swarm_id: str | None,
+    ) -> list[Any]:
+        conditions: list[Any] = []
+        exact_filters = (
+            (WorkItemRow.status, status),
+            (WorkItemRow.owner_bot_id, owner_bot_id),
+            (WorkItemRow.origin_bot_id, origin_bot_id),
+            (WorkItemRow.project_id, project_id),
+            (WorkItemRow.parent_item_id, parent_item_id),
+        )
+        for col, val in exact_filters:
+            if val is not None:
+                conditions.append(col == val)
+        if parent_item_id is None and root_only:
+            conditions.append(WorkItemRow.parent_item_id.is_(None))
+        if q is not None and q.strip():
+            needle = f"%{q.strip()}%"
+            conditions.append(
+                or_(
+                    WorkItemRow.title.ilike(needle),
+                    WorkItemRow.description.ilike(needle),
+                    WorkItemRow.done_means.ilike(needle),
+                )
+            )
+        if scoped_bot_id is not None:
+            scope_clauses: list[Any] = [
+                WorkItemRow.owner_bot_id == scoped_bot_id,
+                WorkItemRow.origin_bot_id == scoped_bot_id,
+            ]
+            if scoped_swarm_id is not None:
+                swarm_task_subq = select(SwarmTaskRow.id).where(SwarmTaskRow.swarm_id == scoped_swarm_id)
+                scope_clauses.append(WorkItemRow.swarm_task_id.in_(swarm_task_subq))
+            conditions.append(or_(*scope_clauses))
+        if decoded is not None:
+            cursor_updated_at, cursor_id = decoded
+            conditions.append(
+                or_(
+                    WorkItemRow.updated_at < cursor_updated_at,
+                    and_(WorkItemRow.updated_at == cursor_updated_at, WorkItemRow.id < cursor_id),
+                )
+            )
+        return conditions
+
+    async def list_items(
+        self,
+        *,
+        status: WorkItemStatus | None = None,
+        owner_bot_id: str | None = None,
+        origin_bot_id: str | None = None,
+        project_id: str | None = None,
+        parent_item_id: str | None = None,
+        root_only: bool = False,
+        q: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_ITEMS_PAGE_LIMIT,
+        scoped_bot_id: str | None = None,
+        scoped_swarm_id: str | None = None,
+    ) -> WorkItemListResponse:
+        """按 `(updated_at DESC, id DESC)` 键集游标分页列举工作项。"""
+        page_limit = _clamp_limit(limit)
+        decoded = decode_pair_cursor(cursor)
+        conditions = self._build_list_conditions(
+            status=status,
+            owner_bot_id=owner_bot_id,
+            origin_bot_id=origin_bot_id,
+            project_id=project_id,
+            parent_item_id=parent_item_id,
+            root_only=root_only,
+            q=q,
+            decoded=decoded,
+            scoped_bot_id=scoped_bot_id,
+            scoped_swarm_id=scoped_swarm_id,
+        )
+        stmt = select(WorkItemRow)
+        if conditions:
+            stmt = stmt.where(*conditions)
+        stmt = stmt.order_by(WorkItemRow.updated_at.desc(), WorkItemRow.id.desc()).limit(page_limit + 1)
+
+        async with self._db.read_session() as session:
+            rows = list((await session.execute(stmt)).scalars().all())
+            has_more = len(rows) > page_limit
+            page_rows = rows[:page_limit]
+            views = await self._hydrate_views(session, page_rows)
+
+        next_cursor: str | None = None
+        if has_more and page_rows:
+            last = page_rows[-1]
+            next_cursor = encode_cursor(last.updated_at, last.id)
+
+        return WorkItemListResponse(
+            items=tuple(views),
+            next_cursor=next_cursor,
+            has_more=has_more,
+        )
+
+    async def get_detail(self, item_id: str) -> WorkItemDetailView:
+        """读取单个工作项完整详情（含子项摘要、依赖列表、链接与只读审批投影）。"""
+        async with self._db.read_session() as session:
+            row = await session.get(WorkItemRow, item_id)
+            if row is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+            base_view = (await self._hydrate_views(session, [row]))[0]
+            children_rows = list(
+                (
+                    await session.execute(
+                        select(WorkItemRow)
+                        .where(WorkItemRow.parent_item_id == item_id)
+                        .order_by(WorkItemRow.created_at.asc(), WorkItemRow.id.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            children_views = await self._hydrate_views(session, children_rows)
+            dep_rows = list(
+                (
+                    await session.execute(
+                        select(ItemDependencyRow)
+                        .where(ItemDependencyRow.item_id == item_id)
+                        .order_by(ItemDependencyRow.created_at.asc(), ItemDependencyRow.depends_on_item_id.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            link_rows = list(
+                (
+                    await session.execute(
+                        select(WorkItemLinkRow)
+                        .where(WorkItemLinkRow.item_id == item_id)
+                        .order_by(WorkItemLinkRow.created_at.asc(), WorkItemLinkRow.id.asc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+
+        return WorkItemDetailView(
+            **base_view.model_dump(),
+            children=tuple(children_views),
+            dependencies=tuple(
+                WorkItemDependencyView(
+                    item_id=dep.item_id,
+                    depends_on_item_id=dep.depends_on_item_id,
+                    created_at=dep.created_at,
+                )
+                for dep in dep_rows
+            ),
+            links=tuple(
+                WorkItemLinkView(
+                    id=link.id,
+                    item_id=link.item_id,
+                    link_kind=cast(WorkItemLinkKind, link.link_kind),
+                    target_ref=link.target_ref,
+                    inbox_item_id=link.inbox_item_id,
+                    label=link.label,
+                    created_at=link.created_at,
+                )
+                for link in link_rows
+            ),
+        )
+
+    async def create_item(self, payload: CreateWorkItemInput) -> WorkItemView:
+        """在 `BEGIN IMMEDIATE` 事务内创建工作项并校验树深与初始依赖无环。"""
+        now = self._db.now()
+        item_id = generate_id(ID_PREFIX_WORK_ITEM)
+        closed_at = now if payload.status in _TERMINAL_STATUSES else None
+
+        async with self._db.uow() as uow:
+            await self._ensure_foreign_refs(
+                uow.session,
+                owner_bot_id=payload.owner_bot_id,
+                origin_bot_id=payload.origin_bot_id,
+                project_id=payload.project_id,
+                worktree_id=payload.worktree_id,
+                session_id=payload.session_id,
+                swarm_task_id=payload.swarm_task_id,
+            )
+            depth = await self._resolve_parent_depth(uow.session, payload.parent_item_id)
+            row = WorkItemRow(
+                id=item_id,
+                parent_item_id=payload.parent_item_id,
+                depth=depth,
+                owner_bot_id=payload.owner_bot_id,
+                origin_bot_id=payload.origin_bot_id,
+                project_id=payload.project_id,
+                worktree_id=payload.worktree_id,
+                session_id=payload.session_id,
+                swarm_task_id=payload.swarm_task_id,
+                title=payload.title.strip(),
+                description=payload.description,
+                done_means=payload.done_means,
+                status=payload.status,
+                waiting_note=payload.waiting_note,
+                priority=payload.priority,
+                revision=1,
+                created_at=now,
+                updated_at=now,
+                closed_at=closed_at,
+            )
+            uow.session.add(row)
+            await uow.session.flush()
+
+            unique_deps = tuple(dict.fromkeys(payload.depends_on_item_ids))
+            for dep_id in unique_deps:
+                await self._insert_dependency_in_uow(uow.session, item_id, dep_id, now)
+
+            uow.track(
+                entity="work_item",
+                action="created",
+                entity_id=row.id,
+                scope=_item_scope(row),
+                revision=row.revision,
+                patch={"status": row.status, "title": row.title},
+            )
+            view = (await self._hydrate_views(uow.session, [row]))[0]
+
+        log.info(
+            "工作项创建成功",
+            event_name="work_item_created",
+            item_id=view.id,
+            owner_bot_id=view.owner_bot_id,
+            parent_item_id=view.parent_item_id,
+            depth=view.depth,
+        )
+        return view
+
+    async def update_item(self, item_id: str, payload: UpdateWorkItemInput) -> WorkItemView:
+        """按乐观锁 `expected_revision` 更新工作项，重挂父节点时校验无环且子树不超 3 层。"""
+        now = self._db.now()
+        fields = payload.model_fields_set
+
+        async with self._db.uow() as uow:
+            row = await uow.session.get(WorkItemRow, item_id)
+            if row is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+            if row.revision != payload.expected_revision:
+                raise RevisionConflictError(
+                    entity="work_item",
+                    entity_id=item_id,
+                    expected_revision=payload.expected_revision,
+                    current_revision=row.revision,
+                )
+
+            await self._ensure_foreign_refs(
+                uow.session,
+                owner_bot_id=payload.owner_bot_id if "owner_bot_id" in fields and payload.owner_bot_id else None,
+                origin_bot_id=None,
+                project_id=payload.project_id if "project_id" in fields else None,
+                worktree_id=payload.worktree_id if "worktree_id" in fields else None,
+                session_id=payload.session_id if "session_id" in fields else None,
+                swarm_task_id=payload.swarm_task_id if "swarm_task_id" in fields else None,
+            )
+
+            if "parent_item_id" in fields and payload.parent_item_id != row.parent_item_id:
+                await self._reparent_in_uow(uow.session, row, payload.parent_item_id, now)
+
+            self._apply_item_field_updates(row, payload, fields, now)
+
+            row.revision += 1
+            row.updated_at = now
+            await uow.session.flush()
+            uow.track(
+                entity="work_item",
+                action="updated",
+                entity_id=row.id,
+                scope=_item_scope(row),
+                revision=row.revision,
+                patch={"status": row.status, "title": row.title},
+            )
+            view = (await self._hydrate_views(uow.session, [row]))[0]
+
+        return view
+
+    @staticmethod
+    def _apply_item_field_updates(
+        row: WorkItemRow,
+        payload: UpdateWorkItemInput,
+        fields: set[str],
+        now: str,
+    ) -> None:
+        non_null_fields = ("description", "done_means", "priority", "owner_bot_id")
+        for attr in non_null_fields:
+            if attr in fields:
+                val = getattr(payload, attr)
+                if val is not None:
+                    setattr(row, attr, val)
+        if "title" in fields and payload.title is not None:
+            row.title = payload.title.strip()
+        nullable_fields = ("waiting_note", "project_id", "worktree_id", "session_id", "swarm_task_id")
+        for attr in nullable_fields:
+            if attr in fields:
+                setattr(row, attr, getattr(payload, attr))
+        if "status" in fields and payload.status is not None:
+            row.status = payload.status
+            row.closed_at = now if payload.status in _TERMINAL_STATUSES else None
+
+    async def delete_item(self, item_id: str, *, force: bool = False) -> None:
+        """删除工作项；存在未终态子项或被其他项依赖时需显式 `force=True`，否则返回 409。"""
+        now = self._db.now()
+        async with self._db.uow() as uow:
+            row = await uow.session.get(WorkItemRow, item_id)
+            if row is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+
+            children = list(
+                (await uow.session.execute(select(WorkItemRow).where(WorkItemRow.parent_item_id == item_id)))
+                .scalars()
+                .all()
+            )
+            open_children = [c.id for c in children if c.status not in _TERMINAL_STATUSES]
+            dependent_ids = list(
+                (
+                    await uow.session.execute(
+                        select(ItemDependencyRow.item_id).where(ItemDependencyRow.depends_on_item_id == item_id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if not force and (open_children or dependent_ids):
+                open_json: list[JsonValue] = list(open_children)
+                dep_json: list[JsonValue] = list(dependent_ids)
+                raise ConflictError(
+                    "Work item has open children or blocking dependents; pass force=true to delete.",
+                    details={
+                        "item_id": item_id,
+                        "open_child_ids": open_json,
+                        "dependent_item_ids": dep_json,
+                    },
+                )
+
+            for child in children:
+                await self._reparent_in_uow(uow.session, child, None, now)
+                child.revision += 1
+                child.updated_at = now
+
+            scope = _item_scope(row)
+            revision = row.revision
+            await uow.session.delete(row)
+            await uow.session.flush()
+            uow.track(
+                entity="work_item",
+                action="deleted",
+                entity_id=item_id,
+                scope=scope,
+                revision=revision,
+            )
+
+    async def list_comments(
+        self,
+        item_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = DEFAULT_ITEMS_PAGE_LIMIT,
+    ) -> WorkItemCommentListResponse:
+        """按 `(created_at ASC, id ASC)` 键集游标分页读取工作项评论。"""
+        page_limit = _clamp_limit(limit)
+        decoded = decode_pair_cursor(cursor)
+
+        async with self._db.read_session() as session:
+            item = await session.get(WorkItemRow, item_id)
+            if item is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+
+            stmt = select(WorkItemCommentRow).where(WorkItemCommentRow.item_id == item_id)
+            if decoded is not None:
+                cursor_created_at, cursor_id = decoded
+                stmt = stmt.where(
+                    or_(
+                        WorkItemCommentRow.created_at > cursor_created_at,
+                        and_(
+                            WorkItemCommentRow.created_at == cursor_created_at,
+                            WorkItemCommentRow.id > cursor_id,
+                        ),
+                    )
+                )
+            stmt = stmt.order_by(WorkItemCommentRow.created_at.asc(), WorkItemCommentRow.id.asc()).limit(page_limit + 1)
+            rows = list((await session.execute(stmt)).scalars().all())
+
+        has_more = len(rows) > page_limit
+        page_rows = rows[:page_limit]
+        next_cursor = encode_cursor(page_rows[-1].created_at, page_rows[-1].id) if has_more and page_rows else None
+        return WorkItemCommentListResponse(
+            items=tuple(
+                WorkItemCommentView(
+                    id=comment.id,
+                    item_id=comment.item_id,
+                    author_kind=cast(WorkItemCommentAuthorKind, comment.author_kind),
+                    author_bot_id=comment.author_bot_id,
+                    body=comment.body,
+                    attachments=_parse_attachments(comment.attachments_json),
+                    created_at=comment.created_at,
+                )
+                for comment in page_rows
+            ),
+            next_cursor=next_cursor,
+            has_more=has_more,
+        )
+
+    async def add_comment(self, item_id: str, payload: CreateWorkItemCommentInput) -> WorkItemCommentView:
+        """追加工作项评论并推进工作项 `updated_at` 与 `revision`。"""
+        if payload.author_kind == "bot" and not payload.author_bot_id:
+            raise InvalidRequestError("author_bot_id is required when author_kind is 'bot'.")
+
+        now = self._db.now()
+        comment_id = generate_id(ID_PREFIX_WORK_ITEM_COMMENT)
+
+        async with self._db.uow() as uow:
+            item = await uow.session.get(WorkItemRow, item_id)
+            if item is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+            if payload.author_bot_id is not None and await uow.session.get(BotRow, payload.author_bot_id) is None:
+                raise ResourceNotFoundError(entity="bot", entity_id=payload.author_bot_id)
+
+            comment = WorkItemCommentRow(
+                id=comment_id,
+                item_id=item_id,
+                author_kind=payload.author_kind,
+                author_bot_id=payload.author_bot_id,
+                body=payload.body,
+                attachments_json=json.dumps(list(payload.attachments), ensure_ascii=False),
+                created_at=now,
+            )
+            uow.session.add(comment)
+            self._touch_item_in_uow(uow, item, now)
+            await uow.session.flush()
+
+        return WorkItemCommentView(
+            id=comment_id,
+            item_id=item_id,
+            author_kind=payload.author_kind,
+            author_bot_id=payload.author_bot_id,
+            body=payload.body,
+            attachments=payload.attachments,
+            created_at=now,
+        )
+
+    async def add_link(self, item_id: str, payload: CreateWorkItemLinkInput) -> WorkItemLinkView:
+        """绑定工作项关联资源；`link_kind='inbox_item'` 时强校验并绑定 `inbox_item_id` 外键。"""
+        now = self._db.now()
+        link_id = generate_id(ID_PREFIX_WORK_ITEM_LINK)
+        inbox_item_id = payload.inbox_item_id
+        if payload.link_kind == "inbox_item":
+            inbox_item_id = inbox_item_id or payload.target_ref
+
+        async with self._db.uow() as uow:
+            item = await uow.session.get(WorkItemRow, item_id)
+            if item is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+            if inbox_item_id is not None and await uow.session.get(InboxItemRow, inbox_item_id) is None:
+                raise ResourceNotFoundError(entity="inbox_item", entity_id=inbox_item_id)
+
+            link = WorkItemLinkRow(
+                id=link_id,
+                item_id=item_id,
+                link_kind=payload.link_kind,
+                target_ref=payload.target_ref,
+                inbox_item_id=inbox_item_id,
+                label=payload.label,
+                created_at=now,
+            )
+            uow.session.add(link)
+            self._touch_item_in_uow(uow, item, now)
+            await uow.session.flush()
+
+        return WorkItemLinkView(
+            id=link_id,
+            item_id=item_id,
+            link_kind=payload.link_kind,
+            target_ref=payload.target_ref,
+            inbox_item_id=inbox_item_id,
+            label=payload.label,
+            created_at=now,
+        )
+
+    async def delete_link(self, item_id: str, link_id: str) -> None:
+        """解除工作项的单条关联链接。"""
+        now = self._db.now()
+        async with self._db.uow() as uow:
+            item = await uow.session.get(WorkItemRow, item_id)
+            if item is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+            link = await uow.session.get(WorkItemLinkRow, link_id)
+            if link is None or link.item_id != item_id:
+                raise ResourceNotFoundError(entity="work_item_link", entity_id=link_id)
+            await uow.session.delete(link)
+            self._touch_item_in_uow(uow, item, now)
+            await uow.session.flush()
+
+    async def add_dependency(self, item_id: str, depends_on_item_id: str) -> WorkItemDependencyView:
+        """在 `BEGIN IMMEDIATE` 事务内执行有界 BFS 环检测并写入依赖边。"""
+        now = self._db.now()
+        async with self._db.uow() as uow:
+            item = await uow.session.get(WorkItemRow, item_id)
+            if item is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+            edge = await self._insert_dependency_in_uow(uow.session, item_id, depends_on_item_id, now)
+            self._touch_item_in_uow(uow, item, now)
+            await uow.session.flush()
+            return WorkItemDependencyView(
+                item_id=edge.item_id,
+                depends_on_item_id=edge.depends_on_item_id,
+                created_at=edge.created_at,
+            )
+
+    async def remove_dependency(self, item_id: str, depends_on_item_id: str) -> None:
+        """移除指定依赖边。"""
+        now = self._db.now()
+        async with self._db.uow() as uow:
+            item = await uow.session.get(WorkItemRow, item_id)
+            if item is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+            result = await uow.session.execute(
+                delete(ItemDependencyRow).where(
+                    ItemDependencyRow.item_id == item_id,
+                    ItemDependencyRow.depends_on_item_id == depends_on_item_id,
+                )
+            )
+            if (getattr(result, "rowcount", 0) or 0) == 0:
+                raise ResourceNotFoundError(
+                    entity="item_dependency",
+                    entity_id=f"{item_id}->{depends_on_item_id}",
+                )
+            self._touch_item_in_uow(uow, item, now)
+            await uow.session.flush()
+
+    async def _ensure_foreign_refs(
+        self,
+        session: AsyncSession,
+        *,
+        owner_bot_id: str | None,
+        origin_bot_id: str | None,
+        project_id: str | None,
+        worktree_id: str | None,
+        session_id: str | None,
+        swarm_task_id: str | None,
+    ) -> None:
+        checks: tuple[tuple[str, type[Any], str | None], ...] = (
+            ("bot", BotRow, owner_bot_id),
+            ("bot", BotRow, origin_bot_id),
+            ("project", ProjectRow, project_id),
+            ("worktree", WorktreeRow, worktree_id),
+            ("session", SessionRow, session_id),
+            ("swarm_task", SwarmTaskRow, swarm_task_id),
+        )
+        for entity_name, model_cls, ref_id in checks:
+            if ref_id is not None and await session.get(model_cls, ref_id) is None:
+                raise ResourceNotFoundError(entity=entity_name, entity_id=ref_id)
+
+    async def _resolve_parent_depth(self, session: AsyncSession, parent_item_id: str | None) -> int:
+        if parent_item_id is None:
+            return 1
+        parent = await session.get(WorkItemRow, parent_item_id)
+        if parent is None:
+            raise ResourceNotFoundError(entity="work_item", entity_id=parent_item_id)
+
+        chain_depth = 1
+        cursor: WorkItemRow | None = parent
+        visited: set[str] = {parent.id}
+        while cursor.parent_item_id is not None:
+            if cursor.parent_item_id in visited:
+                raise ItemHierarchyCycleError(item_id=parent_item_id, parent_item_id=cursor.parent_item_id)
+            ancestor = await session.get(WorkItemRow, cursor.parent_item_id)
+            if ancestor is None:
+                break
+            visited.add(ancestor.id)
+            chain_depth += 1
+            cursor = ancestor
+            if chain_depth >= MAX_ITEM_TREE_DEPTH:
+                raise ItemTreeDepthExceededError(max_depth=MAX_ITEM_TREE_DEPTH, actual_depth=chain_depth + 1)
+
+        new_depth = chain_depth + 1
+        if new_depth > MAX_ITEM_TREE_DEPTH:
+            raise ItemTreeDepthExceededError(max_depth=MAX_ITEM_TREE_DEPTH, actual_depth=new_depth)
+        return new_depth
+
+    async def _reparent_in_uow(
+        self,
+        session: AsyncSession,
+        row: WorkItemRow,
+        new_parent_id: str | None,
+        now: str,
+    ) -> None:
+        if new_parent_id is not None and new_parent_id == row.id:
+            raise ItemHierarchyCycleError(item_id=row.id, parent_item_id=new_parent_id)
+
+        descendants: list[tuple[WorkItemRow, int]] = []
+        queue: deque[tuple[str, int]] = deque([(row.id, 0)])
+        seen: set[str] = {row.id}
+        max_rel_depth = 0
+        while queue:
+            curr_id, rel = queue.popleft()
+            children = list(
+                (await session.execute(select(WorkItemRow).where(WorkItemRow.parent_item_id == curr_id)))
+                .scalars()
+                .all()
+            )
+            for child in children:
+                if child.id in seen:
+                    continue
+                seen.add(child.id)
+                child_rel = rel + 1
+                if child_rel > max_rel_depth:
+                    max_rel_depth = child_rel
+                descendants.append((child, child_rel))
+                queue.append((child.id, child_rel))
+
+        if new_parent_id is not None and new_parent_id in seen:
+            raise ItemHierarchyCycleError(item_id=row.id, parent_item_id=new_parent_id)
+
+        new_depth = await self._resolve_parent_depth(session, new_parent_id)
+        if new_depth + max_rel_depth > MAX_ITEM_TREE_DEPTH:
+            raise ItemTreeDepthExceededError(
+                max_depth=MAX_ITEM_TREE_DEPTH,
+                actual_depth=new_depth + max_rel_depth,
+            )
+
+        row.parent_item_id = new_parent_id
+        row.depth = new_depth
+        for desc_row, rel in descendants:
+            desc_row.depth = new_depth + rel
+            desc_row.updated_at = now
+
+    async def _insert_dependency_in_uow(
+        self,
+        session: AsyncSession,
+        item_id: str,
+        depends_on_item_id: str,
+        now: str,
+    ) -> ItemDependencyRow:
+        if item_id == depends_on_item_id:
+            raise ItemDependencyCycleError(cycle_path=[item_id, item_id])
+
+        target = await session.get(WorkItemRow, depends_on_item_id)
+        if target is None:
+            raise ResourceNotFoundError(entity="work_item", entity_id=depends_on_item_id)
+
+        existing = await session.get(ItemDependencyRow, (item_id, depends_on_item_id))
+        if existing is not None:
+            return existing
+
+        edge_count = int(
+            (
+                await session.execute(
+                    select(func.count()).select_from(ItemDependencyRow).where(ItemDependencyRow.item_id == item_id)
+                )
+            ).scalar_one()
+        )
+        if edge_count >= MAX_ITEM_DEPENDENCIES_PER_NODE:
+            raise InvalidRequestError(
+                f"Work item '{item_id}' already has the maximum of {MAX_ITEM_DEPENDENCIES_PER_NODE} dependencies.",
+                details={"item_id": item_id, "max_dependencies": MAX_ITEM_DEPENDENCIES_PER_NODE},
+            )
+
+        await self._assert_no_dependency_cycle(session, item_id=item_id, depends_on_item_id=depends_on_item_id)
+        edge = ItemDependencyRow(
+            item_id=item_id,
+            depends_on_item_id=depends_on_item_id,
+            created_at=now,
+        )
+        session.add(edge)
+        return edge
+
+    async def _assert_no_dependency_cycle(
+        self,
+        session: AsyncSession,
+        *,
+        item_id: str,
+        depends_on_item_id: str,
+    ) -> None:
+        """在 `BEGIN IMMEDIATE` 事务内执行有界 BFS 环检测（遍历节点上限 `MAX_DAG_TRAVERSAL_NODES = 512`）。"""
+        queue: deque[str] = deque([depends_on_item_id])
+        parent_map: dict[str, str | None] = {depends_on_item_id: None}
+        visited_count = 0
+
+        while queue:
+            current = queue.popleft()
+            visited_count += 1
+            if visited_count > MAX_DAG_TRAVERSAL_NODES:
+                raise InvalidRequestError(
+                    f"Dependency graph traversal exceeded safety bound ({MAX_DAG_TRAVERSAL_NODES} nodes).",
+                    details={
+                        "item_id": item_id,
+                        "depends_on_item_id": depends_on_item_id,
+                        "max_traversal_nodes": MAX_DAG_TRAVERSAL_NODES,
+                    },
+                )
+            neighbors = list(
+                (
+                    await session.execute(
+                        select(ItemDependencyRow.depends_on_item_id).where(ItemDependencyRow.item_id == current)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for nxt in neighbors:
+                if nxt == item_id:
+                    path = self._reconstruct_cycle_path(parent_map, start=item_id, end=current)
+                    raise ItemDependencyCycleError(cycle_path=path)
+                if nxt not in parent_map:
+                    parent_map[nxt] = current
+                    queue.append(nxt)
+
+    @staticmethod
+    def _reconstruct_cycle_path(parent_map: dict[str, str | None], *, start: str, end: str) -> list[str]:
+        chain: list[str] = [end]
+        cursor = parent_map.get(end)
+        while cursor is not None:
+            chain.append(cursor)
+            cursor = parent_map.get(cursor)
+        chain.reverse()
+        return [start, *chain, start]
+
+    @staticmethod
+    def _touch_item_in_uow(
+        uow: UnitOfWork,
+        item: WorkItemRow,
+        now: str,
+        *,
+        action: Literal["created", "updated", "deleted"] = "updated",
+    ) -> None:
+        item.revision += 1
+        item.updated_at = now
+        uow.track(
+            entity="work_item",
+            action=action,
+            entity_id=item.id,
+            scope=_item_scope(item),
+            revision=item.revision,
+            patch={"status": item.status, "title": item.title},
+        )
+
+    async def _hydrate_views(self, session: AsyncSession, rows: Sequence[WorkItemRow]) -> list[WorkItemView]:
+        if not rows:
+            return []
+
+        item_ids = [r.id for r in rows]
+        bot_ids = {r.owner_bot_id for r in rows} | {r.origin_bot_id for r in rows if r.origin_bot_id is not None}
+        wt_ids = {r.worktree_id for r in rows if r.worktree_id is not None}
+        sess_ids = {r.session_id for r in rows if r.session_id is not None}
+
+        bot_handles = await self._load_bot_handles(session, bot_ids)
+        wt_branches = await self._load_worktree_branches(session, wt_ids)
+        pending_inbox_map = await self._load_pending_inbox_map(session, rows, item_ids, sess_ids)
+        blocked_map = await self._load_blocked_by_map(session, item_ids)
+        progress_map = await self._load_progress_map(session, item_ids)
+
+        views: list[WorkItemView] = []
+        for row in rows:
+            pending_ids = tuple(sorted(pending_inbox_map.get(row.id, set())))
+            views.append(
+                WorkItemView(
+                    id=row.id,
+                    parent_item_id=row.parent_item_id,
+                    depth=row.depth,
+                    owner_bot_id=row.owner_bot_id,
+                    owner_bot_handle=bot_handles.get(row.owner_bot_id, row.owner_bot_id),
+                    origin_bot_id=row.origin_bot_id,
+                    origin_bot_handle=(
+                        bot_handles.get(row.origin_bot_id, row.origin_bot_id) if row.origin_bot_id is not None else None
+                    ),
+                    project_id=row.project_id,
+                    worktree_id=row.worktree_id,
+                    worktree_branch=(wt_branches.get(row.worktree_id) if row.worktree_id is not None else None),
+                    session_id=row.session_id,
+                    swarm_task_id=row.swarm_task_id,
+                    title=row.title,
+                    description=row.description,
+                    done_means=row.done_means,
+                    status=cast(WorkItemStatus, row.status),
+                    waiting_note=row.waiting_note,
+                    priority=cast(WorkItemPriority, row.priority),
+                    pending_inbox_count=len(pending_ids),
+                    pending_inbox_ids=pending_ids,
+                    blocked_by_item_ids=tuple(blocked_map.get(row.id, ())),
+                    progress=progress_map.get(row.id, WorkItemProgressSummary()),
+                    revision=row.revision,
+                    created_at=row.created_at,
+                    updated_at=row.updated_at,
+                    closed_at=row.closed_at,
+                )
+            )
+        return views
+
+    @staticmethod
+    async def _load_bot_handles(session: AsyncSession, bot_ids: set[str]) -> dict[str, str]:
+        if not bot_ids:
+            return {}
+        result = await session.execute(select(BotRow.id, BotRow.handle).where(BotRow.id.in_(bot_ids)))
+        return {bot_id: handle for bot_id, handle in result.all()}
+
+    @staticmethod
+    async def _load_worktree_branches(session: AsyncSession, wt_ids: set[str]) -> dict[str, str | None]:
+        if not wt_ids:
+            return {}
+        result = await session.execute(select(WorktreeRow.id, WorktreeRow.branch).where(WorktreeRow.id.in_(wt_ids)))
+        return {wt_id: branch for wt_id, branch in result.all()}
+
+    @staticmethod
+    async def _load_pending_inbox_map(
+        session: AsyncSession,
+        rows: Sequence[WorkItemRow],
+        item_ids: Sequence[str],
+        sess_ids: set[str],
+    ) -> dict[str, set[str]]:
+        pending_map: dict[str, set[str]] = {}
+        link_rows = (
+            await session.execute(
+                select(WorkItemLinkRow.item_id, InboxItemRow.id)
+                .join(InboxItemRow, InboxItemRow.id == WorkItemLinkRow.inbox_item_id)
+                .where(
+                    WorkItemLinkRow.item_id.in_(item_ids),
+                    InboxItemRow.state == "pending",
+                )
+            )
+        ).all()
+        for item_id, inbox_id in link_rows:
+            pending_map.setdefault(item_id, set()).add(inbox_id)
+
+        if sess_ids:
+            sess_inbox_rows = (
+                await session.execute(
+                    select(InboxItemRow.session_id, InboxItemRow.id).where(
+                        InboxItemRow.session_id.in_(sess_ids),
+                        InboxItemRow.state == "pending",
+                    )
+                )
+            ).all()
+            by_session: dict[str, set[str]] = {}
+            for sid, inbox_id in sess_inbox_rows:
+                if sid is not None:
+                    by_session.setdefault(sid, set()).add(inbox_id)
+            for row in rows:
+                if row.session_id is not None and row.session_id in by_session:
+                    pending_map.setdefault(row.id, set()).update(by_session[row.session_id])
+        return pending_map
+
+    @staticmethod
+    async def _load_blocked_by_map(session: AsyncSession, item_ids: Sequence[str]) -> dict[str, list[str]]:
+        dep_rows = (
+            await session.execute(
+                select(ItemDependencyRow.item_id, ItemDependencyRow.depends_on_item_id)
+                .join(WorkItemRow, WorkItemRow.id == ItemDependencyRow.depends_on_item_id)
+                .where(
+                    ItemDependencyRow.item_id.in_(item_ids),
+                    WorkItemRow.status != "done",
+                )
+                .order_by(ItemDependencyRow.created_at.asc(), ItemDependencyRow.depends_on_item_id.asc())
+            )
+        ).all()
+        blocked: dict[str, list[str]] = {}
+        for item_id, dep_id in dep_rows:
+            blocked.setdefault(item_id, []).append(dep_id)
+        return blocked
+
+    @staticmethod
+    async def _load_progress_map(
+        session: AsyncSession,
+        item_ids: Sequence[str],
+    ) -> dict[str, WorkItemProgressSummary]:
+        child_rows = (
+            await session.execute(
+                select(WorkItemRow.parent_item_id, WorkItemRow.status).where(WorkItemRow.parent_item_id.in_(item_ids))
+            )
+        ).all()
+        counts: dict[str, dict[str, int]] = {}
+        for parent_id, status in child_rows:
+            if parent_id is None:
+                continue
+            bucket = counts.setdefault(
+                parent_id,
+                {"total": 0, "done": 0, "in_progress": 0, "needs_you": 0, "waiting": 0, "cancelled": 0},
+            )
+            bucket["total"] += 1
+            if status in bucket:
+                bucket[status] += 1
+        return {parent_id: WorkItemProgressSummary(**bucket) for parent_id, bucket in counts.items()}
+
+
+__all__ = ["WorkItemRepository"]

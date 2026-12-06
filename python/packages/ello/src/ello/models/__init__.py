@@ -40,6 +40,9 @@ from .enums import (
     ID_PREFIX_SWARM,
     ID_PREFIX_SWARM_DISPATCH,
     ID_PREFIX_SWARM_TASK,
+    ID_PREFIX_WORK_ITEM,
+    ID_PREFIX_WORK_ITEM_COMMENT,
+    ID_PREFIX_WORK_ITEM_LINK,
     ID_PREFIX_WORKFLOW,
     ID_PREFIX_WORKFLOW_RUN,
     ID_PREFIX_WORKTREE,
@@ -88,6 +91,10 @@ from .enums import (
     WorkflowRunSource,
     WorkflowRunStatus,
     WorkflowTriggerKind,
+    WorkItemCommentAuthorKind,
+    WorkItemLinkKind,
+    WorkItemPriority,
+    WorkItemStatus,
     generate_id,
     validate_page_annotation_payload,
 )
@@ -102,6 +109,7 @@ from .session import (
 )
 from .swarm import BotMessageRow, SwarmDispatchRow, SwarmTaskRow
 from .system import AppSettingRow, ChangeEventRow, IdempotencyKeyRow
+from .work_item import ItemDependencyRow, WorkItemCommentRow, WorkItemLinkRow, WorkItemRow
 from .workflow import WorkflowRow, WorkflowRunRow
 from .workspace import CodeCommentRow, ProjectRow, WorktreeRow
 
@@ -132,6 +140,9 @@ __all__ = [
     "ID_PREFIX_WORKFLOW",
     "ID_PREFIX_WORKFLOW_RUN",
     "ID_PREFIX_WORKTREE",
+    "ID_PREFIX_WORK_ITEM",
+    "ID_PREFIX_WORK_ITEM_COMMENT",
+    "ID_PREFIX_WORK_ITEM_LINK",
     "RESERVED_TABLE_PREFIXES",
     "SESSION_PERMISSION_MODES",
     "SYSTEM_TABLES",
@@ -167,6 +178,7 @@ __all__ = [
     "InboxItemRow",
     "InboxKind",
     "InboxState",
+    "ItemDependencyRow",
     "KanbanStatus",
     "MemoryTidyRunRow",
     "MemoryTidyStatus",
@@ -199,6 +211,13 @@ __all__ = [
     "SwarmTaskStatus",
     "TimestampMixin",
     "WhoCanAskMode",
+    "WorkItemCommentAuthorKind",
+    "WorkItemCommentRow",
+    "WorkItemLinkKind",
+    "WorkItemLinkRow",
+    "WorkItemPriority",
+    "WorkItemRow",
+    "WorkItemStatus",
     "WorkflowDeliveryPolicy",
     "WorkflowDeliveryStatus",
     "WorkflowLastStatus",

@@ -67,6 +67,7 @@ from ello.services.connectors import ConnectorManager
 from ello.services.harness import HarnessRegistry, SkillProbeService
 from ello.services.host_bridge import HostBridge
 from ello.services.inbox import InboxService
+from ello.services.items import WorkItemService
 from ello.services.memory import MemoryCoordinator
 from ello.services.permissions import PermissionEngine
 from ello.services.realtime import RealtimeHub
@@ -315,6 +316,13 @@ def get_settings_service(request: Request) -> AppSettingsService:
     )
 
 
+def get_work_item_service(request: Request) -> WorkItemService:
+    """取得跨 Bot 工作项控制面服务。"""
+    return _resolve_or_build(
+        request, "work_item_service", WorkItemService, lambda rt: rt.modules.work_item_service, WorkItemService
+    )
+
+
 RuntimeDep = Annotated[AppRuntime, Depends(get_runtime)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 DatabaseDep = Annotated[Database, Depends(get_database)]
@@ -347,6 +355,7 @@ SwarmServiceDep = Annotated[SwarmService, Depends(get_swarm_service)]
 MailboxServiceDep = Annotated[MailboxService, Depends(get_mailbox_service)]
 UsageServiceDep = Annotated[UsageService, Depends(get_usage_service)]
 SettingsServiceDep = Annotated[AppSettingsService, Depends(get_settings_service)]
+WorkItemServiceDep = Annotated[WorkItemService, Depends(get_work_item_service)]
 
 __all__ = [
     "DEFAULT_MAX_STREAM_TICKETS",
@@ -401,6 +410,7 @@ __all__ = [
     "TracingConfigDep",
     "TracingExportHealthDep",
     "UsageServiceDep",
+    "WorkItemServiceDep",
     "WorkflowEngineDep",
     "WriteNotDrainingDep",
     "bearer_scheme",
@@ -448,6 +458,7 @@ __all__ = [
     "get_tracing_config",
     "get_tracing_export_health",
     "get_usage_service",
+    "get_work_item_service",
     "get_workflow_engine",
     "require_auth",
     "require_not_draining",

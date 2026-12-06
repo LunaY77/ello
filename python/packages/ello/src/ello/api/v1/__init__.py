@@ -14,6 +14,7 @@ from .events import router as events_router
 from .fs import router as fs_router
 from .harnesses import router as harnesses_router
 from .inbox import router as inbox_router
+from .items import router as items_router
 from .memory import router as memory_router
 from .observability import router as observability_router
 from .projects import router as projects_router
@@ -42,6 +43,7 @@ v1_router.include_router(comments_router)
 v1_router.include_router(terminals_router)
 v1_router.include_router(sessions_router)
 v1_router.include_router(inbox_router)
+v1_router.include_router(items_router)
 v1_router.include_router(harnesses_router)
 v1_router.include_router(skills_router)
 v1_router.include_router(connectors_router)
