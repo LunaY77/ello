@@ -38,6 +38,7 @@ class SessionRow(RevisionMixin, TimestampMixin, Base):
         ),
         Index("idx_sessions_bot_updated", "bot_id", "ephemeral", text("updated_at DESC")),
         Index("idx_sessions_project_wt", "project_id", "worktree_id", text("updated_at DESC")),
+        Index("idx_sessions_fork_origin", "forked_from_session_id", "forked_at_node_id"),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)

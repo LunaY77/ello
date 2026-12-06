@@ -196,7 +196,7 @@ async def test_0002_session_harness_threads_migration_step_and_repository_crud(t
             await conn.run_sync(_upgrade_head)
             await conn.run_sync(_upgrade_head)  # 幂等
             rev_after_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_after_up == "0001_initial"
+            assert rev_after_up == "0002_be_wave1_schema"
             tables_after_up = {
                 row[0]
                 for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()

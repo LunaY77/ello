@@ -45,13 +45,17 @@ class SwarmTaskView(BaseModel):
     id: str
     swarm_id: str
     coordinator_session_id: str
+    origin_bot_id: str | None = None
+    origin_bot_handle: str | None = None
     title: str
     spec: dict[str, JsonValue] = Field(default_factory=dict)
     status: SwarmTaskStatus
     active_dispatch_id: str | None = None
     assigned_bot_id: str | None = None
+    assigned_bot_handle: str | None = None
     assigned_session_id: str | None = None
     worktree_id: str | None = None
+    worktree_branch: str | None = None
     result: dict[str, JsonValue] | None = None
     revision: int
     created_at: str
@@ -173,25 +177,34 @@ def row_to_task_view(
     row: SwarmTaskRow,
     *,
     redactor: SecretRedactor | None = None,
+    origin_bot_id: str | None = None,
+    origin_bot_handle: str | None = None,
+    assigned_bot_handle: str | None = None,
+    worktree_branch: str | None = None,
 ) -> SwarmTaskView:
-    """将 `SwarmTaskRow` 转换为脱敏后的不可变 `SwarmTaskView`。"""
+    """将 `SwarmTaskRow` 转换为脱敏且已水合归属与分支字段的不可变 `SwarmTaskView`。"""
     spec = parse_json_object(row.spec_json)
     result = parse_json_object(row.result_json) if row.result_json is not None else None
     if redactor is not None:
         spec = redact_tool_output("swarm_task_spec", spec, redactor=redactor)
         if result is not None:
             result = redact_tool_output("swarm_task_result", result, redactor=redactor)
+    resolved_origin_bot_id = origin_bot_id if origin_bot_id is not None else row.origin_bot_id
     return SwarmTaskView(
         id=row.id,
         swarm_id=row.swarm_id,
         coordinator_session_id=row.coordinator_session_id,
+        origin_bot_id=resolved_origin_bot_id,
+        origin_bot_handle=origin_bot_handle,
         title=row.title,
         spec=spec,
         status=cast(SwarmTaskStatus, row.status),
         active_dispatch_id=row.active_dispatch_id,
         assigned_bot_id=row.assigned_bot_id,
+        assigned_bot_handle=assigned_bot_handle,
         assigned_session_id=row.assigned_session_id,
         worktree_id=row.worktree_id,
+        worktree_branch=worktree_branch,
         result=result,
         revision=row.revision,
         created_at=row.created_at,

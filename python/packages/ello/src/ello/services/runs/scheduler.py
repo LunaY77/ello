@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -381,13 +382,41 @@ class RunScheduler:
     async def stop_session(self, session_id: str, *, drain_queue_on_exit: bool = False) -> RunRow | None:
         """无死锁优雅取消当前会话活跃 Run。"""
         async with self.session_lock(session_id):
-            await self._require_session(session_id)
-            active = self._active_by_session.get(session_id)
-            if active is None:
-                return await self._recovery.cancel_orphan_active_row(session_id)
-            active.drain_queue_on_exit = drain_queue_on_exit
-            await self._executor.cancel_active_run(active)
+            return await self.stop_session_locked(
+                session_id,
+                drain_queue_on_exit=drain_queue_on_exit,
+                wait_exit=False,
+            )
+
+    async def stop_session_locked(
+        self,
+        session_id: str,
+        *,
+        drain_queue_on_exit: bool = False,
+        wait_exit: bool = False,
+        wait_timeout: float = 10.0,
+    ) -> RunRow | None:
+        """在调用方已持有 `session_lock(session_id)` 前提下取消活跃 Run，可选等待任务彻底退出。"""
+        await self._require_session(session_id)
+        active = self._active_by_session.get(session_id)
+        if active is None:
+            return await self._recovery.cancel_orphan_active_row(session_id)
+        active.drain_queue_on_exit = drain_queue_on_exit
+        await self._executor.cancel_active_run(active)
+        if wait_exit and active.task is not None and not active.task.done():
+            with contextlib.suppress(asyncio.CancelledError, TimeoutError):
+                await asyncio.wait_for(asyncio.shield(active.task), timeout=wait_timeout)
         return await self._run_repo.get(active.run_id)
+
+    async def cancel_pending_queue_locked(self, session_id: str) -> list[RunQueueItemRow]:
+        """在调用方已持有 `session_lock(session_id)` 前提下取消会话全部待处理队列项。"""
+        cancelled = await self._queue_repo.cancel_pending_for_session(session_id)
+        if cancelled:
+            session_row = await self._session_repo.get(session_id)
+            if session_row is not None:
+                for row in cancelled:
+                    self._queue_ops.publish_queue_updated(session_row, row)
+        return cancelled
 
     async def cancel_run(self, run_id: str, *, drain_queue_on_exit: bool = False) -> RunRow:
         """按 `run_id` 优雅取消指定 Run。"""

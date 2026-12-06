@@ -89,7 +89,7 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
                 db_cols = {row[1] for row in (await session.execute(text(f"PRAGMA table_info({tbl_name})"))).all()}
                 assert db_cols == {col.name for col in sa_table.columns}
 
-        # downgrade base 后清空 29 张业务表，再次 upgrade head 幂等恢复到 0001_initial
+        # downgrade base 后清空 29 张业务表，再次 upgrade head 幂等恢复到最新 head
         async with db.write_engine.begin() as conn:
             await conn.run_sync(_run_alembic, "downgrade", "base")
             tables_down = {
@@ -103,7 +103,7 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
             await conn.run_sync(_run_alembic, "upgrade", "head")
             await conn.run_sync(_run_alembic, "upgrade", "head")
             rev_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_up == "0001_initial"
+            assert rev_up == "0002_be_wave1_schema"
     finally:
         await db.close()
 

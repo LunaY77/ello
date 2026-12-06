@@ -35,6 +35,9 @@ from .models import (
     MergeSideChatRequest,
     MergeSideChatResponse,
     PromoteSessionRequest,
+    SessionBranchesResponse,
+    SessionBranchGroup,
+    SessionBranchSummary,
     SessionResponse,
 )
 from .node_repository import SessionNodeRepository
@@ -86,7 +89,12 @@ class SessionHandoverService:
         self._get_session = get_session
 
     async def fork_session(self, session_id: str, request: ForkRequest) -> ForkResponse:
-        """分叉会话：`btw` 创建真实临时旁路会话，`handoff` 创建结构化交接新会话（原会话零修改），`branch` 无损分支。"""
+        """分叉会话：`btw` 创建真实临时旁路、`handoff` 结构化交接、`branch`/`edit_fork` 无损分支（持源会话锁）。"""
+        async with self._scheduler.session_lock(session_id):
+            return await self._fork_session_locked(session_id, request)
+
+    async def _fork_session_locked(self, session_id: str, request: ForkRequest) -> ForkResponse:
+        """在源会话锁保护下读取稳定快照并创建分叉会话。"""
         source = await self._require_session(session_id)
         target_bot = await self._require_bot(request.target_bot_id or source.bot_id)
         if request.up_to_node_id is not None:
@@ -107,7 +115,7 @@ class SessionHandoverService:
         cwd = worktree.path if worktree is not None else str(self._db.home / "bots" / target_bot.id / "workspace")
         effective_model = source.model_override or target_bot.default_model or "default"
 
-        use_handoff = request.mode == "handoff" or (target_harness != source.harness_id)
+        use_handoff = request.mode == "handoff" or (request.mode != "edit_fork" and target_harness != source.harness_id)
         new_row = await self._session_repo.create(
             session_id=new_sid,
             session_kind=new_kind,
@@ -164,6 +172,61 @@ class SessionHandoverService:
             copied_nodes=fork_res.copied_nodes,
             handoff_strategy=None,
             handoff_summary=None,
+        )
+
+    async def list_branches(self, session_id: str) -> SessionBranchesResponse:
+        """按 `forked_at_node_id` 聚合返回同源分支摘要列表，支撑 `< 1 / 2 >` 分支切换胶囊。"""
+        current = await self._require_session(session_id)
+        root = current
+        if current.forked_from_session_id is not None:
+            parent = await self._session_repo.get(current.forked_from_session_id)
+            if parent is not None:
+                root = parent
+
+        groups_map: dict[str, list[SessionRow]] = {}
+        root_children = await self._session_repo.list_forked_from(root.id)
+        for child in root_children:
+            node_id = child.forked_at_node_id
+            if node_id is None:
+                continue
+            groups_map.setdefault(node_id, [root]).append(child)
+
+        if root.id != current.id:
+            direct_children = await self._session_repo.list_forked_from(current.id)
+            for child in direct_children:
+                node_id = child.forked_at_node_id
+                if node_id is None:
+                    continue
+                groups_map.setdefault(node_id, [current]).append(child)
+
+        groups: list[SessionBranchGroup] = []
+        for node_id, rows in groups_map.items():
+            summaries = tuple(
+                SessionBranchSummary(
+                    session_id=row.id,
+                    title=row.title,
+                    forked_from_session_id=row.forked_from_session_id,
+                    forked_at_node_id=row.forked_at_node_id,
+                    is_current=(row.id == current.id),
+                    latest_seq=row.latest_seq,
+                    created_at=row.created_at,
+                    updated_at=row.updated_at,
+                )
+                for row in rows
+            )
+            current_idx = next((idx for idx, item in enumerate(summaries) if item.is_current), 0)
+            groups.append(
+                SessionBranchGroup(
+                    forked_at_node_id=node_id,
+                    branches=summaries,
+                    total=len(summaries),
+                    current_index=current_idx,
+                )
+            )
+        return SessionBranchesResponse(
+            session_id=current.id,
+            root_session_id=root.id,
+            groups=tuple(groups),
         )
 
     async def promote_session(self, session_id: str, request: PromoteSessionRequest) -> SessionResponse:

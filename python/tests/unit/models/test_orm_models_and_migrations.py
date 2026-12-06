@@ -168,14 +168,17 @@ def test_legacy_db_reexport_shims_removed() -> None:
 
 
 def test_alembic_discovers_single_initial_revision() -> None:
-    """新迁移目录仅包含单一基线版本 `0001_initial`。"""
+    """迁移目录具备线性基线链 `0001_initial -> 0002_be_wave1_schema` 且单一 head。"""
     assert ALEMBIC_INI_PATH.is_file()
     cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0001_initial"]
-    rev = script.get_revision("0001_initial")
-    assert rev is not None
-    assert rev.down_revision is None
+    assert script.get_heads() == ["0002_be_wave1_schema"]
+    rev0 = script.get_revision("0001_initial")
+    assert rev0 is not None
+    assert rev0.down_revision is None
+    rev1 = script.get_revision("0002_be_wave1_schema")
+    assert rev1 is not None
+    assert rev1.down_revision == "0001_initial"
 
 
 def test_0001_initial_matches_orm_metadata_completely(tmp_path: Path) -> None:
@@ -248,7 +251,7 @@ def test_0001_initial_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> None:
 
             command.upgrade(cfg, "head")
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev == "0001_initial"
+            assert rev == "0002_be_wave1_schema"
             tables_up = {
                 str(r[0])
                 for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()

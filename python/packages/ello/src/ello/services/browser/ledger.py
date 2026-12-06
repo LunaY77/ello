@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import tempfile
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any, cast
@@ -15,7 +18,7 @@ from ello.core.errors import ResourceNotFoundError
 from ello.models.enums import BrowserHostKind
 
 from .errors import TabOwnershipError
-from .models import BrowserTabView, validate_browser_tab_id, validate_opened_by
+from .models import BrowserControlOwner, BrowserTabView, validate_browser_tab_id, validate_opened_by
 
 
 class PageLedgerEntry(BaseModel):
@@ -34,6 +37,8 @@ class PageLedgerEntry(BaseModel):
     is_pinned: bool = False
     handoff_active: bool = False
     handoff_inbox_item_id: str | None = None
+    control_owner: BrowserControlOwner = "agent"
+    control_epoch: int = Field(default=0, ge=0)
     last_active_at: str = Field(min_length=1)
     created_at: str = Field(min_length=1)
 
@@ -51,16 +56,37 @@ class PageLedgerEntry(BaseModel):
             opened_by=self.opened_by,
             handoff_active=self.handoff_active,
             handoff_inbox_item_id=self.handoff_inbox_item_id,
+            control_owner=self.control_owner,
+            control_epoch=self.control_epoch,
             last_active_at=self.last_active_at,
             created_at=self.created_at,
         )
 
 
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    """使用目录内唯一临时文件 + `fsync` + `os.replace` 原子落盘，消除并发写冲突。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f"{path.suffix}.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    tmp_path: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = handle.name
+            handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_path)
+        raise
 
 
 def _read_json_if_exists(path: Path) -> dict[str, Any] | None:
@@ -79,6 +105,7 @@ class PageLedger:
         self._persist_path = persist_path
         self._entries: dict[str, PageLedgerEntry] = {}
         self._version = 0
+        self._flush_lock = asyncio.Lock()
 
     @property
     def entry_count(self) -> int:
@@ -110,12 +137,13 @@ class PageLedger:
     async def _flush(self) -> None:
         if self._persist_path is None:
             return
-        self._version += 1
-        payload: dict[str, Any] = {
-            "version": self._version,
-            "entries": {tab_id: entry.model_dump(mode="json") for tab_id, entry in self._entries.items()},
-        }
-        await asyncio.to_thread(_write_json_atomic, self._persist_path, payload)
+        async with self._flush_lock:
+            self._version += 1
+            payload: dict[str, Any] = {
+                "version": self._version,
+                "entries": {tab_id: entry.model_dump(mode="json") for tab_id, entry in self._entries.items()},
+            }
+            await asyncio.to_thread(_write_json_atomic, self._persist_path, payload)
 
     async def record_open(
         self,
@@ -213,14 +241,33 @@ class PageLedger:
         active: bool,
         inbox_item_id: str | None,
     ) -> PageLedgerEntry | None:
-        """标记或解除指定标签页的人工接管挂起态。"""
+        """标记或解除指定标签页的人工接管挂起态，同步切换 `control_owner` 并递增 `control_epoch`。"""
+        existing = self._entries.get(browser_tab_id)
+        if existing is None:
+            return None
+        next_owner: BrowserControlOwner = "human" if active else "agent"
+        updated = existing.model_copy(
+            update={
+                "handoff_active": active,
+                "handoff_inbox_item_id": inbox_item_id if active else None,
+                "control_owner": next_owner,
+                "control_epoch": existing.control_epoch + 1,
+            }
+        )
+        self._entries[browser_tab_id] = updated
+        await self._flush()
+        return updated
+
+    async def set_human_takeover(self, browser_tab_id: str) -> PageLedgerEntry | None:
+        """人类主动原子抢占指定标签页控制权：切 `control_owner='human'`、置接管态并递增 `control_epoch`。"""
         existing = self._entries.get(browser_tab_id)
         if existing is None:
             return None
         updated = existing.model_copy(
             update={
-                "handoff_active": active,
-                "handoff_inbox_item_id": inbox_item_id if active else None,
+                "handoff_active": True,
+                "control_owner": "human",
+                "control_epoch": existing.control_epoch + 1,
             }
         )
         self._entries[browser_tab_id] = updated

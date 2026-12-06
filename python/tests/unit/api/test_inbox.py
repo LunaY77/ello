@@ -175,9 +175,27 @@ async def test_inbox_api_resolve_idempotency_forbid_extra_and_409_conflicts(tmp_
             )
             assert empty_idem.status_code == 400
 
+            # 2b. 高危类型缺少 Idempotency-Key 拒绝 400 IDEMPOTENCY_KEY_REQUIRED
+            missing_idem = await client.post(
+                f"/v1/inbox/{item.id}/resolve",
+                json={"kind": "cmd", "decision": "allow", "expected_args_hash": item.args_hash},
+            )
+            assert missing_idem.status_code == 400
+            assert missing_idem.json()["error"]["code"] == "IDEMPOTENCY_KEY_REQUIRED"
+
+            # 2c. 高危类型缺少 expected_args_hash 拒绝 400 EXPECTED_ARGS_HASH_REQUIRED
+            missing_hash = await client.post(
+                f"/v1/inbox/{item.id}/resolve",
+                headers={"Idempotency-Key": "idem-missing-hash"},
+                json={"kind": "cmd", "decision": "allow"},
+            )
+            assert missing_hash.status_code == 400
+            assert missing_hash.json()["error"]["code"] == "EXPECTED_ARGS_HASH_REQUIRED"
+
             # 3. 错误 args_hash 返回 409 INBOX_HASH_MISMATCH
             bad_hash = await client.post(
                 f"/v1/inbox/{item.id}/resolve",
+                headers={"Idempotency-Key": "idem-bad-hash"},
                 json={
                     "kind": "cmd",
                     "decision": "allow",
@@ -198,7 +216,13 @@ async def test_inbox_api_resolve_idempotency_forbid_extra_and_409_conflicts(tmp_
             # 5. 错误 expected_revision 返回 409 REVISION_CONFLICT
             stale_rev = await client.post(
                 f"/v1/inbox/{item.id}/resolve",
-                json={"kind": "cmd", "decision": "allow", "expected_revision": 42},
+                headers={"Idempotency-Key": "idem-stale-rev"},
+                json={
+                    "kind": "cmd",
+                    "decision": "allow",
+                    "expected_args_hash": item.args_hash,
+                    "expected_revision": 42,
+                },
             )
             assert stale_rev.status_code == 409
             assert stale_rev.json()["error"]["code"] == "REVISION_CONFLICT"
@@ -237,7 +261,7 @@ async def test_inbox_api_resolve_idempotency_forbid_extra_and_409_conflicts(tmp_
             idem_conflict = await client.post(
                 f"/v1/inbox/{item.id}/resolve",
                 headers={"Idempotency-Key": "idem-resolve-001"},
-                json={"kind": "cmd", "decision": "deny"},
+                json={"kind": "cmd", "decision": "deny", "expected_args_hash": item.args_hash},
             )
             assert idem_conflict.status_code == 409
             assert idem_conflict.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
@@ -245,7 +269,8 @@ async def test_inbox_api_resolve_idempotency_forbid_extra_and_409_conflicts(tmp_
             # 8. 已处理条目不带匹配幂等键再次提交返回 409 INBOX_ALREADY_RESOLVED
             already = await client.post(
                 f"/v1/inbox/{item.id}/resolve",
-                json={"kind": "cmd", "decision": "allow"},
+                headers={"Idempotency-Key": "idem-already-resolved"},
+                json={"kind": "cmd", "decision": "allow", "expected_args_hash": item.args_hash},
             )
             assert already.status_code == 409
             assert already.json()["error"]["code"] == "INBOX_ALREADY_RESOLVED"

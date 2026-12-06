@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any
@@ -17,10 +17,12 @@ from ello.models import (
     ID_PREFIX_SWARM_DISPATCH,
     ID_PREFIX_SWARM_TASK,
     BotMessageRow,
+    BotRow,
     SessionRow,
     SwarmDispatchRow,
     SwarmTaskRow,
     SwarmTaskStatus,
+    WorktreeRow,
     generate_id,
 )
 
@@ -43,6 +45,23 @@ def _dumps_json(value: Any) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class TaskHydrationMaps:
+    """批量水合 Swarm 任务归属 Bot handle 与 Worktree 分支的只读映射表（零 N+1）。"""
+
+    session_bot_ids: dict[str, str]
+    bot_handles: dict[str, str]
+    worktree_branches: dict[str, str | None]
+
+    def resolve(self, row: SwarmTaskRow) -> tuple[str | None, str | None, str | None, str | None]:
+        """解析单条任务的 `(origin_bot_id, origin_bot_handle, assigned_bot_handle, worktree_branch)`。"""
+        origin_bot_id = row.origin_bot_id or self.session_bot_ids.get(row.coordinator_session_id)
+        origin_bot_handle = self.bot_handles.get(origin_bot_id) if origin_bot_id is not None else None
+        assigned_bot_handle = self.bot_handles.get(row.assigned_bot_id) if row.assigned_bot_id is not None else None
+        worktree_branch = self.worktree_branches.get(row.worktree_id) if row.worktree_id is not None else None
+        return origin_bot_id, origin_bot_handle, assigned_bot_handle, worktree_branch
+
+
+@dataclass(frozen=True, slots=True)
 class FencedTaskUpdateOutcome:
     """原子 Fencing 写回结果：`applied=False` 表示携带过期 `dispatch_id` 已被拒收并标为 `stale`。"""
 
@@ -57,6 +76,47 @@ class SwarmTaskRepository:
 
     def __init__(self, db: Database) -> None:
         self.db = db
+
+    async def load_hydration_maps(self, rows: Sequence[SwarmTaskRow]) -> TaskHydrationMaps:
+        """批量查询任务关联的 `origin_bot_id`、Bot `handle` 与 Worktree `branch`（零 N+1）。"""
+        if not rows:
+            return TaskHydrationMaps(session_bot_ids={}, bot_handles={}, worktree_branches={})
+
+        missing_origin_sids = {r.coordinator_session_id for r in rows if r.origin_bot_id is None}
+        bot_ids: set[str] = set()
+        worktree_ids: set[str] = set()
+        for row in rows:
+            if row.origin_bot_id is not None:
+                bot_ids.add(row.origin_bot_id)
+            if row.assigned_bot_id is not None:
+                bot_ids.add(row.assigned_bot_id)
+            if row.worktree_id is not None:
+                worktree_ids.add(row.worktree_id)
+
+        session_bot_ids: dict[str, str] = {}
+        bot_handles: dict[str, str] = {}
+        worktree_branches: dict[str, str | None] = {}
+        async with self.db.read_session() as session:
+            if missing_origin_sids:
+                sess_res = await session.execute(
+                    select(SessionRow.id, SessionRow.bot_id).where(SessionRow.id.in_(missing_origin_sids))
+                )
+                for sid, bid in sess_res.all():
+                    session_bot_ids[str(sid)] = str(bid)
+                    bot_ids.add(str(bid))
+            if bot_ids:
+                bot_res = await session.execute(select(BotRow.id, BotRow.handle).where(BotRow.id.in_(bot_ids)))
+                bot_handles = {str(bid): str(handle) for bid, handle in bot_res.all()}
+            if worktree_ids:
+                wt_res = await session.execute(
+                    select(WorktreeRow.id, WorktreeRow.branch).where(WorktreeRow.id.in_(worktree_ids))
+                )
+                worktree_branches = {str(wid): str(br) for wid, br in wt_res.all()}
+        return TaskHydrationMaps(
+            session_bot_ids=session_bot_ids,
+            bot_handles=bot_handles,
+            worktree_branches=worktree_branches,
+        )
 
     async def get(self, task_id: str) -> SwarmTaskRow | None:
         """按主键查询 Swarm 任务。"""
@@ -210,6 +270,7 @@ class SwarmTaskRepository:
         title: str,
         assigned_bot_id: str,
         assigned_session_id: str,
+        origin_bot_id: str | None = None,
         spec: Mapping[str, Any] | None = None,
         worktree_id: str | None = None,
         run_id: str | None = None,
@@ -227,6 +288,7 @@ class SwarmTaskRepository:
                 id=tid,
                 swarm_id=swarm_id,
                 coordinator_session_id=coordinator_session_id,
+                origin_bot_id=origin_bot_id,
                 title=title,
                 spec_json=_dumps_json(dict(spec) if spec is not None else {}),
                 status="running",

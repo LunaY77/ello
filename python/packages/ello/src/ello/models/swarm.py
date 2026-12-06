@@ -34,6 +34,12 @@ class SwarmTaskRow(RevisionMixin, TimestampMixin, Base):
         ForeignKey("sessions.id", ondelete="CASCADE"),
         nullable=False,
     )
+    origin_bot_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("bots.id", ondelete="SET NULL"),
+        nullable=True,
+        sort_order=102,
+    )
     title: Mapped[str] = mapped_column(Text, nullable=False)
     spec_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
     status: Mapped[str] = mapped_column(Text, nullable=False, default="pending", server_default="pending")

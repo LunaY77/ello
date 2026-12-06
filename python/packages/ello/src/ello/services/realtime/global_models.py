@@ -59,6 +59,8 @@ class BrowserTabUpdatedPayload(BaseModel):
     title: str = ""
     host_kind: Literal["desktop", "headless"] = "desktop"
     is_pinned: bool = False
+    control_owner: Literal["agent", "human"] | None = None
+    control_epoch: int | None = None
     status: str | None = None
 
 
@@ -81,12 +83,16 @@ class SwarmTaskUpdatedPayload(BaseModel):
     task_id: str = Field(min_length=1)
     swarm_id: str = Field(min_length=1)
     coordinator_session_id: str = Field(min_length=1)
+    origin_bot_id: str | None = None
+    origin_bot_handle: str | None = None
     title: str = Field(min_length=1)
     status: str = Field(min_length=1)
     active_dispatch_id: str | None = None
     assigned_bot_id: str | None = None
+    assigned_bot_handle: str | None = None
     assigned_session_id: str | None = None
     worktree_id: str | None = None
+    worktree_branch: str | None = None
     result: dict[str, JsonValue] | None = None
     revision: int = Field(default=1, ge=1)
 

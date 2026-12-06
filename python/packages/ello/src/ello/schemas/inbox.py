@@ -14,6 +14,7 @@ from ello.services.inbox import (
     CmdResolution,
     ComputerForegroundResolution,
     FailResolution,
+    InboxDecidedVia,
     InboxItemView,
     InboxResolution,
     InboxResolutionOutcome,
@@ -48,7 +49,7 @@ class _ResolveRequestBase(BaseModel):
 
     expected_args_hash: str | None = Field(default=None, min_length=1)
     expected_revision: int | None = Field(default=None, ge=1)
-    decided_via: str = Field(default="app", min_length=1)
+    decided_via: InboxDecidedVia = "app"
     note: str | None = None
 
 

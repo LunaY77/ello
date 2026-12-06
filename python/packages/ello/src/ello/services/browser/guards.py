@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Protocol
 
 from pydantic import JsonValue
@@ -47,7 +48,11 @@ def action_to_permission_tool(action: BrowserActionKind) -> tuple[str, bool]:
 
 
 class TabStatePort(Protocol):
-    """BrowserService 提供给执行器的标签页读写与广播回调契约。"""
+    """BrowserService 提供给执行器的标签页读写、每页互斥锁与广播回调契约。"""
+
+    def tab_lock(self, browser_tab_id: str) -> asyncio.Lock:
+        """获取按 `browser_tab_id` 隔离的并发控制权互斥锁。"""
+        ...
 
     async def get_tab(self, browser_tab_id: str) -> BrowserTabView:
         """查询标签页详情。"""

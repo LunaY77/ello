@@ -2341,6 +2341,28 @@
             "title": "Completed Steps",
             "type": "integer"
           },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
           "final_effects": {
             "$ref": "#/components/schemas/BrowserActionEffects"
           },
@@ -2458,6 +2480,13 @@
         "title": "BrowserBatchStepResult",
         "type": "object"
       },
+      "BrowserControlOwner": {
+        "enum": [
+          "agent",
+          "human"
+        ],
+        "type": "string"
+      },
       "BrowserHandoffReason": {
         "enum": [
           "passkey",
@@ -2483,10 +2512,8 @@
             "type": "string"
           },
           "decided_via": {
-            "default": "app",
-            "minLength": 1,
-            "title": "Decided Via",
-            "type": "string"
+            "$ref": "#/components/schemas/InboxDecidedVia",
+            "default": "app"
           },
           "expected_args_hash": {
             "anyOf": [
@@ -2718,6 +2745,16 @@
             "title": "Browser Tab Id",
             "type": "string"
           },
+          "control_epoch": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Control Epoch",
+            "type": "integer"
+          },
+          "control_owner": {
+            "$ref": "#/components/schemas/BrowserControlOwner",
+            "default": "agent"
+          },
           "created_at": {
             "minLength": 1,
             "title": "Created At",
@@ -2810,10 +2847,8 @@
         "description": "`browser_write` 外站高影响写操作审批决议入参。",
         "properties": {
           "decided_via": {
-            "default": "app",
-            "minLength": 1,
-            "title": "Decided Via",
-            "type": "string"
+            "$ref": "#/components/schemas/InboxDecidedVia",
+            "default": "app"
           },
           "decision": {
             "enum": [
@@ -3022,10 +3057,8 @@
         "description": "`choice` 决策卡决议入参。",
         "properties": {
           "decided_via": {
-            "default": "app",
-            "minLength": 1,
-            "title": "Decided Via",
-            "type": "string"
+            "$ref": "#/components/schemas/InboxDecidedVia",
+            "default": "app"
           },
           "decision": {
             "default": "selected",
@@ -3294,10 +3327,8 @@
         "description": "`cmd` 命令/工具权限审批决议入参。",
         "properties": {
           "decided_via": {
-            "default": "app",
-            "minLength": 1,
-            "title": "Decided Via",
-            "type": "string"
+            "$ref": "#/components/schemas/InboxDecidedVia",
+            "default": "app"
           },
           "decision": {
             "enum": [
@@ -3624,10 +3655,8 @@
         "description": "`computer_foreground` 切前台授权审批决议入参。",
         "properties": {
           "decided_via": {
-            "default": "app",
-            "minLength": 1,
-            "title": "Decided Via",
-            "type": "string"
+            "$ref": "#/components/schemas/InboxDecidedVia",
+            "default": "app"
           },
           "decision": {
             "enum": [
@@ -5271,10 +5300,8 @@
             "type": "string"
           },
           "decided_via": {
-            "default": "app",
-            "minLength": 1,
-            "title": "Decided Via",
-            "type": "string"
+            "$ref": "#/components/schemas/InboxDecidedVia",
+            "default": "app"
           },
           "expected_args_hash": {
             "anyOf": [
@@ -5464,7 +5491,8 @@
           "btw",
           "handoff",
           "branch",
-          "standalone"
+          "standalone",
+          "edit_fork"
         ],
         "type": "string"
       },
@@ -6469,10 +6497,8 @@
             "type": "string"
           },
           "decided_via": {
-            "default": "app",
-            "minLength": 1,
-            "title": "Decided Via",
-            "type": "string"
+            "$ref": "#/components/schemas/InboxDecidedVia",
+            "default": "app"
           },
           "expected_args_hash": {
             "anyOf": [
@@ -6533,6 +6559,52 @@
           "full_transcript"
         ],
         "type": "string"
+      },
+      "HandoffTakeoverRequest": {
+        "additionalProperties": false,
+        "description": "人类主动原子抢占浏览器标签页控制权的请求体。",
+        "properties": {
+          "note": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "HandoffTakeoverRequest",
+        "type": "object"
+      },
+      "HandoffTakeoverResponse": {
+        "additionalProperties": false,
+        "description": "人类主动抢占浏览器标签页控制权后的响应体。",
+        "properties": {
+          "tab": {
+            "$ref": "#/components/schemas/BrowserTabView"
+          }
+        },
+        "required": [
+          "tab"
+        ],
+        "title": "HandoffTakeoverResponse",
+        "type": "object"
       },
       "HandoverHarnessPolicy": {
         "enum": [
@@ -6965,6 +7037,50 @@
         ],
         "type": "integer"
       },
+      "HomeSessionResetRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/bots/{bot_id}/home-session/reset` 原子重置 Home Chat 请求。",
+        "properties": {
+          "expected_revision": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Revision"
+          },
+          "force_stop": {
+            "default": false,
+            "title": "Force Stop",
+            "type": "boolean"
+          }
+        },
+        "title": "HomeSessionResetRequest",
+        "type": "object"
+      },
+      "HomeSessionResetResponse": {
+        "additionalProperties": false,
+        "description": "`POST /v1/bots/{bot_id}/home-session/reset` 原子重置 Home Chat 响应。",
+        "properties": {
+          "archived_session_id": {
+            "title": "Archived Session Id",
+            "type": "string"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionResponse"
+          }
+        },
+        "required": [
+          "session",
+          "archived_session_id"
+        ],
+        "title": "HomeSessionResetResponse",
+        "type": "object"
+      },
       "HostCapability": {
         "enum": [
           "webview_browser",
@@ -7073,6 +7189,46 @@
         ],
         "title": "HostListResponse",
         "type": "object"
+      },
+      "ImageRefSegment": {
+        "additionalProperties": false,
+        "description": "行内 `[Image #N]` 图片引用原子块（对应 `parts[]` 中第 `index` 张 `input_image`，支持 Rewind 无损还原）。",
+        "properties": {
+          "attachment_id": {
+            "minLength": 1,
+            "title": "Attachment Id",
+            "type": "string"
+          },
+          "index": {
+            "minimum": 1.0,
+            "title": "Index",
+            "type": "integer"
+          },
+          "type": {
+            "const": "image_ref",
+            "default": "image_ref",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "attachment_id"
+        ],
+        "title": "ImageRefSegment",
+        "type": "object"
+      },
+      "InboxDecidedVia": {
+        "enum": [
+          "app",
+          "desktop",
+          "cli",
+          "agent_cli",
+          "connector",
+          "api",
+          "system"
+        ],
+        "type": "string"
       },
       "InboxItemView": {
         "additionalProperties": false,
@@ -7493,10 +7649,8 @@
             "type": "string"
           },
           "decided_via": {
-            "default": "app",
-            "minLength": 1,
-            "title": "Decided Via",
-            "type": "string"
+            "$ref": "#/components/schemas/InboxDecidedVia",
+            "default": "app"
           },
           "edited_body": {
             "anyOf": [
@@ -8164,6 +8318,7 @@
             "chat": "#/components/schemas/ChatMentionSegment",
             "cmd": "#/components/schemas/CommandSegment",
             "file": "#/components/schemas/FileMentionSegment",
+            "image_ref": "#/components/schemas/ImageRefSegment",
             "skill": "#/components/schemas/SkillSegment",
             "text": "#/components/schemas/TextSegment"
           },
@@ -8187,6 +8342,9 @@
           },
           {
             "$ref": "#/components/schemas/SkillSegment"
+          },
+          {
+            "$ref": "#/components/schemas/ImageRefSegment"
           }
         ]
       },
@@ -9794,7 +9952,7 @@
       },
       "RewindResponse": {
         "additionalProperties": false,
-        "description": "非破坏性 Rewind 结果，用于回填 Composer 草稿与附件。",
+        "description": "非破坏性 Rewind 结果，用于回填 Composer 草稿、保序段与附件。",
         "properties": {
           "discarded_count": {
             "minimum": 0.0,
@@ -9827,6 +9985,15 @@
               "type": "object"
             },
             "title": "Prefill Attachments",
+            "type": "array"
+          },
+          "prefill_segments": {
+            "default": [],
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Prefill Segments",
             "type": "array"
           },
           "prefill_text": {
@@ -10210,6 +10377,132 @@
           "none"
         ],
         "type": "string"
+      },
+      "SessionBranchGroup": {
+        "additionalProperties": false,
+        "description": "按 `forked_at_node_id` 聚合的同源分支组。",
+        "properties": {
+          "branches": {
+            "items": {
+              "$ref": "#/components/schemas/SessionBranchSummary"
+            },
+            "title": "Branches",
+            "type": "array"
+          },
+          "current_index": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Current Index",
+            "type": "integer"
+          },
+          "forked_at_node_id": {
+            "title": "Forked At Node Id",
+            "type": "string"
+          },
+          "total": {
+            "minimum": 1.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "forked_at_node_id",
+          "branches",
+          "total"
+        ],
+        "title": "SessionBranchGroup",
+        "type": "object"
+      },
+      "SessionBranchSummary": {
+        "additionalProperties": false,
+        "description": "同源分叉分支摘要（支撑前端 `< 1 / 2 >` 分支切换胶囊）。",
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "forked_at_node_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked At Node Id"
+          },
+          "forked_from_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Forked From Session Id"
+          },
+          "is_current": {
+            "default": false,
+            "title": "Is Current",
+            "type": "boolean"
+          },
+          "latest_seq": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Latest Seq",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SessionBranchSummary",
+        "type": "object"
+      },
+      "SessionBranchesResponse": {
+        "additionalProperties": false,
+        "description": "`GET /v1/sessions/{sid}/branches` 分支聚合查询响应。",
+        "properties": {
+          "groups": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SessionBranchGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "root_session_id": {
+            "title": "Root Session Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "root_session_id"
+        ],
+        "title": "SessionBranchesResponse",
+        "type": "object"
       },
       "SessionContextStats": {
         "additionalProperties": false,
@@ -11140,7 +11433,7 @@
       },
       "SkillSegment": {
         "additionalProperties": false,
-        "description": "行内 `$skill` 技能原子块。",
+        "description": "行内 `$skill` / `/skill` 技能原子块。",
         "properties": {
           "name": {
             "minLength": 1,
@@ -11489,6 +11782,17 @@
             ],
             "title": "Active Dispatch Id"
           },
+          "assigned_bot_handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Bot Handle"
+          },
           "assigned_bot_id": {
             "anyOf": [
               {
@@ -11522,6 +11826,28 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "origin_bot_handle": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Handle"
+          },
+          "origin_bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Id"
           },
           "result": {
             "anyOf": [
@@ -11562,6 +11888,17 @@
           "updated_at": {
             "title": "Updated At",
             "type": "string"
+          },
+          "worktree_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Branch"
           },
           "worktree_id": {
             "anyOf": [
@@ -15248,6 +15585,87 @@
         ]
       }
     },
+    "/v1/bots/{bot_id}/home-session/reset": {
+      "post": {
+        "description": "原子重置指定 Bot 的 Home Chat（支持 `Idempotency-Key`、乐观锁与 `force_stop`）。",
+        "operationId": "reset_bot_home_session_v1_bots__bot_id__home_session_reset_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "title": "Bot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/HomeSessionResetRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/HomeSessionResetResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reset Bot Home Session",
+        "tags": [
+          "bots"
+        ]
+      }
+    },
     "/v1/bots/{bot_id}/memory": {
       "get": {
         "description": "游标分页列出 Bot 记忆主题、待审 `inferred` 数量与最近 `tidy_run` 摘要。",
@@ -16794,7 +17212,7 @@
     },
     "/v1/browser/tabs/{browser_tab_id}/action": {
       "post": {
-        "description": "在指定浏览器标签页执行单步受控动作。",
+        "description": "在指定浏览器标签页执行单步受控动作（若处于人工接管态返回 409 `BROWSER_HANDOFF_ACTIVE`）。",
         "operationId": "execute_tab_action_v1_browser_tabs__browser_tab_id__action_post",
         "parameters": [
           {
@@ -16853,7 +17271,7 @@
     },
     "/v1/browser/tabs/{browser_tab_id}/batch": {
       "post": {
-        "description": "在指定浏览器标签页执行多步合批动作。",
+        "description": "在指定浏览器标签页执行多步合批动作（若处于人工接管态返回 409 `BROWSER_HANDOFF_ACTIVE`）。",
         "operationId": "execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post",
         "parameters": [
           {
@@ -16964,6 +17382,72 @@
           }
         ],
         "summary": "Resume Tab Handoff",
+        "tags": [
+          "browser"
+        ]
+      }
+    },
+    "/v1/browser/tabs/{browser_tab_id}/handoff/takeover": {
+      "post": {
+        "description": "人类主动原子抢占浏览器标签页控制权（切 `control_owner='human'` 并递增 `control_epoch`）。",
+        "operationId": "takeover_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_takeover_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_tab_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Browser Tab Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/HandoffTakeoverRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffTakeoverResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Takeover Tab Handoff",
         "tags": [
           "browser"
         ]
@@ -18976,7 +19460,7 @@
     },
     "/v1/inbox/{item_id}/resolve": {
       "post": {
-        "description": "提交强类型判别联合决议（支持 `Idempotency-Key`、`args_hash` 防篡改校验与 409 冲突返回）。",
+        "description": "提交强类型判别联合决议（高危类型强制非空 `expected_args_hash` 与 `Idempotency-Key`，事务内幂等落库）。",
         "operationId": "resolve_inbox_item_v1_inbox__item_id__resolve_post",
         "parameters": [
           {
@@ -20259,7 +20743,7 @@
     },
     "/v1/sessions": {
       "get": {
-        "description": "游标分页列出符合筛选条件的会话。",
+        "description": "游标分页列出符合筛选条件的会话（支持跨全量历史关键词检索与 `include_home` / `include_archived` 筛选）。",
         "operationId": "list_sessions_v1_sessions_get",
         "parameters": [
           {
@@ -20343,6 +20827,16 @@
             "schema": {
               "default": false,
               "title": "Include Archived",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_home",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Include Home",
               "type": "boolean"
             }
           },
@@ -20635,6 +21129,54 @@
           }
         ],
         "summary": "Patch Session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/branches": {
+      "get": {
+        "description": "按 `forked_at_node_id` 聚合返回同源分支摘要列表，支撑 `< 1 / 2 >` 分支胶囊。",
+        "operationId": "list_session_branches_v1_sessions__sid__branches_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "title": "Sid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionBranchesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Session Branches",
         "tags": [
           "sessions"
         ]

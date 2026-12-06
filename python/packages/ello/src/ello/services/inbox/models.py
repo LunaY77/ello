@@ -14,6 +14,21 @@ type InboxResolutionOutcome = Literal["approved", "denied", "selected", "dismiss
 type ResumeMode = Literal["inline", "durable_resume", "none"]
 type RiskLevelLiteral = Literal["L0", "L1", "L2", "L3"]
 type BrowserHandoffReason = Literal["passkey", "2fa", "captcha", "login", "payment", "permission", "other"]
+type InboxDecidedVia = Literal["app", "desktop", "cli", "agent_cli", "connector", "api", "system"]
+
+HIGH_RISK_INBOX_KINDS: frozenset[InboxKind] = frozenset({"cmd", "browser_write", "computer_foreground"})
+
+
+class ResolveIdempotencySpec(BaseModel):
+    """收件箱决议事务内幂等键上下文（与 `inbox_items` 更新在同一 DB UoW 内提交）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    idem_key: str = Field(min_length=1)
+    method: str = "POST"
+    route: str = Field(min_length=1)
+    request_hash: str = Field(min_length=1)
+    ttl_seconds: int = Field(default=86_400, ge=1)
 
 
 class CmdInboxPayload(BaseModel):
@@ -315,6 +330,7 @@ class DurableResumeEvent(BaseModel):
 
 
 __all__ = [
+    "HIGH_RISK_INBOX_KINDS",
     "BrowserHandoffInboxPayload",
     "BrowserHandoffReason",
     "BrowserHandoffResolution",
@@ -330,6 +346,7 @@ __all__ = [
     "DurableResumeEvent",
     "FailInboxPayload",
     "FailResolution",
+    "InboxDecidedVia",
     "InboxItemView",
     "InboxPage",
     "InboxPayload",
@@ -338,5 +355,6 @@ __all__ = [
     "InboxResolutionResult",
     "MemoryCandidateInboxPayload",
     "MemoryCandidateResolution",
+    "ResolveIdempotencySpec",
     "ResumeMode",
 ]

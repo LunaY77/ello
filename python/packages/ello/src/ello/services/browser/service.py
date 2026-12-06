@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Collection
 from pathlib import Path
 from typing import cast
+from weakref import WeakValueDictionary
 
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
+from ello.core.logging import log
 from ello.models.browser import BrowserProfileRow, BrowserTabRow
 from ello.models.enums import BrowserHostKind, BrowserProfileScope
 from ello.services.host_bridge import ExecutionHostRouter
@@ -69,6 +72,8 @@ def _tab_row_to_view(row: BrowserTabRow, ledger_entry: PageLedgerEntry | None = 
         opened_by=ledger_entry.opened_by if ledger_entry is not None else "user",
         handoff_active=ledger_entry.handoff_active if ledger_entry is not None else False,
         handoff_inbox_item_id=ledger_entry.handoff_inbox_item_id if ledger_entry is not None else None,
+        control_owner=ledger_entry.control_owner if ledger_entry is not None else "agent",
+        control_epoch=ledger_entry.control_epoch if ledger_entry is not None else 0,
         last_active_at=row.last_active_at,
         created_at=row.created_at,
     )
@@ -107,6 +112,7 @@ class BrowserService:
         self._ledger = ledger if ledger is not None else PageLedger(persist_path=ledger_persist_path)
         self._snapshots = snapshot_tracker if snapshot_tracker is not None else SnapshotDeltaTracker()
         self._handoff_detector = handoff_detector if handoff_detector is not None else HandoffDetector()
+        self._tab_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._guards = BrowserExecutionGuards(
             tabs=self,
             permissions=permission_engine,
@@ -164,6 +170,14 @@ class BrowserService:
     def headless_pool(self) -> HeadlessBrowserPool:
         """无头浏览器池。"""
         return self._headless_pool
+
+    def tab_lock(self, browser_tab_id: str) -> asyncio.Lock:
+        """获取按 `browser_tab_id` 隔离的并发控制权互斥锁。"""
+        lock = self._tab_locks.get(browser_tab_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._tab_locks[browser_tab_id] = lock
+        return lock
 
     async def list_profiles(self, *, scope_kind: BrowserProfileScope | None = None) -> list[BrowserProfileView]:
         """列举浏览器 Profile 隔离分区。"""
@@ -393,6 +407,8 @@ class BrowserService:
             title=view.title,
             host_kind=view.host_kind,
             is_pinned=view.is_pinned,
+            control_owner=view.control_owner,
+            control_epoch=view.control_epoch,
             status=status,
         )
         self._hub.publish_browser_tab_updated(payload, op=delta_op)
@@ -437,6 +453,31 @@ class BrowserService:
             ctx=ctx,
         )
 
+    async def takeover_handoff(
+        self,
+        browser_tab_id: str,
+        *,
+        reason: str | None = None,
+        note: str | None = None,
+    ) -> BrowserTabView:
+        """人类主动原子抢占标签页控制权：持每页锁切 `control_owner='human'` 并递增 `control_epoch`。"""
+        validate_browser_tab_id(browser_tab_id)
+        async with self.tab_lock(browser_tab_id):
+            await self.get_tab(browser_tab_id)
+            await self._ledger.set_human_takeover(browser_tab_id)
+            refreshed = await self.get_tab(browser_tab_id)
+        self.broadcast_tab_updated(refreshed, op="updated", status="human_takeover")
+        log.info(
+            "人类已原子接管浏览器标签页控制权",
+            event_name="browser_handoff_takeover",
+            browser_tab_id=browser_tab_id,
+            control_owner=refreshed.control_owner,
+            control_epoch=refreshed.control_epoch,
+            reason=reason,
+            has_note=bool(note),
+        )
+        return refreshed
+
     async def resume_handoff(
         self,
         browser_tab_id: str,
@@ -446,25 +487,26 @@ class BrowserService:
         expected_args_hash: str | None = None,
         decided_via: str = "app",
     ) -> tuple[BrowserTabView, str | None]:
-        """人工完成验证/接管后恢复标签页：决议关联 `browser_handoff` Inbox 条目并解除账本挂起态。"""
-        tab = await self.get_tab(browser_tab_id)
-        resolved_inbox_id: str | None = None
-        if tab.handoff_inbox_item_id is not None:
-            existing_item = await self._inbox.get_item(tab.handoff_inbox_item_id)
-            if existing_item is not None and existing_item.state == "pending":
-                normalized_action = "completed" if action == "completed" else "cancel"
-                res = await self._inbox.resolve(
-                    tab.handoff_inbox_item_id,
-                    BrowserHandoffResolution(action=normalized_action, note=note),
-                    expected_args_hash=expected_args_hash,
-                    decided_via=decided_via,
-                )
-                resolved_inbox_id = res.item.id
-            else:
-                resolved_inbox_id = tab.handoff_inbox_item_id
+        """人工完成验证/接管后恢复标签页：持每页锁决议关联 Inbox 条目、交还 `agent` 控制权并递增 `control_epoch`。"""
+        async with self.tab_lock(browser_tab_id):
+            tab = await self.get_tab(browser_tab_id)
+            resolved_inbox_id: str | None = None
+            if tab.handoff_inbox_item_id is not None:
+                existing_item = await self._inbox.get_item(tab.handoff_inbox_item_id)
+                if existing_item is not None and existing_item.state == "pending":
+                    normalized_action = "completed" if action == "completed" else "cancel"
+                    res = await self._inbox.resolve(
+                        tab.handoff_inbox_item_id,
+                        BrowserHandoffResolution(action=normalized_action, note=note),
+                        expected_args_hash=expected_args_hash,
+                        decided_via=decided_via,
+                    )
+                    resolved_inbox_id = res.item.id
+                else:
+                    resolved_inbox_id = tab.handoff_inbox_item_id
 
-        await self._ledger.set_handoff_state(tab.browser_tab_id, active=False, inbox_item_id=None)
-        refreshed = await self.get_tab(tab.browser_tab_id)
+            await self._ledger.set_handoff_state(tab.browser_tab_id, active=False, inbox_item_id=None)
+            refreshed = await self.get_tab(tab.browser_tab_id)
         self.broadcast_tab_updated(refreshed, op="updated", status="resumed")
         return refreshed, resolved_inbox_id
 

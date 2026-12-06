@@ -6,11 +6,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ello.core.database import Database
-from ello.core.errors import ResourceNotFoundError, RunActiveError
+from ello.core.errors import ResourceNotFoundError, RevisionConflictError, RunActiveError
 from ello.core.logging import log
 from ello.models import BotRow, SessionRow, WorktreeRow
 from ello.models.enums import SessionKind
+from ello.services.bots.errors import BotArchivedError
 from ello.services.bots.repository import BotRepository
+from ello.services.inbox.repository import InboxRepository
 from ello.services.runs.errors import SessionOperationError
 from ello.services.runs.repository import RunRepository
 
@@ -24,6 +26,8 @@ from .models import (
     ForkResponse,
     HandoverRequest,
     HandoverResponse,
+    HomeSessionResetRequest,
+    HomeSessionResetResponse,
     MergeSideChatRequest,
     MergeSideChatResponse,
     MessageIngressRequest,
@@ -39,6 +43,7 @@ from .models import (
     ResumeSessionResponse,
     RewindRequest,
     RewindResponse,
+    SessionBranchesResponse,
     SessionCreateRequest,
     SessionListResponse,
     SessionPatchRequest,
@@ -59,6 +64,7 @@ from .repository import UNSET, SessionRepository, SessionRewindRepository
 from .rewind import SessionRewindService
 
 if TYPE_CHECKING:
+    from ello.services.inbox.service import InboxService
     from ello.services.runs.journal import SessionJournal
     from ello.services.runs.ports import GitCheckpointPort, HarnessRunnerPort
     from ello.services.runs.scheduler import RunScheduler
@@ -89,6 +95,7 @@ class SessionManager:
         scheduler: RunScheduler,
         runner: HarnessRunnerPort,
         git_checkpoint: GitCheckpointPort | None = None,
+        inbox_service: InboxService | None = None,
     ) -> None:
         self._db = db
         self._journal = journal
@@ -98,6 +105,8 @@ class SessionManager:
         self._rewind_repo = SessionRewindRepository(db)
         self._bot_repo = BotRepository(db)
         self._run_repo = RunRepository(db)
+        self._inbox_repo = InboxRepository(db)
+        self._inbox_service = inbox_service
         self._idempotency = IdempotencyGuard(db)
 
         self._ingress = SessionIngressService(
@@ -121,6 +130,7 @@ class SessionManager:
             require_session=self._require_session,
             assert_no_active_run=self._assert_no_active_run,
             git_checkpoint=git_checkpoint,
+            inbox_service=inbox_service,
         )
         self._handover = SessionHandoverService(
             db=db,
@@ -210,6 +220,7 @@ class SessionManager:
         session_kind: SessionKind | None = None,
         include_ephemeral: bool = False,
         include_archived: bool = False,
+        include_home: bool = True,
         unread_only: bool = False,
         q: str | None = None,
         cursor: str | None = None,
@@ -225,6 +236,7 @@ class SessionManager:
             session_kind=session_kind,
             include_ephemeral=include_ephemeral,
             include_archived=include_archived,
+            include_home=include_home,
             unread_only=unread_only,
             q=q,
             cursor=decoded_cursor,
@@ -349,8 +361,132 @@ class SessionManager:
         return await self._rewind.restore_session(session_id, request)
 
     async def fork_session(self, session_id: str, request: ForkRequest) -> ForkResponse:
-        """执行会话分叉（`btw` / `handoff` / `branch`）。"""
+        """执行会话分叉（`btw` / `handoff` / `branch` / `edit_fork`）。"""
         return await self._handover.fork_session(session_id, request)
+
+    async def list_branches(self, session_id: str) -> SessionBranchesResponse:
+        """按 `forked_at_node_id` 聚合返回同源分支摘要列表。"""
+        return await self._handover.list_branches(session_id)
+
+    async def reset_home_session(
+        self,
+        bot_id: str,
+        request: HomeSessionResetRequest,
+        *,
+        idempotency_key: str | None = None,
+    ) -> HomeSessionResetResponse:
+        """原子重置指定 Bot 的 Home Chat（持旧会话锁、支持 `Idempotency-Key` 与 `force_stop`）。"""
+        response, _replayed = await self._idempotency.execute(
+            idem_key=idempotency_key,
+            method="POST",
+            route=f"/v1/bots/{bot_id}/home-session/reset",
+            payload=request.model_dump(mode="json"),
+            status_code=200,
+            response_model=HomeSessionResetResponse,
+            action=lambda: self._reset_home_session_inner(bot_id, request),
+        )
+        return response
+
+    async def _reset_home_session_inner(
+        self,
+        bot_id: str,
+        request: HomeSessionResetRequest,
+    ) -> HomeSessionResetResponse:
+        """持旧 Home Chat 会话锁按序清理活跃 Run、排队项、pending inbox 并单 UoW 轮换会话。"""
+        bot = await self._require_bot(bot_id)
+        if bot.archived_at is not None:
+            raise BotArchivedError(
+                f"Archived bot '{bot_id}' cannot reset home session.",
+                details={"bot_id": bot_id},
+            )
+        old_home = await self._session_repo.get_home_for_bot(bot_id)
+        if old_home is None:
+            raise ResourceNotFoundError(entity="home_session", entity_id=bot_id)
+
+        async with self._scheduler.session_lock(old_home.id):
+            await self._prepare_home_reset_locked(old_home, request)
+            archived_home, new_home = await self._session_repo.rotate_home_session(
+                old_home.id,
+                bot_id=bot.id,
+                harness_id=as_harness_id(bot.default_harness_id),
+                title=bot.display_name,
+                expected_revision=request.expected_revision,
+            )
+            await self._journal.init_session(
+                new_home.id,
+                cwd=str(self._db.home / "bots" / bot.id / "workspace"),
+                agent=bot.handle,
+                model=bot.default_model or "default",
+            )
+
+        log.info(
+            "Bot Home Chat 原子重置完成",
+            event_name="bot_home_session_reset",
+            bot_id=bot.id,
+            archived_session_id=archived_home.id,
+            new_session_id=new_home.id,
+            force_stop=request.force_stop,
+        )
+        return HomeSessionResetResponse(
+            session=await self._hydrate_one(new_home),
+            archived_session_id=archived_home.id,
+        )
+
+    async def _prepare_home_reset_locked(
+        self,
+        old_home: SessionRow,
+        request: HomeSessionResetRequest,
+    ) -> None:
+        """在旧 Home 会话锁内校验乐观锁、忙碌态并在 `force_stop=true` 时按序停 Run/清队/忽略 inbox。"""
+        live_old = await self._session_repo.get(old_home.id)
+        if live_old is None or live_old.archived_at is not None:
+            raise RevisionConflictError(
+                entity="session",
+                entity_id=old_home.id,
+                expected_revision=request.expected_revision or old_home.revision,
+                current_revision=live_old.revision if live_old is not None else old_home.revision,
+                message=f"Home session '{old_home.id}' was modified concurrently.",
+            )
+        if request.expected_revision is not None and live_old.revision != request.expected_revision:
+            raise RevisionConflictError(
+                entity="session",
+                entity_id=old_home.id,
+                expected_revision=request.expected_revision,
+                current_revision=live_old.revision,
+            )
+
+        active_run_id = self._scheduler.active_run_id(old_home.id)
+        if active_run_id is None:
+            active_row = await self._run_repo.get_active_for_session(old_home.id)
+            active_run_id = active_row.id if active_row is not None else None
+        pending_inbox_rows = await self._inbox_repo.list(state="pending", session_id=old_home.id, limit=200)
+        pending_inbox_ids = [item.id for item in pending_inbox_rows]
+
+        if (active_run_id is not None or pending_inbox_ids) and not request.force_stop:
+            raise SessionOperationError(
+                "HOME_SESSION_BUSY",
+                f"Home session '{old_home.id}' has an active run or pending inbox items.",
+                http_status=409,
+                details={
+                    "session_id": old_home.id,
+                    "active_run_id": active_run_id,
+                    "pending_inbox_ids": list(pending_inbox_ids),
+                },
+            )
+        if not request.force_stop:
+            return
+
+        if active_run_id is not None:
+            await self._scheduler.stop_session_locked(old_home.id, drain_queue_on_exit=False, wait_exit=True)
+        await self._scheduler.cancel_pending_queue_locked(old_home.id)
+        if self._inbox_service is not None:
+            await self._inbox_service.ignore_pending_for_session(
+                old_home.id,
+                reason="home_session_reset",
+                harness=as_harness_id(live_old.harness_id),
+            )
+            return
+        await self._inbox_repo.ignore_pending_for_session(old_home.id, reason="home_session_reset")
 
     async def promote_session(self, session_id: str, request: PromoteSessionRequest) -> SessionResponse:
         """将 `btw` 旁路无损转正为独立主列表会话。"""

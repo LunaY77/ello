@@ -521,6 +521,7 @@ class AppRuntime:
             scheduler=scheduler,
             runner=harness_runner,
             git_checkpoint=git_checkpoint_adapter,
+            inbox_service=inbox_service,
         )
 
         swarm_service = SwarmService(db=database, scheduler=scheduler, realtime=realtime_hub)
