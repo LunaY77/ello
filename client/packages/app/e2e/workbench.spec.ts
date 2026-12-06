@@ -123,10 +123,16 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await expect(page.getByRole('textbox', { name: 'SOUL.md' })).toBeVisible();
 
   // AppRail pages: Automations & Connectors + Locale switch via account popover
+  // Scope away from the w-0 inert Bots keep-alive pane (contains @daily-brief role & inbox titles)
   await page.getByTestId('rail-automations').click();
-  await expect(page.getByText('每日技术早报')).toBeVisible();
+  const nonBotsMain = page.getByRole('main');
+  await expect(
+    nonBotsMain
+      .getByRole('list', { name: '工作流' })
+      .getByText('每日技术早报', { exact: true }),
+  ).toBeVisible();
   await page.getByTestId('rail-connectors').click();
-  await expect(page.getByText('OneBot v11')).toBeVisible();
+  await expect(nonBotsMain.getByText(/OneBot v11/)).toBeVisible();
   await page.getByTestId('rail-account').click();
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
