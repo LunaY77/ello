@@ -18,6 +18,10 @@ import type {
   CreateCodeCommentInput,
   CreateConnectorInput,
   CreateWorkflowInput,
+  CreateWorkItemCommentInput,
+  CreateWorkItemDependencyInput,
+  CreateWorkItemInput,
+  CreateWorkItemLinkInput,
   DiffFileEntry,
   GlobalDeltaEvent,
   HarnessId,
@@ -48,11 +52,19 @@ import type {
   UpdateCodeCommentInput,
   UpdateConnectorInput,
   UpdateWorkflowInput,
+  UpdateWorkItemInput,
   UsageReport,
   UsageWindow,
   WhitelistMember,
   Workflow,
   WorkflowRun,
+  WorkItemCommentView,
+  WorkItemDependencyView,
+  WorkItemDetailView,
+  WorkItemLinkView,
+  WorkItemProgressSummary,
+  WorkItemStatus,
+  WorkItemView,
   Worktree,
 } from '../lib/api/types';
 import type {
@@ -261,6 +273,10 @@ export class FakeBackend {
   connectors: Connector[];
   whitelists: Record<string, WhitelistMember[]>;
   codeComments: CodeComment[];
+  workItems: WorkItemView[] = [];
+  workItemComments: Record<string, WorkItemCommentView[]> = {};
+  workItemLinks: Record<string, WorkItemLinkView[]> = {};
+  workItemDependencies: Record<string, WorkItemDependencyView[]> = {};
   terminals = new Map<string, TerminalSnapshot>();
 
   readonly #sessions = new Map<string, Session>();
@@ -348,234 +364,7 @@ export class FakeBackend {
     this.connectors = createDefaultConnectors(stamp);
     this.whitelists = createDefaultWhitelists(stamp);
     this.codeComments = createDefaultCodeComments(stamp);
-    const firstBot = this.bots[0];
-    const secondBot = this.bots[1];
-    const firstInbox = this.inbox[0];
-    const ownerId = firstBot?.id ?? SEED_BOT_IDS.devLead;
-    const ownerHandle = firstBot?.handle ?? 'dev-lead';
-    const originId = secondBot?.id ?? null;
-    const originHandle = secondBot?.handle ?? null;
-    const baseMs = Date.parse(stamp);
-    const iso = (offsetSec: number) =>
-      new Date(baseMs + offsetSec * 1000).toISOString();
-
-    this.workItems = [
-      {
-        id: 'witem_01seed_needs_you',
-        parent_item_id: null,
-        parent_title: null,
-        depth: 1,
-        owner_bot_id: ownerId,
-        owner_bot_handle: ownerHandle,
-        origin_bot_id: originId,
-        origin_bot_handle: originHandle,
-        project_id: SEED_PROJECT_IDS.ello,
-        worktree_id: SEED_WORKTREE_IDS.elloMain,
-        worktree_branch: 'feat/89-ui-ux-batch7b-c25-c26',
-        session_id: null,
-        swarm_task_id: null,
-        title: '确认 Batch 7B Changes Diff 面板权限与合并策略',
-        description:
-          '需要人工审批 `git push` 或高风险命令执行前的前置检查项，并确认合并目标分支。',
-        done_means: '审批决议完成且本地三门禁全绿',
-        status: 'needs_you',
-        waiting_note: null,
-        priority: 'p1',
-        pending_inbox_count: firstInbox ? 1 : 0,
-        pending_inbox_ids: firstInbox ? [firstInbox.id] : [],
-        blocked_by_item_ids: [],
-        progress: {
-          total: 2,
-          done: 1,
-          in_progress: 0,
-          needs_you: 1,
-          waiting: 0,
-          cancelled: 0,
-        },
-        links: [
-          ...(firstInbox
-            ? [
-                {
-                  id: 'wilnk_seed_inbox',
-                  item_id: 'witem_01seed_needs_you',
-                  link_kind: 'inbox_item' as const,
-                  target_ref: firstInbox.id,
-                  inbox_item_id: firstInbox.id,
-                  label: firstInbox.title,
-                  created_at: iso(-120),
-                },
-              ]
-            : []),
-          {
-            id: 'wilnk_seed_pr',
-            item_id: 'witem_01seed_needs_you',
-            link_kind: 'github_pr',
-            target_ref: '89',
-            inbox_item_id: null,
-            label: 'PR #89 · Batch 7B',
-            created_at: iso(-110),
-          },
-          {
-            id: 'wilnk_seed_wt',
-            item_id: 'witem_01seed_needs_you',
-            link_kind: 'worktree',
-            target_ref: SEED_WORKTREE_IDS.elloMain,
-            inbox_item_id: null,
-            label: 'ello-main',
-            created_at: iso(-100),
-          },
-        ],
-        revision: 1,
-        created_at: iso(-3600),
-        updated_at: iso(-60),
-        closed_at: null,
-      },
-      {
-        id: 'witem_02seed_in_progress',
-        parent_item_id: 'witem_01seed_needs_you',
-        parent_title: '确认 Batch 7B Changes Diff 面板权限与合并策略',
-        depth: 2,
-        owner_bot_id: ownerId,
-        owner_bot_handle: ownerHandle,
-        origin_bot_id: null,
-        origin_bot_handle: null,
-        project_id: SEED_PROJECT_IDS.ello,
-        worktree_id: SEED_WORKTREE_IDS.elloMain,
-        worktree_branch: 'feat/89-ui-ux-batch7b-c25-c26',
-        session_id: null,
-        swarm_task_id: null,
-        title: '落地 C26 无框 Items 列表与原地 ItemDetail 钻取',
-        description: '严格消费键集游标分页与 expected_revision 乐观锁。',
-        done_means: 'Vitest + Storybook + Smoke 全绿',
-        status: 'in_progress',
-        waiting_note: null,
-        priority: 'p1',
-        pending_inbox_count: 0,
-        pending_inbox_ids: [],
-        blocked_by_item_ids: [],
-        progress: {
-          total: 0,
-          done: 0,
-          in_progress: 0,
-          needs_you: 0,
-          waiting: 0,
-          cancelled: 0,
-        },
-        links: [
-          {
-            id: 'wilnk_seed_url',
-            item_id: 'witem_02seed_in_progress',
-            link_kind: 'url',
-            target_ref: 'https://github.com/LunaY77/ello/issues/89',
-            inbox_item_id: null,
-            label: 'Issue #89',
-            created_at: iso(-90),
-          },
-        ],
-        revision: 2,
-        created_at: iso(-2400),
-        updated_at: iso(-180),
-        closed_at: null,
-      },
-      {
-        id: 'witem_03seed_waiting',
-        parent_item_id: null,
-        parent_title: null,
-        depth: 1,
-        owner_bot_id: ownerId,
-        owner_bot_handle: ownerHandle,
-        origin_bot_id: originId,
-        origin_bot_handle: originHandle,
-        project_id: SEED_PROJECT_IDS.ello,
-        worktree_id: null,
-        worktree_branch: null,
-        session_id: null,
-        swarm_task_id: null,
-        title: '等待后端 BE-Wave 2 OpenAPI 正式合入 dev',
-        description: '合入后移除临时轻量类型桥接并重新生成 schema.d.ts。',
-        done_means: 'PR #79 合并且 pnpm gen:api 零差异',
-        status: 'waiting',
-        waiting_note: '等待后端 PR #79 完成评审与合并',
-        priority: 'p2',
-        pending_inbox_count: 0,
-        pending_inbox_ids: [],
-        blocked_by_item_ids: [],
-        progress: {
-          total: 0,
-          done: 0,
-          in_progress: 0,
-          needs_you: 0,
-          waiting: 0,
-          cancelled: 0,
-        },
-        links: [],
-        revision: 1,
-        created_at: iso(-7200),
-        updated_at: iso(-600),
-        closed_at: null,
-      },
-      {
-        id: 'witem_04seed_done',
-        parent_item_id: null,
-        parent_title: null,
-        depth: 1,
-        owner_bot_id: ownerId,
-        owner_bot_handle: ownerHandle,
-        origin_bot_id: null,
-        origin_bot_handle: null,
-        project_id: SEED_PROJECT_IDS.ello,
-        worktree_id: SEED_WORKTREE_IDS.elloMain,
-        worktree_branch: 'feat/87-ui-ux-batch7a-c24',
-        session_id: null,
-        swarm_task_id: null,
-        title: '完成 Batch 7A C24 终端主题同步与保活修复',
-        description: '修复 ANSI black===white 与 ResizeObserver 0 列问题。',
-        done_means: '三门禁全绿并通过审查',
-        status: 'done',
-        waiting_note: null,
-        priority: 'p2',
-        pending_inbox_count: 0,
-        pending_inbox_ids: [],
-        blocked_by_item_ids: [],
-        progress: {
-          total: 0,
-          done: 0,
-          in_progress: 0,
-          needs_you: 0,
-          waiting: 0,
-          cancelled: 0,
-        },
-        links: [],
-        revision: 3,
-        created_at: iso(-14400),
-        updated_at: iso(-3600),
-        closed_at: iso(-3600),
-      },
-    ];
-    this.workItemComments = {
-      witem_01seed_needs_you: [
-        {
-          id: 'wicmt_01seed',
-          item_id: 'witem_01seed_needs_you',
-          author_kind: 'bot',
-          author_bot_id: ownerId,
-          author_handle: ownerHandle,
-          body: '已完成 C25 Diff 视图动态行号槽与局部 n/p 跳转，等待审批确认下一步。',
-          created_at: iso(-300),
-        },
-      ],
-      witem_02seed_in_progress: [
-        {
-          id: 'wicmt_02seed',
-          item_id: 'witem_02seed_in_progress',
-          author_kind: 'user',
-          author_bot_id: null,
-          author_handle: 'Owner',
-          body: '注意严格遵守零双轨审批投影原则，审批按钮走 /v1/inbox/{id}/resolve。',
-          created_at: iso(-200),
-        },
-      ],
-    };
+    this.#seedDefaultWorkItems(stamp);
   }
 
   stamp(): string {
@@ -1184,7 +973,7 @@ export class FakeBackend {
 
     // F2. Work Items
     if (r1 === 'items') {
-      return this.#handleWorkItems(req, r2, r3);
+      return this.#handleWorkItems(req, r2, r3, r4);
     }
 
     // G. Workflows
@@ -3440,6 +3229,29 @@ export class FakeBackend {
       item.resolved_at = now;
       item.revision += 1;
       this.#emitChange('inbox', item.id, 'updated', item.revision);
+      for (const wi of this.workItems) {
+        const links = this.workItemLinks[wi.id] ?? [];
+        const linked =
+          wi.pending_inbox_ids.includes(item.id) ||
+          links.some((l) => l.inbox_item_id === item.id) ||
+          (item.session_id !== null && wi.session_id === item.session_id);
+        if (linked) {
+          wi.pending_inbox_ids = wi.pending_inbox_ids.filter(
+            (id) => id !== item.id,
+          );
+          wi.pending_inbox_count = wi.pending_inbox_ids.length;
+          wi.revision += 1;
+          wi.updated_at = now;
+          this.#emitChange(
+            'work_item',
+            wi.id,
+            'updated',
+            wi.revision,
+            { status: wi.status },
+            { bot_id: wi.owner_bot_id, item_id: wi.id },
+          );
+        }
+      }
       this.#onInboxResolve?.(item, body);
       return jsonOk({
         item,
@@ -3448,336 +3260,6 @@ export class FakeBackend {
       });
     }
     return jsonErr(404, 'A0007', 'Inbox sub-route not found');
-  }
-
-  // ---- Work Items ----
-
-  #projectWorkItem(item: WorkItemView): WorkItemView {
-    const linkedInboxIds = new Set<string>(item.pending_inbox_ids);
-    for (const link of item.links ?? []) {
-      if (link.link_kind === 'inbox_item' && link.inbox_item_id) {
-        linkedInboxIds.add(link.inbox_item_id);
-      }
-    }
-    const activePendingIds = Array.from(linkedInboxIds).filter((inboxId) => {
-      const found = this.inbox.find((entry) => entry.id === inboxId);
-      return found ? found.state === 'pending' : false;
-    });
-    const children = this.workItems.filter(
-      (candidate) => candidate.parent_item_id === item.id,
-    );
-    let progress = item.progress;
-    if (children.length > 0) {
-      let total = 0;
-      let done = 0;
-      let in_progress = 0;
-      let needs_you = 0;
-      let waiting = 0;
-      let cancelled = 0;
-      for (const child of children) {
-        if (child.status === 'cancelled') {
-          cancelled += 1;
-          continue;
-        }
-        total += 1;
-        if (child.status === 'done') done += 1;
-        else if (child.status === 'in_progress') in_progress += 1;
-        else if (child.status === 'needs_you') needs_you += 1;
-        else if (child.status === 'waiting') waiting += 1;
-      }
-      progress = { total, done, in_progress, needs_you, waiting, cancelled };
-    }
-    return {
-      ...item,
-      pending_inbox_ids: activePendingIds,
-      pending_inbox_count: activePendingIds.length,
-      progress,
-    };
-  }
-
-  #encodeKeysetCursor(ts: string, id: string): string {
-    const raw = JSON.stringify({ ts, id });
-    return btoa(raw)
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/g, '');
-  }
-
-  #decodeKeysetCursor(cursor: string): { ts: string; id: string } | null {
-    try {
-      const padded =
-        cursor.replace(/-/g, '+').replace(/_/g, '/') +
-        '='.repeat((4 - (cursor.length % 4)) % 4);
-      const parsed = JSON.parse(atob(padded)) as { ts?: unknown; id?: unknown };
-      if (typeof parsed.ts === 'string' && typeof parsed.id === 'string') {
-        return { ts: parsed.ts, id: parsed.id };
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  #handleWorkItems(req: FakeRequest, itemId?: string, sub?: string): Response {
-    if (!itemId) {
-      if (req.method === 'GET') {
-        const ownerBotId = req.query.get('owner_bot_id');
-        const originBotId = req.query.get('origin_bot_id');
-        const status = req.query.get('status') as WorkItemStatus | null;
-        const projectId = req.query.get('project_id');
-        const parentItemId = req.query.get('parent_item_id');
-        const q = (req.query.get('q') ?? '').trim().toLowerCase();
-        const cursorRaw = req.query.get('cursor');
-        const limitRaw = Number.parseInt(req.query.get('limit') ?? '50', 10);
-        const limit = Number.isFinite(limitRaw)
-          ? Math.max(1, Math.min(200, limitRaw))
-          : 50;
-
-        let filtered = this.workItems.map((it) => this.#projectWorkItem(it));
-        if (ownerBotId) {
-          filtered = filtered.filter((it) => it.owner_bot_id === ownerBotId);
-        }
-        if (originBotId) {
-          filtered = filtered.filter((it) => it.origin_bot_id === originBotId);
-        }
-        if (status) {
-          filtered = filtered.filter((it) => it.status === status);
-        }
-        if (projectId) {
-          filtered = filtered.filter((it) => it.project_id === projectId);
-        }
-        if (parentItemId) {
-          filtered = filtered.filter(
-            (it) => it.parent_item_id === parentItemId,
-          );
-        }
-        if (q) {
-          filtered = filtered.filter(
-            (it) =>
-              it.title.toLowerCase().includes(q) ||
-              it.description.toLowerCase().includes(q),
-          );
-        }
-
-        // Keyset order: (updated_at DESC, id DESC)
-        filtered.sort((a, b) => {
-          if (a.updated_at !== b.updated_at) {
-            return b.updated_at.localeCompare(a.updated_at);
-          }
-          return b.id.localeCompare(a.id);
-        });
-
-        if (cursorRaw) {
-          const decoded = this.#decodeKeysetCursor(cursorRaw);
-          if (decoded) {
-            filtered = filtered.filter((it) => {
-              if (it.updated_at !== decoded.ts) {
-                return it.updated_at.localeCompare(decoded.ts) < 0;
-              }
-              return it.id.localeCompare(decoded.id) < 0;
-            });
-          }
-        }
-
-        const page = filtered.slice(0, limit);
-        const hasMore = filtered.length > limit;
-        const last = page[page.length - 1];
-        const nextCursor =
-          hasMore && last
-            ? this.#encodeKeysetCursor(last.updated_at, last.id)
-            : null;
-
-        return jsonOk({
-          items: page,
-          next_cursor: nextCursor,
-          has_more: hasMore,
-        });
-      }
-      if (req.method === 'POST') {
-        const body = (req.body ?? {}) as Partial<CreateWorkItemRequest>;
-        const title = (body.title ?? '').trim();
-        if (!title) {
-          return jsonErr(
-            400,
-            'VALIDATION_ERROR',
-            'Work item title is required',
-          );
-        }
-        const ownerBotId = body.owner_bot_id ?? this.bots[0]?.id ?? 'bot_1';
-        const ownerBot = this.bots.find((b) => b.id === ownerBotId);
-        const originBot = body.origin_bot_id
-          ? this.bots.find((b) => b.id === body.origin_bot_id)
-          : null;
-        const parent = body.parent_item_id
-          ? this.workItems.find((w) => w.id === body.parent_item_id)
-          : null;
-        const now = this.stamp();
-        const created: WorkItemView = {
-          id: this.#nextId('wi'),
-          parent_item_id: body.parent_item_id ?? null,
-          parent_title: parent?.title ?? null,
-          depth: parent ? parent.depth + 1 : 0,
-          owner_bot_id: ownerBotId,
-          owner_bot_handle: ownerBot?.handle ?? ownerBotId,
-          origin_bot_id: body.origin_bot_id ?? null,
-          origin_bot_handle: originBot?.handle ?? body.origin_bot_id ?? null,
-          project_id: body.project_id ?? parent?.project_id ?? null,
-          worktree_id: body.worktree_id ?? parent?.worktree_id ?? null,
-          worktree_branch: parent?.worktree_branch ?? null,
-          session_id: body.session_id ?? parent?.session_id ?? null,
-          swarm_task_id: body.swarm_task_id ?? null,
-          title,
-          description: body.description ?? '',
-          done_means: body.done_means ?? '',
-          status: body.status ?? 'planned',
-          waiting_note: body.waiting_note ?? null,
-          priority: body.priority ?? 'p2',
-          pending_inbox_count: 0,
-          pending_inbox_ids: [],
-          blocked_by_item_ids: body.depends_on_item_ids ?? [],
-          progress: {
-            total: 0,
-            done: 0,
-            in_progress: 0,
-            needs_you: 0,
-            waiting: 0,
-            cancelled: 0,
-          },
-          links: [],
-          revision: 1,
-          created_at: now,
-          updated_at: now,
-          closed_at: null,
-        };
-        this.workItems.push(created);
-        return jsonOk(this.#projectWorkItem(created), 201);
-      }
-      return jsonErr(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
-    }
-
-    const found = this.workItems.find((it) => it.id === itemId);
-    if (!found) {
-      return jsonErr(
-        404,
-        'RESOURCE_NOT_FOUND',
-        `Work item not found: ${itemId}`,
-      );
-    }
-
-    if (!sub) {
-      if (req.method === 'GET') {
-        const projected = this.#projectWorkItem(found);
-        const children = this.workItems
-          .filter((candidate) => candidate.parent_item_id === found.id)
-          .map((child) => this.#projectWorkItem(child));
-        const detail: WorkItemDetailView = {
-          ...projected,
-          children,
-          dependencies: [],
-        };
-        return jsonOk(detail);
-      }
-      if (req.method === 'PATCH') {
-        const body = (req.body ?? {}) as Partial<PatchWorkItemRequest>;
-        if (
-          typeof body.expected_revision !== 'number' ||
-          body.expected_revision !== found.revision
-        ) {
-          return jsonErr(
-            409,
-            'REVISION_CONFLICT',
-            `Revision conflict: expected ${String(body.expected_revision)}, actual ${found.revision}`,
-          );
-        }
-        if (typeof body.title === 'string') found.title = body.title;
-        if (typeof body.description === 'string') {
-          found.description = body.description;
-        }
-        if (typeof body.done_means === 'string') {
-          found.done_means = body.done_means;
-        }
-        if (body.status) {
-          found.status = body.status;
-          found.closed_at =
-            body.status === 'done' || body.status === 'cancelled'
-              ? this.stamp()
-              : null;
-        }
-        if (body.waiting_note !== undefined) {
-          found.waiting_note = body.waiting_note;
-        }
-        if (body.priority) {
-          found.priority = body.priority;
-        }
-        found.revision += 1;
-        found.updated_at = this.stamp();
-        return jsonOk(this.#projectWorkItem(found));
-      }
-    }
-
-    if (sub === 'comments') {
-      const list = this.workItemComments[itemId] ?? [];
-      if (req.method === 'GET') {
-        const cursorRaw = req.query.get('cursor');
-        const limitRaw = Number.parseInt(req.query.get('limit') ?? '50', 10);
-        const limit = Number.isFinite(limitRaw)
-          ? Math.max(1, Math.min(200, limitRaw))
-          : 50;
-        let ordered = [...list].sort((a, b) => {
-          if (a.created_at !== b.created_at) {
-            return a.created_at.localeCompare(b.created_at);
-          }
-          return a.id.localeCompare(b.id);
-        });
-        if (cursorRaw) {
-          const decoded = this.#decodeKeysetCursor(cursorRaw);
-          if (decoded) {
-            ordered = ordered.filter((c) => {
-              if (c.created_at !== decoded.ts) {
-                return c.created_at.localeCompare(decoded.ts) > 0;
-              }
-              return c.id.localeCompare(decoded.id) > 0;
-            });
-          }
-        }
-        const page = ordered.slice(0, limit);
-        const hasMore = ordered.length > limit;
-        const last = page[page.length - 1];
-        const nextCursor =
-          hasMore && last
-            ? this.#encodeKeysetCursor(last.created_at, last.id)
-            : null;
-        return jsonOk({
-          items: page,
-          next_cursor: nextCursor,
-          has_more: hasMore,
-        });
-      }
-      if (req.method === 'POST') {
-        const body = (req.body ?? {}) as Partial<CreateWorkItemCommentRequest>;
-        const text = (body.body ?? '').trim();
-        if (!text) {
-          return jsonErr(400, 'VALIDATION_ERROR', 'Comment body is required');
-        }
-        const comment: WorkItemComment = {
-          id: this.#nextId('wicmt'),
-          item_id: itemId,
-          author_kind: body.author_kind ?? 'user',
-          author_bot_id: body.author_bot_id ?? null,
-          author_handle:
-            body.author_kind === 'bot' ? found.owner_bot_handle : 'Owner',
-          body: text,
-          created_at: this.stamp(),
-        };
-        if (!this.workItemComments[itemId]) {
-          this.workItemComments[itemId] = [];
-        }
-        this.workItemComments[itemId].push(comment);
-        return jsonOk(comment, 201);
-      }
-    }
-
-    return jsonErr(404, 'A0007', 'Work item sub-route not found');
   }
 
   // ---- Workflows ----
@@ -4104,6 +3586,893 @@ export class FakeBackend {
     }
 
     return jsonErr(404, 'A0007', 'Connector sub-route not found');
+  }
+
+  // ---- Work Items (C26 / C27) ----
+
+  setWorkItems(
+    items: WorkItemView[],
+    options?: {
+      comments?: Record<string, WorkItemCommentView[]>;
+      links?: Record<string, WorkItemLinkView[]>;
+      dependencies?: Record<string, WorkItemDependencyView[]>;
+    },
+  ): void {
+    this.workItems = structuredClone(items);
+    if (options?.comments) {
+      this.workItemComments = structuredClone(options.comments);
+    }
+    if (options?.links) {
+      this.workItemLinks = structuredClone(options.links);
+    }
+    if (options?.dependencies) {
+      this.workItemDependencies = structuredClone(options.dependencies);
+    }
+  }
+
+  emitWorkItemChange(
+    itemId: string,
+    op: 'created' | 'updated' | 'deleted' = 'updated',
+  ): void {
+    const item = this.workItems.find((w) => w.id === itemId);
+    this.#emitChange(
+      'work_item',
+      itemId,
+      op,
+      item?.revision ?? null,
+      item ? { status: item.status, title: item.title } : {},
+      item
+        ? { bot_id: item.owner_bot_id, item_id: item.id }
+        : { item_id: itemId },
+    );
+  }
+
+  #seedDefaultWorkItems(stamp: string): void {
+    const baseMs = Date.parse(stamp);
+    const ts = (offsetSec: number) =>
+      new Date(baseMs + offsetSec * 1000).toISOString();
+    const firstInbox = this.inbox[0];
+    const devLead =
+      this.bots.find((b) => b.id === SEED_BOT_IDS.devLead) ?? this.bots[0];
+    const opsBot =
+      this.bots.find((b) => b.id === SEED_BOT_IDS.qaWatch) ?? devLead;
+    const designBot =
+      this.bots.find((b) => b.id === SEED_BOT_IDS.researcher) ?? devLead;
+
+    const ownerId = devLead?.id ?? SEED_BOT_IDS.devLead;
+    const ownerHandle = devLead?.handle ?? 'dev-lead';
+    const opsId = opsBot?.id ?? SEED_BOT_IDS.qaWatch;
+    const opsHandle = opsBot?.handle ?? 'qa-watch';
+    const designId = designBot?.id ?? SEED_BOT_IDS.researcher;
+    const designHandle = designBot?.handle ?? 'researcher';
+
+    this.workItems = [
+      {
+        id: 'witem_approval_pr',
+        parent_item_id: null,
+        depth: 1,
+        owner_bot_id: ownerId,
+        owner_bot_handle: ownerHandle,
+        origin_bot_id: opsId,
+        origin_bot_handle: opsHandle,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: SEED_WORKTREE_IDS.elloConnectors,
+        worktree_branch: 'feat/95-mission-control',
+        session_id: null,
+        swarm_task_id: null,
+        title: '推送分支并创建 PR #95',
+        description:
+          '完成前端三门禁检查后，需要人工确认是否执行 `git push` 并提交 PR。',
+        done_means: 'PR #95 已开启且 CI 全绿',
+        status: 'needs_you',
+        waiting_note: null,
+        priority: 'p0',
+        pending_inbox_count: firstInbox ? 1 : 0,
+        pending_inbox_ids: firstInbox ? [firstInbox.id] : [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        revision: 2,
+        created_at: ts(-3600),
+        updated_at: ts(-60),
+        closed_at: null,
+      },
+      {
+        id: 'witem_parent_mc',
+        parent_item_id: null,
+        depth: 1,
+        owner_bot_id: ownerId,
+        owner_bot_handle: ownerHandle,
+        origin_bot_id: designId,
+        origin_bot_handle: designHandle,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: SEED_WORKTREE_IDS.elloConnectors,
+        worktree_branch: 'feat/95-mission-control',
+        session_id: null,
+        swarm_task_id: null,
+        title: '交付 C27 全局 Mission Control MVP',
+        description:
+          '落地 4 分组无边框列表、2 层 L 形树、进度环与键盘 Triage。',
+        done_means: 'Storybook + Vitest + Playwright 三门禁全绿',
+        status: 'in_progress',
+        waiting_note: null,
+        priority: 'p1',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 3,
+          done: 1,
+          in_progress: 1,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 1,
+        },
+        revision: 3,
+        created_at: ts(-7200),
+        updated_at: ts(-120),
+        closed_at: null,
+      },
+      {
+        id: 'witem_child_api',
+        parent_item_id: 'witem_parent_mc',
+        depth: 2,
+        owner_bot_id: ownerId,
+        owner_bot_handle: ownerHandle,
+        origin_bot_id: ownerId,
+        origin_bot_handle: ownerHandle,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: SEED_WORKTREE_IDS.elloConnectors,
+        worktree_branch: 'feat/95-mission-control',
+        session_id: null,
+        swarm_task_id: null,
+        title: '封装 /v1/items 游标分页 API 与 FakeBackend',
+        description: '复用 OpenAPI schema.d.ts 类型。',
+        done_means: 'client.ts 与 fake-backend.ts 均通过单测',
+        status: 'done',
+        waiting_note: null,
+        priority: 'p2',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        revision: 2,
+        created_at: ts(-7000),
+        updated_at: ts(-300),
+        closed_at: ts(-300),
+      },
+      {
+        id: 'witem_child_tree',
+        parent_item_id: 'witem_parent_mc',
+        depth: 2,
+        owner_bot_id: ownerId,
+        owner_bot_handle: ownerHandle,
+        origin_bot_id: designId,
+        origin_bot_handle: designHandle,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: SEED_WORKTREE_IDS.elloConnectors,
+        worktree_branch: 'feat/95-mission-control',
+        session_id: null,
+        swarm_task_id: null,
+        title: '实现 1px L 形父子树与 @container 渐进折叠',
+        description: '严格对齐 left-[19px] 竖干与 ml-[32px] 高亮盒。',
+        done_means: '1024px 与 720px 双断点视觉与单测全过',
+        status: 'in_progress',
+        waiting_note: null,
+        priority: 'p1',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        revision: 1,
+        created_at: ts(-6800),
+        updated_at: ts(-180),
+        closed_at: null,
+      },
+      {
+        id: 'witem_child_kanban',
+        parent_item_id: 'witem_parent_mc',
+        depth: 2,
+        owner_bot_id: designId,
+        owner_bot_handle: designHandle,
+        origin_bot_id: null,
+        origin_bot_handle: null,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: null,
+        worktree_branch: null,
+        session_id: null,
+        swarm_task_id: null,
+        title: 'Kanban 多列看板视图（已移至 P1）',
+        description: '按 Batch 8 MVP 边界取消。',
+        done_means: '',
+        status: 'cancelled',
+        waiting_note: null,
+        priority: 'p3',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        revision: 2,
+        created_at: ts(-6500),
+        updated_at: ts(-400),
+        closed_at: ts(-400),
+      },
+      {
+        id: 'witem_planned_perf',
+        parent_item_id: null,
+        depth: 1,
+        owner_bot_id: designId,
+        owner_bot_handle: designHandle,
+        origin_bot_id: ownerId,
+        origin_bot_handle: ownerHandle,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: null,
+        worktree_branch: null,
+        session_id: null,
+        swarm_task_id: null,
+        title: '整理慢机 CI 渲染性能基线报告',
+        description: '待 Batch 8 合入后启动测量。',
+        done_means: '输出 Lighthouse 与 Storybook 耗时对比',
+        status: 'planned',
+        waiting_note: null,
+        priority: 'p2',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: ['witem_parent_mc'],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        revision: 1,
+        created_at: ts(-5000),
+        updated_at: ts(-240),
+        closed_at: null,
+      },
+      {
+        id: 'witem_waiting_ci',
+        parent_item_id: null,
+        depth: 1,
+        owner_bot_id: opsId,
+        owner_bot_handle: opsHandle,
+        origin_bot_id: null,
+        origin_bot_handle: null,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: null,
+        worktree_branch: null,
+        session_id: null,
+        swarm_task_id: null,
+        title: '等待 GitHub Actions macOS Runner 镜像更新',
+        description: '等待基础设施团队完成镜像同步。',
+        done_means: 'macOS Runner 升级至最新 Xcode 版本',
+        status: 'waiting',
+        waiting_note: '等待 CI 镜像窗口完成',
+        priority: 'p2',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        revision: 1,
+        created_at: ts(-4800),
+        updated_at: ts(-360),
+        closed_at: null,
+      },
+      {
+        id: 'witem_done_contracts',
+        parent_item_id: null,
+        depth: 1,
+        owner_bot_id: ownerId,
+        owner_bot_handle: ownerHandle,
+        origin_bot_id: null,
+        origin_bot_handle: null,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: null,
+        worktree_branch: null,
+        session_id: null,
+        swarm_task_id: null,
+        title: '冻结 BE-Wave 2 /v1/items OpenAPI 契约',
+        description: '已完成后端路由与前端 schema.d.ts 生成。',
+        done_means: 'docs/contracts/work-items-openapi.md 已合入 dev',
+        status: 'done',
+        waiting_note: null,
+        priority: 'p1',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        revision: 4,
+        created_at: ts(-10000),
+        updated_at: ts(-1200),
+        closed_at: ts(-1200),
+      },
+    ];
+
+    if (firstInbox) {
+      this.workItemLinks.witem_approval_pr = [
+        {
+          id: 'wilnk_seed_1',
+          item_id: 'witem_approval_pr',
+          link_kind: 'inbox_item',
+          target_ref: firstInbox.id,
+          inbox_item_id: firstInbox.id,
+          label: firstInbox.title,
+          created_at: ts(-3500),
+        },
+        {
+          id: 'wilnk_seed_2',
+          item_id: 'witem_approval_pr',
+          link_kind: 'github_pr',
+          target_ref: 'https://github.com/LunaY77/ello/pull/95',
+          inbox_item_id: null,
+          label: 'PR #95',
+          created_at: ts(-3400),
+        },
+      ];
+    }
+
+    this.workItemDependencies.witem_planned_perf = [
+      {
+        item_id: 'witem_planned_perf',
+        depends_on_item_id: 'witem_parent_mc',
+        created_at: ts(-5000),
+      },
+    ];
+
+    this.workItemComments.witem_parent_mc = [
+      {
+        id: 'wicmt_seed_1',
+        item_id: 'witem_parent_mc',
+        author_kind: 'bot',
+        author_bot_id: ownerId,
+        body: '已完成 `/v1/items` API 封装，正在接入前端 2 层树与键盘 Triage。',
+        attachments: [],
+        created_at: ts(-900),
+      },
+    ];
+  }
+
+  #materializeWorkItem(raw: WorkItemView): WorkItemView {
+    const links = this.workItemLinks[raw.id] ?? [];
+    const pendingSet = new Set<string>();
+    for (const id of raw.pending_inbox_ids) {
+      const found = this.inbox.find((i) => i.id === id);
+      if (!found || found.state === 'pending') pendingSet.add(id);
+    }
+    for (const link of links) {
+      if (link.link_kind === 'inbox_item' && link.inbox_item_id) {
+        const found = this.inbox.find((i) => i.id === link.inbox_item_id);
+        if (found?.state === 'pending') pendingSet.add(found.id);
+      }
+    }
+    if (raw.session_id) {
+      for (const inb of this.inbox) {
+        if (inb.state === 'pending' && inb.session_id === raw.session_id) {
+          pendingSet.add(inb.id);
+        }
+      }
+    }
+    const pendingIds = Array.from(pendingSet);
+
+    const directChildren = this.workItems.filter(
+      (c) => c.parent_item_id === raw.id,
+    );
+    const progress: WorkItemProgressSummary =
+      directChildren.length > 0
+        ? directChildren.reduce<WorkItemProgressSummary>(
+            (acc, child) => {
+              acc.total += 1;
+              if (child.status === 'done') acc.done += 1;
+              else if (child.status === 'in_progress') acc.in_progress += 1;
+              else if (child.status === 'needs_you') acc.needs_you += 1;
+              else if (child.status === 'waiting') acc.waiting += 1;
+              else if (child.status === 'cancelled') acc.cancelled += 1;
+              return acc;
+            },
+            {
+              total: 0,
+              done: 0,
+              in_progress: 0,
+              needs_you: 0,
+              waiting: 0,
+              cancelled: 0,
+            },
+          )
+        : (raw.progress ?? {
+            total: 0,
+            done: 0,
+            in_progress: 0,
+            needs_you: 0,
+            waiting: 0,
+            cancelled: 0,
+          });
+
+    const deps = this.workItemDependencies[raw.id] ?? [];
+    const blockedSet = new Set<string>();
+    for (const depId of raw.blocked_by_item_ids) {
+      const target = this.workItems.find((w) => w.id === depId);
+      if (!target || target.status !== 'done') blockedSet.add(depId);
+    }
+    for (const dep of deps) {
+      const target = this.workItems.find(
+        (w) => w.id === dep.depends_on_item_id,
+      );
+      if (!target || target.status !== 'done') {
+        blockedSet.add(dep.depends_on_item_id);
+      }
+    }
+
+    return {
+      ...structuredClone(raw),
+      pending_inbox_ids: pendingIds,
+      pending_inbox_count: pendingIds.length,
+      blocked_by_item_ids: Array.from(blockedSet),
+      progress,
+    };
+  }
+
+  #handleWorkItems(
+    req: FakeRequest,
+    itemId?: string,
+    sub?: string,
+    subId?: string,
+  ): Response {
+    if (!itemId) {
+      if (req.method === 'GET') {
+        const status = req.query.get('status') as WorkItemStatus | null;
+        const ownerBotId = req.query.get('owner_bot_id');
+        const originBotId = req.query.get('origin_bot_id');
+        const projectId = req.query.get('project_id');
+        const parentItemId = req.query.get('parent_item_id');
+        const rootOnly = req.query.get('root_only') === 'true';
+        const q = req.query.get('q')?.trim().toLowerCase() ?? '';
+        const cursor = req.query.get('cursor');
+        const rawLimit = Number.parseInt(req.query.get('limit') ?? '50', 10);
+        const limit = Number.isFinite(rawLimit)
+          ? Math.min(200, Math.max(1, rawLimit))
+          : 50;
+
+        let list = this.workItems.map((w) => this.#materializeWorkItem(w));
+        if (status) list = list.filter((w) => w.status === status);
+        if (ownerBotId)
+          list = list.filter((w) => w.owner_bot_id === ownerBotId);
+        if (originBotId) {
+          list = list.filter((w) => w.origin_bot_id === originBotId);
+        }
+        if (projectId) list = list.filter((w) => w.project_id === projectId);
+        if (parentItemId) {
+          list = list.filter((w) => w.parent_item_id === parentItemId);
+        } else if (rootOnly) {
+          list = list.filter((w) => !w.parent_item_id);
+        }
+        if (q) {
+          list = list.filter(
+            (w) =>
+              w.title.toLowerCase().includes(q) ||
+              w.description.toLowerCase().includes(q) ||
+              w.owner_bot_handle.toLowerCase().includes(q) ||
+              (w.origin_bot_handle?.toLowerCase().includes(q) ?? false) ||
+              w.id.toLowerCase().includes(q),
+          );
+        }
+
+        if (parentItemId) {
+          list.sort(
+            (a, b) =>
+              a.created_at.localeCompare(b.created_at) ||
+              a.id.localeCompare(b.id),
+          );
+        } else {
+          list.sort(
+            (a, b) =>
+              b.updated_at.localeCompare(a.updated_at) ||
+              b.id.localeCompare(a.id),
+          );
+        }
+
+        let startIndex = 0;
+        if (cursor) {
+          try {
+            const decoded = JSON.parse(atob(cursor)) as {
+              u?: string;
+              i?: string;
+            };
+            const cursorU = decoded.u;
+            const cursorI = decoded.i;
+            if (cursorU && cursorI) {
+              const foundIdx = list.findIndex(
+                (w) =>
+                  (parentItemId ? w.created_at : w.updated_at) === cursorU &&
+                  w.id === cursorI,
+              );
+              if (foundIdx >= 0) {
+                startIndex = foundIdx + 1;
+              } else if (!parentItemId) {
+                const afterIdx = list.findIndex(
+                  (w) =>
+                    w.updated_at < cursorU ||
+                    (w.updated_at === cursorU && w.id < cursorI),
+                );
+                startIndex = afterIdx >= 0 ? afterIdx : list.length;
+              }
+            }
+          } catch {
+            return jsonErr(400, 'A0005', 'Invalid cursor');
+          }
+        }
+
+        const slice = list.slice(startIndex, startIndex + limit);
+        const hasMore = startIndex + limit < list.length;
+        const last = slice.at(-1);
+        const nextCursor =
+          hasMore && last
+            ? btoa(
+                JSON.stringify({
+                  u: parentItemId ? last.created_at : last.updated_at,
+                  i: last.id,
+                }),
+              )
+            : null;
+        return jsonOk({
+          items: slice,
+          next_cursor: nextCursor,
+          has_more: hasMore,
+        });
+      }
+
+      if (req.method === 'POST') {
+        const idemKey =
+          req.headers?.['idempotency-key'] ?? req.headers?.['Idempotency-Key'];
+        if (idemKey) {
+          const cached = this.#idempotencyCache.get(`work_item:${idemKey}`);
+          if (cached) return jsonOk(cached.body, cached.status);
+        }
+        const body = (req.body ?? {}) as Partial<CreateWorkItemInput>;
+        if (!body.title || !body.title.trim()) {
+          return jsonErr(422, 'A0005', 'title is required');
+        }
+        const ownerBot =
+          this.bots.find((b) => b.id === body.owner_bot_id) ?? this.bots[0];
+        if (!ownerBot) {
+          return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Owner bot not found');
+        }
+        const originBot = body.origin_bot_id
+          ? this.bots.find((b) => b.id === body.origin_bot_id)
+          : null;
+        let depth = 1;
+        if (body.parent_item_id) {
+          const parent = this.workItems.find(
+            (w) => w.id === body.parent_item_id,
+          );
+          if (!parent) {
+            return jsonErr(
+              404,
+              'RESOURCE_NOT_FOUND',
+              'Parent work item not found',
+            );
+          }
+          if (parent.depth >= 3) {
+            return jsonErr(
+              400,
+              'ITEM_TREE_DEPTH_EXCEEDED',
+              'Max item tree depth is 3',
+            );
+          }
+          depth = parent.depth + 1;
+        }
+        const now = this.stamp();
+        const status: WorkItemStatus = body.status ?? 'planned';
+        const item: WorkItemView = {
+          id: this.#nextId('witem'),
+          parent_item_id: body.parent_item_id ?? null,
+          depth,
+          owner_bot_id: ownerBot.id,
+          owner_bot_handle: ownerBot.handle,
+          origin_bot_id: originBot?.id ?? null,
+          origin_bot_handle: originBot?.handle ?? null,
+          project_id: body.project_id ?? null,
+          worktree_id: body.worktree_id ?? null,
+          worktree_branch: null,
+          session_id: body.session_id ?? null,
+          swarm_task_id: body.swarm_task_id ?? null,
+          title: body.title.trim(),
+          description: body.description ?? '',
+          done_means: body.done_means ?? '',
+          status,
+          waiting_note: body.waiting_note ?? null,
+          priority: body.priority ?? 'p2',
+          pending_inbox_count: 0,
+          pending_inbox_ids: [],
+          blocked_by_item_ids: body.depends_on_item_ids ?? [],
+          progress: {
+            total: 0,
+            done: 0,
+            in_progress: 0,
+            needs_you: 0,
+            waiting: 0,
+            cancelled: 0,
+          },
+          revision: 1,
+          created_at: now,
+          updated_at: now,
+          closed_at: status === 'done' || status === 'cancelled' ? now : null,
+        };
+        this.workItems.unshift(item);
+        if (body.depends_on_item_ids && body.depends_on_item_ids.length > 0) {
+          this.workItemDependencies[item.id] = body.depends_on_item_ids.map(
+            (depends_on_item_id) => ({
+              item_id: item.id,
+              depends_on_item_id,
+              created_at: now,
+            }),
+          );
+        }
+        const view = this.#materializeWorkItem(item);
+        if (idemKey) {
+          this.#idempotencyCache.set(`work_item:${idemKey}`, {
+            status: 201,
+            body: view,
+          });
+        }
+        this.#emitChange(
+          'work_item',
+          item.id,
+          'created',
+          item.revision,
+          { status: item.status, title: item.title },
+          { bot_id: item.owner_bot_id, item_id: item.id },
+        );
+        return jsonOk(view, 201);
+      }
+    }
+
+    if (!itemId) return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Item not found');
+    const item = this.workItems.find((w) => w.id === itemId);
+    if (!item) return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Item not found');
+
+    if (!sub) {
+      if (req.method === 'GET') {
+        const view = this.#materializeWorkItem(item);
+        const children = this.workItems
+          .filter((c) => c.parent_item_id === item.id)
+          .sort(
+            (a, b) =>
+              a.created_at.localeCompare(b.created_at) ||
+              a.id.localeCompare(b.id),
+          )
+          .map((c) => this.#materializeWorkItem(c));
+        const detail: WorkItemDetailView = {
+          ...view,
+          children,
+          dependencies: structuredClone(
+            this.workItemDependencies[item.id] ?? [],
+          ),
+          links: structuredClone(this.workItemLinks[item.id] ?? []),
+        };
+        return jsonOk(detail);
+      }
+
+      if (req.method === 'PATCH') {
+        const body = (req.body ?? {}) as UpdateWorkItemInput;
+        if (body.expected_revision !== item.revision) {
+          return jsonErr(
+            409,
+            'REVISION_CONFLICT',
+            `Expected revision ${body.expected_revision}, got ${item.revision}`,
+          );
+        }
+        const now = this.stamp();
+        if (typeof body.title === 'string') item.title = body.title.trim();
+        if (typeof body.description === 'string') {
+          item.description = body.description;
+        }
+        if (typeof body.done_means === 'string') {
+          item.done_means = body.done_means;
+        }
+        if (body.status) {
+          item.status = body.status;
+          item.closed_at =
+            body.status === 'done' || body.status === 'cancelled' ? now : null;
+        }
+        if (body.waiting_note !== undefined) {
+          item.waiting_note = body.waiting_note;
+        }
+        if (body.priority) item.priority = body.priority;
+        if (body.owner_bot_id) {
+          const bot = this.bots.find((b) => b.id === body.owner_bot_id);
+          if (bot) {
+            item.owner_bot_id = bot.id;
+            item.owner_bot_handle = bot.handle;
+          }
+        }
+        item.revision += 1;
+        item.updated_at = now;
+        const view = this.#materializeWorkItem(item);
+        this.#emitChange(
+          'work_item',
+          item.id,
+          'updated',
+          item.revision,
+          { status: item.status, title: item.title },
+          { bot_id: item.owner_bot_id, item_id: item.id },
+        );
+        return jsonOk(view);
+      }
+
+      if (req.method === 'DELETE') {
+        this.workItems = this.workItems.filter((w) => w.id !== itemId);
+        this.#emitChange(
+          'work_item',
+          itemId,
+          'deleted',
+          item.revision + 1,
+          {},
+          { bot_id: item.owner_bot_id, item_id: itemId },
+        );
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (sub === 'comments') {
+      const list = this.workItemComments[item.id] ?? [];
+      if (req.method === 'GET') {
+        const sorted = [...list].sort(
+          (a, b) =>
+            a.created_at.localeCompare(b.created_at) ||
+            a.id.localeCompare(b.id),
+        );
+        const cursor = req.query.get('cursor');
+        const rawLimit = Number.parseInt(req.query.get('limit') ?? '50', 10);
+        const limit = Number.isFinite(rawLimit)
+          ? Math.min(200, Math.max(1, rawLimit))
+          : 50;
+        let startIndex = 0;
+        if (cursor) {
+          const idx = sorted.findIndex((c) => c.id === cursor);
+          if (idx >= 0) startIndex = idx + 1;
+        }
+        const slice = sorted.slice(startIndex, startIndex + limit);
+        const hasMore = startIndex + limit < sorted.length;
+        const nextCursor = hasMore ? (slice.at(-1)?.id ?? null) : null;
+        return jsonOk({
+          items: slice,
+          next_cursor: nextCursor,
+          has_more: hasMore,
+        });
+      }
+      if (req.method === 'POST') {
+        const idemKey =
+          req.headers?.['idempotency-key'] ?? req.headers?.['Idempotency-Key'];
+        if (idemKey) {
+          const cached = this.#idempotencyCache.get(
+            `work_item_comment:${item.id}:${idemKey}`,
+          );
+          if (cached) return jsonOk(cached.body, cached.status);
+        }
+        const body = (req.body ?? {}) as Partial<CreateWorkItemCommentInput>;
+        if (!body.body || !body.body.trim()) {
+          return jsonErr(422, 'A0005', 'body is required');
+        }
+        const comment: WorkItemCommentView = {
+          id: this.#nextId('wicmt'),
+          item_id: item.id,
+          author_kind: body.author_kind ?? 'user',
+          author_bot_id: body.author_bot_id ?? null,
+          body: body.body.trim(),
+          attachments: body.attachments ?? [],
+          created_at: this.stamp(),
+        };
+        list.push(comment);
+        this.workItemComments[item.id] = list;
+        if (idemKey) {
+          this.#idempotencyCache.set(
+            `work_item_comment:${item.id}:${idemKey}`,
+            { status: 201, body: comment },
+          );
+        }
+        this.#emitChange(
+          'work_item',
+          item.id,
+          'updated',
+          item.revision,
+          {},
+          { bot_id: item.owner_bot_id, item_id: item.id },
+        );
+        return jsonOk(comment, 201);
+      }
+    }
+
+    if (sub === 'links') {
+      const links = this.workItemLinks[item.id] ?? [];
+      if (!subId && req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreateWorkItemLinkInput>;
+        const link: WorkItemLinkView = {
+          id: this.#nextId('wilnk'),
+          item_id: item.id,
+          link_kind: body.link_kind ?? 'url',
+          target_ref: body.target_ref ?? '',
+          inbox_item_id: body.inbox_item_id ?? null,
+          label: body.label ?? '',
+          created_at: this.stamp(),
+        };
+        links.push(link);
+        this.workItemLinks[item.id] = links;
+        return jsonOk(link, 201);
+      }
+      if (subId && req.method === 'DELETE') {
+        this.workItemLinks[item.id] = links.filter((l) => l.id !== subId);
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    if (sub === 'dependencies') {
+      const deps = this.workItemDependencies[item.id] ?? [];
+      if (!subId && req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreateWorkItemDependencyInput>;
+        if (!body.depends_on_item_id || body.depends_on_item_id === item.id) {
+          return jsonErr(409, 'ITEM_DEPENDENCY_CYCLE', 'Self-dependency');
+        }
+        const dep: WorkItemDependencyView = {
+          item_id: item.id,
+          depends_on_item_id: body.depends_on_item_id,
+          created_at: this.stamp(),
+        };
+        deps.push(dep);
+        this.workItemDependencies[item.id] = deps;
+        return jsonOk(dep, 201);
+      }
+      if (subId && req.method === 'DELETE') {
+        this.workItemDependencies[item.id] = deps.filter(
+          (d) => d.depends_on_item_id !== subId,
+        );
+        return new Response(null, { status: 204 });
+      }
+    }
+
+    return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Work item sub-route not found');
   }
 }
 

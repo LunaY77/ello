@@ -134,6 +134,7 @@ import type {
   UpdateCodeCommentInput,
   UpdateConnectorInput,
   UpdateWorkflowInput,
+  UpdateWorkItemInput,
   UsageQuery,
   UsageReport,
   WhitelistListResponse,
@@ -142,7 +143,20 @@ import type {
   Workflow,
   WorkflowPage,
   WorkflowRunPage,
+  WorkItemCommentListResponse,
+  WorkItemCommentQuery,
+  WorkItemCommentView,
+  WorkItemDependencyView,
+  WorkItemDetailView,
+  WorkItemLinkView,
+  WorkItemListResponse,
+  WorkItemQuery,
+  WorkItemView,
   Worktree,
+  CreateWorkItemCommentInput,
+  CreateWorkItemDependencyInput,
+  CreateWorkItemInput,
+  CreateWorkItemLinkInput,
   WorktreeCreateRequest,
   WorktreeCreateResponse,
   WorktreeHandoverRequest,
@@ -1730,6 +1744,158 @@ export class ApiClient {
         headers: { 'Idempotency-Key': idempotencyKey },
         signal,
       }),
+    );
+  }
+
+  // ---- F2. Work Items 控制面（C26 / C27） ----
+
+  listWorkItems(
+    query: WorkItemQuery = {},
+    signal?: AbortSignal,
+  ): Promise<WorkItemListResponse> {
+    return this.#unwrap(
+      this.#client.GET('/v1/items', { params: { query }, signal }),
+    );
+  }
+
+  createWorkItem(
+    body: CreateWorkItemInput,
+    signal?: AbortSignal,
+    idempotencyKey = createIdempotencyKey(),
+  ): Promise<WorkItemView> {
+    return this.#unwrap(
+      this.#client.POST('/v1/items', {
+        body,
+        headers: { 'Idempotency-Key': idempotencyKey },
+        signal,
+      }),
+    );
+  }
+
+  getWorkItem(
+    itemId: string,
+    signal?: AbortSignal,
+  ): Promise<WorkItemDetailView> {
+    return this.#unwrap(
+      this.#client.GET('/v1/items/{item_id}', {
+        params: { path: { item_id: itemId } },
+        signal,
+      }),
+    );
+  }
+
+  updateWorkItem(
+    itemId: string,
+    body: UpdateWorkItemInput,
+    signal?: AbortSignal,
+  ): Promise<WorkItemView> {
+    return this.#unwrap(
+      this.#client.PATCH('/v1/items/{item_id}', {
+        params: { path: { item_id: itemId } },
+        body,
+        signal,
+      }),
+    );
+  }
+
+  deleteWorkItem(
+    itemId: string,
+    force = false,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.#unwrapVoid(
+      this.#client.DELETE('/v1/items/{item_id}', {
+        params: { path: { item_id: itemId }, query: { force } },
+        signal,
+      }),
+    );
+  }
+
+  listWorkItemComments(
+    itemId: string,
+    query: WorkItemCommentQuery = {},
+    signal?: AbortSignal,
+  ): Promise<WorkItemCommentListResponse> {
+    return this.#unwrap(
+      this.#client.GET('/v1/items/{item_id}/comments', {
+        params: { path: { item_id: itemId }, query },
+        signal,
+      }),
+    );
+  }
+
+  createWorkItemComment(
+    itemId: string,
+    body: CreateWorkItemCommentInput,
+    signal?: AbortSignal,
+    idempotencyKey = createIdempotencyKey(),
+  ): Promise<WorkItemCommentView> {
+    return this.#unwrap(
+      this.#client.POST('/v1/items/{item_id}/comments', {
+        params: { path: { item_id: itemId } },
+        body,
+        headers: { 'Idempotency-Key': idempotencyKey },
+        signal,
+      }),
+    );
+  }
+
+  createWorkItemLink(
+    itemId: string,
+    body: CreateWorkItemLinkInput,
+    signal?: AbortSignal,
+  ): Promise<WorkItemLinkView> {
+    return this.#unwrap(
+      this.#client.POST('/v1/items/{item_id}/links', {
+        params: { path: { item_id: itemId } },
+        body,
+        signal,
+      }),
+    );
+  }
+
+  deleteWorkItemLink(
+    itemId: string,
+    linkId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.#unwrapVoid(
+      this.#client.DELETE('/v1/items/{item_id}/links/{link_id}', {
+        params: { path: { item_id: itemId, link_id: linkId } },
+        signal,
+      }),
+    );
+  }
+
+  createWorkItemDependency(
+    itemId: string,
+    body: CreateWorkItemDependencyInput,
+    signal?: AbortSignal,
+  ): Promise<WorkItemDependencyView> {
+    return this.#unwrap(
+      this.#client.POST('/v1/items/{item_id}/dependencies', {
+        params: { path: { item_id: itemId } },
+        body,
+        signal,
+      }),
+    );
+  }
+
+  deleteWorkItemDependency(
+    itemId: string,
+    dependsOnItemId: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    return this.#unwrapVoid(
+      this.#client.DELETE(
+        '/v1/items/{item_id}/dependencies/{depends_on_item_id}',
+        {
+          params: {
+            path: { item_id: itemId, depends_on_item_id: dependsOnItemId },
+          },
+          signal,
+        },
+      ),
     );
   }
 
