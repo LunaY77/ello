@@ -85,6 +85,10 @@ const OVERFLOW_FOLDERS: TeamFolder[] = Array.from({ length: 7 }, (_, idx) => ({
 
 const WORST_CASE_PREFS: NotificationPrefs = {
   ...OVERNIGHT_DND,
+  dnd: {
+    ...OVERNIGHT_DND.dnd,
+    schedule: { enabled: true, start: '23:15', end: '07:45' },
+  },
   mutedFolderIds: OVERFLOW_FOLDERS.map((f) => f.id),
 };
 
