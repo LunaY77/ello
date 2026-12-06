@@ -96,6 +96,7 @@ export function ApprovalItem({
           <AnswerButtons
             id={approval.id}
             expectedRevision={approval.revision}
+            expectedArgsHash={approval.args_hash}
           />
         </>
       ) : (

@@ -101,6 +101,22 @@ describe('HomeView & Workbench Dialogs', () => {
       expect(screen.queryByText('推送分支并创建 PR')).toBeNull();
     });
 
+    const cmdResolveReq = backend.requests.find(
+      (req) =>
+        req.method === 'POST' && /^\/v1\/inbox\/[^/]+\/resolve$/.test(req.path),
+    );
+    expect(cmdResolveReq).toBeDefined();
+    expect(cmdResolveReq?.body).toMatchObject({
+      kind: 'cmd',
+      decision: 'allow',
+      decided_via: 'app',
+      expected_args_hash: 'sha256:push-pr',
+    });
+    expect(
+      cmdResolveReq?.headers?.['idempotency-key'] ??
+        cmdResolveReq?.headers?.['Idempotency-Key'],
+    ).toBeTruthy();
+
     await user.click(screen.getByRole('tab', { name: /已处理/ }));
     expect(await screen.findByText(/已允许执行/)).toBeInTheDocument();
     await user.click(screen.getByRole('tab', { name: /待处理/ }));

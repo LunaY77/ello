@@ -143,4 +143,81 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
       ),
     ).toBe(true);
   });
+
+  it('forwards expected_args_hash, legal decided_via, and Idempotency-Key when resolving live side-chat approval', async () => {
+    const backend = new FakeBackend({
+      onMessage: (sid) => {
+        setTimeout(() => {
+          backend.emitSessionEvent(sid, 'approval.requested', {
+            inbox_item_id: 'inb-side-cmd-1',
+            tool: 'bash',
+            command: 'rm -rf tmp-cache',
+            summary: '清理临时缓存',
+            args_hash: 'sha256:side-cmd-hash',
+            revision: 1,
+          });
+        }, 5);
+      },
+    });
+    const source = backend.addSession({ id: 's-main-apr', title: '主会话' });
+    backend.inbox.unshift({
+      id: 'inb-side-cmd-1',
+      kind: 'cmd',
+      state: 'pending',
+      bot_id: backend.bots[0]?.id ?? 'dev-lead',
+      session_id: source.id,
+      run_id: 'run-side-1',
+      title: '清理临时缓存',
+      summary: 'rm -rf tmp-cache',
+      payload: { tool: 'bash', command: 'rm -rf tmp-cache' },
+      resolution: null,
+      args_hash: 'sha256:side-cmd-hash',
+      created_at: '2026-12-06T06:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    });
+    const user = userEvent.setup();
+
+    renderWithProviders(
+      <ForkThreadTab
+        tab={{
+          ...SAMPLE_TAB,
+          id: 'fork:s-main-apr:approval',
+          sourceSessionId: source.id,
+        }}
+        fallbackBotId={backend.bots[0]?.id ?? null}
+        chunkDelayMs={0}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const input = screen.getByPlaceholderText('就此处顺便追问，不影响主对话…');
+    await user.type(input, '执行清理脚本{Enter}');
+
+    const approvalCard = await screen.findByTestId('side-chat-approval');
+    await user.click(
+      within(approvalCard).getByRole('button', { name: '允许执行' }),
+    );
+
+    await waitFor(() => {
+      const resolveReq = backend.requests.find(
+        (req) =>
+          req.method === 'POST' &&
+          req.path === '/v1/inbox/inb-side-cmd-1/resolve',
+      );
+      expect(resolveReq).toBeDefined();
+      expect(resolveReq?.body).toMatchObject({
+        kind: 'cmd',
+        decision: 'allow',
+        decided_via: 'app',
+        expected_args_hash: 'sha256:side-cmd-hash',
+        expected_revision: 1,
+      });
+      expect(
+        resolveReq?.headers?.['idempotency-key'] ??
+          resolveReq?.headers?.['Idempotency-Key'],
+      ).toBeTruthy();
+    });
+  });
 });

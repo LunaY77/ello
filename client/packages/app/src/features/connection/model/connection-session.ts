@@ -257,11 +257,13 @@ export class ConnectionSession {
   async resolveInboxItem(
     itemId: string,
     body: InboxResolveRequest,
+    idempotencyKey?: string,
   ): Promise<InboxResolveResponse> {
     const result = await this.api.resolveInboxItem(
       itemId,
       body,
       this.#life.signal,
+      idempotencyKey,
     );
     this.queryClient.setQueryData(queryKeys.inboxItem(itemId), result.item);
     void this.queryClient.invalidateQueries({ queryKey: ['inbox'] });
