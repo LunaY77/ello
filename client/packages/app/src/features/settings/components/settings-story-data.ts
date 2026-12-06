@@ -2,10 +2,15 @@ import type {
   ConnectionSessionOptions,
   Credentials,
 } from '@/features/connection';
-import type { Bot, HarnessInfo, Health } from '@/lib/api';
+import type { Bot, HarnessInfo, Health, Project, Worktree } from '@/lib/api';
 import type { NotificationPermission, NotificationSink } from '@/lib/notify';
 import type { ConnectionView } from '@/store/shell';
-import { createDefaultBots, createDefaultHarnesses } from '@/testing/fake-seed';
+import {
+  createDefaultBots,
+  createDefaultHarnesses,
+  createDefaultProjects,
+  createDefaultWorktrees,
+} from '@/testing/fake-seed';
 
 export const IDLE_CREDENTIALS: Credentials = {
   localAvailable: true,
@@ -145,6 +150,32 @@ export const OVERFLOW_HEALTH: Health = {
   active_runs: 128,
   connectors_connected: 12,
 };
+
+export const SAMPLE_PROJECTS: Project[] = createDefaultProjects(STAMP);
+
+export const SAMPLE_WORKTREES: Worktree[] = createDefaultWorktrees(STAMP);
+
+export const OVERFLOW_PROJECTS: Project[] = [
+  ...SAMPLE_PROJECTS,
+  ...Array.from({ length: 22 }, (_, index) => {
+    const n = index + 1;
+    return {
+      id: `01JPROJOVERFLOWSTORY0000${String(n).padStart(2, '0')}`,
+      name: `workspace-service-${n}-with-a-very-long-repository-title`,
+      root_path: `/Users/developer/code/enterprise-monorepo/services/tier-${(n % 3) + 1}/workspace-service-${n}`,
+      host_id: 'local',
+      is_git_repo: true,
+      git_provider: 'github' as const,
+      default_bot_id: DEFAULT_BOTS[0]?.id ?? null,
+      default_branch: n % 2 === 0 ? 'main' : 'release/v2.4-long-branch-name',
+      nested_repos: n % 3 === 0 ? ['packages/core', 'packages/ui'] : [],
+      archived_at: null,
+      revision: 1,
+      created_at: STAMP,
+      updated_at: STAMP,
+    } satisfies Project;
+  }),
+];
 
 export function connectionOf(
   overrides: Partial<ConnectionView> = {},

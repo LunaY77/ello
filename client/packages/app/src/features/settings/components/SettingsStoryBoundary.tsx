@@ -9,13 +9,15 @@ import {
 
 import { ConnectionProvider, queryKeys } from '@/features/connection';
 import { NotificationSinkContext } from '@/features/notifications';
-import type { Bot, HarnessInfo } from '@/lib/api';
+import type { Bot, HarnessInfo, Project, Worktree } from '@/lib/api';
 import type { NotificationPermission } from '@/lib/notify';
 import {
   getPrefsState,
   usePrefsStore,
   type NotificationPrefs,
   type SavedConnection,
+  type SendKeyMode,
+  type Theme,
 } from '@/store/prefs';
 import { useShellStore, type ConnectionView } from '@/store/shell';
 import { useUiStore, type Dialog, type SettingsTab } from '@/store/ui';
@@ -35,9 +37,13 @@ interface StoryModels {
 interface SettingsStoryProps {
   agents?: StoryAgents;
   models?: StoryModels;
+  projects?: Project[];
+  worktrees?: Worktree[];
   connection?: ConnectionView;
   dialog?: Dialog;
   settingsTab?: SettingsTab;
+  sendKeyMode?: SendKeyMode;
+  theme?: Theme;
   notifications?: NotificationPrefs;
   notificationPermission?: NotificationPermission | 'pending';
   /** 需要 `useConnection().boot.kind === 'ready'` 时传入。 */
@@ -49,9 +55,13 @@ interface SettingsStoryProps {
 export function SettingsStoryBoundary({
   agents,
   models,
+  projects,
+  worktrees,
   connection,
   dialog,
   settingsTab,
+  sendKeyMode,
+  theme,
   notifications,
   notificationPermission = 'granted',
   savedConnection,
@@ -86,6 +96,22 @@ export function SettingsStoryBoundary({
     }
     if (models?.status === 'ready' && models.source) {
       qc.setQueryData(queryKeys.harnesses(), { items: models.source });
+    }
+    if (projects !== undefined) {
+      qc.setQueryData(queryKeys.projects({}), {
+        pages: [{ items: projects, has_more: false, next_cursor: null }],
+        pageParams: [null],
+      });
+      for (const project of projects) {
+        const items = (worktrees ?? []).filter(
+          (wt) => wt.project_id === project.id,
+        );
+        qc.setQueryData(queryKeys.worktrees(project.id), {
+          items,
+          has_more: false,
+          next_cursor: null,
+        });
+      }
     }
     return qc;
   });
@@ -124,10 +150,16 @@ export function SettingsStoryBoundary({
     if (notifications !== undefined) {
       usePrefsStore.setState({ notifications });
     }
+    if (sendKeyMode !== undefined) {
+      getPrefsState().setSendKeyMode(sendKeyMode);
+    }
+    if (theme !== undefined) {
+      getPrefsState().setTheme(theme);
+    }
     if (savedConnection !== undefined) {
       getPrefsState().saveConnection(savedConnection);
     }
-  }, [dialog, settingsTab, notifications, savedConnection]);
+  }, [dialog, settingsTab, notifications, sendKeyMode, theme, savedConnection]);
 
   const content = (
     <NotificationSinkContext.Provider value={sink}>
@@ -140,7 +172,7 @@ export function SettingsStoryBoundary({
       credentials={liveShell ? liveShell.credentials : IDLE_CREDENTIALS}
       shellOptions={liveShell ? liveShell.shellOptions : IDLE_SHELL_OPTIONS}
     >
-      {agents || models ? (
+      {agents || models || projects !== undefined ? (
         <QueryClientProvider client={storyQueryClient}>
           {content}
         </QueryClientProvider>

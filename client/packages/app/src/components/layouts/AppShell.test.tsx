@@ -131,11 +131,12 @@ describe('AppRail (C05)', () => {
     await user.keyboard('{ArrowDown}');
     expect(document.activeElement).toBe(screen.getByTestId('rail-automations'));
 
-    // More -> Skills opens SettingsDialog on 'agents' tab
+    // More -> Skills navigates to full-page /settings/agents
     await user.click(screen.getByTestId('rail-more'));
     await user.click(await screen.findByRole('button', { name: /Skills/ }));
-    expect(getUiState().dialog).toBe('settings');
+    expect(getUiState().dialog).toBeNull();
     expect(getUiState().settingsTab).toBe('agents');
+    expect(window.location.hash).toBe('#/settings/agents');
   });
 
   it('hides warm amber dot when DND is enabled and allowP0Bypass is false', () => {

@@ -120,7 +120,7 @@ export function useGlobalShortcuts(): void {
       [
         'app.settings',
         () => {
-          getUiState().openDialog('settings');
+          getUiState().openSettings();
         },
       ],
       [

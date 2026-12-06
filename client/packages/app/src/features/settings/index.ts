@@ -1,2 +1,5 @@
-export { SettingsDialog } from './components/SettingsDialog';
+export {
+  SettingsPage,
+  type SettingsPageProps,
+} from './components/SettingsPage';
 export { ShortcutsDialog } from './components/ShortcutsDialog';

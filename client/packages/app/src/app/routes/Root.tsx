@@ -20,7 +20,7 @@ import {
 } from '@/features/home';
 import { NotificationHost } from '@/features/notifications';
 import { Sidebar } from '@/features/sessions';
-import { SettingsDialog, ShortcutsDialog } from '@/features/settings';
+import { ShortcutsDialog } from '@/features/settings';
 import { UsageDialog } from '@/features/usage';
 import { NewWorkflowDialog } from '@/features/workflows';
 import { WorkspacePanel } from '@/features/workspace-panel';
@@ -80,6 +80,10 @@ export default function RootRoute() {
     const ui = getUiState();
     ui.setBotDrill(null);
 
+    if (routeKind !== 'settings') {
+      ui.setPreviousWorkspaceRoute(location.pathname);
+    }
+
     if (routeKind === 'bot' && routeBotId) {
       ui.setActiveTab('info');
       const botHandle =
@@ -114,7 +118,10 @@ export default function RootRoute() {
         kind: 'new',
         title: pick({ zh: '新对话', en: 'New chat' }),
       });
-    } else if (location.pathname !== paths.root.getHref()) {
+    } else if (
+      routeKind !== 'settings' &&
+      location.pathname !== paths.root.getHref()
+    ) {
       getPrefsState().setLastActiveRoute(location.pathname);
     }
   }, [
@@ -206,7 +213,6 @@ export default function RootRoute() {
       <NewBotDialog />
       <AddProjectDialog />
       <NewWorkflowDialog />
-      <SettingsDialog />
       <ShortcutsDialog />
       <UsageDialog />
       <NotificationHost />

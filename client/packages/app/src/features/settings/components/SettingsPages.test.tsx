@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { AgentsSection } from './AgentsSection';
 import { ModelsSection } from './ModelsSection';
-import { SettingsDialog } from './SettingsDialog';
+import { SettingsPage } from './SettingsPage';
 import { StatusSection } from './StatusSection';
 
 import { getUiState } from '@/store/ui';
@@ -101,13 +101,13 @@ describe('Shell status page (StatusSection)', () => {
   });
 });
 
-describe('Settings dialog', () => {
+describe('SettingsPage full-page framework', () => {
   it('opens on the requested tab and switches tabs cleanly', async () => {
     const user = userEvent.setup();
-    render(<SettingsDialog />);
-    getUiState().openSettings('agents');
+    getUiState().setSettingsTab('agents');
+    render(<SettingsPage viewportWidthOverride={1280} />);
     expect(
-      await screen.findByRole('tab', { name: 'Agent', selected: true }),
+      await screen.findByRole('tab', { name: 'Agents', selected: true }),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('tab', { name: '模型配置' }));
     expect(getUiState().settingsTab).toBe('models');
