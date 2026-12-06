@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
@@ -42,5 +45,15 @@ describe('Select', () => {
     const mdTrigger = screen.getByRole('combobox', { name: '引擎' });
     expect(mdTrigger).toHaveAttribute('data-size', 'md');
     expect(mdTrigger.className).toContain('h-8');
+  });
+
+  it('uses 0s transition-duration under prefers-reduced-motion so scroll-lock padding applies atomically', () => {
+    const css = readFileSync(resolve(__dirname, '../../../index.css'), 'utf8');
+    const reducedBlock = css.match(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{([\s\S]*?)\n\s*\}/,
+    );
+    expect(reducedBlock).not.toBeNull();
+    expect(reducedBlock?.[1]).toMatch(/transition-duration:\s*0s\s*!important/);
+    expect(reducedBlock?.[1]).not.toMatch(/transition-duration:\s*0\.01ms/);
   });
 });
