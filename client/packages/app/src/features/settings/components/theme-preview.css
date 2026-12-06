@@ -1,0 +1,18 @@
+/* 主题无关的中性外观预览卡片变量：无论外层是否处于 .dark，浅色卡恒浅、深色卡恒深。 */
+.theme-preview-light {
+  --tp-bg: #ffffff;
+  --tp-sidebar: #f6f7f9;
+  --tp-border: #e4e6eb;
+  --tp-bar-primary: #27272a;
+  --tp-bar-strong: #c7ccd6;
+  --tp-bar-muted: #dce0e6;
+}
+
+.theme-preview-dark {
+  --tp-bg: #18181b;
+  --tp-sidebar: #111114;
+  --tp-border: #2e2e34;
+  --tp-bar-primary: #e4e4e7;
+  --tp-bar-strong: #4a4a54;
+  --tp-bar-muted: #34343c;
+}
