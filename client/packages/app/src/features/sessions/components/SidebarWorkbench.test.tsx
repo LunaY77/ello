@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -45,10 +45,7 @@ describe('Sidebar workbench: TeamFolder mute, Bot menu, WorktreeRow, and D6 dele
     });
 
     await screen.findByText('@dev-lead');
-    await screen.findByText('Engineering');
-    await user.click(
-      screen.getByRole('button', { name: 'Bot 操作 Engineering' }),
-    );
+    fireEvent.contextMenu(screen.getByText('Engineering'));
     await user.click(
       await screen.findByRole('menuitem', { name: '一键静音整组' }),
     );
@@ -64,17 +61,69 @@ describe('Sidebar workbench: TeamFolder mute, Bot menu, WorktreeRow, and D6 dele
     });
   });
 
-  it('renders bot-owned worktrees under their owner Bot and omits fake Finder/Terminal/Editor menu items', async () => {
+  it('rolls back only the failing TeamFolder incrementally without clobbering concurrent folder mute state', async () => {
     const user = userEvent.setup();
+    const backend = new FakeBackend();
+    getPrefsState().setTeamFolders([
+      {
+        id: 'folder-a',
+        name: 'Folder A',
+        botIds: [SEED_BOT_IDS.devLead],
+        collapsed: false,
+      },
+      {
+        id: 'folder-b',
+        name: 'Folder B',
+        botIds: [SEED_BOT_IDS.dailyBrief],
+        collapsed: false,
+      },
+    ]);
+
+    // Fail muteBot for Folder A's member while Folder B succeeds
+    backend.failNext(`/v1/bots/${SEED_BOT_IDS.devLead}/mute`, {
+      status: 500,
+      code: 'INTERNAL',
+      message: 'mute failed',
+    });
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('@dev-lead');
+
+    // Mute Folder B first -> succeeds
+    fireEvent.contextMenu(screen.getByText('Folder B'));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '一键静音整组' }),
+    );
+    await waitFor(() => {
+      expect(getPrefsState().notifications.mutedFolderIds).toContain(
+        'folder-b',
+      );
+    });
+
+    // Mute Folder A -> fails and rolls back ONLY folder-a, preserving folder-b
+    fireEvent.contextMenu(screen.getByText('Folder A'));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '一键静音整组' }),
+    );
+
+    await waitFor(() => {
+      const muted = getPrefsState().notifications.mutedFolderIds;
+      expect(muted).not.toContain('folder-a');
+      expect(muted).toContain('folder-b');
+    });
+  });
+
+  it('renders bot-owned worktrees under their owner Bot and omits fake Finder/Terminal/Editor menu items', async () => {
     const backend = new FakeBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
-    expect(await screen.findByText('Connectors daemon')).toBeInTheDocument();
-    await user.click(
-      screen.getByRole('button', { name: 'Bot 操作 Connectors daemon' }),
-    );
+    const wtNode = await screen.findByText('Connectors daemon');
+    fireEvent.contextMenu(wtNode);
     expect(
       await screen.findByRole('menuitem', { name: '移交给 Bot…' }),
     ).toBeInTheDocument();
@@ -91,9 +140,7 @@ describe('Sidebar workbench: TeamFolder mute, Bot menu, WorktreeRow, and D6 dele
     expect(await screen.findByText('@qa-watch')).toBeInTheDocument();
 
     // Pause @dev-lead (since @qa-watch starts paused in seed data)
-    await user.click(
-      screen.getByRole('button', { name: 'Bot 操作 @dev-lead' }),
-    );
+    fireEvent.contextMenu(screen.getByText('@dev-lead'));
     await user.click(await screen.findByRole('menuitem', { name: '暂停 Bot' }));
     await waitFor(() => {
       expect(
@@ -113,9 +160,7 @@ describe('Sidebar workbench: TeamFolder mute, Bot menu, WorktreeRow, and D6 dele
     await user.keyboard('{Escape}');
 
     // Archive @daily-brief via two-step DeleteBotDialog
-    await user.click(
-      screen.getByRole('button', { name: 'Bot 操作 @daily-brief' }),
-    );
+    fireEvent.contextMenu(screen.getByText('@daily-brief'));
     await user.click(
       await screen.findByRole('menuitem', { name: '删除 Bot…' }),
     );

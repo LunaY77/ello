@@ -253,10 +253,10 @@ export const WorktreeRow = memo(function WorktreeRow({
                 type="button"
                 aria-label={`${t('bot.moreActions')} ${label}`}
                 className={cn(
-                  'mr-1 flex size-5 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+                  'mr-1 size-5 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
                   menuOpen
-                    ? 'opacity-100'
-                    : 'opacity-0 group-focus-within/wt:opacity-100 group-hover/wt:opacity-100 [@media(pointer:coarse)]:opacity-100',
+                    ? 'flex'
+                    : 'hidden group-focus-within/wt:flex group-hover/wt:flex [@media(pointer:coarse)]:flex',
                 )}
               >
                 <MoreHorizontal aria-hidden="true" className="size-3.5" />

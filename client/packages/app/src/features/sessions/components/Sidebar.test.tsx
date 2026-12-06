@@ -1,6 +1,6 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
@@ -207,9 +207,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     });
 
     await screen.findByText('@dev-lead');
-    await user.click(
-      screen.getByRole('button', { name: 'Bot 操作 @dev-lead' }),
-    );
+    fireEvent.contextMenu(screen.getByText('@dev-lead'));
     await user.click(
       await screen.findByRole('menuitem', { name: '开启全新主会话' }),
     );
@@ -232,7 +230,6 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
   });
 
   it('creates a new Side Chat in 1 click from BotRow + button', async () => {
-    const user = userEvent.setup();
     const backend = seedBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
@@ -240,11 +237,71 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
 
     await screen.findByText('@dev-lead');
     const beforeCount = backend.allSessions().length;
-    await user.click(
-      screen.getByRole('button', { name: '新建侧聊 @dev-lead' }),
-    );
+    const newChatBtn = screen.getByRole('button', {
+      name: '新建侧聊 @dev-lead',
+      hidden: true,
+    });
+    fireEvent.click(newChatBtn);
     await waitFor(() => {
       expect(backend.allSessions().length).toBe(beforeCount + 1);
     });
+  });
+
+  it('supports Manual pointer drag on BotRow main body without triggering accidental Home Chat click', async () => {
+    const backend = seedBackend();
+    getPrefsState().setSidebarSort('manual');
+    const onNavigate = vi.fn();
+    renderWithProviders(<Sidebar onNavigate={onNavigate} />, {
+      shell: createTestShell(backend),
+    });
+
+    const devLeadText = await screen.findByText('@dev-lead');
+    const dailyBriefText = await screen.findByText('@daily-brief');
+    const devLeadRow = devLeadText.closest<HTMLElement>('[data-bot-id]');
+    const dailyBriefRow = dailyBriefText.closest<HTMLElement>('[data-bot-id]');
+    expect(devLeadRow).not.toBeNull();
+    expect(dailyBriefRow).not.toBeNull();
+
+    const origElementFromPoint = document.elementFromPoint;
+    document.elementFromPoint = vi.fn(() => dailyBriefRow);
+    try {
+      // Press on the main <button> body (not excluded), drag >= 4px, drop on dailyBrief
+      fireEvent.pointerDown(devLeadText, {
+        button: 0,
+        clientX: 40,
+        clientY: 10,
+      });
+      fireEvent.pointerMove(window, { clientX: 40, clientY: 60 });
+      fireEvent.pointerUp(window, { clientX: 40, clientY: 60 });
+
+      // Subsequent click on the main button must be suppressed (no accidental navigation)
+      fireEvent.click(devLeadText);
+      expect(onNavigate).not.toHaveBeenCalled();
+
+      await waitFor(() => {
+        expect(getPrefsState().manualBotOrder.length).toBeGreaterThan(0);
+      });
+    } finally {
+      document.elementFromPoint = origElementFromPoint;
+    }
+  });
+
+  it('renders subtle empty guidance and New Bot action when there are 0 visible bots', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    backend.bots = [];
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await waitFor(() => {
+      const emptyRow = screen.getByTestId('sidebar-empty-bots');
+      expect(within(emptyRow).getByText('还没有 Bot')).toBeInTheDocument();
+    });
+    const emptyRow = screen.getByTestId('sidebar-empty-bots');
+    await user.click(
+      within(emptyRow).getByRole('button', { name: '新建 Bot' }),
+    );
+    expect(getUiState().dialog).toBe('new-bot');
   });
 });

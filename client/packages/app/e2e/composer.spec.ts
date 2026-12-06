@@ -525,9 +525,12 @@ test('32-model ModelPickerPopover scrolls internally and dynamically aligns & cl
   expect(
     (bottomFlyoutBox?.y ?? 0) + (bottomFlyoutBox?.height ?? 0),
   ).toBeLessThanOrEqual(820);
+  const settledMenuBox = await menu.boundingBox();
   expect(
     (bottomFlyoutBox?.y ?? 0) + (bottomFlyoutBox?.height ?? 0),
-  ).toBeLessThanOrEqual((menuBox?.y ?? 0) + (menuBox?.height ?? 0) + 12);
+  ).toBeLessThanOrEqual(
+    (settledMenuBox?.y ?? 0) + (settledMenuBox?.height ?? 0) + 12,
+  );
 
   // 5. Select thinking effort on scrolled bottom model -> updates trigger cleanly
   await flyout.getByRole('menuitemradio', { name: '高', exact: true }).click();

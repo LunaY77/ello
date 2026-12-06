@@ -28,7 +28,17 @@ const meta = {
     onDissolve: fn(),
   },
   decorators: [
-    (Story) => <div className="w-[252px] bg-sidebar py-2">{Story()}</div>,
+    (Story, context) => (
+      <div
+        className={
+          context.parameters.narrow === true
+            ? 'w-[200px] bg-sidebar py-2'
+            : 'w-[252px] bg-sidebar py-2'
+        }
+      >
+        {Story()}
+      </div>
+    ),
   ],
 } satisfies Meta<typeof TeamFolderRow>;
 
@@ -67,7 +77,5 @@ export const WorstCaseOverflow: Story = {
     },
     rollup: { kind: 'needs_you', count: 128 },
   },
-  decorators: [
-    (Story) => <div className="w-[200px] bg-sidebar py-2">{Story()}</div>,
-  ],
+  parameters: { narrow: true },
 };
