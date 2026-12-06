@@ -478,6 +478,15 @@ class SessionManager:
 
         if active_run_id is not None:
             await self._scheduler.stop_session_locked(old_home.id, drain_queue_on_exit=False, wait_exit=True)
+            remaining_active = self._scheduler.active_run_id(old_home.id)
+            if remaining_active is not None:
+                raise SessionOperationError(
+                    "RUN_STOP_TIMEOUT",
+                    f"Active run '{remaining_active}' is still running; refusing to archive home session.",
+                    http_status=409,
+                    retryable=True,
+                    details={"session_id": old_home.id, "run_id": remaining_active},
+                )
         await self._scheduler.cancel_pending_queue_locked(old_home.id)
         if self._inbox_service is not None:
             await self._inbox_service.ignore_pending_for_session(
