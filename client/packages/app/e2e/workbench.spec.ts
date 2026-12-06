@@ -138,7 +138,7 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
 });
 
-test('Radix Select causes zero horizontal shift under prefers-reduced-motion', async ({
+test('Radix Select and DND TimePickerInput have zero horizontal shift under prefers-reduced-motion', async ({
   page,
 }) => {
   shell = await startFakeShell();
@@ -149,7 +149,6 @@ test('Radix Select causes zero horizontal shift under prefers-reduced-motion', a
   await page.getByTestId('rail-account').click();
   await page.getByRole('button', { name: '设置…' }).click();
   await expect(page.getByTestId('settings-page')).toBeVisible();
-  await page.getByTestId('settings-nav-notifications').click();
 
   // Verify reduced-motion does not attach a non-zero transition to body
   const bodyTransitionDuration = await page.evaluate(
@@ -157,24 +156,52 @@ test('Radix Select causes zero horizontal shift under prefers-reduced-motion', a
   );
   expect(bodyTransitionDuration).toBe('0s');
 
-  const scheduleToggle = page.locator('#dnd-schedule-enabled');
-  await scheduleToggle.click();
+  // 1) Verify Radix Select (General default permission mode) has 0px horizontal shift
+  const selectTrigger = page.locator('[data-slot="select-trigger"]').first();
+  await expect(selectTrigger).toBeVisible();
+  const selectBeforeBox = await selectTrigger.boundingBox();
+  expect(selectBeforeBox).not.toBeNull();
 
-  const trigger = page.getByTestId('dnd-schedule-start');
-  await expect(trigger).toBeEnabled();
-
-  const beforeBox = await trigger.boundingBox();
-  expect(beforeBox).not.toBeNull();
-
-  await trigger.click();
+  await selectTrigger.click();
   await expect(page.getByRole('listbox')).toBeVisible();
-  const openBox = await trigger.boundingBox();
-  expect(openBox).not.toBeNull();
-  expect((openBox?.x ?? 0) - (beforeBox?.x ?? 0)).toBe(0);
+  const selectOpenBox = await selectTrigger.boundingBox();
+  expect(selectOpenBox).not.toBeNull();
+  expect((selectOpenBox?.x ?? 0) - (selectBeforeBox?.x ?? 0)).toBe(0);
 
   await page.keyboard.press('Escape');
   await expect(page.getByRole('listbox')).toBeHidden();
-  const afterBox = await trigger.boundingBox();
-  expect(afterBox).not.toBeNull();
-  expect((afterBox?.x ?? 0) - (beforeBox?.x ?? 0)).toBe(0);
+  const selectAfterBox = await selectTrigger.boundingBox();
+  expect(selectAfterBox).not.toBeNull();
+  expect((selectAfterBox?.x ?? 0) - (selectBeforeBox?.x ?? 0)).toBe(0);
+
+  // 2) Verify Notifications scheduled DND compact dual-column TimePickerInput
+  await page.getByTestId('settings-nav-notifications').click();
+  const scheduleToggle = page.locator('#dnd-schedule-enabled');
+  await scheduleToggle.click();
+
+  const startInput = page.getByTestId('dnd-schedule-start');
+  await expect(startInput).toBeEnabled();
+  await startInput.fill('23:15');
+  await startInput.press('Enter');
+  await expect(startInput).toHaveValue('23:15');
+
+  const inputBeforeBox = await startInput.boundingBox();
+  expect(inputBeforeBox).not.toBeNull();
+
+  await page.getByTestId('dnd-schedule-start-trigger').click();
+  const popover = page.getByTestId('dnd-schedule-start-popover');
+  await expect(popover).toBeVisible();
+
+  const popoverBox = await popover.boundingBox();
+  expect(popoverBox).not.toBeNull();
+  expect(popoverBox?.height ?? 999).toBeLessThanOrEqual(245);
+
+  const inputOpenBox = await startInput.boundingBox();
+  expect(inputOpenBox).not.toBeNull();
+  expect((inputOpenBox?.x ?? 0) - (inputBeforeBox?.x ?? 0)).toBe(0);
+
+  // Escape closes the time popover without exiting SettingsPage
+  await page.keyboard.press('Escape');
+  await expect(popover).toBeHidden();
+  await expect(page.getByTestId('settings-page')).toBeVisible();
 });

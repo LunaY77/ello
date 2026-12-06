@@ -1,13 +1,15 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   isInDndSchedule,
   isOvernightSchedule,
+  normalizeTimeInput,
   validateDndSchedule,
 } from './notifications-schedule';
 import { NotificationsSection } from './NotificationsSection';
+import { SettingsPage } from './SettingsPage';
 
 import { NotificationSinkContext } from '@/features/notifications';
 import type { NotificationPermission, NotificationSink } from '@/lib/notify';
@@ -72,6 +74,16 @@ describe('DND schedule helpers (C32)', () => {
     expect(
       isInDndSchedule('22:00', '22:00', new Date('2026-12-06T22:00:00')),
     ).toBe(false);
+  });
+
+  it('normalizes H:MM and HH:MM inputs while rejecting malformed or out-of-range times', () => {
+    expect(normalizeTimeInput('23:15')).toBe('23:15');
+    expect(normalizeTimeInput('8:05')).toBe('08:05');
+    expect(normalizeTimeInput('0:00')).toBe('00:00');
+    expect(normalizeTimeInput('24:00')).toBeNull();
+    expect(normalizeTimeInput('23:60')).toBeNull();
+    expect(normalizeTimeInput('23:5')).toBeNull();
+    expect(normalizeTimeInput('invalid')).toBeNull();
   });
 });
 
@@ -312,5 +324,101 @@ describe('Notifications page (C32)', () => {
     render(sinkWith('granted'));
     expect(await screen.findByText(/保存在本机/)).toBeInTheDocument();
     expect(screen.getByText(/由浏览器决定/)).toBeInTheDocument();
+  });
+
+  it('supports keyboard time editing with arbitrary minutes, normalization, invalid guard, and same-time rejection', async () => {
+    const user = userEvent.setup();
+    render(sinkWith('granted'));
+    await screen.findByText('系统允许通知。');
+
+    // Enable scheduled DND
+    await user.click(screen.getByRole('switch', { name: '定时免打扰' }));
+
+    const startInput = screen.getByTestId('dnd-schedule-start');
+    const endInput = screen.getByTestId('dnd-schedule-end');
+
+    // Direct keyboard input: arbitrary minute 23:15
+    await user.clear(startInput);
+    await user.type(startInput, '23:15{Enter}');
+    expect(startInput).toHaveValue('23:15');
+    expect(getPrefsState().notifications.dnd.schedule.start).toBe('23:15');
+
+    // Single-digit hour 8:05 normalizes to 08:05 on blur
+    await user.clear(endInput);
+    await user.type(endInput, '8:05');
+    fireEvent.blur(endInput);
+    expect(endInput).toHaveValue('08:05');
+    expect(getPrefsState().notifications.dnd.schedule.end).toBe('08:05');
+
+    // Invalid format blocks save and sets aria-invalid
+    await user.clear(startInput);
+    await user.type(startInput, '25:99');
+    fireEvent.blur(startInput);
+    expect(startInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByTestId('dnd-schedule-error')).toHaveTextContent(
+      '请输入有效时间',
+    );
+    expect(getPrefsState().notifications.dnd.schedule.start).toBe('23:15');
+
+    // Restore valid time and test start === end rejection
+    await user.clear(startInput);
+    await user.type(startInput, '08:05{Enter}');
+    expect(startInput).toHaveAttribute('aria-invalid', 'true');
+    expect(endInput).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByTestId('dnd-schedule-error')).toHaveTextContent(
+      '起止时间不能相同',
+    );
+    expect(getPrefsState().notifications.dnd.schedule.start).toBe('23:15');
+  });
+
+  it('picks hours/minutes and quick presets from compact dual-column popover and Esc closes popover without exiting SettingsPage', async () => {
+    const user = userEvent.setup();
+    const onBack = vi.fn();
+    usePrefsStore.setState((state) => ({
+      notifications: {
+        ...state.notifications,
+        dnd: {
+          ...state.notifications.dnd,
+          schedule: { enabled: true, start: '23:00', end: '08:00' },
+        },
+      },
+    }));
+
+    renderWithProviders(
+      <NotificationSinkContext.Provider value={sinkWith('granted')}>
+        <SettingsPage activeTab="notifications" onBack={onBack} />
+      </NotificationSinkContext.Provider>,
+      { shell: createTestShell(new FakeBackend()) },
+    );
+    await screen.findByText('系统允许通知。');
+
+    // Open start time dual-column popover via clock trigger
+    await user.click(screen.getByTestId('dnd-schedule-start-trigger'));
+    const popover = await screen.findByTestId('dnd-schedule-start-popover');
+    expect(popover).toBeVisible();
+
+    const hoursList = within(popover).getByRole('listbox', { name: '小时' });
+    const minutesList = within(popover).getByRole('listbox', { name: '分钟' });
+    await user.click(within(hoursList).getByRole('option', { name: '22' }));
+    await user.click(within(minutesList).getByRole('option', { name: '45' }));
+
+    expect(screen.getByTestId('dnd-schedule-start')).toHaveValue('22:45');
+    expect(getPrefsState().notifications.dnd.schedule.start).toBe('22:45');
+
+    // Pressing Escape closes the popover without triggering SettingsPage onBack
+    await user.keyboard('{Escape}');
+    await waitFor(() => {
+      expect(screen.queryByTestId('dnd-schedule-start-popover')).toBeNull();
+    });
+    expect(onBack).not.toHaveBeenCalled();
+
+    // Quick preset button applies value and closes popover
+    await user.click(screen.getByTestId('dnd-schedule-start-trigger'));
+    const reopened = await screen.findByTestId('dnd-schedule-start-popover');
+    await user.click(within(reopened).getByRole('button', { name: '23:00' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('dnd-schedule-start-popover')).toBeNull();
+    });
+    expect(getPrefsState().notifications.dnd.schedule.start).toBe('23:00');
   });
 });
