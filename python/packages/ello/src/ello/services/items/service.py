@@ -1,0 +1,365 @@
+# pyright: strict
+"""工作项域服务门面：整合公开 CRUD、幂等去重与 `/internal/v1/items/*` 跨 Bot 作用域守卫。"""
+
+from __future__ import annotations
+
+from ello.core.database import Database
+from ello.core.errors import ResourceNotFoundError
+from ello.core.logging import log
+from ello.models import WorkItemRow
+from ello.models.enums import WorkItemStatus
+from ello.services.sessions.idempotency import IdempotencyGuard, IdempotencyKeyRepository
+from ello.services.swarm.guard import resolve_caller_swarm_id
+from ello.services.swarm.task_repository import SwarmTaskRepository
+
+from .errors import WorkItemScopeForbiddenError
+from .models import (
+    DEFAULT_ITEMS_PAGE_LIMIT,
+    CreateWorkItemCommentInput,
+    CreateWorkItemDependencyInput,
+    CreateWorkItemInput,
+    CreateWorkItemLinkInput,
+    UpdateWorkItemInput,
+    WorkItemCommentListResponse,
+    WorkItemCommentView,
+    WorkItemDependencyView,
+    WorkItemDetailView,
+    WorkItemLinkView,
+    WorkItemListResponse,
+    WorkItemView,
+)
+from .repository import WorkItemRepository
+
+
+class WorkItemService:
+    """跨 Bot 工作项控制面服务（支持 Owner 全览与内部 Bot 严格作用域隔离）。"""
+
+    def __init__(
+        self,
+        db: Database,
+        *,
+        idempotency_repo: IdempotencyKeyRepository | None = None,
+        swarm_task_repo: SwarmTaskRepository | None = None,
+    ) -> None:
+        del idempotency_repo
+        self._repo = WorkItemRepository(db)
+        self._idempotency = IdempotencyGuard(db)
+        self._swarm_task_repo = swarm_task_repo or SwarmTaskRepository(db)
+
+    async def list_items(
+        self,
+        *,
+        status: WorkItemStatus | None = None,
+        owner_bot_id: str | None = None,
+        origin_bot_id: str | None = None,
+        project_id: str | None = None,
+        parent_item_id: str | None = None,
+        root_only: bool = False,
+        q: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_ITEMS_PAGE_LIMIT,
+    ) -> WorkItemListResponse:
+        """Owner 跨 Bot 全览键集分页列表。"""
+        return await self._repo.list_items(
+            status=status,
+            owner_bot_id=owner_bot_id,
+            origin_bot_id=origin_bot_id,
+            project_id=project_id,
+            parent_item_id=parent_item_id,
+            root_only=root_only,
+            q=q,
+            cursor=cursor,
+            limit=limit,
+        )
+
+    async def create_item(
+        self,
+        payload: CreateWorkItemInput,
+        *,
+        idempotency_key: str | None = None,
+    ) -> WorkItemView:
+        """创建工作项（支持 `Idempotency-Key` 幂等重放与冲突检测）。"""
+        view, _ = await self._idempotency.execute(
+            idem_key=idempotency_key,
+            method="POST",
+            route="/v1/items",
+            payload=payload.model_dump(mode="json"),
+            status_code=201,
+            response_model=WorkItemView,
+            action=lambda: self._repo.create_item(payload),
+        )
+        return view
+
+    async def get_item(self, item_id: str) -> WorkItemDetailView:
+        """读取工作项完整详情。"""
+        return await self._repo.get_detail(item_id)
+
+    async def update_item(self, item_id: str, payload: UpdateWorkItemInput) -> WorkItemView:
+        """按乐观锁更新工作项。"""
+        return await self._repo.update_item(item_id, payload)
+
+    async def delete_item(self, item_id: str, *, force: bool = False) -> None:
+        """删除工作项。"""
+        await self._repo.delete_item(item_id, force=force)
+
+    async def list_comments(
+        self,
+        item_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = DEFAULT_ITEMS_PAGE_LIMIT,
+    ) -> WorkItemCommentListResponse:
+        """键集分页读取工作项评论。"""
+        return await self._repo.list_comments(item_id, cursor=cursor, limit=limit)
+
+    async def add_comment(
+        self,
+        item_id: str,
+        payload: CreateWorkItemCommentInput,
+        *,
+        idempotency_key: str | None = None,
+    ) -> WorkItemCommentView:
+        """追加工作项评论（支持 `Idempotency-Key`）。"""
+        view, _ = await self._idempotency.execute(
+            idem_key=idempotency_key,
+            method="POST",
+            route=f"/v1/items/{item_id}/comments",
+            payload=payload.model_dump(mode="json"),
+            status_code=201,
+            response_model=WorkItemCommentView,
+            action=lambda: self._repo.add_comment(item_id, payload),
+        )
+        return view
+
+    async def add_link(self, item_id: str, payload: CreateWorkItemLinkInput) -> WorkItemLinkView:
+        """绑定工作项资源链接。"""
+        return await self._repo.add_link(item_id, payload)
+
+    async def delete_link(self, item_id: str, link_id: str) -> None:
+        """解除工作项资源链接。"""
+        await self._repo.delete_link(item_id, link_id)
+
+    async def add_dependency(
+        self,
+        item_id: str,
+        payload: CreateWorkItemDependencyInput,
+    ) -> WorkItemDependencyView:
+        """新增工作项依赖边（含事务内有界环检测）。"""
+        return await self._repo.add_dependency(item_id, payload.depends_on_item_id)
+
+    async def remove_dependency(self, item_id: str, depends_on_item_id: str) -> None:
+        """移除工作项依赖边。"""
+        await self._repo.remove_dependency(item_id, depends_on_item_id)
+
+    # ---- 内部 Bot 作用域隔离接口（/internal/v1/items/*） ----
+
+    async def _resolve_caller_swarm(
+        self,
+        *,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+    ) -> str | None:
+        if token_swarm_id is not None:
+            return await resolve_caller_swarm_id(
+                self._swarm_task_repo,
+                caller_session_id,
+                explicit_swarm_id=token_swarm_id,
+                create_if_missing=False,
+            )
+        return await self._swarm_task_repo.find_swarm_id_for_session(caller_session_id)
+
+    async def _assert_internal_scope(
+        self,
+        row: WorkItemRow,
+        *,
+        caller_bot_id: str,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+    ) -> None:
+        if row.owner_bot_id == caller_bot_id or row.origin_bot_id == caller_bot_id:
+            return
+        caller_swarm_id = await self._resolve_caller_swarm(
+            caller_session_id=caller_session_id,
+            token_swarm_id=token_swarm_id,
+        )
+        item_swarm_id = await self._repo.get_swarm_id_for_item(row)
+        if caller_swarm_id is not None and item_swarm_id == caller_swarm_id:
+            return
+        log.warning(
+            "拒绝跨 Bot 越权访问工作项",
+            event_name="work_item_scope_forbidden",
+            item_id=row.id,
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            owner_bot_id=row.owner_bot_id,
+        )
+        raise WorkItemScopeForbiddenError(
+            f"Bot '{caller_bot_id}' is not authorized to access work item '{row.id}'.",
+            item_id=row.id,
+            caller_bot_id=caller_bot_id,
+        )
+
+    async def internal_list_items(
+        self,
+        *,
+        caller_bot_id: str,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+        status: WorkItemStatus | None = None,
+        parent_item_id: str | None = None,
+        root_only: bool = False,
+        q: str | None = None,
+        cursor: str | None = None,
+        limit: int = DEFAULT_ITEMS_PAGE_LIMIT,
+    ) -> WorkItemListResponse:
+        """内部 Bot 作用域过滤后的工作项列表。"""
+        caller_swarm_id = await self._resolve_caller_swarm(
+            caller_session_id=caller_session_id,
+            token_swarm_id=token_swarm_id,
+        )
+        return await self._repo.list_items(
+            status=status,
+            parent_item_id=parent_item_id,
+            root_only=root_only,
+            q=q,
+            cursor=cursor,
+            limit=limit,
+            scoped_bot_id=caller_bot_id,
+            scoped_swarm_id=caller_swarm_id,
+        )
+
+    async def internal_get_item(
+        self,
+        item_id: str,
+        *,
+        caller_bot_id: str,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+    ) -> WorkItemDetailView:
+        """内部 Bot 读取工作项详情（强校验作用域）。"""
+        row = await self._repo.get_row(item_id)
+        if row is None:
+            raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+        await self._assert_internal_scope(
+            row,
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            token_swarm_id=token_swarm_id,
+        )
+        return await self._repo.get_detail(item_id)
+
+    async def internal_create_item(
+        self,
+        payload: CreateWorkItemInput,
+        *,
+        caller_bot_id: str,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+        idempotency_key: str | None = None,
+    ) -> WorkItemView:
+        """内部 Bot 创建工作项；跨 Bot 指派须同 Swarm 作用域或 `origin_bot_id == caller_bot_id`。"""
+        if payload.owner_bot_id != caller_bot_id:
+            caller_swarm_id = await self._resolve_caller_swarm(
+                caller_session_id=caller_session_id,
+                token_swarm_id=token_swarm_id,
+            )
+            if payload.swarm_task_id is None or caller_swarm_id is None:
+                raise WorkItemScopeForbiddenError(
+                    (
+                        f"Bot '{caller_bot_id}' cannot create a work item owned by "
+                        f"'{payload.owner_bot_id}' outside a shared swarm."
+                    ),
+                    caller_bot_id=caller_bot_id,
+                )
+            task = await self._swarm_task_repo.get(payload.swarm_task_id)
+            if task is None or task.swarm_id != caller_swarm_id:
+                raise WorkItemScopeForbiddenError(
+                    f"Swarm task '{payload.swarm_task_id}' is outside caller swarm scope.",
+                    caller_bot_id=caller_bot_id,
+                )
+
+        if payload.parent_item_id is not None:
+            parent_row = await self._repo.get_row(payload.parent_item_id)
+            if parent_row is None:
+                raise ResourceNotFoundError(entity="work_item", entity_id=payload.parent_item_id)
+            await self._assert_internal_scope(
+                parent_row,
+                caller_bot_id=caller_bot_id,
+                caller_session_id=caller_session_id,
+                token_swarm_id=token_swarm_id,
+            )
+
+        return await self.create_item(payload, idempotency_key=idempotency_key)
+
+    async def internal_update_item(
+        self,
+        item_id: str,
+        payload: UpdateWorkItemInput,
+        *,
+        caller_bot_id: str,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+    ) -> WorkItemView:
+        """内部 Bot 更新自身或同 Swarm 工作项。"""
+        row = await self._repo.get_row(item_id)
+        if row is None:
+            raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+        await self._assert_internal_scope(
+            row,
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            token_swarm_id=token_swarm_id,
+        )
+        return await self._repo.update_item(item_id, payload)
+
+    async def internal_add_comment(
+        self,
+        item_id: str,
+        payload: CreateWorkItemCommentInput,
+        *,
+        caller_bot_id: str,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+        idempotency_key: str | None = None,
+    ) -> WorkItemCommentView:
+        """内部 Bot 追加评论（强制绑定 `author_kind='bot'` 与 `author_bot_id=caller_bot_id`）。"""
+        row = await self._repo.get_row(item_id)
+        if row is None:
+            raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+        await self._assert_internal_scope(
+            row,
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            token_swarm_id=token_swarm_id,
+        )
+        bot_payload = CreateWorkItemCommentInput(
+            author_kind="bot",
+            author_bot_id=caller_bot_id,
+            body=payload.body,
+            attachments=payload.attachments,
+        )
+        return await self.add_comment(item_id, bot_payload, idempotency_key=idempotency_key)
+
+    async def internal_add_link(
+        self,
+        item_id: str,
+        payload: CreateWorkItemLinkInput,
+        *,
+        caller_bot_id: str,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+    ) -> WorkItemLinkView:
+        """内部 Bot 绑定工作项资源链接。"""
+        row = await self._repo.get_row(item_id)
+        if row is None:
+            raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
+        await self._assert_internal_scope(
+            row,
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            token_swarm_id=token_swarm_id,
+        )
+        return await self._repo.add_link(item_id, payload)
+
+
+__all__ = ["WorkItemService"]

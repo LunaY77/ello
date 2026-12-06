@@ -9,6 +9,7 @@ import stat
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
+from weakref import WeakValueDictionary
 
 from pydantic import JsonValue
 
@@ -75,6 +76,16 @@ class GitCommandRunner:
         self.worktrees = worktrees
         self.hub = hub
         self.runner: SubprocessRunner = runner or run_subprocess
+        self._repo_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    def repo_lock(self, repo_dir: str | Path) -> asyncio.Lock:
+        """返回按规范化 `repo_dir` 隔离的异步写锁，串行化同一仓库的全部 Git 写操作。"""
+        key = os.path.realpath(str(repo_dir))
+        lock = self._repo_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._repo_locks[key] = lock
+        return lock
 
     async def run_git(
         self,

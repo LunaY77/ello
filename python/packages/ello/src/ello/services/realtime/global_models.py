@@ -25,6 +25,7 @@ KNOWN_GLOBAL_ENTITIES: frozenset[str] = frozenset(
         "swarm_task",
         "swarm_dispatch",
         "bot_message",
+        "work_item",
         "workflow",
         "workflow_run",
         "connector",

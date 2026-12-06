@@ -12,11 +12,14 @@ from ello.services.realtime import RealtimeHub
 from ello.services.workspace._subprocess import GitProvider, SubprocessRunner
 from ello.services.workspace.dirs import DirectoryBrowser
 from ello.services.workspace.git.diff import GitDiffOps
+from ello.services.workspace.git.hunks import CommitDraftGenerator, GitHunkOps
 from ello.services.workspace.git.models import (
     GitCheckpointRestoreResult,
     GitCheckpointResult,
+    GitCommitMessageDraftResult,
     GitCommitResult,
     GitDiffResult,
+    GitDiscardResult,
     GitMergeResult,
     GitPushResult,
     GitStatusResult,
@@ -55,6 +58,7 @@ class GitService:
         worktrees_base_dir: str | Path | None = None,
         runner: SubprocessRunner | None = None,
         on_worktree_sleep: OnWorktreeSleepCallback | None = None,
+        draft_generator: CommitDraftGenerator | None = None,
     ) -> None:
         self._db = db
         self._projects_repo = ProjectRepository(db)
@@ -69,6 +73,12 @@ class GitService:
         self._status_ops = GitStatusOps(self._ctx)
         self._diff_ops = GitDiffOps(self._ctx)
         self._mutation_ops = GitMutationOps(self._ctx, self._status_ops)
+        self._hunk_ops = GitHunkOps(
+            self._ctx,
+            self._status_ops,
+            self._mutation_ops,
+            draft_generator=draft_generator,
+        )
         self._project_ops = GitProjectOps(self._ctx, self._status_ops, browser=browser)
         self._worktree_ops = GitWorktreeOps(
             self._ctx,
@@ -413,6 +423,64 @@ class GitService:
             clean_untracked=clean_untracked,
             repo_path=repo_path,
         )
+
+    async def stage_hunk(
+        self,
+        worktree_id: str,
+        *,
+        patch: str,
+        repo_path: str | None = None,
+    ) -> GitStatusResult:
+        """校验补丁安全性后暂存单个 Hunk。"""
+        return await self._hunk_ops.stage_hunk(worktree_id, patch=patch, repo_path=repo_path)
+
+    async def unstage_hunk(
+        self,
+        worktree_id: str,
+        *,
+        patch: str,
+        repo_path: str | None = None,
+    ) -> GitStatusResult:
+        """校验补丁安全性后取消暂存单个 Hunk。"""
+        return await self._hunk_ops.unstage_hunk(worktree_id, patch=patch, repo_path=repo_path)
+
+    async def discard_hunk(
+        self,
+        worktree_id: str,
+        *,
+        patch: str,
+        repo_path: str | None = None,
+    ) -> GitDiscardResult:
+        """校验无活跃 Run 并创建备份 Checkpoint 后丢弃单个 Hunk。"""
+        return await self._hunk_ops.discard_hunk(worktree_id, patch=patch, repo_path=repo_path)
+
+    async def discard_files(
+        self,
+        worktree_id: str,
+        *,
+        paths: Sequence[str] | None = None,
+        all_files: bool = False,
+        include_untracked: bool = False,
+        repo_path: str | None = None,
+    ) -> GitDiscardResult:
+        """校验无活跃 Run 并创建备份 Checkpoint 后丢弃指定或全部文件改动。"""
+        return await self._hunk_ops.discard_files(
+            worktree_id,
+            paths=paths,
+            all_files=all_files,
+            include_untracked=include_untracked,
+            repo_path=repo_path,
+        )
+
+    async def draft_commit_message(
+        self,
+        worktree_id: str,
+        *,
+        hint: str | None = None,
+        repo_path: str | None = None,
+    ) -> GitCommitMessageDraftResult:
+        """仅生成 Conventional Commit 草稿（不执行提交，严格剥离 AI 署名行）。"""
+        return await self._hunk_ops.draft_commit_message(worktree_id, hint=hint, repo_path=repo_path)
 
     async def get_worktree_repo_context(
         self,

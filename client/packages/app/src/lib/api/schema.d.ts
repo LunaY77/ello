@@ -1088,6 +1088,162 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/items': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Work Items
+     * @description 按 `(updated_at DESC, id DESC)` 键集游标分页列举工作项（支持跨 Bot 过滤与搜索）。
+     */
+    get: operations['list_work_items_v1_items_get'];
+    put?: never;
+    /**
+     * Create Work Item
+     * @description 创建工作项（支持 `Idempotency-Key`、父子树深校验与初始依赖有界环检测）。
+     */
+    post: operations['create_work_item_v1_items_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/items/{item_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Work Item
+     * @description 读取工作项完整详情（含子项摘要、依赖列表、外部链接与只读 `pending_inbox_ids` 投影）。
+     */
+    get: operations['get_work_item_v1_items__item_id__get'];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Work Item
+     * @description 删除工作项；存在未终态子项或被其他项依赖时需显式 `force=true`，否则返回 409。
+     */
+    delete: operations['delete_work_item_v1_items__item_id__delete'];
+    options?: never;
+    head?: never;
+    /**
+     * Update Work Item
+     * @description 按 `expected_revision` 乐观锁更新工作项属性、状态或父节点。
+     */
+    patch: operations['update_work_item_v1_items__item_id__patch'];
+    trace?: never;
+  };
+  '/v1/items/{item_id}/comments': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Work Item Comments
+     * @description 按 `(created_at ASC, id ASC)` 键集游标分页读取工作项评论。
+     */
+    get: operations['list_work_item_comments_v1_items__item_id__comments_get'];
+    put?: never;
+    /**
+     * Add Work Item Comment
+     * @description 追加工作项评论（支持 `Idempotency-Key`）。
+     */
+    post: operations['add_work_item_comment_v1_items__item_id__comments_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/items/{item_id}/dependencies': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Add Work Item Dependency
+     * @description 在 `BEGIN IMMEDIATE` 事务内执行有界环检测并新增工作项依赖边。
+     */
+    post: operations['add_work_item_dependency_v1_items__item_id__dependencies_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/items/{item_id}/dependencies/{depends_on_item_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Remove Work Item Dependency
+     * @description 移除工作项依赖边。
+     */
+    delete: operations['remove_work_item_dependency_v1_items__item_id__dependencies__depends_on_item_id__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/items/{item_id}/links': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Add Work Item Link
+     * @description 绑定工作项外部资源、审批项或会话关联。
+     */
+    post: operations['add_work_item_link_v1_items__item_id__links_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/items/{item_id}/links/{link_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Delete Work Item Link
+     * @description 解除单条工作项资源关联。
+     */
+    delete: operations['delete_work_item_link_v1_items__item_id__links__link_id__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/observability/status': {
     parameters: {
       query?: never;
@@ -2132,6 +2288,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/worktrees/{wid}/git/commit-message': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Draft Commit Message
+     * @description 基于 <= 64KB 暂存 Diff 生成 Conventional Commit 草稿（仅出草稿，不自动提交，强制剥离 AI 署名行）。
+     */
+    post: operations['git_draft_commit_message_v1_worktrees__wid__git_commit_message_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/worktrees/{wid}/git/diff': {
     parameters: {
       query?: never;
@@ -2146,6 +2322,86 @@ export interface paths {
     get: operations['get_git_diff_v1_worktrees__wid__git_diff_get'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/discard': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Discard Files
+     * @description 校验无活跃 Run 并强制创建备份 Checkpoint 后丢弃指定或全部文件改动。
+     */
+    post: operations['git_discard_files_v1_worktrees__wid__git_discard_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/hunks/discard': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Discard Hunk
+     * @description 校验无活跃 Run 并强制创建备份 Checkpoint 后丢弃单个 Hunk。
+     */
+    post: operations['git_discard_hunk_v1_worktrees__wid__git_hunks_discard_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/hunks/stage': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Stage Hunk
+     * @description 校验补丁路径、软链与新鲜度后暂存单个 Hunk。
+     */
+    post: operations['git_stage_hunk_v1_worktrees__wid__git_hunks_stage_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{wid}/git/hunks/unstage': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Git Unstage Hunk
+     * @description 校验补丁路径、软链与新鲜度后取消暂存单个 Hunk。
+     */
+    post: operations['git_unstage_hunk_v1_worktrees__wid__git_hunks_unstage_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -2396,6 +2652,50 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/worktrees/{worktree_id}/dirs': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create Worktree Dir
+     * @description 在 Worktree 内安全新建目录（硬阻断 `.git`/`.hg`/`.svn`/`.jj` 与越界路径）。
+     */
+    post: operations['create_worktree_dir_v1_worktrees__worktree_id__dirs_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{worktree_id}/files': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create Worktree File
+     * @description 在 Worktree 内安全新建文件（硬阻断 `.git`/`.hg`/`.svn`/`.jj` 与越界路径）。
+     */
+    post: operations['create_worktree_file_v1_worktrees__worktree_id__files_post'];
+    /**
+     * Delete Worktree Path
+     * @description 安全删除文件、软链或目录（禁删根目录、软链只 unlink 自身、文件强验 ETag、非空目录需 `recursive=true`）。
+     */
+    delete: operations['delete_worktree_path_v1_worktrees__worktree_id__files_delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/worktrees/{worktree_id}/files/content': {
     parameters: {
       query?: never;
@@ -2414,6 +2714,26 @@ export interface paths {
      */
     put: operations['write_worktree_file_v1_worktrees__worktree_id__files_content_put'];
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/worktrees/{worktree_id}/files/rename': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Rename Worktree Path
+     * @description 双向边界与 VCS 校验后重命名或移动 Worktree 内文件/目录。
+     */
+    post: operations['rename_worktree_path_v1_worktrees__worktree_id__files_rename_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -4330,6 +4650,37 @@ export interface components {
       transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
     };
     /**
+     * CreateDirRequest
+     * @description `POST /v1/worktrees/{wid}/dirs` 请求载荷。
+     */
+    CreateDirRequest: {
+      /**
+       * Parents
+       * @default true
+       */
+      parents: boolean;
+      /** Path */
+      path: string;
+    };
+    /**
+     * CreateFileRequest
+     * @description `POST /v1/worktrees/{wid}/files` 请求载荷。
+     */
+    CreateFileRequest: {
+      /**
+       * Content
+       * @default
+       */
+      content: string;
+      /**
+       * Create Parents
+       * @default false
+       */
+      create_parents: boolean;
+      /** Path */
+      path: string;
+    };
+    /**
      * CreateTerminalRequest
      * @description 创建工作区 PTY 终端的严格请求体。
      */
@@ -4350,6 +4701,90 @@ export interface components {
       shell?: string | null;
       /** Title */
       title?: string | null;
+    };
+    /**
+     * CreateWorkItemCommentInput
+     * @description 追加工作项评论请求体。
+     */
+    CreateWorkItemCommentInput: {
+      /**
+       * Attachments
+       * @default []
+       */
+      attachments: string[];
+      /** Author Bot Id */
+      author_bot_id?: string | null;
+      /** @default user */
+      author_kind: components['schemas']['WorkItemCommentAuthorKind'];
+      /** Body */
+      body: string;
+    };
+    /**
+     * CreateWorkItemDependencyInput
+     * @description 新增工作项依赖边请求体。
+     */
+    CreateWorkItemDependencyInput: {
+      /** Depends On Item Id */
+      depends_on_item_id: string;
+    };
+    /**
+     * CreateWorkItemInput
+     * @description 创建工作项请求体。
+     */
+    CreateWorkItemInput: {
+      /**
+       * Depends On Item Ids
+       * @default []
+       */
+      depends_on_item_ids: string[];
+      /**
+       * Description
+       * @default
+       */
+      description: string;
+      /**
+       * Done Means
+       * @default
+       */
+      done_means: string;
+      /** Origin Bot Id */
+      origin_bot_id?: string | null;
+      /** Owner Bot Id */
+      owner_bot_id: string;
+      /** Parent Item Id */
+      parent_item_id?: string | null;
+      /** @default p2 */
+      priority: components['schemas']['WorkItemPriority'];
+      /** Project Id */
+      project_id?: string | null;
+      /** Session Id */
+      session_id?: string | null;
+      /** @default planned */
+      status: components['schemas']['WorkItemStatus'];
+      /** Swarm Task Id */
+      swarm_task_id?: string | null;
+      /** Title */
+      title: string;
+      /** Waiting Note */
+      waiting_note?: string | null;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /**
+     * CreateWorkItemLinkInput
+     * @description 绑定工作项外部资源/审批/会话链接请求体。
+     */
+    CreateWorkItemLinkInput: {
+      /** Inbox Item Id */
+      inbox_item_id?: string | null;
+      /**
+       * Label
+       * @default
+       */
+      label: string;
+      link_kind: components['schemas']['WorkItemLinkKind'];
+      /** Target Ref */
+      target_ref: string;
     };
     /**
      * CreateWorkflowInput
@@ -4575,6 +5010,20 @@ export interface components {
       text: string;
     };
     /**
+     * DirectoryCreateResponse
+     * @description `POST /v1/worktrees/{wid}/dirs` 响应结构。
+     */
+    DirectoryCreateResponse: {
+      /**
+       * Kind
+       * @default dir
+       * @constant
+       */
+      kind: 'dir';
+      /** Path */
+      path: string;
+    };
+    /**
      * DirectoryEntry
      * @description 单个本地目录项视图，标识是否为 Git 仓库或关联 Worktree。
      */
@@ -4677,7 +5126,7 @@ export interface components {
     };
     /**
      * FileContentResponse
-     * @description `GET / PUT /v1/worktrees/{wid}/files/content` 响应结构。
+     * @description `GET / PUT / POST /v1/worktrees/{wid}/files` 响应结构。
      */
     FileContentResponse: {
       /** Content */
@@ -4835,6 +5284,55 @@ export interface components {
       worktree_id: string;
     };
     /**
+     * GitCommitMessageDraftRequest
+     * @description AI Commit 草稿生成请求体（仅生成草稿，绝不执行提交）。
+     */
+    GitCommitMessageDraftRequest: {
+      /** Hint */
+      hint?: string | null;
+      /** Repo Path */
+      repo_path?: string | null;
+    };
+    /**
+     * GitCommitMessageDraftResult
+     * @description AI Commit 草稿生成结果（仅出草稿，绝不自动提交，强制剥离 AI 署名行）。
+     */
+    GitCommitMessageDraftResult: {
+      /**
+       * Body
+       * @default
+       */
+      body: string;
+      /** Diff Bytes */
+      diff_bytes: number;
+      /**
+       * Diff Truncated
+       * @default false
+       */
+      diff_truncated: boolean;
+      /** Message */
+      message: string;
+      /**
+       * Repo Path
+       * @default
+       */
+      repo_path: string;
+      /**
+       * Source
+       * @enum {string}
+       */
+      source: 'model' | 'heuristic';
+      /**
+       * Stripped Coauthors Count
+       * @default 0
+       */
+      stripped_coauthors_count: number;
+      /** Subject */
+      subject: string;
+      /** Worktree Id */
+      worktree_id: string;
+    };
+    /**
      * GitCommitRequest
      * @description Git 提交请求体（默认 `strip_agent_coauthors=true` 自动剥离 AI 署名行）。
      */
@@ -4934,6 +5432,42 @@ export interface components {
       /** Worktree Id */
       worktree_id: string;
     };
+    /**
+     * GitDiscardRequest
+     * @description 文件级安全丢弃请求体（执行前强制创建备份 Checkpoint）。
+     */
+    GitDiscardRequest: {
+      /**
+       * All Files
+       * @default false
+       */
+      all_files: boolean;
+      /**
+       * Include Untracked
+       * @default false
+       */
+      include_untracked: boolean;
+      /** Paths */
+      paths?: string[] | null;
+      /** Repo Path */
+      repo_path?: string | null;
+    };
+    /**
+     * GitDiscardResult
+     * @description 文件级或 Hunk 级破坏性丢弃结果（强制包含操作前备份 Checkpoint 引用）。
+     */
+    GitDiscardResult: {
+      /** Backup Checkpoint Ref */
+      backup_checkpoint_ref: string;
+      /**
+       * Repo Path
+       * @default
+       */
+      repo_path: string;
+      status: components['schemas']['GitStatusResult'];
+      /** Worktree Id */
+      worktree_id: string;
+    };
     /** @enum {string} */
     GitFileStatus:
       | 'added'
@@ -4943,6 +5477,16 @@ export interface components {
       | 'copied'
       | 'typechanged'
       | 'unmerged';
+    /**
+     * GitHunkPatchRequest
+     * @description Git Hunk 级暂存/取消暂存/丢弃请求体（Unified Diff 补丁）。
+     */
+    GitHunkPatchRequest: {
+      /** Patch */
+      patch: string;
+      /** Repo Path */
+      repo_path?: string | null;
+    };
     /**
      * GitMergeRequest
      * @description Git 合并或 Squash 请求体（默认 `strip_agent_coauthors=true`）。
@@ -6489,6 +7033,36 @@ export interface components {
       uri: string;
     };
     /**
+     * RenamePathRequest
+     * @description `POST /v1/worktrees/{wid}/files/rename` 请求载荷。
+     */
+    RenamePathRequest: {
+      /** Dst Path */
+      dst_path: string;
+      /**
+       * Overwrite
+       * @default false
+       */
+      overwrite: boolean;
+      /** Src Path */
+      src_path: string;
+    };
+    /**
+     * RenamePathResponse
+     * @description `POST /v1/worktrees/{wid}/files/rename` 响应结构。
+     */
+    RenamePathResponse: {
+      /** Dst Path */
+      dst_path: string;
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: 'file' | 'dir' | 'symlink';
+      /** Src Path */
+      src_path: string;
+    };
+    /**
      * ResizeTerminalRequest
      * @description 调整 PTY 终端行列尺寸的严格请求体。
      */
@@ -7828,6 +8402,36 @@ export interface components {
       transport_mode?: components['schemas']['ConnectorTransportMode'] | null;
     };
     /**
+     * UpdateWorkItemInput
+     * @description 乐观锁更新工作项请求体。
+     */
+    UpdateWorkItemInput: {
+      /** Description */
+      description?: string | null;
+      /** Done Means */
+      done_means?: string | null;
+      /** Expected Revision */
+      expected_revision: number;
+      /** Owner Bot Id */
+      owner_bot_id?: string | null;
+      /** Parent Item Id */
+      parent_item_id?: string | null;
+      priority?: components['schemas']['WorkItemPriority'] | null;
+      /** Project Id */
+      project_id?: string | null;
+      /** Session Id */
+      session_id?: string | null;
+      status?: components['schemas']['WorkItemStatus'] | null;
+      /** Swarm Task Id */
+      swarm_task_id?: string | null;
+      /** Title */
+      title?: string | null;
+      /** Waiting Note */
+      waiting_note?: string | null;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /**
      * UpdateWorkflowInput
      * @description 按乐观锁 `expected_revision` 更新工作流的严格 PATCH 模型（禁止修改只读衍生字段）。
      */
@@ -8124,6 +8728,311 @@ export interface components {
     };
     /** @enum {string} */
     WhoCanAskMode: 'owner_only' | 'whitelist' | 'any_connector_peer';
+    /** @enum {string} */
+    WorkItemCommentAuthorKind: 'user' | 'bot' | 'system';
+    /**
+     * WorkItemCommentListResponse
+     * @description 键集游标分页工作项评论列表响应。
+     */
+    WorkItemCommentListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /**
+       * Items
+       * @default []
+       */
+      items: components['schemas']['WorkItemCommentView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /**
+     * WorkItemCommentView
+     * @description 工作项单条评论视图。
+     */
+    WorkItemCommentView: {
+      /**
+       * Attachments
+       * @default []
+       */
+      attachments: string[];
+      /** Author Bot Id */
+      author_bot_id?: string | null;
+      author_kind: components['schemas']['WorkItemCommentAuthorKind'];
+      /** Body */
+      body: string;
+      /** Created At */
+      created_at: string;
+      /** Id */
+      id: string;
+      /** Item Id */
+      item_id: string;
+    };
+    /**
+     * WorkItemDependencyView
+     * @description 工作项单条依赖边视图。
+     */
+    WorkItemDependencyView: {
+      /** Created At */
+      created_at: string;
+      /** Depends On Item Id */
+      depends_on_item_id: string;
+      /** Item Id */
+      item_id: string;
+    };
+    /**
+     * WorkItemDetailView
+     * @description 工作项详情视图（附加子项摘要、依赖列表与资源链接）。
+     */
+    WorkItemDetailView: {
+      /**
+       * Blocked By Item Ids
+       * @default []
+       */
+      blocked_by_item_ids: string[];
+      /**
+       * Children
+       * @default []
+       */
+      children: components['schemas']['WorkItemView'][];
+      /** Closed At */
+      closed_at?: string | null;
+      /** Created At */
+      created_at: string;
+      /**
+       * Dependencies
+       * @default []
+       */
+      dependencies: components['schemas']['WorkItemDependencyView'][];
+      /** Depth */
+      depth: number;
+      /**
+       * Description
+       * @default
+       */
+      description: string;
+      /**
+       * Done Means
+       * @default
+       */
+      done_means: string;
+      /** Id */
+      id: string;
+      /**
+       * Links
+       * @default []
+       */
+      links: components['schemas']['WorkItemLinkView'][];
+      /** Origin Bot Handle */
+      origin_bot_handle?: string | null;
+      /** Origin Bot Id */
+      origin_bot_id?: string | null;
+      /** Owner Bot Handle */
+      owner_bot_handle: string;
+      /** Owner Bot Id */
+      owner_bot_id: string;
+      /** Parent Item Id */
+      parent_item_id?: string | null;
+      /**
+       * Pending Inbox Count
+       * @default 0
+       */
+      pending_inbox_count: number;
+      /**
+       * Pending Inbox Ids
+       * @default []
+       */
+      pending_inbox_ids: string[];
+      priority: components['schemas']['WorkItemPriority'];
+      progress?: components['schemas']['WorkItemProgressSummary'];
+      /** Project Id */
+      project_id?: string | null;
+      /** Revision */
+      revision: number;
+      /** Session Id */
+      session_id?: string | null;
+      status: components['schemas']['WorkItemStatus'];
+      /** Swarm Task Id */
+      swarm_task_id?: string | null;
+      /** Title */
+      title: string;
+      /** Updated At */
+      updated_at: string;
+      /** Waiting Note */
+      waiting_note?: string | null;
+      /** Worktree Branch */
+      worktree_branch?: string | null;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
+    /** @enum {string} */
+    WorkItemLinkKind:
+      | 'session'
+      | 'inbox_item'
+      | 'swarm_task'
+      | 'swarm_dispatch'
+      | 'github_pr'
+      | 'github_issue'
+      | 'browser_tab'
+      | 'url';
+    /**
+     * WorkItemLinkView
+     * @description 工作项单条外部资源/审批/会话关联视图。
+     */
+    WorkItemLinkView: {
+      /** Created At */
+      created_at: string;
+      /** Id */
+      id: string;
+      /** Inbox Item Id */
+      inbox_item_id?: string | null;
+      /** Item Id */
+      item_id: string;
+      /**
+       * Label
+       * @default
+       */
+      label: string;
+      link_kind: components['schemas']['WorkItemLinkKind'];
+      /** Target Ref */
+      target_ref: string;
+    };
+    /**
+     * WorkItemListResponse
+     * @description 键集游标分页工作项列表响应。
+     */
+    WorkItemListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /**
+       * Items
+       * @default []
+       */
+      items: components['schemas']['WorkItemView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /** @enum {string} */
+    WorkItemPriority: 'p0' | 'p1' | 'p2' | 'p3';
+    /**
+     * WorkItemProgressSummary
+     * @description 工作项子项聚合进度摘要（`cancelled` 不计入完成率分母 `total - cancelled`）。
+     */
+    WorkItemProgressSummary: {
+      /**
+       * Cancelled
+       * @default 0
+       */
+      cancelled: number;
+      /**
+       * Done
+       * @default 0
+       */
+      done: number;
+      /**
+       * In Progress
+       * @default 0
+       */
+      in_progress: number;
+      /**
+       * Needs You
+       * @default 0
+       */
+      needs_you: number;
+      /**
+       * Total
+       * @default 0
+       */
+      total: number;
+      /**
+       * Waiting
+       * @default 0
+       */
+      waiting: number;
+    };
+    /** @enum {string} */
+    WorkItemStatus:
+      | 'planned'
+      | 'in_progress'
+      | 'needs_you'
+      | 'waiting'
+      | 'done'
+      | 'cancelled';
+    /**
+     * WorkItemView
+     * @description 工作项列表与基础视图（含 `inbox_items` 只读投影与上游阻塞列表）。
+     */
+    WorkItemView: {
+      /**
+       * Blocked By Item Ids
+       * @default []
+       */
+      blocked_by_item_ids: string[];
+      /** Closed At */
+      closed_at?: string | null;
+      /** Created At */
+      created_at: string;
+      /** Depth */
+      depth: number;
+      /**
+       * Description
+       * @default
+       */
+      description: string;
+      /**
+       * Done Means
+       * @default
+       */
+      done_means: string;
+      /** Id */
+      id: string;
+      /** Origin Bot Handle */
+      origin_bot_handle?: string | null;
+      /** Origin Bot Id */
+      origin_bot_id?: string | null;
+      /** Owner Bot Handle */
+      owner_bot_handle: string;
+      /** Owner Bot Id */
+      owner_bot_id: string;
+      /** Parent Item Id */
+      parent_item_id?: string | null;
+      /**
+       * Pending Inbox Count
+       * @default 0
+       */
+      pending_inbox_count: number;
+      /**
+       * Pending Inbox Ids
+       * @default []
+       */
+      pending_inbox_ids: string[];
+      priority: components['schemas']['WorkItemPriority'];
+      progress?: components['schemas']['WorkItemProgressSummary'];
+      /** Project Id */
+      project_id?: string | null;
+      /** Revision */
+      revision: number;
+      /** Session Id */
+      session_id?: string | null;
+      status: components['schemas']['WorkItemStatus'];
+      /** Swarm Task Id */
+      swarm_task_id?: string | null;
+      /** Title */
+      title: string;
+      /** Updated At */
+      updated_at: string;
+      /** Waiting Note */
+      waiting_note?: string | null;
+      /** Worktree Branch */
+      worktree_branch?: string | null;
+      /** Worktree Id */
+      worktree_id?: string | null;
+    };
     /** @enum {string} */
     WorkflowDeliveryPolicy: 'always' | 'on_non_empty' | 'on_alert' | 'never';
     /** @enum {string} */
@@ -10813,6 +11722,378 @@ export interface operations {
       };
     };
   };
+  list_work_items_v1_items_get: {
+    parameters: {
+      query?: {
+        status?: components['schemas']['WorkItemStatus'] | null;
+        owner_bot_id?: string | null;
+        origin_bot_id?: string | null;
+        project_id?: string | null;
+        parent_item_id?: string | null;
+        root_only?: boolean;
+        q?: string | null;
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkItemListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  create_work_item_v1_items_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateWorkItemInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkItemView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_work_item_v1_items__item_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkItemDetailView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_work_item_v1_items__item_id__delete: {
+    parameters: {
+      query?: {
+        force?: boolean;
+      };
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  update_work_item_v1_items__item_id__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateWorkItemInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkItemView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_work_item_comments_v1_items__item_id__comments_get: {
+    parameters: {
+      query?: {
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkItemCommentListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  add_work_item_comment_v1_items__item_id__comments_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateWorkItemCommentInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkItemCommentView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  add_work_item_dependency_v1_items__item_id__dependencies_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateWorkItemDependencyInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkItemDependencyView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  remove_work_item_dependency_v1_items__item_id__dependencies__depends_on_item_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+        depends_on_item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  add_work_item_link_v1_items__item_id__links_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateWorkItemLinkInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkItemLinkView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_work_item_link_v1_items__item_id__links__link_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        item_id: string;
+        link_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   get_observability_status_v1_observability_status_get: {
     parameters: {
       query?: never;
@@ -13000,6 +14281,42 @@ export interface operations {
       };
     };
   };
+  git_draft_commit_message_v1_worktrees__wid__git_commit_message_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['GitCommitMessageDraftRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitCommitMessageDraftResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   get_git_diff_v1_worktrees__wid__git_diff_get: {
     parameters: {
       query?: {
@@ -13025,6 +14342,146 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['GitDiffResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_discard_files_v1_worktrees__wid__git_discard_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GitDiscardRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitDiscardResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_discard_hunk_v1_worktrees__wid__git_hunks_discard_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GitHunkPatchRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitDiscardResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_stage_hunk_v1_worktrees__wid__git_hunks_stage_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GitHunkPatchRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  git_unstage_hunk_v1_worktrees__wid__git_hunks_unstage_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        wid: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['GitHunkPatchRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitStatusResult'];
         };
       };
       /** @description Validation Error */
@@ -13489,6 +14946,109 @@ export interface operations {
       };
     };
   };
+  create_worktree_dir_v1_worktrees__worktree_id__dirs_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        worktree_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateDirRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['DirectoryCreateResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  create_worktree_file_v1_worktrees__worktree_id__files_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        worktree_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateFileRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['FileContentResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_worktree_path_v1_worktrees__worktree_id__files_delete: {
+    parameters: {
+      query: {
+        path: string;
+        recursive?: boolean;
+        expected_etag?: string | null;
+      };
+      header?: never;
+      path: {
+        worktree_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   read_worktree_file_v1_worktrees__worktree_id__files_content_get: {
     parameters: {
       query: {
@@ -13545,6 +15105,41 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['FileContentResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  rename_worktree_path_v1_worktrees__worktree_id__files_rename_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        worktree_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['RenamePathRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['RenamePathResponse'];
         };
       };
       /** @description Validation Error */

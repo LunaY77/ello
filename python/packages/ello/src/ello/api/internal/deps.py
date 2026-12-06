@@ -17,6 +17,7 @@ from ello.core.errors import DomainError
 from ello.core.logging import log
 from ello.observability.context import log_context_scope
 from ello.services.browser.errors import BrowserServiceError
+from ello.services.items import WorkItemService
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
 from ello.tracing.context import get_current_trace_context, normalize_tracestate, parse_traceparent
 from ello_agent.errors import ElloError
@@ -84,6 +85,7 @@ class InternalBridgeDependencies:
     browser_port: InternalBrowserPort | None = None
     swarm_port: InternalSwarmPort | None = None
     mailbox_port: InternalMailboxPort | None = None
+    work_item_service: WorkItemService | None = None
     redactor: SecretRedactor = field(default_factory=_default_redactor)
     extra_routers: tuple[APIRouter, ...] = ()
 

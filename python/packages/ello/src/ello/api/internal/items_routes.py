@@ -1,0 +1,214 @@
+# pyright: strict
+"""Internal Agent Bridge 内部工作项路由（`/internal/v1/items/*`，强绑定 RunToken 跨 Bot 作用域校验）。"""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from fastapi import APIRouter, Header, Query, status
+from pydantic import BaseModel, ConfigDict, Field
+
+from ello.models.enums import WorkItemPriority, WorkItemStatus
+from ello.services.items import (
+    DEFAULT_ITEMS_PAGE_LIMIT,
+    MAX_ITEMS_PAGE_LIMIT,
+    CreateWorkItemCommentInput,
+    CreateWorkItemInput,
+    CreateWorkItemLinkInput,
+    UpdateWorkItemInput,
+    WorkItemCommentView,
+    WorkItemDetailView,
+    WorkItemLinkView,
+    WorkItemListResponse,
+    WorkItemService,
+    WorkItemView,
+)
+
+from .deps import InternalBridgeHttpError, InternalDepsDep, RunScopeDep
+
+router = APIRouter(prefix="/items", tags=["internal-items"])
+
+
+class InternalCreateWorkItemRequest(BaseModel):
+    """内部 Bot 创建工作项请求体（`owner_bot_id` 默认取 `caller_bot_id`）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    owner_bot_id: str | None = Field(default=None, min_length=1)
+    parent_item_id: str | None = None
+    project_id: str | None = None
+    worktree_id: str | None = None
+    session_id: str | None = None
+    swarm_task_id: str | None = None
+    title: str = Field(min_length=1, max_length=240)
+    description: str = Field(default="", max_length=32000)
+    done_means: str = Field(default="", max_length=4000)
+    status: WorkItemStatus = "planned"
+    waiting_note: str | None = Field(default=None, max_length=2000)
+    priority: WorkItemPriority = "p2"
+    depends_on_item_ids: tuple[str, ...] = ()
+
+
+class InternalAddWorkItemCommentRequest(BaseModel):
+    """内部 Bot 追加工作项评论请求体（作者身份由 `run_token` 自动绑定）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    body: str = Field(min_length=1, max_length=16000)
+    attachments: tuple[str, ...] = ()
+
+
+def _require_work_items_service(deps: InternalDepsDep) -> WorkItemService:
+    service = deps.work_item_service
+    if service is None:
+        raise InternalBridgeHttpError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "WORK_ITEMS_UNAVAILABLE",
+            "WorkItemService is not configured on internal bridge.",
+            retryable=True,
+        )
+    return service
+
+
+@router.get("", response_model=WorkItemListResponse)
+async def internal_list_work_items(
+    scope: RunScopeDep,
+    deps: InternalDepsDep,
+    item_status: Annotated[WorkItemStatus | None, Query(alias="status")] = None,
+    parent_item_id: Annotated[str | None, Query()] = None,
+    root_only: Annotated[bool, Query()] = False,
+    q: Annotated[str | None, Query(max_length=256)] = None,
+    cursor: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_ITEMS_PAGE_LIMIT)] = DEFAULT_ITEMS_PAGE_LIMIT,
+) -> WorkItemListResponse:
+    """在调用方 Bot 与同 Swarm 作用域内分页列举工作项。"""
+    service = _require_work_items_service(deps)
+    return await service.internal_list_items(
+        caller_bot_id=scope.bot_id,
+        caller_session_id=scope.session_id,
+        token_swarm_id=None,
+        status=item_status,
+        parent_item_id=parent_item_id,
+        root_only=root_only,
+        q=q,
+        cursor=cursor,
+        limit=limit,
+    )
+
+
+@router.post("", response_model=WorkItemView, status_code=201)
+async def internal_create_work_item(
+    body: InternalCreateWorkItemRequest,
+    scope: RunScopeDep,
+    deps: InternalDepsDep,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> WorkItemView:
+    """由运行中 Bot 创建工作项（`owner_bot_id` 缺省取 `caller_bot_id`）。"""
+    service = _require_work_items_service(deps)
+    payload = CreateWorkItemInput(
+        owner_bot_id=body.owner_bot_id or scope.bot_id,
+        origin_bot_id=scope.bot_id,
+        parent_item_id=body.parent_item_id,
+        project_id=body.project_id,
+        worktree_id=body.worktree_id,
+        session_id=body.session_id or scope.session_id,
+        swarm_task_id=body.swarm_task_id,
+        title=body.title,
+        description=body.description,
+        done_means=body.done_means,
+        status=body.status,
+        waiting_note=body.waiting_note,
+        priority=body.priority,
+        depends_on_item_ids=body.depends_on_item_ids,
+    )
+    return await service.internal_create_item(
+        payload,
+        caller_bot_id=scope.bot_id,
+        caller_session_id=scope.session_id,
+        token_swarm_id=None,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.get("/{item_id}", response_model=WorkItemDetailView)
+async def internal_get_work_item(
+    item_id: str,
+    scope: RunScopeDep,
+    deps: InternalDepsDep,
+) -> WorkItemDetailView:
+    """内部 Bot 读取工作项详情（越权返回 `403 WORK_ITEM_SCOPE_FORBIDDEN`）。"""
+    service = _require_work_items_service(deps)
+    return await service.internal_get_item(
+        item_id,
+        caller_bot_id=scope.bot_id,
+        caller_session_id=scope.session_id,
+        token_swarm_id=None,
+    )
+
+
+@router.patch("/{item_id}", response_model=WorkItemView)
+async def internal_update_work_item(
+    item_id: str,
+    body: UpdateWorkItemInput,
+    scope: RunScopeDep,
+    deps: InternalDepsDep,
+) -> WorkItemView:
+    """内部 Bot 更新自身或同 Swarm 工作项。"""
+    service = _require_work_items_service(deps)
+    return await service.internal_update_item(
+        item_id,
+        body,
+        caller_bot_id=scope.bot_id,
+        caller_session_id=scope.session_id,
+        token_swarm_id=None,
+    )
+
+
+@router.post("/{item_id}/comments", response_model=WorkItemCommentView, status_code=201)
+async def internal_add_work_item_comment(
+    item_id: str,
+    body: InternalAddWorkItemCommentRequest,
+    scope: RunScopeDep,
+    deps: InternalDepsDep,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> WorkItemCommentView:
+    """内部 Bot 追加工作项评论。"""
+    service = _require_work_items_service(deps)
+    return await service.internal_add_comment(
+        item_id,
+        CreateWorkItemCommentInput(
+            author_kind="bot",
+            author_bot_id=scope.bot_id,
+            body=body.body,
+            attachments=body.attachments,
+        ),
+        caller_bot_id=scope.bot_id,
+        caller_session_id=scope.session_id,
+        token_swarm_id=None,
+        idempotency_key=idempotency_key,
+    )
+
+
+@router.post("/{item_id}/links", response_model=WorkItemLinkView, status_code=201)
+async def internal_add_work_item_link(
+    item_id: str,
+    body: CreateWorkItemLinkInput,
+    scope: RunScopeDep,
+    deps: InternalDepsDep,
+) -> WorkItemLinkView:
+    """内部 Bot 绑定工作项关联资源。"""
+    service = _require_work_items_service(deps)
+    return await service.internal_add_link(
+        item_id,
+        body,
+        caller_bot_id=scope.bot_id,
+        caller_session_id=scope.session_id,
+        token_swarm_id=None,
+    )
+
+
+__all__ = [
+    "InternalAddWorkItemCommentRequest",
+    "InternalCreateWorkItemRequest",
+    "router",
+]

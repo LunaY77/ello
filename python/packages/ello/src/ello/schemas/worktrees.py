@@ -11,8 +11,10 @@ from ello.models.enums import KanbanStatus
 from ello.services.workspace.git import (
     GitCheckpointRestoreResult,
     GitCheckpointResult,
+    GitCommitMessageDraftResult,
     GitCommitResult,
     GitDiffResult,
+    GitDiscardResult,
     GitMergeResult,
     GitPushResult,
     GitStatusResult,
@@ -181,14 +183,54 @@ class GitCheckpointRestoreRequest(BaseModel):
         return cleaned
 
 
+class GitHunkPatchRequest(BaseModel):
+    """Git Hunk 级暂存/取消暂存/丢弃请求体（Unified Diff 补丁）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    patch: str = Field(min_length=1)
+    repo_path: str | None = None
+
+
+class GitDiscardRequest(BaseModel):
+    """文件级安全丢弃请求体（执行前强制创建备份 Checkpoint）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    paths: list[str] | None = None
+    all_files: bool = False
+    include_untracked: bool = False
+    repo_path: str | None = None
+
+    @model_validator(mode="after")
+    def _validate_selection(self) -> Self:
+        if not self.all_files and not self.paths:
+            raise ValueError("Either 'all_files=true' or non-empty 'paths' is required.")
+        return self
+
+
+class GitCommitMessageDraftRequest(BaseModel):
+    """AI Commit 草稿生成请求体（仅生成草稿，绝不执行提交）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hint: str | None = Field(default=None, max_length=240)
+    repo_path: str | None = None
+
+
 __all__ = [
     "GitCheckpointCreateRequest",
     "GitCheckpointRestoreRequest",
     "GitCheckpointRestoreResult",
     "GitCheckpointResult",
+    "GitCommitMessageDraftRequest",
+    "GitCommitMessageDraftResult",
     "GitCommitRequest",
     "GitCommitResult",
     "GitDiffResult",
+    "GitDiscardRequest",
+    "GitDiscardResult",
+    "GitHunkPatchRequest",
     "GitMergeRequest",
     "GitMergeResult",
     "GitPushRequest",

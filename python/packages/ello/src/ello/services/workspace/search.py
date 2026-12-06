@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import time
 from collections import deque
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
@@ -23,6 +25,7 @@ from ello.services.workspace.search_helpers import (
     DEFAULT_SEARCH_LIMIT,
     DEFAULT_SEARCH_TIMEOUT_SECONDS,
     MAX_SEARCH_LIMIT,
+    MAX_SEARCH_QUERY_LENGTH,
     RG_EXCLUDE_VCS,
     STREAM_READER_LIMIT,
     SearchEngine,
@@ -56,6 +59,15 @@ class SearchService:
     ) -> None:
         self._worktree_repo = worktree_repo or (WorktreeRepository(db) if db is not None else None)
         self._config = config or SearchServiceConfig()
+        self._global_semaphore = asyncio.Semaphore(self._config.max_concurrent_searches)
+        self._worktree_semaphores: WeakValueDictionary[str, asyncio.Semaphore] = WeakValueDictionary()
+
+    def _worktree_semaphore(self, key: str) -> asyncio.Semaphore:
+        sem = self._worktree_semaphores.get(key)
+        if sem is None:
+            sem = asyncio.Semaphore(self._config.max_concurrent_per_worktree)
+            self._worktree_semaphores[key] = sem
+        return sem
 
     @property
     def config(self) -> SearchServiceConfig:
@@ -111,6 +123,10 @@ class SearchService:
         """在指定工作区根目录执行 `names` 或 `contents` 检索。"""
         if "\x00" in query:
             raise InvalidSearchQueryError(reason="Search query must not contain NUL bytes.")
+        if len(query) > self._config.max_query_length:
+            raise InvalidSearchQueryError(
+                reason=f"Search query length must be <= {self._config.max_query_length}.",
+            )
         effective_limit = self._config.default_limit if limit is None else limit
         if effective_limit < 1 or effective_limit > self._config.max_limit:
             raise InvalidSearchQueryError(
@@ -131,24 +147,26 @@ class SearchService:
             )
 
         rg_bin = self._resolve_rg_binary()
-        if mode == "names":
-            items, truncated, engine = await self._search_names(
-                root_real,
-                query=query,
-                case_sensitive=case_sensitive,
-                whole_word=whole_word,
-                limit=effective_limit,
-                rg_bin=rg_bin,
-            )
-        else:
-            items, truncated, engine = await self._search_contents(
-                root_real,
-                query=query,
-                case_sensitive=case_sensitive,
-                whole_word=whole_word,
-                limit=effective_limit,
-                rg_bin=rg_bin,
-            )
+        wt_sem = self._worktree_semaphore(str(root_real))
+        async with self._global_semaphore, wt_sem:
+            if mode == "names":
+                items, truncated, engine = await self._search_names(
+                    root_real,
+                    query=query,
+                    case_sensitive=case_sensitive,
+                    whole_word=whole_word,
+                    limit=effective_limit,
+                    rg_bin=rg_bin,
+                )
+            else:
+                items, truncated, engine = await self._search_contents(
+                    root_real,
+                    query=query,
+                    case_sensitive=case_sensitive,
+                    whole_word=whole_word,
+                    limit=effective_limit,
+                    rg_bin=rg_bin,
+                )
 
         log.debug(
             "工作区检索完成",
@@ -192,21 +210,47 @@ class SearchService:
                 return True
         return False
 
-    async def _collect_files_python(self, root_real: Path) -> tuple[list[tuple[str, Path]], bool]:
+    def _remaining_timeout(self, deadline: float) -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SearchTimeoutError(timeout_seconds=self._config.timeout_seconds)
+        return remaining
+
+    async def _collect_files_python(
+        self,
+        root_real: Path,
+        *,
+        deadline: float | None = None,
+    ) -> tuple[list[tuple[str, Path]], bool]:
+        effective_deadline = time.monotonic() + self._config.timeout_seconds if deadline is None else deadline
         root_str = str(root_real)
         visited_dirs: set[str] = {root_str}
         queue: deque[tuple[Path, str]] = deque([(root_real, "")])
         files: list[tuple[str, Path]] = []
 
         while queue:
+            remaining = self._remaining_timeout(effective_deadline)
             current_dir, rel_dir = queue.popleft()
-            children = await asyncio.to_thread(scan_dir_children_sync, root_str, current_dir, rel_dir)
+            try:
+                children = await asyncio.wait_for(
+                    asyncio.to_thread(scan_dir_children_sync, root_str, current_dir, rel_dir),
+                    timeout=remaining,
+                )
+            except TimeoutError as exc:
+                raise SearchTimeoutError(timeout_seconds=self._config.timeout_seconds) from exc
             if not children:
                 continue
-            ignored_set = await compute_ignored_paths(
-                root_real,
-                [(rel, is_dir) for rel, _, is_dir in children],
-            )
+            remaining = self._remaining_timeout(effective_deadline)
+            try:
+                ignored_set = await asyncio.wait_for(
+                    compute_ignored_paths(
+                        root_real,
+                        [(rel, is_dir) for rel, _, is_dir in children],
+                    ),
+                    timeout=remaining,
+                )
+            except TimeoutError as exc:
+                raise SearchTimeoutError(timeout_seconds=self._config.timeout_seconds) from exc
             if self._enqueue_or_collect_children(children, ignored_set, visited_dirs, queue, files):
                 return files, True
         return files, False
@@ -366,23 +410,31 @@ class SearchService:
         whole_word: bool,
         limit: int,
     ) -> tuple[list[SearchMatchItem], bool]:
+        deadline = time.monotonic() + self._config.timeout_seconds
         pattern = compile_query_regex(query, case_sensitive=case_sensitive, whole_word=whole_word)
-        files, scan_capped = await self._collect_files_python(root_real)
+        files, scan_capped = await self._collect_files_python(root_real, deadline=deadline)
         items: list[SearchMatchItem] = []
         truncated = scan_capped
 
         for rel_path, resolved_path in files:
+            remaining_timeout = self._remaining_timeout(deadline)
             remaining = limit + 1 - len(items)
             per_file_cap = min(self._config.max_count_per_file, remaining)
-            file_hits = await asyncio.to_thread(
-                search_file_contents_sync,
-                resolved_path,
-                rel_path,
-                pattern,
-                max_file_bytes=self._config.max_file_bytes,
-                max_matches=per_file_cap,
-                max_line_chars=self._config.max_line_chars,
-            )
+            try:
+                file_hits = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        search_file_contents_sync,
+                        resolved_path,
+                        rel_path,
+                        pattern,
+                        max_file_bytes=self._config.max_file_bytes,
+                        max_matches=per_file_cap,
+                        max_line_chars=self._config.max_line_chars,
+                    ),
+                    timeout=remaining_timeout,
+                )
+            except TimeoutError as exc:
+                raise SearchTimeoutError(timeout_seconds=self._config.timeout_seconds) from exc
             if file_hits:
                 items.extend(file_hits)
             if len(items) > limit:
@@ -459,6 +511,7 @@ __all__ = [
     "DEFAULT_SEARCH_LIMIT",
     "DEFAULT_SEARCH_TIMEOUT_SECONDS",
     "MAX_SEARCH_LIMIT",
+    "MAX_SEARCH_QUERY_LENGTH",
     "InvalidSearchQueryError",
     "SearchEngine",
     "SearchMatchItem",

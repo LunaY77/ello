@@ -24,17 +24,24 @@ from ello.services.workspace.file_io import (
     DEFAULT_MAX_TREE_ENTRIES,
     DEFAULT_PREVIEW_BYTES,
     DEFAULT_TREE_DEPTH,
+    MAX_DELETE_NODES,
     MAX_TREE_DEPTH,
     MAX_TREE_ENTRIES,
     ContainedPath,
+    DirectoryCreateResponse,
     FileContentResponse,
     RawDirEntry,
+    RenamePathResponse,
     TreeNode,
     TreeResponse,
     compute_etag,
+    create_dir_sync,
+    create_file_sync,
+    delete_path_sync,
     detect_language,
     is_binary_sample,
     read_file_sync,
+    rename_path_sync,
     resolve_contained_path,
     scan_dir_entries_sync,
     write_file_sync,
@@ -389,21 +396,180 @@ class FileService:
         )
         return result
 
+    async def create_file(
+        self,
+        worktree_id: str,
+        path: str,
+        content: str = "",
+        *,
+        create_parents: bool = False,
+    ) -> FileContentResponse:
+        """按 `worktree_id` 安全新建文件（硬阻断 VCS 目录与路径逃逸）。"""
+        root = await self._resolve_worktree_root(worktree_id)
+        return await self.create_file_at(root, path, content, create_parents=create_parents)
+
+    async def create_file_at(
+        self,
+        root: Path | str,
+        path: str,
+        content: str = "",
+        *,
+        create_parents: bool = False,
+    ) -> FileContentResponse:
+        """在指定工作区根目录安全新建单文件并持路径写锁原子写入。"""
+        contained = await asyncio.to_thread(resolve_contained_path, root, path, allow_root=False)
+        async with self._lock_for_path(str(contained.resolved)):
+            result = await asyncio.to_thread(
+                create_file_sync,
+                Path(root),
+                path,
+                content,
+                create_parents=create_parents,
+                max_file_bytes=self._config.max_file_bytes,
+            )
+        log.info(
+            "新建工作区文件成功",
+            event_name="workspace_file_created",
+            path=result.path,
+            size=result.size_bytes,
+        )
+        return result
+
+    async def create_dir(
+        self,
+        worktree_id: str,
+        path: str,
+        *,
+        parents: bool = True,
+    ) -> DirectoryCreateResponse:
+        """按 `worktree_id` 安全新建目录（硬阻断 VCS 目录与路径逃逸）。"""
+        root = await self._resolve_worktree_root(worktree_id)
+        return await self.create_dir_at(root, path, parents=parents)
+
+    async def create_dir_at(
+        self,
+        root: Path | str,
+        path: str,
+        *,
+        parents: bool = True,
+    ) -> DirectoryCreateResponse:
+        """在指定工作区根目录安全新建目录。"""
+        contained = await asyncio.to_thread(resolve_contained_path, root, path, allow_root=False)
+        async with self._lock_for_path(str(contained.resolved)):
+            result = await asyncio.to_thread(create_dir_sync, Path(root), path, parents=parents)
+        log.info("新建工作区目录成功", event_name="workspace_dir_created", path=result.path)
+        return result
+
+    async def rename_path(
+        self,
+        worktree_id: str,
+        src_path: str,
+        dst_path: str,
+        *,
+        overwrite: bool = False,
+    ) -> RenamePathResponse:
+        """按 `worktree_id` 双向校验后重命名或移动文件/目录。"""
+        root = await self._resolve_worktree_root(worktree_id)
+        return await self.rename_path_at(root, src_path, dst_path, overwrite=overwrite)
+
+    async def rename_path_at(
+        self,
+        root: Path | str,
+        src_path: str,
+        dst_path: str,
+        *,
+        overwrite: bool = False,
+    ) -> RenamePathResponse:
+        """按确定性锁顺序持双路径锁执行安全重命名。"""
+        root_path = Path(root)
+        lock_keys = sorted({f"{root_path}:{src_path.strip()}", f"{root_path}:{dst_path.strip()}"})
+        first_lock = self._lock_for_path(lock_keys[0])
+        second_lock = self._lock_for_path(lock_keys[1]) if len(lock_keys) > 1 else None
+        async with first_lock:
+            if second_lock is not None:
+                async with second_lock:
+                    result = await asyncio.to_thread(
+                        rename_path_sync,
+                        root_path,
+                        src_path,
+                        dst_path,
+                        overwrite=overwrite,
+                    )
+            else:
+                result = await asyncio.to_thread(
+                    rename_path_sync,
+                    root_path,
+                    src_path,
+                    dst_path,
+                    overwrite=overwrite,
+                )
+        log.info(
+            "工作区路径重命名成功",
+            event_name="workspace_path_renamed",
+            src_path=result.src_path,
+            dst_path=result.dst_path,
+            kind=result.kind,
+        )
+        return result
+
+    async def delete_path(
+        self,
+        worktree_id: str,
+        path: str,
+        *,
+        recursive: bool = False,
+        expected_etag: str | None = None,
+    ) -> None:
+        """按 `worktree_id` 安全删除文件、软链或目录。"""
+        root = await self._resolve_worktree_root(worktree_id)
+        await self.delete_path_at(root, path, recursive=recursive, expected_etag=expected_etag)
+
+    async def delete_path_at(
+        self,
+        root: Path | str,
+        path: str,
+        *,
+        recursive: bool = False,
+        expected_etag: str | None = None,
+        max_delete_nodes: int = MAX_DELETE_NODES,
+    ) -> None:
+        """持路径写锁执行安全删除（禁删根目录、软链只 unlink 自身、文件强制校验 ETag）。"""
+        root_path = Path(root)
+        lock_key = str((root_path / path.strip()).absolute())
+        async with self._lock_for_path(lock_key):
+            await asyncio.to_thread(
+                delete_path_sync,
+                root_path,
+                path,
+                recursive=recursive,
+                expected_etag=expected_etag,
+                max_delete_nodes=max_delete_nodes,
+            )
+        log.info(
+            "工作区路径删除成功",
+            event_name="workspace_path_deleted",
+            path=path,
+            recursive=recursive,
+        )
+
 
 __all__ = [
     "DEFAULT_MAX_FILE_BYTES",
     "DEFAULT_MAX_TREE_ENTRIES",
     "DEFAULT_PREVIEW_BYTES",
     "DEFAULT_TREE_DEPTH",
+    "MAX_DELETE_NODES",
     "MAX_TREE_DEPTH",
     "MAX_TREE_ENTRIES",
     "ContainedPath",
+    "DirectoryCreateResponse",
     "ETagConflictError",
     "FileContentResponse",
     "FileService",
     "FileServiceConfig",
     "FileTooLargeError",
     "InvalidWorkspacePathError",
+    "RenamePathResponse",
     "TreeNode",
     "TreeResponse",
     "WorkspaceDomainError",

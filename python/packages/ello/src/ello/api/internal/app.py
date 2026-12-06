@@ -12,6 +12,7 @@ from ello.middleware.trace_context import TraceContextMiddleware
 from .bridge_routes import router as bridge_routes_router
 from .browser_routes import router as browser_routes_router
 from .deps import INTERNAL_API_PREFIX, InternalBridgeDependencies, register_bridge_exception_handlers
+from .items_routes import router as items_router
 from .mail_routes import router as mail_router
 from .swarm_routes import router as swarm_router
 
@@ -59,12 +60,15 @@ def create_internal_bridge_app(
         mount_internal_subrouter(app, swarm_router)
     if deps.mailbox_port is not None:
         mount_internal_subrouter(app, mail_router)
+    if deps.work_item_service is not None:
+        mount_internal_subrouter(app, items_router)
     return app
 
 
 __all__ = [
     "create_internal_bridge_app",
     "internal_router",
+    "items_router",
     "mail_router",
     "mount_internal_subrouter",
     "mount_swarm_internal_routers",

@@ -70,7 +70,7 @@ async def test_database_uow_event_bus_and_slow_tx_guard(tmp_path: Path) -> None:
             count = (await session.execute(text("SELECT COUNT(*) FROM change_events"))).scalar_one()
             assert count == 1
             rev = (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev == "0002_be_wave1_schema"
+            assert rev == "0003_be_wave2_work_items"
     finally:
         await db.close()
 

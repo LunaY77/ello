@@ -89,9 +89,9 @@ CREATE INDEX idx_item_dependencies_depends_on ON item_dependencies (depends_on_i
    - 严禁父子成环（`item_id == parent_item_id` 或 `parent_item_id` 位于当前节点子树内），违者返回 `409 ITEM_HIERARCHY_CYCLE`。
 2. **DAG 依赖自环与有界环检测**：
    - 数据库层强制 `CHECK (item_id <> depends_on_item_id)`；
-   - 写入 `(item_id, depends_on_item_id)` 前必须在 `BEGIN IMMEDIATE` 写事务内从 `depends_on_item_id` 出发执行有界 BFS/DFS（节点访问上限 `MAX_DAG_TRAVERSAL_NODES = 10_000`），若可达 `item_id` 则拒绝写入并返回 `409 ITEM_DEPENDENCY_CYCLE`（附 `cycle_path: list[str]`）。
+   - 写入 `(item_id, depends_on_item_id)` 前必须在 `BEGIN IMMEDIATE` 写事务内从 `depends_on_item_id` 出发执行有界 BFS/DFS（单节点出边上限 `MAX_ITEM_DEPENDENCIES_PER_NODE = 32`、遍历节点访问上限 `MAX_DAG_TRAVERSAL_NODES = 512`），若可达 `item_id` 则拒绝写入并返回 `409 ITEM_DEPENDENCY_CYCLE`（附 `cycle_path: list[str]`）。
 3. **聚合进度环口径（`C27`）**：
-   - `progress_summary = { total: int, done: int, in_progress: int, needs_you: int, blocked: int, cancelled: int }`；
+   - `progress_summary = { total: int, done: int, in_progress: int, needs_you: int, waiting: int, cancelled: int }`；
    - **明确口径**：`cancelled` 子项不计入进度环分母（即完成率分母为 `total - cancelled`，当分母为 0 时进度为 `0.0`）。
 4. **全局列表键集游标分页**：
    - `GET /v1/items` 严格采用 `(updated_at DESC, id DESC)` 键集游标（Base64URL 编码），禁止 `OFFSET` 深翻页；`limit` 范围为 `[1, 200]`，默认 `50`。

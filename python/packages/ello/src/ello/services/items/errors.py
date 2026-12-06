@@ -1,0 +1,88 @@
+# pyright: strict
+"""工作项域（`/v1/items` 与 `/internal/v1/items`）领域异常定义。"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from pydantic import JsonValue
+
+from ello.core.errors import DomainError, DomainErrorCode
+
+
+class ItemTreeDepthExceededError(DomainError):
+    """创建或重挂父节点导致父子树深度超过 `MAX_ITEM_TREE_DEPTH = 3`。"""
+
+    code = DomainErrorCode.ITEM_TREE_DEPTH_EXCEEDED
+    http_status = 400
+    retryable = False
+    default_message = "Work item tree depth exceeds maximum limit (3)."
+
+    def __init__(self, *, max_depth: int, actual_depth: int) -> None:
+        super().__init__(
+            f"Work item tree depth {actual_depth} exceeds maximum allowed depth {max_depth}.",
+            details={"max_depth": max_depth, "actual_depth": actual_depth},
+        )
+
+
+class ItemHierarchyCycleError(DomainError):
+    """更新 `parent_item_id` 将形成父子环。"""
+
+    code = DomainErrorCode.ITEM_HIERARCHY_CYCLE
+    http_status = 409
+    retryable = False
+    default_message = "Parent assignment would create a work item hierarchy cycle."
+
+    def __init__(self, *, item_id: str, parent_item_id: str) -> None:
+        super().__init__(
+            f"Setting parent '{parent_item_id}' on item '{item_id}' would create a hierarchy cycle.",
+            details={"item_id": item_id, "parent_item_id": parent_item_id},
+        )
+
+
+class ItemDependencyCycleError(DomainError):
+    """写入 `item_dependencies` 将形成自环或有向环。"""
+
+    code = DomainErrorCode.ITEM_DEPENDENCY_CYCLE
+    http_status = 409
+    retryable = False
+    default_message = "Dependency edge would create a cycle."
+
+    def __init__(self, *, cycle_path: Sequence[str]) -> None:
+        path_list = list(cycle_path)
+        cycle_json: list[JsonValue] = list(path_list)
+        super().__init__(
+            f"Adding dependency would create a cycle: {' -> '.join(path_list)}.",
+            details={"cycle_path": cycle_json},
+        )
+
+
+class WorkItemScopeForbiddenError(DomainError):
+    """内部 Bot 越权读写或变更不属于自身或同 Swarm 作用域的工作项。"""
+
+    code = DomainErrorCode.WORK_ITEM_SCOPE_FORBIDDEN
+    http_status = 403
+    retryable = False
+    default_message = "Caller bot is not authorized to access this work item."
+
+    def __init__(
+        self,
+        message: str | None = None,
+        *,
+        item_id: str | None = None,
+        caller_bot_id: str | None = None,
+    ) -> None:
+        details: dict[str, str] = {}
+        if item_id is not None:
+            details["item_id"] = item_id
+        if caller_bot_id is not None:
+            details["caller_bot_id"] = caller_bot_id
+        super().__init__(message or self.default_message, details=dict(details))
+
+
+__all__ = [
+    "ItemDependencyCycleError",
+    "ItemHierarchyCycleError",
+    "ItemTreeDepthExceededError",
+    "WorkItemScopeForbiddenError",
+]

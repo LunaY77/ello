@@ -55,6 +55,7 @@ from ello.services.harness import (
 )
 from ello.services.host_bridge import ExecutionHostRouter, HostBridge
 from ello.services.inbox import InboxService
+from ello.services.items import WorkItemService
 from ello.services.memory import MemoryCoordinator, MemoryHotReloader, MemoryLayout
 from ello.services.permissions import PermissionEngine
 from ello.services.realtime import ChangeEventRepository, RealtimeHub, RealtimeHubConfig
@@ -127,6 +128,7 @@ _DB_TRACKED_GLOBAL_ENTITIES: frozenset[str] = frozenset(
         "settings",
         "swarm_dispatch",
         "swarm_task",
+        "work_item",
         "workflow",
         "workflow_run",
         "worktree",
@@ -275,6 +277,7 @@ class RuntimeModules:
     browser_service: BrowserService
     usage_service: UsageService
     settings_service: AppSettingsService
+    work_item_service: WorkItemService
 
 
 def make_ws_token_verifier(expected_token: str | bytes, stream_tickets: StreamTicketStore) -> TokenVerifier:
@@ -586,6 +589,10 @@ class AppRuntime:
             concurrency_provider=scheduler.concurrency_snapshot,
         )
         settings_service = AppSettingsService(database)
+        work_item_service = WorkItemService(
+            database,
+            idempotency_repo=idempotency_repo,
+        )
 
         internal_bridge_deps = InternalBridgeDependencies(
             token_registry=token_registry,
@@ -595,6 +602,7 @@ class AppRuntime:
             browser_port=browser_service,
             swarm_port=swarm_service,
             mailbox_port=mailbox_service,
+            work_item_service=work_item_service,
             redactor=redactor,
         )
         internal_bridge_app = create_internal_bridge_app(internal_bridge_deps)
@@ -664,6 +672,7 @@ class AppRuntime:
             browser_service=browser_service,
             usage_service=usage_service,
             settings_service=settings_service,
+            work_item_service=work_item_service,
         )
         return resources, registries, modules
 
@@ -1151,6 +1160,7 @@ def bind_runtime_state(app_state: object, runtime: AppRuntime, *, token: str) ->
         ("mailbox_service", runtime.modules.mailbox_service),
         ("usage_service", runtime.modules.usage_service),
         ("settings_service", runtime.modules.settings_service),
+        ("work_item_service", runtime.modules.work_item_service),
         ("tracing_config", runtime.settings.tracing),
         ("tracing_export_health", runtime.resources.tracing_export_health),
         ("langfuse_scores_client", runtime.resources.langfuse_scores_client),

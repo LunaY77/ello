@@ -301,6 +301,33 @@ class GitCheckpointRestoreResult(BaseModel):
     restored_at: str = Field(min_length=1)
 
 
+class GitDiscardResult(BaseModel):
+    """文件级或 Hunk 级破坏性丢弃结果（强制包含操作前备份 Checkpoint 引用）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    worktree_id: str = Field(min_length=1)
+    repo_path: str = ""
+    backup_checkpoint_ref: str = Field(min_length=1)
+    status: GitStatusResult
+
+
+class GitCommitMessageDraftResult(BaseModel):
+    """AI Commit 草稿生成结果（仅出草稿，绝不自动提交，强制剥离 AI 署名行）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    worktree_id: str = Field(min_length=1)
+    repo_path: str = ""
+    message: str = Field(min_length=1)
+    subject: str = Field(min_length=1)
+    body: str = ""
+    source: Literal["model", "heuristic"]
+    diff_bytes: int = Field(ge=0)
+    diff_truncated: bool = False
+    stripped_coauthors_count: int = Field(default=0, ge=0)
+
+
 def decode_json_list_str(raw: str) -> list[str]:
     """安全反序列化 JSON 字符串列表，异常时降级为空列表。"""
     try:

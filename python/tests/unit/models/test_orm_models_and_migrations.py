@@ -36,6 +36,7 @@ from ello.models import inbox as inbox_models
 from ello.models import session as session_models
 from ello.models import swarm as swarm_models
 from ello.models import system as system_models
+from ello.models import work_item as work_item_models
 from ello.models import workflow as workflow_models
 from ello.models import workspace as workspace_models
 
@@ -111,11 +112,11 @@ def _inspect_sqlite_schema(conn: sa.Connection) -> dict[str, dict[str, Any]]:
 
 
 def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
-    """导入 `ello.models` 即自动注册全部 29 张表，且无任何 `v2` 命名残留。"""
-    assert len(CORE_BUSINESS_TABLES) == 23
+    """导入 `ello.models` 即自动注册全部 33 张表，且无任何 `v2` 命名残留。"""
+    assert len(CORE_BUSINESS_TABLES) == 27
     assert len(BROWSER_RESERVED_TABLES) == 3
     assert len(SYSTEM_TABLES) == 3
-    assert len(TABLE_NAMES) == 29
+    assert len(TABLE_NAMES) == 33
     assert set(Base.metadata.tables.keys()) == set(TABLE_NAMES)
 
     for table_name in TABLE_NAMES:
@@ -142,6 +143,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
         },
         workflow_models: {"WorkflowRow", "WorkflowRunRow"},
         swarm_models: {"SwarmTaskRow", "SwarmDispatchRow", "BotMessageRow"},
+        work_item_models: {"WorkItemRow", "WorkItemCommentRow", "WorkItemLinkRow", "ItemDependencyRow"},
         browser_models: {"BrowserProfileRow", "BrowserTabRow", "PageAnnotationRow"},
         system_models: {"ChangeEventRow", "IdempotencyKeyRow", "AppSettingRow"},
     }
@@ -153,7 +155,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
             assert issubclass(cls, Base)
             assert getattr(models_pkg, name) is cls
         all_rows |= expected_names
-    assert len(all_rows) == 29
+    assert len(all_rows) == 33
 
     for symbol in (*models_pkg.__all__, *enums_mod.__all__):
         assert "v2" not in symbol.lower(), f"Unexpected v2 symbol in ello.models: {symbol}"
@@ -168,17 +170,20 @@ def test_legacy_db_reexport_shims_removed() -> None:
 
 
 def test_alembic_discovers_single_initial_revision() -> None:
-    """迁移目录具备线性基线链 `0001_initial -> 0002_be_wave1_schema` 且单一 head。"""
+    """迁移目录具备线性基线链 `0001_initial -> 0002_be_wave1_schema -> 0003_be_wave2_work_items` 且单一 head。"""
     assert ALEMBIC_INI_PATH.is_file()
     cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0002_be_wave1_schema"]
+    assert script.get_heads() == ["0003_be_wave2_work_items"]
     rev0 = script.get_revision("0001_initial")
     assert rev0 is not None
     assert rev0.down_revision is None
     rev1 = script.get_revision("0002_be_wave1_schema")
     assert rev1 is not None
     assert rev1.down_revision == "0001_initial"
+    rev2 = script.get_revision("0003_be_wave2_work_items")
+    assert rev2 is not None
+    assert rev2.down_revision == "0002_be_wave1_schema"
 
 
 def test_0001_initial_matches_orm_metadata_completely(tmp_path: Path) -> None:
@@ -251,7 +256,7 @@ def test_0001_initial_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> None:
 
             command.upgrade(cfg, "head")
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev == "0002_be_wave1_schema"
+            assert rev == "0003_be_wave2_work_items"
             tables_up = {
                 str(r[0])
                 for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()
