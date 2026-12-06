@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ello.core.errors import ResourceNotFoundError
 from ello.services.workspace.file_io import (
     DEFAULT_MAX_FILE_BYTES,
+    contains_vcs_segment,
     detect_language,
     is_binary_sample,
 )
@@ -137,11 +138,13 @@ def normalize_rel_path(raw: str) -> str | None:
 
 
 def filter_contained_paths_sync(root_real_str: str, rel_paths: list[str]) -> set[str]:
-    """过滤出真实路径严格位于工作区根目录之内的相对路径集合。"""
+    """过滤出真实路径严格位于工作区根目录之内且不指向 VCS 目录的相对路径集合。"""
     valid: set[str] = set()
     for rel in rel_paths:
+        if any(part.lower() in VCS_DIR_NAMES for part in rel.replace("\\", "/").split("/")):
+            continue
         target_real = os.path.realpath(os.path.join(root_real_str, rel))
-        if is_within_root(root_real_str, target_real):
+        if is_within_root(root_real_str, target_real) and not contains_vcs_segment(root_real_str, target_real):
             valid.add(rel)
     return valid
 
@@ -262,10 +265,10 @@ def _inspect_scan_dirent(
     rel_dir: str,
     dirent: os.DirEntry[str],
 ) -> tuple[str, Path, bool] | None:
-    if dirent.name in VCS_DIR_NAMES:
+    if dirent.name.lower() in VCS_DIR_NAMES:
         return None
     resolved_str = os.path.realpath(dirent.path)
-    if not is_within_root(root_real_str, resolved_str):
+    if not is_within_root(root_real_str, resolved_str) or contains_vcs_segment(root_real_str, resolved_str):
         return None
     try:
         st = os.stat(resolved_str)

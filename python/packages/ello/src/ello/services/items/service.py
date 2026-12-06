@@ -8,7 +8,7 @@ from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import WorkItemRow
 from ello.models.enums import WorkItemStatus
-from ello.services.sessions.idempotency import IdempotencyGuard, IdempotencyKeyRepository
+from ello.services.sessions.idempotency import IdempotencyGuard
 from ello.services.swarm.guard import resolve_caller_swarm_id
 from ello.services.swarm.task_repository import SwarmTaskRepository
 
@@ -38,10 +38,8 @@ class WorkItemService:
         self,
         db: Database,
         *,
-        idempotency_repo: IdempotencyKeyRepository | None = None,
         swarm_task_repo: SwarmTaskRepository | None = None,
     ) -> None:
-        del idempotency_repo
         self._repo = WorkItemRepository(db)
         self._idempotency = IdempotencyGuard(db)
         self._swarm_task_repo = swarm_task_repo or SwarmTaskRepository(db)
@@ -248,6 +246,43 @@ class WorkItemService:
         )
         return await self._repo.get_detail(item_id)
 
+    async def _assert_swarm_task_in_scope(
+        self,
+        swarm_task_id: str,
+        *,
+        caller_bot_id: str,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+    ) -> None:
+        caller_swarm_id = await self._resolve_caller_swarm(
+            caller_session_id=caller_session_id,
+            token_swarm_id=token_swarm_id,
+        )
+        task = await self._swarm_task_repo.get(swarm_task_id)
+        if caller_swarm_id is None or task is None or task.swarm_id != caller_swarm_id:
+            raise WorkItemScopeForbiddenError(
+                f"Swarm task '{swarm_task_id}' is outside caller swarm scope.",
+                caller_bot_id=caller_bot_id,
+            )
+
+    async def _assert_item_ref_in_scope(
+        self,
+        target_item_id: str,
+        *,
+        caller_bot_id: str,
+        caller_session_id: str,
+        token_swarm_id: str | None,
+    ) -> None:
+        target_row = await self._repo.get_row(target_item_id)
+        if target_row is None:
+            raise ResourceNotFoundError(entity="work_item", entity_id=target_item_id)
+        await self._assert_internal_scope(
+            target_row,
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            token_swarm_id=token_swarm_id,
+        )
+
     async def internal_create_item(
         self,
         payload: CreateWorkItemInput,
@@ -257,33 +292,32 @@ class WorkItemService:
         token_swarm_id: str | None,
         idempotency_key: str | None = None,
     ) -> WorkItemView:
-        """内部 Bot 创建工作项；跨 Bot 指派须同 Swarm 作用域或 `origin_bot_id == caller_bot_id`。"""
-        if payload.owner_bot_id != caller_bot_id:
-            caller_swarm_id = await self._resolve_caller_swarm(
+        """内部 Bot 创建工作项；严格校验 `swarm_task_id`、跨 Bot 指派、`parent_item_id` 与依赖边作用域。"""
+        if payload.swarm_task_id is not None:
+            await self._assert_swarm_task_in_scope(
+                payload.swarm_task_id,
+                caller_bot_id=caller_bot_id,
                 caller_session_id=caller_session_id,
                 token_swarm_id=token_swarm_id,
             )
-            if payload.swarm_task_id is None or caller_swarm_id is None:
-                raise WorkItemScopeForbiddenError(
-                    (
-                        f"Bot '{caller_bot_id}' cannot create a work item owned by "
-                        f"'{payload.owner_bot_id}' outside a shared swarm."
-                    ),
-                    caller_bot_id=caller_bot_id,
-                )
-            task = await self._swarm_task_repo.get(payload.swarm_task_id)
-            if task is None or task.swarm_id != caller_swarm_id:
-                raise WorkItemScopeForbiddenError(
-                    f"Swarm task '{payload.swarm_task_id}' is outside caller swarm scope.",
-                    caller_bot_id=caller_bot_id,
-                )
-
+        if payload.owner_bot_id != caller_bot_id and payload.swarm_task_id is None:
+            raise WorkItemScopeForbiddenError(
+                (
+                    f"Bot '{caller_bot_id}' cannot create a work item owned by "
+                    f"'{payload.owner_bot_id}' outside a shared swarm."
+                ),
+                caller_bot_id=caller_bot_id,
+            )
         if payload.parent_item_id is not None:
-            parent_row = await self._repo.get_row(payload.parent_item_id)
-            if parent_row is None:
-                raise ResourceNotFoundError(entity="work_item", entity_id=payload.parent_item_id)
-            await self._assert_internal_scope(
-                parent_row,
+            await self._assert_item_ref_in_scope(
+                payload.parent_item_id,
+                caller_bot_id=caller_bot_id,
+                caller_session_id=caller_session_id,
+                token_swarm_id=token_swarm_id,
+            )
+        for dep_id in dict.fromkeys(payload.depends_on_item_ids):
+            await self._assert_item_ref_in_scope(
+                dep_id,
                 caller_bot_id=caller_bot_id,
                 caller_session_id=caller_session_id,
                 token_swarm_id=token_swarm_id,
@@ -300,7 +334,7 @@ class WorkItemService:
         caller_session_id: str,
         token_swarm_id: str | None,
     ) -> WorkItemView:
-        """内部 Bot 更新自身或同 Swarm 工作项。"""
+        """内部 Bot 更新自身或同 Swarm 工作项，严防越权改绑 `parent_item_id`/`owner_bot_id`/`swarm_task_id`。"""
         row = await self._repo.get_row(item_id)
         if row is None:
             raise ResourceNotFoundError(entity="work_item", entity_id=item_id)
@@ -310,6 +344,45 @@ class WorkItemService:
             caller_session_id=caller_session_id,
             token_swarm_id=token_swarm_id,
         )
+
+        fields = payload.model_fields_set
+        if "swarm_task_id" in fields and payload.swarm_task_id is not None:
+            await self._assert_swarm_task_in_scope(
+                payload.swarm_task_id,
+                caller_bot_id=caller_bot_id,
+                caller_session_id=caller_session_id,
+                token_swarm_id=token_swarm_id,
+            )
+        effective_swarm_task_id = payload.swarm_task_id if "swarm_task_id" in fields else row.swarm_task_id
+        if (
+            "owner_bot_id" in fields
+            and payload.owner_bot_id is not None
+            and payload.owner_bot_id != caller_bot_id
+            and payload.owner_bot_id != row.owner_bot_id
+        ):
+            if effective_swarm_task_id is None:
+                raise WorkItemScopeForbiddenError(
+                    (
+                        f"Bot '{caller_bot_id}' cannot reassign work item '{item_id}' "
+                        f"to '{payload.owner_bot_id}' outside a shared swarm."
+                    ),
+                    item_id=item_id,
+                    caller_bot_id=caller_bot_id,
+                )
+            await self._assert_swarm_task_in_scope(
+                effective_swarm_task_id,
+                caller_bot_id=caller_bot_id,
+                caller_session_id=caller_session_id,
+                token_swarm_id=token_swarm_id,
+            )
+        if "parent_item_id" in fields and payload.parent_item_id is not None:
+            await self._assert_item_ref_in_scope(
+                payload.parent_item_id,
+                caller_bot_id=caller_bot_id,
+                caller_session_id=caller_session_id,
+                token_swarm_id=token_swarm_id,
+            )
+
         return await self._repo.update_item(item_id, payload)
 
     async def internal_add_comment(
