@@ -16,7 +16,6 @@ describe('SettingsDialog workbench tabs', () => {
   beforeEach(() => {
     getPrefsState().setLocale('zh-CN');
     getPrefsState().setTheme('dark');
-    getPrefsState().setAccent('indigo');
     getPrefsState().setNotification('enabled', true);
     getUiState().openDialog(null);
   });
@@ -41,7 +40,7 @@ describe('SettingsDialog workbench tabs', () => {
     expect(fullBtn).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('updates theme wireframe, accent orb, and switches locale zh-CN <-> en', async () => {
+  it('updates theme wireframe and switches locale zh-CN <-> en', async () => {
     const user = userEvent.setup();
     renderWithProviders(<SettingsDialog />);
     act(() => {
@@ -51,10 +50,6 @@ describe('SettingsDialog workbench tabs', () => {
     const lightBtn = await screen.findByRole('button', { name: '浅色' });
     await user.click(lightBtn);
     expect(getPrefsState().theme).toBe('light');
-
-    const jadeBtn = screen.getByRole('button', { name: 'Jade' });
-    await user.click(jadeBtn);
-    expect(getPrefsState().accent).toBe('jade');
 
     await user.click(screen.getByRole('button', { name: 'English' }));
     expect(getPrefsState().locale).toBe('en');

@@ -1,3 +1,13 @@
-export { BOT_AVATAR_PRESETS, resolveBotAvatarSrc } from './avatar-presets';
-export { BotAvatar, BotIconGlyph, HarnessIcon } from './BotAvatar';
-export { BotAvatarPicker } from './BotAvatarPicker';
+export {
+  BOT_AVATAR_PRESETS,
+  normalizeBotAvatarPresetKey,
+  resolveBotAvatarSrc,
+  type BotAvatarPreset,
+} from './avatar-presets';
+export {
+  BotAvatar,
+  BotIconGlyph,
+  HarnessIcon,
+  type BotAvatarSize,
+} from './BotAvatar';
+export { BotAvatarPicker, type BotAvatarPickerProps } from './BotAvatarPicker';
