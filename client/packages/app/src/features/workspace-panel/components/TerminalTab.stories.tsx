@@ -23,6 +23,11 @@ const SAMPLE_LOGS: PtyLogEntry[] = [
     kind: 'ok',
     text: 'Docs: https://docs.ello.dev/workbench/terminal · 42 passed in 2.74s',
   },
+  {
+    id: 'log-5',
+    kind: 'out',
+    text: '\x1b[7m INVERTED \x1b[0m \x1b[30;47m black-on-white \x1b[0m \x1b[37;40m white-on-black \x1b[0m',
+  },
 ];
 
 const WORST_CASE_LOGS: PtyLogEntry[] = [
