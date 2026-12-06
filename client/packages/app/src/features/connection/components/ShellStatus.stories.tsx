@@ -35,10 +35,12 @@ function baseHealth(overrides: Partial<Health> = {}): Health {
 function StatusSeed({
   connection,
   dndEnabled = false,
+  widthClass = 'w-full max-w-[760px]',
   children,
 }: {
   connection: ConnectionView;
   dndEnabled?: boolean;
+  widthClass?: string;
   children: ReactNode;
 }) {
   useEffect(() => {
@@ -49,19 +51,16 @@ function StatusSeed({
     };
   }, [connection, dndEnabled]);
 
-  return children;
+  return (
+    <div className={`${widthClass} border border-border bg-background pt-8`}>
+      {children}
+    </div>
+  );
 }
 
 const meta = {
   title: 'Connection/ShellStatus',
   component: ShellStatus,
-  decorators: [
-    (Story) => (
-      <div className="w-full max-w-[760px] border border-border bg-background pt-8">
-        <Story />
-      </div>
-    ),
-  ],
 } satisfies Meta<typeof ShellStatus>;
 
 export default meta;
@@ -82,7 +81,7 @@ export const Default: Story = {
         health: baseHealth(),
       }}
     >
-      <ShellStatus quotaPercentOverride={4} />
+      <ShellStatus quotaPercentOverride={4} connectionPhaseOverride="live" />
     </StatusSeed>
   ),
 };
@@ -102,7 +101,10 @@ export const Empty: Story = {
         health: null,
       }}
     >
-      <ShellStatus quotaPercentOverride={null} />
+      <ShellStatus
+        quotaPercentOverride={null}
+        connectionPhaseOverride="disconnected"
+      />
     </StatusSeed>
   ),
 };
@@ -122,7 +124,11 @@ export const Loading: Story = {
         health: baseHealth({ active_runs: 3 }),
       }}
     >
-      <ShellStatus quotaPercentOverride={92} runningCountOverride={3} />
+      <ShellStatus
+        quotaPercentOverride={92}
+        connectionPhaseOverride="live"
+        runningCountOverride={3}
+      />
     </StatusSeed>
   ),
 };
@@ -147,23 +153,21 @@ export const Error: Story = {
         }),
       }}
     >
-      <ShellStatus quotaPercentOverride={100} />
+      <ShellStatus
+        quotaPercentOverride={100}
+        connectionPhaseOverride="degraded"
+        degradedReasonOverride="控制面数据库异常"
+      />
     </StatusSeed>
   ),
 };
 
-/** 最坏窄屏溢出边界：320px 下横向不换行不裁切。 */
+/** 最坏窄屏溢出边界：320px 单层容器下横向不换行不裁切。 */
 export const Overflow: Story = {
-  decorators: [
-    (Story) => (
-      <div className="w-[320px] border border-border bg-background pt-8">
-        <Story />
-      </div>
-    ),
-  ],
   render: () => (
     <StatusSeed
       dndEnabled
+      widthClass="w-[320px]"
       connection={{
         phase: 'live',
         reason: null,
@@ -180,7 +184,11 @@ export const Overflow: Story = {
         }),
       }}
     >
-      <ShellStatus quotaPercentOverride={100} runningCountOverride={12} />
+      <ShellStatus
+        quotaPercentOverride={100}
+        connectionPhaseOverride="degraded"
+        degradedReasonOverride="服务排空中"
+      />
     </StatusSeed>
   ),
 };
