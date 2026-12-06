@@ -78,8 +78,14 @@ export function StatusSection() {
           <SettingsRow
             title={
               phase === 'live'
-                ? '正在读取服务状态…'
-                : '现在没有连上服务，读不到它的状态。'
+                ? pick({
+                    zh: '正在读取服务状态…',
+                    en: 'Loading service status…',
+                  })
+                : pick({
+                    zh: '现在没有连上服务，读不到它的状态。',
+                    en: 'Not connected to the service; status is unavailable.',
+                  })
             }
             control={
               <SettingsStatusBadge tone={verdictTone}>
@@ -125,7 +131,7 @@ export function StatusSection() {
             <SettingsRow
               title={pick({ zh: '版本', en: 'Version' })}
               control={
-                <span className="font-mono text-[12px] text-foreground">
+                <span className="max-w-full min-w-0 font-mono text-[12px] [overflow-wrap:anywhere] break-all text-foreground sm:max-w-[360px] sm:text-right">
                   {health.version}
                 </span>
               }
@@ -142,7 +148,9 @@ export function StatusSection() {
               title={pick({ zh: '数据库', en: 'Database' })}
               control={
                 <SettingsStatusBadge tone={health.db_ok ? 'ready' : 'error'}>
-                  {health.db_ok ? '正常 (WAL)' : '异常'}
+                  {health.db_ok
+                    ? pick({ zh: '正常 (WAL)', en: 'Healthy (WAL)' })
+                    : pick({ zh: '异常', en: 'Error' })}
                 </SettingsStatusBadge>
               }
             />
@@ -177,7 +185,7 @@ export function StatusSection() {
             <SettingsRow
               title={pick({ zh: '可观测性导出', en: 'Observability export' })}
               control={
-                <span className="font-mono text-[12px] text-foreground tabular-nums">
+                <span className="max-w-full min-w-0 font-mono text-[12px] [overflow-wrap:anywhere] text-foreground tabular-nums sm:max-w-[360px] sm:text-right">
                   {obs
                     ? `${obs.exporter} (${obs.export_health.exported_spans} spans / ${obs.export_health.failed_exports} failed)`
                     : `${health.observability.exporter} (${health.observability.exported_spans} spans)`}
@@ -188,7 +196,7 @@ export function StatusSection() {
               <SettingsRow
                 title={pick({ zh: 'Langfuse 端点', en: 'Langfuse endpoint' })}
                 control={
-                  <span className="max-w-[360px] text-right font-mono text-[12px] break-all text-foreground">
+                  <span className="max-w-full min-w-0 font-mono text-[12px] [overflow-wrap:anywhere] break-all text-foreground sm:max-w-[360px] sm:text-right">
                     {langfuseUrl}
                   </span>
                 }

@@ -68,19 +68,19 @@ function nextMorningIso(): string {
   return target.toISOString();
 }
 
-function patchBotMutedInCache(
+function patchBotsMutedByMap(
   data: InfiniteData<BotPage> | undefined,
-  botIds: ReadonlySet<string>,
-  muted: boolean,
+  mutedById: ReadonlyMap<string, boolean>,
 ): InfiniteData<BotPage> | undefined {
-  if (!data) return data;
+  if (!data || mutedById.size === 0) return data;
   return {
     ...data,
     pages: data.pages.map((page) => ({
       ...page,
-      items: page.items.map((item) =>
-        botIds.has(item.id) ? { ...item, muted } : item,
-      ),
+      items: page.items.map((item) => {
+        const nextMuted = mutedById.get(item.id);
+        return nextMuted === undefined ? item : { ...item, muted: nextMuted };
+      }),
     })),
   };
 }
@@ -204,24 +204,36 @@ export function NotificationsSection() {
     muted: boolean,
   ) => {
     if (!shell || targetBots.length === 0) return null;
-    const ids = new Set(targetBots.map((b) => b.id));
+    const prevMutedById = new Map<string, boolean>(
+      targetBots.map((b) => [b.id, b.muted]),
+    );
+    const nextMutedById = new Map<string, boolean>(
+      targetBots.map((b) => [b.id, muted]),
+    );
     const keyPaused = queryKeys.bots({ include_paused: true });
     const keyDefault = queryKeys.bots({});
-    const prevPaused =
-      shell.queryClient.getQueryData<InfiniteData<BotPage>>(keyPaused);
-    const prevDefault =
-      shell.queryClient.getQueryData<InfiniteData<BotPage>>(keyDefault);
 
     shell.queryClient.setQueryData<InfiniteData<BotPage>>(keyPaused, (old) =>
-      patchBotMutedInCache(old, ids, muted),
+      patchBotsMutedByMap(old, nextMutedById),
     );
     shell.queryClient.setQueryData<InfiniteData<BotPage>>(keyDefault, (old) =>
-      patchBotMutedInCache(old, ids, muted),
+      patchBotsMutedByMap(old, nextMutedById),
     );
 
-    return () => {
-      shell.queryClient.setQueryData(keyPaused, prevPaused);
-      shell.queryClient.setQueryData(keyDefault, prevDefault);
+    return (onlyIds?: ReadonlySet<string>) => {
+      const rollbackMap = onlyIds
+        ? new Map<string, boolean>(
+            Array.from(prevMutedById.entries()).filter(([id]) =>
+              onlyIds.has(id),
+            ),
+          )
+        : prevMutedById;
+      shell.queryClient.setQueryData<InfiniteData<BotPage>>(keyPaused, (old) =>
+        patchBotsMutedByMap(old, rollbackMap),
+      );
+      shell.queryClient.setQueryData<InfiniteData<BotPage>>(keyDefault, (old) =>
+        patchBotsMutedByMap(old, rollbackMap),
+      );
     };
   };
 
@@ -268,42 +280,74 @@ export function NotificationsSection() {
     nextMuted: boolean,
   ) => {
     if (pendingFolderIds.has(folder.id)) return;
-    setMuteError(null);
-
-    const prevMutedFolderIds = prefs.mutedFolderIds;
-    const nextMutedFolderIds = nextMuted
-      ? Array.from(new Set([...prevMutedFolderIds, folder.id]))
-      : prevMutedFolderIds.filter((id) => id !== folder.id);
-    setMutedFolderIds(nextMutedFolderIds);
 
     const folderBots = folder.botIds
       .map((id) => botById.get(id))
       .filter((bot): bot is Bot => bot !== undefined);
 
+    if (folderBots.some((bot) => pendingBotIds.has(bot.id))) return;
+    setMuteError(null);
+
+    const latestBefore = usePrefsStore.getState().notifications.mutedFolderIds;
+    const wasMuted = latestBefore.includes(folder.id);
+    const nextMutedFolderIds = nextMuted
+      ? Array.from(new Set([...latestBefore, folder.id]))
+      : latestBefore.filter((id) => id !== folder.id);
+    setMutedFolderIds(nextMutedFolderIds);
+
     if (!shell || folderBots.length === 0) return;
 
+    const affectedIds = folderBots.map((bot) => bot.id);
     setPendingFolderIds((prev) => new Set(prev).add(folder.id));
+    setPendingBotIds((prev) => {
+      const next = new Set(prev);
+      for (const id of affectedIds) next.add(id);
+      return next;
+    });
     const rollback = applyBotsMuteOptimistic(folderBots, nextMuted);
 
     try {
-      await Promise.all(
+      const results = await Promise.allSettled(
         folderBots.map((bot) =>
           nextMuted
             ? shell.api.muteBot(bot.id, bot.revision)
             : shell.api.unmuteBot(bot.id, bot.revision),
         ),
       );
+
+      const failedIds = new Set<string>();
+      let firstError: unknown = null;
+      results.forEach((result, index) => {
+        if (result.status === 'rejected') {
+          if (firstError === null) firstError = result.reason;
+          const failedBot = folderBots[index];
+          if (failedBot) failedIds.add(failedBot.id);
+        }
+      });
+
+      if (failedIds.size > 0) {
+        const currentIds =
+          usePrefsStore.getState().notifications.mutedFolderIds;
+        const revertedIds = wasMuted
+          ? Array.from(new Set([...currentIds, folder.id]))
+          : currentIds.filter((id) => id !== folder.id);
+        setMutedFolderIds(revertedIds);
+        rollback?.(failedIds);
+        const message = describeError(firstError).text;
+        setMuteError(message);
+        toast.error(message);
+      }
+
       await refetchBots();
-    } catch (error) {
-      setMutedFolderIds(prevMutedFolderIds);
-      rollback?.();
-      const message = describeError(error).text;
-      setMuteError(message);
-      toast.error(message);
     } finally {
       setPendingFolderIds((prev) => {
         const next = new Set(prev);
         next.delete(folder.id);
+        return next;
+      });
+      setPendingBotIds((prev) => {
+        const next = new Set(prev);
+        for (const id of affectedIds) next.delete(id);
         return next;
       });
     }
@@ -313,13 +357,13 @@ export function NotificationsSection() {
     id: NotificationPreset;
     label: string;
   }[] = [
-    { id: 'all', label: pick({ zh: '全部 (All)', en: 'All' }) },
+    { id: 'all', label: pick({ zh: '全部', en: 'All' }) },
     {
       id: 'mentions',
-      label: pick({ zh: '提及与待办 (Mentions)', en: 'Mentions' }),
+      label: pick({ zh: '提及与待办', en: 'Mentions' }),
     },
-    { id: 'p0-only', label: pick({ zh: '仅紧急 (P0 Only)', en: 'P0 Only' }) },
-    { id: 'custom', label: pick({ zh: '自定义 (Custom)', en: 'Custom' }) },
+    { id: 'p0-only', label: pick({ zh: '仅紧急', en: 'P0 Only' }) },
+    { id: 'custom', label: pick({ zh: '自定义', en: 'Custom' }) },
   ];
 
   const overnight = isOvernightSchedule(scheduleDraft.start, scheduleDraft.end);
@@ -520,10 +564,10 @@ export function NotificationsSection() {
         <SettingsRow
           data-testid="dnd-immediate-row"
           title={
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
               <Moon
                 aria-hidden="true"
-                className="size-3.5 text-muted-foreground"
+                className="size-3.5 shrink-0 text-muted-foreground"
               />
               <span>
                 {pick({ zh: '立即开启免打扰', en: 'Turn on Do Not Disturb' })}
@@ -624,15 +668,20 @@ export function NotificationsSection() {
                 {pick({ zh: '定时免打扰', en: 'Scheduled DND' })}
               </div>
               <div className="mt-0.5 text-[12px] text-muted-foreground">
-                {overnight
+                {scheduleError
                   ? pick({
-                      zh: `每天 ${scheduleDraft.start} 至 次日 ${scheduleDraft.end} 自动进入免打扰`,
-                      en: `Daily from ${scheduleDraft.start} to Next day ${scheduleDraft.end}`,
+                      zh: '请选择不同的起止时间以启用定时免打扰',
+                      en: 'Choose different start and end times for scheduled DND',
                     })
-                  : pick({
-                      zh: `每天 ${scheduleDraft.start} 至 ${scheduleDraft.end} 自动进入免打扰`,
-                      en: `Daily from ${scheduleDraft.start} to ${scheduleDraft.end}`,
-                    })}
+                  : overnight
+                    ? pick({
+                        zh: `每天 ${scheduleDraft.start} 至 次日 ${scheduleDraft.end} 自动进入免打扰`,
+                        en: `Daily from ${scheduleDraft.start} to Next day ${scheduleDraft.end}`,
+                      })
+                    : pick({
+                        zh: `每天 ${scheduleDraft.start} 至 ${scheduleDraft.end} 自动进入免打扰`,
+                        en: `Daily from ${scheduleDraft.start} to ${scheduleDraft.end}`,
+                      })}
               </div>
             </div>
             <Switch
@@ -945,7 +994,14 @@ function PermissionRow({
     return (
       <SettingsRow
         title={pick({ zh: '系统通知权限', en: 'System permission' })}
-        description={<span role="status">系统允许通知。</span>}
+        description={
+          <span role="status">
+            {pick({
+              zh: '系统允许通知。',
+              en: 'System notifications are allowed.',
+            })}
+          </span>
+        }
         control={
           <SettingsStatusBadge tone="ready">
             {pick({ zh: '已授权', en: 'Granted' })}
@@ -961,7 +1017,10 @@ function PermissionRow({
         title={pick({ zh: '系统通知权限', en: 'System permission' })}
         description={
           <span role="status">
-            无法确认系统是否允许通知，请到系统设置里查看。{NOT_READABLE}
+            {pick({
+              zh: `无法确认系统是否允许通知，请到系统设置里查看。${NOT_READABLE}`,
+              en: 'Unable to verify system notification permission; check System Settings.',
+            })}
           </span>
         }
         control={
@@ -979,7 +1038,10 @@ function PermissionRow({
         title={pick({ zh: '系统通知权限', en: 'System permission' })}
         description={
           <span role="status" className="text-[var(--destructive)]">
-            这个浏览器不支持系统通知。
+            {pick({
+              zh: '这个浏览器不支持系统通知。',
+              en: 'This browser does not support system notifications.',
+            })}
           </span>
         }
         control={
@@ -997,7 +1059,10 @@ function PermissionRow({
         title={pick({ zh: '系统通知权限', en: 'System permission' })}
         description={
           <span role="status">
-            还没有向系统申请通知的权限。第一次要发通知时会申请，也可以现在申请。
+            {pick({
+              zh: '还没有向系统申请通知的权限。第一次要发通知时会申请，也可以现在申请。',
+              en: 'Notification permission has not been requested yet.',
+            })}
           </span>
         }
         control={
@@ -1006,7 +1071,7 @@ function PermissionRow({
               {pick({ zh: '未申请', en: 'Not requested' })}
             </SettingsStatusBadge>
             <Button variant="outline" size="sm" onClick={onAsk}>
-              申请通知权限
+              {pick({ zh: '申请通知权限', en: 'Request permission' })}
             </Button>
           </div>
         }
@@ -1022,10 +1087,21 @@ function PermissionRow({
     >
       <div className="min-w-0 flex-1">
         <p className="text-[13px] font-medium text-[var(--destructive)]">
-          系统没有允许通知
+          {pick({
+            zh: '系统没有允许通知',
+            en: 'System notifications are blocked',
+          })}
         </p>
         <p className="mt-0.5 text-[12px] text-muted-foreground">
-          {isDesktop() ? DENIED_HOW.desktop : DENIED_HOW.browser}
+          {isDesktop()
+            ? pick({
+                zh: DENIED_HOW.desktop,
+                en: 'Enable notifications for Ello in System Settings → Notifications.',
+              })
+            : pick({
+                zh: DENIED_HOW.browser,
+                en: 'Allow notifications for this site in your browser settings.',
+              })}
         </p>
       </div>
       <SettingsStatusBadge tone={tone}>

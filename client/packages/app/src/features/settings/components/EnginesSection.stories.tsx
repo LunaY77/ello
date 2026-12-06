@@ -55,7 +55,7 @@ export const Error: Story = {
   decorators: [
     (Story) => (
       <SettingsStoryBoundary
-        models={{ status: 'ready', source: BROKEN_MODEL_SOURCE }}
+        models={{ status: 'error', source: BROKEN_MODEL_SOURCE }}
         theme="light"
       >
         <Story />

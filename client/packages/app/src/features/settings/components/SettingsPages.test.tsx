@@ -54,7 +54,7 @@ describe('Bots overview page (AgentsSection)', () => {
     }
     render(<AgentsSection />, failing);
     await waitFor(() => {
-      expect(screen.getByText('读取Bot 列表失败。')).toBeInTheDocument();
+      expect(screen.getByText('读取 Bot 列表失败。')).toBeInTheDocument();
       expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
     });
   });
