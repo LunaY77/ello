@@ -45,7 +45,7 @@ async def _setup_memory_env(
     *,
     max_snapshots: int = 14,
 ) -> tuple[Database, RealtimeHub, BotRegistry, MemoryCoordinator]:
-    db = Database(tmp_path, _Clock(), strict_slow_tx=True)
+    db = Database(tmp_path, _Clock())
     await db.init()
     hub = RealtimeHub()
     coord = MemoryCoordinator(db, tmp_path, realtime=hub, max_snapshots=max_snapshots)

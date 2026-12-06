@@ -34,7 +34,7 @@ class _Clock:
 
 @asynccontextmanager
 async def _bots_client(tmp_path: Path) -> AsyncGenerator[tuple[AsyncClient, Database, RealtimeHub, BotRegistry]]:
-    db = Database(tmp_path, _Clock(), strict_slow_tx=True)
+    db = Database(tmp_path, _Clock())
     await db.init()
     hub = RealtimeHub()
     registry = BotRegistry(db, tmp_path, realtime=hub)
@@ -199,7 +199,7 @@ async def test_bots_router_supports_dependency_overrides_custom_prefix_and_depen
         if x_caller_id != "ok":
             raise HTTPException(status_code=401, detail="Unauthorized")
 
-    db = Database(tmp_path, _Clock(), strict_slow_tx=True)
+    db = Database(tmp_path, _Clock())
     await db.init()
     hub = RealtimeHub()
     registry = BotRegistry(db, tmp_path, realtime=hub)

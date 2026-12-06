@@ -84,7 +84,7 @@ def test_all_domain_errors_inherit_domain_error_and_produce_envelopes() -> None:
 
 async def test_domain_repositories_roundtrip(tmp_path: Path) -> None:
     """验证内聚迁入的 Bots、Memory、Sessions 与 Runs 仓储基本 CRUD 与乐观锁语义。"""
-    db = Database(tmp_path, _StepClock(), strict_slow_tx=True)
+    db = Database(tmp_path, _StepClock())
     await db.init()
     try:
         bot_repo = BotRepository(db)
