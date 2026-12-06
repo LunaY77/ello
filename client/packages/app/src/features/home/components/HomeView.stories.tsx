@@ -35,10 +35,16 @@ function HomeHarness({
   clearInbox = false,
   dialog = null,
   locale = 'zh-CN',
+  loadingOverride = false,
+  emptyBotsOverride = false,
+  emptyProjectsOverride = false,
 }: {
   clearInbox?: boolean;
   dialog?: Dialog;
   locale?: 'zh-CN' | 'en';
+  loadingOverride?: boolean;
+  emptyBotsOverride?: boolean;
+  emptyProjectsOverride?: boolean;
 }) {
   const [shell] = useState(() => createHomeShell(clearInbox));
 
@@ -58,7 +64,12 @@ function HomeHarness({
     >
       <TooltipProvider>
         <div className="flex h-[760px] w-full flex-col bg-background">
-          <HomeView />
+          <HomeView
+            explicitNew
+            loadingOverride={loadingOverride}
+            emptyBotsOverride={emptyBotsOverride}
+            emptyProjectsOverride={emptyProjectsOverride}
+          />
           <CommandPaletteDialog />
           <NewBotDialog />
           <AddProjectDialog />
@@ -97,4 +108,12 @@ export const NewBotDialogOpen: Story = {
 
 export const AddProjectDialogOpen: Story = {
   args: { dialog: 'add-project' },
+};
+
+export const ColdStartZeroBotsAndProjects: Story = {
+  args: { emptyBotsOverride: true, emptyProjectsOverride: true },
+};
+
+export const Hydrating: Story = {
+  args: { loadingOverride: true },
 };

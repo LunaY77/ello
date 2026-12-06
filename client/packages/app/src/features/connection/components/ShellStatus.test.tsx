@@ -1,9 +1,10 @@
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 
 import { ShellStatus } from './ShellStatus';
 
+import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
@@ -11,11 +12,29 @@ import {
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('ShellStatus', () => {
-  it('shows the shell online and connected connectors count', async () => {
+describe('ShellStatus (C07 24px StatusBar)', () => {
+  beforeEach(() => {
+    getPrefsState().setLocale('zh-CN');
+    getPrefsState().setDnd({
+      enabled: false,
+      untilIso: null,
+      allowP0Bypass: true,
+    });
+    getUiState().openDialog(null);
+  });
+
+  it('shows the shell online and opens Usage dialog on quota chip click', async () => {
+    const user = userEvent.setup();
     const backend = new FakeBackend();
-    renderWithProviders(<ShellStatus />, { shell: createTestShell(backend) });
-    expect(await screen.findByText(/服务在线/)).toBeInTheDocument();
+    renderWithProviders(<ShellStatus quotaPercentOverride={4} />, {
+      shell: createTestShell(backend),
+    });
+    expect(await screen.findByText(/在线/)).toBeInTheDocument();
+    expect(screen.getByTestId('status-quota-chip')).toHaveTextContent(
+      '已用 4%',
+    );
+    await user.click(screen.getByTestId('status-quota-chip'));
+    expect(getUiState().dialog).toBe('usage');
   });
 
   it('shows active running count when a run is executing', async () => {
@@ -23,7 +42,7 @@ describe('ShellStatus', () => {
     const s = backend.addSession({ title: 'Run test' });
     backend.startRun(s.id, 'run-1');
     renderWithProviders(<ShellStatus />, { shell: createTestShell(backend) });
-    expect(await screen.findByText(/1 个任务运行中/)).toBeInTheDocument();
+    expect(await screen.findByText(/1 运行中/)).toBeInTheDocument();
   });
 
   it('shows health degradation reason and opens the status page on click', async () => {
@@ -31,14 +50,23 @@ describe('ShellStatus', () => {
     backend.degradedHealth = true;
     const user = userEvent.setup();
     renderWithProviders(<ShellStatus />, { shell: createTestShell(backend) });
-    const reason = await screen.findByRole('button', {
+    const connBtn = await screen.findByRole('button', {
       name: '控制面数据库异常',
     });
-    await user.click(reason);
+    await user.click(connBtn);
     expect(getUiState().dialog).toBe('settings');
     expect(getUiState().settingsTab).toBe('status');
+  });
 
-    await user.click(screen.getByTitle('服务状态'));
-    expect(getUiState().settingsTab).toBe('status');
+  it('toggles neutral DND from the Q8 popover without colorful pills', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(<ShellStatus />, { shell: createTestShell(backend) });
+    const trigger = screen.getByTestId('status-dnd-trigger');
+    expect(trigger).toHaveAttribute('aria-pressed', 'false');
+    await user.click(trigger);
+    await user.click(await screen.findByRole('button', { name: '30m' }));
+    expect(getPrefsState().notifications.dnd.enabled).toBe(true);
+    expect(screen.getByTestId('status-dnd-trigger')).toHaveTextContent('DND');
   });
 });

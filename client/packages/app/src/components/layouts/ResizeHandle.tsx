@@ -1,32 +1,72 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 
 import { RIGHT_PANEL_WIDTH, SIDEBAR_WIDTH, usePrefsStore } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 const STEP = 16;
+const SHIFT_STEP = 48;
 
-interface Props {
+export interface ResizeHandleProps {
   /** 默认控制左侧栏；`right` 控制右侧辅助栏。 */
   side?: 'left' | 'right';
+  /** 实时钳制后的当前列宽（用于 aria-valuenow 与拖拽起点）。 */
+  effectiveWidth?: number;
+  /** 实时最小宽度上限。 */
+  minWidth?: number;
+  /** 实时最大宽度上限。 */
+  maxWidth?: number;
+  /** 双击或按 Enter 恢复缺省宽度（左栏 252px，右栏 50/50）。 */
+  onResetDefault?: () => void;
   onDraggingChange?: (dragging: boolean) => void;
 }
 
-/** 分隔线：拖动调整左右侧栏宽度；←/→ 每次 16px，Home/End 到最小/最大，双击恢复缺省。 */
-export function ResizeHandle({ side = 'left', onDraggingChange }: Props) {
+/**
+ * C06 无级 SplitPane 拖拽分隔线：
+ * - 流内 `w-px bg-border` 独占列间 1px 竖线（防 2px 双边框）
+ * - 左右各 7px 隐形热区（总 15px）
+ * - Hover 200ms 延迟展开 3px 柔带，拖拽中/focus-visible 零延迟切至 bg-foreground/35
+ * - 支持 ←/→（16px，Shift 48px）、Home/End、Enter 与双击复位
+ */
+export function ResizeHandle({
+  side = 'left',
+  effectiveWidth,
+  minWidth,
+  maxWidth,
+  onResetDefault,
+  onDraggingChange,
+}: ResizeHandleProps) {
   const isRight = side === 'right';
-  const width = usePrefsStore((state) =>
+  const storedWidth = usePrefsStore((state) =>
     isRight ? state.rightPanel.width : state.sidebar.width,
   );
   const setWidth = usePrefsStore((state) =>
     isRight ? state.setRightPanelWidth : state.setSidebarWidth,
   );
   const bounds = isRight ? RIGHT_PANEL_WIDTH : SIDEBAR_WIDTH;
+  const min = minWidth ?? bounds.min;
+  const max = Math.max(min, maxWidth ?? bounds.max);
+  const width = effectiveWidth ?? storedWidth;
+
+  const [dragging, setDragging] = useState(false);
   const drag = useRef<{ x: number; width: number; scale: number } | null>(null);
 
   const stopDrag = () => {
     if (!drag.current) return;
     drag.current = null;
+    setDragging(false);
     onDraggingChange?.(false);
+  };
+
+  const applyWidth = (next: number) => {
+    setWidth(Math.min(max, Math.max(min, Math.round(next))));
+  };
+
+  const resetDefault = () => {
+    if (onResetDefault) {
+      onResetDefault();
+    } else {
+      setWidth(bounds.default);
+    }
   };
 
   return (
@@ -34,23 +74,24 @@ export function ResizeHandle({ side = 'left', onDraggingChange }: Props) {
       role="separator"
       aria-orientation="vertical"
       aria-label={isRight ? '调整右侧栏宽度' : '调整侧栏宽度'}
-      aria-valuemin={bounds.min}
-      aria-valuemax={bounds.max}
-      aria-valuenow={width}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      aria-valuenow={Math.round(width)}
       tabIndex={0}
+      data-testid={isRight ? 'resize-handle-right' : 'resize-handle-left'}
       onKeyDown={(event) => {
+        const delta = event.shiftKey ? SHIFT_STEP : STEP;
         if (event.key === 'ArrowLeft')
-          setWidth(isRight ? width + STEP : width - STEP);
+          applyWidth(isRight ? width + delta : width - delta);
         else if (event.key === 'ArrowRight')
-          setWidth(isRight ? width - STEP : width + STEP);
-        else if (event.key === 'Home') setWidth(bounds.min);
-        else if (event.key === 'End') setWidth(bounds.max);
+          applyWidth(isRight ? width - delta : width + delta);
+        else if (event.key === 'Home') applyWidth(min);
+        else if (event.key === 'End') applyWidth(max);
+        else if (event.key === 'Enter') resetDefault();
         else return;
         event.preventDefault();
       }}
-      onDoubleClick={() => {
-        setWidth(bounds.default);
-      }}
+      onDoubleClick={resetDefault}
       onPointerDown={(event) => {
         const scale =
           14 /
@@ -58,6 +99,7 @@ export function ResizeHandle({ side = 'left', onDraggingChange }: Props) {
             getComputedStyle(document.documentElement).fontSize || '14',
           );
         drag.current = { x: event.clientX, width, scale };
+        setDragging(true);
         onDraggingChange?.(true);
         event.currentTarget.setPointerCapture(event.pointerId);
       }}
@@ -65,17 +107,28 @@ export function ResizeHandle({ side = 'left', onDraggingChange }: Props) {
         const start = drag.current;
         if (!start) return;
         const delta = (event.clientX - start.x) * start.scale;
-        setWidth(isRight ? start.width - delta : start.width + delta);
+        applyWidth(isRight ? start.width - delta : start.width + delta);
       }}
       onPointerUp={stopDrag}
       onPointerCancel={stopDrag}
       onLostPointerCapture={stopDrag}
-      className={cn(
-        'absolute inset-y-0 z-20 w-1.5 cursor-col-resize transition-colors outline-none hover:bg-ring/30 focus-visible:bg-ring/50',
-        isRight
-          ? 'left-0 border-l border-sidebar-border'
-          : 'right-0 border-r border-sidebar-border',
-      )}
-    />
+      className="group relative w-px shrink-0 bg-border outline-none"
+    >
+      {/* 15px 隐形抓取热区 */}
+      <span
+        aria-hidden
+        className="absolute -inset-x-[7px] inset-y-0 z-20 cursor-col-resize"
+      />
+      {/* 居中 3px 引导带：hover 200ms 延迟，拖拽中或 focus-visible 零延迟 */}
+      <span
+        aria-hidden
+        className={cn(
+          'pointer-events-none absolute inset-y-0 left-1/2 z-20 w-[3px] -translate-x-1/2 transition-opacity duration-150',
+          dragging
+            ? 'bg-foreground/35 opacity-100 delay-0'
+            : 'bg-foreground/20 opacity-0 group-hover:opacity-100 group-hover:delay-200 group-focus-visible:bg-foreground/35 group-focus-visible:opacity-100 group-focus-visible:delay-0',
+        )}
+      />
+    </div>
   );
 }

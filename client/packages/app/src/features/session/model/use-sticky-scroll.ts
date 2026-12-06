@@ -34,7 +34,11 @@ export function observeVirtualRect(
   };
   measure();
   if (typeof ResizeObserver === 'undefined') return undefined;
-  const ro = new ResizeObserver(measure);
+  const ro = new ResizeObserver((entries) => {
+    const rect = entries[0]?.contentRect;
+    if (rect && (rect.width === 0 || rect.height === 0)) return;
+    measure();
+  });
   ro.observe(el);
   return () => {
     ro.disconnect();

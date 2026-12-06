@@ -22,6 +22,15 @@ const ALL_ON: NotificationPrefs = {
   answer: true,
   degraded: true,
   approval: true,
+  dnd: {
+    enabled: false,
+    untilIso: null,
+    allowP0Bypass: true,
+    schedule: { enabled: false, start: '22:00', end: '08:00' },
+  },
+  preset: 'all',
+  tiers: { p0: true, p1: true, p2: true },
+  mutedFolderIds: [],
 };
 
 function inboxDelta(

@@ -301,7 +301,9 @@ test('inline @bot, $skill (with floating description card), /cmd atomic chips an
 
   // 7. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切，Orca 英文权限项准确
   await clearComposer(page, composer);
-  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  await page.getByTestId('rail-account').click();
+  await page.getByRole('radio', { name: 'EN', exact: true }).click();
+  await page.keyboard.press('Escape');
   const enPlaceholder = page.getByTestId('composer-placeholder');
   await expect(enPlaceholder).toContainText(
     'Ask anything. @ bots/files, $ skills, / commands',

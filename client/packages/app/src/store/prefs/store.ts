@@ -8,6 +8,10 @@ import {
   type PrefsAppearanceAction,
 } from './slices/appearance/action';
 import {
+  createComposerSlice,
+  type PrefsComposerAction,
+} from './slices/composer/action';
+import {
   createConnectionSlice,
   type PrefsConnectionAction,
 } from './slices/connection/action';
@@ -21,6 +25,7 @@ import {
 } from './slices/notifications/action';
 
 type PrefsAction = PrefsAppearanceAction &
+  PrefsComposerAction &
   PrefsLayoutAction &
   PrefsConnectionAction &
   PrefsNotificationsAction;
@@ -30,24 +35,25 @@ export type PrefsStore = PrefsState & PrefsAction;
 
 export const PREFS_KEY = 'ello.prefs';
 /** 改动时同步 `public/theme-boot.js` 里的版本判断。 */
-const VERSION = 4;
+const VERSION = 5;
 
 const createStore: StateCreator<PrefsStore> = (...args) => ({
   ...initialState,
   ...createAppearanceSlice(...args),
+  ...createComposerSlice(...args),
   ...createLayoutSlice(...args),
   ...createConnectionSlice(...args),
   ...createNotificationsSlice(...args),
 });
 
-/** 持久化到 localStorage 的 `ello.prefs`（version 4）；token 不在这里；v3 迁移时静默丢弃旧 accent，更旧版本回缺省值。 */
+/** 持久化到 localStorage 的 `ello.prefs`（version 5）；token 不在这里；v3/v4 向后兼容迁移。 */
 export const usePrefsStore = create<PrefsStore>()(
   persist(createStore, {
     name: PREFS_KEY,
     version: VERSION,
     storage: createJSONStorage(() => localStorage),
     migrate: (persisted, version) =>
-      version === 3
+      version === 3 || version === 4
         ? { ...initialState, ...sanitize(persisted) }
         : initialState,
     merge: (persisted, current) => ({ ...current, ...sanitize(persisted) }),
@@ -55,16 +61,28 @@ export const usePrefsStore = create<PrefsStore>()(
       theme,
       locale,
       fontSize,
+      composer,
       sidebar,
       rightPanel,
+      lastActiveRoute,
+      sidebarSort,
+      pinnedBotIds,
+      manualBotOrder,
+      teamFolders,
       connection,
       notifications,
     }) => ({
       theme,
       locale,
       fontSize,
+      composer,
       sidebar,
       rightPanel,
+      lastActiveRoute,
+      sidebarSort,
+      pinnedBotIds,
+      manualBotOrder,
+      teamFolders,
       connection,
       notifications,
     }),

@@ -3,20 +3,36 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { NotificationsSection } from './NotificationsSection';
 import { SettingsStoryBoundary } from './SettingsStoryBoundary';
 
-const ALL_ON = {
+import type { NotificationPrefs } from '@/store/prefs';
+
+const BASE_EXTRAS = {
+  dnd: {
+    enabled: false,
+    untilIso: null,
+    allowP0Bypass: true,
+    schedule: { enabled: false, start: '22:00', end: '08:00' },
+  },
+  preset: 'all' as const,
+  tiers: { p0: true, p1: true, p2: true },
+  mutedFolderIds: [],
+};
+
+const ALL_ON: NotificationPrefs = {
   enabled: true,
   proactive: true,
   answer: true,
   degraded: true,
   approval: true,
+  ...BASE_EXTRAS,
 };
 
-const ALL_OFF = {
+const ALL_OFF: NotificationPrefs = {
   enabled: false,
   proactive: true,
   answer: false,
   degraded: true,
   approval: true,
+  ...BASE_EXTRAS,
 };
 
 const meta = {

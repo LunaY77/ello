@@ -5,7 +5,11 @@
   var size = 14;
   try {
     var raw = JSON.parse(localStorage.getItem('ello.prefs') || 'null');
-    if (raw && (raw.version === 4 || raw.version === 3) && raw.state) {
+    if (
+      raw &&
+      (raw.version === 5 || raw.version === 4 || raw.version === 3) &&
+      raw.state
+    ) {
       if (
         raw.state.theme === 'light' ||
         raw.state.theme === 'dark' ||

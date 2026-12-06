@@ -92,8 +92,9 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
   expect(hasOverflow).toBe(false);
 
   // Switch to English and verify full bilingual parity
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
-  await nav.getByRole('button', { name: 'EN', exact: true }).click();
+  await page.getByTestId('rail-account').click();
+  await page.getByRole('radio', { name: 'EN', exact: true }).click();
+  await page.keyboard.press('Escape');
   await expect(page.getByLabel('Page URL')).toBeVisible();
   await expect(
     page.getByRole('button', { name: 'Inspect element to comment' }),
@@ -457,7 +458,8 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
   await page.keyboard.press('Escape');
 
   // 3. Opening Settings modal dialog hides WebContentsView (visible: false), closing restores visible: true
-  await page.getByRole('button', { name: '设置' }).click();
+  await page.getByTestId('rail-account').click();
+  await page.getByRole('button', { name: /^设置…/ }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect
     .poll(async () =>

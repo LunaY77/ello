@@ -58,6 +58,8 @@ export interface ComposerEditorHandle {
 export interface ComposerEditorProps {
   /** 分屏副面板中使用：不绑定全局 `#composer` ID。 */
   isSplitPane?: boolean;
+  /** 禁用输入（例如 0 Bot 冷启动态）。 */
+  disabled?: boolean;
   ariaLabel: string;
   placeholder: string;
   initialText?: string;
@@ -124,6 +126,7 @@ export const ComposerEditor = forwardRef<
 >(function ComposerEditor(
   {
     isSplitPane = false,
+    disabled = false,
     ariaLabel,
     placeholder,
     initialText = '',
@@ -190,6 +193,7 @@ export const ComposerEditor = forwardRef<
 
   const editor = useEditor({
     extensions,
+    editable: !disabled,
     content: initialContent,
     immediatelyRender: true,
     editorProps: {
@@ -197,6 +201,7 @@ export const ComposerEditor = forwardRef<
         ...(isSplitPane ? {} : { id: 'composer' }),
         role: 'textbox',
         'aria-multiline': 'true',
+        ...(disabled ? { 'aria-disabled': 'true' } : {}),
         'aria-label': ariaLabel,
         'aria-placeholder': placeholder,
         'data-testid': 'composer-editor',

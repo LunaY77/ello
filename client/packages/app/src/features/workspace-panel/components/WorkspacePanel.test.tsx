@@ -6,7 +6,7 @@ import { WorkspacePanel } from './WorkspacePanel';
 
 import { useWorkbenchWorktreesStore } from '@/features/sessions';
 import { getPrefsState } from '@/store/prefs';
-import { DEFAULT_RP_TABS, useUiStore } from '@/store/ui';
+import { DEFAULT_RP_TABS, getUiState, useUiStore } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import {
@@ -21,6 +21,7 @@ function resetStores() {
   getPrefsState().setRightPanelOpen(true);
   getPrefsState().setRightPanelMaximized(false);
   useUiStore.setState({
+    rpMax: false,
     rpTabs: [...DEFAULT_RP_TABS],
     activeTab: 'info',
     botDrill: null,
@@ -59,7 +60,7 @@ describe('WorkspacePanel', () => {
 
     // Dynamic tabs have separate close buttons; NEVER nested button inside button
     expect(
-      within(toolbar).getByRole('button', { name: '关闭标签页 __init__.py' }),
+      within(toolbar).getByRole('button', { name: '关闭标签页 变更' }),
     ).toBeInTheDocument();
     expect(container.querySelector('button button')).toBeNull();
 
@@ -90,21 +91,16 @@ describe('WorkspacePanel', () => {
 
     await screen.findByDisplayValue('@dev-lead');
 
-    await user.click(screen.getByRole('button', { name: '__init__.py' }));
-    expect(screen.getByTestId('code-slot')).toHaveTextContent(
-      'python/ello/agents/__init__.py',
-    );
-
-    await user.click(
-      screen.getByRole('button', { name: '关闭标签页 __init__.py' }),
-    );
-    expect(
-      screen.queryByRole('button', { name: '__init__.py' }),
-    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '变更' }));
     expect(screen.getByTestId('diff-slot')).toBeInTheDocument();
 
+    await user.click(screen.getByRole('button', { name: '关闭标签页 变更' }));
+    expect(
+      screen.queryByRole('button', { name: '变更' }),
+    ).not.toBeInTheDocument();
+
     await user.click(screen.getByRole('button', { name: '最大化面板' }));
-    expect(getPrefsState().rightPanel.maximized).toBe(true);
+    expect(getUiState().rpMax).toBe(true);
 
     await user.click(screen.getByRole('button', { name: '收起右侧栏' }));
     expect(getPrefsState().rightPanel.open).toBe(false);

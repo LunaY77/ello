@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 
 import { ConnectorCard } from './ConnectorCard';
 
+import { PageHeader } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -166,20 +167,20 @@ export function ConnectorsView({
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-8">
-        <header className="flex items-center justify-between gap-4">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {t('nav.connectors')}
-          </h1>
+      <PageHeader>
+        <h1 className="text-[13px] font-medium text-foreground">
+          {t('nav.connectors')}
+        </h1>
+        <div className="ml-auto flex shrink-0 items-center">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
                 type="button"
                 variant="outline"
-                size="sm"
+                size="xs"
                 disabled={adding}
               >
-                <Plus className="size-4" />
+                <Plus className="size-3.5" />
                 <span>{t('conn.add')}</span>
               </Button>
             </DropdownMenuTrigger>
@@ -197,8 +198,9 @@ export function ConnectorsView({
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-        </header>
-
+        </div>
+      </PageHeader>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-6">
         {isLoading && connectors.length === 0 && (
           <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
             {pick({ zh: '正在加载连接器…', en: 'Loading connectors…' })}

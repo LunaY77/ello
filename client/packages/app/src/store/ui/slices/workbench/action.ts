@@ -5,16 +5,46 @@ import type {
   BotDrillSection,
   CodeFlashRange,
   ComposerChip,
+  MainTab,
   PanelTab,
   SplitViewState,
 } from './initial-state';
 
 import type { SliceCreator } from '@/store/types';
 
+function moveItem<T>(
+  list: readonly T[],
+  fromIndex: number,
+  toIndex: number,
+): T[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= list.length ||
+    toIndex >= list.length ||
+    fromIndex === toIndex
+  ) {
+    return [...list];
+  }
+  const next = [...list];
+  const [moved] = next.splice(fromIndex, 1);
+  if (moved !== undefined) {
+    next.splice(toIndex, 0, moved);
+  }
+  return next;
+}
+
 export interface UiWorkbenchAction {
+  openMainTab: (tab: MainTab) => void;
+  closeMainTab: (tabId: string) => void;
+  setActiveMainTab: (tabId: string | null) => void;
+  reorderMainTabs: (fromIndex: number, toIndex: number) => void;
+  setRpMax: (maximized: boolean) => void;
+  toggleRpMax: () => void;
   setActiveTab: (tabId: string) => void;
   openPanelTab: (tab: PanelTab) => void;
   closePanelTab: (tabId: string, hasPinnedInfo?: boolean) => void;
+  reorderRpTabs: (fromIndex: number, toIndex: number) => void;
   openLauncher: () => void;
   setLauncherQuery: (query: string) => void;
   setBotDrill: (drill: BotDrillSection) => void;
@@ -34,6 +64,56 @@ export interface UiWorkbenchAction {
 export const createWorkbenchSlice: SliceCreator<UiStore, UiWorkbenchAction> = (
   set,
 ) => ({
+  openMainTab: (tab) => {
+    set((state) => {
+      const existing = state.mainTabs.find((item) => item.id === tab.id);
+      if (existing) {
+        const unchanged =
+          existing.kind === tab.kind &&
+          existing.title === tab.title &&
+          existing.sessionId === tab.sessionId &&
+          existing.botId === tab.botId;
+        if (unchanged && state.activeMainTabId === tab.id) return state;
+        const nextTabs = unchanged
+          ? state.mainTabs
+          : state.mainTabs.map((item) =>
+              item.id === tab.id ? { ...item, ...tab } : item,
+            );
+        return { mainTabs: nextTabs, activeMainTabId: tab.id };
+      }
+      return {
+        mainTabs: [...state.mainTabs, tab],
+        activeMainTabId: tab.id,
+      };
+    });
+  },
+  closeMainTab: (tabId) => {
+    set((state) => {
+      const idx = state.mainTabs.findIndex((item) => item.id === tabId);
+      if (idx < 0) return state;
+      const nextTabs = state.mainTabs.filter((item) => item.id !== tabId);
+      if (state.activeMainTabId !== tabId) return { mainTabs: nextTabs };
+      const fallback = nextTabs[idx] ?? nextTabs[idx - 1] ?? null;
+      return {
+        mainTabs: nextTabs,
+        activeMainTabId: fallback ? fallback.id : null,
+      };
+    });
+  },
+  setActiveMainTab: (activeMainTabId) => {
+    set({ activeMainTabId });
+  },
+  reorderMainTabs: (fromIndex, toIndex) => {
+    set((state) => ({
+      mainTabs: moveItem(state.mainTabs, fromIndex, toIndex),
+    }));
+  },
+  setRpMax: (rpMax) => {
+    set({ rpMax });
+  },
+  toggleRpMax: () => {
+    set((state) => ({ rpMax: !state.rpMax }));
+  },
   setActiveTab: (tabId) => {
     set({ activeTab: tabId, botDrill: null });
   },
@@ -60,6 +140,11 @@ export const createWorkbenchSlice: SliceCreator<UiStore, UiWorkbenchAction> = (
       };
     });
   },
+  reorderRpTabs: (fromIndex, toIndex) => {
+    set((state) => ({
+      rpTabs: moveItem(state.rpTabs, fromIndex, toIndex),
+    }));
+  },
   openLauncher: () => {
     set({ activeTab: 'launcher', launcherQuery: '', botDrill: null });
   },
@@ -67,10 +152,13 @@ export const createWorkbenchSlice: SliceCreator<UiStore, UiWorkbenchAction> = (
     set({ launcherQuery });
   },
   setBotDrill: (botDrill) => {
-    set((state) => ({
-      botDrill,
-      soulMode: botDrill === 'soul' ? 'read' : state.soulMode,
-    }));
+    set((state) => {
+      if (state.botDrill === botDrill) return state;
+      return {
+        botDrill,
+        soulMode: botDrill === 'soul' ? 'read' : state.soulMode,
+      };
+    });
   },
   setSoulMode: (soulMode) => {
     set({ soulMode });

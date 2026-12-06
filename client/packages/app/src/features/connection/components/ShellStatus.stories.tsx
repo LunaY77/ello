@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from 'react';
 import { ShellStatus } from './ShellStatus';
 
 import type { Health } from '@/lib/api';
+import { usePrefsStore } from '@/store/prefs';
 import { useShellStore, type ConnectionView } from '@/store/shell';
 
 function baseHealth(overrides: Partial<Health> = {}): Health {
@@ -33,19 +34,20 @@ function baseHealth(overrides: Partial<Health> = {}): Health {
 
 function StatusSeed({
   connection,
+  dndEnabled = false,
   children,
 }: {
   connection: ConnectionView;
+  dndEnabled?: boolean;
   children: ReactNode;
 }) {
   useEffect(() => {
     useShellStore.setState({ connection });
-    return useShellStore.subscribe((state) => {
-      if (state.connection !== connection) {
-        useShellStore.setState({ connection });
-      }
-    });
-  }, [connection]);
+    usePrefsStore.getState().setDnd({ enabled: dndEnabled });
+    return () => {
+      usePrefsStore.getState().setDnd({ enabled: false });
+    };
+  }, [connection, dndEnabled]);
 
   return children;
 }
@@ -55,8 +57,8 @@ const meta = {
   component: ShellStatus,
   decorators: [
     (Story) => (
-      <div className="w-[260px] rounded-md border border-border bg-sidebar p-2">
-        {Story()}
+      <div className="w-full max-w-[760px] border border-border bg-background pt-8">
+        <Story />
       </div>
     ),
   ],
@@ -65,7 +67,7 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认态：服务在线且所有子系统正常。 */
+/** 默认态：24px 底部状态栏，配额 4%，服务在线。 */
 export const Default: Story = {
   render: () => (
     <StatusSeed
@@ -80,12 +82,12 @@ export const Default: Story = {
         health: baseHealth(),
       }}
     >
-      <ShellStatus />
+      <ShellStatus quotaPercentOverride={4} />
     </StatusSeed>
   ),
 };
 
-/** 空/未连接态：尚未连上服务时显示未连接。 */
+/** 断连态：未连接 + 重试入口 + 配额未知 `--`。 */
 export const Empty: Story = {
   render: () => (
     <StatusSeed
@@ -100,12 +102,12 @@ export const Empty: Story = {
         health: null,
       }}
     >
-      <ShellStatus />
+      <ShellStatus quotaPercentOverride={null} />
     </StatusSeed>
   ),
 };
 
-/** 运行态：多个任务并发运行。 */
+/** 运行态：3 个任务运行中 + 配额 92% 琥珀预警。 */
 export const Loading: Story = {
   render: () => (
     <StatusSeed
@@ -117,21 +119,19 @@ export const Loading: Story = {
         retryIn: null,
         nextRetryAt: null,
         everLive: true,
-        health: baseHealth({
-          active_runs: 3,
-          connectors_connected: 2,
-        }),
+        health: baseHealth({ active_runs: 3 }),
       }}
     >
-      <ShellStatus />
+      <ShellStatus quotaPercentOverride={92} runningCountOverride={3} />
     </StatusSeed>
   ),
 };
 
-/** 异常态：服务降级、数据库连接异常。 */
+/** 异常与配额耗尽态：100% Limit reached + 服务降级 + 素色 DND 开启。 */
 export const Error: Story = {
   render: () => (
     <StatusSeed
+      dndEnabled
       connection={{
         phase: 'live',
         reason: null,
@@ -147,22 +147,23 @@ export const Error: Story = {
         }),
       }}
     >
-      <ShellStatus />
+      <ShellStatus quotaPercentOverride={100} />
     </StatusSeed>
   ),
 };
 
-/** 溢出与窄屏边界：极窄侧栏下多条告警与计数截断不撑破容器。 */
+/** 最坏窄屏溢出边界：320px 下横向不换行不裁切。 */
 export const Overflow: Story = {
   decorators: [
     (Story) => (
-      <div className="w-[180px] rounded-md border border-border bg-sidebar p-2">
-        {Story()}
+      <div className="w-[320px] border border-border bg-background pt-8">
+        <Story />
       </div>
     ),
   ],
   render: () => (
     <StatusSeed
+      dndEnabled
       connection={{
         phase: 'live',
         reason: null,
@@ -179,7 +180,7 @@ export const Overflow: Story = {
         }),
       }}
     >
-      <ShellStatus />
+      <ShellStatus quotaPercentOverride={100} runningCountOverride={12} />
     </StatusSeed>
   ),
 };

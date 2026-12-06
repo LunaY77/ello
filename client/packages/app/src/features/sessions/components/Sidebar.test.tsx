@@ -65,15 +65,14 @@ describe('Sidebar', () => {
     if (ui.sidebarFilter.showArchived) ui.toggleArchivedFilter();
   });
 
-  it('renders clean Ello brand, zero printed shortcuts, neutral Inbox card, Bots and Projects', async () => {
+  it('renders search trigger, zero printed shortcuts, neutral Inbox card, Bots and Projects without right border', async () => {
     const backend = seedBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
     const nav = await screen.findByRole('navigation', { name: 'Bots & 项目' });
-    expect(within(nav).getByText('Ello')).toBeInTheDocument();
-    expect(nav.textContent).not.toMatch(/Ello\s+v\d/i);
+    expect(nav.className).not.toContain('border-r');
     expect(nav.querySelectorAll('kbd')).toHaveLength(0);
 
     // Search trigger opens command palette without shortcut printed on face
@@ -257,8 +256,7 @@ describe('Sidebar', () => {
     expect(getUiState().activeTab).toBe('info');
   });
 
-  it('toggles language and theme from the bottom dock without a terminal button', async () => {
-    const user = userEvent.setup();
+  it('omits legacy SidebarDock controls now migrated to AppRail and StatusBar', async () => {
     const backend = seedBackend();
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
@@ -267,28 +265,10 @@ describe('Sidebar', () => {
     const nav = await screen.findByRole('navigation', { name: 'Bots & 项目' });
     await screen.findByText('待办');
 
-    // Bottom dock retains Workflows, Connectors, Usage, Settings, and omits Terminal
-    expect(
-      within(nav).getByRole('button', { name: '工作流' }),
-    ).toBeInTheDocument();
-    expect(
-      within(nav).getByRole('button', { name: '连接器' }),
-    ).toBeInTheDocument();
-    expect(
-      within(nav).getByRole('button', { name: '用量' }),
-    ).toBeInTheDocument();
-    expect(
-      within(nav).getByRole('button', { name: '设置' }),
-    ).toBeInTheDocument();
+    expect(within(nav).queryByRole('button', { name: '工作流' })).toBeNull();
+    expect(within(nav).queryByRole('button', { name: '连接器' })).toBeNull();
+    expect(within(nav).queryByRole('button', { name: '用量' })).toBeNull();
     expect(within(nav).queryByRole('button', { name: '终端' })).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: 'EN' }));
-    expect(await screen.findByText('Inbox')).toBeInTheDocument();
-    expect(getPrefsState().locale).toBe('en');
-    expect(within(nav).queryByRole('button', { name: 'Terminal' })).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: 'Switch to dark' }));
-    expect(getPrefsState().theme).toBe('dark');
   });
 
   it('picks up a session created elsewhere through Global Delta SSE', async () => {

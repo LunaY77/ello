@@ -4,7 +4,6 @@ import { Link } from 'react-router';
 import { toast } from 'sonner';
 
 import { ConfirmDialog } from '@/components/confirm';
-import { PageHeader } from '@/components/layouts';
 import { Breathing, StatusDot } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { routeHref } from '@/config/paths';
@@ -45,7 +44,7 @@ export function ChildHeader({ session, startedAt, endedAt }: Props) {
       : null;
 
   return (
-    <PageHeader>
+    <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 text-xs">
       <nav aria-label="位置" className="flex min-w-0 items-center gap-1">
         <Link
           to={routeHref(parentId)}
@@ -114,6 +113,6 @@ export function ChildHeader({ session, startedAt, endedAt }: Props) {
           }}
         />
       )}
-    </PageHeader>
+    </header>
   );
 }

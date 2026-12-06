@@ -2,10 +2,12 @@ import {
   BookOpen,
   Bot,
   Code2,
+  FileBox,
   GitCompareArrows,
   GitFork,
   GitPullRequest,
   Globe,
+  ListTodo,
   Maximize2,
   Minimize2,
   PanelRightClose,
@@ -14,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 import { baseName, tabDomId } from '../model/panel-helpers';
 
@@ -25,6 +28,7 @@ import { PrTab } from './PrTab';
 import { SoulCard } from './SoulCard';
 import { TerminalTab } from './TerminalTab';
 
+import { useTopChromeSlots } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import {
   Tooltip,
@@ -66,6 +70,10 @@ function TabIcon({ kind }: { kind: PanelTab['kind'] }) {
       return <BookOpen aria-hidden className="size-3.5 shrink-0" />;
     case 'fork':
       return <GitFork aria-hidden className="size-3.5 shrink-0" />;
+    case 'items':
+      return <ListTodo aria-hidden className="size-3.5 shrink-0" />;
+    case 'artifacts':
+      return <FileBox aria-hidden className="size-3.5 shrink-0" />;
   }
 }
 
@@ -95,11 +103,11 @@ export function WorkspacePanel({
   const openLauncher = useUiStore((s) => s.openLauncher);
   const browserNavRequest = useUiStore((s) => s.browserNavRequest);
 
-  const maximized = usePrefsStore((s) => s.rightPanel.maximized);
+  const maximized = useUiStore((s) => s.rpMax);
   const toggleRightPanel = usePrefsStore((s) => s.toggleRightPanel);
-  const toggleRightPanelMaximized = usePrefsStore(
-    (s) => s.toggleRightPanelMaximized,
-  );
+  const toggleRightPanelMaximized = useUiStore((s) => s.toggleRpMax);
+  const { rightHeaderSlot, isBotsRoute, narrow } = useTopChromeSlots();
+  const usePortalHeader = Boolean(isBotsRoute && !narrow && rightHeaderSlot);
 
   const [browserUrl, setBrowserUrl] = useState('http://localhost:5173');
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -156,6 +164,10 @@ export function WorkspacePanel({
         return { label: 'SOUL.md', mono: true };
       case 'fork':
         return { label: tab.title || t('panel.tabFork'), mono: false };
+      case 'items':
+        return { label: tab.title || 'Items', mono: false };
+      case 'artifacts':
+        return { label: tab.title || 'Artifacts', mono: false };
     }
   };
 
@@ -250,188 +262,203 @@ export function WorkspacePanel({
       }
       case 'fork':
         return <ForkThreadTab tab={activeObj} fallbackBotId={botId} />;
+      case 'items':
+      case 'artifacts':
+        return (
+          <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
+            {activeObj.title || activeObj.kind}
+          </div>
+        );
     }
   };
 
-  return (
-    <aside
+  const tabBarNode = (
+    <div
+      role="toolbar"
       aria-label={t('panel.open')}
-      className="grid h-full min-h-0 min-w-0 grid-rows-[42px_minmax(0,1fr)] overflow-hidden border-l border-border bg-sidebar"
+      className={cn(
+        'flex h-full min-w-0 flex-1 items-center gap-1 pr-1.5 pl-2',
+        !usePortalHeader && 'border-b border-border',
+      )}
     >
-      {/* Hybrid Tab Bar */}
+      {/* Left: Pinned Bot Info Tab (never closable) */}
+      {hasPinnedInfo ? (
+        <>
+          <div
+            data-tab-id="info"
+            data-selected={effectiveActiveTab === 'info'}
+            className={cn(
+              'tab-wrap inline-flex h-7 shrink-0 items-center rounded-sm transition-colors',
+              effectiveActiveTab === 'info'
+                ? 'bg-accent text-foreground'
+                : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+            )}
+          >
+            <button
+              type="button"
+              id={tabDomId('info')}
+              aria-current={effectiveActiveTab === 'info' ? 'page' : undefined}
+              onClick={() => {
+                setActiveTab('info');
+              }}
+              className="inline-flex h-7 max-w-[148px] shrink-0 items-center gap-1.5 rounded-sm px-2 text-xs font-medium whitespace-nowrap text-inherit"
+            >
+              <Bot aria-hidden className="size-3.5 shrink-0" />
+              <span className="min-w-0 truncate">{t('panel.tabInfo')}</span>
+            </button>
+          </div>
+          <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />
+        </>
+      ) : null}
+
+      {/* Middle: Horizontally scrollable dynamic closable tabs */}
       <div
-        role="toolbar"
-        aria-label={t('panel.open')}
-        className="flex min-w-0 items-center gap-1 border-b border-border pr-1.5 pl-2"
+        ref={scrollRef}
+        className="flex min-w-0 flex-initial [scrollbar-width:none] items-center gap-0.5 overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:hidden"
       >
-        {/* Left: Pinned Bot Info Tab (never closable) */}
-        {hasPinnedInfo ? (
-          <>
+        {rpTabs.map((tab) => {
+          const { label, mono } = getTabLabel(tab);
+          const isSelected = effectiveActiveTab === tab.id;
+          const showCount = tab.kind === 'diff' && diffsCount > 0;
+          return (
             <div
-              data-tab-id="info"
-              data-selected={effectiveActiveTab === 'info'}
+              key={tab.id}
+              data-tab-id={tab.id}
+              data-selected={isSelected}
               className={cn(
-                'tab-wrap inline-flex h-7 shrink-0 items-center rounded-sm transition-colors',
-                effectiveActiveTab === 'info'
+                'tab-wrap group inline-flex h-7 shrink-0 items-center rounded-sm transition-colors',
+                isSelected
                   ? 'bg-accent text-foreground'
                   : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
               )}
             >
               <button
                 type="button"
-                id={tabDomId('info')}
-                aria-current={
-                  effectiveActiveTab === 'info' ? 'page' : undefined
-                }
+                id={tabDomId(tab.id)}
+                aria-current={isSelected ? 'page' : undefined}
                 onClick={() => {
-                  setActiveTab('info');
+                  setActiveTab(tab.id);
                 }}
-                className="inline-flex h-7 max-w-[148px] shrink-0 items-center gap-1.5 rounded-sm px-2 text-xs font-medium whitespace-nowrap text-inherit"
+                className="inline-flex h-7 max-w-[148px] shrink-0 items-center gap-1.5 rounded-sm pr-1 pl-2 text-xs font-medium whitespace-nowrap text-inherit"
               >
-                <Bot aria-hidden className="size-3.5 shrink-0" />
-                <span className="min-w-0 truncate">{t('panel.tabInfo')}</span>
-              </button>
-            </div>
-            <span aria-hidden className="mx-0.5 h-4 w-px shrink-0 bg-border" />
-          </>
-        ) : null}
-
-        {/* Middle: Horizontally scrollable dynamic closable tabs */}
-        <div
-          ref={scrollRef}
-          className="flex min-w-0 flex-initial [scrollbar-width:none] items-center gap-0.5 overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:hidden"
-        >
-          {rpTabs.map((tab) => {
-            const { label, mono } = getTabLabel(tab);
-            const isSelected = effectiveActiveTab === tab.id;
-            const showCount = tab.kind === 'diff' && diffsCount > 0;
-            return (
-              <div
-                key={tab.id}
-                data-tab-id={tab.id}
-                data-selected={isSelected}
-                className={cn(
-                  'tab-wrap group inline-flex h-7 shrink-0 items-center rounded-sm transition-colors',
-                  isSelected
-                    ? 'bg-accent text-foreground'
-                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                )}
-              >
-                <button
-                  type="button"
-                  id={tabDomId(tab.id)}
-                  aria-current={isSelected ? 'page' : undefined}
-                  onClick={() => {
-                    setActiveTab(tab.id);
-                  }}
-                  className="inline-flex h-7 max-w-[148px] shrink-0 items-center gap-1.5 rounded-sm pr-1 pl-2 text-xs font-medium whitespace-nowrap text-inherit"
-                >
-                  <TabIcon kind={tab.kind} />
-                  <span
-                    className={cn(
-                      'min-w-0 truncate',
-                      mono && 'font-mono text-2xs',
-                    )}
-                  >
-                    {label}
-                  </span>
-                  {showCount ? (
-                    <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                      {diffsCount}
-                    </span>
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`${t('panel.closeTab')} ${label}`}
-                  onClick={() => {
-                    closePanelTab(tab.id, hasPinnedInfo);
-                  }}
+                <TabIcon kind={tab.kind} />
+                <span
                   className={cn(
-                    'mr-1 inline-grid size-5 shrink-0 place-items-center rounded-[5px] text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground',
-                    isSelected
-                      ? 'opacity-100'
-                      : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100',
+                    'min-w-0 truncate',
+                    mono && 'font-mono text-2xs',
                   )}
                 >
-                  <X aria-hidden className="size-3" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+                  {label}
+                </span>
+                {showCount ? (
+                  <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                    {diffsCount}
+                  </span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                aria-label={`${t('panel.closeTab')} ${label}`}
+                onClick={() => {
+                  closePanelTab(tab.id, hasPinnedInfo);
+                }}
+                className={cn(
+                  'mr-1 inline-grid size-5 shrink-0 place-items-center rounded-[5px] text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground',
+                  isSelected
+                    ? 'opacity-100'
+                    : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100',
+                )}
+              >
+                <X aria-hidden className="size-3" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
 
-        {/* Immediately right of tabs: + New Tab Launcher button */}
+      {/* Immediately right of tabs: + New Tab Launcher button */}
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t('panel.newTab')}
+            aria-pressed={effectiveActiveTab === 'launcher'}
+            onClick={openLauncher}
+            className={cn(
+              'ml-0.5 shrink-0',
+              effectiveActiveTab === 'launcher' && 'bg-accent text-foreground',
+            )}
+          >
+            <Plus aria-hidden className="size-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">{t('panel.newTab')}</TooltipContent>
+      </Tooltip>
+
+      {/* Far top-right: Maximize/Restore + Collapse panel */}
+      <div className="ml-auto flex shrink-0 items-center gap-0.5 border-l border-border pl-1.5">
         <Tooltip>
           <TooltipTrigger asChild>
             <Button
               type="button"
               variant="ghost"
-              size="icon-xs"
-              aria-label={t('panel.newTab')}
-              aria-pressed={effectiveActiveTab === 'launcher'}
-              onClick={openLauncher}
-              className={cn(
-                'ml-0.5 shrink-0',
-                effectiveActiveTab === 'launcher' &&
-                  'bg-accent text-foreground',
-              )}
+              size="icon-sm"
+              aria-label={maximized ? t('panel.restore') : t('panel.maximize')}
+              aria-pressed={maximized}
+              onClick={toggleRightPanelMaximized}
+              className={cn(maximized && 'bg-accent text-foreground')}
             >
-              <Plus aria-hidden className="size-3.5" />
+              {maximized ? (
+                <Minimize2 aria-hidden className="size-3.5" />
+              ) : (
+                <Maximize2 aria-hidden className="size-3.5" />
+              )}
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="bottom">{t('panel.newTab')}</TooltipContent>
+          <TooltipContent side="bottom" align="end">
+            {maximized ? t('panel.restore') : t('panel.maximize')}{' '}
+            {shortcutText('app.right-panel-max')}
+          </TooltipContent>
         </Tooltip>
 
-        {/* Far top-right: Maximize/Restore + Collapse panel */}
-        <div className="ml-auto flex shrink-0 items-center gap-0.5 border-l border-border pl-1.5">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={
-                  maximized ? t('panel.restore') : t('panel.maximize')
-                }
-                aria-pressed={maximized}
-                onClick={toggleRightPanelMaximized}
-                className={cn(maximized && 'bg-accent text-foreground')}
-              >
-                {maximized ? (
-                  <Minimize2 aria-hidden className="size-3.5" />
-                ) : (
-                  <Maximize2 aria-hidden className="size-3.5" />
-                )}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" align="end">
-              {maximized ? t('panel.restore') : t('panel.maximize')}{' '}
-              {shortcutText('app.right-panel-max')}
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={t('panel.collapse')}
-                onClick={toggleRightPanel}
-              >
-                <PanelRightClose aria-hidden className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" align="end">
-              {t('panel.collapse')} {shortcutText('app.right-panel')}
-            </TooltipContent>
-          </Tooltip>
-        </div>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t('panel.collapse')}
+              onClick={toggleRightPanel}
+            >
+              <PanelRightClose aria-hidden className="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" align="end">
+            {t('panel.collapse')} {shortcutText('app.right-panel')}
+          </TooltipContent>
+        </Tooltip>
       </div>
+    </div>
+  );
+
+  return (
+    <aside
+      aria-label={t('panel.open')}
+      className={cn(
+        'h-full min-h-0 min-w-0 overflow-hidden bg-card',
+        usePortalHeader
+          ? 'flex flex-col'
+          : 'grid grid-rows-[36px_minmax(0,1fr)]',
+      )}
+    >
+      {usePortalHeader && rightHeaderSlot
+        ? createPortal(tabBarNode, rightHeaderSlot)
+        : tabBarNode}
 
       {/* Active Tab Body */}
-      <div className="min-h-0 overflow-hidden">{renderBody()}</div>
+      <div className="min-h-0 flex-1 overflow-hidden">{renderBody()}</div>
     </aside>
   );
 }

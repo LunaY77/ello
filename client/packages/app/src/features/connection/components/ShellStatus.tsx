@@ -1,111 +1,410 @@
+import { AlertTriangle, Bell, BellOff, Loader2, RefreshCw } from 'lucide-react';
+import { useMemo, useState } from 'react';
+
+import { useShell } from '../model/context';
+import { useUsage } from '../model/use-queries';
+
 import { Breathing } from '@/components/status';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
+import { Switch } from '@/components/ui/switch';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import type { Health } from '@/lib/api';
 import { healthReasons, openReason } from '@/lib/health';
+import { shortcutText } from '@/lib/keymap';
+import { usePrefsStore } from '@/store/prefs';
 import { useShellStore } from '@/store/shell';
 import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
+const FOCUS_RING =
+  'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring';
+
+export interface ShellStatusProps {
+  /** 供 Storybook 覆盖占用率百分比（0–100，null 表示加载/未知）。 */
+  quotaPercentOverride?: number | null;
+  /** 供 Storybook 覆盖连接阶段。 */
+  connectionPhaseOverride?:
+    'live' | 'degraded' | 'reconnecting' | 'disconnected';
+  /** 供 Storybook 覆盖运行任务数。 */
+  runningCountOverride?: number;
+}
+
+function addMinutesIso(minutes: number): string {
+  return new Date(Date.now() + minutes * 60_000).toISOString();
+}
+
+function untilTomorrowIso(): string {
+  const next = new Date();
+  next.setDate(next.getDate() + 1);
+  next.setHours(9, 0, 0, 0);
+  return next.toISOString();
+}
+
 /**
- * 侧栏底部的服务状态：连接是否正常、活跃运行数，以及控制面异常项。
+ * C07 · 24px 极低存在感底部 StatusBar（独立升级 ShellStatus.tsx）：
+ * - 左侧：配额微芯片（点击开 UsageRoster ⌘U，>=90% 琥珀预警，100% 红警）+ 刷新钮
+ * - 右侧：守护进程连接四态（保留 healthReasons 诊断跳转）+ 素色 Q8 DND 快速触发器
  */
-export function ShellStatus() {
+export function ShellStatus({
+  quotaPercentOverride,
+  connectionPhaseOverride,
+  runningCountOverride,
+}: ShellStatusProps) {
   const { pick } = useI18n();
   const connection = useShellStore((state) => state.connection);
-  const health = connection.health;
-  const live = connection.phase === 'live';
-  const items = live && health ? statusItems(health) : [];
-  const running = live ? (health?.active_runs ?? 0) : 0;
-  return (
-    <div className="flex min-w-0 flex-1 flex-col gap-0.5 px-1 text-2xs text-muted-foreground">
-      <button
-        type="button"
-        title={pick({ zh: '服务状态', en: 'Service status' })}
-        onClick={() => {
-          getUiState().openSettings('status');
-        }}
-        className="flex min-w-0 items-center gap-1.5 rounded-sm text-left underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
-      >
-        {running > 0 ? (
-          <Breathing />
-        ) : (
-          <span
-            aria-hidden
-            className={cn(
-              'size-1.5 shrink-0 rounded-full',
-              live
-                ? health?.status === 'degraded' || health?.status === 'draining'
-                  ? 'bg-warning'
-                  : 'bg-muted-foreground'
-                : 'bg-destructive',
-            )}
-          />
-        )}
-        <span className="truncate">
-          {live
-            ? running > 0
-              ? pick({
-                  zh: `${running} 个任务运行中`,
-                  en: `${running} running`,
-                })
-              : pick({ zh: '服务在线', en: 'Online' })
-            : pick({ zh: '未连接', en: 'Disconnected' })}
-          {live && (health?.connectors_connected ?? 0) > 0
-            ? pick({
-                zh: ` · ${health?.connectors_connected ?? 0} 渠道在线`,
-                en: ` · ${health?.connectors_connected ?? 0} connected`,
-              })
-            : ''}
-        </span>
-      </button>
-      {items.map((item) => {
-        const className = cn(
-          'truncate pl-3 text-left',
-          item.tone === 'warn' && 'text-warning',
-        );
-        return item.onOpen ? (
-          <button
-            key={item.text}
-            type="button"
-            title={item.title}
-            onClick={item.onOpen}
-            className={cn(
-              className,
-              'rounded-sm underline-offset-2 outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring',
-            )}
-          >
-            {item.text}
-          </button>
-        ) : (
-          <div key={item.text} className={className} title={item.title}>
-            {item.text}
-          </div>
-        );
-      })}
-    </div>
+  const shell = useShell();
+  const usageQuery = useUsage();
+  const dnd = usePrefsStore((state) => state.notifications.dnd);
+  const setDnd = usePrefsStore((state) => state.setDnd);
+
+  const [refreshing, setRefreshing] = useState(false);
+  const [dndOpen, setDndOpen] = useState(false);
+
+  const health: Health | null = connection.health;
+  const effectivePhase: 'live' | 'degraded' | 'reconnecting' | 'disconnected' =
+    useMemo(() => {
+      if (connectionPhaseOverride) return connectionPhaseOverride;
+      if (connection.phase === 'live') {
+        if (health?.status === 'degraded' || health?.status === 'draining') {
+          return 'degraded';
+        }
+        return 'live';
+      }
+      if (
+        connection.phase === 'connecting' ||
+        (connection.phase === 'offline' && connection.everLive)
+      ) {
+        return 'reconnecting';
+      }
+      return 'disconnected';
+    }, [
+      connection.everLive,
+      connection.phase,
+      connectionPhaseOverride,
+      health?.status,
+    ]);
+
+  const running =
+    runningCountOverride ??
+    (effectivePhase === 'live' ? (health?.active_runs ?? 0) : 0);
+
+  const reasons = useMemo(
+    () =>
+      effectivePhase === 'degraded' && health ? healthReasons(health) : [],
+    [effectivePhase, health],
   );
-}
 
-interface StatusItem {
-  text: string;
-  tone: 'warn' | 'info';
-  title?: string;
-  onOpen?: () => void;
-}
+  // 计算最大配额占用率（若无数据则返回 null 显示 '--'）
+  const quotaPercent = useMemo<number | null>(() => {
+    if (quotaPercentOverride !== undefined) return quotaPercentOverride;
+    if (effectivePhase !== 'live' && effectivePhase !== 'degraded') return null;
+    const limits = usageQuery.data?.limits;
+    if (!limits || limits.length === 0) return null;
+    let maxPct = 0;
+    for (const item of limits) {
+      if (
+        typeof item.used_percent === 'number' &&
+        Number.isFinite(item.used_percent)
+      ) {
+        if (item.used_percent > maxPct) maxPct = item.used_percent;
+      }
+    }
+    return Math.round(maxPct);
+  }, [effectivePhase, quotaPercentOverride, usageQuery.data?.limits]);
 
-function statusItems(health: Health): StatusItem[] {
-  return healthReasons(health).map((reason) => ({
-    text: reason.short,
-    tone: 'warn',
-    title: reason.raw ?? reason.todo,
-    onOpen: () => {
+  const isLimitReached = quotaPercent !== null && quotaPercent >= 100;
+  const isQuotaWarn =
+    quotaPercent !== null && quotaPercent >= 90 && quotaPercent < 100;
+
+  const handleRefresh = () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    void usageQuery.refetch().finally(() => {
+      setRefreshing(false);
+    });
+  };
+
+  const handleConnectionClick = () => {
+    if (effectivePhase === 'disconnected') {
+      if (shell) {
+        shell.retryNow();
+      } else {
+        getUiState().openSettings('connections');
+      }
+      return;
+    }
+    if (effectivePhase === 'degraded' && reasons[0]) {
       const ui = getUiState();
-      openReason(reason.target, {
+      openReason(reasons[0].target, {
         openSettings: ui.openSettings,
         closeDialogs: () => {
           ui.openDialog(null);
         },
       });
-    },
-  }));
+      return;
+    }
+    getUiState().openSettings('status');
+  };
+
+  return (
+    <footer
+      data-landmark="status-bar"
+      data-testid="status-bar"
+      aria-label={pick({ zh: '底部状态栏', en: 'Status bar' })}
+      className="flex h-6 w-full shrink-0 [scrollbar-width:none] items-center justify-between gap-2 overflow-x-auto border-t border-border bg-sidebar px-2.5 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums select-none [&::-webkit-scrollbar]:hidden"
+    >
+      {/* Left: Quota microchip + Refresh */}
+      <div className="flex shrink-0 items-center gap-1">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              data-testid="status-quota-chip"
+              onClick={() => {
+                getUiState().openDialog('usage');
+              }}
+              className={cn(
+                'flex h-[18px] items-center gap-1.5 rounded-[4px] px-1.5 transition-colors hover:bg-accent hover:text-foreground',
+                FOCUS_RING,
+                isLimitReached && 'font-medium text-[var(--destructive)]',
+                isQuotaWarn && 'font-medium text-[var(--warning)]',
+              )}
+            >
+              {isLimitReached && (
+                <AlertTriangle aria-hidden className="size-3 shrink-0" />
+              )}
+              <span>
+                {isLimitReached
+                  ? pick({ zh: '配额已耗尽', en: 'Limit reached' })
+                  : quotaPercent !== null
+                    ? pick({
+                        zh: `已用 ${quotaPercent}%`,
+                        en: `Used ${quotaPercent}%`,
+                      })
+                    : pick({ zh: '配额 --', en: 'Used --' })}
+              </span>
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="top" align="start">
+            {pick({ zh: '用量与配额', en: 'Usage & limits' })}{' '}
+            {shortcutText('app.usage')}
+          </TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              data-testid="status-refresh"
+              aria-label={pick({ zh: '刷新配额', en: 'Refresh usage' })}
+              onClick={handleRefresh}
+              className={cn(
+                'inline-flex size-[18px] items-center justify-center rounded-[4px] transition-colors hover:bg-accent hover:text-foreground',
+                FOCUS_RING,
+              )}
+            >
+              <RefreshCw
+                aria-hidden
+                className={cn('size-3', refreshing && 'animate-spin')}
+              />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="top">
+            {pick({ zh: '刷新配额', en: 'Refresh usage' })}
+          </TooltipContent>
+        </Tooltip>
+      </div>
+
+      {/* Right: Daemon connection status + neutral Q8 DND trigger */}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          data-testid="status-connection"
+          title={reasons[0]?.raw ?? reasons[0]?.todo}
+          onClick={handleConnectionClick}
+          className={cn(
+            'flex h-[18px] items-center gap-1.5 rounded-[4px] px-1.5 transition-colors hover:bg-accent hover:text-foreground',
+            FOCUS_RING,
+            effectivePhase === 'degraded' && 'text-[var(--warning)]',
+            effectivePhase === 'disconnected' && 'text-[var(--destructive)]',
+          )}
+        >
+          {effectivePhase === 'live' && running > 0 ? (
+            <Breathing />
+          ) : effectivePhase === 'reconnecting' ? (
+            <Loader2 aria-hidden className="size-3 animate-spin" />
+          ) : (
+            <span
+              aria-hidden
+              className={cn(
+                'size-1.5 shrink-0 rounded-full',
+                effectivePhase === 'live'
+                  ? 'bg-muted-foreground'
+                  : effectivePhase === 'degraded'
+                    ? 'bg-[var(--warning-dot)]'
+                    : 'bg-destructive',
+              )}
+            />
+          )}
+          <span>
+            {effectivePhase === 'live'
+              ? running > 0
+                ? pick({ zh: `${running} 运行中`, en: `${running} running` })
+                : pick({ zh: '在线', en: 'Online' })
+              : effectivePhase === 'degraded'
+                ? (reasons[0]?.short ??
+                  pick({ zh: '服务降级', en: 'Degraded' }))
+                : effectivePhase === 'reconnecting'
+                  ? pick({ zh: '重连中…', en: 'Reconnecting…' })
+                  : pick({
+                      zh: '未连接 · 重试',
+                      en: 'Disconnected · Retry',
+                    })}
+          </span>
+        </button>
+
+        <span aria-hidden className="h-3 w-px bg-border" />
+
+        {/* Neutral Q8 DND Trigger */}
+        <Popover open={dndOpen} onOpenChange={setDndOpen}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="status-dnd-trigger"
+                  aria-label={
+                    dnd.enabled
+                      ? pick({
+                          zh: 'DND 免打扰已开启',
+                          en: 'DND · Do Not Disturb is on',
+                        })
+                      : pick({ zh: '免打扰设置', en: 'Do Not Disturb' })
+                  }
+                  aria-pressed={dnd.enabled}
+                  className={cn(
+                    'inline-flex h-[18px] items-center gap-1 rounded-[4px] transition-colors',
+                    FOCUS_RING,
+                    dnd.enabled
+                      ? 'bg-accent/80 px-1.5 text-foreground'
+                      : 'px-1 hover:bg-accent hover:text-foreground',
+                  )}
+                >
+                  {dnd.enabled ? (
+                    <>
+                      <BellOff aria-hidden className="size-3" />
+                      <span>DND</span>
+                    </>
+                  ) : (
+                    <Bell aria-hidden className="size-3" />
+                  )}
+                </button>
+              </PopoverTrigger>
+            </TooltipTrigger>
+            <TooltipContent side="top" align="end">
+              {dnd.enabled
+                ? pick({ zh: '免打扰已开启', en: 'Do Not Disturb: On' })
+                : pick({ zh: '免打扰', en: 'Do Not Disturb' })}
+            </TooltipContent>
+          </Tooltip>
+          <PopoverContent
+            side="top"
+            align="end"
+            sideOffset={6}
+            className="w-[220px] p-2.5"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2">
+              <span className="text-xs font-medium text-foreground">
+                {pick({ zh: '免打扰（DND）', en: 'Do Not Disturb' })}
+              </span>
+              <Switch
+                aria-label={pick({ zh: '切换免打扰', en: 'Toggle DND' })}
+                checked={dnd.enabled}
+                onCheckedChange={(checked) => {
+                  setDnd({
+                    enabled: checked,
+                    untilIso: checked ? dnd.untilIso : null,
+                  });
+                }}
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 border-t border-border py-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDnd({ enabled: true, untilIso: addMinutesIso(30) });
+                }}
+                className="rounded-[4px] border border-border bg-secondary/60 px-1.5 py-1 text-2xs text-foreground transition-colors hover:bg-accent"
+              >
+                30m
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDnd({ enabled: true, untilIso: addMinutesIso(60) });
+                }}
+                className="rounded-[4px] border border-border bg-secondary/60 px-1.5 py-1 text-2xs text-foreground transition-colors hover:bg-accent"
+              >
+                1h
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDnd({ enabled: true, untilIso: untilTomorrowIso() });
+                }}
+                className="rounded-[4px] border border-border bg-secondary/60 px-1 py-1 text-2xs text-foreground transition-colors hover:bg-accent"
+              >
+                {pick({ zh: '至明早', en: 'Tomorrow' })}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-border py-2">
+              <span className="text-2xs text-muted-foreground">
+                {pick({
+                  zh: 'P0 待处理穿透提醒',
+                  en: 'Allow P0 Needs you',
+                })}
+              </span>
+              <Switch
+                aria-label={pick({
+                  zh: 'P0 Needs you 穿透',
+                  en: 'Allow P0 Needs you bypass',
+                })}
+                checked={dnd.allowP0Bypass}
+                onCheckedChange={(checked) => {
+                  setDnd({ allowP0Bypass: checked });
+                }}
+              />
+            </div>
+
+            <div className="border-t border-border pt-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setDndOpen(false);
+                  getUiState().openSettings('notifications');
+                }}
+                className="w-full rounded-[4px] px-1.5 py-1 text-left text-2xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                {pick({
+                  zh: '通知设置…',
+                  en: 'Notification Settings…',
+                })}
+              </button>
+            </div>
+          </PopoverContent>
+        </Popover>
+      </div>
+    </footer>
+  );
 }

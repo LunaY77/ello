@@ -9,10 +9,13 @@ import { followHistoryIndex, installHistoryIndex } from '@/lib/history-index';
 import { registerNavigator } from '@/lib/navigation';
 
 const IndexRoute = lazy(() => import('./routes/Index'));
+const NewChatRoute = lazy(() => import('./routes/NewChat'));
 const SessionRoute = lazy(() => import('./routes/Session'));
 const BotRoute = lazy(() => import('./routes/Bot'));
+const MissionControlRoute = lazy(() => import('./routes/MissionControl'));
 const WorkflowsRoute = lazy(() => import('./routes/Workflows'));
 const ConnectorsRoute = lazy(() => import('./routes/Connectors'));
+const SettingsRoute = lazy(() => import('./routes/Settings'));
 
 function withSuspense(element: React.ReactNode) {
   return <Suspense fallback={null}>{element}</Suspense>;
@@ -27,8 +30,13 @@ function createAppRouter() {
       element: <RootRoute />,
       children: [
         { index: true, element: withSuspense(<IndexRoute />) },
+        { path: paths.newChat.path, element: withSuspense(<NewChatRoute />) },
         { path: paths.bot.path, element: withSuspense(<BotRoute />) },
         { path: paths.session.path, element: withSuspense(<SessionRoute />) },
+        {
+          path: paths.missionControl.path,
+          element: withSuspense(<MissionControlRoute />),
+        },
         {
           path: paths.workflows.path,
           element: withSuspense(<WorkflowsRoute />),
@@ -36,6 +44,10 @@ function createAppRouter() {
         {
           path: paths.connectors.path,
           element: withSuspense(<ConnectorsRoute />),
+        },
+        {
+          path: paths.settings.path,
+          element: withSuspense(<SettingsRoute />),
         },
       ],
     },
