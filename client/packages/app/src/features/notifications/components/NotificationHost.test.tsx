@@ -76,8 +76,8 @@ describe('NotificationHost with Global Delta SSE', () => {
   it('closes an open overlay before jumping, so the session is not covered', async () => {
     const { backend, session, sink } = setup();
     await started(backend);
-    getUiState().openSettings('status');
-    expect(getUiState().dialog).toBe('settings');
+    getUiState().openDialog('shortcuts');
+    expect(getUiState().dialog).toBe('shortcuts');
     backend.startRun(session.id, 'run-done-2');
     backend.endRun(session.id, 'completed');
     await waitFor(() => {
