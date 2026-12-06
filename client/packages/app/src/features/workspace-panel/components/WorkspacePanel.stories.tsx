@@ -189,7 +189,8 @@ export const WorstCase12TabsNarrow320px: Story = {
     sessionId: 'home-dev-lead',
     widthClass: 'w-[320px]',
     tabs: TWELVE_OVERFLOW_TABS,
-    activeTab: 'pr:128',
+    activeTab:
+      'file:client/packages/app/src/features/workspace-panel/components/WorkspaceTabBar.tsx',
   },
 };
 
@@ -200,6 +201,7 @@ export const WorstCase12TabsNarrow320pxDark: Story = {
     sessionId: 'home-dev-lead',
     widthClass: 'w-[320px]',
     tabs: TWELVE_OVERFLOW_TABS,
-    activeTab: 'pr:128',
+    activeTab:
+      'file:client/packages/app/src/features/workspace-panel/components/WorkspaceTabBar.tsx',
   },
 };
