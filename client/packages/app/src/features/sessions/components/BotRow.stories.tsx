@@ -55,9 +55,17 @@ const meta = {
     onDeleteBot: fn(),
   },
   decorators: [
-    (Story) => (
+    (Story, context) => (
       <TooltipProvider>
-        <div className="w-[252px] bg-sidebar py-2">{Story()}</div>
+        <div
+          className={
+            context.parameters.narrow === true
+              ? 'w-[200px] bg-sidebar py-2'
+              : 'w-[252px] bg-sidebar py-2'
+          }
+        >
+          {Story()}
+        </div>
       </TooltipProvider>
     ),
   ],
@@ -99,13 +107,7 @@ export const WorstCaseNarrowOverflow: Story = {
       avatarStatus: 'none',
     },
   },
-  decorators: [
-    (Story) => (
-      <TooltipProvider>
-        <div className="w-[200px] bg-sidebar py-2">{Story()}</div>
-      </TooltipProvider>
-    ),
-  ],
+  parameters: { narrow: true },
 };
 
 export const ResetHomeBusy409Dialog: Story = {

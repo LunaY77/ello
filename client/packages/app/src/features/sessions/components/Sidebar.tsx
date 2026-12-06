@@ -215,11 +215,19 @@ export function Sidebar({
   );
   const [busyReset, setBusyReset] = useState<BusyResetState | null>(null);
 
-  // Manual pointer-drag state
+  // Manual pointer-drag state & unmount cleanup
   const [dragState, setDragState] = useState<DragState | null>(null);
-  const dragContainerRef = useRef<string | null>(null);
-  const dragBotIdRef = useRef<string | null>(null);
+  const dragStateRef = useRef<DragState | null>(null);
   const dragOrderRef = useRef<string[]>([]);
+  const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  const inFlightFolderMuteRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      activeDragCleanupRef.current?.();
+      activeDragCleanupRef.current = null;
+    };
+  }, []);
 
   const sentinel = useRef<HTMLDivElement>(null);
 
@@ -593,60 +601,67 @@ export function Sidebar({
 
   const handleToggleMuteFolder = useCallback(
     async (folder: TeamFolder) => {
-      const currentlyMuted = mutedFolderIds.includes(folder.id);
+      if (inFlightFolderMuteRef.current.has(folder.id)) return;
+      inFlightFolderMuteRef.current.add(folder.id);
+
+      const currentMuted = getPrefsState().notifications.mutedFolderIds;
+      const currentlyMuted = currentMuted.includes(folder.id);
       const nextMute = !currentlyMuted;
-      const prevMutedFolderIds = mutedFolderIds;
-      setMutedFolderIds(
-        nextMute
-          ? [...mutedFolderIds, folder.id]
-          : mutedFolderIds.filter((id) => id !== folder.id),
-      );
 
-      const memberBots = folder.botIds
-        .map((id) => botsById.get(id))
-        .filter((b): b is Bot => b !== undefined);
+      const applyFolderMuteDelta = (shouldMute: boolean) => {
+        const latest = getPrefsState().notifications.mutedFolderIds;
+        const next = shouldMute
+          ? latest.includes(folder.id)
+            ? latest
+            : [...latest, folder.id]
+          : latest.filter((id) => id !== folder.id);
+        setMutedFolderIds(next);
+      };
 
-      if (!shell || memberBots.length === 0) {
-        toast(t(nextMute ? 'folder.mutedDone' : 'folder.unmutedDone'));
-        return;
-      }
+      applyFolderMuteDelta(nextMute);
 
-      const settled = await Promise.allSettled(
-        memberBots.map((bot) =>
-          nextMute
-            ? shell.api.muteBot(bot.id, bot.revision)
-            : shell.api.unmuteBot(bot.id, bot.revision),
-        ),
-      );
+      try {
+        const memberBots = folder.botIds
+          .map((id) => botsById.get(id))
+          .filter((b): b is Bot => b !== undefined);
 
-      const failedHandles: string[] = [];
-      settled.forEach((result, idx) => {
-        if (result.status === 'rejected') {
-          const failedBot = memberBots[idx];
-          if (failedBot) failedHandles.push(`@${failedBot.handle}`);
+        if (!shell || memberBots.length === 0) {
+          toast(t(nextMute ? 'folder.mutedDone' : 'folder.unmutedDone'));
+          return;
         }
-      });
 
-      await refreshAfterMutation();
-
-      if (failedHandles.length > 0) {
-        // 部分失败：回滚 folder 静音标记保持一致并精准提示
-        setMutedFolderIds(prevMutedFolderIds);
-        toast.error(
-          t('folder.mutePartialFail', { bots: failedHandles.join(', ') }),
+        const settled = await Promise.allSettled(
+          memberBots.map((bot) =>
+            nextMute
+              ? shell.api.muteBot(bot.id, bot.revision)
+              : shell.api.unmuteBot(bot.id, bot.revision),
+          ),
         );
-      } else {
-        toast(t(nextMute ? 'folder.mutedDone' : 'folder.unmutedDone'));
+
+        const failedHandles: string[] = [];
+        settled.forEach((result, idx) => {
+          if (result.status === 'rejected') {
+            const failedBot = memberBots[idx];
+            if (failedBot) failedHandles.push(`@${failedBot.handle}`);
+          }
+        });
+
+        await refreshAfterMutation();
+
+        if (failedHandles.length > 0) {
+          // 部分失败：基于实时最新 prefs 仅增量回滚当前 folder.id，避免覆盖并发的其他文件夹状态
+          applyFolderMuteDelta(currentlyMuted);
+          toast.error(
+            t('folder.mutePartialFail', { bots: failedHandles.join(', ') }),
+          );
+        } else {
+          toast(t(nextMute ? 'folder.mutedDone' : 'folder.unmutedDone'));
+        }
+      } finally {
+        inFlightFolderMuteRef.current.delete(folder.id);
       }
     },
-    [
-      botsById,
-      mutedFolderIds,
-      refreshAfterMutation,
-      setMutedFolderIds,
-      shell,
-      t,
-    ],
+    [botsById, refreshAfterMutation, setMutedFolderIds, shell, t],
   );
 
   // --- Manual 排序（Pointer Events 拖拽 + ⌥↑/⌥↓） ---
@@ -680,68 +695,105 @@ export function Sidebar({
       if (sidebarSort !== 'manual') return;
       if (event.button !== 0) return;
       const target = event.target as HTMLElement;
-      if (target.closest('button, a, input, [role="menuitem"]')) return;
+      if (target.closest('a, input, [role="menuitem"], [data-no-drag]')) return;
+
+      activeDragCleanupRef.current?.();
 
       const startY = event.clientY;
       let started = false;
-      dragContainerRef.current = containerKey;
-      dragBotIdRef.current = botId;
       dragOrderRef.current = siblingIds;
 
       const handleMove = (moveEvent: PointerEvent) => {
         if (!started && Math.abs(moveEvent.clientY - startY) < 4) return;
         started = true;
-        const hovered = document
-          .elementFromPoint(moveEvent.clientX, moveEvent.clientY)
-          ?.closest<HTMLElement>('[data-bot-id]');
+        const hovered =
+          typeof document.elementFromPoint === 'function'
+            ? document
+                .elementFromPoint(moveEvent.clientX, moveEvent.clientY)
+                ?.closest<HTMLElement>('[data-bot-id]')
+            : null;
         const hoveredId = hovered?.dataset.botId ?? null;
-        if (hovered && hoveredId && siblingIds.includes(hoveredId)) {
-          const rect = hovered.getBoundingClientRect();
-          const position: 'before' | 'after' =
-            moveEvent.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-          setDragState({
-            containerKey,
-            draggedBotId: botId,
-            targetBotId: hoveredId,
-            position,
-          });
-        } else {
-          setDragState({
-            containerKey,
-            draggedBotId: botId,
-            targetBotId: null,
-            position: 'after',
-          });
-        }
+        const nextDrag: DragState =
+          hovered && hoveredId && siblingIds.includes(hoveredId)
+            ? {
+                containerKey,
+                draggedBotId: botId,
+                targetBotId: hoveredId,
+                position:
+                  moveEvent.clientY <
+                  hovered.getBoundingClientRect().top +
+                    hovered.getBoundingClientRect().height / 2
+                    ? 'before'
+                    : 'after',
+              }
+            : {
+                containerKey,
+                draggedBotId: botId,
+                targetBotId: null,
+                position: 'after',
+              };
+        dragStateRef.current = nextDrag;
+        setDragState(nextDrag);
+      };
+
+      const cleanupListeners = () => {
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', handleUp);
+        window.removeEventListener('pointercancel', handleCancel);
+      };
+
+      const handleCancel = () => {
+        cleanupListeners();
+        activeDragCleanupRef.current = null;
+        dragStateRef.current = null;
+        setDragState(null);
       };
 
       const handleUp = () => {
-        window.removeEventListener('pointermove', handleMove);
-        window.removeEventListener('pointerup', handleUp);
-        window.removeEventListener('pointercancel', handleUp);
-        setDragState((current) => {
-          if (
-            current &&
-            current.targetBotId &&
-            current.targetBotId !== current.draggedBotId
-          ) {
-            const reordered = reorderIds(
-              dragOrderRef.current,
-              current.draggedBotId,
-              current.targetBotId,
-              current.position,
-            );
-            commitContainerOrder(current.containerKey, reordered);
-          }
-          return null;
-        });
-        dragContainerRef.current = null;
-        dragBotIdRef.current = null;
+        cleanupListeners();
+        activeDragCleanupRef.current = null;
+        const finalDrag = dragStateRef.current;
+        dragStateRef.current = null;
+        setDragState(null);
+
+        if (started) {
+          // 抑止松手后紧随的一次 click，防止拖拽误触发打开 Home Chat
+          const suppressClick = (clickEvent: MouseEvent) => {
+            clickEvent.preventDefault();
+            clickEvent.stopPropagation();
+          };
+          window.addEventListener('click', suppressClick, {
+            capture: true,
+            once: true,
+          });
+          const timer = window.setTimeout(() => {
+            window.removeEventListener('click', suppressClick, true);
+          }, 200);
+          activeDragCleanupRef.current = () => {
+            window.clearTimeout(timer);
+            window.removeEventListener('click', suppressClick, true);
+          };
+        }
+
+        if (
+          finalDrag &&
+          finalDrag.targetBotId &&
+          finalDrag.targetBotId !== finalDrag.draggedBotId
+        ) {
+          const reordered = reorderIds(
+            dragOrderRef.current,
+            finalDrag.draggedBotId,
+            finalDrag.targetBotId,
+            finalDrag.position,
+          );
+          commitContainerOrder(finalDrag.containerKey, reordered);
+        }
       };
 
+      activeDragCleanupRef.current = cleanupListeners;
       window.addEventListener('pointermove', handleMove);
       window.addEventListener('pointerup', handleUp);
-      window.addEventListener('pointercancel', handleUp);
+      window.addEventListener('pointercancel', handleCancel);
     },
     [commitContainerOrder, sidebarSort],
   );
@@ -1125,7 +1177,9 @@ export function Sidebar({
   };
 
   const isLoading =
-    loadingOverride || (bootstrapQuery.isLoading && bots.length === 0);
+    loadingOverride ||
+    ((shell === null || bootstrapQuery.isLoading || botsQuery.isLoading) &&
+      bots.length === 0);
   const errorMessage =
     errorOverride ??
     (botsQuery.isError && bots.length === 0
@@ -1411,8 +1465,12 @@ export function Sidebar({
                 : !folder.collapsed;
 
               const isFolderMuted = mutedFolderIds.includes(folder.id);
+              const unpinnedFolder: TeamFolder = {
+                ...folder,
+                botIds: folder.botIds.filter((id) => !pinnedSet.has(id)),
+              };
               const rollup = computeFolderRollup(
-                folder,
+                unpinnedFolder,
                 botsById,
                 attentionByBot,
                 isFolderMuted,
@@ -1472,6 +1530,23 @@ export function Sidebar({
             {searchMatch.active && !hasVisibleMatches ? (
               <div className="px-3 py-6 text-center text-xs text-muted-foreground">
                 {t('sidebar.noFilterMatch')}
+              </div>
+            ) : visibleBots.length === 0 && !searchMatch.active ? (
+              <div
+                data-testid="sidebar-empty-bots"
+                className="flex items-center justify-between px-3 py-3 text-xs text-muted-foreground"
+              >
+                <span>{t('sidebar.emptyBotsHint')}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    openDialog('new-bot');
+                  }}
+                  className="inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <Plus aria-hidden="true" className="size-3" />
+                  {t('nav.newBot')}
+                </button>
               </div>
             ) : null}
 

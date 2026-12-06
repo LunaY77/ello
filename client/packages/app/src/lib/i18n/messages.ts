@@ -1409,6 +1409,7 @@ export const MESSAGES = {
     '{count} finished workers',
   ],
   'sidebar.noFilterMatch': ['无匹配的 Bot 或会话', 'No matching Bots or chats'],
+  'sidebar.emptyBotsHint': ['还没有 Bot', 'No bots yet'],
   'folder.rename': ['重命名', 'Rename'],
   'folder.manageMembers': ['管理成员', 'Manage members'],
   'folder.addBot': ['添加 Bot 至文件夹', 'Add Bot to folder'],
