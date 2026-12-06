@@ -18,6 +18,8 @@ export interface TerminalSearchBarProps {
   onFindNext: () => void;
   onClose: () => void;
   autoFocus?: boolean;
+  /** 每次递增时强制重新聚焦并全选查找框（用于已打开状态下再次按 ⌘F）。 */
+  focusSeq?: number;
   className?: string;
 }
 
@@ -35,16 +37,17 @@ export function TerminalSearchBar({
   onFindNext,
   onClose,
   autoFocus = true,
+  focusSeq = 0,
   className,
 }: TerminalSearchBarProps) {
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (!autoFocus) return;
+    if (!autoFocus && focusSeq === 0) return;
     inputRef.current?.focus();
     inputRef.current?.select();
-  }, [autoFocus]);
+  }, [autoFocus, focusSeq]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Escape') {
@@ -76,7 +79,7 @@ export function TerminalSearchBar({
       aria-label={t('term.find')}
       data-testid="terminal-search-bar"
       className={cn(
-        'flex h-7 max-w-[calc(100%-16px)] items-center gap-1 rounded-[6px] border border-border bg-popover px-1.5 text-popover-foreground shadow-sm',
+        'flex h-7 max-w-[calc(100%-12px)] min-w-0 items-center gap-1 overflow-hidden rounded-[6px] border border-border bg-popover px-1.5 text-popover-foreground shadow-sm @max-[220px]:gap-0.5 @max-[220px]:px-1',
         className,
       )}
     >
@@ -92,14 +95,14 @@ export function TerminalSearchBar({
         aria-label={t('term.findPlaceholder')}
         autoComplete="off"
         spellCheck={false}
-        className="w-32 min-w-16 flex-1 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+        className="w-24 min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
       />
       {hasQuery ? (
         <span
           aria-live="polite"
           data-testid="terminal-search-count"
           className={cn(
-            'shrink-0 px-1 text-2xs tabular-nums',
+            'shrink-0 px-0.5 text-2xs tabular-nums',
             resultCount === 0 ? 'text-destructive' : 'text-muted-foreground',
           )}
         >
@@ -113,7 +116,7 @@ export function TerminalSearchBar({
         aria-label={t('term.findCaseSensitive')}
         aria-pressed={caseSensitive}
         onClick={onToggleCaseSensitive}
-        className="h-5 w-5 shrink-0 font-mono text-2xs"
+        className="h-5 w-5 shrink-0 font-mono text-2xs @max-[220px]:hidden"
       >
         Aa
       </Button>

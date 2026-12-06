@@ -76,9 +76,13 @@ describe('TerminalTab & C24 terminal enhancements', () => {
     }
   });
 
-  it('removes data-accent from MutationObserver attributeFilter in PtyTerminalPane', () => {
+  it('removes data-accent and enforces allowProposedApi, text-term-fg, term.refresh, and grid-cols-[minmax(0,1fr)]', () => {
     expect(ptyTerminalPaneSource).toContain("attributeFilter: ['class']");
     expect(ptyTerminalPaneSource).not.toContain('data-accent');
+    expect(ptyTerminalPaneSource).toContain('allowProposedApi: true');
+    expect(ptyTerminalPaneSource).toContain('grid-cols-[minmax(0,1fr)]');
+    expect(ptyTerminalPaneSource).toContain('text-term-fg');
+    expect(ptyTerminalPaneSource).toContain('.refresh(0,');
   });
 
   it('parses common file paths with line numbers and ignores URLs', () => {
@@ -243,6 +247,15 @@ describe('TerminalTab & C24 terminal enhancements', () => {
     expect(screen.getByTestId('terminal-search-count')).toHaveTextContent(
       '无匹配',
     );
+
+    // Re-pressing Cmd+F while search bar is already open refocuses search input
+    cmdInput.focus();
+    expect(cmdInput).toHaveFocus();
+    fireEvent.keyDown(cmdInput, { key: 'f', metaKey: true });
+    if (document.activeElement !== searchInput) {
+      fireEvent.keyDown(cmdInput, { key: 'f', ctrlKey: true });
+    }
+    expect(searchInput).toHaveFocus();
 
     // Esc closes search bar and returns focus to terminal surface
     fireEvent.keyDown(searchInput, { key: 'Escape' });

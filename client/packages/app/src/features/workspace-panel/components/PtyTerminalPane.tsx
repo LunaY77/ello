@@ -95,6 +95,24 @@ function countLogMatches(
   return total;
 }
 
+function formatInitialLogsForXterm(entries: PtyLogEntry[]): string {
+  return entries
+    .map((entry) => {
+      const normalized = entry.text.replace(/\r?\n/g, '\r\n');
+      if (entry.kind === 'cmd') {
+        return `\x1b[36m$\x1b[0m ${normalized}`;
+      }
+      if (entry.kind === 'ok') {
+        return `\x1b[32m${normalized}\x1b[0m`;
+      }
+      if (entry.kind === 'err') {
+        return `\x1b[31m${normalized}\x1b[0m`;
+      }
+      return normalized;
+    })
+    .join('\r\n');
+}
+
 function renderLogLineWithLinks(
   text: string,
   onOpenFile?: (filePath: string, line?: number) => void,
@@ -204,6 +222,8 @@ export function PtyTerminalPane({
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [searchResultIndex, setSearchResultIndex] = useState(-1);
   const [searchResultCount, setSearchResultCount] = useState(0);
+  const [searchFocusSeq, setSearchFocusSeq] = useState(0);
+  const [xtermContentSeq, setXtermContentSeq] = useState(0);
 
   const xtermHostRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
@@ -222,6 +242,7 @@ export function PtyTerminalPane({
   const activeProcessCbRef = useRef(onActiveProcessChange);
   const onOpenFileRef = useRef(onOpenFile);
   const onOpenUrlRef = useRef(onOpenUrl);
+  const initialLogsRef = useRef(initialLogs);
 
   useEffect(() => {
     paneActiveRef.current = paneActive;
@@ -250,6 +271,10 @@ export function PtyTerminalPane({
   useEffect(() => {
     onOpenUrlRef.current = onOpenUrl;
   }, [onOpenUrl]);
+
+  useEffect(() => {
+    initialLogsRef.current = initialLogs;
+  }, [initialLogs]);
 
   // Cleanup native browser occlusion if unmounted while context menu is open
   useEffect(() => {
@@ -284,6 +309,7 @@ export function PtyTerminalPane({
 
   const openSearch = useCallback(() => {
     setSearchOpen(true);
+    setSearchFocusSeq((seq) => seq + 1);
   }, []);
 
   const closeSearch = useCallback(() => {
@@ -385,6 +411,7 @@ export function PtyTerminalPane({
     if (mountXterm && xtermHostRef.current) {
       try {
         term = new XTerm({
+          allowProposedApi: true,
           cursorBlink: true,
           convertEol: true,
           fontSize: 12,
@@ -424,6 +451,7 @@ export function PtyTerminalPane({
           if (mod && !event.altKey && event.key.toLowerCase() === 'f') {
             event.preventDefault();
             setSearchOpen(true);
+            setSearchFocusSeq((seq) => seq + 1);
             return false;
           }
           if (event.key === 'Escape' && searchOpenRef.current) {
@@ -440,9 +468,14 @@ export function PtyTerminalPane({
         fitAddonRef.current = fitAddon;
         searchAddonRef.current = searchAddon;
 
+        const mountedTerm = term;
         initialFitRaf = requestAnimationFrame(() => {
           initialFitRaf = null;
+          mountedTerm.options.theme = resolveXtermTheme();
           syncTerminalSize();
+          if (mountedTerm.rows > 0) {
+            mountedTerm.refresh(0, mountedTerm.rows - 1);
+          }
         });
         setXtermMounted(true);
 
@@ -466,6 +499,9 @@ export function PtyTerminalPane({
         themeObserver = new MutationObserver(() => {
           if (term) {
             term.options.theme = resolveXtermTheme();
+            if (term.rows > 0) {
+              term.refresh(0, term.rows - 1);
+            }
           }
         });
         themeObserver.observe(document.documentElement, {
@@ -512,6 +548,14 @@ export function PtyTerminalPane({
     const dataSub = term?.onData((chunk) => {
       transport.sendInput(chunk);
     });
+
+    const seeded = initialLogsRef.current;
+    if (term && seeded && seeded.length > 0) {
+      const payload = `\r\n${formatInitialLogsForXterm(seeded)}\r\n`;
+      term.write(payload, () => {
+        setXtermContentSeq((seq) => seq + 1);
+      });
+    }
 
     return () => {
       if (initialFitRaf !== null) {
@@ -570,7 +614,13 @@ export function PtyTerminalPane({
       setSearchResultCount(fallbackMatchCount);
       setSearchResultIndex(fallbackMatchCount > 0 ? 0 : -1);
     }
-  }, [caseSensitive, fallbackMatchCount, searchOpen, searchQuery]);
+  }, [
+    caseSensitive,
+    fallbackMatchCount,
+    searchOpen,
+    searchQuery,
+    xtermContentSeq,
+  ]);
 
   const handleFindNext = useCallback(() => {
     if (!searchQuery) return;
@@ -682,14 +732,14 @@ export function PtyTerminalPane({
       onMouseDown={onFocus}
       onKeyDown={handlePaneKeyDown}
       className={cn(
-        'grid h-full min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)_auto] bg-term-bg',
+        '@container grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] bg-term-bg text-term-fg',
         active && 'ring-1 ring-primary/25 ring-inset',
       )}
     >
       {/* Pane status strip */}
       <div
         className={cn(
-          'flex min-w-0 items-center gap-1.5 border-b border-border bg-sidebar pr-2 pl-3 text-xs text-muted-foreground',
+          'flex min-w-0 items-center gap-1.5 overflow-hidden border-b border-border bg-sidebar pr-2 pl-2.5 text-xs text-muted-foreground',
           compactHeader ? 'h-7.5' : 'h-9',
         )}
       >
@@ -697,10 +747,10 @@ export function PtyTerminalPane({
         <span className="min-w-0 truncate font-mono text-foreground">
           {cwd}
         </span>
-        <span className="shrink-0 font-mono text-muted-foreground">
+        <span className="shrink-0 font-mono text-muted-foreground @max-[240px]:hidden">
           ({branch})
         </span>
-        <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-2xs text-muted-foreground">
+        <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-2xs text-muted-foreground @max-[280px]:hidden">
           {effectiveMode === 'ws'
             ? t('term.wsConnected')
             : effectiveMode === 'error'
@@ -798,7 +848,7 @@ export function PtyTerminalPane({
       {/* Real @xterm/xterm viewport + ContextMenu + floating ⌘F search bar */}
       <ContextMenu onOpenChange={handleContextMenuOpenChange}>
         <ContextMenuTrigger asChild>
-          <div className="relative min-h-0 overflow-hidden bg-term-bg">
+          <div className="relative min-h-0 min-w-0 overflow-hidden bg-term-bg text-term-fg">
             {searchOpen && !errorOverride ? (
               <TerminalSearchBar
                 query={searchQuery}
@@ -812,7 +862,8 @@ export function PtyTerminalPane({
                 onFindPrevious={handleFindPrevious}
                 onFindNext={handleFindNext}
                 onClose={closeSearch}
-                className="absolute top-2 right-2 z-20"
+                focusSeq={searchFocusSeq}
+                className="absolute top-2 right-1.5 z-20"
               />
             ) : null}
 
