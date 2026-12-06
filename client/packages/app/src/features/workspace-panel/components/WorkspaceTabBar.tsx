@@ -48,7 +48,7 @@ import { cn } from '@/utils/cn';
 
 const DRAG_THRESHOLD_PX = 5;
 const TAB_GAP_PX = 2;
-const OVERFLOW_BUTTON_WIDTH_PX = 52;
+const OVERFLOW_BUTTON_WIDTH_PX = 46;
 
 export interface WorkspaceTabBarProps {
   tabs: readonly PanelTab[];
@@ -488,13 +488,16 @@ export function WorkspaceTabBar({
     }
   };
 
+  const isSoleOverflowActive =
+    visibleTabs.length === 1 && overflowTabs.length > 0;
+
   return (
     <div
       role="toolbar"
       aria-label={t('panel.open')}
       data-testid="workspace-tab-bar"
       className={cn(
-        'flex h-full min-w-0 flex-1 items-center gap-1 pr-1.5 pl-2',
+        'flex h-full min-w-0 flex-1 items-center gap-0.5 pr-1 pl-1.5',
         !usePortalHeader && 'border-b border-border',
       )}
     >
@@ -505,7 +508,7 @@ export function WorkspaceTabBar({
             data-tab-id="info"
             data-selected={effectiveActiveTab === 'info'}
             className={cn(
-              'tab-wrap app-no-drag inline-flex h-7 shrink-0 items-center rounded-[6px] text-[12px] transition-colors',
+              'tab-wrap app-no-drag inline-flex h-7 shrink-0 items-center rounded-[6px] text-[12px] transition-[background-color]',
               effectiveActiveTab === 'info'
                 ? 'bg-accent/85 font-medium text-foreground'
                 : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
@@ -518,7 +521,7 @@ export function WorkspaceTabBar({
               onClick={() => {
                 onSelectTab('info');
               }}
-              className="inline-flex h-7 max-w-[148px] shrink-0 items-center gap-1.5 rounded-[6px] px-2 text-[12px] whitespace-nowrap text-inherit outline-none focus-visible:outline-2 focus-visible:outline-ring"
+              className="inline-flex h-7 max-w-[148px] shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-[12px] whitespace-nowrap text-inherit outline-none focus-visible:outline-2 focus-visible:outline-ring"
             >
               <Bot aria-hidden className="size-3.5 shrink-0" />
               <span className="min-w-0 truncate">{t('panel.tabInfo')}</span>
@@ -528,129 +531,138 @@ export function WorkspaceTabBar({
         </>
       ) : null}
 
-      {/* 2. Middle: Draggable dynamic tab track + automatic overflow popover */}
+      {/* 2. Middle: Draggable dynamic tab track + sibling overflow popover trigger */}
       <div
         ref={trackRef}
         data-testid="workspace-tab-track"
-        className="flex h-full min-w-0 flex-1 items-center gap-0.5 overflow-hidden"
+        className="flex h-full min-w-0 flex-1 items-center gap-0.5"
       >
-        {visibleTabs.map((tab) => {
-          const tabIndex = tabs.findIndex((item) => item.id === tab.id);
-          const { label, mono } = getTabLabel(tab);
-          const isSelected = effectiveActiveTab === tab.id;
-          const showCount = tab.kind === 'diff' && diffsCount > 0;
-          const isDragging = draggingId === tab.id;
-          const isKbGrabbed = kbGrab?.tabId === tab.id;
-          const showLeftDrop =
-            dropIndicator?.tabId === tab.id && dropIndicator.side === 'left';
-          const showRightDrop =
-            dropIndicator?.tabId === tab.id && dropIndicator.side === 'right';
+        <div
+          data-testid="workspace-tab-visible-list"
+          className="flex h-full min-w-0 flex-initial items-center gap-0.5 overflow-hidden"
+        >
+          {visibleTabs.map((tab) => {
+            const tabIndex = tabs.findIndex((item) => item.id === tab.id);
+            const { label, mono } = getTabLabel(tab);
+            const isSelected = effectiveActiveTab === tab.id;
+            const showCount = tab.kind === 'diff' && diffsCount > 0;
+            const isDragging = draggingId === tab.id;
+            const isKbGrabbed = kbGrab?.tabId === tab.id;
+            const showLeftDrop =
+              dropIndicator?.tabId === tab.id && dropIndicator.side === 'left';
+            const showRightDrop =
+              dropIndicator?.tabId === tab.id && dropIndicator.side === 'right';
 
-          return (
-            <div
-              key={tab.id}
-              data-tab-id={tab.id}
-              data-dynamic-tab-id={tab.id}
-              data-dynamic-tab-index={tabIndex}
-              data-selected={isSelected}
-              data-dragging={isDragging ? 'true' : undefined}
-              onAuxClick={(event) => {
-                if (event.button === 1) {
-                  event.preventDefault();
-                  onCloseTab(tab.id);
-                }
-              }}
-              className={cn(
-                'tab-wrap app-no-drag group relative inline-flex h-7 max-w-[164px] min-w-[76px] shrink-0 items-center rounded-[6px] text-[12px] transition-colors',
-                isSelected
-                  ? 'bg-accent/85 font-medium text-foreground'
-                  : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
-                isDragging && 'opacity-55',
-                isKbGrabbed && 'outline-1 outline-foreground/50 outline-dashed',
-              )}
-            >
-              {showLeftDrop ? (
-                <span
-                  aria-hidden
-                  data-testid="tab-drop-indicator"
-                  className="pointer-events-none absolute top-1/2 -left-0.5 z-10 h-5 w-0.5 -translate-y-1/2 rounded-full bg-foreground/75"
-                />
-              ) : null}
-
-              <button
-                type="button"
-                id={tabDomId(tab.id)}
-                aria-current={isSelected ? 'page' : undefined}
-                aria-pressed={isKbGrabbed ? true : undefined}
-                onPointerDown={(event) => {
-                  handleTabPointerDown(event, tab, tabIndex);
-                }}
-                onPointerMove={handleTabPointerMove}
-                onPointerUp={handleTabPointerUp}
-                onPointerCancel={cancelPointerDrag}
-                onKeyDown={(event) => {
-                  handleTabKeyDown(event, tab, tabIndex, label);
-                }}
-                onClick={() => {
-                  if (suppressClickRef.current) {
-                    suppressClickRef.current = false;
-                    return;
+            return (
+              <div
+                key={tab.id}
+                data-tab-id={tab.id}
+                data-dynamic-tab-id={tab.id}
+                data-dynamic-tab-index={tabIndex}
+                data-selected={isSelected}
+                data-dragging={isDragging ? 'true' : undefined}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    onCloseTab(tab.id);
                   }
-                  onSelectTab(tab.id);
-                }}
-                className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-l-[6px] pr-1 pl-2 text-[12px] whitespace-nowrap text-inherit outline-none focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                <TabIcon kind={tab.kind} />
-                <span
-                  className={cn(
-                    'min-w-0 flex-1 truncate text-left',
-                    mono && 'font-mono text-[11px]',
-                  )}
-                >
-                  {label}
-                </span>
-                {showCount ? (
-                  <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                    {diffsCount}
-                  </span>
-                ) : null}
-              </button>
-
-              <button
-                type="button"
-                aria-label={`${t('panel.closeTab')} ${label}`}
-                onClick={() => {
-                  onCloseTab(tab.id);
                 }}
                 className={cn(
-                  'mr-1 inline-grid size-4 shrink-0 place-items-center rounded-[4px] text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground',
+                  'tab-wrap app-no-drag group relative inline-flex h-7 items-center rounded-[6px] text-[12px] transition-[background-color]',
+                  isSoleOverflowActive
+                    ? 'max-w-full min-w-0 shrink'
+                    : 'max-w-[164px] min-w-[76px] shrink-0',
                   isSelected
-                    ? 'opacity-100'
-                    : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100',
+                    ? 'bg-accent/85 font-medium text-foreground'
+                    : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
+                  isDragging && 'opacity-55',
+                  isKbGrabbed &&
+                    'outline-1 outline-foreground/50 outline-dashed',
                 )}
               >
-                <X aria-hidden className="size-3" />
-              </button>
+                {showLeftDrop ? (
+                  <span
+                    aria-hidden
+                    data-testid="tab-drop-indicator"
+                    className="pointer-events-none absolute top-1/2 -left-0.5 z-10 h-5 w-0.5 -translate-y-1/2 rounded-full bg-foreground/75"
+                  />
+                ) : null}
 
-              {showRightDrop ? (
-                <span
-                  aria-hidden
-                  data-testid="tab-drop-indicator"
-                  className="pointer-events-none absolute top-1/2 -right-0.5 z-10 h-5 w-0.5 -translate-y-1/2 rounded-full bg-foreground/75"
-                />
-              ) : null}
-            </div>
-          );
-        })}
+                <button
+                  type="button"
+                  id={tabDomId(tab.id)}
+                  aria-current={isSelected ? 'page' : undefined}
+                  aria-pressed={isKbGrabbed ? true : undefined}
+                  onPointerDown={(event) => {
+                    handleTabPointerDown(event, tab, tabIndex);
+                  }}
+                  onPointerMove={handleTabPointerMove}
+                  onPointerUp={handleTabPointerUp}
+                  onPointerCancel={cancelPointerDrag}
+                  onKeyDown={(event) => {
+                    handleTabKeyDown(event, tab, tabIndex, label);
+                  }}
+                  onClick={() => {
+                    if (suppressClickRef.current) {
+                      suppressClickRef.current = false;
+                      return;
+                    }
+                    onSelectTab(tab.id);
+                  }}
+                  className="flex h-7 min-w-0 flex-1 cursor-pointer items-center gap-1 rounded-l-[6px] pr-0.5 pl-1.5 text-[12px] whitespace-nowrap text-inherit outline-none focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <TabIcon kind={tab.kind} />
+                  <span
+                    className={cn(
+                      'min-w-0 flex-1 truncate text-left',
+                      mono && 'font-mono text-[11px]',
+                    )}
+                  >
+                    {label}
+                  </span>
+                  {showCount ? (
+                    <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                      {diffsCount}
+                    </span>
+                  ) : null}
+                </button>
 
-        {/* 3. Narrow-width overflow `⋯` popover button */}
+                <button
+                  type="button"
+                  aria-label={`${t('panel.closeTab')} ${label}`}
+                  onClick={() => {
+                    onCloseTab(tab.id);
+                  }}
+                  className={cn(
+                    'mr-1 inline-grid size-4 shrink-0 place-items-center rounded-[4px] text-muted-foreground transition-opacity hover:bg-background/70 hover:text-foreground',
+                    isSelected
+                      ? 'opacity-100'
+                      : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100',
+                  )}
+                >
+                  <X aria-hidden className="size-3" />
+                </button>
+
+                {showRightDrop ? (
+                  <span
+                    aria-hidden
+                    data-testid="tab-drop-indicator"
+                    className="pointer-events-none absolute top-1/2 -right-0.5 z-10 h-5 w-0.5 -translate-y-1/2 rounded-full bg-foreground/75"
+                  />
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* 3. Narrow-width overflow `⋯` popover button (sibling outside overflow-hidden) */}
         {overflowTabs.length > 0 ? (
           <Popover open={overflowOpen} onOpenChange={setOverflowOpen}>
             <PopoverTrigger asChild>
               <button
                 type="button"
                 data-testid="workspace-tab-overflow-trigger"
-                className="app-no-drag inline-flex h-7 shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="app-no-drag inline-flex h-7 shrink-0 items-center gap-0.5 rounded-[6px] px-1 text-[11px] text-muted-foreground transition-[background-color] hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <MoreHorizontal aria-hidden className="size-3.5 shrink-0" />
                 <span className="sr-only">

@@ -579,7 +579,8 @@ export function CodeBrowserPanel({
                 <span
                   className={cn(
                     'truncate',
-                    isLast && 'font-medium text-foreground',
+                    isLast &&
+                      'max-w-[55%] shrink-0 font-medium text-foreground',
                   )}
                 >
                   {part}

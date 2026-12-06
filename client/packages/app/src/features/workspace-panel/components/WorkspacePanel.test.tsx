@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -419,5 +425,90 @@ describe('WorkspacePanel', () => {
 
     // PR #128 belongs to elloMain worktree and must NOT leak when worktree_id is null
     expect(screen.queryByRole('button', { name: /#128/ })).toBeNull();
+  });
+
+  it('keeps overflow trigger outside overflow-hidden and allows sole active tab to shrink at narrow 320px width', () => {
+    const callbacks: ResizeObserverCallback[] = [];
+    const OriginalRO = globalThis.ResizeObserver;
+    class MockResizeObserver implements ResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        callbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver;
+
+    try {
+      const backend = new FakeBackend();
+      useUiStore.setState({
+        rpTabs: [
+          { id: 'diff', kind: 'diff' },
+          { id: 'terminal', kind: 'terminal' },
+          {
+            id: 'file:WorkspaceTabBar.tsx',
+            kind: 'code',
+            file: 'src/features/workspace-panel/components/WorkspaceTabBar.tsx',
+          },
+        ],
+        activeTab: 'file:WorkspaceTabBar.tsx',
+      });
+
+      renderWithProviders(
+        <WorkspacePanel
+          botId={SEED_BOT_IDS.devLead}
+          sessionId={`home-${SEED_BOT_IDS.devLead}`}
+        />,
+        { shell: createTestShell(backend) },
+      );
+
+      const track = screen.getByTestId('workspace-tab-track');
+      const mockEntry: ResizeObserverEntry = {
+        target: track,
+        borderBoxSize: [],
+        contentBoxSize: [],
+        devicePixelContentBoxSize: [],
+        contentRect: {
+          x: 0,
+          y: 0,
+          width: 130,
+          height: 36,
+          top: 0,
+          left: 0,
+          right: 130,
+          bottom: 36,
+          toJSON: () => ({}),
+        },
+      };
+      const mockObserver = new MockResizeObserver(() => {});
+      act(() => {
+        for (const cb of callbacks) {
+          cb([mockEntry], mockObserver);
+        }
+      });
+
+      const visibleList = screen.getByTestId('workspace-tab-visible-list');
+      const overflowTrigger = screen.getByTestId(
+        'workspace-tab-overflow-trigger',
+      );
+      // Overflow trigger is a sibling outside overflow-hidden visible list
+      expect(visibleList.contains(overflowTrigger)).toBe(false);
+      expect(track.contains(overflowTrigger)).toBe(true);
+      expect(overflowTrigger.textContent).toContain('+2');
+
+      // Sole active tab unlocks min-w-0 shrink max-w-full and uses transition-[background-color]
+      const activeWrap = visibleList.querySelector(
+        '[data-tab-id="file:WorkspaceTabBar.tsx"]',
+      );
+      if (!activeWrap) throw new Error('missing active tab wrapper');
+      expect(activeWrap.className).toContain('min-w-0');
+      expect(activeWrap.className).toContain('shrink');
+      expect(activeWrap.className).toContain('max-w-full');
+      expect(activeWrap.className).toContain('transition-[background-color]');
+      expect(activeWrap.className).not.toContain('transition-colors');
+    } finally {
+      globalThis.ResizeObserver = OriginalRO;
+    }
   });
 });
