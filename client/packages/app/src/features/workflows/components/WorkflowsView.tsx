@@ -12,6 +12,7 @@ import {
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
+import { PageHeader } from '@/components/layouts';
 import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -172,23 +173,24 @@ export function WorkflowsView() {
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
-      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-8">
-        <header className="flex items-center justify-between gap-4">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {t('nav.workflows')}
-          </h1>
+      <PageHeader>
+        <h1 className="text-[13px] font-medium text-foreground">
+          {t('nav.workflows')}
+        </h1>
+        <div className="ml-auto flex shrink-0 items-center">
           <Button
             type="button"
-            size="sm"
+            size="xs"
             onClick={() => {
               openDialog('new-workflow');
             }}
           >
-            <Plus className="size-4" />
+            <Plus className="size-3.5" />
             <span>{t('wf.new')}</span>
           </Button>
-        </header>
-
+        </div>
+      </PageHeader>
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-6">
         {isLoading && workflows.length === 0 && (
           <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
             {pick({ zh: '正在加载工作流…', en: 'Loading workflows…' })}

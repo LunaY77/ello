@@ -116,6 +116,10 @@ export interface ComposerProps {
   history?: readonly string[];
   /** 任务执行中：空输入显示停止，输入即平滑变形为插队/排队按钮。 */
   running?: boolean;
+  /** 禁用整个输入框与提交（例如 0 Bot 冷启动态）。 */
+  disabled?: boolean;
+  /** 紧凑容器模式：去掉外层 horizontal padding，由调用方容器控制（如 HomeView px-5）。 */
+  flush?: boolean;
   placeholder?: string;
   /** 上一条还没有结果、这时不能再发（新会话的第一句）：发送按钮不可用，输入框照常可用。 */
   busy?: boolean;
@@ -157,6 +161,8 @@ export function Composer({
   sessionId,
   history = [],
   running = false,
+  disabled = false,
+  flush = false,
   placeholder,
   busy = false,
   isSplitPane = false,
@@ -1109,8 +1115,20 @@ export function Composer({
   const activeHarnessSpec = harnessCatalog[activeEngine];
 
   return (
-    <div className="ello-composer-shell w-full">
-      <div className="ello-composer-inner mx-auto w-full max-w-[calc(720rem/14+48rem/14)] px-4 pb-4 sm:px-6">
+    <div
+      className={cn(
+        'ello-composer-shell w-full',
+        disabled && 'pointer-events-none opacity-60',
+      )}
+      aria-disabled={disabled || undefined}
+      data-disabled={disabled ? 'true' : undefined}
+    >
+      <div
+        className={cn(
+          'ello-composer-inner mx-auto w-full',
+          flush ? '' : 'max-w-[calc(720rem/14+48rem/14)] px-4 pb-4 sm:px-6',
+        )}
+      >
         <div
           className={cn(
             'relative rounded-xl border bg-card shadow-sm transition-[border-color,box-shadow] duration-[120ms]',
@@ -1216,6 +1234,7 @@ export function Composer({
             <ComposerEditor
               ref={editorRef}
               isSplitPane={isSplitPane}
+              disabled={disabled}
               ariaLabel={t('composer.inputLabel')}
               placeholder={placeholder ?? t('composer.replyPh')}
               initialText={draft.text}
@@ -1313,7 +1332,7 @@ export function Composer({
                 <ComposerActionButton
                   running={running}
                   hasContent={hasContent}
-                  canSend={canSend}
+                  canSend={canSend && !disabled}
                   followUpMode={followUpMode}
                   onSend={() => {
                     submitCurrent(false);

@@ -1,0 +1,272 @@
+import { fireEvent, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { AppRail } from './AppRail';
+import { AppShell } from './AppShell';
+import { computeShellLayout } from './layout-math';
+import { PageHeader } from './PageHeader';
+import { TabBar } from './TabBar';
+
+import { getPrefsState } from '@/store/prefs';
+import { getUiState, type MainTab } from '@/store/ui';
+import { renderWithProviders } from '@/testing/RenderWithProviders';
+
+describe('layout-math (4-tier responsive breakpoints & lossless clamping)', () => {
+  it('enforces <768px narrow tier with sheets', () => {
+    const res = computeShellLayout({
+      viewportWidth: 720,
+      prefSidebarWidth: 252,
+      prefSidebarCollapsed: false,
+      prefRightPanelWidth: 440,
+      prefRightPanelOpen: true,
+      hasRightPanel: true,
+      rpMax: false,
+      lastActiveSide: 'left',
+    });
+    expect(res.tier).toBe('narrow');
+    expect(res.narrow).toBe(true);
+    expect(res.effectiveSidebarCollapsed).toBe(true);
+    expect(res.effectiveRightPanelOpen).toBe(false);
+  });
+
+  it('enforces strict left/right mutual exclusion in 768-1023px', () => {
+    const leftWins = computeShellLayout({
+      viewportWidth: 900,
+      prefSidebarWidth: 252,
+      prefSidebarCollapsed: false,
+      prefRightPanelWidth: 440,
+      prefRightPanelOpen: true,
+      hasRightPanel: true,
+      rpMax: false,
+      lastActiveSide: 'left',
+    });
+    expect(leftWins.tier).toBe('compact');
+    expect(leftWins.effectiveSidebarCollapsed).toBe(false);
+    expect(leftWins.effectiveSidebarWidth).toBe(240);
+    expect(leftWins.effectiveRightPanelOpen).toBe(false);
+
+    const rightWins = computeShellLayout({
+      viewportWidth: 900,
+      prefSidebarWidth: 252,
+      prefSidebarCollapsed: false,
+      prefRightPanelWidth: 440,
+      prefRightPanelOpen: true,
+      hasRightPanel: true,
+      rpMax: false,
+      lastActiveSide: 'right',
+    });
+    expect(rightWins.effectiveSidebarCollapsed).toBe(true);
+    expect(rightWins.effectiveRightPanelOpen).toBe(true);
+    expect(rightWins.effectiveRightPanelWidth).toBe(380);
+  });
+
+  it('allows 4 columns in 1024-1279px and >=1280px while protecting Composer >= 360/380px', () => {
+    const medium = computeShellLayout({
+      viewportWidth: 1024,
+      prefSidebarWidth: 260,
+      prefSidebarCollapsed: false,
+      prefRightPanelWidth: 440,
+      prefRightPanelOpen: true,
+      hasRightPanel: true,
+      rpMax: false,
+      lastActiveSide: 'left',
+    });
+    expect(medium.tier).toBe('medium');
+    expect(medium.effectiveSidebarCollapsed).toBe(false);
+    expect(medium.effectiveRightPanelOpen).toBe(true);
+    const remainingMain =
+      1024 -
+      40 -
+      2 -
+      medium.effectiveSidebarWidth -
+      medium.effectiveRightPanelWidth;
+    expect(remainingMain).toBeGreaterThanOrEqual(360);
+
+    const wide = computeShellLayout({
+      viewportWidth: 1440,
+      prefSidebarWidth: 252,
+      prefSidebarCollapsed: false,
+      prefRightPanelWidth: 440,
+      prefRightPanelOpen: true,
+      hasRightPanel: true,
+      rpMax: false,
+      lastActiveSide: 'left',
+    });
+    expect(wide.tier).toBe('wide');
+    expect(wide.effectiveSidebarWidth).toBe(252);
+    expect(wide.effectiveRightPanelWidth).toBe(440);
+    expect(wide.halfSplitRightWidth).toBe(573);
+  });
+});
+
+describe('AppRail (C05)', () => {
+  beforeEach(() => {
+    getPrefsState().setLocale('zh-CN');
+    getPrefsState().setTheme('light');
+    getPrefsState().setDnd({
+      enabled: false,
+      untilIso: null,
+      allowP0Bypass: true,
+    });
+    getUiState().openDialog(null);
+  });
+
+  it('derives active highlight from route, respects DND P0 bypass, caps at 99+, and supports roving tabIndex', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <AppRail
+        route={{ kind: 'mission-control', sessionId: null, botId: null }}
+        pendingNeedsYouCount={128}
+      />,
+    );
+
+    const tasksBtn = screen.getByTestId('rail-tasks');
+    expect(tasksBtn).toHaveAttribute('aria-current', 'page');
+    expect(tasksBtn).toHaveAttribute('aria-label', '任务 · 99+ 项待处理');
+    expect(screen.getByTestId('rail-tasks-dot')).toBeInTheDocument();
+
+    // Roving tabIndex via ArrowDown
+    tasksBtn.focus();
+    await user.keyboard('{ArrowDown}');
+    expect(document.activeElement).toBe(screen.getByTestId('rail-automations'));
+
+    // More -> Skills opens SettingsDialog on 'agents' tab
+    await user.click(screen.getByTestId('rail-more'));
+    await user.click(await screen.findByRole('button', { name: /Skills/ }));
+    expect(getUiState().dialog).toBe('settings');
+    expect(getUiState().settingsTab).toBe('agents');
+  });
+
+  it('hides warm amber dot when DND is enabled and allowP0Bypass is false', () => {
+    getPrefsState().setDnd({ enabled: true, allowP0Bypass: false });
+    renderWithProviders(
+      <AppRail
+        route={{ kind: 'home', sessionId: null, botId: null }}
+        pendingNeedsYouCount={5}
+      />,
+    );
+    expect(screen.queryByTestId('rail-tasks-dot')).toBeNull();
+  });
+
+  it('switches language and theme from bottom account popover', async () => {
+    const user = userEvent.setup();
+    renderWithProviders(
+      <AppRail route={{ kind: 'home', sessionId: null, botId: null }} />,
+    );
+    await user.click(screen.getByTestId('rail-account'));
+    await user.click(await screen.findByRole('radio', { name: '深色' }));
+    expect(getPrefsState().theme).toBe('dark');
+    await user.click(screen.getByRole('radio', { name: 'EN' }));
+    expect(getPrefsState().locale).toBe('en');
+  });
+});
+
+describe('TabBar (C06)', () => {
+  it('selects tabs, closes via button or middle-click, and triggers + new tab', async () => {
+    const user = userEvent.setup();
+    const tabs: MainTab[] = [
+      { id: 'bot:1', kind: 'bot', botId: '1', title: '@dev-lead' },
+      { id: 'session:2', kind: 'session', sessionId: '2', title: 'PR Review' },
+    ];
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    const onNew = vi.fn();
+
+    renderWithProviders(
+      <TabBar
+        tabs={tabs}
+        activeTabId="bot:1"
+        onSelectTab={onSelect}
+        onCloseTab={onClose}
+        onNewTab={onNew}
+      />,
+    );
+
+    const secondTab = screen.getByRole('button', { name: 'PR Review' });
+    await user.click(secondTab);
+    expect(onSelect).toHaveBeenCalledWith(tabs[1]);
+
+    // Middle click closes tab
+    fireEvent(
+      secondTab,
+      new MouseEvent('auxclick', { bubbles: true, button: 1 }),
+    );
+    expect(onClose).toHaveBeenCalledWith('session:2');
+
+    await user.click(screen.getByTestId('main-tab-new'));
+    expect(onNew).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('main-tab-drag-spacer')).toBeInTheDocument();
+  });
+});
+
+describe('AppShell (C05–C06 geometry invariants)', () => {
+  beforeEach(() => {
+    getPrefsState().setSidebarCollapsed(false);
+    getPrefsState().setSidebarWidth(252);
+    getPrefsState().setRightPanelOpen(false);
+    getUiState().setRpMax(false);
+  });
+
+  it('gates macOS traffic light pl-[76px] strictly and switches collapsed left zone to bg-background without border-r', () => {
+    const first = renderWithProviders(
+      <AppShell
+        simulateMacTrafficLights
+        viewportWidthOverride={1280}
+        sidebar={() => <div>sidebar</div>}
+      >
+        <div>main</div>
+      </AppShell>,
+    );
+
+    const leftZone = screen.getByTestId('top-chrome-left');
+    expect(leftZone.className).toContain('pl-[76px]');
+    expect(leftZone.className).toContain('bg-sidebar');
+    expect(leftZone.className).toContain('border-r');
+    first.unmount();
+
+    getPrefsState().setSidebarCollapsed(true);
+    renderWithProviders(
+      <AppShell
+        simulateMacTrafficLights={false}
+        viewportWidthOverride={1280}
+        sidebar={() => <div>sidebar</div>}
+      >
+        <div>main</div>
+      </AppShell>,
+    );
+
+    const collapsedLeft = screen.getByTestId('top-chrome-left');
+    expect(collapsedLeft.className).toContain('pl-2.5');
+    expect(collapsedLeft.className).toContain('bg-background');
+    expect(collapsedLeft.className).not.toContain('border-r');
+  });
+
+  it('keeps Bots pane w-0 inert on non-Bots route and portals PageHeader into single 36px Top Chrome', () => {
+    renderWithProviders(
+      <AppShell
+        isBotsRoute={false}
+        viewportWidthOverride={1280}
+        sidebar={() => <div>sidebar</div>}
+        nonBotsContent={
+          <div>
+            <PageHeader>
+              <h1>Tasks</h1>
+            </PageHeader>
+            <div>tasks body</div>
+          </div>
+        }
+      >
+        <div>bots body</div>
+      </AppShell>,
+    );
+
+    const botsPane = screen.getByTestId('bots-workspace-pane');
+    expect(botsPane).toHaveAttribute('data-pane-active', 'false');
+    expect(botsPane.className).toContain('w-0');
+    expect(botsPane.inert).toBe(true);
+
+    const headerSlot = screen.getByTestId('top-chrome-page-header-slot');
+    expect(headerSlot).toHaveTextContent('Tasks');
+  });
+});

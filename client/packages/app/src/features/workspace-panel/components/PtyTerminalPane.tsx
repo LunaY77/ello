@@ -175,7 +175,9 @@ export function PtyTerminalPane({
         fitAddon.fit();
         setXtermMounted(true);
 
-        resizeObserver = new ResizeObserver(() => {
+        resizeObserver = new ResizeObserver((entries) => {
+          const rect = entries[0]?.contentRect;
+          if (rect && (rect.width === 0 || rect.height === 0)) return;
           try {
             fitAddon?.fit();
             if (term) {

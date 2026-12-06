@@ -292,7 +292,9 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   );
 
   // Switch locale to EN and verify ProcessTrace & MemoryTidy audit modal have zero Chinese leakage and zero horizontal overflow
-  await page.getByRole('button', { name: 'EN', exact: true }).click();
+  await page.getByTestId('rail-account').click();
+  await page.getByRole('radio', { name: 'EN', exact: true }).click();
+  await page.keyboard.press('Escape');
   const log = page.getByRole('log', { name: '对话' });
   await log
     .getByRole('button', { name: /Worked/ })

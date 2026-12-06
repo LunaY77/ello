@@ -1,6 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  Bot as BotIcon,
   ChevronRight,
   Folder,
   FolderGit2,
@@ -8,7 +7,6 @@ import {
   FolderPlus,
   GitBranchPlus,
   Globe,
-  PanelLeftClose,
   Plus,
   Search,
   SlidersHorizontal,
@@ -45,7 +43,6 @@ import { CreateWorktreeDialog } from './CreateWorktreeDialog';
 import { DeleteBotDialog } from './DeleteBotDialog';
 import { HandToBotDialog } from './HandToBotDialog';
 import { SessionRow, type SessionRowPatch } from './SessionRow';
-import { SidebarDock } from './SidebarDock';
 import { WorktreeDetailsDialog } from './WorktreeDetailsDialog';
 import { WorktreeRow } from './WorktreeRow';
 
@@ -87,7 +84,6 @@ import {
 import { describeError } from '@/lib/errors';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, navigateBot, navigateTo, useRoute } from '@/lib/navigation';
-import { isDesktop, isMac } from '@/lib/platform';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState, useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
@@ -111,9 +107,9 @@ export interface SidebarProps {
 
 /** 工作台左侧栏：全面基于独立资源查询（`/v1/bootstrap`、`/v1/bots`、`/v1/projects`、`/v1/sessions`、`/v1/inbox`）与乐观锁写接口。 */
 export function Sidebar({
-  footer,
+  footer: _footer,
   onNavigate,
-  onCollapse,
+  onCollapse: _onCollapse,
   loadingOverride = false,
   errorOverride = null,
 }: SidebarProps) {
@@ -612,98 +608,52 @@ export function Sidebar({
   return (
     <nav
       aria-label={`${t('nav.bots')} & ${t('nav.projects')}`}
-      className="flex h-full min-h-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground"
+      className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground"
     >
-      {/* Top chrome */}
-      <div
-        className={cn(
-          'flex shrink-0 flex-col gap-2 px-2.5 pb-2',
-          isDesktop() && isMac() ? 'app-drag-region pt-9' : 'pt-2.5',
-        )}
-      >
-        <div className="app-drag-region flex h-8 items-center justify-between gap-1">
-          <button
-            type="button"
-            onClick={() => {
-              navigateTo(paths.root.getHref());
-              onNavigate?.();
-            }}
-            className="flex items-center gap-2 rounded-md px-1 py-0.5 text-sm font-semibold tracking-tight text-sidebar-foreground hover:bg-sidebar-accent/70 focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <span
-              aria-hidden
-              className="inline-grid size-5 place-items-center rounded-[6px] bg-primary text-primary-foreground shadow-sm"
-            >
-              <BotIcon className="size-3.5" />
-            </span>
-            <span>Ello</span>
-          </button>
+      {/* Search + New Chat strip */}
+      <div className="flex shrink-0 flex-col gap-2 px-2.5 pt-2 pb-2">
+        <div className="flex items-center gap-1">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label={t('nav.search')}
+                aria-keyshortcuts={ariaShortcut('app.palette')}
+                onClick={() => {
+                  getUiState().openDialog('palette');
+                }}
+                className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-[6px] border border-sidebar-border bg-background/80 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-card hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <Search aria-hidden className="size-3.5 shrink-0" />
+                <span className="truncate">{t('nav.search')}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {t('nav.search')} {shortcutText('app.palette')}
+            </TooltipContent>
+          </Tooltip>
 
-          <div className="flex items-center gap-0.5">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('nav.newChat')}
-                  aria-keyshortcuts={ariaShortcut('app.new-session')}
-                  onClick={() => {
-                    navigateTo(paths.root.getHref());
-                    onNavigate?.();
-                    window.dispatchEvent(
-                      new CustomEvent('ello:focus-composer'),
-                    );
-                  }}
-                >
-                  <SquarePen />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {t('nav.newChat')} {shortcutText('app.new-session')}
-              </TooltipContent>
-            </Tooltip>
-
-            {onCollapse && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t('nav.collapseSidebar')}
-                    aria-keyshortcuts={ariaShortcut('app.sidebar')}
-                    onClick={onCollapse}
-                  >
-                    <PanelLeftClose />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>
-                  {t('nav.collapseSidebar')} {shortcutText('app.sidebar')}
-                </TooltipContent>
-              </Tooltip>
-            )}
-          </div>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('nav.newChat')}
+                aria-keyshortcuts={ariaShortcut('app.new-session')}
+                onClick={() => {
+                  navigateTo(paths.newChat.getHref());
+                  onNavigate?.();
+                  window.dispatchEvent(new CustomEvent('ello:focus-composer'));
+                }}
+              >
+                <SquarePen />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {t('nav.newChat')} {shortcutText('app.new-session')}
+            </TooltipContent>
+          </Tooltip>
         </div>
-
-        {/* Search trigger */}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label={t('nav.search')}
-              aria-keyshortcuts={ariaShortcut('app.palette')}
-              onClick={() => {
-                getUiState().openDialog('palette');
-              }}
-              className="flex h-8 w-full items-center gap-2 rounded-md border border-sidebar-border bg-background/80 px-2.5 text-sm text-muted-foreground transition-colors hover:bg-card hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <Search aria-hidden className="size-3.5 shrink-0" />
-              <span className="truncate">{t('nav.search')}</span>
-            </button>
-          </TooltipTrigger>
-          <TooltipContent>
-            {t('nav.search')} {shortcutText('app.palette')}
-          </TooltipContent>
-        </Tooltip>
 
         {/* Neutral Inbox card */}
         <button
@@ -1247,8 +1197,6 @@ export function Sidebar({
 
         <div ref={sentinel} aria-hidden className="h-px" />
       </div>
-
-      <SidebarDock route={route} footer={footer} onNavigate={onNavigate} />
 
       {/* Zero-interrupt Hand to bot modal */}
       <HandToBotDialog

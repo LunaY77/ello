@@ -146,8 +146,14 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
   ).toHaveAttribute('aria-checked', 'true');
   await page.keyboard.press('Escape');
 
-  // Switch to Code tab -> open rg Contents search with Case Sensitive & Whole Word
-  await page.getByRole('button', { name: '__init__.py', exact: true }).click();
+  // Open a Code tab via '+' launcher -> open rg Contents search with Case Sensitive & Whole Word
+  await page.getByRole('button', { name: '新标签页' }).click();
+  const launcherSearch = page.getByPlaceholder('搜索文件、工具或输入网址…');
+  await launcherSearch.fill('__init__.py');
+  await page
+    .getByRole('button', { name: /__init__\.py/ })
+    .first()
+    .click();
   await page.getByRole('button', { name: '全文搜索' }).click();
   const searchInput = page.getByPlaceholder(/rg 全文检索/);
   await searchInput.fill('PermissionMode');
@@ -203,8 +209,8 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
   await page.keyboard.press(terminalShortcut);
   await expect(terminalSection).toBeHidden();
 
-  // Open Usage FinOps dialog (⌘U equivalent) -> T3 Code layout + GitHub Activity heatmap + Tokens + Limits
-  await nav.getByRole('button', { name: '用量', exact: true }).click();
+  // Open Usage FinOps dialog (⌘U equivalent via C07 StatusBar quota chip) -> T3 Code layout + GitHub Activity heatmap + Tokens + Limits
+  await page.getByTestId('status-quota-chip').click();
   const usageDialog = page.getByRole('dialog');
   await expect(
     usageDialog.getByRole('img', { name: '每日费用' }),

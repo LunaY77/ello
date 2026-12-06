@@ -29,7 +29,6 @@ import {
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { InlineEdit } from '@/components/inline-edit';
-import { PageHeader } from '@/components/layouts';
 import { Breathing, StatusDot } from '@/components/status';
 import {
   Popover,
@@ -253,8 +252,8 @@ export function SessionHeader({ session }: { session: Session }) {
     activeRunStatus === 'interrupted';
 
   return (
-    <PageHeader>
-      <div className="app-drag-region @container flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+    <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 text-xs">
+      <div className="@container flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
         {ctx.isHome && ctx.bot ? (
           <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
             <BotAvatar
@@ -544,7 +543,7 @@ export function SessionHeader({ session }: { session: Session }) {
           onConfirm={handleConfirmHandoff}
         />
       )}
-    </PageHeader>
+    </header>
   );
 }
 
@@ -575,7 +574,7 @@ export function PlainHeader({ title }: { title: string }) {
   const setRightPanelOpen = usePrefsStore((state) => state.setRightPanelOpen);
 
   return (
-    <PageHeader>
+    <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 text-xs">
       <h1 className="font-medium">{title}</h1>
       {!rightPanelOpen && (
         <div className="ml-auto flex shrink-0 items-center">
@@ -599,6 +598,6 @@ export function PlainHeader({ title }: { title: string }) {
           </Tooltip>
         </div>
       )}
-    </PageHeader>
+    </header>
   );
 }

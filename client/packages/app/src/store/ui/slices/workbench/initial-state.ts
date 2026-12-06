@@ -1,5 +1,23 @@
 export type PanelTabKind =
-  'code' | 'diff' | 'browser' | 'terminal' | 'pr' | 'soul' | 'fork';
+  | 'code'
+  | 'diff'
+  | 'browser'
+  | 'terminal'
+  | 'pr'
+  | 'soul'
+  | 'fork'
+  | 'items'
+  | 'artifacts';
+
+export type MainTabKind = 'session' | 'bot' | 'new';
+
+export interface MainTab {
+  id: string;
+  kind: MainTabKind;
+  sessionId?: string;
+  botId?: string;
+  title: string;
+}
 
 export type AddProjectMode = 'browse' | 'clone' | 'create';
 
@@ -48,8 +66,11 @@ export interface ComposerChip {
   botId?: string;
 }
 
-/** 工作台内存态：右侧混合标签栏、钻入路径、Soul 阅读/编辑模式、拆分视图、引用芯片等。 */
+/** 工作台内存态：主区标签栏、右侧混合标签栏、会话级最大化、钻入路径、Soul 阅读/编辑模式、拆分视图、引用芯片等。 */
 export interface UiWorkbenchState {
+  mainTabs: MainTab[];
+  activeMainTabId: string | null;
+  rpMax: boolean;
   rpTabs: PanelTab[];
   activeTab: string;
   botDrill: BotDrillSection;
@@ -65,16 +86,14 @@ export interface UiWorkbenchState {
 }
 
 export const DEFAULT_RP_TABS: PanelTab[] = [
-  {
-    id: 'file:python/ello/agents/__init__.py',
-    kind: 'code',
-    file: 'python/ello/agents/__init__.py',
-  },
   { id: 'diff', kind: 'diff' },
   { id: 'browser', kind: 'browser' },
 ];
 
 export const initialWorkbenchState: UiWorkbenchState = {
+  mainTabs: [],
+  activeMainTabId: null,
+  rpMax: false,
   rpTabs: DEFAULT_RP_TABS,
   activeTab: 'info',
   botDrill: null,

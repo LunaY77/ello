@@ -6,6 +6,8 @@ export interface Draft {
   text: string;
   attachments: readonly Attachment[];
   browserComments?: readonly BrowserElementComment[];
+  /** 预留结构化片段草稿字段（Batch 4 收窄为 ComposerDraftSegment[]）。 */
+  segments?: unknown[];
 }
 
 /** 草稿：每个会话一份输入（刷新后丢失）。 */

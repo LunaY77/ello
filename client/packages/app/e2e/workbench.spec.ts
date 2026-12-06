@@ -32,11 +32,9 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   await page.setViewportSize({ width: 1440, height: 900 });
   await connect(page);
 
-  await expect(
-    page.getByRole('heading', { name: '今天交给哪位 Bot？' }),
-  ).toBeVisible();
+  await expect(page.getByTestId('home-bot-picker')).toBeVisible();
+  await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
   const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
-  await expect(nav.getByText('Ello', { exact: true })).toBeVisible();
   await expect(nav.getByText('@dev-lead').first()).toBeVisible();
   await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
 
@@ -124,11 +122,12 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await page.getByRole('button', { name: '编辑' }).click();
   await expect(page.getByRole('textbox', { name: 'SOUL.md' })).toBeVisible();
 
-  // Dock pages: Workflows & Connectors + Locale switch
-  await nav.getByRole('button', { name: '工作流' }).click();
+  // AppRail pages: Automations & Connectors + Locale switch via account popover
+  await page.getByTestId('rail-automations').click();
   await expect(page.getByText('每日技术早报')).toBeVisible();
-  await nav.getByRole('button', { name: '连接器' }).click();
+  await page.getByTestId('rail-connectors').click();
   await expect(page.getByText('OneBot v11')).toBeVisible();
-  await nav.getByRole('button', { name: 'EN', exact: true }).click();
+  await page.getByTestId('rail-account').click();
+  await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Connectors' })).toBeVisible();
 });

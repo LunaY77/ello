@@ -1,9 +1,14 @@
 /** 全部路由的 path 与 href；新增路由时同时更新这里与 `app/AppRouter.tsx`。 */
 export const paths = {
-  /** 首页：待办 Inbox 与 @Bot 派单台。 */
+  /** 首页：冷启动恢复入口或极净起始画布。 */
   root: {
     path: '/',
     getHref: () => '/',
+  },
+  /** 显式新建画布路由（永不触发冷启动自动恢复重定向）。 */
+  newChat: {
+    path: '/new',
+    getHref: () => '/new',
   },
   /** Bot 主聊页（右侧面板默认打开 Bot 信息）。 */
   bot: {
@@ -15,6 +20,11 @@ export const paths = {
     path: '/s/:sessionId',
     getHref: (sessionId: string) => `/s/${encodeURIComponent(sessionId)}`,
   },
+  /** 任务与待处理中心（Needs you）。 */
+  missionControl: {
+    path: '/mission-control',
+    getHref: () => '/mission-control',
+  },
   /** 工作流（定时任务）页。 */
   workflows: {
     path: '/workflows',
@@ -25,13 +35,41 @@ export const paths = {
     path: '/connectors',
     getHref: () => '/connectors',
   },
+  /** 全页设置预留槽位（Batch 9 接管；Batch 2 中 ⌘, 与 More→Skills 仍开 SettingsDialog）。 */
+  settings: {
+    path: '/settings/:tab?',
+    getHref: (tab?: string) =>
+      tab ? `/settings/${encodeURIComponent(tab)}` : '/settings',
+  },
 } as const;
 
+export type RouteKind =
+  | 'home'
+  | 'new'
+  | 'bot'
+  | 'session'
+  | 'mission-control'
+  | 'workflows'
+  | 'connectors'
+  | 'settings';
+
 export type Route = {
-  kind: 'home' | 'bot' | 'session' | 'workflows' | 'connectors';
+  kind: RouteKind;
   sessionId: string | null;
   botId: string | null;
+  settingsTab?: string | null;
 };
+
+/** 是否属于 Bots 对话工作区路由。 */
+export function isBotsWorkspaceRoute(kind: RouteKind | undefined): boolean {
+  return (
+    kind === undefined ||
+    kind === 'home' ||
+    kind === 'new' ||
+    kind === 'bot' ||
+    kind === 'session'
+  );
+}
 
 /** 会话或首页的 href。 */
 export function routeHref(sessionId: string | null = null): string {
