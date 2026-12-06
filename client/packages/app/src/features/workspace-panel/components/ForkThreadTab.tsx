@@ -35,7 +35,11 @@ import {
   type SideChatTurn,
 } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
-import { isBotColorToken, isBotIconName } from '@/lib/api';
+import {
+  createIdempotencyKey,
+  isBotColorToken,
+  isBotIconName,
+} from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import type { PanelTab } from '@/store/ui';
@@ -96,6 +100,7 @@ export function ForkThreadTab({
   const sideSessionIdRef = useRef<string | null>(tab.sideSessionId ?? null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const approvalIdempotencyKeysRef = useRef<Map<string, string>>(new Map());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -273,6 +278,14 @@ export function ForkThreadTab({
                     summary:
                       typeof data.summary === 'string' ? data.summary : prompt,
                     status: 'pending',
+                    argsHash:
+                      typeof data.args_hash === 'string'
+                        ? data.args_hash
+                        : null,
+                    revision:
+                      typeof data.revision === 'number'
+                        ? data.revision
+                        : undefined,
                   },
                 }));
                 getSideChatState().setStatus(thread.id, 'awaiting_approval');
@@ -419,6 +432,7 @@ export function ForkThreadTab({
     approvalId: string,
     prompt: string,
     decision: 'allowed' | 'denied',
+    approvalMeta?: { argsHash?: string | null; revision?: number },
   ) => {
     getSideChatState().updateTurn(thread.id, turnId, (turn) => ({
       ...turn,
@@ -428,13 +442,41 @@ export function ForkThreadTab({
         : undefined,
     }));
     if (isLiveBackend && shell) {
+      const cacheKey = `${approvalId}:${decision}`;
+      let idempotencyKey = approvalIdempotencyKeysRef.current.get(cacheKey);
+      if (!idempotencyKey) {
+        idempotencyKey = createIdempotencyKey();
+        approvalIdempotencyKeysRef.current.set(cacheKey, idempotencyKey);
+      }
       try {
-        await shell.api.resolveInboxItem(approvalId, {
-          kind: 'cmd',
-          decision: decision === 'allowed' ? 'allow' : 'deny',
-          remember_scope: 'once',
-          decided_via: 'app',
-        });
+        let expectedArgsHash = approvalMeta?.argsHash ?? null;
+        let expectedRevision = approvalMeta?.revision;
+        if (!expectedArgsHash) {
+          try {
+            const inboxItem = await shell.api.getInboxItem(approvalId);
+            expectedArgsHash = inboxItem.args_hash ?? null;
+            expectedRevision ??= inboxItem.revision;
+          } catch {
+            // Keep proceeding if the inbox item lookup is unavailable.
+          }
+        }
+        await shell.api.resolveInboxItem(
+          approvalId,
+          {
+            kind: 'cmd',
+            decision: decision === 'allowed' ? 'allow' : 'deny',
+            remember_scope: 'once',
+            decided_via: 'app',
+            ...(expectedArgsHash
+              ? { expected_args_hash: expectedArgsHash }
+              : {}),
+            ...(expectedRevision !== undefined
+              ? { expected_revision: expectedRevision }
+              : {}),
+          },
+          undefined,
+          idempotencyKey,
+        );
         getSideChatState().setStatus(thread.id, 'active');
       } catch (err) {
         toast.error(describeError(err).text);
@@ -736,6 +778,10 @@ export function ForkThreadTab({
                               turn.approval?.id ?? '',
                               precedingUserText,
                               'allowed',
+                              {
+                                argsHash: turn.approval?.argsHash,
+                                revision: turn.approval?.revision,
+                              },
                             );
                           }}
                           className="h-6 gap-1 px-2 text-2xs"
@@ -753,6 +799,10 @@ export function ForkThreadTab({
                               turn.approval?.id ?? '',
                               precedingUserText,
                               'denied',
+                              {
+                                argsHash: turn.approval?.argsHash,
+                                revision: turn.approval?.revision,
+                              },
                             );
                           }}
                           className="h-6 gap-1 px-2 text-2xs"

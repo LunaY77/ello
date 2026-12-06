@@ -47,13 +47,24 @@ export function HomeView() {
     effectiveFilter === 'pending' ? pendingItems : handledItems;
 
   const handleResolveInbox = useCallback(
-    async (item: InboxItem, payload: InboxResolveRequest) => {
+    async (
+      item: InboxItem,
+      payload: InboxResolveRequest,
+      idempotencyKey?: string,
+    ) => {
       if (!shell) return;
-      await shell.resolveInboxItem(item.id, {
-        ...payload,
-        expected_revision: item.revision,
-        decided_via: 'app',
-      });
+      await shell.resolveInboxItem(
+        item.id,
+        {
+          ...payload,
+          expected_revision: item.revision,
+          ...(item.args_hash && !payload.expected_args_hash
+            ? { expected_args_hash: item.args_hash }
+            : {}),
+          decided_via: 'app',
+        },
+        idempotencyKey,
+      );
       await inboxQuery.refetch();
 
       const verb =

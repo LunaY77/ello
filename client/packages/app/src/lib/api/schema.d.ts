@@ -96,6 +96,26 @@ export interface paths {
     patch: operations['update_bot_v1_bots__bot_id__patch'];
     trace?: never;
   };
+  '/v1/bots/{bot_id}/home-session/reset': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reset Bot Home Session
+     * @description 原子重置指定 Bot 的 Home Chat（支持 `Idempotency-Key`、乐观锁与 `force_stop`）。
+     */
+    post: operations['reset_bot_home_session_v1_bots__bot_id__home_session_reset_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/bots/{bot_id}/memory': {
     parameters: {
       query?: never;
@@ -483,7 +503,7 @@ export interface paths {
     put?: never;
     /**
      * Execute Tab Action
-     * @description 在指定浏览器标签页执行单步受控动作。
+     * @description 在指定浏览器标签页执行单步受控动作（若处于人工接管态返回 409 `BROWSER_HANDOFF_ACTIVE`）。
      */
     post: operations['execute_tab_action_v1_browser_tabs__browser_tab_id__action_post'];
     delete?: never;
@@ -503,7 +523,7 @@ export interface paths {
     put?: never;
     /**
      * Execute Tab Batch
-     * @description 在指定浏览器标签页执行多步合批动作。
+     * @description 在指定浏览器标签页执行多步合批动作（若处于人工接管态返回 409 `BROWSER_HANDOFF_ACTIVE`）。
      */
     post: operations['execute_tab_batch_v1_browser_tabs__browser_tab_id__batch_post'];
     delete?: never;
@@ -526,6 +546,26 @@ export interface paths {
      * @description 人工完成接管后恢复浏览器标签页控制权。
      */
     post: operations['resume_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_resume_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/browser/tabs/{browser_tab_id}/handoff/takeover': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Takeover Tab Handoff
+     * @description 人类主动原子抢占浏览器标签页控制权（切 `control_owner='human'` 并递增 `control_epoch`）。
+     */
+    post: operations['takeover_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_takeover_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1039,7 +1079,7 @@ export interface paths {
     put?: never;
     /**
      * Resolve Inbox Item
-     * @description 提交强类型判别联合决议（支持 `Idempotency-Key`、`args_hash` 防篡改校验与 409 冲突返回）。
+     * @description 提交强类型判别联合决议（高危类型强制非空 `expected_args_hash` 与 `Idempotency-Key`，事务内幂等落库）。
      */
     post: operations['resolve_inbox_item_v1_inbox__item_id__resolve_post'];
     delete?: never;
@@ -1361,7 +1401,7 @@ export interface paths {
     };
     /**
      * List Sessions
-     * @description 游标分页列出符合筛选条件的会话。
+     * @description 游标分页列出符合筛选条件的会话（支持跨全量历史关键词检索与 `include_home` / `include_archived` 筛选）。
      */
     get: operations['list_sessions_v1_sessions_get'];
     put?: never;
@@ -1402,6 +1442,26 @@ export interface paths {
      * @description 按乐观锁更新会话元数据。
      */
     patch: operations['patch_session_v1_sessions__sid__patch'];
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/branches': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Session Branches
+     * @description 按 `forked_at_node_id` 聚合返回同源分支摘要列表，支撑 `< 1 / 2 >` 分支胶囊。
+     */
+    get: operations['list_session_branches_v1_sessions__sid__branches_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/v1/sessions/{sid}/cancel': {
@@ -3373,6 +3433,10 @@ export interface components {
       browser_tab_id: string;
       /** Completed Steps */
       completed_steps: number;
+      /** Error Code */
+      error_code?: string | null;
+      /** Error Message */
+      error_message?: string | null;
       final_effects?: components['schemas']['BrowserActionEffects'];
       /** Handoff Inbox Item Id */
       handoff_inbox_item_id?: string | null;
@@ -3413,6 +3477,8 @@ export interface components {
       output: string;
     };
     /** @enum {string} */
+    BrowserControlOwner: 'agent' | 'human';
+    /** @enum {string} */
     BrowserHandoffReason:
       | 'passkey'
       | '2fa'
@@ -3431,11 +3497,8 @@ export interface components {
        * @enum {string}
        */
       action: 'completed' | 'cancel';
-      /**
-       * Decided Via
-       * @default app
-       */
-      decided_via: string;
+      /** @default app */
+      decided_via: components['schemas']['InboxDecidedVia'];
       /** Expected Args Hash */
       expected_args_hash?: string | null;
       /** Expected Revision */
@@ -3546,6 +3609,13 @@ export interface components {
     BrowserTabView: {
       /** Browser Tab Id */
       browser_tab_id: string;
+      /**
+       * Control Epoch
+       * @default 0
+       */
+      control_epoch: number;
+      /** @default agent */
+      control_owner: components['schemas']['BrowserControlOwner'];
       /** Created At */
       created_at: string;
       /**
@@ -3591,11 +3661,8 @@ export interface components {
      * @description `browser_write` 外站高影响写操作审批决议入参。
      */
     BrowserWriteResolveRequest: {
-      /**
-       * Decided Via
-       * @default app
-       */
-      decided_via: string;
+      /** @default app */
+      decided_via: components['schemas']['InboxDecidedVia'];
       /**
        * Decision
        * @enum {string}
@@ -3678,11 +3745,8 @@ export interface components {
      * @description `choice` 决策卡决议入参。
      */
     ChoiceResolveRequest: {
-      /**
-       * Decided Via
-       * @default app
-       */
-      decided_via: string;
+      /** @default app */
+      decided_via: components['schemas']['InboxDecidedVia'];
       /**
        * Decision
        * @default selected
@@ -3778,11 +3842,8 @@ export interface components {
      * @description `cmd` 命令/工具权限审批决议入参。
      */
     CmdResolveRequest: {
-      /**
-       * Decided Via
-       * @default app
-       */
-      decided_via: string;
+      /** @default app */
+      decided_via: components['schemas']['InboxDecidedVia'];
       /**
        * Decision
        * @enum {string}
@@ -3912,11 +3973,8 @@ export interface components {
      * @description `computer_foreground` 切前台授权审批决议入参。
      */
     ComputerForegroundResolveRequest: {
-      /**
-       * Decided Via
-       * @default app
-       */
-      decided_via: string;
+      /** @default app */
+      decided_via: components['schemas']['InboxDecidedVia'];
       /**
        * Decision
        * @enum {string}
@@ -4603,11 +4661,8 @@ export interface components {
        * @enum {string}
        */
       action: 'retry' | 'mark_handled' | 'ignore';
-      /**
-       * Decided Via
-       * @default app
-       */
-      decided_via: string;
+      /** @default app */
+      decided_via: components['schemas']['InboxDecidedVia'];
       /** Expected Args Hash */
       expected_args_hash?: string | null;
       /** Expected Revision */
@@ -4672,7 +4727,7 @@ export interface components {
       pid: number;
     };
     /** @enum {string} */
-    ForkMode: 'btw' | 'handoff' | 'branch' | 'standalone';
+    ForkMode: 'btw' | 'handoff' | 'branch' | 'standalone' | 'edit_fork';
     /**
      * ForkRequest
      * @description 会话分叉请求（`btw` 旁路 / `handoff` 跨引擎交接 / `branch` 或 `standalone` 独立分支）。
@@ -5165,11 +5220,8 @@ export interface components {
        * @enum {string}
        */
       action: 'completed' | 'cancel';
-      /**
-       * Decided Via
-       * @default app
-       */
-      decided_via: string;
+      /** @default app */
+      decided_via: components['schemas']['InboxDecidedVia'];
       /** Expected Args Hash */
       expected_args_hash?: string | null;
       /** Note */
@@ -5186,6 +5238,23 @@ export interface components {
     };
     /** @enum {string} */
     HandoffStrategy: 'latest_status' | 'recent_turns' | 'full_transcript';
+    /**
+     * HandoffTakeoverRequest
+     * @description 人类主动原子抢占浏览器标签页控制权的请求体。
+     */
+    HandoffTakeoverRequest: {
+      /** Note */
+      note?: string | null;
+      /** Reason */
+      reason?: string | null;
+    };
+    /**
+     * HandoffTakeoverResponse
+     * @description 人类主动抢占浏览器标签页控制权后的响应体。
+     */
+    HandoffTakeoverResponse: {
+      tab: components['schemas']['BrowserTabView'];
+    };
     /** @enum {string} */
     HandoverHarnessPolicy:
       'keep_current' | 'switch_on_next_turn' | 'fork_new_session';
@@ -5407,6 +5476,28 @@ export interface components {
     };
     /** @enum {integer} */
     HeatmapLevel: 0 | 1 | 2 | 3 | 4;
+    /**
+     * HomeSessionResetRequest
+     * @description `POST /v1/bots/{bot_id}/home-session/reset` 原子重置 Home Chat 请求。
+     */
+    HomeSessionResetRequest: {
+      /** Expected Revision */
+      expected_revision?: number | null;
+      /**
+       * Force Stop
+       * @default false
+       */
+      force_stop: boolean;
+    };
+    /**
+     * HomeSessionResetResponse
+     * @description `POST /v1/bots/{bot_id}/home-session/reset` 原子重置 Home Chat 响应。
+     */
+    HomeSessionResetResponse: {
+      /** Archived Session Id */
+      archived_session_id: string;
+      session: components['schemas']['SessionResponse'];
+    };
     /** @enum {string} */
     HostCapability: 'webview_browser' | 'design_mode' | 'macos_computer_use';
     /**
@@ -5439,6 +5530,24 @@ export interface components {
       /** Items */
       items: components['schemas']['DesktopHostInfo'][];
     };
+    /**
+     * ImageRefSegment
+     * @description 行内 `[Image #N]` 图片引用原子块（对应 `parts[]` 中第 `index` 张 `input_image`，支持 Rewind 无损还原）。
+     */
+    ImageRefSegment: {
+      /** Attachment Id */
+      attachment_id: string;
+      /** Index */
+      index: number;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      type: 'image_ref';
+    };
+    /** @enum {string} */
+    InboxDecidedVia:
+      'app' | 'desktop' | 'cli' | 'agent_cli' | 'connector' | 'api' | 'system';
     /**
      * InboxItemView
      * @description 统一收件箱条目的不可变只读领域视图。
@@ -5593,11 +5702,8 @@ export interface components {
        * @enum {string}
        */
       action: 'accept' | 'edit_accept' | 'reject';
-      /**
-       * Decided Via
-       * @default app
-       */
-      decided_via: string;
+      /** @default app */
+      decided_via: components['schemas']['InboxDecidedVia'];
       /** Edited Body */
       edited_body?: string | null;
       /** Expected Args Hash */
@@ -5867,7 +5973,8 @@ export interface components {
       | components['schemas']['FileMentionSegment']
       | components['schemas']['ChatMentionSegment']
       | components['schemas']['CommandSegment']
-      | components['schemas']['SkillSegment'];
+      | components['schemas']['SkillSegment']
+      | components['schemas']['ImageRefSegment'];
     /**
      * ModelCapabilitySchema
      * @description 单个模型的动态能力 Schema，驱动前端三列模型选择器按需裁剪参数。
@@ -6502,7 +6609,7 @@ export interface components {
     };
     /**
      * RewindResponse
-     * @description 非破坏性 Rewind 结果，用于回填 Composer 草稿与附件。
+     * @description 非破坏性 Rewind 结果，用于回填 Composer 草稿、保序段与附件。
      */
     RewindResponse: {
       /** Discarded Count */
@@ -6518,6 +6625,13 @@ export interface components {
        * @default []
        */
       prefill_attachments: {
+        [key: string]: unknown;
+      }[];
+      /**
+       * Prefill Segments
+       * @default []
+       */
+      prefill_segments: {
         [key: string]: unknown;
       }[];
       /** Prefill Text */
@@ -6663,6 +6777,66 @@ export interface components {
     };
     /** @enum {string} */
     SecretSource: 'keyring' | 'env' | 'none';
+    /**
+     * SessionBranchGroup
+     * @description 按 `forked_at_node_id` 聚合的同源分支组。
+     */
+    SessionBranchGroup: {
+      /** Branches */
+      branches: components['schemas']['SessionBranchSummary'][];
+      /**
+       * Current Index
+       * @default 0
+       */
+      current_index: number;
+      /** Forked At Node Id */
+      forked_at_node_id: string;
+      /** Total */
+      total: number;
+    };
+    /**
+     * SessionBranchSummary
+     * @description 同源分叉分支摘要（支撑前端 `< 1 / 2 >` 分支切换胶囊）。
+     */
+    SessionBranchSummary: {
+      /** Created At */
+      created_at: string;
+      /** Forked At Node Id */
+      forked_at_node_id?: string | null;
+      /** Forked From Session Id */
+      forked_from_session_id?: string | null;
+      /**
+       * Is Current
+       * @default false
+       */
+      is_current: boolean;
+      /**
+       * Latest Seq
+       * @default 0
+       */
+      latest_seq: number;
+      /** Session Id */
+      session_id: string;
+      /** Title */
+      title: string;
+      /** Updated At */
+      updated_at: string;
+    };
+    /**
+     * SessionBranchesResponse
+     * @description `GET /v1/sessions/{sid}/branches` 分支聚合查询响应。
+     */
+    SessionBranchesResponse: {
+      /**
+       * Groups
+       * @default []
+       */
+      groups: components['schemas']['SessionBranchGroup'][];
+      /** Root Session Id */
+      root_session_id: string;
+      /** Session Id */
+      session_id: string;
+    };
     /**
      * SessionContextStats
      * @description 双态 Context 窗口实时水位与精确整型 7 行明细。
@@ -6958,7 +7132,7 @@ export interface components {
     };
     /**
      * SkillSegment
-     * @description 行内 `$skill` 技能原子块。
+     * @description 行内 `$skill` / `/skill` 技能原子块。
      */
     SkillSegment: {
       /** Name */
@@ -7102,6 +7276,8 @@ export interface components {
     SwarmTaskView: {
       /** Active Dispatch Id */
       active_dispatch_id?: string | null;
+      /** Assigned Bot Handle */
+      assigned_bot_handle?: string | null;
       /** Assigned Bot Id */
       assigned_bot_id?: string | null;
       /** Assigned Session Id */
@@ -7112,6 +7288,10 @@ export interface components {
       created_at: string;
       /** Id */
       id: string;
+      /** Origin Bot Handle */
+      origin_bot_handle?: string | null;
+      /** Origin Bot Id */
+      origin_bot_id?: string | null;
       /** Result */
       result?: {
         [key: string]: components['schemas']['JsonValue'];
@@ -7129,6 +7309,8 @@ export interface components {
       title: string;
       /** Updated At */
       updated_at: string;
+      /** Worktree Branch */
+      worktree_branch?: string | null;
       /** Worktree Id */
       worktree_id?: string | null;
     };
@@ -8486,6 +8668,44 @@ export interface operations {
       };
     };
   };
+  reset_bot_home_session_v1_bots__bot_id__home_session_reset_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'Idempotency-Key'?: string | null;
+      };
+      path: {
+        bot_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['HomeSessionResetRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['HomeSessionResetResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   list_bot_memory_v1_bots__bot_id__memory_get: {
     parameters: {
       query?: {
@@ -9443,6 +9663,42 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['HandoffResumeResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  takeover_tab_handoff_v1_browser_tabs__browser_tab_id__handoff_takeover_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        browser_tab_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['HandoffTakeoverRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['HandoffTakeoverResponse'];
         };
       };
       /** @description Validation Error */
@@ -11221,6 +11477,7 @@ export interface operations {
         session_kind?: components['schemas']['SessionKind'] | null;
         include_ephemeral?: boolean;
         include_archived?: boolean;
+        include_home?: boolean;
         unread_only?: boolean;
         q?: string | null;
         cursor?: string | null;
@@ -11369,6 +11626,37 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['SessionResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_session_branches_v1_sessions__sid__branches_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SessionBranchesResponse'];
         };
       };
       /** @description Validation Error */

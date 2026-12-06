@@ -7,11 +7,17 @@ import { Button } from '@/components/ui/button';
 export function AnswerButtons({
   id,
   expectedRevision,
+  expectedArgsHash,
 }: {
   id: string;
   expectedRevision?: number;
+  expectedArgsHash?: string | null;
 }) {
-  const { busy, error, answer } = useAnswer(id, expectedRevision);
+  const { busy, error, answer } = useAnswer(
+    id,
+    expectedRevision,
+    expectedArgsHash,
+  );
   const working = busy !== null;
   return (
     <div className="flex flex-col gap-1.5">
