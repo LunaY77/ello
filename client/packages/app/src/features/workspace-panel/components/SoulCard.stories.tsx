@@ -84,3 +84,11 @@ export const EmptySoul: Story = {
     mode: 'read',
   },
 };
+
+export const DarkEditMode: Story = {
+  globals: { theme: 'dark' },
+  args: {
+    mode: 'edit',
+    popout: true,
+  },
+};

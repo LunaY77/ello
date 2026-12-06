@@ -1,14 +1,27 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
+  AlertTriangle,
+  Check,
   Columns2,
   EyeOff,
   FileDiff,
+  FolderGit2,
   FolderTree,
+  GitBranch,
+  GitCommitHorizontal,
+  RefreshCw,
   Rows3,
   Send,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import { toast } from 'sonner';
 
 import {
@@ -22,6 +35,22 @@ import { DiffFileTree } from './DiffFileTree';
 import { DiffGitActions } from './DiffGitActions';
 
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Tooltip,
@@ -30,7 +59,6 @@ import {
 } from '@/components/ui/tooltip';
 import {
   queryKeys,
-  useBootstrapWorktrees,
   useSession,
   useShell,
   useWorktreeGitDiff,
@@ -58,48 +86,99 @@ const SCOPE_OPTIONS: readonly {
   { id: 'commits', labelKey: 'diff.scopeCommits' },
 ];
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (target.isContentEditable) return true;
+  return Boolean(target.closest('[contenteditable="true"]'));
+}
+
 export interface WorkspaceDiffPanelProps {
   sessionId: string | null;
   worktreeId?: string | null;
+  branchOverride?: string;
   initialScope?: DiffScopeKind;
   initialViewMode?: DiffViewMode;
+  initialTreeOpen?: boolean;
+  initialCommitDraft?: string;
   diffsOverride?: readonly DiffFileEntry[];
+  stagedPathsOverride?: readonly string[];
   loadingOverride?: boolean;
   errorOverride?: string | null;
+  commitErrorOverride?: string | null;
+  onBindWorktree?: () => void;
+  onCommitOverride?: (message: string) => Promise<void> | void;
 }
 
-/** 5 维作用域 Diff 评审面板：直连 `GET /v1/worktrees/{wid}/git/diff` + `stage/unstage/commit/merge`，支持 Stacked/Split、隐藏测试、文件树与行级批注回传。 */
+/**
+ * C25 · 代码变更审查 Changes / Source Control（严格 MVP）：
+ * - 沿用 diff@9.0.0（零新增 npm 包），移除了错仓兜底（未绑定 Worktree 时显安静空态）
+ * - 24px 分组变更树（Staged/Unstaged/Untracked）+ hover 真原位互换微钮 + Discard 确认框默认聚焦 Cancel
+ * - 行内/并排切换 + 动态 ch 行号槽 + 面板聚焦作用域 n/p 跳 Hunk
+ * - 底部紧凑手动 Commit 区（宽锁 loading 态 + 冲突/409 RUN_ACTIVE 保留草稿不清空）
+ */
 export function WorkspaceDiffPanel({
   sessionId,
   worktreeId: worktreeIdProp,
+  branchOverride,
   initialScope = 'changes',
   initialViewMode = 'stacked',
+  initialTreeOpen = false,
+  initialCommitDraft = '',
   diffsOverride,
+  stagedPathsOverride,
   loadingOverride = false,
   errorOverride = null,
+  commitErrorOverride = null,
+  onBindWorktree,
+  onCommitOverride,
 }: WorkspaceDiffPanelProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
 
   const { data: session } = useSession(sessionId);
-  const bootstrapWorktrees = useBootstrapWorktrees();
-  const effectiveWorktreeId =
-    worktreeIdProp ?? session?.worktree_id ?? bootstrapWorktrees[0]?.id ?? null;
+  // No cross-repo fallback: unbound session stays null and renders quiet empty state.
+  const effectiveWorktreeId = worktreeIdProp ?? session?.worktree_id ?? null;
 
   const [scope, setScope] = useState<DiffScopeKind>(initialScope);
   const [turnRef, setTurnRef] = useState('');
   const [commitRef, setCommitRef] = useState('');
   const [viewMode, setViewMode] = useState<DiffViewMode>(initialViewMode);
   const [hideTests, setHideTests] = useState(false);
-  const [treeOpen, setTreeOpen] = useState(false);
+  const [treeOpen, setTreeOpen] = useState(initialTreeOpen);
   const [activeFile, setActiveFile] = useState<string | null>(null);
-  const [localStaged, setLocalStaged] = useState<Set<string>>(() => new Set());
+  const [activeHunkKey, setActiveHunkKey] = useState<string | null>(null);
+  const [localStaged, setLocalStaged] = useState<Set<string>>(
+    () => new Set(stagedPathsOverride ?? []),
+  );
+  const [localDiscarded, setLocalDiscarded] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [notes, setNotes] = useState<DiffReviewNote[]>([]);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftText, setDraftText] = useState('');
   const [sending, setSending] = useState(false);
+
+  // Bottom compact manual Commit section state
+  const [commitDraft, setCommitDraft] = useState(initialCommitDraft);
+  const [stageAllOnCommit, setStageAllOnCommit] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [commitError, setCommitError] = useState<string | null>(
+    commitErrorOverride,
+  );
+  const [commitHasConflict, setCommitHasConflict] = useState(
+    Boolean(commitErrorOverride && /conflict|冲突/i.test(commitErrorOverride)),
+  );
+
+  // File-level Discard confirm dialog state (defaults focus to Cancel)
+  const [pendingDiscardPath, setPendingDiscardPath] = useState<string | null>(
+    null,
+  );
+  const [discarding, setDiscarding] = useState(false);
+  const cancelDiscardBtnRef = useRef<HTMLButtonElement>(null);
 
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -138,10 +217,16 @@ export function WorkspaceDiffPanel({
     return new Set((statusQuery.data.staged ?? []).map((entry) => entry.path));
   }, [diffsOverride, localStaged, statusQuery.data]);
 
-  const rawDiffs = useMemo(
-    () => diffsOverride ?? diffQuery.data?.files ?? [],
-    [diffsOverride, diffQuery.data],
-  );
+  const untrackedFiles = useMemo(() => {
+    if (diffsOverride || !statusQuery.data) return new Set<string>();
+    return new Set(statusQuery.data.untracked ?? []);
+  }, [diffsOverride, statusQuery.data]);
+
+  const rawDiffs = useMemo(() => {
+    const base = diffsOverride ?? diffQuery.data?.files ?? [];
+    if (localDiscarded.size === 0) return base;
+    return base.filter((entry) => !localDiscarded.has(entry.path));
+  }, [diffQuery.data, diffsOverride, localDiscarded]);
 
   const hiddenTestsCount = useMemo(() => {
     if (!hideTests) return 0;
@@ -174,16 +259,43 @@ export function WorkspaceDiffPanel({
     return map;
   }, [notes]);
 
-  const refreshGit = async () => {
+  const allHunks = useMemo(() => {
+    const list: { key: string; filePath: string }[] = [];
+    for (const diff of diffs) {
+      const hunks = diff.hunks ?? [];
+      hunks.forEach((_hunk, idx) => {
+        list.push({
+          key: `${diff.path}::hunk:${idx}`,
+          filePath: diff.path,
+        });
+      });
+    }
+    return list;
+  }, [diffs]);
+
+  const currentBranch =
+    branchOverride ??
+    statusQuery.data?.branch ??
+    pick({ zh: '未检出分支', en: 'detached' });
+
+  const refreshGit = useCallback(async () => {
     if (!effectiveWorktreeId) return;
     await Promise.all([
       queryClient.invalidateQueries({
         queryKey: queryKeys.worktreeGitStatus(effectiveWorktreeId),
       }),
       queryClient.invalidateQueries({
-        queryKey: ['worktree-git-diff', effectiveWorktreeId],
+        queryKey: ['worktree', effectiveWorktreeId, 'git', 'diff'],
       }),
     ]);
+  }, [effectiveWorktreeId, queryClient]);
+
+  const handleBindWorktree = () => {
+    if (onBindWorktree) {
+      onBindWorktree();
+      return;
+    }
+    useUiStore.getState().openLauncher();
   };
 
   const toggleFile = (filePath: string) => {
@@ -219,6 +331,45 @@ export function WorkspaceDiffPanel({
     }
   };
 
+  const confirmDiscardFile = async () => {
+    if (!pendingDiscardPath || discarding) return;
+    const targetPath = pendingDiscardPath;
+    if (diffsOverride || !shell || !effectiveWorktreeId) {
+      setLocalDiscarded((prev) => new Set(prev).add(targetPath));
+      setLocalStaged((prev) => {
+        const next = new Set(prev);
+        next.delete(targetPath);
+        return next;
+      });
+      setPendingDiscardPath(null);
+      toast.success(
+        pick({
+          zh: `已丢弃 ${targetPath} 的未提交更改`,
+          en: `Discarded changes in ${targetPath}`,
+        }),
+      );
+      return;
+    }
+    setDiscarding(true);
+    try {
+      await shell.api.discardWorktreeFiles(effectiveWorktreeId, {
+        paths: [targetPath],
+      });
+      await refreshGit();
+      setPendingDiscardPath(null);
+      toast.success(
+        pick({
+          zh: `已丢弃 ${targetPath} 的未提交更改`,
+          en: `Discarded changes in ${targetPath}`,
+        }),
+      );
+    } catch (err) {
+      toast.error(describeError(err).text);
+    } finally {
+      setDiscarding(false);
+    }
+  };
+
   const stagedInView = useMemo(
     () => diffs.filter((d) => stagedFiles.has(d.path)).length,
     [diffs, stagedFiles],
@@ -248,6 +399,10 @@ export function WorkspaceDiffPanel({
   };
 
   const handleCommit = async (message: string) => {
+    if (onCommitOverride) {
+      await onCommitOverride(message);
+      return;
+    }
     if (diffsOverride || !shell || !effectiveWorktreeId) {
       setLocalStaged(new Set());
       return;
@@ -259,6 +414,44 @@ export function WorkspaceDiffPanel({
       allow_empty: false,
     });
     await refreshGit();
+  };
+
+  const submitBottomCommit = async () => {
+    const trimmed = commitDraft.trim();
+    if (!trimmed || committing) return;
+    if (stagedInView === 0 && !stageAllOnCommit) return;
+
+    setCommitting(true);
+    setCommitError(null);
+    setCommitHasConflict(false);
+    try {
+      if (stagedInView === 0 && stageAllOnCommit) {
+        if (diffsOverride || !shell || !effectiveWorktreeId) {
+          setLocalStaged(new Set(diffs.map((d) => d.path)));
+        } else {
+          await shell.api.stageWorktreeFiles(effectiveWorktreeId, {
+            all_files: true,
+          });
+        }
+      }
+      await handleCommit(trimmed);
+      const count = stagedInView > 0 ? stagedInView : diffs.length;
+      toast.success(t('diff.committedToast', { n: count }));
+      setCommitDraft('');
+      setCommitError(null);
+      setCommitHasConflict(false);
+    } catch (err) {
+      // Preserve commitDraft untouched on conflict / 409 RUN_ACTIVE / permission error
+      const desc = describeError(err);
+      const combined =
+        desc.detail && desc.detail !== desc.text
+          ? `${desc.text} (${desc.detail})`
+          : desc.text;
+      setCommitError(combined);
+      setCommitHasConflict(/conflict|冲突|merge/i.test(combined));
+    } finally {
+      setCommitting(false);
+    }
   };
 
   const handleMerge = async (
@@ -290,6 +483,53 @@ export function WorkspaceDiffPanel({
     );
     if (target && typeof target.scrollIntoView === 'function') {
       target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  };
+
+  const jumpHunk = useCallback(
+    (delta: 1 | -1) => {
+      if (allHunks.length === 0) return;
+      const currentIdx = activeHunkKey
+        ? allHunks.findIndex((h) => h.key === activeHunkKey)
+        : -1;
+      const nextIdx =
+        currentIdx === -1
+          ? delta === 1
+            ? 0
+            : allHunks.length - 1
+          : (currentIdx + delta + allHunks.length) % allHunks.length;
+      const targetHunk = allHunks[nextIdx];
+      if (!targetHunk) return;
+
+      setActiveHunkKey(targetHunk.key);
+      setActiveFile(targetHunk.filePath);
+      setCollapsed((prev) => ({ ...prev, [targetHunk.filePath]: false }));
+
+      requestAnimationFrame(() => {
+        const escaped =
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(targetHunk.key)
+            : targetHunk.key.replace(/["\\]/g, '\\$&');
+        const el = scrollRef.current?.querySelector<HTMLElement>(
+          `[data-diff-hunk="${escaped}"]`,
+        );
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        }
+      });
+    },
+    [activeHunkKey, allHunks],
+  );
+
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (isEditableElement(event.target)) return;
+    if (event.key === 'n') {
+      event.preventDefault();
+      jumpHunk(1);
+    } else if (event.key === 'p') {
+      event.preventDefault();
+      jumpHunk(-1);
     }
   };
 
@@ -350,17 +590,69 @@ export function WorkspaceDiffPanel({
       : null);
   const effectiveLoading =
     loadingOverride ||
-    (!diffsOverride && diffQuery.isLoading && rawDiffs.length === 0);
+    (!diffsOverride &&
+      Boolean(effectiveWorktreeId) &&
+      diffQuery.isLoading &&
+      rawDiffs.length === 0);
+
+  // Quiet empty state when session has no bound working directory (no cross-repo fallback).
+  if (
+    !diffsOverride &&
+    !effectiveWorktreeId &&
+    !loadingOverride &&
+    !errorOverride
+  ) {
+    return (
+      <div
+        data-testid="diff-panel-unbound"
+        className="flex h-full min-h-0 flex-col items-center justify-center gap-3 bg-card p-6 text-center"
+      >
+        <div className="inline-grid size-10 place-items-center rounded-lg border border-border bg-muted/40 text-muted-foreground">
+          <FolderGit2 aria-hidden className="size-5" />
+        </div>
+        <div className="space-y-1">
+          <p className="text-sm font-medium text-foreground">
+            {pick({
+              zh: '当前会话未绑定工作目录',
+              en: 'No working directory bound to this session',
+            })}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {pick({
+              zh: '绑定工作目录后可查看 Git 变更、暂存文件并手动提交',
+              en: 'Bind a working directory to review Git changes, stage files, and commit',
+            })}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleBindWorktree}
+        >
+          {pick({ zh: '绑定工作目录', en: 'Bind working directory' })}
+        </Button>
+      </div>
+    );
+  }
+
+  const canCommitBottom =
+    Boolean(commitDraft.trim()) &&
+    diffs.length > 0 &&
+    (stagedInView > 0 || stageAllOnCommit);
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
+    <div
+      tabIndex={-1}
+      onKeyDown={handlePanelKeyDown}
+      data-testid="workspace-diff-panel"
+      className="flex h-full min-h-0 flex-col bg-background outline-none"
+    >
       {/* Top 5-dimension toolbar */}
       <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border px-3 py-2 text-xs">
-        <select
-          aria-label={t('diff.scopeLabel')}
+        <Select
           value={scope}
-          onChange={(event) => {
-            const val = event.target.value;
+          onValueChange={(val) => {
             if (
               val === 'changes' ||
               val === 'uncommitted' ||
@@ -371,14 +663,22 @@ export function WorkspaceDiffPanel({
               setScope(val);
             }
           }}
-          className="h-7 rounded-md border border-border bg-card px-2 text-xs font-medium text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
-          {SCOPE_OPTIONS.map((opt) => (
-            <option key={opt.id} value={opt.id}>
-              {t(opt.labelKey)}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger
+            size="sm"
+            aria-label={t('diff.scopeLabel')}
+            className="h-7 min-w-28 bg-card font-medium"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {SCOPE_OPTIONS.map((opt) => (
+              <SelectItem key={opt.id} value={opt.id} className="text-xs">
+                {t(opt.labelKey)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
         {scope === 'turn' ? (
           <input
@@ -434,7 +734,7 @@ export function WorkspaceDiffPanel({
             className={cn(
               'inline-flex h-6 items-center gap-1 rounded-sm px-2 text-2xs font-medium transition-colors',
               viewMode === 'stacked'
-                ? 'bg-background text-foreground shadow-sm'
+                ? 'bg-background text-foreground'
                 : 'text-muted-foreground hover:text-foreground',
             )}
           >
@@ -450,7 +750,7 @@ export function WorkspaceDiffPanel({
             className={cn(
               'inline-flex h-6 items-center gap-1 rounded-sm px-2 text-2xs font-medium transition-colors',
               viewMode === 'split'
-                ? 'bg-background text-foreground shadow-sm'
+                ? 'bg-background text-foreground'
                 : 'text-muted-foreground hover:text-foreground',
             )}
           >
@@ -597,6 +897,7 @@ export function WorkspaceDiffPanel({
                 viewMode={viewMode}
                 isOpen={!collapsed[diffFile.path]}
                 isStaged={stagedFiles.has(diffFile.path)}
+                activeHunkKey={activeHunkKey}
                 noteByKey={noteByKey}
                 editingKey={editingKey}
                 draftText={draftText}
@@ -606,6 +907,9 @@ export function WorkspaceDiffPanel({
                 }}
                 onToggleStage={() => {
                   void toggleStageFile(diffFile.path);
+                }}
+                onRequestDiscard={() => {
+                  setPendingDiscardPath(diffFile.path);
                 }}
                 onOpenNoteEditor={openNoteEditor}
                 onDraftChange={setDraftText}
@@ -623,8 +927,15 @@ export function WorkspaceDiffPanel({
           <DiffFileTree
             diffs={diffs}
             stagedFiles={stagedFiles}
+            untrackedFiles={untrackedFiles}
             activeFile={activeFile}
             onSelectFile={handleSelectTreeFile}
+            onToggleStageFile={(filePath) => {
+              void toggleStageFile(filePath);
+            }}
+            onRequestDiscardFile={(filePath) => {
+              setPendingDiscardPath(filePath);
+            }}
           />
         ) : null}
       </div>
@@ -653,7 +964,7 @@ export function WorkspaceDiffPanel({
           <Button
             type="button"
             size="xs"
-            disabled={sending}
+            loading={sending}
             onClick={() => {
               void handleSendToChat();
             }}
@@ -663,6 +974,177 @@ export function WorkspaceDiffPanel({
           </Button>
         </div>
       ) : null}
+
+      {/* Bottom compact manual Commit box (strict MVP — no AI draft) */}
+      <form
+        data-testid="diff-commit-footer"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submitBottomCommit();
+        }}
+        className="shrink-0 space-y-2 border-t border-border bg-card p-2.5"
+      >
+        {/* Branch micro-bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <GitBranch aria-hidden className="size-3 shrink-0" />
+            <span className="truncate font-mono text-foreground">
+              {currentBranch}
+            </span>
+            <span className="font-mono tabular-nums">
+              ({stagedInView}/{diffs.length}{' '}
+              {pick({ zh: '已暂存', en: 'staged' })})
+            </span>
+          </div>
+
+          <button
+            type="button"
+            role="checkbox"
+            aria-checked={stageAllOnCommit}
+            onClick={() => {
+              setStageAllOnCommit((prev) => !prev);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-[5px] px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          >
+            <span
+              className={cn(
+                'grid size-3.5 shrink-0 place-items-center rounded-[3px] border transition-colors',
+                stageAllOnCommit
+                  ? 'border-transparent bg-primary text-primary-foreground'
+                  : 'border-muted-foreground/60 bg-transparent text-transparent',
+              )}
+            >
+              <Check aria-hidden className="size-2.5 stroke-[2.5]" />
+            </span>
+            <span>{pick({ zh: '提交时暂存全部', en: 'Stage all' })}</span>
+          </button>
+        </div>
+
+        {/* Inline persistent error banner (preserves commitDraft on failure) */}
+        {commitError ? (
+          <div
+            role="alert"
+            data-testid="diff-commit-error"
+            className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-2 text-xs text-foreground"
+          >
+            <AlertTriangle
+              aria-hidden
+              className="mt-0.5 size-3.5 shrink-0 text-destructive"
+            />
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <p className="text-xs leading-snug break-words">{commitError}</p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    void submitBottomCommit();
+                  }}
+                >
+                  <RefreshCw aria-hidden className="size-3" />
+                  <span>{pick({ zh: '重试', en: 'Retry' })}</span>
+                </Button>
+                {commitHasConflict ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      setScope('uncommitted');
+                      setTreeOpen(true);
+                    }}
+                  >
+                    <span>
+                      {pick({ zh: '查看冲突', en: 'View conflicts' })}
+                    </span>
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {/* Commit summary input + width-locked loading Commit button */}
+        <div className="flex items-center gap-1.5">
+          <Input
+            aria-label={t('diff.commitTitle')}
+            value={commitDraft}
+            onChange={(event) => {
+              setCommitDraft(event.target.value);
+            }}
+            placeholder={t('diff.commitPh')}
+            className="h-7 min-w-0 flex-1 border-border bg-background text-xs hover:border-[var(--input)]"
+          />
+          <Button
+            type="submit"
+            size="sm"
+            loading={committing}
+            disabled={!canCommitBottom}
+            className="h-7 shrink-0"
+          >
+            <GitCommitHorizontal aria-hidden className="size-3.5" />
+            <span>{t('diff.commitBtn')}</span>
+          </Button>
+        </div>
+      </form>
+
+      {/* File-level Discard confirmation Dialog (auto-focuses Cancel to prevent data loss) */}
+      <Dialog
+        open={pendingDiscardPath !== null}
+        onOpenChange={(open) => {
+          if (!open && !discarding) setPendingDiscardPath(null);
+        }}
+      >
+        <DialogContent
+          showCloseButton={false}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            cancelDiscardBtnRef.current?.focus();
+          }}
+          className="sm:max-w-md"
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {pick({
+                zh: '确认丢弃未提交更改？',
+                en: 'Discard uncommitted changes?',
+              })}
+            </DialogTitle>
+            <DialogDescription>
+              {pick({
+                zh: `此操作将永久还原 ${pendingDiscardPath ?? ''} 的本地修改，无法撤销。`,
+                en: `This will permanently revert local changes in ${pendingDiscardPath ?? ''} and cannot be undone.`,
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              ref={cancelDiscardBtnRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={discarding}
+              onClick={() => {
+                setPendingDiscardPath(null);
+              }}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              loading={discarding}
+              onClick={() => {
+                void confirmDiscardFile();
+              }}
+            >
+              {pick({ zh: '丢弃更改', en: 'Discard' })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

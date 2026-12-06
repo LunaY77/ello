@@ -116,8 +116,9 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
 
   // Open Diff tab -> verify 5 scopes, right-side file tree, Hide test files, Split view, and Strip AI Co-Authored-By
   await page.getByRole('button', { name: /变更/ }).first().click();
-  const scopeSelect = page.getByLabel('变更作用域');
-  await scopeSelect.selectOption('uncommitted');
+  const scopeSelect = page.getByRole('combobox', { name: '变更作用域' });
+  await scopeSelect.click();
+  await page.getByRole('option', { name: '未提交' }).click();
   await expect(
     page.getByText('python/tests/test_permissions.py'),
   ).toBeVisible();

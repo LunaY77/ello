@@ -56,7 +56,7 @@ function RadioList<T extends string>({
     <div
       role="radiogroup"
       aria-label={label}
-      className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm"
+      className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card"
     >
       {items.map((item) => {
         const checked = current === item.id;
@@ -200,7 +200,7 @@ export function BotInfoDrills({
 
   if (drill === 'connectors') {
     return (
-      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+      <div className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card">
         {connectors.map((conn) => {
           const allowed = conn.allowed_bot_ids.includes(bot.id);
           return (
@@ -227,7 +227,7 @@ export function BotInfoDrills({
 
   if (drill === 'projects') {
     return (
-      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+      <div className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card">
         {projects.map((proj) => {
           const linked = bot.project_ids.includes(proj.id);
           return (
@@ -264,7 +264,7 @@ export function BotInfoDrills({
 
   if (drill === 'tools') {
     return (
-      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+      <div className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card">
         <DrillRow
           icon={<Globe aria-hidden className="size-4" />}
           label={t('bot.tWeb')}
@@ -326,7 +326,7 @@ export function BotInfoDrills({
       );
     }
     return (
-      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+      <div className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card">
         {skills.map((skill) => {
           const enabled = bot.allowed_skills.includes(skill.id);
           return (
@@ -366,7 +366,7 @@ export function BotInfoDrills({
   }
 
   return (
-    <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+    <div className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card">
       {topics.map((topic) => (
         <div key={topic.name} className="flex items-start gap-2.5 px-3 py-2.5">
           <div className="min-w-0 flex-1">
