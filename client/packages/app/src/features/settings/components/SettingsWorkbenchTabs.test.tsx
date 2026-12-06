@@ -58,6 +58,12 @@ describe('SettingsPage (C29 + C30)', () => {
     );
 
     const lightBtn = await screen.findByRole('button', { name: '浅色' });
+    expect(screen.getByTestId('theme-wireframe-light').className).toContain(
+      'theme-preview-light',
+    );
+    expect(screen.getByTestId('theme-wireframe-dark').className).toContain(
+      'theme-preview-dark',
+    );
     await user.click(lightBtn);
     expect(getPrefsState().theme).toBe('light');
     expect(lightBtn.className).toContain('border-foreground');

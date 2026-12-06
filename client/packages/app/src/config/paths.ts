@@ -35,7 +35,7 @@ export const paths = {
     path: '/connectors',
     getHref: () => '/connectors',
   },
-  /** 全页设置预留槽位（Batch 9 接管；Batch 2 中 ⌘, 与 More→Skills 仍开 SettingsDialog）。 */
+  /** 全页设置路由（`/settings/:tab?`），统一承接 `⌘,`、`AppRail`、`More → Skills` 与状态诊断跳转。 */
   settings: {
     path: '/settings/:tab?',
     getHref: (tab?: string) =>

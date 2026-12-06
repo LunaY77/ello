@@ -9,7 +9,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
@@ -217,13 +217,26 @@ function WorkspaceRow({
 }) {
   const { pick } = useI18n();
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const { worktrees } = useProjectWorktrees(project.id);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleCopyPath = async () => {
     try {
       await navigator.clipboard.writeText(project.root_path);
       setCopied(true);
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopied(false);
       }, 1500);
     } catch {
