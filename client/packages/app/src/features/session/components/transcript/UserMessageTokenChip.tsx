@@ -258,7 +258,8 @@ export const UserMessageTokenChip = memo(function UserMessageTokenChip({
         className={cn(
           BASE_CHIP_CLASS,
           tokenStyleClass('image_ref'),
-          segment.missing && 'border-dashed text-muted-foreground',
+          segment.missing &&
+            'max-w-[260px] border-dashed text-muted-foreground',
         )}
       >
         <ImageIcon

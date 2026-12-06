@@ -257,13 +257,13 @@ export const UserMessage = memo(function UserMessage({
         </div>
       )}
 
-      {(hasBrowserComments ||
-        files.length > 0 ||
-        renderedSegments.length > 0) && (
-        <div className="flex w-full justify-end">
+      <div className="flex max-w-[min(82%,560px)] flex-col items-end">
+        {(hasBrowserComments ||
+          files.length > 0 ||
+          renderedSegments.length > 0) && (
           <div
             className={cn(
-              'max-w-[min(82%,560px)] rounded-[12px] border border-border bg-muted px-3.5 py-2.5 text-[14px] leading-[1.6] text-foreground shadow-none',
+              'w-full rounded-[12px] border border-border bg-muted px-3.5 py-2.5 text-[14px] leading-[1.6] text-foreground shadow-none',
               pending && 'opacity-70',
             )}
           >
@@ -357,64 +357,68 @@ export const UserMessage = memo(function UserMessage({
               </button>
             )}
           </div>
-        </div>
-      )}
+        )}
 
-      {(showActions || showBranchCapsule) && (
-        <div className="mt-1 flex w-full items-center justify-between gap-2">
-          <div className="flex items-center">
+        {(showActions || showBranchCapsule) && (
+          <div
+            data-testid="user-message-footer-row"
+            className={cn(
+              'mt-1 flex w-full items-center gap-2',
+              showBranchCapsule ? 'justify-between' : 'justify-end',
+            )}
+          >
             {showBranchCapsule && branchGroup && (
               <BranchSwitcherCapsule
                 group={branchGroup}
                 onSelectBranch={onSelectBranch}
               />
             )}
+            {showActions && (
+              <div
+                data-testid="user-message-actions"
+                className="flex h-6 items-center justify-end gap-0.5 text-muted-foreground opacity-0 transition-opacity duration-[120ms] group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 [@media(pointer:coarse)]:opacity-100"
+              >
+                {(displayText || text) && (
+                  <CopyActionButton
+                    text={displayText || text}
+                    label={t('msg.copy')}
+                  />
+                )}
+                {at && (
+                  <span className="px-1 text-xs text-muted-foreground tabular-nums">
+                    {formatMessageTime(locale, at)}
+                  </span>
+                )}
+                {showRewindAction && onRewind && (
+                  <IconAction
+                    label={t('msg.rewind')}
+                    tooltip={running ? t('msg.rewindRunning') : t('msg.rewind')}
+                    disabled={running}
+                    onClick={onRewind}
+                    testId="user-message-rewind-btn"
+                  >
+                    <Undo2 aria-hidden className="size-3.5" />
+                  </IconAction>
+                )}
+                {onEditAndFork && (
+                  <IconAction
+                    label={t('msg.editAndFork')}
+                    tooltip={
+                      nativeRewindSupported
+                        ? t('msg.editAndForkTooltip')
+                        : t('msg.editAndForkFallbackTooltip')
+                    }
+                    onClick={onEditAndFork}
+                    testId="user-message-edit-fork-btn"
+                  >
+                    <GitBranchPlus aria-hidden className="size-3.5" />
+                  </IconAction>
+                )}
+              </div>
+            )}
           </div>
-          {showActions && (
-            <div
-              data-testid="user-message-actions"
-              className="flex h-6 items-center justify-end gap-0.5 text-muted-foreground opacity-0 transition-opacity duration-[120ms] group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 [@media(pointer:coarse)]:opacity-100"
-            >
-              {(displayText || text) && (
-                <CopyActionButton
-                  text={displayText || text}
-                  label={t('msg.copy')}
-                />
-              )}
-              {at && (
-                <span className="px-1 text-xs text-muted-foreground tabular-nums">
-                  {formatMessageTime(locale, at)}
-                </span>
-              )}
-              {showRewindAction && onRewind && (
-                <IconAction
-                  label={t('msg.rewind')}
-                  tooltip={running ? t('msg.rewindRunning') : t('msg.rewind')}
-                  disabled={running}
-                  onClick={onRewind}
-                  testId="user-message-rewind-btn"
-                >
-                  <Undo2 aria-hidden className="size-3.5" />
-                </IconAction>
-              )}
-              {onEditAndFork && (
-                <IconAction
-                  label={t('msg.editAndFork')}
-                  tooltip={
-                    nativeRewindSupported
-                      ? t('msg.editAndForkTooltip')
-                      : t('msg.editAndForkFallbackTooltip')
-                  }
-                  onClick={onEditAndFork}
-                  testId="user-message-edit-fork-btn"
-                >
-                  <GitBranchPlus aria-hidden className="size-3.5" />
-                </IconAction>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+        )}
+      </div>
       {(source || footer) && (
         <div className="flex items-center gap-2 text-2xs text-muted-foreground">
           {source && <span>来自{source}</span>}

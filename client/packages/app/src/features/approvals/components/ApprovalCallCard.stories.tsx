@@ -152,6 +152,8 @@ export const HostileCssOverride: Story = {
             '--background': '#ff00ff',
             '--card': '#00ff00',
             '--foreground': '#ffff00',
+            '--muted-foreground': '#00ffaa',
+            '--warning': '#ff00aa',
             '--border': '#00ffff',
             '--primary': '#ff0000',
           } as React.CSSProperties
