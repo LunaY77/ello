@@ -6,6 +6,11 @@ export interface PtyLogEntry {
   text: string;
 }
 
+export interface PtyExitInfo {
+  code: number | null;
+  reason: 'exit' | 'disconnect';
+}
+
 export interface PtyTransportOptions {
   cwd: string;
   branch: string;
@@ -16,6 +21,7 @@ export interface PtyTransportOptions {
   onClear: () => void;
   onModeChange: (mode: PtyConnectionMode) => void;
   onActiveProcessChange: (active: boolean, processLabel?: string) => void;
+  onExit?: (info: PtyExitInfo) => void;
 }
 
 export interface PtyTransport {
@@ -65,6 +71,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
   let lineBuffer = '';
   let activeProcessTimer: ReturnType<typeof setInterval> | null = null;
   let activeProcessName: string | null = null;
+  let exitReported = false;
   const decoder = new TextDecoder('utf-8');
 
   const setMode = (next: PtyConnectionMode) => {
@@ -113,6 +120,23 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
       options.onClear();
       options.onOutput('\x1b[2J\x1b[H');
       writePrompt();
+      return;
+    }
+
+    const exitMatch = /^exit(?:\s+(-?\d+))?$/.exec(trimmed);
+    if (exitMatch) {
+      const code = exitMatch[1] ? Number.parseInt(exitMatch[1], 10) : 0;
+      const exitMsg = `[process exited with code ${String(code)}]`;
+      stopActiveProcess(false);
+      options.onLog({ id: nextLogId(), kind: 'cmd', text: trimmed });
+      options.onOutput(`\r\n${exitMsg}`);
+      options.onLog({
+        id: nextLogId(),
+        kind: code === 0 ? 'ok' : 'err',
+        text: exitMsg,
+      });
+      exitReported = true;
+      options.onExit?.({ code, reason: 'exit' });
       return;
     }
 
@@ -202,15 +226,22 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
             return;
           }
           if (ctrl?.type === 'exit') {
-            const code = ctrl.code ?? 0;
-            const exitMsg = `\r\n[process exited with code ${String(code)}]`;
+            const parsedCode =
+              typeof ctrl.code === 'number'
+                ? ctrl.code
+                : typeof ctrl.code === 'string' && /^-?\d+$/.test(ctrl.code)
+                  ? Number.parseInt(ctrl.code, 10)
+                  : 0;
+            const exitMsg = `\r\n[process exited with code ${String(parsedCode)}]`;
             options.onActiveProcessChange(false);
             options.onOutput(exitMsg);
             options.onLog({
               id: nextLogId(),
-              kind: code === 0 ? 'ok' : 'err',
-              text: `[process exited with code ${String(code)}]`,
+              kind: parsedCode === 0 ? 'ok' : 'err',
+              text: `[process exited with code ${String(parsedCode)}]`,
             });
+            exitReported = true;
+            options.onExit?.({ code: parsedCode, reason: 'exit' });
             return;
           }
           if (ctrl?.type === 'error') {
@@ -238,8 +269,11 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         if (isDisposed()) return;
         if (mode === 'ws') {
           socket = null;
-          setMode('mock');
-          writePrompt();
+          setMode('error');
+          if (!exitReported) {
+            exitReported = true;
+            options.onExit?.({ code: null, reason: 'disconnect' });
+          }
         }
       });
     } catch {

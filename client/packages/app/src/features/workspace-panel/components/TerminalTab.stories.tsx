@@ -2,8 +2,51 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useEffect } from 'react';
 
 import { usePtyStore } from '../model/pty-store';
+import type { PtyLogEntry } from '../model/pty-transport';
 
-import { TerminalTab } from './TerminalTab';
+import { TerminalTab, type TerminalTabProps } from './TerminalTab';
+
+const SAMPLE_LOGS: PtyLogEntry[] = [
+  { id: 'log-1', kind: 'cmd', text: 'pnpm --dir client test' },
+  {
+    id: 'log-2',
+    kind: 'out',
+    text: 'PASS client/packages/app/src/features/workspace-panel/components/TerminalTab.test.tsx:24',
+  },
+  {
+    id: 'log-3',
+    kind: 'err',
+    text: 'FAIL client/packages/app/src/features/workspace-panel/model/pty-theme.ts:44 (contrast check)',
+  },
+  {
+    id: 'log-4',
+    kind: 'ok',
+    text: 'Docs: https://docs.ello.dev/workbench/terminal · 42 passed in 2.74s',
+  },
+];
+
+const WORST_CASE_LOGS: PtyLogEntry[] = [
+  {
+    id: 'wc-1',
+    kind: 'cmd',
+    text: 'pytest -vv packages/very-long-workspace-directory-name/submodules/authentication/tests/test_session_lifecycle_and_token_rotation.py',
+  },
+  {
+    id: 'wc-2',
+    kind: 'err',
+    text: 'Traceback at client/packages/app/src/features/workspace-panel/components/extremely-long-nested-module-name/PtyTerminalPane.tsx:184:12',
+  },
+  {
+    id: 'wc-3',
+    kind: 'out',
+    text: 'ERROR: Assertion failed while verifying ANSI black/white contrast across light and dark themes with zero-width inert keep-alive containers.',
+  },
+  {
+    id: 'wc-4',
+    kind: 'out',
+    text: 'Reference: client/packages/app/src/features/workspace-panel/model/pty-theme.ts:51 · https://localhost:5173/sessions/s-very-long-identifier',
+  },
+];
 
 function SeedTerminalState({
   mode,
@@ -29,40 +72,100 @@ function SeedTerminalState({
   return null;
 }
 
-const meta: Meta<typeof TerminalTab> = {
+interface TerminalStoryHostProps extends TerminalTabProps {
+  seedMode?: 'default' | 'empty' | 'overflow';
+  widthClass?: string;
+}
+
+function TerminalStoryHost({
+  seedMode = 'default',
+  widthClass = 'w-[560px]',
+  ...props
+}: TerminalStoryHostProps) {
+  return (
+    <div
+      className={`h-[460px] max-w-full overflow-hidden rounded-lg border border-border bg-card ${widthClass}`}
+    >
+      <SeedTerminalState mode={seedMode} />
+      <TerminalTab {...props} />
+    </div>
+  );
+}
+
+const meta: Meta<typeof TerminalStoryHost> = {
   title: 'WorkspacePanel/TerminalTab',
-  component: TerminalTab,
-  decorators: [
-    (Story) => (
-      <div className="h-[460px] w-[560px] overflow-hidden rounded-lg border border-border bg-background">
-        <Story />
-      </div>
-    ),
-  ],
+  component: TerminalStoryHost,
   args: {
     sessionId: 's-acl',
+    seedMode: 'default',
+    widthClass: 'w-[560px]',
   },
 };
 
 export default meta;
-type Story = StoryObj<typeof TerminalTab>;
+type Story = StoryObj<typeof TerminalStoryHost>;
 
 export const Default: Story = {
-  render: (args) => (
-    <>
-      <SeedTerminalState mode="default" />
-      <TerminalTab {...args} />
-    </>
-  ),
+  args: {
+    initialLogs: SAMPLE_LOGS,
+  },
+};
+
+export const SearchActive: Story = {
+  args: {
+    initialLogs: SAMPLE_LOGS,
+    initialSearchOpen: true,
+    initialSearchQuery: 'pty-theme',
+  },
+};
+
+export const SearchNoMatches: Story = {
+  args: {
+    initialLogs: SAMPLE_LOGS,
+    initialSearchOpen: true,
+    initialSearchQuery: 'no-such-symbol',
+  },
+};
+
+export const ProcessExited: Story = {
+  args: {
+    initialLogs: SAMPLE_LOGS,
+    exitStateOverride: { code: 137, reason: 'exit' },
+  },
+};
+
+export const Disconnected: Story = {
+  args: {
+    initialLogs: SAMPLE_LOGS,
+    exitStateOverride: { code: null, reason: 'disconnect' },
+  },
+};
+
+export const NarrowSidebar: Story = {
+  args: {
+    widthClass: 'w-[320px]',
+    initialLogs: SAMPLE_LOGS,
+    initialSearchOpen: true,
+    initialSearchQuery: 'PASS',
+    exitStateOverride: { code: 1, reason: 'exit' },
+  },
+};
+
+export const WorstCase: Story = {
+  args: {
+    seedMode: 'overflow',
+    widthClass: 'w-[320px]',
+    initialLogs: WORST_CASE_LOGS,
+    initialSearchOpen: true,
+    initialSearchQuery: 'PtyTerminalPane',
+    exitStateOverride: { code: 137, reason: 'exit' },
+  },
 };
 
 export const Empty: Story = {
-  render: (args) => (
-    <>
-      <SeedTerminalState mode="empty" />
-      <TerminalTab {...args} />
-    </>
-  ),
+  args: {
+    seedMode: 'empty',
+  },
 };
 
 export const Loading: Story = {
@@ -79,10 +182,8 @@ export const Error: Story = {
 };
 
 export const Overflow: Story = {
-  render: (args) => (
-    <>
-      <SeedTerminalState mode="overflow" />
-      <TerminalTab {...args} />
-    </>
-  ),
+  args: {
+    seedMode: 'overflow',
+    initialLogs: SAMPLE_LOGS,
+  },
 };

@@ -145,7 +145,11 @@ export function WorkspacePanel({
       }
       case 'terminal':
         return (
-          <TerminalTab sessionId={sessionId} worktreeId={effectiveWorktreeId} />
+          <TerminalTab
+            sessionId={sessionId}
+            worktreeId={effectiveWorktreeId}
+            onOpenUrl={handleOpenBrowserUrl}
+          />
         );
       case 'pr':
         return (
