@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import {
   extractNodeText,
@@ -8,6 +9,7 @@ import {
 } from '../model/settings-search';
 
 import { AsyncState } from '@/components/async-state';
+import { Button } from '@/components/ui/button';
 import { cn } from '@/utils/cn';
 
 export function SettingsSearchProvider({
@@ -281,6 +283,207 @@ export function Callout({
     >
       <p className="font-medium">{title}</p>
       <div className="text-foreground">{children}</div>
+    </div>
+  );
+}
+
+export type SettingsStatusTone = 'ready' | 'neutral' | 'error';
+
+/**
+ * C31 统一 3 档中性状态微标（零花哨大色块）：
+ * - `ready`：6px `--success` 微点 + `text-foreground`
+ * - `neutral`：6px `bg-muted-foreground/60` + `text-muted-foreground`
+ * - `error`：6px `--destructive` 微点 + `text-[var(--destructive)]`
+ */
+export function SettingsStatusBadge({
+  tone,
+  children,
+  className,
+}: {
+  tone: SettingsStatusTone;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <span
+      data-slot="settings-status-badge"
+      data-tone={tone}
+      className={cn(
+        'inline-flex h-5 shrink-0 items-center gap-1.5 rounded-[5px] bg-muted/60 px-1.5 text-[11px] font-medium whitespace-nowrap',
+        tone === 'ready' && 'text-foreground',
+        tone === 'neutral' && 'text-muted-foreground',
+        tone === 'error' && 'text-[var(--destructive)]',
+        className,
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          'size-1.5 shrink-0 rounded-full',
+          tone === 'ready' && 'bg-[var(--success)]',
+          tone === 'neutral' && 'bg-muted-foreground/60',
+          tone === 'error' && 'bg-[var(--destructive)]',
+        )}
+      />
+      <span>{children}</span>
+    </span>
+  );
+}
+
+/**
+ * C31 长列表超 5 行平滑截断原语：
+ * 使用 `ResizeObserver`（首行 `width === 0 || height === 0` 早退防 `w-0 inert` 抖动），
+ * 默认展示前 `limit`（5）行，超出部分通过底端轻按钮展开或收起。
+ */
+export function CollapsibleSettingsList<T>({
+  items,
+  limit = 5,
+  getKey,
+  getItemAriaLabel,
+  renderItem,
+  ariaLabel,
+  expandLabel,
+  collapseLabel = '收起',
+  testIdPrefix,
+}: {
+  items: readonly T[];
+  limit?: number;
+  getKey: (item: T, index: number) => string;
+  getItemAriaLabel?: (item: T, index: number) => string | undefined;
+  renderItem: (item: T, index: number) => ReactNode;
+  ariaLabel: string;
+  expandLabel?: (remaining: number) => string;
+  collapseLabel?: string;
+  testIdPrefix?: string;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+
+  const hasOverflow = items.length > limit;
+  const visibleItems = hasOverflow && !expanded ? items.slice(0, limit) : items;
+  const remaining = items.length - limit;
+
+  useEffect(() => {
+    const node = contentRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width === 0 || height === 0) return;
+      setMeasuredHeight(Math.round(height));
+    });
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  return (
+    <div
+      data-slot="collapsible-settings-list"
+      data-measured-height={measuredHeight ?? undefined}
+      className="flex flex-col"
+    >
+      <div
+        ref={contentRef}
+        className="overflow-hidden transition-[max-height] duration-200 ease-[var(--ease-out)]"
+      >
+        <ul
+          aria-label={ariaLabel}
+          className="divide-y divide-border/70"
+          data-testid={testIdPrefix ? `${testIdPrefix}-list` : undefined}
+        >
+          {visibleItems.map((item, index) => (
+            <li
+              key={getKey(item, index)}
+              aria-label={getItemAriaLabel?.(item, index)}
+            >
+              {renderItem(item, index)}
+            </li>
+          ))}
+        </ul>
+      </div>
+      {hasOverflow && (
+        <div className="flex items-center justify-center border-t border-border/70 px-4 py-1.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-expanded={expanded}
+            data-testid={testIdPrefix ? `${testIdPrefix}-toggle` : undefined}
+            className="h-7 gap-1 text-[12px] text-muted-foreground hover:text-foreground"
+            onClick={() => {
+              setExpanded((prev) => !prev);
+            }}
+          >
+            {expanded ? (
+              <>
+                <ChevronUp aria-hidden="true" className="size-3.5" />
+                <span>{collapseLabel}</span>
+              </>
+            ) : (
+              <>
+                <ChevronDown aria-hidden="true" className="size-3.5" />
+                <span>
+                  {expandLabel
+                    ? expandLabel(remaining)
+                    : `展开其余 ${remaining} 项`}
+                </span>
+              </>
+            )}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** C31 内联可行动报错条：附带 Batch 1 宽锁防抖动 `Button loading` 重试动作。 */
+export function SettingsInlineError({
+  message,
+  detail,
+  retrying = false,
+  retryLabel = '重试',
+  onRetry,
+  className,
+}: {
+  message: string;
+  detail?: string;
+  retrying?: boolean;
+  retryLabel?: string;
+  onRetry?: () => void;
+  className?: string;
+}) {
+  return (
+    <div
+      role="alert"
+      data-slot="settings-inline-error"
+      className={cn(
+        'flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[12px]',
+        className,
+      )}
+    >
+      <div className="min-w-0 flex-1">
+        <p className="font-medium text-[var(--destructive)]">{message}</p>
+        {detail && (
+          <p className="mt-0.5 text-[11px] [overflow-wrap:anywhere] text-muted-foreground">
+            {detail}
+          </p>
+        )}
+      </div>
+      {onRetry && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          loading={retrying}
+          onClick={onRetry}
+        >
+          {retryLabel}
+        </Button>
+      )}
     </div>
   );
 }

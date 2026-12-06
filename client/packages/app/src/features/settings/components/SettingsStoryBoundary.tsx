@@ -17,6 +17,7 @@ import {
   type NotificationPrefs,
   type SavedConnection,
   type SendKeyMode,
+  type TeamFolder,
   type Theme,
 } from '@/store/prefs';
 import { useShellStore, type ConnectionView } from '@/store/shell';
@@ -45,6 +46,7 @@ interface SettingsStoryProps {
   sendKeyMode?: SendKeyMode;
   theme?: Theme;
   notifications?: NotificationPrefs;
+  teamFolders?: TeamFolder[];
   notificationPermission?: NotificationPermission | 'pending';
   /** 需要 `useConnection().boot.kind === 'ready'` 时传入。 */
   savedConnection?: SavedConnection | null;
@@ -63,6 +65,7 @@ export function SettingsStoryBoundary({
   sendKeyMode,
   theme,
   notifications,
+  teamFolders,
   notificationPermission = 'granted',
   savedConnection,
   children,
@@ -150,6 +153,9 @@ export function SettingsStoryBoundary({
     if (notifications !== undefined) {
       usePrefsStore.setState({ notifications });
     }
+    if (teamFolders !== undefined) {
+      usePrefsStore.setState({ teamFolders });
+    }
     if (sendKeyMode !== undefined) {
       getPrefsState().setSendKeyMode(sendKeyMode);
     }
@@ -159,7 +165,15 @@ export function SettingsStoryBoundary({
     if (savedConnection !== undefined) {
       getPrefsState().saveConnection(savedConnection);
     }
-  }, [dialog, settingsTab, notifications, sendKeyMode, theme, savedConnection]);
+  }, [
+    dialog,
+    settingsTab,
+    notifications,
+    teamFolders,
+    sendKeyMode,
+    theme,
+    savedConnection,
+  ]);
 
   const content = (
     <NotificationSinkContext.Provider value={sink}>
