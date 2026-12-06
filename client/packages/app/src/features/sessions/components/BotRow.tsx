@@ -352,14 +352,17 @@ export const BotRow = memo(function BotRow({
             </span>
           </button>
 
-          {/* 右侧轻操作区 + 折叠箭头 */}
-          <div className="flex shrink-0 items-center gap-0.5">
+          {/* 右侧轻操作区 + 折叠箭头（data-no-drag 排除拖拽触发，静息态 hidden 占宽 0px） */}
+          <div
+            data-no-drag="true"
+            className="flex shrink-0 items-center gap-0.5"
+          >
             <div
               className={cn(
-                'flex items-center gap-0.5 transition-opacity duration-100',
+                'items-center gap-0.5',
                 menuOpen
-                  ? 'opacity-100'
-                  : 'opacity-0 group-focus-within/bot:opacity-100 group-hover/bot:opacity-100',
+                  ? 'flex'
+                  : 'hidden group-focus-within/bot:flex group-hover/bot:flex [@media(pointer:coarse)]:flex',
               )}
             >
               <Tooltip>

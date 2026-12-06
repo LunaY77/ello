@@ -47,7 +47,17 @@ const meta = {
     onDelete: fn(() => Promise.resolve()),
   },
   decorators: [
-    (Story) => <div className="w-[252px] bg-sidebar py-2">{Story()}</div>,
+    (Story, context) => (
+      <div
+        className={
+          context.parameters.narrow === true
+            ? 'w-[200px] bg-sidebar py-2'
+            : 'w-[252px] bg-sidebar py-2'
+        }
+      >
+        {Story()}
+      </div>
+    ),
   ],
 } satisfies Meta<typeof SessionRow>;
 
@@ -104,7 +114,5 @@ export const WorstCaseArchivedMutedOverflow: Story = {
       updated_at: minutesAgo(240),
     }),
   },
-  decorators: [
-    (Story) => <div className="w-[200px] bg-sidebar py-2">{Story()}</div>,
-  ],
+  parameters: { narrow: true },
 };

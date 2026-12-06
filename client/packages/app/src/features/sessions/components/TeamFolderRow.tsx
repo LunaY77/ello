@@ -200,13 +200,13 @@ export const TeamFolderRow = memo(function TeamFolderRow({
             />
           ) : null}
 
-          {/* Hover / focus-within / 菜单打开时露出操作钮 */}
+          {/* Hover / focus-within / 菜单打开 / 触屏时露出操作钮，静息态 hidden 占宽 0px */}
           <div
             className={cn(
-              'flex shrink-0 items-center gap-0.5 transition-opacity duration-100',
+              'shrink-0 items-center gap-0.5',
               menuOpen
-                ? 'opacity-100'
-                : 'opacity-0 group-focus-within/folder:opacity-100 group-hover/folder:opacity-100',
+                ? 'flex'
+                : 'hidden group-focus-within/folder:flex group-hover/folder:flex [@media(pointer:coarse)]:flex',
             )}
           >
             <DropdownMenu open={addMenuOpen} onOpenChange={setAddMenuOpen}>
