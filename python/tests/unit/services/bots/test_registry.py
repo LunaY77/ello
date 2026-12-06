@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -49,8 +50,14 @@ class _StepClock:
         return ts
 
 
+def _make_registry_db(tmp_path: Path, *, monotonic: Callable[[], float] | None = None) -> Database:
+    if monotonic is None:
+        return Database(tmp_path, _StepClock())
+    return Database(tmp_path, _StepClock(), monotonic=monotonic)
+
+
 async def _make_env(tmp_path: Path) -> tuple[Database, RealtimeHub, BotRegistry]:
-    db = Database(tmp_path, _StepClock(), strict_slow_tx=True)
+    db = _make_registry_db(tmp_path)
     await db.init()
     hub = RealtimeHub()
     registry = BotRegistry(db, tmp_path, realtime=hub)
@@ -460,7 +467,7 @@ async def test_bot_update_nullable_clear_project_reconcile_and_delete_edge_cases
 
 async def test_create_bot_rolls_back_sqlite_and_files_when_journal_init_fails(tmp_path: Path) -> None:
     """验证 BotRegistry.create 在 home session .v4.jsonl 初始化失败时完整回滚 SQLite 与磁盘产物。"""
-    db = Database(tmp_path, _StepClock(), strict_slow_tx=True)
+    db = _make_registry_db(tmp_path)
     await db.init()
     hub = RealtimeHub()
     store = DagJsonlSessionStore(tmp_path / "sessions")
@@ -514,7 +521,7 @@ async def test_create_bot_rolls_back_sqlite_and_files_when_journal_init_fails(tm
 
 async def test_session_journal_idempotent_bootstrap_for_missing_file_and_rejects_unknown(tmp_path: Path) -> None:
     """验证 SessionJournal 对 SQLite 已有会话缺失 .v4.jsonl 的幂等补建兜底，且对不存在会话仍抛 SessionNotFoundError。"""
-    db = Database(tmp_path, _StepClock(), strict_slow_tx=True)
+    db = _make_registry_db(tmp_path)
     await db.init()
     hub = RealtimeHub()
     store = DagJsonlSessionStore(tmp_path / "sessions")
@@ -558,6 +565,34 @@ async def test_session_journal_idempotent_bootstrap_for_missing_file_and_rejects
         with pytest.raises(SessionNotFoundError):
             await journal.read_active_records(ghost_id)
         assert not store.path(ghost_id).exists()
+    finally:
+        await hub.close()
+        await db.close()
+
+
+async def test_registry_db_records_slow_commit_without_crashing_on_ci_jitter(tmp_path: Path) -> None:
+    """回归：模拟 CI 宿主机写事务提交耗时 450ms 时，业务单测 DB 仅记录慢事务告警而不抛 SlowTransactionError 误杀。"""
+    call_count = 0
+    now_mono = 100.0
+
+    def _monotonic() -> float:
+        nonlocal call_count, now_mono
+        call_count += 1
+        if call_count == 2:
+            now_mono += 0.45
+        elif call_count > 2:
+            now_mono += 0.001
+        return now_mono
+
+    db = _make_registry_db(tmp_path, monotonic=_monotonic)
+    await db.init()
+    hub = RealtimeHub()
+    store = DagJsonlSessionStore(tmp_path / "sessions")
+    registry = BotRegistry(db, tmp_path, realtime=hub, session_journal=SessionJournal(db, store))
+    try:
+        bot = await registry.create(CreateBotInput(handle="ci-jitter-bot", display_name="CI Jitter Bot"))
+        assert bot.handle == "ci-jitter-bot"
+        assert db.slow_tx_count == 1
     finally:
         await hub.close()
         await db.close()
