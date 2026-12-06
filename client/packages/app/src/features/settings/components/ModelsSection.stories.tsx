@@ -102,6 +102,7 @@ export const Light: Story = {
   decorators: [
     (Story) => (
       <SettingsStoryBoundary
+        savedConnection={{ source: 'local', baseUrl: 'http://127.0.0.1:8765' }}
         models={{ status: 'ready', source: SAMPLE_MODEL_SOURCE }}
         theme="light"
       >
@@ -116,6 +117,10 @@ export const Dark: Story = {
     (Story) => (
       <div className="dark rounded-xl bg-background p-6 text-foreground">
         <SettingsStoryBoundary
+          savedConnection={{
+            source: 'local',
+            baseUrl: 'http://127.0.0.1:8765',
+          }}
           models={{ status: 'ready', source: SAMPLE_MODEL_SOURCE }}
           theme="dark"
         >

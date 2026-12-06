@@ -312,9 +312,12 @@ export function ModelsSection() {
                         <span className="text-[13px] font-medium [overflow-wrap:anywhere] text-foreground">
                           {model.display_name || model.model_id}
                         </span>
-                        <span className="font-mono text-[11px] [overflow-wrap:anywhere] text-muted-foreground">
-                          {model.model_id}
-                        </span>
+                        {model.display_name &&
+                          model.display_name !== model.model_id && (
+                            <span className="font-mono text-[11px] [overflow-wrap:anywhere] text-muted-foreground">
+                              {model.model_id}
+                            </span>
+                          )}
                         <span className="rounded-[5px] bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                           {pick(HARNESS_UI_META[harness].label)}
                         </span>

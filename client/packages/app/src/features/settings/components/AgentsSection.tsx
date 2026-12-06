@@ -66,7 +66,10 @@ export function AgentsSection() {
       {isError ? (
         <SettingsGroup title={pick({ zh: '读取失败', en: 'Load failed' })}>
           <SettingsInlineError
-            message="读取Bot 列表失败。"
+            message={pick({
+              zh: '读取 Bot 列表失败。',
+              en: 'Failed to load bot list.',
+            })}
             retrying={retrying}
             retryLabel={pick({ zh: '重试', en: 'Retry' })}
             onRetry={() => {
@@ -97,7 +100,7 @@ export function AgentsSection() {
             <CollapsibleSettingsList
               items={visibleBots}
               limit={5}
-              ariaLabel="Bot 列表"
+              ariaLabel={pick({ zh: 'Bot 列表', en: 'Bot list' })}
               testIdPrefix="agents"
               getKey={(bot) => bot.id}
               getItemAriaLabel={(bot) => `@${bot.handle}`}

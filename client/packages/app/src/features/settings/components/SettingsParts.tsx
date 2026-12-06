@@ -159,7 +159,7 @@ export function SettingsRow({
         className,
       )}
     >
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[96px] flex-1">
         <div className="text-[13px] font-medium text-foreground">{title}</div>
         {description && (
           <div className="mt-0.5 text-[12px] text-muted-foreground">
@@ -168,7 +168,9 @@ export function SettingsRow({
         )}
       </div>
       {control && (
-        <div className="flex shrink-0 items-center gap-2">{control}</div>
+        <div className="flex max-w-full min-w-0 shrink-0 items-center gap-2">
+          {control}
+        </div>
       )}
       {children}
     </div>

@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -124,7 +124,7 @@ describe('Notifications page (C32)', () => {
     await screen.findByText('系统允许通知。');
 
     // Select P0 Only preset
-    await user.click(screen.getByRole('button', { name: '仅紧急 (P0 Only)' }));
+    await user.click(screen.getByRole('button', { name: '仅紧急' }));
     expect(getPrefsState().notifications.preset).toBe('p0-only');
     expect(getPrefsState().notifications.tiers).toEqual({
       p0: true,
@@ -217,6 +217,67 @@ describe('Notifications page (C32)', () => {
       expect(
         screen.getByText('更新静音状态失败，已回滚至上次状态。'),
       ).toBeInTheDocument();
+    });
+  });
+
+  it('rolls back only the failed folder/bot without clobbering concurrent mutations', async () => {
+    const backend = new FakeBackend();
+    const botA = backend.bots[0];
+    const botB = backend.bots[1];
+    if (!botA || !botB) throw new Error('expected at least two seeded bots');
+
+    usePrefsStore.setState({
+      teamFolders: [
+        {
+          id: 'folder-a',
+          name: 'Alpha',
+          botIds: [botA.id],
+          collapsed: false,
+        },
+        {
+          id: 'folder-b',
+          name: 'Beta',
+          botIds: [botB.id],
+          collapsed: false,
+        },
+      ],
+    });
+
+    render(sinkWith('granted'), backend);
+    await screen.findByRole('switch', { name: `静音 @${botA.handle}` });
+
+    // Folder B succeeds while Folder A fails -> Folder B must remain muted
+    backend.failNext(
+      (req) => req.path === `/v1/bots/${botA.id}/mute`,
+      'network',
+    );
+
+    const folderASwitch = screen.getByRole('switch', {
+      name: '静音分组 Alpha',
+    });
+    const folderBSwitch = screen.getByRole('switch', {
+      name: '静音分组 Beta',
+    });
+
+    fireEvent.click(folderASwitch);
+    fireEvent.click(folderBSwitch);
+
+    await waitFor(() => {
+      expect(getPrefsState().notifications.mutedFolderIds).toEqual([
+        'folder-b',
+      ]);
+      expect(
+        screen.getByText('更新静音状态失败，已回滚至上次状态。'),
+      ).toBeInTheDocument();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('switch', { name: `静音 @${botB.handle}` }),
+      ).toHaveAttribute('aria-checked', 'true');
+      expect(
+        screen.getByRole('switch', { name: `静音 @${botA.handle}` }),
+      ).toHaveAttribute('aria-checked', 'false');
     });
   });
 
