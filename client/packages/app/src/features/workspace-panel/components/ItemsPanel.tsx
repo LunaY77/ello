@@ -335,11 +335,11 @@ export function ItemsPanel({
                                 {item.title}
                               </span>
                               <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                                <span className="truncate font-mono">
+                                <span className="max-w-[65%] shrink-0 truncate font-mono">
                                   @{item.owner_bot_handle} · {originText}
                                 </span>
                                 {item.parent_title ? (
-                                  <span className="truncate opacity-85">
+                                  <span className="min-w-0 truncate opacity-85">
                                     ↳ {item.parent_title}
                                   </span>
                                 ) : null}

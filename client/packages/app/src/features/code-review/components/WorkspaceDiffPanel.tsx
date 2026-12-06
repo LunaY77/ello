@@ -706,16 +706,20 @@ export function WorkspaceDiffPanel({
           />
         ) : null}
 
-        {/* Summary counts */}
-        <span className="ml-0.5 font-medium text-foreground tabular-nums">
-          {diffs.length} {t('diff.files')}
-        </span>
-        <span className="font-mono font-medium text-diff-add-fg tabular-nums">
-          +{totals.added}
-        </span>
-        <span className="font-mono font-medium text-diff-del-fg tabular-nums">
-          -{totals.deleted}
-        </span>
+        {/* Summary counts (suppressed when diff failed to load) */}
+        {!effectiveError ? (
+          <>
+            <span className="ml-0.5 font-medium text-foreground tabular-nums">
+              {diffs.length} {t('diff.files')}
+            </span>
+            <span className="font-mono font-medium text-diff-add-fg tabular-nums">
+              +{totals.added}
+            </span>
+            <span className="font-mono font-medium text-diff-del-fg tabular-nums">
+              -{totals.deleted}
+            </span>
+          </>
+        ) : null}
 
         <span className="flex-1" />
 
@@ -795,9 +799,9 @@ export function WorkspaceDiffPanel({
 
         {/* Stage / Commit / Merge controls */}
         <DiffGitActions
-          stagedCount={stagedInView}
-          totalCount={diffs.length}
-          allStaged={allStaged}
+          stagedCount={effectiveError ? 0 : stagedInView}
+          totalCount={effectiveError ? 0 : diffs.length}
+          allStaged={!effectiveError && allStaged}
           onToggleStageAll={() => {
             void toggleStageAll();
           }}
@@ -975,119 +979,123 @@ export function WorkspaceDiffPanel({
         </div>
       ) : null}
 
-      {/* Bottom compact manual Commit box (strict MVP — no AI draft) */}
-      <form
-        data-testid="diff-commit-footer"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submitBottomCommit();
-        }}
-        className="shrink-0 space-y-2 border-t border-border bg-card p-2.5"
-      >
-        {/* Branch micro-bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <GitBranch aria-hidden className="size-3 shrink-0" />
-            <span className="truncate font-mono text-foreground">
-              {currentBranch}
-            </span>
-            <span className="font-mono tabular-nums">
-              ({stagedInView}/{diffs.length}{' '}
-              {pick({ zh: '已暂存', en: 'staged' })})
-            </span>
+      {/* Bottom compact manual Commit box (strict MVP — no AI draft; hidden on diff load error) */}
+      {!effectiveError ? (
+        <form
+          data-testid="diff-commit-footer"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submitBottomCommit();
+          }}
+          className="shrink-0 space-y-2 border-t border-border bg-card p-2.5"
+        >
+          {/* Branch micro-bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <GitBranch aria-hidden className="size-3 shrink-0" />
+              <span className="truncate font-mono text-foreground">
+                {currentBranch}
+              </span>
+              <span className="font-mono tabular-nums">
+                ({stagedInView}/{diffs.length}{' '}
+                {pick({ zh: '已暂存', en: 'staged' })})
+              </span>
+            </div>
+
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={stageAllOnCommit}
+              onClick={() => {
+                setStageAllOnCommit((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-[5px] px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <span
+                className={cn(
+                  'grid size-3.5 shrink-0 place-items-center rounded-[3px] border transition-colors',
+                  stageAllOnCommit
+                    ? 'border-transparent bg-primary text-primary-foreground'
+                    : 'border-muted-foreground/60 bg-transparent text-transparent',
+                )}
+              >
+                <Check aria-hidden className="size-2.5 stroke-[2.5]" />
+              </span>
+              <span>{pick({ zh: '提交时暂存全部', en: 'Stage all' })}</span>
+            </button>
           </div>
 
-          <button
-            type="button"
-            role="checkbox"
-            aria-checked={stageAllOnCommit}
-            onClick={() => {
-              setStageAllOnCommit((prev) => !prev);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-[5px] px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <span
-              className={cn(
-                'grid size-3.5 shrink-0 place-items-center rounded-[3px] border transition-colors',
-                stageAllOnCommit
-                  ? 'border-transparent bg-primary text-primary-foreground'
-                  : 'border-muted-foreground/60 bg-transparent text-transparent',
-              )}
+          {/* Inline persistent error banner (preserves commitDraft on failure) */}
+          {commitError ? (
+            <div
+              role="alert"
+              data-testid="diff-commit-error"
+              className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-2 text-xs text-foreground"
             >
-              <Check aria-hidden className="size-2.5 stroke-[2.5]" />
-            </span>
-            <span>{pick({ zh: '提交时暂存全部', en: 'Stage all' })}</span>
-          </button>
-        </div>
-
-        {/* Inline persistent error banner (preserves commitDraft on failure) */}
-        {commitError ? (
-          <div
-            role="alert"
-            data-testid="diff-commit-error"
-            className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/8 px-2.5 py-2 text-xs text-foreground"
-          >
-            <AlertTriangle
-              aria-hidden
-              className="mt-0.5 size-3.5 shrink-0 text-destructive"
-            />
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <p className="text-xs leading-snug break-words">{commitError}</p>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => {
-                    void submitBottomCommit();
-                  }}
-                >
-                  <RefreshCw aria-hidden className="size-3" />
-                  <span>{pick({ zh: '重试', en: 'Retry' })}</span>
-                </Button>
-                {commitHasConflict ? (
+              <AlertTriangle
+                aria-hidden
+                className="mt-0.5 size-3.5 shrink-0 text-destructive"
+              />
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <p className="text-xs leading-snug break-words">
+                  {commitError}
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Button
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     size="xs"
                     onClick={() => {
-                      setScope('uncommitted');
-                      setTreeOpen(true);
+                      void submitBottomCommit();
                     }}
                   >
-                    <span>
-                      {pick({ zh: '查看冲突', en: 'View conflicts' })}
-                    </span>
+                    <RefreshCw aria-hidden className="size-3" />
+                    <span>{pick({ zh: '重试', en: 'Retry' })}</span>
                   </Button>
-                ) : null}
+                  {commitHasConflict ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setScope('uncommitted');
+                        setTreeOpen(true);
+                      }}
+                    >
+                      <span>
+                        {pick({ zh: '查看冲突', en: 'View conflicts' })}
+                      </span>
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             </div>
-          </div>
-        ) : null}
+          ) : null}
 
-        {/* Commit summary input + width-locked loading Commit button */}
-        <div className="flex items-center gap-1.5">
-          <Input
-            aria-label={t('diff.commitTitle')}
-            value={commitDraft}
-            onChange={(event) => {
-              setCommitDraft(event.target.value);
-            }}
-            placeholder={t('diff.commitPh')}
-            className="h-7 min-w-0 flex-1 border-border bg-background text-xs hover:border-[var(--input)]"
-          />
-          <Button
-            type="submit"
-            size="sm"
-            loading={committing}
-            disabled={!canCommitBottom}
-            className="h-7 shrink-0"
-          >
-            <GitCommitHorizontal aria-hidden className="size-3.5" />
-            <span>{t('diff.commitBtn')}</span>
-          </Button>
-        </div>
-      </form>
+          {/* Commit summary input + width-locked loading Commit button */}
+          <div className="flex items-center gap-1.5">
+            <Input
+              aria-label={t('diff.commitTitle')}
+              value={commitDraft}
+              onChange={(event) => {
+                setCommitDraft(event.target.value);
+              }}
+              placeholder={t('diff.commitPh')}
+              className="h-7 min-w-0 flex-1 border-border bg-background text-xs hover:border-[var(--input)]"
+            />
+            <Button
+              type="submit"
+              size="sm"
+              loading={committing}
+              disabled={!canCommitBottom}
+              className="h-7 shrink-0"
+            >
+              <GitCommitHorizontal aria-hidden className="size-3.5" />
+              <span>{t('diff.commitBtn')}</span>
+            </Button>
+          </div>
+        </form>
+      ) : null}
 
       {/* File-level Discard confirmation Dialog (auto-focuses Cancel to prevent data loss) */}
       <Dialog
