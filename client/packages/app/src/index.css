@@ -394,3 +394,29 @@
 .app-no-drag {
   -webkit-app-region: no-drag;
 }
+
+/* C18: Assistant Markdown 流式段落 @starting-style 柔和淡入 + 代码块严格横向滚动不切碎单词 */
+.ello-markdown-streaming > * {
+  opacity: 1;
+  transition: opacity 300ms var(--ease-out);
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ello-markdown-streaming > * {
+    transition: none !important;
+  }
+}
+
+.ello-markdown pre {
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.ello-markdown pre code {
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}

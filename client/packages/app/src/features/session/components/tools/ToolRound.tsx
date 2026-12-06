@@ -162,7 +162,7 @@ function ToolGroup({
             failed === 0 && (
               <Check
                 aria-label="完成"
-                className="size-3.5 text-muted-foreground"
+                className="size-3 text-muted-foreground/65"
               />
             )
           )}
@@ -171,7 +171,7 @@ function ToolGroup({
       <div
         id={id}
         hidden={!expanded}
-        className="mt-0.5 ml-[5px] border-l border-border pl-3"
+        className="mt-0.5 ml-1.5 space-y-1 border-l border-border pl-3"
       >
         {expanded &&
           calls.map((call) => (
@@ -315,7 +315,7 @@ function ToolStatus({ view }: { view: ToolView }) {
       return <Breathing label={view.builtin ? '运行中' : '准备中'} />;
     case 'ok':
       return (
-        <Check aria-label="完成" className="size-3.5 text-muted-foreground" />
+        <Check aria-label="完成" className="size-3 text-muted-foreground/65" />
       );
     case 'cancelled':
       return (
@@ -334,8 +334,8 @@ function ToolStatus({ view }: { view: ToolView }) {
     case 'failed':
     case 'retry':
       return (
-        <span className="flex items-center gap-0.5 text-2xs text-destructive">
-          <X aria-hidden className="size-3.5" />
+        <span className="flex items-center gap-0.5 text-2xs text-[var(--destructive)]">
+          <X aria-hidden className="size-3 text-[var(--destructive)]" />
           失败
         </span>
       );

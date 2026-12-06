@@ -3,6 +3,7 @@ import {
   BookMarked,
   Bot,
   FileCode2,
+  Image as ImageIcon,
   MessageSquare,
   Terminal,
 } from 'lucide-react';
@@ -61,6 +62,8 @@ function tokenStyleClass(kind: UserMessageTokenKind): string {
       return 'ello-transcript-token--cmd';
     case 'skill_ref':
       return 'ello-transcript-token--skill';
+    case 'image_ref':
+      return 'ello-transcript-token--image';
   }
 }
 
@@ -244,6 +247,28 @@ export const UserMessageTokenChip = memo(function UserMessageTokenChip({
   if (segment.type === 'chat_mention') {
     return <ChatMentionChip segment={segment} displayLabel={displayLabel} />;
   }
+  if (segment.type === 'image_ref') {
+    return (
+      <span
+        data-transcript-token="true"
+        data-token-kind="image_ref"
+        data-token-missing={segment.missing ? 'true' : undefined}
+        data-token-raw={segment.raw}
+        title={segment.raw || displayLabel}
+        className={cn(
+          BASE_CHIP_CLASS,
+          tokenStyleClass('image_ref'),
+          segment.missing && 'border-dashed text-muted-foreground',
+        )}
+      >
+        <ImageIcon
+          aria-hidden
+          className="size-3 shrink-0 text-muted-foreground"
+        />
+        <span className="truncate">{displayLabel}</span>
+      </span>
+    );
+  }
 
   return (
     <span
@@ -254,9 +279,15 @@ export const UserMessageTokenChip = memo(function UserMessageTokenChip({
       className={cn(BASE_CHIP_CLASS, tokenStyleClass(segment.type))}
     >
       {segment.type === 'slash_command' ? (
-        <Terminal aria-hidden className="size-3 shrink-0 text-running" />
+        <Terminal
+          aria-hidden
+          className="size-3 shrink-0 text-muted-foreground"
+        />
       ) : (
-        <BookMarked aria-hidden className="size-3 shrink-0 text-success" />
+        <BookMarked
+          aria-hidden
+          className="size-3 shrink-0 text-muted-foreground"
+        />
       )}
       <span className="truncate">{displayLabel}</span>
     </span>

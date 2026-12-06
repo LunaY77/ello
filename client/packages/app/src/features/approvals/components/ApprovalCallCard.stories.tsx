@@ -107,14 +107,14 @@ export const Error: Story = {
 export const Overflow: Story = {
   decorators: [
     (Story) => (
-      <div className="w-[420px]">
+      <div className="w-[360px]">
         <StoryShell
           setup={(backend) => {
             const session = backend.addSession({ title: '长命令测试' });
             const longCmd = Array.from(
               { length: 14 },
               (_, index) =>
-                `curl -sS https://api.example.com/v1/items/${index} | jq '.data.records[].summary'`,
+                `curl -sS --header "X-Trace-Id: trace_2026_batch5_${index}" https://api.example.com/v1/items/${index}?expand=metadata,audit | jq '.data.records[].summary'`,
             ).join('\n');
             backend.inbox.unshift({
               id: 'in-story-1',
@@ -129,6 +129,125 @@ export const Overflow: Story = {
               payload: { tool: 'bash', command: longCmd },
               resolution: null,
               args_hash: null,
+              revision: 1,
+              created_at: backend.stamp(),
+              resolved_at: null,
+            });
+          }}
+        >
+          <Story />
+        </StoryShell>
+      </div>
+    ),
+  ],
+};
+
+/** 恶意外部 CSS 覆写主题变量验证：.security-surface 消费 --sec-* 抗篡改。 */
+export const HostileCssOverride: Story = {
+  decorators: [
+    (Story) => (
+      <div
+        style={
+          {
+            '--background': '#ff00ff',
+            '--card': '#00ff00',
+            '--foreground': '#ffff00',
+            '--border': '#00ffff',
+            '--primary': '#ff0000',
+          } as React.CSSProperties
+        }
+        className="w-[640px] rounded-lg p-3"
+      >
+        <StoryShell
+          setup={(backend) => {
+            const session = backend.addSession({ title: '宿主隔离校验' });
+            backend.inbox.unshift({
+              id: 'in-story-1',
+              kind: 'cmd',
+              bot_id: SEED_BOT_IDS.devLead,
+              session_id: session.id,
+              run_id: null,
+              state: 'pending',
+              outcome: null,
+              title: '删除生产目录',
+              summary: 'rm -rf /tmp/staging-cache',
+              payload: { tool: 'bash', command: 'rm -rf /tmp/staging-cache' },
+              resolution: null,
+              args_hash: 'a'.repeat(64),
+              revision: 1,
+              created_at: backend.stamp(),
+              resolved_at: null,
+            });
+          }}
+        >
+          <Story />
+        </StoryShell>
+      </div>
+    ),
+  ],
+};
+
+/** 永久内联已决态（单行 h-7 可展开，带 decided_via 与时间）。 */
+export const ResolvedInline: Story = {
+  decorators: [
+    (Story) => (
+      <StoryShell
+        setup={(backend) => {
+          const session = backend.addSession({ title: '已决审批持久化' });
+          backend.inbox.unshift({
+            id: 'in-story-1',
+            kind: 'cmd',
+            bot_id: SEED_BOT_IDS.devLead,
+            session_id: session.id,
+            run_id: null,
+            state: 'resolved',
+            outcome: 'approved',
+            title: '运行迁移脚本',
+            summary: 'alembic upgrade head',
+            payload: { tool: 'bash', command: 'alembic upgrade head' },
+            resolution: {
+              kind: 'cmd',
+              decision: 'allow',
+              remember_scope: 'once',
+              decided_via: 'app',
+            },
+            args_hash: 'b'.repeat(64),
+            revision: 2,
+            created_at: backend.stamp(),
+            resolved_at: backend.stamp(),
+          });
+        }}
+      >
+        <Story />
+      </StoryShell>
+    ),
+  ],
+};
+
+/** 标准待审批卡验证（双主题自动巡检）。 */
+export const HighRiskWithArgsHash: Story = {
+  decorators: [
+    (Story) => (
+      <div className="w-[640px] rounded-lg bg-background p-4">
+        <StoryShell
+          setup={(backend) => {
+            const session = backend.addSession({ title: '暗色审批' });
+            backend.inbox.unshift({
+              id: 'in-story-1',
+              kind: 'cmd',
+              bot_id: SEED_BOT_IDS.devLead,
+              session_id: session.id,
+              run_id: null,
+              state: 'pending',
+              outcome: null,
+              title: '推送分支',
+              summary: 'git push origin feat/91-ui-ux-batch5',
+              payload: {
+                tool: 'bash',
+                command: 'git push origin feat/91-ui-ux-batch5',
+              },
+              resolution: null,
+              args_hash: 'c'.repeat(64),
               revision: 1,
               created_at: backend.stamp(),
               resolved_at: null,

@@ -27,10 +27,11 @@ export function Folded({
     <div className="flex flex-col items-start gap-1">
       <pre
         id={id}
+        tabIndex={0}
         className={cn(
-          'w-full overflow-auto rounded-md border border-border bg-muted px-2.5 py-2 font-mono text-xs leading-[1.6] break-words whitespace-pre-wrap',
-          long && !open && 'max-h-[calc(160rem/14)] overflow-hidden',
-          open && 'max-h-[calc(480rem/14)]',
+          'w-full overflow-x-auto rounded-[6px] border border-[var(--sec-border,var(--border))] bg-[var(--sec-surface,var(--muted))] px-2.5 py-2 font-mono text-[12px] leading-[1.6] whitespace-pre text-[var(--sec-fg,var(--foreground))]',
+          long && !open && 'max-h-[calc(160rem/14)] overflow-y-hidden',
+          open && 'max-h-[calc(480rem/14)] overflow-y-auto',
           className,
         )}
       >

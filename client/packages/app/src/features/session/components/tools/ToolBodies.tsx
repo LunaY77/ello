@@ -160,7 +160,7 @@ function Clipped({
           {label}
         </div>
       )}
-      <div className="whitespace-pre">{shown.join('\n')}</div>
+      <div className="overflow-x-auto whitespace-pre">{shown.join('\n')}</div>
       {lines.length > OUTPUT_LINES && (
         <button
           type="button"
@@ -189,7 +189,7 @@ function BashBody({
 }) {
   return (
     <ToolPanel className="flex flex-col gap-2">
-      <div className="whitespace-pre-wrap">
+      <div className="overflow-x-auto whitespace-pre">
         <span className="text-muted-foreground select-none">$ </span>
         {command}
       </div>
@@ -266,7 +266,7 @@ function GenericBody({ view, call }: { view: ToolView; call: ToolCall }) {
         <div className="mb-0.5 font-sans text-2xs font-medium text-muted-foreground">
           参数
         </div>
-        <div className="whitespace-pre-wrap">{clip(pretty)}</div>
+        <div className="overflow-x-auto whitespace-pre">{clip(pretty)}</div>
       </div>
       <div>
         <div
@@ -277,7 +277,7 @@ function GenericBody({ view, call }: { view: ToolView; call: ToolCall }) {
         >
           结果
         </div>
-        <div className="whitespace-pre-wrap">
+        <div className="overflow-x-auto whitespace-pre">
           {view.error
             ? `${view.error.message}${view.error.code ? `（${view.error.code}）` : ''}`
             : clip(outputText(call.output))}

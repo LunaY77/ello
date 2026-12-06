@@ -452,6 +452,12 @@ export interface ComposerProps {
   emptyProjectsOverride?: boolean;
   /** 停止当前运行的可选回调（缺省调用 `shell.cancelSession(sessionId)`）。 */
   onStop?: () => void;
+  /** Rewind / Edit & Fork 回填编辑态顶部细条（按 Esc 或点击取消恢复原草稿）。 */
+  editingBanner?: {
+    turnNumber: number;
+    mode: 'rewind' | 'edit_fork';
+    onCancel: () => void;
+  } | null;
   /** 权限变更回调（返回完整四级权限值）。 */
   onPermissionChange?: (next: ComposerPermissionMode) => void;
   /** 交出一条消息，附带保序结构化 `segments[]` 与投递策略。 */
@@ -484,6 +490,7 @@ export function Composer({
   initialQueuedItems,
   initialError = null,
   emptyProjectsOverride = false,
+  editingBanner = null,
   onStop,
   onPermissionChange,
   onSubmit,
@@ -1827,6 +1834,15 @@ export function Composer({
             if (event.key === 'Tab') {
               setFocusModality('keyboard');
             }
+            if (
+              event.key === 'Escape' &&
+              editingBanner &&
+              !suggestVisible &&
+              !event.defaultPrevented
+            ) {
+              event.preventDefault();
+              editingBanner.onCancel();
+            }
           }}
           className={cn(
             'ello-composer-card relative rounded-xl border border-border bg-card shadow-none transition-[border-color] duration-[120ms] hover:border-[var(--input)]',
@@ -1856,6 +1872,29 @@ export function Composer({
             void addFiles([...event.dataTransfer.files]);
           }}
         >
+          {editingBanner && (
+            <div
+              data-testid="composer-editing-banner"
+              className="flex h-7 items-center justify-between rounded-t-xl border-b border-border/70 bg-muted/40 px-3 text-[11px] text-muted-foreground"
+            >
+              <span className="min-w-0 truncate">
+                {t('msg.editingTurn', { n: editingBanner.turnNumber })}
+                {editingBanner.mode === 'edit_fork' && (
+                  <span className="ml-1.5 text-muted-foreground/80">
+                    · {t('msg.editingTurnForkNote')}
+                  </span>
+                )}
+              </span>
+              <button
+                type="button"
+                data-testid="composer-editing-cancel"
+                onClick={editingBanner.onCancel}
+                className="ml-2 shrink-0 rounded-sm px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          )}
           {suggestVisible && trigger && (
             <ComposerSuggestPopover
               kind={trigger.kind}

@@ -295,7 +295,7 @@ export const ProcessTrace = memo(function ProcessTrace({
           <div
             id={l1Id}
             hidden={!l1Open}
-            className="mt-1 ml-1 flex flex-col gap-1 border-l border-border/70 pl-3"
+            className="mt-1 ml-1.5 space-y-1 border-l border-border pl-3"
           >
             {l1Open && (
               <>
@@ -423,7 +423,7 @@ function L2CategoryRow({
             <Breathing label={t('trace.working')} />
           ) : (
             failedCount === 0 && (
-              <Check aria-hidden className="size-3 text-success" />
+              <Check aria-hidden className="size-3 text-muted-foreground/65" />
             )
           )}
         </span>
@@ -432,7 +432,7 @@ function L2CategoryRow({
       <div
         id={l2Id}
         hidden={!expanded}
-        className="mt-0.5 ml-1.5 flex flex-col gap-0.5 border-l border-border/60 pl-3"
+        className="mt-0.5 ml-1.5 space-y-1 border-l border-border pl-3"
       >
         {expanded &&
           group.calls.map((call) => (
@@ -588,7 +588,7 @@ function ToolStatusBadge({ view }: { view: ToolView }) {
       return (
         <Check
           aria-label={t('trace.toolDone')}
-          className="size-3.5 text-muted-foreground"
+          className="size-3 text-muted-foreground/65"
         />
       );
     case 'cancelled':
@@ -608,8 +608,8 @@ function ToolStatusBadge({ view }: { view: ToolView }) {
     case 'failed':
     case 'retry':
       return (
-        <span className="flex items-center gap-0.5 text-2xs text-destructive">
-          <X aria-hidden className="size-3.5" />
+        <span className="flex items-center gap-0.5 text-2xs text-[var(--destructive)]">
+          <X aria-hidden className="size-3 text-[var(--destructive)]" />
           {t('trace.toolFailed')}
         </span>
       );

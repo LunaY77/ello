@@ -102,3 +102,98 @@ export const WithBrowserComments: Story = {
     ],
   },
 };
+
+/** C17：3 层嵌套分叉 `< 2 / 3 >` 胶囊 + `image_ref` 内联芯片（含缺失图降级）+ Edit & Fork。 */
+export const NestedBranchesAndImageRef: Story = {
+  args: {
+    text: '参考 Image #1 和缺失图继续修改布局',
+    segments: [
+      { type: 'text', text: '参考 ' },
+      { type: 'image_ref', attachment_id: 'att-1', index: 1 },
+      { type: 'text', text: ' 与 ' },
+      { type: 'image_ref', attachment_id: 'att-missing', missing: true },
+      { type: 'text', text: ' 继续优化对话流布局' },
+    ],
+    onEditAndFork: fn(),
+    onSelectBranch: fn(),
+    branchGroup: {
+      forked_at_node_id: 'nd_turn_2',
+      current_index: 1,
+      total: 3,
+      branches: [
+        {
+          session_id: 'sess-root',
+          title: '主分支',
+          is_current: false,
+          latest_seq: 12,
+          created_at: '2026-12-06T08:00:00.000Z',
+          updated_at: '2026-12-06T08:05:00.000Z',
+        },
+        {
+          session_id: 'sess-branch-b',
+          title: '嵌套分支 B',
+          is_current: true,
+          latest_seq: 18,
+          created_at: '2026-12-06T08:10:00.000Z',
+          updated_at: '2026-12-06T08:15:00.000Z',
+        },
+        {
+          session_id: 'sess-branch-c',
+          title: '嵌套分支 C',
+          is_current: false,
+          latest_seq: 20,
+          created_at: '2026-12-06T08:20:00.000Z',
+          updated_at: '2026-12-06T08:25:00.000Z',
+        },
+      ],
+    },
+  },
+};
+
+/** C17：非原生回退引擎自动降级（仅显示 Copy + Edit & Fork），暗色主题 + 360px 窄屏压力态。 */
+export const WorstCase: Story = {
+  args: {
+    text: '请 @backend-dev 检查超长不可断行标识 SUPER_LONG_UNBREAKABLE_IDENTIFIER_2026_BATCH5_C17_VERIFICATION_TOKEN 并执行 /compact',
+    nativeRewindSupported: false,
+    onEditAndFork: fn(),
+    onSelectBranch: fn(),
+    branchGroup: {
+      forked_at_node_id: 'nd_turn_3',
+      current_index: 1,
+      total: 3,
+      branches: [
+        {
+          session_id: 's1',
+          title: 'v1',
+          is_current: false,
+          latest_seq: 1,
+          created_at: '2026-12-06T08:00:00.000Z',
+          updated_at: '2026-12-06T08:00:00.000Z',
+        },
+        {
+          session_id: 's2',
+          title: 'v2',
+          is_current: true,
+          latest_seq: 2,
+          created_at: '2026-12-06T08:01:00.000Z',
+          updated_at: '2026-12-06T08:01:00.000Z',
+        },
+        {
+          session_id: 's3',
+          title: 'v3',
+          is_current: false,
+          latest_seq: 3,
+          created_at: '2026-12-06T08:02:00.000Z',
+          updated_at: '2026-12-06T08:02:00.000Z',
+        },
+      ],
+    },
+  },
+  decorators: [
+    (Story) => (
+      <div className="w-[360px] rounded-lg bg-background p-3">
+        <Story />
+      </div>
+    ),
+  ],
+};
