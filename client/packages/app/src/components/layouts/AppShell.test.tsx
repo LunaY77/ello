@@ -223,6 +223,7 @@ describe('AppShell (C05–C06 geometry invariants)', () => {
     expect(leftZone.className).toContain('pl-[76px]');
     expect(leftZone.className).toContain('bg-sidebar');
     expect(leftZone.className).toContain('border-r');
+    expect(leftZone.style.width).toBe('calc(293px)');
     first.unmount();
 
     getPrefsState().setSidebarCollapsed(true);
