@@ -56,7 +56,11 @@ const SAMPLE_STEPS: readonly ProcessStep[] = [
           exit_code: 2,
         }),
         outcome: 'failed',
-        metadata: null,
+        metadata: {
+          stdout: '',
+          stderr: 'error TS2322: Type string is not assignable to type number.',
+          exit_code: 2,
+        },
       },
     ],
   },
@@ -73,7 +77,9 @@ const meta = {
     durationMs: 12_400,
     live: false,
   },
-  decorators: [(Story) => <div className="w-[680px]">{Story()}</div>],
+  decorators: [
+    (Story) => <div className="w-full max-w-[680px]">{Story()}</div>,
+  ],
 } satisfies Meta<typeof ProcessTrace>;
 
 export default meta;

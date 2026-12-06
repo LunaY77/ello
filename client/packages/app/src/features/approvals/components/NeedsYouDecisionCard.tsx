@@ -213,11 +213,11 @@ export function NeedsYouDecisionCard({
           className="mt-0.5 size-4 shrink-0 text-[var(--sec-warning)]"
         />
         <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="text-sm font-medium text-[var(--sec-fg)]">
+          <div className="text-sm font-medium [overflow-wrap:anywhere] break-words text-[var(--sec-fg)]">
             {question}
           </div>
           {context && (
-            <p className="text-xs leading-relaxed text-[var(--sec-muted)]">
+            <p className="text-xs leading-relaxed [overflow-wrap:anywhere] break-words text-[var(--sec-muted)]">
               {context}
             </p>
           )}
@@ -249,15 +249,15 @@ export function NeedsYouDecisionCard({
                   : 'border-[var(--sec-border)] bg-[var(--sec-surface)] hover:bg-[var(--sec-bg)]',
               )}
             >
-              <Kbd className="mt-0.5 shrink-0 border-[var(--sec-border)] bg-[var(--sec-surface)] text-[var(--sec-muted)]">
+              <Kbd className="mt-0.5 shrink-0 border-[var(--sec-border)] bg-[var(--sec-surface)] text-[var(--sec-muted)] shadow-[inset_0_-1px_0_var(--sec-border)]">
                 {index + 1}
               </Kbd>
               <span className="min-w-0 flex-1">
-                <span className="block font-medium text-[var(--sec-fg)]">
+                <span className="block font-medium [overflow-wrap:anywhere] break-words text-[var(--sec-fg)]">
                   {option.label}
                 </span>
                 {option.description && (
-                  <span className="mt-0.5 block text-[11px] text-[var(--sec-muted)]">
+                  <span className="mt-0.5 block text-[11px] [overflow-wrap:anywhere] break-words text-[var(--sec-muted)]">
                     {option.description}
                   </span>
                 )}

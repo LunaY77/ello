@@ -264,4 +264,69 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     expect(getUiState().activeTab).toBe('items');
     expect(onSelect).toHaveBeenCalledWith('item-46');
   });
+
+  it('C20 rework: .security-surface is inside @layer components and remaps host semantic variables', async () => {
+    const cssText = (await import('@/index.css?raw')).default;
+    expect(cssText).toMatch(
+      /@layer components\s*\{[\s\S]*\.security-surface\s*\{/,
+    );
+    expect(cssText).toContain('--muted-foreground: var(--sec-muted);');
+    expect(cssText).toContain('--warning: var(--sec-warning);');
+    expect(cssText).toContain('--background: var(--sec-bg);');
+  });
+
+  it('C19/C20 rework: DelegationCard uses stretched-link with relative z-10 Diff button, and NeedsYouDecisionCard wraps long unbroken tokens', () => {
+    const backend = new FakeBackend();
+    const step: DelegationStep = {
+      kind: 'delegation',
+      key: 'del-rework',
+      turn: false,
+      agent: 'backend-dev',
+      childSessionId: 'sess-child-rework',
+      error: null,
+      originBotHandle: 'lead',
+      assignedBotHandle: 'backend-dev',
+      worktreeBranch: 'feat/very-long-branch-name-for-360px-narrow-test',
+      subDelegationCount: 2,
+      hasDiffChanges: true,
+      statusOverride: 'completed',
+      rounds: [
+        {
+          callId: 'c-rework',
+          task: '窄屏防叠压校验摘要',
+          queuedBehind: null,
+          done: { status: 'completed', text: 'ok' },
+          error: null,
+          approval: null,
+          args: '{}',
+        },
+      ],
+    };
+
+    renderWithProviders(
+      <div>
+        <DelegationCard step={step} />
+        <NeedsYouDecisionCard
+          id="ny-wrap"
+          question="CONFLICT_RESOLUTION_POLICY_2026_BATCH5"
+          options={[{ id: '1', label: 'UNBREAKABLE_OPTION_LABEL_2026' }]}
+          onSubmit={vi.fn()}
+        />
+      </div>,
+      { shell: createTestShell(backend) },
+    );
+
+    const diffBtn = screen.getByTestId('delegation-view-diff-btn');
+    expect(diffBtn.closest('a')).toBeNull();
+    expect(diffBtn.className).toContain('relative');
+    expect(diffBtn.className).toContain('z-10');
+    const branchPill = screen.getByTestId('delegation-branch-pill');
+    expect(branchPill.className).not.toContain('shrink-0');
+    expect(branchPill.className).toContain('min-w-0');
+
+    const questionEl = screen.getByText(
+      'CONFLICT_RESOLUTION_POLICY_2026_BATCH5',
+    );
+    expect(questionEl.className).toContain('[overflow-wrap:anywhere]');
+  });
 });
