@@ -403,4 +403,51 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
       expect(box.querySelector('[data-token-kind="image_ref"]')).not.toBeNull();
     });
   });
+
+  it('Rework P1-1b: does not fall through to setPlainText when external setDraft passes the same segments reference with a new text', async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn<Parameters<typeof Composer>[0]['onSubmit']>();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const sharedSegments = [
+      { type: 'text' as const, text: 'Compare ' },
+      {
+        type: 'image_ref' as const,
+        index: 1,
+        attachment_id: 'shared-missing-1',
+      },
+    ];
+
+    renderWithProviders(
+      <Composer
+        sessionId="s1"
+        initialSegments={sharedSegments}
+        onSubmit={onSubmit}
+      />,
+      { shell },
+    );
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    // 同引用 segments + 新 text 写入草稿（复现 Storybook decorator 场景）
+    getUiState().setDraft(draftKey('s1'), {
+      text: 'Compare [Image]',
+      segments: sharedSegments,
+      attachments: [],
+    });
+
+    await waitFor(() => {
+      const chip = box.querySelector(
+        '[data-token-kind="image_ref"][data-image-missing="true"]',
+      );
+      expect(chip).not.toBeNull();
+      expect(chip).toHaveTextContent('Image (missing) · Attach again');
+    });
+
+    // 点击发送触发失效引用门禁阻断 + 一键「移除全部失效引用」
+    await user.click(screen.getByRole('button', { name: '发送' }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(
+      await screen.findByTestId('composer-remove-all-missing-images'),
+    ).toBeInTheDocument();
+  });
 });
