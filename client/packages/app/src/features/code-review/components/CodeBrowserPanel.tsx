@@ -1,7 +1,10 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
+  Check,
   ChevronRight,
+  Copy,
   FileCode2,
+  FolderGit2,
   FolderTree,
   MessageSquare,
   Quote,
@@ -26,7 +29,11 @@ import {
 } from '../model/syntax-highlight';
 
 import { InlineCommentEditor, SavedCommentCard } from './CodeCommentCard';
-import { CodeTreeDrawer, type CodeDrawerMode } from './CodeTreeDrawer';
+import {
+  CodeTreeDrawer,
+  type CodeDrawerMode,
+  type FileGitBadge,
+} from './CodeTreeDrawer';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -36,7 +43,6 @@ import {
 } from '@/components/ui/tooltip';
 import {
   queryKeys,
-  useBootstrapWorktrees,
   useCodeComments,
   useSession,
   useShell,
@@ -52,13 +58,18 @@ import { isMac } from '@/lib/platform';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
+const NARROW_DRAWER_BREAKPOINT_PX = 460;
+const VIRTUALIZE_LINE_THRESHOLD = 500;
+const CODE_ROW_HEIGHT_PX = 20;
+const VIRTUAL_OVERSCAN_ROWS = 30;
+
 const TOKEN_CLASSES: Record<TokenKind, string> = {
   plain: 'text-foreground',
   kw: 'text-hl-kw',
   str: 'text-hl-str',
   fn: 'text-hl-fn',
   cls: 'text-hl-cls',
-  com: 'text-hl-com italic',
+  com: 'text-muted-foreground italic',
   num: 'text-hl-num',
 };
 
@@ -76,22 +87,52 @@ export interface CodeBrowserPanelProps {
   file: string;
   sessionId: string | null;
   worktreeId?: string | null;
+  onBindWorktree?: () => void;
 }
 
-/** 代码浏览器：按 worktree_id 懒加载源码/目录树/搜索/批注，支持自由拖拽选行 + Shift 扩展 + 浮动批注/引用条。 */
+function collapseBreadcrumb(filePath: string): string[] {
+  const parts = filePath.split('/').filter(Boolean);
+  if (parts.length <= 4) return parts;
+  const first = parts[0] ?? '';
+  const secondLast = parts[parts.length - 2] ?? '';
+  const last = parts[parts.length - 1] ?? '';
+  return [first, '…', secondLast, last];
+}
+
+function toGitBadge(status: string | undefined): FileGitBadge {
+  const normalized = (status ?? '').toLowerCase();
+  if (
+    normalized === 'added' ||
+    normalized === 'a' ||
+    normalized === 'untracked'
+  ) {
+    return 'A';
+  }
+  if (normalized === 'deleted' || normalized === 'd') {
+    return 'D';
+  }
+  return 'M';
+}
+
+/**
+ * C22 · 代码浏览器（严格只读 MVP）：
+ * - 移除错仓兜底：未绑定工作目录时渲染安静空态并提供单枚「绑定工作目录」入口
+ * - 单行 32px 路径面包屑（左抽屉开关 + 过长中段折叠 + 复制路径/全文搜索/刷新）
+ * - 动态 ch 行号槽 + whitespace-pre 横向可滚 + 自由拖拽/Shift 选行 + 浮动批注/引用条
+ * - 窄右栏（< 460px）目录树自动切换为顶部覆盖层
+ */
 export function CodeBrowserPanel({
   file,
   sessionId,
   worktreeId: worktreeIdProp,
+  onBindWorktree,
 }: CodeBrowserPanelProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
 
   const { data: session } = useSession(sessionId);
-  const bootstrapWorktrees = useBootstrapWorktrees();
-  const effectiveWorktreeId =
-    worktreeIdProp ?? session?.worktree_id ?? bootstrapWorktrees[0]?.id ?? null;
+  const effectiveWorktreeId = worktreeIdProp ?? session?.worktree_id ?? null;
 
   const fileQuery = useWorktreeFile(effectiveWorktreeId, file);
   const treeQuery = useWorktreeTree(effectiveWorktreeId);
@@ -122,11 +163,15 @@ export function CodeBrowserPanel({
   const [editing, setEditing] = useState<EditingRange | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [panelWidth, setPanelWidth] = useState(0);
+  const [scrollTop, setScrollTop] = useState(0);
   const [flashingRange, setFlashingRange] = useState<{
     start: number;
     end: number;
   } | null>(null);
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const dragAnchorRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
@@ -134,7 +179,22 @@ export function CodeBrowserPanel({
   const activeSessionKey = sessionId ?? '__new__';
   const modKey = isMac() ? '⌘' : 'Ctrl+';
 
-  // 切换文件时重置选区与编辑态。
+  // Observe panel width for narrow overlay drawer (< 460px), with zero-size early exit.
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width === 0 || rect.height === 0) return;
+      setPanelWidth(Math.floor(rect.width));
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, []);
+
+  // Reset selection & editor when switching file.
   useEffect(() => {
     setSelection(null);
     setEditing(null);
@@ -142,7 +202,7 @@ export function CodeBrowserPanel({
     dragAnchorRef.current = null;
   }, [file]);
 
-  // 拖拽结束监听（挂载在 window 避免指针移出代码区后卡住）。
+  // Listen pointerup on window to avoid stuck drag selection.
   useEffect(() => {
     if (!isDragging) return;
     const handlePointerUp = () => {
@@ -157,7 +217,7 @@ export function CodeBrowserPanel({
     };
   }, [isDragging]);
 
-  // 从 Composer 批注卡片跳转过来时滚动并闪烁高亮对应代码行。
+  // Scroll & flash target lines when jumped from Composer note chip or search.
   useEffect(() => {
     if (!codeFlash || codeFlash.file !== file) return;
     const range = {
@@ -188,15 +248,56 @@ export function CodeBrowserPanel({
     return workspaceFile.content.replace(/\n$/, '').split('\n');
   }, [workspaceFile]);
 
-  const modifiedFiles = useMemo(() => {
-    const set = new Set<string>();
+  const gutterCh = useMemo(
+    () => Math.max(3, String(Math.max(1, lines.length)).length),
+    [lines.length],
+  );
+
+  const shouldVirtualize = lines.length > VIRTUALIZE_LINE_THRESHOLD;
+  const virtualWindow = useMemo(() => {
+    if (!shouldVirtualize) {
+      return { startIdx: 0, endIdx: lines.length, topPad: 0, bottomPad: 0 };
+    }
+    const viewportHeight = scrollContainerRef.current?.clientHeight || 600;
+    const startIdx = Math.max(
+      0,
+      Math.floor(scrollTop / CODE_ROW_HEIGHT_PX) - VIRTUAL_OVERSCAN_ROWS,
+    );
+    const endIdx = Math.min(
+      lines.length,
+      Math.ceil((scrollTop + viewportHeight) / CODE_ROW_HEIGHT_PX) +
+        VIRTUAL_OVERSCAN_ROWS,
+    );
+    return {
+      startIdx,
+      endIdx,
+      topPad: startIdx * CODE_ROW_HEIGHT_PX,
+      bottomPad: (lines.length - endIdx) * CODE_ROW_HEIGHT_PX,
+    };
+  }, [lines.length, scrollTop, shouldVirtualize]);
+
+  const fileStatuses = useMemo(() => {
+    const map = new Map<string, FileGitBadge>();
     const st = statusQuery.data;
-    if (!st) return set;
-    for (const item of st.staged ?? []) set.add(item.path);
-    for (const item of st.unstaged ?? []) set.add(item.path);
-    for (const item of st.untracked ?? []) set.add(item);
-    return set;
+    if (!st) return map;
+    for (const item of st.staged ?? []) {
+      map.set(item.path, toGitBadge(item.status));
+    }
+    for (const item of st.unstaged ?? []) {
+      map.set(item.path, toGitBadge(item.status));
+    }
+    for (const untrackedPath of st.untracked ?? []) {
+      if (!map.has(untrackedPath)) {
+        map.set(untrackedPath, 'A');
+      }
+    }
+    return map;
   }, [statusQuery.data]);
+
+  const modifiedFiles = useMemo(
+    () => new Set<string>(fileStatuses.keys()),
+    [fileStatuses],
+  );
 
   const modifiedLineSet = useMemo(() => {
     const set = new Set<number>();
@@ -241,6 +342,34 @@ export function CodeBrowserPanel({
     ]);
   }, [commentsQuery, fileQuery, statusQuery, treeQuery]);
 
+  const handleCopyPath = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(file);
+      setCopiedPath(true);
+      toast.success(pick({ zh: '已复制文件路径', en: 'File path copied' }));
+      window.setTimeout(() => {
+        setCopiedPath(false);
+      }, 1400);
+    } catch {
+      toast.error(pick({ zh: '复制路径失败', en: 'Failed to copy path' }));
+    }
+  }, [file, pick]);
+
+  const handleBindWorktree = useCallback(() => {
+    if (onBindWorktree) {
+      onBindWorktree();
+      return;
+    }
+    const trigger = document.querySelector<HTMLElement>(
+      '[data-testid="composer-worktree-picker"], [data-composer-worktree-trigger]',
+    );
+    if (trigger) {
+      trigger.click();
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('ello:open-worktree-picker'));
+  }, [onBindWorktree]);
+
   const handleQuoteSelection = useCallback(() => {
     if (!selBounds) return;
     const range = formatLineRange(selBounds.lo, selBounds.hi);
@@ -272,6 +401,12 @@ export function CodeBrowserPanel({
           start_line: editing.start,
           end_line: editing.end,
           body: text,
+        });
+        const range = formatLineRange(editing.start, editing.end);
+        useUiStore.getState().addComposerChip(activeSessionKey, {
+          id: `note:${file}#L${range}`,
+          type: 'note',
+          label: `${baseName(file)}#L${range}`,
         });
         await queryClient.invalidateQueries({
           queryKey: queryKeys.codeCommentsRoot(),
@@ -349,7 +484,9 @@ export function CodeBrowserPanel({
     setSelection({ anchor: dragAnchorRef.current, focus: lineNum });
   };
 
-  const breadcrumbParts = useMemo(() => ['ello', ...file.split('/')], [file]);
+  const breadcrumbParts = useMemo(() => collapseBreadcrumb(file), [file]);
+  const isNarrowPanel =
+    panelWidth > 0 && panelWidth < NARROW_DRAWER_BREAKPOINT_PX;
   const showFloatingPill =
     !isDragging && selBounds !== null && editing === null;
   const pillAnchorLine = selBounds
@@ -359,26 +496,90 @@ export function CodeBrowserPanel({
     : null;
   const pillPlacedBelow = selBounds !== null && selBounds.lo <= 2;
 
+  // Quiet empty state when session has no bound working directory (no cross-repo fallback).
+  if (!effectiveWorktreeId) {
+    return (
+      <div
+        ref={rootRef}
+        data-testid="code-browser-unbound"
+        className="flex h-full min-h-0 flex-col items-center justify-center gap-3 bg-card p-6 text-center"
+      >
+        <div className="inline-grid size-10 place-items-center rounded-lg border border-border bg-muted/40 text-muted-foreground">
+          <FolderGit2 aria-hidden className="size-5" />
+        </div>
+        <div className="space-y-1">
+          <p className="text-sm font-medium text-foreground">
+            {pick({
+              zh: '当前会话未绑定工作目录',
+              en: 'No working directory bound to this session',
+            })}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {pick({
+              zh: '绑定工作目录后可浏览代码树、检索源码并添加行内批注',
+              en: 'Bind a working directory to browse files, search code, and leave inline notes',
+            })}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={handleBindWorktree}
+        >
+          {pick({ zh: '绑定工作目录', en: 'Bind working directory' })}
+        </Button>
+      </div>
+    );
+  }
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Top breadcrumb & toolbar */}
-      <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border px-3">
+    <div
+      ref={rootRef}
+      data-testid="code-browser-panel"
+      className="flex h-full min-h-0 flex-col bg-card"
+    >
+      {/* Top 32px breadcrumb & light actions */}
+      <div className="flex h-8 shrink-0 items-center gap-1 border-b border-border bg-card px-2.5 font-mono text-[11px] text-muted-foreground">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              type="button"
+              variant={codeTreeOpen ? 'secondary' : 'ghost'}
+              size="icon-xs"
+              aria-pressed={codeTreeOpen}
+              aria-label={t('code.toggleTree')}
+              onClick={() => {
+                if (!codeTreeOpen) setDrawerMode('files');
+                toggleCodeTree();
+              }}
+              className="shrink-0"
+            >
+              <FolderTree className="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>{t('code.toggleTree')}</TooltipContent>
+        </Tooltip>
+
         <nav
           aria-label={file}
-          title={breadcrumbParts.join(' › ')}
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden text-xs text-muted-foreground"
+          title={file}
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden px-1"
         >
           {breadcrumbParts.map((part, idx) => {
             const isLast = idx === breadcrumbParts.length - 1;
             return (
               <Fragment key={`${part}-${idx}`}>
                 {idx > 0 && (
-                  <ChevronRight className="size-3 shrink-0 opacity-60" />
+                  <ChevronRight
+                    aria-hidden
+                    className="size-3 shrink-0 opacity-60"
+                  />
                 )}
                 <span
                   className={cn(
                     'truncate',
-                    isLast && 'font-mono font-medium text-foreground',
+                    isLast && 'font-medium text-foreground',
                   )}
                 >
                   {part}
@@ -388,77 +589,90 @@ export function CodeBrowserPanel({
           })}
         </nav>
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-sm"
-              aria-label={t('code.refresh')}
-              onClick={() => {
-                void handleRefresh();
-              }}
-            >
-              <RefreshCw className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('code.refresh')}</TooltipContent>
-        </Tooltip>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={pick({ zh: '复制文件路径', en: 'Copy file path' })}
+                onClick={() => {
+                  void handleCopyPath();
+                }}
+              >
+                {copiedPath ? (
+                  <Check className="size-3.5 text-success" />
+                ) : (
+                  <Copy className="size-3.5" />
+                )}
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>
+              {pick({ zh: '复制文件路径', en: 'Copy file path' })}
+            </TooltipContent>
+          </Tooltip>
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant={
-                codeTreeOpen && drawerMode === 'contents'
-                  ? 'secondary'
-                  : 'ghost'
-              }
-              size="icon-sm"
-              aria-pressed={codeTreeOpen && drawerMode === 'contents'}
-              aria-label={t('code.tabContents')}
-              onClick={() => {
-                if (codeTreeOpen && drawerMode === 'contents') {
-                  setCodeTreeOpen(false);
-                } else {
-                  setDrawerMode('contents');
-                  setCodeTreeOpen(true);
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant={
+                  codeTreeOpen && drawerMode === 'contents'
+                    ? 'secondary'
+                    : 'ghost'
                 }
-              }}
-            >
-              <Search className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('code.tabContents')}</TooltipContent>
-        </Tooltip>
+                size="icon-xs"
+                aria-pressed={codeTreeOpen && drawerMode === 'contents'}
+                aria-label={t('code.tabContents')}
+                onClick={() => {
+                  if (codeTreeOpen && drawerMode === 'contents') {
+                    setCodeTreeOpen(false);
+                  } else {
+                    setDrawerMode('contents');
+                    setCodeTreeOpen(true);
+                  }
+                }}
+              >
+                <Search className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('code.tabContents')}</TooltipContent>
+          </Tooltip>
 
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant={codeTreeOpen ? 'secondary' : 'ghost'}
-              size="icon-sm"
-              aria-pressed={codeTreeOpen}
-              aria-label={t('code.toggleTree')}
-              onClick={() => {
-                if (!codeTreeOpen) setDrawerMode('files');
-                toggleCodeTree();
-              }}
-            >
-              <FolderTree className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('code.toggleTree')}</TooltipContent>
-        </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('code.refresh')}
+                onClick={() => {
+                  void handleRefresh();
+                }}
+              >
+                <RefreshCw className="size-3.5" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{t('code.refresh')}</TooltipContent>
+          </Tooltip>
+        </div>
       </div>
 
-      {/* Main split: LEFT code viewer, RIGHT collapsible file tree */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      {/* Main split: LEFT code viewer, RIGHT collapsible file tree (or top overlay when < 460px) */}
+      <div className="relative flex min-h-0 flex-1 overflow-hidden bg-background">
         <div
           ref={scrollContainerRef}
           role="region"
           aria-label={baseName(file)}
           tabIndex={0}
+          onScroll={
+            shouldVirtualize
+              ? (event) => {
+                  setScrollTop(event.currentTarget.scrollTop);
+                }
+              : undefined
+          }
           onKeyDown={(event) => {
             if (!selBounds || editing) return;
             if (event.key === 'Escape') {
@@ -509,151 +723,174 @@ export function CodeBrowserPanel({
             </div>
           )}
 
-          {workspaceFile &&
-            !workspaceFile.is_binary &&
-            lines.map((lineText, index) => {
-              const lineNum = index + 1;
-              const isModified = modifiedLineSet.has(lineNum);
-              const isSelected =
-                selBounds !== null &&
-                lineNum >= selBounds.lo &&
-                lineNum <= selBounds.hi;
-              const isFlashing =
-                flashingRange !== null &&
-                lineNum >= flashingRange.start &&
-                lineNum <= flashingRange.end;
-              const lineComments = commentsByEndLine.get(lineNum) ?? [];
-              const tokens = tokenizeLine(lineText, workspaceFile.language);
-              const renderPillHere =
-                showFloatingPill && pillAnchorLine === lineNum;
+          {workspaceFile && !workspaceFile.is_binary && (
+            <div className="min-w-max">
+              {virtualWindow.topPad > 0 && (
+                <div
+                  aria-hidden="true"
+                  style={{ height: `${virtualWindow.topPad}px` }}
+                />
+              )}
+              {lines
+                .slice(virtualWindow.startIdx, virtualWindow.endIdx)
+                .map((lineText, sliceIndex) => {
+                  const index = virtualWindow.startIdx + sliceIndex;
+                  const lineNum = index + 1;
+                  const isModified = modifiedLineSet.has(lineNum);
+                  const isSelected =
+                    selBounds !== null &&
+                    lineNum >= selBounds.lo &&
+                    lineNum <= selBounds.hi;
+                  const isFlashing =
+                    flashingRange !== null &&
+                    lineNum >= flashingRange.start &&
+                    lineNum <= flashingRange.end;
+                  const lineComments = commentsByEndLine.get(lineNum) ?? [];
+                  const tokens = tokenizeLine(lineText, workspaceFile.language);
+                  const renderPillHere =
+                    showFloatingPill && pillAnchorLine === lineNum;
 
-              return (
-                <Fragment key={lineNum}>
-                  <div
-                    data-line={lineNum}
-                    data-selected={isSelected ? 'true' : undefined}
-                    data-flashing={isFlashing ? 'true' : undefined}
-                    onPointerDown={(event) => {
-                      handleLinePointerDown(event, lineNum);
-                    }}
-                    onPointerEnter={() => {
-                      handleLinePointerEnter(lineNum);
-                    }}
-                    className={cn(
-                      'code-line group relative flex min-h-5 cursor-pointer items-stretch pr-4 leading-5 transition-colors',
-                      isSelected && 'bg-primary/15',
-                      !isSelected && isFlashing && 'bg-primary/25',
-                      !isSelected && !isFlashing && 'hover:bg-accent/50',
-                    )}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'w-1 shrink-0',
-                        isModified ? 'bg-success' : 'bg-transparent',
-                      )}
-                    />
-                    <span className="w-10 shrink-0 pr-3 text-right text-muted-foreground tabular-nums">
-                      {lineNum}
-                    </span>
-                    <span className="min-w-0 flex-1 whitespace-pre">
-                      {tokens.map((token, tokenIdx) => (
-                        <span
-                          key={tokenIdx}
-                          className={TOKEN_CLASSES[token.kind]}
-                        >
-                          {token.text}
-                        </span>
-                      ))}
-                    </span>
-
-                    {renderPillHere && (
+                  return (
+                    <Fragment key={lineNum}>
                       <div
-                        role="toolbar"
-                        aria-label={`L${formatLineRange(selBounds.lo, selBounds.hi)}`}
+                        data-line={lineNum}
+                        data-selected={isSelected ? 'true' : undefined}
+                        data-flashing={isFlashing ? 'true' : undefined}
                         onPointerDown={(event) => {
-                          event.stopPropagation();
+                          handleLinePointerDown(event, lineNum);
+                        }}
+                        onPointerEnter={() => {
+                          handleLinePointerEnter(lineNum);
                         }}
                         className={cn(
-                          'absolute left-14 z-20 inline-flex items-center gap-0.5 rounded-full border border-border bg-popover/95 px-1.5 py-0.5 font-sans text-xs shadow-md backdrop-blur-md',
-                          pillPlacedBelow
-                            ? 'top-full mt-1'
-                            : 'bottom-full mb-1',
+                          'code-line group relative flex min-h-5 cursor-pointer items-stretch pr-4 leading-5 transition-colors',
+                          isSelected && 'bg-primary/15',
+                          !isSelected && isFlashing && 'bg-primary/25',
+                          !isSelected && !isFlashing && 'hover:bg-accent/50',
                         )}
                       >
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button
-                              type="button"
-                              onClick={handleStartComment}
-                              className="inline-flex h-6 items-center gap-1 rounded-full px-2 font-medium whitespace-nowrap text-popover-foreground transition-colors hover:bg-accent"
-                            >
-                              <MessageSquare className="size-3.5 text-primary" />
-                              <span>{t('cmt.verb')}</span>
-                            </button>
-                          </TooltipTrigger>
-                          <TooltipContent>{t('cmt.verb')} C</TooltipContent>
-                        </Tooltip>
                         <span
                           aria-hidden="true"
-                          className="h-3.5 w-px bg-border"
+                          className={cn(
+                            'w-1 shrink-0',
+                            isModified ? 'bg-success' : 'bg-transparent',
+                          )}
                         />
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <button
-                              type="button"
-                              onClick={handleQuoteSelection}
-                              className="inline-flex h-6 items-center gap-1 rounded-full px-2 font-medium whitespace-nowrap text-popover-foreground transition-colors hover:bg-accent"
+                        <span
+                          data-gutter-ch={gutterCh}
+                          style={{ width: `${gutterCh + 1.5}ch` }}
+                          className="shrink-0 pr-2.5 text-right text-muted-foreground tabular-nums select-none"
+                        >
+                          {lineNum}
+                        </span>
+                        <span className="min-w-0 flex-1 whitespace-pre">
+                          {tokens.map((token, tokenIdx) => (
+                            <span
+                              key={tokenIdx}
+                              className={TOKEN_CLASSES[token.kind]}
                             >
-                              <Quote className="size-3.5 text-muted-foreground" />
-                              <span>{t('cmt.quote')}</span>
-                            </button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {t('cmt.quote')} {modKey}L
-                          </TooltipContent>
-                        </Tooltip>
+                              {token.text}
+                            </span>
+                          ))}
+                        </span>
+
+                        {renderPillHere && (
+                          <div
+                            role="toolbar"
+                            aria-label={`L${formatLineRange(selBounds.lo, selBounds.hi)}`}
+                            onPointerDown={(event) => {
+                              event.stopPropagation();
+                            }}
+                            className={cn(
+                              'absolute left-14 z-20 inline-flex items-center gap-0.5 rounded-full border border-border bg-popover px-1.5 py-0.5 font-sans text-xs shadow-md',
+                              pillPlacedBelow
+                                ? 'top-full mt-1'
+                                : 'bottom-full mb-1',
+                            )}
+                          >
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  onClick={handleStartComment}
+                                  className="inline-flex h-6 items-center gap-1 rounded-full px-2 font-medium whitespace-nowrap text-popover-foreground transition-colors hover:bg-accent"
+                                >
+                                  <MessageSquare className="size-3.5 text-foreground" />
+                                  <span>{t('cmt.verb')}</span>
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>{t('cmt.verb')} C</TooltipContent>
+                            </Tooltip>
+                            <span
+                              aria-hidden="true"
+                              className="h-3.5 w-px bg-border"
+                            />
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  onClick={handleQuoteSelection}
+                                  className="inline-flex h-6 items-center gap-1 rounded-full px-2 font-medium whitespace-nowrap text-popover-foreground transition-colors hover:bg-accent"
+                                >
+                                  <Quote className="size-3.5 text-muted-foreground" />
+                                  <span>{t('cmt.quote')}</span>
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                {t('cmt.quote')} {modKey}L
+                              </TooltipContent>
+                            </Tooltip>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
 
-                  {lineComments.map((comment) => (
-                    <SavedCommentCard
-                      key={comment.id}
-                      comment={comment}
-                      deleting={deletingId === comment.id}
-                      onDelete={(id) => {
-                        void handleDeleteComment(id);
-                      }}
-                    />
-                  ))}
+                      {lineComments.map((comment) => (
+                        <SavedCommentCard
+                          key={comment.id}
+                          comment={comment}
+                          deleting={deletingId === comment.id}
+                          onDelete={(id) => {
+                            void handleDeleteComment(id);
+                          }}
+                        />
+                      ))}
 
-                  {editing && editing.end === lineNum && (
-                    <InlineCommentEditor
-                      startLine={editing.start}
-                      endLine={editing.end}
-                      submitting={submitting}
-                      onSave={(text) => {
-                        void handleSaveComment(text);
-                      }}
-                      onCancel={() => {
-                        setEditing(null);
-                      }}
-                    />
-                  )}
-                </Fragment>
-              );
-            })}
+                      {editing && editing.end === lineNum && (
+                        <InlineCommentEditor
+                          startLine={editing.start}
+                          endLine={editing.end}
+                          submitting={submitting}
+                          onSave={(text) => {
+                            void handleSaveComment(text);
+                          }}
+                          onCancel={() => {
+                            setEditing(null);
+                          }}
+                        />
+                      )}
+                    </Fragment>
+                  );
+                })}
+              {virtualWindow.bottomPad > 0 && (
+                <div
+                  aria-hidden="true"
+                  style={{ height: `${virtualWindow.bottomPad}px` }}
+                />
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Collapsible RIGHT file tree + backend Contents search */}
+        {/* Collapsible RIGHT file tree (or top overlay when panel < 460px) */}
         {codeTreeOpen && (
           <CodeTreeDrawer
             worktreeId={effectiveWorktreeId}
             tree={treeQuery.data?.entries ?? []}
             modifiedFiles={modifiedFiles}
+            fileStatuses={fileStatuses}
             activeFile={file}
             mode={drawerMode}
+            overlay={isNarrowPanel}
             onModeChange={setDrawerMode}
             onSelectFile={(path) => {
               openPanelTab({
@@ -661,6 +898,9 @@ export function CodeBrowserPanel({
                 kind: 'code',
                 file: path,
               });
+              if (isNarrowPanel) {
+                setCodeTreeOpen(false);
+              }
             }}
             onSelectMatch={(path, line) => {
               openPanelTab({
@@ -669,6 +909,9 @@ export function CodeBrowserPanel({
                 file: path,
               });
               setCodeFlash({ file: path, start: line, end: line });
+              if (isNarrowPanel) {
+                setCodeTreeOpen(false);
+              }
             }}
           />
         )}

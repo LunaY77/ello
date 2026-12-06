@@ -32,7 +32,7 @@ export function SavedCommentCard({
   return (
     <div
       data-note-id={comment.id}
-      className="mx-3 my-2 rounded-lg border border-border bg-card p-3 font-sans text-xs shadow-sm"
+      className="mx-3 my-2 rounded-lg border border-border bg-popover p-3 font-sans text-xs shadow-sm"
     >
       <div className="mb-1.5 flex items-center gap-1.5 whitespace-nowrap">
         <MessageSquare className="size-3.5 shrink-0 text-primary" />
@@ -101,7 +101,7 @@ export function InlineCommentEditor({
   return (
     <div
       data-note-editor="true"
-      className="mx-3 my-2 rounded-lg border border-primary/40 bg-card p-3 font-sans text-xs shadow-md"
+      className="mx-3 my-2 rounded-lg border border-border bg-popover p-3 font-sans text-xs shadow-md"
     >
       <div className="mb-2 flex items-center gap-1.5 whitespace-nowrap">
         <MessageSquare className="size-3.5 shrink-0 text-primary" />
