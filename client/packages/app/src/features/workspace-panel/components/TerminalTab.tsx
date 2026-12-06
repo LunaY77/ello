@@ -9,6 +9,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { usePtyStore, type PtyPaneState } from '../model/pty-store';
+import type { PtyExitInfo, PtyLogEntry } from '../model/pty-transport';
 
 import { PtyTerminalPane } from './PtyTerminalPane';
 
@@ -34,6 +35,8 @@ import {
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { isMac } from '@/lib/platform';
+import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 interface PendingClose {
@@ -48,6 +51,12 @@ export interface TerminalTabProps {
   worktreeId?: string | null;
   loadingOverride?: boolean;
   errorOverride?: string | null;
+  onOpenFile?: (filePath: string, line?: number) => void;
+  onOpenUrl?: (url: string) => void;
+  initialSearchOpen?: boolean;
+  initialSearchQuery?: string;
+  exitStateOverride?: PtyExitInfo | null;
+  initialLogs?: PtyLogEntry[];
 }
 
 /**
@@ -59,6 +68,12 @@ export function TerminalTab({
   worktreeId: worktreeIdProp,
   loadingOverride = false,
   errorOverride = null,
+  onOpenFile,
+  onOpenUrl,
+  initialSearchOpen = false,
+  initialSearchQuery = '',
+  exitStateOverride = null,
+  initialLogs,
 }: TerminalTabProps) {
   const { t } = useI18n();
   const shell = useShell();
@@ -117,6 +132,44 @@ export function TerminalTab({
       });
     },
     [shell],
+  );
+
+  const handleOpenFile = useCallback(
+    (filePath: string, line?: number) => {
+      if (onOpenFile) {
+        onOpenFile(filePath, line);
+        return;
+      }
+      if (!effectiveWorktreeId || !filePath) return;
+      getPrefsState().setRightPanelOpen(true);
+      getUiState().openPanelTab({
+        id: `file:${filePath}`,
+        kind: 'code',
+        file: filePath,
+      });
+      if (typeof line === 'number' && line > 0) {
+        getUiState().setCodeFlash({
+          file: filePath,
+          start: line,
+          end: line,
+        });
+      }
+    },
+    [effectiveWorktreeId, onOpenFile],
+  );
+
+  const handleOpenUrl = useCallback(
+    (url: string) => {
+      if (onOpenUrl) {
+        onOpenUrl(url);
+        return;
+      }
+      if (!/^https?:\/\//i.test(url)) return;
+      getPrefsState().setRightPanelOpen(true);
+      getUiState().requestBrowserNavigate(url);
+      getUiState().openPanelTab({ id: 'browser', kind: 'browser' });
+    },
+    [onOpenUrl],
   );
 
   const activeSession =
@@ -183,7 +236,7 @@ export function TerminalTab({
           splitActiveSession(event.shiftKey ? 'vertical' : 'horizontal');
         }
       }}
-      className="flex h-full min-h-0 flex-col bg-background"
+      className="flex h-full min-h-0 flex-col bg-card"
     >
       {/* Internal terminal sessions bar + split controls (⌘D / ⇧⌘D) */}
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border bg-sidebar px-2">
@@ -358,6 +411,8 @@ export function TerminalTab({
                     shell && effectiveWorktreeId ? connectPty : undefined
                   }
                   onDisconnectPty={handleDisconnectPty}
+                  onOpenFile={handleOpenFile}
+                  onOpenUrl={handleOpenUrl}
                   onFocus={() => {
                     setActivePane(activeSession.id, pane.id);
                   }}
@@ -382,6 +437,26 @@ export function TerminalTab({
                   }
                   closePaneLabel={`${t('term.closePane')} ${pane.id}`}
                   errorOverride={errorOverride}
+                  initialSearchOpen={
+                    activeSession.activePaneId === pane.id
+                      ? initialSearchOpen
+                      : false
+                  }
+                  initialSearchQuery={
+                    activeSession.activePaneId === pane.id
+                      ? initialSearchQuery
+                      : ''
+                  }
+                  exitStateOverride={
+                    activeSession.activePaneId === pane.id
+                      ? exitStateOverride
+                      : null
+                  }
+                  initialLogs={
+                    activeSession.activePaneId === pane.id
+                      ? initialLogs
+                      : undefined
+                  }
                 />
               </div>
             ))}
