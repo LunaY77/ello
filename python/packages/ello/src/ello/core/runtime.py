@@ -589,10 +589,7 @@ class AppRuntime:
             concurrency_provider=scheduler.concurrency_snapshot,
         )
         settings_service = AppSettingsService(database)
-        work_item_service = WorkItemService(
-            database,
-            idempotency_repo=idempotency_repo,
-        )
+        work_item_service = WorkItemService(database)
 
         internal_bridge_deps = InternalBridgeDependencies(
             token_registry=token_registry,

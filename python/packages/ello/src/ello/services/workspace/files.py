@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 from weakref import WeakValueDictionary
 
@@ -94,6 +95,13 @@ class FileService:
             lock = asyncio.Lock()
             self._write_locks[key] = lock
         return lock
+
+    @staticmethod
+    def canonical_lock_key(root: Path | str, raw_rel_path: str) -> str:
+        """基于 `realpath(root)` 与规范逻辑相对路径生成跨 CRUD 入口统一的互斥锁键。"""
+        root_real = os.path.realpath(str(root))
+        rel_norm = "/".join(p for p in raw_rel_path.strip().replace("\\", "/").split("/") if p and p != ".")
+        return f"{root_real}::{rel_norm}"
 
     async def _resolve_worktree_root(self, worktree_id: str) -> Path:
         if self._worktree_repo is None:
@@ -376,8 +384,7 @@ class FileService:
         expected_etag: str,
     ) -> FileContentResponse:
         """在指定工作区根目录校验 `expected_etag` 并执行临时文件 + `os.replace` 原子写入。"""
-        contained = await asyncio.to_thread(resolve_contained_path, root, path, allow_root=False)
-        lock_key = str(contained.resolved)
+        lock_key = await asyncio.to_thread(self.canonical_lock_key, root, path)
         async with self._lock_for_path(lock_key):
             result = await asyncio.to_thread(
                 write_file_sync,
@@ -417,8 +424,8 @@ class FileService:
         create_parents: bool = False,
     ) -> FileContentResponse:
         """在指定工作区根目录安全新建单文件并持路径写锁原子写入。"""
-        contained = await asyncio.to_thread(resolve_contained_path, root, path, allow_root=False)
-        async with self._lock_for_path(str(contained.resolved)):
+        lock_key = await asyncio.to_thread(self.canonical_lock_key, root, path)
+        async with self._lock_for_path(lock_key):
             result = await asyncio.to_thread(
                 create_file_sync,
                 Path(root),
@@ -454,8 +461,8 @@ class FileService:
         parents: bool = True,
     ) -> DirectoryCreateResponse:
         """在指定工作区根目录安全新建目录。"""
-        contained = await asyncio.to_thread(resolve_contained_path, root, path, allow_root=False)
-        async with self._lock_for_path(str(contained.resolved)):
+        lock_key = await asyncio.to_thread(self.canonical_lock_key, root, path)
+        async with self._lock_for_path(lock_key):
             result = await asyncio.to_thread(create_dir_sync, Path(root), path, parents=parents)
         log.info("新建工作区目录成功", event_name="workspace_dir_created", path=result.path)
         return result
@@ -482,7 +489,9 @@ class FileService:
     ) -> RenamePathResponse:
         """按确定性锁顺序持双路径锁执行安全重命名。"""
         root_path = Path(root)
-        lock_keys = sorted({f"{root_path}:{src_path.strip()}", f"{root_path}:{dst_path.strip()}"})
+        src_key = await asyncio.to_thread(self.canonical_lock_key, root_path, src_path)
+        dst_key = await asyncio.to_thread(self.canonical_lock_key, root_path, dst_path)
+        lock_keys = sorted({src_key, dst_key})
         first_lock = self._lock_for_path(lock_keys[0])
         second_lock = self._lock_for_path(lock_keys[1]) if len(lock_keys) > 1 else None
         async with first_lock:
@@ -535,7 +544,7 @@ class FileService:
     ) -> None:
         """持路径写锁执行安全删除（禁删根目录、软链只 unlink 自身、文件强制校验 ETag）。"""
         root_path = Path(root)
-        lock_key = str((root_path / path.strip()).absolute())
+        lock_key = await asyncio.to_thread(self.canonical_lock_key, root_path, path)
         async with self._lock_for_path(lock_key):
             await asyncio.to_thread(
                 delete_path_sync,

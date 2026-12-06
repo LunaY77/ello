@@ -204,12 +204,20 @@ def resolve_contained_path(root: Path | str, raw_rel_path: str, *, allow_root: b
     )
 
 
+def contains_vcs_segment(root_real_str: str, resolved_str: str) -> bool:
+    """判断 `resolved_str` 相对 `root_real_str` 的路径段是否包含 `.git`/`.hg`/`.svn`/`.jj`（忽略大小写）。"""
+    rel = os.path.relpath(resolved_str, root_real_str)
+    if rel == ".":
+        return False
+    return any(part.lower() in _VCS_DIR_NAMES for part in rel.replace("\\", "/").split("/"))
+
+
 def _build_raw_dir_entry(root_str: str, base_rel: str, dirent: os.DirEntry[str]) -> RawDirEntry | None:
     name = dirent.name
-    if name in _VCS_DIR_NAMES:
+    if name.lower() in _VCS_DIR_NAMES:
         return None
     resolved_str = os.path.realpath(dirent.path)
-    if not is_within_root(root_str, resolved_str):
+    if not is_within_root(root_str, resolved_str) or contains_vcs_segment(root_str, resolved_str):
         return None
     try:
         st = os.stat(resolved_str)
@@ -466,25 +474,37 @@ def create_dir_sync(
     parent_dir = contained.resolved.parent
     if not parent_dir.exists() and not parents:
         raise ResourceNotFoundError(entity="directory", entity_id=str(contained.rel_posix.rsplit("/", 1)[0]))
-    contained.resolved.mkdir(parents=parents, exist_ok=False)
+    try:
+        contained.resolved.mkdir(parents=parents, exist_ok=False)
+    except NotADirectoryError as exc:
+        raise WorkspacePathKindError(path=contained.rel_posix, expected="dir", actual="file") from exc
+    except FileExistsError as exc:
+        if os.path.lexists(contained.resolved) or os.path.lexists(contained.logical):
+            raise ConflictError(
+                f"Path '{contained.rel_posix}' already exists.",
+                details={"path": contained.rel_posix},
+            ) from exc
+        raise WorkspacePathKindError(path=contained.rel_posix, expected="dir", actual="file") from exc
     return DirectoryCreateResponse(path=contained.rel_posix, kind="dir")
 
 
-def _validate_rename_destination(dst_contained: ContainedPath, *, overwrite: bool) -> None:
-    dst_parent = dst_contained.resolved.parent
+def _validate_rename_destination(dst_logical: Path, dst_posix: str, *, overwrite: bool) -> None:
+    dst_parent = dst_logical.parent
     if not dst_parent.is_dir():
-        raise ResourceNotFoundError(entity="directory", entity_id=str(dst_contained.rel_posix.rsplit("/", 1)[0]))
-    if not os.path.lexists(dst_contained.resolved):
+        raise ResourceNotFoundError(entity="directory", entity_id=str(dst_posix.rsplit("/", 1)[0]))
+    try:
+        dst_lstat = os.lstat(dst_logical)
+    except FileNotFoundError:
         return
     if not overwrite:
         raise ConflictError(
-            f"Destination path '{dst_contained.rel_posix}' already exists.",
-            details={"dst_path": dst_contained.rel_posix},
+            f"Destination path '{dst_posix}' already exists.",
+            details={"dst_path": dst_posix},
         )
-    if os.path.isdir(dst_contained.resolved) and not os.path.islink(dst_contained.resolved):
+    if stat.S_ISDIR(dst_lstat.st_mode):
         raise ConflictError(
-            f"Cannot overwrite existing directory '{dst_contained.rel_posix}'.",
-            details={"dst_path": dst_contained.rel_posix},
+            f"Cannot overwrite existing directory '{dst_posix}'.",
+            details={"dst_path": dst_posix},
         )
 
 
@@ -503,12 +523,12 @@ def rename_path_sync(
     *,
     overwrite: bool = False,
 ) -> RenamePathResponse:
-    """双向边界与 VCS 校验后重命名/移动文件或目录。"""
+    """双向边界与 VCS 校验后重命名/移动文件或目录（目标为软链时只替换软链自身，绝不跟随覆写）。"""
     _, src_logical, src_posix = _resolve_logical_target_without_following_leaf(root, src_rel_path)
-    dst_contained = resolve_contained_path(root, dst_rel_path, allow_root=False)
-    if src_posix == dst_contained.rel_posix:
+    _, dst_logical, dst_posix = _resolve_logical_target_without_following_leaf(root, dst_rel_path)
+    if src_posix == dst_posix:
         raise InvalidWorkspacePathError(path=dst_rel_path, reason="Source and destination paths must differ.")
-    if dst_contained.rel_posix.startswith(f"{src_posix}/"):
+    if dst_posix.startswith(f"{src_posix}/"):
         raise InvalidWorkspacePathError(path=dst_rel_path, reason="Cannot move a directory into itself.")
 
     try:
@@ -518,11 +538,11 @@ def rename_path_sync(
 
     if not stat.S_ISLNK(src_lstat.st_mode):
         resolve_contained_path(root, src_rel_path, allow_root=False)
-    _validate_rename_destination(dst_contained, overwrite=overwrite)
-    os.replace(src_logical, dst_contained.resolved)
+    _validate_rename_destination(dst_logical, dst_posix, overwrite=overwrite)
+    os.replace(src_logical, dst_logical)
     return RenamePathResponse(
         src_path=src_posix,
-        dst_path=dst_contained.rel_posix,
+        dst_path=dst_posix,
         kind=_kind_from_lstat(src_lstat.st_mode),
     )
 
@@ -636,6 +656,7 @@ __all__ = [
     "TreeNode",
     "TreeResponse",
     "compute_etag",
+    "contains_vcs_segment",
     "create_dir_sync",
     "create_file_sync",
     "delete_path_sync",

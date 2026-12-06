@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
@@ -38,7 +39,11 @@ MAX_HUNK_PATCH_BYTES = 256 * 1024
 MAX_AI_COMMIT_DIFF_BYTES = 64 * 1024
 _ACTIVE_RUN_STATUSES: tuple[str, ...] = ("queued", "running", "waiting_for_user", "waiting_for_peer")
 
-_SYMLINK_MODE_RE = re.compile(r"^(?:old|new|deleted file|new file)\s+mode\s+120000\b|^mode\s+120000\b")
+_SYMLINK_MODE_RE = re.compile(
+    r"^(?:old|new|deleted file|new file)\s+mode\s+120000\b"
+    r"|^mode\s+120000\b"
+    r"|^index\s+[0-9a-fA-F]+\.\.[0-9a-fA-F]+\s+120000\b"
+)
 _DIFF_GIT_HEADER_RE = re.compile(r"^diff --git a/(.+) b/(.+)$")
 _HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
 
@@ -54,8 +59,17 @@ class DiffStaleError(DomainError):
     default_message = "Patch no longer applies cleanly; refresh diff and retry."
 
 
+def _reject_quoted_header_path(raw: str) -> None:
+    if '"' in raw:
+        raise HardBlockedL3Error(
+            "Quoted paths (Git C-quoting) are forbidden in hunk patches.",
+            details={"header": raw},
+        )
+
+
 def _extract_patch_side_path(raw_header_path: str) -> str | None:
     cleaned = raw_header_path.split("\t", 1)[0].strip()
+    _reject_quoted_header_path(cleaned)
     if cleaned == "/dev/null":
         return None
     if cleaned.startswith(("a/", "b/")):
@@ -64,7 +78,17 @@ def _extract_patch_side_path(raw_header_path: str) -> str | None:
 
 
 def _validate_patch_path(repo_dir: str, rel_path: str) -> None:
+    _reject_quoted_header_path(rel_path)
     safe_path = validate_git_pathspec(rel_path, label="patch_path")
+    root_real = os.path.realpath(repo_dir)
+    current = root_real
+    for segment in safe_path.split("/"):
+        current = os.path.join(current, segment)
+        if os.path.islink(current):
+            raise HardBlockedL3Error(
+                "Modifying or traversing existing symlinks via hunk patches is forbidden.",
+                details={"path": safe_path},
+            )
     resolve_contained_path(repo_dir, safe_path, allow_root=False)
 
 
@@ -83,9 +107,11 @@ def _inspect_patch_line(
             path="patch",
             reason="Binary patches are not supported for hunk operations.",
         )
-    git_match = _DIFF_GIT_HEADER_RE.match(line)
-    if git_match is not None:
-        paths_to_check.extend((git_match.group(1), git_match.group(2)))
+    if line.startswith("diff --git "):
+        _reject_quoted_header_path(line)
+        git_match = _DIFF_GIT_HEADER_RE.match(line)
+        if git_match is not None:
+            paths_to_check.extend((git_match.group(1), git_match.group(2)))
         return
     if line.startswith(("--- ", "+++ ")):
         flags[0 if line.startswith("--- ") else 1] = True
@@ -95,6 +121,7 @@ def _inspect_patch_line(
         return
     if line.startswith(("rename from ", "rename to ", "copy from ", "copy to ")):
         extracted = line.split(" ", 2)[2].strip()
+        _reject_quoted_header_path(extracted)
         if extracted:
             paths_to_check.append(extracted)
         return
