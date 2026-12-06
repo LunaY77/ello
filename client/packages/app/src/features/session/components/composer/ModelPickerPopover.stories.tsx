@@ -92,6 +92,7 @@ const meta = {
     effort: 'xhigh',
     fast: false,
     ultracode: false,
+    catalog: SAMPLE_HARNESS_CATALOG,
     onChange: fn(),
     defaultOpen: true,
     defaultFlyoutModel: 'gemini-4-hydrogen',

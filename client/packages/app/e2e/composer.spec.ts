@@ -310,7 +310,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   await page.keyboard.press('Escape');
   const enPlaceholder = page.getByTestId('composer-placeholder');
   await expect(enPlaceholder).toContainText(
-    'Ask anything. @ bots/files, $ skills, / commands',
+    'Ask anything. @ bots/files, / commands & skills',
   );
   const enPlaceholderOverflow = await enPlaceholder.evaluate(
     (el) => el.scrollHeight - el.clientHeight,

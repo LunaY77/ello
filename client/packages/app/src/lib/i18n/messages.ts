@@ -501,8 +501,8 @@ export const MESSAGES = {
   // Composer & context
   'composer.inputLabel': ['消息', 'Message'],
   'composer.replyPh': [
-    '问点什么。@ Bot/文件，$ 技能，/ 指令',
-    'Ask anything. @ bots/files, $ skills, / commands',
+    '问点什么。@ Bot/文件，/ 指令与技能',
+    'Ask anything. @ bots/files, / commands & skills',
   ],
   'composer.mentionBots': ['Bots', 'Bots'],
   'composer.mentionFiles': ['项目文件', 'Files'],
