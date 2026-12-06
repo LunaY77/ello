@@ -4,7 +4,11 @@ import { fn } from 'storybook/test';
 
 import { Composer } from './Composer';
 
+import { getPrefsState } from '@/store/prefs';
 import { draftKey, getUiState } from '@/store/ui';
+
+const TINY_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
 
 const meta = {
   title: 'Session/Composer',
@@ -161,16 +165,108 @@ export const OverflowEdge: Story = {
           type: 'file',
           label: '__init__.py#L14-20',
         });
-        getUiState().addComposerChip(key, {
-          id: 'link:docs',
-          type: 'link',
-          label: 'docs.anthropic.com/agents',
-        });
         return () => {
           getUiState().clearComposerChips(key);
         };
       }, []);
       return <div className="w-[460px] max-w-full pt-12">{Story()}</div>;
+    },
+  ],
+};
+
+/** WorstCase · 320px 窄容器（C13 容器查询四档 + 底部工作目录条防挤爆 + Model/Send 永不收起）。 */
+export const Narrow320pxWorstCase: Story = {
+  args: {
+    sessionId: 's-narrow-320',
+    running: true,
+    initialSegments: [
+      {
+        type: 'text',
+        text: '验证 320px 窄屏分屏下底部工作目录条与 Steer/Stop 防挤爆',
+      },
+    ],
+  },
+  decorators: [
+    (Story) => <div className="w-[320px] max-w-full pt-12">{Story()}</div>,
+  ],
+};
+
+/** WorstCase · 多图与普通文件混排 + 失效 Image (missing) 芯片发送阻断态（C14）。 */
+export const MixedImagesAndMissingRef: Story = {
+  args: {
+    sessionId: 's-mixed-images',
+    initialSegments: [
+      { type: 'text', text: '对比 ' },
+      { type: 'image_ref', index: 1, attachment_id: 'story-img-1' },
+      { type: 'text', text: ' 与 ' },
+      { type: 'image_ref', index: 2, attachment_id: 'story-img-2' },
+      { type: 'text', text: ' 以及失效引用 ' },
+      { type: 'image_ref', index: 0, attachment_id: 'story-img-missing' },
+    ],
+    initialError: '存在失效图片引用，请点击重新绑定或移除后再发送',
+  },
+  decorators: [
+    (Story) => {
+      useEffect(() => {
+        const key = draftKey('s-mixed-images');
+        getUiState().setDraft(key, {
+          text: '对比 [Image #1] 与 [Image #2]',
+          attachments: [
+            {
+              id: 'story-img-1',
+              kind: 'image',
+              name: 'architecture-v1.png',
+              mediaType: 'image/png',
+              url: TINY_PNG_DATA_URL,
+              bytes: 24_000,
+            },
+            {
+              id: 'story-file-1',
+              kind: 'file',
+              name: 'permissions-audit-report-2026.md',
+              mediaType: 'text/markdown',
+              url: 'data:text/plain;base64,aGVsbG8=',
+              bytes: 8_200,
+            },
+            {
+              id: 'story-img-2',
+              kind: 'image',
+              name: 'architecture-v2.png',
+              mediaType: 'image/png',
+              url: TINY_PNG_DATA_URL,
+              bytes: 31_500,
+            },
+          ],
+        });
+        return () => {
+          getUiState().clearDraft(key);
+        };
+      }, []);
+      return <div className="w-[640px] max-w-full pt-12">{Story()}</div>;
+    },
+  ],
+};
+
+/** WorstCase · cmd-enter 防误发模式 + /Users/foo/bar 路径静默无误弹（C13/C15）。 */
+export const CmdEnterAndPathSilent: Story = {
+  args: {
+    sessionId: 's-cmd-enter',
+    initialSegments: [
+      {
+        type: 'text',
+        text: '检查 /Users/foo/bar/src/index.ts 与 $100 $PATH 环境变量',
+      },
+    ],
+  },
+  decorators: [
+    (Story) => {
+      useEffect(() => {
+        getPrefsState().setSendKeyMode('cmd-enter');
+        return () => {
+          getPrefsState().setSendKeyMode('enter');
+        };
+      }, []);
+      return <div className="w-[640px] max-w-full pt-12">{Story()}</div>;
     },
   ],
 };

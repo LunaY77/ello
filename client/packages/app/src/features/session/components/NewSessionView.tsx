@@ -55,7 +55,17 @@ export function NewSessionView() {
           if (!shell || !defaultBotId) return;
           void shell
             .sendNew(
-              { bot_id: defaultBotId, session_kind: 'project', title: '' },
+              {
+                bot_id: defaultBotId,
+                project_id: meta?.projectId ?? null,
+                worktree_id: meta?.worktreeId ?? null,
+                session_kind: 'project',
+                title: '',
+                model_override: meta?.modelOverride?.model ?? null,
+                effort_override: meta?.modelOverride?.effort ?? null,
+                fast_override: meta?.modelOverride?.fast ?? null,
+                permission_mode_override: meta?.permissionMode ?? null,
+              },
               text,
               attachments,
               {

@@ -86,7 +86,6 @@ const KNOWN_EXTRA_SLASH_COMMANDS = new Set([
 const HEX_COLOR_RE =
   /^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 const PURE_DIGITS_RE = /^\d+$/;
-const ALL_CAPS_ENV_RE = /^[A-Z][A-Z0-9_]*$/;
 const TRAILING_PUNCT_RE = /[,;:!?)\]}'"。，；！？、]+$/;
 const EMAIL_LEFT_CHAR_RE = /[a-zA-Z0-9._%+-]/;
 const TOKEN_LEFT_BOUNDARY_RE = /[\s([{"'（【「]/;
@@ -354,47 +353,6 @@ export function parsePlainTextToSegments(
                 cursor += 1 + rawMatch[1].length;
                 continue;
               }
-            }
-          }
-        }
-      }
-
-      if (
-        ch === '$' &&
-        (prevChar === undefined ||
-          TOKEN_LEFT_BOUNDARY_RE.test(prevChar) ||
-          /[\u4e00-\u9fff]/.test(prevChar))
-      ) {
-        const rest = line.slice(cursor + 1);
-        const rawMatch = /^([a-zA-Z][a-zA-Z0-9_.-]*)/.exec(rest);
-        if (rawMatch?.[1]) {
-          const { core, trailing } = trimTokenTrailingPunctuation(rawMatch[1]);
-          if (core.length > 0) {
-            const matched = skillByName.get(core.toLowerCase());
-            if (matched) {
-              segments.push({
-                type: 'skill_ref',
-                skill_id: matched.id,
-                name: matched.name,
-                source: matched.source,
-              });
-              pushText(segments, trailing);
-              cursor += 1 + rawMatch[1].length;
-              continue;
-            }
-            if (
-              !ALL_CAPS_ENV_RE.test(core) &&
-              /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(core)
-            ) {
-              segments.push({
-                type: 'skill_ref',
-                skill_id: core,
-                name: core,
-                source: 'project',
-              });
-              pushText(segments, trailing);
-              cursor += 1 + rawMatch[1].length;
-              continue;
             }
           }
         }

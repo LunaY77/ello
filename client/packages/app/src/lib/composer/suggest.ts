@@ -83,30 +83,56 @@ export function fileBaseName(path: string): string {
 }
 
 /**
- * 在当前段落光标前的文本中识别 `@`、`$`、`/` 三类触发器。
+ * 在当前段落光标前的文本中识别 `@`、`/` 两类触发器（C15 彻底移除 `$`）。
  * 文本中的行内原子节点以 `'\uFFFC'` 占位（长度 1，与 ProseMirror nodeSize=1 对齐）。
+ * - `/` 禁止 query 包含 `/`，输入 `/Users/foo/bar` 或 `https://...` 时立即返回 `null`；
+ * - 仅当整篇文档 `/` 之前不存在任何非空白文本或行内原子芯片时，`isDocumentStart` 为 `true`。
  */
 export function findComposerTriTrigger(
   textBeforeCursor: string,
   blockStartPos: number,
+  hasPrecedingBlocks = false,
 ): ComposerTriggerMatch | null {
-  const match = /(?:^|[\s\uFFFC])([@$/])([a-zA-Z0-9._:/-]*)$/.exec(
+  const mentionMatch = /(?:^|[\s\uFFFC])@([a-zA-Z0-9._:/-]*)$/.exec(
     textBeforeCursor,
   );
-  if (!match) return null;
-  const symbol = match[1];
-  const query = match[2] ?? '';
-  const triggerLen = query.length + 1;
-  const cursorOffset = textBeforeCursor.length;
-  const from = blockStartPos + cursorOffset - triggerLen;
-  const to = blockStartPos + cursorOffset;
+  if (mentionMatch) {
+    const query = mentionMatch[1] ?? '';
+    const triggerLen = query.length + 1;
+    const cursorOffset = textBeforeCursor.length;
+    return {
+      kind: 'mention',
+      from: blockStartPos + cursorOffset - triggerLen,
+      to: blockStartPos + cursorOffset,
+      query,
+    };
+  }
 
-  let kind: ComposerTriggerKind;
-  if (symbol === '@') kind = 'mention';
-  else if (symbol === '$') kind = 'skill';
-  else kind = 'slash';
+  const slashMatch = /(?:^|[\s\uFFFC])\/([a-zA-Z0-9._:-]*)$/.exec(
+    textBeforeCursor,
+  );
+  if (slashMatch) {
+    const query = slashMatch[1] ?? '';
+    const triggerLen = query.length + 1;
+    const cursorOffset = textBeforeCursor.length;
+    const prefixBeforeSlash = textBeforeCursor.slice(
+      0,
+      cursorOffset - triggerLen,
+    );
+    const isDocumentStart =
+      !hasPrecedingBlocks &&
+      prefixBeforeSlash.trim().length === 0 &&
+      !prefixBeforeSlash.includes('\uFFFC');
+    return {
+      kind: 'slash',
+      from: blockStartPos + cursorOffset - triggerLen,
+      to: blockStartPos + cursorOffset,
+      query,
+      isDocumentStart,
+    };
+  }
 
-  return { kind, from, to, query };
+  return null;
 }
 
 /** 按当前 Harness 动态水合 `/` 命令集（内置 + `/v1/harnesses` 下发的 `provider_commands` + `/skill:<name>` 镜像）。 */
@@ -163,9 +189,11 @@ export interface BuildSuggestOptions {
   chatsByBot: ReadonlyMap<string, readonly ComposerChatRef[]>;
   /** 若用户在 `@` 弹窗中已钻入某 Bot 的 `Chats >` 子列表，则传入该 Bot ID。 */
   drillBotId?: string | null;
+  /** 仅 `kind === 'slash'` 时有意义：文档首展示 Commands + Skills，非文档首/第 2 行/句中仅展示 Skills。 */
+  isDocumentStart?: boolean;
 }
 
-/** 构造三触发器（含 `@bot > Chats` 二级钻取）补全列表。 */
+/** 构造 `@` / `/` 补全列表（含 `@bot > Chats` 二级钻取与 `/` 文档首 vs 句中分流）。 */
 export function buildTriSuggestItems({
   kind,
   query,
@@ -176,32 +204,40 @@ export function buildTriSuggestItems({
   providerCommands = [],
   chatsByBot,
   drillBotId = null,
+  isDocumentStart = true,
 }: BuildSuggestOptions): ComposerSuggestItem[] {
   const q = query.trim().toLowerCase();
 
-  if (kind === 'skill') {
-    return skills
-      .filter(
-        (skill) =>
-          !q ||
-          skill.name.toLowerCase().includes(q) ||
-          skill.summary.toLowerCase().includes(q) ||
-          skill.description.toLowerCase().includes(q),
-      )
+  if (kind === 'slash') {
+    const matchedSkills: ComposerSuggestItem[] = skills
+      .filter((skill) => {
+        if (!q) return true;
+        const normalizedQ = q.startsWith('skill:')
+          ? q.slice('skill:'.length)
+          : q;
+        return (
+          skill.name.toLowerCase().includes(normalizedQ) ||
+          `skill:${skill.name}`.toLowerCase().includes(q) ||
+          skill.summary.toLowerCase().includes(normalizedQ) ||
+          skill.description.toLowerCase().includes(normalizedQ)
+        );
+      })
       .map((skill) => ({
         kind: 'skill',
         id: `skill:${skill.id}`,
         skill,
       }));
-  }
 
-  if (kind === 'slash') {
-    const allCommands = buildProviderSlashCommands(
+    if (!isDocumentStart) {
+      return matchedSkills;
+    }
+
+    const baseCommands = buildProviderSlashCommands(
       engine,
-      skills,
+      [],
       providerCommands,
     );
-    return allCommands
+    const matchedCommands: ComposerSuggestItem[] = baseCommands
       .filter(
         (cmd) =>
           !q ||
@@ -213,6 +249,8 @@ export function buildTriSuggestItems({
         id: command.id,
         command,
       }));
+
+    return [...matchedCommands, ...matchedSkills];
   }
 
   if (drillBotId) {

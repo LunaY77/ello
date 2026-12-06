@@ -67,9 +67,11 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
       'aria-disabled',
       'true',
     );
-    expect(screen.getByTestId('home-zero-projects-strip')).toBeInTheDocument();
+    expect(
+      screen.getByTestId('composer-zero-projects-strip'),
+    ).toBeInTheDocument();
 
-    await user.click(screen.getByTestId('home-add-project'));
+    await user.click(screen.getByTestId('composer-add-project'));
     expect(getUiState().dialog).toBe('add-project');
   });
 

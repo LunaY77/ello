@@ -11,6 +11,7 @@ import type {
 } from './types';
 
 import type { MessageSegment } from '@/lib/api';
+import type { Attachment } from '@/store/types';
 
 /** 节点类型名，供 Tiptap 节点定义与序列化器共享。 */
 export const COMPOSER_TOKEN_NODE_NAME = 'composerToken';
@@ -21,7 +22,8 @@ function isTokenKind(value: unknown): value is ComposerTokenKind {
     value === 'file_mention' ||
     value === 'chat_mention' ||
     value === 'slash_command' ||
-    value === 'skill_ref'
+    value === 'skill_ref' ||
+    value === 'image_ref'
   );
 }
 
@@ -35,10 +37,43 @@ function isSkillSource(value: unknown): value is SkillSource {
   );
 }
 
+/** 计算活图（`kind === 'image'`）的稳定 ID 到 `1..N` 下标的实时映射。 */
+export function buildLiveImageIndexMap(
+  attachments: readonly Attachment[],
+): Map<string, number> {
+  const map = new Map<string, number>();
+  let idx = 1;
+  for (const att of attachments) {
+    if (att.kind === 'image') {
+      map.set(att.id, idx);
+      idx += 1;
+    }
+  }
+  return map;
+}
+
+/** 提交前将所有 `image_ref` 的 `index` 替换为当前活图实时下标。 */
+export function resolveImageRefSegments(
+  segments: readonly ComposerSegment[],
+  attachments: readonly Attachment[],
+): ComposerSegment[] {
+  const indexMap = buildLiveImageIndexMap(attachments);
+  return segments.map((seg) =>
+    seg.type === 'image_ref'
+      ? {
+          ...seg,
+          index: indexMap.get(seg.attachment_id) ?? 0,
+        }
+      : seg,
+  );
+}
+
 /** 将前端 `ComposerSegment[]` 转换为 OpenAPI `MessageSegment[]`。 */
 export function composerSegmentsToApiSegments(
   segments: readonly ComposerSegment[],
+  attachments?: readonly Attachment[],
 ): MessageSegment[] {
+  const indexMap = attachments ? buildLiveImageIndexMap(attachments) : null;
   return segments.map((seg): MessageSegment => {
     switch (seg.type) {
       case 'text':
@@ -65,8 +100,73 @@ export function composerSegmentsToApiSegments(
           name: seg.name,
           source: seg.source === 'builtin' ? null : seg.source,
         };
+      case 'image_ref':
+        return {
+          type: 'image_ref',
+          index: indexMap?.get(seg.attachment_id) ?? seg.index,
+          attachment_id: seg.attachment_id,
+        };
     }
   });
+}
+
+/** 将服务端返回的 `MessageSegment[]`（如 Rewind `prefill_segments`）还原为前端 `ComposerSegment[]`。 */
+export function apiSegmentsToComposerSegments(
+  apiSegments: readonly MessageSegment[],
+): ComposerSegment[] {
+  const out: ComposerSegment[] = [];
+  for (const seg of apiSegments) {
+    switch (seg.type) {
+      case 'text':
+        out.push({ type: 'text', text: seg.text });
+        break;
+      case 'bot':
+        out.push({
+          type: 'bot_mention',
+          bot_id: seg.bot_id ?? '',
+          handle: seg.handle ?? seg.bot_id ?? '',
+        });
+        break;
+      case 'file':
+        out.push({
+          type: 'file_mention',
+          path: seg.path,
+          label: fileBaseName(seg.path),
+        });
+        break;
+      case 'chat':
+        out.push({
+          type: 'chat_mention',
+          session_id: seg.session_id,
+          bot_id: '',
+          title: seg.title ?? seg.session_id,
+        });
+        break;
+      case 'cmd':
+        out.push({
+          type: 'slash_command',
+          command: seg.name.startsWith('/') ? seg.name : `/${seg.name}`,
+          source: 'builtin',
+        });
+        break;
+      case 'skill':
+        out.push({
+          type: 'skill_ref',
+          skill_id: seg.name,
+          name: seg.name,
+          source: seg.source ?? 'project',
+        });
+        break;
+      case 'image_ref':
+        out.push({
+          type: 'image_ref',
+          index: seg.index,
+          attachment_id: seg.attachment_id,
+        });
+        break;
+    }
+  }
+  return out;
 }
 
 function stringAttr(attrs: Record<string, unknown>, key: string): string {
@@ -97,6 +197,8 @@ export function formatSegmentDisplayLabel(
       return stripTokenTriggerPrefix(segment.command);
     case 'skill_ref':
       return stripTokenTriggerPrefix(segment.name || segment.skill_id);
+    case 'image_ref':
+      return segment.index > 0 ? `Image #${segment.index}` : 'Image';
   }
 }
 
@@ -136,6 +238,9 @@ export function formatTokenDisplayLabel(
         stringAttr(attrs, 'skillId') ||
         id;
       return stripTokenTriggerPrefix(name);
+    }
+    case 'image_ref': {
+      return rawLabel || 'Image';
     }
   }
 }
@@ -202,6 +307,10 @@ export function tokenAttrsToSegment(
         : 'project';
       return { type: 'skill_ref', skill_id: skillId, name, source };
     }
+    case 'image_ref': {
+      const attachmentId = stringAttr(attrs, 'attachmentId') || id;
+      return { type: 'image_ref', index: 0, attachment_id: attachmentId };
+    }
   }
 }
 
@@ -258,6 +367,13 @@ export function segmentToTokenAttrs(
         skillName: stripTokenTriggerPrefix(segment.name),
         skillSource: segment.source,
       };
+    case 'image_ref':
+      return {
+        kind: 'image_ref',
+        id: segment.attachment_id,
+        label: 'Image',
+        attachmentId: segment.attachment_id,
+      };
   }
 }
 
@@ -276,6 +392,8 @@ export function segmentToPlainText(segment: ComposerSegment): string {
       return segment.command;
     case 'skill_ref':
       return `$${segment.name}`;
+    case 'image_ref':
+      return segment.index > 0 ? `[Image #${segment.index}]` : '[Image]';
   }
 }
 
