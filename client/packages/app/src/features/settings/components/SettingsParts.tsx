@@ -1,9 +1,179 @@
 import type { ReactNode } from 'react';
 
+import {
+  extractNodeText,
+  matchesSettingsQuery,
+  SettingsSearchContext,
+  useSettingsSearch,
+} from '../model/settings-search';
+
 import { AsyncState } from '@/components/async-state';
 import { cn } from '@/utils/cn';
 
-/** 设置里一页的外框：标题、一句说明、内容。 */
+export function SettingsSearchProvider({
+  query,
+  sectionMatched = false,
+  children,
+}: {
+  query: string;
+  sectionMatched?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <SettingsSearchContext.Provider value={{ query, sectionMatched }}>
+      {children}
+    </SettingsSearchContext.Provider>
+  );
+}
+
+/** C29 标准分区页头（居中 720px 列顶部，可选右侧主操作）。 */
+export function SettingsSectionHeader({
+  title,
+  description,
+  actions,
+  className,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  className?: string;
+}) {
+  return (
+    <header
+      className={cn(
+        'flex flex-wrap items-start justify-between gap-3',
+        className,
+      )}
+    >
+      <div className="min-w-0 flex-1">
+        <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+          {title}
+        </h2>
+        {description && (
+          <p className="mt-0.5 text-[12px] text-muted-foreground">
+            {description}
+          </p>
+        )}
+      </div>
+      {actions && (
+        <div className="flex shrink-0 items-center gap-2">{actions}</div>
+      )}
+    </header>
+  );
+}
+
+/**
+ * C29 标准化设置分组卡片：
+ * - 外置标题（`12px font-medium text-muted-foreground`）位于卡片外上方；
+ * - 卡片容器仅作为唯一直接 `div` 子节点，挂 `[&:has(>div:empty)]:hidden` 在搜索零命中时自动隐藏整组。
+ */
+export function SettingsGroup({
+  title,
+  description,
+  actions,
+  children,
+  className,
+}: {
+  title?: ReactNode;
+  description?: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+  className?: string;
+}) {
+  return (
+    <section
+      data-slot="settings-group"
+      className={cn('flex flex-col [&:has(>div:empty)]:hidden', className)}
+    >
+      {(title || actions) && (
+        <header className="flex items-center justify-between gap-2 px-0.5 pb-1.5">
+          {title ? (
+            <h3 className="text-[12px] font-medium text-muted-foreground">
+              {title}
+            </h3>
+          ) : (
+            <span />
+          )}
+          {actions}
+        </header>
+      )}
+      <div
+        data-slot="settings-group-card"
+        className="divide-y divide-border/70 rounded-[10px] border border-border bg-card shadow-none"
+      >
+        {children}
+      </div>
+      {description && (
+        <p className="px-0.5 pt-1.5 text-[11px] text-muted-foreground">
+          {description}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/**
+ * C29 标准设置行（`min-h-[44px] px-4 py-2.5`）：
+ * 支持搜索关键词自动过滤；未命中时返回 `null`，配合 `SettingsGroup` 自动隐藏空组。
+ */
+export function SettingsRow({
+  title,
+  description,
+  control,
+  searchText,
+  children,
+  className,
+  'data-testid': testId,
+}: {
+  title: ReactNode;
+  description?: ReactNode;
+  control?: ReactNode;
+  searchText?: string;
+  children?: ReactNode;
+  className?: string;
+  'data-testid'?: string;
+}) {
+  const { query, sectionMatched } = useSettingsSearch();
+
+  if (
+    query.trim().length > 0 &&
+    !sectionMatched &&
+    !matchesSettingsQuery(
+      query,
+      extractNodeText(title),
+      extractNodeText(description),
+      searchText,
+    )
+  ) {
+    return null;
+  }
+
+  return (
+    <div
+      data-slot="settings-row"
+      data-testid={testId}
+      className={cn(
+        'flex min-h-[44px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2.5',
+        className,
+      )}
+    >
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-medium text-foreground">{title}</div>
+        {description && (
+          <div className="mt-0.5 text-[12px] text-muted-foreground">
+            {description}
+          </div>
+        )}
+      </div>
+      {control && (
+        <div className="flex shrink-0 items-center gap-2">{control}</div>
+      )}
+      {children}
+    </div>
+  );
+}
+
+/** 设置里一页的外框：标题、一句说明、内容（供 Batch 10 尚未迁移的分区复用）。 */
 export function Page({
   title,
   intro,

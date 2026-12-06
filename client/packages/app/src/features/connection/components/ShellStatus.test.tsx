@@ -54,8 +54,9 @@ describe('ShellStatus (C07 24px StatusBar)', () => {
       name: '控制面数据库异常',
     });
     await user.click(connBtn);
-    expect(getUiState().dialog).toBe('settings');
+    expect(getUiState().dialog).toBeNull();
     expect(getUiState().settingsTab).toBe('status');
+    expect(window.location.hash).toBe('#/settings/status');
   });
 
   it('toggles neutral DND from the Q8 popover without colorful pills', async () => {

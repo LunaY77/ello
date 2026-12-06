@@ -1,5 +1,12 @@
-import { AlertCircle, Check, Loader2, Search, Sparkles } from 'lucide-react';
+import { AlertCircle, Check, Search, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+
+import {
+  matchesSettingsQuery,
+  useSettingsSearch,
+} from '../model/settings-search';
+
+import { SettingsGroup, SettingsSectionHeader } from './SettingsParts';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -34,9 +41,10 @@ const PROVIDERS: readonly ProviderSpec[] = [
   },
 ];
 
-/** 设置 · 联网搜索：Gemini Grounding 主用 + DeepSeek 备用 API Key 与实时连通性测试。 */
+/** C30 · 联网搜索：统一迁入 SettingsGroup，保留 Gemini Grounding 主用 + DeepSeek 备用连通性测试。 */
 export function SearchSection() {
   const { t, pick } = useI18n();
+  const { query, sectionMatched } = useSettingsSearch();
   const [keys, setKeys] = useState<Record<ProviderId, string>>({
     gemini: 'AIzaSy-demo-grounding-key',
     deepseek: '',
@@ -75,45 +83,60 @@ export function SearchSection() {
     timersRef.current.set(providerId, timerId);
   };
 
+  const visibleProviders =
+    query.trim().length > 0 && !sectionMatched
+      ? PROVIDERS.filter((provider) =>
+          matchesSettingsQuery(
+            query,
+            provider.name.zh,
+            provider.name.en,
+            provider.model,
+            provider.envKey,
+            'search 联网搜索 grounding',
+          ),
+        )
+      : PROVIDERS;
+
   return (
     <div className="flex flex-col gap-5 text-sm">
-      <h2 className="text-base font-medium text-foreground">
-        {t('settings.search')}
-      </h2>
+      <SettingsSectionHeader
+        title={t('settings.search')}
+        description={pick({
+          zh: '配置联网检索提供方 API Key 并验证连通性。',
+          en: 'Configure web search provider API keys and verify connectivity.',
+        })}
+      />
 
-      <div className="flex flex-col gap-3">
-        {PROVIDERS.map((provider) => {
+      <SettingsGroup title={pick({ zh: '搜索提供方', en: 'Search providers' })}>
+        {visibleProviders.map((provider) => {
           const status = statuses[provider.id];
           return (
-            <section
-              key={provider.id}
-              className="rounded-xl border border-border bg-card p-4"
-            >
-              <div className="mb-3 flex items-center gap-3">
+            <div key={provider.id} className="flex flex-col gap-3 px-4 py-3">
+              <div className="flex items-center gap-3">
                 <span
                   aria-hidden="true"
-                  className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"
+                  className="flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-border bg-muted/60 text-muted-foreground"
                 >
                   {provider.id === 'gemini' ? (
-                    <Sparkles className="size-4 text-primary" />
+                    <Sparkles className="size-3.5 text-foreground" />
                   ) : (
-                    <Search className="size-4" />
+                    <Search className="size-3.5" />
                   )}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium text-foreground">
+                  <div className="truncate text-[13px] font-medium text-foreground">
                     {pick(provider.name)}
                   </div>
-                  <div className="font-mono text-xs text-muted-foreground">
+                  <div className="font-mono text-[11px] text-muted-foreground">
                     {provider.model}
                   </div>
                 </div>
                 <span
                   className={cn(
-                    'rounded-full px-2 py-0.5 text-2xs font-medium',
+                    'rounded-[5px] px-1.5 py-0.5 text-[11px] font-medium',
                     provider.tier === 'primary'
-                      ? 'bg-primary/15 text-primary'
-                      : 'bg-muted text-muted-foreground',
+                      ? 'bg-accent text-foreground'
+                      : 'border border-border text-muted-foreground',
                   )}
                 >
                   {provider.tier === 'primary'
@@ -125,7 +148,7 @@ export function SearchSection() {
               <div className="flex flex-wrap items-center gap-2">
                 <label
                   htmlFor={`search-key-${provider.id}`}
-                  className="w-36 shrink-0 font-mono text-xs text-muted-foreground"
+                  className="w-36 shrink-0 font-mono text-[11px] text-muted-foreground"
                 >
                   {provider.envKey}
                 </label>
@@ -140,21 +163,18 @@ export function SearchSection() {
                     setKeys((prev) => ({ ...prev, [provider.id]: value }));
                     setStatuses((prev) => ({ ...prev, [provider.id]: 'idle' }));
                   }}
-                  className="h-8 min-w-44 flex-1 font-mono text-xs"
+                  className="h-7 min-w-44 flex-1 font-mono text-[12px]"
                 />
                 <Button
                   type="button"
                   variant="outline"
-                  size="xs"
-                  disabled={status === 'busy'}
+                  size="sm"
+                  loading={status === 'busy'}
                   onClick={() => {
                     handleTest(provider.id);
                   }}
                 >
-                  {status === 'busy' && (
-                    <Loader2 className="size-3 animate-spin" />
-                  )}
-                  <span>{pick({ zh: '测试', en: 'Test' })}</span>
+                  {pick({ zh: '测试', en: 'Test' })}
                 </Button>
               </div>
 
@@ -162,17 +182,14 @@ export function SearchSection() {
                 <div
                   role="status"
                   className={cn(
-                    'mt-2 flex items-center gap-1.5 text-xs',
+                    'flex items-center gap-1.5 text-[12px]',
                     status === 'ok' && 'text-diff-add-fg',
                     status === 'fail' && 'text-destructive',
                     status === 'busy' && 'text-muted-foreground',
                   )}
                 >
                   {status === 'busy' && (
-                    <>
-                      <Loader2 className="size-3.5 animate-spin" />
-                      <span>{pick({ zh: '测试中…', en: 'Testing…' })}</span>
-                    </>
+                    <span>{pick({ zh: '测试中…', en: 'Testing…' })}</span>
                   )}
                   {status === 'ok' && (
                     <>
@@ -193,10 +210,10 @@ export function SearchSection() {
                   )}
                 </div>
               )}
-            </section>
+            </div>
           );
         })}
-      </div>
+      </SettingsGroup>
     </div>
   );
 }
