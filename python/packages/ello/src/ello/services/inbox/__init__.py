@@ -12,6 +12,7 @@ from .errors import (
 )
 from .hashing import canonical_json_bytes, compute_args_hash, verify_args_hash
 from .models import (
+    HIGH_RISK_INBOX_KINDS,
     BrowserHandoffInboxPayload,
     BrowserHandoffReason,
     BrowserHandoffResolution,
@@ -27,6 +28,7 @@ from .models import (
     DurableResumeEvent,
     FailInboxPayload,
     FailResolution,
+    InboxDecidedVia,
     InboxItemView,
     InboxPage,
     InboxPayload,
@@ -35,6 +37,7 @@ from .models import (
     InboxResolutionResult,
     MemoryCandidateInboxPayload,
     MemoryCandidateResolution,
+    ResolveIdempotencySpec,
     ResumeMode,
 )
 from .ports import ApprovalTraceObserver, DurableResumePort, SlotReleasePort
@@ -43,6 +46,7 @@ from .service import InboxService
 from .validation import validate_and_normalize_resolution, validate_inbox_payload
 
 __all__ = [
+    "HIGH_RISK_INBOX_KINDS",
     "ApprovalTraceObserver",
     "BrowserHandoffInboxPayload",
     "BrowserHandoffReason",
@@ -61,6 +65,7 @@ __all__ = [
     "FailInboxPayload",
     "FailResolution",
     "InboxAlreadyResolvedError",
+    "InboxDecidedVia",
     "InboxHashMismatchError",
     "InboxInvalidPayloadError",
     "InboxInvalidResolutionError",
@@ -75,6 +80,7 @@ __all__ = [
     "InboxServiceError",
     "MemoryCandidateInboxPayload",
     "MemoryCandidateResolution",
+    "ResolveIdempotencySpec",
     "ResumeMode",
     "SlotReleasePort",
     "canonical_json_bytes",

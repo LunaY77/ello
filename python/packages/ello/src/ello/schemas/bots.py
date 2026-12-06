@@ -16,6 +16,7 @@ from ello.services.bots import (
     DeleteBotResult,
     UpdateBotInput,
 )
+from ello.services.sessions import HomeSessionResetRequest, HomeSessionResetResponse
 
 
 class BotActionRequest(BaseModel):
@@ -53,5 +54,7 @@ __all__ = [
     "BotView",
     "CreateBotInput",
     "DeleteBotResult",
+    "HomeSessionResetRequest",
+    "HomeSessionResetResponse",
     "UpdateBotInput",
 ]

@@ -21,6 +21,7 @@ from .segment_models import (
     ChatMentionSegment,
     CommandSegment,
     FileMentionSegment,
+    ImageRefSegment,
     MessageIngressRequest,
     MessageIngressResponse,
     MessageSegment,
@@ -35,7 +36,7 @@ from .segment_models import (
     TextSegment,
 )
 
-type ForkMode = Literal["btw", "handoff", "branch", "standalone"]
+type ForkMode = Literal["btw", "handoff", "branch", "standalone", "edit_fork"]
 type HandoffStrategy = Literal["latest_status", "recent_turns", "full_transcript"]
 type SideChatMergeMode = Literal["summary", "verbatim_tail"]
 type HandoverHarnessPolicy = Literal["keep_current", "switch_on_next_turn", "fork_new_session"]
@@ -220,13 +221,14 @@ class RewindRequest(_StrictModel):
 
 
 class RewindResponse(_StrictModel):
-    """非破坏性 Rewind 结果，用于回填 Composer 草稿与附件。"""
+    """非破坏性 Rewind 结果，用于回填 Composer 草稿、保序段与附件。"""
 
     rewind_id: str
     new_head_node_id: str | None = None
     discarded_count: int = Field(ge=0)
     prefill_text: str
     prefill_attachments: tuple[dict[str, Any], ...] = ()
+    prefill_segments: tuple[dict[str, Any], ...] = ()
     disk_changes_kept: bool
     harness_context_reset_required: bool
 
@@ -371,6 +373,53 @@ class CompactSessionResponse(_StrictModel):
     revision: int = Field(ge=1)
 
 
+# ==================== 6. Branch Aggregation & Home Session Reset ====================
+
+
+class SessionBranchSummary(_StrictModel):
+    """同源分叉分支摘要（支撑前端 `< 1 / 2 >` 分支切换胶囊）。"""
+
+    session_id: str
+    title: str
+    forked_from_session_id: str | None = None
+    forked_at_node_id: str | None = None
+    is_current: bool = False
+    latest_seq: int = Field(default=0, ge=0)
+    created_at: str
+    updated_at: str
+
+
+class SessionBranchGroup(_StrictModel):
+    """按 `forked_at_node_id` 聚合的同源分支组。"""
+
+    forked_at_node_id: str
+    branches: tuple[SessionBranchSummary, ...]
+    total: int = Field(ge=1)
+    current_index: int = Field(default=0, ge=0)
+
+
+class SessionBranchesResponse(_StrictModel):
+    """`GET /v1/sessions/{sid}/branches` 分支聚合查询响应。"""
+
+    session_id: str
+    root_session_id: str
+    groups: tuple[SessionBranchGroup, ...] = ()
+
+
+class HomeSessionResetRequest(_StrictModel):
+    """`POST /v1/bots/{bot_id}/home-session/reset` 原子重置 Home Chat 请求。"""
+
+    expected_revision: int | None = Field(default=None, ge=1)
+    force_stop: bool = False
+
+
+class HomeSessionResetResponse(_StrictModel):
+    """`POST /v1/bots/{bot_id}/home-session/reset` 原子重置 Home Chat 响应。"""
+
+    session: SessionResponse
+    archived_session_id: str
+
+
 __all__ = [
     "ActiveRunSummary",
     "BotMentionSegment",
@@ -386,6 +435,9 @@ __all__ = [
     "HandoverHarnessPolicy",
     "HandoverRequest",
     "HandoverResponse",
+    "HomeSessionResetRequest",
+    "HomeSessionResetResponse",
+    "ImageRefSegment",
     "MergeSideChatRequest",
     "MergeSideChatResponse",
     "MessageIngressRequest",
@@ -406,6 +458,9 @@ __all__ = [
     "ResumeSessionResponse",
     "RewindRequest",
     "RewindResponse",
+    "SessionBranchGroup",
+    "SessionBranchSummary",
+    "SessionBranchesResponse",
     "SessionContextStats",
     "SessionCreateRequest",
     "SessionEffectiveConfig",

@@ -21,6 +21,7 @@ from .models import (
     ChatMentionSegment,
     CommandSegment,
     FileMentionSegment,
+    ImageRefSegment,
     MessageSegment,
     ResolvedBotMention,
     ResolvedChatMention,
@@ -163,6 +164,7 @@ class _SegmentAccumulator:
     chat_mentions: list[ResolvedChatMention]
     commands: list[str]
     skills: list[str]
+    image_ref_indices: list[int]
 
 
 async def _append_segment(
@@ -207,7 +209,21 @@ async def _append_segment(
         acc.text_pieces.append(f"/{cmd_name} {segment.args}".rstrip())
         acc.serialized_segments.append({"type": "cmd", "name": cmd_name, "args": segment.args})
         return
-    skill_name = segment.name.lstrip("$").strip()
+    if isinstance(segment, ImageRefSegment):
+        acc.image_ref_indices.append(segment.index)
+        acc.text_pieces.append(f"[Image #{segment.index}]")
+        acc.serialized_segments.append(
+            {
+                "type": "image_ref",
+                "index": segment.index,
+                "attachment_id": segment.attachment_id,
+            }
+        )
+        return
+    raw_skill = segment.name.strip()
+    if raw_skill.startswith("/skill:"):
+        raw_skill = raw_skill[len("/skill:") :]
+    skill_name = raw_skill.lstrip("$/").strip()
     if not skill_name:
         raise SessionOperationError("INVALID_MESSAGE_PAYLOAD", "Skill segment name must not be empty.")
     acc.skills.append(skill_name)
@@ -252,6 +268,7 @@ async def compile_message_payload(
         chat_mentions=[],
         commands=[],
         skills=[],
+        image_ref_indices=[],
     )
     for position, segment in enumerate(segments or ()):
         await _append_segment(
@@ -263,6 +280,15 @@ async def compile_message_payload(
         )
 
     normalized_parts = _validate_structured_parts(parts or ())
+    if acc.image_ref_indices:
+        image_part_count = sum(1 for part in normalized_parts if part.get("type") == "input_image")
+        for ref_index in acc.image_ref_indices:
+            if ref_index > image_part_count:
+                raise SessionOperationError(
+                    "INVALID_MESSAGE_PAYLOAD",
+                    f"ImageRefSegment index {ref_index} exceeds input_image count ({image_part_count}) in parts.",
+                    http_status=400,
+                )
     rendered_text, normalized_parts = _merge_text_and_parts("".join(acc.text_pieces), normalized_parts)
     if not normalized_parts:
         raise SessionOperationError("INVALID_MESSAGE_PAYLOAD", "Message payload contains no text or structured parts.")

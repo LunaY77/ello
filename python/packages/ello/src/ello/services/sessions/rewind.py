@@ -4,17 +4,20 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import SessionNodeRow, SessionRewindRow, SessionRow
+from ello.services.inbox.repository import InboxRepository
 from ello.services.runs.errors import SessionOperationError
+from ello_agent.session import ItemRecordV4
 
 if TYPE_CHECKING:
+    from ello.services.inbox.service import InboxService
     from ello.services.runs.journal import SessionJournal
     from ello.services.runs.ports import GitCheckpointPort, HarnessRunnerPort
     from ello.services.runs.scheduler import RunScheduler
@@ -41,6 +44,7 @@ class SessionRewindService:
         require_session: Callable[[str], Awaitable[SessionRow]],
         assert_no_active_run: Callable[[str], Awaitable[None]],
         git_checkpoint: GitCheckpointPort | None = None,
+        inbox_service: InboxService | None = None,
     ) -> None:
         self._db = db
         self._journal = journal
@@ -52,6 +56,8 @@ class SessionRewindService:
         self._require_session = require_session
         self._assert_no_active_run = assert_no_active_run
         self._git_checkpoint = git_checkpoint
+        self._inbox_service = inbox_service
+        self._inbox_repo = InboxRepository(db)
 
     async def rewind_session(self, session_id: str, request: RewindRequest) -> RewindResponse:
         """双模式非破坏性 Rewind（D4）：共用调度器每会话锁，保留全部 JSONL 字节，可选还原代码。"""
@@ -74,6 +80,8 @@ class SessionRewindService:
         if request.revert_files:
             pre_rewind_git_ref = await self._revert_workspace_for_rewind(session_row, target_node)
 
+        prefill_segments = await self._extract_prefill_segments(session_id, target_node)
+
         rewind_result, control_entry = await self._journal.rewind_file(
             session_id,
             request.before_node_id,
@@ -85,14 +93,30 @@ class SessionRewindService:
             session_row.harness_ref and not session_row.harness_ref_stale and not caps.native_rewind_any_node
         )
 
+        discarded_run_ids: list[str] = []
         now = self._db.now()
         async with self._db.uow() as uow:
             if rewind_result.discarded_node_ids:
+                discarded_id_list = list(rewind_result.discarded_node_ids)
+                run_id_rows = (
+                    (
+                        await uow.session.execute(
+                            select(SessionNodeRow.run_id).where(
+                                SessionNodeRow.session_id == session_id,
+                                SessionNodeRow.node_id.in_(discarded_id_list),
+                                SessionNodeRow.run_id.is_not(None),
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                discarded_run_ids = [rid for rid in dict.fromkeys(run_id_rows) if rid is not None]
                 await uow.session.execute(
                     update(SessionNodeRow)
                     .where(
                         SessionNodeRow.session_id == session_id,
-                        SessionNodeRow.node_id.in_(list(rewind_result.discarded_node_ids)),
+                        SessionNodeRow.node_id.in_(discarded_id_list),
                     )
                     .values(is_on_active_branch=0)
                 )
@@ -133,6 +157,13 @@ class SessionRewindService:
                 },
             )
 
+        await self._cleanup_rewound_side_effects(
+            session_id,
+            discarded_run_ids=discarded_run_ids,
+            target_created_at=target_node.created_at,
+            harness=as_harness_id(session_row.harness_id),
+        )
+
         log.info(
             "非破坏性 Rewind 完成",
             event_name="session_rewound",
@@ -147,6 +178,7 @@ class SessionRewindService:
             discarded_count=rewind_result.discarded_count,
             prefill_text=rewind_result.prefill_text,
             prefill_attachments=rewind_result.prefill_attachments,
+            prefill_segments=prefill_segments,
             disk_changes_kept=rewind_result.disk_changes_kept,
             harness_context_reset_required=harness_reset_required,
         )
@@ -276,6 +308,49 @@ class SessionRewindService:
         )
         await self._git_checkpoint.restore_checkpoint(worktree.path, target_node.git_checkpoint_ref)
         return pre_rewind_ref
+
+    async def _extract_prefill_segments(
+        self,
+        session_id: str,
+        target_node: SessionNodeRow,
+    ) -> tuple[dict[str, Any], ...]:
+        """读取被回退目标节点元数据中的保序 `segments`（支撑 `ImageRefSegment` 等无损还原）。"""
+        records = await self._journal.pread_rows(session_id, (target_node,))
+        if not records or not isinstance(records[0], ItemRecordV4):
+            return ()
+        raw_meta = records[0].data.meta.metadata
+        if not isinstance(raw_meta, dict):
+            return ()
+        raw_segments = raw_meta.get("segments")
+        if not isinstance(raw_segments, list):
+            return ()
+        return tuple(dict(seg) for seg in raw_segments if isinstance(seg, dict))
+
+    async def _cleanup_rewound_side_effects(
+        self,
+        session_id: str,
+        *,
+        discarded_run_ids: list[str],
+        target_created_at: str,
+        harness: str,
+    ) -> None:
+        """在会话锁内清理残留排队消息，并将丢弃轮次关联的 pending inbox 条目置为 `ignored`。"""
+        await self._scheduler.cancel_pending_queue_locked(session_id)
+        if self._inbox_service is not None:
+            await self._inbox_service.ignore_pending_for_session(
+                session_id,
+                reason="session_rewound",
+                run_ids=discarded_run_ids or None,
+                created_at_gte=target_created_at,
+                harness=as_harness_id(harness),
+            )
+            return
+        await self._inbox_repo.ignore_pending_for_session(
+            session_id,
+            reason="session_rewound",
+            run_ids=discarded_run_ids or None,
+            created_at_gte=target_created_at,
+        )
 
 
 __all__ = ["SessionRewindService"]

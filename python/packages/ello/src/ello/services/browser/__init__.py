@@ -14,6 +14,7 @@ from .driver import (
 )
 from .errors import (
     BrowserDriverError,
+    BrowserHandoffActiveError,
     BrowserServiceError,
     ExpectUrlMismatchError,
     InvalidProfileIdError,
@@ -71,6 +72,7 @@ __all__ = [
     "BrowserBatchStepResult",
     "BrowserDriverError",
     "BrowserExecutionContext",
+    "BrowserHandoffActiveError",
     "BrowserProfileRepository",
     "BrowserProfileView",
     "BrowserService",

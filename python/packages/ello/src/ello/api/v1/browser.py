@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Response, status
+from fastapi import APIRouter, Body, Depends, Path, Query, Response, status
 
 from ello.api.deps import BrowserServiceDep, require_auth, require_not_draining
 from ello.models.enums import BrowserProfileScope, SessionPermissionMode
@@ -21,11 +21,13 @@ from ello.schemas.browser import (
     CreateBrowserTabRequest,
     HandoffResumeRequest,
     HandoffResumeResponse,
+    HandoffTakeoverRequest,
+    HandoffTakeoverResponse,
     PatchBrowserTabRequest,
     TabActionHttpRequest,
     TabBatchHttpRequest,
 )
-from ello.services.browser import BrowserExecutionContext
+from ello.services.browser import BrowserExecutionContext, BrowserHandoffActiveError
 
 from .browser_ws import router as host_bridge_router
 
@@ -154,9 +156,18 @@ async def execute_tab_action(
     body: TabActionHttpRequest,
     service: BrowserServiceDep,
 ) -> BrowserActionResult:
-    """在指定浏览器标签页执行单步受控动作。"""
+    """在指定浏览器标签页执行单步受控动作（若处于人工接管态返回 409 `BROWSER_HANDOFF_ACTIVE`）。"""
     req, ctx = body.to_domain()
-    return await service.execute_action(browser_tab_id, req, ctx=ctx)
+    result = await service.execute_action(browser_tab_id, req, ctx=ctx)
+    if result.error_code == "BROWSER_HANDOFF_ACTIVE":
+        raise BrowserHandoffActiveError(
+            result.error_message or "Tab is paused awaiting human handoff completion.",
+            details={
+                "browser_tab_id": browser_tab_id,
+                "handoff_inbox_item_id": result.handoff_inbox_item_id,
+            },
+        )
+    return result
 
 
 @_http_router.post("/tabs/{browser_tab_id}/batch", response_model=BrowserBatchResult)
@@ -165,9 +176,18 @@ async def execute_tab_batch(
     body: TabBatchHttpRequest,
     service: BrowserServiceDep,
 ) -> BrowserBatchResult:
-    """在指定浏览器标签页执行多步合批动作。"""
+    """在指定浏览器标签页执行多步合批动作（若处于人工接管态返回 409 `BROWSER_HANDOFF_ACTIVE`）。"""
     req, ctx = body.to_domain()
-    return await service.execute_batch(browser_tab_id, req, ctx=ctx)
+    result = await service.execute_batch(browser_tab_id, req, ctx=ctx)
+    if result.error_code == "BROWSER_HANDOFF_ACTIVE":
+        raise BrowserHandoffActiveError(
+            result.error_message or "Tab is paused awaiting human handoff completion.",
+            details={
+                "browser_tab_id": browser_tab_id,
+                "handoff_inbox_item_id": result.handoff_inbox_item_id,
+            },
+        )
+    return result
 
 
 @_http_router.get("/tabs/{browser_tab_id}/snapshot", response_model=BrowserSnapshotResult)
@@ -198,6 +218,18 @@ async def get_tab_snapshot(
         selector=selector,
         ctx=ctx,
     )
+
+
+@_http_router.post("/tabs/{browser_tab_id}/handoff/takeover", response_model=HandoffTakeoverResponse)
+async def takeover_tab_handoff(
+    browser_tab_id: Annotated[str, Path(min_length=1)],
+    service: BrowserServiceDep,
+    body: Annotated[HandoffTakeoverRequest | None, Body()] = None,
+) -> HandoffTakeoverResponse:
+    """人类主动原子抢占浏览器标签页控制权（切 `control_owner='human'` 并递增 `control_epoch`）。"""
+    req = body or HandoffTakeoverRequest()
+    tab = await service.takeover_handoff(browser_tab_id, reason=req.reason, note=req.note)
+    return HandoffTakeoverResponse(tab=tab)
 
 
 @_http_router.post("/tabs/{browser_tab_id}/handoff/resume", response_model=HandoffResumeResponse)

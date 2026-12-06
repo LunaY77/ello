@@ -32,21 +32,35 @@ def resolve_outbound_trace(
     return None, normalize_tracestate(tracestate)
 
 
-def publish_task_event(realtime: RealtimeHub, row: SwarmTaskRow, *, op: DeltaOp) -> None:
-    """向全局实时通道广播 Swarm 任务创建或状态更新事件。"""
+def publish_task_event(
+    realtime: RealtimeHub,
+    row: SwarmTaskRow,
+    *,
+    op: DeltaOp,
+    origin_bot_id: str | None = None,
+    origin_bot_handle: str | None = None,
+    assigned_bot_handle: str | None = None,
+    worktree_branch: str | None = None,
+) -> None:
+    """向全局实时通道广播 Swarm 任务创建或状态更新事件（含水合归属与分支字段）。"""
     if realtime.is_closed:
         return
+    resolved_origin_bot_id = origin_bot_id if origin_bot_id is not None else row.origin_bot_id
     realtime.publish_swarm_task_updated(
         SwarmTaskUpdatedPayload(
             task_id=row.id,
             swarm_id=row.swarm_id,
             coordinator_session_id=row.coordinator_session_id,
+            origin_bot_id=resolved_origin_bot_id,
+            origin_bot_handle=origin_bot_handle,
             title=row.title,
             status=row.status,
             active_dispatch_id=row.active_dispatch_id,
             assigned_bot_id=row.assigned_bot_id,
+            assigned_bot_handle=assigned_bot_handle,
             assigned_session_id=row.assigned_session_id,
             worktree_id=row.worktree_id,
+            worktree_branch=worktree_branch,
             result=parse_json_object(row.result_json) if row.result_json is not None else None,
             revision=row.revision,
         ),

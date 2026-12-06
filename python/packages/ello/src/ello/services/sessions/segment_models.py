@@ -78,15 +78,29 @@ class CommandSegment(_StrictModel):
 
 
 class SkillSegment(_StrictModel):
-    """行内 `$skill` 技能原子块。"""
+    """行内 `$skill` / `/skill` 技能原子块。"""
 
     type: Literal["skill"] = "skill"
     name: str = Field(min_length=1)
     source: SkillSourceKind | None = None
 
 
+class ImageRefSegment(_StrictModel):
+    """行内 `[Image #N]` 图片引用原子块（对应 `parts[]` 中第 `index` 张 `input_image`，支持 Rewind 无损还原）。"""
+
+    type: Literal["image_ref"] = "image_ref"
+    index: int = Field(ge=1)
+    attachment_id: str = Field(min_length=1)
+
+
 type MessageSegment = Annotated[
-    TextSegment | BotMentionSegment | FileMentionSegment | ChatMentionSegment | CommandSegment | SkillSegment,
+    TextSegment
+    | BotMentionSegment
+    | FileMentionSegment
+    | ChatMentionSegment
+    | CommandSegment
+    | SkillSegment
+    | ImageRefSegment,
     Field(discriminator="type"),
 ]
 
@@ -189,6 +203,7 @@ __all__ = [
     "ChatMentionSegment",
     "CommandSegment",
     "FileMentionSegment",
+    "ImageRefSegment",
     "MessageIngressRequest",
     "MessageIngressResponse",
     "MessageSegment",

@@ -10,7 +10,7 @@ from pydantic import JsonValue
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
-from ello.models import SwarmTaskStatus
+from ello.models import SwarmTaskRow, SwarmTaskStatus
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.runs import RunScheduler
 
@@ -60,6 +60,40 @@ class SwarmService:
         self._dispatch_repo = SwarmDispatchRepository(db)
         self._msg_repo = BotMessageRepository(db)
 
+    async def _hydrate_tasks(self, rows: Sequence[SwarmTaskRow]) -> list[SwarmTaskView]:
+        """批量水合任务的 `origin_bot_id/handle`、`assigned_bot_handle` 与 `worktree_branch`。"""
+        if not rows:
+            return []
+        maps = await self._task_repo.load_hydration_maps(rows)
+        views: list[SwarmTaskView] = []
+        for row in rows:
+            origin_bot_id, origin_handle, assigned_handle, wt_branch = maps.resolve(row)
+            views.append(
+                row_to_task_view(
+                    row,
+                    redactor=self._realtime.redactor,
+                    origin_bot_id=origin_bot_id,
+                    origin_bot_handle=origin_handle,
+                    assigned_bot_handle=assigned_handle,
+                    worktree_branch=wt_branch,
+                )
+            )
+        return views
+
+    async def _hydrate_and_publish_task(self, row: SwarmTaskRow, *, op: str) -> SwarmTaskView:
+        """水合单条任务并广播带完整归属/分支字段的 `swarm.task_updated` 事件。"""
+        view = (await self._hydrate_tasks((row,)))[0]
+        publish_task_event(
+            self._realtime,
+            row,
+            op="created" if op == "created" else "updated",
+            origin_bot_id=view.origin_bot_id,
+            origin_bot_handle=view.origin_bot_handle,
+            assigned_bot_handle=view.assigned_bot_handle,
+            worktree_branch=view.worktree_branch,
+        )
+        return view
+
     async def spawn_task(
         self,
         *,
@@ -91,6 +125,7 @@ class SwarmService:
         task_row, dispatch_row = await self._task_repo.create_task_with_dispatch(
             swarm_id=resolved_swarm,
             coordinator_session_id=coordinator_session_id,
+            origin_bot_id=coordinator_bot_id,
             title=title,
             assigned_bot_id=target.bot_id,
             assigned_session_id=target.session_id,
@@ -118,7 +153,7 @@ class SwarmService:
             tracestate=resolved_ts,
         )
 
-        publish_task_event(self._realtime, task_row, op="created")
+        task_view = await self._hydrate_and_publish_task(task_row, op="created")
         publish_dispatch_event(self._realtime, dispatch_row, swarm_id=resolved_swarm, op="created")
         publish_message_event(self._realtime, msg_row, created=True)
 
@@ -143,7 +178,7 @@ class SwarmService:
             disposition=disposition,
         )
         return SwarmSpawnResult(
-            task=row_to_task_view(task_row, redactor=self._realtime.redactor),
+            task=task_view,
             dispatch=row_to_dispatch_view(dispatch_row),
             target=target,
             woke_run_id=woke_run_id,
@@ -217,7 +252,7 @@ class SwarmService:
             counts[row.status] = counts.get(row.status, 0) + 1
         return SwarmStatusSnapshot(
             swarm_id=resolved_swarm,
-            tasks=[row_to_task_view(r, redactor=self._realtime.redactor) for r in task_rows],
+            tasks=await self._hydrate_tasks(task_rows),
             dispatches=[row_to_dispatch_view(r) for r in dispatch_rows],
             counts_by_status=counts,
         )
@@ -290,7 +325,7 @@ class SwarmService:
         if prev_dispatch is not None:
             publish_dispatch_event(self._realtime, prev_dispatch, swarm_id=task_row.swarm_id, op="updated")
         publish_dispatch_event(self._realtime, new_dispatch, swarm_id=task_row.swarm_id, op="created")
-        publish_task_event(self._realtime, task_row, op="updated")
+        task_view = await self._hydrate_and_publish_task(task_row, op="updated")
         publish_message_event(self._realtime, msg_row, created=True)
 
         woke_run_id, disposition, new_dispatch = await dispatch_task_to_scheduler(
@@ -313,7 +348,7 @@ class SwarmService:
             target_bot_id=target.bot_id,
         )
         return SwarmSpawnResult(
-            task=row_to_task_view(task_row, redactor=self._realtime.redactor),
+            task=task_view,
             dispatch=row_to_dispatch_view(new_dispatch),
             target=target,
             woke_run_id=woke_run_id,
@@ -398,9 +433,9 @@ class SwarmService:
         limit: int = 50,
         offset: int = 0,
     ) -> list[SwarmTaskView]:
-        """只读分页查询指定 Swarm 的脱敏任务列表。"""
+        """只读分页查询指定 Swarm 的脱敏任务列表（含归属 Bot 与 Worktree 分支水合）。"""
         rows = await self._task_repo.list_by_swarm(swarm_id, status=status, limit=limit, offset=offset)
-        return [row_to_task_view(r, redactor=self._realtime.redactor) for r in rows]
+        return await self._hydrate_tasks(rows)
 
     async def _report_fenced_status(
         self,
@@ -452,7 +487,7 @@ class SwarmService:
                 active_dispatch_id=outcome.active_dispatch_id,
             )
 
-        publish_task_event(self._realtime, outcome.task, op="updated")
+        task_view = await self._hydrate_and_publish_task(outcome.task, op="updated")
         publish_dispatch_event(self._realtime, outcome.dispatch, swarm_id=outcome.task.swarm_id, op="updated")
         log.info(
             "Swarm 任务 Fencing 写回成功",
@@ -463,7 +498,7 @@ class SwarmService:
             revision=outcome.task.revision,
         )
         return (
-            row_to_task_view(outcome.task, redactor=self._realtime.redactor),
+            task_view,
             row_to_dispatch_view(outcome.dispatch),
         )
 

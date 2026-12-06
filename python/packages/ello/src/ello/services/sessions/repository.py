@@ -127,6 +127,7 @@ class SessionRepository:
         session_kind: SessionKind | None = None,
         include_ephemeral: bool = False,
         include_archived: bool = False,
+        include_home: bool = True,
         limit: int = 50,
     ) -> list[SessionRow]:
         """按多维过滤条件查询会话列表。"""
@@ -137,12 +138,48 @@ class SessionRepository:
             session_kind=session_kind,
             include_ephemeral=include_ephemeral,
             include_archived=include_archived,
+            include_home=include_home,
             unread_only=False,
             q=None,
             cursor=None,
             limit=limit,
         )
         return rows[:limit]
+
+    @staticmethod
+    def _apply_list_filters(
+        stmt: Any,
+        *,
+        bot_id: str | None,
+        project_id: str | None,
+        worktree_id: str | None,
+        session_kind: SessionKind | None,
+        include_ephemeral: bool,
+        include_archived: bool,
+        include_home: bool,
+        unread_only: bool,
+        q: str | None,
+    ) -> Any:
+        """为会话查询语句组合多维筛选条件。"""
+        if bot_id is not None:
+            stmt = stmt.where(SessionRow.bot_id == bot_id)
+        if project_id is not None:
+            stmt = stmt.where(SessionRow.project_id == project_id)
+        if worktree_id is not None:
+            stmt = stmt.where(SessionRow.worktree_id == worktree_id)
+        if session_kind is not None:
+            stmt = stmt.where(SessionRow.session_kind == session_kind)
+        if not include_home:
+            stmt = stmt.where(SessionRow.session_kind != "home")
+        if not include_ephemeral:
+            stmt = stmt.where(SessionRow.ephemeral == 0)
+        if not include_archived:
+            stmt = stmt.where(SessionRow.archived_at.is_(None))
+        if unread_only:
+            stmt = stmt.where(SessionRow.latest_seq > SessionRow.last_read_seq)
+        if q and q.strip():
+            stmt = stmt.where(SessionRow.title.ilike(f"%{q.strip()}%"))
+        return stmt
 
     async def list_page(
         self,
@@ -153,6 +190,7 @@ class SessionRepository:
         session_kind: SessionKind | None = None,
         include_ephemeral: bool = False,
         include_archived: bool = False,
+        include_home: bool = True,
         unread_only: bool = False,
         q: str | None = None,
         cursor: tuple[int, str, str] | None = None,
@@ -160,23 +198,18 @@ class SessionRepository:
     ) -> list[SessionRow]:
         """按多维过滤与严格键集游标返回最多 `limit + 1` 条会话行。"""
         async with self.db.read_session() as session:
-            stmt = select(SessionRow)
-            if bot_id is not None:
-                stmt = stmt.where(SessionRow.bot_id == bot_id)
-            if project_id is not None:
-                stmt = stmt.where(SessionRow.project_id == project_id)
-            if worktree_id is not None:
-                stmt = stmt.where(SessionRow.worktree_id == worktree_id)
-            if session_kind is not None:
-                stmt = stmt.where(SessionRow.session_kind == session_kind)
-            if not include_ephemeral:
-                stmt = stmt.where(SessionRow.ephemeral == 0)
-            if not include_archived:
-                stmt = stmt.where(SessionRow.archived_at.is_(None))
-            if unread_only:
-                stmt = stmt.where(SessionRow.latest_seq > SessionRow.last_read_seq)
-            if q and q.strip():
-                stmt = stmt.where(SessionRow.title.ilike(f"%{q.strip()}%"))
+            stmt = self._apply_list_filters(
+                select(SessionRow),
+                bot_id=bot_id,
+                project_id=project_id,
+                worktree_id=worktree_id,
+                session_kind=session_kind,
+                include_ephemeral=include_ephemeral,
+                include_archived=include_archived,
+                include_home=include_home,
+                unread_only=unread_only,
+                q=q,
+            )
             if cursor is not None:
                 c_pinned, c_updated_at, c_id = cursor
                 stmt = stmt.where(
@@ -186,6 +219,96 @@ class SessionRepository:
                 limit + 1
             )
             return list((await session.execute(stmt)).scalars().all())
+
+    async def list_forked_from(
+        self,
+        source_session_id: str,
+        *,
+        include_ephemeral: bool = False,
+        include_archived: bool = False,
+    ) -> list[SessionRow]:
+        """利用 `idx_sessions_fork_origin` 索引按创建时间正序列出从指定会话分叉出的全部子分支。"""
+        async with self.db.read_session() as session:
+            stmt = select(SessionRow).where(
+                SessionRow.forked_from_session_id == source_session_id,
+                SessionRow.forked_at_node_id.is_not(None),
+            )
+            if not include_ephemeral:
+                stmt = stmt.where(SessionRow.ephemeral == 0)
+            if not include_archived:
+                stmt = stmt.where(SessionRow.archived_at.is_(None))
+            stmt = stmt.order_by(SessionRow.created_at.asc(), SessionRow.id.asc())
+            return list((await session.execute(stmt)).scalars().all())
+
+    async def rotate_home_session(
+        self,
+        old_home_id: str,
+        *,
+        bot_id: str,
+        harness_id: str,
+        title: str,
+        expected_revision: int | None,
+        new_session_id: str | None = None,
+    ) -> tuple[SessionRow, SessionRow]:
+        """在单一 UoW 事务内原子归档旧 Home Chat 并创建新的唯一活跃 `session_kind='home'` 会话。"""
+        now = self.db.now()
+        new_sid = new_session_id or generate_id(ID_PREFIX_SESSION)
+        async with self.db.uow() as uow:
+            old_home = await uow.session.get(SessionRow, old_home_id)
+            if old_home is None or old_home.bot_id != bot_id or old_home.session_kind != "home":
+                raise ResourceNotFoundError(entity="session", entity_id=old_home_id)
+            if old_home.archived_at is not None:
+                raise RevisionConflictError(
+                    entity="session",
+                    entity_id=old_home_id,
+                    expected_revision=expected_revision or old_home.revision,
+                    current_revision=old_home.revision,
+                    message=f"Home session '{old_home_id}' has already been archived.",
+                )
+            if expected_revision is not None and old_home.revision != expected_revision:
+                raise RevisionConflictError(
+                    entity="session",
+                    entity_id=old_home_id,
+                    expected_revision=expected_revision,
+                    current_revision=old_home.revision,
+                )
+
+            old_home.archived_at = now
+            old_home.revision += 1
+            old_home.updated_at = now
+            await uow.session.flush()
+
+            new_home = SessionRow(
+                id=new_sid,
+                session_kind="home",
+                bot_id=bot_id,
+                harness_id=harness_id,
+                ephemeral=0,
+                title=title,
+                revision=1,
+                created_at=now,
+                updated_at=now,
+            )
+            uow.session.add(new_home)
+            await uow.session.flush()
+
+            uow.track(
+                "session",
+                "updated",
+                old_home.id,
+                scope={"bot_id": bot_id, "session_id": old_home.id},
+                revision=old_home.revision,
+                patch={"archived_at": now},
+            )
+            uow.track(
+                "session",
+                "created",
+                new_home.id,
+                scope={"bot_id": bot_id, "session_id": new_home.id},
+                revision=1,
+                patch={"session_kind": "home", "title": title, "archived_session_id": old_home.id},
+            )
+            return old_home, new_home
 
     async def create(
         self,

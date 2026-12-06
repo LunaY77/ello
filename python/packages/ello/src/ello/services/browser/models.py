@@ -41,6 +41,7 @@ type BrowserActionKind = Literal[
 ]
 
 type RealtimeHandoffReason = Literal["passkey", "captcha", "login", "payment", "permission", "other"]
+type BrowserControlOwner = Literal["agent", "human"]
 
 _BOT_OWNER_RE = re.compile(r"^bot:[A-Za-z0-9._-]+$")
 
@@ -139,6 +140,8 @@ class BrowserTabView(BaseModel):
     opened_by: str = "user"
     handoff_active: bool = False
     handoff_inbox_item_id: str | None = None
+    control_owner: BrowserControlOwner = "agent"
+    control_epoch: int = Field(default=0, ge=0)
     last_active_at: str = Field(min_length=1)
     created_at: str = Field(min_length=1)
 
@@ -305,6 +308,8 @@ class BrowserBatchResult(BaseModel):
     handoff_inbox_item_id: str | None = None
     approval_required: bool = False
     approval_inbox_item_id: str | None = None
+    error_code: str | None = None
+    error_message: str | None = None
     results: tuple[BrowserBatchStepResult, ...]
     final_effects: BrowserActionEffects = Field(default_factory=BrowserActionEffects)
 

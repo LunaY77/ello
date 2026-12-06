@@ -367,6 +367,28 @@ class RunQueueRepository:
             )
             return row
 
+    async def cancel_pending_for_session(self, session_id: str) -> list[RunQueueItemRow]:
+        """原子取消指定会话当前所有 `queued`/`steering` 状态的缓冲队列项。"""
+        now = self.db.now()
+        async with self.db.uow() as uow:
+            stmt = select(RunQueueItemRow).where(
+                RunQueueItemRow.session_id == session_id,
+                RunQueueItemRow.status.in_(("queued", "steering")),
+            )
+            rows = list((await uow.session.execute(stmt)).scalars().all())
+            for row in rows:
+                row.status = "cancelled"
+                row.updated_at = now
+                uow.track(
+                    "run_queue",
+                    "updated",
+                    row.id,
+                    scope={"session_id": session_id},
+                    patch={"status": "cancelled"},
+                )
+            await uow.session.flush()
+            return rows
+
 
 __all__ = [
     "INCOMPLETE_RUN_STATUSES",

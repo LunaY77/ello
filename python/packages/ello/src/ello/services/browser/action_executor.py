@@ -20,6 +20,7 @@ from .guards import BrowserExecutionGuards, TabStatePort, action_to_permission_t
 from .handoff import HandoffDetector, extract_origin
 from .headless_pool import HeadlessBrowserPool
 from .models import (
+    BrowserActionKind,
     BrowserActionRequest,
     BrowserActionResult,
     BrowserExecutionContext,
@@ -152,28 +153,24 @@ class BrowserActionExecutor:
         *,
         ctx: BrowserExecutionContext | None = None,
     ) -> BrowserActionResult:
-        """在指定标签页上执行单步动作：校验权限/L3/TOCTOU/Handoff/SecretRef，更新账本并脱敏返回。"""
+        """在指定标签页上执行单步动作：持每页锁校验 `control_owner`/`control_epoch`、权限/L3/TOCTOU 与审批后重检。"""
         context = ctx or BrowserExecutionContext()
-        tab = await self._tabs.get_tab(browser_tab_id)
-
         tool_name, is_write = action_to_permission_tool(req.action)
-        if tab.handoff_active and is_write:
-            return BrowserActionResult(
-                browser_tab_id=tab.browser_tab_id,
-                action=req.action,
-                ok=False,
-                host_kind=tab.host_kind,
-                paused_for_handoff=True,
-                handoff_inbox_item_id=tab.handoff_inbox_item_id,
-                error_code="BROWSER_HANDOFF_ACTIVE",
-                error_message="Tab is paused awaiting human handoff completion.",
-            )
 
-        if req.expect_url is not None and tab.url != req.expect_url:
-            raise ExpectUrlMismatchError(
-                f"Expected tab URL '{req.expect_url}', but current URL is '{tab.url}'.",
-                details={"browser_tab_id": tab.browser_tab_id, "expected_url": req.expect_url, "actual_url": tab.url},
-            )
+        async with self._tabs.tab_lock(browser_tab_id):
+            tab = await self._tabs.get_tab(browser_tab_id)
+            if tab.control_owner != "agent" or (tab.handoff_active and is_write):
+                return self._handoff_blocked_result(tab, req.action)
+            captured_epoch = tab.control_epoch
+            if req.expect_url is not None and tab.url != req.expect_url:
+                raise ExpectUrlMismatchError(
+                    f"Expected tab URL '{req.expect_url}', but current URL is '{tab.url}'.",
+                    details={
+                        "browser_tab_id": tab.browser_tab_id,
+                        "expected_url": req.expect_url,
+                        "actual_url": tab.url,
+                    },
+                )
 
         target_url = req.url or tab.url
         allowed, approval_id, deny_reason = await self._guards.check_permission(
@@ -198,6 +195,33 @@ class BrowserActionExecutor:
                 error_message=deny_reason or "Browser action requires approval or was denied.",
             )
 
+        async with self._tabs.tab_lock(browser_tab_id):
+            live_tab = await self._tabs.get_tab(browser_tab_id)
+            if live_tab.control_owner != "agent" or live_tab.handoff_active or live_tab.control_epoch != captured_epoch:
+                return self._handoff_blocked_result(live_tab, req.action)
+            return await self._execute_action_under_lock(live_tab, req, context)
+
+    @staticmethod
+    def _handoff_blocked_result(tab: BrowserTabView, action: BrowserActionKind) -> BrowserActionResult:
+        """构造因人工接管或 `control_epoch` 变更被阻断的动作结果。"""
+        return BrowserActionResult(
+            browser_tab_id=tab.browser_tab_id,
+            action=action,
+            ok=False,
+            host_kind=tab.host_kind,
+            paused_for_handoff=True,
+            handoff_inbox_item_id=tab.handoff_inbox_item_id,
+            error_code="BROWSER_HANDOFF_ACTIVE",
+            error_message="Tab is paused awaiting human handoff completion.",
+        )
+
+    async def _execute_action_under_lock(
+        self,
+        tab: BrowserTabView,
+        req: BrowserActionRequest,
+        context: BrowserExecutionContext,
+    ) -> BrowserActionResult:
+        """在确认控制权仍归属 `agent` 且 `control_epoch` 未变后持锁执行驱动动作并更新账本。"""
         self._guards.broadcast_cursor(tab, req, context)
         resolved_secret = (
             await self._guards.resolve_secret_at_execution_boundary(req.secret_ref)
