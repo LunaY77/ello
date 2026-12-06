@@ -126,21 +126,22 @@ export function StatusMark({ status }: { status: ChildStatus }) {
 /**
  * 扁平二层派发卡外框：
  * - 无额外按钮时直接用 `<Link>` 包裹；
- * - 存在并列操作按钮（如「看 Diff」）时采用 `<section>` + 兄弟 `<Link>` 与 `<button>`，严禁 `<Link>` 内嵌套 `<button>`（保证 axe-core 0 违规）。
+ * - 存在并列操作按钮（如「看 Diff」）时采用 `relative` 容器 + 内部 `<Link>` stretched-link（`after:absolute after:inset-0`）+ 兄弟 `<button className="relative z-10">`，
+ *   保持第 1 行全宽对齐与零嵌套按钮（保证 axe-core 0 违规）。
  */
 function CardShell({
   to,
   label,
   useNaturalLinkName = false,
+  hasSiblingAction = false,
   className,
-  siblingAction,
   children,
 }: {
   to: string | null;
   label: string;
   useNaturalLinkName?: boolean;
+  hasSiblingAction?: boolean;
   className?: string;
-  siblingAction?: ReactNode;
   children: ReactNode;
 }) {
   const shape = cn(
@@ -148,35 +149,19 @@ function CardShell({
     className,
   );
   const linkAriaLabel = useNaturalLinkName ? undefined : `${label}，打开看过程`;
-  if (!to) {
-    return (
-      <section
-        aria-label={label}
-        data-testid="delegation-card"
-        className={cn('block', shape)}
-      >
-        {children}
-      </section>
-    );
-  }
-  if (siblingAction) {
+  if (!to || hasSiblingAction) {
     return (
       <section
         aria-label={label}
         data-testid="delegation-card"
         className={cn(
-          'flex items-stretch justify-between gap-2 transition-colors duration-[120ms] hover:border-ring/40',
+          'group/card relative block',
+          hasSiblingAction &&
+            'transition-colors duration-[120ms] hover:border-ring/40 hover:bg-accent/40',
           shape,
         )}
       >
-        <Link
-          to={to}
-          aria-label={linkAriaLabel}
-          className="group/card block min-w-0 flex-1 rounded-[4px] outline-none focus-visible:outline-2 focus-visible:outline-ring"
-        >
-          {children}
-        </Link>
-        <div className="flex shrink-0 items-end">{siblingAction}</div>
+        {children}
       </section>
     );
   }
@@ -268,33 +253,24 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
     getUiState().openPanelTab({ id: 'diff', kind: 'diff' });
   };
 
+  const childHref = step.childSessionId ? routeHref(step.childSessionId) : null;
+  const useNaturalLinkName = Boolean(
+    step.assignedBotHandle || step.originBotHandle,
+  );
+
   return (
     <CardShell
-      to={step.childSessionId ? routeHref(step.childSessionId) : null}
+      to={childHref}
       label={label}
-      useNaturalLinkName={Boolean(
-        step.assignedBotHandle || step.originBotHandle,
-      )}
+      useNaturalLinkName={useNaturalLinkName}
+      hasSiblingAction={showDiffAction}
       className={cn(
         isWaitingUser &&
           'border-[var(--warning-dot)]/45 bg-[var(--warning-surface)]',
         step.error && 'border-destructive/40',
       )}
-      siblingAction={
-        showDiffAction ? (
-          <button
-            type="button"
-            data-testid="delegation-view-diff-btn"
-            onClick={openDiffPanel}
-            className="inline-flex h-6 items-center gap-1 rounded-[5px] border border-border bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <FileDiff aria-hidden className="size-3" />
-            <span>看 Diff</span>
-          </button>
-        ) : undefined
-      }
     >
-      {/* 第 1 行：显式归属 + 五态进度 */}
+      {/* 第 1 行：全宽显式归属 + 右缘对齐五态进度 */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           {bot ? (
@@ -312,9 +288,21 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
               <Bot className="size-3" />
             </span>
           )}
-          <span className="truncate font-mono text-[12px] font-medium text-foreground">
-            {executorDisplay}
-          </span>
+          {showDiffAction && childHref ? (
+            <Link
+              to={childHref}
+              aria-label={
+                useNaturalLinkName ? undefined : `${label}，打开看过程`
+              }
+              className="truncate font-mono text-[12px] font-medium text-foreground outline-none after:absolute after:inset-0 after:rounded-[8px] focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            >
+              {executorDisplay}
+            </Link>
+          ) : (
+            <span className="truncate font-mono text-[12px] font-medium text-foreground">
+              {executorDisplay}
+            </span>
+          )}
           {originHandle && (
             <span className="shrink-0 text-[11px] text-muted-foreground">
               · from {originHandle}
@@ -324,19 +312,19 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
         {status && <StatusMark status={status} />}
       </div>
 
-      {/* 第 2 行：单行任务摘要 + 隔离分支胶囊 + 直达动作 */}
-      <div className="mt-1.5 flex items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+      {/* 第 2 行：单行任务摘要 + 隔离分支胶囊 + 直达动作（窄宽优雅换行零碰撞） */}
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           <span
             title={first.task}
-            className="min-w-0 truncate text-[12px] text-muted-foreground"
+            className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground"
           >
             {summaryText}
           </span>
           {worktreeBranch && (
             <span
               data-testid="delegation-branch-pill"
-              className="inline-flex h-[18px] max-w-[160px] shrink-0 items-center gap-1 rounded-[4px] border border-border/80 bg-muted/60 px-1.5 font-mono text-[11px] text-muted-foreground"
+              className="inline-flex h-[18px] max-w-[160px] min-w-0 shrink items-center gap-1 rounded-[4px] border border-border/80 bg-muted/60 px-1.5 font-mono text-[11px] text-muted-foreground"
             >
               <GitBranch aria-hidden className="size-3 shrink-0" />
               <span className="truncate">{worktreeBranch}</span>
@@ -345,25 +333,40 @@ const Card = memo(function Card({ step }: { step: DelegationStep }) {
           {subCount > 0 && (
             <span
               data-testid="delegation-sub-count"
-              className="shrink-0 text-[11px] text-muted-foreground/80"
+              className="shrink-0 text-[11px] text-muted-foreground"
             >
               · 含 {subCount} 项子执行
             </span>
           )}
         </div>
 
-        {step.childSessionId && (
-          <span
-            className={cn(
-              'inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium',
-              isWaitingUser
-                ? 'text-[var(--warning)]'
-                : 'text-muted-foreground group-hover/card:text-foreground',
+        {(step.childSessionId || showDiffAction) && (
+          <div className="flex shrink-0 items-center gap-2">
+            {step.childSessionId && (
+              <span
+                className={cn(
+                  'inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium',
+                  isWaitingUser
+                    ? 'text-[var(--warning)]'
+                    : 'text-muted-foreground group-hover/card:text-foreground',
+                )}
+              >
+                <span>{isWaitingUser ? '去审批' : '查看会话'}</span>
+                <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+              </span>
             )}
-          >
-            <span>{isWaitingUser ? '去审批' : '查看会话'}</span>
-            <ArrowUpRight aria-hidden className="size-3 shrink-0" />
-          </span>
+            {showDiffAction && (
+              <button
+                type="button"
+                data-testid="delegation-view-diff-btn"
+                onClick={openDiffPanel}
+                className="relative z-10 inline-flex h-6 items-center gap-1 rounded-[5px] border border-border bg-secondary px-2 text-[11px] font-medium text-secondary-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <FileDiff aria-hidden className="size-3" />
+                <span>看 Diff</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 

@@ -190,35 +190,51 @@
   color-scheme: dark;
 }
 
-/* 宿主隔离安全面（防主题或插件覆盖审批/授权区） */
-.security-surface {
-  --sec-bg: #ffffff;
-  --sec-surface: #fafafa;
-  --sec-surface-amber: #fdf9f3;
-  --sec-border: #d4d4d8;
-  --sec-border-amber: #c7853b;
-  --sec-fg: #0f1012;
-  --sec-muted: #56585f;
-  --sec-warning: #934700;
-  --sec-danger: #c81e1e;
-  --sec-primary-bg: #17171a;
-  --sec-primary-fg: #fafafa;
-  color: var(--sec-fg);
-  background-color: var(--sec-bg);
-}
+/* 宿主隔离安全面（防主题或插件覆盖审批/授权区）；置入 @layer components 避免压死 Tailwind utilities 的 bg-[var(--sec-surface-amber)] */
+@layer components {
+  .security-surface {
+    --sec-bg: #ffffff;
+    --sec-surface: #fafafa;
+    --sec-surface-amber: #fdf9f3;
+    --sec-border: #d4d4d8;
+    --sec-border-amber: #c7853b;
+    --sec-fg: #0f1012;
+    --sec-muted: #56585f;
+    --sec-warning: #934700;
+    --sec-danger: #c81e1e;
+    --sec-primary-bg: #17171a;
+    --sec-primary-fg: #fafafa;
+    /* 显式重映射全部宿主语义变量，彻底阻断宿主 CSS 变量穿透至 ActionDetail / ActionPrimitives / Kbd */
+    --background: var(--sec-bg);
+    --card: var(--sec-surface);
+    --card-foreground: var(--sec-fg);
+    --muted: var(--sec-surface);
+    --muted-foreground: var(--sec-muted);
+    --secondary: var(--sec-surface);
+    --secondary-foreground: var(--sec-fg);
+    --foreground: var(--sec-fg);
+    --border: var(--sec-border);
+    --warning: var(--sec-warning);
+    --destructive: var(--sec-danger);
+    --primary: var(--sec-primary-bg);
+    --primary-foreground: var(--sec-primary-fg);
+    color: var(--sec-fg);
+    background-color: var(--sec-bg);
+  }
 
-.dark .security-surface {
-  --sec-bg: #141416;
-  --sec-surface: #18181b;
-  --sec-surface-amber: #1e1913;
-  --sec-border: #2e2e34;
-  --sec-border-amber: #a86b24;
-  --sec-fg: #ededef;
-  --sec-muted: #9c9ea6;
-  --sec-warning: #f2b450;
-  --sec-danger: #ff7b7b;
-  --sec-primary-bg: #ededef;
-  --sec-primary-fg: #141416;
+  .dark .security-surface {
+    --sec-bg: #141416;
+    --sec-surface: #18181b;
+    --sec-surface-amber: #1e1913;
+    --sec-border: #2e2e34;
+    --sec-border-amber: #a86b24;
+    --sec-fg: #ededef;
+    --sec-muted: #9c9ea6;
+    --sec-warning: #f2b450;
+    --sec-danger: #ff7b7b;
+    --sec-primary-bg: #ededef;
+    --sec-primary-fg: #141416;
+  }
 }
 
 @theme inline {

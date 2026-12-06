@@ -33,7 +33,9 @@ const meta = {
     onSubmit: fn(),
     onDismiss: fn(),
   },
-  decorators: [(Story) => <div className="w-[620px]">{Story()}</div>],
+  decorators: [
+    (Story) => <div className="w-full max-w-[620px]">{Story()}</div>,
+  ],
 } satisfies Meta<typeof NeedsYouDecisionCard>;
 
 export default meta;
@@ -59,11 +61,13 @@ export const HostileCssOverrideProof: Story = {
             '--background': '#ff00ff',
             '--card': '#00ff00',
             '--foreground': '#ffff00',
+            '--muted-foreground': '#00ffaa',
+            '--warning': '#ff00aa',
             '--border': '#00ffff',
             '--primary': '#ff0000',
           } as React.CSSProperties
         }
-        className="w-[620px] rounded-lg p-3"
+        className="w-full max-w-[620px] rounded-lg p-3"
       >
         <Story />
       </div>
