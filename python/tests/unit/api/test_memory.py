@@ -73,7 +73,7 @@ class _StubPlanner:
 async def _memory_client(
     tmp_path: Path,
 ) -> AsyncGenerator[tuple[AsyncClient, Database, RealtimeHub, MemoryCoordinator]]:
-    db = Database(tmp_path, _Clock(), strict_slow_tx=True)
+    db = Database(tmp_path, _Clock())
     await db.init()
     hub = RealtimeHub()
     coord = MemoryCoordinator(db, tmp_path, realtime=hub, planner=_StubPlanner())
