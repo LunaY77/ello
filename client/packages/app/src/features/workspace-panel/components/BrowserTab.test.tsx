@@ -3,8 +3,10 @@ import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type BrowserHandoffApi } from './browser-handoff-api';
 import { BrowserTab, type BrowserTabProps } from './BrowserTab';
 
+import { PaneActiveContext } from '@/components/layouts';
 import type {
   BrowserAgentCursorEvent,
   BrowserElementCommentDeletedEvent,
@@ -718,5 +720,313 @@ describe('BrowserTab', () => {
         expect.objectContaining({ visible: true }),
       );
     });
+  });
+
+  it('toggles nativeBrowserOccludedCount symmetrically for toolbar more menu and exposes external open + detach DevTools', async () => {
+    const user = userEvent.setup();
+    const { bridge } = installMockElectronBridge();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_menu01"
+        initialUrl="http://localhost:5173"
+      />,
+    );
+
+    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+
+    await user.click(screen.getByTestId('browser-more-btn'));
+    expect(getUiState().nativeBrowserOccludedCount).toBe(1);
+
+    await user.click(screen.getByTestId('browser-menu-devtools'));
+    await waitFor(() => {
+      expect(bridge.openDevTools).toHaveBeenCalledWith('btab_menu01', true);
+    });
+    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+
+    await user.click(screen.getByTestId('browser-more-btn'));
+    expect(getUiState().nativeBrowserOccludedCount).toBe(1);
+    await user.click(screen.getByTestId('browser-menu-external'));
+    await waitFor(() => {
+      expect(bridge.openExternalUrl).toHaveBeenCalledWith(
+        'http://localhost:5173',
+      );
+    });
+    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+  });
+
+  it('supports multiple browser sub-tabs with browser_tab_id switching and closing', async () => {
+    const user = userEvent.setup();
+    const { bridge } = installMockElectronBridge();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_primary"
+        initialUrl="http://localhost:5173"
+      />,
+    );
+
+    // Single tab hides sub-tab strip
+    expect(screen.queryByTestId('browser-subtabs')).not.toBeInTheDocument();
+
+    // Open a new sub-tab via toolbar more menu
+    await user.click(screen.getByTestId('browser-more-btn'));
+    await user.click(screen.getByTestId('browser-menu-new-tab'));
+
+    const subTabsStrip = screen.getByTestId('browser-subtabs');
+    const activeTabId = screen
+      .getByTestId('browser-tab')
+      .getAttribute('data-browser-tab-id');
+    expect(activeTabId).toMatch(/^btab_/);
+    expect(activeTabId).not.toBe('btab_primary');
+
+    const primaryTabBtn = within(subTabsStrip).getByTestId(
+      'browser-subtab-btab_primary',
+    );
+    const secondTabBtn = within(subTabsStrip).getByTestId(
+      `browser-subtab-${activeTabId ?? ''}`,
+    );
+    expect(secondTabBtn).toHaveAttribute('aria-current', 'page');
+
+    // Switch back to first sub-tab
+    await user.click(primaryTabBtn);
+    expect(screen.getByTestId('browser-tab')).toHaveAttribute(
+      'data-browser-tab-id',
+      'btab_primary',
+    );
+    expect(screen.getByLabelText('页面地址')).toHaveValue(
+      'http://localhost:5173',
+    );
+
+    // Close second sub-tab
+    await user.click(
+      screen.getByTestId(`browser-subtab-close-${activeTabId ?? ''}`),
+    );
+    await waitFor(() => {
+      expect(bridge.closeBrowserTab).toHaveBeenCalledWith(activeTabId);
+    });
+    expect(screen.queryByTestId('browser-subtabs')).not.toBeInTheDocument();
+  });
+
+  it('handles atomic takeover, 409 epoch conflict sync, and handoff resume via handoffApi', async () => {
+    const user = userEvent.setup();
+    const handoffApi: BrowserHandoffApi = {
+      getTab: vi.fn(),
+      takeover: vi.fn<BrowserHandoffApi['takeover']>().mockResolvedValueOnce({
+        conflicted: true,
+        tab: {
+          browser_tab_id: 'btab_ctrl01',
+          control_owner: 'human',
+          control_epoch: 5,
+          handoff_active: true,
+          handoff_inbox_item_id: null,
+        },
+      }),
+      resume: vi.fn<BrowserHandoffApi['resume']>().mockResolvedValueOnce({
+        conflicted: false,
+        tab: {
+          browser_tab_id: 'btab_ctrl01',
+          control_owner: 'agent',
+          control_epoch: 6,
+          handoff_active: false,
+          handoff_inbox_item_id: null,
+        },
+        resolved_inbox_item_id: null,
+      }),
+    };
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_ctrl01"
+        initialUrl="http://localhost:5173"
+        initialControlOwner="agent"
+        initialControlEpoch={2}
+        agentActive
+        handoffApi={handoffApi}
+      />,
+    );
+
+    const agentBar = screen.getByTestId('browser-agent-control-bar');
+    expect(agentBar).toHaveAttribute('data-control-owner', 'agent');
+    expect(agentBar).toHaveAttribute('data-control-epoch', '2');
+
+    // Click takeover -> returns 409 conflicted -> smoothly syncs to human + epoch 5
+    await user.click(screen.getByTestId('browser-takeover-btn'));
+    expect(handoffApi.takeover).toHaveBeenCalledWith({
+      browserTabId: 'btab_ctrl01',
+      expectedControlEpoch: 2,
+    });
+
+    const humanBanner = await screen.findByTestId('browser-handoff-banner');
+    expect(humanBanner).toHaveAttribute('data-control-owner', 'human');
+    expect(humanBanner).toHaveAttribute('data-control-epoch', '5');
+
+    // Click resume -> hands back to agent + epoch 6
+    await user.click(screen.getByTestId('browser-handoff-resume-btn'));
+    expect(handoffApi.resume).toHaveBeenCalledWith({
+      browserTabId: 'btab_ctrl01',
+      action: 'completed',
+      expectedControlEpoch: 5,
+    });
+
+    const syncedAgentBar = await screen.findByTestId(
+      'browser-agent-control-bar',
+    );
+    expect(syncedAgentBar).toHaveAttribute('data-control-epoch', '6');
+  });
+
+  it('renders quiet recoverable empty states for port offline and renderer crash with terminal and change-url actions', async () => {
+    const user = userEvent.setup();
+    const onOpenTerminal = vi.fn();
+
+    const first = renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_err01"
+        initialUrl="http://localhost:4173"
+        modeOverride="desktop"
+        initialError={{
+          code: 'ERR_CONNECTION_REFUSED',
+          url: 'http://localhost:4173',
+        }}
+        onOpenTerminal={onOpenTerminal}
+      />,
+    );
+
+    const errorStage = screen.getByTestId('browser-error-stage');
+    expect(errorStage).toHaveAttribute('data-error-kind', 'port_offline');
+    expect(errorStage).toHaveTextContent('本地服务尚未启动');
+
+    await user.click(screen.getByTestId('browser-error-terminal-btn'));
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByTestId('browser-error-change-url-btn'));
+    expect(screen.getByLabelText('页面地址')).toHaveFocus();
+
+    first.unmount();
+
+    renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="s1"
+        browserTabId="btab_err02"
+        initialUrl="https://staging.ello.dev"
+        modeOverride="desktop"
+        initialError={{
+          code: 'ERR_RENDERER_CRASHED',
+          url: 'https://staging.ello.dev',
+        }}
+      />,
+    );
+    expect(screen.getByTestId('browser-error-stage')).toHaveAttribute(
+      'data-error-kind',
+      'crashed',
+    );
+    expect(screen.getByTestId('browser-error-stage')).toHaveTextContent(
+      '页面进程已意外终止',
+    );
+  });
+
+  it('hides native WebContentsView when usePaneActive() is false and restores when active again', async () => {
+    const user = userEvent.setup();
+    const { bridge } = installMockElectronBridge();
+
+    function PaneToggleHarness() {
+      const [active, setActive] = useState(true);
+      return (
+        <>
+          <button
+            type="button"
+            data-testid="toggle-pane-active"
+            onClick={() => {
+              setActive((prev) => !prev);
+            }}
+          >
+            toggle
+          </button>
+          <PaneActiveContext.Provider value={active}>
+            <ControlledBrowserTab
+              sessionId="s1"
+              browserTabId="btab_pane01"
+              initialUrl="http://localhost:5173"
+            />
+          </PaneActiveContext.Provider>
+        </>
+      );
+    }
+
+    renderWithProviders(<PaneToggleHarness />);
+
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_pane01',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+
+    await user.click(screen.getByTestId('toggle-pane-active'));
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_pane01',
+        expect.objectContaining({ visible: false }),
+      );
+    });
+
+    await user.click(screen.getByTestId('toggle-pane-active'));
+    await waitFor(() => {
+      expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+        'btab_pane01',
+        expect.objectContaining({ visible: true }),
+      );
+    });
+  });
+
+  it('exits early and hides native WebContentsView when ResizeObserver reports zero width or height', async () => {
+    const { bridge } = installMockElectronBridge();
+    let observedCallback: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        observedCallback = cb;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    try {
+      renderWithProviders(
+        <ControlledBrowserTab
+          sessionId="s1"
+          browserTabId="btab_resize01"
+          initialUrl="http://localhost:5173"
+        />,
+      );
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_resize01',
+          expect.objectContaining({ visible: true }),
+        );
+      });
+
+      act(() => {
+        const entry = {
+          contentRect: { width: 0, height: 600 },
+        } as unknown as ResizeObserverEntry;
+        observedCallback?.([entry], {} as ResizeObserver);
+      });
+
+      await waitFor(() => {
+        expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
+          'btab_resize01',
+          expect.objectContaining({ visible: false }),
+        );
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

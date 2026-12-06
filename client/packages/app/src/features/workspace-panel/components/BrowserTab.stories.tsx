@@ -139,7 +139,7 @@ export const Loading: Story = {
   },
 };
 
-export const Error: Story = {
+export const PortOfflineError: Story = {
   args: {
     sessionId: 'sess-main',
     browserTabId: 'btab_story_error',
@@ -153,21 +153,69 @@ export const Error: Story = {
   },
 };
 
-export const Overflow: Story = {
+export const RendererCrashed: Story = {
   args: {
     sessionId: 'sess-main',
-    browserTabId: 'btab_story_overflow',
-    widthClass: 'w-[340px]',
-    initialUrl:
-      'https://very-long-staging-subdomain.internal.ello-workbench.example.com/organizations/platform-engineering/deployments/2026-12-02/preview?tab=diagnostics&region=us-west-2',
-    modeOverride: 'headless',
-    devServers: SAMPLE_DEV_SERVERS,
-    handoff: {
-      browser_tab_id: 'btab_story_overflow',
-      reason: 'passkey',
-      origin: 'https://sso.enterprise-identity-provider.example.com',
+    browserTabId: 'btab_story_crashed',
+    initialUrl: 'https://staging.ello.dev/webgl-demo',
+    modeOverride: 'desktop',
+    initialError: {
+      code: 'ERR_RENDERER_CRASHED',
+      url: 'https://staging.ello.dev/webgl-demo',
     },
-    withLocalizedHeadlessSnapshot: true,
+  },
+};
+
+export const AgentControlling: Story = {
+  args: {
+    sessionId: 'sess-main',
+    browserTabId: 'btab_story_agent_ctrl',
+    initialUrl: 'http://localhost:5173/checkout',
+    modeOverride: 'desktop',
+    initialControlOwner: 'agent',
+    initialControlEpoch: 3,
+    agentActive: true,
+  },
+};
+
+export const NeedsYouHandoff: Story = {
+  args: {
+    sessionId: 'sess-main',
+    browserTabId: 'btab_story_handoff',
+    initialUrl: 'https://github.com/sessions/two-factor/webauthn',
+    modeOverride: 'desktop',
+    initialControlOwner: 'human',
+    initialControlEpoch: 4,
+    handoff: {
+      browser_tab_id: 'btab_story_handoff',
+      reason: 'passkey',
+      origin: 'https://github.com',
+    },
+  },
+};
+
+export const MultiSubTabs: Story = {
+  args: {
+    sessionId: 'sess-main',
+    initialUrl: 'http://localhost:5173',
+    modeOverride: 'desktop',
+    initialTabs: [
+      {
+        browser_tab_id: 'btab_sub_01',
+        url: 'http://localhost:5173',
+        title: 'Ello App',
+      },
+      {
+        browser_tab_id: 'btab_sub_02',
+        url: 'http://localhost:6006',
+        title: 'Storybook',
+      },
+      {
+        browser_tab_id: 'btab_sub_03',
+        url: 'https://docs.github.com/en/rest',
+        title: 'GitHub REST API Documentation',
+      },
+    ],
   },
 };
 
@@ -182,21 +230,6 @@ export const InspectModeActive: Story = {
   },
 };
 
-export const NeedsYouHandoff: Story = {
-  args: {
-    sessionId: 'sess-main',
-    browserTabId: 'btab_story_handoff',
-    initialUrl: 'https://github.com/sessions/two-factor/webauthn',
-    modeOverride: 'desktop',
-    devServers: SAMPLE_DEV_SERVERS,
-    handoff: {
-      browser_tab_id: 'btab_story_handoff',
-      reason: 'passkey',
-      origin: 'https://github.com',
-    },
-  },
-};
-
 export const HeadlessFallback: Story = {
   args: {
     sessionId: 'sess-main',
@@ -208,19 +241,61 @@ export const HeadlessFallback: Story = {
   },
 };
 
-export const AgentCursorActive: Story = {
+export const DarkMode: Story = {
+  globals: { theme: 'dark' },
   args: {
     sessionId: 'sess-main',
-    browserTabId: 'btab_story_cursor',
-    initialUrl: 'http://localhost:5173',
+    initialUrl: 'http://localhost:5173/dashboard',
     modeOverride: 'desktop',
-    devServers: SAMPLE_DEV_SERVERS,
-    agentCursor: {
-      browser_tab_id: 'btab_story_cursor',
-      x: 42,
-      y: 38,
-      action: 'click',
-      label: 'Click "Run checks"',
+    initialControlOwner: 'agent',
+    initialControlEpoch: 2,
+    agentActive: true,
+    initialTabs: [
+      {
+        browser_tab_id: 'btab_dark_01',
+        url: 'http://localhost:5173/dashboard',
+        title: 'Dashboard',
+      },
+      {
+        browser_tab_id: 'btab_dark_02',
+        url: 'https://github.com/LunaY77/ello/issues/82',
+        title: 'Issue #82',
+      },
+    ],
+  },
+};
+
+export const WorstCase: Story = {
+  args: {
+    sessionId: 'sess-main',
+    widthClass: 'w-[320px]',
+    initialUrl:
+      'https://very-long-staging-subdomain.internal.ello-workbench.example.com/organizations/platform-engineering/deployments/2026-12-06/preview?tab=diagnostics&region=us-west-2',
+    modeOverride: 'headless',
+    initialControlOwner: 'human',
+    initialControlEpoch: 19,
+    initialTabs: [
+      {
+        browser_tab_id: 'btab_worst_01',
+        url: 'https://very-long-staging-subdomain.internal.ello-workbench.example.com/organizations/platform-engineering/deployments/2026-12-06/preview?tab=diagnostics&region=us-west-2',
+        title: 'Very Long Staging Deployment Preview Tab Title',
+      },
+      {
+        browser_tab_id: 'btab_worst_02',
+        url: 'http://localhost:5173/settings/auth',
+        title: 'Auth Settings',
+      },
+      {
+        browser_tab_id: 'btab_worst_03',
+        url: 'http://localhost:8765/docs',
+        title: 'FastAPI OpenAPI',
+      },
+    ],
+    handoff: {
+      browser_tab_id: 'btab_worst_01',
+      reason: 'passkey',
+      origin: 'https://sso.enterprise-identity-provider.example.com',
     },
+    withLocalizedHeadlessSnapshot: true,
   },
 };

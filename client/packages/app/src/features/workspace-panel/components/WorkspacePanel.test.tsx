@@ -298,7 +298,7 @@ describe('WorkspacePanel', () => {
 
     expect(screen.getByTestId('browser-inspect-btn')).toBeEnabled();
     expect(screen.getByTestId('browser-screenshot-btn')).toBeEnabled();
-    expect(screen.getByTestId('browser-external-btn')).toBeEnabled();
+    expect(screen.getByTestId('browser-more-btn')).toBeEnabled();
   });
 
   it('updates Bot avatar preset via popover and renames handle inline', async () => {
