@@ -1,3 +1,5 @@
+import './theme-preview.css';
+
 import {
   matchesSettingsQuery,
   useSettingsSearch,
@@ -26,77 +28,43 @@ function ThemeWireframe({ kind }: { kind: Theme }) {
     return (
       <span
         aria-hidden="true"
+        data-testid="theme-wireframe-system"
         className="relative flex h-14 w-full overflow-hidden rounded-[6px] border border-border"
       >
-        <span className="flex w-1/2 flex-col gap-1 bg-background p-1.5">
-          <span className="h-1.5 w-3/4 rounded-full bg-muted-foreground/30" />
-          <span className="h-1.5 w-1/2 rounded-full bg-muted-foreground/20" />
-          <span className="mt-auto h-2 w-2/3 rounded-sm bg-foreground/70" />
+        <span className="theme-preview-light flex w-1/2 flex-col gap-1 bg-[var(--tp-bg)] p-1.5">
+          <span className="h-1.5 w-3/4 rounded-full bg-[var(--tp-bar-strong)]" />
+          <span className="h-1.5 w-1/2 rounded-full bg-[var(--tp-bar-muted)]" />
+          <span className="mt-auto h-2 w-2/3 rounded-sm bg-[var(--tp-bar-primary)]" />
         </span>
-        <span className="flex w-1/2 flex-col gap-1 border-l border-border bg-foreground/90 p-1.5">
-          <span className="h-1.5 w-3/4 rounded-full bg-background/30" />
-          <span className="h-1.5 w-1/2 rounded-full bg-background/20" />
-          <span className="mt-auto h-2 w-2/3 rounded-sm bg-background/80" />
+        <span className="theme-preview-dark flex w-1/2 flex-col gap-1 border-l border-[var(--tp-border)] bg-[var(--tp-bg)] p-1.5">
+          <span className="h-1.5 w-3/4 rounded-full bg-[var(--tp-bar-strong)]" />
+          <span className="h-1.5 w-1/2 rounded-full bg-[var(--tp-bar-muted)]" />
+          <span className="mt-auto h-2 w-2/3 rounded-sm bg-[var(--tp-bar-primary)]" />
         </span>
       </span>
     );
   }
 
-  const isDarkPreview = kind === 'dark';
+  const previewClass =
+    kind === 'dark' ? 'theme-preview-dark' : 'theme-preview-light';
   return (
     <span
       aria-hidden="true"
+      data-testid={`theme-wireframe-${kind}`}
       className={cn(
-        'flex h-14 w-full overflow-hidden rounded-[6px] border border-border',
-        isDarkPreview ? 'bg-foreground/90' : 'bg-background',
+        previewClass,
+        'flex h-14 w-full overflow-hidden rounded-[6px] border border-[var(--tp-border)] bg-[var(--tp-bg)]',
       )}
     >
-      <span
-        className={cn(
-          'flex w-1/3 flex-col gap-1 border-r p-1.5',
-          isDarkPreview
-            ? 'border-background/15 bg-foreground'
-            : 'border-border bg-sidebar',
-        )}
-      >
-        <span
-          className={cn(
-            'h-1.5 w-4/5 rounded-full',
-            isDarkPreview ? 'bg-background/30' : 'bg-muted-foreground/30',
-          )}
-        />
-        <span
-          className={cn(
-            'h-1.5 w-3/5 rounded-full',
-            isDarkPreview ? 'bg-background/20' : 'bg-muted-foreground/20',
-          )}
-        />
-        <span
-          className={cn(
-            'h-1.5 w-4/5 rounded-full',
-            isDarkPreview ? 'bg-background/20' : 'bg-muted-foreground/20',
-          )}
-        />
+      <span className="flex w-1/3 flex-col gap-1 border-r border-[var(--tp-border)] bg-[var(--tp-sidebar)] p-1.5">
+        <span className="h-1.5 w-4/5 rounded-full bg-[var(--tp-bar-strong)]" />
+        <span className="h-1.5 w-3/5 rounded-full bg-[var(--tp-bar-muted)]" />
+        <span className="h-1.5 w-4/5 rounded-full bg-[var(--tp-bar-muted)]" />
       </span>
       <span className="flex flex-1 flex-col gap-1.5 p-1.5">
-        <span
-          className={cn(
-            'h-2 w-1/2 rounded-sm',
-            isDarkPreview ? 'bg-background/75' : 'bg-foreground/75',
-          )}
-        />
-        <span
-          className={cn(
-            'h-1.5 w-full rounded-full',
-            isDarkPreview ? 'bg-background/25' : 'bg-muted-foreground/25',
-          )}
-        />
-        <span
-          className={cn(
-            'h-1.5 w-2/3 rounded-full',
-            isDarkPreview ? 'bg-background/20' : 'bg-muted-foreground/20',
-          )}
-        />
+        <span className="h-2 w-1/2 rounded-sm bg-[var(--tp-bar-primary)]" />
+        <span className="h-1.5 w-full rounded-full bg-[var(--tp-bar-strong)]" />
+        <span className="h-1.5 w-2/3 rounded-full bg-[var(--tp-bar-muted)]" />
       </span>
     </span>
   );

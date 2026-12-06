@@ -31,7 +31,7 @@ export const Light: Story = {
 export const Dark: Story = {
   decorators: [
     (Story) => (
-      <div className="dark rounded-xl bg-background text-foreground">
+      <div className="dark rounded-xl bg-background p-6 text-foreground">
         <SettingsStoryBoundary theme="dark">
           <Story />
         </SettingsStoryBoundary>
