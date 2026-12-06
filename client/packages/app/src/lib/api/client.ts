@@ -59,6 +59,8 @@ import type {
   HarnessId,
   HarnessListResponse,
   Health,
+  HomeSessionResetRequest,
+  HomeSessionResetResponse,
   HostListResponse,
   InboxItem,
   InboxListResponse,
@@ -1308,15 +1310,68 @@ export class ApiClient {
     return `${wsBase}/v1/terminals/${encodeURIComponent(tid)}/ws?ticket=${encodeURIComponent(ticket)}`;
   }
 
+  async resetBotHomeSession(
+    botId: string,
+    body: HomeSessionResetRequest = { force_stop: false },
+    signal?: AbortSignal,
+    idempotencyKey = createIdempotencyKey(),
+  ): Promise<HomeSessionResetResponse> {
+    const request = new Request(
+      `${this.baseUrl}/v1/bots/${encodeURIComponent(botId)}/home-session/reset`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': idempotencyKey,
+        },
+        body: JSON.stringify(body),
+        signal,
+      },
+    );
+    const response = await this.#transport(request);
+    if (!response.ok) {
+      if (response.status === 401) this.#onUnauthorized?.();
+      throw await errorFromResponse(response, signal);
+    }
+    return (await response.json()) as HomeSessionResetResponse;
+  }
+
   // ---- E. 统一 Session、记录、队列、Rewind/Fork/Handover ----
 
-  listSessions(
+  async listSessions(
     query: SessionQuery = {},
     signal?: AbortSignal,
   ): Promise<SessionListResponse> {
-    return this.#unwrap(
-      this.#client.GET('/v1/sessions', { params: { query }, signal }),
+    const params = new URLSearchParams();
+    if (query.bot_id !== undefined) params.set('bot_id', query.bot_id);
+    if (query.project_id !== undefined)
+      params.set('project_id', query.project_id);
+    if (query.worktree_id !== undefined)
+      params.set('worktree_id', query.worktree_id);
+    if (query.session_kind !== undefined)
+      params.set('session_kind', query.session_kind);
+    if (query.include_ephemeral !== undefined)
+      params.set('include_ephemeral', String(query.include_ephemeral));
+    if (query.include_archived !== undefined)
+      params.set('include_archived', String(query.include_archived));
+    if (query.include_home !== undefined)
+      params.set('include_home', String(query.include_home));
+    if (query.unread_only !== undefined)
+      params.set('unread_only', String(query.unread_only));
+    if (query.q !== undefined) params.set('q', query.q);
+    if (query.cursor !== undefined && query.cursor !== null)
+      params.set('cursor', query.cursor);
+    if (query.limit !== undefined) params.set('limit', String(query.limit));
+    const qs = params.toString();
+    const url = `${this.baseUrl}/v1/sessions${qs ? `?${qs}` : ''}`;
+    const response = await this.#transport(
+      new Request(url, { method: 'GET', signal }),
     );
+    if (!response.ok) {
+      if (response.status === 401) this.#onUnauthorized?.();
+      throw await errorFromResponse(response, signal);
+    }
+    return (await response.json()) as SessionListResponse;
   }
 
   createSession(

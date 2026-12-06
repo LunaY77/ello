@@ -329,10 +329,30 @@ export interface SessionQuery {
   session_kind?: SessionKind;
   include_ephemeral?: boolean;
   include_archived?: boolean;
+  include_home?: boolean;
   unread_only?: boolean;
   q?: string;
   cursor?: string | null;
   limit?: number;
+}
+
+/** BE-Wave 1：`POST /v1/bots/{bot_id}/home-session/reset` 请求体（局部适配，不改 schema.d.ts）。 */
+export interface HomeSessionResetRequest {
+  expected_revision?: number | null;
+  force_stop?: boolean;
+}
+
+/** BE-Wave 1：`POST /v1/bots/{bot_id}/home-session/reset` 响应体。 */
+export interface HomeSessionResetResponse {
+  session: Session;
+  archived_session_id: string;
+}
+
+/** BE-Wave 1：`409 HOME_SESSION_BUSY` 错误详情载荷。 */
+export interface HomeSessionBusyDetails {
+  session_id: string;
+  active_run_id: string | null;
+  pending_inbox_ids: string[];
 }
 
 export type RecordItem = components['schemas']['RecordItemResponse'];

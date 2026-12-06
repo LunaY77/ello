@@ -27,11 +27,9 @@ async function connectAndOpenBrowser(page: Page) {
   await page.getByLabel('地址').fill(SHELL_URL);
   await page.getByLabel('Token').fill(SHELL_TOKEN);
   await page.getByRole('button', { name: '连接', exact: true }).click();
-  await expect(
-    page.getByRole('navigation', { name: 'Bots & 项目' }),
-  ).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
 
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
   await page.getByRole('button', { name: '新标签页' }).click();

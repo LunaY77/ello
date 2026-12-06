@@ -312,7 +312,8 @@ function SessionPane({
 
   useEffect(() => shell?.openStream(sessionId), [shell, sessionId]);
 
-  const runningRunId =
+  /** 可中止/阻断自动 markRead 的活跃运行 ID（包含 waiting_for_user）。 */
+  const activeRunId =
     session?.active_run &&
     (session.active_run.status === 'running' ||
       session.active_run.status === 'waiting_for_user' ||
@@ -320,6 +321,14 @@ function SessionPane({
       session.active_run.status === 'queued')
       ? session.active_run.id
       : null;
+
+  /** 纯运行中视觉指示（严格排除 waiting_for_user，避免误显蓝色运行态）。 */
+  const isRunningIndicator =
+    session?.active_run !== null &&
+    session?.active_run !== undefined &&
+    (session.active_run.status === 'running' ||
+      session.active_run.status === 'waiting_for_peer' ||
+      session.active_run.status === 'queued');
 
   const markReadStateRef = useRef<{
     sessionId: string;
@@ -331,7 +340,7 @@ function SessionPane({
     if (markReadStateRef.current.sessionId !== sessionId) {
       markReadStateRef.current = { sessionId, seq: 0, inFlight: false };
     }
-    if (!shell || !session || runningRunId !== null) return;
+    if (!shell || !session || activeRunId !== null) return;
     if (session.latest_seq <= session.last_read_seq) return;
     if (
       markReadStateRef.current.inFlight ||
@@ -358,7 +367,7 @@ function SessionPane({
         if (markReadStateRef.current.sessionId !== sessionId) return;
         markReadStateRef.current = { sessionId, seq: 0, inFlight: false };
       });
-  }, [markReadFlushTick, runningRunId, session, sessionId, shell]);
+  }, [markReadFlushTick, activeRunId, session, sessionId, shell]);
 
   useRunAnnouncements(session);
 
@@ -516,7 +525,7 @@ function SessionPane({
         fallbackModels: resumeOverride.fallbackModels,
       };
     }
-    if (runningRunId !== null) return null;
+    if (activeRunId !== null) return null;
     const isModelUnavailable =
       lastEndedStep?.status === 'failed' &&
       lastEndedStep.errorCode === 'MODEL_UNAVAILABLE';
@@ -572,7 +581,7 @@ function SessionPane({
     harnesses,
     lastEndedStep,
     resumeOverride,
-    runningRunId,
+    activeRunId,
     session?.active_run?.status,
     session?.updated_at,
   ]);
@@ -680,7 +689,7 @@ function SessionPane({
       </SessionFrame>
     );
   }
-  const running = runningRunId !== null;
+  const running = isRunningIndicator || activeRunId !== null;
   if (session && child) {
     return (
       <SessionFrame header={header} banner={banner}>
@@ -689,7 +698,7 @@ function SessionPane({
           transcript={transcript}
           stepsResult={stepsResult}
           outgoing={outgoing}
-          runningRunId={runningRunId}
+          runningRunId={activeRunId}
           drafts={drafts}
           outbox={NO_OUTBOX}
           noiseLevel={noiseLevel}
@@ -819,7 +828,7 @@ function SessionPane({
         transcript={transcript}
         stepsResult={stepsResult}
         outgoing={outgoing}
-        runningRunId={runningRunId}
+        runningRunId={activeRunId}
         drafts={drafts}
         outbox={NO_OUTBOX}
         noiseLevel={noiseLevel}
@@ -910,9 +919,10 @@ function SessionPane({
   );
 }
 
-/** 运行结束时给读屏播报一次结果。 */
+/** 运行切入等待确认或结束时给读屏播报一次结果。 */
 function useRunAnnouncements(session: Session | undefined) {
-  const last = useRef<string | null>(null);
+  const lastRunId = useRef<string | null>(null);
+  const lastStatus = useRef<string | null>(null);
   const runId =
     session?.active_run &&
     (session.active_run.status === 'running' ||
@@ -922,9 +932,18 @@ function useRunAnnouncements(session: Session | undefined) {
       : null;
   const status = session?.active_run?.status ?? null;
   useEffect(() => {
-    const previous = last.current;
-    last.current = runId;
-    if (previous === null || runId !== null) return;
+    const previousRunId = lastRunId.current;
+    const previousStatus = lastStatus.current;
+    lastRunId.current = runId;
+    lastStatus.current = status;
+    if (
+      status === 'waiting_for_user' &&
+      previousStatus !== 'waiting_for_user'
+    ) {
+      announce('需要你的确认');
+      return;
+    }
+    if (previousRunId === null || runId !== null) return;
     if (status === 'completed') announce('回复已完成');
     else if (status === 'failed') announce('任务失败');
     else if (status === 'cancelled') announce('任务已取消');

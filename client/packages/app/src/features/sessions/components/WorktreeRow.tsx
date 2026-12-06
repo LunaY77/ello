@@ -1,7 +1,6 @@
 import {
   ArrowRightLeft,
   Copy,
-  ExternalLink,
   GitBranch,
   GitPullRequest,
   Globe,
@@ -55,20 +54,20 @@ export interface WorktreeRowProps {
   ownerBotHandle?: string;
   project?: Project;
   linkedSessionId?: string;
-  context: 'bot' | 'project';
+  context?: 'bot' | 'project';
   onHandToBot: (worktree: SidebarWorktree) => void;
   onEditDetails: (worktree: SidebarWorktree) => void;
   onToggleSleep: (worktree: SidebarWorktree) => void;
   onNavigate?: () => void;
 }
 
-/** 工作树条目：展示分支、休眠状态、PR 关联、按需懒加载的 Live Ports 与右键/更多操作菜单。 */
+/**
+ * C12：子执行器 Worktree 轻挂行（pl-10 缩进、h-6 24px 行高、PR 轻标与诚实复制菜单）。
+ */
 export const WorktreeRow = memo(function WorktreeRow({
   worktree,
-  ownerBotHandle,
   project,
   linkedSessionId,
-  context,
   onHandToBot,
   onEditDetails,
   onToggleSleep,
@@ -76,6 +75,7 @@ export const WorktreeRow = memo(function WorktreeRow({
 }: WorktreeRowProps) {
   const { t } = useI18n();
   const [portsOpen, setPortsOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const sleeping = worktree.sleep_state === 'sleeping';
   const { ports } = useWorktreePorts(worktree.id, !sleeping);
 
@@ -90,11 +90,6 @@ export const WorktreeRow = memo(function WorktreeRow({
       getPrefsState().setRightPanelOpen(true);
       getUiState().openPanelTab({ id: 'diff', kind: 'diff' });
     }
-  };
-
-  const handleOpenIn = (target: string) => {
-    void copyText(fullPath);
-    toast(t('session.openedIn', { target }));
   };
 
   const renderMenuItems = (variant: 'dropdown' | 'context') => {
@@ -158,35 +153,6 @@ export const WorktreeRow = memo(function WorktreeRow({
             </Item>
           </SubContent>
         </Sub>
-        <Sub>
-          <SubTrigger className="gap-2">
-            <ExternalLink />
-            {t('session.openIn')}
-          </SubTrigger>
-          <SubContent className="w-36">
-            <Item
-              onSelect={() => {
-                handleOpenIn(t('session.finder'));
-              }}
-            >
-              {t('session.finder')}
-            </Item>
-            <Item
-              onSelect={() => {
-                handleOpenIn(t('session.terminal'));
-              }}
-            >
-              {t('session.terminal')}
-            </Item>
-            <Item
-              onSelect={() => {
-                handleOpenIn(t('session.editor'));
-              }}
-            >
-              {t('session.editor')}
-            </Item>
-          </SubContent>
-        </Sub>
       </>
     );
   };
@@ -196,7 +162,11 @@ export const WorktreeRow = memo(function WorktreeRow({
       <ContextMenuTrigger asChild>
         <div
           data-worktree-id={worktree.id}
-          className="group/wt relative mx-1.5 flex min-h-7.5 items-center gap-1 rounded-md text-sidebar-foreground transition-colors duration-[120ms] hover:bg-sidebar-accent/70"
+          data-slot="worktree-row"
+          className={cn(
+            'group/wt relative mx-1.5 flex h-6 items-center gap-1 rounded-[6px] text-sidebar-foreground transition-colors duration-[120ms] hover:bg-accent/60',
+            sleeping && 'opacity-70',
+          )}
         >
           <button
             type="button"
@@ -206,145 +176,93 @@ export const WorktreeRow = memo(function WorktreeRow({
                 ? `${label} (${worktree.branch}) — ${worktree.notes_md}`
                 : `${label} (${worktree.branch})`
             }
-            className={cn(
-              'flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pr-1 text-left text-xs outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
-              context === 'bot' ? 'pl-6' : 'pl-5',
-            )}
+            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[6px] pr-1 pl-10 text-left text-[12px] outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
           >
             {sleeping ? (
               <Moon
                 aria-label={t('status.sleeping')}
-                className="size-3 shrink-0 text-muted-foreground"
+                className="size-3 shrink-0 text-muted-foreground/75"
               />
             ) : (
               <GitBranch
-                aria-hidden
-                className="size-3 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+                className="size-3 shrink-0 text-muted-foreground/75"
               />
             )}
-            {worktree.emoji ? (
-              <span className="shrink-0 font-mono text-2xs text-foreground">
-                {worktree.emoji}
-              </span>
-            ) : null}
-            <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+            <span className="min-w-0 flex-1 truncate text-foreground/80">
               {label}
             </span>
-            {context === 'project' && ownerBotHandle ? (
-              <span className="shrink-0 rounded bg-secondary px-1 py-0.5 font-mono text-2xs text-muted-foreground">
-                @{ownerBotHandle}
-              </span>
-            ) : null}
-            {context === 'bot' && project ? (
-              <span className="shrink-0 rounded bg-sidebar-accent/90 px-1 py-0.5 font-mono text-2xs text-muted-foreground">
-                {project.name}
-              </span>
-            ) : null}
             {worktree.pr_url ? (
-              <span className="inline-flex shrink-0 items-center gap-0.5 font-mono text-2xs text-muted-foreground tabular-nums">
-                <GitPullRequest aria-hidden className="size-2.5" />
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] bg-secondary px-1 py-px font-mono text-[10px] text-muted-foreground tabular-nums">
+                <GitPullRequest aria-hidden="true" className="size-2.5" />
                 PR
               </span>
             ) : null}
           </button>
 
-          {/* Lazy-loaded Live Ports popover */}
-          {!sleeping ? (
+          {ports.length > 0 ? (
             <Popover open={portsOpen} onOpenChange={setPortsOpen}>
               <PopoverTrigger asChild>
                 <button
                   type="button"
-                  className={cn(
-                    'inline-flex h-5 shrink-0 items-center gap-1 rounded-full border border-border bg-card px-1.5 font-mono text-2xs text-muted-foreground tabular-nums transition-colors hover:border-foreground/30 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
-                    ports.length === 0 &&
-                      'hidden group-focus-within/wt:inline-flex group-hover/wt:inline-flex',
-                  )}
+                  aria-label={t('wt.livePorts')}
+                  className="inline-flex h-4 shrink-0 items-center gap-0.5 rounded-[4px] bg-secondary px-1 font-mono text-[10px] text-foreground tabular-nums hover:bg-accent"
                 >
-                  <Radio
-                    aria-hidden
-                    className={cn(
-                      'size-2.5 shrink-0',
-                      ports.length > 0
-                        ? 'text-success'
-                        : 'text-muted-foreground',
-                    )}
-                  />
-                  <span className="sr-only">
-                    {label} · {t('wt.livePorts')}
-                    {ports.length > 0 ? ' ' : ''}
-                  </span>
-                  {ports.length > 0 ? <span>{ports.length}</span> : null}
+                  <Radio aria-hidden="true" className="size-2.5 text-running" />
+                  {ports.length}
                 </button>
               </PopoverTrigger>
               <PopoverContent align="end" className="w-56 p-2">
-                <div className="px-1.5 pb-1.5 text-xs font-semibold text-foreground">
+                <div className="mb-1.5 text-xs font-medium text-foreground">
                   {t('wt.livePorts')}
                 </div>
-                {ports.length === 0 ? (
-                  <div className="px-2 py-2 text-xs text-muted-foreground">
-                    {t('panel.noResults')}
-                  </div>
-                ) : (
-                  <div className="divide-y divide-border rounded-md border border-border bg-card">
-                    {ports.map((entry) => {
-                      const url = entry.url || `http://127.0.0.1:${entry.port}`;
-                      return (
-                        <div
-                          key={`${entry.port}-${entry.pid}`}
-                          className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs"
-                        >
-                          <span className="font-mono text-foreground tabular-nums">
-                            :{entry.port}
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void copyText(url);
-                                toast(t('msg.copied'));
-                              }}
-                              className="rounded px-1.5 py-0.5 text-2xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                            >
-                              {t('wt.copyPortUrl')}
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`${t('wt.openPort')} :${entry.port}`}
-                              onClick={() => {
-                                getPrefsState().setRightPanelOpen(true);
-                                getUiState().openPanelTab({
-                                  id: 'browser',
-                                  kind: 'browser',
-                                });
-                              }}
-                              className="inline-flex size-5 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                            >
-                              <Globe aria-hidden className="size-3" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                <div className="space-y-1">
+                  {ports.map((entry) => (
+                    <button
+                      key={`${entry.port}-${entry.pid}`}
+                      type="button"
+                      onClick={() => {
+                        const url = `http://127.0.0.1:${entry.port}`;
+                        getPrefsState().setRightPanelOpen(true);
+                        getUiState().openPanelTab({
+                          id: 'browser',
+                          kind: 'browser',
+                        });
+                        getUiState().requestBrowserNavigate(url);
+                        setPortsOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded-md px-2 py-1 text-xs hover:bg-accent"
+                    >
+                      <span className="flex items-center gap-1.5 font-mono">
+                        <Globe className="size-3 text-muted-foreground" />:
+                        {entry.port}
+                      </span>
+                      <span className="truncate text-[11px] text-muted-foreground">
+                        {entry.process_name || 'http'}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </PopoverContent>
             </Popover>
           ) : null}
 
-          <DropdownMenu>
+          <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                aria-label={`${label} · ${t('wt.moreActions')}`}
+                aria-label={`${t('bot.moreActions')} ${label}`}
                 className={cn(
-                  'mr-1 hidden size-5.5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
-                  'group-focus-within/wt:flex group-hover/wt:flex data-[state=open]:flex [@media(pointer:coarse)]:flex',
+                  'mr-1 flex size-5 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+                  menuOpen
+                    ? 'opacity-100'
+                    : 'opacity-0 group-focus-within/wt:opacity-100 group-hover/wt:opacity-100 [@media(pointer:coarse)]:opacity-100',
                 )}
               >
-                <MoreHorizontal className="size-3.5" />
+                <MoreHorizontal aria-hidden="true" className="size-3.5" />
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="w-44">
+            <DropdownMenuContent align="end" className="w-44">
               {renderMenuItems('dropdown')}
             </DropdownMenuContent>
           </DropdownMenu>

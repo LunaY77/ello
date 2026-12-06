@@ -10,12 +10,12 @@ import { Sidebar } from './Sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConnectionProvider } from '@/features/connection';
 import { getPrefsState } from '@/store/prefs';
+import { FakeBackend } from '@/testing/fake-backend';
 import {
-  FakeBackend,
   SEED_BOT_IDS,
   SEED_PROJECT_IDS,
   SEED_WORKTREE_IDS,
-} from '@/testing/fake-backend';
+} from '@/testing/fake-seed';
 import {
   createTestShell,
   TEST_BASE_URL,
@@ -23,7 +23,6 @@ import {
 } from '@/testing/RenderWithProviders';
 
 function createSeededShell(options?: {
-  clearInbox?: boolean;
   empty?: boolean;
   overflow?: boolean;
 }): TestShell {
@@ -59,12 +58,15 @@ function createSeededShell(options?: {
     worktree_id: SEED_WORKTREE_IDS.elloConnectors,
     branch: 'refactor/5-connectors',
     title: 'wt-5-connectors',
-    pinned: false,
-    unread_count: 0,
+    active_run: {
+      id: 'w'.repeat(32),
+      status: 'waiting_for_user',
+      started_at: '2026-11-23T09:58:00.000Z',
+    },
   });
 
   if (options?.overflow) {
-    for (let idx = 1; idx <= 6; idx += 1) {
+    for (let idx = 1; idx <= 8; idx += 1) {
       backend.addSession({
         id: `s-overflow-${idx}`,
         bot_id: SEED_BOT_IDS.devLead,
@@ -73,87 +75,99 @@ function createSeededShell(options?: {
         worktree_id: SEED_WORKTREE_IDS.elloMain,
         branch: `feat/long-branch-name-overflow-${idx}`,
         title: `enterprise-multi-repo-orchestration-worktree-sync-check-${idx}`,
-        unread_count: idx % 2 === 0 ? 1 : 0,
+        unread_count: idx % 2 === 0 ? 12 : 0,
       });
     }
   }
 
-  if (options?.clearInbox) {
-    for (const item of backend.inbox) {
-      item.state = 'resolved';
-    }
-  }
   return createTestShell(backend);
 }
 
 function SidebarHarness({
   route = '/',
-  clearInbox = false,
   empty = false,
   overflow = false,
+  withFoldersAndPins = true,
   loadingOverride = false,
   errorOverride = null,
-  width = 280,
+  width = 252,
   locale = 'zh-CN',
 }: {
   route?: string;
-  clearInbox?: boolean;
   empty?: boolean;
   overflow?: boolean;
+  withFoldersAndPins?: boolean;
   loadingOverride?: boolean;
   errorOverride?: string | null;
   width?: number;
   locale?: 'zh-CN' | 'en';
 }) {
-  const [shell] = useState(() =>
-    createSeededShell({ clearInbox, empty, overflow }),
-  );
+  const [shell] = useState(() => createSeededShell({ empty, overflow }));
   const navigate = useNavigate();
 
   useEffect(() => {
     useWorkbenchWorktreesStore.getState().reset();
-    getPrefsState().saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
-    getPrefsState().setLocale(locale);
-  }, [locale]);
+    const prefs = getPrefsState();
+    prefs.saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
+    prefs.setLocale(locale);
+    prefs.setSidebarSort('recent');
+    if (withFoldersAndPins && !empty) {
+      prefs.setPinnedBotIds([SEED_BOT_IDS.devLead]);
+      prefs.setTeamFolders([
+        {
+          id: 'folder-eng',
+          name: 'Engineering Core',
+          botIds: [SEED_BOT_IDS.dailyBrief, SEED_BOT_IDS.qaWatch],
+          collapsed: false,
+        },
+      ]);
+    } else {
+      prefs.setPinnedBotIds([]);
+      prefs.setTeamFolders([]);
+    }
+  }, [empty, locale, withFoldersAndPins]);
 
   useEffect(() => {
     void navigate(route, { replace: true });
   }, [navigate, route]);
 
   return (
-    <ConnectionProvider
-      credentials={shell.credentials}
-      shellOptions={shell.shellOptions}
-    >
-      <TooltipProvider>
-        <div
-          style={{ width: `${width}px` }}
-          className="h-[720px] overflow-hidden border border-border"
-        >
+    <TooltipProvider>
+      <ConnectionProvider
+        credentials={shell.credentials}
+        shellOptions={shell.shellOptions}
+      >
+        <div className="h-[640px] bg-sidebar" style={{ width: `${width}px` }}>
           <Sidebar
-            onCollapse={fn()}
+            onNavigate={fn()}
             loadingOverride={loadingOverride}
             errorOverride={errorOverride}
           />
         </div>
-      </TooltipProvider>
-    </ConnectionProvider>
+      </ConnectionProvider>
+    </TooltipProvider>
   );
 }
 
 const meta = {
   title: 'Sessions/Sidebar',
   component: SidebarHarness,
-  parameters: { layout: 'centered' },
+  parameters: { layout: 'fullscreen' },
 } satisfies Meta<typeof SidebarHarness>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const Default: Story = {};
+export const Default: Story = {
+  args: { route: '/s/s-wt5' },
+};
 
-export const Empty: Story = {
-  args: { empty: true },
+export const EnglishLocale: Story = {
+  args: { route: '/s/s-acl', locale: 'en' },
+};
+
+export const WorstCaseNarrow200pxOverflow: Story = {
+  args: { route: '/s/s-acl', overflow: true, width: 200 },
 };
 
 export const Loading: Story = {
@@ -161,15 +175,9 @@ export const Loading: Story = {
 };
 
 export const Error: Story = {
-  args: {
-    errorOverride: '无法连接本地控制面，请确认 ello serve 正在运行。',
-  },
+  args: { errorOverride: '无法连接到本地控制面服务（127.0.0.1:8765）' },
 };
 
-export const Overflow: Story = {
-  args: { overflow: true, width: 224, route: '/s/s-wt5' },
-};
-
-export const EnglishLocale: Story = {
-  args: { locale: 'en', route: '/s/s-acl' },
+export const Empty: Story = {
+  args: { empty: true, withFoldersAndPins: false },
 };

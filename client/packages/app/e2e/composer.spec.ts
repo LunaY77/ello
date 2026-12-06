@@ -22,7 +22,7 @@ async function connectAndOpenSession(page: Page) {
   await page.getByLabel('地址').fill(SHELL_URL);
   await page.getByLabel('Token').fill(SHELL_TOKEN);
   await page.getByRole('button', { name: '连接' }).click();
-  const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
+  const nav = page.getByRole('navigation', { name: 'Bots' });
   await expect(nav).toBeVisible();
   await nav.getByText('AgentCatalog 权限审查').first().click();
   const composer = page.getByRole('textbox', { name: '消息' });
