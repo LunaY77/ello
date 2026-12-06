@@ -319,7 +319,7 @@ export function loadElectronRuntime(): ElectronRuntime {
       };
       if (platform === 'darwin') {
         options.titleBarStyle = 'hiddenInset';
-        options.trafficLightPosition = { x: 16, y: 18 };
+        options.trafficLightPosition = { x: 12, y: 12 };
       }
       return new mod.BrowserWindow(options);
     },

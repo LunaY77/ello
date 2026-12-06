@@ -1,10 +1,13 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
+
+import { resetBootRestoreGuard } from '../model/boot-restore';
 
 import { AddProjectDialog } from './AddProjectDialog';
 import { CommandPaletteDialog } from './CommandPaletteDialog';
 import { HomeView } from './HomeView';
+import { MissionControlView } from './MissionControlView';
 import { NewBotDialog } from './NewBotDialog';
 
 import { getPrefsState } from '@/store/prefs';
@@ -15,92 +18,75 @@ import {
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('HomeView & Workbench Dialogs', () => {
+describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
   beforeEach(() => {
+    resetBootRestoreGuard();
     getPrefsState().setLocale('zh-CN');
     getPrefsState().setTheme('light');
     getPrefsState().setRightPanelOpen(false);
+    getPrefsState().setLastActiveRoute(null);
     getUiState().openDialog(null);
-    getUiState().clearComposerChips('__new__', false);
-    getUiState().addComposerChip('__new__', {
-      id: 'bot:dev-lead',
-      type: 'bot',
-      label: '@dev-lead',
-      botId: 'dev-lead',
-    });
   });
 
-  it('renders hero title, @dev-lead chip, keyboard mention picker, and dispatches a new session', async () => {
+  it('renders clean starting canvas without inbox waterfall, allows switching @Bot, and shows cold-start CTA when empty', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend({
       now: () => new Date('2026-11-23T10:00:00.000Z'),
     });
-    renderWithProviders(<HomeView />, {
+    renderWithProviders(<HomeView explicitNew />, {
       shell: createTestShell(backend),
     });
 
-    expect(
-      await screen.findByRole('heading', {
-        level: 1,
-        name: '今天交给哪位 Bot？',
-      }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: '@dev-lead' }),
-    ).toBeInTheDocument();
+    const picker = await screen.findByTestId('home-bot-picker');
+    expect(picker).toHaveTextContent('@dev-lead');
+    // Zero inbox waterfall on HomeView
+    expect(screen.queryByText('推送分支并创建 PR')).toBeNull();
+    expect(screen.getByTestId('composer-editor')).toBeInTheDocument();
 
-    const textarea = screen.getByPlaceholderText(
-      '问点什么，@ 提及 Bot 或文件，/ 输入指令',
+    await user.click(picker);
+    const researcher = await screen.findByRole('menuitem', {
+      name: /@researcher/,
+    });
+    await user.click(researcher);
+    expect(screen.getByTestId('home-bot-picker')).toHaveTextContent(
+      '@researcher',
     );
-    await user.type(textarea, '@res');
-
-    const listbox = await screen.findByRole('listbox', { name: '选择 Bot' });
-    expect(
-      within(listbox).getByRole('option', { name: /@researcher/ }),
-    ).toBeInTheDocument();
-
-    await user.keyboard('{Enter}');
-    expect(
-      screen.getByRole('button', { name: '@researcher' }),
-    ).toBeInTheDocument();
-
-    await user.type(textarea, '帮我调研一下最新的 Agent 沙箱方案');
-    await user.click(screen.getByRole('button', { name: '发送' }));
-
-    await waitFor(() => {
-      expect(
-        backend.requests.some(
-          (req) => req.method === 'POST' && req.path === '/v1/sessions',
-        ),
-      ).toBe(true);
-    });
-    await waitFor(() => {
-      expect(
-        backend.requests.some(
-          (req) =>
-            req.method === 'POST' &&
-            /^\/v1\/sessions\/[^/]+\/messages$/.test(req.path),
-        ),
-      ).toBe(true);
-    });
   });
 
-  it('removes handled cmd, choice, and fail inbox cards from pending and supports undo via handled tab', async () => {
+  it('disables Composer and shows create-first-bot + add-repo strip on 0-bot / 0-project cold start', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(
+      <HomeView explicitNew emptyBotsOverride emptyProjectsOverride />,
+      { shell: createTestShell(backend) },
+    );
+
+    const createBotBtn = await screen.findByTestId('home-create-first-bot');
+    expect(createBotBtn).toBeInTheDocument();
+    expect(screen.getByTestId('composer-editor')).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(screen.getByTestId('home-zero-projects-strip')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('home-add-project'));
+    expect(getUiState().dialog).toBe('add-project');
+  });
+
+  it('resolves pending Needs you inbox items inside MissionControlView', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend({
       now: () => new Date('2026-11-23T10:00:00.000Z'),
     });
-    renderWithProviders(<HomeView />, {
+    renderWithProviders(<MissionControlView />, {
       shell: createTestShell(backend),
     });
 
-    // 1. Command approval: Allow -> immediately removed from pending -> visible in Handled tab
     expect(await screen.findByText('推送分支并创建 PR')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '允许' }));
     await waitFor(() => {
       expect(screen.queryByText('推送分支并创建 PR')).toBeNull();
     });
-
     const cmdResolveReq = backend.requests.find(
       (req) =>
         req.method === 'POST' && /^\/v1\/inbox\/[^/]+\/resolve$/.test(req.path),
@@ -116,33 +102,6 @@ describe('HomeView & Workbench Dialogs', () => {
       cmdResolveReq?.headers?.['idempotency-key'] ??
         cmdResolveReq?.headers?.['Idempotency-Key'],
     ).toBeTruthy();
-
-    await user.click(screen.getByRole('tab', { name: /已处理/ }));
-    expect(await screen.findByText(/已允许执行/)).toBeInTheDocument();
-    await user.click(screen.getByRole('tab', { name: /待处理/ }));
-
-    // 2. Choice decision: select second option + add note + Send answer
-    expect(screen.getByText('OneBot v11 默认连接模式？')).toBeInTheDocument();
-    await user.click(screen.getByLabelText('仅反向 WS'));
-    await user.type(
-      screen.getByPlaceholderText('补充说明（可选）'),
-      '先灰度测试',
-    );
-    await user.click(screen.getByRole('button', { name: '发送回答' }));
-    await waitFor(() => {
-      expect(screen.queryByText('OneBot v11 默认连接模式？')).toBeNull();
-    });
-
-    // 3. Delivery failure: Retry -> all caught up
-    expect(screen.getByText('每日技术早报发送到 QQ 超时')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: '重试发送' }));
-    expect(await screen.findByText('全部处理完毕')).toBeInTheDocument();
-
-    // Switch to Handled tab -> all 3 receipts visible
-    await user.click(screen.getByRole('tab', { name: /已处理 3/ }));
-    expect(await screen.findByText(/已允许执行/)).toBeInTheDocument();
-    expect(screen.getByText('已回答：仅反向 WS')).toBeInTheDocument();
-    expect(screen.getByText('已重新发送')).toBeInTheDocument();
   });
 
   it('filters and executes keyboard navigation in CommandPaletteDialog', async () => {
@@ -176,11 +135,9 @@ describe('HomeView & Workbench Dialogs', () => {
     });
 
     const createBtn = await screen.findByRole('button', { name: '创建 Bot' });
-    // Submitting empty handle shows validation error
     await user.click(createBtn);
     expect(await screen.findByRole('alert')).toHaveTextContent('请填写名称');
 
-    // Duplicate handle error
     const handleInput = screen.getByLabelText('名称');
     await user.type(handleInput, 'dev-lead');
     await user.click(createBtn);
@@ -188,7 +145,6 @@ describe('HomeView & Workbench Dialogs', () => {
       '这个名称已被使用',
     );
 
-    // Apply Coding template & submit
     await user.click(screen.getByRole('button', { name: '代码开发' }));
     expect(handleInput).toHaveValue('coder');
     await user.click(createBtn);

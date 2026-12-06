@@ -20,6 +20,8 @@ export {
   type BotDrillSection,
   type CodeFlashRange,
   type ComposerChip,
+  type MainTab,
+  type MainTabKind,
   type PanelTab,
   type PanelTabKind,
   type SplitViewState,

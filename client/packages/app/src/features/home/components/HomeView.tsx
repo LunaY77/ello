@@ -1,216 +1,266 @@
-import { Check } from 'lucide-react';
-import { useCallback, useMemo, useState } from 'react';
-import { toast } from 'sonner';
+import { ChevronDown, FolderGit2, Plus } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router';
 
-import { DispatchComposer } from './DispatchComposer';
-import { InboxCard } from './InboxCard';
+import { consumeBootRestoreGuard } from '../model/boot-restore';
 
-import { Skeleton } from '@/components/ui/skeleton';
+import { BotAvatar } from '@/components/bot-avatar';
+import { Button } from '@/components/ui/button';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { paths } from '@/config/paths';
+import {
+  useBootstrap,
   useBots,
-  useInbox,
   useProjects,
   useShell,
 } from '@/features/connection';
+import { Composer } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
-import type { InboxItem, InboxResolveRequest } from '@/lib/api';
-import { describeError } from '@/lib/errors';
-import { cn } from '@/utils/cn';
+import { navigate, navigateTo } from '@/lib/navigation';
+import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 
-type InboxFilter = 'pending' | 'handled';
+export interface HomeViewProps {
+  /** 显式新建意图（`/new` 路由），跳过冷启动自动恢复重定向。 */
+  explicitNew?: boolean;
+  /** 供 Storybook 覆盖水合加载态。 */
+  loadingOverride?: boolean;
+  /** 供 Storybook 覆盖 Bot 数量为空的冷启动态。 */
+  emptyBotsOverride?: boolean;
+  /** 供 Storybook 覆盖项目数量为空的冷启动态。 */
+  emptyProjectsOverride?: boolean;
+}
 
-/** 工作台首页：居中 @Bot 派单台 + 统一收件箱（基于独立 `useBots` / `useProjects` / `useInbox`）。 */
-export function HomeView() {
+/**
+ * C08 · 极净首屏起始画布：
+ * - 零审批流瀑布、零插画、零入场编排动画
+ * - 一次性 didBootRestore 防 `+` 死循环
+ * - 水合未就绪时纯 bg-background 空画布防闪 CTA
+ * - 仅 2 个核心元素（目标 @Bot 行 / 创建第一个 Bot + 真实 Composer）+ 1 个 0 项目冷启动单行轻条
+ */
+export function HomeView({
+  explicitNew = false,
+  loadingOverride = false,
+  emptyBotsOverride = false,
+  emptyProjectsOverride = false,
+}: HomeViewProps = {}) {
+  const location = useLocation();
   const shell = useShell();
+  const { pick } = useI18n();
+  const bootstrapQuery = useBootstrap();
   const botsQuery = useBots();
   const projectsQuery = useProjects();
-  const inboxQuery = useInbox({ limit: 100 });
-  const { t } = useI18n();
-  const [filter, setFilter] = useState<InboxFilter>('pending');
 
-  const bots = botsQuery.bots;
-  const projects = projectsQuery.projects;
-  const inbox = inboxQuery.items;
-
-  const pendingItems = useMemo(
-    () => inbox.filter((item) => item.state === 'pending'),
-    [inbox],
+  const bots = useMemo(
+    () => (emptyBotsOverride ? [] : botsQuery.bots),
+    [emptyBotsOverride, botsQuery.bots],
   );
-  const handledItems = useMemo(
-    () => inbox.filter((item) => item.state !== 'pending'),
-    [inbox],
+  const projects = useMemo(
+    () => (emptyProjectsOverride ? [] : projectsQuery.projects),
+    [emptyProjectsOverride, projectsQuery.projects],
   );
 
-  const effectiveFilter: InboxFilter =
-    handledItems.length === 0 ? 'pending' : filter;
-  const visibleItems =
-    effectiveFilter === 'pending' ? pendingItems : handledItems;
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleResolveInbox = useCallback(
-    async (
-      item: InboxItem,
-      payload: InboxResolveRequest,
-      idempotencyKey?: string,
-    ) => {
-      if (!shell) return;
-      await shell.resolveInboxItem(
-        item.id,
-        {
-          ...payload,
-          expected_revision: item.revision,
-          ...(item.args_hash && !payload.expected_args_hash
-            ? { expected_args_hash: item.args_hash }
-            : {}),
-          decided_via: 'app',
-        },
-        idempotencyKey,
-      );
-      await inboxQuery.refetch();
+  const locationState = location.state as { explicitNew?: boolean } | null;
+  const isExplicitNew = explicitNew || locationState?.explicitNew === true;
 
-      const verb =
-        payload.kind === 'cmd'
-          ? payload.decision === 'allow'
-            ? t('home.allowed')
-            : t('home.rejected')
-          : payload.kind === 'choice'
-            ? t('home.answered')
-            : payload.kind === 'fail'
-              ? payload.action === 'ignore'
-                ? t('home.ignored')
-                : t('home.resent')
-              : t('home.allowed');
-      toast(`${verb} · ${item.title}`, { duration: 4000 });
-    },
-    [inboxQuery, shell, t],
-  );
+  // 一次性冷启动恢复守卫
+  useEffect(() => {
+    if (isExplicitNew || !consumeBootRestoreGuard()) return;
+    const saved = getPrefsState().lastActiveRoute;
+    if (
+      saved &&
+      saved !== paths.root.getHref() &&
+      saved !== paths.newChat.getHref()
+    ) {
+      navigateTo(saved, true);
+    }
+  }, [isExplicitNew]);
 
-  const isLoading =
-    shell === null || (inboxQuery.isLoading && inbox.length === 0);
-  const error = inboxQuery.error ?? botsQuery.error ?? projectsQuery.error;
+  const activeBot = useMemo(() => {
+    if (bots.length === 0) return null;
+    if (selectedBotId) {
+      const found = bots.find((bot) => bot.id === selectedBotId);
+      if (found) return found;
+    }
+    return bots[0] ?? null;
+  }, [bots, selectedBotId]);
+
+  const isHydrating =
+    loadingOverride ||
+    shell === null ||
+    ((bootstrapQuery.isPending ||
+      botsQuery.isPending ||
+      projectsQuery.isPending) &&
+      !bootstrapQuery.data &&
+      bots.length === 0 &&
+      projects.length === 0);
+
+  // 水合未就绪：纯 bg-background 安静画布，绝不闪现空态 CTA
+  if (isHydrating) {
+    return (
+      <div
+        data-testid="home-hydrating"
+        className="flex h-full min-h-0 flex-1 bg-background"
+      />
+    );
+  }
+
+  const zeroBots = bots.length === 0;
+  const zeroProjects = projects.length === 0;
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
-      <div className="mx-auto flex w-full max-w-[720px] flex-col gap-8 px-6 py-10">
-        <header className="flex flex-col items-center gap-2 pt-2 text-center">
-          <h1 className="text-xl font-semibold tracking-tight text-foreground">
-            {t('home.title')}
-          </h1>
-        </header>
+    <div
+      data-testid="home-canvas"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background"
+    >
+      <div className="mx-auto flex w-full max-w-[680px] flex-1 flex-col justify-center gap-3.5 px-5 pb-14">
+        {/* 1. Target Bot row */}
+        <div className="flex items-center justify-between gap-2">
+          {zeroBots ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="home-create-first-bot"
+              onClick={() => {
+                getUiState().openDialog('new-bot');
+              }}
+            >
+              <Plus aria-hidden className="size-3.5" />
+              <span>
+                {pick({ zh: '创建第一个 Bot', en: 'Create first Bot' })}
+              </span>
+            </Button>
+          ) : activeBot ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  data-testid="home-bot-picker"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-1.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  <BotAvatar
+                    icon={activeBot.icon}
+                    color={activeBot.color}
+                    avatar={activeBot.avatar_ref}
+                    size="sm"
+                  />
+                  <span>@{activeBot.handle}</span>
+                  <ChevronDown
+                    aria-hidden
+                    className="size-3.5 text-muted-foreground"
+                  />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="min-w-48">
+                {bots.map((bot) => (
+                  <DropdownMenuItem
+                    key={bot.id}
+                    onSelect={() => {
+                      setSelectedBotId(bot.id);
+                    }}
+                  >
+                    <BotAvatar
+                      icon={bot.icon}
+                      color={bot.color}
+                      avatar={bot.avatar_ref}
+                      size="sm"
+                    />
+                    <span className="truncate font-medium">@{bot.handle}</span>
+                    {bot.role && (
+                      <span className="ml-auto truncate text-2xs text-muted-foreground">
+                        {bot.role}
+                      </span>
+                    )}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+        </div>
 
-        <DispatchComposer bots={bots} projects={projects} />
+        {/* 2. Real Tiptap Composer */}
+        <Composer
+          sessionId={null}
+          flush
+          disabled={zeroBots}
+          busy={submitting || !activeBot}
+          placeholder={
+            zeroBots || !activeBot
+              ? pick({
+                  zh: '先创建一个 Bot 即可开始对话',
+                  en: 'Create a Bot first to start chatting',
+                })
+              : pick({
+                  zh: `向 @${activeBot.handle} 发送消息…`,
+                  en: `Message @${activeBot.handle}…`,
+                })
+          }
+          onSubmit={(text, attachments, meta) => {
+            if (!activeBot || submitting) return;
+            setSubmitting(true);
+            void shell
+              .sendNew(
+                {
+                  bot_id: activeBot.id,
+                  project_id: projects[0]?.id ?? null,
+                  session_kind: projects[0] ? 'project' : 'home',
+                  title: '',
+                },
+                text,
+                attachments,
+                {
+                  segments: meta?.apiSegments,
+                },
+              )
+              .then(({ session }) => {
+                if (session) {
+                  navigate(session.id, true);
+                }
+              })
+              .finally(() => {
+                setSubmitting(false);
+              });
+          }}
+        />
 
-        <section
-          aria-labelledby="home-inbox-heading"
-          className="flex flex-col gap-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <h2
-                id="home-inbox-heading"
-                className="text-sm font-semibold text-foreground"
-              >
-                {t('nav.inbox')}
-              </h2>
-              <span className="rounded-full bg-secondary px-2 py-0.5 font-mono text-2xs font-medium text-muted-foreground tabular-nums">
-                {pendingItems.length}
+        {/* 3. 0-project cold-start single-line action strip */}
+        {zeroProjects && (
+          <div
+            data-testid="home-zero-projects-strip"
+            className="mt-1 flex items-center justify-between gap-3 rounded-[8px] border border-border bg-card px-3 py-2 text-[12px]"
+          >
+            <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
+              <FolderGit2 aria-hidden className="size-3.5 shrink-0" />
+              <span className="truncate">
+                {pick({
+                  zh: '添加本地代码仓库后，Bot 可直接读码、改代码并运行测试。',
+                  en: 'Add a local repository so Bots can read code, edit files, and run tests.',
+                })}
               </span>
             </div>
-
-            {handledItems.length > 0 && (
-              <div
-                role="tablist"
-                aria-label={t('nav.inbox')}
-                className="inline-flex items-center rounded-md border border-border bg-muted/40 p-0.5 text-2xs"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveFilter === 'pending'}
-                  onClick={() => {
-                    setFilter('pending');
-                  }}
-                  className={cn(
-                    'rounded-sm px-2 py-0.5 font-medium transition-colors',
-                    effectiveFilter === 'pending'
-                      ? 'bg-background text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {t('home.pending')} {pendingItems.length}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={effectiveFilter === 'handled'}
-                  onClick={() => {
-                    setFilter('handled');
-                  }}
-                  className={cn(
-                    'rounded-sm px-2 py-0.5 font-medium transition-colors',
-                    effectiveFilter === 'handled'
-                      ? 'bg-background text-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground',
-                  )}
-                >
-                  {t('home.handled')} {handledItems.length}
-                </button>
-              </div>
-            )}
-          </div>
-
-          {isLoading ? (
-            <div className="flex flex-col gap-3" aria-hidden>
-              <Skeleton className="h-28 w-full rounded-xl" />
-              <Skeleton className="h-28 w-full rounded-xl" />
-            </div>
-          ) : error && inbox.length === 0 ? (
-            <div
-              role="alert"
-              className="flex items-center justify-between rounded-xl border border-destructive/30 bg-card px-4 py-3 text-sm text-destructive"
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="home-add-project"
+              className="shrink-0"
+              onClick={() => {
+                getUiState().openDialog('add-project');
+              }}
             >
-              <span>{describeError(error).text}</span>
-              <button
-                type="button"
-                onClick={() => {
-                  void inboxQuery.refetch();
-                  void botsQuery.refetch();
-                }}
-                className="text-xs font-medium underline underline-offset-2"
-              >
-                {t('home.retry')}
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-3">
-              {visibleItems.map((item) => (
-                <InboxCard
-                  key={item.id}
-                  item={item}
-                  bot={bots.find((bot) => bot.id === item.bot_id)}
-                  onResolve={handleResolveInbox}
-                />
-              ))}
-
-              {effectiveFilter === 'pending' && pendingItems.length === 0 && (
-                <div className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-border py-5 text-sm text-muted-foreground">
-                  <span
-                    aria-hidden
-                    className="inline-grid size-5 place-items-center rounded-full bg-success/15 text-success"
-                  >
-                    <Check className="size-3" />
-                  </span>
-                  <span>{t('nav.inboxClear')}</span>
-                </div>
-              )}
-
-              {effectiveFilter === 'handled' && handledItems.length === 0 && (
-                <div className="rounded-xl border border-dashed border-border py-5 text-center text-sm text-muted-foreground">
-                  {t('home.noHandled')}
-                </div>
-              )}
-            </div>
-          )}
-        </section>
+              {pick({ zh: '添加本地仓库', en: 'Add local repo' })}
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );

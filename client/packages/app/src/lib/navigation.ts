@@ -2,7 +2,10 @@ import { matchRoutes, useLocation, type RouteObject } from 'react-router';
 
 import { paths, routeHref, type Route } from '@/config/paths';
 
-type Navigate = (to: string, options?: { replace?: boolean }) => void;
+type Navigate = (
+  to: string,
+  options?: { replace?: boolean; state?: unknown },
+) => void;
 
 let navigator: Navigate | null = null;
 
@@ -20,13 +23,13 @@ function currentPath(): string {
 }
 
 /** 跳转到指定 href。 */
-export function navigateTo(to: string, replace = false): void {
-  if (currentPath() === to) return;
-  if (navigator) navigator(to, { replace });
+export function navigateTo(to: string, replace = false, state?: unknown): void {
+  if (currentPath() === to && state === undefined) return;
+  if (navigator) navigator(to, { replace, state });
   else location.hash = to;
 }
 
-/** 打开一个会话；sessionId 为 null 时回到首页待办。 */
+/** 打开一个会话；sessionId 为 null 时打开显式新建画布或首页。 */
 export function navigate(
   sessionId: string | null = null,
   replace = false,
@@ -41,10 +44,13 @@ export function navigateBot(botId: string, replace = false): void {
 
 const ROUTE_TABLE: RouteObject[] = [
   { id: 'root', path: paths.root.path },
+  { id: 'newChat', path: paths.newChat.path },
   { id: 'bot', path: paths.bot.path },
   { id: 'session', path: paths.session.path },
+  { id: 'missionControl', path: paths.missionControl.path },
   { id: 'workflows', path: paths.workflows.path },
   { id: 'connectors', path: paths.connectors.path },
+  { id: 'settings', path: paths.settings.path },
 ];
 
 /** 使用 React Router 原生 `matchRoutes` 解析当前路由。 */
@@ -56,6 +62,8 @@ export function useRoute(): Route | null {
   switch (hit.route.id) {
     case 'root':
       return { kind: 'home', sessionId: null, botId: null };
+    case 'newChat':
+      return { kind: 'new', sessionId: null, botId: null };
     case 'bot': {
       const botId = hit.params.botId;
       return botId ? { kind: 'bot', sessionId: null, botId } : null;
@@ -64,10 +72,19 @@ export function useRoute(): Route | null {
       const sessionId = hit.params.sessionId;
       return sessionId ? { kind: 'session', sessionId, botId: null } : null;
     }
+    case 'missionControl':
+      return { kind: 'mission-control', sessionId: null, botId: null };
     case 'workflows':
       return { kind: 'workflows', sessionId: null, botId: null };
     case 'connectors':
       return { kind: 'connectors', sessionId: null, botId: null };
+    case 'settings':
+      return {
+        kind: 'settings',
+        sessionId: null,
+        botId: null,
+        settingsTab: hit.params.tab ?? null,
+      };
     default:
       return null;
   }

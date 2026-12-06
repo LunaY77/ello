@@ -322,7 +322,12 @@ export function BrowserTab({
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => {
+      resizeObserver = new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect;
+        if (rect && (rect.width === 0 || rect.height === 0)) {
+          pushCurrentBounds(false);
+          return;
+        }
         pushCurrentBounds(
           !hasActiveDomOverlay() &&
             !occludedRef.current &&
