@@ -63,7 +63,6 @@ export function SettingsStoryBoundary({
   dialog,
   settingsTab,
   sendKeyMode,
-  theme,
   notifications,
   teamFolders,
   notificationPermission = 'granted',
@@ -96,10 +95,57 @@ export function SettingsStoryBoundary({
         pages: [{ items, has_more: false, next_cursor: null }],
         pageParams: [null],
       });
+    } else if (agents?.status === 'error') {
+      const err = new Error('Simulated bots load failure');
+      for (const key of [
+        queryKeys.bots({ include_paused: true }),
+        queryKeys.bots({}),
+      ]) {
+        qc.getQueryCache().build(qc, { queryKey: key }).setState({
+          status: 'error',
+          error: err,
+          errorUpdatedAt: Date.now(),
+          fetchStatus: 'idle',
+        });
+      }
+    } else if (agents?.status === 'loading') {
+      for (const key of [
+        queryKeys.bots({ include_paused: true }),
+        queryKeys.bots({}),
+      ]) {
+        qc.getQueryCache().build(qc, { queryKey: key }).setState({
+          status: 'pending',
+          fetchStatus: 'fetching',
+        });
+      }
     }
+
     if (models?.status === 'ready' && models.source) {
       qc.setQueryData(queryKeys.harnesses(), { items: models.source });
+    } else if (models?.status === 'error') {
+      qc.getQueryCache()
+        .build(qc, { queryKey: queryKeys.harnesses() })
+        .setState({
+          status: 'error',
+          error: new Error('Simulated harnesses load failure'),
+          errorUpdatedAt: Date.now(),
+          fetchStatus: 'idle',
+          ...(models.source
+            ? {
+                data: { items: models.source },
+                dataUpdatedAt: Date.now(),
+              }
+            : {}),
+        });
+    } else if (models?.status === 'loading') {
+      qc.getQueryCache()
+        .build(qc, { queryKey: queryKeys.harnesses() })
+        .setState({
+          status: 'pending',
+          fetchStatus: 'fetching',
+        });
     }
+
     if (projects !== undefined) {
       qc.setQueryData(queryKeys.projects({}), {
         pages: [{ items: projects, has_more: false, next_cursor: null }],
@@ -159,9 +205,6 @@ export function SettingsStoryBoundary({
     if (sendKeyMode !== undefined) {
       getPrefsState().setSendKeyMode(sendKeyMode);
     }
-    if (theme !== undefined) {
-      getPrefsState().setTheme(theme);
-    }
     if (savedConnection !== undefined) {
       getPrefsState().saveConnection(savedConnection);
     }
@@ -171,7 +214,6 @@ export function SettingsStoryBoundary({
     notifications,
     teamFolders,
     sendKeyMode,
-    theme,
     savedConnection,
   ]);
 

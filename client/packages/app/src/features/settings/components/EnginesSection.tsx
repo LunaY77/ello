@@ -166,23 +166,25 @@ export function EnginesSection() {
               const info = byId.get(id);
               const meta = HARNESS_UI_META[id];
               const isBuiltin = id === 'native';
-              const ready = info ? info.installed && info.healthy : isBuiltin;
               const unhealthy = Boolean(
                 info && info.installed && !info.healthy,
               );
+              const ready = isBuiltin
+                ? !unhealthy
+                : Boolean(info && info.installed && info.healthy);
               const modelCount = info ? info.models.length : 0;
 
-              const badgeTone: SettingsStatusTone = ready
-                ? 'ready'
-                : unhealthy
-                  ? 'error'
-                  : 'neutral';
-              const badgeLabel = isBuiltin
-                ? pick({ zh: '已就绪 · 内置', en: 'Ready · Built-in' })
+              const badgeTone: SettingsStatusTone = unhealthy
+                ? 'error'
                 : ready
-                  ? pick({ zh: '已就绪', en: 'Ready' })
-                  : unhealthy
-                    ? pick({ zh: '异常', en: 'Unhealthy' })
+                  ? 'ready'
+                  : 'neutral';
+              const badgeLabel = unhealthy
+                ? pick({ zh: '异常', en: 'Unhealthy' })
+                : isBuiltin
+                  ? pick({ zh: '已就绪 · 内置', en: 'Ready · Built-in' })
+                  : ready
+                    ? pick({ zh: '已就绪', en: 'Ready' })
                     : pick({ zh: '未配置', en: 'Not installed' });
 
               return (

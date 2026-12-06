@@ -165,7 +165,7 @@ export function ConnectionSection() {
         <SettingsRow
           title={pick({ zh: '地址', en: 'Endpoint' })}
           control={
-            <span className="max-w-[360px] text-right font-mono text-[12px] break-all text-foreground">
+            <span className="max-w-full min-w-0 text-left font-mono text-[12px] [overflow-wrap:anywhere] break-all text-foreground sm:max-w-[360px] sm:text-right">
               {connection.baseUrl}
             </span>
           }
@@ -173,7 +173,7 @@ export function ConnectionSection() {
         <SettingsRow
           title="Token"
           control={
-            <span className="text-[12px] text-muted-foreground">
+            <span className="max-w-full min-w-0 text-[12px] [overflow-wrap:anywhere] text-muted-foreground">
               {local
                 ? pick({
                     zh: '每次启动从这台 Mac 上的 Ello 读取',
@@ -190,7 +190,7 @@ export function ConnectionSection() {
           <SettingsRow
             title={pick({ zh: '服务版本', en: 'Server version' })}
             control={
-              <span className="font-mono text-[12px] text-foreground tabular-nums">
+              <span className="max-w-full min-w-0 font-mono text-[12px] [overflow-wrap:anywhere] break-all text-foreground tabular-nums sm:max-w-[360px] sm:text-right">
                 {health.version} (API v{health.api_schema_version})
               </span>
             }

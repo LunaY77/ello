@@ -74,12 +74,20 @@ export const EMPTY_MODEL_SOURCE: HarnessInfo[] = [];
 
 export const BROKEN_MODEL_SOURCE: HarnessInfo[] = createDefaultHarnesses(
   STAMP,
-).map((h) => ({
-  ...h,
-  healthy: false,
-  installed: false,
-  models: [],
-}));
+).map((h) => {
+  if (h.harness_id === 'native') {
+    return { ...h, installed: true, healthy: true, models: [] };
+  }
+  if (h.harness_id === 'claude') {
+    return { ...h, installed: true, healthy: false, models: [] };
+  }
+  return {
+    ...h,
+    healthy: false,
+    installed: false,
+    models: [],
+  };
+});
 
 export const OVERFLOW_MODEL_SOURCE: HarnessInfo[] = createDefaultHarnesses(
   STAMP,
