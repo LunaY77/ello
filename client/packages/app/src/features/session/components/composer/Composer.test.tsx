@@ -122,10 +122,10 @@ describe('Composer (Tiptap Rich Editor)', () => {
     ]);
   });
 
-  it('inserts / command and $ skill atomic chips and deletes each atomically in ONE Backspace or Delete keystroke', async () => {
+  it('inserts / command and / skill atomic chips and deletes each atomically in ONE Backspace or Delete keystroke', async () => {
     const { user, box } = setup();
 
-    // 1. 选择 /plan 变为行内原子块，然后一次 Backspace 整块删除。
+    // 1. 文档首选择 /plan 变为行内原子块，然后一次 Backspace 整块删除。
     await user.type(box, '/plan');
     const slashList = await screen.findByRole('listbox', { name: '指令' });
     expect(
@@ -144,11 +144,11 @@ describe('Composer (Tiptap Rich Editor)', () => {
     expect(box.querySelector('[data-composer-token="true"]')).toBeNull();
     expect(box.textContent.trim()).toBe('');
 
-    // 2. 选择 $review 变为无 `$` 符号的行内原子块，光标左移至前侧后一次 Delete 整块删除。
-    await user.type(box, '$rev');
-    const skillList = await screen.findByRole('listbox', { name: '技能' });
+    // 2. 句中敲 `/rev` 仅展示 Skills，选中变为无符号 `skill_ref` 原子块，左移后一次 Delete 整块删除。
+    await user.type(box, 'run /rev');
+    const skillList = await screen.findByRole('listbox', { name: '指令' });
     expect(
-      within(skillList).getByRole('option', { name: /\$review/ }),
+      within(skillList).getByRole('option', { name: /\/review/ }),
     ).toBeInTheDocument();
     await user.keyboard('{Enter}');
 
@@ -180,30 +180,25 @@ describe('Composer (Tiptap Rich Editor)', () => {
     expect(box.querySelector('[data-composer-token="true"]')).toBeNull();
   });
 
-  it('renders floating full description card directly ABOVE $ skill popup list and updates on ArrowDown/ArrowUp', async () => {
+  it('renders conditional footer description bar on / suggest without aria-live and hides it on @ file items', async () => {
     const { user, box } = setup();
-    await user.type(box, '$');
+    await user.type(box, 'run /');
 
-    const skillCard = await screen.findByTestId('skill-description-card');
-    expect(skillCard).toHaveTextContent('$review');
-    expect(
-      within(skillCard).getByTestId('skill-source-badge'),
-    ).toHaveTextContent('项目');
+    const descBar = await screen.findByTestId('suggest-description-bar');
+    expect(descBar).not.toHaveAttribute('aria-live');
+    expect(descBar.textContent.trim().length).toBeGreaterThan(0);
 
     await user.keyboard('{ArrowDown}');
-    expect(screen.getByTestId('skill-description-card')).toHaveTextContent(
-      '$pr-sum',
-    );
-    expect(
-      within(screen.getByTestId('skill-description-card')).getByTestId(
-        'skill-source-badge',
-      ),
-    ).toHaveTextContent('个人');
+    const secondDesc = screen.getByTestId(
+      'suggest-description-bar',
+    ).textContent;
+    expect(secondDesc.trim().length).toBeGreaterThan(0);
 
-    await user.keyboard('{ArrowUp}');
-    expect(screen.getByTestId('skill-description-card')).toHaveTextContent(
-      '$review',
-    );
+    // 切换到 `@` 文件项（无描述）时隐藏底部描述条
+    await user.keyboard('{Escape}');
+    await user.type(box, ' @__init__');
+    await screen.findByRole('listbox', { name: '选择 Bot' });
+    expect(screen.queryByTestId('suggest-description-bar')).toBeNull();
   });
 
   it('supports progressive @bot > Chats ▸ drill-down (click or ArrowRight) to insert an optional session-scoped bot_mention chip without forcing session selection on default pick', async () => {
@@ -320,7 +315,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
     const { user, box } = setup();
     await user.type(box, 'Ask @dev');
     await screen.findByRole('listbox', { name: '选择 Bot' });
-    await user.keyboard('{Enter}and /plan');
+    await user.keyboard('{Enter}and /rev');
     await screen.findByRole('listbox', { name: '指令' });
     await user.keyboard('{Enter}');
 
@@ -491,12 +486,12 @@ describe('Composer (Tiptap Rich Editor)', () => {
     }
   });
 
-  it('auto-parses pasted plain text with @, /, $, # into symbol-free atomic chips while leaving emails/URLs/currency/hex/headings untouched', async () => {
+  it('auto-parses pasted plain text with @, /, # into symbol-free atomic chips while leaving $skills/emails/URLs/currency/hex/headings untouched', async () => {
     const { onSubmit, user, box } = setup();
     await user.click(box);
 
     const pasted =
-      'Ask @dev-lead check @src/foo/bar.ts with $review /compact #sprint-review\nEmail alice@example.com https://example.com/a/b $100 #fff # Title';
+      'Ask @dev-lead check @src/foo/bar.ts with /skill:review /compact #sprint-review\nEmail alice@example.com https://example.com/a/b $100 $PATH #fff # Title';
     fireEvent.paste(box, {
       clipboardData: {
         files: [],

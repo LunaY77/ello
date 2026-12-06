@@ -651,6 +651,33 @@ export const MESSAGES = {
   'composer.pickBot': ['选择 Bot', 'Pick a Bot'],
   'composer.noMatchBot': ['没有匹配的 Bot', 'No matching Bot'],
   'composer.removeChip': ['移除', 'Remove'],
+  'composer.unboundWorkspace': [
+    '未绑定本地工作目录',
+    'No local repository bound',
+  ],
+  'composer.addLocalRepo': ['添加本地仓库', 'Add local repository'],
+  'composer.addLocalRepoEllipsis': ['添加本地仓库…', 'Add local repository…'],
+  'composer.newWorktreeEllipsis': ['新建 Worktree…', 'New worktree…'],
+  'composer.selectWorktree': [
+    '切换工作目录与分支',
+    'Switch repository and branch',
+  ],
+  'composer.sendHintEnter': ['↵ 发送', '↵ Send'],
+  'composer.sendHintCmdEnter': ['⌘↵ 发送', '⌘↵ Send'],
+  'composer.missingImageChip': [
+    'Image (missing) · Attach again',
+    'Image (missing) · Attach again',
+  ],
+  'composer.missingImageBlockError': [
+    '存在失效图片引用，请点击重新绑定或移除后再发送',
+    'Missing image reference found. Re-attach or remove it before sending.',
+  ],
+  'composer.removeAllMissingImages': [
+    '移除全部失效引用',
+    'Remove all missing refs',
+  ],
+  'composer.reattachImage': ['重新绑定图片', 'Re-attach image'],
+  'composer.backToModels': ['返回模型列表', 'Back to models'],
   'ctx.title': ['Context', 'Context'],
   'ctx.free': ['可用空间', 'Free space'],
   'ctx.buffer': ['自动压缩预留', 'Autocompact buffer'],

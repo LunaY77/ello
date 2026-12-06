@@ -201,7 +201,11 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
       shell: createTestShell(backend),
     });
 
-    expect(await screen.findByText('ello')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        within(screen.getByRole('banner')).getByText('ello'),
+      ).toBeInTheDocument();
+    });
     const header = screen.getByRole('banner');
     expect(
       within(header).getByRole('button', {

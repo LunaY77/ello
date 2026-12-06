@@ -14,7 +14,8 @@ export type ComposerTokenKind =
   | 'file_mention'
   | 'chat_mention'
   | 'slash_command'
-  | 'skill_ref';
+  | 'skill_ref'
+  | 'image_ref';
 
 /** Skill 来源标识（对齐 OpenAPI `SkillSourceKind`）。 */
 export type SkillSource = 'project' | 'personal' | 'bot' | 'plugin' | 'builtin';
@@ -46,6 +47,8 @@ export interface ComposerTokenAttrs {
   skillId?: string;
   skillName?: string;
   skillSource?: SkillSource;
+  /** 图片引用原子块绑定的稳定附件 ID（序号由活图列表实时派生，不落盘进文档事务）。 */
+  attachmentId?: string;
 }
 
 /** 提交至后端的有序结构化消息片段。 */
@@ -77,6 +80,11 @@ export type ComposerSegment =
       skill_id: string;
       name: string;
       source: SkillSource;
+    }
+  | {
+      type: 'image_ref';
+      index: number;
+      attachment_id: string;
     };
 
 /** 序列化后的完整输入内容：结构化保序片段 + 纯文本回退表示。 */
@@ -115,8 +123,8 @@ export interface ComposerChatRef {
   updatedLabel?: string;
 }
 
-/** 三触发器种类。 */
-export type ComposerTriggerKind = 'mention' | 'skill' | 'slash';
+/** 双触发器种类（C15 彻底移除 `$`，仅保留 `@` 与 `/`）。 */
+export type ComposerTriggerKind = 'mention' | 'slash';
 
 /** 光标前识别到的触发器区间（基于 ProseMirror 文档偏移）。 */
 export interface ComposerTriggerMatch {
@@ -124,6 +132,8 @@ export interface ComposerTriggerMatch {
   from: number;
   to: number;
   query: string;
+  /** 仅 `kind === 'slash'` 时有意义：整篇文档 `/` 之前无任何非空白文本或原子块时为 `true`。 */
+  isDocumentStart?: boolean;
 }
 
 /** 补全弹窗候选项。 */
@@ -149,6 +159,15 @@ export interface QueuedComposerItem {
   createdAt: number;
 }
 
+/** 模型与思考强度选择结果（供新会话首条消息透传与 ModelPickerPopover 共享）。 */
+export interface ComposerModelSelection {
+  model: string;
+  effort: ReasoningEffort;
+  fast: boolean;
+  ultracode?: boolean;
+  engine?: HarnessId;
+}
+
 /** 提交消息时附带的结构化元信息。 */
 export interface ComposerSubmitMeta {
   segments: readonly ComposerSegment[];
@@ -156,6 +175,9 @@ export interface ComposerSubmitMeta {
   mentionedBotIds: readonly string[];
   deliveryMode?: FollowUpDeliveryMode;
   permissionMode: ComposerPermissionMode;
+  modelOverride?: ComposerModelSelection;
+  projectId?: string | null;
+  worktreeId?: string | null;
 }
 
 /** 单模型能力声明（驱动三列模型选择器右栏，数据全部来自 `GET /v1/harnesses`）。 */

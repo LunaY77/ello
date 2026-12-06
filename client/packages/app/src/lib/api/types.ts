@@ -313,7 +313,11 @@ export type Session = components['schemas']['SessionResponse'];
 export type SessionListResponse = components['schemas']['SessionListResponse'];
 export type SessionCreateRequest =
   components['schemas']['SessionCreateRequest'];
-export type SessionPatchRequest = components['schemas']['SessionPatchRequest'];
+export type SessionPatchRequest =
+  components['schemas']['SessionPatchRequest'] & {
+    project_id?: string | null;
+    worktree_id?: string | null;
+  };
 export type SessionContextStats = components['schemas']['SessionContextStats'];
 export type ContextBreakdown = components['schemas']['ContextBreakdown'];
 export type SideChatSummary = components['schemas']['SideChatSummary'];
@@ -367,9 +371,21 @@ export interface RecordsQuery {
   branch?: 'active' | 'all';
 }
 
-export type MessageSegment = components['schemas']['MessageSegment'];
-export type MessageIngressRequest =
-  components['schemas']['MessageIngressRequest'];
+/** 行内图片引用片段（对齐 BE-Wave 1 `ImageRefSegment`，不改生成的 `schema.d.ts`）。 */
+export type ImageRefMessageSegment = {
+  type: 'image_ref';
+  index: number;
+  attachment_id: string;
+};
+
+export type MessageSegment =
+  components['schemas']['MessageSegment'] | ImageRefMessageSegment;
+export type MessageIngressRequest = Omit<
+  components['schemas']['MessageIngressRequest'],
+  'segments'
+> & {
+  segments?: MessageSegment[] | null;
+};
 export type MessageIngressResponse =
   components['schemas']['MessageIngressResponse'];
 export type QueueItem = components['schemas']['QueueItemResponse'];
@@ -378,7 +394,9 @@ export type QueueItemPatchRequest =
   components['schemas']['QueueItemPatchRequest'];
 
 export type RewindRequest = components['schemas']['RewindRequest'];
-export type RewindResponse = components['schemas']['RewindResponse'];
+export type RewindResponse = components['schemas']['RewindResponse'] & {
+  prefill_segments?: MessageSegment[] | null;
+};
 export type RestoreRequest = components['schemas']['RestoreRequest'];
 export type RestoreResponse = components['schemas']['RestoreResponse'];
 export type ForkRequest = components['schemas']['ForkRequest'];

@@ -36,11 +36,14 @@ export {
   type ComposerPermissionSpec,
 } from './permissions';
 export {
+  apiSegmentsToComposerSegments,
+  buildLiveImageIndexMap,
   COMPOSER_TOKEN_NODE_NAME,
   composerSegmentsToApiSegments,
   formatSegmentDisplayLabel,
   formatTokenDisplayLabel,
   plainTextToTiptapContent,
+  resolveImageRefSegments,
   segmentsToPlainText,
   segmentsToTiptapContent,
   segmentToPlainText,
@@ -62,6 +65,7 @@ export { ComposerTokenNode } from './token-node';
 export type {
   CapabilityEffortLevel,
   ComposerChatRef,
+  ComposerModelSelection,
   ComposerPermissionMode,
   ComposerSegment,
   ComposerSkill,

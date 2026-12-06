@@ -4,6 +4,11 @@ import type { RewindReceipt } from './transcript-state';
 
 import type { ConnectionSession } from '@/features/connection';
 import type { RestoreResponse } from '@/lib/api';
+import {
+  apiSegmentsToComposerSegments,
+  type ComposerSegment,
+} from '@/lib/composer';
+import type { Attachment } from '@/store/ui';
 
 export interface SafeRewindParams {
   sessionId: string;
@@ -19,6 +24,40 @@ export interface SafeRewindResult {
   receipt: RewindReceipt;
   prefillText: string;
   prefillFiles: readonly string[];
+  prefillAttachments: readonly Attachment[];
+  prefillSegments?: readonly ComposerSegment[];
+}
+
+function parsePrefillAttachments(
+  rawList: readonly Record<string, unknown>[],
+): Attachment[] {
+  const out: Attachment[] = [];
+  for (const raw of rawList) {
+    const id = typeof raw.id === 'string' && raw.id ? raw.id : '';
+    const url =
+      (typeof raw.url === 'string' && raw.url) ||
+      (typeof raw.data_url === 'string' && raw.data_url) ||
+      (typeof raw.image_url === 'string' && raw.image_url) ||
+      '';
+    if (!id || !url) continue;
+    const mediaType =
+      typeof raw.media_type === 'string'
+        ? raw.media_type
+        : typeof raw.mediaType === 'string'
+          ? raw.mediaType
+          : 'image/png';
+    const kind: 'image' | 'file' =
+      raw.kind === 'file' || !mediaType.startsWith('image/') ? 'file' : 'image';
+    const name =
+      typeof raw.name === 'string' && raw.name
+        ? raw.name
+        : kind === 'image'
+          ? 'image.png'
+          : id;
+    const bytes = typeof raw.bytes === 'number' ? raw.bytes : 0;
+    out.push({ id, kind, name, mediaType, url, bytes });
+  }
+  return out;
 }
 
 /**
@@ -84,18 +123,27 @@ export async function executeSafeRewind(
   });
 
   const prefillText = response.prefill_text || params.prefillText;
+  const prefillAttachments = parsePrefillAttachments(
+    response.prefill_attachments,
+  );
+  const prefillSegments =
+    response.prefill_segments && response.prefill_segments.length > 0
+      ? apiSegmentsToComposerSegments(response.prefill_segments)
+      : undefined;
   const prefillFiles: readonly string[] =
-    response.prefill_attachments.length > 0
-      ? response.prefill_attachments
-          .map((att) =>
-            typeof att.name === 'string'
-              ? att.name
-              : typeof att.id === 'string'
-                ? att.id
-                : '',
-          )
-          .filter((name) => name.length > 0)
-      : params.prefillFiles;
+    prefillAttachments.length > 0
+      ? []
+      : response.prefill_attachments.length > 0
+        ? response.prefill_attachments
+            .map((att) =>
+              typeof att.name === 'string'
+                ? att.name
+                : typeof att.id === 'string'
+                  ? att.id
+                  : '',
+            )
+            .filter((name) => name.length > 0)
+        : params.prefillFiles;
 
   const targetExcerpt =
     prefillText.replace(/\s+/g, ' ').trim().slice(0, 80) || params.beforeNodeId;
@@ -115,6 +163,8 @@ export async function executeSafeRewind(
     },
     prefillText,
     prefillFiles,
+    prefillAttachments,
+    prefillSegments,
   };
 }
 
