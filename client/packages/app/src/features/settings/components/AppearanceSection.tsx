@@ -1,13 +1,7 @@
 import { Button } from '@/components/ui/button';
 import { useI18n, type MessageKey } from '@/hooks/use-i18n';
 import { isDesktop } from '@/lib/platform';
-import {
-  ACCENTS,
-  FONT_SIZE,
-  usePrefsStore,
-  type Accent,
-  type Theme,
-} from '@/store/prefs';
+import { FONT_SIZE, usePrefsStore, type Theme } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 const THEME_CARDS: readonly { value: Theme; key: MessageKey }[] = [
@@ -15,13 +9,6 @@ const THEME_CARDS: readonly { value: Theme; key: MessageKey }[] = [
   { value: 'dark', key: 'settings.dark' },
   { value: 'system', key: 'settings.system' },
 ];
-
-const ACCENT_META: Record<Accent, { label: string; dotClass: string }> = {
-  indigo: { label: 'Indigo', dotClass: 'bg-bot-indigo' },
-  cerulean: { label: 'Cerulean', dotClass: 'bg-bot-cerulean' },
-  jade: { label: 'Jade', dotClass: 'bg-bot-jade' },
-  iris: { label: 'Iris', dotClass: 'bg-bot-iris' },
-};
 
 function ThemeWireframe({ kind }: { kind: Theme }) {
   if (kind === 'system') {
@@ -99,14 +86,12 @@ function ThemeWireframe({ kind }: { kind: Theme }) {
   );
 }
 
-/** 设置 · 外观与语言：浅色/深色/系统线框卡片、4 个强调色圆点、中/EN 语言切换与桌面字号。 */
+/** 设置 · 外观与语言：浅色/深色/系统线框卡片、中/EN 语言切换与桌面字号。 */
 export function AppearanceSection() {
   const { locale, setLocale, t, pick } = useI18n();
   const desktop = isDesktop();
   const theme = usePrefsStore((state) => state.theme);
   const setTheme = usePrefsStore((state) => state.setTheme);
-  const accent = usePrefsStore((state) => state.accent);
-  const setAccent = usePrefsStore((state) => state.setAccent);
   const fontSize = usePrefsStore((state) => state.fontSize);
   const setFontSize = usePrefsStore((state) => state.setFontSize);
 
@@ -145,48 +130,6 @@ export function AppearanceSection() {
               >
                 <ThemeWireframe kind={item.value} />
                 <span>{t(item.key)}</span>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-
-      {/* 4 Accent color orbs */}
-      <section className="flex flex-col gap-2.5">
-        <h3 className="text-xs font-medium text-muted-foreground">
-          {t('settings.accent')}
-        </h3>
-        <div
-          role="group"
-          aria-label={t('settings.accent')}
-          className="flex flex-wrap gap-2"
-        >
-          {ACCENTS.map((item) => {
-            const meta = ACCENT_META[item];
-            const active = accent === item;
-            return (
-              <button
-                key={item}
-                type="button"
-                aria-pressed={active}
-                onClick={() => {
-                  setAccent(item);
-                }}
-                className={cn(
-                  'inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                  active
-                    ? 'border-primary bg-primary/10 text-foreground'
-                    : 'border-border bg-card text-muted-foreground hover:bg-accent hover:text-foreground',
-                )}
-              >
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'size-3.5 rounded-full ring-1 ring-border',
-                    meta.dotClass,
-                  )}
-                />
-                <span>{meta.label}</span>
               </button>
             );
           })}

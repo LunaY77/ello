@@ -1,26 +1,17 @@
-// 首帧前同步执行：读取 ello.prefs，设置暗色 class、强调色、语言与根字号，避免闪烁。
+// 首帧前同步执行：读取 ello.prefs，设置暗色 class、语言与根字号，避免闪烁。
 (function () {
   var theme = 'dark';
-  var accent = 'indigo';
   var locale = 'zh-CN';
   var size = 14;
   try {
     var raw = JSON.parse(localStorage.getItem('ello.prefs') || 'null');
-    if (raw && raw.version === 3 && raw.state) {
+    if (raw && (raw.version === 4 || raw.version === 3) && raw.state) {
       if (
         raw.state.theme === 'light' ||
         raw.state.theme === 'dark' ||
         raw.state.theme === 'system'
       ) {
         theme = raw.state.theme;
-      }
-      if (
-        raw.state.accent === 'indigo' ||
-        raw.state.accent === 'cerulean' ||
-        raw.state.accent === 'jade' ||
-        raw.state.accent === 'iris'
-      ) {
-        accent = raw.state.accent;
       }
       if (raw.state.locale === 'zh-CN' || raw.state.locale === 'en') {
         locale = raw.state.locale;
@@ -41,7 +32,6 @@
   var root = document.documentElement;
   if (dark) root.classList.add('dark');
   else root.classList.remove('dark');
-  root.dataset.accent = accent;
   root.lang = locale;
   root.style.colorScheme = dark ? 'dark' : 'light';
   root.style.fontSize = size + 'px';

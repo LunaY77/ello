@@ -10,44 +10,50 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --radius: 0.857rem;
+  --radius: 8px;
   --background: #ffffff;
-  --foreground: #111318;
-  --card: #ffffff;
-  --card-foreground: #111318;
+  --foreground: #0f1012;
+  --card: #fafafa;
+  --card-foreground: #0f1012;
   --popover: #ffffff;
-  --popover-foreground: #111318;
-  --primary: #4f5bd5;
-  --primary-foreground: #ffffff;
-  --secondary: #f1f3f7;
-  --secondary-foreground: #111318;
-  --muted: #f1f3f7;
-  --muted-foreground: #525969;
-  --accent: #e7eaf2;
-  --accent-foreground: #111318;
-  --link: #3c48bd;
+  --popover-foreground: #0f1012;
+  --primary: #17171a;
+  --primary-foreground: #fafafa;
+  --secondary: #f0f0f2;
+  --secondary-foreground: #0f1012;
+  --muted: #f2f2f4;
+  --muted-foreground: #56585f;
+  --accent: #e9e9ec;
+  --accent-foreground: #0f1012;
+  --link: #1f55a6;
   --destructive: #c81e1e;
   --destructive-foreground: #ffffff;
   --success: #146c35;
-  --warning: #525969;
-  --border: #e2e5ee;
-  --input: #788091;
-  --ring: #4f5bd5;
-  --sidebar: #f6f7f9;
-  --sidebar-foreground: #111318;
-  --sidebar-accent: #e7eaf2;
-  --sidebar-accent-foreground: #111318;
-  --sidebar-primary: #4f5bd5;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-border: #e2e5ee;
-  --sidebar-ring: #4f5bd5;
-  --diff-add-bg: #e9f7ee;
+  --warning: #934700;
+  --warning-dot: #d97706;
+  --warning-surface: color-mix(
+    in srgb,
+    var(--warning-dot) 11%,
+    var(--background)
+  );
+  --running: #2563eb;
+  --border: #e4e4e7;
+  --input: #74767e;
+  --ring: #52545c;
+  --sidebar: #f5f5f6;
+  --sidebar-foreground: #0f1012;
+  --sidebar-accent: #e9e9ec;
+  --sidebar-accent-foreground: #0f1012;
+  --sidebar-primary: #17171a;
+  --sidebar-primary-foreground: #fafafa;
+  --sidebar-border: #e4e4e7;
+  --sidebar-ring: #52545c;
+  --diff-add-bg: #ecf7ef;
   --diff-add-fg: #146c35;
-  --diff-del-bg: #fdecec;
+  --diff-del-bg: #fdeeef;
   --diff-del-fg: #b42323;
-  --diff-add-word: #c2ebd0;
-  --diff-del-word: #f8c8c8;
-  --running: #2f7fe0;
+  --diff-add-word: #c8ecd3;
+  --diff-del-word: #f6c9cc;
   --bot-indigo: #4f5bd5;
   --bot-cerulean: #2f5fe0;
   --bot-jade: #1a7d5b;
@@ -58,52 +64,61 @@
   --hl-cls: #0f7385;
   --hl-com: #7d8597;
   --hl-num: #b0306b;
-  --overlay: rgb(17 19 24 / 0.32);
-  --shadow-sm: 0 1px 2px rgb(15 20 35 / 0.05);
-  --shadow-md: 0 4px 12px rgb(15 20 35 / 0.08);
-  --shadow-lg:
-    0 16px 40px -14px rgb(15 20 35 / 0.22), 0 2px 6px rgb(15 20 35 / 0.08);
+  --overlay: rgb(15 16 18 / 0.32);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.05);
+  --shadow-md:
+    0 6px 20px -4px rgb(0 0 0 / 0.1),
+    0 0 0 1px color-mix(in srgb, var(--foreground) 4%, transparent);
+  --shadow-lg: 0 16px 40px -12px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.06);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   color-scheme: light;
 }
 
 .dark {
-  --background: #0b0c0f;
-  --foreground: #f2f4f8;
-  --card: #15171e;
-  --card-foreground: #f2f4f8;
-  --popover: #1c1e28;
-  --popover-foreground: #f2f4f8;
-  --primary: #5865e8;
-  --primary-foreground: #ffffff;
-  --secondary: #191b24;
-  --secondary-foreground: #f2f4f8;
-  --muted: #191b24;
-  --muted-foreground: #9ba3b4;
-  --accent: #232634;
-  --accent-foreground: #f2f4f8;
-  --link: #9aa5ff;
-  --destructive: #ff8585;
+  --background: #0a0a0b;
+  --foreground: #ededef;
+  --card: #17171a;
+  --card-foreground: #ededef;
+  --popover: #1c1c20;
+  --popover-foreground: #ededef;
+  --primary: #ededef;
+  --primary-foreground: #141416;
+  --secondary: #1e1e22;
+  --secondary-foreground: #ededef;
+  --muted: #1b1b1f;
+  --muted-foreground: #9c9ea6;
+  --accent: #26262b;
+  --accent-foreground: #ededef;
+  --link: #82b6f6;
+  --destructive: #ff7b7b;
   --destructive-foreground: #1a0505;
   --success: #4ade80;
-  --warning: #9ba3b4;
-  --border: #282b38;
-  --input: #767f94;
-  --ring: #6e7bf2;
-  --sidebar: #101116;
-  --sidebar-foreground: #f2f4f8;
-  --sidebar-accent: #202330;
-  --sidebar-accent-foreground: #f2f4f8;
-  --sidebar-primary: #5865e8;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-border: #232634;
-  --sidebar-ring: #6e7bf2;
-  --diff-add-bg: #0f2a1a;
+  --warning: #f2b450;
+  --warning-dot: #f59e0b;
+  --warning-surface: color-mix(
+    in srgb,
+    var(--warning-dot) 12%,
+    var(--background)
+  );
+  --running: #60a5fa;
+  --border: #27272c;
+  --input: #757780;
+  --ring: #8b8d96;
+  --sidebar: #141416;
+  --sidebar-foreground: #ededef;
+  --sidebar-accent: #26262b;
+  --sidebar-accent-foreground: #ededef;
+  --sidebar-primary: #ededef;
+  --sidebar-primary-foreground: #141416;
+  --sidebar-border: #27272c;
+  --sidebar-ring: #8b8d96;
+  --diff-add-bg: #102618;
   --diff-add-fg: #6ee7a0;
-  --diff-del-bg: #361416;
+  --diff-del-bg: #301316;
   --diff-del-fg: #fca5a5;
-  --diff-add-word: #1e5235;
-  --diff-del-word: #6a2228;
-  --running: #6cb1ff;
+  --diff-add-word: #1c472d;
+  --diff-del-word: #5c2026;
   --bot-indigo: #7c89ff;
   --bot-cerulean: #6690ff;
   --bot-jade: #38b98c;
@@ -116,53 +131,44 @@
   --hl-num: #f0a3c4;
   --overlay: rgb(4 5 8 / 0.62);
   --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.35);
-  --shadow-md: 0 4px 12px rgb(0 0 0 / 0.45);
-  --shadow-lg: 0 16px 40px -12px rgb(0 0 0 / 0.6), 0 2px 6px rgb(0 0 0 / 0.35);
+  --shadow-md:
+    0 8px 24px -4px rgb(0 0 0 / 0.48),
+    inset 0 1px 0 color-mix(in srgb, var(--foreground) 6%, transparent);
+  --shadow-lg:
+    0 16px 40px -12px rgb(0 0 0 / 0.62), 0 2px 6px rgb(0 0 0 / 0.35),
+    inset 0 1px 0 color-mix(in srgb, var(--foreground) 6%, transparent);
   color-scheme: dark;
 }
 
-:root[data-accent='cerulean'] {
-  --primary: #2f5fe0;
-  --link: #2a55c9;
-  --ring: #2f5fe0;
-  --sidebar-primary: #2f5fe0;
-  --sidebar-ring: #2f5fe0;
-}
-:root[data-accent='jade'] {
-  --primary: #1a7d5b;
-  --link: #187556;
-  --ring: #1a7d5b;
-  --sidebar-primary: #1a7d5b;
-  --sidebar-ring: #1a7d5b;
-}
-:root[data-accent='iris'] {
-  --primary: #6a5ae0;
-  --link: #5b4bcf;
-  --ring: #6a5ae0;
-  --sidebar-primary: #6a5ae0;
-  --sidebar-ring: #6a5ae0;
+/* 宿主隔离安全面（防主题或插件覆盖审批/授权区） */
+.security-surface {
+  --sec-bg: #ffffff;
+  --sec-surface: #fafafa;
+  --sec-surface-amber: #fdf9f3;
+  --sec-border: #d4d4d8;
+  --sec-border-amber: #c7853b;
+  --sec-fg: #0f1012;
+  --sec-muted: #56585f;
+  --sec-warning: #934700;
+  --sec-danger: #c81e1e;
+  --sec-primary-bg: #17171a;
+  --sec-primary-fg: #fafafa;
+  color: var(--sec-fg);
+  background-color: var(--sec-bg);
 }
 
-.dark[data-accent='cerulean'] {
-  --primary: #3b6ef5;
-  --link: #8fb0ff;
-  --ring: #4f7cff;
-  --sidebar-primary: #3b6ef5;
-  --sidebar-ring: #4f7cff;
-}
-.dark[data-accent='jade'] {
-  --primary: #1f8a66;
-  --link: #6fd8ad;
-  --ring: #2ea87e;
-  --sidebar-primary: #1f8a66;
-  --sidebar-ring: #2ea87e;
-}
-.dark[data-accent='iris'] {
-  --primary: #6e5de6;
-  --link: #b7acff;
-  --ring: #8b7cf6;
-  --sidebar-primary: #6e5de6;
-  --sidebar-ring: #8b7cf6;
+.dark .security-surface {
+  --sec-bg: #141416;
+  --sec-surface: #18181b;
+  --sec-surface-amber: #1e1913;
+  --sec-border: #2e2e34;
+  --sec-border-amber: #a86b24;
+  --sec-fg: #ededef;
+  --sec-muted: #9c9ea6;
+  --sec-warning: #f2b450;
+  --sec-danger: #ff7b7b;
+  --sec-primary-bg: #ededef;
+  --sec-primary-fg: #141416;
 }
 
 @theme inline {
@@ -188,6 +194,8 @@
   --color-link: var(--link);
   --color-success: var(--success);
   --color-warning: var(--warning);
+  --color-warning-dot: var(--warning-dot);
+  --color-warning-surface: var(--warning-surface);
   --color-running: var(--running);
   --color-bot-indigo: var(--bot-indigo);
   --color-bot-cerulean: var(--bot-cerulean);
@@ -217,17 +225,16 @@
   --shadow-sm: var(--shadow-sm);
   --shadow-md: var(--shadow-md);
   --shadow-lg: var(--shadow-lg);
-  --radius-sm: calc(6rem / 14);
-  --radius-md: calc(8rem / 14);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(16rem / 14);
+  --radius-xs: 5px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
   --font-sans:
-    'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text',
-    'PingFang SC', 'Hiragino Sans GB', 'Segoe UI', 'Microsoft YaHei',
-    'Noto Sans CJK SC', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC',
+    'Hiragino Sans GB', 'Inter', system-ui, sans-serif;
   --font-mono:
-    'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo,
-    'Cascadia Code', Consolas, 'Liberation Mono', monospace;
+    ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, Consolas, monospace;
   --spacing: calc(4rem / 14);
   --text-2xs: calc(11rem / 14);
   --text-2xs--line-height: calc(16 / 11);
@@ -241,9 +248,11 @@
   --text-lg--line-height: calc(24 / 16);
   --text-xl: calc(18rem / 14);
   --text-xl--line-height: calc(26 / 18);
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-  --animate-breathe: breathe 1.6s ease-in-out infinite;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --animate-breathe: breathe 2.2s ease-in-out infinite;
   --animate-shimmer: shimmer 1.2s ease-in-out infinite alternate;
+  --animate-progress-spin: progress-spin 1.6s linear infinite;
 }
 
 @keyframes breathe {
@@ -265,16 +274,29 @@
   }
 }
 
+@keyframes progress-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @layer base {
   html {
     font-size: 14px;
   }
   * {
     @apply border-border;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--foreground) 18%, transparent)
+      transparent;
+  }
+  ::selection {
+    background-color: color-mix(in srgb, var(--foreground) 14%, transparent);
   }
   body {
     @apply bg-background font-sans text-foreground antialiased;
     margin: 0;
+    caret-color: var(--foreground);
     font-variant-numeric: tabular-nums;
   }
   :focus-visible {
@@ -285,10 +307,13 @@
     *,
     *::before,
     *::after {
-      animation-duration: 0s !important;
-      transition-duration: 0s !important;
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
     }
-    .animate-breathe {
+    .animate-breathe,
+    .animate-spin,
+    .animate-progress-spin {
       animation: none !important;
     }
   }
