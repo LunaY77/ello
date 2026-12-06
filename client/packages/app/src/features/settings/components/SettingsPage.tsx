@@ -155,11 +155,26 @@ export interface SettingsPageProps {
 
 function hasOpenOverlayLayer(): boolean {
   if (typeof document === 'undefined') return false;
-  return Boolean(
-    document.querySelector(
-      '[role="listbox"][data-state="open"], [role="dialog"][data-state="open"], [data-radix-popper-content-wrapper]',
-    ),
+  const roleMatches = document.body.querySelectorAll(
+    '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
   );
+  for (const el of roleMatches) {
+    if (el.getAttribute('aria-hidden') === 'true') continue;
+    if (el.getAttribute('data-state') === 'closed') continue;
+    return true;
+  }
+  const poppers = document.body.querySelectorAll(
+    '[data-radix-popper-content-wrapper]',
+  );
+  for (const wrapper of poppers) {
+    if (wrapper.querySelector('[data-slot="tooltip-content"]')) continue;
+    const closed = wrapper.querySelector('[data-state="closed"]');
+    const open = wrapper.querySelector('[data-state="open"]');
+    if (open || !closed) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** C29 · 全页 Settings 框架：单层 36px PageHeader 返回槽位 + 280px 左导航/窄屏 Select + 居中 720px 内容列。 */
@@ -271,9 +286,9 @@ export function SettingsPage({
       event.preventDefault();
       handleBackToApp();
     };
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, { capture: true });
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
     };
   }, [handleBackToApp, searchQuery]);
 

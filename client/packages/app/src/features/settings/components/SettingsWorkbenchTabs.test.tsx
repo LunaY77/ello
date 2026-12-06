@@ -4,6 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SettingsPage } from './SettingsPage';
 
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -159,6 +164,51 @@ describe('SettingsPage (C29 + C30)', () => {
     // Second Esc returns to app
     await user.keyboard('{Escape}');
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows Esc to exit Settings when only tooltips or closed poppers exist, while blocking on open dialogs', async () => {
+    const user = userEvent.setup();
+    const onBack = vi.fn();
+    renderWithProviders(
+      <>
+        <Tooltip open>
+          <TooltipTrigger asChild>
+            <button type="button">账户与设置</button>
+          </TooltipTrigger>
+          <TooltipContent>账户与设置</TooltipContent>
+        </Tooltip>
+        <SettingsPage
+          activeTab="general"
+          onBack={onBack}
+          viewportWidthOverride={1280}
+        />
+      </>,
+    );
+
+    const closedPopper = document.createElement('div');
+    closedPopper.setAttribute('data-radix-popper-content-wrapper', '');
+    const closedContent = document.createElement('div');
+    closedContent.setAttribute('data-state', 'closed');
+    closedPopper.appendChild(closedContent);
+    document.body.appendChild(closedPopper);
+
+    try {
+      await user.keyboard('{Escape}');
+      expect(onBack).toHaveBeenCalledTimes(1);
+
+      const openDialog = document.createElement('div');
+      openDialog.setAttribute('role', 'dialog');
+      openDialog.setAttribute('data-state', 'open');
+      document.body.appendChild(openDialog);
+      try {
+        await user.keyboard('{Escape}');
+        expect(onBack).toHaveBeenCalledTimes(1);
+      } finally {
+        openDialog.remove();
+      }
+    } finally {
+      closedPopper.remove();
+    }
   });
 
   it('syncs Shortcuts tab with active sendKeyMode and tests Search + Engines tabs', async () => {
