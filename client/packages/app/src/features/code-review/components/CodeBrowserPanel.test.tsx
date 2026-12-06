@@ -340,7 +340,10 @@ describe('WorkspaceDiffPanel', () => {
   it('renders diff summary, collapses file blocks, attaches review notes, and sends to chat', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    const session = backend.addSession({ title: 'Diff test' });
+    const session = backend.addSession({
+      title: 'Diff test',
+      worktree_id: SEED_WORKTREE_IDS.elloMain,
+    });
 
     renderWithProviders(<WorkspaceDiffPanel sessionId={session.id} />, {
       shell: createTestShell(backend),

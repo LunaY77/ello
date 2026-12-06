@@ -4,9 +4,11 @@ import { createPortal } from 'react-dom';
 
 import { usePtyStore } from '../model/pty-store';
 
+import { ArtifactsPanel } from './ArtifactsPanel';
 import { BotInfoPanel } from './BotInfoPanel';
 import { BrowserTab } from './BrowserTab';
 import { ForkThreadTab } from './ForkThreadTab';
+import { ItemsPanel } from './ItemsPanel';
 import { NewTabLauncher } from './NewTabLauncher';
 import { PrTab } from './PrTab';
 import { SoulCard } from './SoulCard';
@@ -205,12 +207,25 @@ export function WorkspacePanel({
       }
       case 'fork':
         return <ForkThreadTab tab={activeObj} fallbackBotId={botId} />;
-      case 'items':
+      case 'items': {
+        const targetBotId =
+          activeObj.botId ?? botId ?? bootstrap?.bots[0]?.id ?? null;
+        if (!targetBotId) {
+          return (
+            <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
+              {t('panel.noResults')}
+            </div>
+          );
+        }
+        return <ItemsPanel botId={targetBotId} />;
+      }
       case 'artifacts':
         return (
-          <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
-            {activeObj.title || activeObj.kind}
-          </div>
+          <ArtifactsPanel
+            title={activeObj.title}
+            filePath={activeObj.file ?? null}
+            worktreeId={effectiveWorktreeId}
+          />
         );
     }
   };

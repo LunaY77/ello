@@ -55,6 +55,13 @@ import type {
   WorkflowRun,
   Worktree,
 } from '../lib/api/types';
+import type {
+  CreateWorkItemCommentRequest,
+  PatchWorkItemRequest,
+  WorkItemComment,
+  WorkItemStatus,
+  WorkItemView,
+} from '../lib/api/work-items';
 
 import {
   buildTreeFromFiles,
@@ -245,6 +252,8 @@ export class FakeBackend {
   diffs: DiffFileEntry[];
   prs: PrItem[];
   inbox: InboxItem[];
+  workItems: WorkItemView[];
+  workItemComments: Record<string, WorkItemComment[]>;
   workflows: Workflow[];
   workflowRuns: Record<string, WorkflowRun[]> = {};
   connectors: Connector[];
@@ -285,6 +294,7 @@ export class FakeBackend {
 
   // Fault injection
   readonly #failures: { match: Matcher; failure: Failure }[] = [];
+  readonly #stagedPaths = new Set<string>();
 
   // Clock & hooks
   #tick = 0;
@@ -336,6 +346,234 @@ export class FakeBackend {
     this.connectors = createDefaultConnectors(stamp);
     this.whitelists = createDefaultWhitelists(stamp);
     this.codeComments = createDefaultCodeComments(stamp);
+    const firstBot = this.bots[0];
+    const secondBot = this.bots[1];
+    const firstInbox = this.inbox[0];
+    const ownerId = firstBot?.id ?? SEED_BOT_IDS.devLead;
+    const ownerHandle = firstBot?.handle ?? 'dev-lead';
+    const originId = secondBot?.id ?? null;
+    const originHandle = secondBot?.handle ?? null;
+    const baseMs = Date.parse(stamp);
+    const iso = (offsetSec: number) =>
+      new Date(baseMs + offsetSec * 1000).toISOString();
+
+    this.workItems = [
+      {
+        id: 'witem_01seed_needs_you',
+        parent_item_id: null,
+        parent_title: null,
+        depth: 1,
+        owner_bot_id: ownerId,
+        owner_bot_handle: ownerHandle,
+        origin_bot_id: originId,
+        origin_bot_handle: originHandle,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: SEED_WORKTREE_IDS.elloMain,
+        worktree_branch: 'feat/89-ui-ux-batch7b-c25-c26',
+        session_id: null,
+        swarm_task_id: null,
+        title: '确认 Batch 7B Changes Diff 面板权限与合并策略',
+        description:
+          '需要人工审批 `git push` 或高风险命令执行前的前置检查项，并确认合并目标分支。',
+        done_means: '审批决议完成且本地三门禁全绿',
+        status: 'needs_you',
+        waiting_note: null,
+        priority: 'p1',
+        pending_inbox_count: firstInbox ? 1 : 0,
+        pending_inbox_ids: firstInbox ? [firstInbox.id] : [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 2,
+          done: 1,
+          in_progress: 0,
+          needs_you: 1,
+          waiting: 0,
+          cancelled: 0,
+        },
+        links: [
+          ...(firstInbox
+            ? [
+                {
+                  id: 'wilnk_seed_inbox',
+                  item_id: 'witem_01seed_needs_you',
+                  link_kind: 'inbox_item' as const,
+                  target_ref: firstInbox.id,
+                  inbox_item_id: firstInbox.id,
+                  label: firstInbox.title,
+                  created_at: iso(-120),
+                },
+              ]
+            : []),
+          {
+            id: 'wilnk_seed_pr',
+            item_id: 'witem_01seed_needs_you',
+            link_kind: 'github_pr',
+            target_ref: '89',
+            inbox_item_id: null,
+            label: 'PR #89 · Batch 7B',
+            created_at: iso(-110),
+          },
+          {
+            id: 'wilnk_seed_wt',
+            item_id: 'witem_01seed_needs_you',
+            link_kind: 'worktree',
+            target_ref: SEED_WORKTREE_IDS.elloMain,
+            inbox_item_id: null,
+            label: 'ello-main',
+            created_at: iso(-100),
+          },
+        ],
+        revision: 1,
+        created_at: iso(-3600),
+        updated_at: iso(-60),
+        closed_at: null,
+      },
+      {
+        id: 'witem_02seed_in_progress',
+        parent_item_id: 'witem_01seed_needs_you',
+        parent_title: '确认 Batch 7B Changes Diff 面板权限与合并策略',
+        depth: 2,
+        owner_bot_id: ownerId,
+        owner_bot_handle: ownerHandle,
+        origin_bot_id: null,
+        origin_bot_handle: null,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: SEED_WORKTREE_IDS.elloMain,
+        worktree_branch: 'feat/89-ui-ux-batch7b-c25-c26',
+        session_id: null,
+        swarm_task_id: null,
+        title: '落地 C26 无框 Items 列表与原地 ItemDetail 钻取',
+        description: '严格消费键集游标分页与 expected_revision 乐观锁。',
+        done_means: 'Vitest + Storybook + Smoke 全绿',
+        status: 'in_progress',
+        waiting_note: null,
+        priority: 'p1',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        links: [
+          {
+            id: 'wilnk_seed_url',
+            item_id: 'witem_02seed_in_progress',
+            link_kind: 'url',
+            target_ref: 'https://github.com/LunaY77/ello/issues/89',
+            inbox_item_id: null,
+            label: 'Issue #89',
+            created_at: iso(-90),
+          },
+        ],
+        revision: 2,
+        created_at: iso(-2400),
+        updated_at: iso(-180),
+        closed_at: null,
+      },
+      {
+        id: 'witem_03seed_waiting',
+        parent_item_id: null,
+        parent_title: null,
+        depth: 1,
+        owner_bot_id: ownerId,
+        owner_bot_handle: ownerHandle,
+        origin_bot_id: originId,
+        origin_bot_handle: originHandle,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: null,
+        worktree_branch: null,
+        session_id: null,
+        swarm_task_id: null,
+        title: '等待后端 BE-Wave 2 OpenAPI 正式合入 dev',
+        description: '合入后移除临时轻量类型桥接并重新生成 schema.d.ts。',
+        done_means: 'PR #79 合并且 pnpm gen:api 零差异',
+        status: 'waiting',
+        waiting_note: '等待后端 PR #79 完成评审与合并',
+        priority: 'p2',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        links: [],
+        revision: 1,
+        created_at: iso(-7200),
+        updated_at: iso(-600),
+        closed_at: null,
+      },
+      {
+        id: 'witem_04seed_done',
+        parent_item_id: null,
+        parent_title: null,
+        depth: 1,
+        owner_bot_id: ownerId,
+        owner_bot_handle: ownerHandle,
+        origin_bot_id: null,
+        origin_bot_handle: null,
+        project_id: SEED_PROJECT_IDS.ello,
+        worktree_id: SEED_WORKTREE_IDS.elloMain,
+        worktree_branch: 'feat/87-ui-ux-batch7a-c24',
+        session_id: null,
+        swarm_task_id: null,
+        title: '完成 Batch 7A C24 终端主题同步与保活修复',
+        description: '修复 ANSI black===white 与 ResizeObserver 0 列问题。',
+        done_means: '三门禁全绿并通过审查',
+        status: 'done',
+        waiting_note: null,
+        priority: 'p2',
+        pending_inbox_count: 0,
+        pending_inbox_ids: [],
+        blocked_by_item_ids: [],
+        progress: {
+          total: 0,
+          done: 0,
+          in_progress: 0,
+          needs_you: 0,
+          waiting: 0,
+          cancelled: 0,
+        },
+        links: [],
+        revision: 3,
+        created_at: iso(-14400),
+        updated_at: iso(-3600),
+        closed_at: iso(-3600),
+      },
+    ];
+    this.workItemComments = {
+      witem_01seed_needs_you: [
+        {
+          id: 'wicmt_01seed',
+          item_id: 'witem_01seed_needs_you',
+          author_kind: 'bot',
+          author_bot_id: ownerId,
+          author_handle: ownerHandle,
+          body: '已完成 C25 Diff 视图动态行号槽与局部 n/p 跳转，等待审批确认下一步。',
+          created_at: iso(-300),
+        },
+      ],
+      witem_02seed_in_progress: [
+        {
+          id: 'wicmt_02seed',
+          item_id: 'witem_02seed_in_progress',
+          author_kind: 'user',
+          author_bot_id: null,
+          author_handle: 'Owner',
+          body: '注意严格遵守零双轨审批投影原则，审批按钮走 /v1/inbox/{id}/resolve。',
+          created_at: iso(-200),
+        },
+      ],
+    };
   }
 
   stamp(): string {
@@ -940,6 +1178,11 @@ export class FakeBackend {
     // F. Inbox
     if (r1 === 'inbox') {
       return this.#handleInbox(req, r2, r3);
+    }
+
+    // F2. Work Items
+    if (r1 === 'items') {
+      return this.#handleWorkItems(req, r2, r3);
     }
 
     // G. Workflows
@@ -2023,23 +2266,35 @@ export class FakeBackend {
       });
     }
     if (sub === 'git') {
-      if (sub2 === 'status' && req.method === 'GET') {
-        return jsonOk({
+      const buildGitStatus = () => {
+        const staged = this.diffs
+          .filter((d) => this.#stagedPaths.has(d.path))
+          .map((d) => ({ path: d.path, status: d.status, staged: true }));
+        const unstaged = this.diffs
+          .filter(
+            (d) => !this.#stagedPaths.has(d.path) && d.status !== 'untracked',
+          )
+          .map((d) => ({ path: d.path, status: d.status, staged: false }));
+        const untracked = this.diffs
+          .filter(
+            (d) => !this.#stagedPaths.has(d.path) && d.status === 'untracked',
+          )
+          .map((d) => d.path);
+        return {
           repo_path: '',
           branch: wt.branch,
           upstream: `origin/${wt.branch}`,
           ahead: 1,
           behind: 0,
           clean: this.diffs.length === 0,
-          staged: [],
-          unstaged: this.diffs.map((d) => ({
-            path: d.path,
-            status: d.status,
-            staged: false,
-          })),
-          untracked: [],
+          staged,
+          unstaged,
+          untracked,
           conflicted: [],
-        });
+        };
+      };
+      if (sub2 === 'status' && req.method === 'GET') {
+        return jsonOk(buildGitStatus());
       }
       if (sub2 === 'diff' && req.method === 'GET') {
         const scope = req.query.get('scope') ?? 'working';
@@ -2100,20 +2355,35 @@ export class FakeBackend {
         });
       }
       if ((sub2 === 'stage' || sub2 === 'unstage') && req.method === 'POST') {
-        return jsonOk({
-          repo_path: '',
-          branch: wt.branch,
-          upstream: `origin/${wt.branch}`,
-          ahead: 1,
-          behind: 0,
-          clean: false,
-          staged: [],
-          unstaged: [],
-          untracked: [],
-          conflicted: [],
-        });
+        const body = (req.body ?? {}) as {
+          all_files?: boolean;
+          paths?: string[];
+        };
+        if (sub2 === 'stage') {
+          if (body.all_files) {
+            for (const d of this.diffs) this.#stagedPaths.add(d.path);
+          } else {
+            for (const p of body.paths ?? []) this.#stagedPaths.add(p);
+          }
+        } else if (body.all_files) {
+          this.#stagedPaths.clear();
+        } else {
+          for (const p of body.paths ?? []) this.#stagedPaths.delete(p);
+        }
+        return jsonOk(buildGitStatus());
+      }
+      if (sub2 === 'discard' && req.method === 'POST') {
+        const body = (req.body ?? {}) as { paths?: string[] };
+        const toDiscard = new Set(body.paths ?? []);
+        this.diffs = this.diffs.filter((d) => !toDiscard.has(d.path));
+        for (const p of toDiscard) this.#stagedPaths.delete(p);
+        return jsonOk(buildGitStatus());
       }
       if (sub2 === 'commit' && req.method === 'POST') {
+        if (this.#stagedPaths.size > 0) {
+          this.diffs = this.diffs.filter((d) => !this.#stagedPaths.has(d.path));
+          this.#stagedPaths.clear();
+        }
         return jsonOk({
           commit_sha: 'abc1234',
           branch: wt.branch,
@@ -2967,6 +3237,243 @@ export class FakeBackend {
       });
     }
     return jsonErr(404, 'A0007', 'Inbox sub-route not found');
+  }
+
+  // ---- Work Items ----
+
+  #projectWorkItem(item: WorkItemView): WorkItemView {
+    const linkedInboxIds = new Set<string>(item.pending_inbox_ids);
+    for (const link of item.links ?? []) {
+      if (link.link_kind === 'inbox_item' && link.inbox_item_id) {
+        linkedInboxIds.add(link.inbox_item_id);
+      }
+    }
+    const activePendingIds = Array.from(linkedInboxIds).filter((inboxId) => {
+      const found = this.inbox.find((entry) => entry.id === inboxId);
+      return found ? found.state === 'pending' : false;
+    });
+    return {
+      ...item,
+      pending_inbox_ids: activePendingIds,
+      pending_inbox_count: activePendingIds.length,
+    };
+  }
+
+  #encodeKeysetCursor(ts: string, id: string): string {
+    const raw = JSON.stringify({ ts, id });
+    return btoa(raw)
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/g, '');
+  }
+
+  #decodeKeysetCursor(cursor: string): { ts: string; id: string } | null {
+    try {
+      const padded =
+        cursor.replace(/-/g, '+').replace(/_/g, '/') +
+        '='.repeat((4 - (cursor.length % 4)) % 4);
+      const parsed = JSON.parse(atob(padded)) as { ts?: unknown; id?: unknown };
+      if (typeof parsed.ts === 'string' && typeof parsed.id === 'string') {
+        return { ts: parsed.ts, id: parsed.id };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  #handleWorkItems(req: FakeRequest, itemId?: string, sub?: string): Response {
+    if (!itemId) {
+      if (req.method === 'GET') {
+        const ownerBotId = req.query.get('owner_bot_id');
+        const originBotId = req.query.get('origin_bot_id');
+        const status = req.query.get('status') as WorkItemStatus | null;
+        const projectId = req.query.get('project_id');
+        const parentItemId = req.query.get('parent_item_id');
+        const q = (req.query.get('q') ?? '').trim().toLowerCase();
+        const cursorRaw = req.query.get('cursor');
+        const limitRaw = Number.parseInt(req.query.get('limit') ?? '50', 10);
+        const limit = Number.isFinite(limitRaw)
+          ? Math.max(1, Math.min(200, limitRaw))
+          : 50;
+
+        let filtered = this.workItems.map((it) => this.#projectWorkItem(it));
+        if (ownerBotId) {
+          filtered = filtered.filter((it) => it.owner_bot_id === ownerBotId);
+        }
+        if (originBotId) {
+          filtered = filtered.filter((it) => it.origin_bot_id === originBotId);
+        }
+        if (status) {
+          filtered = filtered.filter((it) => it.status === status);
+        }
+        if (projectId) {
+          filtered = filtered.filter((it) => it.project_id === projectId);
+        }
+        if (parentItemId) {
+          filtered = filtered.filter(
+            (it) => it.parent_item_id === parentItemId,
+          );
+        }
+        if (q) {
+          filtered = filtered.filter(
+            (it) =>
+              it.title.toLowerCase().includes(q) ||
+              it.description.toLowerCase().includes(q),
+          );
+        }
+
+        // Keyset order: (updated_at DESC, id DESC)
+        filtered.sort((a, b) => {
+          if (a.updated_at !== b.updated_at) {
+            return b.updated_at.localeCompare(a.updated_at);
+          }
+          return b.id.localeCompare(a.id);
+        });
+
+        if (cursorRaw) {
+          const decoded = this.#decodeKeysetCursor(cursorRaw);
+          if (decoded) {
+            filtered = filtered.filter((it) => {
+              if (it.updated_at !== decoded.ts) {
+                return it.updated_at.localeCompare(decoded.ts) < 0;
+              }
+              return it.id.localeCompare(decoded.id) < 0;
+            });
+          }
+        }
+
+        const page = filtered.slice(0, limit);
+        const hasMore = filtered.length > limit;
+        const last = page[page.length - 1];
+        const nextCursor =
+          hasMore && last
+            ? this.#encodeKeysetCursor(last.updated_at, last.id)
+            : null;
+
+        return jsonOk({
+          items: page,
+          next_cursor: nextCursor,
+          has_more: hasMore,
+        });
+      }
+      return jsonErr(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
+    }
+
+    const found = this.workItems.find((it) => it.id === itemId);
+    if (!found) {
+      return jsonErr(
+        404,
+        'RESOURCE_NOT_FOUND',
+        `Work item not found: ${itemId}`,
+      );
+    }
+
+    if (!sub) {
+      if (req.method === 'GET') {
+        return jsonOk(this.#projectWorkItem(found));
+      }
+      if (req.method === 'PATCH') {
+        const body = (req.body ?? {}) as Partial<PatchWorkItemRequest>;
+        if (
+          typeof body.expected_revision !== 'number' ||
+          body.expected_revision !== found.revision
+        ) {
+          return jsonErr(
+            409,
+            'REVISION_CONFLICT',
+            `Revision conflict: expected ${String(body.expected_revision)}, actual ${found.revision}`,
+          );
+        }
+        if (typeof body.title === 'string') found.title = body.title;
+        if (typeof body.description === 'string') {
+          found.description = body.description;
+        }
+        if (typeof body.done_means === 'string') {
+          found.done_means = body.done_means;
+        }
+        if (body.status) {
+          found.status = body.status;
+          found.closed_at =
+            body.status === 'done' || body.status === 'cancelled'
+              ? this.stamp()
+              : null;
+        }
+        if (body.waiting_note !== undefined) {
+          found.waiting_note = body.waiting_note;
+        }
+        if (body.priority) {
+          found.priority = body.priority;
+        }
+        found.revision += 1;
+        found.updated_at = this.stamp();
+        return jsonOk(this.#projectWorkItem(found));
+      }
+    }
+
+    if (sub === 'comments') {
+      const list = this.workItemComments[itemId] ?? [];
+      if (req.method === 'GET') {
+        const cursorRaw = req.query.get('cursor');
+        const limitRaw = Number.parseInt(req.query.get('limit') ?? '50', 10);
+        const limit = Number.isFinite(limitRaw)
+          ? Math.max(1, Math.min(200, limitRaw))
+          : 50;
+        let ordered = [...list].sort((a, b) => {
+          if (a.created_at !== b.created_at) {
+            return a.created_at.localeCompare(b.created_at);
+          }
+          return a.id.localeCompare(b.id);
+        });
+        if (cursorRaw) {
+          const decoded = this.#decodeKeysetCursor(cursorRaw);
+          if (decoded) {
+            ordered = ordered.filter((c) => {
+              if (c.created_at !== decoded.ts) {
+                return c.created_at.localeCompare(decoded.ts) > 0;
+              }
+              return c.id.localeCompare(decoded.id) > 0;
+            });
+          }
+        }
+        const page = ordered.slice(0, limit);
+        const hasMore = ordered.length > limit;
+        const last = page[page.length - 1];
+        const nextCursor =
+          hasMore && last
+            ? this.#encodeKeysetCursor(last.created_at, last.id)
+            : null;
+        return jsonOk({
+          items: page,
+          next_cursor: nextCursor,
+          has_more: hasMore,
+        });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreateWorkItemCommentRequest>;
+        const text = (body.body ?? '').trim();
+        if (!text) {
+          return jsonErr(400, 'VALIDATION_ERROR', 'Comment body is required');
+        }
+        const comment: WorkItemComment = {
+          id: this.#nextId('wicmt'),
+          item_id: itemId,
+          author_kind: body.author_kind ?? 'user',
+          author_bot_id: body.author_bot_id ?? null,
+          author_handle:
+            body.author_kind === 'bot' ? found.owner_bot_handle : 'Owner',
+          body: text,
+          created_at: this.stamp(),
+        };
+        if (!this.workItemComments[itemId]) {
+          this.workItemComments[itemId] = [];
+        }
+        this.workItemComments[itemId].push(comment);
+        return jsonOk(comment, 201);
+      }
+    }
+
+    return jsonErr(404, 'A0007', 'Work item sub-route not found');
   }
 
   // ---- Workflows ----

@@ -15,6 +15,7 @@ import { permLabelKey, validateBotHandle } from '../model/panel-helpers';
 
 import { BotAgentPicker } from './BotAgentPicker';
 import { BotInfoDrills } from './BotInfoDrills';
+import { ItemsPanel } from './ItemsPanel';
 import { SoulCard } from './SoulCard';
 
 import {
@@ -28,6 +29,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { paths } from '@/config/paths';
 import {
@@ -62,11 +70,11 @@ function SectionGroup({
   children: ReactNode;
 }) {
   return (
-    <section className="mt-4.5">
-      <h3 className="px-0.5 pb-1.5 text-xs font-semibold tracking-wide text-muted-foreground">
+    <section className="mt-4">
+      <h3 className="px-0.5 pb-1.5 text-[11px] font-medium text-muted-foreground">
         {title}
       </h3>
-      <div className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card shadow-sm">
+      <div className="divide-y divide-border/70 border-y border-border bg-card">
         {children}
       </div>
     </section>
@@ -120,7 +128,7 @@ export interface BotInfoPanelProps {
 }
 
 export function BotInfoPanel({ botId }: BotInfoPanelProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const shell = useShell();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -138,6 +146,7 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
   const bot = botDetailQuery.data ?? bots.find((b) => b.id === botId) ?? null;
 
   const [avatarOpen, setAvatarOpen] = useState(false);
+  const [infoView, setInfoView] = useState<'overview' | 'items'>('overview');
   const [handleDraft, setHandleDraft] = useState(
     bot ? `@${bot.handle}` : `@${botId}`,
   );
@@ -443,8 +452,71 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
   const formatCount = (count: number) =>
     unitGe ? `${count} ${unitGe}` : String(count);
 
+  if (infoView === 'items') {
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-card">
+        <div className="flex h-9 shrink-0 items-center justify-between border-b border-border px-3">
+          <div className="inline-flex items-center rounded-md border border-border bg-muted/60 p-0.5">
+            <button
+              type="button"
+              aria-pressed={false}
+              onClick={() => {
+                setInfoView('overview');
+              }}
+              className="h-6 rounded-[5px] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
+              {pick({ zh: '概览', en: 'Overview' })}
+            </button>
+            <button
+              type="button"
+              aria-pressed={true}
+              onClick={() => {
+                setInfoView('items');
+              }}
+              className="h-6 rounded-[5px] bg-card px-2.5 text-xs font-medium text-foreground"
+            >
+              {pick({ zh: '工作项', en: 'Items' })}
+            </button>
+          </div>
+          <span className="truncate font-mono text-[11px] text-muted-foreground">
+            @{bot.handle}
+          </span>
+        </div>
+        <div className="min-h-0 flex-1 overflow-hidden">
+          <ItemsPanel botId={bot.id} />
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="h-full overflow-y-auto overscroll-contain px-4 pt-4 pb-8">
+    <div className="h-full overflow-y-auto overscroll-contain bg-card px-4 pt-3 pb-8">
+      {/* Quiet Overview / Items switch */}
+      <div className="mb-3 flex items-center justify-between">
+        <div className="inline-flex items-center rounded-md border border-border bg-muted/60 p-0.5">
+          <button
+            type="button"
+            aria-pressed={true}
+            onClick={() => {
+              setInfoView('overview');
+            }}
+            className="h-6 rounded-[5px] bg-card px-2.5 text-xs font-medium text-foreground"
+          >
+            {pick({ zh: '概览', en: 'Overview' })}
+          </button>
+          <button
+            type="button"
+            aria-pressed={false}
+            onClick={() => {
+              setInfoView('items');
+            }}
+            className="h-6 rounded-[5px] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            {pick({ zh: '工作项', en: 'Items' })}
+          </button>
+        </div>
+      </div>
+
       {/* Header: Editable Avatar + Inline Handle + Role */}
       <div className="flex items-center gap-3 px-0.5 pb-1">
         <Popover open={avatarOpen} onOpenChange={setAvatarOpen}>
@@ -615,11 +687,9 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
         <ControlRow
           label={t('bot.whoCanAsk')}
           control={
-            <select
-              aria-label={t('bot.whoCanAsk')}
+            <Select
               value={bot.who_can_ask}
-              onChange={(event) => {
-                const next = event.target.value;
+              onValueChange={(next) => {
                 if (
                   next === 'owner_only' ||
                   next === 'whitelist' ||
@@ -628,14 +698,26 @@ export function BotInfoPanel({ botId }: BotInfoPanelProps) {
                   void updateBot({ who_can_ask: next satisfies WhoCanAskMode });
                 }
               }}
-              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
-              <option value="owner_only">{t('bot.whoOnlyYou')}</option>
-              <option value="whitelist">{t('bot.whoWorkspace')}</option>
-              <option value="any_connector_peer">
-                {t('bot.whoConnectors')}
-              </option>
-            </select>
+              <SelectTrigger
+                size="sm"
+                aria-label={t('bot.whoCanAsk')}
+                className="h-7 min-w-32 bg-background text-xs"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="owner_only" className="text-xs">
+                  {t('bot.whoOnlyYou')}
+                </SelectItem>
+                <SelectItem value="whitelist" className="text-xs">
+                  {t('bot.whoWorkspace')}
+                </SelectItem>
+                <SelectItem value="any_connector_peer" className="text-xs">
+                  {t('bot.whoConnectors')}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           }
         />
         <DrillTriggerRow

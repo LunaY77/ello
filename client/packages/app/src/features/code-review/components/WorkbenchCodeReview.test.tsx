@@ -16,6 +16,9 @@ import {
 
 describe('WorkspaceDiffPanel 5-scope, Split view, Hide test files & Git actions', () => {
   beforeEach(() => {
+    HTMLElement.prototype.hasPointerCapture = () => false;
+    HTMLElement.prototype.releasePointerCapture = () => undefined;
+    HTMLElement.prototype.scrollIntoView = () => undefined;
     getPrefsState().setLocale('zh-CN');
     getUiState().setCodeTreeOpen(false);
     getUiState().setCodeFlash(null);
@@ -24,7 +27,10 @@ describe('WorkspaceDiffPanel 5-scope, Split view, Hide test files & Git actions'
   it('switches across 5 scopes, filters test files, toggles Split view, and shows Strip AI Co-Authored-By checked by default', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    const session = backend.addSession({ title: 'Diff 5-scope test' });
+    const session = backend.addSession({
+      title: 'Diff 5-scope test',
+      worktree_id: SEED_WORKTREE_IDS.elloMain,
+    });
 
     renderWithProviders(<WorkspaceDiffPanel sessionId={session.id} />, {
       shell: createTestShell(backend),
@@ -32,9 +38,10 @@ describe('WorkspaceDiffPanel 5-scope, Split view, Hide test files & Git actions'
 
     await screen.findByText('2 个文件');
 
-    // Switch scope to Uncommitted -> includes python/tests/test_permissions.py
-    const scopeSelect = screen.getByLabelText('变更作用域');
-    await user.selectOptions(scopeSelect, 'uncommitted');
+    // Switch scope to Uncommitted via Radix Select -> includes python/tests/test_permissions.py
+    const scopeTrigger = screen.getByRole('combobox', { name: '变更作用域' });
+    await user.click(scopeTrigger);
+    await user.click(await screen.findByRole('option', { name: '未提交' }));
     expect(
       await screen.findByText('python/tests/test_permissions.py'),
     ).toBeInTheDocument();
@@ -45,9 +52,11 @@ describe('WorkspaceDiffPanel 5-scope, Split view, Hide test files & Git actions'
     expect(screen.getByText('已隐藏 1 个测试文件')).toBeInTheDocument();
 
     // Switch to Turn & Commits scopes
-    await user.selectOptions(scopeSelect, 'turn');
+    await user.click(scopeTrigger);
+    await user.click(await screen.findByRole('option', { name: '指定轮次' }));
     expect(screen.getByLabelText('指定轮次')).toBeInTheDocument();
-    await user.selectOptions(scopeSelect, 'commits');
+    await user.click(scopeTrigger);
+    await user.click(await screen.findByRole('option', { name: '指定提交' }));
     expect(screen.getByLabelText('指定提交')).toBeInTheDocument();
 
     // Switch to Split layout
@@ -71,10 +80,12 @@ describe('WorkspaceDiffPanel 5-scope, Split view, Hide test files & Git actions'
     expect(stripCheckbox).toHaveAttribute('aria-checked', 'true');
 
     await user.type(
-      screen.getByPlaceholderText(/feat\(app\)/),
+      within(screen.getByRole('dialog')).getByPlaceholderText(/feat\(app\)/),
       'feat(agents): enforce allowlist',
     );
-    await user.click(screen.getByRole('button', { name: '提交' }));
+    await user.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: '提交' }),
+    );
   });
 });
 

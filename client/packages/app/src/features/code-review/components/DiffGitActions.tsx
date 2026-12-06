@@ -10,6 +10,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useI18n } from '@/hooks/use-i18n';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
@@ -28,7 +35,7 @@ export interface DiffGitActionsProps {
 
 const TARGET_BRANCHES = ['dev', 'main', 'master'] as const;
 
-/** Diff 顶栏的 Git 操作弹层：支持全选暂存、校验提交信息与合并分支（默认勾选剥离 AI Co-Authored-By）。 */
+/** Diff 顶栏的 Git 操作弹层：支持全选暂存、校验提交信息与合并分支（统一使用 Batch 1 ui/select，默认勾选剥离 AI Co-Authored-By）。 */
 export function DiffGitActions({
   stagedCount,
   totalCount,
@@ -162,7 +169,8 @@ export function DiffGitActions({
             <Button
               type="submit"
               size="xs"
-              disabled={!commitMessage.trim() || totalCount === 0 || busy}
+              loading={busy}
+              disabled={!commitMessage.trim() || totalCount === 0}
               className="w-full"
             >
               <GitCommitHorizontal aria-hidden className="size-3.5" />
@@ -179,21 +187,27 @@ export function DiffGitActions({
               >
                 {t('diff.mergeTitle')}
               </Label>
-              <select
-                id={mergeTargetId}
-                aria-label={t('diff.mergeTarget')}
-                value={targetBranch}
-                onChange={(event) => {
-                  setTargetBranch(event.target.value);
-                }}
-                className="h-7 rounded-md border border-border bg-background px-2 font-mono text-xs text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                {TARGET_BRANCHES.map((branch) => (
-                  <option key={branch} value={branch}>
-                    {branch}
-                  </option>
-                ))}
-              </select>
+              <Select value={targetBranch} onValueChange={setTargetBranch}>
+                <SelectTrigger
+                  id={mergeTargetId}
+                  size="sm"
+                  aria-label={t('diff.mergeTarget')}
+                  className="w-28 font-mono"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {TARGET_BRANCHES.map((branch) => (
+                    <SelectItem
+                      key={branch}
+                      value={branch}
+                      className="font-mono text-xs"
+                    >
+                      {branch}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
 
             <button
@@ -222,7 +236,7 @@ export function DiffGitActions({
               type="button"
               variant="secondary"
               size="xs"
-              disabled={busy}
+              loading={busy}
               onClick={() => {
                 void handleMerge();
               }}

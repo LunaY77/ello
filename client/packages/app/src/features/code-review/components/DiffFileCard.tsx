@@ -4,6 +4,7 @@ import {
   ChevronRight,
   MessageSquare,
   Plus,
+  Undo2,
   X,
 } from 'lucide-react';
 import { Fragment, useMemo, type RefObject } from 'react';
@@ -34,12 +35,14 @@ export interface DiffFileCardProps {
   viewMode: DiffViewMode;
   isOpen: boolean;
   isStaged: boolean;
+  activeHunkKey?: string | null;
   noteByKey: ReadonlyMap<string, DiffReviewNote>;
   editingKey: string | null;
   draftText: string;
   editorRef: RefObject<HTMLTextAreaElement | null>;
   onToggleOpen: () => void;
   onToggleStage: () => void;
+  onRequestDiscard?: () => void;
   onOpenNoteEditor: (key: string) => void;
   onDraftChange: (value: string) => void;
   onSaveNote: (key: string, file: string, line: number) => void;
@@ -47,19 +50,27 @@ export interface DiffFileCardProps {
   onRemoveNote: (key: string) => void;
 }
 
-/** 单个文件 Diff 卡片：支持 Stacked / Split 双布局、单文件暂存与行号槽 `+` 行内批注。 */
+/**
+ * C25 · 单文件 Diff 卡片（沿用 diff@9.0.0 结构）：
+ * - 动态 ch 行号槽宽：`Math.max(3, String(maxLineNo).length)`
+ * - 代码列 `whitespace-pre` + 横向可滚（Stacked 与 Split 双视图均不裁切）
+ * - Hunk 头带 `data-diff-hunk` 属性供面板级局部 `n`/`p` 跳转
+ * - 文件级 Stage/Unstage 与 Discard（弹确认框防误删），严禁塞入 P1 Hunk 级操作
+ */
 export function DiffFileCard({
   diffFile,
   fileIdx,
   viewMode,
   isOpen,
   isStaged,
+  activeHunkKey = null,
   noteByKey,
   editingKey,
   draftText,
   editorRef,
   onToggleOpen,
   onToggleStage,
+  onRequestDiscard,
   onOpenNoteEditor,
   onDraftChange,
   onSaveNote,
@@ -68,6 +79,21 @@ export function DiffFileCard({
 }: DiffFileCardProps) {
   const { t, pick } = useI18n();
   const lines = useMemo(() => flattenDiffFileLines(diffFile), [diffFile]);
+
+  const maxLineNo = useMemo(() => {
+    let max = 0;
+    for (const line of lines) {
+      if (line.oldLine && line.oldLine > max) max = line.oldLine;
+      if (line.newLine && line.newLine > max) max = line.newLine;
+    }
+    return max;
+  }, [lines]);
+
+  const gutterCh = Math.max(3, String(maxLineNo || 1).length);
+  const gutterStyle = useMemo(
+    () => ({ width: `${gutterCh + 1.5}ch` }),
+    [gutterCh],
+  );
 
   const renderNoteOrEditor = (key: string, lineNum: number) => {
     const note = noteByKey.get(key);
@@ -106,7 +132,7 @@ export function DiffFileCard({
         ) : null}
 
         {isEditing ? (
-          <div className="m-2 rounded-md border border-primary/40 bg-background p-2.5 font-sans text-xs shadow-sm">
+          <div className="m-2 rounded-md border border-primary/40 bg-background p-2.5 font-sans text-xs">
             <Textarea
               ref={editorRef}
               value={draftText}
@@ -157,6 +183,8 @@ export function DiffFileCard({
     );
   };
 
+  let hunkSeq = -1;
+
   return (
     <section
       data-diff-file={diffFile.path}
@@ -204,6 +232,23 @@ export function DiffFileCard({
           ) : null}
           <span>{t(isStaged ? 'diff.staged' : 'diff.stage')}</span>
         </Button>
+
+        {onRequestDiscard ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={pick({
+              zh: `丢弃 ${diffFile.path} 的更改`,
+              en: `Discard changes in ${diffFile.path}`,
+            })}
+            title={pick({ zh: '丢弃更改', en: 'Discard changes' })}
+            onClick={onRequestDiscard}
+            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+          >
+            <Undo2 aria-hidden className="size-3" />
+          </Button>
+        ) : null}
       </div>
 
       {isOpen ? (
@@ -215,25 +260,40 @@ export function DiffFileCard({
             })}
           </div>
         ) : viewMode === 'stacked' ? (
-          <div className="divide-y divide-border/30 overflow-x-auto font-mono text-xs">
+          <div
+            data-diff-layout="stacked"
+            data-gutter-ch={gutterCh}
+            tabIndex={0}
+            className="divide-y divide-border/30 overflow-x-auto font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          >
             {lines.map((line, lineIdx) => {
               const key = `${fileIdx}:${lineIdx}`;
               const lineNum = line.newLine ?? line.oldLine ?? 0;
+              const isHunk = line.kind === 'hunk';
+              if (isHunk) hunkSeq += 1;
+              const hunkKey = isHunk
+                ? `${diffFile.path}::hunk:${hunkSeq}`
+                : null;
+              const isActiveHunk =
+                hunkKey !== null && activeHunkKey === hunkKey;
 
               return (
                 <Fragment key={key}>
                   <div
+                    data-diff-hunk={hunkKey ?? undefined}
+                    data-active-hunk={isActiveHunk ? 'true' : undefined}
                     className={cn(
-                      'group flex min-h-5 items-stretch leading-5',
+                      'group flex min-h-5 min-w-max items-stretch leading-5',
                       line.kind === 'add' && 'bg-diff-add-bg text-diff-add-fg',
                       line.kind === 'del' && 'bg-diff-del-bg text-diff-del-fg',
                       line.kind === 'hunk' &&
                         'bg-muted/60 text-muted-foreground',
+                      isActiveHunk && 'ring-1 ring-ring ring-inset',
                       line.kind === 'ctx' && 'text-foreground',
                     )}
                   >
                     <div className="flex w-6 shrink-0 items-center justify-center">
-                      {line.kind !== 'hunk' ? (
+                      {!isHunk ? (
                         <button
                           type="button"
                           aria-label={`${t('diff.addNote')} L${lineNum}`}
@@ -247,8 +307,9 @@ export function DiffFileCard({
                       ) : null}
                     </div>
                     <span
+                      style={gutterStyle}
                       className={cn(
-                        'w-8 shrink-0 pr-2 text-right tabular-nums select-none',
+                        'shrink-0 pr-2 text-right tabular-nums select-none',
                         line.kind === 'add'
                           ? 'text-diff-add-fg'
                           : line.kind === 'del'
@@ -259,8 +320,9 @@ export function DiffFileCard({
                       {line.oldLine ?? ''}
                     </span>
                     <span
+                      style={gutterStyle}
                       className={cn(
-                        'w-8 shrink-0 pr-2 text-right tabular-nums select-none',
+                        'shrink-0 pr-2 text-right tabular-nums select-none',
                         line.kind === 'add'
                           ? 'text-diff-add-fg'
                           : line.kind === 'del'
@@ -286,14 +348,24 @@ export function DiffFileCard({
         ) : (
           <div
             data-diff-layout="split"
-            className="divide-y divide-border/30 overflow-x-auto font-mono text-xs"
+            data-gutter-ch={gutterCh}
+            tabIndex={0}
+            className="divide-y divide-border/30 overflow-x-auto font-mono text-xs outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
             {pairSplitLines(lines, fileIdx).map((row) => {
               if (row.kind === 'hunk') {
+                hunkSeq += 1;
+                const hunkKey = `${diffFile.path}::hunk:${hunkSeq}`;
+                const isActiveHunk = activeHunkKey === hunkKey;
                 return (
                   <div
                     key={row.key}
-                    className="bg-muted/60 px-3 py-0.5 text-muted-foreground"
+                    data-diff-hunk={hunkKey}
+                    data-active-hunk={isActiveHunk ? 'true' : undefined}
+                    className={cn(
+                      'min-w-[520px] bg-muted/60 px-3 py-0.5 text-muted-foreground',
+                      isActiveHunk && 'ring-1 ring-ring ring-inset',
+                    )}
                   >
                     {row.hunkText}
                   </div>
@@ -304,7 +376,7 @@ export function DiffFileCard({
                   <div className="group grid min-w-[520px] grid-cols-2 divide-x divide-border/50 leading-5">
                     <div
                       className={cn(
-                        'flex min-h-5 items-stretch',
+                        'flex min-h-5 min-w-0 items-stretch',
                         row.left?.kind === 'del'
                           ? 'bg-diff-del-bg text-diff-del-fg'
                           : row.left
@@ -312,10 +384,13 @@ export function DiffFileCard({
                             : 'bg-muted/25',
                       )}
                     >
-                      <span className="w-8 shrink-0 pr-2 text-right text-muted-foreground tabular-nums select-none">
+                      <span
+                        style={gutterStyle}
+                        className="shrink-0 pr-2 text-right text-muted-foreground tabular-nums select-none"
+                      >
                         {row.left?.oldLine ?? ''}
                       </span>
-                      <span className="min-w-0 flex-1 overflow-hidden pr-2 whitespace-pre">
+                      <span className="min-w-0 flex-1 pr-2 whitespace-pre">
                         {row.left
                           ? row.left.kind === 'del'
                             ? `-${row.left.text}`
@@ -326,7 +401,7 @@ export function DiffFileCard({
 
                     <div
                       className={cn(
-                        'flex min-h-5 items-stretch',
+                        'flex min-h-5 min-w-0 items-stretch',
                         row.right?.kind === 'add'
                           ? 'bg-diff-add-bg text-diff-add-fg'
                           : row.right
@@ -346,10 +421,13 @@ export function DiffFileCard({
                           <Plus className="size-3" />
                         </button>
                       </div>
-                      <span className="w-8 shrink-0 pr-2 text-right text-muted-foreground tabular-nums select-none">
+                      <span
+                        style={gutterStyle}
+                        className="shrink-0 pr-2 text-right text-muted-foreground tabular-nums select-none"
+                      >
                         {row.right?.newLine ?? ''}
                       </span>
-                      <span className="min-w-0 flex-1 overflow-hidden pr-2 whitespace-pre">
+                      <span className="min-w-0 flex-1 pr-2 whitespace-pre">
                         {row.right
                           ? row.right.kind === 'add'
                             ? `+${row.right.text}`

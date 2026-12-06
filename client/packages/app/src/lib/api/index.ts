@@ -19,6 +19,7 @@ export {
   type SseFrame,
 } from './sse';
 export * from './types';
+export * from './work-items';
 export {
   documentVisibility,
   realSleep,
