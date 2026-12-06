@@ -32,9 +32,9 @@
   );
 }
 
-/* C13: 纯键盘落焦才显示克制焦点环，鼠标点击不闪烁边框或抬升阴影 */
-.ello-composer-card:has(.ProseMirror:focus-visible),
-.ello-composer-card:has(:focus-visible) {
+/* C13: 纯键盘 Tab 落焦或按钮键盘焦点才显示克制焦点环，鼠标点击 contenteditable 绝不闪烁边框 */
+.ello-composer-card[data-focus-modality='keyboard']:has(:focus-visible),
+.ello-composer-card:has(button:focus-visible) {
   box-shadow: 0 0 0 1px var(--ring);
 }
 

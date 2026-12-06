@@ -42,6 +42,7 @@ import type { HarnessId, ReasoningEffort } from '@/lib/api';
 import {
   defaultEffortForModel,
   emptyHarnessCapabilities,
+  HARNESS_UI_META,
   normalizeEffortForCapability,
   resolveModelCapability,
   type CapabilityEffortLevel,
@@ -673,6 +674,12 @@ export function ModelPickerPopover({
                             </button>
                           );
                         })}
+                        {(flyoutModel.fast || flyoutModel.ultracode) && (
+                          <div
+                            role="separator"
+                            className="my-1 border-t border-border"
+                          />
+                        )}
                         {flyoutModel.fast &&
                           (() => {
                             const checked = isSameModel && fast;
@@ -710,6 +717,37 @@ export function ModelPickerPopover({
                               </button>
                             );
                           })()}
+                        {flyoutModel.ultracode &&
+                          (() => {
+                            const checked = isSameModel && ultracode;
+                            const slot = refIdx++;
+                            return (
+                              <button
+                                key="flag-ultracode"
+                                ref={(el) => {
+                                  flyoutItemRefs.current[slot] = el;
+                                }}
+                                type="button"
+                                role="menuitemcheckbox"
+                                aria-checked={checked}
+                                data-capability-flag="ultracode"
+                                onClick={() => {
+                                  selectModelWithOptions(flyoutModel, {
+                                    ultracode: isSameModel ? !ultracode : true,
+                                  });
+                                }}
+                                className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+                              >
+                                <span>{t('composer.ultracode')}</span>
+                                {checked && (
+                                  <Check
+                                    aria-hidden
+                                    className="size-3.5 shrink-0 text-foreground"
+                                  />
+                                )}
+                              </button>
+                            );
+                          })()}
                       </>
                     );
                   })()}
@@ -734,8 +772,12 @@ export function ModelPickerPopover({
                     onChange={(event) => {
                       setSearchQuery(event.target.value);
                     }}
-                    placeholder={t('composer.searchModels')}
-                    aria-label={t('composer.searchModels')}
+                    placeholder={t('composer.searchModels', {
+                      harness: HARNESS_UI_META[engine].short,
+                    })}
+                    aria-label={t('composer.searchModels', {
+                      harness: HARNESS_UI_META[engine].short,
+                    })}
                     data-testid="model-picker-search"
                     className="h-7 w-full rounded-[6px] border border-border bg-background pr-2 pl-7 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                   />
@@ -967,7 +1009,7 @@ export function ModelPickerPopover({
                                           ultracode: false,
                                         });
                                       }}
-                                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-sm font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+                                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-2 text-left text-sm font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
                                     >
                                       <span>{t(effortLabelKey(level))}</span>
                                       {checked && (
@@ -1007,7 +1049,7 @@ export function ModelPickerPopover({
                                             fast: isSameModel ? !fast : true,
                                           });
                                         }}
-                                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+                                        className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
                                       >
                                         <span className="flex items-center gap-1.5">
                                           <Zap
@@ -1052,7 +1094,7 @@ export function ModelPickerPopover({
                                               : true,
                                           });
                                         }}
-                                        className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
+                                        className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset"
                                       >
                                         <span>{t('composer.ultracode')}</span>
                                         {checked && (
