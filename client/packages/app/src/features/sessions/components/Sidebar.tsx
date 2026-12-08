@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { toast } from 'sonner';
 
+import { getLatestGroupPreview, useBotGroupsStore } from '../model/bot-groups';
 import {
   computeBotAttention,
   computeFolderRollup,
@@ -21,15 +22,23 @@ import {
   sortBots,
   type BotAttentionSummary,
 } from '../model/sidebar-state';
-import { findProject, getBotConversations } from '../model/workbench-sessions';
+import {
+  botDisplayName,
+  findProject,
+  getBotConversations,
+} from '../model/workbench-sessions';
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
+import {
+  BotGroupMembersDialog,
+  DeleteGroupDialog,
+} from './BotGroupMembersDialog';
+import { BotGroupRow } from './BotGroupRow';
 import { BotRow } from './BotRow';
 import { DeleteBotDialog } from './DeleteBotDialog';
 import { HandToBotDialog } from './HandToBotDialog';
 import { ResetHomeChatDialog } from './ResetHomeChatDialog';
 import { SessionRow, type SessionRowPatch } from './SessionRow';
-import { TeamFolderRow } from './TeamFolderRow';
 
 import {
   DropdownMenu,
@@ -68,7 +77,12 @@ import {
   type Session,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { navigate, navigateBot, useRoute } from '@/lib/navigation';
+import {
+  navigate,
+  navigateBot,
+  navigateGroup,
+  useRoute,
+} from '@/lib/navigation';
 import { getPrefsState, usePrefsStore, type TeamFolder } from '@/store/prefs';
 import { getUiState, useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
@@ -84,6 +98,7 @@ interface BusyResetState {
   error: string | null;
 }
 
+type GroupModalState = { mode: 'create' } | { mode: 'edit'; groupId: string };
 interface DragState {
   containerKey: string;
   draggedBotId: string;
@@ -180,6 +195,12 @@ export function Sidebar({
     (s) => s.toggleHidePausedBots,
   );
 
+  const messagesByGroupId = useBotGroupsStore((s) => s.messagesByGroupId);
+  const unreadByGroupId = useBotGroupsStore((s) => s.unreadByGroupId);
+  const setGroupUnread = useBotGroupsStore((s) => s.setGroupUnread);
+  const markGroupRead = useBotGroupsStore((s) => s.markGroupRead);
+  const clearGroup = useBotGroupsStore((s) => s.clearGroup);
+
   const bootstrapQuery = useBootstrap();
   const botsQuery = useBots({ include_paused: true });
   const projectsQuery = useProjects();
@@ -205,13 +226,16 @@ export function Sidebar({
   );
   const [deleteBotTarget, setDeleteBotTarget] = useState<Bot | null>(null);
   const [busyReset, setBusyReset] = useState<BusyResetState | null>(null);
+  const [groupModal, setGroupModal] = useState<GroupModalState | null>(null);
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<TeamFolder | null>(
+    null,
+  );
 
   // Manual pointer-drag state & unmount cleanup
   const [dragState, setDragState] = useState<DragState | null>(null);
   const dragStateRef = useRef<DragState | null>(null);
   const dragOrderRef = useRef<string[]>([]);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
-  const inFlightFolderMuteRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     return () => {
@@ -524,18 +548,20 @@ export function Sidebar({
     [refreshAfterMutation, shell, t],
   );
 
-  // --- TeamFolder 操作 ---
+  // --- 可折叠群聊容器（方案 A）操作 ---
 
-  const handleCreateFolder = useCallback(() => {
-    const id = `folder_${Date.now().toString(36)}`;
-    const nextFolder: TeamFolder = {
-      id,
-      name: t('sidebar.defaultFolderName'),
-      botIds: [],
-      collapsed: false,
-    };
-    setTeamFolders([...teamFolders, nextFolder]);
-  }, [setTeamFolders, t, teamFolders]);
+  const handleOpenCreateGroup = useCallback(() => {
+    setGroupModal({ mode: 'create' });
+  }, []);
+
+  const handleOpenGroupRoom = useCallback(
+    (folder: TeamFolder) => {
+      markGroupRead(folder.id);
+      navigateGroup(folder.id);
+      onNavigate?.();
+    },
+    [markGroupRead, onNavigate],
+  );
 
   const handleToggleFolderCollapsed = useCallback(
     (folderId: string) => {
@@ -571,88 +597,69 @@ export function Sidebar({
     [setTeamFolders, teamFolders],
   );
 
-  const handleToggleFolderMember = useCallback(
-    (folderId: string, botId: string) => {
-      const target = teamFolders.find((f) => f.id === folderId);
-      if (!target) return;
-      const inFolder = target.botIds.includes(botId);
-      handleMoveBotToFolder(botId, inFolder ? null : folderId);
-    },
-    [handleMoveBotToFolder, teamFolders],
-  );
-
-  const handleDissolveFolder = useCallback(
-    (folderId: string) => {
-      setTeamFolders(teamFolders.filter((f) => f.id !== folderId));
-      setMutedFolderIds(mutedFolderIds.filter((id) => id !== folderId));
-      toast(t('folder.dissolved'));
-    },
-    [mutedFolderIds, setMutedFolderIds, setTeamFolders, t, teamFolders],
-  );
-
-  const handleToggleMuteFolder = useCallback(
-    async (folder: TeamFolder) => {
-      if (inFlightFolderMuteRef.current.has(folder.id)) return;
-      inFlightFolderMuteRef.current.add(folder.id);
-
-      const currentMuted = getPrefsState().notifications.mutedFolderIds;
-      const currentlyMuted = currentMuted.includes(folder.id);
-      const nextMute = !currentlyMuted;
-
-      const applyFolderMuteDelta = (shouldMute: boolean) => {
-        const latest = getPrefsState().notifications.mutedFolderIds;
-        const next = shouldMute
-          ? latest.includes(folder.id)
-            ? latest
-            : [...latest, folder.id]
-          : latest.filter((id) => id !== folder.id);
-        setMutedFolderIds(next);
-      };
-
-      applyFolderMuteDelta(nextMute);
-
-      try {
-        const memberBots = folder.botIds
-          .map((id) => botsById.get(id))
-          .filter((b): b is Bot => b !== undefined);
-
-        if (!shell || memberBots.length === 0) {
-          toast(t(nextMute ? 'folder.mutedDone' : 'folder.unmutedDone'));
-          return;
-        }
-
-        const settled = await Promise.allSettled(
-          memberBots.map((bot) =>
-            nextMute
-              ? shell.api.muteBot(bot.id, bot.revision)
-              : shell.api.unmuteBot(bot.id, bot.revision),
-          ),
-        );
-
-        const failedHandles: string[] = [];
-        settled.forEach((result, idx) => {
-          if (result.status === 'rejected') {
-            const failedBot = memberBots[idx];
-            if (failedBot) failedHandles.push(`@${failedBot.handle}`);
-          }
-        });
-
-        await refreshAfterMutation();
-
-        if (failedHandles.length > 0) {
-          // 部分失败：基于实时最新 prefs 仅增量回滚当前 folder.id，避免覆盖并发的其他文件夹状态
-          applyFolderMuteDelta(currentlyMuted);
-          toast.error(
-            t('folder.mutePartialFail', { bots: failedHandles.join(', ') }),
-          );
-        } else {
-          toast(t(nextMute ? 'folder.mutedDone' : 'folder.unmutedDone'));
-        }
-      } finally {
-        inFlightFolderMuteRef.current.delete(folder.id);
+  const handleSaveGroupModal = useCallback(
+    (payload: { name: string; botIds: string[] }) => {
+      if (!groupModal) return;
+      if (groupModal.mode === 'create') {
+        const id = `group_${Date.now().toString(36)}`;
+        const nextGroup: TeamFolder = {
+          id,
+          name: payload.name,
+          botIds: payload.botIds,
+          collapsed: false,
+        };
+        setTeamFolders([...teamFolders, nextGroup]);
+        setGroupModal(null);
+        navigateGroup(id);
+        onNavigate?.();
+        return;
       }
+      setTeamFolders(
+        teamFolders.map((f) =>
+          f.id === groupModal.groupId
+            ? { ...f, name: payload.name, botIds: payload.botIds }
+            : f,
+        ),
+      );
+      setGroupModal(null);
     },
-    [botsById, refreshAfterMutation, setMutedFolderIds, shell, t],
+    [groupModal, onNavigate, setTeamFolders, teamFolders],
+  );
+
+  const handleConfirmDeleteGroup = useCallback(() => {
+    if (!deleteGroupTarget) return;
+    const targetId = deleteGroupTarget.id;
+    setTeamFolders(teamFolders.filter((f) => f.id !== targetId));
+    setMutedFolderIds(mutedFolderIds.filter((id) => id !== targetId));
+    clearGroup(targetId);
+    setDeleteGroupTarget(null);
+    toast(t('group.deletedToast'));
+    if (route?.kind === 'group' && route.groupId === targetId) {
+      navigate(null);
+    }
+  }, [
+    clearGroup,
+    deleteGroupTarget,
+    mutedFolderIds,
+    route,
+    setMutedFolderIds,
+    setTeamFolders,
+    t,
+    teamFolders,
+  ]);
+
+  /** R3.5.4：群聊静音仅静音该群聊房间本身，绝不批量修改单个 Bot 的静音态。 */
+  const handleToggleMuteGroup = useCallback(
+    (folder: TeamFolder) => {
+      const latest = getPrefsState().notifications.mutedFolderIds;
+      const currentlyMuted = latest.includes(folder.id);
+      const next = currentlyMuted
+        ? latest.filter((id) => id !== folder.id)
+        : [...latest, folder.id];
+      setMutedFolderIds(next);
+      toast(t(currentlyMuted ? 'group.unmutedToast' : 'group.mutedToast'));
+    },
+    [setMutedFolderIds, t],
   );
 
   // --- Manual 排序（Pointer Events 拖拽 + ⌥↑/⌥↓） ---
@@ -819,7 +826,7 @@ export function Sidebar({
       const targetLabel =
         handoffTarget.kind === 'session'
           ? handoffTarget.session.title || t('nav.newChat')
-          : `@${handoffTarget.bot.handle}`;
+          : botDisplayName(handoffTarget.bot);
       if (handoffTarget.kind === 'session') {
         await shell.api.handoverSession(handoffTarget.session.id, {
           target_bot_id: targetBotId,
@@ -950,7 +957,7 @@ export function Sidebar({
       : visibleSessions;
 
     return (
-      <div key={bot.id} className="mb-0.5">
+      <div key={`${containerKey}:${bot.id}`} className="mb-0.5">
         <BotRow
           bot={bot}
           current={botRowCurrent}
@@ -1011,7 +1018,13 @@ export function Sidebar({
         />
 
         {isExpanded && childCount > 0 ? (
-          <div className="mt-0.5 space-y-px">
+          <div
+            className={
+              inFolder
+                ? 'mt-0.5 mb-0.5 space-y-px'
+                : 'mt-0.5 mb-1 ml-[9.5px] space-y-px border-l border-border pl-[6px]'
+            }
+          >
             {visibleHomeSession ? (
               <SessionRow
                 key={visibleHomeSession.id}
@@ -1059,10 +1072,8 @@ export function Sidebar({
                   }));
                 }}
                 className={cn(
-                  'flex h-6 items-center rounded-[6px] text-left text-[11px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
-                  inFolder
-                    ? 'mr-1.5 ml-0 w-[calc(100%-6px)] pl-5'
-                    : 'mx-1.5 w-[calc(100%-12px)] pl-7',
+                  'flex h-6 w-full items-center rounded-[6px] pr-[6px] text-left text-[11px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+                  inFolder ? 'pl-[14px]' : 'pl-2',
                 )}
               >
                 {showOlder
@@ -1226,9 +1237,9 @@ export function Sidebar({
                 {t('nav.hidePausedBots')}
               </DropdownMenuCheckboxItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={handleCreateFolder}>
+              <DropdownMenuItem onSelect={handleOpenCreateGroup}>
                 <FolderPlus />
-                {t('sidebar.newFolder')}
+                {t('group.newGroup')}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -1295,14 +1306,14 @@ export function Sidebar({
         </div>
       ) : null}
 
-      {/* 主滚动列表区 */}
+      {/* 主滚动列表区：统一 px-1.5，群聊区与底部未入群独立 Bot 区之间零割裂横线 */}
       <div
         role="region"
         aria-label={t('nav.bots')}
-        className="min-h-0 flex-1 overflow-y-auto pb-2"
+        className="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2"
       >
         {isLoading ? (
-          <div className="space-y-2 px-2 py-2">
+          <div className="space-y-2 px-0.5 py-2">
             <Skeleton className="h-10 w-full rounded-[6px]" />
             <Skeleton className="h-10 w-full rounded-[6px]" />
             <Skeleton className="h-10 w-full rounded-[6px]" />
@@ -1310,12 +1321,12 @@ export function Sidebar({
         ) : errorMessage ? (
           <div
             role="alert"
-            className="mx-2 my-2 rounded-[6px] border border-destructive/30 bg-card px-2.5 py-2 text-xs text-destructive"
+            className="mx-0.5 my-2 rounded-[6px] border border-destructive/30 bg-card px-2.5 py-2 text-xs text-destructive"
           >
             {errorMessage}
           </div>
         ) : (
-          <>
+          <div className="flex flex-col gap-0.5">
             {/* 独立 Pinned 置顶区（去重防双行） */}
             {pinnedBots.length > 0 ? (
               <section aria-label="Pinned Bots" data-slot="sidebar-pinned">
@@ -1329,13 +1340,17 @@ export function Sidebar({
                 )}
                 <div
                   role="separator"
-                  className="mx-2.5 my-1.5 h-px bg-border/70"
+                  className="mx-1.5 my-1.5 h-px bg-border/70"
                 />
               </section>
             ) : null}
 
-            {/* C10：TeamFolder 本地折叠分组 */}
+            {/* R3.5 方案 A：可折叠群聊容器（零割裂横线 + 双热区 + 0.0px 竖线引导线） */}
             {teamFolders.map((folder) => {
+              const allGroupMembers = folder.botIds
+                .map((id) => botsById.get(id))
+                .filter((b): b is Bot => b !== undefined);
+
               const folderBotsRaw = folder.botIds
                 .filter((id) => !pinnedSet.has(id))
                 .map((id) => botsById.get(id))
@@ -1367,6 +1382,9 @@ export function Sidebar({
                 : !folder.collapsed;
 
               const isFolderMuted = mutedFolderIds.includes(folder.id);
+              const isGroupUnread = Boolean(unreadByGroupId[folder.id]);
+              const isGroupCurrent =
+                route?.kind === 'group' && route.groupId === folder.id;
               const unpinnedFolder: TeamFolder = {
                 ...folder,
                 botIds: folder.botIds.filter((id) => !pinnedSet.has(id)),
@@ -1378,35 +1396,47 @@ export function Sidebar({
                 isFolderMuted,
                 dnd,
               );
+              const preview = getLatestGroupPreview(
+                messagesByGroupId[folder.id],
+              );
 
               return (
-                <div key={folder.id} className="mb-0.5">
-                  <TeamFolderRow
-                    folder={folder}
+                <div key={folder.id}>
+                  <BotGroupRow
+                    group={folder}
+                    members={allGroupMembers}
                     expanded={isExpanded}
+                    current={isGroupCurrent}
                     muted={isFolderMuted}
+                    unread={isGroupUnread}
                     rollup={rollup}
-                    allBots={visibleBots}
+                    preview={preview}
+                    onOpenGroup={() => {
+                      handleOpenGroupRoom(folder);
+                    }}
                     onToggleExpand={() => {
                       handleToggleFolderCollapsed(folder.id);
                     }}
                     onRename={(name) => {
                       handleRenameFolder(folder.id, name);
                     }}
-                    onToggleMember={(botId) => {
-                      handleToggleFolderMember(folder.id, botId);
+                    onManageMembers={() => {
+                      setGroupModal({ mode: 'edit', groupId: folder.id });
                     }}
-                    onToggleMuteFolder={() => {
-                      void handleToggleMuteFolder(folder);
+                    onToggleUnread={() => {
+                      setGroupUnread(folder.id, !isGroupUnread);
                     }}
-                    onDissolve={() => {
-                      handleDissolveFolder(folder.id);
+                    onToggleMute={() => {
+                      handleToggleMuteGroup(folder);
+                    }}
+                    onDeleteGroup={() => {
+                      setDeleteGroupTarget(folder);
                     }}
                   />
                   {isExpanded ? (
                     <div
-                      data-slot="team-folder-children"
-                      className="mt-0.5 mb-1.5 ml-[20.5px] space-y-0.5 border-l border-border/90 pl-[5px]"
+                      data-slot="bot-group-children"
+                      className="mt-0.5 mb-1 ml-[9.5px] space-y-0.5 border-l border-border pl-[6px]"
                     >
                       {folderBots.map((bot) =>
                         renderBotBlock(
@@ -1422,7 +1452,7 @@ export function Sidebar({
               );
             })}
 
-            {/* 未分组 Bot 列表 */}
+            {/* 未加入任何群聊的独立 Bot 列表（与群聊行共享 10.0px 垂直轴线，零横线割裂） */}
             {ungroupedBots.map((bot) =>
               renderBotBlock(
                 bot,
@@ -1456,7 +1486,7 @@ export function Sidebar({
             ) : null}
 
             <div ref={sentinel} aria-hidden="true" className="h-1" />
-          </>
+          </div>
         )}
       </div>
 
@@ -1470,7 +1500,7 @@ export function Sidebar({
           handoffTarget?.kind === 'session'
             ? handoffTarget.session.title || t('nav.newChat')
             : handoffTarget?.kind === 'bot'
-              ? `@${handoffTarget.bot.handle}`
+              ? botDisplayName(handoffTarget.bot)
               : ''
         }
         currentBotId={
@@ -1503,7 +1533,7 @@ export function Sidebar({
 
       <ResetHomeChatDialog
         open={busyReset !== null}
-        botHandle={busyReset?.bot.handle ?? ''}
+        botHandle={busyReset ? botDisplayName(busyReset.bot) : ''}
         activeRunCount={busyReset?.activeRunCount ?? 0}
         pendingInboxCount={busyReset?.pendingInboxCount ?? 0}
         submitting={busyReset?.submitting ?? false}
@@ -1514,6 +1544,43 @@ export function Sidebar({
         onForceReset={() => {
           void handleForceResetHomeChat();
         }}
+      />
+
+      {(() => {
+        const editingGroup =
+          groupModal?.mode === 'edit'
+            ? (teamFolders.find((f) => f.id === groupModal.groupId) ?? null)
+            : null;
+        return (
+          <BotGroupMembersDialog
+            open={groupModal !== null}
+            mode={groupModal?.mode ?? 'create'}
+            initialName={editingGroup?.name ?? ''}
+            initialMemberIds={editingGroup?.botIds ?? []}
+            allBots={visibleBots}
+            onOpenChange={(open) => {
+              if (!open) setGroupModal(null);
+            }}
+            onSave={handleSaveGroupModal}
+            onRequestDelete={
+              editingGroup
+                ? () => {
+                    setGroupModal(null);
+                    setDeleteGroupTarget(editingGroup);
+                  }
+                : undefined
+            }
+          />
+        );
+      })()}
+
+      <DeleteGroupDialog
+        open={deleteGroupTarget !== null}
+        groupName={deleteGroupTarget?.name ?? ''}
+        onCancel={() => {
+          setDeleteGroupTarget(null);
+        }}
+        onConfirm={handleConfirmDeleteGroup}
       />
     </nav>
   );

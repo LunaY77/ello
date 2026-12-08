@@ -393,25 +393,34 @@ export function CommandPaletteDialog({
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
     const result: PaletteItem[] = [];
+    const botLabelById = new Map<string, string>(
+      bots.map((b) => [b.id, b.display_name.trim() || b.handle]),
+    );
+    const resolveSessionBotLabel = (session: {
+      bot_id: string | null;
+      bot_handle: string;
+    }) =>
+      (session.bot_id ? botLabelById.get(session.bot_id) : undefined) ??
+      session.bot_handle;
 
-    // `@` 处于 Bots 选择芯片时，优先只列出可收窄的 Bots
+    // `@` 处于 Bots 选择芯片时，优先只列出可收窄的 Bots（展示纯名，保留 `@` 触发芯片交互）
     if (chip?.kind === 'bots') {
       for (const bot of bots) {
         if (bot.archived_at) continue;
-        const hay =
-          `@${bot.handle} ${bot.display_name} ${bot.role}`.toLowerCase();
+        const botName = bot.display_name.trim() || bot.handle;
+        const hay = `${botName} ${bot.handle} ${bot.role}`.toLowerCase();
         if (q && !hay.includes(q)) continue;
         result.push({
           id: `pick-bot:${bot.id}`,
           group: 'bots',
-          label: `@${bot.handle}`,
+          label: botName,
           subtitle: bot.role,
           icon: (
             <BotAvatar
               icon={bot.icon}
               color={bot.color}
               avatar={bot.avatar_ref}
-              name={bot.display_name || bot.handle}
+              name={botName}
               size="xs"
             />
           ),
@@ -455,14 +464,15 @@ export function CommandPaletteDialog({
     for (const session of effectiveSessions) {
       if (session.active_run?.status !== 'waiting_for_user') continue;
       if (seenNeedsYou.has(session.id)) continue;
-      const label = session.title.trim() || `@${session.bot_handle}`;
-      const hay = `${label} ${session.bot_handle}`.toLowerCase();
+      const botLabel = resolveSessionBotLabel(session);
+      const label = session.title.trim() || botLabel;
+      const hay = `${label} ${botLabel} ${session.bot_handle}`.toLowerCase();
       if (q && !hay.includes(q)) continue;
       result.push({
         id: `waiting:${session.id}`,
         group: 'needs_you',
         label,
-        subtitle: `@${session.bot_handle}`,
+        subtitle: botLabel || undefined,
         timestamp: session.updated_at,
         icon: <StatusDot status="needs_you" />,
         onSelect: () => {
@@ -472,24 +482,24 @@ export function CommandPaletteDialog({
       });
     }
 
-    // 2. Bots（未收窄到具体 Bot 时展示）
+    // 2. Bots（未收窄到具体 Bot 时展示纯名）
     if (chip === null) {
       for (const bot of bots) {
         if (bot.archived_at) continue;
-        const hay =
-          `@${bot.handle} ${bot.display_name} ${bot.role}`.toLowerCase();
+        const botName = bot.display_name.trim() || bot.handle;
+        const hay = `${botName} ${bot.handle} ${bot.role}`.toLowerCase();
         if (q && !hay.includes(q)) continue;
         result.push({
           id: `bot:${bot.id}`,
           group: 'bots',
-          label: `@${bot.handle}`,
+          label: botName,
           subtitle: bot.role,
           icon: (
             <BotAvatar
               icon={bot.icon}
               color={bot.color}
               avatar={bot.avatar_ref}
-              name={bot.display_name || bot.handle}
+              name={botName}
               size="xs"
             />
           ),
@@ -504,19 +514,18 @@ export function CommandPaletteDialog({
     // 3. Sessions（全量含 Home 与归档会话）
     for (const session of effectiveSessions) {
       if (session.session_kind === 'btw') continue;
+      const botLabel = resolveSessionBotLabel(session);
       const title =
         session.title.trim() ||
-        (session.session_kind === 'home'
-          ? `@${session.bot_handle}`
-          : t('nav.newChat'));
+        (session.session_kind === 'home' ? botLabel : t('nav.newChat'));
       const hay =
-        `${title} ${session.bot_handle} ${session.branch ?? ''}`.toLowerCase();
+        `${title} ${botLabel} ${session.bot_handle} ${session.branch ?? ''}`.toLowerCase();
       if (q && !shouldFetchRemote && !hay.includes(q)) continue;
       result.push({
         id: `session:${session.id}`,
         group: 'sessions',
         label: title,
-        subtitle: session.bot_handle ? `@${session.bot_handle}` : undefined,
+        subtitle: botLabel || undefined,
         archived: Boolean(session.archived_at),
         timestamp: session.updated_at,
         icon:
@@ -957,7 +966,7 @@ export function CommandPaletteDialog({
               <span>
                 {chip.kind === 'bots'
                   ? t('palette.filterBotsChip')
-                  : `@${chip.bot.handle}`}
+                  : chip.bot.display_name.trim() || chip.bot.handle}
               </span>
               <button
                 type="button"

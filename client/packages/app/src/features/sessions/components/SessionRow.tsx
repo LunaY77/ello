@@ -372,9 +372,7 @@ export const SessionRow = memo(function SessionRow({
 
   if (renaming) {
     return (
-      <div
-        className={cn('py-0.5', inFolder ? 'mr-1.5 ml-0 pl-5' : 'mx-1.5 pl-7')}
-      >
+      <div className={cn('py-0.5 pr-[6px]', inFolder ? 'pl-[14px]' : 'pl-2')}>
         <InlineEdit
           label={t('session.rename')}
           className="h-6 text-[12px]"
@@ -410,7 +408,6 @@ export const SessionRow = memo(function SessionRow({
           data-slot="session-row"
           className={cn(
             'group/row relative flex h-6 items-center rounded-[6px] transition-colors duration-[120ms]',
-            inFolder ? 'mr-1.5 ml-0' : 'mx-1.5',
             current
               ? 'bg-accent font-medium text-foreground'
               : 'text-sidebar-foreground hover:bg-accent/60',
@@ -422,8 +419,8 @@ export const SessionRow = memo(function SessionRow({
             aria-current={current ? 'page' : undefined}
             onClick={() => onNavigate?.()}
             className={cn(
-              'flex h-full min-w-0 flex-1 items-center gap-1 rounded-[6px] pr-1.5 text-[12px] outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
-              inFolder ? 'pl-5' : 'pl-7',
+              'flex h-full min-w-0 flex-1 items-center gap-[5px] rounded-[6px] pr-[6px] text-[12px] outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+              inFolder ? 'pl-[14px]' : 'pl-2',
             )}
           >
             <SessionSourceIcon session={session} current={current} />

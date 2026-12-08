@@ -174,7 +174,7 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav
     .getByRole('region', { name: 'Bots' })
-    .getByRole('button', { name: /@dev-lead/ })
+    .getByText('Dev Lead', { exact: true })
     .first()
     .click();
 
@@ -303,7 +303,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   const enNav = page.getByRole('navigation', { name: 'Bots' });
   await enNav
     .getByRole('region', { name: 'Bots' })
-    .getByRole('button', { name: /@dev-lead/ })
+    .getByText('Dev Lead', { exact: true })
     .first()
     .click();
   const receipt = page.getByTestId('memory-tidy-receipt');
@@ -448,9 +448,9 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await expect(page.getByText('SAFE_READ_TOOLS').first()).toBeVisible();
   await expect(page.getByText('PermissionMode').first()).toBeVisible();
 
-  // Click the @qa-watch Bot chip in the AI reply -> navigates to @qa-watch Home Chat & shows Bot info
+  // Click the @qa-watch Bot chip in the AI reply -> navigates to QA Watch Home Chat & shows Bot info
   await assistantBotChip.click();
   await expect(
-    page.getByRole('main').getByRole('heading', { name: '@qa-watch' }),
+    page.getByRole('main').getByRole('heading', { name: 'QA Watch' }),
   ).toBeVisible();
 });

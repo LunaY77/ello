@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { useBotGroupsStore } from '../model/bot-groups';
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
 import { Sidebar } from './Sidebar';
@@ -56,6 +57,7 @@ function seedBackend(): FakeBackend {
 
 describe('Sidebar (C09-C12 pure Bot-First)', () => {
   beforeEach(() => {
+    useBotGroupsStore.getState().reset();
     useWorkbenchWorktreesStore.getState().reset();
     const prefs = getPrefsState();
     prefs.setLocale('zh-CN');
@@ -90,7 +92,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(getUiState().dialog).toBe('palette');
   });
 
-  it('deduplicates pinned Bots so they do not appear twice in TeamFolders', async () => {
+  it('deduplicates pinned Bots so they do not appear twice in collapsible bot groups', async () => {
     const backend = seedBackend();
     getPrefsState().setTeamFolders([
       {
@@ -107,10 +109,11 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     });
 
     await screen.findByText('Core Squad');
-    await screen.findByText('@dev-lead');
-    // @dev-lead must appear exactly once (in Pinned, not duplicated in Core Squad)
-    expect(screen.getAllByText('@dev-lead')).toHaveLength(1);
-    expect(screen.getByText('@qa-watch')).toBeInTheDocument();
+    await screen.findByText('Dev Lead');
+    // Dev Lead must appear exactly once (in Pinned, not duplicated in Core Squad) and without forced @
+    expect(screen.getAllByText('Dev Lead')).toHaveLength(1);
+    expect(screen.queryByText('@dev-lead')).toBeNull();
+    expect(screen.getByText('QA Watch')).toBeInTheDocument();
   });
 
   it('renders waiting_for_user session with amber needs_you StatusDot instead of blue running spinner', async () => {
@@ -144,7 +147,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
       shell: createTestShell(backend),
     });
 
-    await screen.findByText('@dev-lead');
+    await screen.findByText('Dev Lead');
     // Older session is collapsed behind "展开其余 ... 条旧会话"
     expect(screen.queryByText('Deep Needle Legacy Task')).toBeNull();
 
@@ -206,8 +209,8 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
       shell: createTestShell(backend),
     });
 
-    await screen.findByText('@dev-lead');
-    fireEvent.contextMenu(screen.getByText('@dev-lead'));
+    await screen.findByText('Dev Lead');
+    fireEvent.contextMenu(screen.getByText('Dev Lead'));
     await user.click(
       await screen.findByRole('menuitem', { name: '开启全新主会话' }),
     );
@@ -235,10 +238,10 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
       shell: createTestShell(backend),
     });
 
-    await screen.findByText('@dev-lead');
+    await screen.findByText('Dev Lead');
     const beforeCount = backend.allSessions().length;
     const newChatBtn = screen.getByRole('button', {
-      name: '新建侧聊 @dev-lead',
+      name: '新建侧聊 Dev Lead',
       hidden: true,
     });
     fireEvent.click(newChatBtn);
@@ -255,8 +258,8 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
       shell: createTestShell(backend),
     });
 
-    const devLeadText = await screen.findByText('@dev-lead');
-    const dailyBriefText = await screen.findByText('@daily-brief');
+    const devLeadText = await screen.findByText('Dev Lead');
+    const dailyBriefText = await screen.findByText('Daily Brief');
     const devLeadRow = devLeadText.closest<HTMLElement>('[data-bot-id]');
     const dailyBriefRow = dailyBriefText.closest<HTMLElement>('[data-bot-id]');
     expect(devLeadRow).not.toBeNull();
@@ -378,7 +381,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
 
     // Collapsing BotRow shifts active highlight onto BotRow itself
     const toggleBtn = within(devLeadBotRow).getByRole('button', {
-      name: '@dev-lead',
+      name: 'Dev Lead',
     });
     await user.click(toggleBtn);
     await waitFor(() => {
@@ -389,35 +392,73 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(devLeadBotRow.className).toContain('bg-accent');
   });
 
-  it('renders TeamFolder children with 1px vertical indent guide aligned to chevron and removes extra left margin on member rows', async () => {
+  it('renders Plan A collapsible group container with 0.0px guide rail, dual hit-zones, zero horizontal divider, single-group deduplication, and multi-group synchronized highlight', async () => {
+    const user = userEvent.setup();
     const backend = seedBackend();
     getPrefsState().setTeamFolders([
       {
-        id: 'f-core',
+        id: 'g-core',
         name: 'Core Squad',
-        botIds: [SEED_BOT_IDS.devLead],
+        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+        collapsed: false,
+      },
+      {
+        id: 'g-release',
+        name: 'Release Room',
+        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.dailyBrief],
         collapsed: false,
       },
     ]);
 
     renderWithProviders(<Sidebar />, {
+      route: `/b/${SEED_BOT_IDS.devLead}`,
       shell: createTestShell(backend),
     });
 
     await screen.findByText('Core Squad');
-    const folderChildren = document.querySelector<HTMLElement>(
-      '[data-slot="team-folder-children"]',
-    );
-    expect(folderChildren).not.toBeNull();
-    expect(folderChildren?.className).toContain('ml-[20.5px]');
-    expect(folderChildren?.className).toContain('border-l');
-    expect(folderChildren?.className).toContain('pl-[5px]');
+    await screen.findByText('Release Room');
 
-    const memberBotRow = folderChildren?.querySelector<HTMLElement>(
-      `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
+    // Zero horizontal divider between groups and standalone bots (only Pinned may have a separator, and none is pinned here)
+    expect(screen.queryByRole('separator')).toBeNull();
+
+    // Vertical guide rail aligns at 10.0px (ml-[9.5px] + 1px border-l + pl-[6px])
+    const groupContainers = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[data-slot="bot-group-children"]',
+      ),
     );
-    expect(memberBotRow?.className).toContain('ml-0');
-    expect(memberBotRow?.className).not.toContain('mx-1.5');
+    expect(groupContainers).toHaveLength(2);
+    expect(groupContainers[0]?.className).toContain('ml-[9.5px]');
+    expect(groupContainers[0]?.className).toContain('border-l');
+    expect(groupContainers[0]?.className).toContain('pl-[6px]');
+
+    // Single-group member QA Watch is NOT duplicated in standalone area;
+    // Researcher (ungrouped) appears in standalone area
+    expect(screen.getAllByText('QA Watch')).toHaveLength(1);
+    expect(screen.getAllByText('Researcher')).toHaveLength(1);
+
+    // Multi-group shared member Dev Lead appears in BOTH expanded groups and is highlighted in sync
+    const devLeadRows = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
+      ),
+    );
+    expect(devLeadRows).toHaveLength(2);
+    expect(
+      devLeadRows.every((row) => row.className.includes('bg-accent')),
+    ).toBe(true);
+
+    // Dual hit-zones: clicking left chevron toggles collapse ONLY without changing active route
+    const toggleBtn = screen.getByRole('button', {
+      name: '展开或收起 Core Squad 成员',
+    });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    await user.click(toggleBtn);
+    await waitFor(() => {
+      expect(
+        getPrefsState().teamFolders.find((f) => f.id === 'g-core')?.collapsed,
+      ).toBe(true);
+    });
   });
 
   it('omits duplicate Home badge in EN locale when Home session uses default title "Home"', async () => {

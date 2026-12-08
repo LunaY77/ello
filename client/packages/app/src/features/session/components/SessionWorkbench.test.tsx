@@ -205,7 +205,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     const header = screen.getByRole('banner');
     expect(
       within(header).getByRole('button', {
-        name: '负责 Bot @dev-lead',
+        name: '负责 Bot Dev Lead',
       }),
     ).toBeInTheDocument();
     // 右侧栏打开时，顶栏绝不渲染打开右侧栏按钮

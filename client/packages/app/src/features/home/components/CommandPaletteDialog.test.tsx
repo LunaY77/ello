@@ -76,12 +76,15 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
     const chip = await screen.findByTestId('palette-filter-chip');
     expect(chip).toHaveTextContent('Bots');
 
-    // Selecting @dev-lead narrows chip to @dev-lead
+    // Selecting Dev Lead narrows chip to pure display name without forced @
     const botOption = await screen.findByRole('option', {
-      name: /@dev-lead/,
+      name: /Dev Lead/,
     });
     await user.click(botOption);
     expect(screen.getByTestId('palette-filter-chip')).toHaveTextContent(
+      'Dev Lead',
+    );
+    expect(screen.getByTestId('palette-filter-chip')).not.toHaveTextContent(
       '@dev-lead',
     );
 
