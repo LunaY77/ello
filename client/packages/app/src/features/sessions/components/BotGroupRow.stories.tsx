@@ -53,17 +53,26 @@ const meta = {
     onDeleteGroup: fn(),
   },
   decorators: [
-    (Story, context) => (
-      <div
-        className={
-          context.parameters.narrow === true
-            ? 'w-[216px] bg-sidebar px-1.5 py-2'
-            : 'w-[262px] bg-sidebar px-1.5 py-2'
-        }
-      >
-        {Story()}
-      </div>
-    ),
+    (Story, context) => {
+      if (context.parameters.layout === 'fullscreen') {
+        return (
+          <div className="min-h-screen w-full bg-background">
+            <Story />
+          </div>
+        );
+      }
+      return (
+        <div
+          className={
+            context.parameters.narrow === true
+              ? 'w-[216px] bg-sidebar px-1.5 py-2'
+              : 'w-[262px] bg-sidebar px-1.5 py-2'
+          }
+        >
+          <Story />
+        </div>
+      );
+    },
   ],
 } satisfies Meta<typeof BotGroupRow>;
 
