@@ -25,7 +25,12 @@ const SAMPLE_STEPS: readonly ProcessStep[] = [
           total_lines: 340,
         }),
         outcome: 'success',
-        metadata: null,
+        metadata: {
+          path: 'src/index.css',
+          start_line: 1,
+          num_lines: 40,
+          total_lines: 340,
+        },
       },
       {
         callId: 'c-bash-1',
@@ -41,7 +46,12 @@ const SAMPLE_STEPS: readonly ProcessStep[] = [
           exit_code: 0,
         }),
         outcome: 'success',
-        metadata: null,
+        metadata: {
+          stdout:
+            '✓ UserMessage renders quiet bubble and branch capsule (18ms)',
+          stderr: '',
+          exit_code: 0,
+        },
       },
       {
         callId: 'c-bash-fail',

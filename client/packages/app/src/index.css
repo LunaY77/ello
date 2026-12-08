@@ -190,27 +190,37 @@
   color-scheme: dark;
 }
 
-/* 宿主隔离安全面（防主题或插件覆盖审批/授权区）；置入 @layer components 避免压死 Tailwind utilities 的 bg-[var(--sec-surface-amber)] */
+/* 宿主隔离安全面（防主题或插件覆盖审批/授权区）；置入 @layer components 并采用 R5.1 精工中性套组 */
 @layer components {
   .security-surface {
     --sec-bg: #ffffff;
-    --sec-surface: #fafafa;
-    --sec-surface-amber: #fdf9f3;
-    --sec-border: #d4d4d8;
-    --sec-border-amber: #c7853b;
+    --sec-surface: #ffffff;
+    --sec-code-bg: #f5f5f7;
+    --sec-option-bg: #f4f4f6;
+    --sec-option-hover: #ebebef;
+    --sec-selected-bg: #ffffff;
+    --sec-selected-ring: rgba(15, 16, 18, 0.44);
+    --sec-hover: #f0f0f2;
+    --sec-border: #e2e2e6;
     --sec-fg: #0f1012;
     --sec-muted: #56585f;
     --sec-warning: #934700;
+    --sec-dot-amber: #d97706;
     --sec-danger: #c81e1e;
     --sec-primary-bg: #17171a;
     --sec-primary-fg: #fafafa;
+    --sec-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.04), 0 6px 18px -8px rgba(0, 0, 0, 0.08);
+    /* @deprecated R5.1 禁止卡片铺底/整框消费，仅保留兼容声明 */
+    --sec-surface-amber: #fdf9f3;
+    --sec-border-amber: #c7853b;
     /* 显式重映射全部宿主语义变量，彻底阻断宿主 CSS 变量穿透至 ActionDetail / ActionPrimitives / Kbd */
     --background: var(--sec-bg);
     --card: var(--sec-surface);
     --card-foreground: var(--sec-fg);
-    --muted: var(--sec-surface);
+    --muted: var(--sec-code-bg);
     --muted-foreground: var(--sec-muted);
-    --secondary: var(--sec-surface);
+    --secondary: var(--sec-option-bg);
     --secondary-foreground: var(--sec-fg);
     --foreground: var(--sec-fg);
     --border: var(--sec-border);
@@ -219,21 +229,32 @@
     --primary: var(--sec-primary-bg);
     --primary-foreground: var(--sec-primary-fg);
     color: var(--sec-fg);
-    background-color: var(--sec-bg);
+    background-color: var(--sec-surface);
   }
 
   .dark .security-surface {
-    --sec-bg: #141416;
-    --sec-surface: #18181b;
-    --sec-surface-amber: #1e1913;
-    --sec-border: #2e2e34;
-    --sec-border-amber: #a86b24;
+    --sec-bg: #16161a;
+    --sec-surface: #16161a;
+    --sec-code-bg: #0f0f12;
+    --sec-option-bg: #1e1e23;
+    --sec-option-hover: #26262c;
+    --sec-selected-bg: #222228;
+    --sec-selected-ring: rgba(237, 237, 239, 0.42);
+    --sec-hover: #25252b;
+    --sec-border: #2c2c33;
     --sec-fg: #ededef;
     --sec-muted: #9c9ea6;
     --sec-warning: #f2b450;
+    --sec-dot-amber: #f59e0b;
     --sec-danger: #ff7b7b;
     --sec-primary-bg: #ededef;
     --sec-primary-fg: #141416;
+    --sec-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.05),
+      0 8px 24px -10px rgba(0, 0, 0, 0.6);
+    /* @deprecated R5.1 禁止卡片铺底/整框消费，仅保留兼容声明 */
+    --sec-surface-amber: #1e1913;
+    --sec-border-amber: #a86b24;
   }
 }
 
