@@ -148,7 +148,6 @@ function SidebarHarness({
           botIds: [
             SEED_BOT_IDS.devLead,
             SEED_BOT_IDS.dailyBrief,
-            SEED_BOT_IDS.researcher,
             SEED_BOT_IDS.qaWatch,
           ],
           collapsed: true,
