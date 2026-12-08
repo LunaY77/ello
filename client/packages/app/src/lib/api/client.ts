@@ -6,7 +6,7 @@ import {
   NetworkError,
   RequestTimeoutError,
 } from './errors';
-import type { components, paths } from './schema';
+import type { paths } from './schema';
 import { decodeGlobalEvent, decodeSessionStreamEvent, SseParser } from './sse';
 import type {
   AdapterProbeResult,
@@ -1467,7 +1467,7 @@ export class ApiClient {
     return this.#unwrap(
       this.#client.POST('/v1/sessions/{sid}/messages', {
         params: { path: { sid } },
-        body: body as components['schemas']['MessageIngressRequest'],
+        body,
         headers: { 'Idempotency-Key': idempotencyKey },
         signal,
       }),
@@ -1576,18 +1576,24 @@ export class ApiClient {
     );
   }
 
-  rewindSession(
+  async rewindSession(
     sid: string,
     body: RewindRequest,
     signal?: AbortSignal,
   ): Promise<RewindResponse> {
-    return this.#unwrap(
+    const raw = await this.#unwrap(
       this.#client.POST('/v1/sessions/{sid}/rewind', {
         params: { path: { sid } },
         body,
         signal,
       }),
     );
+    return {
+      ...raw,
+      prefill_segments: Array.isArray(raw.prefill_segments)
+        ? (raw.prefill_segments as unknown as RewindResponse['prefill_segments'])
+        : null,
+    };
   }
 
   restoreRewind(

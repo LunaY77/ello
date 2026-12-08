@@ -394,7 +394,10 @@ export type QueueItemPatchRequest =
   components['schemas']['QueueItemPatchRequest'];
 
 export type RewindRequest = components['schemas']['RewindRequest'];
-export type RewindResponse = components['schemas']['RewindResponse'] & {
+export type RewindResponse = Omit<
+  components['schemas']['RewindResponse'],
+  'prefill_segments'
+> & {
   prefill_segments?: MessageSegment[] | null;
 };
 export type RestoreRequest = components['schemas']['RestoreRequest'];
