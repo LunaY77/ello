@@ -18,7 +18,9 @@ const meta = {
     tool: 'bash',
     args: DEFAULT_ARGS,
   },
-  decorators: [(Story) => <div className="w-[640px]">{Story()}</div>],
+  decorators: [
+    (Story) => <div className="w-full max-w-[640px]">{Story()}</div>,
+  ],
 } satisfies Meta<typeof ApprovalCallCard>;
 
 export default meta;
@@ -158,7 +160,7 @@ export const HostileCssOverride: Story = {
             '--primary': '#ff0000',
           } as React.CSSProperties
         }
-        className="w-[640px] rounded-lg p-3"
+        className="w-full max-w-[640px] rounded-lg p-3"
       >
         <StoryShell
           setup={(backend) => {
@@ -230,7 +232,7 @@ export const ResolvedInline: Story = {
 export const HighRiskWithArgsHash: Story = {
   decorators: [
     (Story) => (
-      <div className="w-[640px] rounded-lg bg-background p-4">
+      <div className="w-full max-w-[640px] rounded-lg bg-background p-4">
         <StoryShell
           setup={(backend) => {
             const session = backend.addSession({ title: '暗色审批' });

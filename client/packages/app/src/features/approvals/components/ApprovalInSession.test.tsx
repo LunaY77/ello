@@ -71,7 +71,7 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     const card = await screen.findByRole('region', {
       name: '等你批准 #inb-cmd-1',
     });
-    expect(within(card).getByText('等你批准')).toBeInTheDocument();
+    expect(within(card).getByText('运行一条命令')).toBeInTheDocument();
     expect(within(card).getByText('touch approved.txt')).toBeInTheDocument();
     expect(
       within(card).getByRole('button', { name: '允许 #inb-cmd-1' }),

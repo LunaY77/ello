@@ -79,20 +79,24 @@ function delegated(backend: FakeBackend) {
 }
 
 describe('delegation UI', () => {
-  it('renders delegate call as a card linking to the child session', async () => {
+  it('renders delegate call as a frameless stream row linking to the child session', async () => {
     const backend = new FakeBackend();
     const { parent, child } = delegated(backend);
     open(backend, parent);
-    const card = await screen.findByRole('link', {
-      name: '分派给 coder：按月份归档 inbox 里的 PDF，打开看过程',
-    });
-    expect(card).toHaveAttribute('href', `/s/${child}`);
+    const row = await screen.findByTestId('delegation-stream-row');
+    expect(within(row).getByText('@coder')).toBeInTheDocument();
+    expect(
+      within(row).getByText('按月份归档 inbox 里的 PDF'),
+    ).toBeInTheDocument();
+    const link = within(row).getByTestId('delegation-session-link');
+    expect(link).toHaveAttribute('href', `/s/${child}`);
     expect(screen.queryByRole('button', { name: /^delegate/ })).toBeNull();
-    await within(card).findByText('运行中');
+    await within(row).findByText('运行中');
   });
 
-  it('shows a failed delegate call without a link', async () => {
+  it('shows a failed delegate call without a link and reveals error in silent drawer', async () => {
     const backend = new FakeBackend();
+    const user = userEvent.setup();
     const parent = backend.addSession();
     backend.startRun(parent.id);
     backend.appendItem(parent.id, {
@@ -107,10 +111,12 @@ describe('delegation UI', () => {
       { outcome: 'failed' },
     );
     open(backend, parent.id);
-    const card = await screen.findByRole('region', {
-      name: '分派给 nobody：做点事',
-    });
-    expect(within(card).getByText(/分派失败：没有这个 Agent/)).toBeVisible();
+    const row = await screen.findByTestId('delegation-stream-row');
+    expect(within(row).getByText('@nobody')).toBeInTheDocument();
+    expect(within(row).getByText('失败')).toBeInTheDocument();
+    expect(within(row).queryByRole('link')).toBeNull();
+    await user.click(within(row).getByTestId('delegation-row-toggle'));
+    expect(within(row).getByText(/分派失败：没有这个 Agent/)).toBeVisible();
   });
 
   it('renders child session breadcrumb, no composer, and supports cancel confirmation', async () => {
