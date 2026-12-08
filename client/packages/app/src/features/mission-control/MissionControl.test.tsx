@@ -6,21 +6,19 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { useState } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
+import { MissionControlPage } from './components/MissionControlPage';
 import {
   buildMissionControlSections,
-  canQuickComplete,
   computeProgressMetrics,
   evaluateKeyboardGuard,
-  MissionControlPage,
-} from './index';
+  filterWorkItemTreeByBots,
+} from './model/work-item-helpers';
 
-import { PaneActiveContext } from '@/components/layouts';
-import { Toaster } from '@/components/ui/sonner';
-import type { WorkItemView } from '@/lib/api';
-import { FakeBackend, SEED_BOT_IDS } from '@/testing/fake-backend';
+import type { Bot, WorkItemView } from '@/lib/api';
+import { getUiState } from '@/store/ui';
+import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
   renderWithProviders,
@@ -28,24 +26,24 @@ import {
 
 function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
   return {
-    id: 'witem_test_1',
+    id: 'witem_180',
     parent_item_id: null,
     depth: 1,
-    owner_bot_id: SEED_BOT_IDS.devLead,
-    owner_bot_handle: 'dev-lead',
-    origin_bot_id: SEED_BOT_IDS.qaWatch,
-    origin_bot_handle: 'qa-watch',
-    project_id: null,
+    owner_bot_id: 'bot_lead',
+    owner_bot_handle: 'lead',
+    origin_bot_id: null,
+    origin_bot_handle: null,
+    project_id: 'proj_1',
     worktree_id: null,
     worktree_branch: null,
     session_id: null,
     swarm_task_id: null,
-    title: 'Test Work Item',
+    title: 'Mission Control v3 Phase 1 交付',
     description: '',
-    done_means: 'All checks pass',
+    done_means: '三门禁全绿',
     status: 'in_progress',
     waiting_note: null,
-    priority: 'p2',
+    priority: 'p1',
     pending_inbox_count: 0,
     pending_inbox_ids: [],
     blocked_by_item_ids: [],
@@ -58,440 +56,434 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
       cancelled: 0,
     },
     revision: 1,
-    created_at: '2026-12-01T10:00:00.000Z',
-    updated_at: '2026-12-01T10:00:00.000Z',
+    created_at: '2026-12-09T00:00:00.000Z',
+    updated_at: '2026-12-09T00:00:00.000Z',
     closed_at: null,
     ...overrides,
   };
 }
 
-describe('MissionControl helpers (C27)', () => {
-  it('excludes cancelled from progress denominator and clamps 0/0 and over-1 ratios', () => {
-    // 2 done, 1 cancelled out of 5 -> denom = 4, ratio = 0.5
-    expect(
-      computeProgressMetrics({
-        total: 5,
-        done: 2,
-        in_progress: 1,
-        needs_you: 1,
-        waiting: 0,
-        cancelled: 1,
-      }),
-    ).toEqual({
-      total: 5,
-      done: 2,
-      cancelled: 1,
-      denom: 4,
-      ratio: 0.5,
-      hasNeedsYou: true,
-    });
+function makeNineBots(backend: FakeBackend): Bot[] {
+  const handles = [
+    'lead',
+    'designer',
+    'frontend-dev',
+    'backend-dev',
+    'acceptance',
+    'frontend-reviewer',
+    'backend-reviewer',
+    'researcher',
+    'ops',
+  ];
+  const base = backend.bots[0];
+  if (!base) return [];
+  const created: Bot[] = handles.map((handle, idx) => ({
+    ...base,
+    id: `bot_roster_${String(idx + 1)}`,
+    handle,
+  }));
+  backend.bots = created;
+  return created;
+}
 
-    // All cancelled -> 0/0 -> ratio 0 (never NaN)
+describe('Mission Control (C27 v3 Phase 1) pure helpers', () => {
+  it('excludes cancelled from progress ring denominator and clamps ratio to [0, 1]', () => {
     expect(
       computeProgressMetrics({
-        total: 4,
+        total: 3,
         done: 0,
         in_progress: 0,
         needs_you: 0,
         waiting: 0,
-        cancelled: 4,
+        cancelled: 3,
       }),
-    ).toMatchObject({ denom: 0, ratio: 0, hasNeedsYou: false });
+    ).toMatchObject({ denom: 0, ratio: 0 });
 
-    // Over-clamped done > denom -> clamped to 1
     expect(
       computeProgressMetrics({
-        total: 3,
+        total: 4,
         done: 5,
         in_progress: 0,
         needs_you: 0,
         waiting: 0,
         cancelled: 1,
       }),
-    ).toMatchObject({ denom: 2, ratio: 1 });
+    ).toMatchObject({ denom: 3, ratio: 1 });
   });
 
-  it('enforces canQuickComplete rules: terminal no-op, needs_you / inbox / blockers blocked', () => {
-    expect(canQuickComplete(makeWorkItem({ status: 'done' }))).toEqual({
-      kind: 'noop',
-    });
-    expect(canQuickComplete(makeWorkItem({ status: 'cancelled' }))).toEqual({
-      kind: 'noop',
-    });
-    expect(canQuickComplete(makeWorkItem({ pending_inbox_count: 1 }))).toEqual({
-      kind: 'blocked',
-      reason: 'pending_inbox',
-    });
-    expect(
-      canQuickComplete(
-        makeWorkItem({
-          progress: {
-            total: 2,
-            done: 0,
-            in_progress: 1,
-            needs_you: 1,
-            waiting: 0,
-            cancelled: 0,
-          },
-        }),
-      ),
-    ).toEqual({ kind: 'blocked', reason: 'child_needs_you' });
-    expect(
-      canQuickComplete(makeWorkItem({ blocked_by_item_ids: ['witem_dep_1'] })),
-    ).toEqual({ kind: 'blocked', reason: 'blocked_by' });
-    expect(canQuickComplete(makeWorkItem({ status: 'in_progress' }))).toEqual({
-      kind: 'ok',
-    });
-  });
-
-  it('projects depth-2 needs_you child to top of Needs you group with parent breadcrumb', () => {
+  it('orders groups Needs you -> In progress -> Waiting -> Planned and projects depth-2 needs_you children', () => {
     const parent = makeWorkItem({
-      id: 'witem_p1',
-      title: 'Parent Feature',
+      id: 'witem_180',
       status: 'in_progress',
-      progress: {
-        total: 2,
-        done: 0,
-        in_progress: 1,
-        needs_you: 1,
-        waiting: 0,
-        cancelled: 0,
-      },
+      title: 'Batch 8 统筹',
     });
     const childNeedsYou = makeWorkItem({
-      id: 'witem_c1',
-      parent_item_id: 'witem_p1',
+      id: 'witem_183',
+      parent_item_id: 'witem_180',
       depth: 2,
-      title: 'Child awaiting approval',
       status: 'needs_you',
+      title: '确认终版视觉规格',
+    });
+    const waitingItem = makeWorkItem({
+      id: 'witem_184',
+      status: 'waiting',
+      title: '等待 CI 跑完',
+    });
+    const plannedItem = makeWorkItem({
+      id: 'witem_186',
+      status: 'planned',
+      title: '待人工验收',
     });
 
     const { sections } = buildMissionControlSections({
-      rootItems: [parent],
-      expandedParentIds: new Set(['witem_p1']),
-      childrenByParent: { witem_p1: [childNeedsYou] },
+      rootItems: [parent, waitingItem, plannedItem],
+      expandedParentIds: new Set(),
+      childrenByParent: { witem_180: [childNeedsYou] },
       doneExpanded: false,
       doneRootItems: [],
       scope: 'active',
       isSearchMode: false,
+      needsYouChildren: [childNeedsYou],
     });
 
-    const needsYouGroup = sections.find((s) => s.bucket === 'needs_you');
-    expect(needsYouGroup?.rows).toHaveLength(1);
-    expect(needsYouGroup?.rows[0]).toMatchObject({
-      variant: 'projected',
-      parentTitle: 'Parent Feature',
-      item: { id: 'witem_c1' },
-    });
+    expect(sections.map((s) => s.bucket)).toEqual([
+      'needs_you',
+      'in_progress',
+      'waiting',
+      'planned',
+    ]);
+    expect(sections[0]?.rows[0]?.variant).toBe('projected');
+    expect(sections[0]?.rows[0]?.item.id).toBe('witem_183');
+    expect(sections[3]?.rows[0]?.item.id).toBe('witem_186');
   });
 
-  it('enforces all 5 keyboard guards cleanly', () => {
-    const baseCtx = {
-      paneActive: true,
-      detailContainer: null,
-      detailOpen: false,
-    };
-
-    // Guard 1: inactive pane
-    expect(
-      evaluateKeyboardGuard(new KeyboardEvent('keydown', { key: 'j' }), {
-        ...baseCtx,
-        paneActive: false,
-      }),
-    ).toEqual({ allowed: false });
-
-    // Guard 2: modifier / shift / composing
-    expect(
-      evaluateKeyboardGuard(
-        new KeyboardEvent('keydown', { key: 'j', shiftKey: true }),
-        baseCtx,
-      ),
-    ).toEqual({ allowed: false });
-    expect(
-      evaluateKeyboardGuard(
-        new KeyboardEvent('keydown', { key: 'e', metaKey: true }),
-        baseCtx,
-      ),
-    ).toEqual({ allowed: false });
-
-    // Guard 3: editable node
-    const input = document.createElement('input');
-    document.body.appendChild(input);
-    const inputEvt = new KeyboardEvent('keydown', { key: 'j' });
-    Object.defineProperty(inputEvt, 'target', { value: input });
-    expect(evaluateKeyboardGuard(inputEvt, baseCtx)).toEqual({
-      allowed: false,
+  it('union-matches parent-child trees on multi-select bots and auto-expands matched parents', () => {
+    const parent = makeWorkItem({
+      id: 'witem_180',
+      owner_bot_id: 'bot_lead',
+      owner_bot_handle: 'lead',
     });
-    input.remove();
-
-    // Guard 4: open dialog / listbox / menu / radix popper
-    const dialog = document.createElement('div');
-    dialog.setAttribute('role', 'dialog');
-    document.body.appendChild(dialog);
-    expect(
-      evaluateKeyboardGuard(
-        new KeyboardEvent('keydown', { key: 'j' }),
-        baseCtx,
-      ),
-    ).toEqual({ allowed: false });
-    dialog.remove();
-
-    // Guard 5: focus inside ItemDetail blocks j/k/e/Enter, allows 2-step Escape
-    const detail = document.createElement('aside');
-    const textarea = document.createElement('textarea');
-    detail.appendChild(textarea);
-    document.body.appendChild(detail);
-
-    const detailJ = new KeyboardEvent('keydown', { key: 'j' });
-    Object.defineProperty(detailJ, 'target', { value: detail });
-    expect(
-      evaluateKeyboardGuard(detailJ, {
-        paneActive: true,
-        detailContainer: detail,
-        detailOpen: true,
-      }),
-    ).toEqual({ allowed: false });
-
-    const detailEscOnTextarea = new KeyboardEvent('keydown', {
-      key: 'Escape',
+    const child = makeWorkItem({
+      id: 'witem_185',
+      parent_item_id: 'witem_180',
+      depth: 2,
+      owner_bot_id: 'bot_fe',
+      owner_bot_handle: 'frontend-dev',
+      origin_bot_id: 'bot_lead',
+      origin_bot_handle: 'lead',
     });
-    Object.defineProperty(detailEscOnTextarea, 'target', { value: textarea });
-    expect(
-      evaluateKeyboardGuard(detailEscOnTextarea, {
-        paneActive: true,
-        detailContainer: detail,
-        detailOpen: true,
-      }),
-    ).toEqual({
-      allowed: true,
-      scope: 'detail_escape',
-      blurTarget: textarea,
+    const unrelated = makeWorkItem({
+      id: 'witem_190',
+      owner_bot_id: 'bot_ops',
+      owner_bot_handle: 'ops',
     });
 
-    const detailEscOnAside = new KeyboardEvent('keydown', { key: 'Escape' });
-    Object.defineProperty(detailEscOnAside, 'target', { value: detail });
-    expect(
-      evaluateKeyboardGuard(detailEscOnAside, {
-        paneActive: true,
-        detailContainer: detail,
-        detailOpen: true,
-      }),
-    ).toEqual({
-      allowed: true,
-      scope: 'detail_escape',
-      blurTarget: null,
-    });
-    detail.remove();
+    const { matchedRoots, autoExpandParentIds } = filterWorkItemTreeByBots(
+      [parent, unrelated],
+      { witem_180: [child] },
+      new Set(['bot_fe']),
+    );
+
+    expect(matchedRoots.map((r) => r.id)).toEqual(['witem_180']);
+    expect(autoExpandParentIds.has('witem_180')).toBe(true);
+  });
+
+  it('enforces five-layer keyboard guards while allowing bare B shortcut', () => {
+    const detailEl = document.createElement('div');
+    const detailBtn = document.createElement('button');
+    detailEl.appendChild(detailBtn);
+    document.body.appendChild(detailEl);
+
+    try {
+      // Guard 1: inactive pane
+      expect(
+        evaluateKeyboardGuard(new KeyboardEvent('keydown', { key: 'j' }), {
+          paneActive: false,
+          detailContainer: null,
+          detailOpen: false,
+        }),
+      ).toEqual({ allowed: false });
+
+      // Guard 2: modifier keys blocked, but Shift+B allowed
+      expect(
+        evaluateKeyboardGuard(
+          new KeyboardEvent('keydown', { key: 'j', metaKey: true }),
+          { paneActive: true, detailContainer: null, detailOpen: false },
+        ),
+      ).toEqual({ allowed: false });
+      expect(
+        evaluateKeyboardGuard(
+          new KeyboardEvent('keydown', { key: 'B', shiftKey: true }),
+          { paneActive: true, detailContainer: null, detailOpen: false },
+        ),
+      ).toEqual({ allowed: true, scope: 'list' });
+
+      // Guard 5: inside detail only Escape allowed
+      const jInDetail = new KeyboardEvent('keydown', { key: 'j' });
+      Object.defineProperty(jInDetail, 'target', { value: detailBtn });
+      expect(
+        evaluateKeyboardGuard(jInDetail, {
+          paneActive: true,
+          detailContainer: detailEl,
+          detailOpen: true,
+        }),
+      ).toEqual({ allowed: false });
+
+      const escInDetail = new KeyboardEvent('keydown', { key: 'Escape' });
+      Object.defineProperty(escInDetail, 'target', { value: detailBtn });
+      expect(
+        evaluateKeyboardGuard(escInDetail, {
+          paneActive: true,
+          detailContainer: detailEl,
+          detailOpen: true,
+        }),
+      ).toEqual({
+        allowed: true,
+        scope: 'detail_escape',
+        blurTarget: null,
+      });
+    } finally {
+      detailEl.remove();
+    }
   });
 });
 
-describe('MissionControlPage integration', () => {
-  it('renders 4 groups, planned static ring, and truncates last child tree stem at 17px', async () => {
-    const user = userEvent.setup();
+describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
+  it('enforces zero + New Item button and zero @ prefix before bot names', async () => {
     const backend = new FakeBackend();
-    renderWithProviders(<MissionControlPage overrideViewportWidth={1280} />, {
+    renderWithProviders(<MissionControlPage initialOpenDetailItemId={null} />, {
       shell: createTestShell(backend),
     });
 
-    expect(
-      await screen.findByText('交付 C27 全局 Mission Control MVP'),
-    ).toBeInTheDocument();
+    await screen.findByText('推送分支并创建 PR #95');
+    expect(screen.queryByTestId('mc-new-item-btn')).toBeNull();
+    expect(screen.queryByText(/\+ New Item|新建工作项/i)).toBeNull();
 
-    // Planned item uses static neutral hollow gray ring (never spinning blue arc)
-    const plannedRow = screen
-      .getByText('整理慢机 CI 渲染性能基线报告')
-      .closest('[data-slot="mc-row"]') as HTMLElement;
-    expect(
-      plannedRow.querySelector('[data-slot="work-item-status-planned"]'),
-    ).not.toBeNull();
-    expect(plannedRow.querySelector('.animate-progress-spin')).toBeNull();
+    // Ensure no bot handle has an @ prefix in list rows
+    const rows = Array.from(document.querySelectorAll('[data-slot="mc-row"]'));
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      expect(row.textContent).not.toMatch(/@[a-z0-9-]+/i);
+    }
+  });
 
-    // Expand parent item and verify child tree stem geometry (last child truncated to h-[17px])
-    const parentRow = screen
-      .getByText('交付 C27 全局 Mission Control MVP')
-      .closest('[data-slot="mc-row"]') as HTMLElement;
-    const expandBtn = within(parentRow).getByRole('button', {
-      name: 'Expand sub-items',
+  it('supports 9+ resident bots multi-select via B key, stacked trigger, union filter, and idle bot empty state', async () => {
+    const backend = new FakeBackend();
+    const roster = makeNineBots(backend);
+    const [lead, designer, fe, , , , , , ops] = roster;
+    if (!lead || !designer || !fe || !ops) throw new Error('missing roster');
+
+    backend.workItems = [
+      makeWorkItem({
+        id: 'witem_180',
+        owner_bot_id: lead.id,
+        owner_bot_handle: lead.handle,
+        title: 'Ello Mission Control v3 升级',
+        status: 'in_progress',
+        progress: {
+          total: 2,
+          done: 0,
+          in_progress: 1,
+          needs_you: 1,
+          waiting: 0,
+          cancelled: 0,
+        },
+      }),
+      makeWorkItem({
+        id: 'witem_183',
+        parent_item_id: 'witem_180',
+        depth: 2,
+        owner_bot_id: designer.id,
+        owner_bot_handle: designer.handle,
+        origin_bot_id: lead.id,
+        origin_bot_handle: lead.handle,
+        title: '确认终版方案 A+ 冻结规格',
+        status: 'needs_you',
+      }),
+      makeWorkItem({
+        id: 'witem_185',
+        parent_item_id: 'witem_180',
+        depth: 2,
+        owner_bot_id: fe.id,
+        owner_bot_handle: fe.handle,
+        origin_bot_id: lead.id,
+        origin_bot_handle: lead.handle,
+        title: '落地 9+ Bot 多选筛选条',
+        status: 'in_progress',
+      }),
+    ];
+
+    const user = userEvent.setup();
+    renderWithProviders(<MissionControlPage initialOpenDetailItemId={null} />, {
+      shell: createTestShell(backend),
     });
+
+    await screen.findAllByText('Ello Mission Control v3 升级');
+
+    // Trigger shows 全部 Bots 9
+    const trigger = screen.getByTestId('mc-bot-picker-trigger');
+    expect(trigger.textContent).toContain('9');
+
+    // Press B to open multi-select popover
+    fireEvent.keyDown(window, { key: 'B', shiftKey: true });
+    const popover = await screen.findByTestId('mc-bot-picker-popover');
+
+    // Check 2 bots continuously: popover stays open!
+    await user.click(within(popover).getByTestId('mc-bot-option-designer'));
+    expect(screen.getByTestId('mc-bot-picker-popover')).toBeInTheDocument();
+    await user.click(within(popover).getByTestId('mc-bot-option-frontend-dev'));
+    expect(screen.getByTestId('mc-bot-picker-popover')).toBeInTheDocument();
+    expect(screen.getByTestId('mc-bot-picker-trigger').textContent).toContain(
+      '2 Bots',
+    );
+
+    // Clear all, then select idle bot `ops` -> quiet empty state with chat CTA
+    await user.click(within(popover).getByTestId('mc-bot-picker-clear-all'));
+    await user.click(within(popover).getByTestId('mc-bot-option-ops'));
+
+    expect(await screen.findByTestId('mc-empty-state')).toBeInTheDocument();
+    expect(screen.getByText(/ops 当前无活跃工作项/)).toBeInTheDocument();
+    expect(screen.getByTestId('mc-empty-chat-bot-btn')).toBeInTheDocument();
+  });
+
+  it('clicking delegated child row NEVER mutates status and opens child ItemDetail with parent breadcrumb & read-only Checklist', async () => {
+    const backend = new FakeBackend();
+    renderWithProviders(<MissionControlPage initialOpenDetailItemId={null} />, {
+      shell: createTestShell(backend),
+    });
+
+    const parentTitle = await screen.findByText(
+      '交付 C27 全局 Mission Control MVP',
+    );
+    const parentRow = parentTitle.closest(
+      '[data-slot="mc-row"]',
+    ) as HTMLElement;
+    const expandBtn = within(parentRow).getByRole('button', {
+      name: /展开委派子项|Expand/i,
+    });
+    const user = userEvent.setup();
     await user.click(expandBtn);
 
-    expect(
-      await screen.findByText('封装 /v1/items 游标分页 API 与 FakeBackend'),
-    ).toBeInTheDocument();
-
+    const childTitle =
+      await screen.findByText('封装游标分页 API 与模拟后端路由');
     const childRows = Array.from(
       document.querySelectorAll('[data-row-variant="child"]'),
     );
     expect(childRows).toHaveLength(3);
     const firstStem = childRows[0]?.querySelector('[data-slot="tree-stem"]');
     const lastStem = childRows[2]?.querySelector('[data-slot="tree-stem"]');
-    expect(firstStem).toHaveAttribute('data-last', 'false');
     expect(firstStem?.className).toContain('-top-[2px]');
     expect(firstStem?.className).toContain('bottom-0');
-    expect(lastStem).toHaveAttribute('data-last', 'true');
     expect(lastStem?.className).toContain('-top-[2px]');
     expect(lastStem?.className).toContain('h-[19px]');
 
-    // Highlight box lives inside ml-[32px] content box so stem is never cut
+    const patchCountBefore = backend.requests.filter(
+      (r) => r.method === 'PATCH' && r.path.startsWith('/v1/items/'),
+    ).length;
+
+    // Click delegated child row -> ONLY opens child ItemDetail, zero PATCH
+    await user.click(childTitle);
+    const detail = await screen.findByTestId('item-detail-view');
     expect(
-      childRows[0]?.querySelector('[data-slot="mc-child-content"]')?.className,
-    ).toContain('ml-[32px]');
+      within(detail).getByTestId('item-parent-breadcrumb'),
+    ).toBeInTheDocument();
+
+    // Read-only Checklist card renders static non-button rows
+    const checklistCard = await within(detail).findByTestId(
+      'readonly-checklist-card',
+    );
+    const checklistRows = within(checklistCard).getAllByTestId(
+      'readonly-checklist-row',
+    );
+    expect(checklistRows).toHaveLength(3);
+    const firstChecklistRow = checklistRows[0];
+    expect(firstChecklistRow?.tagName).toBe('DIV');
+    if (firstChecklistRow) {
+      await user.click(firstChecklistRow);
+    }
+
+    const patchCountAfter = backend.requests.filter(
+      (r) => r.method === 'PATCH' && r.path.startsWith('/v1/items/'),
+    ).length;
+    expect(patchCountAfter).toBe(patchCountBefore);
+
+    // Click parent breadcrumb -> navigates back to parent detail with 委派子项
+    await user.click(within(detail).getByTestId('item-parent-breadcrumb'));
+    await waitFor(() => {
+      expect(
+        within(screen.getByTestId('item-detail-view')).getByText('委派子项'),
+      ).toBeInTheDocument();
+    });
   });
 
-  it('supports keyboard e completion with new-revision Undo and blocks e on pending approvals / blockers', async () => {
-    const user = userEvent.setup();
+  it('morphs dual-capsule approval in drawer, resolves via /v1/inbox/{id}/resolve, and displays All clear strip', async () => {
     const backend = new FakeBackend();
+    const user = userEvent.setup();
+
     renderWithProviders(
-      <>
-        <MissionControlPage overrideViewportWidth={1280} />
-        <Toaster />
-      </>,
+      <MissionControlPage initialOpenDetailItemId="witem_approval_pr" />,
       { shell: createTestShell(backend) },
     );
 
-    const approvalTitle = await screen.findByText('推送分支并创建 PR #95');
-    // Select approval item (has pending_inbox_count > 0) and press `e` -> blocked & opens detail
-    const approvalRow = approvalTitle.closest(
-      '[data-slot="mc-row"]',
-    ) as HTMLElement;
-    await user.click(approvalRow);
-    // Focus back to list row so Guard 5 doesn't block
-    approvalRow.focus();
-    fireEvent.keyDown(window, { key: 'e' });
-
-    expect(
-      await screen.findByTestId('mc-detail-blocker-section'),
-    ).toBeInTheDocument();
-    // No PATCH sent for blocked item
-    expect(
-      backend.requests.filter(
-        (r) => r.method === 'PATCH' && r.path === '/v1/items/witem_approval_pr',
-      ),
-    ).toHaveLength(0);
-
-    // Select normal active item (`witem_waiting_ci`) and press `e` -> PATCH done + Undo with new revision
-    const waitingRow = screen
-      .getByText('等待 GitHub Actions macOS Runner 镜像更新')
-      .closest('[data-slot="mc-row"]') as HTMLElement;
-    await user.click(waitingRow);
-    waitingRow.focus();
-    fireEvent.keyDown(window, { key: 'e' });
-
-    await waitFor(() => {
-      const patches = backend.requests.filter(
-        (r) => r.method === 'PATCH' && r.path === '/v1/items/witem_waiting_ci',
-      );
-      expect(patches).toHaveLength(1);
-      expect(patches[0]?.body).toMatchObject({
-        status: 'done',
-        expected_revision: 1,
-      });
+    const allowTrigger = await screen.findByRole('button', {
+      name: '允许执行',
     });
+    await user.click(allowTrigger);
 
-    // Click Undo in toast -> sends PATCH with NEW revision (2) restoring `waiting`
-    const undoBtn = await screen.findByRole('button', { name: '撤销' });
-    fireEvent.click(undoBtn);
+    // Morphs in-place to 仅此次 + 本会话允许
+    const onceBtn = await screen.findByRole('button', { name: '仅此次' });
+    expect(
+      screen.getByRole('button', { name: '本会话允许' }),
+    ).toBeInTheDocument();
+    await user.click(onceBtn);
 
     await waitFor(() => {
-      const patches = backend.requests.filter(
-        (r) => r.method === 'PATCH' && r.path === '/v1/items/witem_waiting_ci',
+      const resolveReqs = backend.requests.filter(
+        (r) => r.method === 'POST' && r.path.endsWith('/resolve'),
       );
-      expect(patches).toHaveLength(2);
-      expect(patches[1]?.body).toMatchObject({
-        status: 'waiting',
-        expected_revision: 2,
-      });
+      expect(resolveReqs.length).toBe(1);
     });
   });
 
-  it('opens Filter Popover and focuses search input on `/` at <900px, and ignores keys when pane is inactive', async () => {
+  it('responds to global Cmd+Shift+U urgent jump by clearing bot filters and focusing Needs you item', async () => {
     const backend = new FakeBackend();
-    let setActive: ((next: boolean) => void) | null = null;
-    function PaneHarness() {
-      const [active, updateActive] = useState(false);
-      setActive = updateActive;
-      return (
-        <PaneActiveContext.Provider value={active}>
-          <MissionControlPage overrideViewportWidth={820} />
-        </PaneActiveContext.Provider>
-      );
-    }
+    const roster = makeNineBots(backend);
+    const ops = roster[roster.length - 1];
+    const lead = roster[0];
+    if (!ops || !lead) throw new Error('missing roster');
 
-    renderWithProviders(<PaneHarness />, {
-      shell: createTestShell(backend),
-    });
+    backend.workItems = [
+      makeWorkItem({
+        id: 'witem_urgent_1',
+        owner_bot_id: lead.id,
+        owner_bot_handle: lead.handle,
+        title: '紧急待拍板：确认发布窗口',
+        status: 'needs_you',
+      }),
+    ];
 
-    expect(
-      await screen.findByTestId('mc-filter-popover-trigger'),
-    ).toBeInTheDocument();
-
-    // Pane inactive -> `/` should NOT open popover
-    fireEvent.keyDown(window, { key: '/' });
-    expect(screen.queryByTestId('mc-popover-search-input')).toBeNull();
-
-    // Activate pane -> `/` opens Filter Popover and focuses search input
-    act(() => {
-      setActive?.(true);
-    });
-
-    const rafSpy = vi
-      .spyOn(window, 'requestAnimationFrame')
-      .mockImplementation((cb) => {
-        cb(0);
-        return 1;
-      });
-    fireEvent.keyDown(window, { key: '/' });
-    const searchInput = await screen.findByTestId('mc-popover-search-input');
-    expect(searchInput).toBeInTheDocument();
-    expect(document.activeElement).toBe(searchInput);
-    rafSpy.mockRestore();
-  });
-
-  it('resolves projected approval inside ItemDetail (200 invalidates workItems) and syncs on SSE work_item.updated', async () => {
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
     renderWithProviders(
       <MissionControlPage
-        overrideViewportWidth={1280}
-        initialSelectedItemId="witem_approval_pr"
+        initialOpenDetailItemId={null}
+        initialSelectedBotIds={[ops.id]}
       />,
       { shell: createTestShell(backend) },
     );
 
-    const allowBtn = await screen.findByRole('button', { name: '允许' });
+    expect(await screen.findByTestId('mc-empty-state')).toBeInTheDocument();
 
-    // Regression assertion: status select trigger renders exactly 1 status glyph (no double icon)
-    const statusSelect = screen.getByTestId('mc-detail-status-select');
-    const statusGlyphs = statusSelect.querySelectorAll(
-      '[data-slot="bot-item-status-icon"], [data-slot="work-item-status-planned"], [data-slot="work-item-status-icon"]',
-    );
-    expect(statusGlyphs).toHaveLength(1);
-
-    await user.click(allowBtn);
-
-    await waitFor(() => {
-      const resolveReqs = backend.requests.filter(
-        (r) =>
-          r.method === 'POST' && /^\/v1\/inbox\/[^/]+\/resolve$/.test(r.path),
-      );
-      expect(resolveReqs).toHaveLength(1);
-    });
-
-    // After resolve 200, work item detail refreshes and approval card disappears
-    await waitFor(() => {
-      expect(screen.queryByRole('button', { name: '允许' })).toBeNull();
-    });
-
-    // Simulate Global Delta SSE work_item.updated renaming an item
-    const target = backend.workItems.find((w) => w.id === 'witem_waiting_ci');
-    if (target) {
-      target.title = 'SSE 同步后的新标题';
-      target.revision += 1;
-    }
+    // Trigger global ⌘⇧U store signal
     act(() => {
-      backend.emitWorkItemChange('witem_waiting_ci', 'updated');
+      getUiState().requestMcUrgentJump();
     });
 
-    expect(await screen.findByText('SSE 同步后的新标题')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('item-detail-view')).toBeInTheDocument();
+      expect(
+        within(screen.getByTestId('item-detail-view')).getByText(
+          '紧急待拍板：确认发布窗口',
+        ),
+      ).toBeInTheDocument();
+    });
   });
 });

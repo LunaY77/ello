@@ -194,6 +194,43 @@ export function useExpandedChildrenQueries(parentIds: string[]) {
   });
 }
 
+export const workItemKeys = workItemQueryKeys;
+export const useWorkItemSseSync = useWorkItemRealtimeSync;
+export const useWorkItemDetail = useWorkItemDetailQuery;
+
+export function invalidateWorkItemQueries(
+  queryClient: ReturnType<typeof useQueryClient>,
+  itemId?: string,
+): void {
+  void queryClient.invalidateQueries({ queryKey: workItemQueryKeys.all() });
+  if (itemId) {
+    void queryClient.invalidateQueries({
+      queryKey: workItemQueryKeys.detail(itemId),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: workItemQueryKeys.comments(itemId),
+    });
+  }
+}
+
+export function useWorkItems(query: WorkItemQuery = {}, enabled = true) {
+  const shell = useShell();
+  const result = useQuery({
+    queryKey: [...workItemQueryKeys.all(), 'list', query] as const,
+    enabled: enabled && shell !== null,
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('Shell not connected');
+      return shell.api.listWorkItems(query, signal);
+    },
+  });
+  return {
+    ...result,
+    items: result.data?.items ?? [],
+    hasMore: result.data?.has_more ?? false,
+    nextCursor: result.data?.next_cursor ?? null,
+  };
+}
+
 export function useWorkItemDetailQuery(itemId: string | null) {
   const shell = useShell();
   return useQuery({

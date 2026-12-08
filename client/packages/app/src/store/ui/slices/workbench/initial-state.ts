@@ -165,6 +165,10 @@ export interface UiWorkbenchState {
   addProjectMode: AddProjectMode;
   /** 每个输入区（`'__new__'` 或 `sessionId`）的引用芯片列表。 */
   composerChips: Record<string, ComposerChip[]>;
+  /** ⌘⇧U 全局急跳 Mission Control 待拍板事项序列号。 */
+  mcUrgentJumpSeq: number;
+  /** 从 Mission Control 跳转单会话时，待右栏自动定位打开的 WorkItem ID。 */
+  pendingItemDetailId: string | null;
 }
 
 export const DEFAULT_RP_TABS: PanelTab[] = [{ id: 'browser', kind: 'browser' }];
@@ -194,4 +198,6 @@ export const initialWorkbenchState: UiWorkbenchState = {
       },
     ],
   },
+  mcUrgentJumpSeq: 0,
+  pendingItemDetailId: null,
 };

@@ -8,6 +8,21 @@ export {
 } from './components/BotInfoPanel';
 export { BrowserTab, type BrowserTabProps } from './components/BrowserTab';
 export {
+  ItemDetailView,
+  type ItemDetailViewProps,
+} from './components/ItemDetailView';
+export {
+  botInitials,
+  extractReadOnlyChecklist,
+  type ReadOnlyChecklistStep,
+} from './components/item-detail-helpers';
+export {
+  formatCompactAge,
+  formatWorkItemNum,
+  pureBotName,
+  toBotItemStatusIcon,
+} from './components/items-helpers';
+export {
   NewTabLauncher,
   type NewTabLauncherProps,
 } from './components/NewTabLauncher';

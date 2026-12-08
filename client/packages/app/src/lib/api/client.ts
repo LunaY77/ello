@@ -165,18 +165,7 @@ import type {
   WorktreePatchRequest,
   WriteFileContentRequest,
 } from './types';
-import type {
-  CreateWorkItemCommentRequest,
-  CreateWorkItemRequest,
-  GitDiscardRequest,
-  PatchWorkItemRequest,
-  WorkItemComment,
-  WorkItemCommentListResponse,
-  WorkItemDetailView,
-  WorkItemListQuery,
-  WorkItemListResponse,
-  WorkItemView,
-} from './work-items';
+import type { GitDiscardRequest } from './work-items';
 
 export type Fetch = typeof fetch;
 
@@ -1749,23 +1738,47 @@ export class ApiClient {
 
   // ---- F2. Work Items 控制面（C26 / C27） ----
 
-  listWorkItems(
+  async listWorkItems(
     query: WorkItemQuery = {},
     signal?: AbortSignal,
   ): Promise<WorkItemListResponse> {
-    return this.#unwrap(
+    const res = await this.#unwrap(
       this.#client.GET('/v1/items', { params: { query }, signal }),
     );
+    return {
+      ...res,
+      next_cursor: res.next_cursor ?? null,
+    };
   }
 
   createWorkItem(
     body: CreateWorkItemInput,
-    signal?: AbortSignal,
-    idempotencyKey = createIdempotencyKey(),
+    signalOrOptions?: AbortSignal | { idempotencyKey?: string },
+    idempotencyKeyOrSignal?: string | AbortSignal,
   ): Promise<WorkItemView> {
+    const isOpts =
+      signalOrOptions !== undefined &&
+      !(signalOrOptions instanceof AbortSignal);
+    const signal = isOpts
+      ? idempotencyKeyOrSignal instanceof AbortSignal
+        ? idempotencyKeyOrSignal
+        : undefined
+      : signalOrOptions;
+    const idempotencyKey = isOpts
+      ? (signalOrOptions.idempotencyKey ?? createIdempotencyKey())
+      : typeof idempotencyKeyOrSignal === 'string'
+        ? idempotencyKeyOrSignal
+        : createIdempotencyKey();
     return this.#unwrap(
       this.#client.POST('/v1/items', {
-        body,
+        body: {
+          description: '',
+          done_means: '',
+          status: 'planned',
+          priority: 'p2',
+          depends_on_item_ids: [],
+          ...body,
+        },
         headers: { 'Idempotency-Key': idempotencyKey },
         signal,
       }),
@@ -1798,6 +1811,14 @@ export class ApiClient {
     );
   }
 
+  patchWorkItem(
+    itemId: string,
+    body: UpdateWorkItemInput,
+    signal?: AbortSignal,
+  ): Promise<WorkItemView> {
+    return this.updateWorkItem(itemId, body, signal);
+  }
+
   deleteWorkItem(
     itemId: string,
     force = false,
@@ -1811,29 +1832,50 @@ export class ApiClient {
     );
   }
 
-  listWorkItemComments(
+  async listWorkItemComments(
     itemId: string,
     query: WorkItemCommentQuery = {},
     signal?: AbortSignal,
   ): Promise<WorkItemCommentListResponse> {
-    return this.#unwrap(
+    const res = await this.#unwrap(
       this.#client.GET('/v1/items/{item_id}/comments', {
         params: { path: { item_id: itemId }, query },
         signal,
       }),
     );
+    return {
+      ...res,
+      next_cursor: res.next_cursor ?? null,
+    };
   }
 
   createWorkItemComment(
     itemId: string,
     body: CreateWorkItemCommentInput,
-    signal?: AbortSignal,
-    idempotencyKey = createIdempotencyKey(),
+    signalOrOptions?: AbortSignal | { idempotencyKey?: string },
+    idempotencyKeyOrSignal?: string | AbortSignal,
   ): Promise<WorkItemCommentView> {
+    const isOpts =
+      signalOrOptions !== undefined &&
+      !(signalOrOptions instanceof AbortSignal);
+    const signal = isOpts
+      ? idempotencyKeyOrSignal instanceof AbortSignal
+        ? idempotencyKeyOrSignal
+        : undefined
+      : signalOrOptions;
+    const idempotencyKey = isOpts
+      ? (signalOrOptions.idempotencyKey ?? createIdempotencyKey())
+      : typeof idempotencyKeyOrSignal === 'string'
+        ? idempotencyKeyOrSignal
+        : createIdempotencyKey();
     return this.#unwrap(
       this.#client.POST('/v1/items/{item_id}/comments', {
         params: { path: { item_id: itemId } },
-        body,
+        body: {
+          author_kind: 'user',
+          attachments: [],
+          ...body,
+        },
         headers: { 'Idempotency-Key': idempotencyKey },
         signal,
       }),
@@ -2312,113 +2354,6 @@ export class ApiClient {
     } finally {
       reader.cancel().catch(() => undefined);
     }
-  }
-
-  // ---- Work Items 控制面（对齐 work-items-openapi.md，独立于 schema.d.ts）----
-
-  listWorkItems(
-    query: WorkItemListQuery = {},
-    signal?: AbortSignal,
-  ): Promise<WorkItemListResponse> {
-    const params = new URLSearchParams();
-    if (query.status) params.set('status', query.status);
-    if (query.owner_bot_id) params.set('owner_bot_id', query.owner_bot_id);
-    if (query.origin_bot_id) params.set('origin_bot_id', query.origin_bot_id);
-    if (query.project_id) params.set('project_id', query.project_id);
-    if (query.parent_item_id)
-      params.set('parent_item_id', query.parent_item_id);
-    if (query.root_only !== undefined) {
-      params.set('root_only', String(query.root_only));
-    }
-    if (query.q) params.set('q', query.q);
-    if (query.cursor) params.set('cursor', query.cursor);
-    if (query.limit !== undefined) params.set('limit', String(query.limit));
-    const qs = params.toString();
-    return this.#requestJson<WorkItemListResponse>(
-      'GET',
-      qs ? `/v1/items?${qs}` : '/v1/items',
-      { signal },
-    );
-  }
-
-  createWorkItem(
-    body: CreateWorkItemRequest,
-    options: { idempotencyKey?: string } = {},
-    signal?: AbortSignal,
-  ): Promise<WorkItemView> {
-    return this.#requestJson<WorkItemView>('POST', '/v1/items', {
-      body: {
-        description: '',
-        done_means: '',
-        status: 'planned',
-        priority: 'p2',
-        depends_on_item_ids: [],
-        ...body,
-      },
-      headers: {
-        'Idempotency-Key': options.idempotencyKey ?? createIdempotencyKey(),
-      },
-      signal,
-    });
-  }
-
-  getWorkItem(
-    itemId: string,
-    signal?: AbortSignal,
-  ): Promise<WorkItemDetailView> {
-    return this.#requestJson<WorkItemDetailView>(
-      'GET',
-      `/v1/items/${encodeURIComponent(itemId)}`,
-      { signal },
-    );
-  }
-
-  patchWorkItem(
-    itemId: string,
-    body: PatchWorkItemRequest,
-    signal?: AbortSignal,
-  ): Promise<WorkItemView> {
-    return this.#requestJson<WorkItemView>(
-      'PATCH',
-      `/v1/items/${encodeURIComponent(itemId)}`,
-      { body, signal },
-    );
-  }
-
-  listWorkItemComments(
-    itemId: string,
-    query: { cursor?: string | null; limit?: number } = {},
-    signal?: AbortSignal,
-  ): Promise<WorkItemCommentListResponse> {
-    const params = new URLSearchParams();
-    if (query.cursor) params.set('cursor', query.cursor);
-    if (query.limit !== undefined) params.set('limit', String(query.limit));
-    const qs = params.toString();
-    const base = `/v1/items/${encodeURIComponent(itemId)}/comments`;
-    return this.#requestJson<WorkItemCommentListResponse>(
-      'GET',
-      qs ? `${base}?${qs}` : base,
-      { signal },
-    );
-  }
-
-  createWorkItemComment(
-    itemId: string,
-    body: CreateWorkItemCommentRequest,
-    options: { idempotencyKey?: string } = {},
-    signal?: AbortSignal,
-  ): Promise<WorkItemComment> {
-    return this.#requestJson<WorkItemComment>(
-      'POST',
-      `/v1/items/${encodeURIComponent(itemId)}/comments`,
-      {
-        body,
-        headers: {
-          'Idempotency-Key': options.idempotencyKey ?? createIdempotencyKey(),
-        },
-        signal,
-      },
-    );
   }
 
   async #requestJson<T>(
