@@ -147,6 +147,7 @@ export function delegationCall(
   callId: string,
   args: string,
   delegations: Delegations,
+  at?: string | null,
 ): DelegationLike | null {
   const input = parseObject(args) ?? {};
   if (input.action === 'cancel')
@@ -194,10 +195,21 @@ export function delegationCall(
       args,
     };
   }
+  const rawPurpose = text(input.purpose) ?? text(input.kind);
+  const purpose: DelegationStep['purpose'] =
+    rawPurpose === 'question'
+      ? 'question'
+      : rawPurpose === 'task'
+        ? 'task'
+        : 'handoff';
   const step: DelegationStep = {
     kind: 'delegation',
     key,
     turn: false,
+    direction: 'outgoing',
+    purpose,
+    at: at ?? null,
+    detailBody: task || null,
     agent,
     rounds: [round],
     childSessionId: null,

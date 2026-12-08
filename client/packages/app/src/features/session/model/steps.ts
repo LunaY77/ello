@@ -235,6 +235,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
           item.call_id,
           item.arguments,
           state.delegations,
+          meta.at,
         );
         if (step) {
           state.steps.push(step);

@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 
 import { SessionView } from '@/features/session';
 import type { InboxItem } from '@/lib/api';
+import { getPrefsState } from '@/store/prefs';
+import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -210,5 +212,76 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
       expected_revision: 1,
       expected_args_hash: 'a'.repeat(64),
     });
+  });
+
+  it('routes kind === choice in transcript to single-line NeedsYouInlinePrompt and opens right panel item', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '决策路由测试' });
+    const choiceItem: InboxItem = {
+      id: 'inb-choice-1',
+      kind: 'choice',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-choice',
+      title: '选择发布基线策略？',
+      summary: '请在右栏确认发布分支策略',
+      payload: {
+        tool: 'ask_user',
+        question: '选择发布基线策略？',
+        item_id: 'item-choice-42',
+      },
+      resolution: null,
+      created_at: '2026-12-08T08:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    backend.inbox.unshift(choiceItem);
+    backend.startRun(session.id, 'run-choice');
+    backend.appendItem(session.id, {
+      type: 'function_call',
+      call_id: 'call_choice_1',
+      name: 'ask_user',
+      arguments: JSON.stringify({ question: '选择发布基线策略？' }),
+    });
+    backend.appendItem(
+      session.id,
+      {
+        type: 'function_call_output',
+        call_id: 'call_choice_1',
+        output: '等待决策',
+      },
+      { outcome: 'success', metadata: { approval_id: choiceItem.id } },
+    );
+    backend.endRun(session.id);
+
+    const user = userEvent.setup();
+    const { unmount } = open(backend, session.id);
+
+    const prompt = await screen.findByTestId('needs-you-inline-prompt');
+    expect(
+      within(prompt).getByTestId('needs-you-inline-pill'),
+    ).toHaveTextContent('Needs you');
+    expect(within(prompt).getByText('选择发布基线策略？')).toBeInTheDocument();
+    expect(screen.queryByTestId('approval-call-card')).toBeNull();
+    expect(screen.queryByTestId('needs-you-decision-card')).toBeNull();
+
+    await user.click(within(prompt).getByTestId('needs-you-inline-open-btn'));
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getUiState().activeTab).toBe('items');
+    expect(getUiState().selectedItemId).toBe('item-choice-42');
+
+    // Resolved choice converges to permanent single-line record with View button
+    choiceItem.state = 'resolved';
+    choiceItem.resolution = {
+      kind: 'choice',
+      answer: '直接基于 Batch 4 HEAD 施工',
+    };
+    unmount();
+    open(backend, session.id);
+    const resolved = await screen.findByTestId('needs-you-inline-resolved');
+    expect(resolved).toHaveTextContent('已答复');
+    expect(resolved).toHaveTextContent('直接基于 Batch 4 HEAD 施工');
   });
 });

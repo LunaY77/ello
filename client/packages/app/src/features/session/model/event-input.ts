@@ -33,6 +33,12 @@ export interface EventInput {
   } | null;
   /** `delegation.task` 是不是续接（同一个子会话再交代一件事）。 */
   continuation: boolean;
+  /** `delegation.task` 的 Incoming 发起方信息（用于 R5.5 Incoming 流式行与点击跳转原对话）。 */
+  incomingDelegation?: {
+    originBotHandle: string | null;
+    originSessionId: string | null;
+    subject: string | null;
+  } | null;
   /** `approval.answered` 的 `[approval <call_id> <status>]`。 */
   approval: {
     callId: string;
@@ -193,6 +199,19 @@ function fromEvent(origin: EventOrigin, parsed: EventInput): EventInput {
     case 'delegation.task':
       result.body = str(payload.task) ?? '';
       result.continuation = payload.continuation === true;
+      result.incomingDelegation = {
+        originBotHandle:
+          str(payload.origin_bot_handle) ??
+          str(payload.from_bot) ??
+          str(payload.from) ??
+          str(payload.sender) ??
+          null,
+        originSessionId:
+          str(payload.origin_session_id) ??
+          str(payload.parent_session_id) ??
+          null,
+        subject: str(payload.subject) ?? null,
+      };
       break;
     case 'delegation.done':
       result.delegation = {

@@ -12,17 +12,20 @@ import {
   approvalArgumentsOf,
   approvalStatusOf,
   approvalToolOf,
+  STATUS_TEXT,
 } from '../model/status';
 import { ALREADY_ANSWERED_TEXT } from '../model/use-answer';
 import { findApproval, useWatchApprovals } from '../model/use-approvals';
 
 import { ActionDetail } from './ActionDetail';
 import { AnswerButtons } from './AnswerButtons';
+import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
 import { ResultBlock } from './ResultBlock';
 import { StatusBadge } from './StatusBadge';
 
 import { paths } from '@/config/paths';
 import type { InboxItem } from '@/lib/api';
+import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
@@ -90,6 +93,30 @@ function decidedViaLabel(approval: InboxItem): string | null {
   return res.decided_via;
 }
 
+function choiceAnswerLabel(
+  approval: InboxItem,
+  status: ReturnType<typeof approvalStatusOf>,
+): string | null {
+  if (status === 'pending') return null;
+  const res = approval.resolution as Record<string, unknown> | null;
+  if (res) {
+    for (const key of [
+      'selected_label',
+      'option_label',
+      'answer',
+      'note',
+      'selected_option_id',
+      'decision',
+    ]) {
+      const value = res[key];
+      if (typeof value === 'string' && value.trim()) {
+        return value.trim();
+      }
+    }
+  }
+  return STATUS_TEXT[status];
+}
+
 function Card({
   approval,
   tool,
@@ -101,12 +128,37 @@ function Card({
 }) {
   const [open, setOpen] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState(false);
+  const selectedItemId = useUiStore((state) => state.selectedItemId);
   const id = useId();
   const view = actionView(
     approvalToolOf(approval) || tool,
     approvalArgumentsOf(approval) || args,
   );
   const status = approvalStatusOf(approval);
+
+  // R5.6：决策类（kind === 'choice'）在对话流收口为极简单行 [Needs you] <标题> [Open]，收归右栏 ItemDetail 作答；
+  // 高危执行审批（cmd / browser_write / computer_foreground 等）严格留在下方就地审批。
+  if (approval.kind === 'choice') {
+    const payload = approval.payload as Record<string, unknown>;
+    const choiceTitle =
+      approval.title ||
+      (typeof payload.question === 'string' && payload.question) ||
+      approval.summary ||
+      headline(view);
+    const linkedItemId =
+      (typeof payload.item_id === 'string' && payload.item_id) || approval.id;
+    const resolvedAnswer =
+      choiceAnswerLabel(approval, status) ??
+      (resolvedElsewhere ? ALREADY_ANSWERED_TEXT : null);
+    return (
+      <NeedsYouInlinePrompt
+        itemId={linkedItemId}
+        title={choiceTitle}
+        resolvedAnswer={resolvedAnswer}
+        active={selectedItemId === linkedItemId}
+      />
+    );
+  }
 
   if (status === 'pending' && !resolvedElsewhere) {
     const bashTimeout =
