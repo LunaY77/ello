@@ -1,4 +1,8 @@
-export { DelegationCard } from './DelegationCard';
+export {
+  DelegationCard,
+  DelegationStreamGroup,
+  DelegationStreamRow,
+} from './DelegationCard';
 export {
   DelegationCancel,
   DelegationMore,

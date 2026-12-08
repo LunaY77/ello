@@ -1,5 +1,4 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { ShieldAlert } from 'lucide-react';
 
 const meta = {
   title: 'Foundation/DesignTokens',
@@ -66,9 +65,9 @@ export const SemanticPalette: Story = {
           <span className="inline-flex h-8 items-center rounded-md bg-destructive px-3 text-xs font-medium text-destructive-foreground">
             Destructive Action
           </span>
-          <span className="inline-flex h-7 items-center gap-1.5 rounded-[5px] bg-[var(--warning-surface)] px-2 text-2xs font-medium text-warning">
+          <span className="inline-flex h-[18px] items-center gap-1 rounded-[5px] bg-[var(--warning-surface)] px-1.5 text-[11px] font-medium text-warning">
             <span className="size-1.5 rounded-full bg-warning-dot" />
-            Needs you surface
+            Needs you badge
           </span>
           <span className="inline-flex h-7 items-center gap-1.5 rounded-[5px] border border-border bg-background px-2 text-2xs text-foreground">
             <span className="size-1.5 animate-breathe rounded-full bg-running" />
@@ -93,37 +92,37 @@ export const SemanticPalette: Story = {
 
 export const SecuritySurface: Story = {
   render: () => (
-    <div className="security-surface max-w-lg rounded-xl border border-[var(--sec-border)] p-4">
-      <div className="flex items-start gap-3">
+    <div className="security-surface max-w-lg rounded-[10px] border border-[var(--sec-border)] bg-[var(--sec-surface)] p-4 shadow-[var(--sec-shadow)]">
+      <div className="flex items-start gap-2.5">
         <span
           aria-hidden="true"
-          className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md border border-[var(--sec-border-amber)] bg-[var(--sec-surface-amber)] text-[var(--sec-warning)]"
+          className="inline-flex h-5 w-4 shrink-0 items-center justify-center"
         >
-          <ShieldAlert className="size-4" />
+          <span className="size-[7px] rounded-full bg-[var(--sec-dot-amber)]" />
         </span>
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <h2 className="text-sm font-semibold text-[var(--sec-fg)]">
+          <h2 className="text-[13.5px] font-semibold text-[var(--sec-fg)]">
             宿主隔离安全面（.security-surface）
           </h2>
           <p className="text-xs text-[var(--sec-muted)]">
             命令执行与权限审批区固定使用不可穿透的 --sec-*
-            语义变量，防止外部主题篡改。
+            中性语义变量，防止外部主题篡改。
           </p>
-          <div className="rounded-md border border-[var(--sec-border-amber)] bg-[var(--sec-surface-amber)] px-2.5 py-2 font-mono text-xs text-[var(--sec-warning)]">
+          <div className="rounded-[7px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-3 py-2 font-mono text-xs text-[var(--sec-fg)]">
             rm -rf ./dist &amp;&amp; pnpm build
           </div>
           <div className="mt-1 flex items-center gap-2">
             <button
               type="button"
-              className="inline-flex h-7 items-center rounded-[6px] bg-[var(--sec-primary-bg)] px-2.5 text-xs font-medium text-[var(--sec-primary-fg)]"
+              className="inline-flex h-[30px] items-center rounded-[7px] border border-[var(--sec-border)] bg-transparent px-3 text-xs font-medium text-[var(--sec-muted)] hover:bg-[var(--sec-hover)] hover:text-[var(--sec-fg)]"
             >
-              允许本次
+              拒绝执行
             </button>
             <button
               type="button"
-              className="inline-flex h-7 items-center rounded-[6px] border border-[var(--sec-border)] bg-[var(--sec-surface)] px-2.5 text-xs font-medium text-[var(--sec-danger)]"
+              className="inline-flex h-[30px] items-center rounded-[7px] bg-[var(--sec-primary-bg)] px-3 text-xs font-medium text-[var(--sec-primary-fg)]"
             >
-              拒绝执行
+              允许本次
             </button>
           </div>
         </div>

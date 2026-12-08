@@ -5,7 +5,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { NeedsYouDecisionCard } from '@/features/approvals';
 import { DiffView } from '@/features/session/components/tools/DiffView';
 import { AssistantItemRefChip } from '@/features/session/components/transcript/AssistantRefChip';
-import { DelegationCard } from '@/features/session/components/transcript/DelegationCard';
+import {
+  DelegationCard,
+  DelegationStreamGroup,
+} from '@/features/session/components/transcript/DelegationCard';
 import { UserMessage } from '@/features/session/components/transcript/UserMessage';
 import type { DelegationStep } from '@/features/session/model/steps';
 import { getPrefsState } from '@/store/prefs';
@@ -122,7 +125,7 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     expect(screen.getAllByText('10241')).toHaveLength(2);
   });
 
-  it('C19: DelegationCard renders flat 2-level attribution, fixes running non-green status, and keeps View Diff button outside Link', async () => {
+  it('C19: DelegationStreamRow & DelegationStreamGroup render frameless stream rail, adaptive grouping, expandable drawer, and zero nested buttons', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const step: DelegationStep = {
@@ -151,35 +154,64 @@ describe('Batch 5 (C17–C20) unit tests', () => {
       ],
     };
 
-    const { unmount } = renderWithProviders(<DelegationCard step={step} />, {
-      shell: createTestShell(backend),
-    });
+    // Single delegation: frameless row with no group header or rail
+    const { unmount } = renderWithProviders(
+      <DelegationStreamGroup steps={[step]} />,
+      {
+        shell: createTestShell(backend),
+      },
+    );
 
+    expect(screen.queryByTestId('delegation-stream-group')).toBeNull();
     expect(screen.getByText('@backend-dev')).toBeInTheDocument();
-    expect(screen.getByText('· from @lead')).toBeInTheDocument();
-    expect(screen.getByTestId('delegation-branch-pill')).toHaveTextContent(
+    expect(screen.getByTestId('delegation-branch-inline')).toHaveTextContent(
       'feat/91-batch5',
     );
-    expect(screen.getByTestId('delegation-sub-count')).toHaveTextContent(
-      '· 含 3 项子执行',
-    );
 
-    // Accessibility: "看 Diff" button MUST NOT be nested inside <a>/<Link>
+    // Accessibility: "看 Diff" button MUST NOT be nested inside <a>/<Link> or toggle <button>
     const diffBtn = screen.getByTestId('delegation-view-diff-btn');
     expect(diffBtn.closest('a')).toBeNull();
     await user.click(diffBtn);
     expect(getPrefsState().rightPanel.open).toBe(true);
 
-    // Running state must NOT use text-success
+    // Click row toggle to expand silent drawer with attribution & sub-delegation count
+    await user.click(screen.getByTestId('delegation-row-toggle'));
+    const drawer = screen.getByTestId('delegation-drawer');
+    expect(drawer).toBeVisible();
+    expect(drawer).toHaveTextContent('@lead → @backend-dev');
+    expect(screen.getByTestId('delegation-sub-count')).toHaveTextContent(
+      '· 含 3 项子执行',
+    );
+
+    // Multi-delegation: auto-grouped with collapsible header + 1px rail, zero amber/red full-row fill
     unmount();
     renderWithProviders(
-      <DelegationCard
-        step={{ ...step, statusOverride: 'running', hasDiffChanges: false }}
+      <DelegationStreamGroup
+        steps={[
+          { ...step, key: 'del-a', statusOverride: 'waiting_for_user' },
+          {
+            ...step,
+            key: 'del-b',
+            statusOverride: 'running',
+            hasDiffChanges: false,
+          },
+        ]}
       />,
       { shell: createTestShell(backend) },
     );
+    expect(screen.getByTestId('delegation-stream-group')).toBeInTheDocument();
+    expect(screen.getByTestId('delegation-group-header')).toHaveTextContent(
+      '并行分派 2 项协作',
+    );
+    expect(screen.getByTestId('delegation-stream-rail')).toBeInTheDocument();
+
     const runningBadge = screen.getByText('运行中').closest('[data-status]');
     expect(runningBadge?.className).not.toContain('text-success');
+
+    const rows = screen.getAllByTestId('delegation-stream-row');
+    for (const row of rows) {
+      expect(row.innerHTML).not.toContain('warning-surface');
+    }
   });
 
   it('C20: NeedsYouDecisionCard scopes 1-9 shortcuts to focused container and ignores input/outside keys', async () => {
@@ -265,17 +297,22 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     expect(onSelect).toHaveBeenCalledWith('item-46');
   });
 
-  it('C20 rework: .security-surface is inside @layer components and remaps host semantic variables', async () => {
+  it('C20 rework: .security-surface is inside @layer components with R5.1 neutral tokens and remaps host semantic variables', async () => {
     const cssText = (await import('@/index.css?raw')).default;
     expect(cssText).toMatch(
       /@layer components\s*\{[\s\S]*\.security-surface\s*\{/,
     );
+    expect(cssText).toContain('--sec-code-bg:');
+    expect(cssText).toContain('--sec-option-bg:');
+    expect(cssText).toContain('--sec-selected-ring:');
+    expect(cssText).toContain('--sec-dot-amber:');
+    expect(cssText).toContain('--sec-shadow:');
     expect(cssText).toContain('--muted-foreground: var(--sec-muted);');
     expect(cssText).toContain('--warning: var(--sec-warning);');
     expect(cssText).toContain('--background: var(--sec-bg);');
   });
 
-  it('C19/C20 rework: DelegationCard uses stretched-link with relative z-10 Diff button, and NeedsYouDecisionCard wraps long unbroken tokens', () => {
+  it('C19/C20 UAT rework: DelegationCard is frameless without amber fills, and NeedsYouDecisionCard uses neutral surface with inverted check badge and wraps long tokens', () => {
     const backend = new FakeBackend();
     const step: DelegationStep = {
       kind: 'delegation',
@@ -318,11 +355,15 @@ describe('Batch 5 (C17–C20) unit tests', () => {
 
     const diffBtn = screen.getByTestId('delegation-view-diff-btn');
     expect(diffBtn.closest('a')).toBeNull();
-    expect(diffBtn.className).toContain('relative');
-    expect(diffBtn.className).toContain('z-10');
-    const branchPill = screen.getByTestId('delegation-branch-pill');
-    expect(branchPill.className).not.toContain('shrink-0');
-    expect(branchPill.className).toContain('min-w-0');
+
+    const nyCard = screen.getByTestId('needs-you-decision-card');
+    expect(nyCard.className).not.toContain('sec-surface-amber');
+    expect(nyCard.className).not.toContain('sec-border-amber');
+    expect(nyCard.className).toContain('bg-[var(--sec-surface)]');
+
+    const selectedBadge = screen.getByTestId('needs-you-badge-1');
+    expect(selectedBadge.className).toContain('bg-[var(--sec-primary-bg)]');
+    expect(selectedBadge.querySelector('svg')).not.toBeNull();
 
     const questionEl = screen.getByText(
       'CONFLICT_RESOLUTION_POLICY_2026_BATCH5',

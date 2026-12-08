@@ -12,13 +12,19 @@ import { Streamdown } from 'streamdown';
 
 import { visibleDrafts } from '../../model/drafts';
 import { placeOutbox, type OutboxRow } from '../../model/outbox-placement';
-import { buildSteps, type Step, type StepsResult } from '../../model/steps';
+import {
+  buildSteps,
+  type DelegationStep,
+  type Step,
+  type StepsResult,
+} from '../../model/steps';
 import {
   observeVirtualRect,
   useStickyScroll,
 } from '../../model/use-sticky-scroll';
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
+import { DelegationStreamGroup } from './Delegation';
 import { DraftView } from './DraftView';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { OutboxItem } from './OutboxItem';
@@ -101,6 +107,12 @@ type TurnSegment =
       key: string;
       steps: ProcessStep[];
       firstIndex: number;
+    }
+  | {
+      kind: 'delegations';
+      key: string;
+      steps: DelegationStep[];
+      firstIndex: number;
     };
 
 type OpenBrowserCommentsTarget = {
@@ -141,7 +153,7 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/** 将同一轮次内连续的 `reasoning`/`tools` 步骤归并为无框 3 级 `ProcessTrace` 段落。 */
+/** 将同一轮次内连续的 `reasoning`/`tools` 归并为 `ProcessTrace`，连续 `delegation` 归并为无框流式派发轨。 */
 function segmentTurnSteps(steps: readonly Step[]): TurnSegment[] {
   const segments: TurnSegment[] = [];
   let i = 0;
@@ -167,6 +179,26 @@ function segmentTurnSteps(steps: readonly Step[]): TurnSegment[] {
       segments.push({
         kind: 'process',
         key: `${step.key}:proc`,
+        steps: grouped,
+        firstIndex,
+      });
+      i = j;
+    } else if (step.kind === 'delegation') {
+      const grouped: DelegationStep[] = [step];
+      const firstIndex = i;
+      let j = i + 1;
+      while (j < steps.length) {
+        const next = steps[j];
+        if (next && next.kind === 'delegation') {
+          grouped.push(next);
+          j += 1;
+        } else {
+          break;
+        }
+      }
+      segments.push({
+        kind: 'delegations',
+        key: `${step.key}:del`,
         steps: grouped,
         firstIndex,
       });
@@ -776,6 +808,22 @@ function TurnView({
                 durationMs={durationMs}
                 live={isTurnLive}
               />
+              {outboxRows.map((row) => (
+                <div key={`outbox:${row.id}`} className="mt-3">
+                  <OutboxItem row={row} now={clockNow} />
+                </div>
+              ))}
+            </div>
+          );
+        }
+
+        if (segment.kind === 'delegations') {
+          const outboxRows = segment.steps.flatMap(
+            (step) => placementAfter.get(step.key) ?? [],
+          );
+          return (
+            <div key={segment.key} className={cn(segIndex > 0 && 'mt-3')}>
+              <DelegationStreamGroup steps={segment.steps} />
               {outboxRows.map((row) => (
                 <div key={`outbox:${row.id}`} className="mt-3">
                   <OutboxItem row={row} now={clockNow} />

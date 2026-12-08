@@ -1,8 +1,13 @@
-import { ChevronRight, ShieldQuestion } from 'lucide-react';
+import {
+  ChevronRight,
+  ShieldCheck,
+  ShieldQuestion,
+  ShieldX,
+} from 'lucide-react';
 import { useId, useState } from 'react';
 import { Link } from 'react-router';
 
-import { actionView, headline } from '../model/action';
+import { actionView, BASH_DEFAULT_TIMEOUT, headline } from '../model/action';
 import {
   approvalArgumentsOf,
   approvalStatusOf,
@@ -104,32 +109,60 @@ function Card({
   const status = approvalStatusOf(approval);
 
   if (status === 'pending' && !resolvedElsewhere) {
+    const bashTimeout =
+      view.kind === 'bash' ? (view.timeout ?? BASH_DEFAULT_TIMEOUT) : null;
+    const footerHint = [
+      bashTimeout !== null ? `超时 ${bashTimeout} 秒未处理将自动终止` : null,
+      approval.args_hash ? '携带 args_hash 校验' : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
     return (
       <section
         aria-label={`等你批准 #${approval.id}`}
         data-testid="approval-call-card"
         data-security-surface="true"
-        className="security-surface my-1 flex flex-col gap-3 rounded-[8px] border border-[var(--sec-border-amber)] bg-[var(--sec-surface-amber)] px-3.5 py-3 text-[var(--sec-fg)]"
+        className="security-surface my-1 flex flex-col gap-3 rounded-[10px] border border-[var(--sec-border)] bg-[var(--sec-surface)] px-4 py-3.5 text-[var(--sec-fg)] shadow-[var(--sec-shadow)]"
       >
-        <div className="flex items-center gap-2 text-sm">
-          <ShieldQuestion
-            aria-hidden
-            className="size-4 shrink-0 text-[var(--sec-warning)]"
-          />
-          <span className="font-medium text-[var(--sec-fg)]">等你批准</span>
-          <span className="font-mono text-xs text-[var(--sec-muted)]">
-            #{approval.id}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-[var(--sec-muted)]">
-            {headline(view)}
-          </span>
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <span
+              aria-hidden
+              title="等待你的确认"
+              className="inline-flex h-5 w-4 shrink-0 items-center justify-center"
+            >
+              <span className="size-[7px] rounded-full bg-[var(--sec-dot-amber)]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[13.5px] leading-[1.4] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-[var(--sec-fg)]">
+                {headline(view)}
+              </div>
+              {approval.title && approval.title !== headline(view) && (
+                <div className="mt-0.5 text-[12px] leading-[1.5] [overflow-wrap:anywhere] break-words text-[var(--sec-muted)]">
+                  {approval.title}
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5 pt-0.5 text-[11px] text-[var(--sec-muted)]">
+            <span className="inline-flex h-5 items-center rounded-[5px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-1.5 font-mono text-[11px] font-medium text-[var(--sec-muted)] tabular-nums">
+              #{approval.id}
+            </span>
+            {bashTimeout !== null && (
+              <span className="font-mono tabular-nums">{bashTimeout}s</span>
+            )}
+          </div>
         </div>
+
         <ActionDetail view={view} />
+
         <AnswerButtons
           id={approval.id}
           kind={approval.kind}
           expectedRevision={approval.revision}
           expectedArgsHash={approval.args_hash}
+          hint={footerHint || undefined}
           onAlreadyResolved={() => {
             setResolvedElsewhere(true);
           }}
@@ -142,12 +175,16 @@ function Card({
   const resolvedTime = approval.resolved_at
     ? timeOfDay(approval.resolved_at)
     : null;
+  const resolvedStatus =
+    status === 'pending' && resolvedElsewhere ? 'resolved' : status;
+  const commandChip =
+    view.kind === 'bash' && view.command ? view.command.split('\n')[0] : null;
 
   return (
     <section
       aria-label={`审批 #${approval.id}`}
       data-testid="approval-resolved-inline"
-      className="flex flex-col gap-2 py-0.5"
+      className="flex flex-col gap-1 py-0.5"
     >
       <button
         type="button"
@@ -156,52 +193,61 @@ function Card({
         onClick={() => {
           setOpen(!open);
         }}
-        className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-sm px-1 text-left text-xs transition-colors outline-none hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-xs text-muted-foreground transition-colors duration-[120ms] outline-none hover:bg-foreground/[0.032] focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight
           aria-hidden
           className={cn(
-            'size-2.5 shrink-0 text-muted-foreground transition-transform duration-[120ms]',
+            'size-2.5 shrink-0 text-muted-foreground transition-transform duration-[140ms]',
             open && 'rotate-90',
           )}
         />
-        <ShieldQuestion
-          aria-hidden
-          className="size-3.5 shrink-0 text-muted-foreground"
-        />
-        <span className="shrink-0 font-mono text-muted-foreground">
-          #{approval.id}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">
+        {resolvedStatus === 'rejected' ? (
+          <ShieldX
+            aria-hidden
+            className="size-3.5 shrink-0 text-[var(--destructive)]"
+          />
+        ) : resolvedStatus === 'resolved' ? (
+          <ShieldCheck
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+        ) : (
+          <ShieldQuestion
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground"
+          />
+        )}
+        <span className="shrink-0 font-medium text-foreground">
           {headline(view)}
         </span>
-        {resolvedElsewhere && (
-          <span
-            data-testid="approval-resolved-elsewhere"
-            className="shrink-0 text-2xs text-muted-foreground"
-          >
-            {ALREADY_ANSWERED_TEXT}
+        {commandChip && (
+          <span className="max-w-[240px] truncate rounded-[5px] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+            {commandChip}
           </span>
         )}
-        {via && (
-          <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-            {via}
+        <span className="ml-auto flex shrink-0 items-center gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+          {resolvedElsewhere && (
+            <span
+              data-testid="approval-resolved-elsewhere"
+              className="font-sans text-2xs text-muted-foreground"
+            >
+              {ALREADY_ANSWERED_TEXT}
+            </span>
+          )}
+          <span>#{approval.id}</span>
+          {via && <span>{via}</span>}
+          {resolvedTime && <span>{resolvedTime}</span>}
+          <span className="font-sans">
+            <StatusBadge status={resolvedStatus} />
           </span>
-        )}
-        {resolvedTime && (
-          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-            {resolvedTime}
-          </span>
-        )}
-        <span className="shrink-0 pl-1">
-          <StatusBadge
-            status={
-              status === 'pending' && resolvedElsewhere ? 'resolved' : status
-            }
-          />
         </span>
       </button>
-      <div id={id} hidden={!open} className="ml-6 flex flex-col gap-3">
+      <div
+        id={id}
+        hidden={!open}
+        className="ml-6 flex flex-col gap-2.5 rounded-[7px] bg-foreground/[0.032] px-3 py-2 dark:bg-foreground/[0.04]"
+      >
         {open && (
           <>
             <ActionDetail view={view} />

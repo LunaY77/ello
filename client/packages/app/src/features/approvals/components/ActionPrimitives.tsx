@@ -9,7 +9,7 @@ import { cn } from '@/utils/cn';
 const FOLD_LINES = 8;
 const FOLD_CHARS = 600;
 
-/** 一段等宽文字：超过 8 行或 600 字时折叠，可以展开看全文。 */
+/** 一段等宽文字：超过 8 行或 600 字时折叠，可以展开看全文；hover 露出右上角轻 Copy 钮。 */
 export function Folded({
   text,
   className,
@@ -21,22 +21,44 @@ export function Folded({
   label: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
   const id = useId();
   const long = text.split('\n').length > FOLD_LINES || text.length > FOLD_CHARS;
+
+  const handleCopy = () => {
+    void navigator.clipboard.writeText(text).catch(() => undefined);
+    setCopied(true);
+    window.setTimeout(() => {
+      setCopied(false);
+    }, 1500);
+  };
+
   return (
     <div className="flex flex-col items-start gap-1">
-      <pre
-        id={id}
-        tabIndex={0}
-        className={cn(
-          'w-full overflow-x-auto rounded-[6px] border border-[var(--sec-border,var(--border))] bg-[var(--sec-surface,var(--muted))] px-2.5 py-2 font-mono text-[12px] leading-[1.6] whitespace-pre text-[var(--sec-fg,var(--foreground))]',
-          long && !open && 'max-h-[calc(160rem/14)] overflow-y-hidden',
-          open && 'max-h-[calc(480rem/14)] overflow-y-auto',
-          className,
+      <div className="group/code relative w-full">
+        <pre
+          id={id}
+          tabIndex={0}
+          className={cn(
+            'w-full overflow-x-auto rounded-[7px] border border-[var(--sec-border,var(--border))] bg-[var(--sec-code-bg,var(--muted))] px-3 py-2.5 font-mono text-[12.5px] leading-[1.55] whitespace-pre text-[var(--sec-fg,var(--foreground))]',
+            long && !open && 'max-h-[calc(160rem/14)] overflow-y-hidden',
+            open && 'max-h-[calc(480rem/14)] overflow-y-auto',
+            className,
+          )}
+        >
+          {text === '' ? '（空）' : text}
+        </pre>
+        {text !== '' && (
+          <button
+            type="button"
+            onClick={handleCopy}
+            aria-label={`复制${label}`}
+            className="absolute top-1.5 right-1.5 inline-flex h-[22px] items-center rounded-[5px] border border-[var(--sec-border,var(--border))] bg-[var(--sec-bg,var(--background))] px-1.5 font-sans text-[10.5px] text-[var(--sec-muted,var(--muted-foreground))] opacity-0 transition-opacity duration-[120ms] group-focus-within/code:opacity-100 group-hover/code:opacity-100 hover:text-[var(--sec-fg,var(--foreground))] focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring [@media(pointer:coarse)]:opacity-100"
+          >
+            {copied ? '已复制' : '复制'}
+          </button>
         )}
-      >
-        {text === '' ? '（空）' : text}
-      </pre>
+      </div>
       {long && (
         <button
           type="button"

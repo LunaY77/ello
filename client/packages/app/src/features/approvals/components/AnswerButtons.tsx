@@ -1,4 +1,4 @@
-import { Check, X } from 'lucide-react';
+import type { ReactNode } from 'react';
 
 import { useAnswer } from '../model/use-answer';
 
@@ -10,12 +10,14 @@ export function AnswerButtons({
   kind,
   expectedRevision,
   expectedArgsHash,
+  hint,
   onAlreadyResolved,
 }: {
   id: string;
   kind?: InboxKind;
   expectedRevision?: number;
   expectedArgsHash?: string | null;
+  hint?: ReactNode;
   onAlreadyResolved?: () => void;
 }) {
   const { busy, error, answer } = useAnswer(id, {
@@ -27,30 +29,35 @@ export function AnswerButtons({
   const working = busy !== null;
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <Button
-          size="sm"
-          loading={busy === 'allow'}
-          disabled={working}
-          aria-label={`允许 #${id}`}
-          onClick={() => void answer('allow')}
-          className="bg-[var(--sec-primary-bg)] text-[var(--sec-primary-fg)] hover:bg-[var(--sec-primary-bg)]/90"
-        >
-          <Check aria-hidden />
-          允许
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          loading={busy === 'deny'}
-          disabled={working}
-          aria-label={`拒绝 #${id}`}
-          onClick={() => void answer('deny')}
-          className="border-[var(--sec-border)] bg-[var(--sec-bg)] text-[var(--sec-fg)] hover:bg-[var(--sec-surface)] hover:text-[var(--sec-fg)]"
-        >
-          <X aria-hidden />
-          拒绝
-        </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        {hint ? (
+          <span className="text-[11.5px] text-[var(--sec-muted,var(--muted-foreground))]">
+            {hint}
+          </span>
+        ) : null}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            loading={busy === 'deny'}
+            disabled={working}
+            aria-label={`拒绝 #${id}`}
+            onClick={() => void answer('deny')}
+            className="h-[30px] rounded-[7px] border-[var(--sec-border,var(--border))] bg-transparent px-3 text-[12px] font-medium text-[var(--sec-muted,var(--muted-foreground))] transition-[background-color,color,transform] duration-[120ms] hover:bg-[var(--sec-hover,var(--secondary))] hover:text-[var(--sec-fg,var(--foreground))] active:scale-[0.97]"
+          >
+            拒绝
+          </Button>
+          <Button
+            size="sm"
+            loading={busy === 'allow'}
+            disabled={working}
+            aria-label={`允许 #${id}`}
+            onClick={() => void answer('allow')}
+            className="h-[30px] rounded-[7px] bg-[var(--sec-primary-bg,var(--primary))] px-3 text-[12px] font-medium text-[var(--sec-primary-fg,var(--primary-foreground))] transition-[opacity,transform] duration-[120ms] hover:opacity-90 active:scale-[0.97]"
+          >
+            允许
+          </Button>
+        </div>
       </div>
       {error && (
         <p role="alert" className="text-xs text-[var(--sec-danger)]">

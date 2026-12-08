@@ -1,8 +1,7 @@
-import { Check, ChevronRight, HelpCircle } from 'lucide-react';
+import { Check, ChevronRight } from 'lucide-react';
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
 
 import { Button } from '@/components/ui/button';
-import { Kbd } from '@/components/ui/kbd';
 import { cn } from '@/utils/cn';
 
 export interface NeedsYouOption {
@@ -17,7 +16,7 @@ export interface NeedsYouDecisionCardProps {
   question: string;
   context?: string;
   options: readonly NeedsYouOption[];
-  /** 已决议时永久内联收拢为单行 h-7 可展开记录。 */
+  /** 已决议时永久内联收拢为单行 min-h-7 可展开记录。 */
   resolvedOptionId?: string | null;
   resolvedVia?: string | null;
   resolvedAt?: string | null;
@@ -32,9 +31,9 @@ export interface NeedsYouDecisionCardProps {
 }
 
 /**
- * C20 `NeedsYou` 宿主隔离决策卡：
- * - 外层强制包裹 `.security-surface`，消费 `--sec-*` 变量抗外部主题篡改；
- * - 每项前置物理 `<Kbd>1</Kbd>..<Kbd>9</Kbd>`；
+ * C20 `NeedsYou` 精工中性宿主隔离决策卡（R5.3）：
+ * - 外层强制包裹 `.security-surface`，消费 `--sec-*` 中性变量抗外部主题篡改（彻底去橙黄底与粗橙框）；
+ * - 未选中选项无边框柔和中性底，选中项 1.5px 纯中性内描边 + 反转锐利 Check（Dark 下显式约束 stroke）；
  * - `onKeyDown` 严格绑定在决策卡自身的 `tabIndex={-1}` 聚焦容器上（绝不挂 `window.addEventListener`），
  *   首行守卫过滤 `input/textarea/select/[contenteditable="true"]` 与 IME/修饰键；
  *   `1–9` 仅高亮预选、`↑/↓` 移动、`Enter` 提交、`Esc` 折叠失焦。
@@ -134,13 +133,13 @@ export function NeedsYouDecisionCard({
     }
   };
 
-  // 已决态：永久内联收拢为单行 h-7 可展开记录
+  // 已决态：永久内联收拢为单行 min-h-7 无框可展开记录
   if (effectiveResolvedId) {
     return (
       <section
         aria-label={`决策已确认 #${id}`}
         data-testid="needs-you-resolved-inline"
-        className="flex flex-col gap-2 py-0.5"
+        className="flex flex-col gap-1 py-0.5"
       >
         <button
           type="button"
@@ -149,40 +148,36 @@ export function NeedsYouDecisionCard({
           onClick={() => {
             setExpanded((prev) => !prev);
           }}
-          className="flex h-7 w-full min-w-0 items-center gap-1.5 rounded-sm px-1 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/60 focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-xs text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.032] focus-visible:outline-2 focus-visible:outline-ring"
         >
           <ChevronRight
             aria-hidden
             className={cn(
-              'size-2.5 shrink-0 transition-transform duration-[120ms]',
+              'size-2.5 shrink-0 transition-transform duration-[140ms]',
               expanded && 'rotate-90',
             )}
           />
           <Check
             aria-hidden
-            className="size-3 shrink-0 text-muted-foreground/70"
+            className="size-3 shrink-0 text-muted-foreground"
           />
-          <span className="min-w-0 flex-1 truncate text-foreground">
+          <span className="min-w-0 flex-1 truncate font-medium text-foreground">
             {question}
           </span>
-          <span className="shrink-0 truncate font-medium text-muted-foreground">
+          <span className="max-w-[240px] shrink-0 truncate rounded-[5px] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-foreground">
             {resolvedOption?.label ?? effectiveResolvedId}
           </span>
-          {resolvedVia && (
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground">
-              {resolvedVia}
-            </span>
-          )}
-          {resolvedAt && (
-            <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-              {resolvedAt}
+          {(resolvedVia || resolvedAt) && (
+            <span className="ml-auto flex shrink-0 items-center gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+              {resolvedVia && <span>{resolvedVia}</span>}
+              {resolvedAt && <span>{resolvedAt}</span>}
             </span>
           )}
         </button>
         <div
           id={detailsId}
           hidden={!expanded}
-          className="ml-6 rounded-md border border-border bg-card px-3 py-2 text-xs text-muted-foreground"
+          className="ml-6 rounded-[7px] bg-foreground/[0.032] px-3 py-2 text-xs text-muted-foreground dark:bg-foreground/[0.04]"
         >
           {expanded && (
             <div className="space-y-1">
@@ -190,6 +185,7 @@ export function NeedsYouDecisionCard({
               <p className="text-foreground">
                 已选择：{resolvedOption?.label ?? effectiveResolvedId}
               </p>
+              {note.trim() && <p>补充说明：{note.trim()}</p>}
             </div>
           )}
         </div>
@@ -205,23 +201,31 @@ export function NeedsYouDecisionCard({
       data-testid="needs-you-decision-card"
       data-security-surface="true"
       onKeyDown={handleKeyDown}
-      className="security-surface my-1 flex flex-col gap-3 rounded-[8px] border border-[var(--sec-border-amber)] bg-[var(--sec-surface-amber)] px-3.5 py-3 text-[var(--sec-fg)] outline-none focus-visible:ring-1 focus-visible:ring-[var(--sec-border-amber)]"
+      className="security-surface my-1 flex flex-col gap-3 rounded-[10px] border border-[var(--sec-border)] bg-[var(--sec-surface)] px-4 py-3.5 text-[var(--sec-fg)] shadow-[var(--sec-shadow)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--sec-selected-ring)]"
     >
-      <div className="flex items-start gap-2">
-        <HelpCircle
-          aria-hidden
-          className="mt-0.5 size-4 shrink-0 text-[var(--sec-warning)]"
-        />
-        <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="text-sm font-medium [overflow-wrap:anywhere] break-words text-[var(--sec-fg)]">
-            {question}
+      <div className="flex items-start justify-between gap-2.5">
+        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          <span
+            aria-hidden
+            title="需要你的决策"
+            className="inline-flex h-5 w-4 shrink-0 items-center justify-center"
+          >
+            <span className="size-[7px] rounded-full bg-[var(--sec-dot-amber)]" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-[13.5px] leading-[1.4] font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] break-words text-[var(--sec-fg)]">
+              {question}
+            </div>
+            {context && (
+              <p className="mt-0.5 text-[12px] leading-[1.5] [overflow-wrap:anywhere] break-words text-[var(--sec-muted)]">
+                {context}
+              </p>
+            )}
           </div>
-          {context && (
-            <p className="text-xs leading-relaxed [overflow-wrap:anywhere] break-words text-[var(--sec-muted)]">
-              {context}
-            </p>
-          )}
         </div>
+        <span className="inline-flex h-5 shrink-0 items-center rounded-[5px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-1.5 text-[11px] font-medium text-[var(--sec-muted)]">
+          待决策
+        </span>
       </div>
 
       <div
@@ -243,21 +247,42 @@ export function NeedsYouDecisionCard({
                 setSelectedIndex(index);
               }}
               className={cn(
-                'flex w-full items-start gap-2.5 rounded-[6px] border px-2.5 py-2 text-left text-xs transition-colors duration-[120ms] focus-visible:ring-1 focus-visible:ring-[var(--sec-border-amber)] focus-visible:outline-none',
+                'flex w-full items-start gap-2.5 rounded-[8px] px-3 py-2.5 text-left text-xs transition-[background-color,box-shadow,transform] duration-[120ms] focus-visible:ring-2 focus-visible:ring-[var(--sec-selected-ring)] focus-visible:outline-none active:scale-[0.992]',
                 selected
-                  ? 'border-[var(--sec-border-amber)] bg-[var(--sec-bg)] ring-1 ring-[var(--sec-border-amber)]'
-                  : 'border-[var(--sec-border)] bg-[var(--sec-surface)] hover:bg-[var(--sec-bg)]',
+                  ? 'bg-[var(--sec-selected-bg)] ring-[1.5px] ring-[var(--sec-selected-ring)] ring-inset'
+                  : 'bg-[var(--sec-option-bg)] hover:bg-[var(--sec-option-hover)]',
               )}
             >
-              <Kbd className="mt-0.5 shrink-0 border-[var(--sec-border)] bg-[var(--sec-surface)] text-[var(--sec-muted)] shadow-[inset_0_-1px_0_var(--sec-border)]">
-                {index + 1}
-              </Kbd>
+              <span
+                aria-hidden
+                data-testid={`needs-you-badge-${index + 1}`}
+                className={cn(
+                  'mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-[5px] font-mono text-[11px] font-semibold transition-colors duration-[120ms]',
+                  selected
+                    ? 'bg-[var(--sec-primary-bg)] text-[var(--sec-primary-fg)]'
+                    : 'bg-[var(--sec-bg)] text-[var(--sec-muted)] ring-1 ring-[var(--sec-border)] ring-inset',
+                )}
+              >
+                {selected ? (
+                  <Check
+                    className="size-3 [stroke:var(--sec-primary-fg)]"
+                    strokeWidth={3}
+                  />
+                ) : (
+                  index + 1
+                )}
+              </span>
               <span className="min-w-0 flex-1">
-                <span className="block font-medium [overflow-wrap:anywhere] break-words text-[var(--sec-fg)]">
-                  {option.label}
+                <span className="flex flex-wrap items-center gap-1.5 text-[12.5px] leading-[1.4] font-medium [overflow-wrap:anywhere] break-words text-[var(--sec-fg)]">
+                  <span>{option.label}</span>
+                  {option.recommended && (
+                    <span className="inline-flex h-4 shrink-0 items-center rounded-[4px] bg-[var(--sec-code-bg)] px-1.5 text-[10px] font-medium text-[var(--sec-muted)] ring-1 ring-[var(--sec-border)] ring-inset">
+                      推荐
+                    </span>
+                  )}
                 </span>
                 {option.description && (
-                  <span className="mt-0.5 block text-[11px] [overflow-wrap:anywhere] break-words text-[var(--sec-muted)]">
+                  <span className="mt-0.5 block text-[11.5px] leading-[1.45] [overflow-wrap:anywhere] break-words text-[var(--sec-muted)]">
                     {option.description}
                   </span>
                 )}
@@ -277,13 +302,13 @@ export function NeedsYouDecisionCard({
           placeholder="可选：补充说明…"
           aria-label="补充说明"
           data-testid="needs-you-note-input"
-          className="h-8 w-full rounded-[6px] border border-[var(--sec-border)] bg-[var(--sec-bg)] px-2.5 text-xs text-[var(--sec-fg)] placeholder:text-[var(--sec-muted)] focus-visible:ring-1 focus-visible:ring-[var(--sec-border-amber)] focus-visible:outline-none"
+          className="h-8 w-full rounded-[7px] border border-[var(--sec-border)] bg-[var(--sec-code-bg)] px-2.5 text-xs text-[var(--sec-fg)] transition-colors duration-[140ms] placeholder:text-[var(--sec-muted)] focus:border-[var(--sec-selected-ring)] focus:bg-[var(--sec-bg)] focus:outline-none"
         />
       )}
 
-      <div className="flex items-center justify-between gap-2 pt-0.5">
-        <span className="text-[11px] text-[var(--sec-muted)]">
-          1–{visibleOptions.length} 预选 · Enter 确认 · Esc 失焦
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <span className="text-[11.5px] text-[var(--sec-muted)]">
+          1–{visibleOptions.length} 预选 · ↑↓ 切换 · Enter 确认 · Esc 失焦
         </span>
         <Button
           type="button"
@@ -294,9 +319,9 @@ export function NeedsYouDecisionCard({
           onClick={() => {
             void handleConfirm(selectedIndex);
           }}
-          className="bg-[var(--sec-primary-bg)] text-[var(--sec-primary-fg)] hover:bg-[var(--sec-primary-bg)]/90"
+          className="ml-auto h-[30px] rounded-[7px] bg-[var(--sec-primary-bg)] px-3 text-[12px] font-medium text-[var(--sec-primary-fg)] transition-[opacity,transform] duration-[120ms] hover:opacity-90 active:scale-[0.97]"
         >
-          确认选择
+          确认选择 ↵
         </Button>
       </div>
     </section>
