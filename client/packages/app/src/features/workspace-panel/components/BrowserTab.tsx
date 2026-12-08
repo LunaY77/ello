@@ -1,12 +1,22 @@
+import { Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
+  createBrowserHandoffApi,
+  type BrowserControlOwner,
+  type BrowserHandoffApi,
+  type BrowserHandoffTabState,
+} from './browser-handoff-api';
+import {
   buildBrowserScreenshotAttachment,
+  createBrowserSubTabId,
   deriveLocalDevServers,
+  formatCompactHost,
   parseBrowserAddress,
   type BrowserLoadError,
   type BrowserRenderMode,
+  type BrowserSubTabSeed,
   type HeadlessBrowserSnapshot,
   type HeadlessSnapshotElement,
 } from './browser-types';
@@ -14,9 +24,13 @@ import { BrowserHandoffBanner } from './BrowserHandoffBanner';
 import { BrowserToolbar } from './BrowserToolbar';
 import { BrowserViewportStage } from './BrowserViewportStage';
 
+import { usePaneActive } from '@/components/layouts';
+import { Button } from '@/components/ui/button';
+import { useConnection } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   captureDesktopBrowserScreenshot,
+  closeDesktopBrowserTab,
   createDesktopBrowserTab,
   desktopOpenExternalUrl,
   focusDesktopBrowserComment,
@@ -29,6 +43,7 @@ import {
   subscribeDesktopBrowserEvents,
   syncBrowserTabBounds,
   syncDesktopBrowserComments,
+  toggleDesktopBrowserDevTools,
   type BrowserAgentCursorEvent,
   type BrowserDevServer,
   type BrowserHandoffEvent,
@@ -42,8 +57,15 @@ import {
   useUiStore,
   type BrowserElementComment,
 } from '@/store/ui';
+import { cn } from '@/utils/cn';
 
 const EMPTY_BROWSER_COMMENTS: readonly BrowserElementComment[] = [];
+
+interface InternalSubTab {
+  browser_tab_id: string;
+  url: string;
+  title: string;
+}
 
 function normalizeComparableUrl(raw: string): string {
   try {
@@ -94,10 +116,18 @@ export interface BrowserTabProps {
   onUrlChange: (url: string) => void;
   /** 统一标签页 ID（`btab_...`，遵循 A2 裁决）。 */
   browserTabId?: string;
+  /** 可选多子 Tab 初始列表（严守 `browser_tab_id` 命名）。 */
+  initialTabs?: readonly BrowserSubTabSeed[];
   /** 后端或宿主自动发现的本地监听开发服务端口（仅在空态引导页展示）。 */
   devServers?: readonly BrowserDevServer[];
   /** 显式覆盖渲染模式（Storybook / 单测使用）；缺省按 `window.elloDesktop` 自动探测。 */
   modeOverride?: BrowserRenderMode;
+  /** 初始控制权归属（BE-Wave 1 `control_owner`）。 */
+  initialControlOwner?: BrowserControlOwner;
+  /** 初始控制权乐观锁纪元（BE-Wave 1 `control_epoch`）。 */
+  initialControlEpoch?: number;
+  /** Agent 是否正在操作当前页面（为 true 且 `control_owner === 'agent'` 时展示「接管控制」条）。 */
+  agentActive?: boolean;
   /** 受控或初始 `browser.handoff_required` 人工接管状态。 */
   handoff?: BrowserHandoffEvent | null;
   /** 受控或初始 `browser.agent_cursor` 代理虚拟光标状态。 */
@@ -108,8 +138,19 @@ export interface BrowserTabProps {
   initialSlowLoading?: boolean;
   initialError?: BrowserLoadError | null;
   initialInspectMode?: boolean;
+  initialDevToolsOpen?: boolean;
+  /** 可选注入的局部人工接管 API 客户端（缺省基于当前 Connection 自动构建）。 */
+  handoffApi?: BrowserHandoffApi;
+  onTakeover?: (params: {
+    browser_tab_id: string;
+    expected_control_epoch: number;
+  }) =>
+    | Promise<BrowserHandoffTabState | undefined>
+    | BrowserHandoffTabState
+    | undefined;
   onHandoffContinue?: (handoff: BrowserHandoffEvent) => Promise<void> | void;
   onHandoffCancel?: (handoff: BrowserHandoffEvent) => Promise<void> | void;
+  onOpenTerminal?: () => void;
   onHeadlessElementSelect?: (element: HeadlessSnapshotElement) => void;
 }
 
@@ -118,8 +159,12 @@ export function BrowserTab({
   url,
   onUrlChange,
   browserTabId: browserTabIdProp,
+  initialTabs,
   devServers: devServersProp,
   modeOverride,
+  initialControlOwner = 'agent',
+  initialControlEpoch = 0,
+  agentActive = false,
   handoff: handoffProp = null,
   agentCursor: agentCursorProp = null,
   headlessSnapshot = null,
@@ -127,23 +172,51 @@ export function BrowserTab({
   initialSlowLoading = false,
   initialError = null,
   initialInspectMode = false,
+  initialDevToolsOpen = false,
+  handoffApi: handoffApiProp,
+  onTakeover,
   onHandoffContinue,
   onHandoffCancel,
+  onOpenTerminal,
   onHeadlessElementSelect,
 }: BrowserTabProps) {
   const { t } = useI18n();
-  const browserTabId =
+  const paneActive = usePaneActive();
+  const { boot, credentials } = useConnection();
+
+  const defaultBrowserTabId =
     browserTabIdProp ?? (sessionId ? `btab_${sessionId}` : 'btab_default');
+
+  const [subTabs, setSubTabs] = useState<InternalSubTab[]>(() => {
+    if (initialTabs && initialTabs.length > 0) {
+      return initialTabs.map((item) => ({
+        browser_tab_id: item.browser_tab_id,
+        url: item.url,
+        title: item.title ?? '',
+      }));
+    }
+    return [{ browser_tab_id: defaultBrowserTabId, url, title: '' }];
+  });
+  const [activeSubTabId, setActiveSubTabId] = useState<string>(
+    () => initialTabs?.[0]?.browser_tab_id ?? defaultBrowserTabId,
+  );
+
+  const activeSubTab =
+    subTabs.find((tab) => tab.browser_tab_id === activeSubTabId) ?? subTabs[0];
+  const browserTabId = activeSubTab?.browser_tab_id ?? defaultBrowserTabId;
+  const effectiveUrl = subTabs.length === 1 ? url : (activeSubTab?.url ?? url);
 
   const mode: BrowserRenderMode =
     modeOverride ?? (isElectronDesktop() ? 'desktop' : 'headless');
 
-  const [urlInput, setUrlInput] = useState(url);
+  const [urlInput, setUrlInput] = useState(effectiveUrl);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [history, setHistory] = useState<string[]>(() =>
-    url.trim() ? [url] : [],
+    effectiveUrl.trim() ? [effectiveUrl] : [],
   );
-  const [historyIndex, setHistoryIndex] = useState(() => (url.trim() ? 0 : -1));
+  const [historyIndex, setHistoryIndex] = useState(() =>
+    effectiveUrl.trim() ? 0 : -1,
+  );
   const [desktopCanGoBack, setDesktopCanGoBack] = useState(false);
   const [desktopCanGoForward, setDesktopCanGoForward] = useState(false);
   const [loading, setLoading] = useState(initialLoading);
@@ -152,7 +225,12 @@ export function BrowserTab({
     initialError,
   );
   const [inspectMode, setInspectMode] = useState(initialInspectMode);
+  const [devtoolsOpen, setDevtoolsOpen] = useState(initialDevToolsOpen);
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
+  const [controlOwner, setControlOwner] = useState<BrowserControlOwner>(
+    handoffProp ? 'human' : initialControlOwner,
+  );
+  const [controlEpoch, setControlEpoch] = useState<number>(initialControlEpoch);
   const [liveHandoff, setLiveHandoff] = useState<BrowserHandoffEvent | null>(
     handoffProp,
   );
@@ -162,6 +240,16 @@ export function BrowserTab({
   );
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [tabReadySeq, setTabReadySeq] = useState(0);
+
+  const effectiveHandoffApi = useMemo<BrowserHandoffApi | null>(() => {
+    if (handoffApiProp) return handoffApiProp;
+    if (boot.kind !== 'ready') return null;
+    const { connection, session } = boot;
+    return createBrowserHandoffApi({
+      baseUrl: session.api.baseUrl,
+      getToken: () => credentials.load(connection),
+    });
+  }, [boot, credentials, handoffApiProp]);
 
   const sessionDraftKey = draftKey(sessionId);
   const nativeBrowserOccludedCount = useUiStore(
@@ -185,10 +273,13 @@ export function BrowserTab({
   );
 
   const hostRef = useRef<HTMLDivElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
-  const latestUrlRef = useRef(url);
+  const latestUrlRef = useRef(effectiveUrl);
   const tabCreatedRef = useRef(false);
   const occludedRef = useRef(nativeBrowserOccludedCount > 0);
+  const paneActiveRef = useRef(paneActive);
+  const handoffBusyRef = useRef(false);
   const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -196,12 +287,16 @@ export function BrowserTab({
   }, [nativeBrowserOccludedCount]);
 
   useEffect(() => {
-    latestUrlRef.current = url;
-  }, [url]);
+    paneActiveRef.current = paneActive;
+  }, [paneActive]);
+
+  useEffect(() => {
+    latestUrlRef.current = effectiveUrl;
+  }, [effectiveUrl]);
 
   const devServers = useMemo(
-    () => deriveLocalDevServers(devServersProp, url),
-    [devServersProp, url],
+    () => deriveLocalDevServers(devServersProp, effectiveUrl),
+    [devServersProp, effectiveUrl],
   );
 
   const clearSlowTimer = useCallback(() => {
@@ -211,6 +306,23 @@ export function BrowserTab({
     }
   }, []);
 
+  const updateActiveSubTabMeta = useCallback(
+    (targetTabId: string, patch: { url?: string; title?: string }) => {
+      setSubTabs((prev) =>
+        prev.map((item) =>
+          item.browser_tab_id === targetTabId
+            ? {
+                ...item,
+                ...(patch.url !== undefined ? { url: patch.url } : {}),
+                ...(patch.title !== undefined ? { title: patch.title } : {}),
+              }
+            : item,
+        ),
+      );
+    },
+    [],
+  );
+
   const applyDesktopSnapshot = useCallback(
     (snapshot: BrowserTabSnapshot | null) => {
       if (!snapshot || !mountedRef.current) return;
@@ -218,6 +330,9 @@ export function BrowserTab({
       setDesktopCanGoForward(snapshot.can_go_forward);
       if (typeof snapshot.inspect_mode === 'boolean') {
         setInspectMode(snapshot.inspect_mode);
+      }
+      if (typeof snapshot.devtools_open === 'boolean') {
+        setDevtoolsOpen(snapshot.devtools_open);
       }
       if (typeof snapshot.is_loading === 'boolean') {
         setLoading(snapshot.is_loading);
@@ -229,13 +344,19 @@ export function BrowserTab({
       if (snapshot.load_error !== undefined) {
         setLoadError(snapshot.load_error);
       }
+      if (snapshot.title) {
+        updateActiveSubTabMeta(snapshot.browser_tab_id, {
+          title: snapshot.title,
+        });
+      }
       if (snapshot.url && snapshot.url !== latestUrlRef.current) {
         latestUrlRef.current = snapshot.url;
         setUrlInput(snapshot.url);
+        updateActiveSubTabMeta(snapshot.browser_tab_id, { url: snapshot.url });
         onUrlChange(snapshot.url);
       }
     },
-    [clearSlowTimer, onUrlChange],
+    [clearSlowTimer, onUrlChange, updateActiveSubTabMeta],
   );
 
   useEffect(() => {
@@ -247,12 +368,15 @@ export function BrowserTab({
   }, [clearSlowTimer]);
 
   useEffect(() => {
-    setUrlInput(url);
+    setUrlInput(effectiveUrl);
     setUrlError(null);
-  }, [url]);
+  }, [effectiveUrl]);
 
   useEffect(() => {
     setLiveHandoff(handoffProp);
+    if (handoffProp) {
+      setControlOwner('human');
+    }
   }, [handoffProp]);
 
   useEffect(() => {
@@ -261,10 +385,17 @@ export function BrowserTab({
 
   const nativeViewVisible =
     mode === 'desktop' &&
+    paneActive &&
     !overlayOpen &&
     nativeBrowserOccludedCount === 0 &&
-    Boolean(url.trim()) &&
+    Boolean(effectiveUrl.trim()) &&
     !loadError;
+
+  const nativeViewVisibleRef = useRef(nativeViewVisible);
+
+  useEffect(() => {
+    nativeViewVisibleRef.current = nativeViewVisible;
+  }, [nativeViewVisible]);
 
   const pushCurrentBounds = useCallback(
     (visible: boolean) => {
@@ -292,7 +423,10 @@ export function BrowserTab({
     tabCreatedRef.current = false;
     const initialUrl = latestUrlRef.current.trim();
     const initialVisible =
-      Boolean(initialUrl) && !hasActiveDomOverlay() && !occludedRef.current;
+      Boolean(initialUrl) &&
+      nativeViewVisibleRef.current &&
+      !hasActiveDomOverlay() &&
+      !occludedRef.current;
 
     if (isElectronDesktop() && initialUrl) {
       const rect = hostEl.getBoundingClientRect();
@@ -329,9 +463,9 @@ export function BrowserTab({
           return;
         }
         pushCurrentBounds(
-          !hasActiveDomOverlay() &&
-            !occludedRef.current &&
-            Boolean(latestUrlRef.current.trim()),
+          nativeViewVisibleRef.current &&
+            !hasActiveDomOverlay() &&
+            !occludedRef.current,
         );
       });
       resizeObserver.observe(hostEl);
@@ -369,7 +503,7 @@ export function BrowserTab({
     };
   }, [applyDesktopSnapshot, browserTabId, mode, pushCurrentBounds]);
 
-  // 当浮层状态、空状态或错误态切换时，实时同步原生视图可见性与最新坐标
+  // 当浮层状态、空状态、错误态或路由激活态（usePaneActive）切换时，实时同步原生视图可见性与最新坐标
   useEffect(() => {
     if (mode !== 'desktop') return;
     pushCurrentBounds(nativeViewVisible);
@@ -387,6 +521,7 @@ export function BrowserTab({
       onHandoffRequired: (payload) => {
         if (payload.browser_tab_id === browserTabId) {
           setLiveHandoff(payload);
+          setControlOwner('human');
         }
       },
       onTabUpdated: (snapshot) => {
@@ -451,6 +586,7 @@ export function BrowserTab({
       setInspectMode(false);
       setUrlInput(targetUrl);
       latestUrlRef.current = targetUrl;
+      updateActiveSubTabMeta(browserTabId, { url: targetUrl });
       onUrlChange(targetUrl);
 
       if (options?.pushHistory !== false) {
@@ -488,7 +624,10 @@ export function BrowserTab({
                       y: Math.max(0, Math.round(rect.top)),
                       width: Math.max(0, Math.round(rect.width)),
                       height: Math.max(0, Math.round(rect.height)),
-                      visible: !hasActiveDomOverlay(),
+                      visible:
+                        paneActiveRef.current &&
+                        !hasActiveDomOverlay() &&
+                        !occludedRef.current,
                     }
                   : undefined,
               });
@@ -528,6 +667,7 @@ export function BrowserTab({
       history,
       historyIndex,
       onUrlChange,
+      updateActiveSubTabMeta,
     ],
   );
 
@@ -583,6 +723,65 @@ export function BrowserTab({
     tabReadySeq,
   ]);
 
+  const handleSelectSubTab = (nextTabId: string) => {
+    if (nextTabId === browserTabId) return;
+    const target = subTabs.find((item) => item.browser_tab_id === nextTabId);
+    if (!target) return;
+    setActiveSubTabId(target.browser_tab_id);
+    setUrlInput(target.url);
+    setUrlError(null);
+    setLoadError(null);
+    setInspectMode(false);
+    setHistory(target.url.trim() ? [target.url] : []);
+    setHistoryIndex(target.url.trim() ? 0 : -1);
+    latestUrlRef.current = target.url;
+    onUrlChange(target.url);
+  };
+
+  const handleNewSubTab = () => {
+    const newTabId = createBrowserSubTabId();
+    const nextTab: InternalSubTab = {
+      browser_tab_id: newTabId,
+      url: '',
+      title: '',
+    };
+    setSubTabs((prev) => [...prev, nextTab]);
+    setActiveSubTabId(newTabId);
+    setUrlInput('');
+    setUrlError(null);
+    setLoadError(null);
+    setInspectMode(false);
+    setHistory([]);
+    setHistoryIndex(-1);
+    latestUrlRef.current = '';
+    onUrlChange('');
+  };
+
+  const handleCloseSubTab = (targetTabId: string) => {
+    if (subTabs.length <= 1) return;
+    const idx = subTabs.findIndex(
+      (item) => item.browser_tab_id === targetTabId,
+    );
+    if (idx === -1) return;
+    const remaining = subTabs.filter(
+      (item) => item.browser_tab_id !== targetTabId,
+    );
+    if (isElectronDesktop()) {
+      void closeDesktopBrowserTab(targetTabId).catch(() => undefined);
+    }
+    setSubTabs(remaining);
+    if (targetTabId === browserTabId) {
+      const fallback = remaining[Math.max(0, idx - 1)] ?? remaining[0];
+      if (fallback) {
+        setActiveSubTabId(fallback.browser_tab_id);
+        setUrlInput(fallback.url);
+        setLoadError(null);
+        latestUrlRef.current = fallback.url;
+        onUrlChange(fallback.url);
+      }
+    }
+  };
+
   const handleUrlInputChange = (next: string) => {
     setUrlInput(next);
     if (urlError && (!next.trim() || parseBrowserAddress(next) !== null)) {
@@ -594,6 +793,7 @@ export function BrowserTab({
     if (!urlInput.trim()) {
       setUrlError(null);
       latestUrlRef.current = '';
+      updateActiveSubTabMeta(browserTabId, { url: '' });
       onUrlChange('');
       return;
     }
@@ -672,7 +872,7 @@ export function BrowserTab({
       }
       return;
     }
-    if (!url.trim()) return;
+    if (!effectiveUrl.trim()) return;
     setLoadError(null);
     if (isDesktopRuntime) {
       setLoading(true);
@@ -684,12 +884,12 @@ export function BrowserTab({
           if (mountedRef.current) setLoading(false);
         });
     } else {
-      startNavigation(url, { pushHistory: false });
+      startNavigation(effectiveUrl, { pushHistory: false });
     }
   };
 
   const handleToggleInspect = async () => {
-    if (!url.trim()) return;
+    if (!effectiveUrl.trim()) return;
     if (!isDesktopRuntime) {
       toast.info(t('browser.inspectDesktopOnly'));
       return;
@@ -712,8 +912,28 @@ export function BrowserTab({
     }
   };
 
+  const handleToggleDevTools = async () => {
+    if (!effectiveUrl.trim()) return;
+    if (!isDesktopRuntime) {
+      toast.info(t('browser.devToolsDesktopOnly'));
+      return;
+    }
+    const nextOpen = !devtoolsOpen;
+    setDevtoolsOpen(nextOpen);
+    try {
+      const snap = await toggleDesktopBrowserDevTools(browserTabId, nextOpen);
+      if (snap) {
+        applyDesktopSnapshot(snap);
+      }
+    } catch {
+      if (mountedRef.current) {
+        setDevtoolsOpen(!nextOpen);
+      }
+    }
+  };
+
   const handleAddScreenshot = async () => {
-    if (!url.trim() || capturingScreenshot) return;
+    if (!effectiveUrl.trim() || capturingScreenshot) return;
     const key = draftKey(sessionId);
 
     if (isDesktopRuntime) {
@@ -726,7 +946,7 @@ export function BrowserTab({
         }
         const attachment = buildBrowserScreenshotAttachment(
           result.dataUrl,
-          result.url || url,
+          result.url || effectiveUrl,
         );
         if (!attachment) {
           toast.error(t('browser.screenshotFailed'));
@@ -749,7 +969,7 @@ export function BrowserTab({
     if (headlessSnapshot?.screenshotDataUrl) {
       const attachment = buildBrowserScreenshotAttachment(
         headlessSnapshot.screenshotDataUrl,
-        headlessSnapshot.url || url,
+        headlessSnapshot.url || effectiveUrl,
       );
       if (attachment) {
         const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
@@ -766,9 +986,9 @@ export function BrowserTab({
   };
 
   const handleCopyUrl = async () => {
-    if (!url.trim()) return;
+    if (!effectiveUrl.trim()) return;
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(effectiveUrl);
       toast.success(t('browser.urlCopied'));
     } catch {
       toast.error(t('desktop.openInFailed'));
@@ -776,20 +996,123 @@ export function BrowserTab({
   };
 
   const handleOpenExternal = async () => {
-    if (!url.trim()) return;
-    const outcome = await desktopOpenExternalUrl(url);
+    if (!effectiveUrl.trim()) return;
+    const outcome = await desktopOpenExternalUrl(effectiveUrl);
     if (outcome === 'rejected') {
       toast.error(t('browser.urlInvalid'));
     }
   };
 
-  const handleHandoffContinue = async () => {
-    if (!liveHandoff || handoffBusy) return;
+  const handleOpenTerminal = () => {
+    if (onOpenTerminal) {
+      onOpenTerminal();
+      return;
+    }
+    getUiState().openPanelTab({ id: 'terminal', kind: 'terminal' });
+  };
+
+  const handleFocusUrlInput = () => {
+    urlInputRef.current?.focus();
+    urlInputRef.current?.select();
+  };
+
+  const applyTabControlState = (tabState: BrowserHandoffTabState) => {
+    setControlOwner(tabState.control_owner);
+    setControlEpoch(tabState.control_epoch);
+    if (tabState.control_owner === 'agent' && !tabState.handoff_active) {
+      setLiveHandoff(null);
+    }
+  };
+
+  const handleTakeover = async () => {
+    if (handoffBusyRef.current) return;
+    handoffBusyRef.current = true;
     setHandoffBusy(true);
     try {
-      await onHandoffContinue?.(liveHandoff);
+      if (onTakeover) {
+        const result = await onTakeover({
+          browser_tab_id: browserTabId,
+          expected_control_epoch: controlEpoch,
+        });
+        if (!mountedRef.current) return;
+        if (result) {
+          applyTabControlState(result);
+        } else {
+          setControlOwner('human');
+          setControlEpoch((prev) => prev + 1);
+        }
+        toast.success(t('browser.takeoverSuccess'));
+        return;
+      }
+
+      if (effectiveHandoffApi) {
+        const result = await effectiveHandoffApi.takeover({
+          browserTabId,
+          expectedControlEpoch: controlEpoch,
+        });
+        if (!mountedRef.current) return;
+        applyTabControlState(result.tab);
+        if (result.conflicted) {
+          toast.info(t('browser.handoffConflictSynced'));
+        } else {
+          toast.success(t('browser.takeoverSuccess'));
+        }
+        return;
+      }
+
+      if (mountedRef.current) {
+        setControlOwner('human');
+        setControlEpoch((prev) => prev + 1);
+        toast.success(t('browser.takeoverSuccess'));
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      handoffBusyRef.current = false;
+      if (mountedRef.current) setHandoffBusy(false);
+    }
+  };
+
+  const handleHandoffContinue = async () => {
+    if (handoffBusyRef.current) return;
+    if (!liveHandoff && controlOwner !== 'human') return;
+    handoffBusyRef.current = true;
+    setHandoffBusy(true);
+    try {
+      if (liveHandoff && onHandoffContinue) {
+        await onHandoffContinue(liveHandoff);
+        if (mountedRef.current) {
+          setLiveHandoff(null);
+          setControlOwner('agent');
+          setControlEpoch((prev) => prev + 1);
+          toast.success(t('browser.handoffResumed'));
+        }
+        return;
+      }
+
+      if (effectiveHandoffApi) {
+        const result = await effectiveHandoffApi.resume({
+          browserTabId,
+          action: 'completed',
+          expectedControlEpoch: controlEpoch,
+        });
+        if (!mountedRef.current) return;
+        applyTabControlState(result.tab);
+        if (result.conflicted) {
+          toast.info(t('browser.handoffConflictSynced'));
+        } else {
+          setLiveHandoff(null);
+          toast.success(t('browser.handoffResumed'));
+        }
+        return;
+      }
+
       if (mountedRef.current) {
         setLiveHandoff(null);
+        setControlOwner('agent');
+        setControlEpoch((prev) => prev + 1);
         toast.success(t('browser.handoffResumed'));
       }
     } catch (err) {
@@ -797,40 +1120,156 @@ export function BrowserTab({
         toast.error(err instanceof Error ? err.message : String(err));
       }
     } finally {
+      handoffBusyRef.current = false;
       if (mountedRef.current) setHandoffBusy(false);
     }
   };
 
   const handleHandoffCancel = async () => {
-    if (!liveHandoff || handoffBusy) return;
+    if (handoffBusyRef.current) return;
+    if (!liveHandoff && controlOwner !== 'human') return;
+    handoffBusyRef.current = true;
     setHandoffBusy(true);
     try {
-      await onHandoffCancel?.(liveHandoff);
+      if (liveHandoff && onHandoffCancel) {
+        await onHandoffCancel(liveHandoff);
+        if (mountedRef.current) {
+          setLiveHandoff(null);
+          setControlOwner('agent');
+          toast(t('browser.handoffCancelled'));
+        }
+        return;
+      }
+
+      if (effectiveHandoffApi) {
+        const result = await effectiveHandoffApi.resume({
+          browserTabId,
+          action: 'cancel',
+          expectedControlEpoch: controlEpoch,
+        });
+        if (!mountedRef.current) return;
+        applyTabControlState(result.tab);
+        if (result.conflicted) {
+          toast.info(t('browser.handoffConflictSynced'));
+        } else {
+          setLiveHandoff(null);
+          toast(t('browser.handoffCancelled'));
+        }
+        return;
+      }
+
       if (mountedRef.current) {
         setLiveHandoff(null);
+        setControlOwner('agent');
         toast(t('browser.handoffCancelled'));
       }
+    } catch (err) {
+      if (mountedRef.current) {
+        toast.error(err instanceof Error ? err.message : String(err));
+      }
     } finally {
+      handoffBusyRef.current = false;
       if (mountedRef.current) setHandoffBusy(false);
     }
   };
+
+  const showControlBanner =
+    liveHandoff !== null || controlOwner === 'human' || agentActive;
 
   return (
     <div
       data-testid="browser-tab"
       data-browser-mode={mode}
+      data-browser-tab-id={browserTabId}
       className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background"
     >
-      {/* Single-row Antigravity browser toolbar */}
+      {/* Compact 28px sub-tab strip (shown only when multiple browser sub-tabs exist) */}
+      {subTabs.length > 1 ? (
+        <nav
+          aria-label={t('browser.subTabListLabel')}
+          data-testid="browser-subtabs"
+          className="flex h-7 min-w-0 items-center gap-0.5 border-b border-border bg-sidebar px-1.5"
+        >
+          <div className="flex min-w-0 flex-1 [scrollbar-width:none] items-center gap-0.5 overflow-x-auto">
+            {subTabs.map((subTab) => {
+              const isActive = subTab.browser_tab_id === browserTabId;
+              const label =
+                subTab.title.trim() ||
+                (subTab.url.trim()
+                  ? formatCompactHost(subTab.url)
+                  : t('browser.blankTabTitle'));
+
+              return (
+                <div
+                  key={subTab.browser_tab_id}
+                  data-browser-tab-id={subTab.browser_tab_id}
+                  className={cn(
+                    'group flex h-6 max-w-[160px] min-w-[88px] shrink-0 items-center gap-1 rounded-[5px] px-2 text-[11px] transition-colors',
+                    isActive
+                      ? 'bg-accent/85 font-medium text-foreground'
+                      : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
+                  )}
+                >
+                  <button
+                    type="button"
+                    aria-current={isActive ? 'page' : undefined}
+                    data-testid={`browser-subtab-${subTab.browser_tab_id}`}
+                    title={subTab.url || label}
+                    onClick={() => {
+                      handleSelectSubTab(subTab.browser_tab_id);
+                    }}
+                    className="min-w-0 flex-1 truncate text-left focus:outline-none"
+                  >
+                    {label}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('browser.closeSubTab', { title: label })}
+                    data-testid={`browser-subtab-close-${subTab.browser_tab_id}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      handleCloseSubTab(subTab.browser_tab_id);
+                    }}
+                    className={cn(
+                      'inline-grid size-4 shrink-0 place-items-center rounded text-muted-foreground hover:bg-accent hover:text-foreground',
+                      isActive
+                        ? 'opacity-80 hover:opacity-100'
+                        : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-100',
+                    )}
+                  >
+                    <X aria-hidden className="size-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t('browser.newSubTab')}
+            data-testid="browser-subtab-add"
+            onClick={handleNewSubTab}
+            className="ml-0.5 shrink-0"
+          >
+            <Plus aria-hidden className="size-3" />
+          </Button>
+        </nav>
+      ) : null}
+
+      {/* Single-row 36px Antigravity browser toolbar */}
       <BrowserToolbar
         urlInput={urlInput}
-        committedUrl={url}
+        committedUrl={effectiveUrl}
         urlError={urlError}
         canGoBack={canGoBack}
         canGoForward={canGoForward}
         loading={loading}
         inspectMode={inspectMode}
         capturingScreenshot={capturingScreenshot}
+        devtoolsOpen={devtoolsOpen}
+        urlInputRef={urlInputRef}
         onUrlInputChange={handleUrlInputChange}
         onUrlSubmit={handleUrlSubmit}
         onUrlBlur={handleUrlBlur}
@@ -846,13 +1285,24 @@ export function BrowserTab({
         onOpenExternal={() => {
           void handleOpenExternal();
         }}
+        onToggleDevTools={() => {
+          void handleToggleDevTools();
+        }}
+        onNewSubTab={handleNewSubTab}
       />
 
-      {/* Optional: Non-alarmist Needs You Handoff Banner */}
-      {liveHandoff ? (
+      {/* Agent control bar / Atomic human takeover & Needs You handoff banner */}
+      {showControlBanner ? (
         <BrowserHandoffBanner
+          browserTabId={browserTabId}
+          controlOwner={controlOwner}
+          controlEpoch={controlEpoch}
+          agentActive={agentActive}
           handoff={liveHandoff}
           submitting={handoffBusy}
+          onTakeover={() => {
+            void handleTakeover();
+          }}
           onContinue={() => {
             void handleHandoffContinue();
           }}
@@ -868,7 +1318,7 @@ export function BrowserTab({
           hostRef={hostRef}
           browserTabId={browserTabId}
           mode={mode}
-          url={url}
+          url={effectiveUrl}
           loading={loading}
           slowLoading={slowLoading}
           error={loadError}
@@ -890,6 +1340,8 @@ export function BrowserTab({
           onOpenExternal={() => {
             void handleOpenExternal();
           }}
+          onOpenTerminal={handleOpenTerminal}
+          onChangeUrl={handleFocusUrlInput}
           onHeadlessElementSelect={onHeadlessElementSelect}
         />
       </div>
