@@ -409,14 +409,43 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
       '[data-slot="team-folder-children"]',
     );
     expect(folderChildren).not.toBeNull();
-    expect(folderChildren?.className).toContain('ml-[17px]');
+    expect(folderChildren?.className).toContain('ml-[20.5px]');
     expect(folderChildren?.className).toContain('border-l');
-    expect(folderChildren?.className).toContain('pl-[10px]');
+    expect(folderChildren?.className).toContain('pl-[5px]');
 
     const memberBotRow = folderChildren?.querySelector<HTMLElement>(
       `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
     );
     expect(memberBotRow?.className).toContain('ml-0');
     expect(memberBotRow?.className).not.toContain('mx-1.5');
+  });
+
+  it('omits duplicate Home badge in EN locale when Home session uses default title "Home"', async () => {
+    const backend = seedBackend();
+    getPrefsState().setLocale('en');
+    backend.addSession({
+      id: 'home-dev-lead',
+      title: '',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      session_kind: 'home',
+      unread_count: 0,
+    });
+
+    renderWithProviders(<Sidebar />, {
+      route: '/s/home-dev-lead',
+      shell: createTestShell(backend),
+    });
+
+    const homeRow = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-session-id="home-dev-lead"]',
+      );
+      if (!el) throw new Error('home row not rendered');
+      return el;
+    });
+
+    expect(within(homeRow).getByText('Home')).toBeInTheDocument();
+    expect(homeRow.querySelector('[data-slot="home-badge"]')).toBeNull();
   });
 });

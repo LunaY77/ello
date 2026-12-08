@@ -372,7 +372,9 @@ export const SessionRow = memo(function SessionRow({
 
   if (renaming) {
     return (
-      <div className={cn('py-0.5 pl-7', inFolder ? 'mr-1.5 ml-0' : 'mx-1.5')}>
+      <div
+        className={cn('py-0.5', inFolder ? 'mr-1.5 ml-0 pl-5' : 'mx-1.5 pl-7')}
+      >
         <InlineEdit
           label={t('session.rename')}
           className="h-6 text-[12px]"
@@ -419,7 +421,10 @@ export const SessionRow = memo(function SessionRow({
             to={routeHref(session.id)}
             aria-current={current ? 'page' : undefined}
             onClick={() => onNavigate?.()}
-            className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[6px] pr-1.5 pl-7 text-[12px] outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+            className={cn(
+              'flex h-full min-w-0 flex-1 items-center gap-1 rounded-[6px] pr-1.5 text-[12px] outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+              inFolder ? 'pl-5' : 'pl-7',
+            )}
           >
             <SessionSourceIcon session={session} current={current} />
             {dotStatus !== 'idle' ? <StatusDot status={dotStatus} /> : null}
@@ -437,10 +442,10 @@ export const SessionRow = memo(function SessionRow({
             >
               {title}
             </span>
-            {isHome ? (
+            {isHome && title.trim().toLowerCase() !== 'home' ? (
               <span
                 data-slot="home-badge"
-                className="inline-flex h-[15px] shrink-0 items-center rounded-[4px] bg-foreground/[0.06] px-1.5 text-[10px] font-medium text-muted-foreground"
+                className="inline-flex h-[15px] shrink-0 items-center rounded-[4px] bg-foreground/[0.06] px-1 text-[10px] font-medium text-muted-foreground"
               >
                 Home
               </span>
