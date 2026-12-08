@@ -1,13 +1,91 @@
 export type PanelTabKind =
-  | 'code'
-  | 'diff'
-  | 'browser'
-  | 'terminal'
-  | 'pr'
-  | 'soul'
-  | 'fork'
-  | 'items'
-  | 'artifacts';
+  'code' | 'browser' | 'terminal' | 'pr' | 'soul' | 'fork' | 'artifacts';
+
+export const VALID_PANEL_TAB_KINDS: ReadonlySet<PanelTabKind> = new Set([
+  'code',
+  'browser',
+  'terminal',
+  'pr',
+  'soul',
+  'fork',
+  'artifacts',
+]);
+
+export const WORKBENCH_TABS_STORAGE_KEY = 'ello.workbench.tabs';
+
+/**
+ * 清洗持久化的右栏 Tab 列表：静默丢弃旧版 `diff` / `items` 等已移除或非法 kind，确保零崩溃水合。
+ */
+export function sanitizePanelTabs(raw: unknown): PanelTab[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: PanelTab[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const candidate = entry as Record<string, unknown>;
+    const id = typeof candidate.id === 'string' ? candidate.id : '';
+    const kind = candidate.kind;
+    if (
+      !id ||
+      typeof kind !== 'string' ||
+      !VALID_PANEL_TAB_KINDS.has(kind as PanelTabKind)
+    ) {
+      continue;
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    result.push({
+      id,
+      kind: kind as PanelTabKind,
+      ...(typeof candidate.file === 'string' ? { file: candidate.file } : {}),
+      ...(typeof candidate.pr === 'string' ? { pr: candidate.pr } : {}),
+      ...(typeof candidate.botId === 'string'
+        ? { botId: candidate.botId }
+        : {}),
+      ...(typeof candidate.sourceSessionId === 'string'
+        ? { sourceSessionId: candidate.sourceSessionId }
+        : {}),
+      ...(typeof candidate.sourceSeq === 'number'
+        ? { sourceSeq: candidate.sourceSeq }
+        : {}),
+      ...(typeof candidate.sourceNodeId === 'string'
+        ? { sourceNodeId: candidate.sourceNodeId }
+        : {}),
+      ...(typeof candidate.sideSessionId === 'string'
+        ? { sideSessionId: candidate.sideSessionId }
+        : {}),
+      ...(typeof candidate.title === 'string'
+        ? { title: candidate.title }
+        : {}),
+      ...(typeof candidate.excerpt === 'string'
+        ? { excerpt: candidate.excerpt }
+        : {}),
+    });
+  }
+  return result;
+}
+
+/** 从 localStorage 读取并清洗右栏 Tab（若存在旧版 `kind: "diff"` 残留则静默过滤）。 */
+export function hydrateWorkbenchTabs(
+  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
+    ? window.localStorage
+    : null,
+): PanelTab[] {
+  if (!storage) return DEFAULT_RP_TABS;
+  try {
+    const raw = storage.getItem(WORKBENCH_TABS_STORAGE_KEY);
+    if (!raw) return DEFAULT_RP_TABS;
+    const parsed: unknown = JSON.parse(raw);
+    const tabsSource =
+      parsed && typeof parsed === 'object' && 'rpTabs' in parsed
+        ? parsed.rpTabs
+        : parsed;
+    const sanitized = sanitizePanelTabs(tabsSource);
+    return sanitized.length > 0 ? sanitized : DEFAULT_RP_TABS;
+  } catch {
+    return DEFAULT_RP_TABS;
+  }
+}
 
 export type MainTabKind = 'session' | 'bot' | 'new';
 
@@ -42,6 +120,7 @@ export type BotDrillSection =
   | 'computer'
   | 'connectors'
   | 'projects'
+  | 'who_can_ask'
   | 'tools'
   | 'skills'
   | 'soul'
@@ -85,16 +164,13 @@ export interface UiWorkbenchState {
   composerChips: Record<string, ComposerChip[]>;
 }
 
-export const DEFAULT_RP_TABS: PanelTab[] = [
-  { id: 'diff', kind: 'diff' },
-  { id: 'browser', kind: 'browser' },
-];
+export const DEFAULT_RP_TABS: PanelTab[] = [{ id: 'browser', kind: 'browser' }];
 
 export const initialWorkbenchState: UiWorkbenchState = {
   mainTabs: [],
   activeMainTabId: null,
   rpMax: false,
-  rpTabs: DEFAULT_RP_TABS,
+  rpTabs: hydrateWorkbenchTabs(),
   activeTab: 'info',
   botDrill: null,
   soulMode: 'read',

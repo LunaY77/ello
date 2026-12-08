@@ -104,7 +104,7 @@ test('deduplicated Bots × Projects sidebar, multi-repo worktree, Hand to bot, a
   await expect(botsSec.getByText('@qa-watch')).toBeHidden();
 });
 
-test('5-scope Diff panel (right-side tree), rg Contents search, unified right-panel Terminal (⌘J), and T3 Code Usage + heatmap (⌘U)', async ({
+test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified right-panel Terminal (⌘J), and T3 Code Usage + heatmap (⌘U)', async ({
   page,
 }) => {
   shell = await startFakeShell();
@@ -114,38 +114,19 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
   const nav = page.getByRole('navigation', { name: 'Bots & 项目' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
-  // Open Diff tab -> verify 5 scopes, right-side file tree, Hide test files, Split view, and Strip AI Co-Authored-By
-  await page.getByRole('button', { name: /变更/ }).first().click();
-  const scopeSelect = page.getByRole('combobox', { name: '变更作用域' });
-  await scopeSelect.click();
-  await page.getByRole('option', { name: '未提交' }).click();
+  // Verify legacy Diff tab ("变更") is completely removed and pure Bot Home renders
   await expect(
-    page.getByText('python/tests/test_permissions.py'),
-  ).toBeVisible();
+    page.getByRole('button', { name: '变更', exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByTestId('bot-home-header')).toBeVisible();
 
-  await page.getByRole('button', { name: '隐藏测试' }).click();
-  await expect(page.getByText('python/tests/test_permissions.py')).toBeHidden();
-
-  await page.getByRole('button', { name: '并排' }).click();
-  const splitCard = page.locator('[data-diff-layout="split"]').first();
-  await expect(splitCard).toBeVisible();
-
-  await page.getByRole('button', { name: '变更文件树' }).click();
-  const diffTree = page.getByRole('navigation', { name: '变更文件树' });
-  await expect(diffTree).toBeVisible();
-  const diffTreeBox = await diffTree.boundingBox();
-  const splitCardBox = await splitCard.boundingBox();
-  expect(diffTreeBox).not.toBeNull();
-  expect(splitCardBox).not.toBeNull();
-  expect(diffTreeBox?.x ?? 0).toBeGreaterThanOrEqual(
-    (splitCardBox?.x ?? 0) + (splitCardBox?.width ?? 0) - 2,
-  );
-
-  await page.getByRole('button', { name: /提交与合并/ }).click();
-  await expect(
-    page.getByRole('checkbox', { name: /剥离 AI Co-Authored-By/ }),
-  ).toHaveAttribute('aria-checked', 'true');
+  // Drill into Bot Settings via ⚙️ and return via Escape
+  await page.getByRole('button', { name: 'Bot Settings' }).click();
+  const settingsView = page.getByTestId('bot-settings-view');
+  await expect(settingsView).toBeVisible();
+  await settingsView.focus();
   await page.keyboard.press('Escape');
+  await expect(page.getByTestId('bot-home-header')).toBeVisible();
 
   // Open a Code tab via '+' launcher -> open rg Contents search with Case Sensitive & Whole Word
   await page.getByRole('button', { name: '新标签页' }).click();

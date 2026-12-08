@@ -5,7 +5,6 @@ import {
   ChevronRight,
   FileCode2,
   GitBranch,
-  GitCompareArrows,
   GitFork,
   ListChecks,
   MessageSquare,
@@ -74,8 +73,6 @@ function commandIcon(command: string): ReactNode {
     case '/side':
     case '/fork':
       return <GitFork aria-hidden className="size-3.5" />;
-    case '/diff':
-      return <GitCompareArrows aria-hidden className="size-3.5" />;
     case '/soul':
     case '/memory':
       return <BookOpen aria-hidden className="size-3.5" />;

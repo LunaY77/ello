@@ -31,6 +31,7 @@ import type {
   MemoryTopicItem,
   Project,
   UpdateBotInput,
+  WhoCanAskMode,
 } from '@/lib/api';
 import type { BotDrillSection } from '@/store/ui';
 import { cn } from '@/utils/cn';
@@ -193,6 +194,45 @@ export function BotInfoDrills({
         current={bot.computer_target}
         onSelect={(target) => {
           void onUpdateBot({ computer_target: target });
+        }}
+      />
+    );
+  }
+
+  if (drill === 'who_can_ask') {
+    const items: RadioOption<WhoCanAskMode>[] = [
+      {
+        id: 'owner_only',
+        label: t('bot.whoOnlyYou'),
+        desc: pick({
+          zh: '仅你本人可直接向该 Bot 发起对话或指令',
+          en: 'Only you can message or instruct this bot',
+        }),
+      },
+      {
+        id: 'whitelist',
+        label: t('bot.whoWorkspace'),
+        desc: pick({
+          zh: '允许工作区内的协作者与白名单成员触发',
+          en: 'Allow workspace members on the allowlist',
+        }),
+      },
+      {
+        id: 'any_connector_peer',
+        label: t('bot.whoConnectors'),
+        desc: pick({
+          zh: '允许已连接渠道中的成员触发该 Bot',
+          en: 'Allow peers from connected channels to ask',
+        }),
+      },
+    ];
+    return (
+      <RadioList
+        label={t('bot.whoCanAsk')}
+        items={items}
+        current={bot.who_can_ask}
+        onSelect={(mode) => {
+          void onUpdateBot({ who_can_ask: mode });
         }}
       />
     );

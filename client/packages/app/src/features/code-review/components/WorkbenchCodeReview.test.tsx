@@ -3,91 +3,11 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { CodeBrowserPanel } from './CodeBrowserPanel';
-import { WorkspaceDiffPanel } from './WorkspaceDiffPanel';
 
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
-import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_WORKTREE_IDS } from '@/testing/fake-seed';
-import {
-  createTestShell,
-  renderWithProviders,
-} from '@/testing/RenderWithProviders';
-
-describe('WorkspaceDiffPanel 5-scope, Split view, Hide test files & Git actions', () => {
-  beforeEach(() => {
-    HTMLElement.prototype.hasPointerCapture = () => false;
-    HTMLElement.prototype.releasePointerCapture = () => undefined;
-    HTMLElement.prototype.scrollIntoView = () => undefined;
-    getPrefsState().setLocale('zh-CN');
-    getUiState().setCodeTreeOpen(false);
-    getUiState().setCodeFlash(null);
-  });
-
-  it('switches across 5 scopes, filters test files, toggles Split view, and shows Strip AI Co-Authored-By checked by default', async () => {
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
-    const session = backend.addSession({
-      title: 'Diff 5-scope test',
-      worktree_id: SEED_WORKTREE_IDS.elloMain,
-    });
-
-    renderWithProviders(<WorkspaceDiffPanel sessionId={session.id} />, {
-      shell: createTestShell(backend),
-    });
-
-    await screen.findByText('2 个文件');
-
-    // Switch scope to Uncommitted via Radix Select -> includes python/tests/test_permissions.py
-    const scopeTrigger = screen.getByRole('combobox', { name: '变更作用域' });
-    await user.click(scopeTrigger);
-    await user.click(await screen.findByRole('option', { name: '未提交' }));
-    expect(
-      await screen.findByText('python/tests/test_permissions.py'),
-    ).toBeInTheDocument();
-
-    // Toggle Hide test files -> test file hidden
-    await user.click(screen.getByRole('button', { name: '隐藏测试' }));
-    expect(screen.queryByText('python/tests/test_permissions.py')).toBeNull();
-    expect(screen.getByText('已隐藏 1 个测试文件')).toBeInTheDocument();
-
-    // Switch to Turn & Commits scopes
-    await user.click(scopeTrigger);
-    await user.click(await screen.findByRole('option', { name: '指定轮次' }));
-    expect(screen.getByLabelText('指定轮次')).toBeInTheDocument();
-    await user.click(scopeTrigger);
-    await user.click(await screen.findByRole('option', { name: '指定提交' }));
-    expect(screen.getByLabelText('指定提交')).toBeInTheDocument();
-
-    // Switch to Split layout
-    await user.click(screen.getByRole('button', { name: '并排' }));
-    expect(document.querySelector('[data-diff-layout="split"]')).not.toBeNull();
-
-    // Open collapsible file tree
-    await user.click(screen.getByRole('button', { name: '变更文件树' }));
-    expect(
-      screen.getByRole('navigation', { name: '变更文件树' }),
-    ).toBeInTheDocument();
-
-    // Stage file & open Commit/Merge popover -> Strip AI Co-Authored-By checked by default
-    const firstStageBtn = screen.getAllByRole('button', { name: '暂存' })[0];
-    if (!firstStageBtn) throw new Error('missing stage button');
-    await user.click(firstStageBtn);
-    await user.click(screen.getByRole('button', { name: /提交与合并/ }));
-    const stripCheckbox = await screen.findByRole('checkbox', {
-      name: /剥离 AI Co-Authored-By/,
-    });
-    expect(stripCheckbox).toHaveAttribute('aria-checked', 'true');
-
-    await user.type(
-      within(screen.getByRole('dialog')).getByPlaceholderText(/feat\(app\)/),
-      'feat(agents): enforce allowlist',
-    );
-    await user.click(
-      within(screen.getByRole('dialog')).getByRole('button', { name: '提交' }),
-    );
-  });
-});
+import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('CodeBrowserPanel lazy directory tree & rg Contents search', () => {
   beforeEach(() => {

@@ -493,11 +493,6 @@ export function Composer({
         void handleCompact();
         return true;
       }
-      if (command === '/diff') {
-        getPrefsState().setRightPanelOpen(true);
-        getUiState().openPanelTab({ id: 'diff', kind: 'diff' });
-        return true;
-      }
       if (command === '/terminal') {
         getPrefsState().setRightPanelOpen(true);
         getUiState().openPanelTab({ id: 'terminal', kind: 'terminal' });

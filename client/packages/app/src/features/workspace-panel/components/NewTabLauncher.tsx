@@ -4,7 +4,6 @@ import {
   ChevronRight,
   Code2,
   FileCode2,
-  GitCompareArrows,
   GitPullRequest,
   Globe,
   Search,
@@ -28,7 +27,6 @@ import {
   useBotDetail,
   useBots,
   useWorkflows,
-  useWorktreeGitDiff,
   useWorktreePrs,
   useWorktreeTree,
 } from '@/features/connection';
@@ -154,9 +152,6 @@ export function NewTabLauncher({
   const { workflows } = useWorkflows();
   const treeQuery = useWorktreeTree(effectiveWorktreeId);
   const prsQuery = useWorktreePrs(effectiveWorktreeId);
-  const diffQuery = useWorktreeGitDiff(effectiveWorktreeId, {
-    include_hunks: false,
-  });
 
   const rpTabs = useUiStore((s) => s.rpTabs);
   const launcherQuery = useUiStore((s) => s.launcherQuery);
@@ -189,7 +184,6 @@ export function NewTabLauncher({
     : undefined;
   const defaultProjectPath =
     boundWorktree?.path ?? bootstrap?.projects[0]?.root_path ?? '~/code/ello';
-  const diffsCount = diffQuery.data?.total_files ?? 0;
 
   const bot =
     botDetailQuery.data ??
@@ -212,16 +206,6 @@ export function NewTabLauncher({
 
   const toolRows: LauncherRow[] = (
     [
-      {
-        id: 'tool-diff',
-        icon: <GitCompareArrows aria-hidden className="size-4" />,
-        label: t('panel.reviewChanges'),
-        sub: `${diffsCount} ${t('diff.files')}`,
-        badge: openBadge('diff'),
-        onSelect: () => {
-          openPanelTab({ id: 'diff', kind: 'diff' });
-        },
-      },
       {
         id: 'tool-open-file',
         icon: <FileCode2 aria-hidden className="size-4" />,

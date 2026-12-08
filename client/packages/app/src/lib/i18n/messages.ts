@@ -686,6 +686,8 @@ export const MESSAGES = {
   'panel.maximize': ['最大化面板', 'Maximize panel'],
   'panel.restore': ['还原面板', 'Restore panel'],
   'panel.tabInfo': ['Bot 信息', 'Bot info'],
+  'panel.tabHome': ['Home', 'Home'],
+  'panel.tabFiles': ['文件', 'Files'],
   'panel.tabDiff': ['变更', 'Changes'],
   'panel.tabBrowser': ['浏览器', 'Browser'],
   'panel.tabTerminal': ['终端', 'Terminal'],

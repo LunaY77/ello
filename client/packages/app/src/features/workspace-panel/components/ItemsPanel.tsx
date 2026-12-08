@@ -1,17 +1,33 @@
-import { ChevronDown, ChevronRight, Clock, Repeat } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Check, Moon, Repeat, X } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
 import { toast } from 'sonner';
 
 import { ItemDetailView } from './ItemDetailView';
-import { toBotItemStatusIcon } from './items-helpers';
+import {
+  formatCompactAge,
+  formatWorkItemNum,
+  pureBotName,
+  toBotItemStatusIcon,
+} from './items-helpers';
 
 import { BotItemStatusIcon } from '@/components/status';
-import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { InboxItem, WorkItemComment, WorkItemView } from '@/lib/api';
+import {
+  ApiError,
+  type InboxItem,
+  type WorkItemComment,
+  type WorkItemStatus,
+  type WorkItemView,
+} from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { cn } from '@/utils/cn';
 
@@ -20,12 +36,20 @@ export interface AutomationSummaryRow {
   name: string;
   schedule: string;
   enabled: boolean;
+  icon?: 'moon' | 'repeat';
 }
+
+export type ItemFilterGroup =
+  'all' | 'needs_you' | 'in_progress' | 'waiting' | 'closed';
 
 export interface ItemsPanelProps {
   botId: string;
+  botDisplayName?: string;
+  headerSlot?: ReactNode;
+  filterGroup?: ItemFilterGroup;
   pageSize?: number;
   itemsOverride?: readonly WorkItemView[];
+  childrenByParentOverride?: Readonly<Record<string, readonly WorkItemView[]>>;
   hasMoreOverride?: boolean;
   automationsOverride?: readonly AutomationSummaryRow[];
   initialSelectedId?: string | null;
@@ -33,6 +57,7 @@ export interface ItemsPanelProps {
   inboxItemsOverride?: readonly InboxItem[];
   conflictNoticeOverride?: string | null;
   onLoadMoreOverride?: () => void;
+  onNeedsCountChange?: (count: number) => void;
 }
 
 type GroupKey = 'needs_you' | 'in_progress' | 'waiting' | 'closed';
@@ -43,16 +68,23 @@ interface ItemGroup {
   items: WorkItemView[];
 }
 
+const CLOSED_DEFAULT_LIMIT = 5;
+
 /**
- * C26 · 无边框安静分组 Items 列表（严格对齐 /v1/items 键集游标分页与零双轨审批投影）：
- * - 5 个安静分组头：Needs you / In progress / Waiting / Closed（默认折叠仅显计数）+ Automations
- * - 每行 min-h-[40px] 无边框极简行，左 BotItemStatusIcon (10×10px)，中标题 + 显式归属 `@owner · from @sender`，右相对时间 + pending_inbox 暖琥珀微签
- * - 点击原地钻取 ItemDetailView（支持同分组上下步进 [ / ]）
+ * C26 · 100% 纯净无框分组清单（方案 A+ 定稿）：
+ * - 分组顺序：Needs you → In progress → Waiting → Closed（默认展示最近 5 条，超出缩进 ml-[24px] Show N more）；空分组不渲染
+ * - 单行 30px BotItemRow：10×10px 状态图标 + #编号 + 单行截断标题 + 右端静息态（可选 2/3 进度微签 + 5px 未读点 + 极短时间）
+ * - 开放项 Hover / Focus 原地替换为 ✓ Done / × Cancel 快捷钮
+ * - 底部保留 Automations + 安静引导文案
  */
 export function ItemsPanel({
   botId,
+  botDisplayName,
+  headerSlot,
+  filterGroup = 'all',
   pageSize = 50,
   itemsOverride,
+  childrenByParentOverride,
   hasMoreOverride = false,
   automationsOverride,
   initialSelectedId = null,
@@ -60,6 +92,7 @@ export function ItemsPanel({
   inboxItemsOverride,
   conflictNoticeOverride = null,
   onLoadMoreOverride,
+  onNeedsCountChange,
 }: ItemsPanelProps) {
   const { pick } = useI18n();
   const shell = useShell();
@@ -75,6 +108,7 @@ export function ItemsPanel({
   const [selectedId, setSelectedId] = useState<string | null>(
     initialSelectedId,
   );
+  const [mutatingId, setMutatingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (itemsOverride) {
@@ -158,29 +192,34 @@ export function ItemsPanel({
       }
     }
 
-    return [
-      {
-        key: 'needs_you',
-        label: pick({ zh: '待你处理', en: 'Needs you' }),
-        items: needsYou,
-      },
-      {
-        key: 'in_progress',
-        label: pick({ zh: '进行中', en: 'In progress' }),
-        items: inProgress,
-      },
-      {
-        key: 'waiting',
-        label: pick({ zh: '等待中', en: 'Waiting' }),
-        items: waiting,
-      },
-      {
-        key: 'closed',
-        label: pick({ zh: '已关闭', en: 'Closed' }),
-        items: closed,
-      },
+    const allGroups: ItemGroup[] = [
+      { key: 'needs_you', label: 'Needs you', items: needsYou },
+      { key: 'in_progress', label: 'In progress', items: inProgress },
+      { key: 'waiting', label: 'Waiting', items: waiting },
+      { key: 'closed', label: 'Closed', items: closed },
     ];
-  }, [items, pick]);
+
+    return allGroups.filter((g) => {
+      if (g.items.length === 0) return false;
+      if (filterGroup === 'all') return true;
+      return g.key === filterGroup;
+    });
+  }, [filterGroup, items]);
+
+  const needsYouCount = useMemo(
+    () =>
+      items.filter(
+        (it) =>
+          it.status !== 'done' &&
+          it.status !== 'cancelled' &&
+          (it.status === 'needs_you' || it.pending_inbox_count > 0),
+      ).length,
+    [items],
+  );
+
+  useEffect(() => {
+    onNeedsCountChange?.(needsYouCount);
+  }, [needsYouCount, onNeedsCountChange]);
 
   const automations = useMemo<AutomationSummaryRow[]>(
     () =>
@@ -188,16 +227,16 @@ export function ItemsPanel({
         ? [...automationsOverride]
         : [
             {
-              id: 'auto-patrol',
-              name: pick({ zh: '定时巡检', en: 'Patrol check' }),
-              schedule: 'every 1h',
+              id: 'auto-tidy-memory',
+              name: 'Tidy memory',
+              schedule: 'Nightly',
               enabled: true,
+              icon: 'moon',
             },
           ],
-    [automationsOverride, pick],
+    [automationsOverride],
   );
 
-  // Locate selected item and its sibling group for [ / ] stepping
   const selectedContext = useMemo(() => {
     if (!selectedId) return null;
     for (const group of groups) {
@@ -210,13 +249,75 @@ export function ItemsPanel({
         };
       }
     }
+    const direct = items.find((it) => it.id === selectedId);
+    if (direct) {
+      return {
+        group: { key: 'in_progress' as const, label: '', items: [direct] },
+        idx: 0,
+        item: direct,
+      };
+    }
     return null;
-  }, [groups, selectedId]);
+  }, [groups, items, selectedId]);
 
   const handleItemUpdated = useCallback((updated: WorkItemView) => {
+    setItems((prev) => {
+      const exists = prev.some((entry) => entry.id === updated.id);
+      if (!exists) return [updated, ...prev];
+      return prev.map((entry) => (entry.id === updated.id ? updated : entry));
+    });
+  }, []);
+
+  const handleQuickStatus = useCallback(
+    async (item: WorkItemView, nextStatus: WorkItemStatus) => {
+      if (mutatingId) return;
+      setMutatingId(item.id);
+      try {
+        if (shell) {
+          const updated = await shell.api.patchWorkItem(item.id, {
+            status: nextStatus,
+            expected_revision: item.revision,
+          });
+          handleItemUpdated(updated);
+        } else {
+          handleItemUpdated({
+            ...item,
+            status: nextStatus,
+            revision: item.revision + 1,
+          });
+        }
+      } catch (err) {
+        const isConflict =
+          err instanceof ApiError &&
+          (err.status === 409 || err.code === 'REVISION_CONFLICT');
+        if (isConflict && shell) {
+          toast.warning(
+            pick({
+              zh: '工作项已被更新，已自动刷新最新状态。',
+              en: 'Item changed concurrently; refreshed.',
+            }),
+          );
+          try {
+            const latest = await shell.api.getWorkItem(item.id);
+            handleItemUpdated(latest);
+          } catch {
+            // ignore refresh failure
+          }
+        } else {
+          toast.error(describeError(err).text);
+        }
+      } finally {
+        setMutatingId(null);
+      }
+    },
+    [handleItemUpdated, mutatingId, pick, shell],
+  );
+
+  const handleDrillChildItem = useCallback((child: WorkItemView) => {
     setItems((prev) =>
-      prev.map((entry) => (entry.id === updated.id ? updated : entry)),
+      prev.some((entry) => entry.id === child.id) ? prev : [...prev, child],
     );
+    setSelectedId(child.id);
   }, []);
 
   if (selectedContext?.item) {
@@ -226,6 +327,8 @@ export function ItemsPanel({
         item={item}
         canStepPrev={idx > 0}
         canStepNext={idx < group.items.length - 1}
+        stepIndex={idx + 1}
+        stepTotal={group.items.length}
         onBack={() => {
           setSelectedId(null);
         }}
@@ -238,6 +341,8 @@ export function ItemsPanel({
           if (next) setSelectedId(next.id);
         }}
         onItemUpdated={handleItemUpdated}
+        onSelectChildItem={handleDrillChildItem}
+        childrenOverride={childrenByParentOverride?.[item.id]}
         commentsOverride={commentsOverride}
         inboxItemsOverride={inboxItemsOverride}
         conflictNoticeOverride={conflictNoticeOverride}
@@ -245,191 +350,241 @@ export function ItemsPanel({
     );
   }
 
+  const pureName =
+    pureBotName(botDisplayName) ||
+    pureBotName(items[0]?.owner_bot_handle) ||
+    pureBotName(botId);
+
   return (
     <div
       data-testid="items-panel"
-      className="flex h-full min-h-0 flex-col overflow-y-auto overscroll-contain bg-card pb-6"
+      className="flex h-full min-h-0 flex-col bg-card"
     >
-      {loading ? (
-        <div className="space-y-2 p-3" aria-busy="true">
-          {[0, 1, 2].map((idx) => (
-            <Skeleton
-              key={idx}
-              className="h-10 w-full rounded-[6px] bg-muted"
-            />
-          ))}
-        </div>
-      ) : (
-        <>
-          {groups.map((group) => {
-            const isClosed = group.key === 'closed';
-            const showItems = !isClosed || closedExpanded;
-            return (
-              <section
-                key={group.key}
-                data-items-group={group.key}
-                className="flex flex-col"
-              >
-                {isClosed ? (
-                  <button
-                    type="button"
-                    aria-expanded={closedExpanded}
-                    onClick={() => {
-                      setClosedExpanded((prev) => !prev);
-                    }}
-                    className="flex items-center justify-between px-3 pt-3 pb-1 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      {closedExpanded ? (
-                        <ChevronDown aria-hidden className="size-3" />
-                      ) : (
-                        <ChevronRight aria-hidden className="size-3" />
-                      )}
-                      <span>{group.label}</span>
-                    </span>
-                    <span className="font-mono tabular-nums">
-                      {group.items.length}
-                    </span>
-                  </button>
-                ) : (
-                  <div className="flex items-center justify-between px-3 pt-3 pb-1 text-[11px] font-medium text-muted-foreground">
-                    <span>{group.label}</span>
-                    <span className="font-mono tabular-nums">
-                      {group.items.length}
-                    </span>
-                  </div>
-                )}
+      {headerSlot}
 
-                {showItems ? (
-                  group.items.length === 0 ? (
-                    <div className="px-3 py-1.5 text-[11px] text-muted-foreground">
-                      {pick({ zh: '暂无项目', en: 'None' })}
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-0.5">
-                      {group.items.map((item) => {
-                        const originText = item.origin_bot_id
-                          ? `from @${item.origin_bot_handle ?? item.origin_bot_id}`
-                          : 'from Owner';
-                        return (
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pt-1 pb-5">
+        {loading ? (
+          <div className="space-y-1.5 px-1 py-2" aria-busy="true">
+            {[0, 1, 2].map((idx) => (
+              <Skeleton
+                key={idx}
+                className="h-[30px] w-full rounded-[6px] bg-muted"
+              />
+            ))}
+          </div>
+        ) : (
+          <>
+            {groups.map((group, groupIdx) => {
+              const isClosed = group.key === 'closed';
+              const visibleItems =
+                isClosed && !closedExpanded
+                  ? group.items.slice(0, CLOSED_DEFAULT_LIMIT)
+                  : group.items;
+              const hiddenCount = isClosed
+                ? Math.max(0, group.items.length - CLOSED_DEFAULT_LIMIT)
+                : 0;
+
+              return (
+                <section
+                  key={group.key}
+                  data-items-group={group.key}
+                  className={cn(groupIdx === 0 ? 'mt-1' : 'mt-3')}
+                >
+                  <div className="px-1.5 pt-0.5 pb-1 text-[12px] font-medium text-muted-foreground">
+                    {group.label}
+                  </div>
+
+                  <div className="flex flex-col">
+                    {visibleItems.map((item) => {
+                      const isRowClosed =
+                        item.status === 'done' || item.status === 'cancelled';
+                      const isUnread =
+                        !isRowClosed &&
+                        (item.status === 'needs_you' ||
+                          item.pending_inbox_count > 0);
+                      const hasProgress = item.progress.total > 0;
+                      const compactAge = formatCompactAge(item.updated_at);
+                      const busy = mutatingId === item.id;
+
+                      return (
+                        <div
+                          key={item.id}
+                          data-work-item-id={item.id}
+                          className="group relative flex h-[30px] items-center gap-2 rounded-[6px] px-1.5 transition-colors hover:bg-accent"
+                        >
                           <button
-                            key={item.id}
                             type="button"
-                            data-work-item-id={item.id}
                             onClick={() => {
                               setSelectedId(item.id);
                             }}
-                            className="mx-1.5 flex min-h-[40px] items-start gap-2 rounded-[6px] px-3 py-1.5 text-left transition-colors hover:bg-accent/55 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                            className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-none"
                           >
-                            <span className="mt-1 shrink-0">
-                              <BotItemStatusIcon
-                                status={toBotItemStatusIcon(
-                                  item.status,
-                                  item.pending_inbox_count,
-                                )}
-                              />
+                            <BotItemStatusIcon
+                              status={toBotItemStatusIcon(
+                                item.status,
+                                item.pending_inbox_count,
+                              )}
+                            />
+                            <span className="w-[34px] shrink-0 font-mono text-[12px] text-muted-foreground tabular-nums">
+                              {formatWorkItemNum(item.id)}
                             </span>
-
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-[13px] leading-snug text-foreground">
-                                {item.title}
-                              </span>
-                              <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                                <span className="max-w-[65%] shrink-0 truncate font-mono">
-                                  @{item.owner_bot_handle} · {originText}
-                                </span>
-                                {item.parent_title ? (
-                                  <span className="min-w-0 truncate opacity-85">
-                                    ↳ {item.parent_title}
-                                  </span>
-                                ) : null}
-                              </span>
-                            </span>
-
-                            <span className="flex shrink-0 flex-col items-end gap-1 pt-0.5">
-                              <span className="text-[11px] text-muted-foreground tabular-nums">
-                                <RelativeTime value={item.updated_at} />
-                              </span>
-                              {item.pending_inbox_count > 0 ? (
-                                <span
-                                  data-testid={`pending-inbox-badge-${item.id}`}
-                                  className="inline-flex h-[18px] items-center rounded-[5px] bg-warning/15 px-1.5 font-mono text-[10px] font-medium text-warning tabular-nums"
-                                >
-                                  {item.pending_inbox_count}{' '}
-                                  {pick({ zh: '待审', en: 'pending' })}
-                                </span>
-                              ) : null}
+                            <span
+                              className={cn(
+                                'min-w-0 flex-1 truncate text-[13px]',
+                                isRowClosed
+                                  ? 'text-muted-foreground'
+                                  : 'text-foreground',
+                              )}
+                            >
+                              {item.title}
                             </span>
                           </button>
-                        );
-                      })}
-                    </div>
-                  )
-                ) : null}
-              </section>
-            );
-          })}
 
-          {hasMore ? (
-            <div className="px-3 pt-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                loading={loadingMore}
-                onClick={() => {
-                  void handleLoadMore();
-                }}
-                className="w-full"
-              >
-                {pick({ zh: '加载更多', en: 'Load more' })}
-              </Button>
-            </div>
-          ) : null}
+                          {/* Resting right metadata */}
+                          <span
+                            className={cn(
+                              'inline-flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground tabular-nums',
+                              !isRowClosed &&
+                                'group-focus-within:hidden group-hover:hidden',
+                            )}
+                          >
+                            {hasProgress ? (
+                              <span
+                                data-testid={`item-progress-${item.id}`}
+                                className="rounded-[4px] bg-secondary px-1 font-mono text-[10.5px] text-muted-foreground tabular-nums"
+                              >
+                                {item.progress.done}/{item.progress.total}
+                              </span>
+                            ) : null}
+                            {isUnread ? (
+                              <span
+                                aria-hidden
+                                className="size-[5px] rounded-full bg-foreground/65"
+                              />
+                            ) : null}
+                            {compactAge ? <span>{compactAge}</span> : null}
+                          </span>
 
-          {/* 5th quiet group: Automations */}
-          <section
-            data-items-group="automations"
-            className="mt-1 flex flex-col border-t border-border/60 pt-1"
-          >
-            <div className="flex items-center justify-between px-3 pt-2 pb-1 text-[11px] font-medium text-muted-foreground">
-              <span>{pick({ zh: '自动化', en: 'Automations' })}</span>
-              <span className="font-mono tabular-nums">
-                {automations.length}
-              </span>
-            </div>
-            {automations.length === 0 ? (
-              <div className="px-3 py-1.5 text-[11px] text-muted-foreground">
-                {pick({ zh: '暂无自动化规则', en: 'No automations' })}
-              </div>
-            ) : (
-              <div className="flex flex-col gap-0.5">
-                {automations.map((auto) => (
-                  <div
-                    key={auto.id}
-                    className="mx-1.5 flex min-h-8 items-center gap-2 rounded-[6px] px-3 py-1 text-xs text-foreground"
-                  >
-                    <Repeat
-                      aria-hidden
-                      className={cn(
-                        'size-3 shrink-0',
-                        auto.enabled
-                          ? 'text-muted-foreground'
-                          : 'text-muted-foreground/45',
-                      )}
-                    />
-                    <span className="min-w-0 flex-1 truncate">{auto.name}</span>
-                    <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[11px] text-muted-foreground tabular-nums">
-                      <Clock aria-hidden className="size-3" />
-                      {auto.schedule}
-                    </span>
+                          {/* Hover / Focus quick actions (open items only) */}
+                          {!isRowClosed ? (
+                            <span className="hidden shrink-0 items-center gap-0.5 group-focus-within:inline-flex group-hover:inline-flex">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                disabled={busy}
+                                aria-label={pick({
+                                  zh: `标记 ${item.title} 完成`,
+                                  en: `Mark ${item.title} done`,
+                                })}
+                                title={pick({
+                                  zh: '标记完成',
+                                  en: 'Mark done',
+                                })}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void handleQuickStatus(item, 'done');
+                                }}
+                              >
+                                <Check aria-hidden className="size-3" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                disabled={busy}
+                                aria-label={pick({
+                                  zh: `取消 ${item.title}`,
+                                  en: `Cancel ${item.title}`,
+                                })}
+                                title={pick({ zh: '取消', en: 'Cancel' })}
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void handleQuickStatus(item, 'cancelled');
+                                }}
+                              >
+                                <X aria-hidden className="size-3" />
+                              </Button>
+                            </span>
+                          ) : null}
+                        </div>
+                      );
+                    })}
                   </div>
-                ))}
+
+                  {isClosed && hiddenCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setClosedExpanded((prev) => !prev);
+                      }}
+                      className="mt-0.5 ml-[24px] inline-flex h-6 items-center rounded-[5px] px-1.5 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      {closedExpanded
+                        ? 'Show less'
+                        : `Show ${String(hiddenCount)} more`}
+                    </button>
+                  ) : null}
+                </section>
+              );
+            })}
+
+            {hasMore ? (
+              <div className="mt-1.5 ml-[24px]">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  loading={loadingMore}
+                  onClick={() => {
+                    void handleLoadMore();
+                  }}
+                  className="h-6 px-1.5 text-[12px] text-muted-foreground hover:text-foreground"
+                >
+                  {pick({ zh: '加载更多', en: 'Load more' })}
+                </Button>
               </div>
-            )}
-          </section>
-        </>
-      )}
+            ) : null}
+
+            {/* Bottom Automations section */}
+            <section data-items-group="automations" className="mt-4">
+              <div className="px-1.5 pt-0.5 pb-1 text-[12px] font-medium text-muted-foreground">
+                Automations
+              </div>
+              {automations.length > 0 ? (
+                <div className="flex flex-col">
+                  {automations.map((auto) => (
+                    <div
+                      key={auto.id}
+                      className="flex h-[30px] items-center gap-2 rounded-[6px] px-1.5 text-[13px] text-foreground transition-colors hover:bg-accent"
+                    >
+                      {auto.icon === 'moon' ||
+                      auto.name.toLowerCase().includes('memory') ? (
+                        <Moon
+                          aria-hidden
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : (
+                        <Repeat
+                          aria-hidden
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      )}
+                      <span className="min-w-0 flex-1 truncate">
+                        {auto.name}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+              <p className="mt-1 px-1.5 pl-[26px] text-[11.5px] leading-[17px] text-muted-foreground">
+                Ask {pureName} in chat to run something on a schedule or when
+                something happens.
+              </p>
+            </section>
+          </>
+        )}
+      </div>
     </div>
   );
 }

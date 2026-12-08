@@ -43,31 +43,31 @@ describe('WorkspacePanel', () => {
     resetStores();
   });
 
-  it('renders pinned Bot info tab without close button, closable dynamic tabs without nested buttons, and zero printed shortcuts', async () => {
+  it('renders pinned Home tab without close button, closable dynamic tabs without nested buttons, and zero printed shortcuts', async () => {
     const backend = new FakeBackend();
     const { container } = renderWithProviders(
       <WorkspacePanel
         botId={SEED_BOT_IDS.devLead}
         sessionId={`home-${SEED_BOT_IDS.devLead}`}
         renderCodeTab={(file) => <div data-testid="code-slot">{file}</div>}
-        renderDiffTab={() => <div data-testid="diff-slot">diff-view</div>}
       />,
       { shell: createTestShell(backend) },
     );
 
-    await screen.findByDisplayValue('@dev-lead');
+    await screen.findByTestId('bot-home-header');
+    expect(screen.getByText('dev-lead')).toBeInTheDocument();
 
     const toolbar = screen.getByRole('toolbar', { name: '打开右侧栏' });
     expect(
-      within(toolbar).getByRole('button', { name: 'Bot 信息' }),
+      within(toolbar).getByRole('button', { name: /Home/ }),
     ).toBeInTheDocument();
     expect(
-      within(toolbar).queryByRole('button', { name: /关闭标签页 Bot 信息/ }),
+      within(toolbar).queryByRole('button', { name: /关闭标签页 Home/ }),
     ).not.toBeInTheDocument();
 
     // Dynamic tabs have separate close buttons; NEVER nested button inside button
     expect(
-      within(toolbar).getByRole('button', { name: '关闭标签页 变更' }),
+      within(toolbar).getByRole('button', { name: '关闭标签页 浏览器' }),
     ).toBeInTheDocument();
     expect(container.querySelector('button button')).toBeNull();
 
@@ -91,19 +91,18 @@ describe('WorkspacePanel', () => {
         botId={SEED_BOT_IDS.devLead}
         sessionId={`home-${SEED_BOT_IDS.devLead}`}
         renderCodeTab={(file) => <div data-testid="code-slot">{file}</div>}
-        renderDiffTab={() => <div data-testid="diff-slot">diff-view</div>}
       />,
       { shell: createTestShell(backend) },
     );
 
-    await screen.findByDisplayValue('@dev-lead');
+    await screen.findByTestId('bot-home-header');
 
-    await user.click(screen.getByRole('button', { name: '变更' }));
-    expect(screen.getByTestId('diff-slot')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '浏览器' }));
+    expect(screen.getByTestId('browser-tab')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: '关闭标签页 变更' }));
+    await user.click(screen.getByRole('button', { name: '关闭标签页 浏览器' }));
     expect(
-      screen.queryByRole('button', { name: '变更' }),
+      screen.queryByRole('button', { name: '浏览器' }),
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '最大化面板' }));
@@ -129,7 +128,7 @@ describe('WorkspacePanel', () => {
       { shell: createTestShell(backend) },
     );
 
-    await screen.findByDisplayValue('@dev-lead');
+    await screen.findByTestId('bot-home-header');
 
     await user.click(screen.getByRole('button', { name: '新标签页' }));
     const searchInput =
@@ -163,7 +162,9 @@ describe('WorkspacePanel', () => {
       { shell: createTestShell(backend) },
     );
 
-    await screen.findByDisplayValue('@dev-lead');
+    await screen.findByTestId('bot-home-header');
+    await user.click(screen.getByRole('button', { name: 'Bot Settings' }));
+    await screen.findByTestId('bot-settings-view');
 
     // Row 1 is literally titled Agent with Harness name
     const agentRow = screen.getByRole('button', {
@@ -229,7 +230,9 @@ describe('WorkspacePanel', () => {
       { shell: createTestShell(backend) },
     );
 
-    await screen.findByDisplayValue('@dev-lead');
+    await screen.findByTestId('bot-home-header');
+    await user.click(screen.getByRole('button', { name: 'Bot Settings' }));
+    await screen.findByTestId('bot-settings-view');
 
     await user.click(screen.getByRole('button', { name: '删除 Bot…' }));
     expect(screen.getByText('停用归档（推荐）')).toBeInTheDocument();
@@ -309,7 +312,9 @@ describe('WorkspacePanel', () => {
       { shell: createTestShell(backend) },
     );
 
-    const handleInput = await screen.findByDisplayValue('@dev-lead');
+    await screen.findByTestId('bot-home-header');
+    await user.click(screen.getByRole('button', { name: 'Bot Settings' }));
+    const handleInput = await screen.findByDisplayValue('dev-lead');
 
     await user.click(screen.getByRole('button', { name: '更换头像' }));
     await user.click(screen.getByRole('button', { name: '设计师' }));
@@ -320,7 +325,7 @@ describe('WorkspacePanel', () => {
     });
 
     await user.clear(handleInput);
-    await user.type(handleInput, '@code-lead{Enter}');
+    await user.type(handleInput, 'code-lead{Enter}');
 
     await waitFor(() => {
       const updated = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
@@ -332,11 +337,11 @@ describe('WorkspacePanel', () => {
     const backend = new FakeBackend();
     useUiStore.setState({
       rpTabs: [
-        { id: 'diff', kind: 'diff' },
+        { id: 'code', kind: 'code' },
         { id: 'terminal', kind: 'terminal' },
         { id: 'browser', kind: 'browser' },
       ],
-      activeTab: 'diff',
+      activeTab: 'code',
     });
 
     renderWithProviders(
@@ -347,40 +352,40 @@ describe('WorkspacePanel', () => {
       { shell: createTestShell(backend) },
     );
 
-    const diffBtn = screen.getByRole('button', { name: '变更' });
-    diffBtn.focus();
+    const codeBtn = screen.getByRole('button', { name: '文件' });
+    codeBtn.focus();
 
     // Space grabs tab and announces
-    fireEvent.keyDown(diffBtn, { key: ' ' });
-    expect(diffBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.keyDown(codeBtn, { key: ' ' });
+    expect(codeBtn).toHaveAttribute('aria-pressed', 'true');
     expect(useAnnounceStore.getState().message).toContain('已抓取标签页');
 
-    // ArrowRight moves diff from index 0 -> 1
-    fireEvent.keyDown(diffBtn, { key: 'ArrowRight' });
+    // ArrowRight moves code from index 0 -> 1
+    fireEvent.keyDown(codeBtn, { key: 'ArrowRight' });
     expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
       'terminal',
-      'diff',
+      'code',
       'browser',
     ]);
     expect(useAnnounceStore.getState().message).toContain('第 2 / 3 位');
 
     // Enter confirms drop
-    fireEvent.keyDown(diffBtn, { key: 'Enter' });
-    expect(diffBtn).not.toHaveAttribute('aria-pressed', 'true');
+    fireEvent.keyDown(codeBtn, { key: 'Enter' });
+    expect(codeBtn).not.toHaveAttribute('aria-pressed', 'true');
     expect(useAnnounceStore.getState().message).toContain('已放下标签页');
 
     // Grab again, move right, then Escape cancels and restores order
-    fireEvent.keyDown(diffBtn, { key: ' ' });
-    fireEvent.keyDown(diffBtn, { key: 'ArrowRight' });
+    fireEvent.keyDown(codeBtn, { key: ' ' });
+    fireEvent.keyDown(codeBtn, { key: 'ArrowRight' });
     expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
       'terminal',
       'browser',
-      'diff',
+      'code',
     ]);
-    fireEvent.keyDown(diffBtn, { key: 'Escape' });
+    fireEvent.keyDown(codeBtn, { key: 'Escape' });
     expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
       'terminal',
-      'diff',
+      'code',
       'browser',
     ]);
     expect(useAnnounceStore.getState().message).toContain('已取消移动标签页');
@@ -395,7 +400,7 @@ describe('WorkspacePanel', () => {
       new MouseEvent('auxclick', { bubbles: true, button: 1 }),
     );
     expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
-      'diff',
+      'code',
       'browser',
     ]);
   });
@@ -417,7 +422,7 @@ describe('WorkspacePanel', () => {
       { shell: createTestShell(backend) },
     );
 
-    await screen.findByDisplayValue('@dev-lead');
+    await screen.findByTestId('bot-home-header');
     await user.click(screen.getByRole('button', { name: '新标签页' }));
 
     // PR #128 belongs to elloMain worktree and must NOT leak when worktree_id is null
@@ -441,7 +446,7 @@ describe('WorkspacePanel', () => {
       const backend = new FakeBackend();
       useUiStore.setState({
         rpTabs: [
-          { id: 'diff', kind: 'diff' },
+          { id: 'code', kind: 'code' },
           { id: 'terminal', kind: 'terminal' },
           {
             id: 'file:WorkspaceTabBar.tsx',

@@ -113,8 +113,9 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await page.keyboard.press('Enter');
   await expect(page.getByText(/42 passed/).last()).toBeVisible();
 
-  // Pinned Bot Info -> Soul Read/Edit
-  await page.getByRole('button', { name: 'Bot 信息' }).click();
+  // Pinned Home -> Bot Settings -> Soul Read/Edit
+  await page.getByRole('button', { name: /^Home/ }).click();
+  await page.getByRole('button', { name: 'Bot Settings' }).click();
   await page.getByRole('button', { name: /人设说明/ }).click();
   await expect(page.getByText('SOUL.md').first()).toBeVisible();
   await expect(page.getByRole('button', { name: '阅读' })).toHaveAttribute(

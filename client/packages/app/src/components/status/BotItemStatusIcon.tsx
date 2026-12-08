@@ -8,7 +8,7 @@ export interface BotItemStatusIconProps {
 }
 
 /**
- * `10×10px` 五态精准几何状态图标（供 ItemChip / Items / Mission Control 复用）。
+ * `10×10px` 六态精准几何状态图标（供 ItemChip / Bot Home / ItemDetail / Mission Control 复用）。
  * 语义由邻近文本或调用方 `sr-only` 提供，SVG 本体恒设 `aria-hidden="true"`。
  */
 export function BotItemStatusIcon({
@@ -16,58 +16,11 @@ export function BotItemStatusIcon({
   className,
 }: BotItemStatusIconProps) {
   switch (status) {
-    case 'needs_you':
+    case 'planned':
       return (
         <svg
           data-slot="bot-item-status-icon"
-          data-status="needs_you"
-          viewBox="0 0 10 10"
-          width={10}
-          height={10}
-          fill="none"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-          className={cn('shrink-0', className)}
-        >
-          <circle
-            cx={5}
-            cy={5}
-            r={3.75}
-            stroke="var(--warning-dot)"
-            strokeWidth={1.4}
-          />
-          <circle cx={5} cy={5} r={1.5} fill="var(--warning-dot)" />
-        </svg>
-      );
-
-    case 'in_progress':
-      return (
-        <svg
-          data-slot="bot-item-status-icon"
-          data-status="in_progress"
-          viewBox="0 0 10 10"
-          width={10}
-          height={10}
-          fill="none"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-          className={cn('shrink-0 animate-progress-spin', className)}
-        >
-          <path
-            d="M5 1.25 A3.75 3.75 0 1 1 1.25 5"
-            stroke="var(--running)"
-            strokeWidth={1.5}
-          />
-        </svg>
-      );
-
-    case 'waiting':
-      return (
-        <svg
-          data-slot="bot-item-status-icon"
-          data-status="waiting"
+          data-status="planned"
           viewBox="0 0 10 10"
           width={10}
           height={10}
@@ -83,7 +36,76 @@ export function BotItemStatusIcon({
             r={3.75}
             stroke="var(--muted-foreground)"
             strokeWidth={1.25}
-            strokeDasharray="2.1 2.1"
+            strokeDasharray="2.1 2.0"
+          />
+        </svg>
+      );
+
+    case 'needs_you':
+      return (
+        <svg
+          data-slot="bot-item-status-icon"
+          data-status="needs_you"
+          viewBox="0 0 10 10"
+          width={10}
+          height={10}
+          fill="none"
+          aria-hidden="true"
+          className={cn('shrink-0', className)}
+        >
+          <circle cx={5} cy={5} r={3.85} fill="var(--warning-dot)" />
+        </svg>
+      );
+
+    case 'in_progress':
+      return (
+        <svg
+          data-slot="bot-item-status-icon"
+          data-status="in_progress"
+          viewBox="0 0 10 10"
+          width={10}
+          height={10}
+          fill="none"
+          aria-hidden="true"
+          className={cn('shrink-0', className)}
+        >
+          <circle
+            cx={5}
+            cy={5}
+            r={3.75}
+            stroke="var(--warning-dot)"
+            strokeWidth={1.2}
+          />
+          <path
+            d="M5 1.25 A3.75 3.75 0 0 1 5 8.75 Z"
+            fill="var(--warning-dot)"
+          />
+        </svg>
+      );
+
+    case 'waiting':
+      return (
+        <svg
+          data-slot="bot-item-status-icon"
+          data-status="waiting"
+          viewBox="0 0 10 10"
+          width={10}
+          height={10}
+          fill="none"
+          aria-hidden="true"
+          className={cn('shrink-0', className)}
+        >
+          <circle
+            cx={5}
+            cy={5}
+            r={3.75}
+            stroke="var(--muted-foreground)"
+            strokeWidth={1.2}
+          />
+          <path
+            d="M1.5 5 A3.5 3.5 0 0 0 8.5 5 Z"
+            fill="var(--muted-foreground)"
+            opacity={0.55}
           />
         </svg>
       );

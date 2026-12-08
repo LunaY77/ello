@@ -4,9 +4,9 @@ export type RunStatus = 'idle' | 'running' | 'failed' | 'interrupted';
 /** 头像右下角同心状态角标（或 xs/sm 同行点）语义态。 */
 export type AvatarBadgeStatus = 'none' | 'needs_you' | 'running' | 'failed';
 
-/** Bot Item 五态（用于 C20 ItemChip / C26 Items / C27 Mission Control）。 */
+/** Bot Item 六态（用于 C20 ItemChip / C26 Items & ItemDetail / C27 Mission Control）。 */
 export type BotItemStatus =
-  'needs_you' | 'in_progress' | 'waiting' | 'done' | 'canceled';
+  'planned' | 'needs_you' | 'in_progress' | 'waiting' | 'done' | 'canceled';
 
 export const STATUS_TEXT: Record<RunStatus, string> = {
   idle: '',
@@ -23,6 +23,7 @@ export const AVATAR_BADGE_TEXT: Record<AvatarBadgeStatus, string> = {
 };
 
 export const BOT_ITEM_STATUS_TEXT: Record<BotItemStatus, string> = {
+  planned: 'Planned',
   needs_you: 'Needs you',
   in_progress: 'In progress',
   waiting: 'Waiting',
