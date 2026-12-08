@@ -28,7 +28,7 @@ from ello.api.v1.browser import router as browser_router
 from ello.api.v1.inbox import router as inbox_router
 from ello.api.v1.sessions import router as sessions_router
 from ello.core.database import Database
-from ello.core.lifespan import LifespanCoordinator
+from ello.core.lifespan import LifespanCoordinator, RunTaskRegistry
 from ello.services.bots import BotRegistry, BotRepository, CreateBotInput
 from ello.services.browser import (
     AgentBrowserDriver,
@@ -89,9 +89,10 @@ class _Clock:
 
 
 class _BlockingHandle:
-    def __init__(self, started: asyncio.Event, gate: asyncio.Event) -> None:
+    def __init__(self, started: asyncio.Event, gate: asyncio.Event, *, delay: float = 0.0) -> None:
         self._started = started
         self._gate = gate
+        self._delay = delay
         self.cancelled = False
 
     @property
@@ -100,6 +101,8 @@ class _BlockingHandle:
 
     async def wait(self) -> HarnessRunOutcome:
         self._started.set()
+        if self._delay > 0:
+            await asyncio.sleep(self._delay)
         await self._gate.wait()
         return HarnessRunOutcome(status="cancelled" if self.cancelled else "completed")
 
@@ -116,8 +119,9 @@ class _BlockingHandle:
 
 
 class _StubRunner:
-    def __init__(self, *, blocking: bool = False) -> None:
+    def __init__(self, *, blocking: bool = False, run_delay: float = 0.0) -> None:
         self._blocking = blocking
+        self._run_delay = run_delay
         self.started = asyncio.Event()
         self.gate = asyncio.Event()
 
@@ -130,39 +134,50 @@ class _StubRunner:
         ctx: RunExecutionContext,
     ) -> HarnessRunHandle:
         if self._blocking:
-            return _BlockingHandle(self.started, self.gate)
+            return _BlockingHandle(self.started, self.gate, delay=self._run_delay)
         gate = asyncio.Event()
         gate.set()
-        return _BlockingHandle(asyncio.Event(), gate)
+        return _BlockingHandle(asyncio.Event(), gate, delay=self._run_delay)
+
+
+async def _wait_idle(registry: RunTaskRegistry, *, timeout: float = 3.0) -> None:
+    async def _drain() -> None:
+        while pending := registry.active_tasks():
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    await asyncio.wait_for(_drain(), timeout=timeout)
 
 
 async def _make_session_stack(
     tmp_path: Path,
     *,
     blocking_runner: bool = False,
+    task_registry: RunTaskRegistry | None = None,
+    runner: _StubRunner | None = None,
 ) -> tuple[Database, RealtimeHub, InboxService, BotRegistry, SessionManager, RunScheduler, _StubRunner]:
     db = Database(tmp_path, _Clock())
     await db.init()
     hub = RealtimeHub()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
     inbox = InboxService(db, hub=hub)
-    runner = _StubRunner(blocking=blocking_runner)
+    active_runner = runner or _StubRunner(blocking=blocking_runner)
+    active_registry = task_registry or LifespanCoordinator().registry
     scheduler = RunScheduler(
         db=db,
         journal=journal,
-        runner=runner,
+        runner=active_runner,
         realtime=hub,
-        task_registry=LifespanCoordinator().registry,
+        task_registry=active_registry,
     )
     registry = BotRegistry(db, tmp_path, realtime=hub, session_journal=journal)
     manager = SessionManager(
         db=db,
         journal=journal,
         scheduler=scheduler,
-        runner=runner,
+        runner=active_runner,
         inbox_service=inbox,
     )
-    return db, hub, inbox, registry, manager, scheduler, runner
+    return db, hub, inbox, registry, manager, scheduler, active_runner
 
 
 # ==================== C11: Home Chat Atomic Reset ====================
@@ -170,7 +185,12 @@ async def _make_session_stack(
 
 async def test_c11_home_session_reset_busy_409_force_stop_and_idempotency(tmp_path: Path) -> None:
     """验证 C11：忙碌时返回 409 HOME_SESSION_BUSY，force_stop 按序停 Run/清队/忽略 inbox 并释放 waiter，且幂等重放。"""
-    db, hub, inbox, registry, manager, scheduler, runner = await _make_session_stack(tmp_path, blocking_runner=True)
+    task_registry = RunTaskRegistry()
+    db, hub, inbox, registry, manager, scheduler, runner = await _make_session_stack(
+        tmp_path,
+        blocking_runner=True,
+        task_registry=task_registry,
+    )
     try:
         bot = await registry.create(CreateBotInput(handle="home-bot", display_name="Home Bot"))
         old_home = await SessionRepository(db).get_home_for_bot(bot.id)
@@ -258,6 +278,7 @@ async def test_c11_home_session_reset_busy_409_force_stop_and_idempotency(tmp_pa
         assert archived_row.archived_at is not None
         assert scheduler.active_run_id(old_home.id) is None
     finally:
+        await _wait_idle(task_registry)
         await hub.close()
         await db.close()
 
@@ -267,7 +288,11 @@ async def test_c11_home_session_reset_busy_409_force_stop_and_idempotency(tmp_pa
 
 async def test_c14_c15_c17_segments_rewind_cleanup_and_branches(tmp_path: Path) -> None:
     """验证 C14 ImageRefSegment 校验与 Rewind 无损还原、C15 SkillSegment 前缀剥离、C17 分支聚合与 rewind 清理。"""
-    db, hub, inbox, registry, manager, _scheduler, _runner = await _make_session_stack(tmp_path)
+    task_registry = RunTaskRegistry()
+    db, hub, inbox, registry, manager, _scheduler, _runner = await _make_session_stack(
+        tmp_path,
+        task_registry=task_registry,
+    )
     try:
         bot = await registry.create(CreateBotInput(handle="dev-bot", display_name="Dev Bot"))
         sess = await manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Main Feature"))
@@ -315,7 +340,7 @@ async def test_c14_c15_c17_segments_rewind_cleanup_and_branches(tmp_path: Path) 
         assert "$modern-python" in ingress.rendered_text
 
         # 等待短运行结束
-        await asyncio.sleep(0.05)
+        await _wait_idle(task_registry)
 
         # C17: edit_fork 创建两条同源分支，GET /v1/sessions/{sid}/branches 按 forked_at_node_id 聚合
         fork1 = await manager.fork_session(
@@ -368,6 +393,7 @@ async def test_c14_c15_c17_segments_rewind_cleanup_and_branches(tmp_path: Path) 
         assert q_after is not None
         assert q_after.status == "cancelled"
     finally:
+        await _wait_idle(task_registry)
         await hub.close()
         await db.close()
 
@@ -850,6 +876,7 @@ async def test_c11_stop_session_locked_timeout_escalates_force_kill_and_blocks_a
     await db1.init()
     hub1 = RealtimeHub()
     runner1 = _StubbornRunner(release_on_force_kill=True)
+    task_registry1 = RunTaskRegistry()
     try:
         journal1 = SessionJournal(db1, DagJsonlSessionStore(tmp_path / "case1" / "sessions"))
         scheduler1 = RunScheduler(
@@ -857,7 +884,7 @@ async def test_c11_stop_session_locked_timeout_escalates_force_kill_and_blocks_a
             journal=journal1,
             runner=runner1,
             realtime=hub1,
-            task_registry=LifespanCoordinator().registry,
+            task_registry=task_registry1,
         )
         registry1 = BotRegistry(db1, tmp_path / "case1", realtime=hub1, session_journal=journal1)
         manager1 = SessionManager(db=db1, journal=journal1, scheduler=scheduler1, runner=runner1)
@@ -874,6 +901,7 @@ async def test_c11_stop_session_locked_timeout_escalates_force_kill_and_blocks_a
         assert runner1.last_handle.force_kill_called is True
         assert scheduler1.active_run_id(home1.id) is None
     finally:
+        await _wait_idle(task_registry1)
         await hub1.close()
         await db1.close()
 
@@ -882,6 +910,7 @@ async def test_c11_stop_session_locked_timeout_escalates_force_kill_and_blocks_a
     await db2.init()
     hub2 = RealtimeHub()
     runner2 = _StubbornRunner(release_on_force_kill=False)
+    task_registry2 = RunTaskRegistry()
     try:
         journal2 = SessionJournal(db2, DagJsonlSessionStore(tmp_path / "case2" / "sessions"))
         scheduler2 = RunScheduler(
@@ -889,7 +918,7 @@ async def test_c11_stop_session_locked_timeout_escalates_force_kill_and_blocks_a
             journal=journal2,
             runner=runner2,
             realtime=hub2,
-            task_registry=LifespanCoordinator().registry,
+            task_registry=task_registry2,
         )
         registry2 = BotRegistry(db2, tmp_path / "case2", realtime=hub2, session_journal=journal2)
         manager2 = SessionManager(db=db2, journal=journal2, scheduler=scheduler2, runner=runner2)
@@ -916,22 +945,26 @@ async def test_c11_stop_session_locked_timeout_escalates_force_kill_and_blocks_a
     finally:
         if runner2.last_handle is not None:
             runner2.last_handle.release()
-        await asyncio.sleep(0.05)
+        await _wait_idle(task_registry2)
         await hub2.close()
         await db2.close()
 
 
-async def test_c17_list_branches_three_level_nested_lineage_and_multi_anchor_isolation(tmp_path: Path) -> None:
-    """验证 list_branches 3 层嵌套分叉（A -> B -> C）不丢真根，不混入无关分叉点，且 current_index 精确。"""
-    db, hub, _inbox, registry, manager, _scheduler, _runner = await _make_session_stack(tmp_path)
+async def _assert_c17_three_level_nested_lineage(tmp_path: Path, *, run_delay: float = 0.0) -> None:
+    task_registry = RunTaskRegistry()
+    db, hub, _inbox, registry, manager, _scheduler, _runner = await _make_session_stack(
+        tmp_path,
+        task_registry=task_registry,
+        runner=_StubRunner(run_delay=run_delay),
+    )
     try:
         bot = await registry.create(CreateBotInput(handle="tree-bot", display_name="Tree Bot"))
         sess_a = await manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Root A"))
 
         msg_a1 = await manager.send_message(sess_a.id, MessageIngressRequest(segments=[TextSegment(text="turn 1")]))
-        await asyncio.sleep(0.05)
+        await _wait_idle(task_registry)
         msg_a2 = await manager.send_message(sess_a.id, MessageIngressRequest(segments=[TextSegment(text="turn 2")]))
-        await asyncio.sleep(0.05)
+        await _wait_idle(task_registry)
         assert msg_a1.node_id is not None
         assert msg_a2.node_id is not None
 
@@ -954,7 +987,7 @@ async def test_c17_list_branches_three_level_nested_lineage_and_multi_anchor_iso
 
         # B1 追加节点后在第 3 层分叉出 C1、C2
         msg_b1 = await manager.send_message(b1.id, MessageIngressRequest(segments=[TextSegment(text="b1 turn")]))
-        await asyncio.sleep(0.05)
+        await _wait_idle(task_registry)
         assert msg_b1.node_id is not None
         c1 = (
             await manager.fork_session(b1.id, ForkRequest(mode="edit_fork", up_to_node_id=msg_b1.node_id, title="C1"))
@@ -988,5 +1021,16 @@ async def test_c17_list_branches_three_level_nested_lineage_and_multi_anchor_iso
         assert [b.session_id for b in by_anchor[msg_a2.node_id].branches] == [sess_a.id, d1.id]
         assert by_anchor[msg_a2.node_id].current_index == 0
     finally:
+        await _wait_idle(task_registry)
         await hub.close()
         await db.close()
+
+
+async def test_c17_list_branches_three_level_nested_lineage_and_multi_anchor_isolation(tmp_path: Path) -> None:
+    """验证 list_branches 3 层嵌套分叉（A -> B -> C）不丢真根，不混入无关分叉点，且 current_index 精确。"""
+    await _assert_c17_three_level_nested_lineage(tmp_path)
+
+
+async def test_c17_list_branches_waits_for_slow_run_without_queuing_or_teardown_error(tmp_path: Path) -> None:
+    """回归：即使后台 Run 执行耗时超过 50ms，也应确定性等待空闲后再发下一轮并安全清理数据库连接。"""
+    await _assert_c17_three_level_nested_lineage(tmp_path, run_delay=0.08)
