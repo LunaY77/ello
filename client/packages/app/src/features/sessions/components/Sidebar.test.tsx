@@ -304,4 +304,119 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     );
     expect(getUiState().dialog).toBe('new-bot');
   });
+
+  it('renders explicit Home session as first child row with Home badge, Start Fresh Home Chat menu, no Delete, and deduplicates active highlight between BotRow and Home row', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    backend.addSession({
+      id: 'home-dev-lead',
+      title: '',
+      bot_id: SEED_BOT_IDS.devLead,
+      project_id: SEED_PROJECT_IDS.ello,
+      session_kind: 'home',
+      unread_count: 0,
+    });
+    // Add 6 older side chats so "Show N older" appears; Home must remain pinned at row 1
+    for (let idx = 1; idx <= 6; idx += 1) {
+      backend.addSession({
+        id: `s-extra-${idx}`,
+        title: `Extra Side Chat ${idx}`,
+        bot_id: SEED_BOT_IDS.devLead,
+        project_id: SEED_PROJECT_IDS.ello,
+        session_kind: 'project',
+        branch: `feat/branch-${idx}`,
+        updated_at: `2026-11-20T0${idx}:00:00.000Z`,
+      });
+    }
+
+    renderWithProviders(<Sidebar />, {
+      route: '/s/home-dev-lead',
+      shell: createTestShell(backend),
+    });
+
+    const homeRow = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>(
+        '[data-session-id="home-dev-lead"]',
+      );
+      if (!el) throw new Error('home row not rendered');
+      return el;
+    });
+
+    // Home row is first session row, has Home icon + Home badge + active highlight
+    const allSessionRows = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="session-row"]'),
+    );
+    expect(allSessionRows[0]?.dataset.sessionId).toBe('home-dev-lead');
+    expect(homeRow.querySelector('[data-icon="home"]')).not.toBeNull();
+    expect(within(homeRow).getByText('主会话')).toBeInTheDocument();
+    expect(within(homeRow).getByText('Home')).toBeInTheDocument();
+    expect(homeRow.className).toContain('bg-accent');
+
+    // Expanded BotRow must NOT double-highlight when Home row is visible and active
+    const devLeadBotRow = document.querySelector<HTMLElement>(
+      `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
+    );
+    if (!devLeadBotRow) throw new Error('dev-lead bot row not found');
+    expect(devLeadBotRow.className).not.toContain('bg-accent ');
+    expect(devLeadBotRow.querySelector('[aria-current="page"]')).toBeNull();
+
+    // Ordinary branch-bound side chat uses MessageSquare icon, never GitBranch
+    const aclRow = document.querySelector<HTMLElement>(
+      '[data-session-id="s-acl"]',
+    );
+    expect(
+      aclRow?.querySelector('[data-icon="message-square"]'),
+    ).not.toBeNull();
+
+    // Home row context menu offers Start Fresh Home Chat and forbids Delete
+    fireEvent.contextMenu(within(homeRow).getByText('主会话'));
+    expect(
+      await screen.findByRole('menuitem', { name: '开启全新主会话' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull();
+    await user.keyboard('{Escape}');
+
+    // Collapsing BotRow shifts active highlight onto BotRow itself
+    const toggleBtn = within(devLeadBotRow).getByRole('button', {
+      name: '@dev-lead',
+    });
+    await user.click(toggleBtn);
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-session-id="home-dev-lead"]'),
+      ).toBeNull();
+    });
+    expect(devLeadBotRow.className).toContain('bg-accent');
+  });
+
+  it('renders TeamFolder children with 1px vertical indent guide aligned to chevron and removes extra left margin on member rows', async () => {
+    const backend = seedBackend();
+    getPrefsState().setTeamFolders([
+      {
+        id: 'f-core',
+        name: 'Core Squad',
+        botIds: [SEED_BOT_IDS.devLead],
+        collapsed: false,
+      },
+    ]);
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('Core Squad');
+    const folderChildren = document.querySelector<HTMLElement>(
+      '[data-slot="team-folder-children"]',
+    );
+    expect(folderChildren).not.toBeNull();
+    expect(folderChildren?.className).toContain('ml-[17px]');
+    expect(folderChildren?.className).toContain('border-l');
+    expect(folderChildren?.className).toContain('pl-[10px]');
+
+    const memberBotRow = folderChildren?.querySelector<HTMLElement>(
+      `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
+    );
+    expect(memberBotRow?.className).toContain('ml-0');
+    expect(memberBotRow?.className).not.toContain('mx-1.5');
+  });
 });

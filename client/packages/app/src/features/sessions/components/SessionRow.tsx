@@ -8,7 +8,6 @@ import {
   CircleDot,
   Columns2,
   Copy,
-  GitBranch,
   Hash,
   Home,
   MessageSquare,
@@ -18,6 +17,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import { memo, useCallback, useRef, useState } from 'react';
@@ -74,29 +74,52 @@ export interface SessionRowProps {
   project?: Project;
   /** 兼容历史调用；Bot-First 侧栏统一左缩进 pl-7。 */
   context?: 'bot' | 'project';
+  /** 是否处于 TeamFolder 竖线缩进容器内（取消左侧多余 ml-1.5）。 */
+  inFolder?: boolean;
   current: boolean;
   now?: number;
   onPatchSession: (session: Session, patch: SessionRowPatch) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onStartFreshHomeChat?: () => void;
   onHandToBot?: (session: Session) => void;
   onNavigate?: () => void;
 }
 
-function SessionSourceIcon({ session }: { session: Session }) {
+function SessionSourceIcon({
+  session,
+  current,
+}: {
+  session: Session;
+  current: boolean;
+}) {
   const cls = 'size-3 shrink-0 text-muted-foreground/75';
   if (session.session_kind === 'home') {
-    return <Home aria-hidden="true" className={cls} />;
+    return (
+      <Home
+        aria-hidden="true"
+        data-icon="home"
+        className={cn(
+          'size-3 shrink-0',
+          current ? 'text-foreground' : 'text-foreground/72',
+        )}
+      />
+    );
   }
   if (session.session_kind === 'workflow') {
-    return <CalendarClock aria-hidden="true" className={cls} />;
+    return (
+      <CalendarClock aria-hidden="true" data-icon="workflow" className={cls} />
+    );
   }
   if (session.session_kind === 'delegation') {
-    return <Hash aria-hidden="true" className={cls} />;
+    return <Hash aria-hidden="true" data-icon="delegation" className={cls} />;
   }
-  if (session.branch || session.worktree_id) {
-    return <GitBranch aria-hidden="true" className={cls} />;
-  }
-  return <MessageSquare aria-hidden="true" className={cls} />;
+  return (
+    <MessageSquare
+      aria-hidden="true"
+      data-icon="message-square"
+      className={cls}
+    />
+  );
 }
 
 function resolveSessionDotStatus(session: Session): StatusDotValue {
@@ -122,10 +145,12 @@ function resolveSessionDotStatus(session: Session): StatusDotValue {
 export const SessionRow = memo(function SessionRow({
   session,
   project,
+  inFolder = false,
   current,
   now,
   onPatchSession,
   onDelete,
+  onStartFreshHomeChat,
   onHandToBot,
   onNavigate,
 }: SessionRowProps) {
@@ -134,7 +159,11 @@ export const SessionRow = memo(function SessionRow({
   const [menuOpen, setMenuOpen] = useState(false);
   const linkRef = useRef<HTMLAnchorElement>(null);
 
-  const title = sessionDisplayTitle(session, t('nav.newChat'));
+  const isHome = session.session_kind === 'home';
+  const title = sessionDisplayTitle(
+    session,
+    isHome ? t('session.homeDefaultTitle') : t('nav.newChat'),
+  );
   const pinned = session.pinned;
   const unread = isSessionUnread(session);
   const muted = session.muted;
@@ -258,7 +287,7 @@ export const SessionRow = memo(function SessionRow({
         <CheckboxItem checked={muted} onSelect={handleToggleMute}>
           {t('session.mute')}
         </CheckboxItem>
-        {onHandToBot ? (
+        {!isHome && onHandToBot ? (
           <Item
             onSelect={() => {
               onHandToBot(session);
@@ -318,21 +347,32 @@ export const SessionRow = memo(function SessionRow({
           </SubContent>
         </Sub>
         <Sep />
-        <Item onSelect={handleToggleArchive}>
-          {archived ? <ArchiveRestore /> : <Archive />}
-          {t(archived ? 'session.unarchive' : 'session.archive')}
-        </Item>
-        <Item variant="destructive" onSelect={handleDelete}>
-          <Trash2 />
-          {t('session.delete')}
-        </Item>
+        {isHome ? (
+          onStartFreshHomeChat ? (
+            <Item onSelect={onStartFreshHomeChat}>
+              <RotateCcw />
+              {t('bot.startFreshHome')}
+            </Item>
+          ) : null
+        ) : (
+          <>
+            <Item onSelect={handleToggleArchive}>
+              {archived ? <ArchiveRestore /> : <Archive />}
+              {t(archived ? 'session.unarchive' : 'session.archive')}
+            </Item>
+            <Item variant="destructive" onSelect={handleDelete}>
+              <Trash2 />
+              {t('session.delete')}
+            </Item>
+          </>
+        )}
       </>
     );
   };
 
   if (renaming) {
     return (
-      <div className="mx-1.5 py-0.5 pl-7">
+      <div className={cn('py-0.5 pl-7', inFolder ? 'mr-1.5 ml-0' : 'mx-1.5')}>
         <InlineEdit
           label={t('session.rename')}
           className="h-6 text-[12px]"
@@ -364,11 +404,13 @@ export const SessionRow = memo(function SessionRow({
       <ContextMenuTrigger asChild>
         <div
           data-session-id={session.id}
+          data-session-kind={session.session_kind}
           data-slot="session-row"
           className={cn(
-            'group/row relative mx-1.5 flex h-6 items-center rounded-[6px] transition-colors duration-[120ms]',
+            'group/row relative flex h-6 items-center rounded-[6px] transition-colors duration-[120ms]',
+            inFolder ? 'mr-1.5 ml-0' : 'mx-1.5',
             current
-              ? 'bg-accent text-foreground'
+              ? 'bg-accent font-medium text-foreground'
               : 'text-sidebar-foreground hover:bg-accent/60',
           )}
         >
@@ -379,7 +421,7 @@ export const SessionRow = memo(function SessionRow({
             onClick={() => onNavigate?.()}
             className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-[6px] pr-1.5 pl-7 text-[12px] outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
           >
-            <SessionSourceIcon session={session} />
+            <SessionSourceIcon session={session} current={current} />
             {dotStatus !== 'idle' ? <StatusDot status={dotStatus} /> : null}
             <span
               className={cn(
@@ -388,11 +430,21 @@ export const SessionRow = memo(function SessionRow({
                   ? 'text-muted-foreground'
                   : unread
                     ? 'font-semibold text-foreground'
-                    : 'text-foreground/85',
+                    : current
+                      ? 'font-medium text-foreground'
+                      : 'text-foreground/85',
               )}
             >
               {title}
             </span>
+            {isHome ? (
+              <span
+                data-slot="home-badge"
+                className="inline-flex h-[15px] shrink-0 items-center rounded-[4px] bg-foreground/[0.06] px-1.5 text-[10px] font-medium text-muted-foreground"
+              >
+                Home
+              </span>
+            ) : null}
             {unread && !muted ? (
               <span
                 aria-label={t('session.markUnread')}

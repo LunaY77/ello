@@ -66,6 +66,20 @@ type Story = StoryObj<typeof meta>;
 
 export const Running: Story = {};
 
+export const HomeSessionCurrent: Story = {
+  args: {
+    current: true,
+    onStartFreshHomeChat: fn(),
+    session: sessionOf({
+      id: 'home-dev-lead',
+      title: '',
+      session_kind: 'home',
+      project_id: SEED_PROJECT_IDS.ello,
+      updated_at: minutesAgo(2),
+    }),
+  },
+};
+
 export const NeedsYouWaitingForUser: Story = {
   args: {
     session: sessionOf({

@@ -39,6 +39,26 @@ function createSeededShell(options?: {
   }
 
   backend.addSession({
+    id: 'home-dev-lead',
+    bot_id: SEED_BOT_IDS.devLead,
+    bot_handle: 'dev-lead',
+    project_id: SEED_PROJECT_IDS.ello,
+    session_kind: 'home',
+    title: '',
+    unread_count: 0,
+  });
+
+  backend.addSession({
+    id: 'home-daily-brief',
+    bot_id: SEED_BOT_IDS.dailyBrief,
+    bot_handle: 'daily-brief',
+    project_id: SEED_PROJECT_IDS.ello,
+    session_kind: 'home',
+    title: '',
+    unread_count: 0,
+  });
+
+  backend.addSession({
     id: 's-acl',
     bot_id: SEED_BOT_IDS.devLead,
     bot_handle: 'dev-lead',
@@ -160,6 +180,14 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {
   args: { route: '/s/s-wt5' },
+};
+
+export const HomeSelectedExpanded: Story = {
+  args: { route: '/s/home-dev-lead' },
+};
+
+export const Narrow216pxWithFolders: Story = {
+  args: { route: '/s/home-dev-lead', width: 216 },
 };
 
 export const EnglishLocale: Story = {

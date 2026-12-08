@@ -46,10 +46,14 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   const nav = page.getByRole('navigation', { name: 'Bots' });
   const botsSec = nav.getByRole('region', { name: 'Bots' });
 
-  // Pure Bot-First sidebar: zero Projects tree, worktree mounted under owner Bot
+  // Pure Bot-First sidebar: zero Projects tree and zero sidebar WorktreeRows
   await expect(nav.getByText('项目', { exact: true })).toBeHidden();
   await expect(
     botsSec.getByText('Connectors daemon', { exact: true }),
+  ).toBeHidden();
+  await expect(botsSec.locator('[data-slot="worktree-row"]')).toHaveCount(0);
+  await expect(
+    botsSec.getByText('wt-5-connectors', { exact: true }),
   ).toBeVisible();
 
   // Open 0ms ⌘K from top Search bar and verify Create Worktree… action is reachable
@@ -60,9 +64,9 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   await page.keyboard.press('Escape');
   await expect(palette).toBeHidden();
 
-  // Hand to bot zero-interrupt modal from bot-owned worktree
+  // Hand to bot zero-interrupt modal from a Bot-owned side chat session
   await botsSec
-    .getByText('Connectors daemon', { exact: true })
+    .getByText('wt-5-connectors', { exact: true })
     .click({ button: 'right' });
   await page.getByRole('menuitem', { name: '移交给 Bot…' }).click();
   const handDialog = page.getByRole('dialog');
