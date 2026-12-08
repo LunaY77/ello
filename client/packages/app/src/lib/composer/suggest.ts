@@ -48,12 +48,6 @@ const BUILTIN_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [
     source: 'builtin',
   },
   {
-    id: 'cmd:/diff',
-    command: '/diff',
-    description: 'Open workspace diff panel',
-    source: 'builtin',
-  },
-  {
     id: 'cmd:/terminal',
     command: '/terminal',
     description: 'Open built-in PTY terminal',

@@ -1,18 +1,22 @@
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowUp,
+  ArrowUpRight,
+  Check,
   ChevronDown,
   ChevronUp,
-  Clock,
+  CornerDownRight,
   ExternalLink,
   FolderGit2,
   GitPullRequest,
   Globe,
   Link2,
   MessageSquare,
-  Send,
+  Plus,
   ShieldAlert,
   Sparkles,
+  X,
 } from 'lucide-react';
 import {
   useCallback,
@@ -21,22 +25,36 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
 } from 'react';
+import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
-import { toBotItemStatusIcon } from './items-helpers';
+import {
+  botInitials,
+  buildHonestRelayChain,
+  findOpenAskComment,
+  MVP_STATUS_MENU_ITEMS,
+  parseCommentAttachment,
+} from './item-detail-helpers';
+import {
+  computeChildrenProgress,
+  formatCompactAge,
+  formatWorkItemNum,
+  pureBotName,
+  toBotItemStatusIcon,
+} from './items-helpers';
 
 import { BotItemStatusIcon } from '@/components/status';
 import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
-import { Textarea } from '@/components/ui/textarea';
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { paths } from '@/config/paths';
 import { useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
@@ -51,15 +69,7 @@ import {
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { useUiStore } from '@/store/ui';
-
-const STATUS_OPTIONS: readonly WorkItemStatus[] = [
-  'needs_you',
-  'in_progress',
-  'waiting',
-  'planned',
-  'done',
-  'cancelled',
-];
+import { cn } from '@/utils/cn';
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -95,75 +105,200 @@ function LinkKindIcon({ kind }: { kind: WorkItemLink['link_kind'] }) {
   }
 }
 
+function MicroProgressRing({ done, total }: { done: number; total: number }) {
+  const r = 5.2;
+  const circumference = 2 * Math.PI * r;
+  const ratio = total > 0 ? Math.min(1, Math.max(0, done / total)) : 0;
+  return (
+    <svg
+      width={14}
+      height={14}
+      viewBox="0 0 14 14"
+      aria-hidden="true"
+      className="shrink-0 -rotate-90"
+    >
+      <circle
+        cx={7}
+        cy={7}
+        r={r}
+        fill="none"
+        stroke="var(--border)"
+        strokeWidth={1.6}
+      />
+      <circle
+        cx={7}
+        cy={7}
+        r={r}
+        fill="none"
+        stroke="var(--foreground)"
+        strokeWidth={1.6}
+        strokeDasharray={circumference}
+        strokeDashoffset={circumference * (1 - ratio)}
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+function MiniAvatar({ label, size = 18 }: { label: string; size?: 18 | 20 }) {
+  return (
+    <span
+      aria-hidden
+      className={cn(
+        'inline-flex shrink-0 items-center justify-center rounded-[5px] border border-border bg-secondary font-semibold tracking-tight text-foreground',
+        size === 18 ? 'size-[18px] text-[8.5px]' : 'size-5 text-[9px]',
+      )}
+    >
+      {label}
+    </span>
+  );
+}
+
 export interface ItemDetailViewProps {
   item: WorkItemView;
   canStepPrev: boolean;
   canStepNext: boolean;
+  stepIndex?: number;
+  stepTotal?: number;
   onBack: () => void;
   onStepPrev: () => void;
   onStepNext: () => void;
   onItemUpdated?: (updated: WorkItemView) => void;
+  onSelectChildItem?: (child: WorkItemView) => void;
+  childrenOverride?: readonly WorkItemView[];
   commentsOverride?: readonly WorkItemComment[];
   inboxItemsOverride?: readonly InboxItem[];
   conflictNoticeOverride?: string | null;
 }
 
 /**
- * C26 · 原地钻取 ItemDetail：
- * - 顶部 h-9 返回栏（Esc / ⌘[ 返回）+ 同分组上下步进（聚焦作用域内 [ / ]，不占全局 ⌥）
- * - 状态切换 ui/select 强制携带 expected_revision（409 REVISION_CONFLICT 自动刷新并轻提示）
- * - 关联资源胶囊条（work_item_links）
- * - 零双轨审批投影：pending_inbox_ids 渲染隔离 .security-surface 审批卡，直走 POST /v1/inbox/{id}/resolve
- * - 评论流游标分页 + 底部回复框（Idempotency-Key + ⌘Enter 提交）
+ * C26 · 方案 A+ 终版 ItemDetail：
+ * - 顶部 ← Home（有草稿首次 Esc 仅失焦）+ Sticky Header + MVP 6 态几何图标下拉框（无 Snooze）
+ * - 描述 line-clamp-2 折叠 + 3 行元数据表（Assignee 纯名 / Chat ↗ / Done means）
+ * - 诚实可跳协作链（零 @ 前缀，无交接自动隐藏，仅真实 planned 下游显虚线不可跳）
+ * - 跨 Harness 原生 Sub-items 进度清单（100% 消费 work_items.parent_item_id，total===0 自动隐藏，实时 PATCH 与 POST）
+ * - 中性卡片化 Activity 时间线（5 类卡 + 1–9 速选 + Shift+点选 + .security-surface 审批）+ 吸底 Replying to 回复条
  */
 export function ItemDetailView({
   item: initialItem,
   canStepPrev,
   canStepNext,
+  stepIndex = 1,
+  stepTotal = 1,
   onBack,
   onStepPrev,
   onStepNext,
   onItemUpdated,
+  onSelectChildItem,
+  childrenOverride,
   commentsOverride,
   inboxItemsOverride,
   conflictNoticeOverride = null,
 }: ItemDetailViewProps) {
   const { pick } = useI18n();
   const shell = useShell();
+  const navigate = useNavigate();
   const openPanelTab = useUiStore((s) => s.openPanelTab);
 
   const [item, setItem] = useState<WorkItemView>(initialItem);
+  const [children, setChildren] = useState<WorkItemView[]>(() =>
+    childrenOverride ? [...childrenOverride] : [],
+  );
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [togglingChildId, setTogglingChildId] = useState<string | null>(null);
+  const [newSubTitle, setNewSubTitle] = useState('');
+  const [creatingSub, setCreatingSub] = useState(false);
+  const [descExpanded, setDescExpanded] = useState(false);
   const [conflictNotice, setConflictNotice] = useState<string | null>(
     conflictNoticeOverride,
   );
 
-  // Projected pending inbox items (read-only projection, resolved via /v1/inbox/{id}/resolve)
+  // Projected pending inbox items (resolved via POST /v1/inbox/{id}/resolve)
   const [inboxItems, setInboxItems] = useState<InboxItem[]>(() =>
     inboxItemsOverride ? [...inboxItemsOverride] : [],
   );
   const [resolvingInboxId, setResolvingInboxId] = useState<string | null>(null);
 
-  // Comments cursor pagination
+  // Comments & Activity state
   const [comments, setComments] = useState<WorkItemComment[]>(() =>
     commentsOverride ? [...commentsOverride] : [],
   );
   const [commentsCursor, setCommentsCursor] = useState<string | null>(null);
   const [commentsHasMore, setCommentsHasMore] = useState(false);
   const [loadingComments, setLoadingComments] = useState(false);
+
+  // Ask / Reply interaction state
+  const [answeredAskIds, setAnsweredAskIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [expandedAnsweredIds, setExpandedAnsweredIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [otherDraft, setOtherDraft] = useState('');
   const [replyDraft, setReplyDraft] = useState('');
+  const [replyStripHidden, setReplyStripHidden] = useState(false);
   const [submittingReply, setSubmittingReply] = useState(false);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<
+    string | null
+  >(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const replyInputRef = useRef<HTMLTextAreaElement>(null);
+  const commentRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const highlightTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setItem(initialItem);
   }, [initialItem]);
 
   useEffect(() => {
+    setDescExpanded(false);
+    setReplyStripHidden(false);
+    setAnsweredAskIds(new Set());
+    setExpandedAnsweredIds(new Set());
+    setOtherDraft('');
+    rootRef.current?.focus();
+  }, [initialItem.id]);
+
+  useEffect(() => {
     setConflictNotice(conflictNoticeOverride);
   }, [conflictNoticeOverride, initialItem.id]);
 
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Load WorkItemDetailView (for real children + latest links/progress)
+  useEffect(() => {
+    if (childrenOverride) {
+      setChildren([...childrenOverride]);
+      return;
+    }
+    if (!shell) {
+      setChildren([]);
+      return;
+    }
+    let cancelled = false;
+    shell.api
+      .getWorkItem(initialItem.id)
+      .then((detail) => {
+        if (cancelled) return;
+        setItem(detail);
+        setChildren(detail.children ?? []);
+      })
+      .catch(() => {
+        // fallback to initialItem
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [childrenOverride, initialItem.id, shell]);
+
+  // Load comments
   useEffect(() => {
     if (commentsOverride) {
       setComments([...commentsOverride]);
@@ -193,6 +328,7 @@ export function ItemDetailView({
     };
   }, [commentsOverride, initialItem.id, shell]);
 
+  // Load projected pending inbox items
   useEffect(() => {
     if (inboxItemsOverride) {
       setInboxItems([...inboxItemsOverride]);
@@ -221,72 +357,177 @@ export function ItemDetailView({
     };
   }, [inboxItemsOverride, item.pending_inbox_ids, shell]);
 
-  const statusLabel = useCallback(
-    (status: WorkItemStatus) => {
-      switch (status) {
-        case 'needs_you':
-          return pick({ zh: '待你处理', en: 'Needs you' });
-        case 'in_progress':
-          return pick({ zh: '进行中', en: 'In progress' });
-        case 'waiting':
-          return pick({ zh: '等待中', en: 'Waiting' });
-        case 'planned':
-          return pick({ zh: '计划中', en: 'Planned' });
-        case 'done':
-          return pick({ zh: '已完成', en: 'Done' });
-        case 'cancelled':
-          return pick({ zh: '已取消', en: 'Cancelled' });
+  const scrollToAndHighlightComment = useCallback((commentId: string) => {
+    const el = commentRefs.current.get(commentId);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    setHighlightedCommentId(commentId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedCommentId(null);
+    }, 1500);
+  }, []);
+
+  const handleStatusChange = useCallback(
+    async (nextStatus: WorkItemStatus) => {
+      if (nextStatus === item.status || updatingStatus) return;
+      if (!shell) {
+        const updated = {
+          ...item,
+          status: nextStatus,
+          revision: item.revision + 1,
+        };
+        setItem(updated);
+        onItemUpdated?.(updated);
+        return;
+      }
+      setUpdatingStatus(true);
+      setConflictNotice(null);
+      try {
+        const updated = await shell.api.patchWorkItem(item.id, {
+          status: nextStatus,
+          expected_revision: item.revision,
+        });
+        setItem(updated);
+        onItemUpdated?.(updated);
+      } catch (err) {
+        const isConflict =
+          err instanceof ApiError &&
+          (err.status === 409 || err.code === 'REVISION_CONFLICT');
+        if (isConflict) {
+          const notice = pick({
+            zh: '工作项已被其他端更新（409），已自动刷新最新状态。',
+            en: 'Item was updated concurrently (409). Refreshed to latest revision.',
+          });
+          setConflictNotice(notice);
+          toast.warning(notice);
+          try {
+            const latest = await shell.api.getWorkItem(item.id);
+            setItem(latest);
+            if (latest.children) setChildren(latest.children);
+            onItemUpdated?.(latest);
+          } catch {
+            // ignore refresh failure
+          }
+        } else {
+          toast.error(describeError(err).text);
+        }
+      } finally {
+        setUpdatingStatus(false);
       }
     },
-    [pick],
+    [item, onItemUpdated, pick, shell, updatingStatus],
   );
 
-  const handleStatusChange = async (nextStatus: WorkItemStatus) => {
-    if (nextStatus === item.status || updatingStatus) return;
-    if (!shell) {
-      const updated = {
-        ...item,
-        status: nextStatus,
-        revision: item.revision + 1,
-      };
-      setItem(updated);
-      onItemUpdated?.(updated);
-      return;
-    }
-    setUpdatingStatus(true);
-    setConflictNotice(null);
-    try {
-      const updated = await shell.api.patchWorkItem(item.id, {
-        status: nextStatus,
-        expected_revision: item.revision,
-      });
-      setItem(updated);
-      onItemUpdated?.(updated);
-    } catch (err) {
-      const isConflict =
-        err instanceof ApiError &&
-        (err.status === 409 || err.code === 'REVISION_CONFLICT');
-      if (isConflict) {
-        const notice = pick({
-          zh: '工作项已被其他端更新（409 REVISION_CONFLICT），已自动刷新最新状态。',
-          en: 'Item was updated concurrently (409 REVISION_CONFLICT). Refreshed to latest revision.',
-        });
-        setConflictNotice(notice);
-        toast.warning(notice);
-        try {
-          const latest = await shell.api.getWorkItem(item.id);
-          setItem(latest);
-          onItemUpdated?.(latest);
-        } catch {
-          // ignore refresh failure
+  const handleToggleSubItem = useCallback(
+    async (child: WorkItemView) => {
+      if (togglingChildId) return;
+      const nextStatus: WorkItemStatus =
+        child.status === 'done' ? 'in_progress' : 'done';
+      setTogglingChildId(child.id);
+      try {
+        let updatedChild: WorkItemView;
+        if (shell) {
+          updatedChild = await shell.api.patchWorkItem(child.id, {
+            status: nextStatus,
+            expected_revision: child.revision,
+          });
+        } else {
+          updatedChild = {
+            ...child,
+            status: nextStatus,
+            revision: child.revision + 1,
+          };
         }
-      } else {
+        const nextChildren = children.map((c) =>
+          c.id === updatedChild.id ? updatedChild : c,
+        );
+        setChildren(nextChildren);
+        const nextProgress = computeChildrenProgress(nextChildren);
+        const nextParent: WorkItemView = { ...item, progress: nextProgress };
+        setItem(nextParent);
+        onItemUpdated?.(nextParent);
+      } catch (err) {
         toast.error(describeError(err).text);
+      } finally {
+        setTogglingChildId(null);
       }
+    },
+    [children, item, onItemUpdated, shell, togglingChildId],
+  );
+
+  const handleCreateSubItem = useCallback(async () => {
+    const trimmed = newSubTitle.trim();
+    if (!trimmed || creatingSub) return;
+    setCreatingSub(true);
+    try {
+      let created: WorkItemView;
+      if (shell) {
+        created = await shell.api.createWorkItem({
+          owner_bot_id: item.owner_bot_id,
+          parent_item_id: item.id,
+          title: trimmed,
+          status: 'planned',
+          project_id: item.project_id,
+          worktree_id: item.worktree_id,
+          session_id: item.session_id,
+        });
+      } else {
+        const now = new Date().toISOString();
+        created = {
+          id: `wi_sub_${Date.now()}`,
+          parent_item_id: item.id,
+          parent_title: item.title,
+          depth: item.depth + 1,
+          owner_bot_id: item.owner_bot_id,
+          owner_bot_handle: item.owner_bot_handle,
+          origin_bot_id: null,
+          origin_bot_handle: null,
+          project_id: item.project_id,
+          worktree_id: item.worktree_id,
+          worktree_branch: item.worktree_branch,
+          session_id: item.session_id,
+          swarm_task_id: null,
+          title: trimmed,
+          description: '',
+          done_means: '',
+          status: 'planned',
+          waiting_note: null,
+          priority: 'p2',
+          pending_inbox_count: 0,
+          pending_inbox_ids: [],
+          blocked_by_item_ids: [],
+          progress: {
+            total: 0,
+            done: 0,
+            in_progress: 0,
+            needs_you: 0,
+            waiting: 0,
+            cancelled: 0,
+          },
+          links: [],
+          revision: 1,
+          created_at: now,
+          updated_at: now,
+          closed_at: null,
+        };
+      }
+      const nextChildren = [...children, created];
+      setChildren(nextChildren);
+      const nextProgress = computeChildrenProgress(nextChildren);
+      const nextParent: WorkItemView = { ...item, progress: nextProgress };
+      setItem(nextParent);
+      onItemUpdated?.(nextParent);
+      setNewSubTitle('');
+    } catch (err) {
+      toast.error(describeError(err).text);
     } finally {
-      setUpdatingStatus(false);
+      setCreatingSub(false);
     }
-  };
+  }, [children, creatingSub, item, newSubTitle, onItemUpdated, shell]);
 
   const handleResolveInbox = async (
     inboxItem: InboxItem,
@@ -343,39 +584,81 @@ export function ItemDetailView({
     }
   };
 
-  const handleSubmitReply = async () => {
-    const trimmed = replyDraft.trim();
-    if (!trimmed || submittingReply) return;
-    setSubmittingReply(true);
-    try {
-      if (shell) {
-        const created = await shell.api.createWorkItemComment(
-          item.id,
-          { body: trimmed, author_kind: 'user' },
-          { idempotencyKey: createIdempotencyKey() },
-        );
-        setComments((prev) => [...prev, created]);
-      } else {
-        setComments((prev) => [
-          ...prev,
-          {
+  const openAsk = useMemo(
+    () => findOpenAskComment(comments, answeredAskIds),
+    [answeredAskIds, comments],
+  );
+
+  const submitAnswerOrComment = useCallback(
+    async (text: string, replyToAskId?: string, replyToQuestion?: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || submittingReply) return;
+      setSubmittingReply(true);
+      try {
+        let created: WorkItemComment;
+        if (shell) {
+          created = await shell.api.createWorkItemComment(
+            item.id,
+            { body: trimmed, author_kind: 'user' },
+            { idempotencyKey: createIdempotencyKey() },
+          );
+        } else {
+          created = {
             id: `wicmt_local_${Date.now()}`,
             item_id: item.id,
             author_kind: 'user',
             author_bot_id: null,
-            author_handle: 'Owner',
+            author_handle: 'You',
             body: trimmed,
+            attachments_json: replyToAskId
+              ? JSON.stringify({
+                  reply_to_comment_id: replyToAskId,
+                  reply_to_label: replyToQuestion ?? '',
+                })
+              : undefined,
             created_at: new Date().toISOString(),
-          },
-        ]);
+          };
+        }
+        setComments((prev) => [...prev, created]);
+        if (replyToAskId) {
+          setAnsweredAskIds((prev) => {
+            const next = new Set(prev);
+            next.add(replyToAskId);
+            return next;
+          });
+          if (item.status === 'needs_you') {
+            void handleStatusChange('in_progress');
+          }
+        }
+        setReplyDraft('');
+        setOtherDraft('');
+      } catch (err) {
+        toast.error(describeError(err).text);
+      } finally {
+        setSubmittingReply(false);
       }
-      setReplyDraft('');
-    } catch (err) {
-      toast.error(describeError(err).text);
-    } finally {
-      setSubmittingReply(false);
-    }
-  };
+    },
+    [handleStatusChange, item.id, item.status, shell, submittingReply],
+  );
+
+  const handleOptionClick = useCallback(
+    (
+      event: MouseEvent<HTMLButtonElement>,
+      optionLabel: string,
+      askCommentId: string,
+      askQuestion: string,
+    ) => {
+      if (event.shiftKey || event.altKey) {
+        setReplyDraft(`${optionLabel} — `);
+        requestAnimationFrame(() => {
+          replyInputRef.current?.focus();
+        });
+        return;
+      }
+      void submitAnswerOrComment(optionLabel, askCommentId, askQuestion);
+    },
+    [submitAnswerOrComment],
+  );
 
   const handleOpenLink = (link: WorkItemLink) => {
     if (link.link_kind === 'github_pr') {
@@ -387,7 +670,11 @@ export function ItemDetailView({
       return;
     }
     if (link.link_kind === 'worktree') {
-      openPanelTab({ id: 'diff', kind: 'diff' });
+      openPanelTab({ id: 'code', kind: 'code' });
+      return;
+    }
+    if (link.link_kind === 'session' && link.target_ref) {
+      void navigate(paths.session.getHref(link.target_ref));
       return;
     }
     if (link.link_kind === 'browser_tab' || link.link_kind === 'url') {
@@ -401,6 +688,18 @@ export function ItemDetailView({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
+      if (
+        document.activeElement === replyInputRef.current &&
+        replyDraft.trim().length > 0
+      ) {
+        event.preventDefault();
+        replyInputRef.current?.blur();
+        return;
+      }
+      if (isEditableTarget(event.target)) {
+        (event.target as HTMLElement).blur();
+        return;
+      }
       event.preventDefault();
       onBack();
       return;
@@ -412,23 +711,72 @@ export function ItemDetailView({
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (isEditableTarget(event.target)) return;
+
     if (event.key === '[' && canStepPrev) {
       event.preventDefault();
       onStepPrev();
-    } else if (event.key === ']' && canStepNext) {
+      return;
+    }
+    if (event.key === ']' && canStepNext) {
       event.preventDefault();
       onStepNext();
+      return;
+    }
+
+    // 1–9 quick select on active Needs you ask card
+    if (openAsk && /^[1-9]$/.test(event.key)) {
+      const idx = Number.parseInt(event.key, 10) - 1;
+      const option = openAsk.ask.options[idx];
+      if (option) {
+        event.preventDefault();
+        void submitAnswerOrComment(
+          option.label,
+          openAsk.comment.id,
+          openAsk.ask.question,
+        );
+      }
     }
   };
 
   const visibleLinks = useMemo(
-    () => (item.links ?? []).filter((l) => l.link_kind !== 'inbox_item'),
+    () =>
+      (item.links ?? []).filter(
+        (l) => l.link_kind !== 'inbox_item' && l.link_kind !== 'session',
+      ),
     [item.links],
   );
 
-  const originText = item.origin_bot_id
-    ? `from @${item.origin_bot_handle ?? item.origin_bot_id}`
-    : 'from Owner';
+  const sessionLink = useMemo(
+    () => (item.links ?? []).find((l) => l.link_kind === 'session') ?? null,
+    [item.links],
+  );
+
+  const relayChain = useMemo(
+    () => buildHonestRelayChain(item, children),
+    [children, item],
+  );
+
+  const effectiveProgress = useMemo(
+    () =>
+      children.length > 0 ? computeChildrenProgress(children) : item.progress,
+    [children, item.progress],
+  );
+
+  const showSubItemsCard = children.length > 0 || effectiveProgress.total > 0;
+
+  const currentStatusMeta =
+    MVP_STATUS_MENU_ITEMS.find((entry) => entry.key === item.status) ??
+    MVP_STATUS_MENU_ITEMS[1];
+
+  const ownerName = pureBotName(item.owner_bot_handle || item.owner_bot_id);
+  const itemNum = formatWorkItemNum(item.id);
+  const compactCreatedAge = formatCompactAge(item.created_at);
+  const chatSessionId = sessionLink?.target_ref ?? item.session_id;
+  const chatTitle =
+    sessionLink?.label ||
+    (item.parent_title ? item.parent_title : `${ownerName} chat`);
+
+  const showReplyStrip = Boolean(openAsk && !replyStripHidden);
 
   return (
     <div
@@ -436,52 +784,132 @@ export function ItemDetailView({
       tabIndex={-1}
       onKeyDown={handleKeyDown}
       data-testid="item-detail-view"
-      className="flex h-full min-h-0 flex-col bg-card outline-none"
+      className="@container flex h-full min-h-0 flex-col bg-card outline-none"
     >
-      {/* Top h-9 back & step bar */}
-      <div className="flex h-9 shrink-0 items-center justify-between border-b border-border px-3">
+      {/* Top return row (h-[34px]) */}
+      <div className="flex h-[34px] shrink-0 items-center justify-between px-2.5">
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 rounded-[5px] px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+          className="inline-flex items-center gap-1.5 rounded-[5px] px-1.5 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
         >
           <ArrowLeft aria-hidden className="size-3.5" />
-          <span>{pick({ zh: '工作项', en: 'Items' })}</span>
+          <span>Home</span>
         </button>
-
-        <div className="flex items-center gap-0.5">
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            disabled={!canStepPrev}
-            aria-label={pick({ zh: '上一项 ([)', en: 'Previous item ([)' })}
-            title={pick({ zh: '上一项 ([)', en: 'Previous item ([)' })}
-            onClick={onStepPrev}
-          >
-            <ChevronUp aria-hidden className="size-3.5" />
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            disabled={!canStepNext}
-            aria-label={pick({ zh: '下一项 (])', en: 'Next item (])' })}
-            title={pick({ zh: '下一项 (])', en: 'Next item (])' })}
-            onClick={onStepNext}
-          >
-            <ChevronDown aria-hidden className="size-3.5" />
-          </Button>
-        </div>
       </div>
 
-      {/* Scrollable body */}
-      <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-3.5 py-3">
+      {/* Sticky Detail Header */}
+      <div className="sticky top-0 z-10 shrink-0 border-b border-border/70 bg-card px-3.5 pt-0.5 pb-2.5">
+        <h2 className="line-clamp-2 text-[14.5px] leading-[20px] font-semibold text-foreground">
+          <span className="mr-1 font-mono font-normal text-muted-foreground tabular-nums">
+            {itemNum}
+          </span>
+          {item.title}
+        </h2>
+
+        {/* MVP 6-State Geometric Icon Dropdown (strictly NO P1 Snooze) + source/time */}
+        <div className="mt-1.5 flex items-center gap-1.5">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                disabled={updatingStatus}
+                title={pick({ zh: '工作项状态', en: 'Item status' })}
+                data-testid="item-status-trigger"
+                className="-ml-1.5 inline-flex h-6 shrink-0 items-center gap-1.5 rounded-[6px] px-1.5 text-[12px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <BotItemStatusIcon
+                  status={toBotItemStatusIcon(
+                    item.status,
+                    item.pending_inbox_count,
+                  )}
+                />
+                <span>{currentStatusMeta?.buttonLabel ?? 'In progress'}</span>
+                <ChevronDown
+                  aria-hidden
+                  className="size-3 text-muted-foreground"
+                />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="start"
+              data-testid="item-status-menu"
+              className="w-[184px] rounded-[10px] border border-border bg-popover p-1 shadow-popover"
+            >
+              {MVP_STATUS_MENU_ITEMS.map((entry) => {
+                const isCurrent = entry.key === item.status;
+                return (
+                  <DropdownMenuItem
+                    key={entry.key}
+                    onClick={() => {
+                      void handleStatusChange(entry.key);
+                    }}
+                    className={cn(
+                      'flex h-[29px] cursor-pointer items-center gap-2 rounded-[6px] px-2 text-[12.5px]',
+                      isCurrent ? 'text-muted-foreground' : 'text-foreground',
+                    )}
+                  >
+                    <span className="inline-flex w-[15px] justify-center">
+                      <BotItemStatusIcon
+                        status={toBotItemStatusIcon(entry.key, 0)}
+                      />
+                    </span>
+                    <span className="flex-1 truncate">{entry.label}</span>
+                    {isCurrent ? (
+                      <Check
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                      />
+                    ) : null}
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <span className="min-w-0 truncate text-[11.5px] text-muted-foreground tabular-nums">
+            <span className="hidden @[360px]:inline">
+              · Item {itemNum.replace('#', '')} · {chatTitle}{' '}
+            </span>
+            {compactCreatedAge ? `· ${compactCreatedAge}` : ''}
+          </span>
+        </div>
+
+        {/* Linked resource pills (PR / worktree -> Files tab) */}
+        {visibleLinks.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {visibleLinks.map((link) => (
+              <button
+                key={link.id}
+                type="button"
+                onClick={() => {
+                  handleOpenLink(link);
+                }}
+                className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[6px] border border-border bg-secondary px-2 font-mono text-[11px] text-foreground transition-colors hover:border-[var(--input)] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <LinkKindIcon kind={link.link_kind} />
+                <span className="truncate">
+                  {link.label || link.target_ref}
+                </span>
+                {link.link_kind === 'url' ? (
+                  <ExternalLink
+                    aria-hidden
+                    className="size-2.5 shrink-0 text-muted-foreground"
+                  />
+                ) : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      {/* Scrollable Body */}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-3.5 py-3">
         {conflictNotice ? (
           <div
             role="alert"
             data-testid="item-revision-conflict"
-            className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-xs text-foreground"
+            className="flex items-start gap-2 rounded-lg border border-border bg-foreground/[0.03] px-2.5 py-2 text-xs text-foreground"
           >
             <AlertCircle
               aria-hidden
@@ -493,141 +921,252 @@ export function ItemDetailView({
           </div>
         ) : null}
 
-        {/* Status, title & attribution */}
-        <div className="space-y-2">
-          <div className="flex items-start gap-2">
-            <span className="mt-1.5 shrink-0">
-              <BotItemStatusIcon
-                status={toBotItemStatusIcon(
-                  item.status,
-                  item.pending_inbox_count,
-                )}
-              />
-            </span>
-            <h2 className="min-w-0 flex-1 text-sm leading-snug font-semibold text-foreground">
-              {item.title}
-            </h2>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
-            <span className="truncate font-mono">
-              @{item.owner_bot_handle} · {originText}
-            </span>
-            {item.parent_title ? (
-              <span className="truncate">↳ {item.parent_title}</span>
-            ) : null}
-            <span className="ml-auto font-mono tabular-nums">
-              rev.{item.revision}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <Select
-              value={item.status}
-              disabled={updatingStatus}
-              onValueChange={(val) => {
-                void handleStatusChange(val as WorkItemStatus);
-              }}
-            >
-              <SelectTrigger
-                size="sm"
-                aria-label={pick({ zh: '工作项状态', en: 'Item status' })}
-                className="h-7 min-w-32 bg-background text-xs"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {STATUS_OPTIONS.map((st) => (
-                  <SelectItem key={st} value={st} className="text-xs">
-                    {statusLabel(st)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
-              <Clock aria-hidden className="size-3" />
-              <RelativeTime value={item.updated_at} />
-            </span>
-          </div>
-        </div>
-
-        {/* Done means & Waiting note */}
-        {item.done_means ? (
-          <div className="space-y-1 border-t border-border pt-3">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              {pick({ zh: '完成标准', en: 'Done means' })}
-            </div>
-            <p className="text-xs leading-relaxed text-foreground/90">
-              {item.done_means}
-            </p>
-          </div>
-        ) : null}
-
-        {item.status === 'waiting' && item.waiting_note ? (
-          <div className="rounded-md border border-border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground">
-            <span className="font-medium text-foreground">
-              {pick({ zh: '等待原因：', en: 'Waiting on: ' })}
-            </span>
-            {item.waiting_note}
-          </div>
-        ) : null}
-
+        {/* Description (line-clamp-2 + Show more/less) */}
         {item.description ? (
-          <div className="space-y-1 border-t border-border pt-3">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              {pick({ zh: '说明', en: 'Description' })}
-            </div>
-            <p className="text-xs leading-relaxed whitespace-pre-wrap text-foreground/90">
+          <div>
+            <p
+              className={cn(
+                'text-[12.5px] leading-[18px] whitespace-pre-wrap text-muted-foreground',
+                !descExpanded && 'line-clamp-2',
+              )}
+            >
               {item.description}
             </p>
+            <button
+              type="button"
+              onClick={() => {
+                setDescExpanded((prev) => !prev);
+              }}
+              className="mt-0.5 text-[11.5px] font-medium text-muted-foreground hover:text-foreground hover:underline"
+            >
+              {descExpanded ? 'Show less' : 'Show more'}
+            </button>
           </div>
         ) : null}
 
-        {/* Linked resources pills (work_item_links) */}
-        {visibleLinks.length > 0 ? (
-          <div className="space-y-1.5 border-t border-border pt-3">
-            <div className="text-[11px] font-medium text-muted-foreground">
-              {pick({ zh: '关联资源', en: 'Linked resources' })}
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {visibleLinks.map((link) => (
+        {/* 3-Row Metadata Table: Assignee (pure name) / Chat ↗ / Done means */}
+        <dl className="grid grid-cols-[76px_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-[12px]">
+          <dt className="text-muted-foreground">Assignee</dt>
+          <dd className="flex min-w-0 items-center gap-1.5 text-foreground">
+            <MiniAvatar label={botInitials(ownerName)} size={18} />
+            <span className="truncate">{ownerName}</span>
+          </dd>
+
+          {chatSessionId ? (
+            <>
+              <dt className="text-muted-foreground">Chat</dt>
+              <dd className="min-w-0">
                 <button
-                  key={link.id}
                   type="button"
                   onClick={() => {
-                    handleOpenLink(link);
+                    void navigate(paths.session.getHref(chatSessionId));
                   }}
-                  className="inline-flex max-w-full items-center gap-1 rounded-[5px] border border-border bg-background px-2 py-0.5 text-[11px] text-foreground transition-colors hover:bg-accent/60 focus-visible:ring-1 focus-visible:ring-ring"
+                  className="inline-flex max-w-full items-center gap-1 truncate text-foreground transition-colors hover:text-link hover:underline"
                 >
-                  <LinkKindIcon kind={link.link_kind} />
-                  <span className="truncate">
-                    {link.label || link.target_ref}
-                  </span>
-                  {link.link_kind === 'url' ? (
-                    <ExternalLink
-                      aria-hidden
-                      className="size-2.5 shrink-0 text-muted-foreground"
-                    />
-                  ) : null}
+                  <span className="truncate">{chatTitle}</span>
+                  <ArrowUpRight aria-hidden className="size-3 shrink-0" />
                 </button>
+              </dd>
+            </>
+          ) : null}
+
+          {item.done_means ? (
+            <>
+              <dt className="text-muted-foreground">Done means</dt>
+              <dd className="min-w-0 text-foreground">{item.done_means}</dd>
+            </>
+          ) : null}
+        </dl>
+
+        {/* Honest Click-to-Jump Collaboration Relay Strip (auto-hidden when single-bot) */}
+        {relayChain ? (
+          <section
+            data-testid="honest-relay-strip"
+            className="flex flex-col gap-1.5 rounded-[9px] border border-border bg-foreground/[0.02] px-2.5 py-2"
+          >
+            <div className="flex items-center text-[11px] text-muted-foreground">
+              <span>协作链</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              {relayChain.upstream ? (
+                <>
+                  <button
+                    type="button"
+                    title={relayChain.upstream.sessionLabel}
+                    onClick={() => {
+                      const target = relayChain.upstream;
+                      if (!target) return;
+                      if (target.sessionId) {
+                        void navigate(paths.session.getHref(target.sessionId));
+                      } else {
+                        void navigate(paths.bot.getHref(target.botId));
+                      }
+                    }}
+                    className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-border bg-secondary pr-2 pl-1 text-[12px] text-foreground transition-colors hover:border-[var(--input)] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                  >
+                    <MiniAvatar
+                      label={botInitials(relayChain.upstream.name)}
+                      size={18}
+                    />
+                    <span>{relayChain.upstream.name}</span>
+                    <ArrowUpRight
+                      aria-hidden
+                      className="size-3 text-muted-foreground"
+                    />
+                  </button>
+                  <span
+                    aria-hidden
+                    className="text-[11px] text-muted-foreground/65"
+                  >
+                    →
+                  </span>
+                </>
+              ) : null}
+
+              <span className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-[var(--ring)] bg-background pr-2 pl-1 text-[12px] font-semibold text-foreground">
+                <MiniAvatar
+                  label={botInitials(relayChain.current.name)}
+                  size={18}
+                />
+                <span>{relayChain.current.name}</span>
+              </span>
+
+              {relayChain.plannedDownstream.map((node) => (
+                <span
+                  key={node.itemId}
+                  className="inline-flex items-center gap-1"
+                >
+                  <span
+                    aria-hidden
+                    className="text-[11px] text-muted-foreground/45"
+                  >
+                    ⇢
+                  </span>
+                  <span
+                    data-testid={`relay-planned-${node.botId}`}
+                    title={pick({
+                      zh: '尚未开始，暂无会话',
+                      en: 'Not started yet, no session',
+                    })}
+                    className="inline-flex h-6 cursor-default items-center gap-1.5 rounded-[6px] border border-dashed border-border px-2 text-[12px] text-muted-foreground"
+                  >
+                    <BotItemStatusIcon status="planned" />
+                    <span>{node.name}</span>
+                    <span className="text-[10px]">待开始</span>
+                  </span>
+                </span>
               ))}
             </div>
-          </div>
+          </section>
         ) : null}
 
-        {/* Zero dual-track approval projection: isolated .security-surface -> POST /v1/inbox/{id}/resolve */}
-        {inboxItems.length > 0 ? (
-          <div className="space-y-2 border-t border-border pt-3">
-            <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
-              <ShieldAlert aria-hidden className="size-3.5 text-warning" />
-              <span>
-                {pick({
-                  zh: `待审批投影 (${inboxItems.length})`,
-                  en: `Pending approvals (${inboxItems.length})`,
-                })}
+        {/* Cross-Harness Native Sub-items Progress Checklist (auto-hidden when total === 0) */}
+        {showSubItemsCard ? (
+          <section
+            data-testid="sub-items-card"
+            className="flex flex-col gap-1 rounded-[10px] border border-border bg-foreground/[0.02] px-2.5 py-2"
+          >
+            <div className="flex items-center gap-1.5 pb-0.5 text-[12px] font-semibold text-foreground">
+              <MicroProgressRing
+                done={effectiveProgress.done}
+                total={effectiveProgress.total}
+              />
+              <span>Sub-items</span>
+              <span
+                data-testid="sub-items-ratio"
+                className="font-normal text-muted-foreground tabular-nums"
+              >
+                {effectiveProgress.done}/{effectiveProgress.total}
               </span>
             </div>
+
+            <div className="flex flex-col gap-0.5">
+              {children.map((child) => {
+                const isDone = child.status === 'done';
+                const childOwner = pureBotName(
+                  child.owner_bot_handle || child.owner_bot_id,
+                );
+                return (
+                  <div
+                    key={child.id}
+                    data-sub-item-id={child.id}
+                    className="flex min-h-[28px] items-center gap-2 rounded-[6px] px-1.5 text-[12px] transition-colors hover:bg-accent"
+                  >
+                    <button
+                      type="button"
+                      disabled={togglingChildId === child.id}
+                      aria-label={pick({
+                        zh: `切换 ${child.title} 完成状态`,
+                        en: `Toggle ${child.title}`,
+                      })}
+                      onClick={() => {
+                        void handleToggleSubItem(child);
+                      }}
+                      className="inline-flex size-[18px] shrink-0 items-center justify-center rounded hover:bg-background/60 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      <BotItemStatusIcon
+                        status={toBotItemStatusIcon(
+                          child.status,
+                          child.pending_inbox_count,
+                        )}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectChildItem?.(child);
+                      }}
+                      className={cn(
+                        'min-w-0 flex-1 truncate text-left focus-visible:outline-none',
+                        isDone
+                          ? 'text-muted-foreground line-through'
+                          : 'text-foreground',
+                      )}
+                    >
+                      {child.title}
+                    </button>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">
+                      {childOwner}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Quick add sub-item row: placeholder strictly "添加子步骤…" */}
+            <div className="flex items-center gap-1.5 px-1.5 pt-0.5">
+              <Plus
+                aria-hidden
+                className="size-3 shrink-0 text-muted-foreground"
+              />
+              <input
+                type="text"
+                value={newSubTitle}
+                disabled={creatingSub}
+                onChange={(event) => {
+                  setNewSubTitle(event.target.value);
+                }}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === 'Enter' &&
+                    !event.nativeEvent.isComposing &&
+                    newSubTitle.trim()
+                  ) {
+                    event.preventDefault();
+                    void handleCreateSubItem();
+                  }
+                }}
+                placeholder="添加子步骤…"
+                aria-label="添加子步骤…"
+                className="h-6 min-w-0 flex-1 border-none bg-transparent text-[11.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+              />
+            </div>
+          </section>
+        ) : null}
+
+        {/* Projected pending security approvals (.security-surface -> POST /v1/inbox/{id}/resolve) */}
+        {inboxItems.length > 0 ? (
+          <div className="space-y-2">
             {inboxItems.map((inboxItem) => {
               const command = extractCommand(inboxItem.payload);
               const busy = resolvingInboxId === inboxItem.id;
@@ -635,12 +1174,18 @@ export function ItemDetailView({
                 <article
                   key={inboxItem.id}
                   data-testid={`projected-inbox-${inboxItem.id}`}
-                  className="security-surface space-y-2.5 rounded-lg border border-[var(--sec-border)] p-3"
+                  className="security-surface space-y-2.5 rounded-[11px] border border-[var(--sec-border)] p-3"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <h3 className="text-xs leading-snug font-semibold text-foreground">
-                      {inboxItem.title}
-                    </h3>
+                    <div className="flex items-center gap-1.5">
+                      <ShieldAlert
+                        aria-hidden
+                        className="size-3.5 shrink-0 text-warning"
+                      />
+                      <h3 className="text-xs leading-snug font-semibold text-foreground">
+                        {inboxItem.title}
+                      </h3>
+                    </div>
                     <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                       {inboxItem.kind}
                     </span>
@@ -679,41 +1224,297 @@ export function ItemDetailView({
           </div>
         ) : null}
 
-        {/* Progress comments stream */}
-        <div className="space-y-2.5 border-t border-border pt-3">
-          <div className="text-[11px] font-medium text-muted-foreground">
-            {pick({
-              zh: `进展评论 (${comments.length})`,
-              en: `Comments (${comments.length})`,
-            })}
+        {/* Activity Neutral Cardized Timeline */}
+        <div>
+          <div className="mb-1.5 text-[12px] font-medium text-muted-foreground">
+            Activity
           </div>
 
           {comments.length === 0 && !loadingComments ? (
             <p className="text-xs text-muted-foreground">
-              {pick({ zh: '暂无进展评论', en: 'No comments yet' })}
+              {pick({ zh: '暂无动态', en: 'No activity yet' })}
             </p>
           ) : (
-            <div className="space-y-2">
-              {comments.map((comment) => (
-                <div
-                  key={comment.id}
-                  className="space-y-1 rounded-md border border-border/70 bg-background/60 px-2.5 py-2 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                    <span className="font-mono font-medium text-foreground">
-                      {comment.author_kind === 'bot'
-                        ? `@${comment.author_handle ?? comment.author_bot_id ?? 'bot'}`
-                        : comment.author_handle || 'Owner'}
-                    </span>
-                    <span className="tabular-nums">
-                      <RelativeTime value={comment.created_at} />
-                    </span>
+            <div className="flex flex-col gap-[7px]">
+              {comments.map((comment) => {
+                const meta = parseCommentAttachment(comment.attachments_json);
+                const authorName =
+                  comment.author_kind === 'bot'
+                    ? pureBotName(
+                        comment.author_handle ??
+                          comment.author_bot_id ??
+                          ownerName,
+                      )
+                    : comment.author_kind === 'user'
+                      ? pureBotName(comment.author_handle) || 'You'
+                      : 'System';
+                const isHighlighted = highlightedCommentId === comment.id;
+
+                // Card 1: System single-line event card
+                if (comment.author_kind === 'system') {
+                  return (
+                    <div
+                      key={comment.id}
+                      ref={(node) => {
+                        if (node) commentRefs.current.set(comment.id, node);
+                        else commentRefs.current.delete(comment.id);
+                      }}
+                      className="flex items-center gap-2 rounded-[11px] border border-border bg-foreground/[0.02] px-3 py-2 text-[12px] text-muted-foreground"
+                    >
+                      <MiniAvatar label={botInitials(authorName)} size={20} />
+                      <span className="min-w-0 flex-1 truncate">
+                        {comment.body}
+                      </span>
+                      <span className="shrink-0 text-[11px] tabular-nums">
+                        <RelativeTime value={comment.created_at} />
+                      </span>
+                    </div>
+                  );
+                }
+
+                // Card 3 & 5: Bot Ask card (open Needs you OR collapsed Answered)
+                if (meta?.ask) {
+                  const isAnswered =
+                    Boolean(meta.ask.answered) ||
+                    answeredAskIds.has(comment.id);
+                  const isExpanded = expandedAnsweredIds.has(comment.id);
+
+                  if (isAnswered && !isExpanded) {
+                    return (
+                      <div
+                        key={comment.id}
+                        ref={(node) => {
+                          if (node) commentRefs.current.set(comment.id, node);
+                          else commentRefs.current.delete(comment.id);
+                        }}
+                        className={cn(
+                          'rounded-[11px] border border-border bg-foreground/[0.02] px-3 py-2 transition-colors',
+                          isHighlighted && 'border-[var(--ring)]',
+                        )}
+                      >
+                        <div className="flex items-center gap-2">
+                          <MiniAvatar
+                            label={botInitials(authorName)}
+                            size={20}
+                          />
+                          <strong className="text-[12.5px] font-medium text-foreground">
+                            {authorName}
+                          </strong>
+                          <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                            <RelativeTime value={comment.created_at} />
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExpandedAnsweredIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(comment.id);
+                              return next;
+                            });
+                          }}
+                          className="mt-1 text-left text-[12.5px] text-muted-foreground hover:text-foreground"
+                        >
+                          Answered{' '}
+                          <strong className="font-medium text-foreground">
+                            {meta.ask.question}
+                          </strong>
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={comment.id}
+                      data-testid={`ask-card-${comment.id}`}
+                      ref={(node) => {
+                        if (node) commentRefs.current.set(comment.id, node);
+                        else commentRefs.current.delete(comment.id);
+                      }}
+                      className={cn(
+                        'rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5 transition-colors',
+                        isHighlighted && 'border-[var(--ring)]',
+                      )}
+                    >
+                      <div className="flex items-center gap-2">
+                        <MiniAvatar label={botInitials(authorName)} size={20} />
+                        <strong className="text-[12.5px] font-medium text-foreground">
+                          {authorName}
+                        </strong>
+                        {!isAnswered ? (
+                          <span
+                            data-testid="needs-you-pill"
+                            className="inline-flex h-[18px] items-center gap-1.5 rounded-full bg-warning/15 px-2 text-[11px] font-semibold text-warning"
+                          >
+                            <span
+                              aria-hidden
+                              className="size-1.5 rounded-full bg-warning-dot"
+                            />
+                            Needs you
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExpandedAnsweredIds((prev) => {
+                                const next = new Set(prev);
+                                next.delete(comment.id);
+                                return next;
+                              });
+                            }}
+                            className="text-[11px] text-muted-foreground hover:text-foreground"
+                          >
+                            Collapse
+                          </button>
+                        )}
+                        <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                          <RelativeTime value={comment.created_at} />
+                        </span>
+                      </div>
+
+                      {comment.body ? (
+                        <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-muted-foreground">
+                          {comment.body}
+                        </p>
+                      ) : null}
+
+                      {meta.ask.question ? (
+                        <div className="mt-1.5 text-[12.5px] font-semibold text-foreground">
+                          {meta.ask.question}
+                        </div>
+                      ) : null}
+
+                      {!isAnswered && meta.ask.options.length > 0 ? (
+                        <div className="mt-2 flex flex-col gap-0.5 rounded-[9px] border border-border bg-foreground/[0.035] p-1">
+                          {meta.ask.options.map((opt, optIdx) => (
+                            <button
+                              key={`${comment.id}-opt-${String(optIdx)}`}
+                              type="button"
+                              data-ask-option={String(optIdx + 1)}
+                              onClick={(event) => {
+                                handleOptionClick(
+                                  event,
+                                  opt.label,
+                                  comment.id,
+                                  meta.ask?.question ?? '',
+                                );
+                              }}
+                              className={cn(
+                                'flex min-h-[31px] w-full items-center gap-2 rounded-[6px] px-2 py-1 text-left text-[12.5px] text-foreground transition-colors hover:bg-accent/70 focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none',
+                                opt.recommended &&
+                                  'border border-border bg-popover',
+                              )}
+                            >
+                              <span className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border border-border bg-muted text-[10.5px] text-muted-foreground tabular-nums">
+                                {optIdx + 1}
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                {opt.label}
+                              </span>
+                              {opt.recommended ? (
+                                <span
+                                  aria-label="Recommended"
+                                  className="shrink-0 text-link"
+                                >
+                                  ★
+                                </span>
+                              ) : null}
+                            </button>
+                          ))}
+
+                          {/* Inline Other… row */}
+                          <div className="flex min-h-[31px] items-center gap-2 rounded-[6px] px-2 py-1">
+                            <span className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-[4px] border border-border bg-muted text-[10.5px] text-muted-foreground tabular-nums">
+                              {meta.ask.options.length + 1}
+                            </span>
+                            <input
+                              type="text"
+                              value={otherDraft}
+                              onChange={(event) => {
+                                setOtherDraft(event.target.value);
+                              }}
+                              onKeyDown={(event) => {
+                                if (
+                                  event.key === 'Enter' &&
+                                  !event.nativeEvent.isComposing &&
+                                  otherDraft.trim()
+                                ) {
+                                  event.preventDefault();
+                                  void submitAnswerOrComment(
+                                    otherDraft,
+                                    comment.id,
+                                    meta.ask?.question ?? '',
+                                  );
+                                }
+                              }}
+                              placeholder="Other…"
+                              aria-label="Other…"
+                              className="min-w-0 flex-1 border-none bg-transparent text-[12px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                }
+
+                // Card 2 & 4: Normal comment or User quoted reply card
+                return (
+                  <div
+                    key={comment.id}
+                    ref={(node) => {
+                      if (node) commentRefs.current.set(comment.id, node);
+                      else commentRefs.current.delete(comment.id);
+                    }}
+                    className={cn(
+                      'rounded-[11px] border border-border bg-foreground/[0.03] px-3 py-2.5',
+                      isHighlighted && 'border-[var(--ring)]',
+                    )}
+                  >
+                    <div className="flex items-center gap-2">
+                      <MiniAvatar
+                        label={
+                          comment.author_kind === 'user'
+                            ? 'You'
+                            : botInitials(authorName)
+                        }
+                        size={20}
+                      />
+                      <strong className="text-[12.5px] font-medium text-foreground">
+                        {authorName}
+                      </strong>
+                      <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                        <RelativeTime value={comment.created_at} />
+                      </span>
+                    </div>
+
+                    {meta?.replyToCommentId ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (meta.replyToCommentId) {
+                            scrollToAndHighlightComment(meta.replyToCommentId);
+                          }
+                        }}
+                        className="mt-1 inline-flex max-w-full items-center gap-1 text-[11.5px] text-muted-foreground hover:text-foreground"
+                      >
+                        <CornerDownRight
+                          aria-hidden
+                          className="size-3 shrink-0"
+                        />
+                        <span className="truncate">
+                          {meta.replyToLabel || 'Quoted message'}
+                        </span>
+                      </button>
+                    ) : null}
+
+                    <p className="mt-1.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-foreground">
+                      {comment.body}
+                    </p>
                   </div>
-                  <p className="leading-relaxed whitespace-pre-wrap text-foreground/90">
-                    {comment.body}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -726,7 +1527,7 @@ export function ItemDetailView({
               onClick={() => {
                 void handleLoadMoreComments();
               }}
-              className="w-full"
+              className="mt-2 w-full"
             >
               {pick({ zh: '加载更多评论', en: 'Load more comments' })}
             </Button>
@@ -734,10 +1535,48 @@ export function ItemDetailView({
         </div>
       </div>
 
-      {/* Bottom reply composer (Idempotency-Key + ⌘Enter) */}
-      <div className="shrink-0 border-t border-border bg-card p-2.5">
-        <div className="flex flex-col gap-1.5">
-          <Textarea
+      {/* Sticky Bottom Conversational Reply Dock */}
+      <div className="shrink-0 border-t border-border bg-card px-2.5 pt-1.5 pb-2.5">
+        <div className="flex flex-col gap-1.5 rounded-[11px] border border-border bg-popover px-2 pt-1.5 pb-1.5 focus-within:border-[var(--input)]">
+          {showReplyStrip && openAsk ? (
+            <div
+              data-testid="replying-to-strip"
+              className="flex h-[22px] items-center gap-1.5 rounded-[6px] bg-foreground/[0.06] pr-1 pl-2 text-[11px] text-muted-foreground"
+            >
+              <span
+                aria-hidden
+                className="size-1.5 shrink-0 rounded-full bg-warning-dot"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  scrollToAndHighlightComment(openAsk.comment.id);
+                }}
+                className="min-w-0 flex-1 truncate text-left hover:text-foreground"
+              >
+                Replying to:{' '}
+                <strong className="font-medium text-foreground">
+                  {openAsk.ask.question}
+                </strong>
+              </button>
+              <button
+                type="button"
+                aria-label={pick({
+                  zh: '隐藏回复提示',
+                  en: 'Hide reply target',
+                })}
+                onClick={() => {
+                  setReplyStripHidden(true);
+                }}
+                className="inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-accent hover:text-foreground"
+              >
+                <X aria-hidden className="size-3" />
+              </button>
+            </div>
+          ) : null}
+
+          <textarea
+            ref={replyInputRef}
             aria-label={pick({ zh: '添加评论', en: 'Add comment' })}
             value={replyDraft}
             onChange={(event) => {
@@ -745,34 +1584,85 @@ export function ItemDetailView({
             }}
             onKeyDown={(event) => {
               if (
-                (event.metaKey || event.ctrlKey) &&
                 event.key === 'Enter' &&
-                !event.nativeEvent.isComposing
+                !event.shiftKey &&
+                !event.nativeEvent.isComposing &&
+                replyDraft.trim()
               ) {
                 event.preventDefault();
-                void handleSubmitReply();
+                void submitAnswerOrComment(
+                  replyDraft,
+                  openAsk?.comment.id,
+                  openAsk?.ask.question,
+                );
               }
             }}
-            rows={2}
-            placeholder={pick({
-              zh: '写下进展或决策说明…（⌘Enter 发送）',
-              en: 'Write an update or decision… (⌘Enter to send)',
-            })}
-            className="min-h-14 resize-none text-xs"
+            rows={1}
+            placeholder={openAsk ? 'Reply or pick an option' : 'Add a comment…'}
+            className="w-full resize-none border-none bg-transparent px-1 py-0.5 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
-          <div className="flex justify-end">
+
+          <div className="flex items-center justify-between">
             <Button
               type="button"
-              size="xs"
-              loading={submittingReply}
-              disabled={!replyDraft.trim()}
+              variant="ghost"
+              size="icon-xs"
+              aria-label={pick({ zh: '添加附件', en: 'Add attachment' })}
               onClick={() => {
-                void handleSubmitReply();
+                toast(
+                  pick({
+                    zh: '暂不支持附件上传',
+                    en: 'Attachments coming soon',
+                  }),
+                );
               }}
+              className="text-muted-foreground hover:text-foreground"
             >
-              <Send aria-hidden className="size-3" />
-              <span>{pick({ zh: '回复', en: 'Reply' })}</span>
+              <Plus aria-hidden className="size-3.5" />
             </Button>
+
+            <div className="flex items-center gap-1">
+              <span className="text-[11px] text-muted-foreground tabular-nums">
+                {stepIndex} / {stepTotal}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={!canStepPrev}
+                aria-label={pick({ zh: '上一项 ([)', en: 'Previous item ([)' })}
+                title={pick({ zh: '上一项 ([)', en: 'Previous item ([)' })}
+                onClick={onStepPrev}
+              >
+                <ChevronUp aria-hidden className="size-3.5" />
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                disabled={!canStepNext}
+                aria-label={pick({ zh: '下一项 (])', en: 'Next item (])' })}
+                title={pick({ zh: '下一项 (])', en: 'Next item (])' })}
+                onClick={onStepNext}
+              >
+                <ChevronDown aria-hidden className="size-3.5" />
+              </Button>
+              <button
+                type="button"
+                disabled={!replyDraft.trim() || submittingReply}
+                aria-label={pick({ zh: '发送', en: 'Send' })}
+                onClick={() => {
+                  void submitAnswerOrComment(
+                    replyDraft,
+                    openAsk?.comment.id,
+                    openAsk?.ask.question,
+                  );
+                }}
+                className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:cursor-default disabled:opacity-35"
+              >
+                <ArrowUp aria-hidden className="size-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -69,6 +69,34 @@ export interface WorkItemView {
   closed_at: string | null;
 }
 
+export interface WorkItemDependencyView {
+  item_id: string;
+  depends_on_item_id: string;
+  created_at: string;
+}
+
+export interface WorkItemDetailView extends WorkItemView {
+  children?: WorkItemView[];
+  dependencies?: WorkItemDependencyView[];
+}
+
+export interface CreateWorkItemRequest {
+  owner_bot_id: string;
+  title: string;
+  parent_item_id?: string | null;
+  origin_bot_id?: string | null;
+  project_id?: string | null;
+  worktree_id?: string | null;
+  session_id?: string | null;
+  swarm_task_id?: string | null;
+  description?: string;
+  done_means?: string;
+  status?: WorkItemStatus;
+  waiting_note?: string | null;
+  priority?: WorkItemPriority;
+  depends_on_item_ids?: string[];
+}
+
 export interface WorkItemListResponse {
   items: WorkItemView[];
   next_cursor: string | null;

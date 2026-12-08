@@ -5,7 +5,7 @@ import { useGlobalShortcuts } from '../use-global-shortcuts';
 
 import { AppRail, AppShell, TabBar } from '@/components/layouts';
 import { isBotsWorkspaceRoute, paths } from '@/config/paths';
-import { CodeBrowserPanel, WorkspaceDiffPanel } from '@/features/code-review';
+import { CodeBrowserPanel } from '@/features/code-review';
 import {
   ShellStatus,
   useBootstrap,
@@ -197,9 +197,6 @@ export default function RootRoute() {
               sessionId={activeSessionId}
               renderCodeTab={(file) => (
                 <CodeBrowserPanel file={file} sessionId={activeSessionId} />
-              )}
-              renderDiffTab={() => (
-                <WorkspaceDiffPanel sessionId={activeSessionId} />
               )}
             />
           ) : undefined
