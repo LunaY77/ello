@@ -87,13 +87,14 @@ export function hydrateWorkbenchTabs(
   }
 }
 
-export type MainTabKind = 'session' | 'bot' | 'new';
+export type MainTabKind = 'session' | 'bot' | 'group' | 'new';
 
 export interface MainTab {
   id: string;
   kind: MainTabKind;
   sessionId?: string;
   botId?: string;
+  groupId?: string;
   title: string;
 }
 

@@ -42,10 +42,16 @@ export function navigateBot(botId: string, replace = false): void {
   navigateTo(paths.bot.getHref(botId), replace);
 }
 
+/** 打开一个 Bot 群聊房间页。 */
+export function navigateGroup(groupId: string, replace = false): void {
+  navigateTo(paths.group.getHref(groupId), replace);
+}
+
 const ROUTE_TABLE: RouteObject[] = [
   { id: 'root', path: paths.root.path },
   { id: 'newChat', path: paths.newChat.path },
   { id: 'bot', path: paths.bot.path },
+  { id: 'group', path: paths.group.path },
   { id: 'session', path: paths.session.path },
   { id: 'missionControl', path: paths.missionControl.path },
   { id: 'workflows', path: paths.workflows.path },
@@ -67,6 +73,12 @@ export function useRoute(): Route | null {
     case 'bot': {
       const botId = hit.params.botId;
       return botId ? { kind: 'bot', sessionId: null, botId } : null;
+    }
+    case 'group': {
+      const groupId = hit.params.groupId;
+      return groupId
+        ? { kind: 'group', sessionId: null, botId: null, groupId }
+        : null;
     }
     case 'session': {
       const sessionId = hit.params.sessionId;

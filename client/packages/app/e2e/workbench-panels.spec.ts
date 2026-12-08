@@ -76,7 +76,7 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   await expect(handDialog).toBeHidden();
 
   // Bot context menu -> D6 Two-Step Delete modal (Archive recommended vs Hard delete & reassign)
-  await botsSec.getByText('@qa-watch').click({ button: 'right' });
+  await botsSec.getByText('QA Watch').click({ button: 'right' });
   const menu = page.getByRole('menu');
   await expect(menu.getByRole('menuitem', { name: '恢复 Bot' })).toBeVisible();
   await expect(
@@ -91,7 +91,7 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   await deleteDialog.getByRole('button', { name: '下一步' }).click();
   await deleteDialog.getByRole('button', { name: '确认停用归档' }).click();
   await expect(deleteDialog).toBeHidden();
-  await expect(botsSec.getByText('@qa-watch')).toBeHidden();
+  await expect(botsSec.getByText('QA Watch')).toBeHidden();
 });
 
 test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified right-panel Terminal (⌘J), and T3 Code Usage + heatmap (⌘U)', async ({
