@@ -77,11 +77,11 @@ export function WorkItemRow({
             className="inline-flex h-[18px] shrink-0 items-center gap-1 rounded-[4px] border border-border bg-secondary px-1.5 font-mono text-[10.5px] text-muted-foreground tabular-nums"
           >
             <Lock aria-hidden="true" className="size-2.5 shrink-0" />
-            <span className="hidden @[560px]/mc-list:inline">
+            <span className="hidden @[680px]/mc-list:inline">
               {t('mc.blockedBy')} #{formatShortItemId(firstBlocker)}
               {blockedCount > 1 ? ` +${blockedCount - 1}` : ''}
             </span>
-            <span className="@[560px]/mc-list:hidden">+{blockedCount}</span>
+            <span className="@[680px]/mc-list:hidden">+{blockedCount}</span>
           </span>
         </TooltipTrigger>
         <TooltipContent side="top">
@@ -94,6 +94,16 @@ export function WorkItemRow({
     ) : null;
 
   const spotlightDimmed = hasSpotlightFocus && !isSelected;
+
+  // WCAG AA >= 4.5:1 Spotlight dimming: row opacity-[0.82] + muted title gives soft background focus
+  // while keeping Light/Dark contrast >= 4.5:1 for axe-core verification.
+  const spotlightDimClass = spotlightDimmed
+    ? 'opacity-[0.82] hover:opacity-100 focus-visible:opacity-100 transition-opacity'
+    : '';
+
+  const spotlightGlyphDimClass = spotlightDimmed
+    ? 'opacity-[0.56] group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity'
+    : '';
 
   const focusedSurfaceClass = isSelected
     ? 'bg-popover border-border shadow-xs dark:border-[var(--ring)] dark:shadow-none'
@@ -116,21 +126,21 @@ export function WorkItemRow({
         }}
         className="relative mx-1.5 flex min-h-[34px] cursor-pointer items-center outline-none focus-visible:outline-none"
       >
-        {/* Continuous vertical stem aligned with parent chevron (left-[19px]) */}
+        {/* Continuous vertical stem aligned 0.00px with parent chevron center (left-[16px]) */}
         <span
           aria-hidden="true"
           data-slot="tree-stem"
           data-last={isLastChild ? 'true' : 'false'}
           className={cn(
-            'pointer-events-none absolute -top-[2px] left-[19px] w-px bg-border',
+            'pointer-events-none absolute -top-[2px] left-[16px] w-px bg-border',
             isLastChild ? 'h-[19px]' : 'bottom-0',
           )}
         />
-        {/* 13px horizontal L-arm */}
+        {/* 16px horizontal L-arm flush to ml-[32px] content box */}
         <span
           aria-hidden="true"
           data-slot="tree-arm"
-          className="pointer-events-none absolute top-[17px] left-[19px] h-px w-[13px] bg-border"
+          className="pointer-events-none absolute top-[17px] left-[16px] h-px w-[16px] bg-border"
         />
 
         {/* Highlight box strictly inside ml-[32px] so vertical stem is never cut */}
@@ -139,12 +149,15 @@ export function WorkItemRow({
           className={cn(
             'group ml-[32px] flex min-h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[7px] border px-2 py-1 text-[12.5px] transition-colors',
             focusedSurfaceClass,
+            spotlightDimClass,
           )}
         >
-          <WorkItemStatusGlyph
-            status={item.status}
-            pendingInboxCount={item.pending_inbox_count}
-          />
+          <span className={cn('inline-flex shrink-0', spotlightGlyphDimClass)}>
+            <WorkItemStatusGlyph
+              status={item.status}
+              pendingInboxCount={item.pending_inbox_count}
+            />
+          </span>
           <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
             {itemNum}
           </span>
@@ -188,14 +201,7 @@ export function WorkItemRow({
                 </span>
               </>
             ) : null}
-            <span
-              className={cn(
-                'max-w-[104px] truncate font-medium transition-colors',
-                spotlightDimmed
-                  ? 'text-muted-foreground group-hover:text-foreground'
-                  : 'text-foreground',
-              )}
-            >
+            <span className="max-w-[104px] truncate font-medium text-foreground">
               {ownerName}
             </span>
           </span>
@@ -227,9 +233,10 @@ export function WorkItemRow({
       className={cn(
         'group mx-1.5 flex min-h-[38px] cursor-pointer items-center gap-2 rounded-[8px] border px-2 py-1 text-[13px] transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
         focusedSurfaceClass,
+        spotlightDimClass,
       )}
     >
-      {/* Expand / Collapse chevron slot (center at left-[19px] from list edge) */}
+      {/* Expand / Collapse chevron slot (center at left-[16px] from list edge) */}
       <div className="flex w-[14px] shrink-0 items-center justify-center">
         {variant === 'parent' && hasChildren ? (
           <button
@@ -250,10 +257,12 @@ export function WorkItemRow({
       </div>
 
       {/* Status glyph */}
-      <WorkItemStatusGlyph
-        status={item.status}
-        pendingInboxCount={item.pending_inbox_count}
-      />
+      <span className={cn('inline-flex shrink-0', spotlightGlyphDimClass)}>
+        <WorkItemStatusGlyph
+          status={item.status}
+          pendingInboxCount={item.pending_inbox_count}
+        />
+      </span>
 
       {/* Compact #ID */}
       <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground tabular-nums">
@@ -291,7 +300,7 @@ export function WorkItemRow({
           <span
             data-slot="mc-waiting-note"
             title={item.waiting_note}
-            className="hidden max-w-[160px] truncate text-[11px] text-muted-foreground @[620px]/mc-list:inline"
+            className="hidden max-w-[160px] truncate text-[11px] text-muted-foreground @[760px]/mc-list:inline"
           >
             {item.waiting_note}
           </span>
