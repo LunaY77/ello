@@ -1186,8 +1186,14 @@ export function ItemDetailView({
                         {inboxItem.title}
                       </h3>
                     </div>
-                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                      {inboxItem.kind}
+                    <span className="shrink-0 text-[10.5px] text-muted-foreground">
+                      {inboxItem.kind === 'cmd'
+                        ? pick({ zh: '命令', en: 'Command' })
+                        : inboxItem.kind === 'browser_write'
+                          ? pick({ zh: '浏览器', en: 'Browser' })
+                          : inboxItem.kind === 'computer_foreground'
+                            ? pick({ zh: '桌面操作', en: 'Desktop' })
+                            : pick({ zh: '审批', en: 'Approval' })}
                     </span>
                   </div>
                   {command ? (
@@ -1592,13 +1598,15 @@ export function ItemDetailView({
                 event.preventDefault();
                 void submitAnswerOrComment(
                   replyDraft,
-                  openAsk?.comment.id,
-                  openAsk?.ask.question,
+                  showReplyStrip ? openAsk?.comment.id : undefined,
+                  showReplyStrip ? openAsk?.ask.question : undefined,
                 );
               }
             }}
             rows={1}
-            placeholder={openAsk ? 'Reply or pick an option' : 'Add a comment…'}
+            placeholder={
+              showReplyStrip ? 'Reply or pick an option' : 'Add a comment…'
+            }
             className="w-full resize-none border-none bg-transparent px-1 py-0.5 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
 
@@ -1654,8 +1662,8 @@ export function ItemDetailView({
                 onClick={() => {
                   void submitAnswerOrComment(
                     replyDraft,
-                    openAsk?.comment.id,
-                    openAsk?.ask.question,
+                    showReplyStrip ? openAsk?.comment.id : undefined,
+                    showReplyStrip ? openAsk?.ask.question : undefined,
                   );
                 }}
                 className="inline-flex size-[26px] shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity disabled:cursor-default disabled:opacity-35"

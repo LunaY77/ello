@@ -15,6 +15,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Streamdown } from 'streamdown';
 
+import { pureBotName } from './items-helpers';
+
 import { BotAvatar } from '@/components/bot-avatar';
 import { Breathing } from '@/components/status';
 import { Button } from '@/components/ui/button';
@@ -600,7 +602,7 @@ export function ForkThreadTab({
     }
   };
 
-  const botHandleLabel = bot ? `@${bot.handle}` : t('panel.tabFork');
+  const botHandleLabel = bot ? pureBotName(bot.handle) : t('panel.tabFork');
 
   return (
     <div
@@ -739,7 +741,9 @@ export function ForkThreadTab({
                     />
                   )}
                   <span className="font-mono">
-                    {bot ? `@${bot.handle}` : t('fork.assistantFallback')}
+                    {bot
+                      ? pureBotName(bot.handle)
+                      : t('fork.assistantFallback')}
                   </span>
                   {turn.streaming && (
                     <span className="inline-flex items-center gap-1">

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { extractMarkdownHeadings } from './artifacts-helpers';
 import { ArtifactsPanel } from './ArtifactsPanel';
 import { BotInfoPanel } from './BotInfoPanel';
+import { formatWorkItemNum } from './items-helpers';
 import { ItemsPanel } from './ItemsPanel';
 
 import type { WorkItemComment, WorkItemView } from '@/lib/api';
@@ -113,6 +114,16 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
       { id: '', kind: 'browser' },
     ]);
     expect(cleaned).toEqual([{ id: 'code', kind: 'code', file: 'README.md' }]);
+  });
+
+  it('formats work item numbers cleanly without underscore truncation fragments', () => {
+    expect(formatWorkItemNum('wi_183')).toBe('#183');
+    expect(formatWorkItemNum('witem_01seed_needs_you')).toBe('#1');
+    expect(formatWorkItemNum('witem_02seed_in_progress')).toBe('#2');
+    expect(formatWorkItemNum('witem_03seed_waiting')).toBe('#3');
+    expect(formatWorkItemNum('witem_04seed_done')).toBe('#4');
+    expect(formatWorkItemNum('item_alpha_beta')).toBe('#BETA');
+    expect(formatWorkItemNum('witem_01seed_needs_you')).not.toContain('_');
   });
 
   it('renders pure Bot Home with zero @ prefix, Closed > 5 Show N more collapse, and drills to Bot Settings with Esc focus return', async () => {
