@@ -13,16 +13,19 @@ function makeStep(overrides: Partial<DelegationStep> = {}): DelegationStep {
     kind: 'delegation',
     key: 'del-story-1',
     turn: false,
-    agent: 'backend-dev',
+    direction: 'outgoing',
+    purpose: 'handoff',
+    agent: 'frontend-dev',
     childSessionId: 'sess-child-1',
+    originSessionId: 'sess-origin-1',
+    at: '10:40 PM',
     error: null,
     originBotHandle: 'lead',
-    assignedBotHandle: 'backend-dev',
-    worktreeBranch: 'feat/91-ui-ux-batch5',
+    assignedBotHandle: 'frontend-dev',
     rounds: [
       {
         callId: 'call-del-1',
-        task: '落地 GET /v1/sessions/{sid}/branches 并补充三层嵌套分叉单测',
+        task: 'PR #96（Batch 5）第 2 轮 UAT 重构落地：极简 Incoming/Outgoing 派发流与单行 Needs you',
         queuedBehind: null,
         done: null,
         error: null,
@@ -34,11 +37,18 @@ function makeStep(overrides: Partial<DelegationStep> = {}): DelegationStep {
   };
 }
 
+const LONG_INCOMING_BODY = [
+  'Owner 已正式拍板 PR #96（Batch 5）第 2 轮 UAT 重构方案：',
+  '1. C19 派发流彻底做减法，移除 worktree、看 Diff、查看会话 ↗、去审批 ↗ 与强制 @ 前缀，仅保留 Incoming（头像 + 发起者纯名 + 摘要）与 Outgoing（小纸飞机 + Handed to / Asked + 目标纯名 + 摘要）。',
+  '2. 点击整行空白处展开静默详情抽屉，正文超过 4 行自动启用底部渐变遮罩与 Show more / Show less 渐进展开切换。',
+  '3. 点击 Bot 纯名 hover 显下划线并直跳发起方原对话或目标 Bot 会话，且绝不触发整行折叠。',
+].join('\n');
+
 const meta = {
   title: 'Session/DelegationCard',
   component: DelegationCard,
   args: {
-    step: makeStep({ statusOverride: 'running' }),
+    step: makeStep(),
   },
   decorators: [
     (Story) => <div className="w-full max-w-[680px]">{Story()}</div>,
@@ -48,43 +58,22 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 单条无框派发事件行（零外框、零多余组头、零竖线）。 */
-export const SingleStreamRow: Story = {
-  args: {
-    step: makeStep({
-      key: 'single-1',
-      agent: 'acceptance',
-      assignedBotHandle: 'acceptance',
-      statusOverride: 'completed',
-      rounds: [
-        {
-          callId: 'call-single-1',
-          task: '在隔离 worktree 启动 PR #96 验收环境并完成首轮走查',
-          queuedBehind: null,
-          done: { status: 'completed', text: 'done' },
-          error: null,
-          approval: null,
-          args: '{}',
-        },
-      ],
-    }),
-  },
-};
-
-/** 并行多条派发自动归组 + 1px 竖线轨 + 六态完整矩阵（含默认展开抽屉示范）。 */
-export const FiveStatesMatrix: Story = {
+/** Incoming：别的 Bot 派发给我（收起态 + 默认展开态 + Show more 渐进遮罩）。 */
+export const IncomingCollapsedAndExpanded: Story = {
   render: () => (
     <DelegationStreamGroup
-      defaultExpandedKeys={new Set(['s3'])}
+      defaultExpandedKeys={new Set(['inc-2'])}
       steps={[
         makeStep({
-          key: 's3',
-          statusOverride: 'waiting_for_user',
-          subDelegationCount: 2,
+          key: 'inc-1',
+          direction: 'incoming',
+          originBotHandle: 'lead',
+          originSessionId: 'sess-lead-home',
+          at: '10:06 PM',
           rounds: [
             {
-              callId: 'c-s3',
-              task: '等待你确认推送分支 git push origin feat/91-ui-ux-batch5，确认后将继续执行三层嵌套分叉集成测试。',
+              callId: 'c-inc-1',
+              task: '核心对话全链路顺次线性 Rebase（origin/dev ← #86 ← #92 ← #96）已全部完成',
               queuedBehind: null,
               done: null,
               error: null,
@@ -94,89 +83,16 @@ export const FiveStatesMatrix: Story = {
           ],
         }),
         makeStep({
-          key: 's1',
-          agent: 'frontend-dev',
-          assignedBotHandle: 'frontend-dev',
-          worktreeBranch: 'feat/91-diff-gutter',
-          statusOverride: 'running',
+          key: 'inc-2',
+          direction: 'incoming',
+          originBotHandle: 'designer',
+          originSessionId: 'sess-designer-r2',
+          at: '10:18 PM',
+          detailBody: LONG_INCOMING_BODY,
           rounds: [
             {
-              callId: 'c-s1',
-              task: '实现动态行号槽 DiffView 与流式段落 @starting-style 柔和显影',
-              queuedBehind: null,
-              done: null,
-              error: null,
-              approval: null,
-              args: '{}',
-            },
-          ],
-        }),
-        makeStep({
-          key: 's2',
-          agent: 'frontend-reviewer',
-          assignedBotHandle: 'frontend-reviewer',
-          statusOverride: 'queued',
-          rounds: [
-            {
-              callId: 'c-s2',
-              task: '执行 Batch 5 Light/Dark Storybook 截图门禁与 axe-core 无障碍审查',
-              queuedBehind: 1,
-              done: null,
-              error: null,
-              approval: null,
-              args: '{}',
-            },
-          ],
-        }),
-        makeStep({
-          key: 's4',
-          agent: 'designer',
-          assignedBotHandle: 'designer',
-          worktreeBranch: 'docs/batch5-spec',
-          statusOverride: 'completed',
-          hasDiffChanges: true,
-          rounds: [
-            {
-              callId: 'c-s4',
-              task: '冻结 Batch 5 安全隔离表面 Token 与 1–9 决策卡交互规格',
-              queuedBehind: null,
-              done: { status: 'completed', text: 'done' },
-              error: null,
-              approval: null,
-              args: '{}',
-            },
-          ],
-        }),
-        makeStep({
-          key: 's5',
-          agent: 'ops',
-          assignedBotHandle: 'ops',
-          worktreeBranch: 'chore/rebase-dev',
-          statusOverride: 'failed',
-          error:
-            'CONFLICT (content): Merge conflict in server/src/schema.py:142',
-          rounds: [
-            {
-              callId: 'c-s5',
-              task: '合并 dev 基线至 schema.py — git rebase conflict',
-              queuedBehind: null,
-              done: null,
-              error: null,
-              approval: null,
-              args: '{}',
-            },
-          ],
-        }),
-        makeStep({
-          key: 's6',
-          agent: 'researcher',
-          assignedBotHandle: 'researcher',
-          worktreeBranch: null,
-          statusOverride: 'cancelled',
-          rounds: [
-            {
-              callId: 'c-s6',
-              task: '调研旧版多分支时间线渲染方案（已由新接口替代）',
+              callId: 'c-inc-2',
+              task: 'R5.5–R5.6 冻结规格卡与 R2 交互原型已定稿，请按 1:1 像素基线施工',
               queuedBehind: null,
               done: null,
               error: null,
@@ -190,30 +106,126 @@ export const FiveStatesMatrix: Story = {
   ),
 };
 
-/** 扁平二层零套娃 + 极长分支名与摘要 + 展开抽屉 + 360px 窄屏（WorstCase，双主题自动巡检）。 */
-export const WorstCaseFlatSubDelegations: Story = {
+/** Outgoing：我派发给别的 Bot（Handed to vs Asked 严格二元动词 + 静默详情抽屉 + 失败槽）。 */
+export const OutgoingHandedToAndAsked: Story = {
   render: () => (
-    <DelegationStreamRow
-      defaultExpanded
-      step={makeStep({
-        statusOverride: 'completed',
-        hasDiffChanges: true,
-        subDelegationCount: 4,
-        worktreeBranch:
-          'feat/91-ui-ux-batch5-super-long-worktree-branch-name-overflow-check',
-        rounds: [
-          {
-            callId: 'call-del-long',
-            task: '完成 C17–C20 全量对话流改造、宿主隔离安全审批卡、1–9 作用域键盘矩阵与三门禁自检验证',
-            queuedBehind: null,
-            done: { status: 'completed', text: 'done' },
-            error: null,
-            approval: null,
-            args: '{}',
-          },
-        ],
-      })}
+    <DelegationStreamGroup
+      defaultExpandedKeys={new Set(['out-2'])}
+      steps={[
+        makeStep({
+          key: 'out-1',
+          direction: 'outgoing',
+          purpose: 'handoff',
+          agent: 'frontend-dev',
+          assignedBotHandle: 'frontend-dev',
+          at: '10:40 PM',
+          rounds: [
+            {
+              callId: 'c-out-1',
+              task: 'PR #96（Batch 5）R5.5–R5.6 极简派发流与单行 Needs you 落地',
+              queuedBehind: null,
+              done: null,
+              error: null,
+              approval: null,
+              args: '{}',
+            },
+          ],
+        }),
+        makeStep({
+          key: 'out-2',
+          direction: 'outgoing',
+          purpose: 'question',
+          agent: 'frontend-reviewer',
+          assignedBotHandle: 'frontend-reviewer',
+          at: '10:42 PM',
+          subDelegationCount: 2,
+          detailBody:
+            '请对 PR #96 R2 重构进行独立工程与四象限复审，重点核查兄弟分层零嵌套按钮与 360px 窄屏截断表现。',
+          rounds: [
+            {
+              callId: 'c-out-2',
+              task: '独立工程与四象限复审：PR #96 第 2 轮 UAT 重构',
+              queuedBehind: null,
+              done: null,
+              error: null,
+              approval: null,
+              args: '{}',
+            },
+          ],
+        }),
+        makeStep({
+          key: 'out-3',
+          direction: 'outgoing',
+          purpose: 'task',
+          agent: 'gh-push',
+          assignedBotHandle: 'gh-push',
+          at: '10:45 PM',
+          error:
+            'CONFLICT (content): Merge conflict in server/src/schema.py:142',
+          rounds: [
+            {
+              callId: 'c-out-3',
+              task: '同步推送最新 dev 基线分支',
+              queuedBehind: null,
+              done: null,
+              error: null,
+              approval: null,
+              args: '{}',
+            },
+          ],
+        }),
+      ]}
     />
+  ),
+};
+
+/** 360px 窄宽超长摘要与展开静默详情卡（WorstCase，双主题自动巡检）。 */
+export const WorstCase360px: Story = {
+  render: () => (
+    <div className="flex flex-col gap-1.5">
+      <DelegationStreamRow
+        defaultExpanded
+        step={makeStep({
+          key: 'wc-inc',
+          direction: 'incoming',
+          originBotHandle: 'lead',
+          originSessionId: 'sess-lead',
+          at: '10:06 PM',
+          detailBody: LONG_INCOMING_BODY,
+          rounds: [
+            {
+              callId: 'c-wc-inc',
+              task: '完成 C17–C20 全量对话流极简重构、宿主隔离安全审批卡与三门禁自检验证',
+              queuedBehind: null,
+              done: null,
+              error: null,
+              approval: null,
+              args: '{}',
+            },
+          ],
+        })}
+      />
+      <DelegationStreamRow
+        step={makeStep({
+          key: 'wc-out',
+          direction: 'outgoing',
+          purpose: 'question',
+          assignedBotHandle: 'frontend-reviewer',
+          at: '10:42 PM',
+          rounds: [
+            {
+              callId: 'c-wc-out',
+              task: '确认 360px 窄容器下无 worktree、无看 Diff、无强制 @ 前缀且零横滚溢出',
+              queuedBehind: null,
+              done: null,
+              error: null,
+              approval: null,
+              args: '{}',
+            },
+          ],
+        })}
+      />
+    </div>
   ),
   decorators: [
     (Story) => (

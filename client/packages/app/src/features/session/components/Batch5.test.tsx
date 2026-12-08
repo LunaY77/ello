@@ -2,7 +2,10 @@ import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import { NeedsYouDecisionCard } from '@/features/approvals';
+import {
+  NeedsYouDecisionCard,
+  NeedsYouInlinePrompt,
+} from '@/features/approvals';
 import { DiffView } from '@/features/session/components/tools/DiffView';
 import { AssistantItemRefChip } from '@/features/session/components/transcript/AssistantRefChip';
 import {
@@ -125,28 +128,30 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     expect(screen.getAllByText('10241')).toHaveLength(2);
   });
 
-  it('C19: DelegationStreamRow & DelegationStreamGroup render frameless stream rail, adaptive grouping, expandable drawer, and zero nested buttons', async () => {
+  it('C19 R5.5: Incoming/Outgoing stream renders pure bot names without @, worktree, or View Diff, supports Show more and separate bot links', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    const step: DelegationStep = {
+    const longBody =
+      '第一段详细派发说明内容足够长以触发底部渐变遮罩与渐进展开。'.repeat(6);
+
+    const incomingStep: DelegationStep = {
       kind: 'delegation',
-      key: 'del-1',
+      key: 'del-inc-1',
       turn: false,
-      agent: 'backend-dev',
-      childSessionId: 'sess-child-91',
-      error: null,
+      direction: 'incoming',
+      agent: 'lead',
       originBotHandle: 'lead',
-      assignedBotHandle: 'backend-dev',
-      worktreeBranch: 'feat/91-batch5',
-      subDelegationCount: 3,
-      hasDiffChanges: true,
-      statusOverride: 'completed',
+      originSessionId: 'sess-lead-origin',
+      childSessionId: null,
+      at: '10:06 PM',
+      detailBody: longBody,
+      error: null,
       rounds: [
         {
-          callId: 'c1',
-          task: '实现三层分支聚合接口',
+          callId: 'c-inc',
+          task: '请落地 R5.5 极简派发流',
           queuedBehind: null,
-          done: { status: 'completed', text: 'ok' },
+          done: null,
           error: null,
           approval: null,
           args: '{}',
@@ -154,64 +159,120 @@ describe('Batch 5 (C17–C20) unit tests', () => {
       ],
     };
 
-    // Single delegation: frameless row with no group header or rail
+    const outgoingAskStep: DelegationStep = {
+      kind: 'delegation',
+      key: 'del-out-ask',
+      turn: false,
+      direction: 'outgoing',
+      purpose: 'question',
+      agent: 'frontend-reviewer',
+      assignedBotHandle: 'frontend-reviewer',
+      childSessionId: 'sess-reviewer-1',
+      subDelegationCount: 2,
+      at: '10:42 PM',
+      error: null,
+      rounds: [
+        {
+          callId: 'c-ask',
+          task: '请复审 PR #96 R2 视觉重构',
+          queuedBehind: null,
+          done: null,
+          error: null,
+          approval: null,
+          args: '{}',
+        },
+      ],
+    };
+
     const { unmount } = renderWithProviders(
-      <DelegationStreamGroup steps={[step]} />,
-      {
-        shell: createTestShell(backend),
-      },
+      <DelegationStreamGroup steps={[incomingStep, outgoingAskStep]} />,
+      { shell: createTestShell(backend) },
     );
 
-    expect(screen.queryByTestId('delegation-stream-group')).toBeNull();
-    expect(screen.getByText('@backend-dev')).toBeInTheDocument();
-    expect(screen.getByTestId('delegation-branch-inline')).toHaveTextContent(
-      'feat/91-batch5',
-    );
+    const rows = screen.getAllByTestId('delegation-stream-row');
+    expect(rows).toHaveLength(2);
 
-    // Accessibility: "看 Diff" button MUST NOT be nested inside <a>/<Link> or toggle <button>
-    const diffBtn = screen.getByTestId('delegation-view-diff-btn');
-    expect(diffBtn.closest('a')).toBeNull();
-    await user.click(diffBtn);
-    expect(getPrefsState().rightPanel.open).toBe(true);
+    // Subtraction checks: zero worktree, zero View Diff, zero forced '@' prefix
+    for (const row of rows) {
+      expect(row.textContent).not.toContain('看 Diff');
+      expect(row.textContent).not.toContain('查看会话');
+      expect(row.textContent).not.toContain('去审批');
+      expect(row.textContent).not.toContain('@lead');
+      expect(row.textContent).not.toContain('@frontend-reviewer');
+    }
 
-    // Click row toggle to expand silent drawer with attribution & sub-delegation count
-    await user.click(screen.getByTestId('delegation-row-toggle'));
-    const drawer = screen.getByTestId('delegation-drawer');
-    expect(drawer).toBeVisible();
-    expect(drawer).toHaveTextContent('@lead → @backend-dev');
-    expect(screen.getByTestId('delegation-sub-count')).toHaveTextContent(
-      '· 含 3 项子执行',
-    );
+    // Incoming bot link points to origin session and is NOT nested inside toggle button
+    const botLinks = screen.getAllByTestId('delegation-bot-link');
+    expect(botLinks[0]).toHaveTextContent('lead');
+    expect(botLinks[0]).toHaveAttribute('href', '/s/sess-lead-origin');
+    expect(botLinks[0]?.closest('button')).toBeNull();
 
-    // Multi-delegation: auto-grouped with collapsible header + 1px rail, zero amber/red full-row fill
+    // Outgoing question uses strict "Asked" verb & links to target session
+    expect(screen.getByTestId('delegation-verb')).toHaveTextContent('Asked');
+    expect(botLinks[1]).toHaveTextContent('frontend-reviewer');
+    expect(botLinks[1]).toHaveAttribute('href', '/s/sess-reviewer-1');
+
+    // Expand Incoming row -> reveals silent drawer with Show more toggle
+    const [firstToggle] = screen.getAllByTestId('delegation-row-toggle');
+    expect(firstToggle).toBeDefined();
+    if (firstToggle) {
+      await user.click(firstToggle);
+    }
+    const showMore = screen.getByTestId('delegation-show-more');
+    expect(showMore).toHaveTextContent('Show more');
+    await user.click(showMore);
+    expect(showMore).toHaveTextContent('Show less');
+
+    // Outgoing handoff uses "Handed to" verb
     unmount();
     renderWithProviders(
-      <DelegationStreamGroup
-        steps={[
-          { ...step, key: 'del-a', statusOverride: 'waiting_for_user' },
-          {
-            ...step,
-            key: 'del-b',
-            statusOverride: 'running',
-            hasDiffChanges: false,
-          },
-        ]}
+      <DelegationCard
+        step={{ ...outgoingAskStep, key: 'del-out-hand', purpose: 'handoff' }}
       />,
       { shell: createTestShell(backend) },
     );
-    expect(screen.getByTestId('delegation-stream-group')).toBeInTheDocument();
-    expect(screen.getByTestId('delegation-group-header')).toHaveTextContent(
-      '并行分派 2 项协作',
+    expect(screen.getByTestId('delegation-verb')).toHaveTextContent(
+      'Handed to',
     );
-    expect(screen.getByTestId('delegation-stream-rail')).toBeInTheDocument();
+  });
 
-    const runningBadge = screen.getByText('运行中').closest('[data-status]');
-    expect(runningBadge?.className).not.toContain('text-success');
+  it('C20 R5.6: NeedsYouInlinePrompt renders single-line [Needs you] [Open], opens right panel items tab, and converges when resolved', async () => {
+    const user = userEvent.setup();
+    const onOpen = vi.fn();
+    const { unmount } = renderWithProviders(
+      <NeedsYouInlinePrompt
+        itemId="item-188"
+        title="是否合入 PR #96 R2 重构？"
+        onOpen={onOpen}
+      />,
+    );
 
-    const rows = screen.getAllByTestId('delegation-stream-row');
-    for (const row of rows) {
-      expect(row.innerHTML).not.toContain('warning-surface');
-    }
+    expect(screen.getByTestId('needs-you-inline-pill')).toHaveTextContent(
+      'Needs you',
+    );
+    expect(screen.getByText('是否合入 PR #96 R2 重构？')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('needs-you-inline-open-btn'));
+    expect(getPrefsState().rightPanel.open).toBe(true);
+    expect(getUiState().activeTab).toBe('items');
+    expect(onOpen).toHaveBeenCalledWith('item-188');
+
+    // Resolved state permanently converges inline with View button
+    unmount();
+    renderWithProviders(
+      <NeedsYouInlinePrompt
+        itemId="item-188"
+        title="是否合入 PR #96 R2 重构？"
+        resolvedAnswer="确认直接合入"
+        onOpen={onOpen}
+      />,
+    );
+    const resolved = screen.getByTestId('needs-you-inline-resolved');
+    expect(resolved).toHaveTextContent('已答复');
+    expect(resolved).toHaveTextContent('确认直接合入');
+    expect(screen.getByTestId('needs-you-inline-view-btn')).toHaveTextContent(
+      'View',
+    );
   });
 
   it('C20: NeedsYouDecisionCard scopes 1-9 shortcuts to focused container and ignores input/outside keys', async () => {
@@ -312,21 +373,20 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     expect(cssText).toContain('--background: var(--sec-bg);');
   });
 
-  it('C19/C20 UAT rework: DelegationCard is frameless without amber fills, and NeedsYouDecisionCard uses neutral surface with inverted check badge and wraps long tokens', () => {
+  it('C19/C20 UAT rework: DelegationCard is frameless without worktree/View Diff, and NeedsYouDecisionCard uses neutral surface with inverted check badge and wraps long tokens', () => {
     const backend = new FakeBackend();
     const step: DelegationStep = {
       kind: 'delegation',
       key: 'del-rework',
       turn: false,
+      direction: 'outgoing',
+      purpose: 'handoff',
       agent: 'backend-dev',
       childSessionId: 'sess-child-rework',
       error: null,
       originBotHandle: 'lead',
       assignedBotHandle: 'backend-dev',
-      worktreeBranch: 'feat/very-long-branch-name-for-360px-narrow-test',
       subDelegationCount: 2,
-      hasDiffChanges: true,
-      statusOverride: 'completed',
       rounds: [
         {
           callId: 'c-rework',
@@ -353,8 +413,10 @@ describe('Batch 5 (C17–C20) unit tests', () => {
       { shell: createTestShell(backend) },
     );
 
-    const diffBtn = screen.getByTestId('delegation-view-diff-btn');
-    expect(diffBtn.closest('a')).toBeNull();
+    expect(screen.queryByTestId('delegation-view-diff-btn')).toBeNull();
+    expect(screen.getByTestId('delegation-bot-link')).toHaveTextContent(
+      'backend-dev',
+    );
 
     const nyCard = screen.getByTestId('needs-you-decision-card');
     expect(nyCard.className).not.toContain('sec-surface-amber');
