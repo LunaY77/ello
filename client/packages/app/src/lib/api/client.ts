@@ -6,7 +6,7 @@ import {
   NetworkError,
   RequestTimeoutError,
 } from './errors';
-import type { paths } from './schema';
+import type { components, paths } from './schema';
 import { decodeGlobalEvent, decodeSessionStreamEvent, SseParser } from './sse';
 import type {
   AdapterProbeResult,
