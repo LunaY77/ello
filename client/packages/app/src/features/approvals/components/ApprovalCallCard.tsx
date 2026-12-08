@@ -111,12 +111,7 @@ function Card({
   if (status === 'pending' && !resolvedElsewhere) {
     const bashTimeout =
       view.kind === 'bash' ? (view.timeout ?? BASH_DEFAULT_TIMEOUT) : null;
-    const footerHint = [
-      bashTimeout !== null ? `超时 ${bashTimeout} 秒未处理将自动终止` : null,
-      approval.args_hash ? '携带 args_hash 校验' : null,
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const footerHint = approval.args_hash ? '携带 args_hash 校验' : undefined;
 
     return (
       <section
@@ -155,14 +150,14 @@ function Card({
           </div>
         </div>
 
-        <ActionDetail view={view} />
+        <ActionDetail view={view} hideBashTimeout />
 
         <AnswerButtons
           id={approval.id}
           kind={approval.kind}
           expectedRevision={approval.revision}
           expectedArgsHash={approval.args_hash}
-          hint={footerHint || undefined}
+          hint={footerHint}
           onAlreadyResolved={() => {
             setResolvedElsewhere(true);
           }}
@@ -184,7 +179,7 @@ function Card({
     <section
       aria-label={`审批 #${approval.id}`}
       data-testid="approval-resolved-inline"
-      className="flex flex-col gap-1 py-0.5"
+      className="@container flex flex-col gap-1 py-0.5"
     >
       <button
         type="button"
@@ -218,11 +213,11 @@ function Card({
             className="size-3.5 shrink-0 text-muted-foreground"
           />
         )}
-        <span className="shrink-0 font-medium text-foreground">
+        <span className="min-w-0 shrink truncate font-medium text-foreground">
           {headline(view)}
         </span>
         {commandChip && (
-          <span className="max-w-[240px] truncate rounded-[5px] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+          <span className="hidden max-w-[200px] truncate rounded-[5px] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-foreground @[460px]:inline-block">
             {commandChip}
           </span>
         )}
@@ -235,8 +230,8 @@ function Card({
               {ALREADY_ANSWERED_TEXT}
             </span>
           )}
-          <span>#{approval.id}</span>
-          {via && <span>{via}</span>}
+          <span className="hidden @[420px]:inline">#{approval.id}</span>
+          {via && <span className="hidden @[420px]:inline">{via}</span>}
           {resolvedTime && <span>{resolvedTime}</span>}
           <span className="font-sans">
             <StatusBadge status={resolvedStatus} />
