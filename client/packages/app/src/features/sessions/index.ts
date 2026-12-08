@@ -37,11 +37,6 @@ export {
 } from './components/SessionRow';
 export { Sidebar, type SidebarProps } from './components/Sidebar';
 export {
-  TeamFolderRow,
-  type TeamFolderRowProps,
-} from './components/TeamFolderRow';
-export { WorktreeRow, type WorktreeRowProps } from './components/WorktreeRow';
-export {
   getVisibleWorktreesForBot,
   getVisibleWorktreesForProject,
   useWorkbenchWorktreesStore,
