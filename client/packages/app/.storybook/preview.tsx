@@ -1,5 +1,5 @@
 import type { Decorator, Preview } from '@storybook/react-vite';
-import { useEffect, type ReactNode } from 'react';
+import { useLayoutEffect, type ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 
 import '../src/index.css';
@@ -17,7 +17,7 @@ getPrefsState().saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
 
 /** 与 App 相同，在 <html> 上切换 dark class。 */
 function ThemeRoot({ dark, children }: { dark: boolean; children: ReactNode }) {
-  useEffect(() => {
+  useLayoutEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
     document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
   }, [dark]);
