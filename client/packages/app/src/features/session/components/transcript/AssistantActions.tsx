@@ -79,7 +79,7 @@ export function AssistantActions({
       seq,
       excerpt: clean.length > 120 ? `${clean.slice(0, 117)}…` : clean,
       fullText: text,
-      authorLabel: authorHandle ? `@${authorHandle}` : undefined,
+      authorLabel: authorHandle || undefined,
     };
     if (onReply) {
       onReply(quote);
