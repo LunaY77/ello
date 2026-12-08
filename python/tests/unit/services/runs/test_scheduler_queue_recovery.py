@@ -472,9 +472,14 @@ async def _recovery_dedup_context(tmp_path: Path) -> AsyncGenerator[_RecoveryDed
             (s_wait.id, "waiting_for_user"),
             (s_wait.id, "running"),
         )
-        for sid, status in stale_specs:
+        for idx, (sid, status) in enumerate(stale_specs, start=1):
             await run_repo.create(
-                session_id=sid, bot_id=bot.id, harness_id="native", trigger_kind="user", status=status
+                session_id=sid,
+                bot_id=bot.id,
+                harness_id="native",
+                trigger_kind="user",
+                status=status,
+                run_id=f"run_stale_{idx:02d}",
             )
 
         yield _RecoveryDedupHarness(
@@ -494,6 +499,13 @@ async def test_recover_on_startup_deduplicates_duplicate_stale_runs_per_session(
     async with _recovery_dedup_context(tmp_path) as env:
         report = await env.scheduler.recover_on_startup()
         await _wait_idle(env.registry)
+        assert report.interrupted_run_ids == (
+            "run_stale_01",
+            "run_stale_02",
+            "run_stale_03",
+            "run_stale_04",
+            "run_stale_05",
+        )
         assert report.auto_resumed_session_ids == (env.s1_id, env.s2_id)
         assert sorted(req.session_id for req in env.runner.requests) == sorted((env.s1_id, env.s2_id))
 
@@ -513,4 +525,3 @@ async def test_recover_on_startup_tolerates_out_of_order_concurrent_runner_start
         await _wait_idle(env.registry)
         assert report.auto_resumed_session_ids == (env.s1_id, env.s2_id)
         assert [req.session_id for req in env.runner.requests] == [env.s2_id, env.s1_id]
-        assert sorted(req.session_id for req in env.runner.requests) == sorted((env.s1_id, env.s2_id))
