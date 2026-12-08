@@ -63,25 +63,72 @@ export type PrUnavailableReason = components['schemas']['PrUnavailableReason'];
 
 export type WorkItemStatus = components['schemas']['WorkItemStatus'];
 export type WorkItemPriority = components['schemas']['WorkItemPriority'];
-export type WorkItemLinkKind = components['schemas']['WorkItemLinkKind'];
+export type WorkItemLinkKind =
+  components['schemas']['WorkItemLinkKind'] | 'worktree';
 export type WorkItemCommentAuthorKind =
   components['schemas']['WorkItemCommentAuthorKind'];
 export type WorkItemProgressSummary =
   components['schemas']['WorkItemProgressSummary'];
-export type WorkItemView = components['schemas']['WorkItemView'];
-export type WorkItemDetailView = components['schemas']['WorkItemDetailView'];
-export type WorkItemListResponse =
-  components['schemas']['WorkItemListResponse'];
-export type WorkItemCommentView = components['schemas']['WorkItemCommentView'];
-export type WorkItemCommentListResponse =
-  components['schemas']['WorkItemCommentListResponse'];
-export type WorkItemLinkView = components['schemas']['WorkItemLinkView'];
+export type WorkItemLinkView = Omit<
+  components['schemas']['WorkItemLinkView'],
+  'link_kind'
+> & {
+  link_kind: WorkItemLinkKind;
+};
+export type WorkItemView = components['schemas']['WorkItemView'] & {
+  /** 可选前端投影：父项标题（用于子项返回面包屑与协作链展示）。 */
+  parent_title?: string | null;
+  /** 可选前端投影：关联资源列表（详情页/Seed 夹具可直接附带）。 */
+  links?: WorkItemLinkView[];
+};
+export type WorkItemDetailView = Omit<
+  components['schemas']['WorkItemDetailView'],
+  'links'
+> & {
+  parent_title?: string | null;
+  links: WorkItemLinkView[];
+};
+export type WorkItemListResponse = Omit<
+  components['schemas']['WorkItemListResponse'],
+  'next_cursor'
+> & {
+  next_cursor: string | null;
+};
+export type WorkItemCommentView = Omit<
+  components['schemas']['WorkItemCommentView'],
+  'attachments'
+> & {
+  attachments?: string[];
+  attachments_json?: string;
+  author_handle?: string | null;
+};
+export type WorkItemCommentListResponse = Omit<
+  components['schemas']['WorkItemCommentListResponse'],
+  'items' | 'next_cursor'
+> & {
+  items: WorkItemCommentView[];
+  next_cursor: string | null;
+};
 export type WorkItemDependencyView =
   components['schemas']['WorkItemDependencyView'];
-export type CreateWorkItemInput = components['schemas']['CreateWorkItemInput'];
+export type CreateWorkItemInput = Partial<
+  Pick<
+    components['schemas']['CreateWorkItemInput'],
+    'description' | 'done_means' | 'status' | 'priority' | 'depends_on_item_ids'
+  >
+> &
+  Omit<
+    components['schemas']['CreateWorkItemInput'],
+    'description' | 'done_means' | 'status' | 'priority' | 'depends_on_item_ids'
+  >;
 export type UpdateWorkItemInput = components['schemas']['UpdateWorkItemInput'];
-export type CreateWorkItemCommentInput =
-  components['schemas']['CreateWorkItemCommentInput'];
+export type CreateWorkItemCommentInput = Omit<
+  components['schemas']['CreateWorkItemCommentInput'],
+  'attachments' | 'author_kind'
+> & {
+  attachments?: string[];
+  author_kind?: WorkItemCommentAuthorKind;
+};
 export type CreateWorkItemLinkInput =
   components['schemas']['CreateWorkItemLinkInput'];
 export type CreateWorkItemDependencyInput =

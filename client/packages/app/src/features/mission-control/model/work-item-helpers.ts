@@ -5,7 +5,7 @@ import type {
 } from '@/lib/api';
 
 export type MissionControlBucket =
-  'needs_you' | 'in_progress' | 'waiting' | 'done';
+  'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'done';
 
 export type MissionControlScope = 'active' | 'all';
 
@@ -18,22 +18,14 @@ export interface ProgressMetrics {
   hasNeedsYou: boolean;
 }
 
-export type QuickCompleteCheck =
-  | { kind: 'ok' }
-  | { kind: 'noop' }
-  | {
-      kind: 'blocked';
-      reason: 'pending_inbox' | 'child_needs_you' | 'blocked_by';
-    };
-
 export interface MissionControlRowEntry {
   /** 列表唯一渲染键（跨组置顶投影与原始子项可并存，不冲突）。 */
   rowKey: string;
   item: WorkItemView;
   bucket: MissionControlBucket;
-  /** `parent` 根项、`child` 缩进 1px L 形子项、`projected` 跨组置顶审批投影、`orphan` 筛选结果孤儿项。 */
+  /** `parent` 根项、`child` 缩进 1px L 形委派子项、`projected` 跨组置顶审批投影、`orphan` 筛选结果孤儿项。 */
   variant: 'parent' | 'child' | 'projected' | 'orphan';
-  /** `variant === 'child'` 时标识是否为该父节点下最后一个可见子项（末项竖干截断至 17px）。 */
+  /** `variant === 'child'` 时标识是否为该父节点下最后一个可见子项（末项竖干截断无悬尾）。 */
   isLastChild: boolean;
   /** 当为投影行或筛选孤儿项时展示 `↳ {parentTitle}` 面包屑。 */
   parentTitle?: string;
@@ -52,8 +44,8 @@ export function isTerminalWorkItemStatus(status: WorkItemStatus): boolean {
 }
 
 /**
- * 6 态后端枚举 + `pending_inbox_count > 0` 自动冒泡 → 4 分组映射。
- * 非终态且含待审批投影的工作项自动冒泡至 `needs_you`。
+ * 6 态后端枚举 + `pending_inbox_count > 0` 自动冒泡 → 分组映射：
+ * `Needs you` → `In progress` → `Waiting` → `Planned` → `Done`。
  */
 export function getWorkItemBucket(
   item: Pick<WorkItemView, 'status' | 'pending_inbox_count'>,
@@ -66,6 +58,9 @@ export function getWorkItemBucket(
   }
   if (item.status === 'waiting') {
     return 'waiting';
+  }
+  if (item.status === 'planned') {
+    return 'planned';
   }
   return 'in_progress';
 }
@@ -92,28 +87,51 @@ export function computeProgressMetrics(
 }
 
 /**
- * `e` 快捷键一键完成前置安全校验：
- * - 终态（`done`/`cancelled`）：no-op；
- * - 含 `pending_inbox_count > 0`、`progress.needs_you > 0` 或 `blocked_by_item_ids.length > 0`：阻断误结；
- * - 其余正常放行。
+ * 多选 Bot 联合命中过滤（§2.3）：
+ * 当 `selectedBotIds` 非空时，凡「根项 owner 命中」或「任一委派子项 owner/origin 命中」的父子树均完整保留，
+ * 并返回应自动展开的父项 ID 集合。
  */
-export function canQuickComplete(item: WorkItemView): QuickCompleteCheck {
-  if (isTerminalWorkItemStatus(item.status)) {
-    return { kind: 'noop' };
+export function filterWorkItemTreeByBots(
+  rootItems: readonly WorkItemView[],
+  childrenByParent: Readonly<Record<string, WorkItemView[]>>,
+  selectedBotIds: ReadonlySet<string>,
+): {
+  matchedRoots: WorkItemView[];
+  autoExpandParentIds: Set<string>;
+} {
+  if (selectedBotIds.size === 0) {
+    return {
+      matchedRoots: [...rootItems],
+      autoExpandParentIds: new Set(),
+    };
   }
-  if (item.pending_inbox_count > 0) {
-    return { kind: 'blocked', reason: 'pending_inbox' };
+
+  const matchedRoots: WorkItemView[] = [];
+  const autoExpandParentIds = new Set<string>();
+
+  for (const item of rootItems) {
+    const selfMatched =
+      selectedBotIds.has(item.owner_bot_id) ||
+      Boolean(item.origin_bot_id && selectedBotIds.has(item.origin_bot_id));
+    const children = childrenByParent[item.id] ?? [];
+    const childMatched = children.some(
+      (child) =>
+        selectedBotIds.has(child.owner_bot_id) ||
+        Boolean(child.origin_bot_id && selectedBotIds.has(child.origin_bot_id)),
+    );
+
+    if (selfMatched || childMatched) {
+      matchedRoots.push(item);
+      if (children.length > 0 && childMatched) {
+        autoExpandParentIds.add(item.id);
+      }
+    }
   }
-  if ((item.progress?.needs_you ?? 0) > 0) {
-    return { kind: 'blocked', reason: 'child_needs_you' };
-  }
-  if (item.blocked_by_item_ids.length > 0) {
-    return { kind: 'blocked', reason: 'blocked_by' };
-  }
-  return { kind: 'ok' };
+
+  return { matchedRoots, autoExpandParentIds };
 }
 
-/** 将长 ID 截短为紧凑阻塞签可读标识（例如 `witem_parent_mc` -> `parent_mc` 或末 6 位）。 */
+/** 将长 ID 截短为紧凑标识（例如 `witem_parent_mc` -> `parent_mc`）。 */
 export function formatShortItemId(itemId: string): string {
   const stripped = itemId.startsWith('witem_') ? itemId.slice(6) : itemId;
   if (stripped.length <= 10) return stripped;
@@ -140,7 +158,8 @@ export interface BuildBucketsInput {
 }
 
 /**
- * 构建 4 分组列表结构与扁平可见行序列（供键盘 Triage `j`/`k` 使用）。
+ * 构建分组列表结构与扁平可见行序列（供键盘 Triage `j`/`k` 使用）。
+ * 分组顺序严格遵循：`Needs you` → `In progress` → `Waiting` → `Planned` → `Done`。
  */
 export function buildMissionControlSections(input: BuildBucketsInput): {
   sections: MissionControlGroupSection[];
@@ -184,10 +203,11 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
     needs_you: [],
     in_progress: [],
     waiting: [],
+    planned: [],
     done: [],
   };
 
-  // 1. 收集 depth 2 待审批/需确认子项（父项在 in_progress 或 waiting），置顶投影到 Needs you
+  // 1. 收集 depth 2 待审批/需确认子项（父项在 in_progress / waiting / planned），置顶投影到 Needs you
   const projectedChildIds = new Set<string>();
   const candidateChildren: WorkItemView[] = [...needsYouChildren];
   for (const children of Object.values(childrenByParent)) {
@@ -205,12 +225,11 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
     if (projectedChildIds.has(child.id)) continue;
 
     const parent = rootById.get(child.parent_item_id);
-    // 父项位于 In progress / Waiting（或未在当前页但非 needs_you）时，在 Needs you 顶部投影直达行
     const parentBucket = parent ? getWorkItemBucket(parent) : null;
     if (
       parentBucket === 'in_progress' ||
       parentBucket === 'waiting' ||
-      (!parent && !isSearchMode)
+      parentBucket === 'planned'
     ) {
       projectedChildIds.add(child.id);
       buckets.needs_you.push({
@@ -264,7 +283,6 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
     }
 
     if (item.parent_item_id) {
-      // 筛选结果中的孤儿子项：父项不在当前根列表中 -> 平铺于所属分组并附 `↳ Parent`，不画悬空 L 线
       if (!rootById.has(item.parent_item_id)) {
         buckets[bucket].push({
           rowKey: `orphan:${item.id}`,
@@ -283,20 +301,20 @@ export function buildMissionControlSections(input: BuildBucketsInput): {
     appendParentAndChildren(item, bucket);
   }
 
-  // 3. Done 分组：在 Active 模式下展开时合并懒加载的 done/cancelled 根项
-  for (const item of doneRootItems) {
-    if (item.parent_item_id) continue;
-    if (seenRootIds.has(item.id)) continue;
-    seenRootIds.add(item.id);
-    appendParentAndChildren(item, 'done');
+  // 3. Done 分组：在 All 模式下合并懒加载的 done/cancelled 根项
+  if (scope === 'all') {
+    for (const item of doneRootItems) {
+      if (item.parent_item_id) continue;
+      if (seenRootIds.has(item.id)) continue;
+      seenRootIds.add(item.id);
+      appendParentAndChildren(item, 'done');
+    }
   }
 
-  const order: MissionControlBucket[] = [
-    'needs_you',
-    'in_progress',
-    'waiting',
-    'done',
-  ];
+  const order: MissionControlBucket[] =
+    scope === 'all'
+      ? ['needs_you', 'in_progress', 'waiting', 'planned', 'done']
+      : ['needs_you', 'in_progress', 'waiting', 'planned'];
 
   const sections: MissionControlGroupSection[] = order.map((bucket) => {
     const rows = buckets[bucket];
@@ -327,7 +345,7 @@ export type KeyboardGuardResult =
   | { allowed: true; scope: 'detail_escape'; blurTarget: HTMLElement | null };
 
 const OPEN_MODAL_OR_MENU_SELECTOR =
-  '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]';
+  '[role="dialog"], [role="alertdialog"], [role="listbox"]:not([data-mc-list]), [role="menu"]';
 
 function hasOpenOverlay(): boolean {
   if (document.querySelector(OPEN_MODAL_OR_MENU_SELECTOR)) {
@@ -337,7 +355,6 @@ function hasOpenOverlay(): boolean {
     '[data-radix-popper-content-wrapper]',
   );
   for (const popper of poppers) {
-    // 放行纯悬停 Tooltip，拦截 Popover / Select / Menu 等交互浮层
     if (!popper.querySelector('[data-slot="tooltip-content"]')) {
       return true;
     }
@@ -356,25 +373,29 @@ function isEditableElement(el: Element | null): el is HTMLElement {
 /**
  * 五重纯键盘 Triage 硬守卫：
  * 1. `usePaneActive() === true`
- * 2. 跳过 IME 与组合键（`isComposing` / `metaKey` / `ctrlKey` / `altKey` / `shiftKey`）
+ * 2. 跳过 IME 与组合键（允许无 Ctrl/Meta/Alt 修饰的 `B` 键）
  * 3. 拦截可编辑节点（除非焦点在 `ItemDetail` 内按 `Escape`）
  * 4. 拦截任意打开态浮层/弹窗/下拉（`dialog`/`alertdialog`/`listbox`/`menu`/`radix-popper`）
- * 5. 焦点在 `ItemDetail` 内时屏蔽 `j`/`k`/`ArrowUp`/`ArrowDown`/`Enter`/`e`，仅放行两步 `Escape`
+ * 5. 焦点在 `ItemDetail` 内时屏蔽列表导航，仅放行两步 `Escape`
  */
 export function evaluateKeyboardGuard(
   event: KeyboardEvent,
   ctx: KeyboardGuardContext,
 ): KeyboardGuardResult {
-  // 守卫 1：非激活工作区直接早退
   if (!ctx.paneActive) return { allowed: false };
 
-  // 守卫 2：跳过 IME 组字与修饰键
+  const isBareBKey =
+    (event.key === 'b' || event.key === 'B') &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey;
+
   if (
     event.isComposing ||
     event.metaKey ||
     event.ctrlKey ||
     event.altKey ||
-    event.shiftKey
+    (event.shiftKey && !isBareBKey)
   ) {
     return { allowed: false };
   }
@@ -382,7 +403,6 @@ export function evaluateKeyboardGuard(
   const activeEl =
     event.target instanceof Element ? event.target : document.activeElement;
 
-  // 守卫 5：焦点位于 ItemDetail 内部时，屏蔽列表快捷键，仅放行两步 Escape
   const focusInDetail =
     ctx.detailOpen &&
     ctx.detailContainer !== null &&
@@ -393,7 +413,6 @@ export function evaluateKeyboardGuard(
     if (event.key !== 'Escape') {
       return { allowed: false };
     }
-    // 若 ItemDetail 内部打开了下拉/弹窗（如状态 ui/select listbox），交给 Radix 处理
     if (
       document.querySelector(
         '[role="listbox"], [role="menu"], [data-radix-popper-content-wrapper]',
@@ -408,12 +427,10 @@ export function evaluateKeyboardGuard(
     };
   }
 
-  // 守卫 3：拦截可编辑节点（除非焦点在 detail 内由上方处理）
   if (isEditableElement(activeEl)) {
     return { allowed: false };
   }
 
-  // 守卫 4：拦截任意打开态浮层/弹窗/Select/Popover
   if (hasOpenOverlay()) {
     return { allowed: false };
   }

@@ -126,6 +126,13 @@ export function useGlobalShortcuts(): void {
         },
       ],
       [
+        'app.mission-control-urgent',
+        () => {
+          getUiState().requestMcUrgentJump();
+          navigateTo(paths.missionControl.getHref());
+        },
+      ],
+      [
         'app.settings',
         () => {
           getUiState().openSettings();

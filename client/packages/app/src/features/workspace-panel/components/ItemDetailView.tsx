@@ -33,9 +33,11 @@ import { toast } from 'sonner';
 import {
   botInitials,
   buildHonestRelayChain,
+  extractReadOnlyChecklist,
   findOpenAskComment,
   MVP_STATUS_MENU_ITEMS,
   parseCommentAttachment,
+  type ReadOnlyChecklistStep,
 } from './item-detail-helpers';
 import {
   computeChildrenProgress,
@@ -156,6 +158,8 @@ function MiniAvatar({ label, size = 18 }: { label: string; size?: 18 | 20 }) {
 
 export interface ItemDetailViewProps {
   item: WorkItemView;
+  /** 'panel' = 单会话右栏（Batch 7B 默认）；'drawer' = Mission Control 同层共享抽屉（Batch 8 v3）。 */
+  mode?: 'panel' | 'drawer';
   canStepPrev: boolean;
   canStepNext: boolean;
   stepIndex?: number;
@@ -165,6 +169,15 @@ export interface ItemDetailViewProps {
   onStepNext: () => void;
   onItemUpdated?: (updated: WorkItemView) => void;
   onSelectChildItem?: (child: WorkItemView) => void;
+  /** 查看委派子项时，父项元信息（用于顶部 `↑ #ID title` 返回面包屑）。 */
+  parentItem?: { id: string; title: string } | null;
+  onSelectParentItem?: (parentId: string) => void;
+  /** 点击抽屉顶栏 `打开会话 ↗` 或协作链跳转时的回调。 */
+  onOpenSession?: (item: WorkItemView) => void;
+  /** 审批通过/拒绝成功后回调（通知上层立即失效并刷新列表）。 */
+  onInboxResolved?: (inboxId: string, itemId: string) => void;
+  /** 可选覆盖只读 Checklist 步骤（未传时自动从 description 提取）。 */
+  checklistOverride?: readonly ReadOnlyChecklistStep[];
   childrenOverride?: readonly WorkItemView[];
   commentsOverride?: readonly WorkItemComment[];
   inboxItemsOverride?: readonly InboxItem[];
@@ -181,6 +194,7 @@ export interface ItemDetailViewProps {
  */
 export function ItemDetailView({
   item: initialItem,
+  mode = 'panel',
   canStepPrev,
   canStepNext,
   stepIndex = 1,
@@ -190,6 +204,11 @@ export function ItemDetailView({
   onStepNext,
   onItemUpdated,
   onSelectChildItem,
+  parentItem = null,
+  onSelectParentItem,
+  onOpenSession,
+  onInboxResolved,
+  checklistOverride,
   childrenOverride,
   commentsOverride,
   inboxItemsOverride,
@@ -218,6 +237,12 @@ export function ItemDetailView({
     inboxItemsOverride ? [...inboxItemsOverride] : [],
   );
   const [resolvingInboxId, setResolvingInboxId] = useState<string | null>(null);
+  const [morphModeByInboxId, setMorphModeByInboxId] = useState<
+    Record<string, 'idle' | 'allow' | 'deny' | 'deny-reason'>
+  >({});
+  const [denyReasonByInboxId, setDenyReasonByInboxId] = useState<
+    Record<string, string>
+  >({});
 
   // Comments & Activity state
   const [comments, setComments] = useState<WorkItemComment[]>(() =>
@@ -288,7 +313,7 @@ export function ItemDetailView({
       .then((detail) => {
         if (cancelled) return;
         setItem(detail);
-        setChildren(detail.children ?? []);
+        setChildren(detail.children);
       })
       .catch(() => {
         // fallback to initialItem
@@ -407,7 +432,7 @@ export function ItemDetailView({
           try {
             const latest = await shell.api.getWorkItem(item.id);
             setItem(latest);
-            if (latest.children) setChildren(latest.children);
+            setChildren(latest.children);
             onItemUpdated?.(latest);
           } catch {
             // ignore refresh failure
@@ -532,6 +557,8 @@ export function ItemDetailView({
   const handleResolveInbox = async (
     inboxItem: InboxItem,
     decision: 'allow' | 'deny',
+    rememberScope: 'once' | 'session' = 'once',
+    denyReason?: string,
   ) => {
     if (resolvingInboxId) return;
     setResolvingInboxId(inboxItem.id);
@@ -543,21 +570,46 @@ export function ItemDetailView({
           : {
               kind: 'cmd',
               decision,
-              remember_scope: 'once',
+              remember_scope: rememberScope,
               decided_via: 'app',
             };
     try {
       if (shell) {
         await shell.api.resolveInboxItem(inboxItem.id, payload);
+        if (decision === 'deny' && denyReason?.trim()) {
+          await shell.api
+            .createWorkItemComment(
+              item.id,
+              {
+                body: pick({
+                  zh: `拒绝原因：${denyReason.trim()}`,
+                  en: `Denial reason: ${denyReason.trim()}`,
+                }),
+                author_kind: 'user',
+              },
+              { idempotencyKey: createIdempotencyKey() },
+            )
+            .catch(() => undefined);
+        }
         const refreshed = await shell.api.getWorkItem(item.id);
         setItem(refreshed);
         onItemUpdated?.(refreshed);
       }
       setInboxItems((prev) => prev.filter((x) => x.id !== inboxItem.id));
+      setMorphModeByInboxId((prev) => ({
+        ...prev,
+        [inboxItem.id]: 'idle',
+      }));
+      onInboxResolved?.(inboxItem.id, item.id);
       toast.success(
         decision === 'deny'
           ? pick({ zh: '已拒绝审批请求', en: 'Approval denied' })
-          : pick({ zh: '已批准请求', en: 'Approval granted' }),
+          : rememberScope === 'session'
+            ? pick({
+                zh: '已在本会话内允许执行',
+                en: 'Allowed for this session',
+              })
+            : pick({ zh: '已批准请求', en: 'Approval granted' }),
       );
     } catch (err) {
       toast.error(describeError(err).text);
@@ -756,13 +808,38 @@ export function ItemDetailView({
     [children, item],
   );
 
+  const isDrawer = mode === 'drawer';
+
+  const parsedChecklist = useMemo(
+    () => extractReadOnlyChecklist(item.description),
+    [item.description],
+  );
+  const checklistSteps = checklistOverride ?? parsedChecklist.steps;
+  const checklistDoneCount = useMemo(
+    () => checklistSteps.filter((s) => s.done).length,
+    [checklistSteps],
+  );
+  const displayDescription = checklistOverride
+    ? item.description
+    : parsedChecklist.cleanDescription;
+
   const effectiveProgress = useMemo(
     () =>
       children.length > 0 ? computeChildrenProgress(children) : item.progress,
     [children, item.progress],
   );
 
-  const showSubItemsCard = children.length > 0 || effectiveProgress.total > 0;
+  const showSubItemsCard = isDrawer
+    ? children.length > 0
+    : children.length > 0 || (effectiveProgress?.total ?? 0) > 0;
+
+  const showDrawerRelayCard =
+    isDrawer && (Boolean(relayChain) || children.length > 0);
+  const showPanelRelayCard = !isDrawer && Boolean(relayChain);
+
+  const parentCrumbId = item.parent_item_id ?? parentItem?.id ?? null;
+  const parentCrumbTitle =
+    parentItem?.title ?? item.parent_title ?? parentCrumbId ?? '';
 
   const currentStatusMeta =
     MVP_STATUS_MENU_ITEMS.find((entry) => entry.key === item.status) ??
@@ -778,6 +855,18 @@ export function ItemDetailView({
 
   const showReplyStrip = Boolean(openAsk && !replyStripHidden);
 
+  const handleOpenOwnerSession = useCallback(() => {
+    if (onOpenSession) {
+      onOpenSession(item);
+      return;
+    }
+    if (chatSessionId) {
+      void navigate(paths.session.getHref(chatSessionId));
+    } else {
+      void navigate(paths.bot.getHref(item.owner_bot_id));
+    }
+  }, [chatSessionId, item, navigate, onOpenSession]);
+
   return (
     <div
       ref={rootRef}
@@ -786,16 +875,58 @@ export function ItemDetailView({
       data-testid="item-detail-view"
       className="@container flex h-full min-h-0 flex-col bg-card outline-none"
     >
-      {/* Top return row (h-[34px]) */}
-      <div className="flex h-[34px] shrink-0 items-center justify-between px-2.5">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-1.5 rounded-[5px] px-1.5 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-        >
-          <ArrowLeft aria-hidden className="size-3.5" />
-          <span>Home</span>
-        </button>
+      {/* Top return / drawer action bar */}
+      <div className="flex h-[34px] shrink-0 items-center justify-between gap-2 px-2.5">
+        {isDrawer ? (
+          <>
+            <div className="min-w-0 flex-1">
+              {parentCrumbId ? (
+                <button
+                  type="button"
+                  data-testid="item-parent-breadcrumb"
+                  onClick={() => {
+                    onSelectParentItem?.(parentCrumbId);
+                  }}
+                  className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[5px] border border-border bg-secondary px-1.5 text-[11px] text-muted-foreground transition-colors hover:border-[var(--input)] hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <ArrowUp aria-hidden className="size-3 shrink-0" />
+                  <span className="shrink-0 font-mono tabular-nums">
+                    {formatWorkItemNum(parentCrumbId)}
+                  </span>
+                  <span className="truncate">{parentCrumbTitle}</span>
+                </button>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-testid="item-open-session-btn"
+                onClick={handleOpenOwnerSession}
+                className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-border bg-background px-2 text-[11.5px] font-medium text-foreground transition-colors hover:border-[var(--input)] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <span>{pick({ zh: '打开会话', en: 'Open chat' })}</span>
+                <ArrowUpRight aria-hidden className="size-3" />
+              </button>
+              <button
+                type="button"
+                aria-label={pick({ zh: '关闭详情', en: 'Close detail' })}
+                onClick={onBack}
+                className="inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <X aria-hidden className="size-3.5" />
+              </button>
+            </div>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 rounded-[5px] px-1.5 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <ArrowLeft aria-hidden className="size-3.5" />
+            <span>Home</span>
+          </button>
+        )}
       </div>
 
       {/* Sticky Detail Header */}
@@ -922,7 +1053,7 @@ export function ItemDetailView({
         ) : null}
 
         {/* Description (line-clamp-2 + Show more/less) */}
-        {item.description ? (
+        {displayDescription ? (
           <div>
             <p
               className={cn(
@@ -930,7 +1061,7 @@ export function ItemDetailView({
                 !descExpanded && 'line-clamp-2',
               )}
             >
-              {item.description}
+              {displayDescription}
             </p>
             <button
               type="button"
@@ -979,7 +1110,7 @@ export function ItemDetailView({
         </dl>
 
         {/* Honest Click-to-Jump Collaboration Relay Strip (auto-hidden when single-bot) */}
-        {relayChain ? (
+        {showPanelRelayCard || showDrawerRelayCard ? (
           <section
             data-testid="honest-relay-strip"
             className="flex flex-col gap-1.5 rounded-[9px] border border-border bg-foreground/[0.02] px-2.5 py-2"
@@ -988,7 +1119,7 @@ export function ItemDetailView({
               <span>协作链</span>
             </div>
             <div className="flex flex-wrap items-center gap-1">
-              {relayChain.upstream ? (
+              {relayChain?.upstream ? (
                 <>
                   <button
                     type="button"
@@ -1024,43 +1155,73 @@ export function ItemDetailView({
               ) : null}
 
               <span className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-[var(--ring)] bg-background pr-2 pl-1 text-[12px] font-semibold text-foreground">
-                <MiniAvatar
-                  label={botInitials(relayChain.current.name)}
-                  size={18}
-                />
-                <span>{relayChain.current.name}</span>
+                <MiniAvatar label={botInitials(ownerName)} size={18} />
+                <span>{ownerName}</span>
               </span>
 
-              {relayChain.plannedDownstream.map((node) => (
-                <span
-                  key={node.itemId}
-                  className="inline-flex items-center gap-1"
-                >
+              {isDrawer && children.length > 0 ? (
+                <>
                   <span
                     aria-hidden
-                    className="text-[11px] text-muted-foreground/45"
+                    className="text-[11px] text-muted-foreground/65"
                   >
-                    ⇢
+                    →
                   </span>
+                  {children.map((child) => {
+                    const childOwner = pureBotName(
+                      child.owner_bot_handle || child.owner_bot_id,
+                    );
+                    return (
+                      <button
+                        key={child.id}
+                        type="button"
+                        data-testid={`relay-child-${child.id}`}
+                        onClick={() => {
+                          onSelectChildItem?.(child);
+                        }}
+                        className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-border bg-secondary pr-2 pl-1 text-[12px] text-foreground transition-colors hover:border-[var(--input)] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                      >
+                        <MiniAvatar label={botInitials(childOwner)} size={18} />
+                        <span>{childOwner}</span>
+                        <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                          {formatWorkItemNum(child.id)}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </>
+              ) : (
+                (relayChain?.plannedDownstream ?? []).map((node) => (
                   <span
-                    data-testid={`relay-planned-${node.botId}`}
-                    title={pick({
-                      zh: '尚未开始，暂无会话',
-                      en: 'Not started yet, no session',
-                    })}
-                    className="inline-flex h-6 cursor-default items-center gap-1.5 rounded-[6px] border border-dashed border-border px-2 text-[12px] text-muted-foreground"
+                    key={node.itemId}
+                    className="inline-flex items-center gap-1"
                   >
-                    <BotItemStatusIcon status="planned" />
-                    <span>{node.name}</span>
-                    <span className="text-[10px]">待开始</span>
+                    <span
+                      aria-hidden
+                      className="text-[11px] text-muted-foreground/45"
+                    >
+                      ⇢
+                    </span>
+                    <span
+                      data-testid={`relay-planned-${node.botId}`}
+                      title={pick({
+                        zh: '尚未开始，暂无会话',
+                        en: 'Not started yet, no session',
+                      })}
+                      className="inline-flex h-6 cursor-default items-center gap-1.5 rounded-[6px] border border-dashed border-border px-2 text-[12px] text-muted-foreground"
+                    >
+                      <BotItemStatusIcon status="planned" />
+                      <span>{node.name}</span>
+                      <span className="text-[10px]">待开始</span>
+                    </span>
                   </span>
-                </span>
-              ))}
+                ))
+              )}
             </div>
           </section>
         ) : null}
 
-        {/* Cross-Harness Native Sub-items Progress Checklist (auto-hidden when total === 0) */}
+        {/* Delegated Sub-items Card (drawer: navigation-only; panel: interactive C26) */}
         {showSubItemsCard ? (
           <section
             data-testid="sub-items-card"
@@ -1068,15 +1229,19 @@ export function ItemDetailView({
           >
             <div className="flex items-center gap-1.5 pb-0.5 text-[12px] font-semibold text-foreground">
               <MicroProgressRing
-                done={effectiveProgress.done}
-                total={effectiveProgress.total}
+                done={effectiveProgress?.done ?? 0}
+                total={effectiveProgress?.total ?? 0}
               />
-              <span>Sub-items</span>
+              <span>
+                {isDrawer
+                  ? pick({ zh: '委派子项', en: 'Delegated items' })
+                  : 'Sub-items'}
+              </span>
               <span
                 data-testid="sub-items-ratio"
                 className="font-normal text-muted-foreground tabular-nums"
               >
-                {effectiveProgress.done}/{effectiveProgress.total}
+                {effectiveProgress?.done ?? 0}/{effectiveProgress?.total ?? 0}
               </span>
             </div>
 
@@ -1086,6 +1251,41 @@ export function ItemDetailView({
                 const childOwner = pureBotName(
                   child.owner_bot_handle || child.owner_bot_id,
                 );
+                if (isDrawer) {
+                  return (
+                    <button
+                      key={child.id}
+                      type="button"
+                      data-sub-item-id={child.id}
+                      data-testid={`drawer-delegated-child-${child.id}`}
+                      onClick={() => {
+                        onSelectChildItem?.(child);
+                      }}
+                      className="flex min-h-[28px] w-full items-center gap-2 rounded-[6px] px-1.5 text-left text-[12px] transition-colors hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                    >
+                      <BotItemStatusIcon
+                        status={toBotItemStatusIcon(
+                          child.status,
+                          child.pending_inbox_count,
+                        )}
+                      />
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {formatWorkItemNum(child.id)}
+                      </span>
+                      <span
+                        className={cn(
+                          'min-w-0 flex-1 truncate',
+                          isDone ? 'text-muted-foreground' : 'text-foreground',
+                        )}
+                      >
+                        {child.title}
+                      </span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {childOwner}
+                      </span>
+                    </button>
+                  );
+                }
                 return (
                   <div
                     key={child.id}
@@ -1133,33 +1333,76 @@ export function ItemDetailView({
               })}
             </div>
 
-            {/* Quick add sub-item row: placeholder strictly "添加子步骤…" */}
-            <div className="flex items-center gap-1.5 px-1.5 pt-0.5">
-              <Plus
-                aria-hidden
-                className="size-3 shrink-0 text-muted-foreground"
+            {/* Quick add sub-item row: only in panel mode (drawer is strictly form-free) */}
+            {!isDrawer ? (
+              <div className="flex items-center gap-1.5 px-1.5 pt-0.5">
+                <Plus
+                  aria-hidden
+                  className="size-3 shrink-0 text-muted-foreground"
+                />
+                <input
+                  type="text"
+                  value={newSubTitle}
+                  disabled={creatingSub}
+                  onChange={(event) => {
+                    setNewSubTitle(event.target.value);
+                  }}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === 'Enter' &&
+                      !event.nativeEvent.isComposing &&
+                      newSubTitle.trim()
+                    ) {
+                      event.preventDefault();
+                      void handleCreateSubItem();
+                    }
+                  }}
+                  placeholder="添加子步骤…"
+                  aria-label="添加子步骤…"
+                  className="h-6 min-w-0 flex-1 border-none bg-transparent text-[11.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
+                />
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+
+        {/* Purely Read-Only Execution Checklist Card (never a button, never mutates status, auto-hidden when 0 steps) */}
+        {checklistSteps.length > 0 ? (
+          <section
+            data-testid="readonly-checklist-card"
+            className="flex flex-col gap-1 rounded-[10px] border border-border bg-foreground/[0.02] px-2.5 py-2"
+          >
+            <div className="flex items-center gap-1.5 pb-0.5 text-[12px] font-semibold text-foreground">
+              <MicroProgressRing
+                done={checklistDoneCount}
+                total={checklistSteps.length}
               />
-              <input
-                type="text"
-                value={newSubTitle}
-                disabled={creatingSub}
-                onChange={(event) => {
-                  setNewSubTitle(event.target.value);
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === 'Enter' &&
-                    !event.nativeEvent.isComposing &&
-                    newSubTitle.trim()
-                  ) {
-                    event.preventDefault();
-                    void handleCreateSubItem();
-                  }
-                }}
-                placeholder="添加子步骤…"
-                aria-label="添加子步骤…"
-                className="h-6 min-w-0 flex-1 border-none bg-transparent text-[11.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
-              />
+              <span>Checklist</span>
+              <span
+                data-testid="readonly-checklist-ratio"
+                className="font-normal text-muted-foreground tabular-nums"
+              >
+                {checklistDoneCount}/{checklistSteps.length}
+              </span>
+            </div>
+            <div className="flex flex-col gap-0.5">
+              {checklistSteps.map((step, idx) => (
+                <div
+                  key={`${String(idx)}-${step.text}`}
+                  data-testid="readonly-checklist-row"
+                  className={cn(
+                    'flex min-h-[25px] cursor-default items-center gap-2 px-1 py-0.5 text-[12px] select-text',
+                    step.done ? 'text-muted-foreground' : 'text-foreground',
+                  )}
+                >
+                  <BotItemStatusIcon
+                    status={step.done ? 'done' : 'in_progress'}
+                  />
+                  <span className="min-w-0 flex-1 leading-snug">
+                    {step.text}
+                  </span>
+                </div>
+              ))}
             </div>
           </section>
         ) : null}
@@ -1197,33 +1440,250 @@ export function ItemDetailView({
                     </span>
                   </div>
                   {command ? (
-                    <pre className="overflow-x-auto rounded-md border border-border bg-background/80 px-2.5 py-1.5 font-mono text-[11px] text-foreground">
+                    <pre
+                      tabIndex={0}
+                      className="overflow-x-auto rounded-md border border-border bg-background/80 px-2.5 py-1.5 font-mono text-[11px] text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                    >
                       $ {command}
                     </pre>
                   ) : null}
-                  <div className="flex items-center justify-end gap-1.5">
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      loading={busy}
-                      onClick={() => {
-                        void handleResolveInbox(inboxItem, 'deny');
-                      }}
-                    >
-                      {pick({ zh: '拒绝', en: 'Deny' })}
-                    </Button>
-                    <Button
-                      type="button"
-                      size="xs"
-                      loading={busy}
-                      onClick={() => {
-                        void handleResolveInbox(inboxItem, 'allow');
-                      }}
-                    >
-                      {pick({ zh: '允许本次', en: 'Allow once' })}
-                    </Button>
-                  </div>
+                  {isDrawer ? (
+                    (() => {
+                      const morph = morphModeByInboxId[inboxItem.id] ?? 'idle';
+                      const reasonText =
+                        denyReasonByInboxId[inboxItem.id] ?? '';
+                      if (morph === 'allow') {
+                        return (
+                          <div
+                            data-testid={`morph-allow-${inboxItem.id}`}
+                            className="flex items-center gap-1.5"
+                          >
+                            <Button
+                              type="button"
+                              size="xs"
+                              loading={busy}
+                              onClick={() => {
+                                void handleResolveInbox(
+                                  inboxItem,
+                                  'allow',
+                                  'once',
+                                );
+                              }}
+                            >
+                              {pick({ zh: '仅此次', en: 'Once' })}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              loading={busy}
+                              onClick={() => {
+                                void handleResolveInbox(
+                                  inboxItem,
+                                  'allow',
+                                  'session',
+                                );
+                              }}
+                            >
+                              {pick({
+                                zh: '本会话允许',
+                                en: 'Allow in session',
+                              })}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={pick({ zh: '收起', en: 'Cancel' })}
+                              onClick={() => {
+                                setMorphModeByInboxId((prev) => ({
+                                  ...prev,
+                                  [inboxItem.id]: 'idle',
+                                }));
+                              }}
+                            >
+                              <X aria-hidden className="size-3" />
+                            </Button>
+                          </div>
+                        );
+                      }
+                      if (morph === 'deny') {
+                        return (
+                          <div
+                            data-testid={`morph-deny-${inboxItem.id}`}
+                            className="flex items-center gap-1.5"
+                          >
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={pick({ zh: '收起', en: 'Cancel' })}
+                              onClick={() => {
+                                setMorphModeByInboxId((prev) => ({
+                                  ...prev,
+                                  [inboxItem.id]: 'idle',
+                                }));
+                              }}
+                            >
+                              <X aria-hidden className="size-3" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              loading={busy}
+                              className="text-destructive hover:text-destructive"
+                              onClick={() => {
+                                void handleResolveInbox(inboxItem, 'deny');
+                              }}
+                            >
+                              {pick({ zh: '确认拒绝', en: 'Confirm deny' })}
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              onClick={() => {
+                                setMorphModeByInboxId((prev) => ({
+                                  ...prev,
+                                  [inboxItem.id]: 'deny-reason',
+                                }));
+                              }}
+                            >
+                              {pick({
+                                zh: '附原因拒绝',
+                                en: 'Deny with reason',
+                              })}
+                            </Button>
+                          </div>
+                        );
+                      }
+                      if (morph === 'deny-reason') {
+                        return (
+                          <div className="space-y-1.5">
+                            <input
+                              type="text"
+                              value={reasonText}
+                              onChange={(event) => {
+                                const val = event.target.value;
+                                setDenyReasonByInboxId((prev) => ({
+                                  ...prev,
+                                  [inboxItem.id]: val,
+                                }));
+                              }}
+                              onKeyDown={(event) => {
+                                if (
+                                  event.key === 'Enter' &&
+                                  !event.nativeEvent.isComposing
+                                ) {
+                                  event.preventDefault();
+                                  void handleResolveInbox(
+                                    inboxItem,
+                                    'deny',
+                                    'once',
+                                    reasonText,
+                                  );
+                                }
+                              }}
+                              placeholder={pick({
+                                zh: '输入拒绝原因…',
+                                en: 'Reason for denying…',
+                              })}
+                              className="h-7 w-full rounded-[6px] border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-[var(--input)] focus:outline-none"
+                            />
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={pick({ zh: '收起', en: 'Cancel' })}
+                                onClick={() => {
+                                  setMorphModeByInboxId((prev) => ({
+                                    ...prev,
+                                    [inboxItem.id]: 'idle',
+                                  }));
+                                }}
+                              >
+                                <X aria-hidden className="size-3" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                loading={busy}
+                                className="text-destructive hover:text-destructive"
+                                onClick={() => {
+                                  void handleResolveInbox(
+                                    inboxItem,
+                                    'deny',
+                                    'once',
+                                    reasonText,
+                                  );
+                                }}
+                              >
+                                {pick({ zh: '确认拒绝', en: 'Confirm deny' })}
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="xs"
+                            loading={busy}
+                            onClick={() => {
+                              setMorphModeByInboxId((prev) => ({
+                                ...prev,
+                                [inboxItem.id]: 'allow',
+                              }));
+                            }}
+                          >
+                            {pick({ zh: '允许执行', en: 'Allow' })}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            loading={busy}
+                            onClick={() => {
+                              setMorphModeByInboxId((prev) => ({
+                                ...prev,
+                                [inboxItem.id]: 'deny',
+                              }));
+                            }}
+                          >
+                            {pick({ zh: '拒绝', en: 'Deny' })}
+                          </Button>
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    <div className="flex items-center justify-end gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        loading={busy}
+                        onClick={() => {
+                          void handleResolveInbox(inboxItem, 'deny');
+                        }}
+                      >
+                        {pick({ zh: '拒绝', en: 'Deny' })}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="xs"
+                        loading={busy}
+                        onClick={() => {
+                          void handleResolveInbox(inboxItem, 'allow');
+                        }}
+                      >
+                        {pick({ zh: '允许本次', en: 'Allow once' })}
+                      </Button>
+                    </div>
+                  )}
                 </article>
               );
             })}

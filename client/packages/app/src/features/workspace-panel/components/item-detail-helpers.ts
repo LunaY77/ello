@@ -197,3 +197,38 @@ export function findOpenAskComment(
   }
   return null;
 }
+
+export interface ReadOnlyChecklistStep {
+  text: string;
+  done: boolean;
+}
+
+const CHECKLIST_LINE_RE = /^\s*[-*]\s*\[([ xX])\]\s+(.+)$/;
+
+/**
+ * 从单条 WorkItem 的 description 中提取内部只读执行步骤（Markdown task list），
+ * 并返回去除步骤行后的纯净正文描述。步骤数为 0 时调用方自动隐藏 Checklist 卡片。
+ */
+export function extractReadOnlyChecklist(description: string): {
+  steps: ReadOnlyChecklistStep[];
+  cleanDescription: string;
+} {
+  if (!description) return { steps: [], cleanDescription: '' };
+  const steps: ReadOnlyChecklistStep[] = [];
+  const keptLines: string[] = [];
+  for (const line of description.split('\n')) {
+    const match = CHECKLIST_LINE_RE.exec(line);
+    if (match?.[1] && match[2]) {
+      steps.push({
+        done: match[1].toLowerCase() === 'x',
+        text: match[2].trim(),
+      });
+    } else {
+      keptLines.push(line);
+    }
+  }
+  return {
+    steps,
+    cleanDescription: keptLines.join('\n').trim(),
+  };
+}

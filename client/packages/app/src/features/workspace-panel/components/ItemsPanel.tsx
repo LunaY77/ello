@@ -29,6 +29,7 @@ import {
   type WorkItemView,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
+import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 export interface AutomationSummaryRow {
@@ -109,6 +110,36 @@ export function ItemsPanel({
     initialSelectedId,
   );
   const [mutatingId, setMutatingId] = useState<string | null>(null);
+  const pendingItemDetailId = useUiStore((s) => s.pendingItemDetailId);
+  const setPendingItemDetailId = useUiStore((s) => s.setPendingItemDetailId);
+
+  useEffect(() => {
+    if (!pendingItemDetailId) return;
+    const matched = items.find((it) => it.id === pendingItemDetailId);
+    if (matched) {
+      setSelectedId(matched.id);
+      setPendingItemDetailId(null);
+      return;
+    }
+    if (!shell || loading) return;
+    let cancelled = false;
+    void shell.api
+      .getWorkItem(pendingItemDetailId)
+      .then((detail) => {
+        if (cancelled) return;
+        setItems((prev) =>
+          prev.some((it) => it.id === detail.id) ? prev : [detail, ...prev],
+        );
+        setSelectedId(detail.id);
+        setPendingItemDetailId(null);
+      })
+      .catch(() => {
+        if (!cancelled) setPendingItemDetailId(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [items, loading, pendingItemDetailId, setPendingItemDetailId, shell]);
 
   useEffect(() => {
     if (itemsOverride) {
@@ -402,7 +433,7 @@ export function ItemsPanel({
                         !isRowClosed &&
                         (item.status === 'needs_you' ||
                           item.pending_inbox_count > 0);
-                      const hasProgress = item.progress.total > 0;
+                      const hasProgress = (item.progress?.total ?? 0) > 0;
                       const compactAge = formatCompactAge(item.updated_at);
                       const busy = mutatingId === item.id;
 
@@ -453,7 +484,8 @@ export function ItemsPanel({
                                 data-testid={`item-progress-${item.id}`}
                                 className="rounded-[4px] bg-secondary px-1 font-mono text-[10.5px] text-muted-foreground tabular-nums"
                               >
-                                {item.progress.done}/{item.progress.total}
+                                {item.progress?.done ?? 0}/
+                                {item.progress?.total ?? 0}
                               </span>
                             ) : null}
                             {isUnread ? (
