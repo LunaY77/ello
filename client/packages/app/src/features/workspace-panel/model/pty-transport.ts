@@ -1,3 +1,5 @@
+import { createMockZshSession, type MockZshSession } from './mock-zsh';
+
 export type PtyConnectionMode = 'connecting' | 'ws' | 'mock' | 'error';
 
 export interface PtyLogEntry {
@@ -36,7 +38,7 @@ export interface PtyTransport {
 let logSeq = 1;
 function nextLogId(): string {
   logSeq += 1;
-  return `pty-log-${logSeq}`;
+  return `pty-log-${String(logSeq)}`;
 }
 
 interface PtyControlFrame {
@@ -44,6 +46,8 @@ interface PtyControlFrame {
   code?: number | string | null;
   message?: string;
   data?: string;
+  active?: boolean;
+  label?: string;
 }
 
 function parseControlFrame(raw: string): PtyControlFrame | null {
@@ -61,16 +65,14 @@ function parseControlFrame(raw: string): PtyControlFrame | null {
 
 /**
  * 创建真实 PTY WebSocket 传输（对齐 `WS /v1/terminals/{tid}/ws`：二进制 UTF-8 输出帧 + JSON 控制帧），
- * 当处于 Storybook / 离线无 WS 地址时安全降级为本地交互式 Mock PTY。
+ * 当处于 Storybook / 离线无 WS 地址时安全降级为字符级实时 Mock zsh 状态机。
  */
 export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
   const state = { disposed: false };
   const isDisposed = () => state.disposed;
   let mode: PtyConnectionMode = 'mock';
   let socket: WebSocket | null = null;
-  let lineBuffer = '';
-  let activeProcessTimer: ReturnType<typeof setInterval> | null = null;
-  let activeProcessName: string | null = null;
+  let mockZsh: MockZshSession | null = null;
   let exitReported = false;
   const decoder = new TextDecoder('utf-8');
 
@@ -80,116 +82,49 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
     options.onModeChange(next);
   };
 
-  const writePrompt = () => {
-    if (isDisposed()) return;
-    options.onOutput(
-      `\r\n\x1b[36m${options.cwd}\x1b[0m \x1b[32m(${options.branch})\x1b[0m $ `,
-    );
+  const ensureMockZsh = (emitBanner: boolean): MockZshSession => {
+    if (mockZsh) return mockZsh;
+    const session = createMockZshSession({
+      cwd: options.cwd,
+      branch: options.branch,
+      onOutput: (chunk) => {
+        if (!isDisposed()) {
+          options.onOutput(chunk);
+        }
+      },
+      onLog: (entry) => {
+        if (!isDisposed()) {
+          options.onLog({ id: nextLogId(), ...entry });
+        }
+      },
+      onClear: () => {
+        if (!isDisposed()) {
+          options.onClear();
+        }
+      },
+      onActiveProcessChange: (active, label) => {
+        if (!isDisposed()) {
+          options.onActiveProcessChange(active, label);
+        }
+      },
+      onExit: (code) => {
+        if (!isDisposed() && !exitReported) {
+          exitReported = true;
+          options.onExit?.({ code, reason: 'exit' });
+        }
+      },
+    });
+    mockZsh = session;
+    if (emitBanner && !isDisposed()) {
+      session.writePrompt(false);
+    }
+    return session;
   };
 
-  const stopActiveProcess = (announce = true) => {
-    if (activeProcessTimer !== null) {
-      clearInterval(activeProcessTimer);
-      activeProcessTimer = null;
-    }
-    if (activeProcessName !== null) {
-      const stopped = activeProcessName;
-      activeProcessName = null;
-      options.onActiveProcessChange(false);
-      if (announce && !isDisposed()) {
-        options.onOutput(`\r\n^C\r\n[${stopped} stopped]`);
-        options.onLog({
-          id: nextLogId(),
-          kind: 'out',
-          text: `^C [${stopped} stopped]`,
-        });
-        writePrompt();
-      }
-    }
-  };
+  const isJsdom =
+    typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
 
-  const executeOfflineCommand = (raw: string) => {
-    if (isDisposed()) return;
-    const trimmed = raw.trim();
-    if (!trimmed) {
-      writePrompt();
-      return;
-    }
-
-    if (trimmed === 'clear') {
-      options.onClear();
-      options.onOutput('\x1b[2J\x1b[H');
-      writePrompt();
-      return;
-    }
-
-    const exitMatch = /^exit(?:\s+(-?\d+))?$/.exec(trimmed);
-    if (exitMatch) {
-      const code = exitMatch[1] ? Number.parseInt(exitMatch[1], 10) : 0;
-      const exitMsg = `[process exited with code ${String(code)}]`;
-      stopActiveProcess(false);
-      options.onLog({ id: nextLogId(), kind: 'cmd', text: trimmed });
-      options.onOutput(`\r\n${exitMsg}`);
-      options.onLog({
-        id: nextLogId(),
-        kind: code === 0 ? 'ok' : 'err',
-        text: exitMsg,
-      });
-      exitReported = true;
-      options.onExit?.({ code, reason: 'exit' });
-      return;
-    }
-
-    options.onLog({ id: nextLogId(), kind: 'cmd', text: trimmed });
-
-    if (
-      /^(?:pnpm\s+dev|npm\s+run\s+dev|vite|uvicorn|watch|sleep\b|tail\s+-f)/.test(
-        trimmed,
-      )
-    ) {
-      stopActiveProcess(false);
-      activeProcessName = trimmed;
-      options.onActiveProcessChange(true, trimmed);
-      const startMsg = `Started "${trimmed}" — press Ctrl+C to stop`;
-      options.onOutput(`\r\n\x1b[32m${startMsg}\x1b[0m`);
-      options.onLog({ id: nextLogId(), kind: 'ok', text: startMsg });
-      let tick = 1;
-      activeProcessTimer = setInterval(() => {
-        if (isDisposed() || !activeProcessName) return;
-        const msg = `[${trimmed}] ready · heartbeat #${tick}`;
-        tick += 1;
-        options.onOutput(`\r\n${msg}`);
-        options.onLog({ id: nextLogId(), kind: 'out', text: msg });
-      }, 4500);
-      return;
-    }
-
-    if (trimmed === 'pwd') {
-      options.onOutput(`\r\n${options.cwd}`);
-      options.onLog({ id: nextLogId(), kind: 'out', text: options.cwd });
-      writePrompt();
-      return;
-    }
-
-    if (trimmed === 'ls') {
-      const out = 'client/  docs/  integrations/  python/  scripts/  Makefile';
-      options.onOutput(`\r\n${out}`);
-      options.onLog({ id: nextLogId(), kind: 'out', text: out });
-      writePrompt();
-      return;
-    }
-
-    const fallback = trimmed.startsWith('pytest')
-      ? '42 passed in 2.74s'
-      : trimmed === 'git status'
-        ? `On branch ${options.branch}\nnothing to commit, working tree clean`
-        : `echo: ${trimmed}`;
-    options.onOutput(`\r\n\x1b[32m${fallback.replace(/\n/g, '\r\n')}\x1b[0m`);
-    options.onLog({ id: nextLogId(), kind: 'ok', text: fallback });
-    writePrompt();
-  };
-
-  if (options.wsUrl && typeof WebSocket !== 'undefined') {
+  if (options.wsUrl && typeof WebSocket !== 'undefined' && !isJsdom) {
     setMode('connecting');
     try {
       const ws = new WebSocket(options.wsUrl);
@@ -223,6 +158,10 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
             return;
           }
           if (ctrl?.type === 'replay_done') {
+            return;
+          }
+          if (ctrl?.type === 'process') {
+            options.onActiveProcessChange(Boolean(ctrl.active), ctrl.label);
             return;
           }
           if (ctrl?.type === 'exit') {
@@ -263,7 +202,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         if (isDisposed()) return;
         socket = null;
         setMode('mock');
-        writePrompt();
+        ensureMockZsh(true);
       });
       ws.addEventListener('close', () => {
         if (isDisposed()) return;
@@ -279,61 +218,31 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
     } catch {
       socket = null;
       setMode('mock');
-      writePrompt();
+      ensureMockZsh(true);
     }
   } else {
     setMode('mock');
-    options.onOutput(`Ello PTY (${options.branch})`);
-    writePrompt();
+    ensureMockZsh(true);
   }
 
   return {
     sendInput: (data) => {
       if (isDisposed()) return;
+      // 真实 PTY 模式：逐键透传原始 UTF-8 / VT 序列，前端零本地二次回显
       if (socket && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'input', data }));
         return;
       }
-      if (data === '\x03') {
-        stopActiveProcess(true);
-        lineBuffer = '';
-        return;
-      }
-      if (data === '\r' || data === '\n') {
-        const cmd = lineBuffer;
-        lineBuffer = '';
-        executeOfflineCommand(cmd);
-        return;
-      }
-      if (data === '\x7f' || data === '\b') {
-        if (lineBuffer.length > 0) {
-          lineBuffer = lineBuffer.slice(0, -1);
-          options.onOutput('\b \b');
-        }
-        return;
-      }
-      lineBuffer += data;
-      options.onOutput(data);
+      ensureMockZsh(false).feed(data);
     },
 
     sendCommand: (command) => {
       if (isDisposed()) return Promise.resolve();
       if (socket && socket.readyState === WebSocket.OPEN) {
-        const trimmed = command.trim();
-        options.onLog({ id: nextLogId(), kind: 'cmd', text: command });
-        if (
-          /^(?:pnpm\s+dev|npm\s+run\s+dev|vite|uvicorn|watch|sleep\b|tail\s+-f)/.test(
-            trimmed,
-          )
-        ) {
-          activeProcessName = trimmed;
-          options.onActiveProcessChange(true, trimmed);
-        }
-        socket.send(JSON.stringify({ type: 'input', data: `${command}\n` }));
+        socket.send(JSON.stringify({ type: 'input', data: `${command}\r` }));
         return Promise.resolve();
       }
-      options.onOutput(command);
-      executeOfflineCommand(command);
+      ensureMockZsh(false).runCommand(command);
       return Promise.resolve();
     },
 
@@ -345,27 +254,25 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
 
     interrupt: () => {
       if (socket && socket.readyState === WebSocket.OPEN) {
-        if (activeProcessName !== null) {
-          activeProcessName = null;
-          options.onActiveProcessChange(false);
-        }
         socket.send(JSON.stringify({ type: 'signal', signal: 'SIGINT' }));
         return;
       }
-      stopActiveProcess(true);
+      ensureMockZsh(false).interrupt();
     },
 
     clear: () => {
-      options.onClear();
-      options.onOutput('\x1b[2J\x1b[H');
-      if (!socket || socket.readyState !== WebSocket.OPEN) {
-        writePrompt();
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        options.onClear();
+        socket.send(JSON.stringify({ type: 'input', data: '\x0c' }));
+        return;
       }
+      ensureMockZsh(false).clear();
     },
 
     dispose: () => {
       state.disposed = true;
-      stopActiveProcess(false);
+      mockZsh?.dispose();
+      mockZsh = null;
       if (socket) {
         socket.close();
         socket = null;

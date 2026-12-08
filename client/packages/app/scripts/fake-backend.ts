@@ -15,6 +15,7 @@ import {
 } from 'node:http';
 import type { Duplex } from 'node:stream';
 
+import { createMockZshSession } from '../src/features/workspace-panel/model/mock-zsh.ts';
 import {
   FakeBackend,
   SEED_BOT_IDS,
@@ -555,21 +556,6 @@ function decodeWsFrames(buf: Buffer): {
   return { messages, rest: buf.subarray(offset), closed };
 }
 
-function simulatePtyCommand(rawCmd: string): string {
-  const cmd = rawCmd.trim();
-  if (!cmd) return '';
-  if (cmd.startsWith('pytest')) {
-    return 'tests/test_agents.py .......................................... [100%]\r\n42 passed in 0.84s\r\n';
-  }
-  if (cmd.startsWith('git status')) {
-    return 'On branch refactor/5-connectors\r\nChanges not staged for commit:\r\n  modified:   python/ello/agents/__init__.py\r\n  modified:   python/ello/agents/permissions.py\r\n';
-  }
-  if (cmd === 'ls' || cmd.startsWith('ls ')) {
-    return 'python/  client/  docs/  Makefile  README.md\r\n';
-  }
-  return `$ ${cmd}\r\nok\r\n`;
-}
-
 const wsSockets = new Set<Duplex>();
 
 function handleTerminalWsUpgrade(req: IncomingMessage, socket: Duplex): void {
@@ -579,9 +565,7 @@ function handleTerminalWsUpgrade(req: IncomingMessage, socket: Duplex): void {
     return;
   }
   wsSockets.add(socket);
-  socket.on('close', () => {
-    wsSockets.delete(socket);
-  });
+
   const accept = createHash('sha1')
     .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
     .digest('base64');
@@ -596,50 +580,61 @@ function handleTerminalWsUpgrade(req: IncomingMessage, socket: Duplex): void {
     ].join('\r\n'),
   );
 
-  // Send initial prompt
-  socket.write(
-    encodeWsTextFrame(
-      JSON.stringify({ type: 'output', data: '~/code/ello $ ' }),
-    ),
-  );
+  const sendFrame = (payload: Record<string, unknown>) => {
+    if (socket.destroyed || !socket.writable) return;
+    socket.write(encodeWsTextFrame(JSON.stringify(payload)));
+  };
+
+  const zsh = createMockZshSession({
+    cwd: '~/code/ello',
+    branch: 'dev',
+    onOutput: (chunk) => {
+      sendFrame({ type: 'output', data: chunk });
+    },
+    onActiveProcessChange: (active, label) => {
+      sendFrame({ type: 'process', active, label });
+    },
+    onExit: (code) => {
+      sendFrame({ type: 'exit', code });
+    },
+  });
+
+  socket.on('close', () => {
+    wsSockets.delete(socket);
+    zsh.dispose();
+  });
+
+  // Send initial zsh prompt
+  zsh.writePrompt(false);
 
   let buf: Buffer = Buffer.alloc(0);
-  let lineBuffer = '';
 
   socket.on('data', (chunk: Buffer) => {
     buf = Buffer.concat([buf, chunk]);
     const { messages, rest, closed } = decodeWsFrames(buf);
     buf = rest;
     if (closed) {
+      zsh.dispose();
       socket.end();
       return;
     }
     for (const msg of messages) {
-      let input = '';
+      let parsed: { type?: string; data?: string; signal?: string };
       try {
-        const parsed = JSON.parse(msg) as { type?: string; data?: string };
-        if (parsed.type === 'input' && typeof parsed.data === 'string') {
-          input = parsed.data;
-        }
+        parsed = JSON.parse(msg) as {
+          type?: string;
+          data?: string;
+          signal?: string;
+        };
       } catch {
-        input = msg;
+        parsed = { type: 'input', data: msg };
       }
-      if (!input) continue;
-      lineBuffer += input;
-      if (lineBuffer.includes('\n') || lineBuffer.includes('\r')) {
-        const parts = lineBuffer.split(/\r?\n|\r/);
-        lineBuffer = parts.pop() ?? '';
-        for (const cmd of parts) {
-          const out = simulatePtyCommand(cmd);
-          socket.write(
-            encodeWsTextFrame(
-              JSON.stringify({
-                type: 'output',
-                data: `${cmd}\r\n${out}~/code/ello $ `,
-              }),
-            ),
-          );
-        }
+      if (parsed.type === 'signal' && parsed.signal === 'SIGINT') {
+        zsh.interrupt();
+        continue;
+      }
+      if (parsed.type === 'input' && typeof parsed.data === 'string') {
+        zsh.feed(parsed.data);
       }
     }
   });

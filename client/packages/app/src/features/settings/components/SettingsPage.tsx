@@ -12,6 +12,7 @@ import {
   Search,
   SlidersHorizontal,
   Sun,
+  Terminal,
   X,
 } from 'lucide-react';
 import {
@@ -36,6 +37,7 @@ import { SearchSection } from './SearchSection';
 import { SettingsSearchProvider } from './SettingsParts';
 import { ShortcutsSection } from './ShortcutsSection';
 import { StatusSection } from './StatusSection';
+import { TerminalSection } from './TerminalSection';
 import { WorkspacesSection } from './WorkspacesSection';
 
 import { PageHeader } from '@/components/layouts';
@@ -66,6 +68,7 @@ import { cn } from '@/utils/cn';
 const TAB_ICONS: Record<SettingsTab, ComponentType<{ className?: string }>> = {
   general: SlidersHorizontal,
   appearance: Sun,
+  terminal: Terminal,
   workspaces: FolderGit2,
   shortcuts: Keyboard,
   search: Globe,
@@ -80,6 +83,7 @@ const TAB_ICONS: Record<SettingsTab, ComponentType<{ className?: string }>> = {
 const WORKSPACE_TABS: readonly SettingsTab[] = [
   'general',
   'appearance',
+  'terminal',
   'workspaces',
   'shortcuts',
   'search',
@@ -100,6 +104,8 @@ const TAB_SEARCH_KEYWORDS: Record<SettingsTab, string> = {
     'general 通用 sendKeyMode enter cmd-enter steer queue 发送 消息快捷键 permission 权限 ask accept_edits smart_auto full_access notifications 系统通知 suppress focused 前台 静默 co-authored-by strip git 署名 continue restart 重启 续跑',
   appearance:
     'appearance 外观 语言 theme 主题 light 浅色 dark 深色 system 跟随系统 language locale 简体中文 English font size zoom 字号 缩放',
+  terminal:
+    'terminal 终端 shell zsh custom 自定义 font 字体 size 字号 line height 行高 cursor 光标 bar block underline blink 闪烁 scroll copy select paste 剪贴板 右键 option meta webgl gpu bold ansi scrollback 回滚 缓冲',
   workspaces:
     'workspaces 工作目录 local repo 本地仓库 project projects git worktree branch 分支 default 默认',
   shortcuts:
@@ -119,6 +125,8 @@ function renderSection(tab: SettingsTab) {
       return <GeneralSection />;
     case 'appearance':
       return <AppearanceSection />;
+    case 'terminal':
+      return <TerminalSection />;
     case 'workspaces':
       return <WorkspacesSection />;
     case 'shortcuts':
@@ -232,6 +240,7 @@ export function SettingsPage({
     () => ({
       general: t('settings.general'),
       appearance: t('settings.appearance'),
+      terminal: t('panel.tabTerminal'),
       workspaces: pick({ zh: '工作目录', en: 'Workspaces' }),
       shortcuts: pick({ zh: '快捷键', en: 'Shortcuts' }),
       search: t('settings.search'),

@@ -12,6 +12,7 @@ export type Dialog =
 export const SETTINGS_TABS = [
   'general',
   'appearance',
+  'terminal',
   'workspaces',
   'shortcuts',
   'search',

@@ -174,16 +174,18 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
     terminalSection.locator('[data-split-mode="horizontal"]'),
   ).toBeVisible();
 
-  const ptyInput = terminalSection.getByPlaceholder(/pytest/).first();
-  await ptyInput.fill('pnpm dev');
-  await ptyInput.press('Enter');
-  await expect(
-    terminalSection.getByText('pnpm dev', { exact: true }),
-  ).toBeVisible();
-  await expect(terminalSection.locator('.xterm').first()).toBeVisible();
+  // Verify no bottom command input box exists (Red Box 3 eliminated)
+  await expect(terminalSection.getByPlaceholder(/pytest/)).toHaveCount(0);
+
+  // Type directly into the xterm canvas to start a long-running process
+  const firstPane = terminalSection.locator('[data-pty-pane]').first();
+  await expect(firstPane.locator('.xterm')).toBeVisible();
+  await firstPane.locator('.xterm').click();
+  await page.keyboard.type('pnpm dev');
+  await page.keyboard.press('Enter');
+  await expect(firstPane.getByText('pnpm dev', { exact: true })).toBeVisible();
 
   // Verify split-pane status bar buttons [Ctrl+C] and [×] do not physically overlap
-  const firstPane = terminalSection.locator('[data-pty-pane]').first();
   const ctrlCBox = await firstPane
     .getByRole('button', { name: 'Ctrl+C' })
     .boundingBox();
@@ -196,10 +198,8 @@ test('5-scope Diff panel (right-side tree), rg Contents search, unified right-pa
     (closePaneBox?.x ?? 0) + 1,
   );
 
-  // Close active terminal -> triggers active-process confirmation guard
-  await terminalSection
-    .getByRole('button', { name: '关闭终端窗格 Terminal 1' })
-    .click();
+  // Close active split pane -> triggers active-process confirmation guard
+  await firstPane.getByRole('button', { name: /关闭终端窗格/ }).click();
   const guardDialog = page.getByRole('dialog');
   await expect(guardDialog.getByText('关闭正在运行的终端？')).toBeVisible();
   await guardDialog.getByRole('button', { name: '取消' }).click();

@@ -280,11 +280,8 @@ describe('WorkspacePanel', () => {
       { shell: createTestShell(backend) },
     );
 
-    expect(
-      await screen.findByPlaceholderText(
-        '输入命令，例如 pytest 或 git status…',
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByTestId('terminal-surface')).toBeInTheDocument();
+    expect(screen.getByTestId('terminal-microbar')).toBeInTheDocument();
 
     // Switch to BrowserTab (Antigravity single-row embedded browser workbench)
     await user.click(screen.getByRole('button', { name: '浏览器' }));
