@@ -66,6 +66,8 @@ export interface BotRowProps {
   attention: BotAttentionSummary;
   folders: readonly TeamFolder[];
   currentFolderId?: string | null;
+  /** 是否处于 TeamFolder 竖线缩进容器内（取消左侧多余 ml-1.5）。 */
+  inFolder?: boolean;
   now?: number;
   /** Manual 排序模式下允许原生 Pointer Events 拖拽与 ⌥↑/⌥↓ 移位。 */
   manualSortable?: boolean;
@@ -100,6 +102,7 @@ export const BotRow = memo(function BotRow({
   attention,
   folders,
   currentFolderId = null,
+  inFolder = false,
   now,
   manualSortable = false,
   isDragging = false,
@@ -250,7 +253,8 @@ export const BotRow = memo(function BotRow({
           onPointerDown={manualSortable ? onDragPointerDown : undefined}
           onKeyDown={handleKeyDown}
           className={cn(
-            'group/bot relative mx-1.5 my-0.5 flex h-[44px] items-center gap-1 rounded-[6px] px-1.5 transition-colors duration-[120ms]',
+            'group/bot relative my-0.5 flex h-[44px] items-center gap-1 rounded-[6px] px-1.5 transition-colors duration-[120ms]',
+            inFolder ? 'mr-1.5 ml-0' : 'mx-1.5',
             current
               ? 'bg-accent text-foreground'
               : 'text-sidebar-foreground hover:bg-accent/60',

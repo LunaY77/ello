@@ -513,6 +513,7 @@ export const MESSAGES = {
     'Click or press → to pick a specific chat',
   ],
   'composer.homeChatTitle': ['主聊 · @{bot}', 'Home · @{bot}'],
+  'session.homeDefaultTitle': ['主会话', 'Home'],
   'composer.backToMentions': ['返回 @ 提及', 'Back to mentions'],
   'composer.noChatsForBot': [
     '该 Bot 暂无可引用的历史对话',
