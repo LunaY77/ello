@@ -1059,10 +1059,10 @@ export function Sidebar({
                   }));
                 }}
                 className={cn(
-                  'flex h-6 items-center rounded-[6px] pl-7 text-left text-[11px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+                  'flex h-6 items-center rounded-[6px] text-left text-[11px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
                   inFolder
-                    ? 'mr-1.5 ml-0 w-[calc(100%-6px)]'
-                    : 'mx-1.5 w-[calc(100%-12px)]',
+                    ? 'mr-1.5 ml-0 w-[calc(100%-6px)] pl-5'
+                    : 'mx-1.5 w-[calc(100%-12px)] pl-7',
                 )}
               >
                 {showOlder
@@ -1406,7 +1406,7 @@ export function Sidebar({
                   {isExpanded ? (
                     <div
                       data-slot="team-folder-children"
-                      className="mt-0.5 mb-1.5 ml-[17px] space-y-0.5 border-l border-border/90 pl-[10px]"
+                      className="mt-0.5 mb-1.5 ml-[20.5px] space-y-0.5 border-l border-border/90 pl-[5px]"
                     >
                       {folderBots.map((bot) =>
                         renderBotBlock(
