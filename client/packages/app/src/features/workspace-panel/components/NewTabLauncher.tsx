@@ -20,6 +20,8 @@ import {
   normalizeBrowserUrl,
 } from '../model/panel-helpers';
 
+import { pureBotName } from './items-helpers';
+
 import { paths } from '@/config/paths';
 import {
   useBootstrap,
@@ -291,7 +293,7 @@ export function NewTabLauncher({
             id: `soul:${bot.id}`,
             icon: <BookOpen aria-hidden className="size-4" />,
             label: 'SOUL.md',
-            sub: `@${bot.handle}`,
+            sub: pureBotName(bot.handle),
             monoLabel: true,
             badge: openBadge(`soul:${bot.id}`),
             onSelect: () => {
@@ -334,7 +336,7 @@ export function NewTabLauncher({
         icon: <Workflow aria-hidden className="size-4" />,
         label: wf.name,
         sub: wf.schedule_expr ?? wf.trigger_kind,
-        badge: `@${wfBot?.handle ?? wf.bot_id}`,
+        badge: pureBotName(wfBot?.handle ?? wf.bot_id),
         onSelect: () => {
           void navigate(paths.workflows.getHref());
         },

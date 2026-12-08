@@ -23,14 +23,33 @@ export function pureBotName(raw: string | null | undefined): string {
   return raw.replace(/^@+/, '').trim();
 }
 
-/** 紧凑编号展示：从 `wi_183` / `wi_001` 提取 `#183` / `#1`，若无数字则返回短截 ID。 */
+/**
+ * 紧凑编号展示：
+ * - 优先提取末尾数字（`wi_183` → `#183`）；
+ * - 其次提取前缀后的序号（`witem_01seed_needs_you` → `#1`）或任意数字段；
+ * - 无数字兜底时去除 `_` / `-` 等分隔符，取干净短码，杜绝 `#_you` / `#ress` 截断残词。
+ */
 export function formatWorkItemNum(id: string): string {
-  const numMatch = /(\d+)$/.exec(id);
-  if (numMatch?.[1]) {
-    const parsed = Number.parseInt(numMatch[1], 10);
+  const trailing = /(\d+)$/.exec(id);
+  if (trailing?.[1]) {
+    const parsed = Number.parseInt(trailing[1], 10);
     if (Number.isFinite(parsed)) return `#${String(parsed)}`;
   }
-  return `#${id.slice(-4)}`;
+  const prefixed = /^[a-z]+[_-]0*(\d+)/i.exec(id);
+  if (prefixed?.[1]) {
+    const parsed = Number.parseInt(prefixed[1], 10);
+    if (Number.isFinite(parsed)) return `#${String(parsed)}`;
+  }
+  const anyDigits = /(\d+)/.exec(id);
+  if (anyDigits?.[1]) {
+    const parsed = Number.parseInt(anyDigits[1], 10);
+    if (Number.isFinite(parsed)) return `#${String(parsed)}`;
+  }
+  const clean = id
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(-4)
+    .toUpperCase();
+  return `#${clean || 'ITEM'}`;
 }
 
 /** 与 C27 Mission Control 同源的进度汇总：`cancelled` 不计入分母 `total`。 */
