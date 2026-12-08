@@ -57,8 +57,10 @@ import type {
 } from '../lib/api/types';
 import type {
   CreateWorkItemCommentRequest,
+  CreateWorkItemRequest,
   PatchWorkItemRequest,
   WorkItemComment,
+  WorkItemDetailView,
   WorkItemStatus,
   WorkItemView,
 } from '../lib/api/work-items';
@@ -3252,10 +3254,35 @@ export class FakeBackend {
       const found = this.inbox.find((entry) => entry.id === inboxId);
       return found ? found.state === 'pending' : false;
     });
+    const children = this.workItems.filter(
+      (candidate) => candidate.parent_item_id === item.id,
+    );
+    let progress = item.progress;
+    if (children.length > 0) {
+      let total = 0;
+      let done = 0;
+      let in_progress = 0;
+      let needs_you = 0;
+      let waiting = 0;
+      let cancelled = 0;
+      for (const child of children) {
+        if (child.status === 'cancelled') {
+          cancelled += 1;
+          continue;
+        }
+        total += 1;
+        if (child.status === 'done') done += 1;
+        else if (child.status === 'in_progress') in_progress += 1;
+        else if (child.status === 'needs_you') needs_you += 1;
+        else if (child.status === 'waiting') waiting += 1;
+      }
+      progress = { total, done, in_progress, needs_you, waiting, cancelled };
+    }
     return {
       ...item,
       pending_inbox_ids: activePendingIds,
       pending_inbox_count: activePendingIds.length,
+      progress,
     };
   }
 
@@ -3357,6 +3384,65 @@ export class FakeBackend {
           has_more: hasMore,
         });
       }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreateWorkItemRequest>;
+        const title = (body.title ?? '').trim();
+        if (!title) {
+          return jsonErr(
+            400,
+            'VALIDATION_ERROR',
+            'Work item title is required',
+          );
+        }
+        const ownerBotId = body.owner_bot_id ?? this.bots[0]?.id ?? 'bot_1';
+        const ownerBot = this.bots.find((b) => b.id === ownerBotId);
+        const originBot = body.origin_bot_id
+          ? this.bots.find((b) => b.id === body.origin_bot_id)
+          : null;
+        const parent = body.parent_item_id
+          ? this.workItems.find((w) => w.id === body.parent_item_id)
+          : null;
+        const now = this.stamp();
+        const created: WorkItemView = {
+          id: this.#nextId('wi'),
+          parent_item_id: body.parent_item_id ?? null,
+          parent_title: parent?.title ?? null,
+          depth: parent ? parent.depth + 1 : 0,
+          owner_bot_id: ownerBotId,
+          owner_bot_handle: ownerBot?.handle ?? ownerBotId,
+          origin_bot_id: body.origin_bot_id ?? null,
+          origin_bot_handle: originBot?.handle ?? body.origin_bot_id ?? null,
+          project_id: body.project_id ?? parent?.project_id ?? null,
+          worktree_id: body.worktree_id ?? parent?.worktree_id ?? null,
+          worktree_branch: parent?.worktree_branch ?? null,
+          session_id: body.session_id ?? parent?.session_id ?? null,
+          swarm_task_id: body.swarm_task_id ?? null,
+          title,
+          description: body.description ?? '',
+          done_means: body.done_means ?? '',
+          status: body.status ?? 'planned',
+          waiting_note: body.waiting_note ?? null,
+          priority: body.priority ?? 'p2',
+          pending_inbox_count: 0,
+          pending_inbox_ids: [],
+          blocked_by_item_ids: body.depends_on_item_ids ?? [],
+          progress: {
+            total: 0,
+            done: 0,
+            in_progress: 0,
+            needs_you: 0,
+            waiting: 0,
+            cancelled: 0,
+          },
+          links: [],
+          revision: 1,
+          created_at: now,
+          updated_at: now,
+          closed_at: null,
+        };
+        this.workItems.push(created);
+        return jsonOk(this.#projectWorkItem(created), 201);
+      }
       return jsonErr(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
     }
 
@@ -3371,7 +3457,16 @@ export class FakeBackend {
 
     if (!sub) {
       if (req.method === 'GET') {
-        return jsonOk(this.#projectWorkItem(found));
+        const projected = this.#projectWorkItem(found);
+        const children = this.workItems
+          .filter((candidate) => candidate.parent_item_id === found.id)
+          .map((child) => this.#projectWorkItem(child));
+        const detail: WorkItemDetailView = {
+          ...projected,
+          children,
+          dependencies: [],
+        };
+        return jsonOk(detail);
       }
       if (req.method === 'PATCH') {
         const body = (req.body ?? {}) as Partial<PatchWorkItemRequest>;

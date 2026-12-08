@@ -16,6 +16,10 @@ export {
 } from './slices/overlays/initial-state';
 export {
   DEFAULT_RP_TABS,
+  hydrateWorkbenchTabs,
+  sanitizePanelTabs,
+  VALID_PANEL_TAB_KINDS,
+  WORKBENCH_TABS_STORAGE_KEY,
   type AddProjectMode,
   type BotDrillSection,
   type CodeFlashRange,

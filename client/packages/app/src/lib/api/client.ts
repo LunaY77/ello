@@ -150,10 +150,12 @@ import type {
 } from './types';
 import type {
   CreateWorkItemCommentRequest,
+  CreateWorkItemRequest,
   GitDiscardRequest,
   PatchWorkItemRequest,
   WorkItemComment,
   WorkItemCommentListResponse,
+  WorkItemDetailView,
   WorkItemListQuery,
   WorkItemListResponse,
   WorkItemView,
@@ -2096,8 +2098,32 @@ export class ApiClient {
     );
   }
 
-  getWorkItem(itemId: string, signal?: AbortSignal): Promise<WorkItemView> {
-    return this.#requestJson<WorkItemView>(
+  createWorkItem(
+    body: CreateWorkItemRequest,
+    options: { idempotencyKey?: string } = {},
+    signal?: AbortSignal,
+  ): Promise<WorkItemView> {
+    return this.#requestJson<WorkItemView>('POST', '/v1/items', {
+      body: {
+        description: '',
+        done_means: '',
+        status: 'planned',
+        priority: 'p2',
+        depends_on_item_ids: [],
+        ...body,
+      },
+      headers: {
+        'Idempotency-Key': options.idempotencyKey ?? createIdempotencyKey(),
+      },
+      signal,
+    });
+  }
+
+  getWorkItem(
+    itemId: string,
+    signal?: AbortSignal,
+  ): Promise<WorkItemDetailView> {
+    return this.#requestJson<WorkItemDetailView>(
       'GET',
       `/v1/items/${encodeURIComponent(itemId)}`,
       { signal },

@@ -8,7 +8,6 @@ import { ArtifactsPanel } from './ArtifactsPanel';
 import { BotInfoPanel } from './BotInfoPanel';
 import { BrowserTab } from './BrowserTab';
 import { ForkThreadTab } from './ForkThreadTab';
-import { ItemsPanel } from './ItemsPanel';
 import { NewTabLauncher } from './NewTabLauncher';
 import { PrTab } from './PrTab';
 import { SoulCard } from './SoulCard';
@@ -25,11 +24,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  useBootstrap,
-  useSession,
-  useWorktreeGitDiff,
-} from '@/features/connection';
+import { useBootstrap, useSession } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { usePrefsStore } from '@/store/prefs';
 import { useUiStore } from '@/store/ui';
@@ -39,24 +34,17 @@ export interface WorkspacePanelProps {
   botId: string | null;
   sessionId: string | null;
   renderCodeTab?: (file: string) => ReactNode;
-  renderDiffTab?: () => ReactNode;
 }
 
 export function WorkspacePanel({
   botId,
   sessionId,
   renderCodeTab,
-  renderDiffTab,
 }: WorkspacePanelProps) {
   const { t } = useI18n();
   const { data: bootstrap } = useBootstrap();
   const { data: session } = useSession(sessionId);
   const effectiveWorktreeId = session?.worktree_id ?? null;
-  const diffQuery = useWorktreeGitDiff(
-    effectiveWorktreeId,
-    { include_hunks: false },
-    Boolean(effectiveWorktreeId),
-  );
 
   const rpTabs = useUiStore((s) => s.rpTabs);
   const activeTab = useUiStore((s) => s.activeTab);
@@ -74,6 +62,7 @@ export function WorkspacePanel({
   const usePortalHeader = Boolean(isBotsRoute && !narrow && rightHeaderSlot);
 
   const [browserUrl, setBrowserUrl] = useState('http://localhost:5173');
+  const [homeNeedsCount, setHomeNeedsCount] = useState(0);
   const [pendingCloseTerminal, setPendingCloseTerminal] = useState<{
     tabId: string;
     label: string;
@@ -107,7 +96,6 @@ export function WorkspacePanel({
       : (rpTabs[0]?.id ?? 'launcher');
 
   const activeObj = rpTabs.find((tab) => tab.id === effectiveActiveTab) ?? null;
-  const diffsCount = diffQuery.data?.total_files ?? 0;
 
   const handleOpenBrowserUrl = (nextUrl: string) => {
     setBrowserUrl(nextUrl);
@@ -116,7 +104,9 @@ export function WorkspacePanel({
 
   const renderBody = (): ReactNode => {
     if (effectiveActiveTab === 'info' && botId) {
-      return <BotInfoPanel botId={botId} />;
+      return (
+        <BotInfoPanel botId={botId} onNeedsCountChange={setHomeNeedsCount} />
+      );
     }
     if (effectiveActiveTab === 'launcher') {
       return (
@@ -145,28 +135,6 @@ export function WorkspacePanel({
         return (
           <div className="h-full overflow-auto p-4 font-mono text-xs text-foreground">
             <div className="mb-2 text-muted-foreground">{filePath}</div>
-          </div>
-        );
-      }
-      case 'diff': {
-        if (renderDiffTab) return renderDiffTab();
-        return (
-          <div className="grid content-start gap-2 p-4 text-sm text-muted-foreground">
-            <div>
-              {diffsCount} {t('diff.files')}
-            </div>
-            {(diffQuery.data?.files ?? []).map((item) => (
-              <div
-                key={item.path}
-                className="flex items-center justify-between rounded-md border border-border bg-card px-3 py-2 font-mono text-xs text-foreground"
-              >
-                <span className="truncate">{item.path}</span>
-                <span className="shrink-0">
-                  <span className="text-diff-add-fg">+{item.added}</span>{' '}
-                  <span className="text-diff-del-fg">-{item.deleted}</span>
-                </span>
-              </div>
-            ))}
           </div>
         );
       }
@@ -207,18 +175,6 @@ export function WorkspacePanel({
       }
       case 'fork':
         return <ForkThreadTab tab={activeObj} fallbackBotId={botId} />;
-      case 'items': {
-        const targetBotId =
-          activeObj.botId ?? botId ?? bootstrap?.bots[0]?.id ?? null;
-        if (!targetBotId) {
-          return (
-            <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
-              {t('panel.noResults')}
-            </div>
-          );
-        }
-        return <ItemsPanel botId={targetBotId} />;
-      }
       case 'artifacts':
         return (
           <ArtifactsPanel
@@ -235,7 +191,7 @@ export function WorkspacePanel({
       tabs={rpTabs}
       effectiveActiveTab={effectiveActiveTab}
       hasPinnedInfo={hasPinnedInfo}
-      diffsCount={diffsCount}
+      homeNeedsCount={homeNeedsCount}
       maximized={maximized}
       usePortalHeader={usePortalHeader}
       onSelectTab={setActiveTab}

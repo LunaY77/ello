@@ -10,7 +10,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CodeBrowserPanel } from './CodeBrowserPanel';
 import { CodeTreeDrawer } from './CodeTreeDrawer';
-import { WorkspaceDiffPanel } from './WorkspaceDiffPanel';
 
 import type { TreeNode } from '@/lib/api';
 import { getPrefsState } from '@/store/prefs';
@@ -329,58 +328,5 @@ describe('CodeBrowserPanel', () => {
       'data-git-status',
       'A',
     );
-  });
-});
-
-describe('WorkspaceDiffPanel', () => {
-  beforeEach(() => {
-    resetStores();
-  });
-
-  it('renders diff summary, collapses file blocks, attaches review notes, and sends to chat', async () => {
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
-    const session = backend.addSession({
-      title: 'Diff test',
-      worktree_id: SEED_WORKTREE_IDS.elloMain,
-    });
-
-    renderWithProviders(<WorkspaceDiffPanel sessionId={session.id} />, {
-      shell: createTestShell(backend),
-    });
-
-    expect(await screen.findByText('2 个文件')).toBeInTheDocument();
-    expect(screen.getByText('+10')).toBeInTheDocument();
-    expect(screen.getByText('-3')).toBeInTheDocument();
-
-    // Attach a review note to a diff line
-    const addNoteBtn = screen.getByRole('button', {
-      name: '添加评审意见 L47',
-    });
-    await user.click(addNoteBtn);
-    const noteInput = screen.getByPlaceholderText('写下评审意见…');
-    await user.type(noteInput, '建议补充空值检查');
-    await user.click(screen.getByRole('button', { name: '保存' }));
-
-    expect(await screen.findByText('建议补充空值检查')).toBeInTheDocument();
-    expect(screen.getByText('条评审意见')).toBeInTheDocument();
-
-    // Send review notes to active session
-    await user.click(screen.getByRole('button', { name: '发送到对话' }));
-
-    await waitFor(() => {
-      expect(screen.queryByText('条评审意见')).toBeNull();
-    });
-
-    await waitFor(() => {
-      const records = backend.recordsOf(session.id);
-      expect(
-        records.some(
-          (rec) =>
-            rec.kind === 'item' &&
-            JSON.stringify(rec.data).includes('建议补充空值检查'),
-        ),
-      ).toBe(true);
-    });
   });
 });

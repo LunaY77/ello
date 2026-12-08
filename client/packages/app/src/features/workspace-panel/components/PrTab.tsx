@@ -4,7 +4,6 @@ import {
   Clock,
   Code2,
   ExternalLink,
-  GitCompareArrows,
   X,
 } from 'lucide-react';
 
@@ -238,18 +237,20 @@ export function PrTab({ prNumber, worktreeId: worktreeIdProp }: PrTabProps) {
         </div>
       </section>
 
-      <div className="flex flex-wrap gap-2">
-        <Button
-          type="button"
-          size="sm"
-          onClick={() => {
-            openPanelTab({ id: 'diff', kind: 'diff' });
-          }}
-        >
-          <GitCompareArrows aria-hidden className="size-4" />
-          {t('pr.viewDiff')}
-        </Button>
-      </div>
+      {pr.url ? (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" size="sm" asChild>
+            <a
+              href={`${pr.url.replace(/\/$/, '')}/files`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <ExternalLink aria-hidden className="size-4" />
+              {t('pr.viewDiff')}
+            </a>
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }

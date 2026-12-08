@@ -1,13 +1,11 @@
 import {
   BookOpen,
-  Bot,
   Code2,
   FileBox,
-  GitCompareArrows,
   GitFork,
   GitPullRequest,
   Globe,
-  ListTodo,
+  Home,
   Maximize2,
   Minimize2,
   MoreHorizontal,
@@ -54,7 +52,7 @@ export interface WorkspaceTabBarProps {
   tabs: readonly PanelTab[];
   effectiveActiveTab: string;
   hasPinnedInfo: boolean;
-  diffsCount: number;
+  homeNeedsCount?: number;
   maximized: boolean;
   usePortalHeader: boolean;
   onSelectTab: (tabId: string) => void;
@@ -89,8 +87,6 @@ export function TabIcon({ kind }: { kind: PanelTab['kind'] }) {
   switch (kind) {
     case 'code':
       return <Code2 aria-hidden className="size-3.5 shrink-0" />;
-    case 'diff':
-      return <GitCompareArrows aria-hidden className="size-3.5 shrink-0" />;
     case 'browser':
       return <Globe aria-hidden className="size-3.5 shrink-0" />;
     case 'terminal':
@@ -101,8 +97,6 @@ export function TabIcon({ kind }: { kind: PanelTab['kind'] }) {
       return <BookOpen aria-hidden className="size-3.5 shrink-0" />;
     case 'fork':
       return <GitFork aria-hidden className="size-3.5 shrink-0" />;
-    case 'items':
-      return <ListTodo aria-hidden className="size-3.5 shrink-0" />;
     case 'artifacts':
       return <FileBox aria-hidden className="size-3.5 shrink-0" />;
   }
@@ -180,7 +174,7 @@ export function WorkspaceTabBar({
   tabs,
   effectiveActiveTab,
   hasPinnedInfo,
-  diffsCount,
+  homeNeedsCount = 0,
   maximized,
   usePortalHeader,
   onSelectTab,
@@ -208,9 +202,10 @@ export function WorkspaceTabBar({
     (tab: PanelTab): { label: string; mono: boolean } => {
       switch (tab.kind) {
         case 'code':
-          return { label: baseName(tab.file ?? tab.id), mono: true };
-        case 'diff':
-          return { label: t('panel.tabDiff'), mono: false };
+          return {
+            label: tab.file ? baseName(tab.file) : t('panel.tabFiles'),
+            mono: Boolean(tab.file),
+          };
         case 'browser':
           return { label: t('panel.tabBrowser'), mono: false };
         case 'terminal':
@@ -221,8 +216,6 @@ export function WorkspaceTabBar({
           return { label: 'SOUL.md', mono: true };
         case 'fork':
           return { label: tab.title || t('panel.tabFork'), mono: false };
-        case 'items':
-          return { label: tab.title || 'Items', mono: false };
         case 'artifacts':
           return { label: tab.title || 'Artifacts', mono: false };
       }
@@ -299,13 +292,9 @@ export function WorkspaceTabBar({
         effectiveActiveTab,
         trackWidth,
         tabWidthsRef.current,
-        (tab) =>
-          estimateTabWidth(
-            getTabLabel(tab).label,
-            tab.kind === 'diff' && diffsCount > 0,
-          ),
+        (tab) => estimateTabWidth(getTabLabel(tab).label, false),
       ),
-    [tabs, effectiveActiveTab, trackWidth, getTabLabel, diffsCount],
+    [tabs, effectiveActiveTab, trackWidth, getTabLabel],
   );
 
   const computeDropIndicator = useCallback(
@@ -523,8 +512,16 @@ export function WorkspaceTabBar({
               }}
               className="inline-flex h-7 max-w-[148px] shrink-0 items-center gap-1 rounded-[6px] px-1.5 text-[12px] whitespace-nowrap text-inherit outline-none focus-visible:outline-2 focus-visible:outline-ring"
             >
-              <Bot aria-hidden className="size-3.5 shrink-0" />
-              <span className="min-w-0 truncate">{t('panel.tabInfo')}</span>
+              <Home aria-hidden className="size-3.5 shrink-0" />
+              <span className="min-w-0 truncate">{t('panel.tabHome')}</span>
+              {homeNeedsCount > 0 ? (
+                <span
+                  data-testid="home-tab-badge"
+                  className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-foreground/[0.12] px-1 text-[10px] font-semibold text-foreground tabular-nums"
+                >
+                  {homeNeedsCount}
+                </span>
+              ) : null}
             </button>
           </div>
           <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-border" />
@@ -545,7 +542,6 @@ export function WorkspaceTabBar({
             const tabIndex = tabs.findIndex((item) => item.id === tab.id);
             const { label, mono } = getTabLabel(tab);
             const isSelected = effectiveActiveTab === tab.id;
-            const showCount = tab.kind === 'diff' && diffsCount > 0;
             const isDragging = draggingId === tab.id;
             const isKbGrabbed = kbGrab?.tabId === tab.id;
             const showLeftDrop =
@@ -620,11 +616,6 @@ export function WorkspaceTabBar({
                   >
                     {label}
                   </span>
-                  {showCount ? (
-                    <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
-                      {diffsCount}
-                    </span>
-                  ) : null}
                 </button>
 
                 <button

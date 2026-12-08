@@ -88,7 +88,7 @@ export const WorktreeRow = memo(function WorktreeRow({
       onNavigate?.();
     } else {
       getPrefsState().setRightPanelOpen(true);
-      getUiState().openPanelTab({ id: 'diff', kind: 'diff' });
+      getUiState().openPanelTab({ id: 'code', kind: 'code' });
     }
   };
 

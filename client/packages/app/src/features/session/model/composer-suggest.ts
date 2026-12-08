@@ -4,7 +4,7 @@ import type { Bot } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
 
 export type InlineSlashCommand =
-  '/compact' | '/review' | '/plan' | '/btw' | '/diff' | '/terminal' | '/soul';
+  '/compact' | '/review' | '/plan' | '/btw' | '/terminal' | '/soul';
 
 export interface ComposerTriggerMatch {
   kind: 'mention' | 'slash';
@@ -60,7 +60,6 @@ export const SLASH_COMMAND_SPECS: readonly {
   { command: '/review', descKey: 'composer.cmdReview' },
   { command: '/plan', descKey: 'composer.cmdPlan' },
   { command: '/btw', descKey: 'composer.cmdBtw' },
-  { command: '/diff', descKey: 'composer.cmdDiff' },
   { command: '/terminal', descKey: 'composer.cmdTerminal' },
   { command: '/soul', descKey: 'composer.cmdSoul' },
 ];
