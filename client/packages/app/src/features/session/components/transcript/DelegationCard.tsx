@@ -307,6 +307,7 @@ const StreamRowInner = memo(function StreamRowInner({
   const last = step.rounds.filter((round) => !round.error).at(-1) ?? first;
   const isWaitingUser = status === 'waiting_for_user';
   const isFailed = status === 'failed';
+  const isCancelled = status === 'cancelled';
   const showDiffAction =
     status === 'completed' &&
     Boolean(step.hasDiffChanges) &&
@@ -334,11 +335,15 @@ const StreamRowInner = memo(function StreamRowInner({
   };
 
   return (
-    <div data-testid="delegation-stream-row" className="flex flex-col">
+    <div
+      data-testid="delegation-stream-row"
+      className="@container flex flex-col"
+    >
       <div
         className={cn(
           'group/del flex min-h-[30px] items-center gap-2 rounded-[7px] px-2 py-1 transition-colors duration-[120ms] hover:bg-foreground/[0.032]',
           expanded && 'bg-foreground/[0.032]',
+          isCancelled && 'opacity-72',
         )}
       >
         {/* 主点击区：头像 + 五态符号槽 + @executor + 单行摘要 + 无框分支文本 */}
@@ -378,7 +383,9 @@ const StreamRowInner = memo(function StreamRowInner({
                 'min-w-0 flex-1 truncate text-[12.5px]',
                 isFailed
                   ? 'text-[var(--destructive)]'
-                  : 'text-muted-foreground',
+                  : isCancelled
+                    ? 'text-foreground'
+                    : 'text-muted-foreground',
               )}
             >
               {summaryText}
@@ -387,7 +394,7 @@ const StreamRowInner = memo(function StreamRowInner({
               <span
                 data-testid="delegation-branch-inline"
                 title={worktreeBranch}
-                className="hidden max-w-[155px] shrink-0 items-center gap-1 font-mono text-[11px] text-muted-foreground sm:inline-flex"
+                className="hidden max-w-[155px] shrink-0 items-center gap-1 font-mono text-[11px] text-muted-foreground @[500px]:inline-flex"
               >
                 <GitBranch aria-hidden className="size-2.5 shrink-0" />
                 <span className="truncate">{worktreeBranch}</span>
@@ -407,7 +414,9 @@ const StreamRowInner = memo(function StreamRowInner({
                   ? 'font-medium text-[var(--warning)]'
                   : isFailed
                     ? 'font-medium text-[var(--destructive)]'
-                    : 'text-muted-foreground',
+                    : isCancelled
+                      ? 'text-foreground'
+                      : 'text-muted-foreground',
               )}
             >
               {stateLabel}
@@ -442,10 +451,10 @@ const StreamRowInner = memo(function StreamRowInner({
               to={childHref}
               data-testid="delegation-session-link"
               className={cn(
-                'inline-flex h-[22px] items-center gap-0.5 rounded-[5px] px-1.5 text-[11px] font-medium whitespace-nowrap text-muted-foreground transition-all duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-ring',
+                'h-[22px] items-center gap-0.5 rounded-[5px] px-1.5 text-[11px] font-medium whitespace-nowrap text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:inline-flex focus-visible:outline-2 focus-visible:outline-ring',
                 expanded
-                  ? 'opacity-100'
-                  : 'opacity-0 group-focus-within/del:opacity-100 group-hover/del:opacity-100 [@media(pointer:coarse)]:opacity-100',
+                  ? 'inline-flex'
+                  : 'hidden group-focus-within/del:inline-flex group-hover/del:inline-flex [@media(pointer:coarse)]:inline-flex',
               )}
             >
               <span>查看会话</span>
@@ -700,16 +709,16 @@ export const DelegationStreamGroup = memo(function DelegationStreamGroup({
         <span className="shrink-0 font-medium text-foreground">
           并行分派 {steps.length} 项协作
         </span>
-        <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] text-muted-foreground tabular-nums">
+        <span className="block min-w-0 flex-1 truncate text-[11.5px] text-muted-foreground tabular-nums">
           {waitingCount > 0 && (
             <span className="font-medium text-[var(--warning)]">
-              · {waitingCount} 项待你处理
+              · {waitingCount} 项待你处理{' '}
             </span>
           )}
-          {runningCount > 0 && <span>· {runningCount} 项运行中</span>}
+          {runningCount > 0 && <span>· {runningCount} 项运行中 </span>}
           {failedCount > 0 && (
             <span className="font-medium text-[var(--destructive)]">
-              · {failedCount} 项失败
+              · {failedCount} 项失败{' '}
             </span>
           )}
           {completedCount > 0 && <span>· {completedCount} 项已完成</span>}

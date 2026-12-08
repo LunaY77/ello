@@ -139,7 +139,7 @@ export function NeedsYouDecisionCard({
       <section
         aria-label={`决策已确认 #${id}`}
         data-testid="needs-you-resolved-inline"
-        className="flex flex-col gap-1 py-0.5"
+        className="@container flex flex-col gap-1 py-0.5"
       >
         <button
           type="button"
@@ -164,7 +164,7 @@ export function NeedsYouDecisionCard({
           <span className="min-w-0 flex-1 truncate font-medium text-foreground">
             {question}
           </span>
-          <span className="max-w-[240px] shrink-0 truncate rounded-[5px] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+          <span className="hidden max-w-[200px] shrink-0 truncate rounded-[5px] bg-foreground/[0.04] px-1.5 py-0.5 font-mono text-[11px] text-foreground @[440px]:inline-block">
             {resolvedOption?.label ?? effectiveResolvedId}
           </span>
           {(resolvedVia || resolvedAt) && (
@@ -247,7 +247,7 @@ export function NeedsYouDecisionCard({
                 setSelectedIndex(index);
               }}
               className={cn(
-                'flex w-full items-start gap-2.5 rounded-[8px] px-3 py-2.5 text-left text-xs transition-[background-color,box-shadow,transform] duration-[120ms] focus-visible:ring-2 focus-visible:ring-[var(--sec-selected-ring)] focus-visible:outline-none active:scale-[0.992]',
+                'flex w-full items-start gap-2.5 rounded-[8px] px-3 py-2.5 text-left text-xs transition-[box-shadow,transform] duration-[120ms] focus-visible:ring-2 focus-visible:ring-[var(--sec-selected-ring)] focus-visible:outline-none active:scale-[0.992]',
                 selected
                   ? 'bg-[var(--sec-selected-bg)] ring-[1.5px] ring-[var(--sec-selected-ring)] ring-inset'
                   : 'bg-[var(--sec-option-bg)] hover:bg-[var(--sec-option-hover)]',

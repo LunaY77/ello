@@ -15,36 +15,52 @@ import {
 export { Folded };
 
 /** 一条审批“要做的事”，按工具渲染：命令、改动前后、路径加内容、人话；未知的工具显示格式化的参数。 */
-export function ActionDetail({ view }: { view: ActionView }) {
+export function ActionDetail({
+  view,
+  hideBashTimeout = false,
+}: {
+  view: ActionView;
+  hideBashTimeout?: boolean;
+}) {
   const extra = 'extra' in view ? view.extra : [];
   return (
     <div className="flex flex-col gap-2">
-      <Main view={view} />
+      <Main view={view} hideBashTimeout={hideBashTimeout} />
       <Extras items={extra} />
     </div>
   );
 }
 
-function Main({ view }: { view: ActionView }) {
+function Main({
+  view,
+  hideBashTimeout,
+}: {
+  view: ActionView;
+  hideBashTimeout: boolean;
+}) {
   switch (view.kind) {
-    case 'bash':
+    case 'bash': {
+      const showMeta =
+        view.background !== null || view.timeoutListed || !hideBashTimeout;
       return (
         <div className="flex flex-col gap-1.5">
-          <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-            {view.background === true && (
-              <Tag>想放到后台执行，批准后会改为等它跑完</Tag>
-            )}
-            {view.background === false && <span>明确写了不放后台</span>}
-            {view.timeoutListed ? (
-              <span>超时的写法不标准，见下面“其他参数”</span>
-            ) : (
-              <span>
-                {view.timeout !== null
-                  ? `超时 ${view.timeout} 秒，超时会被结束`
-                  : `超时 ${BASH_DEFAULT_TIMEOUT} 秒（默认），超时会被结束`}
-              </span>
-            )}
-          </div>
+          {showMeta && (
+            <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+              {view.background === true && (
+                <Tag>想放到后台执行，批准后会改为等它跑完</Tag>
+              )}
+              {view.background === false && <span>明确写了不放后台</span>}
+              {view.timeoutListed ? (
+                <span>超时的写法不标准，见下面“其他参数”</span>
+              ) : !hideBashTimeout ? (
+                <span>
+                  {view.timeout !== null
+                    ? `超时 ${view.timeout} 秒，超时会被结束`
+                    : `超时 ${BASH_DEFAULT_TIMEOUT} 秒（默认），超时会被结束`}
+                </span>
+              ) : null}
+            </div>
+          )}
           {view.command !== null ? (
             <Folded text={view.command} label="命令" />
           ) : (
@@ -52,6 +68,7 @@ function Main({ view }: { view: ActionView }) {
           )}
         </div>
       );
+    }
     case 'edit':
       return (
         <div className="flex flex-col gap-2">

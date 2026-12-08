@@ -65,7 +65,7 @@ const SAMPLE_STEPS: readonly ProcessStep[] = [
           stderr: 'error TS2322: Type string is not assignable to type number.',
           exit_code: 2,
         }),
-        outcome: 'failed',
+        outcome: 'success',
         metadata: {
           stdout: '',
           stderr: 'error TS2322: Type string is not assignable to type number.',
