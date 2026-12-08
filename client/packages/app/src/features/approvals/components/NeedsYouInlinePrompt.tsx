@@ -31,6 +31,7 @@ export function NeedsYouInlinePrompt({
   const handleOpen = () => {
     getPrefsState().setRightPanelOpen(true);
     getUiState().setActiveTab('items');
+    getUiState().selectItem(itemId);
     onOpen?.(itemId);
   };
 

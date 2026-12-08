@@ -42,6 +42,7 @@ export interface UiWorkbenchAction {
   setRpMax: (maximized: boolean) => void;
   toggleRpMax: () => void;
   setActiveTab: (tabId: string) => void;
+  selectItem: (itemId: string | null) => void;
   openPanelTab: (tab: PanelTab) => void;
   openNewTerminalTab: () => PanelTab;
   closePanelTab: (tabId: string, hasPinnedInfo?: boolean) => void;
@@ -117,6 +118,9 @@ export const createWorkbenchSlice: SliceCreator<UiStore, UiWorkbenchAction> = (
   },
   setActiveTab: (tabId) => {
     set({ activeTab: tabId, botDrill: null });
+  },
+  selectItem: (selectedItemId) => {
+    set({ selectedItemId });
   },
   openPanelTab: (tab) => {
     set((state) => {
