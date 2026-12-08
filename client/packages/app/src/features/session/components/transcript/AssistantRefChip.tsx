@@ -240,8 +240,8 @@ export const AssistantItemRefChip = memo(function AssistantItemRefChip({
       aria-label={`打开工作项 #${number}：${title}`}
       onClick={() => {
         getPrefsState().setRightPanelOpen(true);
-        getUiState().openPanelTab({ id: 'items', kind: 'items' });
         getUiState().setActiveTab('items');
+        getUiState().selectItem(itemId);
         onSelect?.(itemId);
       }}
       className="mx-0.5 inline-flex h-[20px] max-w-[240px] cursor-pointer items-center gap-1.5 rounded-[5px] border border-border bg-secondary/70 px-1.5 align-baseline text-[11px] font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
