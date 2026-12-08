@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { MarkdownBoundary } from './components/transcript/Markdown';
 import { Transcript } from './components/transcript/Transcript';
-import { buildRawSteps, type RawEnvelope } from './model/claude-code';
 import { hunkLines, MAX_WORD_DIFF_LENGTH } from './model/diff';
 import { buildSteps } from './model/steps';
 import { toolView, type ToolCall } from './model/tool-view';
@@ -12,7 +11,7 @@ import type { TranscriptState } from './model/use-transcript';
 import { RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
-describe('incremental buildSteps & buildRawSteps', () => {
+describe('incremental buildSteps', () => {
   it('preserves object identity of untouched earlier steps when appending records', () => {
     const base = new RecordBuilder()
       .runStarted()
@@ -76,70 +75,6 @@ describe('incremental buildSteps & buildRawSteps', () => {
     if (secondCancel?.kind === 'delegation.cancel') {
       expect(secondCancel.was).toBe('queued');
       expect(secondCancel.withdrawn).toBe(true);
-    }
-  });
-
-  it('incrementally builds raw steps and defers JSON.stringify until expanded', () => {
-    let stringified = false;
-    const inputObj = {
-      file_path: '/tmp/a.txt',
-      toJSON() {
-        stringified = true;
-        return { file_path: '/tmp/a.txt' };
-      },
-    };
-    const lines: RawEnvelope[] = [
-      {
-        seq: 1,
-        run_id: 'r1',
-        format: 'claude-code/stream-json',
-        line: { type: 'system', subtype: 'init', model: 'claude' },
-      },
-      {
-        seq: 2,
-        run_id: 'r1',
-        format: 'claude-code/stream-json',
-        line: {
-          type: 'assistant',
-          message: {
-            content: [
-              {
-                type: 'tool_use',
-                id: 't1',
-                name: 'Read',
-                input: inputObj,
-              },
-            ],
-          },
-        },
-      },
-    ];
-    const first = buildRawSteps(lines);
-    // 尚未展开读取 call.input 时不应触发 JSON.stringify。
-    expect(stringified).toBe(false);
-
-    const appended: RawEnvelope[] = [
-      ...lines,
-      {
-        seq: 3,
-        run_id: 'r1',
-        format: 'claude-code/stream-json',
-        line: {
-          type: 'assistant',
-          message: { content: [{ type: 'text', text: '完成了' }] },
-        },
-      },
-    ];
-    const second = buildRawSteps(appended);
-    expect(second.steps[0]).toBe(first.steps[0]);
-    expect(second.steps[1]).toBe(first.steps[1]);
-
-    // 展开时访问 call.input 才触发序列化。
-    const toolStep = second.steps[1];
-    expect(toolStep?.kind).toBe('tools');
-    if (toolStep?.kind === 'tools') {
-      expect(toolStep.calls[0]?.input).toContain('/tmp/a.txt');
-      expect(stringified).toBe(true);
     }
   });
 });

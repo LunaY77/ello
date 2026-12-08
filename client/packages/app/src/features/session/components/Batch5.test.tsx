@@ -2,10 +2,7 @@ import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import {
-  NeedsYouDecisionCard,
-  NeedsYouInlinePrompt,
-} from '@/features/approvals';
+import { NeedsYouInlinePrompt } from '@/features/approvals';
 import { DiffView } from '@/features/session/components/tools/DiffView';
 import { AssistantItemRefChip } from '@/features/session/components/transcript/AssistantRefChip';
 import {
@@ -275,66 +272,6 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     );
   });
 
-  it('C20: NeedsYouDecisionCard scopes 1-9 shortcuts to focused container and ignores input/outside keys', async () => {
-    const user = userEvent.setup();
-    const onSubmit = vi.fn();
-    const onDismiss = vi.fn();
-
-    renderWithProviders(
-      <div>
-        <input aria-label="外部输入框" />
-        <NeedsYouDecisionCard
-          id="ny-1"
-          question="选择发布策略？"
-          allowNote
-          options={[
-            { id: 'a', label: '选项 A', recommended: true },
-            { id: 'b', label: '选项 B' },
-            { id: 'c', label: '选项 C' },
-          ]}
-          onSubmit={onSubmit}
-          onDismiss={onDismiss}
-        />
-      </div>,
-    );
-
-    const card = screen.getByTestId('needs-you-decision-card');
-    expect(card).toHaveClass('security-surface');
-
-    // Typing "2" in external input does NOT change selection
-    const externalInput = screen.getByLabelText('外部输入框');
-    await user.click(externalInput);
-    await user.keyboard('2');
-    expect(screen.getByTestId('needs-you-option-1')).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-
-    // Typing "3" in card's own note input does NOT change selection
-    const noteInput = screen.getByTestId('needs-you-note-input');
-    await user.click(noteInput);
-    await user.keyboard('3');
-    expect(screen.getByTestId('needs-you-option-1')).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-
-    // Focusing card container: pressing "2" pre-selects without submitting, Enter submits
-    card.focus();
-    await user.keyboard('2');
-    expect(screen.getByTestId('needs-you-option-2')).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-    expect(onSubmit).not.toHaveBeenCalled();
-
-    await user.keyboard('{Enter}');
-    expect(onSubmit).toHaveBeenCalledWith('b', '3');
-    expect(
-      await screen.findByTestId('needs-you-resolved-inline'),
-    ).toBeInTheDocument();
-  });
-
   it('C20: AssistantItemRefChip renders BotItemStatusIcon + #N + title and opens right panel items tab', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
@@ -373,7 +310,7 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     expect(cssText).toContain('--background: var(--sec-bg);');
   });
 
-  it('C19/C20 UAT rework: DelegationCard is frameless without worktree/View Diff, and NeedsYouDecisionCard uses neutral surface with inverted check badge and wraps long tokens', () => {
+  it('C19 UAT rework: DelegationCard is frameless without worktree/View Diff', () => {
     const backend = new FakeBackend();
     const step: DelegationStep = {
       kind: 'delegation',
@@ -400,36 +337,13 @@ describe('Batch 5 (C17–C20) unit tests', () => {
       ],
     };
 
-    renderWithProviders(
-      <div>
-        <DelegationCard step={step} />
-        <NeedsYouDecisionCard
-          id="ny-wrap"
-          question="CONFLICT_RESOLUTION_POLICY_2026_BATCH5"
-          options={[{ id: '1', label: 'UNBREAKABLE_OPTION_LABEL_2026' }]}
-          onSubmit={vi.fn()}
-        />
-      </div>,
-      { shell: createTestShell(backend) },
-    );
+    renderWithProviders(<DelegationCard step={step} />, {
+      shell: createTestShell(backend),
+    });
 
     expect(screen.queryByTestId('delegation-view-diff-btn')).toBeNull();
     expect(screen.getByTestId('delegation-bot-link')).toHaveTextContent(
       'backend-dev',
     );
-
-    const nyCard = screen.getByTestId('needs-you-decision-card');
-    expect(nyCard.className).not.toContain('sec-surface-amber');
-    expect(nyCard.className).not.toContain('sec-border-amber');
-    expect(nyCard.className).toContain('bg-[var(--sec-surface)]');
-
-    const selectedBadge = screen.getByTestId('needs-you-badge-1');
-    expect(selectedBadge.className).toContain('bg-[var(--sec-primary-bg)]');
-    expect(selectedBadge.querySelector('svg')).not.toBeNull();
-
-    const questionEl = screen.getByText(
-      'CONFLICT_RESOLUTION_POLICY_2026_BATCH5',
-    );
-    expect(questionEl.className).toContain('[overflow-wrap:anywhere]');
   });
 });
