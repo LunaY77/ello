@@ -61,6 +61,8 @@ export interface UiWorkbenchAction {
   addComposerChip: (key: string, chip: ComposerChip) => void;
   removeComposerChip: (key: string, chipId: string) => void;
   clearComposerChips: (key: string, keepBot?: boolean) => void;
+  requestMcUrgentJump: () => void;
+  setPendingItemDetailId: (itemId: string | null) => void;
 }
 
 export const createWorkbenchSlice: SliceCreator<UiStore, UiWorkbenchAction> = (
@@ -266,5 +268,11 @@ export const createWorkbenchSlice: SliceCreator<UiStore, UiWorkbenchAction> = (
         },
       };
     });
+  },
+  requestMcUrgentJump: () => {
+    set((state) => ({ mcUrgentJumpSeq: state.mcUrgentJumpSeq + 1 }));
+  },
+  setPendingItemDetailId: (pendingItemDetailId) => {
+    set({ pendingItemDetailId });
   },
 });

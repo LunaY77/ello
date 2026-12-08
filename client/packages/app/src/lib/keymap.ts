@@ -67,6 +67,12 @@ export const SHORTCUTS = {
     label: '打开用量与成本分析',
     group: 'global',
   },
+  'app.mission-control-urgent': {
+    id: 'app.mission-control-urgent',
+    chord: { key: 'u', shift: true },
+    label: '急跳 Mission Control 待拍板事项',
+    group: 'global',
+  },
   'app.settings': {
     id: 'app.settings',
     chord: { key: ',' },

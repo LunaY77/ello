@@ -25,45 +25,70 @@ async function connect(page: Page) {
   ).toBeVisible();
 }
 
-test('Mission Control (C27): 2-level tree, detail drawer approval, and keyboard triage', async ({
+test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegation tree with read-only Checklist, morphing approval, and Cmd+Shift+U', async ({
   page,
 }) => {
   shell = await startFakeShell();
-  await page.setViewportSize({ width: 1280, height: 840 });
   await connect(page);
 
   await page.getByTestId('rail-tasks').click();
+
+  // 1. Page loads with single-layer header, ZERO + New Item button, and ZERO @ bot prefix
   await expect(page.getByTestId('mission-control-page')).toBeVisible();
+  await expect(page.getByTestId('mc-new-item-btn')).toHaveCount(0);
   await expect(
-    page.getByRole('heading', { name: 'Mission Control' }),
+    page
+      .locator('[data-slot="mc-row"]')
+      .filter({ hasText: '推送分支并创建 PR #95' }),
   ).toBeVisible();
 
-  // Verify 4 groups and parent item with progress ring
-  await expect(
-    page.getByText('交付 C27 全局 Mission Control MVP'),
-  ).toBeVisible();
-  await expect(page.getByText('推送分支并创建 PR #95')).toBeVisible();
+  // 2. First Needs you item auto-focuses and opens same-layer shared Scheme A+ drawer
+  const detailView = page.getByTestId('item-detail-view');
+  await expect(detailView).toBeVisible();
 
-  // Expand parent item and verify child items render
+  // 3. Morphing dual-capsule approval: [允许执行] -> [仅此次] -> /v1/inbox/{id}/resolve
+  await detailView.getByRole('button', { name: '允许执行' }).click();
+  await expect(
+    detailView.getByRole('button', { name: '本会话允许' }),
+  ).toBeVisible();
+  await detailView.getByRole('button', { name: '仅此次' }).click();
+
+  // 4. Close drawer with Escape, open Bot multi-select via B key
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('b');
+  await expect(page.getByTestId('mc-bot-picker-popover')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // 5. Expand parent-child tree & click delegated child row -> NEVER mutates status, shows parent breadcrumb & read-only Checklist
   const parentRow = page
     .locator('[data-slot="mc-row"]')
     .filter({ hasText: '交付 C27 全局 Mission Control MVP' });
   await parentRow.locator('[data-slot="mc-expand-btn"]').click();
-  await expect(
-    page.getByText('封装 /v1/items 游标分页 API 与 FakeBackend'),
-  ).toBeVisible();
 
-  // Click approval item -> opens right split ItemDetail with .security-surface approval card
-  await page.getByText('推送分支并创建 PR #95').click();
-  await expect(page.getByTestId('mc-detail-split')).toBeVisible();
-  await expect(page.getByRole('button', { name: '允许' })).toBeVisible();
-  await page.getByRole('button', { name: '允许' }).click();
-  await expect(page.getByRole('button', { name: '允许' })).toBeHidden();
+  const childRow = page
+    .locator('[data-row-variant="child"]')
+    .filter({ hasText: '封装游标分页 API 与模拟后端路由' });
+  await expect(childRow).toBeVisible();
+  await childRow.click();
 
-  // Close detail via Escape and test `/` search focus
-  await page.keyboard.press('Escape');
-  await expect(page.getByTestId('mc-detail-split')).toBeHidden();
+  await expect(detailView.getByTestId('item-parent-breadcrumb')).toBeVisible();
+  await expect(detailView.getByTestId('readonly-checklist-card')).toBeVisible();
+  await expect(detailView.getByTestId('readonly-checklist-row')).toHaveCount(3);
 
-  await page.keyboard.press('/');
-  await expect(page.getByTestId('mc-search-input')).toBeFocused();
+  // Navigate back to parent via breadcrumb -> shows 委派子项
+  await detailView.getByTestId('item-parent-breadcrumb').click();
+  await expect(detailView.getByText('委派子项')).toBeVisible();
+
+  // 6. Navigate away and test global Cmd+Shift+U jump back to Mission Control
+  await page.getByTestId('rail-bots').click();
+  await expect(page.getByTestId('mission-control-page')).toHaveCount(0);
+  const urgentShortcut = await page.evaluate(() => {
+    const navObj = navigator as Navigator & {
+      userAgentData?: { platform?: string };
+    };
+    const mac = /mac/i.test(navObj.userAgentData?.platform ?? navObj.userAgent);
+    return mac ? 'Meta+Shift+KeyU' : 'Control+Shift+KeyU';
+  });
+  await page.keyboard.press(urgentShortcut);
+  await expect(page.getByTestId('mission-control-page')).toBeVisible();
 });

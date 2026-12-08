@@ -67,15 +67,6 @@ import type {
   WorkItemView,
   Worktree,
 } from '../lib/api/types';
-import type {
-  CreateWorkItemCommentRequest,
-  CreateWorkItemRequest,
-  PatchWorkItemRequest,
-  WorkItemComment,
-  WorkItemDetailView,
-  WorkItemStatus,
-  WorkItemView,
-} from '../lib/api/work-items';
 
 import {
   buildTreeFromFiles,
@@ -266,8 +257,6 @@ export class FakeBackend {
   diffs: DiffFileEntry[];
   prs: PrItem[];
   inbox: InboxItem[];
-  workItems: WorkItemView[];
-  workItemComments: Record<string, WorkItemComment[]>;
   workflows: Workflow[];
   workflowRuns: Record<string, WorkflowRun[]> = {};
   connectors: Connector[];
@@ -3732,8 +3721,9 @@ export class FakeBackend {
         worktree_branch: 'feat/95-mission-control',
         session_id: null,
         swarm_task_id: null,
-        title: '封装 /v1/items 游标分页 API 与 FakeBackend',
-        description: '复用 OpenAPI schema.d.ts 类型。',
+        title: '封装游标分页 API 与模拟后端路由',
+        description:
+          '复用控制面类型契约并补齐列表、子项与审批投影。\n- [x] 完成键集游标分页接口\n- [x] 补齐子项与评论接口\n- [ ] 验证并发刷新与冲突提示',
         done_means: 'client.ts 与 fake-backend.ts 均通过单测',
         status: 'done',
         waiting_note: null,
@@ -4045,8 +4035,14 @@ export class FakeBackend {
       }
     }
 
+    const parentItem = raw.parent_item_id
+      ? this.workItems.find((w) => w.id === raw.parent_item_id)
+      : undefined;
+
     return {
       ...structuredClone(raw),
+      parent_title: parentItem?.title ?? raw.parent_title ?? null,
+      links: structuredClone(this.workItemLinks[raw.id] ?? raw.links ?? []),
       pending_inbox_ids: pendingIds,
       pending_inbox_count: pendingIds.length,
       blocked_by_item_ids: Array.from(blockedSet),

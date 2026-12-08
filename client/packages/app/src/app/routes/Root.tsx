@@ -18,6 +18,7 @@ import {
   CommandPaletteDialog,
   NewBotDialog,
 } from '@/features/home';
+import { useWorkItems } from '@/features/mission-control';
 import { NotificationHost } from '@/features/notifications';
 import { Sidebar } from '@/features/sessions';
 import { ShortcutsDialog } from '@/features/settings';
@@ -46,10 +47,14 @@ export default function RootRoute() {
 
   const { data: bootstrap } = useBootstrap();
   const inboxQuery = useInbox({ state: 'pending', limit: 100 });
-  const pendingNeedsYouCount = useMemo(
-    () => inboxQuery.items.filter((item) => item.state === 'pending').length,
-    [inboxQuery.items],
-  );
+  const needsYouItemsQuery = useWorkItems({ status: 'needs_you', limit: 50 });
+  const pendingNeedsYouCount = useMemo(() => {
+    const pendingInbox = inboxQuery.items.filter(
+      (item) => item.state === 'pending',
+    ).length;
+    const needsItems = needsYouItemsQuery.items.length;
+    return Math.max(pendingInbox, needsItems);
+  }, [inboxQuery.items, needsYouItemsQuery.items.length]);
 
   const activeTab = useUiStore((s) => s.activeTab);
   const mainTabs = useUiStore((s) => s.mainTabs);
@@ -117,7 +122,7 @@ export default function RootRoute() {
       getPrefsState().setLastActiveRoute(paths.group.getHref(routeGroupId));
     } else if (routeKind === 'session' && routeSessionId) {
       const firstCode = ui.rpTabs.find((tab) => tab.kind === 'code');
-      if (ui.activeTab === 'info' && firstCode) {
+      if (ui.activeTab === 'info' && firstCode && !ui.pendingItemDetailId) {
         ui.setActiveTab(firstCode.id);
       }
       const title =

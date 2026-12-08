@@ -1,12 +1,33 @@
-export { MissionControlPage } from './components/MissionControlPage';
-export { MissionControlDetailPanel } from './components/MissionControlDetailPanel';
-export { ProgressRing } from './components/ProgressRing';
-export { WorkItemStatusGlyph } from './components/WorkItemStatusGlyph';
+export {
+  BotMultiSelectBar,
+  type BotMultiSelectBarProps,
+} from './components/BotMultiSelectBar';
+export {
+  MissionControlDetailPanel,
+  type MissionControlDetailPanelProps,
+} from './components/MissionControlDetailPanel';
+export {
+  MissionControlHeader,
+  type MissionControlHeaderProps,
+} from './components/MissionControlHeader';
+export {
+  MissionControlPage,
+  type MissionControlPageProps,
+} from './components/MissionControlPage';
+export {
+  ProgressRing,
+  type ProgressRingProps,
+} from './components/ProgressRing';
+export { WorkItemRow, type WorkItemRowProps } from './components/WorkItemRow';
+export {
+  WorkItemStatusGlyph,
+  type WorkItemStatusGlyphProps,
+} from './components/WorkItemStatusGlyph';
 export {
   buildMissionControlSections,
-  canQuickComplete,
   computeProgressMetrics,
   evaluateKeyboardGuard,
+  filterWorkItemTreeByBots,
   formatShortItemId,
   getWorkItemBucket,
   isTerminalWorkItemStatus,
@@ -14,5 +35,12 @@ export {
   type MissionControlGroupSection,
   type MissionControlRowEntry,
   type MissionControlScope,
+  type ProgressMetrics,
 } from './model/work-item-helpers';
-export { workItemQueryKeys } from './model/work-item-queries';
+export {
+  invalidateWorkItemQueries,
+  useWorkItemDetail,
+  useWorkItems,
+  useWorkItemSseSync,
+  workItemKeys,
+} from './model/work-item-queries';
