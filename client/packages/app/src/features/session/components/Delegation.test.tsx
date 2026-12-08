@@ -79,19 +79,22 @@ function delegated(backend: FakeBackend) {
 }
 
 describe('delegation UI', () => {
-  it('renders delegate call as a frameless stream row linking to the child session', async () => {
+  it('renders delegate call as an outgoing Handed to stream row with direct bot link', async () => {
     const backend = new FakeBackend();
     const { parent, child } = delegated(backend);
     open(backend, parent);
     const row = await screen.findByTestId('delegation-stream-row');
-    expect(within(row).getByText('@coder')).toBeInTheDocument();
-    expect(
-      within(row).getByText('按月份归档 inbox 里的 PDF'),
-    ).toBeInTheDocument();
-    const link = within(row).getByTestId('delegation-session-link');
+    expect(within(row).getByTestId('delegation-verb')).toHaveTextContent(
+      'Handed to',
+    );
+    const link = within(row).getByTestId('delegation-bot-link');
+    expect(link).toHaveTextContent('coder');
+    expect(link).not.toHaveTextContent('@coder');
     expect(link).toHaveAttribute('href', `/s/${child}`);
+    expect(
+      within(row).getByText(/按月份归档 inbox 里的 PDF/),
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^delegate/ })).toBeNull();
-    await within(row).findByText('运行中');
   });
 
   it('shows a failed delegate call without a link and reveals error in silent drawer', async () => {
@@ -112,8 +115,9 @@ describe('delegation UI', () => {
     );
     open(backend, parent.id);
     const row = await screen.findByTestId('delegation-stream-row');
-    expect(within(row).getByText('@nobody')).toBeInTheDocument();
-    expect(within(row).getByText('失败')).toBeInTheDocument();
+    expect(within(row).getByTestId('delegation-bot-name')).toHaveTextContent(
+      'nobody',
+    );
     expect(within(row).queryByRole('link')).toBeNull();
     await user.click(within(row).getByTestId('delegation-row-toggle'));
     expect(within(row).getByText(/分派失败：没有这个 Agent/)).toBeVisible();
