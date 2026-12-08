@@ -371,10 +371,15 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
     );
     expect(childRows).toHaveLength(3);
     const firstStem = childRows[0]?.querySelector('[data-slot="tree-stem"]');
+    const firstArm = childRows[0]?.querySelector('[data-slot="tree-arm"]');
     const lastStem = childRows[2]?.querySelector('[data-slot="tree-stem"]');
     expect(firstStem?.className).toContain('-top-[2px]');
+    expect(firstStem?.className).toContain('left-[16px]');
     expect(firstStem?.className).toContain('bottom-0');
+    expect(firstArm?.className).toContain('left-[16px]');
+    expect(firstArm?.className).toContain('w-[16px]');
     expect(lastStem?.className).toContain('-top-[2px]');
+    expect(lastStem?.className).toContain('left-[16px]');
     expect(lastStem?.className).toContain('h-[19px]');
 
     const patchCountBefore = backend.requests.filter(
@@ -485,5 +490,75 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
         ),
       ).toBeInTheDocument();
     });
+  });
+
+  it('keeps list focus while drawer is open so j -> j -> k traverses rows in sync and B opens bot picker', async () => {
+    const backend = new FakeBackend();
+    renderWithProviders(<MissionControlPage />, {
+      shell: createTestShell(backend),
+    });
+
+    // First Needs you item auto-opens in drawer without stealing focus into drawer
+    const detail = await screen.findByTestId('item-detail-view');
+    expect(
+      within(detail).getByText('推送分支并创建 PR #95'),
+    ).toBeInTheDocument();
+    expect(detail.contains(document.activeElement)).toBe(false);
+
+    // Expand parent row so visible list contains parent + delegated children
+    const parentTitle = await screen.findByText(
+      '交付 C27 全局 Mission Control MVP',
+    );
+    const parentRow = parentTitle.closest(
+      '[data-slot="mc-row"]',
+    ) as HTMLElement;
+    const user = userEvent.setup();
+    await user.click(
+      within(parentRow).getByRole('button', {
+        name: /展开委派子项|Expand/i,
+      }),
+    );
+    await screen.findByText('封装游标分页 API 与模拟后端路由');
+
+    // Focus back to first row (simulated by clicking first row)
+    const rows = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="mc-row"]'),
+    );
+    expect(rows.length).toBeGreaterThanOrEqual(3);
+    const row0Title = rows[0]?.getAttribute('data-item-id');
+    const row1Title = rows[1]?.getAttribute('data-item-id');
+    const row2Title = rows[2]?.getAttribute('data-item-id');
+
+    // j -> moves to row 1 and syncs drawer
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      expect(rows[1]).toHaveAttribute('aria-current', 'true');
+    });
+    expect(row1Title).toBeTruthy();
+
+    // j -> moves to row 2 (delegated child) and syncs drawer
+    fireEvent.keyDown(window, { key: 'j' });
+    await waitFor(() => {
+      expect(rows[2]).toHaveAttribute('aria-current', 'true');
+    });
+    expect(row2Title).toBeTruthy();
+    expect(
+      within(screen.getByTestId('item-detail-view')).getByText(
+        '封装游标分页 API 与模拟后端路由',
+      ),
+    ).toBeInTheDocument();
+
+    // k -> moves back to row 1 and syncs drawer
+    fireEvent.keyDown(window, { key: 'k' });
+    await waitFor(() => {
+      expect(rows[1]).toHaveAttribute('aria-current', 'true');
+    });
+    expect(row0Title).toBeTruthy();
+
+    // Pressing B while drawer is open still opens multi-select bot picker
+    fireEvent.keyDown(window, { key: 'B', shiftKey: true });
+    expect(
+      await screen.findByTestId('mc-bot-picker-popover'),
+    ).toBeInTheDocument();
   });
 });
