@@ -15,7 +15,7 @@ import {
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('Sidebar workbench: TeamFolder mute, Bot menu, WorktreeRow, and D6 delete', () => {
+describe('Sidebar workbench: TeamFolder mute, Bot menu, zero sidebar WorktreeRow, and D6 delete', () => {
   beforeEach(() => {
     useWorkbenchWorktreesStore.getState().reset();
     const prefs = getPrefsState();
@@ -116,14 +116,25 @@ describe('Sidebar workbench: TeamFolder mute, Bot menu, WorktreeRow, and D6 dele
     });
   });
 
-  it('renders bot-owned worktrees under their owner Bot and omits fake Finder/Terminal/Editor menu items', async () => {
+  it('keeps sidebar 100% Bot-First with zero WorktreeRow entries and omits fake Finder/Terminal/Editor menu items on sessions', async () => {
     const backend = new FakeBackend();
+    backend.addSession({
+      id: 's-branch-chat',
+      title: 'Branch-bound side chat',
+      bot_id: SEED_BOT_IDS.devLead,
+      branch: 'feat/connectors',
+      worktree_id: 'wt-connectors',
+      session_kind: 'project',
+    });
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
-    const wtNode = await screen.findByText('Connectors daemon');
-    fireEvent.contextMenu(wtNode);
+    const sessionNode = await screen.findByText('Branch-bound side chat');
+    expect(document.querySelector('[data-slot="worktree-row"]')).toBeNull();
+    expect(screen.queryByText('Connectors daemon')).toBeNull();
+
+    fireEvent.contextMenu(sessionNode);
     expect(
       await screen.findByRole('menuitem', { name: '移交给 Bot…' }),
     ).toBeInTheDocument();
