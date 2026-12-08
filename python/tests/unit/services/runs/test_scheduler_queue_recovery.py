@@ -4,8 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 from ello.core.database import Database
 from ello.core.errors import ModelUnavailableError
@@ -78,6 +82,7 @@ class _ScriptedRunner:
         self.handles: list[_ScriptedHandle] = []
         self.next_gate: asyncio.Event | None = None
         self.started_events: list[asyncio.Event] = []
+        self.before_start: Callable[[HarnessExecutionRequest], Awaitable[None]] | None = None
 
     def capabilities(self, harness_id: HarnessId) -> HarnessCapabilitiesView:
         return HarnessCapabilitiesView(live_steer=self.live_steer, native_rewind_any_node=(harness_id == "native"))
@@ -88,6 +93,8 @@ class _ScriptedRunner:
         ctx: RunExecutionContext,
     ) -> _ScriptedHandle:
         del ctx
+        if self.before_start is not None:
+            await self.before_start(request)
         self.requests.append(request)
         if request.model and request.model in self.fail_models:
             raise ModelUnavailableError(
@@ -420,8 +427,17 @@ async def test_resume_session_consuming_queue_persists_user_node_and_publishes_q
         await db.close()
 
 
-async def test_recover_on_startup_deduplicates_duplicate_stale_runs_per_session(tmp_path: Path) -> None:
-    """回归：continue_threads_after_restart=True 时按 session_id 去重，不因单会话多条遗留行抛 RunActiveError。"""
+@dataclass(frozen=True)
+class _RecoveryDedupHarness:
+    scheduler: RunScheduler
+    registry: RunTaskRegistry
+    runner: _ScriptedRunner
+    s1_id: str
+    s2_id: str
+
+
+@asynccontextmanager
+async def _recovery_dedup_context(tmp_path: Path) -> AsyncGenerator[_RecoveryDedupHarness]:
     db = Database(tmp_path, clock=lambda: datetime(2026, 12, 1, 10, 0, tzinfo=UTC))
     await db.init()
     journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
@@ -449,34 +465,52 @@ async def test_recover_on_startup_deduplicates_duplicate_stale_runs_per_session(
         # 模拟异常崩溃或损坏库导致单会话存在多条活跃遗留行（移除部分唯一索引后插入重复行）
         async with db.write_engine.begin() as conn:
             await conn.exec_driver_sql("DROP INDEX uq_runs_one_active_per_session")
-        await run_repo.create(
-            session_id=s1.id, bot_id=bot.id, harness_id="native", trigger_kind="user", status="running"
+        stale_specs: tuple[tuple[str, Literal["running", "waiting_for_user"]], ...] = (
+            (s1.id, "running"),
+            (s1.id, "running"),
+            (s2.id, "running"),
+            (s_wait.id, "waiting_for_user"),
+            (s_wait.id, "running"),
         )
-        await run_repo.create(
-            session_id=s1.id, bot_id=bot.id, harness_id="native", trigger_kind="user", status="running"
-        )
-        await run_repo.create(
-            session_id=s2.id, bot_id=bot.id, harness_id="native", trigger_kind="user", status="running"
-        )
-        await run_repo.create(
-            session_id=s_wait.id,
-            bot_id=bot.id,
-            harness_id="native",
-            trigger_kind="user",
-            status="waiting_for_user",
-        )
-        await run_repo.create(
-            session_id=s_wait.id,
-            bot_id=bot.id,
-            harness_id="native",
-            trigger_kind="user",
-            status="running",
-        )
+        for sid, status in stale_specs:
+            await run_repo.create(
+                session_id=sid, bot_id=bot.id, harness_id="native", trigger_kind="user", status=status
+            )
 
-        report = await scheduler.recover_on_startup()
-        await _wait_idle(registry)
-        assert report.auto_resumed_session_ids == (s1.id, s2.id)
-        assert [req.session_id for req in runner.requests] == [s1.id, s2.id]
+        yield _RecoveryDedupHarness(
+            scheduler=scheduler,
+            registry=registry,
+            runner=runner,
+            s1_id=s1.id,
+            s2_id=s2.id,
+        )
     finally:
         await realtime.close()
         await db.close()
+
+
+async def test_recover_on_startup_deduplicates_duplicate_stale_runs_per_session(tmp_path: Path) -> None:
+    """回归：continue_threads_after_restart=True 时按 session_id 去重，不因单会话多条遗留行抛 RunActiveError。"""
+    async with _recovery_dedup_context(tmp_path) as env:
+        report = await env.scheduler.recover_on_startup()
+        await _wait_idle(env.registry)
+        assert report.auto_resumed_session_ids == (env.s1_id, env.s2_id)
+        assert sorted(req.session_id for req in env.runner.requests) == sorted((env.s1_id, env.s2_id))
+
+
+async def test_recover_on_startup_tolerates_out_of_order_concurrent_runner_start(tmp_path: Path) -> None:
+    """回归：并发恢复任务的 runner.start 到达顺序反转时，仍应正确完成全部会话续跑校验。"""
+    async with _recovery_dedup_context(tmp_path) as env:
+        s2_started = asyncio.Event()
+        env.runner.started_events.append(s2_started)
+
+        async def _delay_s1_until_s2_starts(request: HarnessExecutionRequest) -> None:
+            if request.session_id == env.s1_id:
+                await asyncio.wait_for(s2_started.wait(), timeout=2.0)
+
+        env.runner.before_start = _delay_s1_until_s2_starts
+        report = await env.scheduler.recover_on_startup()
+        await _wait_idle(env.registry)
+        assert report.auto_resumed_session_ids == (env.s1_id, env.s2_id)
+        assert [req.session_id for req in env.runner.requests] == [env.s2_id, env.s1_id]
+        assert sorted(req.session_id for req in env.runner.requests) == sorted((env.s1_id, env.s2_id))
