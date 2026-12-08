@@ -18,13 +18,18 @@ import {
   initialNotificationsState,
   type PrefsNotificationsState,
 } from './slices/notifications/initial-state';
+import {
+  initialTerminalState,
+  type PrefsTerminalState,
+} from './slices/terminal/initial-state';
 
 /** 界面偏好：全部 slice 的状态。 */
 export type PrefsState = PrefsAppearanceState &
   PrefsComposerState &
   PrefsLayoutState &
   PrefsConnectionState &
-  PrefsNotificationsState;
+  PrefsNotificationsState &
+  PrefsTerminalState;
 
 export const initialState: PrefsState = {
   ...initialAppearanceState,
@@ -32,4 +37,5 @@ export const initialState: PrefsState = {
   ...initialLayoutState,
   ...initialConnectionState,
   ...initialNotificationsState,
+  ...initialTerminalState,
 };

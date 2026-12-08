@@ -207,9 +207,8 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   const termBtn = page.getByTestId('continue-in-terminal-btn');
   await expect(termBtn).toBeVisible();
   await termBtn.click();
-  await expect(
-    page.getByPlaceholder('输入命令，例如 pytest 或 git status…'),
-  ).toBeVisible();
+  await expect(page.getByTestId('terminal-microbar')).toBeVisible();
+  await expect(page.locator('.xterm').first()).toBeVisible();
 
   await page.getByTestId('handoff-trigger').click();
   const handoffModal = page.getByRole('dialog');

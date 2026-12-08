@@ -23,12 +23,17 @@ import {
   createNotificationsSlice,
   type PrefsNotificationsAction,
 } from './slices/notifications/action';
+import {
+  createTerminalSlice,
+  type PrefsTerminalAction,
+} from './slices/terminal/action';
 
 type PrefsAction = PrefsAppearanceAction &
   PrefsComposerAction &
   PrefsLayoutAction &
   PrefsConnectionAction &
-  PrefsNotificationsAction;
+  PrefsNotificationsAction &
+  PrefsTerminalAction;
 
 /** 界面偏好 store：状态加全部 slice 的 action。 */
 export type PrefsStore = PrefsState & PrefsAction;
@@ -44,6 +49,7 @@ const createStore: StateCreator<PrefsStore> = (...args) => ({
   ...createLayoutSlice(...args),
   ...createConnectionSlice(...args),
   ...createNotificationsSlice(...args),
+  ...createTerminalSlice(...args),
 });
 
 /** 持久化到 localStorage 的 `ello.prefs`（version 5）；token 不在这里；v3/v4 向后兼容迁移。 */
@@ -71,6 +77,7 @@ export const usePrefsStore = create<PrefsStore>()(
       teamFolders,
       connection,
       notifications,
+      terminal,
     }) => ({
       theme,
       locale,
@@ -85,6 +92,7 @@ export const usePrefsStore = create<PrefsStore>()(
       teamFolders,
       connection,
       notifications,
+      terminal,
     }),
   }),
 );

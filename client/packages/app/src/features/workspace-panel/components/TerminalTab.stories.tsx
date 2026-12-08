@@ -53,22 +53,15 @@ const WORST_CASE_LOGS: PtyLogEntry[] = [
   },
 ];
 
-function SeedTerminalState({
-  mode,
-}: {
-  mode: 'default' | 'empty' | 'overflow';
-}) {
+function SeedTerminalState({ mode }: { mode: 'default' | 'split' | 'empty' }) {
   useEffect(() => {
     const store = usePtyStore.getState();
-    store.reset();
     if (mode === 'empty') {
-      store.closeSession('term-1');
-    } else if (mode === 'overflow') {
-      store.addSession();
-      store.addSession();
-      store.addSession();
-      store.addSession();
-      store.splitActiveSession('horizontal');
+      store.reset({ empty: true });
+    } else if (mode === 'split') {
+      store.reset({ panes: 2, split: 'horizontal' });
+    } else {
+      store.reset();
     }
     return () => {
       usePtyStore.getState().reset();
@@ -78,7 +71,7 @@ function SeedTerminalState({
 }
 
 interface TerminalStoryHostProps extends TerminalTabProps {
-  seedMode?: 'default' | 'empty' | 'overflow';
+  seedMode?: 'default' | 'split' | 'empty';
   widthClass?: string;
 }
 
@@ -116,6 +109,13 @@ export const Default: Story = {
   },
 };
 
+export const SplitHorizontal: Story = {
+  args: {
+    seedMode: 'split',
+    initialLogs: SAMPLE_LOGS,
+  },
+};
+
 export const SearchActive: Story = {
   args: {
     initialLogs: SAMPLE_LOGS,
@@ -148,7 +148,7 @@ export const Disconnected: Story = {
 
 export const NarrowSidebar: Story = {
   args: {
-    widthClass: 'w-[320px]',
+    widthClass: 'w-[360px]',
     initialLogs: SAMPLE_LOGS,
     initialSearchOpen: true,
     initialSearchQuery: 'PASS',
@@ -158,7 +158,7 @@ export const NarrowSidebar: Story = {
 
 export const WorstCase: Story = {
   args: {
-    seedMode: 'overflow',
+    seedMode: 'split',
     widthClass: 'w-[320px]',
     initialLogs: WORST_CASE_LOGS,
     initialSearchOpen: true,
@@ -183,12 +183,5 @@ export const Error: Story = {
   args: {
     errorOverride:
       'WebSocket PTY 通道已断开（1006），请确认后端 ello-pty 守护进程运行中。',
-  },
-};
-
-export const Overflow: Story = {
-  args: {
-    seedMode: 'overflow',
-    initialLogs: SAMPLE_LOGS,
   },
 };
