@@ -19,6 +19,7 @@ import { memo, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { toast } from 'sonner';
 
 import type { BotAttentionSummary } from '../model/sidebar-state';
+import { botDisplayName } from '../model/workbench-sessions';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { UnreadCount } from '@/components/status';
@@ -127,6 +128,7 @@ export const BotRow = memo(function BotRow({
   const hasChildren = childCount > 0;
   const isDimmed = !bot.enabled || bot.paused;
   const hasUnmutedUnread = !bot.muted && attention.unreadCount > 0;
+  const displayName = botDisplayName(bot);
   const botPath = `~/.ello/bots/${bot.handle}`;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -253,8 +255,10 @@ export const BotRow = memo(function BotRow({
           onPointerDown={manualSortable ? onDragPointerDown : undefined}
           onKeyDown={handleKeyDown}
           className={cn(
-            'group/bot relative my-0.5 flex h-[44px] items-center gap-1 rounded-[6px] px-1.5 transition-colors duration-[120ms]',
-            inFolder ? 'mr-1.5 ml-0' : 'mx-1.5',
+            'group/bot relative flex items-center transition-colors duration-[120ms]',
+            inFolder
+              ? 'h-[38px] gap-[7px] rounded-[6px] px-[5px]'
+              : 'h-[44px] gap-1 rounded-[7px] pr-[6px] pl-[2px]',
             current
               ? 'bg-accent text-foreground'
               : 'text-sidebar-foreground hover:bg-accent/60',
@@ -276,19 +280,47 @@ export const BotRow = memo(function BotRow({
             />
           ) : null}
 
+          {/* 顶层独立 Bot 与群聊行共享 10.0px 左侧箭头槽（无子项时保留 16px 占位使所有顶层 32px 头像共轴） */}
+          {!inFolder ? (
+            hasChildren ? (
+              <button
+                type="button"
+                data-no-drag="true"
+                aria-expanded={expanded}
+                aria-label={displayName}
+                onClick={onToggle}
+                className="flex h-7 w-4 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <ChevronRight
+                  aria-hidden="true"
+                  className={cn(
+                    'size-3 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none',
+                    expanded && 'rotate-90',
+                  )}
+                />
+              </button>
+            ) : (
+              <span aria-hidden="true" className="w-4 shrink-0" />
+            )
+          ) : null}
+
           <button
             type="button"
             aria-current={current ? 'page' : undefined}
             onClick={onOpenHome}
-            className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-[5px] text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring"
+            className={cn(
+              'flex h-full min-w-0 flex-1 items-center rounded-[5px] text-left outline-none focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-ring',
+              inFolder ? 'gap-[7px]' : 'gap-2',
+            )}
           >
             <span className={cn('shrink-0', isDimmed && 'opacity-60')}>
               <BotAvatar
                 icon={bot.icon}
                 color={bot.color}
                 avatar={bot.avatar_ref}
-                name={bot.display_name || bot.handle}
+                name={displayName}
                 size="md"
+                className={inFolder ? 'size-[26px] rounded-[7px]' : undefined}
                 status={attention.avatarStatus}
                 dnd={dndEnabled}
               />
@@ -297,7 +329,8 @@ export const BotRow = memo(function BotRow({
               <span className="flex items-center gap-1.5">
                 <span
                   className={cn(
-                    'min-w-0 flex-1 truncate text-[13px] leading-[1.3]',
+                    'min-w-0 flex-1 truncate leading-[1.3]',
+                    inFolder ? 'text-[12.5px]' : 'text-[13px]',
                     isDimmed || bot.muted
                       ? 'font-medium text-muted-foreground'
                       : hasUnmutedUnread
@@ -305,7 +338,7 @@ export const BotRow = memo(function BotRow({
                         : 'font-medium text-foreground',
                   )}
                 >
-                  @{bot.handle}
+                  {displayName}
                 </span>
                 {/* 常态右侧区：短相对时间 + 未读微数字 / 静音图标（零实心圆点） */}
                 <span
@@ -341,7 +374,8 @@ export const BotRow = memo(function BotRow({
               {/* 第 2 行：Needs you 优先暖琥珀副文案，否则最新摘要或 role */}
               <span
                 className={cn(
-                  'truncate text-[11px] leading-[1.35]',
+                  'truncate leading-[1.3]',
+                  inFolder ? 'text-[11px]' : 'text-[11.5px]',
                   attention.needsYouCount > 0
                     ? 'font-medium text-[var(--warning)]'
                     : 'text-muted-foreground',
@@ -356,7 +390,7 @@ export const BotRow = memo(function BotRow({
             </span>
           </button>
 
-          {/* 右侧轻操作区 + 折叠箭头（data-no-drag 排除拖拽触发，静息态 hidden 占宽 0px） */}
+          {/* 右侧轻操作区 + 组内折叠箭头（data-no-drag 排除拖拽触发，静息态 hidden 占宽 0px） */}
           <div
             data-no-drag="true"
             className="flex shrink-0 items-center gap-0.5"
@@ -373,7 +407,7 @@ export const BotRow = memo(function BotRow({
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    aria-label={`${t('bot.newSideChat')} @${bot.handle}`}
+                    aria-label={`${t('bot.newSideChat')} ${displayName}`}
                     onClick={onNewChat}
                     className="flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   >
@@ -387,7 +421,7 @@ export const BotRow = memo(function BotRow({
                 <DropdownMenuTrigger asChild>
                   <button
                     type="button"
-                    aria-label={`${t('bot.moreActions')} @${bot.handle}`}
+                    aria-label={`${t('bot.moreActions')} ${displayName}`}
                     className="flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     <MoreHorizontal aria-hidden="true" className="size-3.5" />
@@ -399,18 +433,18 @@ export const BotRow = memo(function BotRow({
               </DropdownMenu>
             </div>
 
-            {hasChildren ? (
+            {inFolder && hasChildren ? (
               <button
                 type="button"
                 aria-expanded={expanded}
-                aria-label={`@${bot.handle}`}
+                aria-label={displayName}
                 onClick={onToggle}
-                className="flex size-5 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="flex size-4 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <ChevronRight
                   aria-hidden="true"
                   className={cn(
-                    'size-3.5 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none',
+                    'size-3 transition-transform duration-150 ease-[var(--ease-out)] motion-reduce:transition-none',
                     expanded && 'rotate-90',
                   )}
                 />

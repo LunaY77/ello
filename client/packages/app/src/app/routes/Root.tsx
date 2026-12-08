@@ -25,7 +25,13 @@ import { UsageDialog } from '@/features/usage';
 import { NewWorkflowDialog } from '@/features/workflows';
 import { WorkspacePanel } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
-import { navigate, navigateBot, navigateTo, useRoute } from '@/lib/navigation';
+import {
+  navigate,
+  navigateBot,
+  navigateGroup,
+  navigateTo,
+  useRoute,
+} from '@/lib/navigation';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState, useUiStore, type MainTab } from '@/store/ui';
 
@@ -73,6 +79,7 @@ export default function RootRoute() {
 
   const routeKind = route?.kind;
   const routeSessionId = route?.sessionId ?? null;
+  const routeGroupId = route?.kind === 'group' ? (route.groupId ?? null) : null;
 
   // 同步当前路由至 lastActiveRoute 与 mainTabs
   useEffect(() => {
@@ -86,17 +93,28 @@ export default function RootRoute() {
 
     if (routeKind === 'bot' && routeBotId) {
       ui.setActiveTab('info');
-      const botHandle =
-        routeBotDetail?.handle ??
-        bootstrap?.bots.find((b) => b.id === routeBotId)?.handle ??
-        routeBotId;
+      const matchedBot =
+        routeBotDetail ?? bootstrap?.bots.find((b) => b.id === routeBotId);
+      const botLabel =
+        matchedBot?.display_name.trim() || matchedBot?.handle || routeBotId;
       ui.openMainTab({
         id: `bot:${routeBotId}`,
         kind: 'bot',
         botId: routeBotId,
-        title: `@${botHandle}`,
+        title: botLabel,
       });
       getPrefsState().setLastActiveRoute(paths.bot.getHref(routeBotId));
+    } else if (routeKind === 'group' && routeGroupId) {
+      const groupName =
+        getPrefsState().teamFolders.find((f) => f.id === routeGroupId)?.name ??
+        pick({ zh: '群聊', en: 'Group' });
+      ui.openMainTab({
+        id: `group:${routeGroupId}`,
+        kind: 'group',
+        groupId: routeGroupId,
+        title: groupName,
+      });
+      getPrefsState().setLastActiveRoute(paths.group.getHref(routeGroupId));
     } else if (routeKind === 'session' && routeSessionId) {
       const firstCode = ui.rpTabs.find((tab) => tab.kind === 'code');
       if (ui.activeTab === 'info' && firstCode) {
@@ -129,8 +147,9 @@ export default function RootRoute() {
     bootstrap?.bots,
     location.pathname,
     pick,
-    routeBotDetail?.handle,
+    routeBotDetail,
     routeBotId,
+    routeGroupId,
     routeKind,
     routeSessionId,
   ]);
@@ -139,6 +158,8 @@ export default function RootRoute() {
     getUiState().setActiveMainTab(tab.id);
     if (tab.kind === 'bot' && tab.botId) {
       navigateBot(tab.botId);
+    } else if (tab.kind === 'group' && tab.groupId) {
+      navigateGroup(tab.groupId);
     } else if (tab.kind === 'session' && tab.sessionId) {
       navigate(tab.sessionId);
     } else {
@@ -157,6 +178,8 @@ export default function RootRoute() {
       navigateTo(paths.newChat.getHref());
     } else if (nextTab.kind === 'bot' && nextTab.botId) {
       navigateBot(nextTab.botId);
+    } else if (nextTab.kind === 'group' && nextTab.groupId) {
+      navigateGroup(nextTab.groupId);
     } else if (nextTab.kind === 'session' && nextTab.sessionId) {
       navigate(nextTab.sessionId);
     } else {

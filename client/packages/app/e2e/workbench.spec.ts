@@ -33,7 +33,7 @@ test('home inbox, @Bot dispatch, and synchronized Bot × Project sidebar', async
   await expect(page.getByTestId('home-bot-picker')).toBeVisible();
   await expect(page.getByTestId('top-chrome-left')).toContainText('Ello');
   const nav = page.getByRole('navigation', { name: 'Bots' });
-  await expect(nav.getByText('@dev-lead').first()).toBeVisible();
+  await expect(nav.getByText('Dev Lead').first()).toBeVisible();
   await expect(nav.getByText('AgentCatalog 权限审查').first()).toBeVisible();
 
   // Open a project conversation and verify synchronized active state in both trees

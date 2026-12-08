@@ -199,7 +199,10 @@ export function SessionHeader({ session }: { session: Session }) {
     setHandoffError(null);
     try {
       const targetBot = bots.find((item) => item.id === payload.targetBotId);
-      const targetHandle = targetBot?.handle ?? payload.targetBotId;
+      const targetName =
+        targetBot?.display_name.trim() ||
+        targetBot?.handle ||
+        payload.targetBotId;
       const targetHarness =
         targetBot && isHarnessId(targetBot.default_harness_id)
           ? targetBot.default_harness_id
@@ -209,7 +212,7 @@ export function SessionHeader({ session }: { session: Session }) {
         handoff_strategy: payload.strategy,
         target_bot_id: payload.targetBotId,
         target_harness: targetHarness,
-        title: `${title} → @${targetHandle}`,
+        title: `${title} → ${targetName}`,
       });
       const nextSession = forked.session;
       getTranscriptState().setHandoffOrigin(nextSession.id, {
@@ -241,9 +244,10 @@ export function SessionHeader({ session }: { session: Session }) {
     }
   };
 
-  const botHandle = ctx.bot?.handle ?? session.bot_handle;
+  const botName =
+    ctx.bot?.display_name.trim() || ctx.bot?.handle || session.bot_handle;
   const sourceLabel = ctx.bot
-    ? `@${ctx.bot.handle} · ${harnessText(ctx.engine)}`
+    ? `${botName} · ${harnessText(ctx.engine)}`
     : title;
 
   const hasRunStatus =
@@ -261,11 +265,10 @@ export function SessionHeader({ session }: { session: Session }) {
               icon={ctx.bot.icon}
               color={ctx.bot.color}
               avatar={ctx.bot.avatar_ref}
+              name={botName}
               size="sm"
             />
-            <h1 className="shrink-0 font-medium text-foreground">
-              @{ctx.bot.handle}
-            </h1>
+            <h1 className="shrink-0 font-medium text-foreground">{botName}</h1>
             <span className="min-w-0 truncate text-xs text-muted-foreground">
               {ctx.bot.role}
             </span>
@@ -322,7 +325,7 @@ export function SessionHeader({ session }: { session: Session }) {
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    aria-label={`${t('session.owner')} @${botHandle}`}
+                    aria-label={`${t('session.owner')} ${botName}`}
                     data-testid="session-owner-pill"
                     onClick={() => {
                       if (ctx.bot) handleOpenBot(ctx.bot.id);
@@ -333,15 +336,16 @@ export function SessionHeader({ session }: { session: Session }) {
                       icon={ctx.bot.icon}
                       color={ctx.bot.color}
                       avatar={ctx.bot.avatar_ref}
+                      name={botName}
                       size="xs"
                     />
                     <span className="hidden font-medium @[420px]:inline">
-                      @{botHandle}
+                      {botName}
                     </span>
                   </button>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {t('session.owner')} @{botHandle}
+                  {t('session.owner')} {botName}
                 </TooltipContent>
               </Tooltip>
             )}

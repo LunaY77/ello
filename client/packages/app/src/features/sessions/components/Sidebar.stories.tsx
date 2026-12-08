@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { fn } from 'storybook/test';
 
+import { useBotGroupsStore } from '../model/bot-groups';
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
 import { Sidebar } from './Sidebar';
@@ -126,19 +127,42 @@ function SidebarHarness({
   const navigate = useNavigate();
 
   useEffect(() => {
+    useBotGroupsStore.getState().reset();
     useWorkbenchWorktreesStore.getState().reset();
     const prefs = getPrefsState();
     prefs.saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
     prefs.setLocale(locale);
     prefs.setSidebarSort('recent');
     if (withFoldersAndPins && !empty) {
-      prefs.setPinnedBotIds([SEED_BOT_IDS.devLead]);
+      prefs.setPinnedBotIds([]);
       prefs.setTeamFolders([
         {
-          id: 'folder-eng',
+          id: 'group-eng',
           name: 'Engineering Core',
-          botIds: [SEED_BOT_IDS.dailyBrief, SEED_BOT_IDS.qaWatch],
+          botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.dailyBrief],
           collapsed: false,
+        },
+        {
+          id: 'group-release',
+          name: 'Release Squad',
+          botIds: [
+            SEED_BOT_IDS.devLead,
+            SEED_BOT_IDS.dailyBrief,
+            SEED_BOT_IDS.researcher,
+            SEED_BOT_IDS.qaWatch,
+          ],
+          collapsed: true,
+        },
+      ]);
+      useBotGroupsStore.getState().seedMessages('group-eng', [
+        {
+          id: 'gm-seed-1',
+          groupId: 'group-eng',
+          senderKind: 'bot',
+          senderBotId: SEED_BOT_IDS.devLead,
+          senderName: 'Dev Lead',
+          content: 'PR #86 左侧栏三层对齐已就绪',
+          createdAt: '2026-11-23T09:56:00.000Z',
         },
       ]);
     } else {
@@ -188,6 +212,10 @@ export const HomeSelectedExpanded: Story = {
 
 export const Narrow216pxWithFolders: Story = {
   args: { route: '/s/home-dev-lead', width: 216 },
+};
+
+export const GroupRoomActive: Story = {
+  args: { route: '/g/group-eng', width: 262 },
 };
 
 export const EnglishLocale: Story = {
