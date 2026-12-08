@@ -152,4 +152,93 @@ describe('delegation UI', () => {
       ),
     ).toBe(true);
   });
+
+  it('maps outgoing question purpose to Asked with timestamp and incoming delegation.task event to Incoming DelegationStreamRow', async () => {
+    const backend = new FakeBackend();
+    const user = userEvent.setup();
+    const origin = backend.addSession({ title: '发起方原对话' });
+    const session = backend.addSession({ title: '真实对话流派发测试' });
+    const reviewerSession = backend.addSession({
+      title: '独立复审会话',
+      parent_session_id: session.id,
+      session_kind: 'delegation',
+    });
+
+    backend.startRun(session.id);
+    // Incoming delegation.task event -> should render Incoming DelegationStreamRow (not EventCard)
+    backend.appendItem(
+      session.id,
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          {
+            type: 'input_text',
+            text: '<event kind="delegation.task" origin_bot_handle="lead" origin_session_id="sess-origin">\n请按 R5.5 规格落地 Incoming 派发流并补齐真实流接线。\n</event>',
+          },
+        ],
+      },
+      {
+        event: {
+          id: 901,
+          kind: 'delegation.task',
+          source: 'delegation',
+          external_id: 'del-inc-901',
+          payload: {
+            origin_bot_handle: 'lead',
+            origin_session_id: origin.id,
+            subject: 'R5.5 Incoming 真实流接线',
+            task: '请按 R5.5 规格落地 Incoming 派发流并补齐真实流接线。',
+          },
+        },
+      },
+    );
+    // Outgoing delegate call with purpose: "question" -> should render "Asked"
+    backend.appendItem(session.id, {
+      type: 'function_call',
+      call_id: 'call_ask_1',
+      name: 'delegate',
+      arguments: JSON.stringify({
+        agent: 'frontend-reviewer',
+        purpose: 'question',
+        task: '请复审 PR #96 R5.5/R5.6 接线补齐',
+      }),
+    });
+    backend.appendItem(
+      session.id,
+      {
+        type: 'function_call_output',
+        call_id: 'call_ask_1',
+        output: JSON.stringify({ child_session_id: reviewerSession.id }),
+      },
+      { outcome: 'success' },
+    );
+    backend.endRun(session.id);
+
+    open(backend, session.id);
+
+    const rows = await screen.findAllByTestId('delegation-stream-row');
+    expect(rows).toHaveLength(2);
+
+    const [incomingRow, outgoingRow] = rows;
+    expect(incomingRow).toBeDefined();
+    expect(outgoingRow).toBeDefined();
+    if (!incomingRow || !outgoingRow) return;
+    expect(incomingRow).toHaveAttribute('data-direction', 'incoming');
+    const originLink = within(incomingRow).getByTestId('delegation-bot-link');
+    expect(originLink).toHaveTextContent('lead');
+    expect(originLink).toHaveAttribute('href', `/s/${origin.id}`);
+    await user.click(within(incomingRow).getByTestId('delegation-row-toggle'));
+    expect(
+      within(incomingRow).getByTestId('delegation-drawer'),
+    ).toHaveTextContent('请按 R5.5 规格落地 Incoming 派发流并补齐真实流接线。');
+
+    expect(outgoingRow).toHaveAttribute('data-direction', 'outgoing');
+    expect(
+      within(outgoingRow).getByTestId('delegation-verb'),
+    ).toHaveTextContent('Asked');
+    expect(
+      within(outgoingRow).getByTestId('delegation-bot-link'),
+    ).toHaveTextContent('frontend-reviewer');
+  });
 });

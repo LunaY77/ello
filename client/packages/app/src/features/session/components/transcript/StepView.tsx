@@ -1,6 +1,6 @@
 import { memo } from 'react';
 
-import type { Step } from '../../model/steps';
+import type { DelegationStep, Step } from '../../model/steps';
 import { ToolRound } from '../tools/ToolRound';
 
 import { ApprovalReceipt } from './ApprovalReceipt';
@@ -19,6 +19,7 @@ import {
   DelegationCard,
   DelegationMore,
   DelegationReceipt,
+  DelegationStreamRow,
 } from './Delegation';
 import { Markdown } from './Markdown';
 import { Thinking } from './Thinking';
@@ -123,6 +124,44 @@ export const StepView = memo(function StepView({
             at={step.at}
           />
         );
+      if (step.input.kind === 'delegation.task') {
+        const inc = step.input.incomingDelegation;
+        const originBotHandle =
+          inc?.originBotHandle ??
+          step.input.attrs.origin_bot_handle ??
+          step.input.attrs.from ??
+          'Ello';
+        const originSessionId =
+          inc?.originSessionId ??
+          step.input.attrs.origin_session_id ??
+          step.input.attrs.parent_session_id ??
+          null;
+        const incomingStep: DelegationStep = {
+          kind: 'delegation',
+          key: step.key,
+          turn: false,
+          direction: 'incoming',
+          agent: originBotHandle,
+          originBotHandle,
+          originSessionId,
+          childSessionId: null,
+          at: step.at,
+          detailBody: step.input.body,
+          error: null,
+          rounds: [
+            {
+              callId: step.key,
+              task: inc?.subject ?? step.input.body,
+              queuedBehind: null,
+              done: null,
+              error: null,
+              approval: null,
+              args: '{}',
+            },
+          ],
+        };
+        return <DelegationStreamRow step={incomingStep} />;
+      }
       return (
         <EventCard
           sessionId={sessionId}

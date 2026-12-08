@@ -44,7 +44,7 @@ export const WorstCase360px: Story = {
   },
   decorators: [
     (Story) => (
-      <div className="w-[360px] rounded-lg bg-background p-3">
+      <div className="w-full max-w-[360px] rounded-lg bg-background p-3">
         <Story />
       </div>
     ),

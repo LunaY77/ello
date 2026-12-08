@@ -153,6 +153,8 @@ export interface UiWorkbenchState {
   rpMax: boolean;
   rpTabs: PanelTab[];
   activeTab: string;
+  /** 右栏 Items 列表当前选中/聚焦的工作项或决策项 ID。 */
+  selectedItemId: string | null;
   botDrill: BotDrillSection;
   soulMode: 'read' | 'edit';
   launcherQuery: string;
@@ -173,6 +175,7 @@ export const initialWorkbenchState: UiWorkbenchState = {
   rpMax: false,
   rpTabs: hydrateWorkbenchTabs(),
   activeTab: 'info',
+  selectedItemId: null,
   botDrill: null,
   soulMode: 'read',
   launcherQuery: '',
