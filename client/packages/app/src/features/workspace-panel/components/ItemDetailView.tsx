@@ -70,7 +70,8 @@ import {
   type WorkItemView,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { useUiStore } from '@/store/ui';
+import { getPrefsState } from '@/store/prefs';
+import { getUiState, useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -214,7 +215,7 @@ export function ItemDetailView({
   inboxItemsOverride,
   conflictNoticeOverride = null,
 }: ItemDetailViewProps) {
-  const { pick } = useI18n();
+  const { t, pick } = useI18n();
   const shell = useShell();
   const navigate = useNavigate();
   const openPanelTab = useUiStore((s) => s.openPanelTab);
@@ -228,6 +229,7 @@ export function ItemDetailView({
   const [newSubTitle, setNewSubTitle] = useState('');
   const [creatingSub, setCreatingSub] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
+  const [descTruncatable, setDescTruncatable] = useState(false);
   const [conflictNotice, setConflictNotice] = useState<string | null>(
     conflictNoticeOverride,
   );
@@ -268,6 +270,7 @@ export function ItemDetailView({
   >(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const descRef = useRef<HTMLParagraphElement>(null);
   const replyInputRef = useRef<HTMLTextAreaElement>(null);
   const commentRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const highlightTimerRef = useRef<number | null>(null);
@@ -282,8 +285,10 @@ export function ItemDetailView({
     setAnsweredAskIds(new Set());
     setExpandedAnsweredIds(new Set());
     setOtherDraft('');
-    rootRef.current?.focus();
-  }, [initialItem.id]);
+    if (mode === 'panel') {
+      rootRef.current?.focus();
+    }
+  }, [initialItem.id, mode]);
 
   useEffect(() => {
     setConflictNotice(conflictNoticeOverride);
@@ -823,6 +828,20 @@ export function ItemDetailView({
     ? item.description
     : parsedChecklist.cleanDescription;
 
+  useEffect(() => {
+    if (!displayDescription) {
+      setDescTruncatable(false);
+      return;
+    }
+    const el = descRef.current;
+    if (el && el.clientHeight > 0) {
+      setDescTruncatable(el.scrollHeight > el.clientHeight + 1);
+      return;
+    }
+    const lines = displayDescription.split('\n');
+    setDescTruncatable(lines.length > 2 || displayDescription.length > 96);
+  }, [displayDescription, descExpanded]);
+
   const effectiveProgress = useMemo(
     () =>
       children.length > 0 ? computeChildrenProgress(children) : item.progress,
@@ -1052,10 +1071,11 @@ export function ItemDetailView({
           </div>
         ) : null}
 
-        {/* Description (line-clamp-2 + Show more/less) */}
+        {/* Description (line-clamp-2 + Show more/less only when actually truncated) */}
         {displayDescription ? (
           <div>
             <p
+              ref={descRef}
               className={cn(
                 'text-[12.5px] leading-[18px] whitespace-pre-wrap text-muted-foreground',
                 !descExpanded && 'line-clamp-2',
@@ -1063,15 +1083,19 @@ export function ItemDetailView({
             >
               {displayDescription}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setDescExpanded((prev) => !prev);
-              }}
-              className="mt-0.5 text-[11.5px] font-medium text-muted-foreground hover:text-foreground hover:underline"
-            >
-              {descExpanded ? 'Show less' : 'Show more'}
-            </button>
+            {descTruncatable || descExpanded ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setDescExpanded((prev) => !prev);
+                }}
+                className="mt-0.5 text-[11.5px] font-medium text-muted-foreground hover:text-foreground hover:underline"
+              >
+                {descExpanded
+                  ? t('itemDetail.showLess')
+                  : t('itemDetail.showMore')}
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -1127,6 +1151,14 @@ export function ItemDetailView({
                     onClick={() => {
                       const target = relayChain.upstream;
                       if (!target) return;
+                      if (isDrawer) {
+                        const ui = getUiState();
+                        ui.setActiveTab('info');
+                        getPrefsState().setRightPanelOpen(true);
+                        if (parentCrumbId) {
+                          ui.setPendingItemDetailId(parentCrumbId);
+                        }
+                      }
                       if (target.sessionId) {
                         void navigate(paths.session.getHref(target.sessionId));
                       } else {
@@ -2065,7 +2097,9 @@ export function ItemDetailView({
             }}
             rows={1}
             placeholder={
-              showReplyStrip ? 'Reply or pick an option' : 'Add a comment…'
+              showReplyStrip
+                ? t('itemDetail.replyOrPickPlaceholder')
+                : t('itemDetail.addCommentPlaceholder')
             }
             className="w-full resize-none border-none bg-transparent px-1 py-0.5 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:outline-none"
           />

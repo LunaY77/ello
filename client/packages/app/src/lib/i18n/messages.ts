@@ -1551,6 +1551,13 @@ export const MESSAGES = {
     '工作项已被更新，已自动刷新最新状态',
     'Work item changed on server; refreshed latest state',
   ],
+  'itemDetail.showMore': ['展开更多', 'Show more'],
+  'itemDetail.showLess': ['收起', 'Show less'],
+  'itemDetail.addCommentPlaceholder': ['添加评论…', 'Add a comment…'],
+  'itemDetail.replyOrPickPlaceholder': [
+    '回复或选择上方选项…',
+    'Reply or pick an option',
+  ],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;

@@ -739,7 +739,7 @@ export function MissionControlPage({
           )}
 
           {/* Main scrollable list */}
-          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain py-2">
+          <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain py-2">
             {isInitialLoading ? (
               <div className="flex flex-col gap-2 px-4 py-3">
                 <Skeleton className="h-9 w-full rounded-[8px]" />

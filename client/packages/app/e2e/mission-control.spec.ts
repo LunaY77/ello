@@ -20,9 +20,7 @@ async function connect(page: Page) {
   await page.getByLabel('地址').fill(SHELL_URL);
   await page.getByLabel('Token').fill(SHELL_TOKEN);
   await page.getByRole('button', { name: '连接' }).click();
-  await expect(
-    page.getByRole('navigation', { name: 'Bots & 项目' }),
-  ).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
 }
 
 test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegation tree with read-only Checklist, morphing approval, and Cmd+Shift+U', async ({
