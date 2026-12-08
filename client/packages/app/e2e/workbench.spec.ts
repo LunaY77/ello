@@ -106,9 +106,11 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
     page.getByPlaceholder('搜索文件、工具或输入网址…'),
   ).toBeVisible();
   await page.getByRole('button', { name: /终端/ }).first().click();
-  const termInput = page.getByPlaceholder(/pytest/);
-  await termInput.fill('pytest');
-  await termInput.press('Enter');
+  const xtermCanvas = page.locator('.xterm').first();
+  await expect(xtermCanvas).toBeVisible();
+  await xtermCanvas.click();
+  await page.keyboard.type('pytest');
+  await page.keyboard.press('Enter');
   await expect(page.getByText(/42 passed/).last()).toBeVisible();
 
   // Pinned Bot Info -> Soul Read/Edit

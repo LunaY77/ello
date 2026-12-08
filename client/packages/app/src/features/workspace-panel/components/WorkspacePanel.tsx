@@ -1,5 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { AlertTriangle } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+
+import { usePtyStore } from '../model/pty-store';
 
 import { BotInfoPanel } from './BotInfoPanel';
 import { BrowserTab } from './BrowserTab';
@@ -11,6 +14,15 @@ import { TerminalTab } from './TerminalTab';
 import { WorkspaceTabBar } from './WorkspaceTabBar';
 
 import { useTopChromeSlots } from '@/components/layouts';
+import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   useBootstrap,
   useSession,
@@ -60,6 +72,19 @@ export function WorkspacePanel({
   const usePortalHeader = Boolean(isBotsRoute && !narrow && rightHeaderSlot);
 
   const [browserUrl, setBrowserUrl] = useState('http://localhost:5173');
+  const [pendingCloseTerminal, setPendingCloseTerminal] = useState<{
+    tabId: string;
+    label: string;
+  } | null>(null);
+  const cancelCloseTermBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (pendingCloseTerminal) {
+      requestAnimationFrame(() => {
+        cancelCloseTermBtnRef.current?.focus();
+      });
+    }
+  }, [pendingCloseTerminal]);
 
   useEffect(() => {
     if (!browserNavRequest) return;
@@ -146,6 +171,9 @@ export function WorkspacePanel({
       case 'terminal':
         return (
           <TerminalTab
+            key={activeObj.id}
+            tabId={activeObj.id}
+            tabTitle={activeObj.title}
             sessionId={sessionId}
             worktreeId={effectiveWorktreeId}
             onOpenUrl={handleOpenBrowserUrl}
@@ -197,6 +225,23 @@ export function WorkspacePanel({
       usePortalHeader={usePortalHeader}
       onSelectTab={setActiveTab}
       onCloseTab={(tabId) => {
+        const target = rpTabs.find((tab) => tab.id === tabId);
+        if (target?.kind === 'terminal') {
+          const ptyState = usePtyStore.getState();
+          const ptySession = ptyState.sessions.find((s) => s.id === tabId);
+          const runningPane = ptySession?.panes.find((p) => p.hasActiveProcess);
+          if (runningPane) {
+            const baseLabel = target.title || t('panel.tabTerminal');
+            setPendingCloseTerminal({
+              tabId,
+              label: runningPane.processLabel
+                ? `${baseLabel} (${runningPane.processLabel})`
+                : baseLabel,
+            });
+            return;
+          }
+          ptyState.closeSession(tabId);
+        }
         closePanelTab(tabId, hasPinnedInfo);
       }}
       onReorderTabs={reorderRpTabs}
@@ -222,6 +267,60 @@ export function WorkspacePanel({
 
       {/* Active Tab Body */}
       <div className="min-h-0 flex-1 overflow-hidden">{renderBody()}</div>
+
+      {/* Active-process close confirmation guard for outer Terminal tabs (Cancel focused by default) */}
+      <Dialog
+        open={pendingCloseTerminal !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingCloseTerminal(null);
+        }}
+      >
+        <DialogContent
+          showCloseButton={false}
+          className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-[420px]"
+        >
+          <DialogHeader className="min-w-0">
+            <DialogTitle className="flex min-w-0 items-center gap-2 text-base">
+              <AlertTriangle
+                aria-hidden
+                className="size-4 shrink-0 text-destructive"
+              />
+              <span className="min-w-0 flex-1 truncate">
+                {t('term.closeActiveTitle')}
+              </span>
+            </DialogTitle>
+            <DialogDescription className="min-w-0 break-words">
+              {t('term.closeActiveDesc', {
+                name: pendingCloseTerminal?.label ?? '',
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="min-w-0">
+            <Button
+              ref={cancelCloseTermBtnRef}
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setPendingCloseTerminal(null);
+              }}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                if (!pendingCloseTerminal) return;
+                usePtyStore.getState().closeSession(pendingCloseTerminal.tabId);
+                closePanelTab(pendingCloseTerminal.tabId, hasPinnedInfo);
+                setPendingCloseTerminal(null);
+              }}
+            >
+              {t('term.closeActiveConfirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </aside>
   );
 }

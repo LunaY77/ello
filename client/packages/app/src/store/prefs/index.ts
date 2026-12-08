@@ -27,3 +27,21 @@ export {
   type SidebarSortMode,
   type TeamFolder,
 } from './slices/layout/initial-state';
+export {
+  DEFAULT_TERMINAL_PREFS,
+  resolveTerminalFontFamily,
+  TERMINAL_FONT_SIZE,
+  TERMINAL_FONT_STACKS,
+  TERMINAL_LINE_HEIGHTS,
+  TERMINAL_SCROLLBACK,
+  validateCustomShellPath,
+  type CustomShellPathError,
+  type TerminalCursorStyle,
+  type TerminalFontPreset,
+  type TerminalLineHeight,
+  type TerminalMacOptionAsMeta,
+  type TerminalPrefs,
+  type TerminalRendererMode,
+  type TerminalShellArgsMode,
+  type TerminalShellMode,
+} from './slices/terminal/initial-state';

@@ -214,7 +214,7 @@ export function WorkspaceTabBar({
         case 'browser':
           return { label: t('panel.tabBrowser'), mono: false };
         case 'terminal':
-          return { label: t('panel.tabTerminal'), mono: false };
+          return { label: tab.title || t('panel.tabTerminal'), mono: false };
         case 'pr':
           return { label: `PR #${tab.pr ?? ''}`, mono: true };
         case 'soul':

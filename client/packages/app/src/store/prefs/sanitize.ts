@@ -6,6 +6,11 @@ import {
   type TeamFolder,
 } from './slices/layout/initial-state';
 import { initialNotificationsState } from './slices/notifications/initial-state';
+import {
+  DEFAULT_TERMINAL_PREFS,
+  TERMINAL_FONT_SIZE,
+  TERMINAL_SCROLLBACK,
+} from './slices/terminal/initial-state';
 
 import { isAllowedBaseUrl, normalizeBaseUrl } from '@/lib/api';
 import { clamp } from '@/utils/clamp';
@@ -181,6 +186,106 @@ export function sanitize(raw: unknown): Partial<PrefsState> {
       mutedFolderIds: isStringArray(saved.mutedFolderIds)
         ? saved.mutedFolderIds
         : defaults.mutedFolderIds,
+    };
+  }
+
+  if (isRecord(raw.terminal)) {
+    const saved = raw.terminal;
+    const d = DEFAULT_TERMINAL_PREFS;
+    out.terminal = {
+      shellMode:
+        saved.shellMode === 'system' || saved.shellMode === 'custom'
+          ? saved.shellMode
+          : d.shellMode,
+      customShellPath:
+        typeof saved.customShellPath === 'string'
+          ? saved.customShellPath
+          : d.customShellPath,
+      shellArgsMode:
+        saved.shellArgsMode === 'login' || saved.shellArgsMode === 'custom'
+          ? saved.shellArgsMode
+          : d.shellArgsMode,
+      customShellArgs:
+        typeof saved.customShellArgs === 'string'
+          ? saved.customShellArgs
+          : d.customShellArgs,
+      fontFamily:
+        saved.fontFamily === 'sf-mono' ||
+        saved.fontFamily === 'jetbrains-mono' ||
+        saved.fontFamily === 'menlo' ||
+        saved.fontFamily === 'fira-code' ||
+        saved.fontFamily === 'custom'
+          ? saved.fontFamily
+          : d.fontFamily,
+      customFontFamily:
+        typeof saved.customFontFamily === 'string'
+          ? saved.customFontFamily
+          : d.customFontFamily,
+      fontSize:
+        typeof saved.fontSize === 'number' && Number.isFinite(saved.fontSize)
+          ? Math.round(
+              clamp(
+                saved.fontSize,
+                TERMINAL_FONT_SIZE.min,
+                TERMINAL_FONT_SIZE.max,
+              ),
+            )
+          : d.fontSize,
+      lineHeight:
+        saved.lineHeight === 1.25 ||
+        saved.lineHeight === 1.45 ||
+        saved.lineHeight === 1.65
+          ? saved.lineHeight
+          : d.lineHeight,
+      cursorStyle:
+        saved.cursorStyle === 'bar' ||
+        saved.cursorStyle === 'block' ||
+        saved.cursorStyle === 'underline'
+          ? saved.cursorStyle
+          : d.cursorStyle,
+      cursorBlink:
+        typeof saved.cursorBlink === 'boolean'
+          ? saved.cursorBlink
+          : d.cursorBlink,
+      scrollOnUserInput:
+        typeof saved.scrollOnUserInput === 'boolean'
+          ? saved.scrollOnUserInput
+          : d.scrollOnUserInput,
+      copyOnSelect:
+        typeof saved.copyOnSelect === 'boolean'
+          ? saved.copyOnSelect
+          : d.copyOnSelect,
+      rightClickPaste:
+        typeof saved.rightClickPaste === 'boolean'
+          ? saved.rightClickPaste
+          : d.rightClickPaste,
+      macOptionAsMeta:
+        saved.macOptionAsMeta === 'off' ||
+        saved.macOptionAsMeta === 'left' ||
+        saved.macOptionAsMeta === 'both'
+          ? saved.macOptionAsMeta
+          : d.macOptionAsMeta,
+      renderer:
+        saved.renderer === 'auto' ||
+        saved.renderer === 'webgl' ||
+        saved.renderer === 'dom'
+          ? saved.renderer
+          : d.renderer,
+      drawBoldTextInBrightColors:
+        typeof saved.drawBoldTextInBrightColors === 'boolean'
+          ? saved.drawBoldTextInBrightColors
+          : d.drawBoldTextInBrightColors,
+      scrollback:
+        typeof saved.scrollback === 'number' &&
+        Number.isFinite(saved.scrollback)
+          ? Math.round(
+              clamp(
+                saved.scrollback,
+                TERMINAL_SCROLLBACK.min,
+                TERMINAL_SCROLLBACK.max,
+              ),
+            )
+          : d.scrollback,
     };
   }
   return out;

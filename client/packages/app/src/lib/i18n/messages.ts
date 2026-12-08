@@ -946,6 +946,7 @@ export const MESSAGES = {
   'term.closePane': ['关闭终端窗格', 'Close terminal pane'],
   'term.closeDrawer': ['收起底部终端', 'Hide terminal drawer'],
   'term.resizeDrawer': ['调整底部终端高度', 'Resize bottom terminal drawer'],
+  'term.wsConnecting': ['正在连接 PTY…', 'Connecting PTY…'],
   'term.wsMockMode': ['离线 PTY 模拟', 'Local mock PTY'],
   'term.wsConnected': ['PTY 已连接', 'PTY connected'],
   'term.wsError': ['PTY 连接断开', 'PTY disconnected'],
@@ -967,6 +968,7 @@ export const MESSAGES = {
   'term.findPrevious': ['上一项', 'Previous match'],
   'term.findNext': ['下一项', 'Next match'],
   'term.findCaseSensitive': ['区分大小写', 'Match case'],
+  'term.findRegex': ['正则表达式', 'Use regular expression'],
   'term.findClose': ['关闭查找', 'Close find'],
   'term.findNoResults': ['无匹配', 'No results'],
   'term.exitedWithCode': [
@@ -978,8 +980,10 @@ export const MESSAGES = {
   'term.ctxCopy': ['复制', 'Copy'],
   'term.ctxPaste': ['粘贴', 'Paste'],
   'term.ctxFind': ['查找', 'Find'],
+  'term.ctxSplitRight': ['左右分屏', 'Split Right'],
+  'term.ctxSplitDown': ['上下分屏', 'Split Down'],
   'term.ctxClear': ['清空', 'Clear'],
-  'term.ctxRestart': ['重启', 'Restart'],
+  'term.ctxRestart': ['重启终端', 'Restart Terminal'],
 
   // Usage FinOps dialog (T3 Code minimalist layout + GitHub-style activity heatmap)
   'usage.title': ['用量', 'Usage'],

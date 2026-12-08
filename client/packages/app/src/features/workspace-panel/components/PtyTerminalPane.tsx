@@ -7,21 +7,22 @@ import { Terminal as XTerm } from '@xterm/xterm';
 import {
   CircleStop,
   Clipboard,
+  Columns2,
   Copy,
   RefreshCw,
+  Rows2,
   Search,
-  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   useCallback,
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from 'react';
 
@@ -61,6 +62,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import { isMac } from '@/lib/platform';
+import { resolveTerminalFontFamily, usePrefsStore } from '@/store/prefs';
 import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
@@ -74,12 +76,52 @@ function supportsXtermRuntime(): boolean {
   return typeof ResizeObserver !== 'undefined';
 }
 
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
+  useEffect(() => {
+    if (
+      typeof window === 'undefined' ||
+      typeof window.matchMedia !== 'function'
+    ) {
+      return undefined;
+    }
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => {
+      setReduced(mq.matches);
+    };
+    mq.addEventListener('change', onChange);
+    return () => {
+      mq.removeEventListener('change', onChange);
+    };
+  }, []);
+  return reduced;
+}
+
 function countLogMatches(
   logs: PtyLogEntry[],
   query: string,
   caseSensitive: boolean,
+  regex: boolean,
 ): number {
   if (!query) return 0;
+  if (regex) {
+    try {
+      const flags = caseSensitive ? 'g' : 'gi';
+      const re = new RegExp(query, flags);
+      let total = 0;
+      for (const entry of logs) {
+        const matches = entry.text.match(re);
+        if (matches) total += matches.length;
+      }
+      return total;
+    } catch {
+      return 0;
+    }
+  }
   const needle = caseSensitive ? query : query.toLowerCase();
   let total = 0;
   for (const entry of logs) {
@@ -157,9 +199,12 @@ export interface PtyTerminalPaneProps {
   onDisconnectPty?: (terminalId: string) => void;
   onOpenFile?: (filePath: string, line?: number) => void;
   onOpenUrl?: (url: string) => void;
-  compactHeader?: boolean;
+  /** 是否处于多分屏态（true 显 24px 焦点指示条 + ×；false 显 28px 单 Pane 微条 + 左右/上下分屏 2 钮）。 */
+  isSplit?: boolean;
   active?: boolean;
   onFocus?: () => void;
+  onSplitHorizontal?: () => void;
+  onSplitVertical?: () => void;
   onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
   onClosePane?: () => void;
   closePaneLabel?: string;
@@ -172,9 +217,10 @@ export interface PtyTerminalPaneProps {
 }
 
 /**
- * 真实 @xterm/xterm + @xterm/addon-fit + @xterm/addon-search + @xterm/addon-web-links PTY 窗格：
- * 直连 `POST /v1/worktrees/{wid}/terminals` + `WS /v1/terminals/{tid}/ws`，
- * 在 Storybook / 离线模式下安全降级为本地 Mock PTY 流。
+ * 极简实时 @xterm/xterm PTY 窗格（C24 重构终版）：
+ * - 单 Pane 28px 超静音微条（cwd (branch) + Columns2/Rows2）；分屏态 24px 焦点条（zsh · cwd (branch) + ×）
+ * - 无头部放大镜钮、无底部命令输入框、无常驻连接状态灰胶囊；点击画布即聚焦 xterm
+ * - 实时联动 `prefs.terminal`（字体/字号/行高/光标/闪烁/剪贴板/scrollback）
  */
 export function PtyTerminalPane({
   paneId,
@@ -185,9 +231,11 @@ export function PtyTerminalPane({
   onDisconnectPty,
   onOpenFile,
   onOpenUrl,
-  compactHeader = false,
+  isSplit = false,
   active = true,
   onFocus,
+  onSplitHorizontal,
+  onSplitVertical,
   onActiveProcessChange,
   onClosePane,
   closePaneLabel,
@@ -199,6 +247,8 @@ export function PtyTerminalPane({
 }: PtyTerminalPaneProps) {
   const { t } = useI18n();
   const paneActive = usePaneActive();
+  const prefersReducedMotion = usePrefersReducedMotion();
+  const terminalPrefs = usePrefsStore((s) => s.terminal);
   const pushNativeBrowserOcclusion = useUiStore(
     (s) => s.pushNativeBrowserOcclusion,
   );
@@ -206,9 +256,7 @@ export function PtyTerminalPane({
     (s) => s.popNativeBrowserOcclusion,
   );
 
-  const inputId = useId();
   const [logs, setLogs] = useState<PtyLogEntry[]>(() => initialLogs ?? []);
-  const [command, setCommand] = useState('');
   const [mode, setMode] = useState<PtyConnectionMode>('mock');
   const [runningProcess, setRunningProcess] = useState<string | null>(null);
   const [xtermMounted, setXtermMounted] = useState(false);
@@ -216,18 +264,19 @@ export function PtyTerminalPane({
   const [reconnectSeq, setReconnectSeq] = useState(0);
   const [exitState, setExitState] = useState<PtyExitInfo | null>(null);
 
-  // ⌘F terminal-local search bar state
+  // ⌘F terminal-local floating search bar state
   const [searchOpen, setSearchOpen] = useState(initialSearchOpen);
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const [caseSensitive, setCaseSensitive] = useState(false);
+  const [regex, setRegex] = useState(false);
   const [searchResultIndex, setSearchResultIndex] = useState(-1);
   const [searchResultCount, setSearchResultCount] = useState(0);
   const [searchFocusSeq, setSearchFocusSeq] = useState(0);
   const [xtermContentSeq, setXtermContentSeq] = useState(0);
 
   const xtermHostRef = useRef<HTMLDivElement>(null);
+  const surfaceRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
-  const commandInputRef = useRef<HTMLInputElement>(null);
   const termRef = useRef<XTerm | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
@@ -236,6 +285,8 @@ export function PtyTerminalPane({
   const paneActiveRef = useRef(paneActive);
   const searchOpenRef = useRef(searchOpen);
   const contextMenuOccludedRef = useRef(false);
+  const terminalPrefsRef = useRef(terminalPrefs);
+  const prefersReducedMotionRef = useRef(prefersReducedMotion);
 
   const connectPtyRef = useRef(connectPty);
   const disconnectPtyRef = useRef(onDisconnectPty);
@@ -251,6 +302,14 @@ export function PtyTerminalPane({
   useEffect(() => {
     searchOpenRef.current = searchOpen;
   }, [searchOpen]);
+
+  useEffect(() => {
+    terminalPrefsRef.current = terminalPrefs;
+  }, [terminalPrefs]);
+
+  useEffect(() => {
+    prefersReducedMotionRef.current = prefersReducedMotion;
+  }, [prefersReducedMotion]);
 
   useEffect(() => {
     connectPtyRef.current = connectPty;
@@ -304,7 +363,7 @@ export function PtyTerminalPane({
       termRef.current.focus();
       return;
     }
-    commandInputRef.current?.focus();
+    surfaceRef.current?.focus();
   }, []);
 
   const openSearch = useCallback(() => {
@@ -345,6 +404,37 @@ export function PtyTerminalPane({
       cancelAnimationFrame(rafId);
     };
   }, [paneActive, syncTerminalSize]);
+
+  // Live-sync `prefs.terminal` changes to active xterm instance in milliseconds
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    const nextFontFamily = resolveTerminalFontFamily(terminalPrefs);
+    const nextBlink = prefersReducedMotion ? false : terminalPrefs.cursorBlink;
+    const geometryChanged =
+      term.options.fontFamily !== nextFontFamily ||
+      term.options.fontSize !== terminalPrefs.fontSize ||
+      term.options.lineHeight !== terminalPrefs.lineHeight;
+
+    term.options.fontFamily = nextFontFamily;
+    term.options.fontSize = terminalPrefs.fontSize;
+    term.options.lineHeight = terminalPrefs.lineHeight;
+    term.options.cursorStyle = terminalPrefs.cursorStyle;
+    term.options.cursorInactiveStyle = 'outline';
+    term.options.cursorBlink = nextBlink;
+    term.options.scrollOnUserInput = terminalPrefs.scrollOnUserInput;
+    term.options.macOptionIsMeta = terminalPrefs.macOptionAsMeta !== 'off';
+    term.options.drawBoldTextInBrightColors =
+      terminalPrefs.drawBoldTextInBrightColors;
+    term.options.scrollback = terminalPrefs.scrollback;
+
+    if (geometryChanged) {
+      syncTerminalSize();
+    }
+    if (term.rows > 0) {
+      term.refresh(0, term.rows - 1);
+    }
+  }, [prefersReducedMotion, syncTerminalSize, terminalPrefs]);
 
   useEffect(() => {
     let cancelled = false;
@@ -403,6 +493,7 @@ export function PtyTerminalPane({
     let themeObserver: MutationObserver | null = null;
     let searchResultSub: { dispose: () => void } | null = null;
     let fileLinkProviderSub: { dispose: () => void } | null = null;
+    let selectionSub: { dispose: () => void } | null = null;
     let initialFitRaf: number | null = null;
 
     setExitState(null);
@@ -410,18 +501,23 @@ export function PtyTerminalPane({
     const mountXterm = supportsXtermRuntime() && xtermHostRef.current !== null;
     if (mountXterm && xtermHostRef.current) {
       try {
+        const prefs = terminalPrefsRef.current;
         term = new XTerm({
           allowProposedApi: true,
-          cursorBlink: true,
+          cursorBlink: prefersReducedMotionRef.current
+            ? false
+            : prefs.cursorBlink,
+          cursorStyle: prefs.cursorStyle,
+          cursorInactiveStyle: 'outline',
           convertEol: true,
-          fontSize: 12,
-          lineHeight: 1.35,
-          fontFamily:
-            getComputedStyle(document.documentElement)
-              .getPropertyValue('--font-mono')
-              .trim() || 'ui-monospace, monospace',
+          fontSize: prefs.fontSize,
+          lineHeight: prefs.lineHeight,
+          fontFamily: resolveTerminalFontFamily(prefs),
+          scrollOnUserInput: prefs.scrollOnUserInput,
+          macOptionIsMeta: prefs.macOptionAsMeta !== 'off',
+          drawBoldTextInBrightColors: prefs.drawBoldTextInBrightColors,
           theme: resolveXtermTheme(),
-          scrollback: 1000,
+          scrollback: prefs.scrollback,
         });
         fitAddon = new FitAddon();
         searchAddon = new SearchAddon();
@@ -441,6 +537,15 @@ export function PtyTerminalPane({
           setSearchResultIndex(ev.resultIndex);
           setSearchResultCount(ev.resultCount);
         });
+        selectionSub = term.onSelectionChange(() => {
+          if (!terminalPrefsRef.current.copyOnSelect) return;
+          const selected = term?.getSelection();
+          if (selected && typeof navigator !== 'undefined') {
+            void navigator.clipboard.writeText(selected).catch(() => {
+              // Ignore clipboard permission denials in non-secure contexts
+            });
+          }
+        });
 
         term.attachCustomKeyEventHandler((event) => {
           if (event.type !== 'keydown') return true;
@@ -458,6 +563,10 @@ export function PtyTerminalPane({
             event.preventDefault();
             setSearchOpen(false);
             searchAddon?.clearDecorations();
+            return false;
+          }
+          // Pause canvas key capture while floating search bar is open
+          if (searchOpenRef.current) {
             return false;
           }
           return true;
@@ -562,6 +671,7 @@ export function PtyTerminalPane({
         cancelAnimationFrame(initialFitRaf);
       }
       dataSub?.dispose();
+      selectionSub?.dispose();
       searchResultSub?.dispose();
       fileLinkProviderSub?.dispose();
       resizeObserver?.disconnect();
@@ -576,11 +686,13 @@ export function PtyTerminalPane({
     };
   }, [paneId, cwd, branch, resolvedWsUrl, reconnectSeq, syncTerminalSize]);
 
-  // Execute search when query / case sensitivity / searchOpen changes
+  // Execute search when query / caseSensitive / regex / searchOpen changes
   const fallbackMatchCount = useMemo(
     () =>
-      xtermMounted ? 0 : countLogMatches(logs, searchQuery, caseSensitive),
-    [caseSensitive, logs, searchQuery, xtermMounted],
+      xtermMounted
+        ? 0
+        : countLogMatches(logs, searchQuery, caseSensitive, regex),
+    [caseSensitive, logs, regex, searchQuery, xtermMounted],
   );
 
   useEffect(() => {
@@ -593,13 +705,19 @@ export function PtyTerminalPane({
         setSearchResultCount(0);
         return;
       }
-      const decorations = resolveXtermSearchDecorations();
-      const found = addon.findNext(searchQuery, {
-        caseSensitive,
-        incremental: true,
-        decorations,
-      });
-      if (!found && !decorations) {
+      try {
+        const decorations = resolveXtermSearchDecorations();
+        const found = addon.findNext(searchQuery, {
+          caseSensitive,
+          regex,
+          incremental: true,
+          decorations,
+        });
+        if (!found && !decorations) {
+          setSearchResultIndex(-1);
+          setSearchResultCount(0);
+        }
+      } catch {
         setSearchResultIndex(-1);
         setSearchResultCount(0);
       }
@@ -617,6 +735,7 @@ export function PtyTerminalPane({
   }, [
     caseSensitive,
     fallbackMatchCount,
+    regex,
     searchOpen,
     searchQuery,
     xtermContentSeq,
@@ -626,25 +745,35 @@ export function PtyTerminalPane({
     if (!searchQuery) return;
     const addon = searchAddonRef.current;
     if (addon) {
-      addon.findNext(searchQuery, {
-        caseSensitive,
-        decorations: resolveXtermSearchDecorations(),
-      });
+      try {
+        addon.findNext(searchQuery, {
+          caseSensitive,
+          regex,
+          decorations: resolveXtermSearchDecorations(),
+        });
+      } catch {
+        // Ignore malformed regex
+      }
       return;
     }
     if (fallbackMatchCount > 0) {
       setSearchResultIndex((prev) => (prev + 1) % fallbackMatchCount);
     }
-  }, [caseSensitive, fallbackMatchCount, searchQuery]);
+  }, [caseSensitive, fallbackMatchCount, regex, searchQuery]);
 
   const handleFindPrevious = useCallback(() => {
     if (!searchQuery) return;
     const addon = searchAddonRef.current;
     if (addon) {
-      addon.findPrevious(searchQuery, {
-        caseSensitive,
-        decorations: resolveXtermSearchDecorations(),
-      });
+      try {
+        addon.findPrevious(searchQuery, {
+          caseSensitive,
+          regex,
+          decorations: resolveXtermSearchDecorations(),
+        });
+      } catch {
+        // Ignore malformed regex
+      }
       return;
     }
     if (fallbackMatchCount > 0) {
@@ -652,7 +781,7 @@ export function PtyTerminalPane({
         (prev) => (prev - 1 + fallbackMatchCount) % fallbackMatchCount,
       );
     }
-  }, [caseSensitive, fallbackMatchCount, searchQuery]);
+  }, [caseSensitive, fallbackMatchCount, regex, searchQuery]);
 
   const handleRestart = useCallback(() => {
     setExitState(null);
@@ -687,22 +816,18 @@ export function PtyTerminalPane({
       });
   }, []);
 
-  const handleSubmitCommand = async () => {
-    const trimmed = command.trim();
-    if (!trimmed) return;
-    setCommand('');
-    await transportRef.current?.sendCommand(trimmed);
-  };
-
-  const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+  const handleSurfaceContextMenu = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      if (!terminalPrefs.rightClickPaste) return;
+      // Platform escape key opens context menu: Control+Click on macOS, Shift+RightClick elsewhere
+      const escapeHeld = isMac() ? event.ctrlKey : event.shiftKey;
+      if (escapeHeld) return;
       event.preventDefault();
-      void handleSubmitCommand();
-    } else if (event.ctrlKey && event.key.toLowerCase() === 'c') {
-      event.preventDefault();
-      transportRef.current?.interrupt();
-    }
-  };
+      event.stopPropagation();
+      handlePasteClipboard();
+    },
+    [handlePasteClipboard, terminalPrefs.rightClickPaste],
+  );
 
   const handlePaneKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!paneActive) return;
@@ -722,50 +847,97 @@ export function PtyTerminalPane({
     }
   };
 
+  const handleFallbackKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (xtermMounted || searchOpen || errorOverride) return;
+    if (event.metaKey || event.altKey) return;
+    if (event.ctrlKey) {
+      if (event.key.toLowerCase() === 'c') {
+        event.preventDefault();
+        transportRef.current?.interrupt();
+      } else if (event.key.toLowerCase() === 'l') {
+        event.preventDefault();
+        transportRef.current?.clear();
+      }
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      transportRef.current?.sendInput('\r');
+    } else if (event.key === 'Backspace') {
+      event.preventDefault();
+      transportRef.current?.sendInput('\x7f');
+    } else if (event.key.length === 1) {
+      event.preventDefault();
+      transportRef.current?.sendInput(event.key);
+    }
+  };
+
   const effectiveMode: PtyConnectionMode = errorOverride ? 'error' : mode;
   const effectiveExitState: PtyExitInfo | null = exitStateOverride ?? exitState;
   const modPrefix = isMac() ? '⌘' : 'Ctrl+';
+  const showAbnormalStatus =
+    effectiveMode === 'connecting' || effectiveMode === 'error';
 
   return (
     <div
       data-pty-pane={paneId}
+      data-pane-active={active ? 'true' : 'false'}
       onMouseDown={onFocus}
       onKeyDown={handlePaneKeyDown}
       className={cn(
         '@container grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)_auto] bg-term-bg text-term-fg',
-        active && 'ring-1 ring-primary/25 ring-inset',
       )}
     >
-      {/* Pane status strip */}
+      {/* Top quiet chrome: 28px single-pane microbar OR 24px split-pane focus indicator bar */}
       <div
+        data-testid={isSplit ? 'terminal-split-header' : 'terminal-microbar'}
         className={cn(
-          'flex min-w-0 items-center gap-1.5 overflow-hidden border-b border-border bg-sidebar pr-2 pl-2.5 text-xs text-muted-foreground',
-          compactHeader ? 'h-7.5' : 'h-9',
+          'flex min-w-0 items-center justify-between gap-1.5 overflow-hidden border-b bg-card text-[11px]',
+          isSplit ? 'h-6 px-2' : 'h-7 px-2.5',
+          isSplit && active
+            ? 'border-b-[color-mix(in_srgb,var(--foreground)_22%,transparent)] text-foreground'
+            : 'border-border/75 text-muted-foreground',
         )}
       >
-        <Terminal aria-hidden className="size-3.5 shrink-0" />
-        <span className="min-w-0 truncate font-mono text-foreground">
-          {cwd}
-        </span>
-        <span className="shrink-0 font-mono text-muted-foreground @max-[240px]:hidden">
-          ({branch})
-        </span>
-        <span className="shrink-0 rounded-full bg-secondary px-1.5 py-0.5 text-2xs text-muted-foreground @max-[280px]:hidden">
-          {effectiveMode === 'ws'
-            ? t('term.wsConnected')
-            : effectiveMode === 'error'
-              ? t('term.wsError')
-              : t('term.wsMockMode')}
-        </span>
-        {runningProcess ? (
-          <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-link">
-            <span aria-hidden className="size-1.5 rounded-full bg-running" />
-            <span className="max-w-24 truncate font-mono">
-              {runningProcess}
-            </span>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+          <span className="min-w-0 truncate font-mono">
+            {isSplit ? `zsh · ${cwd} (${branch})` : `${cwd} (${branch})`}
           </span>
-        ) : null}
-        <span className="min-w-1 flex-1" />
+          {showAbnormalStatus ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-2xs">
+              <span
+                aria-hidden
+                className={cn(
+                  'size-1.5 rounded-full',
+                  effectiveMode === 'error'
+                    ? 'bg-destructive'
+                    : 'bg-warning-dot',
+                )}
+              />
+              <span
+                className={cn(
+                  '@max-[220px]:hidden',
+                  effectiveMode === 'error'
+                    ? 'text-destructive'
+                    : 'text-muted-foreground',
+                )}
+              >
+                {effectiveMode === 'error'
+                  ? t('term.wsError')
+                  : t('term.wsConnecting')}
+              </span>
+            </span>
+          ) : null}
+          {runningProcess ? (
+            <span className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-link">
+              <span aria-hidden className="size-1.5 rounded-full bg-running" />
+              <span className="max-w-20 truncate font-mono">
+                {runningProcess}
+              </span>
+            </span>
+          ) : null}
+        </div>
+
         <div className="flex shrink-0 items-center gap-0.5">
           {runningProcess ? (
             <Tooltip>
@@ -785,44 +957,49 @@ export function PtyTerminalPane({
                   />
                 </Button>
               </TooltipTrigger>
-              <TooltipContent>SIGINT (Ctrl+C)</TooltipContent>
+              <TooltipContent side="bottom" align="end">
+                SIGINT (Ctrl+C)
+              </TooltipContent>
             </Tooltip>
           ) : null}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t('term.find')}
-                onClick={openSearch}
-              >
-                <Search aria-hidden className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" align="end">
-              {t('term.find')} ({modPrefix}F)
-            </TooltipContent>
-          </Tooltip>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                aria-label={t('term.clear')}
-                onClick={() => {
-                  transportRef.current?.clear();
-                }}
-              >
-                <Trash2 aria-hidden className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" align="end">
-              {t('term.clear')}
-            </TooltipContent>
-          </Tooltip>
-          {onClosePane ? (
+
+          {!isSplit ? (
+            <>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t('term.splitHorizontal')}
+                    onClick={onSplitHorizontal}
+                  >
+                    <Columns2 aria-hidden className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" align="end">
+                  {t('term.splitHorizontal')} {modPrefix}D
+                </TooltipContent>
+              </Tooltip>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t('term.splitVertical')}
+                    onClick={onSplitVertical}
+                  >
+                    <Rows2 aria-hidden className="size-3.5" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" align="end">
+                  {t('term.splitVertical')} ⇧{modPrefix}D
+                </TooltipContent>
+              </Tooltip>
+            </>
+          ) : onClosePane ? (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -833,8 +1010,9 @@ export function PtyTerminalPane({
                     closePaneLabel ?? `${t('term.closePane')} ${paneId}`
                   }
                   onClick={onClosePane}
+                  className="size-5"
                 >
-                  <X aria-hidden className="size-3.5" />
+                  <X aria-hidden className="size-3" />
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom" align="end">
@@ -845,25 +1023,45 @@ export function PtyTerminalPane({
         </div>
       </div>
 
-      {/* Real @xterm/xterm viewport + ContextMenu + floating ⌘F search bar */}
+      {/* Real @xterm/xterm canvas + ContextMenu + floating ⌘F search bar (sole keyboard focus target) */}
       <ContextMenu onOpenChange={handleContextMenuOpenChange}>
         <ContextMenuTrigger asChild>
-          <div className="relative min-h-0 min-w-0 overflow-hidden bg-term-bg text-term-fg">
+          <div
+            ref={surfaceRef}
+            tabIndex={xtermMounted ? -1 : 0}
+            data-testid="terminal-surface"
+            onClick={(event) => {
+              if (
+                event.target instanceof Element &&
+                event.target.closest('[data-testid="terminal-search-bar"]')
+              ) {
+                return;
+              }
+              focusTerminalSurface();
+            }}
+            onContextMenu={handleSurfaceContextMenu}
+            onKeyDown={handleFallbackKeyDown}
+            className="relative min-h-0 min-w-0 cursor-text overflow-hidden bg-term-bg text-term-fg outline-none"
+          >
             {searchOpen && !errorOverride ? (
               <TerminalSearchBar
                 query={searchQuery}
                 caseSensitive={caseSensitive}
+                regex={regex}
                 resultIndex={searchResultIndex}
                 resultCount={searchResultCount}
                 onQueryChange={setSearchQuery}
                 onToggleCaseSensitive={() => {
                   setCaseSensitive((prev) => !prev);
                 }}
+                onToggleRegex={() => {
+                  setRegex((prev) => !prev);
+                }}
                 onFindPrevious={handleFindPrevious}
                 onFindNext={handleFindNext}
                 onClose={closeSearch}
                 focusSeq={searchFocusSeq}
-                className="absolute top-2 right-1.5 z-20"
+                className="absolute top-2 right-2 z-50"
               />
             ) : null}
 
@@ -902,10 +1100,15 @@ export function PtyTerminalPane({
                   ref={logRef}
                   role="log"
                   aria-live="polite"
+                  style={{
+                    fontFamily: resolveTerminalFontFamily(terminalPrefs),
+                    fontSize: `${String(terminalPrefs.fontSize)}px`,
+                    lineHeight: terminalPrefs.lineHeight,
+                  }}
                   className={cn(
                     xtermMounted
                       ? 'sr-only'
-                      : 'grid h-full content-start gap-1.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 font-mono text-xs leading-relaxed text-muted-foreground',
+                      : 'grid h-full content-start gap-1.5 overflow-y-auto overscroll-contain px-3.5 py-2.5 text-term-fg',
                   )}
                 >
                   {logs.map((line) => (
@@ -920,7 +1123,7 @@ export function PtyTerminalPane({
                     >
                       {line.kind === 'cmd' ? (
                         <span aria-hidden className="mr-1.5 text-link">
-                          $
+                          %
                         </span>
                       ) : null}
                       {renderLogLineWithLinks(line.text, onOpenFile)}
@@ -931,21 +1134,34 @@ export function PtyTerminalPane({
             )}
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent className="w-44">
+        <ContextMenuContent className="w-48">
           <ContextMenuItem onSelect={handleCopySelection}>
             <Copy aria-hidden className="size-3.5" />
             <span>{t('term.ctxCopy')}</span>
+            <ContextMenuShortcut>{modPrefix}C</ContextMenuShortcut>
           </ContextMenuItem>
           <ContextMenuItem onSelect={handlePasteClipboard}>
             <Clipboard aria-hidden className="size-3.5" />
             <span>{t('term.ctxPaste')}</span>
+            <ContextMenuShortcut>{modPrefix}V</ContextMenuShortcut>
           </ContextMenuItem>
-          <ContextMenuSeparator />
           <ContextMenuItem onSelect={openSearch}>
             <Search aria-hidden className="size-3.5" />
             <span>{t('term.ctxFind')}</span>
             <ContextMenuShortcut>{modPrefix}F</ContextMenuShortcut>
           </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={onSplitHorizontal}>
+            <Columns2 aria-hidden className="size-3.5" />
+            <span>{t('term.ctxSplitRight')}</span>
+            <ContextMenuShortcut>{modPrefix}D</ContextMenuShortcut>
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={onSplitVertical}>
+            <Rows2 aria-hidden className="size-3.5" />
+            <span>{t('term.ctxSplitDown')}</span>
+            <ContextMenuShortcut>⇧{modPrefix}D</ContextMenuShortcut>
+          </ContextMenuItem>
+          <ContextMenuSeparator />
           <ContextMenuItem
             onSelect={() => {
               transportRef.current?.clear();
@@ -953,8 +1169,8 @@ export function PtyTerminalPane({
           >
             <Trash2 aria-hidden className="size-3.5" />
             <span>{t('term.ctxClear')}</span>
+            <ContextMenuShortcut>⌃L</ContextMenuShortcut>
           </ContextMenuItem>
-          <ContextMenuSeparator />
           <ContextMenuItem onSelect={handleRestart}>
             <RefreshCw aria-hidden className="size-3.5" />
             <span>{t('term.ctxRestart')}</span>
@@ -962,36 +1178,14 @@ export function PtyTerminalPane({
         </ContextMenuContent>
       </ContextMenu>
 
-      {/* Bottom footer: quiet exit/disconnect recovery bar OR accessible command entry */}
+      {/* Bottom footer: ONLY shown when PTY exited or disconnected */}
       {effectiveExitState ? (
         <TerminalExitBanner
           exitInfo={effectiveExitState}
           onRestart={handleRestart}
         />
       ) : (
-        <div className="flex items-center gap-2 border-t border-border bg-sidebar px-3 py-1.5 font-mono text-xs transition-shadow focus-within:ring-2 focus-within:ring-ring focus-within:ring-inset">
-          <span aria-hidden className="shrink-0 text-link">
-            $
-          </span>
-          <label className="sr-only" htmlFor={inputId}>
-            {t('term.placeholder')}
-          </label>
-          <input
-            ref={commandInputRef}
-            id={inputId}
-            type="text"
-            value={command}
-            disabled={Boolean(errorOverride)}
-            onChange={(event) => {
-              setCommand(event.target.value);
-            }}
-            onKeyDown={handleInputKeyDown}
-            placeholder={t('term.placeholder')}
-            autoComplete="off"
-            spellCheck={false}
-            className="min-w-0 flex-1 border-0 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none disabled:opacity-60"
-          />
-        </div>
+        <div aria-hidden="true" className="hidden" />
       )}
     </div>
   );

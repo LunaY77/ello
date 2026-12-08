@@ -1,11 +1,4 @@
-import {
-  AlertTriangle,
-  Columns2,
-  Plus,
-  Rows2,
-  Terminal,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, Plus, Terminal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { usePtyStore, type PtyPaneState } from '../model/pty-store';
@@ -24,11 +17,6 @@ import {
 } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
-import {
   useBootstrapWorktrees,
   useSession,
   useShell,
@@ -39,14 +27,16 @@ import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
-interface PendingClose {
-  kind: 'pane' | 'session';
+interface PendingClosePane {
   sessionId: string;
-  paneId?: string;
+  paneId: string;
   label: string;
 }
 
 export interface TerminalTabProps {
+  /** 外层 WorkspaceTabBar 的终端实例 ID（如 `terminal:1`），每个外层 Tab 独立管理 1–4 分屏窗格。 */
+  tabId?: string;
+  tabTitle?: string;
   sessionId: string | null;
   worktreeId?: string | null;
   loadingOverride?: boolean;
@@ -60,10 +50,14 @@ export interface TerminalTabProps {
 }
 
 /**
- * 右侧工作区一等公民终端标签页（⌘J 打开/收起，聚焦时 ⌘D 水平分屏 / ⇧⌘D 垂直分屏）：
- * 接入真实 `POST /v1/worktrees/{wid}/terminals` + `WS /v1/terminals/{tid}/ws`，含活跃进程防误关保护。
+ * 极简右侧工作区终端标签页（C24 重构终版）：
+ * - 零内层嵌套 Tab 栏（开新终端统一走外层 `WorkspaceTabBar` `+` / `NewTabLauncher`）
+ * - 每个外层 Terminal Tab 仅管理自身的单 Pane 或 2–4 分屏树（`⌘D` 左右分屏 / `⇧⌘D` 上下分屏）
+ * - 接入真实 `POST /v1/worktrees/{wid}/terminals` + `WS /v1/terminals/{tid}/ws`，含活跃进程防误关保护
  */
 export function TerminalTab({
+  tabId,
+  tabTitle,
   sessionId,
   worktreeId: worktreeIdProp,
   loadingOverride = false,
@@ -82,16 +76,24 @@ export function TerminalTab({
 
   const sessions = usePtyStore((s) => s.sessions);
   const activeSessionId = usePtyStore((s) => s.activeSessionId);
-  const addSession = usePtyStore((s) => s.addSession);
-  const selectSession = usePtyStore((s) => s.selectSession);
+  const ensureSession = usePtyStore((s) => s.ensureSession);
   const setActivePane = usePtyStore((s) => s.setActivePane);
-  const splitActiveSession = usePtyStore((s) => s.splitActiveSession);
+  const splitSession = usePtyStore((s) => s.splitSession);
   const closePane = usePtyStore((s) => s.closePane);
-  const closeSession = usePtyStore((s) => s.closeSession);
   const setPaneActiveProcess = usePtyStore((s) => s.setPaneActiveProcess);
 
-  const [pendingClose, setPendingClose] = useState<PendingClose | null>(null);
+  const [pendingClose, setPendingClose] = useState<PendingClosePane | null>(
+    null,
+  );
   const cancelCloseBtnRef = useRef<HTMLButtonElement>(null);
+
+  const resolvedTabId = tabId ?? activeSessionId ?? 'terminal:1';
+
+  useEffect(() => {
+    if (tabId) {
+      ensureSession(tabId, tabTitle);
+    }
+  }, [ensureSession, tabId, tabTitle]);
 
   useEffect(() => {
     if (pendingClose) {
@@ -112,7 +114,7 @@ export function TerminalTab({
   const effectiveWorktreeId =
     worktreeIdProp ?? session?.worktree_id ?? effectiveWorktree?.id ?? null;
   const cwd = effectiveWorktree?.path ?? '~/code/ello';
-  const branch = session?.branch ?? effectiveWorktree?.branch ?? 'master';
+  const branch = session?.branch ?? effectiveWorktree?.branch ?? 'dev';
 
   const connectPty = useCallback(async () => {
     if (!shell || !effectiveWorktreeId) return null;
@@ -173,7 +175,8 @@ export function TerminalTab({
   );
 
   const activeSession =
-    sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null;
+    sessions.find((s) => s.id === resolvedTabId) ??
+    (tabId ? null : (sessions[0] ?? null));
 
   const requestClosePane = (
     targetSessionId: string,
@@ -182,7 +185,6 @@ export function TerminalTab({
   ) => {
     if (pane.hasActiveProcess) {
       setPendingClose({
-        kind: 'pane',
         sessionId: targetSessionId,
         paneId: pane.id,
         label: pane.processLabel
@@ -194,34 +196,22 @@ export function TerminalTab({
     closePane(targetSessionId, pane.id);
   };
 
-  const requestCloseSession = (targetSessionId: string) => {
-    const target = sessions.find((s) => s.id === targetSessionId);
-    if (!target) return;
-    const activePane = target.panes.find((p) => p.hasActiveProcess);
-    if (activePane) {
-      setPendingClose({
-        kind: 'session',
-        sessionId: target.id,
-        label: activePane.processLabel
-          ? `${target.name} (${activePane.processLabel})`
-          : target.name,
-      });
-      return;
-    }
-    closeSession(target.id);
-  };
-
   const confirmPendingClose = () => {
     if (!pendingClose) return;
-    if (pendingClose.kind === 'pane' && pendingClose.paneId) {
-      closePane(pendingClose.sessionId, pendingClose.paneId);
-    } else {
-      closeSession(pendingClose.sessionId);
-    }
+    closePane(pendingClose.sessionId, pendingClose.paneId);
     setPendingClose(null);
   };
 
-  const modPrefix = isMac() ? '⌘' : 'Ctrl+';
+  const paneCount = activeSession?.panes.length ?? 0;
+  const isSplit = paneCount > 1;
+  const gridClass =
+    paneCount <= 1
+      ? 'grid-cols-1'
+      : paneCount === 2
+        ? activeSession?.split === 'vertical'
+          ? 'grid-rows-2 divide-y divide-border'
+          : 'grid-cols-2 divide-x divide-border'
+        : 'grid-cols-2 grid-rows-2 gap-px bg-border';
 
   return (
     <section
@@ -231,131 +221,17 @@ export function TerminalTab({
           ? event.metaKey && !event.ctrlKey
           : event.ctrlKey && !event.metaKey;
         if (!mod || event.altKey) return;
-        if (event.key.toLowerCase() === 'd') {
+        if (event.key.toLowerCase() === 'd' && activeSession) {
           event.preventDefault();
-          splitActiveSession(event.shiftKey ? 'vertical' : 'horizontal');
+          splitSession(
+            activeSession.id,
+            event.shiftKey ? 'vertical' : 'horizontal',
+          );
         }
       }}
       className="flex h-full min-h-0 flex-col bg-card"
     >
-      {/* Internal terminal sessions bar + split controls (⌘D / ⇧⌘D) */}
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border bg-sidebar px-2">
-        <div
-          role="toolbar"
-          aria-label={t('term.drawerTitle')}
-          className="flex min-w-0 flex-1 [scrollbar-width:none] items-center gap-0.5 overflow-x-auto [&::-webkit-scrollbar]:hidden"
-        >
-          {sessions.map((termSession) => {
-            const isSelected = activeSession?.id === termSession.id;
-            const hasRunning = termSession.panes.some(
-              (p) => p.hasActiveProcess,
-            );
-            return (
-              <div
-                key={termSession.id}
-                className={cn(
-                  'group inline-flex h-6.5 shrink-0 items-center rounded-sm transition-colors',
-                  isSelected
-                    ? 'bg-accent text-foreground'
-                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                )}
-              >
-                <button
-                  type="button"
-                  aria-current={isSelected ? 'page' : undefined}
-                  onClick={() => {
-                    selectSession(termSession.id);
-                  }}
-                  className="inline-flex h-full items-center gap-1.5 pr-1 pl-2 text-xs font-medium whitespace-nowrap"
-                >
-                  <Terminal aria-hidden className="size-3 shrink-0" />
-                  <span>{termSession.name}</span>
-                  {hasRunning ? (
-                    <span
-                      aria-label={t('term.activeProcess')}
-                      className="size-1.5 rounded-full bg-running"
-                    />
-                  ) : null}
-                </button>
-                <button
-                  type="button"
-                  aria-label={`${t('term.closePane')} ${termSession.name}`}
-                  onClick={() => {
-                    requestCloseSession(termSession.id);
-                  }}
-                  className="mr-0.5 inline-grid size-4.5 place-items-center rounded text-muted-foreground opacity-75 transition-opacity hover:bg-background/70 hover:text-foreground hover:opacity-100"
-                >
-                  <X aria-hidden className="size-3" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className="shrink-0"
-              aria-label={t('term.newTerminal')}
-              onClick={() => {
-                addSession();
-              }}
-            >
-              <Plus className="size-3.5" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>{t('term.newTerminal')}</TooltipContent>
-        </Tooltip>
-
-        <div className="flex shrink-0 items-center gap-0.5 border-l border-border pl-1">
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant={
-                  activeSession?.split === 'horizontal' ? 'secondary' : 'ghost'
-                }
-                size="icon-xs"
-                aria-label={t('term.splitHorizontal')}
-                onClick={() => {
-                  splitActiveSession('horizontal');
-                }}
-              >
-                <Columns2 className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {t('term.splitHorizontal')} {modPrefix}D
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant={
-                  activeSession?.split === 'vertical' ? 'secondary' : 'ghost'
-                }
-                size="icon-xs"
-                aria-label={t('term.splitVertical')}
-                onClick={() => {
-                  splitActiveSession('vertical');
-                }}
-              >
-                <Rows2 className="size-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              {t('term.splitVertical')} ⇧{modPrefix}D
-            </TooltipContent>
-          </Tooltip>
-        </div>
-      </div>
-
-      {/* Body: loading / empty / single or split PTY panes */}
+      {/* Body: loading / empty / single or split PTY panes (no inner nested tab bar) */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {loadingOverride ? (
           <div className="grid h-full content-start gap-2 p-4" aria-busy="true">
@@ -379,7 +255,7 @@ export function TerminalTab({
               type="button"
               size="xs"
               onClick={() => {
-                addSession();
+                ensureSession(resolvedTabId, tabTitle ?? 'Terminal 1');
               }}
             >
               <Plus aria-hidden className="size-3.5" />
@@ -389,23 +265,19 @@ export function TerminalTab({
         ) : (
           <div
             data-split-mode={activeSession.split}
-            className={cn(
-              'grid h-full min-h-0',
-              activeSession.panes.length > 1 &&
-                activeSession.split === 'horizontal' &&
-                'grid-cols-2 divide-x divide-border',
-              activeSession.panes.length > 1 &&
-                activeSession.split === 'vertical' &&
-                'grid-rows-2 divide-y divide-border',
-            )}
+            data-pane-count={paneCount}
+            className={cn('grid h-full min-h-0', gridClass)}
           >
             {activeSession.panes.map((pane) => (
-              <div key={pane.id} className="min-h-0 min-w-0 overflow-hidden">
+              <div
+                key={pane.id}
+                className="min-h-0 min-w-0 overflow-hidden bg-term-bg"
+              >
                 <PtyTerminalPane
                   paneId={pane.id}
                   cwd={cwd}
                   branch={branch}
-                  compactHeader
+                  isSplit={isSplit}
                   active={activeSession.activePaneId === pane.id}
                   connectPty={
                     shell && effectiveWorktreeId ? connectPty : undefined
@@ -416,6 +288,12 @@ export function TerminalTab({
                   onFocus={() => {
                     setActivePane(activeSession.id, pane.id);
                   }}
+                  onSplitHorizontal={() => {
+                    splitSession(activeSession.id, 'horizontal');
+                  }}
+                  onSplitVertical={() => {
+                    splitSession(activeSession.id, 'vertical');
+                  }}
                   onActiveProcessChange={(active, label) => {
                     setPaneActiveProcess(
                       activeSession.id,
@@ -425,7 +303,7 @@ export function TerminalTab({
                     );
                   }}
                   onClosePane={
-                    activeSession.panes.length > 1
+                    isSplit
                       ? () => {
                           requestClosePane(
                             activeSession.id,

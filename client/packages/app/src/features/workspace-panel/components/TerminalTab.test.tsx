@@ -8,6 +8,7 @@ import {
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createMockZshSession } from '../model/mock-zsh';
 import { usePtyStore } from '../model/pty-store';
 import {
   resolveXtermSearchDecorations,
@@ -39,9 +40,92 @@ function extractCssTokens(selector: string): Record<string, string> {
   );
 }
 
-describe('TerminalTab & C24 terminal enhancements', () => {
+describe('Mock zsh character-level state machine', () => {
+  it('supports char-by-char echo, backspace, delete, cursor movement, history, tab completion, Ctrl+C, and exit', () => {
+    const chunks: string[] = [];
+    const logs: Array<{ kind: string; text: string }> = [];
+    let exitCode: number | null = null;
+    let activeProc: { active: boolean; label?: string } = { active: false };
+
+    const zsh = createMockZshSession({
+      cwd: '~/code/ello',
+      branch: 'dev',
+      onOutput: (chunk) => {
+        chunks.push(chunk);
+      },
+      onLog: (entry) => {
+        logs.push(entry);
+      },
+      onActiveProcessChange: (active, label) => {
+        activeProc = { active, label };
+      },
+      onExit: (code) => {
+        exitCode = code;
+      },
+    });
+
+    zsh.writePrompt(false);
+    expect(chunks.join('')).toContain('~/code/ello');
+    expect(chunks.join('')).toContain('(dev)');
+
+    // Char-by-char typing + Backspace + Left arrow + insert + Delete
+    zsh.feed('pwxd');
+    expect(zsh.getLineBuffer()).toBe('pwxd');
+    zsh.feed('\x1b[D'); // Left before 'd'
+    zsh.feed('\x7f'); // Backspace deletes 'x' -> 'pwd'
+    expect(zsh.getLineBuffer()).toBe('pwd');
+    zsh.feed('\x01'); // Ctrl+A -> offset 0
+    expect(zsh.getCursorOffset()).toBe(0);
+    zsh.feed('\x05'); // Ctrl+E -> end
+    expect(zsh.getCursorOffset()).toBe(3);
+
+    // Execute pwd
+    zsh.feed('\r');
+    expect(chunks.join('')).toContain('~/code/ello');
+    expect(zsh.getHistory()).toEqual(['pwd']);
+
+    // Unknown command reports zsh: command not found (never "$ cmd\nok")
+    chunks.length = 0;
+    zsh.feed('lsadwa\r');
+    const unknownOut = chunks.join('');
+    expect(unknownOut).toContain('zsh: command not found: lsadwa');
+    expect(unknownOut).not.toContain('\r\nok\r\n');
+
+    // History ArrowUp / ArrowDown
+    zsh.feed('\x1b[A');
+    expect(zsh.getLineBuffer()).toBe('lsadwa');
+    zsh.feed('\x1b[A');
+    expect(zsh.getLineBuffer()).toBe('pwd');
+    zsh.feed('\x1b[B');
+    expect(zsh.getLineBuffer()).toBe('lsadwa');
+
+    // Ctrl+C clears line buffer
+    zsh.feed('\x03');
+    expect(zsh.getLineBuffer()).toBe('');
+
+    // Tab completion
+    zsh.feed('pyt\t');
+    expect(zsh.getLineBuffer()).toBe('pytest');
+    zsh.feed('\r');
+    expect(chunks.join('')).toContain('42 passed');
+
+    // Long-running process + Ctrl+C interrupt
+    zsh.feed('pnpm dev\r');
+    expect(activeProc).toEqual({ active: true, label: 'pnpm dev' });
+    zsh.feed('\x03');
+    expect(activeProc.active).toBe(false);
+
+    // Exit triggers onExit callback with numeric code
+    zsh.feed('exit 137\r');
+    expect(exitCode).toBe(137);
+    zsh.dispose();
+  });
+});
+
+describe('TerminalTab & C24 minimalist terminal', () => {
   beforeEach(() => {
     getPrefsState().setLocale('zh-CN');
+    getPrefsState().resetTerminalPrefs();
     usePtyStore.getState().reset();
     getUiState().setCodeFlash(null);
   });
@@ -105,7 +189,56 @@ describe('TerminalTab & C24 terminal enhancements', () => {
     });
   });
 
-  it('manages multi-instance tabs, splits horizontally (⌘D) and vertically (⇧⌘D), and runs mock PTY commands', async () => {
+  it('eliminates all 3 red-box UI elements (no inner tab bar, no header search button, no bottom command input or status pill)', () => {
+    const backend = new FakeBackend();
+    renderWithProviders(<TerminalTab sessionId="s-acl" />, {
+      shell: createTestShell(backend),
+    });
+
+    const panel = screen.getByRole('region', { name: '终端' });
+
+    // Red Box 1: no inner nested tab bar or inner "+" new terminal button
+    expect(
+      within(panel).queryByRole('button', { name: '新建终端' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(panel).queryByRole('button', { name: 'Terminal 1' }),
+    ).not.toBeInTheDocument();
+
+    // Red Box 2: no header search magnifying glass button
+    expect(
+      within(panel).queryByRole('button', { name: '查找' }),
+    ).not.toBeInTheDocument();
+
+    // Red Box 3: no bottom command input form and no persistent PTY status pill
+    expect(
+      within(panel).queryByPlaceholderText(/pytest/),
+    ).not.toBeInTheDocument();
+    expect(within(panel).queryByText('PTY 已连接')).not.toBeInTheDocument();
+    expect(within(panel).queryByText('离线 PTY 模拟')).not.toBeInTheDocument();
+
+    // Single-pane 28px microbar has ONLY cwd (branch) + Columns2 + Rows2
+    const microbar = within(panel).getByTestId('terminal-microbar');
+    expect(microbar).toHaveTextContent('~/code/ello');
+    expect(
+      within(microbar).getByRole('button', { name: '水平分屏' }),
+    ).toBeInTheDocument();
+    expect(
+      within(microbar).getByRole('button', { name: '垂直分屏' }),
+    ).toBeInTheDocument();
+  });
+
+  it('creates independent outer terminal tabs via openNewTerminalTab (Terminal 1, Terminal 2)', () => {
+    const ui = getUiState();
+    const t1 = ui.openNewTerminalTab();
+    const t2 = ui.openNewTerminalTab();
+    expect(t1.kind).toBe('terminal');
+    expect(t1.title).toMatch(/^Terminal \d+$/);
+    expect(t2.id).not.toBe(t1.id);
+    expect(t2.title).not.toBe(t1.title);
+  });
+
+  it('splits into 2-4 panes with 24px focus headers and guards closing a pane with an active process', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(<TerminalTab sessionId="s-acl" />, {
@@ -114,84 +247,75 @@ describe('TerminalTab & C24 terminal enhancements', () => {
 
     const panel = screen.getByRole('region', { name: '终端' });
 
-    // Run command in mock PTY
-    const input = within(panel).getByPlaceholderText(/pytest/);
-    const log = within(panel).getByRole('log');
-    await user.type(input, 'pwd{Enter}');
-    expect(await within(log).findByText('~/code/ello')).toBeInTheDocument();
-
-    // Add second terminal instance
-    await user.click(within(panel).getByRole('button', { name: '新建终端' }));
-    expect(
-      within(panel).getByRole('button', { name: 'Terminal 2' }),
-    ).toBeInTheDocument();
-
-    // Split horizontally -> close-pane buttons sit inside pane status bars (no absolute overlay)
+    // Split horizontally from single-pane microbar
     await user.click(within(panel).getByRole('button', { name: '水平分屏' }));
     expect(
       panel.querySelector('[data-split-mode="horizontal"]'),
     ).not.toBeNull();
     const panes = panel.querySelectorAll('[data-pty-pane]');
     expect(panes.length).toBe(2);
+
+    // Split headers show zsh · cwd (branch) and ONLY × close button (no search icon)
     for (const pane of panes) {
-      const closeBtn = within(pane as HTMLElement).getByRole('button', {
-        name: /关闭终端窗格/,
-      });
-      expect(closeBtn.className).not.toContain('absolute');
+      const header = within(pane as HTMLElement).getByTestId(
+        'terminal-split-header',
+      );
+      expect(header).toHaveTextContent('zsh ·');
+      expect(
+        within(header).queryByRole('button', { name: '查找' }),
+      ).not.toBeInTheDocument();
+      expect(
+        within(header).getByRole('button', { name: /关闭终端窗格/ }),
+      ).toBeInTheDocument();
     }
 
-    // Switch to vertical split
-    await user.click(within(panel).getByRole('button', { name: '垂直分屏' }));
-    expect(panel.querySelector('[data-split-mode="vertical"]')).not.toBeNull();
-  });
+    // Type "pnpm dev" + Enter directly on first terminal surface
+    const firstSurface = within(panes[0] as HTMLElement).getByTestId(
+      'terminal-surface',
+    );
+    firstSurface.focus();
+    for (const ch of 'pnpm dev') {
+      fireEvent.keyDown(firstSurface, { key: ch });
+    }
+    fireEvent.keyDown(firstSurface, { key: 'Enter' });
 
-  it('guards closing a terminal with an active running process and focuses Cancel by default', async () => {
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
-    renderWithProviders(<TerminalTab sessionId="s-acl" />, {
-      shell: createTestShell(backend),
-    });
-
-    const panel = screen.getByRole('region', { name: '终端' });
-    const input = within(panel).getByPlaceholderText(/pytest/);
-
-    // Start a long-running simulated process
-    await user.type(input, 'pnpm dev{Enter}');
     expect(
-      await within(panel).findByText(/Started "pnpm dev"/),
+      await within(panes[0] as HTMLElement).findByText(/Started "pnpm dev"/),
     ).toBeInTheDocument();
 
-    // Attempt to close tab -> confirmation guard opens
+    // Closing the active-process pane opens confirmation dialog (Cancel focused)
     await user.click(
-      within(panel).getByRole('button', { name: '关闭终端窗格 Terminal 1' }),
+      within(panes[0] as HTMLElement).getByRole('button', {
+        name: /关闭终端窗格/,
+      }),
     );
     const confirmDialog = await screen.findByRole('dialog');
     expect(
       within(confirmDialog).getByText('关闭正在运行的终端？'),
     ).toBeInTheDocument();
 
-    // Cancel keeps terminal open
+    // Cancel keeps 2 panes
     await user.click(
       within(confirmDialog).getByRole('button', { name: '取消' }),
     );
-    expect(usePtyStore.getState().sessions).toHaveLength(1);
+    expect(panel.querySelectorAll('[data-pty-pane]')).toHaveLength(2);
 
-    // Retry close and confirm -> stops & removes session
+    // Confirm closes the pane -> back to single pane
     await user.click(
-      within(panel).getByRole('button', { name: '关闭终端窗格 Terminal 1' }),
+      within(panes[0] as HTMLElement).getByRole('button', {
+        name: /关闭终端窗格/,
+      }),
     );
     const confirmDialog2 = await screen.findByRole('dialog');
     await user.click(
       within(confirmDialog2).getByRole('button', { name: '终止并关闭' }),
     );
-
     await waitFor(() => {
-      expect(usePtyStore.getState().sessions).toHaveLength(0);
+      expect(panel.querySelectorAll('[data-pty-pane]')).toHaveLength(1);
     });
-    expect(screen.getByText('没有打开的终端')).toBeInTheDocument();
   });
 
-  it('opens terminal-local search bar on Cmd+F/Ctrl+F only when focused inside terminal and restores focus on Esc', async () => {
+  it('opens floating search bar on Cmd+F/Ctrl+F with Aa, .*, 1/N, and restores focus on Esc', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     renderWithProviders(
@@ -208,19 +332,19 @@ describe('TerminalTab & C24 terminal enhancements', () => {
       { shell: createTestShell(backend) },
     );
 
-    // Pressing Cmd+F outside terminal does NOT hijack or open terminal search
+    // Pressing Cmd+F outside terminal does NOT open terminal search
     const outsideBtn = screen.getByRole('button', { name: '外部按钮' });
     outsideBtn.focus();
     fireEvent.keyDown(outsideBtn, { key: 'f', metaKey: true, ctrlKey: true });
     expect(screen.queryByTestId('terminal-search-bar')).not.toBeInTheDocument();
 
-    // Focus terminal input and press Cmd+F / Ctrl+F
+    // Focus terminal surface and press Cmd+F / Ctrl+F
     const panel = screen.getByRole('region', { name: '终端' });
-    const cmdInput = within(panel).getByPlaceholderText(/pytest/);
-    cmdInput.focus();
-    fireEvent.keyDown(cmdInput, { key: 'f', metaKey: true });
+    const surface = within(panel).getByTestId('terminal-surface');
+    surface.focus();
+    fireEvent.keyDown(surface, { key: 'f', metaKey: true });
     if (!screen.queryByTestId('terminal-search-bar')) {
-      fireEvent.keyDown(cmdInput, { key: 'f', ctrlKey: true });
+      fireEvent.keyDown(surface, { key: 'f', ctrlKey: true });
     }
 
     const searchBar = await screen.findByTestId('terminal-search-bar');
@@ -241,21 +365,22 @@ describe('TerminalTab & C24 terminal enhancements', () => {
       '1/1',
     );
 
-    // Query with no match
+    // Toggle regex `.*`
+    await user.click(
+      within(searchBar).getByRole('button', { name: '正则表达式' }),
+    );
+    await user.clear(searchInput);
+    await user.type(searchInput, 'foo\\.ts:\\d+');
+    expect(screen.getByTestId('terminal-search-count')).toHaveTextContent(
+      '1/1',
+    );
+
+    // Query with no match shows 0/0
     await user.clear(searchInput);
     await user.type(searchInput, 'nonexistent-token');
     expect(screen.getByTestId('terminal-search-count')).toHaveTextContent(
-      '无匹配',
+      '0/0',
     );
-
-    // Re-pressing Cmd+F while search bar is already open refocuses search input
-    cmdInput.focus();
-    expect(cmdInput).toHaveFocus();
-    fireEvent.keyDown(cmdInput, { key: 'f', metaKey: true });
-    if (document.activeElement !== searchInput) {
-      fireEvent.keyDown(cmdInput, { key: 'f', ctrlKey: true });
-    }
-    expect(searchInput).toHaveFocus();
 
     // Esc closes search bar and returns focus to terminal surface
     fireEvent.keyDown(searchInput, { key: 'Escape' });
@@ -264,7 +389,7 @@ describe('TerminalTab & C24 terminal enhancements', () => {
         screen.queryByTestId('terminal-search-bar'),
       ).not.toBeInTheDocument();
     });
-    expect(cmdInput).toHaveFocus();
+    expect(surface).toHaveFocus();
   });
 
   it('opens C22 code tab and sets codeFlash when clicking a file path link in terminal output', async () => {
@@ -306,9 +431,12 @@ describe('TerminalTab & C24 terminal enhancements', () => {
     });
 
     const panel = screen.getByRole('region', { name: '终端' });
-    const input = within(panel).getByPlaceholderText(/pytest/);
-
-    await user.type(input, 'exit 137{Enter}');
+    const surface = within(panel).getByTestId('terminal-surface');
+    surface.focus();
+    for (const ch of 'exit 137') {
+      fireEvent.keyDown(surface, { key: ch });
+    }
+    fireEvent.keyDown(surface, { key: 'Enter' });
 
     const banner = await screen.findByTestId('terminal-exit-banner');
     expect(banner).toHaveTextContent('137');
@@ -319,7 +447,6 @@ describe('TerminalTab & C24 terminal enhancements', () => {
         screen.queryByTestId('terminal-exit-banner'),
       ).not.toBeInTheDocument();
     });
-    expect(within(panel).getByPlaceholderText(/pytest/)).toBeInTheDocument();
   });
 
   it('ignores 0x0 ResizeObserver events and suppresses fit/resize while usePaneActive() is false', () => {
@@ -347,7 +474,6 @@ describe('TerminalTab & C24 terminal enhancements', () => {
       { shell: createTestShell(backend) },
     );
 
-    // Triggering 0x0 ResizeObserver entry when inactive must not throw or send resize
     act(() => {
       for (const cb of observers) {
         cb(
@@ -361,7 +487,6 @@ describe('TerminalTab & C24 terminal enhancements', () => {
       }
     });
 
-    // Guard invariant in source code: explicit width === 0 || height === 0 early return + paneActiveRef check
     expect(ptyTerminalPaneSource).toContain(
       'if (rect.width === 0 || rect.height === 0) return;',
     );
@@ -369,7 +494,6 @@ describe('TerminalTab & C24 terminal enhancements', () => {
       'if (!paneActiveRef.current) return;',
     );
 
-    // Switching back to active schedules rAF without throwing
     rerender(
       <PaneActiveContext.Provider value={true}>
         <PtyTerminalPane paneId="pane-keepalive" cwd="~/ello" branch="main" />

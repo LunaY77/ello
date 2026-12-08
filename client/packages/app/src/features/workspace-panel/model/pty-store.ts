@@ -17,12 +17,19 @@ export interface PtySessionGroup {
   activePaneId: string;
 }
 
+export const MAX_PANES_PER_TAB = 4;
+
 export interface PtyStore {
   sessions: PtySessionGroup[];
   activeSessionId: string | null;
+  ensureSession: (sessionId: string, name?: string) => PtySessionGroup;
   addSession: () => string;
   selectSession: (sessionId: string) => void;
   setActivePane: (sessionId: string, paneId: string) => void;
+  splitSession: (
+    sessionId: string,
+    direction: 'horizontal' | 'vertical',
+  ) => void;
   splitActiveSession: (direction: 'horizontal' | 'vertical') => void;
   closePane: (sessionId: string, paneId: string) => void;
   closeSession: (sessionId: string) => void;
@@ -32,46 +39,77 @@ export interface PtyStore {
     active: boolean,
     processLabel?: string,
   ) => void;
-  reset: (options?: { empty?: boolean; activeProcess?: boolean }) => void;
+  hasActiveProcessInSession: (sessionId: string) => boolean;
+  reset: (options?: {
+    empty?: boolean;
+    activeProcess?: boolean;
+    sessionId?: string;
+    panes?: number;
+    split?: PtySplitDirection;
+  }) => void;
 }
 
 let sessionSeq = 1;
 let paneSeq = 1;
 
-function makeInitialSession(activeProcess = false): PtySessionGroup {
+function makeSession(
+  id: string,
+  name: string,
+  options?: {
+    activeProcess?: boolean;
+    panes?: number;
+    split?: PtySplitDirection;
+  },
+): PtySessionGroup {
+  const count = Math.max(1, Math.min(MAX_PANES_PER_TAB, options?.panes ?? 1));
+  const panes: PtyPaneState[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const pid = i === 0 && id === 'terminal:1' ? 'pane-1' : `pane-${++paneSeq}`;
+    panes.push({
+      id: pid,
+      title: 'zsh',
+      hasActiveProcess: i === 0 && Boolean(options?.activeProcess),
+      processLabel: i === 0 && options?.activeProcess ? 'pnpm dev' : undefined,
+    });
+  }
+  const split: PtySplitDirection =
+    count > 1
+      ? options?.split && options.split !== 'none'
+        ? options.split
+        : 'horizontal'
+      : 'none';
   return {
-    id: 'term-1',
-    name: 'Terminal 1',
-    split: 'none',
-    activePaneId: 'pane-1',
-    panes: [
-      {
-        id: 'pane-1',
-        title: 'zsh',
-        hasActiveProcess: activeProcess,
-        processLabel: activeProcess ? 'pnpm dev' : undefined,
-      },
-    ],
+    id,
+    name,
+    split,
+    activePaneId: panes[0]?.id ?? 'pane-1',
+    panes,
   };
 }
 
-/** 管理底部 PTY 抽屉的多终端标签、水平/垂直分屏与活跃进程状态。 */
-export const usePtyStore = create<PtyStore>((set) => ({
-  sessions: [makeInitialSession(false)],
-  activeSessionId: 'term-1',
+/** 管理外层 Terminal Tab 对应的分屏窗格树（1–4 Pane）与活跃进程状态。 */
+export const usePtyStore = create<PtyStore>((set, get) => ({
+  sessions: [makeSession('terminal:1', 'Terminal 1')],
+  activeSessionId: 'terminal:1',
+
+  ensureSession: (sessionId, name) => {
+    const existing = get().sessions.find((s) => s.id === sessionId);
+    if (existing) return existing;
+    const created = makeSession(
+      sessionId,
+      name || `Terminal ${String(get().sessions.length + 1)}`,
+    );
+    set((state) => ({
+      sessions: [...state.sessions, created],
+      activeSessionId: sessionId,
+    }));
+    return created;
+  },
 
   addSession: () => {
     sessionSeq += 1;
-    paneSeq += 1;
-    const id = `term-${sessionSeq}`;
-    const paneId = `pane-${paneSeq}`;
-    const next: PtySessionGroup = {
-      id,
-      name: `Terminal ${sessionSeq}`,
-      split: 'none',
-      activePaneId: paneId,
-      panes: [{ id: paneId, title: 'zsh', hasActiveProcess: false }],
-    };
+    const id = `terminal:${String(sessionSeq)}`;
+    const next = makeSession(id, `Terminal ${String(sessionSeq)}`);
     set((state) => ({
       sessions: [...state.sessions, next],
       activeSessionId: id,
@@ -91,38 +129,27 @@ export const usePtyStore = create<PtyStore>((set) => ({
     }));
   },
 
-  splitActiveSession: (direction) => {
+  splitSession: (sessionId, direction) => {
     set((state) => {
-      const targetId = state.activeSessionId ?? state.sessions[0]?.id;
-      if (!targetId) {
-        sessionSeq += 1;
-        paneSeq += 1;
-        const p1 = `pane-${paneSeq}`;
-        paneSeq += 1;
-        const p2 = `pane-${paneSeq}`;
-        const created: PtySessionGroup = {
-          id: `term-${sessionSeq}`,
-          name: `Terminal ${sessionSeq}`,
+      const target = state.sessions.find((s) => s.id === sessionId);
+      if (!target) {
+        const created = makeSession(sessionId, 'Terminal 1', {
+          panes: 2,
           split: direction,
-          activePaneId: p2,
-          panes: [
-            { id: p1, title: 'zsh', hasActiveProcess: false },
-            { id: p2, title: 'zsh', hasActiveProcess: false },
-          ],
-        };
+        });
         return {
-          sessions: [created],
-          activeSessionId: created.id,
+          sessions: [...state.sessions, created],
+          activeSessionId: sessionId,
         };
       }
       return {
         sessions: state.sessions.map((s) => {
-          if (s.id !== targetId) return s;
-          if (s.panes.length >= 2) {
+          if (s.id !== sessionId) return s;
+          if (s.panes.length >= MAX_PANES_PER_TAB) {
             return { ...s, split: direction };
           }
           paneSeq += 1;
-          const newPaneId = `pane-${paneSeq}`;
+          const newPaneId = `pane-${String(paneSeq)}`;
           return {
             ...s,
             split: direction,
@@ -135,6 +162,13 @@ export const usePtyStore = create<PtyStore>((set) => ({
         }),
       };
     });
+  },
+
+  splitActiveSession: (direction) => {
+    const state = get();
+    const targetId =
+      state.activeSessionId ?? state.sessions[0]?.id ?? 'terminal:1';
+    state.splitSession(targetId, direction);
   },
 
   closePane: (sessionId, paneId) => {
@@ -204,6 +238,11 @@ export const usePtyStore = create<PtyStore>((set) => ({
     }));
   },
 
+  hasActiveProcessInSession: (sessionId) => {
+    const target = get().sessions.find((s) => s.id === sessionId);
+    return target ? target.panes.some((p) => p.hasActiveProcess) : false;
+  },
+
   reset: (options) => {
     sessionSeq = 1;
     paneSeq = 1;
@@ -211,9 +250,16 @@ export const usePtyStore = create<PtyStore>((set) => ({
       set({ sessions: [], activeSessionId: null });
       return;
     }
+    const id = options?.sessionId ?? 'terminal:1';
     set({
-      sessions: [makeInitialSession(Boolean(options?.activeProcess))],
-      activeSessionId: 'term-1',
+      sessions: [
+        makeSession(id, 'Terminal 1', {
+          activeProcess: options?.activeProcess,
+          panes: options?.panes,
+          split: options?.split,
+        }),
+      ],
+      activeSessionId: id,
     });
   },
 }));

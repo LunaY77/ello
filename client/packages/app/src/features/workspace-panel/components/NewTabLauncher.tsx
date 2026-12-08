@@ -162,6 +162,7 @@ export function NewTabLauncher({
   const launcherQuery = useUiStore((s) => s.launcherQuery);
   const setLauncherQuery = useUiStore((s) => s.setLauncherQuery);
   const openPanelTab = useUiStore((s) => s.openPanelTab);
+  const openNewTerminalTab = useUiStore((s) => s.openNewTerminalTab);
   const setActiveTab = useUiStore((s) => s.setActiveTab);
   const setBotDrill = useUiStore((s) => s.setBotDrill);
   const setCodeTreeOpen = useUiStore((s) => s.setCodeTreeOpen);
@@ -241,9 +242,8 @@ export function NewTabLauncher({
         label: t('panel.tabTerminal'),
         sub: defaultProjectPath,
         monoSub: true,
-        badge: openBadge('terminal'),
         onSelect: () => {
-          openPanelTab({ id: 'terminal', kind: 'terminal' });
+          openNewTerminalTab();
         },
       },
       {

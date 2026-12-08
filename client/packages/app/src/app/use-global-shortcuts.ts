@@ -102,10 +102,18 @@ export function useGlobalShortcuts(): void {
         () => {
           const prefs = getPrefsState();
           const ui = getUiState();
-          if (prefs.rightPanel.open && ui.activeTab === 'terminal') {
+          const activeTabObj = ui.rpTabs.find((tab) => tab.id === ui.activeTab);
+          if (prefs.rightPanel.open && activeTabObj?.kind === 'terminal') {
             prefs.setRightPanelOpen(false);
           } else {
-            ui.openPanelTab({ id: 'terminal', kind: 'terminal' });
+            const existingTerm = ui.rpTabs.find(
+              (tab) => tab.kind === 'terminal',
+            );
+            if (existingTerm) {
+              ui.setActiveTab(existingTerm.id);
+            } else {
+              ui.openNewTerminalTab();
+            }
             prefs.setRightPanelOpen(true);
           }
         },

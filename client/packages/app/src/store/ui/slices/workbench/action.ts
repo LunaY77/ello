@@ -43,6 +43,7 @@ export interface UiWorkbenchAction {
   toggleRpMax: () => void;
   setActiveTab: (tabId: string) => void;
   openPanelTab: (tab: PanelTab) => void;
+  openNewTerminalTab: () => PanelTab;
   closePanelTab: (tabId: string, hasPinnedInfo?: boolean) => void;
   reorderRpTabs: (fromIndex: number, toIndex: number) => void;
   openLauncher: () => void;
@@ -126,6 +127,37 @@ export const createWorkbenchSlice: SliceCreator<UiStore, UiWorkbenchAction> = (
         botDrill: null,
       };
     });
+  },
+  openNewTerminalTab: () => {
+    let created: PanelTab = {
+      id: 'terminal:1',
+      kind: 'terminal',
+      title: 'Terminal 1',
+    };
+    set((state) => {
+      let maxSeq = 0;
+      for (const tab of state.rpTabs) {
+        if (tab.kind !== 'terminal') continue;
+        const match = /^terminal:(\d+)$/.exec(tab.id);
+        if (match?.[1]) {
+          maxSeq = Math.max(maxSeq, Number.parseInt(match[1], 10));
+        } else {
+          maxSeq = Math.max(maxSeq, 1);
+        }
+      }
+      const nextSeq = maxSeq + 1;
+      created = {
+        id: `terminal:${String(nextSeq)}`,
+        kind: 'terminal',
+        title: `Terminal ${String(nextSeq)}`,
+      };
+      return {
+        rpTabs: [...state.rpTabs, created],
+        activeTab: created.id,
+        botDrill: null,
+      };
+    });
+    return created;
   },
   closePanelTab: (tabId, hasPinnedInfo = true) => {
     set((state) => {

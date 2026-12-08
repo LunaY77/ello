@@ -8,12 +8,14 @@ import { cn } from '@/utils/cn';
 export interface TerminalSearchBarProps {
   query: string;
   caseSensitive: boolean;
+  regex: boolean;
   /** 当前命中索引（0-based）；无命中时为 -1。 */
   resultIndex: number;
   /** 总命中条数。 */
   resultCount: number;
   onQueryChange: (next: string) => void;
   onToggleCaseSensitive: () => void;
+  onToggleRegex: () => void;
   onFindPrevious: () => void;
   onFindNext: () => void;
   onClose: () => void;
@@ -24,15 +26,18 @@ export interface TerminalSearchBarProps {
 }
 
 /**
- * 终端右上角极简 `h-7` 单行查找条（⌘F 触发，Esc 关闭并归焦至 xterm）。
+ * 终端右上角轻浮单行查找条（⌘F 专属，1:1 对标 Orca TerminalSearch）：
+ * 无边框输入 + `Aa` + `.*` + `0/0` 或 `1/N` `tabular-nums` + 竖隔线 + `↑`/`↓` + 竖隔线 + `×`。
  */
 export function TerminalSearchBar({
   query,
   caseSensitive,
+  regex,
   resultIndex,
   resultCount,
   onQueryChange,
   onToggleCaseSensitive,
+  onToggleRegex,
   onFindPrevious,
   onFindNext,
   onClose,
@@ -68,10 +73,10 @@ export function TerminalSearchBar({
 
   const hasQuery = query.length > 0;
   const counterLabel = !hasQuery
-    ? ''
+    ? '0/0'
     : resultCount > 0
       ? `${String(Math.max(1, resultIndex + 1))}/${String(resultCount)}`
-      : t('term.findNoResults');
+      : '0/0';
 
   return (
     <div
@@ -79,7 +84,7 @@ export function TerminalSearchBar({
       aria-label={t('term.find')}
       data-testid="terminal-search-bar"
       className={cn(
-        'flex h-7 max-w-[calc(100%-12px)] min-w-0 items-center gap-1 overflow-hidden rounded-[6px] border border-border bg-popover px-1.5 text-popover-foreground shadow-sm @max-[220px]:gap-0.5 @max-[220px]:px-1',
+        'flex h-[30px] w-[min(312px,calc(100%-16px))] min-w-0 items-center gap-1 overflow-hidden rounded-[8px] border border-border bg-popover/95 px-2 text-popover-foreground shadow-sm backdrop-blur-sm @max-[220px]:gap-0.5 @max-[220px]:px-1',
         className,
       )}
     >
@@ -95,20 +100,8 @@ export function TerminalSearchBar({
         aria-label={t('term.findPlaceholder')}
         autoComplete="off"
         spellCheck={false}
-        className="w-24 min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+        className="w-20 min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
       />
-      {hasQuery ? (
-        <span
-          aria-live="polite"
-          data-testid="terminal-search-count"
-          className={cn(
-            'shrink-0 px-0.5 text-2xs tabular-nums',
-            resultCount === 0 ? 'text-destructive' : 'text-muted-foreground',
-          )}
-        >
-          {counterLabel}
-        </span>
-      ) : null}
       <Button
         type="button"
         variant={caseSensitive ? 'secondary' : 'ghost'}
@@ -120,6 +113,30 @@ export function TerminalSearchBar({
       >
         Aa
       </Button>
+      <Button
+        type="button"
+        variant={regex ? 'secondary' : 'ghost'}
+        size="icon-xs"
+        aria-label={t('term.findRegex')}
+        aria-pressed={regex}
+        onClick={onToggleRegex}
+        className="h-5 w-5 shrink-0 font-mono text-2xs @max-[240px]:hidden"
+      >
+        .*
+      </Button>
+      <span
+        aria-live="polite"
+        data-testid="terminal-search-count"
+        className={cn(
+          'shrink-0 px-0.5 font-mono text-2xs tabular-nums',
+          hasQuery && resultCount === 0
+            ? 'text-destructive'
+            : 'text-muted-foreground',
+        )}
+      >
+        {counterLabel}
+      </span>
+      <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-border" />
       <Button
         type="button"
         variant="ghost"
@@ -142,6 +159,7 @@ export function TerminalSearchBar({
       >
         <ChevronDown aria-hidden className="size-3.5" />
       </Button>
+      <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-border" />
       <Button
         type="button"
         variant="ghost"
