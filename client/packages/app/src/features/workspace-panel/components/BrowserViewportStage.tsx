@@ -1,16 +1,21 @@
 import {
   AlertCircle,
+  Clock,
   Copy,
   ExternalLink,
   Globe,
+  Link2,
   MousePointer2,
+  PlugZap,
   Radio,
   RefreshCw,
   Server,
+  Terminal,
 } from 'lucide-react';
 import { type RefObject } from 'react';
 
 import {
+  classifyBrowserLoadError,
   formatCompactHost,
   type BrowserLoadError,
   type BrowserRenderMode,
@@ -39,13 +44,16 @@ export interface BrowserViewportStageProps {
   onStopLoading: () => void;
   onCopyUrl: () => void;
   onOpenExternal: () => void;
+  onOpenTerminal?: () => void;
+  onChangeUrl?: () => void;
   onHeadlessElementSelect?: (element: HeadlessSnapshotElement) => void;
 }
 
 /**
  * 浏览器视口承载区：
- * - 空态：提供本地开发服务快捷入口胶囊与默认打开按钮；
- * - Desktop 模式：100% 高度让位给原生 `WebContentsView`（加载中保持原生视图可见，不渲染多余技术元信息）；
+ * - 空态：极简打开引导与本地服务快捷入口；
+ * - 可恢复异常空态：区分本地端口未启动 / Webview 崩溃 / 加载超时，提供一键重试、打开内置终端与更换地址；
+ * - Desktop 模式：100% 高度让位给原生 `WebContentsView`；
  * - Web / Headless 降级模式：有快照时渲染可交互快照，无快照时诚实引导启动桌面端或新标签页打开。
  */
 export function BrowserViewportStage({
@@ -64,11 +72,13 @@ export function BrowserViewportStage({
   onStopLoading,
   onCopyUrl,
   onOpenExternal,
+  onOpenTerminal,
+  onChangeUrl,
   onHeadlessElementSelect,
 }: BrowserViewportStageProps) {
   const { t } = useI18n();
 
-  // 1. Empty state (no active URL) — the ONLY place local Dev Server pills appear
+  // 1. Empty state (no active URL)
   if (!url.trim()) {
     return (
       <div
@@ -133,50 +143,112 @@ export function BrowserViewportStage({
     );
   }
 
-  // 2. Error state (never wipes user's URL input)
+  // 2. Quiet recoverable error / crash / port-offline state (never wipes user's URL input)
   if (error) {
+    const errorKind = classifyBrowserLoadError(error);
+    const errorTitle =
+      errorKind === 'port_offline'
+        ? t('browser.portOfflineTitle')
+        : errorKind === 'crashed'
+          ? t('browser.crashedTitle')
+          : errorKind === 'timeout'
+            ? t('browser.timeoutTitle')
+            : t('browser.errorTitle');
+
+    const errorDescription =
+      error.message?.trim() ||
+      (errorKind === 'port_offline'
+        ? t('browser.portOfflineDesc')
+        : errorKind === 'crashed'
+          ? t('browser.crashedDesc')
+          : errorKind === 'timeout'
+            ? t('browser.timeoutDesc')
+            : t('browser.errorDefaultReason'));
+
+    const ErrorIcon =
+      errorKind === 'port_offline'
+        ? PlugZap
+        : errorKind === 'timeout'
+          ? Clock
+          : AlertCircle;
+
     return (
       <div
         ref={hostRef}
         data-browser-host={mode}
         data-browser-tab-id={browserTabId}
+        data-testid="browser-error-stage"
+        data-error-kind={errorKind}
         role="alert"
         className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center overflow-auto bg-background p-6 text-center"
       >
-        <div className="w-full max-w-sm space-y-3.5">
-          <div className="mx-auto inline-grid size-10 place-items-center rounded-lg border border-destructive/30 bg-destructive/10 text-destructive">
-            <AlertCircle aria-hidden className="size-5" />
+        <div className="w-full max-w-sm space-y-3.5 rounded-lg border border-border bg-card p-5">
+          <div className="mx-auto inline-grid size-9 place-items-center rounded-lg border border-border bg-muted text-muted-foreground">
+            <ErrorIcon aria-hidden className="size-4" />
           </div>
           <div className="space-y-1">
             <h3 className="text-sm font-semibold text-foreground">
-              {t('browser.errorTitle')}
+              {errorTitle}
             </h3>
-            <p className="truncate font-mono text-xs text-muted-foreground">
+            <p
+              title={error.url}
+              className="truncate font-mono text-xs text-muted-foreground"
+            >
               {error.url}
             </p>
             <p className="pt-0.5 text-xs leading-relaxed text-muted-foreground">
-              {error.message?.trim() || t('browser.errorDefaultReason')}
+              {errorDescription}
             </p>
             {error.code ? (
-              <p className="font-mono text-2xs text-destructive">
+              <p className="font-mono text-2xs text-muted-foreground">
                 {error.code}
               </p>
             ) : null}
           </div>
-          <div className="flex flex-wrap justify-center gap-2 pt-1">
-            <Button type="button" size="sm" onClick={onRetry}>
+          <div className="flex flex-wrap justify-center gap-1.5 pt-1">
+            <Button
+              type="button"
+              size="sm"
+              data-testid="browser-error-retry-btn"
+              onClick={onRetry}
+            >
               <RefreshCw aria-hidden className="size-3.5" />
               {t('browser.retry')}
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={onCopyUrl}
-            >
-              <Copy aria-hidden className="size-3.5" />
-              {t('browser.copyUrl')}
-            </Button>
+            {onOpenTerminal && errorKind === 'port_offline' ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="browser-error-terminal-btn"
+                onClick={onOpenTerminal}
+              >
+                <Terminal aria-hidden className="size-3.5" />
+                {t('browser.openTerminal')}
+              </Button>
+            ) : null}
+            {onChangeUrl ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="browser-error-change-url-btn"
+                onClick={onChangeUrl}
+              >
+                <Link2 aria-hidden className="size-3.5" />
+                {t('browser.changeUrl')}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={onCopyUrl}
+              >
+                <Copy aria-hidden className="size-3.5" />
+                {t('browser.copyUrl')}
+              </Button>
+            )}
           </div>
         </div>
       </div>
@@ -410,7 +482,7 @@ export function BrowserViewportStage({
         </div>
       )}
 
-      {/* Non-intrusive Agent Virtual Cursor Overlay (browser.agent_cursor) */}
+      {/* Static fallback marker when desktop main process emits browser.agent_cursor */}
       {agentCursor && !loading ? (
         <div
           aria-live="polite"
@@ -419,7 +491,7 @@ export function BrowserViewportStage({
             left: `${Math.max(4, Math.min(92, agentCursor.x))}%`,
             top: `${Math.max(4, Math.min(90, agentCursor.y))}%`,
           }}
-          className="pointer-events-none absolute z-20 flex items-center gap-1.5 transition-[transform,opacity] duration-150 ease-out"
+          className="pointer-events-none absolute z-20 flex items-center gap-1.5"
         >
           <span className="inline-grid size-5 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
             <MousePointer2 aria-hidden className="size-3" />

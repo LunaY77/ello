@@ -257,6 +257,18 @@ export class FakeBackend {
   readonly #queues = new Map<string, QueueItem[]>();
   readonly #rewinds = new Map<string, RewindSnapshot>();
   readonly #streamTickets = new Set<string>();
+  readonly #browserTabs = new Map<
+    string,
+    {
+      browser_tab_id: string;
+      control_owner: 'agent' | 'human';
+      control_epoch: number;
+      handoff_active: boolean;
+      handoff_inbox_item_id: string | null;
+      url: string;
+      title: string;
+    }
+  >();
   readonly #idempotencyCache = new Map<
     string,
     { status: number; body: unknown }
@@ -884,6 +896,9 @@ export class FakeBackend {
     if (r1 === 'hosts' && req.method === 'GET') {
       return jsonOk({ items: [] });
     }
+    if (r1 === 'browser' && r2 === 'tabs' && r3) {
+      return this.#handleBrowserTabs(req, r3, r4, r5);
+    }
 
     // Events: Global Delta SSE & polling fallback
     if (r1 === 'events' && r2 === 'stream' && req.method === 'GET') {
@@ -1188,6 +1203,72 @@ export class FakeBackend {
       latest_seq: this.#changeSeq,
       resync_required: false,
     });
+  }
+
+  // ---- Browser Tabs & Atomic Handoff ----
+
+  #ensureBrowserTab(browserTabId: string) {
+    let tab = this.#browserTabs.get(browserTabId);
+    if (!tab) {
+      tab = {
+        browser_tab_id: browserTabId,
+        control_owner: 'agent',
+        control_epoch: 0,
+        handoff_active: false,
+        handoff_inbox_item_id: null,
+        url: 'http://localhost:5173',
+        title: '',
+      };
+      this.#browserTabs.set(browserTabId, tab);
+    }
+    return tab;
+  }
+
+  #handleBrowserTabs(
+    req: FakeRequest,
+    browserTabId: string,
+    sub?: string,
+    action?: string,
+  ): Response {
+    const tab = this.#ensureBrowserTab(browserTabId);
+
+    if (!sub && req.method === 'GET') {
+      return jsonOk({ ...tab });
+    }
+
+    if (sub === 'handoff' && action === 'takeover' && req.method === 'POST') {
+      const body = (req.body ?? {}) as { expected_control_epoch?: number };
+      if (
+        typeof body.expected_control_epoch === 'number' &&
+        body.expected_control_epoch !== tab.control_epoch
+      ) {
+        return jsonErr(409, 'CONFLICT_EPOCH', 'control_epoch mismatch');
+      }
+      tab.control_owner = 'human';
+      tab.handoff_active = true;
+      tab.control_epoch += 1;
+      return jsonOk({ tab: { ...tab } });
+    }
+
+    if (sub === 'handoff' && action === 'resume' && req.method === 'POST') {
+      const body = (req.body ?? {}) as {
+        action?: 'completed' | 'cancel';
+        expected_control_epoch?: number;
+      };
+      if (
+        typeof body.expected_control_epoch === 'number' &&
+        body.expected_control_epoch !== tab.control_epoch
+      ) {
+        return jsonErr(409, 'CONFLICT_EPOCH', 'control_epoch mismatch');
+      }
+      tab.control_owner = 'agent';
+      tab.handoff_active = false;
+      tab.handoff_inbox_item_id = null;
+      tab.control_epoch += 1;
+      return jsonOk({ tab: { ...tab }, resolved_inbox_item_id: null });
+    }
+
+    return jsonErr(404, 'A0007', `Route not found: ${req.path}`);
   }
 
   // ---- Bots, Soul, Memory ----

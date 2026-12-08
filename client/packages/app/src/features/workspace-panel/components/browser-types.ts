@@ -32,6 +32,52 @@ export interface BrowserLoadError {
   url: string;
 }
 
+export type BrowserLoadErrorKind =
+  'port_offline' | 'crashed' | 'timeout' | 'generic';
+
+/** 将浏览器加载错误码归类为可恢复空态类别（本地端口未启动 / 渲染进程崩溃 / 超时 / 通用失败）。 */
+export function classifyBrowserLoadError(
+  error: BrowserLoadError,
+): BrowserLoadErrorKind {
+  const normalized = error.code.trim().toUpperCase();
+  if (
+    normalized.includes('CONNECTION_REFUSED') ||
+    normalized.includes('ECONNREFUSED')
+  ) {
+    return 'port_offline';
+  }
+  if (
+    normalized.includes('CRASH') ||
+    normalized.includes('RENDER_PROCESS_GONE') ||
+    normalized.includes('KILLED') ||
+    normalized.includes('OOM')
+  ) {
+    return 'crashed';
+  }
+  if (normalized.includes('TIMED_OUT') || normalized.includes('TIMEOUT')) {
+    return 'timeout';
+  }
+  return 'generic';
+}
+
+export interface BrowserSubTabSeed {
+  browser_tab_id: string;
+  url: string;
+  title?: string;
+}
+
+let subTabSeq = 0;
+
+/** 生成符合 `btab_` 前缀约定的唯一 `browser_tab_id`（严禁 `browser_page_id`）。 */
+export function createBrowserSubTabId(): string {
+  subTabSeq += 1;
+  const suffix =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
+      : `${Date.now().toString(36)}${subTabSeq.toString(36)}`;
+  return `btab_${suffix}`;
+}
+
 /** 校验并规范化浏览器地址栏输入；无效地址返回 null，绝不静默篡改用户错输入。 */
 export function parseBrowserAddress(raw: string): string | null {
   const trimmed = raw.trim();

@@ -1148,7 +1148,7 @@ export const MESSAGES = {
   'browser.retry': ['重试', 'Retry'],
   'browser.handoffBadge': ['需要你接管', 'Needs You'],
   'browser.handoffTitle': [
-    '代理已暂停，等待你完成验证',
+    'Agent 已暂停，等待你完成验证',
     'Agent paused for human verification',
   ],
   'browser.handoffContinue': ['继续执行', 'Continue Agent'],
@@ -1169,16 +1169,16 @@ export const MESSAGES = {
   ],
   'browser.handoffReasonOther': ['人工操作确认', 'Manual verification'],
   'browser.handoffDefaultMsg': [
-    '请在当前页面完成 {origin} 的验证，完成后点击“继续执行”交回代理。',
+    '请在当前页面完成 {origin} 的验证，完成后点击“继续执行”交回 Agent。',
     'Complete verification on {origin}, then select Continue Agent to resume.',
   ],
-  'browser.handoffResumed': ['已交回代理继续执行', 'Handed back to agent'],
+  'browser.handoffResumed': ['已交回 Agent 继续执行', 'Handed back to agent'],
   'browser.handoffCancelled': [
     '已取消本次浏览器操作',
     'Browser action cancelled',
   ],
   'browser.agentCursorActive': [
-    '代理操作中：{action}',
+    'Agent 操作中：{action}',
     'Agent active: {action}',
   ],
   'browser.webModeGuideTitle': [
@@ -1194,6 +1194,56 @@ export const MESSAGES = {
     '本地桌面版启动命令',
     'Local desktop launch command',
   ],
+  'browser.moreActions': ['更多操作', 'More actions'],
+  'browser.detachDevTools': ['独立窗口打开 DevTools', 'Open detached DevTools'],
+  'browser.closeDevTools': ['关闭 DevTools', 'Close DevTools'],
+  'browser.devToolsDesktopOnly': [
+    'DevTools 仅在桌面端原生浏览器中可用',
+    'DevTools is only available in the desktop app',
+  ],
+  'browser.newSubTab': ['新建标签页', 'New browser tab'],
+  'browser.closeSubTab': ['关闭标签页 {title}', 'Close tab {title}'],
+  'browser.subTabListLabel': ['浏览器子标签页', 'Browser sub-tabs'],
+  'browser.blankTabTitle': ['新标签页', 'New Tab'],
+  'browser.agentControlling': [
+    'Agent 正在操作页面',
+    'Agent is controlling this page',
+  ],
+  'browser.takeoverControl': ['接管控制', 'Take over'],
+  'browser.takeoverSuccess': ['已接管页面控制权', 'You now control this page'],
+  'browser.humanControlling': [
+    '你正在接管页面',
+    'You are controlling this page',
+  ],
+  'browser.humanControllingDesc': [
+    '当前页面已暂停 Agent 自动操作；完成后可交回 Agent 继续执行。',
+    'Agent actions are paused while you interact with the page. Hand it back when ready.',
+  ],
+  'browser.handoffResumeAction': ['完成并交回 Agent', 'Done & resume Agent'],
+  'browser.handoffConflictSynced': [
+    '控制权状态已更新，已自动同步最新状态',
+    'Control state changed; synced to latest state',
+  ],
+  'browser.portOfflineTitle': [
+    '本地服务尚未启动',
+    'Local server is not running',
+  ],
+  'browser.portOfflineDesc': [
+    '无法连接到目标端口，请确认本地开发服务已启动后再重试。',
+    'Could not connect to the target port. Start your local dev server and try again.',
+  ],
+  'browser.crashedTitle': ['页面进程已意外终止', 'Page process crashed'],
+  'browser.crashedDesc': [
+    '内置浏览器渲染进程发生异常，可重新加载当前页面或更换地址。',
+    'The embedded browser renderer exited unexpectedly. Reload this page or try another URL.',
+  ],
+  'browser.timeoutTitle': ['页面加载超时', 'Page timed out'],
+  'browser.timeoutDesc': [
+    '目标页面长时间未响应，请检查服务状态后重试。',
+    'The page took too long to respond. Check the server and try again.',
+  ],
+  'browser.openTerminal': ['打开内置终端', 'Open terminal'],
+  'browser.changeUrl': ['更换地址', 'Change URL'],
   'desktop.openInCopied': [
     'Web 模式已复制路径到剪贴板',
     'Copied path to clipboard in Web mode',
