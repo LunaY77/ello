@@ -251,11 +251,19 @@ const meta = {
     commentsOverride: SAMPLE_COMMENTS,
   },
   decorators: [
-    (Story) => (
-      <div className="h-[640px] w-[400px] overflow-hidden rounded-[12px] border border-border bg-card">
-        <Story />
-      </div>
-    ),
+    (Story, context) => {
+      const widthClass =
+        typeof context.parameters.paneWidthClass === 'string'
+          ? context.parameters.paneWidthClass
+          : 'w-[400px]';
+      return (
+        <div
+          className={`h-[640px] ${widthClass} overflow-hidden rounded-[12px] border border-border bg-card`}
+        >
+          <Story />
+        </div>
+      );
+    },
   ],
 } satisfies Meta<typeof ItemsPanel>;
 
@@ -272,13 +280,7 @@ export const BotHomeDark: Story = {
 
 /** 3. 纯净 Bot Home（360px 窄右栏压测） */
 export const BotHomeNarrow360px: Story = {
-  decorators: [
-    (Story) => (
-      <div className="h-[640px] w-[360px] overflow-hidden rounded-[12px] border border-border bg-card">
-        <Story />
-      </div>
-    ),
-  ],
+  parameters: { paneWidthClass: 'w-[360px]' },
 };
 
 /** 4. 1:1 Orca 结构 Bot Settings（Light） */
@@ -346,17 +348,11 @@ export const ItemDetailDark: Story = {
 
 /** 10. WorstCase：360px 窄栏 + 409 乐观锁冲突 + .security-surface 待审投影 */
 export const ItemDetailWorstCaseConflict360px: Story = {
+  parameters: { paneWidthClass: 'w-[360px]' },
   args: {
     initialSelectedId: 'wi_183',
     childrenByParentOverride: { wi_183: SUB_ITEMS_WITH_PLANNED_NEXT },
     inboxItemsOverride: SAMPLE_INBOX_ITEMS,
     conflictNoticeOverride: '工作项已被其他端更新（409），已自动刷新最新状态。',
   },
-  decorators: [
-    (Story) => (
-      <div className="h-[640px] w-[360px] overflow-hidden rounded-[12px] border border-border bg-card">
-        <Story />
-      </div>
-    ),
-  ],
 };
