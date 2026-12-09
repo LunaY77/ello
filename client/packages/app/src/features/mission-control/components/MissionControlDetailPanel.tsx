@@ -12,7 +12,7 @@ import { paths } from '@/config/paths';
 import { queryKeys } from '@/features/connection';
 import { ItemDetailView } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkItemView } from '@/lib/api';
+import type { WorkItemStatus, WorkItemView } from '@/lib/api';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 
@@ -20,8 +20,8 @@ export interface MissionControlDetailPanelProps {
   itemId: string;
   /** 可选同步缓存（列表已持有的 WorkItemView，用于首帧即时渲染避免闪烁）。 */
   cachedItem?: WorkItemView | null;
-  /** 查看子项时的父项标题与 ID（供顶部 `↑ #ID title` 返回面包屑）。 */
-  parentItem?: { id: string; title: string } | null;
+  /** 查看子项时的父项标题、ID 与状态（供方案 B 元数据表 Parent 行）。 */
+  parentItem?: { id: string; title: string; status?: WorkItemStatus } | null;
   canStepPrev: boolean;
   canStepNext: boolean;
   stepIndex: number;

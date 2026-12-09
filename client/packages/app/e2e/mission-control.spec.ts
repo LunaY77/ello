@@ -69,13 +69,17 @@ test('Mission Control (C27 v3 Phase 1): zero-form 9+ bot multi-select, delegatio
   await expect(childRow).toBeVisible();
   await childRow.click();
 
-  await expect(detailView.getByTestId('item-parent-breadcrumb')).toBeVisible();
+  // Scheme B: Parent & Chat live in metadata table (zero top-right "打开会话" button, zero top-left pill)
+  await expect(detailView.getByTestId('item-open-session-btn')).toHaveCount(0);
+  await expect(detailView.getByTestId('item-parent-row')).toBeVisible();
+  await expect(detailView.getByTestId('item-chat-row')).toBeVisible();
   await expect(detailView.getByTestId('readonly-checklist-card')).toBeVisible();
   await expect(detailView.getByTestId('readonly-checklist-row')).toHaveCount(3);
 
-  // Navigate back to parent via breadcrumb -> shows 委派子项
-  await detailView.getByTestId('item-parent-breadcrumb').click();
+  // Navigate back to parent via Scheme B Parent row -> shows 委派子项 & hides Parent row on root
+  await detailView.getByTestId('item-parent-row').click();
   await expect(detailView.getByText('委派子项')).toBeVisible();
+  await expect(detailView.getByTestId('item-parent-row')).toHaveCount(0);
 
   // 6. Navigate away and test global Cmd+Shift+U jump back to Mission Control
   await page.getByTestId('rail-bots').click();

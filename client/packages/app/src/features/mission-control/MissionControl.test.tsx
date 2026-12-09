@@ -12,6 +12,7 @@ import { MissionControlPage } from './components/MissionControlPage';
 import {
   buildMissionControlSections,
   computeProgressMetrics,
+  computeVisibleActiveChipCount,
   evaluateKeyboardGuard,
   filterWorkItemTreeByBots,
 } from './model/work-item-helpers';
@@ -186,6 +187,19 @@ describe('Mission Control (C27 v3 Phase 1) pure helpers', () => {
 
     expect(matchedRoots.map((r) => r.id)).toEqual(['witem_180']);
     expect(autoExpandParentIds.has('witem_180')).toBe(true);
+  });
+
+  it('dynamically fits active bot chips by available width and only collapses overflow into +K active', () => {
+    // All 4 chips fit inside 450px -> show all 4, zero overflow
+    expect(computeVisibleActiveChipCount([95, 110, 100, 90], 450, 64, 6)).toBe(
+      4,
+    );
+    // Narrower 320px -> reserves 64+6=70px for "+K active", budget=250px -> fits 95 + 6 + 110 = 211 <= 250 -> 2 chips
+    expect(computeVisibleActiveChipCount([95, 110, 100, 90], 320, 64, 6)).toBe(
+      2,
+    );
+    // Unmeasured container (0px in jsdom) -> graceful fallback to all chips
+    expect(computeVisibleActiveChipCount([95, 110, 100], 0, 64, 6)).toBe(3);
   });
 
   it('enforces five-layer keyboard guards while allowing bare B shortcut', () => {
@@ -389,9 +403,17 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
     // Click delegated child row -> ONLY opens child ItemDetail, zero PATCH
     await user.click(childTitle);
     const detail = await screen.findByTestId('item-detail-view');
+
+    // Scheme B: zero top-right "打开会话" button, zero top-left pill breadcrumb; Parent & Chat live in metadata table
+    expect(within(detail).queryByTestId('item-open-session-btn')).toBeNull();
+    expect(within(detail).queryByTestId('item-parent-breadcrumb')).toBeNull();
+    expect(within(detail).getByTestId('item-parent-row')).toBeInTheDocument();
+    expect(within(detail).getByTestId('item-chat-row')).toBeInTheDocument();
+
+    // Status meta line strictly omits duplicate parent title text
     expect(
-      within(detail).getByTestId('item-parent-breadcrumb'),
-    ).toBeInTheDocument();
+      within(detail).getByTestId('item-status-meta').textContent,
+    ).not.toContain('交付 C27 全局 Mission Control MVP');
 
     // Read-only Checklist card renders static non-button rows
     const checklistCard = await within(detail).findByTestId(
@@ -412,13 +434,52 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
     ).length;
     expect(patchCountAfter).toBe(patchCountBefore);
 
-    // Click parent breadcrumb -> navigates back to parent detail with 委派子项
-    await user.click(within(detail).getByTestId('item-parent-breadcrumb'));
+    // Click Scheme B Parent metadata row -> switches in-place back to parent detail with 委派子项 & no Parent row on root
+    await user.click(within(detail).getByTestId('item-parent-row'));
     await waitFor(() => {
+      const parentDetail = screen.getByTestId('item-detail-view');
+      expect(within(parentDetail).getByText('委派子项')).toBeInTheDocument();
+      expect(within(parentDetail).queryByTestId('item-parent-row')).toBeNull();
+    });
+  });
+
+  it('clicking upstream relay node in drawer switches in-place to parent ItemDetail without leaving Mission Control', async () => {
+    const backend = new FakeBackend();
+    const user = userEvent.setup();
+    renderWithProviders(
+      <MissionControlPage initialOpenDetailItemId="witem_child_tree" />,
+      { shell: createTestShell(backend) },
+    );
+
+    const detail = await screen.findByTestId('item-detail-view');
+    const upstreamNode = await within(detail).findByTestId(
+      'relay-upstream-node',
+    );
+    await user.click(upstreamNode);
+
+    await waitFor(() => {
+      const nextDetail = screen.getByTestId('item-detail-view');
       expect(
-        within(screen.getByTestId('item-detail-view')).getByText('委派子项'),
+        within(nextDetail).getByText('交付 C27 全局 Mission Control MVP'),
       ).toBeInTheDocument();
     });
+  });
+
+  it('clicking Chat metadata row pins pendingItemDetailId and opens right panel info tab', async () => {
+    const backend = new FakeBackend();
+    const user = userEvent.setup();
+    renderWithProviders(
+      <MissionControlPage initialOpenDetailItemId="witem_parent_mc" />,
+      { shell: createTestShell(backend) },
+    );
+
+    const detail = await screen.findByTestId('item-detail-view');
+    const chatRow = await within(detail).findByTestId('item-chat-row');
+    await user.click(chatRow);
+
+    expect(getUiState().pendingItemDetailId).toBe('witem_parent_mc');
+    expect(getUiState().activeTab).toBe('info');
+    getUiState().setPendingItemDetailId(null);
   });
 
   it('morphs dual-capsule approval in drawer, resolves via /v1/inbox/{id}/resolve, and displays All clear strip', async () => {

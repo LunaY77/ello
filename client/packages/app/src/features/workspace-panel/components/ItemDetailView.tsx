@@ -170,8 +170,8 @@ export interface ItemDetailViewProps {
   onStepNext: () => void;
   onItemUpdated?: (updated: WorkItemView) => void;
   onSelectChildItem?: (child: WorkItemView) => void;
-  /** 查看委派子项时，父项元信息（用于顶部 `↑ #ID title` 返回面包屑）。 */
-  parentItem?: { id: string; title: string } | null;
+  /** 查看委派子项时，父项元信息（方案 B 元数据表 Parent 行）。 */
+  parentItem?: { id: string; title: string; status?: WorkItemStatus } | null;
   onSelectParentItem?: (parentId: string) => void;
   /** 点击抽屉顶栏 `打开会话 ↗` 或协作链跳转时的回调。 */
   onOpenSession?: (item: WorkItemView) => void;
@@ -859,6 +859,7 @@ export function ItemDetailView({
   const parentCrumbId = item.parent_item_id ?? parentItem?.id ?? null;
   const parentCrumbTitle =
     parentItem?.title ?? item.parent_title ?? parentCrumbId ?? '';
+  const parentCrumbStatus: WorkItemStatus = parentItem?.status ?? 'in_progress';
 
   const currentStatusMeta =
     MVP_STATUS_MENU_ITEMS.find((entry) => entry.key === item.status) ??
@@ -868,22 +869,21 @@ export function ItemDetailView({
   const itemNum = formatWorkItemNum(item.id);
   const compactCreatedAge = formatCompactAge(item.created_at);
   const chatSessionId = sessionLink?.target_ref ?? item.session_id;
-  const chatTitle =
-    sessionLink?.label ||
-    (item.parent_title ? item.parent_title : `${ownerName} chat`);
+  const chatTitle = sessionLink?.label || `${ownerName} chat`;
 
   const showReplyStrip = Boolean(openAsk && !replyStripHidden);
 
-  const handleOpenOwnerSession = useCallback(() => {
+  const handleOpenBoundChat = useCallback(() => {
+    if (!chatSessionId) return;
     if (onOpenSession) {
       onOpenSession(item);
       return;
     }
-    if (chatSessionId) {
-      void navigate(paths.session.getHref(chatSessionId));
-    } else {
-      void navigate(paths.bot.getHref(item.owner_bot_id));
-    }
+    const ui = getUiState();
+    ui.setPendingItemDetailId(item.id);
+    ui.setActiveTab('info');
+    getPrefsState().setRightPanelOpen(true);
+    void navigate(paths.session.getHref(chatSessionId));
   }, [chatSessionId, item, navigate, onOpenSession]);
 
   return (
@@ -894,49 +894,9 @@ export function ItemDetailView({
       data-testid="item-detail-view"
       className="@container flex h-full min-h-0 flex-col bg-card outline-none"
     >
-      {/* Top return / drawer action bar */}
-      <div className="flex h-[34px] shrink-0 items-center justify-between gap-2 px-2.5">
-        {isDrawer ? (
-          <>
-            <div className="min-w-0 flex-1">
-              {parentCrumbId ? (
-                <button
-                  type="button"
-                  data-testid="item-parent-breadcrumb"
-                  onClick={() => {
-                    onSelectParentItem?.(parentCrumbId);
-                  }}
-                  className="inline-flex h-[22px] max-w-full items-center gap-1 rounded-[5px] border border-border bg-secondary px-1.5 text-[11px] text-muted-foreground transition-colors hover:border-[var(--input)] hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <ArrowUp aria-hidden className="size-3 shrink-0" />
-                  <span className="shrink-0 font-mono tabular-nums">
-                    {formatWorkItemNum(parentCrumbId)}
-                  </span>
-                  <span className="truncate">{parentCrumbTitle}</span>
-                </button>
-              ) : null}
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                data-testid="item-open-session-btn"
-                onClick={handleOpenOwnerSession}
-                className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-border bg-background px-2 text-[11.5px] font-medium text-foreground transition-colors hover:border-[var(--input)] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <span>{pick({ zh: '打开会话', en: 'Open chat' })}</span>
-                <ArrowUpRight aria-hidden className="size-3" />
-              </button>
-              <button
-                type="button"
-                aria-label={pick({ zh: '关闭详情', en: 'Close detail' })}
-                onClick={onBack}
-                className="inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <X aria-hidden className="size-3.5" />
-              </button>
-            </div>
-          </>
-        ) : (
+      {/* Panel-only pure top return bar (`← Home`); Drawer mode omits top bar & aligns × with title */}
+      {!isDrawer ? (
+        <div className="flex h-[34px] shrink-0 items-center justify-between gap-2 px-2.5">
           <button
             type="button"
             onClick={onBack}
@@ -945,17 +905,34 @@ export function ItemDetailView({
             <ArrowLeft aria-hidden className="size-3.5" />
             <span>Home</span>
           </button>
-        )}
-      </div>
+        </div>
+      ) : null}
 
-      {/* Sticky Detail Header */}
-      <div className="sticky top-0 z-10 shrink-0 border-b border-border/70 bg-card px-3.5 pt-0.5 pb-2.5">
-        <h2 className="line-clamp-2 text-[14.5px] leading-[20px] font-semibold text-foreground">
-          <span className="mr-1 font-mono font-normal text-muted-foreground tabular-nums">
-            {itemNum}
-          </span>
-          {item.title}
-        </h2>
+      {/* Sticky Detail Header (Scheme B: clean top, drawer × aligned to title first line) */}
+      <div
+        className={cn(
+          'sticky top-0 z-10 shrink-0 border-b border-border/70 bg-card px-3.5 pb-2.5',
+          isDrawer ? 'pt-3' : 'pt-0.5',
+        )}
+      >
+        <div className="flex items-start justify-between gap-2">
+          <h2 className="line-clamp-2 min-w-0 flex-1 text-[14.5px] leading-[20px] font-semibold text-foreground">
+            <span className="mr-1 font-mono font-normal text-muted-foreground tabular-nums">
+              {itemNum}
+            </span>
+            {item.title}
+          </h2>
+          {isDrawer ? (
+            <button
+              type="button"
+              aria-label={pick({ zh: '关闭详情', en: 'Close detail' })}
+              onClick={onBack}
+              className="-mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <X aria-hidden className="size-3.5" />
+            </button>
+          ) : null}
+        </div>
 
         {/* MVP 6-State Geometric Icon Dropdown (strictly NO P1 Snooze) + source/time */}
         <div className="mt-1.5 flex items-center gap-1.5">
@@ -1017,11 +994,12 @@ export function ItemDetailView({
             </DropdownMenuContent>
           </DropdownMenu>
 
-          <span className="min-w-0 truncate text-[11.5px] text-muted-foreground tabular-nums">
-            <span className="hidden @[360px]:inline">
-              · Item {itemNum.replace('#', '')} · {chatTitle}{' '}
-            </span>
-            {compactCreatedAge ? `· ${compactCreatedAge}` : ''}
+          <span
+            data-testid="item-status-meta"
+            className="min-w-0 truncate text-[11.5px] text-muted-foreground tabular-nums"
+          >
+            · Item {itemNum.replace('#', '')}
+            {compactCreatedAge ? ` · ${compactCreatedAge}` : ''}
           </span>
         </div>
 
@@ -1099,9 +1077,9 @@ export function ItemDetailView({
           </div>
         ) : null}
 
-        {/* 3-Row Metadata Table: Assignee (pure name) / Chat ↗ / Done means */}
-        <dl className="grid grid-cols-[76px_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-[12px]">
-          <dt className="text-muted-foreground">Assignee</dt>
+        {/* Shared Metadata Table (Scheme B): Assignee / Chat / Parent / Done means */}
+        <dl className="grid grid-cols-[76px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 text-[12px]">
+          <dt className="self-start pt-0.5 text-muted-foreground">Assignee</dt>
           <dd className="flex min-w-0 items-center gap-1.5 text-foreground">
             <MiniAvatar label={botInitials(ownerName)} size={18} />
             <span className="truncate">{ownerName}</span>
@@ -1109,17 +1087,61 @@ export function ItemDetailView({
 
           {chatSessionId ? (
             <>
-              <dt className="text-muted-foreground">Chat</dt>
-              <dd className="min-w-0">
+              <dt className="self-start pt-0.5 text-muted-foreground">Chat</dt>
+              <dd className="flex min-w-0 items-center">
                 <button
                   type="button"
-                  onClick={() => {
-                    void navigate(paths.session.getHref(chatSessionId));
-                  }}
-                  className="inline-flex max-w-full items-center gap-1 truncate text-foreground transition-colors hover:text-link hover:underline"
+                  data-testid="item-chat-row"
+                  title={chatTitle}
+                  onClick={handleOpenBoundChat}
+                  className="group inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-[5px] py-0.5 pr-1 text-left text-foreground transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
                 >
-                  <span className="truncate">{chatTitle}</span>
-                  <ArrowUpRight aria-hidden className="size-3 shrink-0" />
+                  <MessageSquare
+                    aria-hidden
+                    className="size-[13px] shrink-0 text-muted-foreground transition-colors group-hover:text-foreground"
+                  />
+                  <span className="min-w-0 truncate underline-offset-2 group-hover:underline">
+                    {chatTitle}
+                  </span>
+                  <ExternalLink
+                    aria-hidden
+                    className="size-3 shrink-0 text-muted-foreground/75 transition-colors group-hover:text-foreground"
+                  />
+                </button>
+              </dd>
+            </>
+          ) : null}
+
+          {parentCrumbId ? (
+            <>
+              <dt className="self-start pt-0.5 text-muted-foreground">
+                Parent
+              </dt>
+              <dd className="flex min-w-0 items-center">
+                <button
+                  type="button"
+                  data-testid="item-parent-row"
+                  title={`${formatWorkItemNum(parentCrumbId)} ${parentCrumbTitle}`}
+                  onClick={() => {
+                    onSelectParentItem?.(parentCrumbId);
+                  }}
+                  className="group inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-[5px] py-0.5 pr-1 text-left text-foreground transition-colors focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
+                >
+                  <span className="inline-flex shrink-0 items-center justify-center">
+                    <BotItemStatusIcon
+                      status={toBotItemStatusIcon(parentCrumbStatus, 0)}
+                    />
+                  </span>
+                  <span className="min-w-0 truncate underline-offset-2 group-hover:underline">
+                    <span className="mr-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+                      {formatWorkItemNum(parentCrumbId)}
+                    </span>
+                    {parentCrumbTitle}
+                  </span>
+                  <ArrowUpRight
+                    aria-hidden
+                    className="size-3 shrink-0 text-muted-foreground/75 transition-colors group-hover:text-foreground"
+                  />
                 </button>
               </dd>
             </>
@@ -1127,7 +1149,9 @@ export function ItemDetailView({
 
           {item.done_means ? (
             <>
-              <dt className="text-muted-foreground">Done means</dt>
+              <dt className="self-start pt-0.5 text-muted-foreground">
+                Done means
+              </dt>
               <dd className="min-w-0 text-foreground">{item.done_means}</dd>
             </>
           ) : null}
@@ -1147,17 +1171,26 @@ export function ItemDetailView({
                 <>
                   <button
                     type="button"
+                    data-testid="relay-upstream-node"
                     title={relayChain.upstream.sessionLabel}
                     onClick={() => {
                       const target = relayChain.upstream;
                       if (!target) return;
-                      if (isDrawer) {
+                      // 1) In drawer mode with parent itemId -> switch in-place to parent ItemDetail
+                      if (isDrawer && parentCrumbId) {
+                        onSelectParentItem?.(parentCrumbId);
+                        return;
+                      }
+                      // 2) In panel mode with parent itemId -> same bot switches in-place; cross-bot pins pendingItemDetailId
+                      if (!isDrawer && parentCrumbId) {
+                        if (target.botId === item.owner_bot_id) {
+                          onSelectParentItem?.(parentCrumbId);
+                          return;
+                        }
                         const ui = getUiState();
+                        ui.setPendingItemDetailId(parentCrumbId);
                         ui.setActiveTab('info');
                         getPrefsState().setRightPanelOpen(true);
-                        if (parentCrumbId) {
-                          ui.setPendingItemDetailId(parentCrumbId);
-                        }
                       }
                       if (target.sessionId) {
                         void navigate(paths.session.getHref(target.sessionId));
