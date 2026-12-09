@@ -29,6 +29,7 @@ from ello.models import (
     Base,
 )
 from ello.models import bot as bot_models
+from ello.models import bot_group as bot_group_models
 from ello.models import browser as browser_models
 from ello.models import connector as connector_models
 from ello.models import enums as enums_mod
@@ -113,10 +114,10 @@ def _inspect_sqlite_schema(conn: sa.Connection) -> dict[str, dict[str, Any]]:
 
 def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
     """导入 `ello.models` 即自动注册全部 33 张表，且无任何 `v2` 命名残留。"""
-    assert len(CORE_BUSINESS_TABLES) == 27
+    assert len(CORE_BUSINESS_TABLES) == 30
     assert len(BROWSER_RESERVED_TABLES) == 3
     assert len(SYSTEM_TABLES) == 3
-    assert len(TABLE_NAMES) == 33
+    assert len(TABLE_NAMES) == 36
     assert set(Base.metadata.tables.keys()) == set(TABLE_NAMES)
 
     for table_name in TABLE_NAMES:
@@ -124,6 +125,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
 
     domain_expected: dict[Any, set[str]] = {
         bot_models: {"BotRow", "BotProjectRow", "MemoryTidyRunRow"},
+        bot_group_models: {"BotGroupRow", "BotGroupMemberRow", "BotGroupMessageRow"},
         session_models: {
             "SessionRow",
             "SessionNodeRow",
@@ -155,7 +157,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
             assert issubclass(cls, Base)
             assert getattr(models_pkg, name) is cls
         all_rows |= expected_names
-    assert len(all_rows) == 33
+    assert len(all_rows) == 36
 
     for symbol in (*models_pkg.__all__, *enums_mod.__all__):
         assert "v2" not in symbol.lower(), f"Unexpected v2 symbol in ello.models: {symbol}"
@@ -174,7 +176,7 @@ def test_alembic_discovers_single_initial_revision() -> None:
     assert ALEMBIC_INI_PATH.is_file()
     cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0003_be_wave2_work_items"]
+    assert script.get_heads() == ["0004_be_wave3_bot_groups"]
     rev0 = script.get_revision("0001_initial")
     assert rev0 is not None
     assert rev0.down_revision is None
@@ -184,6 +186,9 @@ def test_alembic_discovers_single_initial_revision() -> None:
     rev2 = script.get_revision("0003_be_wave2_work_items")
     assert rev2 is not None
     assert rev2.down_revision == "0002_be_wave1_schema"
+    rev3 = script.get_revision("0004_be_wave3_bot_groups")
+    assert rev3 is not None
+    assert rev3.down_revision == "0003_be_wave2_work_items"
 
 
 def test_0001_initial_matches_orm_metadata_completely(tmp_path: Path) -> None:
@@ -256,7 +261,7 @@ def test_0001_initial_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> None:
 
             command.upgrade(cfg, "head")
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev == "0003_be_wave2_work_items"
+            assert rev == "0004_be_wave3_bot_groups"
             tables_up = {
                 str(r[0])
                 for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()

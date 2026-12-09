@@ -16,6 +16,8 @@ type ResyncReason = Literal["cursor_evicted", "cursor_ahead", "invalid_cursor", 
 KNOWN_GLOBAL_ENTITIES: frozenset[str] = frozenset(
     {
         "bot",
+        "bot_group",
+        "bot_group_message",
         "project",
         "worktree",
         "session",
