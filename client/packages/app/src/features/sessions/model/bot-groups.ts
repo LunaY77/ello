@@ -1,23 +1,17 @@
+import type { QueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 
-import { botDisplayName } from './workbench-sessions';
-
-import type { Bot } from '@/lib/api';
+import { queryKeys } from '@/features/connection';
+import type {
+  Bot,
+  BotGroupLastMessagePreview,
+  BotGroupListResponse,
+  BotGroupMessageListResponse,
+  BotGroupMessageView,
+  BotGroupReplyPolicy,
+  BotGroupView,
+} from '@/lib/api';
 import type { GroupReplyPolicy } from '@/lib/composer';
-
-export interface GroupRoomMessage {
-  id: string;
-  groupId: string;
-  senderKind: 'user' | 'bot';
-  senderBotId?: string;
-  senderName: string;
-  content: string;
-  createdAt: string;
-  /** 本条消息发送时采用的群聊回复路由策略（预留 BE-Wave 3 契约）。 */
-  replyPolicy?: GroupReplyPolicy;
-  /** 本条消息显式 `@` 提及的 Bot IDs（预留 BE-Wave 3 契约）。 */
-  mentionedBotIds?: string[];
-}
 
 export interface GroupRoomPreview {
   senderName: string;
@@ -25,43 +19,73 @@ export interface GroupRoomPreview {
   createdAt: string;
 }
 
-export interface SendGroupMessageOptions {
-  replyPolicy?: GroupReplyPolicy;
-  mentionedBotIds?: readonly string[];
+export interface PendingGroupBatch {
+  afterMessageId: string;
+  botIds: string[];
 }
 
-interface BotGroupsState {
-  messagesByGroupId: Record<string, GroupRoomMessage[]>;
-  unreadByGroupId: Record<string, boolean>;
-  replyPolicyByGroupId: Record<string, GroupReplyPolicy>;
-  setReplyPolicy: (groupId: string, policy: GroupReplyPolicy) => void;
-  sendMessage: (
+interface BotGroupsUiState {
+  /** 每个群最近一次用户发送后正在等待回复的目标 Bot IDs（纯瞬态 UI 指示，不落盘）。 */
+  pendingByGroupId: Record<string, PendingGroupBatch>;
+  setPendingBatch: (
     groupId: string,
-    content: string,
-    members: readonly Bot[],
-    userLabel?: string,
-    options?: SendGroupMessageOptions,
+    afterMessageId: string,
+    botIds: readonly string[],
   ) => void;
-  setGroupUnread: (groupId: string, unread: boolean) => void;
-  markGroupRead: (groupId: string) => void;
-  seedMessages: (groupId: string, messages: GroupRoomMessage[]) => void;
   clearGroup: (groupId: string) => void;
   reset: () => void;
 }
 
-let msgSeq = 0;
+/**
+ * 群聊瞬态 UI 状态层（仅存“等待 Bot 回复中”的调度批次）；
+ * 群实体、成员、策略、静音、未读与消息流全部以 `/v1/bot-groups` TanStack Query 缓存 + Global Delta SSE 为单一事实源。
+ */
+export const useBotGroupsStore = create<BotGroupsUiState>((set) => ({
+  pendingByGroupId: {},
 
-function nextMessageId(prefix: string): string {
-  msgSeq += 1;
-  return `${prefix}_${Date.now().toString(36)}_${msgSeq}`;
-}
+  setPendingBatch: (groupId, afterMessageId, botIds) => {
+    set((state) => {
+      if (botIds.length === 0) {
+        const rest = Object.fromEntries(
+          Object.entries(state.pendingByGroupId).filter(
+            ([key]) => key !== groupId,
+          ),
+        );
+        return { pendingByGroupId: rest };
+      }
+      return {
+        pendingByGroupId: {
+          ...state.pendingByGroupId,
+          [groupId]: { afterMessageId, botIds: [...botIds] },
+        },
+      };
+    });
+  },
 
-/** 解析群聊的默认回复策略：优先第 1 位成员（如 lead），空群回退为 `mentioned_only`。 */
+  clearGroup: (groupId) => {
+    set((state) => ({
+      pendingByGroupId: Object.fromEntries(
+        Object.entries(state.pendingByGroupId).filter(
+          ([key]) => key !== groupId,
+        ),
+      ),
+    }));
+  },
+
+  reset: () => {
+    set({ pendingByGroupId: {} });
+  },
+}));
+
+/** 解析群聊的默认回复策略：优先第 1 位有效成员，空群回退为 `mentioned_only`。 */
 export function resolveDefaultGroupReplyPolicy(
   members: readonly Bot[],
 ): GroupReplyPolicy {
-  const first = members[0];
-  return first ? { kind: 'bot', botId: first.id } : { kind: 'mentioned_only' };
+  const firstActive =
+    members.find((m) => m.enabled && !m.paused && !m.archived_at) ?? members[0];
+  return firstActive
+    ? { kind: 'bot', botId: firstActive.id }
+    : { kind: 'mentioned_only' };
 }
 
 /** 解析当前有效回复策略：若原指定成员已移出群聊则回退到默认第 1 位成员。 */
@@ -77,213 +101,145 @@ export function resolveEffectiveGroupReplyPolicy(
   return stored;
 }
 
-/** 根据消息内 `@` 提及与当前 `replyPolicy` 解析本次应响应的群成员列表。 */
-function resolveGroupResponders(
-  content: string,
-  members: readonly Bot[],
+/** 前端 Composer `GroupReplyPolicy`（camelCase）-> 后端 OpenAPI `BotGroupReplyPolicy`（snake_case）。 */
+export function toApiReplyPolicy(
   policy: GroupReplyPolicy,
-  explicitMentionedBotIds?: readonly string[],
-): Bot[] {
-  if (members.length === 0) return [];
-
-  const membersById = new Map(members.map((m) => [m.id, m]));
-  const mentioned: Bot[] = [];
-  const seen = new Set<string>();
-
-  if (explicitMentionedBotIds && explicitMentionedBotIds.length > 0) {
-    for (const id of explicitMentionedBotIds) {
-      const bot = membersById.get(id);
-      if (bot && !seen.has(bot.id)) {
-        seen.add(bot.id);
-        mentioned.push(bot);
-      }
-    }
+): BotGroupReplyPolicy {
+  if (policy.kind === 'bot') {
+    return { kind: 'bot', bot_id: policy.botId };
   }
-
-  // 兜底：若用户手打纯文本 `@handle`，也识别对应的群成员
-  if (mentioned.length === 0) {
-    const lowerContent = content.toLowerCase();
-    for (const member of members) {
-      const token = `@${member.handle.toLowerCase()}`;
-      if (lowerContent.includes(token) && !seen.has(member.id)) {
-        seen.add(member.id);
-        mentioned.push(member);
-      }
-    }
-  }
-
-  if (mentioned.length > 0) {
-    return mentioned;
-  }
-
-  if (policy.kind === 'mentioned_only') {
-    return [];
-  }
-
-  if (policy.kind === 'all') {
-    return [...members];
-  }
-
-  const target =
-    membersById.get(policy.botId) ??
-    members.find((b) => b.enabled && !b.paused) ??
-    members[0];
-  return target ? [target] : [];
+  return policy;
 }
 
-/**
- * 本地 Mock 群聊房间状态层（为 BE-Wave 3 真实 `/v1/bot-groups` 预留清晰抽象）。
- * - 群成员、名称、折叠态、静音态持久化在 `usePrefsStore`（`teamFolders` & `notifications.mutedFolderIds`）；
- * - 群消息流、未读态与当前群 `replyPolicy` 由本 store 承载，支持即时发消息并按路由策略诚实响应，零假报错。
- */
-export const useBotGroupsStore = create<BotGroupsState>((set, get) => ({
-  messagesByGroupId: {},
-  unreadByGroupId: {},
-  replyPolicyByGroupId: {},
-
-  setReplyPolicy: (groupId, policy) => {
-    set((state) => ({
-      replyPolicyByGroupId: {
-        ...state.replyPolicyByGroupId,
-        [groupId]: policy,
-      },
-    }));
-  },
-
-  sendMessage: (groupId, rawContent, members, userLabel = 'You', options) => {
-    const content = rawContent.trim();
-    if (!content) return;
-
-    const effectivePolicy = resolveEffectiveGroupReplyPolicy(
-      options?.replyPolicy ?? get().replyPolicyByGroupId[groupId],
+/** 后端 OpenAPI `BotGroupReplyPolicy`（snake_case）-> 前端 Composer `GroupReplyPolicy`（camelCase）。 */
+export function fromApiReplyPolicy(
+  policy: BotGroupReplyPolicy | null | undefined,
+  members: readonly Bot[],
+): GroupReplyPolicy {
+  if (!policy) return resolveDefaultGroupReplyPolicy(members);
+  if (policy.kind === 'bot') {
+    return resolveEffectiveGroupReplyPolicy(
+      { kind: 'bot', botId: policy.bot_id },
       members,
     );
-    const mentionedBotIds = options?.mentionedBotIds
-      ? [...options.mentionedBotIds]
-      : undefined;
+  }
+  return policy;
+}
 
-    const nowMs = Date.now();
-    const userMsg: GroupRoomMessage = {
-      id: nextMessageId('gm_u'),
-      groupId,
-      senderKind: 'user',
-      senderName: userLabel,
-      content,
-      createdAt: new Date(nowMs).toISOString(),
-      replyPolicy: effectivePolicy,
-      ...(mentionedBotIds && mentionedBotIds.length > 0
-        ? { mentionedBotIds }
-        : {}),
-    };
-
-    const responders = resolveGroupResponders(
-      content,
-      members,
-      effectivePolicy,
-      mentionedBotIds,
-    );
-
-    const nextBatch: GroupRoomMessage[] = [userMsg];
-    responders.forEach((responder, idx) => {
-      const responderName = botDisplayName(responder);
-      const replyContent =
-        responders.length === 1
-          ? `收到，已同步给组内 ${members.length} 位成员跟进：「${content.slice(0, 80)}」`
-          : `收到，${responderName} 已跟进：「${content.slice(0, 80)}」`;
-      nextBatch.push({
-        id: nextMessageId('gm_b'),
-        groupId,
-        senderKind: 'bot',
-        senderBotId: responder.id,
-        senderName: responderName,
-        content: replyContent,
-        createdAt: new Date(nowMs + 200 * (idx + 1)).toISOString(),
-      });
-    });
-
-    set((state) => {
-      const prev = state.messagesByGroupId[groupId] ?? [];
-      return {
-        messagesByGroupId: {
-          ...state.messagesByGroupId,
-          [groupId]: [...prev, ...nextBatch],
-        },
-        unreadByGroupId: {
-          ...state.unreadByGroupId,
-          [groupId]: false,
-        },
-      };
-    });
-  },
-
-  setGroupUnread: (groupId, unread) => {
-    set((state) => ({
-      unreadByGroupId: {
-        ...state.unreadByGroupId,
-        [groupId]: unread,
-      },
-    }));
-  },
-
-  markGroupRead: (groupId) => {
-    set((state) => {
-      if (!state.unreadByGroupId[groupId]) return state;
-      return {
-        unreadByGroupId: {
-          ...state.unreadByGroupId,
-          [groupId]: false,
-        },
-      };
-    });
-  },
-
-  seedMessages: (groupId, messages) => {
-    set((state) => ({
-      messagesByGroupId: {
-        ...state.messagesByGroupId,
-        [groupId]: messages,
-      },
-    }));
-  },
-
-  clearGroup: (groupId) => {
-    set((state) => ({
-      messagesByGroupId: Object.fromEntries(
-        Object.entries(state.messagesByGroupId).filter(
-          ([key]) => key !== groupId,
-        ),
-      ),
-      unreadByGroupId: Object.fromEntries(
-        Object.entries(state.unreadByGroupId).filter(
-          ([key]) => key !== groupId,
-        ),
-      ),
-      replyPolicyByGroupId: Object.fromEntries(
-        Object.entries(state.replyPolicyByGroupId).filter(
-          ([key]) => key !== groupId,
-        ),
-      ),
-    }));
-  },
-
-  reset: () => {
-    set({
-      messagesByGroupId: {},
-      unreadByGroupId: {},
-      replyPolicyByGroupId: {},
-    });
-  },
-}));
-
-export function getLatestGroupPreview(
-  messages: readonly GroupRoomMessage[] | undefined,
+/** 将后端 `BotGroupLastMessagePreview` 映射为侧栏群聊行摘要。 */
+export function toGroupRoomPreview(
+  lastMessage: BotGroupLastMessagePreview | null | undefined,
 ): GroupRoomPreview | null {
-  if (!messages || messages.length === 0) return null;
-  const last = messages[messages.length - 1];
-  if (!last) return null;
+  if (!lastMessage) return null;
+  const text =
+    lastMessage.status === 'failed' && !lastMessage.content.trim()
+      ? '…'
+      : lastMessage.content;
   return {
-    senderName: last.senderName,
-    content: last.content,
-    createdAt: last.createdAt,
+    senderName: lastMessage.sender_name,
+    content: text,
+    createdAt: lastMessage.created_at,
   };
+}
+
+/** 按 `message.id` 去重并按 `(created_at ASC, id ASC)` 合并群消息，防止响应返回与 SSE 推送出现重复消息。 */
+export function mergeGroupMessages(
+  existing: readonly BotGroupMessageView[],
+  incoming: readonly BotGroupMessageView[],
+): BotGroupMessageView[] {
+  const byId = new Map<string, BotGroupMessageView>();
+  for (const msg of existing) {
+    byId.set(msg.id, msg);
+  }
+  for (const msg of incoming) {
+    byId.set(msg.id, msg);
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    if (a.created_at !== b.created_at) {
+      return a.created_at < b.created_at ? -1 : 1;
+    }
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/** 计算当前批次尚未落位的目标 Bot IDs（任意 Bot 完成或失败落盘即自动移出等待态）。 */
+export function resolveWaitingBotIds(
+  pending: PendingGroupBatch | undefined,
+  messages: readonly BotGroupMessageView[],
+): string[] {
+  if (!pending || pending.botIds.length === 0) return [];
+  const afterIdx = messages.findIndex((m) => m.id === pending.afterMessageId);
+  if (afterIdx === -1) return pending.botIds;
+  const repliedBotIds = new Set<string>();
+  for (let i = afterIdx + 1; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (msg && msg.sender_kind === 'bot' && msg.sender_bot_id) {
+      repliedBotIds.add(msg.sender_bot_id);
+    }
+  }
+  return pending.botIds.filter((id) => !repliedBotIds.has(id));
+}
+
+function sortGroups(groups: readonly BotGroupView[]): BotGroupView[] {
+  return [...groups].sort((a, b) => {
+    const ta = a.last_message_at ?? a.updated_at;
+    const tb = b.last_message_at ?? b.updated_at;
+    if (ta !== tb) return ta < tb ? 1 : -1;
+    return b.id.localeCompare(a.id);
+  });
+}
+
+/** 将最新 `BotGroupView` 写入列表与详情缓存。 */
+export function upsertBotGroupInCache(
+  queryClient: QueryClient,
+  group: BotGroupView,
+): void {
+  queryClient.setQueryData<BotGroupView>(queryKeys.botGroup(group.id), group);
+  queryClient.setQueryData<BotGroupListResponse>(
+    queryKeys.botGroups(),
+    (prev) => {
+      const items = prev?.items ?? [];
+      const exists = items.some((g) => g.id === group.id);
+      const merged = exists
+        ? items.map((g) => (g.id === group.id ? group : g))
+        : [group, ...items];
+      return { items: sortGroups(merged) };
+    },
+  );
+}
+
+/** 从列表、详情与消息缓存中移除已删除的群聊。 */
+export function removeBotGroupFromCache(
+  queryClient: QueryClient,
+  groupId: string,
+): void {
+  queryClient.removeQueries({ queryKey: queryKeys.botGroup(groupId) });
+  queryClient.removeQueries({ queryKey: queryKeys.botGroupMessages(groupId) });
+  queryClient.setQueryData<BotGroupListResponse>(
+    queryKeys.botGroups(),
+    (prev) =>
+      prev
+        ? { ...prev, items: prev.items.filter((g) => g.id !== groupId) }
+        : prev,
+  );
+}
+
+/** 将新消息按 `message.id` 去重写入群消息缓存。 */
+export function upsertBotGroupMessageInCache(
+  queryClient: QueryClient,
+  groupId: string,
+  message: BotGroupMessageView,
+): void {
+  queryClient.setQueryData<BotGroupMessageListResponse>(
+    queryKeys.botGroupMessages(groupId),
+    (prev) => {
+      if (!prev) {
+        return { items: [message], next_cursor: null, has_more: false };
+      }
+      return {
+        ...prev,
+        items: mergeGroupMessages(prev.items, [message]),
+      };
+    },
+  );
 }

@@ -882,3 +882,42 @@ export interface StreamItem {
 
 export const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
 export const ANTIGRAVITY_FORMAT = 'antigravity/stream-json';
+
+// ---- Bot Groups（BE-Wave 3 真实多 Bot 群聊控制面） ----
+
+export type BotGroupReplyPolicy = components['schemas']['GroupReplyPolicy'];
+export type BotGroupMessageSenderKind =
+  components['schemas']['BotGroupMessageSenderKind'];
+export type BotGroupMessageStatus =
+  components['schemas']['BotGroupMessageStatus'];
+export type BotGroupLastMessagePreview =
+  components['schemas']['BotGroupLastMessagePreview'];
+export type BotGroupView = components['schemas']['BotGroupView'];
+export type BotGroupListResponse =
+  components['schemas']['BotGroupListResponse'];
+export type BotGroupMessageView = components['schemas']['BotGroupMessageView'];
+export type BotGroupMessageListResponse =
+  components['schemas']['BotGroupMessageListResponse'];
+export type CreateBotGroupInput = Omit<
+  components['schemas']['CreateBotGroupInput'],
+  'muted'
+> & {
+  muted?: boolean;
+};
+export type UpdateBotGroupInput = components['schemas']['UpdateBotGroupInput'];
+export type SendBotGroupMessageInput = Omit<
+  components['schemas']['SendBotGroupMessageInput'],
+  'mentioned_bot_ids' | 'sender_name'
+> & {
+  mentioned_bot_ids?: string[];
+  sender_name?: string;
+};
+export type SendBotGroupMessageResponse =
+  components['schemas']['SendBotGroupMessageResponse'];
+export type MarkBotGroupReadInput =
+  components['schemas']['MarkBotGroupReadInput'];
+
+export interface BotGroupMessagesQuery {
+  cursor?: string;
+  limit?: number;
+}

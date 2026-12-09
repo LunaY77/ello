@@ -18,7 +18,12 @@ import {
 } from 'react';
 import { toast } from 'sonner';
 
-import { getLatestGroupPreview, useBotGroupsStore } from '../model/bot-groups';
+import {
+  removeBotGroupFromCache,
+  toGroupRoomPreview,
+  upsertBotGroupInCache,
+  useBotGroupsStore,
+} from '../model/bot-groups';
 import {
   computeBotAttention,
   computeFolderRollup,
@@ -69,6 +74,7 @@ import {
   queryKeys,
   useBootstrap,
   useBootstrapWorktrees,
+  useBotGroups,
   useBots,
   useInbox,
   useProjects,
@@ -80,6 +86,7 @@ import {
   ApiError,
   createIdempotencyKey,
   type Bot,
+  type BotGroupView,
   type HomeSessionBusyDetails,
   type Session,
 } from '@/lib/api';
@@ -192,27 +199,23 @@ export function Sidebar({
   const togglePinnedBot = usePrefsStore((state) => state.togglePinnedBot);
   const manualBotOrder = usePrefsStore((state) => state.manualBotOrder);
   const setManualBotOrder = usePrefsStore((state) => state.setManualBotOrder);
-  const teamFolders = usePrefsStore((state) => state.teamFolders);
-  const setTeamFolders = usePrefsStore((state) => state.setTeamFolders);
-  const dnd = usePrefsStore((state) => state.notifications.dnd);
-  const mutedFolderIds = usePrefsStore(
-    (state) => state.notifications.mutedFolderIds,
+  const collapsedGroupIds = usePrefsStore((state) => state.collapsedGroupIds);
+  const toggleGroupCollapsed = usePrefsStore(
+    (state) => state.toggleGroupCollapsed,
   );
-  const setMutedFolderIds = usePrefsStore((state) => state.setMutedFolderIds);
+  const setGroupCollapsed = usePrefsStore((state) => state.setGroupCollapsed);
+  const dnd = usePrefsStore((state) => state.notifications.dnd);
 
   const wtPrefs = useWorkbenchWorktreesStore((s) => s.prefs);
   const toggleHidePausedBots = useWorkbenchWorktreesStore(
     (s) => s.toggleHidePausedBots,
   );
 
-  const messagesByGroupId = useBotGroupsStore((s) => s.messagesByGroupId);
-  const unreadByGroupId = useBotGroupsStore((s) => s.unreadByGroupId);
-  const setGroupUnread = useBotGroupsStore((s) => s.setGroupUnread);
-  const markGroupRead = useBotGroupsStore((s) => s.markGroupRead);
   const clearGroup = useBotGroupsStore((s) => s.clearGroup);
 
   const bootstrapQuery = useBootstrap();
   const botsQuery = useBots({ include_paused: true });
+  const botGroupsQuery = useBotGroups();
   const projectsQuery = useProjects();
   const sessionsQuery = useSessions({
     include_archived: sidebarFilter.showArchived,
@@ -238,9 +241,8 @@ export function Sidebar({
   const [deleteBotTarget, setDeleteBotTarget] = useState<Bot | null>(null);
   const [busyReset, setBusyReset] = useState<BusyResetState | null>(null);
   const [groupModal, setGroupModal] = useState<GroupModalState | null>(null);
-  const [deleteGroupTarget, setDeleteGroupTarget] = useState<TeamFolder | null>(
-    null,
-  );
+  const [deleteGroupTarget, setDeleteGroupTarget] =
+    useState<BotGroupView | null>(null);
 
   // Manual pointer-drag state & unmount cleanup
   const [dragState, setDragState] = useState<DragState | null>(null);
@@ -286,9 +288,26 @@ export function Sidebar({
   }, [inlineSearchOpen]);
 
   const bots = botsQuery.bots;
+  const botGroups = botGroupsQuery.groups;
   const projects = projectsQuery.projects;
   const sessions = sessionsQuery.sessions;
   const pendingInbox = inboxQuery.items;
+
+  const collapsedGroupSet = useMemo(
+    () => new Set(collapsedGroupIds),
+    [collapsedGroupIds],
+  );
+
+  const groupFolders = useMemo<TeamFolder[]>(
+    () =>
+      botGroups.map((group) => ({
+        id: group.id,
+        name: group.name,
+        botIds: group.member_bot_ids,
+        collapsed: collapsedGroupSet.has(group.id),
+      })),
+    [botGroups, collapsedGroupSet],
+  );
 
   // 首次加载时默认展开第一个可见 Bot
   useEffect(() => {
@@ -352,11 +371,11 @@ export function Sidebar({
       filterSidebarByQuery(
         visibleBots,
         sessionsByBot,
-        teamFolders,
+        groupFolders,
         inlineQuery,
         activeSessionId,
       ),
-    [activeSessionId, inlineQuery, sessionsByBot, teamFolders, visibleBots],
+    [activeSessionId, groupFolders, inlineQuery, sessionsByBot, visibleBots],
   );
 
   // Pinned 去重集合（单一事实源）
@@ -376,18 +395,18 @@ export function Sidebar({
     visibleBots,
   ]);
 
-  // 已归入文件夹的 Bot（不含置顶）
+  // 已归入群聊的 Bot（不含置顶）
   const folderedBotIds = useMemo(() => {
     const set = new Set<string>();
-    for (const folder of teamFolders) {
-      for (const id of folder.botIds) {
+    for (const group of botGroups) {
+      for (const id of group.member_bot_ids) {
         if (!pinnedSet.has(id) && botsById.has(id)) {
           set.add(id);
         }
       }
     }
     return set;
-  }, [botsById, pinnedSet, teamFolders]);
+  }, [botGroups, botsById, pinnedSet]);
 
   const ungroupedBots = useMemo(() => {
     const matched = visibleBots.filter(
@@ -559,118 +578,196 @@ export function Sidebar({
     [refreshAfterMutation, shell, t],
   );
 
-  // --- 可折叠群聊容器（方案 A）操作 ---
+  // --- 可折叠群聊容器（方案 A，接入真实 /v1/bot-groups API） ---
 
   const handleOpenCreateGroup = useCallback(() => {
     setGroupModal({ mode: 'create' });
   }, []);
 
   const handleOpenGroupRoom = useCallback(
-    (folder: TeamFolder) => {
-      markGroupRead(folder.id);
-      navigateGroup(folder.id);
+    (group: BotGroupView) => {
+      if (shell && group.unread) {
+        upsertBotGroupInCache(queryClient, { ...group, unread: false });
+        void shell.api
+          .markBotGroupRead(group.id, { unread: false })
+          .then((updated) => {
+            upsertBotGroupInCache(queryClient, updated);
+          })
+          .catch(() => {
+            upsertBotGroupInCache(queryClient, group);
+          });
+      }
+      navigateGroup(group.id);
       onNavigate?.();
     },
-    [markGroupRead, onNavigate],
+    [onNavigate, queryClient, shell],
   );
 
   const handleToggleFolderCollapsed = useCallback(
-    (folderId: string) => {
-      setTeamFolders(
-        teamFolders.map((f) =>
-          f.id === folderId ? { ...f, collapsed: !f.collapsed } : f,
-        ),
-      );
+    (groupId: string) => {
+      toggleGroupCollapsed(groupId);
     },
-    [setTeamFolders, teamFolders],
+    [toggleGroupCollapsed],
   );
 
   const handleRenameFolder = useCallback(
-    (folderId: string, name: string) => {
-      setTeamFolders(
-        teamFolders.map((f) => (f.id === folderId ? { ...f, name } : f)),
-      );
+    async (group: BotGroupView, name: string) => {
+      if (!shell) return;
+      const previous = group;
+      upsertBotGroupInCache(queryClient, { ...group, name });
+      try {
+        const updated = await shell.api.updateBotGroup(group.id, { name });
+        upsertBotGroupInCache(queryClient, updated);
+      } catch (error: unknown) {
+        upsertBotGroupInCache(queryClient, previous);
+        toast.error(describeError(error).text);
+      }
     },
-    [setTeamFolders, teamFolders],
+    [queryClient, shell],
   );
 
   const handleMoveBotToFolder = useCallback(
-    (botId: string, targetFolderId: string | null) => {
-      const next = teamFolders.map((folder) => {
-        const without = folder.botIds.filter((id) => id !== botId);
-        if (folder.id === targetFolderId) {
-          return { ...folder, botIds: [...without, botId] };
+    async (botId: string, targetGroupId: string | null) => {
+      if (!shell) return;
+      try {
+        const updates: Promise<BotGroupView>[] = [];
+        for (const group of botGroups) {
+          const isMember = group.member_bot_ids.includes(botId);
+          if (group.id === targetGroupId) {
+            if (!isMember) {
+              updates.push(
+                shell.api.updateBotGroup(group.id, { add_bot_ids: [botId] }),
+              );
+            }
+          } else if (isMember && group.member_bot_ids.length > 1) {
+            updates.push(
+              shell.api.updateBotGroup(group.id, { remove_bot_ids: [botId] }),
+            );
+          }
         }
-        return { ...folder, botIds: without };
-      });
-      setTeamFolders(next);
+        const results = await Promise.all(updates);
+        for (const updated of results) {
+          upsertBotGroupInCache(queryClient, updated);
+        }
+      } catch (error: unknown) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.botGroups() });
+        toast.error(describeError(error).text);
+      }
     },
-    [setTeamFolders, teamFolders],
+    [botGroups, queryClient, shell],
   );
 
   const handleSaveGroupModal = useCallback(
-    (payload: { name: string; botIds: string[] }) => {
-      if (!groupModal) return;
+    async (payload: { name: string; botIds: string[] }) => {
+      if (!groupModal || !shell) return;
       if (groupModal.mode === 'create') {
-        const id = `group_${Date.now().toString(36)}`;
-        const nextGroup: TeamFolder = {
-          id,
-          name: payload.name,
-          botIds: payload.botIds,
-          collapsed: false,
-        };
-        setTeamFolders([...teamFolders, nextGroup]);
-        setGroupModal(null);
-        navigateGroup(id);
-        onNavigate?.();
+        try {
+          const created = await shell.api.createBotGroup({
+            name: payload.name,
+            member_bot_ids: payload.botIds,
+          });
+          upsertBotGroupInCache(queryClient, created);
+          setGroupCollapsed(created.id, false);
+          setGroupModal(null);
+          navigateGroup(created.id);
+          onNavigate?.();
+        } catch (error: unknown) {
+          toast.error(describeError(error).text);
+        }
         return;
       }
-      setTeamFolders(
-        teamFolders.map((f) =>
-          f.id === groupModal.groupId
-            ? { ...f, name: payload.name, botIds: payload.botIds }
-            : f,
-        ),
-      );
+      const existing = botGroups.find((g) => g.id === groupModal.groupId);
+      if (!existing) {
+        setGroupModal(null);
+        return;
+      }
+      upsertBotGroupInCache(queryClient, {
+        ...existing,
+        name: payload.name,
+        member_bot_ids: payload.botIds,
+      });
       setGroupModal(null);
+      try {
+        const updated = await shell.api.updateBotGroup(existing.id, {
+          name: payload.name,
+          member_bot_ids: payload.botIds,
+        });
+        upsertBotGroupInCache(queryClient, updated);
+      } catch (error: unknown) {
+        upsertBotGroupInCache(queryClient, existing);
+        toast.error(describeError(error).text);
+      }
     },
-    [groupModal, onNavigate, setTeamFolders, teamFolders],
+    [botGroups, groupModal, onNavigate, queryClient, setGroupCollapsed, shell],
   );
 
-  const handleConfirmDeleteGroup = useCallback(() => {
-    if (!deleteGroupTarget) return;
-    const targetId = deleteGroupTarget.id;
-    setTeamFolders(teamFolders.filter((f) => f.id !== targetId));
-    setMutedFolderIds(mutedFolderIds.filter((id) => id !== targetId));
+  const handleConfirmDeleteGroup = useCallback(async () => {
+    if (!deleteGroupTarget || !shell) return;
+    const previous = deleteGroupTarget;
+    const targetId = previous.id;
+    removeBotGroupFromCache(queryClient, targetId);
+    setGroupCollapsed(targetId, false);
     clearGroup(targetId);
     setDeleteGroupTarget(null);
-    toast(t('group.deletedToast'));
-    if (route?.kind === 'group' && route.groupId === targetId) {
-      navigate(null);
+    try {
+      await shell.api.deleteBotGroup(targetId);
+      toast(t('group.deletedToast'));
+      if (route?.kind === 'group' && route.groupId === targetId) {
+        navigate(null);
+      }
+    } catch (error: unknown) {
+      upsertBotGroupInCache(queryClient, previous);
+      void queryClient.invalidateQueries({ queryKey: queryKeys.botGroups() });
+      toast.error(describeError(error).text);
     }
   }, [
     clearGroup,
     deleteGroupTarget,
-    mutedFolderIds,
+    queryClient,
     route,
-    setMutedFolderIds,
-    setTeamFolders,
+    setGroupCollapsed,
+    shell,
     t,
-    teamFolders,
   ]);
 
   /** R3.5.4：群聊静音仅静音该群聊房间本身，绝不批量修改单个 Bot 的静音态。 */
   const handleToggleMuteGroup = useCallback(
-    (folder: TeamFolder) => {
-      const latest = getPrefsState().notifications.mutedFolderIds;
-      const currentlyMuted = latest.includes(folder.id);
-      const next = currentlyMuted
-        ? latest.filter((id) => id !== folder.id)
-        : [...latest, folder.id];
-      setMutedFolderIds(next);
-      toast(t(currentlyMuted ? 'group.unmutedToast' : 'group.mutedToast'));
+    async (group: BotGroupView) => {
+      if (!shell) return;
+      const previous = group;
+      const nextMuted = !group.muted;
+      upsertBotGroupInCache(queryClient, { ...group, muted: nextMuted });
+      try {
+        const updated = await shell.api.updateBotGroup(group.id, {
+          muted: nextMuted,
+        });
+        upsertBotGroupInCache(queryClient, updated);
+        toast(t(nextMuted ? 'group.mutedToast' : 'group.unmutedToast'));
+      } catch (error: unknown) {
+        upsertBotGroupInCache(queryClient, previous);
+        toast.error(describeError(error).text);
+      }
     },
-    [setMutedFolderIds, t],
+    [queryClient, shell, t],
+  );
+
+  const handleToggleUnreadGroup = useCallback(
+    async (group: BotGroupView) => {
+      if (!shell) return;
+      const previous = group;
+      const nextUnread = !group.unread;
+      upsertBotGroupInCache(queryClient, { ...group, unread: nextUnread });
+      try {
+        const updated = await shell.api.markBotGroupRead(group.id, {
+          unread: nextUnread,
+        });
+        upsertBotGroupInCache(queryClient, updated);
+      } catch (error: unknown) {
+        upsertBotGroupInCache(queryClient, previous);
+        toast.error(describeError(error).text);
+      }
+    },
+    [queryClient, shell],
   );
 
   // --- Manual 排序（Pointer Events 拖拽 + ⌥↑/⌥↓） ---
@@ -678,12 +775,22 @@ export function Sidebar({
   const commitContainerOrder = useCallback(
     (containerKey: string, nextIds: string[]) => {
       if (containerKey.startsWith('folder:')) {
-        const folderId = containerKey.slice('folder:'.length);
-        setTeamFolders(
-          teamFolders.map((f) =>
-            f.id === folderId ? { ...f, botIds: nextIds } : f,
-          ),
-        );
+        const groupId = containerKey.slice('folder:'.length);
+        const existing = botGroups.find((g) => g.id === groupId);
+        if (!existing || !shell) return;
+        upsertBotGroupInCache(queryClient, {
+          ...existing,
+          member_bot_ids: nextIds,
+        });
+        void shell.api
+          .updateBotGroup(groupId, { member_bot_ids: nextIds })
+          .then((updated) => {
+            upsertBotGroupInCache(queryClient, updated);
+          })
+          .catch((error: unknown) => {
+            upsertBotGroupInCache(queryClient, existing);
+            toast.error(describeError(error).text);
+          });
         return;
       }
       // 更新全局 manualBotOrder：保留其他未在当前容器的 id，替换同级顺序
@@ -691,7 +798,7 @@ export function Sidebar({
       const others = manualBotOrder.filter((id) => !inContainer.has(id));
       setManualBotOrder([...nextIds, ...others]);
     },
-    [manualBotOrder, setManualBotOrder, setTeamFolders, teamFolders],
+    [botGroups, manualBotOrder, queryClient, setManualBotOrder, shell],
   );
 
   const handleBotPointerDown = useCallback(
@@ -977,7 +1084,7 @@ export function Sidebar({
           pinned={pinnedSet.has(bot.id)}
           dndEnabled={dnd.enabled}
           attention={attention}
-          folders={teamFolders}
+          folders={groupFolders}
           currentFolderId={currentFolderId}
           inFolder={inFolder}
           manualSortable={sidebarSort === 'manual'}
@@ -1009,7 +1116,7 @@ export function Sidebar({
             togglePinnedBot(bot.id);
           }}
           onMoveToFolder={(folderId) => {
-            handleMoveBotToFolder(bot.id, folderId);
+            void handleMoveBotToFolder(bot.id, folderId);
           }}
           onOpenSettings={() => {
             handleOpenBotSettings(bot);
@@ -1113,8 +1220,8 @@ export function Sidebar({
   const hasVisibleMatches =
     pinnedBots.length > 0 ||
     ungroupedBots.length > 0 ||
-    teamFolders.some((f) =>
-      f.botIds.some(
+    botGroups.some((group) =>
+      group.member_bot_ids.some(
         (id) =>
           !pinnedSet.has(id) &&
           botsById.has(id) &&
@@ -1378,12 +1485,12 @@ export function Sidebar({
             ) : null}
 
             {/* R3.5 方案 A：可折叠群聊容器（零割裂横线 + 双热区 + 0.0px 竖线引导线） */}
-            {teamFolders.map((folder) => {
-              const allGroupMembers = folder.botIds
+            {botGroups.map((group) => {
+              const allGroupMembers = group.member_bot_ids
                 .map((id) => botsById.get(id))
                 .filter((b): b is Bot => b !== undefined);
 
-              const folderBotsRaw = folder.botIds
+              const folderBotsRaw = group.member_bot_ids
                 .filter((id) => !pinnedSet.has(id))
                 .map((id) => botsById.get(id))
                 .filter(
@@ -1402,24 +1509,27 @@ export function Sidebar({
 
               if (
                 searchMatch.active &&
-                !searchMatch.forceExpandedFolderIds.has(folder.id) &&
+                !searchMatch.forceExpandedFolderIds.has(group.id) &&
                 folderBots.length === 0
               ) {
                 return null;
               }
 
+              const isCollapsed = collapsedGroupSet.has(group.id);
               const isExpanded = searchMatch.active
-                ? searchMatch.forceExpandedFolderIds.has(folder.id) ||
-                  !folder.collapsed
-                : !folder.collapsed;
+                ? searchMatch.forceExpandedFolderIds.has(group.id) ||
+                  !isCollapsed
+                : !isCollapsed;
 
-              const isFolderMuted = mutedFolderIds.includes(folder.id);
-              const isGroupUnread = Boolean(unreadByGroupId[folder.id]);
+              const isFolderMuted = group.muted;
+              const isGroupUnread = group.unread;
               const isGroupCurrent =
-                route?.kind === 'group' && route.groupId === folder.id;
+                route?.kind === 'group' && route.groupId === group.id;
               const unpinnedFolder: TeamFolder = {
-                ...folder,
-                botIds: folder.botIds.filter((id) => !pinnedSet.has(id)),
+                id: group.id,
+                name: group.name,
+                collapsed: isCollapsed,
+                botIds: group.member_bot_ids.filter((id) => !pinnedSet.has(id)),
               };
               const rollup = computeFolderRollup(
                 unpinnedFolder,
@@ -1428,14 +1538,12 @@ export function Sidebar({
                 isFolderMuted,
                 dnd,
               );
-              const preview = getLatestGroupPreview(
-                messagesByGroupId[folder.id],
-              );
+              const preview = toGroupRoomPreview(group.last_message);
 
               return (
-                <div key={folder.id}>
+                <div key={group.id}>
                   <BotGroupRow
-                    group={folder}
+                    group={group}
                     members={allGroupMembers}
                     expanded={isExpanded}
                     current={isGroupCurrent}
@@ -1444,25 +1552,25 @@ export function Sidebar({
                     rollup={rollup}
                     preview={preview}
                     onOpenGroup={() => {
-                      handleOpenGroupRoom(folder);
+                      handleOpenGroupRoom(group);
                     }}
                     onToggleExpand={() => {
-                      handleToggleFolderCollapsed(folder.id);
+                      handleToggleFolderCollapsed(group.id);
                     }}
                     onRename={(name) => {
-                      handleRenameFolder(folder.id, name);
+                      void handleRenameFolder(group, name);
                     }}
                     onManageMembers={() => {
-                      setGroupModal({ mode: 'edit', groupId: folder.id });
+                      setGroupModal({ mode: 'edit', groupId: group.id });
                     }}
                     onToggleUnread={() => {
-                      setGroupUnread(folder.id, !isGroupUnread);
+                      void handleToggleUnreadGroup(group);
                     }}
                     onToggleMute={() => {
-                      handleToggleMuteGroup(folder);
+                      void handleToggleMuteGroup(group);
                     }}
                     onDeleteGroup={() => {
-                      setDeleteGroupTarget(folder);
+                      setDeleteGroupTarget(group);
                     }}
                   />
                   {isExpanded ? (
@@ -1473,9 +1581,9 @@ export function Sidebar({
                       {folderBots.map((bot) =>
                         renderBotBlock(
                           bot,
-                          `folder:${folder.id}`,
+                          `folder:${group.id}`,
                           folderBots.map((b) => b.id),
-                          folder.id,
+                          group.id,
                         ),
                       )}
                     </div>
@@ -1581,19 +1689,21 @@ export function Sidebar({
       {(() => {
         const editingGroup =
           groupModal?.mode === 'edit'
-            ? (teamFolders.find((f) => f.id === groupModal.groupId) ?? null)
+            ? (botGroups.find((g) => g.id === groupModal.groupId) ?? null)
             : null;
         return (
           <BotGroupMembersDialog
             open={groupModal !== null}
             mode={groupModal?.mode ?? 'create'}
             initialName={editingGroup?.name ?? ''}
-            initialMemberIds={editingGroup?.botIds ?? []}
+            initialMemberIds={editingGroup?.member_bot_ids ?? []}
             allBots={visibleBots}
             onOpenChange={(open) => {
               if (!open) setGroupModal(null);
             }}
-            onSave={handleSaveGroupModal}
+            onSave={(payload) => {
+              void handleSaveGroupModal(payload);
+            }}
             onRequestDelete={
               editingGroup
                 ? () => {
@@ -1612,7 +1722,9 @@ export function Sidebar({
         onCancel={() => {
           setDeleteGroupTarget(null);
         }}
-        onConfirm={handleConfirmDeleteGroup}
+        onConfirm={() => {
+          void handleConfirmDeleteGroup();
+        }}
       />
     </nav>
   );

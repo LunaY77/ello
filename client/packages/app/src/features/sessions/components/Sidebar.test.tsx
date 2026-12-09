@@ -67,6 +67,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     prefs.setPinnedBotIds([]);
     prefs.setManualBotOrder([]);
     prefs.setTeamFolders([]);
+    prefs.setCollapsedGroupIds([]);
     prefs.setMutedFolderIds([]);
     const ui = getUiState();
     ui.openDialog(null);
@@ -94,14 +95,11 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
 
   it('deduplicates pinned Bots so they do not appear twice in collapsible bot groups', async () => {
     const backend = seedBackend();
-    getPrefsState().setTeamFolders([
-      {
-        id: 'f-core',
-        name: 'Core Squad',
-        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
-        collapsed: false,
-      },
-    ]);
+    backend.seedBotGroup({
+      id: 'f-core',
+      name: 'Core Squad',
+      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    });
     getPrefsState().setPinnedBotIds([SEED_BOT_IDS.devLead]);
 
     renderWithProviders(<Sidebar />, {
@@ -395,20 +393,16 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
   it('renders Plan A collapsible group container with 0.0px guide rail, dual hit-zones, zero horizontal divider, single-group deduplication, and multi-group synchronized highlight', async () => {
     const user = userEvent.setup();
     const backend = seedBackend();
-    getPrefsState().setTeamFolders([
-      {
-        id: 'g-core',
-        name: 'Core Squad',
-        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
-        collapsed: false,
-      },
-      {
-        id: 'g-release',
-        name: 'Release Room',
-        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.dailyBrief],
-        collapsed: false,
-      },
-    ]);
+    backend.seedBotGroup({
+      id: 'g-core',
+      name: 'Core Squad',
+      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    });
+    backend.seedBotGroup({
+      id: 'g-release',
+      name: 'Release Room',
+      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.dailyBrief],
+    });
 
     renderWithProviders(<Sidebar />, {
       route: `/b/${SEED_BOT_IDS.devLead}`,
@@ -455,9 +449,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
     await user.click(toggleBtn);
     await waitFor(() => {
-      expect(
-        getPrefsState().teamFolders.find((f) => f.id === 'g-core')?.collapsed,
-      ).toBe(true);
+      expect(getPrefsState().collapsedGroupIds).toContain('g-core');
     });
   });
 

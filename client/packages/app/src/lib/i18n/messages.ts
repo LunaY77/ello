@@ -1488,6 +1488,8 @@ export const MESSAGES = {
   'group.roomSend': ['发送', 'Send'],
   'group.roomNotFound': ['未找到该群聊，可能已被删除。', 'Group not found.'],
   'group.you': ['我', 'You'],
+  'group.waitingReplies': ['正在等待 {names} 回复…', 'Waiting for {names}…'],
+  'group.replyFailed': ['回复失败', 'Reply failed'],
   'bot.newSideChat': ['新建侧聊', 'New Side Chat'],
   'bot.startFreshHome': ['开启全新主会话', 'Start Fresh Home Chat'],
   'bot.pin': ['置顶 Bot', 'Pin Bot'],
