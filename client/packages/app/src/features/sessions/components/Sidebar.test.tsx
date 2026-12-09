@@ -489,4 +489,41 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(within(homeRow).getByText('Home')).toBeInTheDocument();
     expect(homeRow.querySelector('[data-slot="home-badge"]')).toBeNull();
   });
+
+  it('exposes New bot and New group under the + dropdown menu and removes New group from sort menu', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+    await screen.findByText('Dev Lead');
+
+    // Sort & view menu no longer contains "新建群聊"
+    await user.click(screen.getByTestId('sidebar-sort-menu'));
+    expect(
+      await screen.findByRole('menuitemcheckbox', { name: '只看未读' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '新建群聊' })).toBeNull();
+    await user.keyboard('{Escape}');
+
+    // + dropdown menu exposes both "新建 Bot" and "新建群聊"
+    await user.click(screen.getByTestId('sidebar-add-menu'));
+    const newBotItem = await screen.findByTestId('sidebar-menu-new-bot');
+    const newGroupItem = await screen.findByTestId('sidebar-menu-new-group');
+    expect(newBotItem).toHaveTextContent('新建 Bot');
+    expect(newGroupItem).toHaveTextContent('新建群聊');
+
+    // Selecting "新建 Bot" opens the new-bot dialog in UI store
+    await user.click(newBotItem);
+    expect(getUiState().dialog).toBe('new-bot');
+    getUiState().openDialog(null);
+
+    // Selecting "新建群聊" opens BotGroupMembersDialog
+    await user.click(screen.getByTestId('sidebar-add-menu'));
+    await user.click(await screen.findByTestId('sidebar-menu-new-group'));
+    expect(
+      await screen.findByRole('dialog', { name: '新建群聊' }),
+    ).toBeInTheDocument();
+  });
 });

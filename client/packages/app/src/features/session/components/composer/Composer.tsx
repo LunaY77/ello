@@ -28,6 +28,7 @@ import { ComposerQueueBar } from './ComposerQueueBar';
 import { ComposerSuggestPopover } from './ComposerSuggestPopover';
 import { ContextPopover } from './ContextPopover';
 import { suggestOptionDomId } from './flyout-position';
+import { GroupRepliesPopover } from './GroupRepliesPopover';
 import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
 
 import { usePaneActive } from '@/components/layouts';
@@ -70,6 +71,7 @@ import {
   skillDescriptorToComposerSkill,
   stripTokenTriggerPrefix,
   type ComposerChatRef,
+  type ComposerGroupRepliesConfig,
   type ComposerPermissionMode,
   type ComposerSegment,
   type ComposerSkill,
@@ -419,6 +421,12 @@ function mapQueueItemToComposer(
 export interface ComposerProps {
   /** 新会话为 null。 */
   sessionId: string | null;
+  /** 可选草稿存储键覆盖（例如群聊室 `group:<id>`，与 HomeView `new` 隔离）。 */
+  draftKeyOverride?: string;
+  /** 可选 `@` 提及候选 Bot 列表覆盖（群聊模式优先聚焦展示当前群成员 Bot）。 */
+  mentionBots?: readonly Bot[];
+  /** 群聊模式专属 Replies 回复路由选择器配置（仅群聊室传入，单聊不传）。 */
+  groupReplies?: ComposerGroupRepliesConfig;
   /** 这个会话里用户说过的话，旧的在前；空输入框里按 ↑ 浏览。 */
   history?: readonly string[];
   /** 任务执行中：空输入显示停止，输入即平滑变形为插队/排队按钮。 */
@@ -474,6 +482,9 @@ export interface ComposerProps {
  */
 export function Composer({
   sessionId,
+  draftKeyOverride,
+  mentionBots,
+  groupReplies,
   history = [],
   running = false,
   disabled = false,
@@ -495,7 +506,7 @@ export function Composer({
   onPermissionChange,
   onSubmit,
 }: ComposerProps) {
-  const key = draftKey(sessionId);
+  const key = draftKeyOverride ?? draftKey(sessionId);
   const shell = useShell();
   const queryClient = useQueryClient();
   const { t } = useI18n();
@@ -505,6 +516,10 @@ export function Composer({
 
   const { data: session } = useSession(sessionId);
   const { bots } = useBots();
+  const effectiveMentionBots = useMemo(
+    () => mentionBots ?? bots,
+    [bots, mentionBots],
+  );
   const projectsQuery = useProjects();
   const projects = useMemo(
     () => (emptyProjectsOverride ? [] : projectsQuery.projects),
@@ -934,7 +949,7 @@ export function Composer({
             kind: trigger.kind,
             query: trigger.query,
             engine: activeEngine,
-            bots,
+            bots: effectiveMentionBots,
             filePaths,
             skills,
             providerCommands,
@@ -945,9 +960,9 @@ export function Composer({
         : [],
     [
       activeEngine,
-      bots,
       chatsByBot,
       drillBot?.id,
+      effectiveMentionBots,
       filePaths,
       providerCommands,
       skills,
@@ -1973,7 +1988,7 @@ export function Composer({
               placeholder={placeholder ?? t('composer.replyPh')}
               initialText={draft.text}
               initialSegments={initialSegments ?? draft.segments}
-              bots={bots}
+              bots={effectiveMentionBots}
               attachments={draft.attachments}
               onReattachImage={handleReattachImage}
               activeDescendantId={activeSuggestOptionId}
@@ -2025,52 +2040,97 @@ export function Composer({
                 }}
               />
 
-              <ModelPickerPopover
-                engine={activeEngine}
-                model={activeModel}
-                effort={activeEffort}
-                fast={activeFast}
-                ultracode={activeUltracode}
-                catalog={harnessCatalog}
-                effortByModel={effortByModel}
-                onChange={handleModelChange}
-              />
+              {groupReplies ? (
+                <>
+                  <GroupRepliesPopover
+                    members={groupReplies.members}
+                    value={groupReplies.value}
+                    disabled={disabled}
+                    onChange={groupReplies.onChange}
+                    defaultOpen={groupReplies.defaultOpen}
+                  />
 
-              <div className="ello-composer-toolbar-right ml-auto flex shrink-0 items-center gap-1">
-                <ContextPopover
-                  ctxTokens={ctx.ctxTokens}
-                  ctxPrevTokens={ctx.ctxPrevTokens}
-                  ctxWindow={ctx.ctxWindow}
-                  running={running}
-                  breakdown={contextBreakdown ?? ctx.ctxBreakdown}
-                  compacting={compacting}
-                  onCompact={
-                    sessionId && shell
-                      ? () => {
-                          void handleCompact();
-                        }
-                      : undefined
-                  }
-                />
+                  <PermissionPopover
+                    value={activePerm}
+                    supportsSmartAuto={activeHarnessSpec.supportsSmartAuto}
+                    onChange={handlePermChange}
+                  />
 
-                <PermissionPopover
-                  value={activePerm}
-                  supportsSmartAuto={activeHarnessSpec.supportsSmartAuto}
-                  onChange={handlePermChange}
-                />
+                  <div className="ello-composer-toolbar-right ml-auto flex min-w-0 shrink items-center gap-1">
+                    <ModelPickerPopover
+                      engine={activeEngine}
+                      model={activeModel}
+                      effort={activeEffort}
+                      fast={activeFast}
+                      ultracode={activeUltracode}
+                      catalog={harnessCatalog}
+                      effortByModel={effortByModel}
+                      onChange={handleModelChange}
+                    />
 
-                <ComposerActionButton
-                  running={running}
-                  hasContent={hasContent}
-                  canSend={canSend && !disabled}
-                  followUpMode={followUpMode}
-                  sendKeyMode={sendKeyMode}
-                  onSend={() => {
-                    submitCurrent(false);
-                  }}
-                  onStop={handleStop}
-                />
-              </div>
+                    <ComposerActionButton
+                      running={running}
+                      hasContent={hasContent}
+                      canSend={canSend && !disabled}
+                      followUpMode={followUpMode}
+                      sendKeyMode={sendKeyMode}
+                      onSend={() => {
+                        submitCurrent(false);
+                      }}
+                      onStop={handleStop}
+                    />
+                  </div>
+                </>
+              ) : (
+                <>
+                  <ModelPickerPopover
+                    engine={activeEngine}
+                    model={activeModel}
+                    effort={activeEffort}
+                    fast={activeFast}
+                    ultracode={activeUltracode}
+                    catalog={harnessCatalog}
+                    effortByModel={effortByModel}
+                    onChange={handleModelChange}
+                  />
+
+                  <div className="ello-composer-toolbar-right ml-auto flex shrink-0 items-center gap-1">
+                    <ContextPopover
+                      ctxTokens={ctx.ctxTokens}
+                      ctxPrevTokens={ctx.ctxPrevTokens}
+                      ctxWindow={ctx.ctxWindow}
+                      running={running}
+                      breakdown={contextBreakdown ?? ctx.ctxBreakdown}
+                      compacting={compacting}
+                      onCompact={
+                        sessionId && shell
+                          ? () => {
+                              void handleCompact();
+                            }
+                          : undefined
+                      }
+                    />
+
+                    <PermissionPopover
+                      value={activePerm}
+                      supportsSmartAuto={activeHarnessSpec.supportsSmartAuto}
+                      onChange={handlePermChange}
+                    />
+
+                    <ComposerActionButton
+                      running={running}
+                      hasContent={hasContent}
+                      canSend={canSend && !disabled}
+                      followUpMode={followUpMode}
+                      sendKeyMode={sendKeyMode}
+                      onSend={() => {
+                        submitCurrent(false);
+                      }}
+                      onStop={handleStop}
+                    />
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

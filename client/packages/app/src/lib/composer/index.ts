@@ -65,6 +65,7 @@ export { ComposerTokenNode } from './token-node';
 export type {
   CapabilityEffortLevel,
   ComposerChatRef,
+  ComposerGroupRepliesConfig,
   ComposerModelSelection,
   ComposerPermissionMode,
   ComposerSegment,
@@ -77,6 +78,7 @@ export type {
   ComposerTriggerKind,
   ComposerTriggerMatch,
   FollowUpDeliveryMode,
+  GroupReplyPolicy,
   HarnessCapabilitySchema,
   ModelCapabilitySchema,
   QueuedComposerItem,
