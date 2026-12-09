@@ -1,5 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { FolderPlus, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
+import {
+  Bot as BotIcon,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   useCallback,
   useEffect,
@@ -116,6 +123,8 @@ export interface SidebarProps {
   loadingOverride?: boolean;
   /** 供 Storybook 覆盖错误态。 */
   errorOverride?: string | null;
+  /** 仅用于 Storybook/测试默认展开 Bots 分区头 `+` 下拉菜单。 */
+  defaultAddMenuOpen?: boolean;
 }
 
 function parseBusyDetails(details: unknown): HomeSessionBusyDetails | null {
@@ -162,6 +171,7 @@ export function Sidebar({
   onCollapse: _onCollapse,
   loadingOverride = false,
   errorOverride = null,
+  defaultAddMenuOpen = false,
 }: SidebarProps) {
   const shell = useShell();
   const queryClient = useQueryClient();
@@ -218,6 +228,7 @@ export function Sidebar({
   >({});
   const [inlineSearchOpen, setInlineSearchOpen] = useState(false);
   const [inlineQuery, setInlineQuery] = useState('');
+  const [addMenuOpen, setAddMenuOpen] = useState(defaultAddMenuOpen);
   const inlineInputRef = useRef<HTMLInputElement>(null);
 
   // Modal states
@@ -1236,30 +1247,51 @@ export function Sidebar({
               >
                 {t('nav.hidePausedBots')}
               </DropdownMenuCheckboxItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={handleOpenCreateGroup}>
-                <FolderPlus />
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu
+            modal={false}
+            open={addMenuOpen}
+            onOpenChange={setAddMenuOpen}
+          >
+            <Tooltip open={addMenuOpen ? false : undefined}>
+              <TooltipTrigger asChild>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={t('sidebar.addMenu')}
+                    data-testid="sidebar-add-menu"
+                    className={cn(
+                      'flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+                      addMenuOpen && 'bg-accent text-foreground',
+                    )}
+                  >
+                    <Plus aria-hidden="true" className="size-3.5" />
+                  </button>
+                </DropdownMenuTrigger>
+              </TooltipTrigger>
+              <TooltipContent>{t('sidebar.addMenu')}</TooltipContent>
+            </Tooltip>
+            <DropdownMenuContent align="end" className="w-44">
+              <DropdownMenuItem
+                data-testid="sidebar-menu-new-bot"
+                onSelect={() => {
+                  openDialog('new-bot');
+                }}
+              >
+                <BotIcon aria-hidden="true" className="size-4" />
+                {t('nav.newBot')}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                data-testid="sidebar-menu-new-group"
+                onSelect={handleOpenCreateGroup}
+              >
+                <Users aria-hidden="true" className="size-4" />
                 {t('group.newGroup')}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={t('nav.newBot')}
-                data-testid="sidebar-new-bot"
-                onClick={() => {
-                  openDialog('new-bot');
-                }}
-                className="flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-              >
-                <Plus aria-hidden="true" className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>{t('nav.newBot')}</TooltipContent>
-          </Tooltip>
         </div>
       </div>
 
