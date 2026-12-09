@@ -1,8 +1,11 @@
-import { Send, Users } from 'lucide-react';
-import { useEffect, useMemo, useState, type SyntheticEvent } from 'react';
+import { Users } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
-import { useBotGroupsStore } from '../model/bot-groups';
+import {
+  resolveEffectiveGroupReplyPolicy,
+  useBotGroupsStore,
+} from '../model/bot-groups';
 import { botDisplayName } from '../model/workbench-sessions';
 
 import { BotGroupFaces } from './BotGroupFaces';
@@ -15,6 +18,7 @@ import { BotAvatar } from '@/components/bot-avatar';
 import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
 import { useBots } from '@/features/connection';
+import { Composer } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
 import type { Bot } from '@/lib/api';
 import { navigate } from '@/lib/navigation';
@@ -22,14 +26,20 @@ import { usePrefsStore } from '@/store/prefs';
 
 export interface BotGroupRoomViewProps {
   groupId: string;
+  /** 仅用于 Storybook/测试默认展开群聊 Replies 选单。 */
+  defaultRepliesOpen?: boolean;
 }
 
 /**
  * 本地 Mock 群聊房间视图（为后续 BE-Wave 3 真实 `/v1/bot-groups` 预留清晰交互壳层）。
  * - 展示群头叠放头像、成员列表与 Manage members 快捷入口；
- * - 支持真实发消息交互并实时同步左侧栏群聊最新发言摘要与时间，零假报错。
+ * - 彻底复用核心对话 `Composer`（含 `@` 提及、`/` 指令与 Skills、图片粘贴、模型选择器、发送键偏好）+ 群聊专属 `Replies` 回复路由选择器；
+ * - 发送消息按 `replyPolicy` 及 `@` 提及诚实路由响应方并实时同步左侧栏摘要。
  */
-export function BotGroupRoomView({ groupId }: BotGroupRoomViewProps) {
+export function BotGroupRoomView({
+  groupId,
+  defaultRepliesOpen = false,
+}: BotGroupRoomViewProps) {
   const { t } = useI18n();
   const teamFolders = usePrefsStore((s) => s.teamFolders);
   const setTeamFolders = usePrefsStore((s) => s.setTeamFolders);
@@ -38,11 +48,14 @@ export function BotGroupRoomView({ groupId }: BotGroupRoomViewProps) {
 
   const { bots } = useBots({ include_paused: true });
   const messages = useBotGroupsStore((s) => s.messagesByGroupId[groupId]);
+  const storedReplyPolicy = useBotGroupsStore(
+    (s) => s.replyPolicyByGroupId[groupId],
+  );
+  const setReplyPolicy = useBotGroupsStore((s) => s.setReplyPolicy);
   const sendMessage = useBotGroupsStore((s) => s.sendMessage);
   const markGroupRead = useBotGroupsStore((s) => s.markGroupRead);
   const clearGroup = useBotGroupsStore((s) => s.clearGroup);
 
-  const [draft, setDraft] = useState('');
   const [manageOpen, setManageOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
@@ -65,6 +78,19 @@ export function BotGroupRoomView({ groupId }: BotGroupRoomViewProps) {
       .filter((b): b is Bot => b !== undefined);
   }, [botsById, group]);
 
+  const effectiveReplyPolicy = useMemo(
+    () => resolveEffectiveGroupReplyPolicy(storedReplyPolicy, members),
+    [members, storedReplyPolicy],
+  );
+
+  const userHistory = useMemo(
+    () =>
+      (messages ?? [])
+        .filter((msg) => msg.senderKind === 'user')
+        .map((msg) => msg.content),
+    [messages],
+  );
+
   useEffect(() => {
     markGroupRead(groupId);
   }, [groupId, markGroupRead]);
@@ -79,13 +105,6 @@ export function BotGroupRoomView({ groupId }: BotGroupRoomViewProps) {
       </div>
     );
   }
-
-  const handleSubmit = (event: SyntheticEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!draft.trim()) return;
-    sendMessage(group.id, draft, members, t('group.you'));
-    setDraft('');
-  };
 
   return (
     <div
@@ -210,37 +229,30 @@ export function BotGroupRoomView({ groupId }: BotGroupRoomViewProps) {
         </div>
       </div>
 
-      {/* 群聊轻量输入框 */}
-      <form
-        onSubmit={handleSubmit}
-        className="shrink-0 border-t border-border bg-background px-6 py-3"
-      >
-        <div className="mx-auto flex max-w-[680px] items-center gap-2 rounded-[10px] border border-border bg-card px-3 py-1.5 focus-within:border-ring">
-          <input
-            type="text"
-            value={draft}
-            aria-label={t('group.roomComposerPlaceholder', {
-              name: group.name,
-            })}
-            placeholder={t('group.roomComposerPlaceholder', {
-              name: group.name,
-            })}
-            onChange={(event) => {
-              setDraft(event.target.value);
-            }}
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none placeholder:text-muted-foreground"
-          />
-          <Button
-            type="submit"
-            size="sm"
-            disabled={!draft.trim()}
-            className="h-7 gap-1 px-2.5 text-xs"
-          >
-            <Send aria-hidden="true" className="size-3" />
-            {t('group.roomSend')}
-          </Button>
-        </div>
-      </form>
+      {/* 群聊输入区：彻底复用核心 Composer + Replies 路由选择器 */}
+      <div className="shrink-0 pt-2">
+        <Composer
+          sessionId={null}
+          draftKeyOverride={`group:${group.id}`}
+          history={userHistory}
+          mentionBots={members}
+          placeholder={t('group.roomComposerPlaceholder')}
+          groupReplies={{
+            members,
+            value: effectiveReplyPolicy,
+            onChange: (next) => {
+              setReplyPolicy(group.id, next);
+            },
+            defaultOpen: defaultRepliesOpen,
+          }}
+          onSubmit={(text, _attachments, meta) => {
+            sendMessage(group.id, text, members, t('group.you'), {
+              replyPolicy: effectiveReplyPolicy,
+              mentionedBotIds: meta?.mentionedBotIds,
+            });
+          }}
+        />
+      </div>
 
       <BotGroupMembersDialog
         open={manageOpen}

@@ -113,6 +113,7 @@ function SidebarHarness({
   errorOverride = null,
   width = 252,
   locale = 'zh-CN',
+  defaultAddMenuOpen = false,
 }: {
   route?: string;
   empty?: boolean;
@@ -122,6 +123,7 @@ function SidebarHarness({
   errorOverride?: string | null;
   width?: number;
   locale?: 'zh-CN' | 'en';
+  defaultAddMenuOpen?: boolean;
 }) {
   const [shell] = useState(() => createSeededShell({ empty, overflow }));
   const navigate = useNavigate();
@@ -185,6 +187,7 @@ function SidebarHarness({
             onNavigate={fn()}
             loadingOverride={loadingOverride}
             errorOverride={errorOverride}
+            defaultAddMenuOpen={defaultAddMenuOpen}
           />
         </div>
       </ConnectionProvider>
@@ -215,6 +218,10 @@ export const Narrow216pxWithFolders: Story = {
 
 export const GroupRoomActive: Story = {
   args: { route: '/g/group-eng', width: 262 },
+};
+
+export const AddMenuOpen: Story = {
+  args: { route: '/s/home-dev-lead', width: 216, defaultAddMenuOpen: true },
 };
 
 export const EnglishLocale: Story = {

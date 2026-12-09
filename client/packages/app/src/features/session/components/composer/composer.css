@@ -103,6 +103,16 @@
   .ello-composer-model-trigger {
     padding-inline: 6px;
   }
+  .ello-composer-replies-trigger {
+    padding-inline: 6px;
+    max-width: 132px;
+  }
+}
+
+@container (max-width: 320px) {
+  .ello-composer-replies-prefix {
+    display: none;
+  }
 }
 
 .ello-composer-token-wrapper {

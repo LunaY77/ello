@@ -144,7 +144,13 @@ export const ManageMembersModal: Story = {
   ),
 };
 
-function MockGroupRoomHarness() {
+function MockGroupRoomHarness({
+  defaultRepliesOpen = false,
+  width,
+}: {
+  defaultRepliesOpen?: boolean;
+  width?: number;
+}) {
   const [shell] = useState(() => createTestShell(new FakeBackend()));
 
   useEffect(() => {
@@ -193,8 +199,14 @@ function MockGroupRoomHarness() {
         credentials={shell.credentials}
         shellOptions={shell.shellOptions}
       >
-        <div className="h-[560px] w-full bg-background">
-          <BotGroupRoomView groupId="group-core" />
+        <div
+          className="h-[560px] bg-background"
+          style={{ width: width ? `${width}px` : '100%' }}
+        >
+          <BotGroupRoomView
+            groupId="group-core"
+            defaultRepliesOpen={defaultRepliesOpen}
+          />
         </div>
       </ConnectionProvider>
     </TooltipProvider>
@@ -205,4 +217,16 @@ export const LocalMockGroupRoom: Story = {
   parameters: { layout: 'fullscreen' },
   decorators: [(Story) => <div>{Story()}</div>],
   render: () => <MockGroupRoomHarness />,
+};
+
+export const GroupRoomWithRepliesOpen: Story = {
+  parameters: { layout: 'fullscreen' },
+  decorators: [(Story) => <div>{Story()}</div>],
+  render: () => <MockGroupRoomHarness defaultRepliesOpen />,
+};
+
+export const GroupRoomNarrow360px: Story = {
+  parameters: { layout: 'fullscreen' },
+  decorators: [(Story) => <div>{Story()}</div>],
+  render: () => <MockGroupRoomHarness width={360} />,
 };
