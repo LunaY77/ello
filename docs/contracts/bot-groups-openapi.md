@@ -67,12 +67,12 @@
 
 ### 2.1 有效 `reply_policy` 自动回退
 
-有效成员定义为 `enabled == 1 AND archived_at IS NULL` 的群成员。
+有效成员定义为 `enabled == 1 AND paused == 0 AND archived_at IS NULL` 的群成员。
 
 1. `kind = 'all'` 或 `kind = 'mentioned_only'`：保持原策略不变。
 2. `kind = 'bot'`：
-   - 若 `bot_id` 仍在群成员中且处于有效状态（未禁用、未归档），返回 `{"kind": "bot", "bot_id": bot_id}`；
-   - 若原 `bot_id` 已被移出群、禁用或归档，自动回退到按 `position` 排序的首位有效成员 `{"kind": "bot", "bot_id": first_active.id}`；
+   - 若 `bot_id` 仍在群成员中且处于有效状态（已启用、未暂停、未归档），返回 `{"kind": "bot", "bot_id": bot_id}`；
+   - 若原 `bot_id` 已被移出群、硬删（`ON DELETE SET NULL`）、暂停、禁用或归档，自动回退到按 `position` 排序的首位有效成员 `{"kind": "bot", "bot_id": first_active.id}`；
    - 若群内无任何有效成员，自动回退为 `{"kind": "mentioned_only"}`。
 
 ### 2.2 消息响应 Bot 解析优先级

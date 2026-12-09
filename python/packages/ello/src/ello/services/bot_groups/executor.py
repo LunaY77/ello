@@ -62,7 +62,7 @@ def build_group_reply_prompt(request: BotGroupReplyRequest) -> str:
     ]
     history_lines: list[str] = []
     for msg in request.recent_messages[-_GROUP_CONTEXT_MAX_MESSAGES:]:
-        if msg.status == "failed":
+        if msg.status == "failed" or msg.id == request.trigger_message.id:
             continue
         role_tag = f"Bot {msg.sender_name}" if msg.sender_kind == "bot" else f"User {msg.sender_name}"
         history_lines.append(f"[{role_tag}]: {msg.content}")
@@ -110,7 +110,7 @@ class SchedulerBotGroupReplyExecutor:
         now = self._db.now()
         session_id = generate_id(ID_PREFIX_SESSION)
         workspace_dir = self._db.home / "bots" / bot.id / "workspace"
-        workspace_dir.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(workspace_dir.mkdir, parents=True, exist_ok=True)
 
         async with self._db.uow() as uow:
             row = SessionRow(

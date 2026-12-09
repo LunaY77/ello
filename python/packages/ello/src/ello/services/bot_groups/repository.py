@@ -27,6 +27,7 @@ from ello.models.enums import BotGroupMessageSenderKind, BotGroupMessageStatus
 
 from .models import (
     DEFAULT_BOT_GROUP_MESSAGES_LIMIT,
+    MAX_GROUP_MEMBERS,
     BotGroupLastMessagePreview,
     BotGroupMessageListResponse,
     BotGroupMessageView,
@@ -75,14 +76,14 @@ def _dedupe_preserve_order(items: Sequence[str]) -> tuple[str, ...]:
     return tuple(ordered)
 
 
-def _stored_policy_from_row(row: BotGroupRow) -> GroupReplyPolicy:
+def _stored_policy_from_row(row: BotGroupRow) -> GroupReplyPolicy | None:
     if row.reply_policy_kind == "all":
         return GroupReplyPolicyAll()
     if row.reply_policy_kind == "mentioned_only":
         return GroupReplyPolicyMentionedOnly()
     if row.reply_policy_bot_id:
         return GroupReplyPolicyBot(bot_id=row.reply_policy_bot_id)
-    return GroupReplyPolicyMentionedOnly()
+    return None
 
 
 def _policy_columns(policy: GroupReplyPolicy) -> tuple[str, str | None]:
@@ -167,6 +168,7 @@ class BotGroupRepository:
         bot_ids: Sequence[str],
         *,
         require_unarchived: bool,
+        allowed_archived_ids: frozenset[str] = frozenset(),
     ) -> list[BotRow]:
         if not bot_ids:
             return []
@@ -178,7 +180,7 @@ class BotGroupRepository:
             bot = by_id.get(bot_id)
             if bot is None:
                 raise ResourceNotFoundError(entity="bot", entity_id=bot_id)
-            if require_unarchived and bot.archived_at is not None:
+            if require_unarchived and bot.archived_at is not None and bot_id not in allowed_archived_ids:
                 raise ResourceNotFoundError(entity="bot", entity_id=bot_id)
             ordered.append(bot)
         return ordered
@@ -335,6 +337,11 @@ class BotGroupRepository:
                 kept.append(bid)
         if not kept:
             raise InvalidRequestError("Group must contain at least one member.")
+        if len(kept) > MAX_GROUP_MEMBERS:
+            raise InvalidRequestError(
+                f"Group cannot exceed {MAX_GROUP_MEMBERS} members.",
+                details={"max_members": MAX_GROUP_MEMBERS, "requested_members": len(kept)},
+            )
         return tuple(kept)
 
     async def update_group(self, group_id: str, payload: UpdateBotGroupInput) -> BotGroupView:
@@ -350,7 +357,12 @@ class BotGroupRepository:
             next_ids = self._compute_next_member_ids(current_ids, payload)
 
             if next_ids is not None:
-                members = await self._load_bots_in_order(uow.session, next_ids, require_unarchived=True)
+                members = await self._load_bots_in_order(
+                    uow.session,
+                    next_ids,
+                    require_unarchived=True,
+                    allowed_archived_ids=frozenset(current_ids),
+                )
                 await uow.session.execute(delete(BotGroupMemberRow).where(BotGroupMemberRow.group_id == group_id))
                 await uow.session.flush()
                 for pos, bot_id in enumerate(next_ids):
