@@ -2,7 +2,10 @@ export { ConnectionBanner } from './components/ConnectionBanner';
 export { ConnectionGate } from './components/ConnectionGate';
 export { ConnectionProvider } from './components/ConnectionProvider';
 export { ShellStatus } from './components/ShellStatus';
-export type { ChangeListener } from './model/change-sync-bridge';
+export {
+  ChangeSyncBridge,
+  type ChangeListener,
+} from './model/change-sync-bridge';
 export {
   ConnectionSession,
   type ConnectionSessionOptions,
@@ -19,6 +22,9 @@ export {
   useBootstrap,
   useBootstrapWorktrees,
   useBotDetail,
+  useBotGroup,
+  useBotGroupMessages,
+  useBotGroups,
   useBotMemory,
   useBotMemoryTidyRuns,
   useBots,
