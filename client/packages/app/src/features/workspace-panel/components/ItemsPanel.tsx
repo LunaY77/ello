@@ -114,14 +114,14 @@ export function ItemsPanel({
   const setPendingItemDetailId = useUiStore((s) => s.setPendingItemDetailId);
 
   useEffect(() => {
-    if (!pendingItemDetailId) return;
+    if (!pendingItemDetailId || loading) return;
     const matched = items.find((it) => it.id === pendingItemDetailId);
     if (matched) {
       setSelectedId(matched.id);
       setPendingItemDetailId(null);
       return;
     }
-    if (!shell || loading) return;
+    if (!shell) return;
     let cancelled = false;
     void shell.api
       .getWorkItem(pendingItemDetailId)
@@ -158,7 +158,13 @@ export function ItemsPanel({
       .listWorkItems({ owner_bot_id: botId, limit: pageSize })
       .then((res) => {
         if (cancelled) return;
-        setItems(res.items);
+        setItems((prev) => {
+          const keepPinned =
+            selectedId &&
+            !res.items.some((it) => it.id === selectedId) &&
+            prev.find((it) => it.id === selectedId);
+          return keepPinned ? [keepPinned, ...res.items] : res.items;
+        });
         setNextCursor(res.next_cursor);
         setHasMore(res.has_more);
       })
@@ -173,6 +179,7 @@ export function ItemsPanel({
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [botId, hasMoreOverride, itemsOverride, pageSize, shell]);
 
   const handleLoadMore = useCallback(async () => {
@@ -351,11 +358,46 @@ export function ItemsPanel({
     setSelectedId(child.id);
   }, []);
 
+  const handleDrillParentItem = useCallback(
+    (parentId: string) => {
+      const existing = items.find((entry) => entry.id === parentId);
+      if (existing) {
+        setSelectedId(existing.id);
+        return;
+      }
+      if (!shell) return;
+      void shell.api
+        .getWorkItem(parentId)
+        .then((detail) => {
+          setItems((prev) =>
+            prev.some((entry) => entry.id === detail.id)
+              ? prev
+              : [detail, ...prev],
+          );
+          setSelectedId(detail.id);
+        })
+        .catch(() => undefined);
+    },
+    [items, shell],
+  );
+
   if (selectedContext?.item) {
     const { group, idx, item } = selectedContext;
+    const parentObj = item.parent_item_id
+      ? items.find((entry) => entry.id === item.parent_item_id)
+      : undefined;
+    const parentItemMeta = item.parent_item_id
+      ? {
+          id: item.parent_item_id,
+          title: parentObj?.title ?? item.parent_title ?? item.parent_item_id,
+          status: parentObj?.status,
+        }
+      : null;
     return (
       <ItemDetailView
         item={item}
+        parentItem={parentItemMeta}
+        onSelectParentItem={handleDrillParentItem}
         canStepPrev={idx > 0}
         canStepNext={idx < group.items.length - 1}
         stepIndex={idx + 1}

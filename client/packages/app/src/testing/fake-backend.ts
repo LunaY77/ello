@@ -3623,6 +3623,7 @@ export class FakeBackend {
     const firstInbox = this.inbox[0];
     const devLead =
       this.bots.find((b) => b.id === SEED_BOT_IDS.devLead) ?? this.bots[0];
+    const mcSessionId = devLead?.home_session_id ?? 'sess_seed_mc_main';
     const opsBot =
       this.bots.find((b) => b.id === SEED_BOT_IDS.qaWatch) ?? devLead;
     const designBot =
@@ -3683,7 +3684,7 @@ export class FakeBackend {
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: SEED_WORKTREE_IDS.elloConnectors,
         worktree_branch: 'feat/95-mission-control',
-        session_id: null,
+        session_id: mcSessionId,
         swarm_task_id: null,
         title: '交付 C27 全局 Mission Control MVP',
         description:
@@ -3719,7 +3720,7 @@ export class FakeBackend {
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: SEED_WORKTREE_IDS.elloConnectors,
         worktree_branch: 'feat/95-mission-control',
-        session_id: null,
+        session_id: mcSessionId,
         swarm_task_id: null,
         title: '封装游标分页 API 与模拟后端路由',
         description:

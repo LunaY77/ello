@@ -26,6 +26,7 @@ export {
 export {
   buildMissionControlSections,
   computeProgressMetrics,
+  computeVisibleActiveChipCount,
   evaluateKeyboardGuard,
   filterWorkItemTreeByBots,
   formatShortItemId,

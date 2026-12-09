@@ -674,10 +674,18 @@ export function MissionControlPage({
   const openDetailParentItem = useMemo(() => {
     if (!openDetailCachedItem?.parent_item_id) return null;
     const pId = openDetailCachedItem.parent_item_id;
+    const parentObj = itemLookup.get(pId);
     const title =
-      openDetailCachedItem.parent_title ?? parentTitleById[pId] ?? pId;
-    return { id: pId, title };
-  }, [openDetailCachedItem, parentTitleById]);
+      parentObj?.title ??
+      openDetailCachedItem.parent_title ??
+      parentTitleById[pId] ??
+      pId;
+    return {
+      id: pId,
+      title,
+      status: parentObj?.status,
+    };
+  }, [itemLookup, openDetailCachedItem, parentTitleById]);
 
   const drawerOpen = openDetailItemId !== null;
   const hasSpotlightFocus = drawerOpen && effectiveSelectedRowKey !== null;
@@ -711,7 +719,6 @@ export function MissionControlPage({
             selectedBotIds={selectedBotIds}
             onToggleBot={handleToggleBot}
             onClearBots={handleClearBots}
-            drawerOpen={drawerOpen}
             pickerOpen={botPickerOpen}
             onPickerOpenChange={setBotPickerOpen}
             pickerSearchInputRef={botPickerSearchRef}

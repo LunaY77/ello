@@ -100,6 +100,7 @@ function seedStandardNineBotWorkspace(backend: FakeBackend): void {
       id: 'witem_180',
       owner_bot_id: lead.id,
       owner_bot_handle: lead.handle,
+      session_id: 'sess_story_lead_mc',
       title: 'Ello Mission Control v3 Phase 1 全量落地',
       description: '统筹 9+ Bot 多选筛选条、共享方案 A+ 抽屉与跨界面轻联动。',
       status: 'in_progress',
@@ -111,6 +112,17 @@ function seedStandardNineBotWorkspace(backend: FakeBackend): void {
         waiting: 0,
         cancelled: 0,
       },
+      links: [
+        {
+          id: 'link_sess_180',
+          item_id: 'witem_180',
+          link_kind: 'session',
+          target_ref: 'sess_story_lead_mc',
+          inbox_item_id: null,
+          label: 'Batch 8 Mission Control v3 统筹会话',
+          created_at: '2026-12-09T00:00:00.000Z',
+        },
+      ],
     }),
     makeItem({
       id: 'witem_183',
@@ -120,12 +132,24 @@ function seedStandardNineBotWorkspace(backend: FakeBackend): void {
       owner_bot_handle: designer.handle,
       origin_bot_id: lead.id,
       origin_bot_handle: lead.handle,
+      session_id: 'sess_story_designer_183',
       title: '方案 A+ 是否按终版冻结施工？',
       description:
         '已完成 Light/Dark 双主题原型核验。\n- [x] 完成 9+ Bot 多选 Popover 交互规格\n- [x] 核验无全屏黑罩推挤抽屉\n- [ ] 等待 Owner 最终拍板',
       status: 'needs_you',
       pending_inbox_count: firstInbox ? 1 : 0,
       pending_inbox_ids: firstInbox ? [firstInbox.id] : [],
+      links: [
+        {
+          id: 'link_sess_183',
+          item_id: 'witem_183',
+          link_kind: 'session',
+          target_ref: 'sess_story_designer_183',
+          inbox_item_id: null,
+          label: '方案 B 父项溯源与 Chat 行视觉定稿',
+          created_at: '2026-12-09T00:00:00.000Z',
+        },
+      ],
     }),
     makeItem({
       id: 'witem_185',
@@ -137,7 +161,7 @@ function seedStandardNineBotWorkspace(backend: FakeBackend): void {
       origin_bot_handle: lead.handle,
       title: '实现 9+ Bot 零横滑多选筛选与只读 Checklist',
       description:
-        '复用 Batch 7B ItemDetailView 内核。\n- [x] 删除 CreateWorkItemDialog 表单\n- [x] 落地 BotMultiSelectBar\n- [ ] 跑通 Storybook 巡检与 E2E',
+        '复用 Batch 7B ItemDetailView 内核（无绑定会话态，验证 Chat 行自动隐藏）。\n- [x] 删除 CreateWorkItemDialog 表单\n- [x] 落地 BotMultiSelectBar\n- [ ] 跑通 Storybook 巡检与 E2E',
       status: 'in_progress',
     }),
     makeItem({
