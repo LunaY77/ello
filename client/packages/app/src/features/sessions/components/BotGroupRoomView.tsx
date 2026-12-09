@@ -5,6 +5,8 @@ import { toast } from 'sonner';
 
 import {
   fromApiReplyPolicy,
+  patchBotGroupAfterSend,
+  PENDING_GROUP_REPLY_TIMEOUT_MS,
   removeBotGroupFromCache,
   resolveWaitingBotIds,
   toApiReplyPolicy,
@@ -56,7 +58,7 @@ export function BotGroupRoomView({
   groupId,
   defaultRepliesOpen = false,
 }: BotGroupRoomViewProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
   const setGroupCollapsed = usePrefsStore((s) => s.setGroupCollapsed);
@@ -68,6 +70,8 @@ export function BotGroupRoomView({
 
   const pendingBatch = useBotGroupsStore((s) => s.pendingByGroupId[groupId]);
   const setPendingBatch = useBotGroupsStore((s) => s.setPendingBatch);
+  const setManuallyUnread = useBotGroupsStore((s) => s.setManuallyUnread);
+  const clearPending = useBotGroupsStore((s) => s.clearPending);
   const clearGroup = useBotGroupsStore((s) => s.clearGroup);
 
   const [manageOpen, setManageOpen] = useState(false);
@@ -122,13 +126,53 @@ export function BotGroupRoomView({
       .filter((name): name is string => name !== null);
   }, [botsById, waitingBotIds]);
 
-  // 进入未读群聊时自动标记已读（防重复发请求）
-  const markedReadRef = useRef<string | null>(null);
+  // 切群或卸载时清理等待态，避免残留旧批次指示
   useEffect(() => {
-    if (!shell || !group || !group.unread) return;
-    const key = `${group.id}:${group.revision}`;
-    if (markedReadRef.current === key) return;
-    markedReadRef.current = key;
+    return () => {
+      clearPending(groupId);
+    };
+  }, [clearPending, groupId]);
+
+  // 全部目标 Bot 回复落盘后主动清理等待态；未落盘时在 90s 超时后自动兜底清理
+  useEffect(() => {
+    if (!pendingBatch) return;
+    if (waitingBotIds.length === 0) {
+      clearPending(groupId);
+      return;
+    }
+    const elapsed = Date.now() - pendingBatch.startedAt;
+    const remainingMs = Math.max(0, PENDING_GROUP_REPLY_TIMEOUT_MS - elapsed);
+    const timer = window.setTimeout(() => {
+      clearPending(groupId);
+    }, remainingMs);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [clearPending, groupId, pendingBatch, waitingBotIds.length]);
+
+  // 仅在进入群聊或当前群收到新消息时自动标已读，避免覆盖用户在当前群主动右键点的「标为未读」
+  const enteredGroupIdRef = useRef<string | null>(null);
+  const lastSeenMessageIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!shell || !group) return;
+    const latestMessageId = group.last_message?.id ?? null;
+    const justEntered = enteredGroupIdRef.current !== group.id;
+    const hasNewMessage =
+      !justEntered &&
+      latestMessageId !== null &&
+      latestMessageId !== lastSeenMessageIdRef.current;
+
+    if (justEntered) {
+      enteredGroupIdRef.current = group.id;
+      lastSeenMessageIdRef.current = latestMessageId;
+    } else if (hasNewMessage) {
+      lastSeenMessageIdRef.current = latestMessageId;
+    }
+
+    if ((!justEntered && !hasNewMessage) || !group.unread) return;
+
+    setManuallyUnread(group.id, false);
+    const previous = group;
     upsertBotGroupInCache(queryClient, { ...group, unread: false });
     void shell.api
       .markBotGroupRead(group.id, { unread: false })
@@ -137,9 +181,9 @@ export function BotGroupRoomView({
       })
       .catch(() => {
         // 静默回滚，不打断浏览
-        upsertBotGroupInCache(queryClient, group);
+        upsertBotGroupInCache(queryClient, previous);
       });
-  }, [group, queryClient, shell]);
+  }, [group, queryClient, setManuallyUnread, shell]);
 
   const handleChangeReplyPolicy = useCallback(
     async (next: GroupReplyPolicy) => {
@@ -176,21 +220,8 @@ export function BotGroupRoomView({
           sender_name: t('group.you'),
         });
         upsertBotGroupMessageInCache(queryClient, group.id, res.message);
-        upsertBotGroupInCache(queryClient, {
-          ...group,
-          reply_policy: res.effective_reply_policy,
-          unread: false,
-          last_message: {
-            id: res.message.id,
-            sender_kind: res.message.sender_kind,
-            sender_bot_id: res.message.sender_bot_id ?? null,
-            sender_name: res.message.sender_name,
-            content: res.message.content,
-            status: res.message.status,
-            created_at: res.message.created_at,
-          },
-          last_message_at: res.message.created_at,
-        });
+        patchBotGroupAfterSend(queryClient, group.id, res);
+        setManuallyUnread(group.id, false);
         setPendingBatch(group.id, res.message.id, res.dispatched_bot_ids);
       } catch (error: unknown) {
         toast.error(describeError(error).text);
@@ -203,6 +234,7 @@ export function BotGroupRoomView({
       group,
       queryClient,
       sending,
+      setManuallyUnread,
       setPendingBatch,
       shell,
       t,
@@ -431,11 +463,13 @@ export function BotGroupRoomView({
             >
               <span
                 aria-hidden="true"
-                className="size-1.5 animate-pulse rounded-full bg-foreground/45 motion-reduce:animate-none"
+                className="size-1.5 shrink-0 animate-pulse rounded-full bg-foreground/45 motion-reduce:animate-none"
               />
-              <span className="truncate">
+              <span className="min-w-0 truncate">
                 {t('group.waitingReplies', {
-                  names: waitingNames.join('、'),
+                  names: waitingNames.join(
+                    locale.startsWith('zh') ? '、' : ', ',
+                  ),
                 })}
               </span>
             </div>

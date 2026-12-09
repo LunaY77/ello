@@ -579,13 +579,8 @@ export class ChangeSyncBridge {
             qc.setQueryData<BotGroupMessageListResponse>(
               queryKeys.botGroupMessages(groupId),
               (prev) => {
-                if (!prev) {
-                  return {
-                    items: [parsedMsg],
-                    next_cursor: null,
-                    has_more: false,
-                  };
-                }
+                // 未打开过的群聊不凭空写入残缺单条缓存页，交由进入群聊时完整拉取历史消息
+                if (!prev) return prev;
                 return {
                   ...prev,
                   items: upsertBotGroupMessage(prev.items, parsedMsg),
