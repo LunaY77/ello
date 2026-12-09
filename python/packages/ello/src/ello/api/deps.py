@@ -61,6 +61,7 @@ from ello.core.runtime import (
     StreamTicketStore,
 )
 from ello.core.settings import Settings
+from ello.services.bot_groups import BotGroupService
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
 from ello.services.connectors import ConnectorManager
@@ -323,6 +324,13 @@ def get_work_item_service(request: Request) -> WorkItemService:
     )
 
 
+def get_bot_group_service(request: Request) -> BotGroupService:
+    """取得多 Bot 群聊控制面服务。"""
+    return _resolve_or_build(
+        request, "bot_group_service", BotGroupService, lambda rt: rt.modules.bot_group_service, BotGroupService
+    )
+
+
 RuntimeDep = Annotated[AppRuntime, Depends(get_runtime)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 DatabaseDep = Annotated[Database, Depends(get_database)]
@@ -356,11 +364,13 @@ MailboxServiceDep = Annotated[MailboxService, Depends(get_mailbox_service)]
 UsageServiceDep = Annotated[UsageService, Depends(get_usage_service)]
 SettingsServiceDep = Annotated[AppSettingsService, Depends(get_settings_service)]
 WorkItemServiceDep = Annotated[WorkItemService, Depends(get_work_item_service)]
+BotGroupServiceDep = Annotated[BotGroupService, Depends(get_bot_group_service)]
 
 __all__ = [
     "DEFAULT_MAX_STREAM_TICKETS",
     "DEFAULT_STREAM_TICKET_TTL_SEC",
     "AuthDep",
+    "BotGroupServiceDep",
     "BotRegistryDep",
     "BrowserServiceDep",
     "CodeCommentServiceDep",
@@ -414,6 +424,7 @@ __all__ = [
     "WorkflowEngineDep",
     "WriteNotDrainingDep",
     "bearer_scheme",
+    "get_bot_group_service",
     "get_bot_registry",
     "get_browser_service",
     "get_code_comment_service",
