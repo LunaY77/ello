@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from .base import Base, RevisionMixin, TimestampMixin
 from .bot import BotProjectRow, BotRow, MemoryTidyRunRow
+from .bot_group import BotGroupMemberRow, BotGroupMessageRow, BotGroupRow
 from .browser import BrowserProfileRow, BrowserTabRow, PageAnnotationRow
 from .connector import (
     ConnectorBotAclRow,
@@ -21,6 +22,8 @@ from .enums import (
     BROWSER_RESERVED_TABLES,
     CORE_BUSINESS_TABLES,
     ID_PREFIX_BOT,
+    ID_PREFIX_BOT_GROUP,
+    ID_PREFIX_BOT_GROUP_MESSAGE,
     ID_PREFIX_BOT_MESSAGE,
     ID_PREFIX_BROWSER_PROFILE,
     ID_PREFIX_BROWSER_TAB,
@@ -52,6 +55,9 @@ from .enums import (
     TABLE_NAMES,
     AnnotationAnchor,
     AnnotationRect,
+    BotGroupMessageSenderKind,
+    BotGroupMessageStatus,
+    BotGroupReplyPolicyKind,
     BotMessageKind,
     BotMessageStatus,
     BotPermissionMode,
@@ -118,6 +124,8 @@ __all__ = [
     "BROWSER_RESERVED_TABLES",
     "CORE_BUSINESS_TABLES",
     "ID_PREFIX_BOT",
+    "ID_PREFIX_BOT_GROUP",
+    "ID_PREFIX_BOT_GROUP_MESSAGE",
     "ID_PREFIX_BOT_MESSAGE",
     "ID_PREFIX_BROWSER_PROFILE",
     "ID_PREFIX_BROWSER_TAB",
@@ -151,6 +159,12 @@ __all__ = [
     "AnnotationRect",
     "AppSettingRow",
     "Base",
+    "BotGroupMemberRow",
+    "BotGroupMessageRow",
+    "BotGroupMessageSenderKind",
+    "BotGroupMessageStatus",
+    "BotGroupReplyPolicyKind",
+    "BotGroupRow",
     "BotMessageKind",
     "BotMessageRow",
     "BotMessageStatus",

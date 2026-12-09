@@ -35,6 +35,7 @@ from ello.core.lifespan import (
 from ello.core.logging import configure_logging, log
 from ello.core.settings import ElloConfig, Settings
 from ello.observability import install_loguru_trace_patcher
+from ello.services.bot_groups import BotGroupService, SchedulerBotGroupReplyExecutor
 from ello.services.bots import BotRegistry
 from ello.services.browser import AgentBrowserDriver, BrowserService, HeadlessBrowserPool
 from ello.services.connectors import (
@@ -113,6 +114,8 @@ DEFAULT_MAX_STREAM_TICKETS = 1024
 _DB_TRACKED_GLOBAL_ENTITIES: frozenset[str] = frozenset(
     {
         "bot",
+        "bot_group",
+        "bot_group_message",
         "bot_message",
         "browser",
         "code_comment",
@@ -256,6 +259,7 @@ class RuntimeModules:
     memory_hot_reloader: MemoryHotReloader
     memory_coordinator: MemoryCoordinator
     bot_registry: BotRegistry
+    bot_group_service: BotGroupService
     inbox_service: InboxService
     directory_browser: DirectoryBrowser
     fs_watcher: FsWatcher
@@ -590,6 +594,15 @@ class AppRuntime:
         )
         settings_service = AppSettingsService(database)
         work_item_service = WorkItemService(database)
+        bot_group_service = BotGroupService(
+            database,
+            executor=SchedulerBotGroupReplyExecutor(
+                db=database,
+                scheduler=scheduler,
+                journal=session_journal,
+            ),
+            task_registry=self.lifespan.registry,
+        )
 
         internal_bridge_deps = InternalBridgeDependencies(
             token_registry=token_registry,
@@ -648,6 +661,7 @@ class AppRuntime:
             memory_hot_reloader=memory_hot_reloader,
             memory_coordinator=memory_coordinator,
             bot_registry=bot_registry,
+            bot_group_service=bot_group_service,
             inbox_service=inbox_service,
             directory_browser=directory_browser,
             fs_watcher=fs_watcher,
@@ -814,13 +828,21 @@ class AppRuntime:
         )
         payload_map.setdefault("db_seq", event.seq)
         target_seq = event.seq if event.seq > self.resources.realtime_hub.global_bus.latest_seq else None
+        delta_op = _to_delta_op(event.action)
+        if event.entity == "bot_group":
+            sse_event = f"bot_group.{delta_op}"
+        elif event.entity == "bot_group_message":
+            sse_event = f"bot_group.message.{delta_op}"
+        else:
+            sse_event = "entity.changed"
         try:
             self.resources.realtime_hub.publish_global(
                 event.entity,
                 event.entity_id,
-                _to_delta_op(event.action),
+                delta_op,
                 revision=event.revision,
                 payload=payload_map,
+                event=sse_event,
                 scope=scope_map or None,
                 seq=target_seq,
                 at=event.created_at,
@@ -1132,6 +1154,7 @@ def bind_runtime_state(app_state: object, runtime: AppRuntime, *, token: str) ->
         ("stream_tickets", runtime.resources.stream_tickets),
         ("ws_token_verifier", make_ws_token_verifier(token, runtime.resources.stream_tickets)),
         ("bot_registry", runtime.modules.bot_registry),
+        ("bot_group_service", runtime.modules.bot_group_service),
         ("memory_coordinator", runtime.modules.memory_coordinator),
         ("session_manager", runtime.modules.session_manager),
         ("scheduler", runtime.modules.scheduler),
