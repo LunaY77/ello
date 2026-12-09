@@ -44,6 +44,102 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/bot-groups': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Bot Groups
+     * @description 列出所有多 Bot 群聊（含成员有序 ID、有效回复策略、最新消息预览、静音与未读态）。
+     */
+    get: operations['list_bot_groups_v1_bot_groups_get'];
+    put?: never;
+    /**
+     * Create Bot Group
+     * @description 创建多 Bot 群聊，校验至少 1 个有效未归档成员，默认回复策略取首位有效成员。
+     */
+    post: operations['create_bot_group_v1_bot_groups_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bot-groups/{group_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Bot Group
+     * @description 读取指定多 Bot 群聊详情。
+     */
+    get: operations['get_bot_group_v1_bot_groups__group_id__get'];
+    put?: never;
+    post?: never;
+    /**
+     * Delete Bot Group
+     * @description 删除群聊（级联清理群成员与群消息，绝不删除 Bot 本身）。
+     */
+    delete: operations['delete_bot_group_v1_bot_groups__group_id__delete'];
+    options?: never;
+    head?: never;
+    /**
+     * Update Bot Group
+     * @description 更新群名、成员列表、回复策略或静音态；策略目标成员被移出或禁用时自动安全回退。
+     */
+    patch: operations['update_bot_group_v1_bot_groups__group_id__patch'];
+    trace?: never;
+  };
+  '/v1/bot-groups/{group_id}/messages': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Bot Group Messages
+     * @description 按 `(created_at ASC, id ASC)` 稳定顺序键集分页读取群聊消息。
+     */
+    get: operations['list_bot_group_messages_v1_bot_groups__group_id__messages_get'];
+    put?: never;
+    /**
+     * Send Bot Group Message
+     * @description 写入用户群消息，按 `@` 提及优先于 `reply_policy` 路由并异步调度真实 Bot 回复。
+     */
+    post: operations['send_bot_group_message_v1_bot_groups__group_id__messages_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bot-groups/{group_id}/read': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Mark Bot Group Read
+     * @description 标记群聊已读或未读（缺省请求体默认标记已读 `unread=false`）。
+     */
+    post: operations['mark_bot_group_read_v1_bot_groups__group_id__read_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/bots': {
     parameters: {
       query?: never;
@@ -3254,6 +3350,105 @@ export interface components {
       who_can_ask: components['schemas']['WhoCanAskMode'];
     };
     /**
+     * BotGroupLastMessagePreview
+     * @description 群列表卡片使用的最新一条消息摘要。
+     */
+    BotGroupLastMessagePreview: {
+      /** Content */
+      content: string;
+      /** Created At */
+      created_at: string;
+      /** Id */
+      id: string;
+      /** Sender Bot Id */
+      sender_bot_id?: string | null;
+      sender_kind: components['schemas']['BotGroupMessageSenderKind'];
+      /** Sender Name */
+      sender_name: string;
+      status: components['schemas']['BotGroupMessageStatus'];
+    };
+    /**
+     * BotGroupListResponse
+     * @description 群聊列表响应。
+     */
+    BotGroupListResponse: {
+      /** Items */
+      items: components['schemas']['BotGroupView'][];
+    };
+    /**
+     * BotGroupMessageListResponse
+     * @description 群消息游标分页响应。
+     */
+    BotGroupMessageListResponse: {
+      /**
+       * Has More
+       * @default false
+       */
+      has_more: boolean;
+      /** Items */
+      items: components['schemas']['BotGroupMessageView'][];
+      /** Next Cursor */
+      next_cursor?: string | null;
+    };
+    /** @enum {string} */
+    BotGroupMessageSenderKind: 'user' | 'bot';
+    /** @enum {string} */
+    BotGroupMessageStatus: 'pending' | 'streaming' | 'completed' | 'failed';
+    /**
+     * BotGroupMessageView
+     * @description 单条群消息对外展示视图。
+     */
+    BotGroupMessageView: {
+      /** Content */
+      content: string;
+      /** Created At */
+      created_at: string;
+      /** Error Message */
+      error_message?: string | null;
+      /** Group Id */
+      group_id: string;
+      /** Id */
+      id: string;
+      /**
+       * Mentioned Bot Ids
+       * @default []
+       */
+      mentioned_bot_ids: string[];
+      reply_policy?: components['schemas']['GroupReplyPolicy'] | null;
+      /** Sender Bot Id */
+      sender_bot_id?: string | null;
+      sender_kind: components['schemas']['BotGroupMessageSenderKind'];
+      /** Sender Name */
+      sender_name: string;
+      status: components['schemas']['BotGroupMessageStatus'];
+    };
+    /**
+     * BotGroupView
+     * @description 多 Bot 群聊对外展示视图。
+     */
+    BotGroupView: {
+      /** Created At */
+      created_at: string;
+      /** Id */
+      id: string;
+      last_message?: components['schemas']['BotGroupLastMessagePreview'] | null;
+      /** Last Message At */
+      last_message_at?: string | null;
+      /** Member Bot Ids */
+      member_bot_ids: string[];
+      /** Muted */
+      muted: boolean;
+      /** Name */
+      name: string;
+      reply_policy: components['schemas']['GroupReplyPolicy'];
+      /** Revision */
+      revision: number;
+      /** Unread */
+      unread: boolean;
+      /** Updated At */
+      updated_at: string;
+    };
+    /**
      * BotMemoryListView
      * @description Bot 记忆列表分页视图，附损坏条目、待审 `inferred` 数量与最近整理摘要。
      */
@@ -4443,6 +4638,22 @@ export interface components {
        * @default 0
        */
       system_tools: number;
+    };
+    /**
+     * CreateBotGroupInput
+     * @description 创建多 Bot 群聊请求体。
+     */
+    CreateBotGroupInput: {
+      /** Member Bot Ids */
+      member_bot_ids: string[];
+      /**
+       * Muted
+       * @default false
+       */
+      muted: boolean;
+      /** Name */
+      name: string;
+      reply_policy?: components['schemas']['GroupReplyPolicy'] | null;
     };
     /**
      * CreateBotInput
@@ -5709,6 +5920,45 @@ export interface components {
       /** Repo Rel Path */
       repo_rel_path: string;
     };
+    GroupReplyPolicy:
+      | components['schemas']['GroupReplyPolicyBot']
+      | components['schemas']['GroupReplyPolicyAll']
+      | components['schemas']['GroupReplyPolicyMentionedOnly'];
+    /**
+     * GroupReplyPolicyAll
+     * @description 群内全部有效 Bot 共同回复策略。
+     */
+    GroupReplyPolicyAll: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'all';
+    };
+    /**
+     * GroupReplyPolicyBot
+     * @description 指定单一 Bot 回复策略。
+     */
+    GroupReplyPolicyBot: {
+      /** Bot Id */
+      bot_id: string;
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'bot';
+    };
+    /**
+     * GroupReplyPolicyMentionedOnly
+     * @description 仅当显式 `@` 提及时才回复的静默策略。
+     */
+    GroupReplyPolicyMentionedOnly: {
+      /**
+       * @description discriminator enum property added by openapi-typescript
+       * @enum {string}
+       */
+      kind: 'mentioned_only';
+    };
     /** HTTPValidationError */
     HTTPValidationError: {
       /** Detail */
@@ -6235,6 +6485,17 @@ export interface components {
       next_cursor?: string | null;
       /** Worktree Id */
       worktree_id: string;
+    };
+    /**
+     * MarkBotGroupReadInput
+     * @description 标记群聊已读或未读请求体。
+     */
+    MarkBotGroupReadInput: {
+      /**
+       * Unread
+       * @default false
+       */
+      unread: boolean;
     };
     /**
      * MemoryCandidateResolveRequest
@@ -7352,6 +7613,35 @@ export interface components {
     /** @enum {string} */
     SecretSource: 'keyring' | 'env' | 'none';
     /**
+     * SendBotGroupMessageInput
+     * @description 发送群聊用户消息请求体。
+     */
+    SendBotGroupMessageInput: {
+      /** Content */
+      content: string;
+      /**
+       * Mentioned Bot Ids
+       * @default []
+       */
+      mentioned_bot_ids: string[];
+      reply_policy?: components['schemas']['GroupReplyPolicy'] | null;
+      /**
+       * Sender Name
+       * @default You
+       */
+      sender_name: string;
+    };
+    /**
+     * SendBotGroupMessageResponse
+     * @description 发送群消息后的即时回执（含已落盘用户消息与本次实际调度的目标 Bot IDs）。
+     */
+    SendBotGroupMessageResponse: {
+      /** Dispatched Bot Ids */
+      dispatched_bot_ids: string[];
+      effective_reply_policy: components['schemas']['GroupReplyPolicy'];
+      message: components['schemas']['BotGroupMessageView'];
+    };
+    /**
      * SessionBranchGroup
      * @description 按 `forked_at_node_id` 聚合的同源分支组。
      */
@@ -8299,6 +8589,23 @@ export interface components {
       tidy_run_id: string;
       /** Undone At */
       undone_at: string;
+    };
+    /**
+     * UpdateBotGroupInput
+     * @description 更新多 Bot 群聊请求体（改名、成员增删/替换、改策略、改静音）。
+     */
+    UpdateBotGroupInput: {
+      /** Add Bot Ids */
+      add_bot_ids?: string[] | null;
+      /** Member Bot Ids */
+      member_bot_ids?: string[] | null;
+      /** Muted */
+      muted?: boolean | null;
+      /** Name */
+      name?: string | null;
+      /** Remove Bot Ids */
+      remove_bot_ids?: string[] | null;
+      reply_policy?: components['schemas']['GroupReplyPolicy'] | null;
     };
     /**
      * UpdateBotInput
@@ -9404,6 +9711,259 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['BootstrapResponse'];
+        };
+      };
+    };
+  };
+  list_bot_groups_v1_bot_groups_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotGroupListResponse'];
+        };
+      };
+    };
+  };
+  create_bot_group_v1_bot_groups_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreateBotGroupInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotGroupView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_bot_group_v1_bot_groups__group_id__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        group_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotGroupView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  delete_bot_group_v1_bot_groups__group_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        group_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  update_bot_group_v1_bot_groups__group_id__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        group_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['UpdateBotGroupInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotGroupView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  list_bot_group_messages_v1_bot_groups__group_id__messages_get: {
+    parameters: {
+      query?: {
+        cursor?: string | null;
+        limit?: number;
+      };
+      header?: never;
+      path: {
+        group_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotGroupMessageListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  send_bot_group_message_v1_bot_groups__group_id__messages_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        group_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['SendBotGroupMessageInput'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SendBotGroupMessageResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  mark_bot_group_read_v1_bot_groups__group_id__read_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        group_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json':
+          components['schemas']['MarkBotGroupReadInput'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['BotGroupView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
         };
       };
     };
