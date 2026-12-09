@@ -26,6 +26,9 @@ export interface PrefsLayoutAction {
   setPinnedBotIds: (ids: string[]) => void;
   togglePinnedBot: (botId: string) => void;
   setManualBotOrder: (order: string[]) => void;
+  setCollapsedGroupIds: (ids: string[]) => void;
+  setGroupCollapsed: (groupId: string, collapsed: boolean) => void;
+  toggleGroupCollapsed: (groupId: string) => void;
   setTeamFolders: (folders: TeamFolder[]) => void;
 }
 
@@ -123,6 +126,30 @@ export const createLayoutSlice: SliceCreator<PrefsStore, PrefsLayoutAction> = (
   },
   setManualBotOrder: (manualBotOrder) => {
     set({ manualBotOrder });
+  },
+  setCollapsedGroupIds: (collapsedGroupIds) => {
+    set({ collapsedGroupIds });
+  },
+  setGroupCollapsed: (groupId, collapsed) => {
+    set((state) => {
+      const exists = state.collapsedGroupIds.includes(groupId);
+      if (collapsed === exists) return state;
+      return {
+        collapsedGroupIds: collapsed
+          ? [...state.collapsedGroupIds, groupId]
+          : state.collapsedGroupIds.filter((id) => id !== groupId),
+      };
+    });
+  },
+  toggleGroupCollapsed: (groupId) => {
+    set((state) => {
+      const exists = state.collapsedGroupIds.includes(groupId);
+      return {
+        collapsedGroupIds: exists
+          ? state.collapsedGroupIds.filter((id) => id !== groupId)
+          : [...state.collapsedGroupIds, groupId],
+      };
+    });
   },
   setTeamFolders: (teamFolders) => {
     set({ teamFolders });

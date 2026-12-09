@@ -26,6 +26,7 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
     prefs.setSidebarSort('recent');
     prefs.setPinnedBotIds([]);
     prefs.setTeamFolders([]);
+    prefs.setCollapsedGroupIds([]);
     prefs.setMutedFolderIds([]);
     getUiState().openDialog(null);
   });
@@ -33,14 +34,11 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
   it('exposes Orca 5-item group context menu and mutes only the group room without muting individual member bots', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    getPrefsState().setTeamFolders([
-      {
-        id: 'group-eng',
-        name: 'Engineering',
-        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
-        collapsed: false,
-      },
-    ]);
+    backend.seedBotGroup({
+      id: 'group-eng',
+      name: 'Engineering',
+      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    });
 
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
@@ -68,8 +66,8 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
     // Muting group room must NOT mutate individual member bots
     await user.click(muteItem);
     await waitFor(() => {
-      expect(getPrefsState().notifications.mutedFolderIds).toContain(
-        'group-eng',
+      expect(backend.botGroups.find((g) => g.id === 'group-eng')?.muted).toBe(
+        true,
       );
     });
     const devLead = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
@@ -81,14 +79,11 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
   it('validates and saves member updates in centered Manage members modal, returning removed bots to standalone list', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    getPrefsState().setTeamFolders([
-      {
-        id: 'group-eng',
-        name: 'Engineering',
-        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
-        collapsed: false,
-      },
-    ]);
+    backend.seedBotGroup({
+      id: 'group-eng',
+      name: 'Engineering',
+      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    });
 
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
@@ -127,13 +122,13 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
       expect(screen.queryByRole('dialog')).toBeNull();
     });
 
-    const updated = getPrefsState().teamFolders.find(
-      (f) => f.id === 'group-eng',
-    );
-    expect(updated?.botIds).toEqual([
-      SEED_BOT_IDS.devLead,
-      SEED_BOT_IDS.researcher,
-    ]);
+    await waitFor(() => {
+      const updated = backend.botGroups.find((g) => g.id === 'group-eng');
+      expect(updated?.member_bot_ids).toEqual([
+        SEED_BOT_IDS.devLead,
+        SEED_BOT_IDS.researcher,
+      ]);
+    });
     // QA Watch was removed from its last group and automatically returns to standalone list
     expect(screen.getByText('QA Watch')).toBeInTheDocument();
   });
@@ -141,14 +136,11 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
   it('deletes only the group room on confirmation and never deletes member bots', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    getPrefsState().setTeamFolders([
-      {
-        id: 'group-eng',
-        name: 'Engineering',
-        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
-        collapsed: false,
-      },
-    ]);
+    backend.seedBotGroup({
+      id: 'group-eng',
+      name: 'Engineering',
+      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    });
 
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
@@ -168,7 +160,7 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
       within(alertDialog).getByRole('button', { name: '删除群聊' }),
     );
     await waitFor(() => {
-      expect(getPrefsState().teamFolders).toHaveLength(0);
+      expect(backend.botGroups).toHaveLength(0);
     });
     // Both bots remain intact in backend and visible as standalone bots
     expect(backend.bots.some((b) => b.id === SEED_BOT_IDS.devLead)).toBe(true);

@@ -10,6 +10,7 @@ import {
   ShellStatus,
   useBootstrap,
   useBotDetail,
+  useBotGroups,
   useInbox,
   useSession,
 } from '@/features/connection';
@@ -85,6 +86,7 @@ export default function RootRoute() {
   const routeKind = route?.kind;
   const routeSessionId = route?.sessionId ?? null;
   const routeGroupId = route?.kind === 'group' ? (route.groupId ?? null) : null;
+  const { groups: botGroups } = useBotGroups();
 
   // 同步当前路由至 lastActiveRoute 与 mainTabs
   useEffect(() => {
@@ -111,7 +113,7 @@ export default function RootRoute() {
       getPrefsState().setLastActiveRoute(paths.bot.getHref(routeBotId));
     } else if (routeKind === 'group' && routeGroupId) {
       const groupName =
-        getPrefsState().teamFolders.find((f) => f.id === routeGroupId)?.name ??
+        botGroups.find((g) => g.id === routeGroupId)?.name ??
         pick({ zh: '群聊', en: 'Group' });
       ui.openMainTab({
         id: `group:${routeGroupId}`,
@@ -150,6 +152,7 @@ export default function RootRoute() {
   }, [
     activeSession?.title,
     bootstrap?.bots,
+    botGroups,
     location.pathname,
     pick,
     routeBotDetail,

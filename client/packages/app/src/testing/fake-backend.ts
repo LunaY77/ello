@@ -12,8 +12,13 @@ import type {
   Bootstrap,
   Bot,
   BotDetail,
+  BotGroupLastMessagePreview,
+  BotGroupMessageView,
+  BotGroupReplyPolicy,
+  BotGroupView,
   CodeComment,
   Connector,
+  CreateBotGroupInput,
   CreateBotInput,
   CreateCodeCommentInput,
   CreateConnectorInput,
@@ -30,6 +35,7 @@ import type {
   InboxItem,
   InboxResolveRequest,
   ItemMeta,
+  MarkBotGroupReadInput,
   MemoryTidyRun,
   MemoryTopicDetail,
   MessageIngressRequest,
@@ -41,6 +47,8 @@ import type {
   RecordLine,
   ResponseItem,
   RunEndStatus,
+  SendBotGroupMessageInput,
+  SendBotGroupMessageResponse,
   Session,
   SessionCreateRequest,
   SessionEventType,
@@ -48,6 +56,7 @@ import type {
   SessionStreamEvent,
   SkillDescriptor,
   TerminalSnapshot,
+  UpdateBotGroupInput,
   UpdateBotInput,
   UpdateCodeCommentInput,
   UpdateConnectorInput,
@@ -266,6 +275,10 @@ export class FakeBackend {
   workItemComments: Record<string, WorkItemCommentView[]> = {};
   workItemLinks: Record<string, WorkItemLinkView[]> = {};
   workItemDependencies: Record<string, WorkItemDependencyView[]> = {};
+  botGroups: BotGroupView[] = [];
+  botGroupMessages: Record<string, BotGroupMessageView[]> = {};
+  botGroupReplyDelayMs = 20;
+  botGroupFailBotIds = new Set<string>();
   terminals = new Map<string, TerminalSnapshot>();
 
   readonly #sessions = new Map<string, Session>();
@@ -687,9 +700,15 @@ export class FakeBackend {
     scope: Record<string, string> = {},
   ): void {
     const seq = ++this.#changeSeq;
+    const eventName =
+      entity === 'bot_group'
+        ? `bot_group.${op}`
+        : entity === 'bot_group_message'
+          ? `bot_group.message.${op}`
+          : 'entity.changed';
     const evt: GlobalDeltaEvent = {
       seq,
-      event: 'entity.changed',
+      event: eventName,
       entity,
       entity_id: entityId,
       op,
@@ -702,7 +721,7 @@ export class FakeBackend {
     if (this.#changes.length > STREAM_BACKLOG) {
       this.#changes.shift();
     }
-    const sse = `id: ${seq}\nevent: entity.changed\ndata: ${JSON.stringify(evt)}\n\n`;
+    const sse = `id: ${seq}\nevent: ${eventName}\ndata: ${JSON.stringify(evt)}\n\n`;
     for (const conn of this.#globalStreams) {
       conn.write(sse);
     }
@@ -929,6 +948,11 @@ export class FakeBackend {
     // B. Bots, Soul, Memory
     if (r1 === 'bots') {
       return this.#handleBots(req, r2, r3, r4, r5);
+    }
+
+    // B2. Bot Groups（多 Bot 群聊）
+    if (r1 === 'bot-groups') {
+      return this.#handleBotGroups(req, r2, r3);
     }
 
     // C. FS, Projects, Worktrees & Lazy Dev Tools
@@ -4470,6 +4494,528 @@ export class FakeBackend {
     }
 
     return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Work item sub-route not found');
+  }
+
+  // ---- B2. Bot Groups（多 Bot 群聊内存后端） ----
+
+  seedBotGroup(input: {
+    id?: string;
+    name: string;
+    member_bot_ids: string[];
+    reply_policy?: BotGroupReplyPolicy;
+    muted?: boolean;
+    unread?: boolean;
+    last_message?: BotGroupLastMessagePreview | null;
+    last_message_at?: string | null;
+  }): BotGroupView {
+    const now = this.stamp();
+    const id = input.id ?? this.#nextId('bgrp');
+    const memberBotIds = Array.from(new Set(input.member_bot_ids));
+    const policy = this.#resolveBotGroupPolicy(
+      input.reply_policy,
+      memberBotIds,
+    );
+    const group: BotGroupView = {
+      id,
+      name: input.name,
+      member_bot_ids: memberBotIds,
+      reply_policy: policy,
+      muted: input.muted ?? false,
+      unread: input.unread ?? false,
+      last_message: input.last_message ?? null,
+      last_message_at:
+        input.last_message_at ?? input.last_message?.created_at ?? null,
+      revision: 1,
+      created_at: now,
+      updated_at: now,
+    };
+    this.botGroups = [
+      ...this.botGroups.filter((existing) => existing.id !== id),
+      group,
+    ];
+    this.botGroupMessages[id] = this.botGroupMessages[id] ?? [];
+    return group;
+  }
+
+  seedBotGroupMessages(groupId: string, messages: BotGroupMessageView[]): void {
+    this.botGroupMessages[groupId] = [...messages];
+    const group = this.botGroups.find((g) => g.id === groupId);
+    const last = messages[messages.length - 1];
+    if (group && last) {
+      group.last_message = {
+        id: last.id,
+        sender_kind: last.sender_kind,
+        sender_bot_id: last.sender_bot_id ?? null,
+        sender_name: last.sender_name,
+        content: last.content,
+        status: last.status,
+        created_at: last.created_at,
+      };
+      group.last_message_at = last.created_at;
+    }
+  }
+
+  emitBotGroupMessage(
+    groupId: string,
+    message: BotGroupMessageView,
+    options?: { markUnread?: boolean },
+  ): void {
+    const group = this.botGroups.find((g) => g.id === groupId);
+    if (!group) return;
+    const list = this.botGroupMessages[groupId] ?? [];
+    const existingIndex = list.findIndex((m) => m.id === message.id);
+    if (existingIndex >= 0) {
+      list[existingIndex] = message;
+    } else {
+      list.push(message);
+    }
+    this.botGroupMessages[groupId] = list;
+    const preview: BotGroupLastMessagePreview = {
+      id: message.id,
+      sender_kind: message.sender_kind,
+      sender_bot_id: message.sender_bot_id ?? null,
+      sender_name: message.sender_name,
+      content: message.content,
+      status: message.status,
+      created_at: message.created_at,
+    };
+    group.last_message = preview;
+    group.last_message_at = message.created_at;
+    if (options?.markUnread !== undefined) {
+      group.unread = options.markUnread;
+    }
+    group.revision += 1;
+    group.updated_at = message.created_at;
+
+    this.#emitChange(
+      'bot_group_message',
+      message.id,
+      'created',
+      1,
+      { ...message },
+      { group_id: groupId, message_id: message.id },
+    );
+    this.#emitChange(
+      'bot_group',
+      group.id,
+      'updated',
+      group.revision,
+      {
+        last_message: preview,
+        last_message_at: group.last_message_at,
+        unread: group.unread,
+        updated_at: group.updated_at,
+      },
+      { group_id: group.id },
+    );
+  }
+
+  #isBotActive(bot: Bot | undefined): bot is Bot {
+    return Boolean(bot && bot.enabled && !bot.paused && !bot.archived_at);
+  }
+
+  #resolveBotGroupPolicy(
+    stored: BotGroupReplyPolicy | null | undefined,
+    memberBotIds: readonly string[],
+  ): BotGroupReplyPolicy {
+    const activeMembers = memberBotIds
+      .map((id) => this.bots.find((b) => b.id === id))
+      .filter((b): b is Bot => this.#isBotActive(b));
+    const fallback = (): BotGroupReplyPolicy => {
+      const first = activeMembers[0];
+      return first
+        ? { kind: 'bot', bot_id: first.id }
+        : { kind: 'mentioned_only' };
+    };
+    if (!stored) return fallback();
+    if (stored.kind === 'all' || stored.kind === 'mentioned_only') {
+      return stored;
+    }
+    const stillActive = activeMembers.some((b) => b.id === stored.bot_id);
+    return stillActive ? stored : fallback();
+  }
+
+  #resolveBotGroupResponders(
+    content: string,
+    memberBotIds: readonly string[],
+    policy: BotGroupReplyPolicy,
+    explicitMentionedBotIds: readonly string[],
+  ): Bot[] {
+    const activeMembers = memberBotIds
+      .map((id) => this.bots.find((b) => b.id === id))
+      .filter((b): b is Bot => this.#isBotActive(b));
+    if (activeMembers.length === 0) return [];
+    const activeById = new Map(activeMembers.map((b) => [b.id, b]));
+    const mentioned: Bot[] = [];
+    const seen = new Set<string>();
+
+    for (const id of explicitMentionedBotIds) {
+      const bot = activeById.get(id);
+      if (bot && !seen.has(bot.id)) {
+        seen.add(bot.id);
+        mentioned.push(bot);
+      }
+    }
+
+    const lower = content.toLowerCase();
+    for (const member of activeMembers) {
+      const escaped = member.handle
+        .toLowerCase()
+        .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = new RegExp(`(?:^|[^\\w-])@${escaped}(?![\\w-])`, 'i');
+      if (pattern.test(lower) && !seen.has(member.id)) {
+        seen.add(member.id);
+        mentioned.push(member);
+      }
+    }
+
+    if (mentioned.length > 0) return mentioned;
+    if (policy.kind === 'mentioned_only') return [];
+    if (policy.kind === 'all') return activeMembers;
+    const target = activeById.get(policy.bot_id) ?? activeMembers[0];
+    return target ? [target] : [];
+  }
+
+  #snapshotBotGroup(group: BotGroupView): BotGroupView {
+    return {
+      ...group,
+      member_bot_ids: [...group.member_bot_ids],
+      reply_policy: this.#resolveBotGroupPolicy(
+        group.reply_policy,
+        group.member_bot_ids,
+      ),
+    };
+  }
+
+  #handleBotGroups(req: FakeRequest, groupId?: string, sub?: string): Response {
+    if (!groupId) {
+      if (req.method === 'GET') {
+        const items = this.botGroups
+          .map((g) => this.#snapshotBotGroup(g))
+          .sort((a, b) => {
+            const ta = a.last_message_at ?? a.updated_at;
+            const tb = b.last_message_at ?? b.updated_at;
+            if (ta !== tb) return ta < tb ? 1 : -1;
+            return b.id.localeCompare(a.id);
+          });
+        return jsonOk({ items });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreateBotGroupInput>;
+        const name = typeof body.name === 'string' ? body.name.trim() : '';
+        const rawMembers = Array.isArray(body.member_bot_ids)
+          ? Array.from(new Set(body.member_bot_ids))
+          : [];
+        if (!name || rawMembers.length === 0) {
+          return jsonErr(
+            400,
+            'INVALID_REQUEST',
+            'Group name and at least one member bot are required',
+          );
+        }
+        for (const bid of rawMembers) {
+          const found = this.bots.find((b) => b.id === bid && !b.archived_at);
+          if (!found) {
+            return jsonErr(404, 'RESOURCE_NOT_FOUND', `Bot not found: ${bid}`);
+          }
+        }
+        if (
+          body.reply_policy?.kind === 'bot' &&
+          !rawMembers.includes(body.reply_policy.bot_id)
+        ) {
+          return jsonErr(
+            400,
+            'INVALID_REQUEST',
+            'reply_policy.bot_id must be a group member',
+          );
+        }
+        const now = this.stamp();
+        const id = this.#nextId('bgrp');
+        const effectivePolicy = this.#resolveBotGroupPolicy(
+          body.reply_policy,
+          rawMembers,
+        );
+        const created: BotGroupView = {
+          id,
+          name,
+          member_bot_ids: rawMembers,
+          reply_policy: effectivePolicy,
+          muted: Boolean(body.muted),
+          unread: false,
+          last_message: null,
+          last_message_at: null,
+          revision: 1,
+          created_at: now,
+          updated_at: now,
+        };
+        this.botGroups.push(created);
+        this.botGroupMessages[id] = [];
+        const snap = this.#snapshotBotGroup(created);
+        this.#emitChange(
+          'bot_group',
+          id,
+          'created',
+          created.revision,
+          { ...snap },
+          { group_id: id },
+        );
+        return jsonOk(snap, 201);
+      }
+      return jsonErr(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
+    }
+
+    const group = this.botGroups.find((g) => g.id === groupId);
+    if (!group) {
+      return jsonErr(
+        404,
+        'RESOURCE_NOT_FOUND',
+        `Bot group not found: ${groupId}`,
+      );
+    }
+
+    if (!sub) {
+      if (req.method === 'GET') {
+        return jsonOk(this.#snapshotBotGroup(group));
+      }
+      if (req.method === 'PATCH') {
+        const body = (req.body ?? {}) as UpdateBotGroupInput;
+        if (
+          body.member_bot_ids != null &&
+          (body.add_bot_ids != null || body.remove_bot_ids != null)
+        ) {
+          return jsonErr(
+            400,
+            'INVALID_REQUEST',
+            'member_bot_ids cannot be combined with add_bot_ids/remove_bot_ids',
+          );
+        }
+
+        let nextMembers = [...group.member_bot_ids];
+        if (body.member_bot_ids != null) {
+          nextMembers = Array.from(new Set(body.member_bot_ids));
+        } else {
+          if (body.add_bot_ids) {
+            for (const bid of body.add_bot_ids) {
+              if (!nextMembers.includes(bid)) nextMembers.push(bid);
+            }
+          }
+          if (body.remove_bot_ids) {
+            const removeSet = new Set(body.remove_bot_ids);
+            nextMembers = nextMembers.filter((bid) => !removeSet.has(bid));
+          }
+        }
+        if (nextMembers.length === 0) {
+          return jsonErr(
+            400,
+            'INVALID_REQUEST',
+            'Group must contain at least one member bot',
+          );
+        }
+        for (const bid of nextMembers) {
+          const found = this.bots.find((b) => b.id === bid && !b.archived_at);
+          if (!found) {
+            return jsonErr(404, 'RESOURCE_NOT_FOUND', `Bot not found: ${bid}`);
+          }
+        }
+
+        if (body.name != null) {
+          const trimmed = body.name.trim();
+          if (!trimmed) {
+            return jsonErr(
+              400,
+              'INVALID_REQUEST',
+              'Group name cannot be empty',
+            );
+          }
+          group.name = trimmed;
+        }
+        if (body.muted != null) {
+          group.muted = body.muted;
+        }
+        group.member_bot_ids = nextMembers;
+
+        const requestedPolicy = body.reply_policy ?? group.reply_policy;
+        if (
+          body.reply_policy?.kind === 'bot' &&
+          !nextMembers.includes(body.reply_policy.bot_id)
+        ) {
+          return jsonErr(
+            400,
+            'INVALID_REQUEST',
+            'reply_policy.bot_id must be a group member',
+          );
+        }
+        group.reply_policy = this.#resolveBotGroupPolicy(
+          requestedPolicy,
+          nextMembers,
+        );
+        group.revision += 1;
+        group.updated_at = this.stamp();
+        const snap = this.#snapshotBotGroup(group);
+        this.#emitChange(
+          'bot_group',
+          group.id,
+          'updated',
+          group.revision,
+          { ...snap },
+          { group_id: group.id },
+        );
+        return jsonOk(snap);
+      }
+      if (req.method === 'DELETE') {
+        this.botGroups = this.botGroups.filter((g) => g.id !== groupId);
+        this.botGroupMessages = Object.fromEntries(
+          Object.entries(this.botGroupMessages).filter(
+            ([key]) => key !== groupId,
+          ),
+        );
+        this.#emitChange(
+          'bot_group',
+          groupId,
+          'deleted',
+          group.revision + 1,
+          {},
+          { group_id: groupId },
+        );
+        return new Response(null, { status: 204 });
+      }
+      return jsonErr(405, 'METHOD_NOT_ALLOWED', 'Method not allowed');
+    }
+
+    if (sub === 'read' && req.method === 'POST') {
+      const body = (req.body ?? {}) as Partial<MarkBotGroupReadInput>;
+      group.unread = body.unread ?? false;
+      group.revision += 1;
+      group.updated_at = this.stamp();
+      const snap = this.#snapshotBotGroup(group);
+      this.#emitChange(
+        'bot_group',
+        group.id,
+        'updated',
+        group.revision,
+        {
+          unread: group.unread,
+          updated_at: group.updated_at,
+        },
+        { group_id: group.id },
+      );
+      return jsonOk(snap);
+    }
+
+    if (sub === 'messages') {
+      if (req.method === 'GET') {
+        const all = this.botGroupMessages[groupId] ?? [];
+        const cursor = req.query.get('cursor');
+        const limitRaw = Number(req.query.get('limit') ?? '50');
+        const limit = Number.isFinite(limitRaw)
+          ? Math.max(1, Math.min(200, Math.floor(limitRaw)))
+          : 50;
+        let startIdx = 0;
+        if (cursor) {
+          const foundIdx = all.findIndex((m) => m.id === cursor);
+          if (foundIdx === -1) {
+            return jsonErr(400, 'INVALID_REQUEST', 'Invalid message cursor');
+          }
+          startIdx = foundIdx + 1;
+        }
+        const slice = all.slice(startIdx, startIdx + limit);
+        const hasMore = startIdx + limit < all.length;
+        const lastInSlice = slice[slice.length - 1];
+        const nextCursor = hasMore && lastInSlice ? lastInSlice.id : null;
+        return jsonOk({
+          items: slice,
+          next_cursor: nextCursor,
+          has_more: hasMore,
+        });
+      }
+      if (req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<SendBotGroupMessageInput>;
+        const content =
+          typeof body.content === 'string' ? body.content.trim() : '';
+        if (!content) {
+          return jsonErr(400, 'INVALID_REQUEST', 'Message content is required');
+        }
+        const effectivePolicy = this.#resolveBotGroupPolicy(
+          body.reply_policy ?? group.reply_policy,
+          group.member_bot_ids,
+        );
+        const explicitMentions = Array.isArray(body.mentioned_bot_ids)
+          ? body.mentioned_bot_ids
+          : [];
+        const responders = this.#resolveBotGroupResponders(
+          content,
+          group.member_bot_ids,
+          effectivePolicy,
+          explicitMentions,
+        );
+        const now = this.stamp();
+        const userMessage: BotGroupMessageView = {
+          id: this.#nextId('bgmsg'),
+          group_id: groupId,
+          sender_kind: 'user',
+          sender_bot_id: null,
+          sender_name:
+            typeof body.sender_name === 'string' && body.sender_name.trim()
+              ? body.sender_name.trim()
+              : 'You',
+          content,
+          reply_policy: effectivePolicy,
+          mentioned_bot_ids: explicitMentions,
+          status: 'completed',
+          error_message: null,
+          created_at: now,
+        };
+        this.emitBotGroupMessage(groupId, userMessage, { markUnread: false });
+
+        const dispatchedIds = responders.map((b) => b.id);
+        const memberCount = group.member_bot_ids.length;
+        responders.forEach((responder, idx) => {
+          const delay = Math.max(0, this.botGroupReplyDelayMs * (idx + 1));
+          const emitReply = () => {
+            if (!this.botGroups.some((g) => g.id === groupId)) return;
+            const responderName =
+              responder.display_name.trim() || responder.handle;
+            const shouldFail = this.botGroupFailBotIds.has(responder.id);
+            const replyMessage: BotGroupMessageView = {
+              id: this.#nextId('bgmsg'),
+              group_id: groupId,
+              sender_kind: 'bot',
+              sender_bot_id: responder.id,
+              sender_name: responderName,
+              content: shouldFail
+                ? ''
+                : responders.length === 1
+                  ? `收到，已同步给组内 ${memberCount} 位成员跟进：「${content.slice(0, 80)}」`
+                  : `收到，${responderName} 已跟进：「${content.slice(0, 80)}」`,
+              reply_policy: null,
+              mentioned_bot_ids: [],
+              status: shouldFail ? 'failed' : 'completed',
+              error_message: shouldFail
+                ? `${responderName} 暂时无法响应（模拟超时）`
+                : null,
+              created_at: this.stamp(),
+            };
+            this.emitBotGroupMessage(groupId, replyMessage, {
+              markUnread: true,
+            });
+          };
+          if (delay === 0) {
+            queueMicrotask(emitReply);
+          } else {
+            setTimeout(emitReply, delay);
+          }
+        });
+
+        const response: SendBotGroupMessageResponse = {
+          message: userMessage,
+          effective_reply_policy: effectivePolicy,
+          dispatched_bot_ids: dispatchedIds,
+        };
+        return jsonOk(response, 201);
+      }
+    }
+
+    return jsonErr(404, 'RESOURCE_NOT_FOUND', 'Bot group sub-route not found');
   }
 }
 

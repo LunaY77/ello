@@ -20,6 +20,8 @@ export interface PrefsLayoutState {
   sidebarSort: SidebarSortMode;
   pinnedBotIds: string[];
   manualBotOrder: string[];
+  /** 仅存本地 UI 折叠态（真实群实体已迁至 `/v1/bot-groups`）。 */
+  collapsedGroupIds: string[];
   teamFolders: TeamFolder[];
 }
 
@@ -34,5 +36,6 @@ export const initialLayoutState: PrefsLayoutState = {
   sidebarSort: 'recent',
   pinnedBotIds: [],
   manualBotOrder: [],
+  collapsedGroupIds: [],
   teamFolders: [],
 };

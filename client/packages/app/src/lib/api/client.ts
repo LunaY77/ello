@@ -19,6 +19,10 @@ import type {
   BotAclEntry,
   BotAclListResponse,
   BotDetail,
+  BotGroupListResponse,
+  BotGroupMessageListResponse,
+  BotGroupMessagesQuery,
+  BotGroupView,
   BotMemoryList,
   BotPage,
   BotProjectGrant,
@@ -30,6 +34,7 @@ import type {
   CompactSessionResponse,
   Connector,
   ConnectorListResponse,
+  CreateBotGroupInput,
   CreateBotInput,
   CreateCodeCommentInput,
   CreateConnectorInput,
@@ -68,6 +73,7 @@ import type {
   InboxResolveRequest,
   InboxResolveResponse,
   ListeningPortListResponse,
+  MarkBotGroupReadInput,
   MemoryTidyRun,
   MemoryTidyRunPage,
   MemoryTidyTriggerResponse,
@@ -106,6 +112,8 @@ import type {
   RunScoreResponse,
   SearchMode,
   SearchResponse,
+  SendBotGroupMessageInput,
+  SendBotGroupMessageResponse,
   Session,
   SessionBranchesResponse,
   SessionCreateRequest,
@@ -130,6 +138,7 @@ import type {
   TriggerWorkflowResponse,
   UndoScope,
   UndoTidyResult,
+  UpdateBotGroupInput,
   UpdateBotInput,
   UpdateCodeCommentInput,
   UpdateConnectorInput,
@@ -2207,6 +2216,104 @@ export class ApiClient {
     return this.#unwrap(
       this.#client.GET('/v1/swarms/{swarm_id}/messages', {
         params: { path: { swarm_id: swarmId } },
+        signal,
+      }),
+    );
+  }
+
+  // ---- J. 多 Bot 群聊控制面（/v1/bot-groups） ----
+
+  listBotGroups(signal?: AbortSignal): Promise<BotGroupListResponse> {
+    return this.#unwrap(this.#client.GET('/v1/bot-groups', { signal }));
+  }
+
+  createBotGroup(
+    body: CreateBotGroupInput,
+    signal?: AbortSignal,
+  ): Promise<BotGroupView> {
+    return this.#unwrap(
+      this.#client.POST('/v1/bot-groups', {
+        body: {
+          muted: false,
+          ...body,
+        },
+        signal,
+      }),
+    );
+  }
+
+  getBotGroup(groupId: string, signal?: AbortSignal): Promise<BotGroupView> {
+    return this.#unwrap(
+      this.#client.GET('/v1/bot-groups/{group_id}', {
+        params: { path: { group_id: groupId } },
+        signal,
+      }),
+    );
+  }
+
+  updateBotGroup(
+    groupId: string,
+    body: UpdateBotGroupInput,
+    signal?: AbortSignal,
+  ): Promise<BotGroupView> {
+    return this.#unwrap(
+      this.#client.PATCH('/v1/bot-groups/{group_id}', {
+        params: { path: { group_id: groupId } },
+        body,
+        signal,
+      }),
+    );
+  }
+
+  deleteBotGroup(groupId: string, signal?: AbortSignal): Promise<void> {
+    return this.#unwrapVoid(
+      this.#client.DELETE('/v1/bot-groups/{group_id}', {
+        params: { path: { group_id: groupId } },
+        signal,
+      }),
+    );
+  }
+
+  listBotGroupMessages(
+    groupId: string,
+    query: BotGroupMessagesQuery = {},
+    signal?: AbortSignal,
+  ): Promise<BotGroupMessageListResponse> {
+    return this.#unwrap(
+      this.#client.GET('/v1/bot-groups/{group_id}/messages', {
+        params: { path: { group_id: groupId }, query },
+        signal,
+      }),
+    );
+  }
+
+  sendBotGroupMessage(
+    groupId: string,
+    body: SendBotGroupMessageInput,
+    signal?: AbortSignal,
+  ): Promise<SendBotGroupMessageResponse> {
+    return this.#unwrap(
+      this.#client.POST('/v1/bot-groups/{group_id}/messages', {
+        params: { path: { group_id: groupId } },
+        body: {
+          mentioned_bot_ids: [],
+          sender_name: 'You',
+          ...body,
+        },
+        signal,
+      }),
+    );
+  }
+
+  markBotGroupRead(
+    groupId: string,
+    body: Partial<MarkBotGroupReadInput> = {},
+    signal?: AbortSignal,
+  ): Promise<BotGroupView> {
+    return this.#unwrap(
+      this.#client.POST('/v1/bot-groups/{group_id}/read', {
+        params: { path: { group_id: groupId } },
+        body: { unread: body.unread ?? false },
         signal,
       }),
     );

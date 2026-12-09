@@ -104,6 +104,11 @@ export function sanitize(raw: unknown): Partial<PrefsState> {
   if (folders) {
     out.teamFolders = folders;
   }
+  if (isStringArray(raw.collapsedGroupIds)) {
+    out.collapsedGroupIds = raw.collapsedGroupIds;
+  } else if (folders) {
+    out.collapsedGroupIds = folders.filter((f) => f.collapsed).map((f) => f.id);
+  }
 
   if (
     isRecord(raw.connection) &&

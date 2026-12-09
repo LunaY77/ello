@@ -26,6 +26,7 @@ import {
 function createSeededShell(options?: {
   empty?: boolean;
   overflow?: boolean;
+  withGroups?: boolean;
 }): TestShell {
   const backend = new FakeBackend({
     now: () => new Date('2026-11-23T10:00:00.000Z'),
@@ -37,6 +38,38 @@ function createSeededShell(options?: {
     backend.worktrees = [];
     backend.inbox = [];
     return createTestShell(backend);
+  }
+
+  if (options?.withGroups) {
+    backend.seedBotGroup({
+      id: 'group-eng',
+      name: 'Engineering Core',
+      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.dailyBrief],
+    });
+    backend.seedBotGroupMessages('group-eng', [
+      {
+        id: 'gm-seed-1',
+        group_id: 'group-eng',
+        sender_kind: 'bot',
+        sender_bot_id: SEED_BOT_IDS.devLead,
+        sender_name: 'Dev Lead',
+        content: 'PR #86 左侧栏三层对齐已就绪',
+        reply_policy: null,
+        mentioned_bot_ids: [],
+        status: 'completed',
+        error_message: null,
+        created_at: '2026-11-23T09:56:00.000Z',
+      },
+    ]);
+    backend.seedBotGroup({
+      id: 'group-release',
+      name: 'Release Squad',
+      member_bot_ids: [
+        SEED_BOT_IDS.devLead,
+        SEED_BOT_IDS.dailyBrief,
+        SEED_BOT_IDS.qaWatch,
+      ],
+    });
   }
 
   backend.addSession({
@@ -125,7 +158,13 @@ function SidebarHarness({
   locale?: 'zh-CN' | 'en';
   defaultAddMenuOpen?: boolean;
 }) {
-  const [shell] = useState(() => createSeededShell({ empty, overflow }));
+  const [shell] = useState(() =>
+    createSeededShell({
+      empty,
+      overflow,
+      withGroups: withFoldersAndPins && !empty,
+    }),
+  );
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -135,40 +174,11 @@ function SidebarHarness({
     prefs.saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
     prefs.setLocale(locale);
     prefs.setSidebarSort('recent');
+    prefs.setPinnedBotIds([]);
     if (withFoldersAndPins && !empty) {
-      prefs.setPinnedBotIds([]);
-      prefs.setTeamFolders([
-        {
-          id: 'group-eng',
-          name: 'Engineering Core',
-          botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.dailyBrief],
-          collapsed: false,
-        },
-        {
-          id: 'group-release',
-          name: 'Release Squad',
-          botIds: [
-            SEED_BOT_IDS.devLead,
-            SEED_BOT_IDS.dailyBrief,
-            SEED_BOT_IDS.qaWatch,
-          ],
-          collapsed: true,
-        },
-      ]);
-      useBotGroupsStore.getState().seedMessages('group-eng', [
-        {
-          id: 'gm-seed-1',
-          groupId: 'group-eng',
-          senderKind: 'bot',
-          senderBotId: SEED_BOT_IDS.devLead,
-          senderName: 'Dev Lead',
-          content: 'PR #86 左侧栏三层对齐已就绪',
-          createdAt: '2026-11-23T09:56:00.000Z',
-        },
-      ]);
+      prefs.setCollapsedGroupIds(['group-release']);
     } else {
-      prefs.setPinnedBotIds([]);
-      prefs.setTeamFolders([]);
+      prefs.setCollapsedGroupIds([]);
     }
   }, [empty, locale, withFoldersAndPins]);
 

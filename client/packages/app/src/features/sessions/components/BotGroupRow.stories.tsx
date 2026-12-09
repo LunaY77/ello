@@ -2,8 +2,6 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useEffect, useState } from 'react';
 import { fn } from 'storybook/test';
 
-import { useBotGroupsStore } from '../model/bot-groups';
-
 import { BotGroupMembersDialog } from './BotGroupMembersDialog';
 import { BotGroupRoomView } from './BotGroupRoomView';
 import { BotGroupRow } from './BotGroupRow';
@@ -29,8 +27,6 @@ const meta = {
     group: {
       id: 'group-core',
       name: 'Engineering Core',
-      botIds: [devLead.id, dailyBrief.id, researcher.id, qaWatch.id],
-      collapsed: true,
     },
     members: [devLead, dailyBrief, researcher, qaWatch],
     expanded: false,
@@ -86,8 +82,6 @@ export const TwoMembersExpandedCurrent: Story = {
     group: {
       id: 'group-two',
       name: 'Frontend Duo',
-      botIds: [devLead.id, researcher.id],
-      collapsed: false,
     },
     members: [devLead, researcher],
     expanded: true,
@@ -102,8 +96,6 @@ export const ThreeMembersNeedsYouCollapsed: Story = {
     group: {
       id: 'group-three',
       name: 'Release Triage',
-      botIds: [devLead.id, dailyBrief.id, qaWatch.id],
-      collapsed: true,
     },
     members: [devLead, dailyBrief, qaWatch],
     expanded: false,
@@ -117,8 +109,6 @@ export const Narrow216pxMutedOverflow: Story = {
     group: {
       id: 'group-long',
       name: 'Platform Architecture & Incident Response Squad',
-      botIds: [devLead.id, dailyBrief.id, researcher.id, qaWatch.id],
-      collapsed: true,
     },
     muted: true,
     unread: false,
@@ -151,46 +141,56 @@ function MockGroupRoomHarness({
   defaultRepliesOpen?: boolean;
   width?: number;
 }) {
-  const [shell] = useState(() => createTestShell(new FakeBackend()));
+  const [shell] = useState(() => {
+    const backend = new FakeBackend({
+      now: () => new Date('2026-11-23T10:00:00.000Z'),
+    });
+    backend.seedBotGroup({
+      id: 'group-core',
+      name: 'Engineering Core',
+      member_bot_ids: [
+        SEED_BOT_IDS.devLead,
+        SEED_BOT_IDS.dailyBrief,
+        SEED_BOT_IDS.researcher,
+        SEED_BOT_IDS.qaWatch,
+      ],
+    });
+    backend.seedBotGroupMessages('group-core', [
+      {
+        id: 'gm-1',
+        group_id: 'group-core',
+        sender_kind: 'bot',
+        sender_bot_id: SEED_BOT_IDS.devLead,
+        sender_name: 'Dev Lead',
+        content:
+          '左侧栏已升级为方案 A 可折叠群聊容器，大家直接在本房间同步进度。',
+        reply_policy: null,
+        mentioned_bot_ids: [],
+        status: 'completed',
+        error_message: null,
+        created_at: '2026-11-23T09:50:00.000Z',
+      },
+      {
+        id: 'gm-2',
+        group_id: 'group-core',
+        sender_kind: 'bot',
+        sender_bot_id: SEED_BOT_IDS.researcher,
+        sender_name: 'Researcher',
+        content: '216px 窄侧栏三层展开零溢出验证通过。',
+        reply_policy: null,
+        mentioned_bot_ids: [],
+        status: 'completed',
+        error_message: null,
+        created_at: '2026-11-23T09:55:00.000Z',
+      },
+    ]);
+    return createTestShell(backend);
+  });
 
   useEffect(() => {
     const prefs = getPrefsState();
     prefs.saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
     prefs.setLocale('zh-CN');
-    prefs.setTeamFolders([
-      {
-        id: 'group-core',
-        name: 'Engineering Core',
-        botIds: [
-          SEED_BOT_IDS.devLead,
-          SEED_BOT_IDS.dailyBrief,
-          SEED_BOT_IDS.researcher,
-          SEED_BOT_IDS.qaWatch,
-        ],
-        collapsed: false,
-      },
-    ]);
-    useBotGroupsStore.getState().seedMessages('group-core', [
-      {
-        id: 'gm-1',
-        groupId: 'group-core',
-        senderKind: 'bot',
-        senderBotId: SEED_BOT_IDS.devLead,
-        senderName: 'Dev Lead',
-        content:
-          '左侧栏已升级为方案 A 可折叠群聊容器，大家直接在本房间同步进度。',
-        createdAt: '2026-11-23T09:50:00.000Z',
-      },
-      {
-        id: 'gm-2',
-        groupId: 'group-core',
-        senderKind: 'bot',
-        senderBotId: SEED_BOT_IDS.researcher,
-        senderName: 'Researcher',
-        content: '216px 窄侧栏三层展开零溢出验证通过。',
-        createdAt: '2026-11-23T09:55:00.000Z',
-      },
-    ]);
   }, []);
 
   return (

@@ -36,7 +36,7 @@ import type { TeamFolder } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 export interface BotGroupRowProps {
-  group: TeamFolder;
+  group: Pick<TeamFolder, 'id' | 'name'>;
   members: readonly Bot[];
   expanded: boolean;
   current: boolean;

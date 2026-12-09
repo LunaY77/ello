@@ -1,8 +1,13 @@
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { getLatestGroupPreview, useBotGroupsStore } from '../model/bot-groups';
+import {
+  mergeGroupMessages,
+  toGroupRoomPreview,
+  useBotGroupsStore,
+} from '../model/bot-groups';
 
 import { BotGroupRoomView } from './BotGroupRoomView';
 
@@ -15,26 +20,32 @@ import {
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('BotGroupRoomView (core Composer + Replies policy routing)', () => {
+describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
   beforeEach(() => {
     useBotGroupsStore.getState().reset();
     getUiState().clearDraft('group:group-core');
+    getUiState().clearDraft('group:group-second');
     const prefs = getPrefsState();
     prefs.setLocale('zh-CN');
-    prefs.setTeamFolders([
-      {
-        id: 'group-core',
-        name: 'Core Engineering',
-        botIds: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.researcher],
-        collapsed: false,
-      },
-    ]);
+    prefs.setTeamFolders([]);
+    prefs.setCollapsedGroupIds([]);
     prefs.setMutedFolderIds([]);
   });
 
-  it('reuses core Composer, defaults Replies to the first group member, and syncs preview on submit', async () => {
-    const user = userEvent.setup();
+  function createBackendWithCoreGroup() {
     const backend = new FakeBackend();
+    backend.botGroupReplyDelayMs = 15;
+    backend.seedBotGroup({
+      id: 'group-core',
+      name: 'Core Engineering',
+      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.researcher],
+    });
+    return backend;
+  }
+
+  it('reuses core Composer, defaults Replies to the first group member, sends via live API, and receives SSE bot reply', async () => {
+    const user = userEvent.setup();
+    const backend = createBackendWithCoreGroup();
 
     renderWithProviders(<BotGroupRoomView groupId="group-core" />, {
       shell: createTestShell(backend),
@@ -66,8 +77,14 @@ describe('BotGroupRoomView (core Composer + Replies policy routing)', () => {
       ).toBeInTheDocument();
     });
 
-    const preview = getLatestGroupPreview(
-      useBotGroupsStore.getState().messagesByGroupId['group-core'],
+    // Verify deduplication: exactly 2 messages rendered (1 user + 1 bot, no duplicates from HTTP + SSE)
+    const renderedMsgs = document.querySelectorAll(
+      '[data-slot="bot-group-message"]',
+    );
+    expect(renderedMsgs).toHaveLength(2);
+
+    const preview = toGroupRoomPreview(
+      backend.botGroups.find((g) => g.id === 'group-core')?.last_message,
     );
     expect(preview?.senderName).toBe('Dev Lead');
     expect(preview?.content).toContain('同步一下今天的发布计划');
@@ -75,7 +92,7 @@ describe('BotGroupRoomView (core Composer + Replies policy routing)', () => {
 
   it('supports @ mention completion scoped to group members and / slash command completion', async () => {
     const user = userEvent.setup();
-    const backend = new FakeBackend();
+    const backend = createBackendWithCoreGroup();
 
     renderWithProviders(<BotGroupRoomView groupId="group-core" />, {
       shell: createTestShell(backend),
@@ -109,14 +126,15 @@ describe('BotGroupRoomView (core Composer + Replies policy routing)', () => {
     ).toBeNull();
   });
 
-  it('switches Replies policy across member, All bots, and Only when mentioned, and honors model picker', async () => {
+  it('switches Replies policy via PATCH API, handles concurrent multi-bot responses, and honors @mention override', async () => {
     const user = userEvent.setup();
-    const backend = new FakeBackend();
+    const backend = createBackendWithCoreGroup();
 
     renderWithProviders(<BotGroupRoomView groupId="group-core" />, {
       shell: createTestShell(backend),
     });
     await screen.findByRole('heading', { name: 'Core Engineering' });
+    await screen.findByText(/Dev Lead, Researcher/);
 
     // Open Replies menu -> verify heading, pure member names without @, and both global policies
     await user.click(screen.getByTestId('group-replies-trigger'));
@@ -132,25 +150,33 @@ describe('BotGroupRoomView (core Composer + Replies policy routing)', () => {
     expect(researcherOpt).toHaveAttribute('aria-checked', 'false');
     expect(within(menu).queryByText(/@dev-lead/)).toBeNull();
 
-    // 1. Switch to All bots -> both members respond
+    // 1. Switch to All bots -> persisted via PATCH and both members respond concurrently
     await user.click(
       within(menu).getByRole('menuitemradio', { name: '全部成员' }),
     );
-    expect(screen.getByTestId('group-replies-trigger')).toHaveAttribute(
-      'data-reply-policy',
-      'all',
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('group-replies-trigger')).toHaveAttribute(
+        'data-reply-policy',
+        'all',
+      );
+      expect(
+        backend.botGroups.find((g) => g.id === 'group-core')?.reply_policy,
+      ).toEqual({ kind: 'all' });
+    });
 
     const box = screen.getByRole('textbox', { name: '消息' });
     await user.type(box, '全员同步一下风险{Enter}');
     await waitFor(() => {
-      const msgs =
-        useBotGroupsStore.getState().messagesByGroupId['group-core'] ?? [];
-      const botReplies = msgs.filter((m) => m.senderKind === 'bot');
-      expect(botReplies.map((m) => m.senderBotId)).toEqual([
+      const msgs = backend.botGroupMessages['group-core'] ?? [];
+      const botReplies = msgs.filter((m) => m.sender_kind === 'bot');
+      expect(botReplies.map((m) => m.sender_bot_id)).toEqual([
         SEED_BOT_IDS.devLead,
         SEED_BOT_IDS.researcher,
       ]);
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Dev Lead 已跟进/)).toBeInTheDocument();
+      expect(screen.getByText(/Researcher 已跟进/)).toBeInTheDocument();
     });
 
     // 2. Switch to Only when mentioned -> plain message gets 0 bot replies
@@ -159,20 +185,19 @@ describe('BotGroupRoomView (core Composer + Replies policy routing)', () => {
     await user.click(
       within(menu2).getByRole('menuitemradio', { name: '仅被提及时' }),
     );
-    expect(screen.getByTestId('group-replies-trigger')).toHaveAttribute(
-      'data-reply-policy',
-      'mentioned_only',
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('group-replies-trigger')).toHaveAttribute(
+        'data-reply-policy',
+        'mentioned_only',
+      );
+    });
 
-    const countBefore = (
-      useBotGroupsStore.getState().messagesByGroupId['group-core'] ?? []
-    ).length;
+    const countBefore = (backend.botGroupMessages['group-core'] ?? []).length;
     await user.type(box, '备忘一条不需要回复的记录{Enter}');
     await waitFor(() => {
-      const msgs =
-        useBotGroupsStore.getState().messagesByGroupId['group-core'] ?? [];
+      const msgs = backend.botGroupMessages['group-core'] ?? [];
       expect(msgs.length).toBe(countBefore + 1);
-      expect(msgs[msgs.length - 1]?.senderKind).toBe('user');
+      expect(msgs[msgs.length - 1]?.sender_kind).toBe('user');
     });
 
     // Mentioning @researcher in Only when mentioned mode -> only Researcher replies
@@ -185,15 +210,165 @@ describe('BotGroupRoomView (core Composer + Replies policy routing)', () => {
     await user.keyboard('帮我查一下{Enter}');
 
     await waitFor(() => {
-      const msgs =
-        useBotGroupsStore.getState().messagesByGroupId['group-core'] ?? [];
+      const msgs = backend.botGroupMessages['group-core'] ?? [];
       const last = msgs[msgs.length - 1];
-      expect(last?.senderKind).toBe('bot');
-      expect(last?.senderBotId).toBe(SEED_BOT_IDS.researcher);
+      expect(last?.sender_kind).toBe('bot');
+      expect(last?.sender_bot_id).toBe(SEED_BOT_IDS.researcher);
     });
 
     // 3. Model picker works inside group chat
     await user.click(screen.getByTestId('model-picker-trigger'));
     expect(await screen.findByTestId('model-picker-menu')).toBeInTheDocument();
+  });
+
+  it('renders single bot status="failed" neutrally without blocking other bots or the room', async () => {
+    const user = userEvent.setup();
+    const backend = createBackendWithCoreGroup();
+    backend.botGroupFailBotIds.add(SEED_BOT_IDS.researcher);
+    backend.seedBotGroup({
+      id: 'group-core',
+      name: 'Core Engineering',
+      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.researcher],
+      reply_policy: { kind: 'all' },
+    });
+
+    renderWithProviders(<BotGroupRoomView groupId="group-core" />, {
+      shell: createTestShell(backend),
+    });
+    await screen.findByRole('heading', { name: 'Core Engineering' });
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    await user.type(box, '并发测试容错{Enter}');
+
+    await waitFor(() => {
+      expect(screen.getByText(/Dev Lead 已跟进/)).toBeInTheDocument();
+      const failedCard = document.querySelector(
+        '[data-slot="bot-group-message-failed"]',
+      );
+      expect(failedCard).not.toBeNull();
+      expect(failedCard?.textContent).toContain('Researcher 暂时无法响应');
+    });
+    // Waiting indicator clears once all bots have settled (completed or failed)
+    expect(
+      document.querySelector('[data-slot="bot-group-waiting"]'),
+    ).toBeNull();
+  });
+
+  it('deduplicates repeated SSE bot_group.message.created events by message.id', async () => {
+    const backend = createBackendWithCoreGroup();
+    renderWithProviders(<BotGroupRoomView groupId="group-core" />, {
+      shell: createTestShell(backend),
+    });
+    await screen.findByRole('heading', { name: 'Core Engineering' });
+
+    const sseMsg = {
+      id: 'bgmsg_dedupe_1',
+      group_id: 'group-core',
+      sender_kind: 'bot' as const,
+      sender_bot_id: SEED_BOT_IDS.devLead,
+      sender_name: 'Dev Lead',
+      content: '跨窗口实时推送消息',
+      reply_policy: null,
+      mentioned_bot_ids: [],
+      status: 'completed' as const,
+      error_message: null,
+      created_at: '2026-12-09T10:00:00.000Z',
+    };
+    backend.emitBotGroupMessage('group-core', sseMsg);
+    backend.emitBotGroupMessage('group-core', sseMsg);
+
+    await waitFor(() => {
+      expect(screen.getAllByText('跨窗口实时推送消息')).toHaveLength(1);
+    });
+
+    expect(mergeGroupMessages([sseMsg], [sseMsg])).toHaveLength(1);
+  });
+
+  it('syncs reply_policy fallback when targeted member bot is removed from the group', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.seedBotGroup({
+      id: 'group-core',
+      name: 'Core Engineering',
+      member_bot_ids: [
+        SEED_BOT_IDS.devLead,
+        SEED_BOT_IDS.researcher,
+        SEED_BOT_IDS.dailyBrief,
+      ],
+      reply_policy: { kind: 'bot', bot_id: SEED_BOT_IDS.devLead },
+    });
+
+    renderWithProviders(<BotGroupRoomView groupId="group-core" />, {
+      shell: createTestShell(backend),
+    });
+    await screen.findByRole('heading', { name: 'Core Engineering' });
+    expect(screen.getByTestId('group-replies-trigger')).toHaveAttribute(
+      'data-reply-policy',
+      `bot:${SEED_BOT_IDS.devLead}`,
+    );
+
+    // Open Manage members -> remove Dev Lead -> Save
+    await user.click(screen.getByRole('button', { name: '管理成员' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(
+      within(dialog).getByRole('checkbox', { name: /Dev Lead/ }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('group-replies-trigger')).toHaveAttribute(
+        'data-reply-policy',
+        `bot:${SEED_BOT_IDS.researcher}`,
+      );
+      expect(screen.getByTestId('group-replies-trigger')).toHaveTextContent(
+        '回复:Researcher',
+      );
+    });
+  });
+
+  it('resets Composer suggest popover state when switching between groups via key={group.id}', async () => {
+    const user = userEvent.setup();
+    const backend = createBackendWithCoreGroup();
+    backend.seedBotGroup({
+      id: 'group-second',
+      name: 'Release Room',
+      member_bot_ids: [SEED_BOT_IDS.dailyBrief, SEED_BOT_IDS.researcher],
+    });
+
+    function SwitchableRoom() {
+      const [activeGroupId, setActiveGroupId] = useState('group-core');
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveGroupId('group-second');
+            }}
+          >
+            switch-group
+          </button>
+          <BotGroupRoomView groupId={activeGroupId} />
+        </>
+      );
+    }
+
+    renderWithProviders(<SwitchableRoom />, {
+      shell: createTestShell(backend),
+    });
+    await screen.findByRole('heading', { name: 'Core Engineering' });
+    await screen.findByText(/Dev Lead, Researcher/);
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    await user.type(box, '@');
+    expect(
+      await screen.findByRole('listbox', { name: '选择 Bot' }),
+    ).toBeInTheDocument();
+
+    // Switch to another group -> Composer remounts via key={group.id}, suggest popover closes cleanly
+    await user.click(screen.getByRole('button', { name: 'switch-group' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Release Room' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('listbox', { name: '选择 Bot' })).toBeNull();
   });
 });

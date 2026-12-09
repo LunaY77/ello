@@ -13,6 +13,9 @@ import type {
   Bootstrap,
   Bot,
   BotDetail,
+  BotGroupListResponse,
+  BotGroupMessageListResponse,
+  BotGroupView,
   BotMemoryList,
   BotPage,
   CodeCommentListResponse,
@@ -615,6 +618,53 @@ export function useWorktreeTerminals(
     enabled: shell !== null && Boolean(worktreeId) && enabled,
   });
   return { ...result, terminals: result.data?.items ?? [] };
+}
+
+/** 真实多 Bot 群聊列表（`GET /v1/bot-groups`）。 */
+export function useBotGroups() {
+  const shell = useShell();
+  const result = useQuery<BotGroupListResponse>({
+    queryKey: queryKeys.botGroups(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listBotGroups(signal);
+    },
+    enabled: shell !== null,
+  });
+  return {
+    ...result,
+    groups: result.data?.items ?? [],
+  };
+}
+
+/** 单个多 Bot 群聊详情（`GET /v1/bot-groups/{group_id}`）。 */
+export function useBotGroup(groupId: string | null) {
+  const shell = useShell();
+  return useQuery<BotGroupView>({
+    queryKey: queryKeys.botGroup(groupId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !groupId) throw new Error('未连接');
+      return shell.api.getBotGroup(groupId, signal);
+    },
+    enabled: shell !== null && Boolean(groupId),
+  });
+}
+
+/** 多 Bot 群聊消息流（`GET /v1/bot-groups/{group_id}/messages`）。 */
+export function useBotGroupMessages(groupId: string | null) {
+  const shell = useShell();
+  const result = useQuery<BotGroupMessageListResponse>({
+    queryKey: queryKeys.botGroupMessages(groupId ?? ''),
+    queryFn: ({ signal }) => {
+      if (!shell || !groupId) throw new Error('未连接');
+      return shell.api.listBotGroupMessages(groupId, { limit: 200 }, signal);
+    },
+    enabled: shell !== null && Boolean(groupId),
+  });
+  return {
+    ...result,
+    messages: result.data?.items ?? [],
+  };
 }
 
 /** 根据项目与引导摘要快速查出某 Project 的主 Worktree ID（或按 ID 查找 Worktree）。 */
