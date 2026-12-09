@@ -38,6 +38,46 @@ export interface MissionControlGroupSection {
   count: number;
 }
 
+/**
+ * 按容器实时可用宽度贪心铺满活跃 Bot 微胶囊：
+ * - 若全部活跃 Bot 放得下，返回全量且不渲染 `+{K} 活跃`；
+ * - 仅当确实溢出时，为 `+{K} 活跃` 预留宽度并展示尽可能多的活跃 Bot；
+ * - 若容器尚未测量（`availableWidth <= 0`，如 jsdom），温和展示全部活跃 Bot。
+ */
+export function computeVisibleActiveChipCount(
+  chipWidths: readonly number[],
+  availableWidth: number,
+  moreButtonWidth = 64,
+  gapPx = 6,
+): number {
+  const total = chipWidths.length;
+  if (total === 0) return 0;
+  if (availableWidth <= 0) return total;
+
+  let fullWidth = 0;
+  for (let i = 0; i < total; i += 1) {
+    fullWidth += (chipWidths[i] ?? 0) + (i > 0 ? gapPx : 0);
+  }
+  if (fullWidth <= availableWidth) {
+    return total;
+  }
+
+  const budget = Math.max(0, availableWidth - moreButtonWidth - gapPx);
+  let used = 0;
+  let count = 0;
+  for (let i = 0; i < total; i += 1) {
+    const w = chipWidths[i] ?? 0;
+    const needed = count > 0 ? w + gapPx : w;
+    if (used + needed <= budget) {
+      used += needed;
+      count += 1;
+    } else {
+      break;
+    }
+  }
+  return count;
+}
+
 /** 终态判定（`done` / `cancelled`）。 */
 export function isTerminalWorkItemStatus(status: WorkItemStatus): boolean {
   return status === 'done' || status === 'cancelled';
