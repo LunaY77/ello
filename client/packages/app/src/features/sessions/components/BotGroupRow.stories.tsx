@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useEffect, useState } from 'react';
 import { fn } from 'storybook/test';
 
+import { useBotGroupsStore } from '../model/bot-groups';
+
 import { BotGroupMembersDialog } from './BotGroupMembersDialog';
 import { BotGroupRoomView } from './BotGroupRoomView';
 import { BotGroupRow } from './BotGroupRow';
@@ -137,9 +139,15 @@ export const ManageMembersModal: Story = {
 function MockGroupRoomHarness({
   defaultRepliesOpen = false,
   width,
+  locale = 'zh-CN',
+  waitingBotIds,
+  includeFailedReply = false,
 }: {
   defaultRepliesOpen?: boolean;
   width?: number;
+  locale?: 'zh-CN' | 'en';
+  waitingBotIds?: readonly string[];
+  includeFailedReply?: boolean;
 }) {
   const [shell] = useState(() => {
     const backend = new FakeBackend({
@@ -155,43 +163,84 @@ function MockGroupRoomHarness({
         SEED_BOT_IDS.qaWatch,
       ],
     });
-    backend.seedBotGroupMessages('group-core', [
+    const baseMessages = [
       {
         id: 'gm-1',
         group_id: 'group-core',
-        sender_kind: 'bot',
-        sender_bot_id: SEED_BOT_IDS.devLead,
-        sender_name: 'Dev Lead',
-        content:
-          '左侧栏已升级为方案 A 可折叠群聊容器，大家直接在本房间同步进度。',
-        reply_policy: null,
+        sender_kind: 'user' as const,
+        sender_bot_id: null,
+        sender_name: locale === 'en' ? 'You' : '我',
+        content: '同步一下多 Bot 并发响应与单条失败容错状态。',
+        reply_policy: { kind: 'all' as const },
         mentioned_bot_ids: [],
-        status: 'completed',
+        status: 'completed' as const,
         error_message: null,
         created_at: '2026-11-23T09:50:00.000Z',
       },
       {
         id: 'gm-2',
         group_id: 'group-core',
-        sender_kind: 'bot',
-        sender_bot_id: SEED_BOT_IDS.researcher,
-        sender_name: 'Researcher',
-        content: '216px 窄侧栏三层展开零溢出验证通过。',
+        sender_kind: 'bot' as const,
+        sender_bot_id: SEED_BOT_IDS.devLead,
+        sender_name: 'Dev Lead',
+        content:
+          '左侧栏已升级为方案 A 可折叠群聊容器，大家直接在本房间同步进度。',
         reply_policy: null,
         mentioned_bot_ids: [],
-        status: 'completed',
+        status: 'completed' as const,
         error_message: null,
-        created_at: '2026-11-23T09:55:00.000Z',
+        created_at: '2026-11-23T09:52:00.000Z',
       },
-    ]);
+      ...(includeFailedReply
+        ? [
+            {
+              id: 'gm-3-failed',
+              group_id: 'group-core',
+              sender_kind: 'bot' as const,
+              sender_bot_id: SEED_BOT_IDS.researcher,
+              sender_name: 'Researcher',
+              content: '',
+              reply_policy: null,
+              mentioned_bot_ids: [],
+              status: 'failed' as const,
+              error_message:
+                'UpstreamProviderTimeoutError:https://api.example.invalid/v1/runs/01JFK9X8Z2Q7M4N6P8R0T2V4W6?reason=gateway_deadline_exceeded_without_retry',
+              created_at: '2026-11-23T09:54:00.000Z',
+            },
+          ]
+        : [
+            {
+              id: 'gm-3',
+              group_id: 'group-core',
+              sender_kind: 'bot' as const,
+              sender_bot_id: SEED_BOT_IDS.researcher,
+              sender_name: 'Researcher',
+              content: '216px 窄侧栏三层展开零溢出验证通过。',
+              reply_policy: null,
+              mentioned_bot_ids: [],
+              status: 'completed' as const,
+              error_message: null,
+              created_at: '2026-11-23T09:55:00.000Z',
+            },
+          ]),
+    ];
+    backend.seedBotGroupMessages('group-core', baseMessages);
     return createTestShell(backend);
   });
 
   useEffect(() => {
     const prefs = getPrefsState();
     prefs.saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
-    prefs.setLocale('zh-CN');
-  }, []);
+    prefs.setLocale(locale);
+    const store = useBotGroupsStore.getState();
+    store.reset();
+    if (waitingBotIds && waitingBotIds.length > 0) {
+      store.setPendingBatch('group-core', 'gm-3', waitingBotIds);
+    }
+    return () => {
+      useBotGroupsStore.getState().clearPending('group-core');
+    };
+  }, [locale, waitingBotIds]);
 
   return (
     <TooltipProvider>
@@ -229,4 +278,26 @@ export const GroupRoomNarrow360px: Story = {
   parameters: { layout: 'fullscreen' },
   decorators: [(Story) => <div>{Story()}</div>],
   render: () => <MockGroupRoomHarness width={360} />,
+};
+
+export const GroupRoomWaitingMultiBotNarrow360px: Story = {
+  parameters: { layout: 'fullscreen' },
+  decorators: [(Story) => <div>{Story()}</div>],
+  render: () => (
+    <MockGroupRoomHarness
+      width={360}
+      waitingBotIds={[
+        SEED_BOT_IDS.devLead,
+        SEED_BOT_IDS.dailyBrief,
+        SEED_BOT_IDS.researcher,
+        SEED_BOT_IDS.qaWatch,
+      ]}
+    />
+  ),
+};
+
+export const GroupRoomFailedReplyNarrow360px: Story = {
+  parameters: { layout: 'fullscreen' },
+  decorators: [(Story) => <div>{Story()}</div>],
+  render: () => <MockGroupRoomHarness width={360} includeFailedReply />,
 };

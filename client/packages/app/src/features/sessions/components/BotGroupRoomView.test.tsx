@@ -1,10 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   mergeGroupMessages,
+  PENDING_GROUP_REPLY_TIMEOUT_MS,
   toGroupRoomPreview,
   useBotGroupsStore,
 } from '../model/bot-groups';
@@ -370,5 +371,80 @@ describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
       await screen.findByRole('heading', { name: 'Release Room' }),
     ).toBeInTheDocument();
     expect(screen.queryByRole('listbox', { name: '选择 Bot' })).toBeNull();
+  });
+
+  it('uses locale-appropriate separator in waiting indicator and clears pending batch on timeout or group switch', async () => {
+    const user = userEvent.setup();
+    const backend = createBackendWithCoreGroup();
+    backend.seedBotGroup({
+      id: 'group-second',
+      name: 'Release Room',
+      member_bot_ids: [SEED_BOT_IDS.dailyBrief, SEED_BOT_IDS.researcher],
+    });
+    getPrefsState().setLocale('en');
+    useBotGroupsStore
+      .getState()
+      .setPendingBatch('group-core', 'bgmsg_pending', [
+        SEED_BOT_IDS.devLead,
+        SEED_BOT_IDS.researcher,
+      ]);
+
+    function SwitchableRoom() {
+      const [activeGroupId, setActiveGroupId] = useState('group-core');
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveGroupId('group-second');
+            }}
+          >
+            switch-group
+          </button>
+          <BotGroupRoomView groupId={activeGroupId} />
+        </>
+      );
+    }
+
+    renderWithProviders(<SwitchableRoom />, {
+      shell: createTestShell(backend),
+    });
+    await screen.findByRole('heading', { name: 'Core Engineering' });
+
+    // EN locale uses ", " instead of Chinese "、"
+    const waiting = await screen.findByText(
+      'Waiting for Dev Lead, Researcher…',
+    );
+    expect(waiting).toBeInTheDocument();
+
+    // Switching group clears pending batch for the previous group
+    await user.click(screen.getByRole('button', { name: 'switch-group' }));
+    await screen.findByRole('heading', { name: 'Release Room' });
+    expect(
+      useBotGroupsStore.getState().pendingByGroupId['group-core'],
+    ).toBeUndefined();
+
+    // Auto-clear after 90s timeout
+    vi.useFakeTimers();
+    try {
+      act(() => {
+        useBotGroupsStore
+          .getState()
+          .setPendingBatch('group-second', 'bgmsg_timeout', [
+            SEED_BOT_IDS.dailyBrief,
+          ]);
+      });
+      expect(
+        useBotGroupsStore.getState().pendingByGroupId['group-second'],
+      ).toBeDefined();
+      act(() => {
+        vi.advanceTimersByTime(PENDING_GROUP_REPLY_TIMEOUT_MS + 50);
+      });
+      expect(
+        useBotGroupsStore.getState().pendingByGroupId['group-second'],
+      ).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

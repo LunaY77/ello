@@ -211,6 +211,10 @@ export function Sidebar({
     (s) => s.toggleHidePausedBots,
   );
 
+  const manuallyUnreadByGroupId = useBotGroupsStore(
+    (s) => s.manuallyUnreadByGroupId,
+  );
+  const setManuallyUnread = useBotGroupsStore((s) => s.setManuallyUnread);
   const clearGroup = useBotGroupsStore((s) => s.clearGroup);
 
   const bootstrapQuery = useBootstrap();
@@ -586,6 +590,7 @@ export function Sidebar({
 
   const handleOpenGroupRoom = useCallback(
     (group: BotGroupView) => {
+      setManuallyUnread(group.id, false);
       if (shell && group.unread) {
         upsertBotGroupInCache(queryClient, { ...group, unread: false });
         void shell.api
@@ -600,7 +605,7 @@ export function Sidebar({
       navigateGroup(group.id);
       onNavigate?.();
     },
-    [onNavigate, queryClient, shell],
+    [onNavigate, queryClient, setManuallyUnread, shell],
   );
 
   const handleToggleFolderCollapsed = useCallback(
@@ -756,6 +761,7 @@ export function Sidebar({
       if (!shell) return;
       const previous = group;
       const nextUnread = !group.unread;
+      setManuallyUnread(group.id, nextUnread);
       upsertBotGroupInCache(queryClient, { ...group, unread: nextUnread });
       try {
         const updated = await shell.api.markBotGroupRead(group.id, {
@@ -763,11 +769,12 @@ export function Sidebar({
         });
         upsertBotGroupInCache(queryClient, updated);
       } catch (error: unknown) {
+        setManuallyUnread(group.id, previous.unread);
         upsertBotGroupInCache(queryClient, previous);
         toast.error(describeError(error).text);
       }
     },
-    [queryClient, shell],
+    [queryClient, setManuallyUnread, shell],
   );
 
   // --- Manual 排序（Pointer Events 拖拽 + ⌥↑/⌥↓） ---
@@ -1522,9 +1529,12 @@ export function Sidebar({
                 : !isCollapsed;
 
               const isFolderMuted = group.muted;
-              const isGroupUnread = group.unread;
               const isGroupCurrent =
                 route?.kind === 'group' && route.groupId === group.id;
+              // 当前已打开群收到后台 Bot 回复 SSE 时不闪现未读红点；仅用户主动标记未读时保留显示
+              const isGroupUnread = isGroupCurrent
+                ? group.unread && Boolean(manuallyUnreadByGroupId[group.id])
+                : group.unread;
               const unpinnedFolder: TeamFolder = {
                 id: group.id,
                 name: group.name,

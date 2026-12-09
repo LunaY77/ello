@@ -10,8 +10,12 @@ import type {
   BotGroupMessageView,
   BotGroupReplyPolicy,
   BotGroupView,
+  SendBotGroupMessageResponse,
 } from '@/lib/api';
 import type { GroupReplyPolicy } from '@/lib/composer';
+
+/** 等待 Bot 回复活态指示的超时上限（90s），防止后端异常断流导致永久卡死。 */
+export const PENDING_GROUP_REPLY_TIMEOUT_MS = 90_000;
 
 export interface GroupRoomPreview {
   senderName: string;
@@ -22,28 +26,40 @@ export interface GroupRoomPreview {
 export interface PendingGroupBatch {
   afterMessageId: string;
   botIds: string[];
+  startedAt: number;
 }
 
 interface BotGroupsUiState {
   /** 每个群最近一次用户发送后正在等待回复的目标 Bot IDs（纯瞬态 UI 指示，不落盘）。 */
   pendingByGroupId: Record<string, PendingGroupBatch>;
+  /** 用户在当前群停留期间主动右键标为未读的标记，用于区分后台 SSE 自动未读与人工标记未读。 */
+  manuallyUnreadByGroupId: Record<string, boolean>;
   setPendingBatch: (
     groupId: string,
     afterMessageId: string,
     botIds: readonly string[],
+    startedAt?: number,
   ) => void;
+  setManuallyUnread: (groupId: string, unread: boolean) => void;
+  clearPending: (groupId: string) => void;
   clearGroup: (groupId: string) => void;
   reset: () => void;
 }
 
 /**
- * 群聊瞬态 UI 状态层（仅存“等待 Bot 回复中”的调度批次）；
+ * 群聊瞬态 UI 状态层（仅存“等待 Bot 回复中”的调度批次与人工标未读态）；
  * 群实体、成员、策略、静音、未读与消息流全部以 `/v1/bot-groups` TanStack Query 缓存 + Global Delta SSE 为单一事实源。
  */
 export const useBotGroupsStore = create<BotGroupsUiState>((set) => ({
   pendingByGroupId: {},
+  manuallyUnreadByGroupId: {},
 
-  setPendingBatch: (groupId, afterMessageId, botIds) => {
+  setPendingBatch: (
+    groupId,
+    afterMessageId,
+    botIds,
+    startedAt = Date.now(),
+  ) => {
     set((state) => {
       if (botIds.length === 0) {
         const rest = Object.fromEntries(
@@ -56,8 +72,42 @@ export const useBotGroupsStore = create<BotGroupsUiState>((set) => ({
       return {
         pendingByGroupId: {
           ...state.pendingByGroupId,
-          [groupId]: { afterMessageId, botIds: [...botIds] },
+          [groupId]: { afterMessageId, botIds: [...botIds], startedAt },
         },
+      };
+    });
+  },
+
+  setManuallyUnread: (groupId, unread) => {
+    set((state) => {
+      if (!unread) {
+        if (!state.manuallyUnreadByGroupId[groupId]) return state;
+        return {
+          manuallyUnreadByGroupId: Object.fromEntries(
+            Object.entries(state.manuallyUnreadByGroupId).filter(
+              ([key]) => key !== groupId,
+            ),
+          ),
+        };
+      }
+      return {
+        manuallyUnreadByGroupId: {
+          ...state.manuallyUnreadByGroupId,
+          [groupId]: true,
+        },
+      };
+    });
+  },
+
+  clearPending: (groupId) => {
+    set((state) => {
+      if (!state.pendingByGroupId[groupId]) return state;
+      return {
+        pendingByGroupId: Object.fromEntries(
+          Object.entries(state.pendingByGroupId).filter(
+            ([key]) => key !== groupId,
+          ),
+        ),
       };
     });
   },
@@ -69,11 +119,16 @@ export const useBotGroupsStore = create<BotGroupsUiState>((set) => ({
           ([key]) => key !== groupId,
         ),
       ),
+      manuallyUnreadByGroupId: Object.fromEntries(
+        Object.entries(state.manuallyUnreadByGroupId).filter(
+          ([key]) => key !== groupId,
+        ),
+      ),
     }));
   },
 
   reset: () => {
-    set({ pendingByGroupId: {} });
+    set({ pendingByGroupId: {}, manuallyUnreadByGroupId: {} });
   },
 }));
 
@@ -162,12 +217,14 @@ export function mergeGroupMessages(
   });
 }
 
-/** 计算当前批次尚未落位的目标 Bot IDs（任意 Bot 完成或失败落盘即自动移出等待态）。 */
+/** 计算当前批次尚未落位的目标 Bot IDs（任意 Bot 完成/失败落盘或超过 90s 超时即移出等待态）。 */
 export function resolveWaitingBotIds(
   pending: PendingGroupBatch | undefined,
   messages: readonly BotGroupMessageView[],
+  now = Date.now(),
 ): string[] {
   if (!pending || pending.botIds.length === 0) return [];
+  if (now - pending.startedAt >= PENDING_GROUP_REPLY_TIMEOUT_MS) return [];
   const afterIdx = messages.findIndex((m) => m.id === pending.afterMessageId);
   if (afterIdx === -1) return pending.botIds;
   const repliedBotIds = new Set<string>();
@@ -204,6 +261,55 @@ export function upsertBotGroupInCache(
         ? items.map((g) => (g.id === group.id ? group : g))
         : [group, ...items];
       return { items: sortGroups(merged) };
+    },
+  );
+}
+
+/**
+ * 发送消息响应回写群缓存：严格使用函数式 updater，仅当 `res.message.created_at >= prev.last_message_at`
+ * 时才更新 `last_message` / `last_message_at`，杜绝旧闭包覆盖更新的 SSE 缓存。
+ */
+export function patchBotGroupAfterSend(
+  queryClient: QueryClient,
+  groupId: string,
+  res: SendBotGroupMessageResponse,
+): void {
+  const preview: BotGroupLastMessagePreview = {
+    id: res.message.id,
+    sender_kind: res.message.sender_kind,
+    sender_bot_id: res.message.sender_bot_id ?? null,
+    sender_name: res.message.sender_name,
+    content: res.message.content,
+    status: res.message.status,
+    created_at: res.message.created_at,
+  };
+  const apply = (prev: BotGroupView): BotGroupView => {
+    const isNewerOrEqual =
+      res.message.created_at >= (prev.last_message_at ?? '');
+    return {
+      ...prev,
+      reply_policy: res.effective_reply_policy,
+      unread: false,
+      ...(isNewerOrEqual
+        ? {
+            last_message: preview,
+            last_message_at: res.message.created_at,
+          }
+        : {}),
+    };
+  };
+
+  queryClient.setQueryData<BotGroupView>(queryKeys.botGroup(groupId), (prev) =>
+    prev ? apply(prev) : prev,
+  );
+  queryClient.setQueryData<BotGroupListResponse>(
+    queryKeys.botGroups(),
+    (prev) => {
+      if (!prev) return prev;
+      const nextItems = prev.items.map((g) =>
+        g.id === groupId ? apply(g) : g,
+      );
+      return { items: sortGroups(nextItems) };
     },
   );
 }

@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import {
   fromApiReplyPolicy,
   mergeGroupMessages,
+  patchBotGroupAfterSend,
+  PENDING_GROUP_REPLY_TIMEOUT_MS,
   resolveWaitingBotIds,
   toApiReplyPolicy,
 } from './bot-groups';
@@ -130,6 +132,33 @@ describe('bot-groups API client, SSE delta sync, and legacy prefs compatibility'
         listAfterUpdate?.items.find((g) => g.id === created.id)?.name,
       ).toBe('SSE Squad Renamed');
 
+      // 1. Unopened group (uncached messages): SSE must NOT create a partial 1-message cache page
+      const uncachedMsg = {
+        id: 'bgmsg_uncached_1',
+        group_id: created.id,
+        sender_kind: 'bot' as const,
+        sender_bot_id: SEED_BOT_IDS.devLead,
+        sender_name: 'Dev Lead',
+        content: '未打开群聊的后台推送',
+        reply_policy: null,
+        mentioned_bot_ids: [],
+        status: 'completed' as const,
+        error_message: null,
+        created_at: '2026-12-09T10:14:00.000Z',
+      };
+      backend.emitBotGroupMessage(created.id, uncachedMsg);
+      await new Promise((r) => setTimeout(r, 20));
+      expect(
+        queryClient.getQueryData<BotGroupMessageListResponse>(
+          queryKeys.botGroupMessages(created.id),
+        ),
+      ).toBeUndefined();
+
+      // 2. Loaded group cache: SSE upserts and deduplicates by message.id
+      queryClient.setQueryData<BotGroupMessageListResponse>(
+        queryKeys.botGroupMessages(created.id),
+        { items: [], next_cursor: null, has_more: false },
+      );
       const sseMessage = {
         id: 'bgmsg_sse_1',
         group_id: created.id,
@@ -203,13 +232,62 @@ describe('bot-groups API client, SSE delta sync, and legacy prefs compatibility'
       sender_name: first.display_name,
       created_at: '2026-12-09T10:00:01.000Z',
     };
+    const now = Date.parse('2026-12-09T10:00:05.000Z');
     expect(mergeGroupMessages([userMsg, botReply], [botReply])).toHaveLength(2);
     expect(
       resolveWaitingBotIds(
-        { afterMessageId: 'm1', botIds: [first.id, second.id] },
+        {
+          afterMessageId: 'm1',
+          botIds: [first.id, second.id],
+          startedAt: now - 5_000,
+        },
         [userMsg, botReply],
+        now,
       ),
     ).toEqual([second.id]);
+    // Exceeding 90s timeout automatically clears waiting responders
+    expect(
+      resolveWaitingBotIds(
+        {
+          afterMessageId: 'm1',
+          botIds: [first.id, second.id],
+          startedAt: now - PENDING_GROUP_REPLY_TIMEOUT_MS,
+        },
+        [userMsg, botReply],
+        now,
+      ),
+    ).toEqual([]);
+
+    // patchBotGroupAfterSend never overwrites a newer SSE last_message
+    const qc = new QueryClient();
+    const newerGroup = backend.seedBotGroup({
+      id: 'g1',
+      name: 'Fresh',
+      member_bot_ids: [first.id, second.id],
+      last_message: {
+        id: 'm_newer',
+        sender_kind: 'bot',
+        sender_bot_id: first.id,
+        sender_name: first.display_name,
+        content: 'newer sse reply',
+        status: 'completed',
+        created_at: '2026-12-09T10:05:00.000Z',
+      },
+      last_message_at: '2026-12-09T10:05:00.000Z',
+    });
+    qc.setQueryData(queryKeys.botGroup('g1'), newerGroup);
+    qc.setQueryData(queryKeys.botGroups(), { items: [newerGroup] });
+    patchBotGroupAfterSend(qc, 'g1', {
+      message: userMsg,
+      effective_reply_policy: { kind: 'all' },
+      dispatched_bot_ids: [first.id],
+    });
+    const afterPatch = qc.getQueryData<typeof newerGroup>(
+      queryKeys.botGroup('g1'),
+    );
+    expect(afterPatch?.last_message?.id).toBe('m_newer');
+    expect(afterPatch?.last_message_at).toBe('2026-12-09T10:05:00.000Z');
+    expect(afterPatch?.reply_policy).toEqual({ kind: 'all' });
 
     // Legacy localStorage prefs containing old teamFolders migrate collapsed state without crashing
     const migrated = sanitize({
