@@ -19,8 +19,8 @@ _HANDLE_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_.-])@([A-Za-z0-9_-]+)")
 
 
 def is_bot_active_responder(bot: BotRow) -> bool:
-    """判断 Bot 当前是否处于可参与群聊回复的有效状态（已启用且未归档）。"""
-    return bool(bot.enabled) and bot.archived_at is None
+    """判断 Bot 当前是否处于可参与群聊回复的有效状态（已启用、未暂停且未归档）。"""
+    return bool(bot.enabled) and not bool(bot.paused) and bot.archived_at is None
 
 
 def bot_display_label(bot: BotRow) -> str:

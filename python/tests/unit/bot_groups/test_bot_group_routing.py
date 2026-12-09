@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from ello.models import BotRow
 from ello.services.bot_groups import (
+    BotGroupMessageView,
+    BotGroupReplyRequest,
     GroupReplyPolicyAll,
     GroupReplyPolicyBot,
     GroupReplyPolicyMentionedOnly,
+    build_group_reply_prompt,
     extract_mentioned_handles,
     resolve_default_reply_policy,
     resolve_effective_reply_policy,
@@ -19,6 +22,7 @@ def _bot(
     handle: str,
     *,
     enabled: bool = True,
+    paused: bool = False,
     archived_at: str | None = None,
 ) -> BotRow:
     return BotRow(
@@ -26,6 +30,7 @@ def _bot(
         handle=handle,
         display_name=handle.title(),
         enabled=int(enabled),
+        paused=int(paused),
         archived_at=archived_at,
         revision=1,
         created_at="2026-12-09T00:00:00Z",
@@ -120,3 +125,67 @@ def test_resolve_group_responders_priority() -> None:
     )
     assert [b.id for b in responders] == ["bot_lead", "bot_be", "bot_fe"]
     assert mentioned == ()
+
+
+def test_paused_bot_is_filtered_and_triggers_policy_fallback() -> None:
+    paused_lead = _bot("bot_paused", "lead", paused=True)
+    be = _bot("bot_be", "backend")
+
+    # 首位成员暂停时默认策略跳过它
+    assert resolve_default_reply_policy([paused_lead, be]) == GroupReplyPolicyBot(bot_id="bot_be")
+    assert resolve_default_reply_policy([paused_lead]) == GroupReplyPolicyMentionedOnly()
+
+    # 目标策略指向已暂停成员 -> 自动回退到下一位有效成员
+    assert resolve_effective_reply_policy(
+        GroupReplyPolicyBot(bot_id="bot_paused"), [paused_lead, be]
+    ) == GroupReplyPolicyBot(bot_id="bot_be")
+
+    # all 与 @handle 均过滤已暂停 Bot
+    responders_all, _ = resolve_group_responders(
+        content="Hello all",
+        members=[paused_lead, be],
+        effective_policy=GroupReplyPolicyAll(),
+    )
+    assert [b.id for b in responders_all] == ["bot_be"]
+
+    responders_mention, mentioned = resolve_group_responders(
+        content="Ping @lead",
+        members=[paused_lead, be],
+        effective_policy=GroupReplyPolicyMentionedOnly(),
+    )
+    assert responders_mention == ()
+    assert mentioned == ()
+
+
+def test_build_group_reply_prompt_dedupes_trigger_message() -> None:
+    be = _bot("bot_be", "backend")
+    prior = BotGroupMessageView(
+        id="bgmsg_1",
+        group_id="bgrp_1",
+        sender_kind="user",
+        sender_name="You",
+        content="Earlier context message",
+        status="completed",
+        created_at="2026-12-09T00:00:00Z",
+    )
+    trigger = BotGroupMessageView(
+        id="bgmsg_2",
+        group_id="bgrp_1",
+        sender_kind="user",
+        sender_name="You",
+        content="Unique latest question",
+        status="completed",
+        created_at="2026-12-09T00:00:01Z",
+    )
+    prompt = build_group_reply_prompt(
+        BotGroupReplyRequest(
+            group_id="bgrp_1",
+            group_name="Core",
+            target_bot=be,
+            all_members=(be,),
+            trigger_message=trigger,
+            recent_messages=(prior, trigger),
+        )
+    )
+    assert "Earlier context message" in prompt
+    assert prompt.count("Unique latest question") == 1

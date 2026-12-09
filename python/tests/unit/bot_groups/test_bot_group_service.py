@@ -13,6 +13,7 @@ from ello.assembly import Paths, build_runtime
 from ello.core.database import Database
 from ello.core.lifespan import RunTaskRegistry
 from ello.services.bot_groups import (
+    MAX_GROUP_MEMBERS,
     BotGroupReplyRequest,
     BotGroupService,
     CreateBotGroupInput,
@@ -311,5 +312,83 @@ async def test_bot_group_invalid_inputs_rejected(tmp_path: Path) -> None:
                 )
             )
         assert getattr(exc_info2.value, "http_status", None) == 400
+    finally:
+        await db.close()
+
+
+async def test_hard_delete_policy_target_bot_falls_back_to_next_active_member(tmp_path: Path) -> None:
+    db = Database(tmp_path)
+    await db.init()
+    try:
+        bot_repo = BotRepository(db)
+        lead = await bot_repo.create(handle="lead", display_name="Lead")
+        backend = await bot_repo.create(handle="backend", display_name="Backend")
+        service = BotGroupService(db)
+
+        group = await service.create_group(
+            CreateBotGroupInput(name="Fallback Squad", member_bot_ids=(lead.id, backend.id))
+        )
+        assert group.reply_policy == GroupReplyPolicyBot(bot_id=lead.id)
+
+        # 硬删策略目标 Bot（触发 ON DELETE SET NULL -> reply_policy_bot_id=NULL & 级联移出成员）
+        await bot_repo.delete_hard(lead.id)
+
+        reloaded = await service.get_group(group.id)
+        assert reloaded.member_bot_ids == (backend.id,)
+        assert reloaded.reply_policy == GroupReplyPolicyBot(bot_id=backend.id)
+
+        # 再硬删最后一位成员 -> 回退 mentioned_only
+        await bot_repo.delete_hard(backend.id)
+        empty_group = await service.get_group(group.id)
+        assert empty_group.member_bot_ids == ()
+        assert empty_group.reply_policy == GroupReplyPolicyMentionedOnly()
+    finally:
+        await db.close()
+
+
+async def test_patch_incremental_members_max_limit_and_existing_archived_member(tmp_path: Path) -> None:
+    db = Database(tmp_path)
+    await db.init()
+    try:
+        bot_repo = BotRepository(db)
+        archived_member = await bot_repo.create(handle="old-member", display_name="Old Member")
+        active_member = await bot_repo.create(handle="active-member", display_name="Active Member")
+        new_member = await bot_repo.create(handle="new-member", display_name="New Member")
+        other_archived = await bot_repo.create(handle="other-archived", display_name="Other Archived")
+        service = BotGroupService(db)
+
+        group = await service.create_group(
+            CreateBotGroupInput(name="Archive Test", member_bot_ids=(archived_member.id, active_member.id))
+        )
+        # 软归档既有群成员与外部 Bot
+        await bot_repo.archive(archived_member.id, expected_revision=archived_member.revision)
+        await bot_repo.archive(other_archived.id, expected_revision=other_archived.revision)
+
+        # 既有归档成员仍在群内时，增量添加新活跃成员不被阻断
+        updated = await service.update_group(
+            group.id,
+            UpdateBotGroupInput(add_bot_ids=(new_member.id,)),
+        )
+        assert updated.member_bot_ids == (archived_member.id, active_member.id, new_member.id)
+        assert updated.reply_policy == GroupReplyPolicyBot(bot_id=active_member.id)
+
+        # 试图新增外部已归档 Bot 仍被 404 拒绝
+        with pytest.raises(Exception) as exc_archived:
+            await service.update_group(
+                group.id,
+                UpdateBotGroupInput(add_bot_ids=(other_archived.id,)),
+            )
+        assert getattr(exc_archived.value, "http_status", None) == 404
+
+        # 增量添加导致总数超过 MAX_GROUP_MEMBERS -> 400 InvalidRequestError
+        extra_bots = [
+            await bot_repo.create(handle=f"bulk-{idx}", display_name=f"Bulk {idx}") for idx in range(MAX_GROUP_MEMBERS)
+        ]
+        with pytest.raises(Exception) as exc_limit:
+            await service.update_group(
+                group.id,
+                UpdateBotGroupInput(add_bot_ids=tuple(b.id for b in extra_bots)),
+            )
+        assert getattr(exc_limit.value, "http_status", None) == 400
     finally:
         await db.close()
