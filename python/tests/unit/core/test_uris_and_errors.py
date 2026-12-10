@@ -17,75 +17,46 @@ from ello.core.errors import (
     TosViolationError,
 )
 from ello.core.uris import (
-    ArtifactUri,
     BotMemoryUri,
-    CanvasUri,
-    HighlightUri,
     ProjectFileUri,
-    ProjectKbUri,
     ProjectMemoryUri,
     SessionUri,
-    VaultKbUri,
-    artifact_uri,
     bot_memory_uri,
-    canvas_uri,
     format_ello_uri,
-    highlight_uri,
     parse_ello_uri,
     project_file_uri,
-    project_kb_uri,
     project_memory_uri,
     session_uri,
-    vault_kb_uri,
 )
 from ello_agent.errors import ElloError
 
 
-def test_all_core_and_reserved_plural_uris_roundtrip_cleanly() -> None:
+def test_all_active_plural_uris_roundtrip_cleanly() -> None:
     cases = [
-        (session_uri("sess_01J"), SessionUri(session_id="sess_01J", node_id=None), False),
-        (session_uri("sess_01J", "nd_01K"), SessionUri(session_id="sess_01J", node_id="nd_01K"), False),
-        (bot_memory_uri("bot_01J", "style/python"), BotMemoryUri(bot_id="bot_01J", topic="style/python"), False),
+        (session_uri("sess_01J"), SessionUri(session_id="sess_01J", node_id=None)),
+        (session_uri("sess_01J", "nd_01K"), SessionUri(session_id="sess_01J", node_id="nd_01K")),
+        (bot_memory_uri("bot_01J", "style/python"), BotMemoryUri(bot_id="bot_01J", topic="style/python")),
         (
             project_file_uri("proj_01J", "src/ello/db/uow.py"),
             ProjectFileUri(project_id="proj_01J", path="src/ello/db/uow.py"),
-            False,
         ),
         (
             project_file_uri("proj_01J", "src/ello/db/uow.py", start_line=12),
             ProjectFileUri(project_id="proj_01J", path="src/ello/db/uow.py", start_line=12, end_line=None),
-            False,
         ),
         (
             project_file_uri("proj_01J", "docs/架构 设计.md", start_line=10, end_line=42),
             ProjectFileUri(project_id="proj_01J", path="docs/架构 设计.md", start_line=10, end_line=42),
-            False,
         ),
         (
             project_memory_uri("proj_01J", "architecture"),
             ProjectMemoryUri(project_id="proj_01J", topic="architecture"),
-            False,
         ),
-        # v3 reserved namespaces per A3
-        (
-            project_kb_uri("proj_01J", "adr/wal.md", fragment="sec-1"),
-            ProjectKbUri(project_id="proj_01J", path="adr/wal.md", fragment="sec-1"),
-            True,
-        ),
-        (
-            vault_kb_uri("personal", "papers/react.pdf", fragment="p3"),
-            VaultKbUri(vault_id="personal", path="papers/react.pdf", fragment="p3"),
-            True,
-        ),
-        (canvas_uri("cvs_01J", "node_7"), CanvasUri(canvas_id="cvs_01J", node_id="node_7"), True),
-        (highlight_uri("hl_01J"), HighlightUri(highlight_id="hl_01J"), True),
-        (artifact_uri("art_01J"), ArtifactUri(artifact_id="art_01J"), True),
     ]
 
-    for raw_uri, expected_obj, expected_v3 in cases:
+    for raw_uri, expected_obj in cases:
         parsed = parse_ello_uri(raw_uri)
         assert parsed == expected_obj
-        assert parsed.is_v3_reserved is expected_v3
         assert format_ello_uri(parsed) == raw_uri
         assert parsed.to_uri() == raw_uri
 
@@ -99,8 +70,11 @@ def test_all_core_and_reserved_plural_uris_roundtrip_cleanly() -> None:
         "ello://bot/bot_1/memory/topic",
         "ello://project/proj_1/files/a.py",
         "ello://projects/proj_1/file/a.py",
-        "ello://highlight/hl_1",
-        "ello://artifact/art_1",
+        "ello://projects/proj_1/kb/adr/wal.md",
+        "ello://kb/personal/papers/react.pdf",
+        "ello://canvas/cvs_01J",
+        "ello://highlights/hl_1",
+        "ello://artifacts/art_1",
         "ello://sessions/sess_1?query=1",
         "ello://projects/proj_1/files/../etc/passwd",
         "ello://projects/proj_1/files/a.py#L0",

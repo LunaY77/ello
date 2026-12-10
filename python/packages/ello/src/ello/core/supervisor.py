@@ -6,7 +6,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from loguru import logger
+from ello.core.logging import log
 
 
 @dataclass(frozen=True)
@@ -115,17 +115,32 @@ class Supervisor:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001  # 监督循环必须捕获所有服务异常并决定重启或停机
-                logger.exception("后台服务 {} 异常退出", spec.name)
+                log.exception(
+                    f"后台服务 {spec.name} 异常退出",
+                    event_name="supervisor_service_crashed",
+                    service=spec.name,
+                    error_type=type(exc).__name__,
+                )
                 if self._should_stop_after_error(spec, exc):
                     return
                 if time.monotonic() - started >= self._stable_after:
                     restarts = 0
                 delay = min(self._base_backoff * (2**restarts), self._max_backoff)
                 restarts += 1
-                logger.warning("后台服务 {} 将在 {:.1f}s 后第 {} 次重启", spec.name, delay, restarts)
+                log.warning(
+                    f"后台服务 {spec.name} 将在 {delay:.1f}s 后第 {restarts} 次重启",
+                    event_name="supervisor_service_restarting",
+                    service=spec.name,
+                    delay_seconds=delay,
+                    restart_attempt=restarts,
+                )
                 await asyncio.sleep(delay)
                 continue
             if spec.fatal and not self._stopping:
-                logger.warning("核心服务 {} 意外退出", spec.name)
+                log.warning(
+                    f"核心服务 {spec.name} 意外退出",
+                    event_name="supervisor_fatal_service_exited",
+                    service=spec.name,
+                )
                 self._notify_fatal(spec.name, None)
             return

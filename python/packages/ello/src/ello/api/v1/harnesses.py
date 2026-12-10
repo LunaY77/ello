@@ -8,8 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Query
 
 from ello.api.deps import HarnessRegistryDep, require_auth
-from ello.api.errors import ErrorResponse, Fault
-from ello.core.errors import ResourceNotFoundError
+from ello.api.errors import ErrorResponse
 from ello.schemas.harnesses import HarnessListResponse, HarnessProbeRequest
 from ello.services.harness import HarnessId
 
@@ -27,14 +26,11 @@ async def list_harnesses(
     refresh: Annotated[bool, Query()] = False,
 ) -> HarnessListResponse:
     """返回四大 Harness 安装态、CLI 版本、能力矩阵、每模型动态 Schema、Provider 命令与熔断健康度。"""
-    try:
-        if harness_id is not None:
-            result = await registry.probe_one(harness_id, force=refresh)
-            return HarnessListResponse(items=[result])
-        results = await registry.probe_all(force=refresh)
-        return HarnessListResponse(items=list(results))
-    except ResourceNotFoundError as exc:
-        raise Fault(404, "A0007", exc.message, dict(exc.details)) from exc
+    if harness_id is not None:
+        result = await registry.probe_one(harness_id, force=refresh)
+        return HarnessListResponse(items=[result])
+    results = await registry.probe_all(force=refresh)
+    return HarnessListResponse(items=list(results))
 
 
 @router.post(
@@ -48,11 +44,8 @@ async def probe_harnesses(
 ) -> HarnessListResponse:
     """强制刷新指定（或全部）Harness 的本地 CLI 版本、模型能力与熔断健康态探测缓存。"""
     target_ids = payload.harness_ids if payload is not None else None
-    try:
-        results = await registry.probe_all(harness_ids=target_ids, force=True)
-        return HarnessListResponse(items=list(results))
-    except ResourceNotFoundError as exc:
-        raise Fault(404, "A0007", exc.message, dict(exc.details)) from exc
+    results = await registry.probe_all(harness_ids=target_ids, force=True)
+    return HarnessListResponse(items=list(results))
 
 
 __all__ = ["router"]

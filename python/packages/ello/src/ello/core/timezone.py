@@ -5,7 +5,7 @@ from contextlib import suppress
 from pathlib import Path
 from zoneinfo import TZPATH, ZoneInfo, ZoneInfoNotFoundError, available_timezones
 
-from loguru import logger
+from ello.core.logging import log
 
 
 def _parse_zone_tab(path: Path) -> set[str]:
@@ -52,7 +52,11 @@ def _zone_from_tz_env(tz_env: str | None) -> ZoneInfo | None:
     try:
         return ZoneInfo(candidate)
     except (ZoneInfoNotFoundError, ValueError):
-        logger.warning("环境变量 TZ={!r} 不是有效的 IANA 时区名，回退到系统时区识别", tz_env)
+        log.warning(
+            f"环境变量 TZ={tz_env!r} 不是有效的 IANA 时区名，回退到系统时区识别",
+            event_name="timezone_env_invalid",
+            tz_env=tz_env,
+        )
         return None
 
 
@@ -84,5 +88,8 @@ def owner_zone(configured: str, etc: Path, *, tz_env: str | None = None) -> Zone
     with suppress(OSError):
         if zone := _match_file(local.read_bytes(), roots):
             return zone
-    logger.warning('无法识别系统时区，使用 UTC。可在 config.toml 顶层设置 timezone = "Asia/Shanghai" 等 IANA 时区名。')
+    log.warning(
+        '无法识别系统时区，使用 UTC。可在 config.toml 顶层设置 timezone = "Asia/Shanghai" 等 IANA 时区名。',
+        event_name="timezone_fallback_utc",
+    )
     return ZoneInfo("UTC")

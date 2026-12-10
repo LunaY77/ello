@@ -9,9 +9,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Path, Query
 
 from ello.api.deps import InboxServiceDep, require_auth
-from ello.api.errors import Fault
-from ello.api.pagination import decode_pair_cursor, encode_cursor
-from ello.core.errors import ResourceNotFoundError
+from ello.core.errors import InvalidRequestError, ResourceNotFoundError
+from ello.core.pagination import decode_pair_cursor, encode_cursor
 from ello.models.enums import InboxKind, InboxState
 from ello.schemas.inbox import (
     InboxItemView,
@@ -76,13 +75,12 @@ async def resolve_inbox_item(
     """提交强类型判别联合决议（高危类型强制非空 `expected_args_hash` 与 `Idempotency-Key`，事务内幂等落库）。"""
     normalized_idem = idempotency_key.strip() if idempotency_key is not None else None
     if idempotency_key is not None and not normalized_idem:
-        raise Fault(400, "A0004", "Idempotency-Key header must not be empty")
+        raise InvalidRequestError("Idempotency-Key header must not be empty")
 
     if payload.kind in HIGH_RISK_INBOX_KINDS and normalized_idem is None:
-        raise Fault(
-            400,
-            "IDEMPOTENCY_KEY_REQUIRED",
+        raise InvalidRequestError(
             f"Idempotency-Key header is required when resolving high-risk inbox item of kind '{payload.kind}'.",
+            code="IDEMPOTENCY_KEY_REQUIRED",
         )
 
     idem_spec = (

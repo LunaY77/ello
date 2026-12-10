@@ -44,11 +44,19 @@ target-version = "py312"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "BLE", "TRY", "C90", "RUF", "SIM", "PERF", "DTZ", "LOG", "G"]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "BLE", "TRY", "C90", "RUF", "SIM", "PERF", "DTZ", "LOG", "G", "TID251"]
 ignore = ["RUF001", "RUF002", "RUF003", "TRY003", "ASYNC109"]
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"loguru.logger".msg = "禁止直接导入 loguru.logger，请统一使用 from ello.core.logging import log"
+"logging.getLogger".msg = "禁止直接调用 logging.getLogger，请统一使用 from ello.core.logging import log"
+
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101"]
+"packages/ello-agent/**" = ["TID251"]
+"packages/ello/src/ello/__init__.py" = ["TID251"]
+"packages/ello/src/ello/core/logging.py" = ["TID251"]
+"packages/ello/src/ello/observability/loguru.py" = ["TID251"]
+"tests/**" = ["S101", "TID251"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["ello", "ello_agent", "tests"]

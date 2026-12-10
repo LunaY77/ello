@@ -9,7 +9,6 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal, cast
 
-from loguru import logger
 from pydantic import JsonValue, ValidationError
 
 from ello.api.internal import (
@@ -20,7 +19,8 @@ from ello.api.internal import (
     RunTokenRegistry,
 )
 from ello.core.database import Database
-from ello.core.errors import ResourceNotFoundError
+from ello.core.errors import InvalidRequestError, ResourceNotFoundError
+from ello.core.logging import log
 from ello.models.enums import ID_PREFIX_RUN_QUEUE, SessionPermissionMode, generate_id
 from ello.models.enums import ContextBreakdown as DbContextBreakdown
 from ello.services.bots import BotRepository
@@ -63,7 +63,7 @@ from ello.services.runs import (
 from ello.services.runs.ports import HarnessRunHandle as SchedulerRunHandle
 from ello.services.sessions import MessageIngressRequest, SessionCreateRequest, SessionManager, TextSegment
 from ello.services.workspace.git import GitService
-from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
+from ello.services.workspace.repository import WorktreeRepository
 from ello_agent import AgentSpec
 from ello_agent.memory import MemoryType
 from ello_agent.models.profile import ReasoningEffort
@@ -109,7 +109,11 @@ def _parse_cmd_resolution(raw: Mapping[str, JsonValue] | CmdResolution | None) -
     try:
         return CmdResolution.model_validate(normalized)
     except ValidationError as exc:
-        logger.warning("Invalid CmdResolution payload in approval bridge: {}", exc)
+        log.warning(
+            "审批桥接收到非法的 CmdResolution 载荷",
+            event_name="approval_bridge_invalid_cmd_resolution",
+            error=str(exc),
+        )
         return None
 
 
@@ -122,7 +126,11 @@ def _parse_choice_resolution(raw: Mapping[str, JsonValue] | ChoiceResolution | N
     try:
         return ChoiceResolution.model_validate(normalized)
     except ValidationError as exc:
-        logger.warning("Invalid ChoiceResolution payload in ask port: {}", exc)
+        log.warning(
+            "Ask 端口收到非法的 ChoiceResolution 载荷",
+            event_name="ask_port_invalid_choice_resolution",
+            error=str(exc),
+        )
         return None
 
 
@@ -338,7 +346,6 @@ class HarnessRegistryRunner:
         self._allow_full_access = allow_full_access
         self._bots = BotRepository(db)
         self._worktrees = WorktreeRepository(db)
-        self._projects = ProjectRepository(db)
 
     def capabilities(self, harness_id: HarnessId) -> HarnessCapabilitiesView:
         """查询目标 Harness 运行时能力矩阵。"""
@@ -385,11 +392,12 @@ class HarnessRegistryRunner:
         except (ResourceNotFoundError, FileNotFoundError):
             soul_prompt = ""
         except Exception as exc:  # noqa: BLE001  # SOUL 读取异常降级为空提示词并告警
-            logger.warning(
-                "Failed to read SOUL.md for bot_id={} run_id={}: {}",
-                request.bot_id,
-                request.run_id,
-                exc,
+            log.warning(
+                "读取 Bot SOUL.md 失败，已降级为空提示词",
+                event_name="harness_soul_read_failed",
+                bot_id=request.bot_id,
+                run_id=request.run_id,
+                error=str(exc),
             )
             soul_prompt = ""
 
@@ -508,7 +516,12 @@ class GitServiceCheckpointAdapter:
         try:
             res = await self._git.create_checkpoint(wid, message=label)
         except Exception as exc:  # noqa: BLE001  # 非 Git 仓库或无改动时优雅跳过快照
-            logger.debug("Skipping git checkpoint for worktree_id={}: {}", wid, exc)
+            log.debug(
+                "跳过 Git 检查点创建",
+                event_name="git_checkpoint_skipped",
+                worktree_id=wid,
+                error=str(exc),
+            )
             return None
         return res.checkpoint_ref
 
@@ -542,7 +555,12 @@ class SchedulerSlotAdapter:
         try:
             await self._scheduler.release_llm_slot(run_id, status="waiting_for_user")
         except ResourceNotFoundError:
-            logger.debug("Skipping LLM slot release for non-active run_id={} inbox_item_id={}", run_id, inbox_item_id)
+            log.debug(
+                "非活跃 Run 跳过释放 LLM 并发槽位",
+                event_name="llm_slot_release_skipped",
+                run_id=run_id,
+                inbox_item_id=inbox_item_id,
+            )
 
     async def reacquire_slot(
         self,
@@ -557,10 +575,11 @@ class SchedulerSlotAdapter:
         try:
             await self._scheduler.reacquire_llm_slot(run_id)
         except ResourceNotFoundError:
-            logger.debug(
-                "Skipping LLM slot reacquire for non-active run_id={} inbox_item_id={}",
-                run_id,
-                inbox_item_id,
+            log.debug(
+                "非活跃 Run 跳过重新获取 LLM 并发槽位",
+                event_name="llm_slot_reacquire_skipped",
+                run_id=run_id,
+                inbox_item_id=inbox_item_id,
             )
 
     async def release_llm_slot(
@@ -622,8 +641,26 @@ class SchedulerSlotAdapter:
         )
 
 
+def _resolve_memory_scope(
+    scope: MemoryScope,
+    project_id: str | None,
+) -> tuple[Literal["bot", "project"], str | None]:
+    """严格校验内部记忆调用的 scope 与上下文，杜绝静默降级到 Bot 记忆并伪造回显。"""
+    # 不变量：仅允许明确落盘到请求所声明的存储域；未实现或缺少绑定上下文时必须 fail-closed 拒绝
+    if scope == "personal":
+        raise InvalidRequestError("Memory scope 'personal' is not supported; use 'bot' or 'project'.")
+    if scope == "project":
+        normalized_project = project_id.strip() if isinstance(project_id, str) else ""
+        if not normalized_project:
+            raise InvalidRequestError("Memory scope 'project' requires an active project_id in the run context.")
+        return "project", normalized_project
+    if scope == "bot":
+        return "bot", None
+    raise InvalidRequestError(f"Unsupported memory scope: {scope!r}")
+
+
 class MemoryCoordinatorInternalPort:
-    """将 `/internal/v1/memory/{search,read,write}` 桥接至 `MemoryCoordinator`（保留 `scope` v3 留口）。"""
+    """将 `/internal/v1/memory/{search,read,write}` 桥接至 `MemoryCoordinator` 并严格校对 `scope`。"""
 
     def __init__(self, coordinator: MemoryCoordinator) -> None:
         self._coord = coordinator
@@ -637,10 +674,11 @@ class MemoryCoordinatorInternalPort:
         limit: int,
         scope: MemoryScope = "bot",
     ) -> Sequence[Mapping[str, JsonValue]]:
+        resolved_scope, resolved_project_id = _resolve_memory_scope(scope, project_id)
         needle = query.strip().lower()
         results: list[dict[str, JsonValue]] = []
-        if scope == "project" and project_id:
-            listing = await self._coord.list_project_memory(project_id, limit=200)
+        if resolved_scope == "project" and resolved_project_id is not None:
+            listing = await self._coord.list_project_memory(resolved_project_id, limit=200)
             items = listing.items
         else:
             listing_bot = await self._coord.list_bot_memory(bot_id, limit=200)
@@ -656,7 +694,7 @@ class MemoryCoordinatorInternalPort:
                         "type": item.type.value,
                         "revision": item.revision,
                         "uri": item.uri,
-                        "scope": scope,
+                        "scope": resolved_scope,
                     }
                 )
             if len(results) >= limit:
@@ -671,8 +709,9 @@ class MemoryCoordinatorInternalPort:
         topic: str,
         scope: MemoryScope = "bot",
     ) -> Mapping[str, JsonValue]:
-        if scope == "project" and project_id:
-            detail = await self._coord.get_project_topic(project_id, topic)
+        resolved_scope, resolved_project_id = _resolve_memory_scope(scope, project_id)
+        if resolved_scope == "project" and resolved_project_id is not None:
+            detail = await self._coord.get_project_topic(resolved_project_id, topic)
         else:
             detail = await self._coord.get_bot_topic(bot_id, topic)
         return {
@@ -683,7 +722,7 @@ class MemoryCoordinatorInternalPort:
             "revision": detail.revision,
             "maintenance": detail.maintenance,
             "uri": detail.uri,
-            "scope": scope,
+            "scope": resolved_scope,
         }
 
     async def write(
@@ -696,11 +735,12 @@ class MemoryCoordinatorInternalPort:
         expected_revision: str | None = None,
         scope: MemoryScope = "bot",
     ) -> Mapping[str, JsonValue]:
+        resolved_scope, resolved_project_id = _resolve_memory_scope(scope, project_id)
         first_line = next((line.strip() for line in content.splitlines() if line.strip()), topic)
         description = first_line[:110] or topic
-        if scope == "project" and project_id:
+        if resolved_scope == "project" and resolved_project_id is not None:
             detail = await self._coord.put_project_topic(
-                project_id,
+                resolved_project_id,
                 topic,
                 description=description,
                 memory_type=MemoryType.PROJECT,
@@ -720,7 +760,7 @@ class MemoryCoordinatorInternalPort:
             "topic": detail.name,
             "revision": detail.revision,
             "uri": detail.uri,
-            "scope": scope,
+            "scope": resolved_scope,
         }
 
 

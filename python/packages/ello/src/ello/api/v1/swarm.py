@@ -8,7 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query
 
 from ello.api.deps import MailboxServiceDep, SwarmServiceDep, require_auth
-from ello.api.errors import Fault
+from ello.core.errors import InvalidRequestError
 from ello.models.enums import BotMessageKind, BotMessageStatus, SwarmTaskStatus
 from ello.schemas.swarm import SwarmMessageListResponse, SwarmTaskListResponse
 
@@ -19,9 +19,9 @@ def _parse_offset_cursor(cursor: str | None) -> int:
     try:
         offset = int(cursor.strip())
     except ValueError as exc:
-        raise Fault(400, "A0004", f"Invalid pagination cursor: {cursor!r}") from exc
+        raise InvalidRequestError(f"Invalid pagination cursor: {cursor!r}") from exc
     if offset < 0:
-        raise Fault(400, "A0004", "Pagination cursor must be >= 0.")
+        raise InvalidRequestError("Pagination cursor must be >= 0.")
     return offset
 
 

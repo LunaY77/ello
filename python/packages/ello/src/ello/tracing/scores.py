@@ -13,9 +13,9 @@ from typing import Literal, Self, cast
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from ello.core.logging import log
 from ello.core.settings import LangfuseExporter
 from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor, SecretRegistry
 
@@ -205,11 +205,12 @@ class LangfuseScoresClient:
             response = await self._client.post(SCORES_API_PATH, json=payload)
         except (httpx.HTTPError, OSError, ValueError) as exc:
             safe_err = _truncate_error(self._redactor.redact_text(f"{type(exc).__name__}: {exc}"))
-            logger.warning(
-                "Langfuse score submission failed for trace_id={} name={}: {}",
-                score.trace_id,
-                score.name,
-                safe_err,
+            log.warning(
+                "Langfuse 评分提交失败",
+                event_name="tracing_langfuse_score_submit_failed",
+                trace_id=score.trace_id,
+                score_name=score.name,
+                error=safe_err,
             )
             return ScoreResult(delivered=False, error=safe_err)
 
@@ -341,11 +342,13 @@ class LangfuseScoresClient:
 
         body_preview = _truncate_error(self._redactor.redact_text(response.text))
         safe_err = f"HTTP {response.status_code}" + (f": {body_preview}" if body_preview else "")
-        logger.warning(
-            "Langfuse score rejected for trace_id={} name={} ({})",
-            score.trace_id,
-            score.name,
-            safe_err,
+        log.warning(
+            "Langfuse 拒绝了评分上报请求",
+            event_name="tracing_langfuse_score_rejected",
+            trace_id=score.trace_id,
+            score_name=score.name,
+            status_code=response.status_code,
+            error=safe_err,
         )
         return ScoreResult(delivered=False, status_code=response.status_code, error=safe_err)
 

@@ -24,7 +24,6 @@ from urllib.parse import urlparse
 import httpx
 import typer
 import typer.core
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
 
 from ello.api.internal import INTERNAL_API_PREFIX
@@ -41,6 +40,7 @@ from ello.api.internal.models import (
     InternalMemorySearchRequest,
     InternalMemoryWriteRequest,
 )
+from ello.core.logging import log
 from ello.tracing.context import (
     W3CTraceContext,
     extract_trace_from_env,
@@ -370,14 +370,25 @@ class InternalBridgeClient:
             ) as client:
                 response = client.post(full_path, json=dict(payload), headers=headers)
         except httpx.TimeoutException as exc:
-            logger.warning("Internal bridge 请求超时 path={}: {}", full_path, exc)
+            log.warning(
+                f"Internal bridge 请求超时 path={full_path}: {exc}",
+                event_name="agent_cli_bridge_timeout",
+                path=full_path,
+                timeout_seconds=effective_timeout,
+                error=str(exc),
+            )
             raise AgentCliError(
                 error_code="BRIDGE_TIMEOUT",
                 message=f"Internal bridge request timed out after {effective_timeout:g}s.",
                 usage_hint=usage_hint,
             ) from exc
         except httpx.HTTPError as exc:
-            logger.warning("Internal bridge 网络/套接字连接失败 path={}: {}", full_path, exc)
+            log.warning(
+                f"Internal bridge 网络/套接字连接失败 path={full_path}: {exc}",
+                event_name="agent_cli_bridge_connect_failed",
+                path=full_path,
+                error=str(exc),
+            )
             raise AgentCliError(
                 error_code="BRIDGE_UNAVAILABLE",
                 message=f"Failed to connect to Ello internal bridge: {exc}",

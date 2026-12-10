@@ -9,8 +9,7 @@ from typing import Annotated
 from fastapi import Depends, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from ello.api.errors import Fault
-from ello.core.errors import ServerDrainingError
+from ello.core.errors import ServerDrainingError, UnauthorizedError
 from ello.core.lifespan import LifespanCoordinator
 from ello.core.runtime import AppRuntime, StreamTicketStore
 
@@ -70,7 +69,7 @@ def require_auth(
         return
     if not _verify_bearer(request, credentials):
         raw_auth = request.headers.get("authorization", "")
-        raise Fault(401, "UNAUTHORIZED" if raw_auth else "MISSING_AUTH", "Unauthorized")
+        raise UnauthorizedError(missing=not raw_auth)
     _assert_not_draining_for_write(request)
 
 
@@ -90,7 +89,7 @@ def require_stream_auth(
     )
     if ticket and isinstance(store, StreamTicketStore) and store.consume(ticket):
         return
-    raise Fault(401, "UNAUTHORIZED", "Unauthorized")
+    raise UnauthorizedError()
 
 
 def require_not_draining(request: Request) -> None:

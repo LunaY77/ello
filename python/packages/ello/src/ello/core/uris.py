@@ -1,10 +1,11 @@
+# pyright: strict
 """只读 `ello://` 资源 URI 纯函数构造与解析器（严格遵守复数集合段规范）。
 
-支持两类命名空间：
-- 当前生效：`sessions/<sid>[#<node_id>]`、`bots/<bot_id>/memory/<topic>`、
-  `projects/<pid>/files/<path>[#L<a>[-L<b>]]`、`projects/<pid>/memory/<topic>`；
-- 扩展预留：`projects/<pid>/kb/<path>[#<fragment>]`、`kb/<vault_id>/<path>[#<fragment>]`、
-  `canvas/<cid>[#<node_id>]`、`highlights/<hl_id>`、`artifacts/<art_id>`。
+当前支持 4 类活跃命名空间：
+- `sessions/<sid>[#<node_id>]`
+- `bots/<bot_id>/memory/<topic>`
+- `projects/<pid>/files/<path>[#L<a>[-L<b>]]`
+- `projects/<pid>/memory/<topic>`
 """
 
 from __future__ import annotations
@@ -64,11 +65,6 @@ class SessionUri:
     session_id: str
     node_id: str | None = None
 
-    @property
-    def is_v3_reserved(self) -> bool:
-        """是否属于 v3 预留命名空间。"""
-        return False
-
     def to_uri(self) -> str:
         """格式化为规范 `ello://` 字符串。"""
         return session_uri(self.session_id, self.node_id)
@@ -80,11 +76,6 @@ class BotMemoryUri:
 
     bot_id: str
     topic: str
-
-    @property
-    def is_v3_reserved(self) -> bool:
-        """是否属于 v3 预留命名空间。"""
-        return False
 
     def to_uri(self) -> str:
         """格式化为规范 `ello://` 字符串。"""
@@ -99,11 +90,6 @@ class ProjectFileUri:
     path: str
     start_line: int | None = None
     end_line: int | None = None
-
-    @property
-    def is_v3_reserved(self) -> bool:
-        """是否属于 v3 预留命名空间。"""
-        return False
 
     def to_uri(self) -> str:
         """格式化为规范 `ello://` 字符串。"""
@@ -122,112 +108,12 @@ class ProjectMemoryUri:
     project_id: str
     topic: str
 
-    @property
-    def is_v3_reserved(self) -> bool:
-        """是否属于 v3 预留命名空间。"""
-        return False
-
     def to_uri(self) -> str:
         """格式化为规范 `ello://` 字符串。"""
         return project_memory_uri(self.project_id, self.topic)
 
 
-@dataclass(frozen=True, slots=True)
-class ProjectKbUri:
-    """v3 预留项目知识库 URI：`ello://projects/<pid>/kb/<path>[#<fragment>]`。"""
-
-    project_id: str
-    path: str
-    fragment: str | None = None
-
-    @property
-    def is_v3_reserved(self) -> bool:
-        """是否属于 v3 预留命名空间。"""
-        return True
-
-    def to_uri(self) -> str:
-        """格式化为规范 `ello://` 字符串。"""
-        return project_kb_uri(self.project_id, self.path, fragment=self.fragment)
-
-
-@dataclass(frozen=True, slots=True)
-class VaultKbUri:
-    """v3 预留个人/外部 Vault 知识库 URI：`ello://kb/<vault_id>/<path>[#<fragment>]`。"""
-
-    vault_id: str
-    path: str
-    fragment: str | None = None
-
-    @property
-    def is_v3_reserved(self) -> bool:
-        """是否属于 v3 预留命名空间。"""
-        return True
-
-    def to_uri(self) -> str:
-        """格式化为规范 `ello://` 字符串。"""
-        return vault_kb_uri(self.vault_id, self.path, fragment=self.fragment)
-
-
-@dataclass(frozen=True, slots=True)
-class CanvasUri:
-    """v3 预留画布及节点 URI：`ello://canvas/<cid>[#<node_id>]`。"""
-
-    canvas_id: str
-    node_id: str | None = None
-
-    @property
-    def is_v3_reserved(self) -> bool:
-        """是否属于 v3 预留命名空间。"""
-        return True
-
-    def to_uri(self) -> str:
-        """格式化为规范 `ello://` 字符串。"""
-        return canvas_uri(self.canvas_id, self.node_id)
-
-
-@dataclass(frozen=True, slots=True)
-class HighlightUri:
-    """v3 预留高亮批注 URI：`ello://highlights/<hl_id>`。"""
-
-    highlight_id: str
-
-    @property
-    def is_v3_reserved(self) -> bool:
-        """是否属于 v3 预留命名空间。"""
-        return True
-
-    def to_uri(self) -> str:
-        """格式化为规范 `ello://` 字符串。"""
-        return highlight_uri(self.highlight_id)
-
-
-@dataclass(frozen=True, slots=True)
-class ArtifactUri:
-    """v3 预留产出物 URI：`ello://artifacts/<art_id>`。"""
-
-    artifact_id: str
-
-    @property
-    def is_v3_reserved(self) -> bool:
-        """是否属于 v3 预留命名空间。"""
-        return True
-
-    def to_uri(self) -> str:
-        """格式化为规范 `ello://` 字符串。"""
-        return artifact_uri(self.artifact_id)
-
-
-type ElloUri = (
-    SessionUri
-    | BotMemoryUri
-    | ProjectFileUri
-    | ProjectMemoryUri
-    | ProjectKbUri
-    | VaultKbUri
-    | CanvasUri
-    | HighlightUri
-    | ArtifactUri
-)
+type ElloUri = SessionUri | BotMemoryUri | ProjectFileUri | ProjectMemoryUri
 
 
 def session_uri(session_id: str, node_id: str | None = None) -> str:
@@ -273,56 +159,12 @@ def project_memory_uri(project_id: str, topic: str) -> str:
     return f"{ELLO_URI_SCHEME}://projects/{_encode_segment(pid)}/memory/{_encode_path(rel)}"
 
 
-def project_kb_uri(project_id: str, path: str, *, fragment: str | None = None) -> str:
-    """构造 v3 预留 `ello://projects/<pid>/kb/<path>[#<fragment>]`。"""
-    pid = _validate_id(project_id, "project_id")
-    rel = _validate_rel_path(path, "kb path")
-    base = f"{ELLO_URI_SCHEME}://projects/{_encode_segment(pid)}/kb/{_encode_path(rel)}"
-    if fragment is None:
-        return base
-    frag = _validate_id(fragment, "fragment")
-    return f"{base}#{_encode_segment(frag)}"
-
-
-def vault_kb_uri(vault_id: str, path: str, *, fragment: str | None = None) -> str:
-    """构造 v3 预留 `ello://kb/<vault_id>/<path>[#<fragment>]`。"""
-    vid = _validate_id(vault_id, "vault_id")
-    rel = _validate_rel_path(path, "kb path")
-    base = f"{ELLO_URI_SCHEME}://kb/{_encode_segment(vid)}/{_encode_path(rel)}"
-    if fragment is None:
-        return base
-    frag = _validate_id(fragment, "fragment")
-    return f"{base}#{_encode_segment(frag)}"
-
-
-def canvas_uri(canvas_id: str, node_id: str | None = None) -> str:
-    """构造 v3 预留 `ello://canvas/<cid>[#<node_id>]`。"""
-    cid = _validate_id(canvas_id, "canvas_id")
-    base = f"{ELLO_URI_SCHEME}://canvas/{_encode_segment(cid)}"
-    if node_id is None:
-        return base
-    nid = _validate_id(node_id, "node_id")
-    return f"{base}#{_encode_segment(nid)}"
-
-
-def highlight_uri(highlight_id: str) -> str:
-    """构造 v3 预留 `ello://highlights/<hl_id>`。"""
-    hid = _validate_id(highlight_id, "highlight_id")
-    return f"{ELLO_URI_SCHEME}://highlights/{_encode_segment(hid)}"
-
-
-def artifact_uri(artifact_id: str) -> str:
-    """构造 v3 预留 `ello://artifacts/<art_id>`。"""
-    aid = _validate_id(artifact_id, "artifact_id")
-    return f"{ELLO_URI_SCHEME}://artifacts/{_encode_segment(aid)}"
-
-
 def format_ello_uri(parsed: ElloUri) -> str:
     """将结构化 `ElloUri` 格式化为规范字符串。"""
     return parsed.to_uri()
 
 
-def _parse_project_uri(segments: list[str], fragment: str) -> ProjectFileUri | ProjectMemoryUri | ProjectKbUri:
+def _parse_project_uri(segments: list[str], fragment: str) -> ProjectFileUri | ProjectMemoryUri:
     if len(segments) < 3:
         raise InvalidUriError("Project URI must include project_id, subcollection, and target path")
     pid = _validate_id(segments[0], "project_id")
@@ -342,31 +184,15 @@ def _parse_project_uri(segments: list[str], fragment: str) -> ProjectFileUri | P
         if fragment:
             raise InvalidUriError("Project memory URI does not accept a fragment")
         return ProjectMemoryUri(project_id=pid, topic=rel)
-    if sub == "kb":
-        frag = _validate_id(fragment, "fragment") if fragment else None
-        return ProjectKbUri(project_id=pid, path=rel, fragment=frag)
     raise InvalidUriError(f"Unsupported project subcollection in ello:// URI: {sub!r}")
 
 
-def _parse_single_id_collection(
-    collection: str,
-    segments: list[str],
-    fragment: str,
-) -> SessionUri | CanvasUri | HighlightUri | ArtifactUri:
+def _parse_session_uri(segments: list[str], fragment: str) -> SessionUri:
     if len(segments) != 1:
-        raise InvalidUriError(f"ello://{collection}/... expects exactly one identifier segment")
-    ident = _validate_id(segments[0], f"{collection} id")
-    if collection == "sessions":
-        node_id = _validate_id(fragment, "node_id") if fragment else None
-        return SessionUri(session_id=ident, node_id=node_id)
-    if collection == "canvas":
-        node_id = _validate_id(fragment, "node_id") if fragment else None
-        return CanvasUri(canvas_id=ident, node_id=node_id)
-    if fragment:
-        raise InvalidUriError(f"ello://{collection}/... does not accept a fragment")
-    if collection == "highlights":
-        return HighlightUri(highlight_id=ident)
-    return ArtifactUri(artifact_id=ident)
+        raise InvalidUriError("ello://sessions/... expects exactly one identifier segment")
+    ident = _validate_id(segments[0], "sessions id")
+    node_id = _validate_id(fragment, "node_id") if fragment else None
+    return SessionUri(session_id=ident, node_id=node_id)
 
 
 def _parse_bot_uri(segments: list[str], fragment: str) -> BotMemoryUri:
@@ -377,17 +203,6 @@ def _parse_bot_uri(segments: list[str], fragment: str) -> BotMemoryUri:
     return BotMemoryUri(
         bot_id=_validate_id(segments[0], "bot_id"),
         topic=_validate_rel_path("/".join(segments[2:]), "topic"),
-    )
-
-
-def _parse_vault_kb_uri(segments: list[str], fragment: str) -> VaultKbUri:
-    if len(segments) < 2:
-        raise InvalidUriError("KB URI must match ello://kb/<vault_id>/<path>")
-    frag = _validate_id(fragment, "fragment") if fragment else None
-    return VaultKbUri(
-        vault_id=_validate_id(segments[0], "vault_id"),
-        path=_validate_rel_path("/".join(segments[1:]), "kb path"),
-        fragment=frag,
     )
 
 
@@ -408,38 +223,26 @@ def parse_ello_uri(uri: str) -> ElloUri:
     segments = [unquote(seg) for seg in raw_path.split("/")]
     fragment = unquote(parts.fragment) if parts.fragment else ""
 
-    if collection in {"sessions", "canvas", "highlights", "artifacts"}:
-        return _parse_single_id_collection(collection, segments, fragment)
+    if collection == "sessions":
+        return _parse_session_uri(segments, fragment)
     if collection == "bots":
         return _parse_bot_uri(segments, fragment)
     if collection == "projects":
         return _parse_project_uri(segments, fragment)
-    if collection == "kb":
-        return _parse_vault_kb_uri(segments, fragment)
     raise InvalidUriError(f"Unsupported or non-plural collection in ello:// URI: {collection!r}")
 
 
 __all__ = [
     "ELLO_URI_SCHEME",
-    "ArtifactUri",
     "BotMemoryUri",
-    "CanvasUri",
     "ElloUri",
-    "HighlightUri",
     "ProjectFileUri",
-    "ProjectKbUri",
     "ProjectMemoryUri",
     "SessionUri",
-    "VaultKbUri",
-    "artifact_uri",
     "bot_memory_uri",
-    "canvas_uri",
     "format_ello_uri",
-    "highlight_uri",
     "parse_ello_uri",
     "project_file_uri",
-    "project_kb_uri",
     "project_memory_uri",
     "session_uri",
-    "vault_kb_uri",
 ]

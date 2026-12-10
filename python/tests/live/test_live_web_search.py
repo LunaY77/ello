@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ello.assembly import Paths, build
+from ello.assembly import Paths, build_runtime
 from ello_agent.tasks import TaskRegistry
 from ello_agent.tools import FileReadState, ToolContext
 from ello_agent.tools.builtin import (
@@ -48,7 +48,7 @@ async def test_live_web_search_tool_via_assembly_and_home_dotenv(
         monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     (home / ".env").write_text("\n".join(dotenv_lines) + "\n", encoding="utf-8")
 
-    cp = build(Paths(home))
+    cp = build_runtime(Paths(home))
     try:
         ctx = ToolContext(
             "live-agent",

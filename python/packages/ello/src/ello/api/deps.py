@@ -61,6 +61,7 @@ from ello.core.runtime import (
     StreamTicketStore,
 )
 from ello.core.settings import Settings
+from ello.services.bootstrap import BootstrapService
 from ello.services.bot_groups import BotGroupService
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
@@ -324,6 +325,17 @@ def get_work_item_service(request: Request) -> WorkItemService:
     )
 
 
+def get_bootstrap_service(request: Request) -> BootstrapService:
+    """取得首屏引导与健康检查聚合服务（支持无数据库降级探活）。"""
+    runtime = get_runtime_or_none(request)
+    if runtime is not None:
+        return runtime.modules.bootstrap_service
+    direct = getattr(request.app.state, "bootstrap_service", None)
+    if isinstance(direct, BootstrapService):
+        return direct
+    return BootstrapService(get_optional_database(request))
+
+
 def get_bot_group_service(request: Request) -> BotGroupService:
     """取得多 Bot 群聊控制面服务。"""
     return _resolve_or_build(
@@ -364,12 +376,14 @@ MailboxServiceDep = Annotated[MailboxService, Depends(get_mailbox_service)]
 UsageServiceDep = Annotated[UsageService, Depends(get_usage_service)]
 SettingsServiceDep = Annotated[AppSettingsService, Depends(get_settings_service)]
 WorkItemServiceDep = Annotated[WorkItemService, Depends(get_work_item_service)]
+BootstrapServiceDep = Annotated[BootstrapService, Depends(get_bootstrap_service)]
 BotGroupServiceDep = Annotated[BotGroupService, Depends(get_bot_group_service)]
 
 __all__ = [
     "DEFAULT_MAX_STREAM_TICKETS",
     "DEFAULT_STREAM_TICKET_TTL_SEC",
     "AuthDep",
+    "BootstrapServiceDep",
     "BotGroupServiceDep",
     "BotRegistryDep",
     "BrowserServiceDep",
@@ -424,6 +438,7 @@ __all__ = [
     "WorkflowEngineDep",
     "WriteNotDrainingDep",
     "bearer_scheme",
+    "get_bootstrap_service",
     "get_bot_group_service",
     "get_bot_registry",
     "get_browser_service",

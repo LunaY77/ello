@@ -10,8 +10,8 @@ from fastapi import FastAPI
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ello.api.errors import Fault, register_exception_handlers
-from ello.core.errors import RateLimitedError, ResourceNotFoundError
+from ello.api.errors import register_exception_handlers
+from ello.core.errors import ForbiddenError, RateLimitedError, ResourceNotFoundError
 from ello.core.logging import configure_logging, shutdown_logging
 from ello.middleware import (
     AccessLogMiddleware,
@@ -50,9 +50,9 @@ def _build_test_app(*, max_body: int = 128) -> FastAPI:
     async def ello_error() -> dict[str, str]:
         raise _KernelParamError("kernel rejected parameter")
 
-    @app.get("/fault-error")
-    async def fault_error() -> dict[str, str]:
-        raise Fault(403, "CUSTOM_FORBIDDEN", "Access denied", {"scope": "admin"})
+    @app.get("/custom-forbidden")
+    async def custom_forbidden() -> dict[str, str]:
+        raise ForbiddenError("Access denied", code="CUSTOM_FORBIDDEN", details={"scope": "admin"})
 
     @app.get("/http-error")
     async def http_error() -> dict[str, str]:
@@ -93,10 +93,10 @@ async def test_register_exception_handlers_maps_all_error_categories_and_logs_on
             assert r_ello.status_code == 400
             assert r_ello.json()["error"]["code"] == ErrorCode.INVALID_PARAMETER.value
 
-            r_fault = await client.get("/fault-error")
-            assert r_fault.status_code == 403
-            assert r_fault.json()["error"]["code"] == "CUSTOM_FORBIDDEN"
-            assert r_fault.json()["error"]["details"] == {"scope": "admin"}
+            r_forbidden = await client.get("/custom-forbidden")
+            assert r_forbidden.status_code == 403
+            assert r_forbidden.json()["error"]["code"] == "CUSTOM_FORBIDDEN"
+            assert r_forbidden.json()["error"]["details"] == {"scope": "admin"}
 
             r_http = await client.get("/http-error")
             assert r_http.status_code == 405
