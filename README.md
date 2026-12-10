@@ -52,19 +52,18 @@ pnpm --dir client --filter @ello/app dev
 
 | 命令 | 作用 |
 | --- | --- |
-| `make check` | 全仓离线检查（`python-check` + `client-check` + `magpie-check`） |
-| `make python-check` | Python 静态检查、格式化检查、Pyright 严格类型检查与 `pytest` |
-| `make client-check` | 前端与桌面端壳类型检查、ESLint、Prettier、Vitest 与生产构建 |
+| `make check` | 全仓离线质量门禁（Python + Client + Magpie） |
 | `make openapi` | 导出控制面 OpenAPI 3.1 契约到 `docs/openapi.json` |
-| `make storybook-check` | 构建 Storybook 并自动巡检全部 Story 的亮/暗渲染与无障碍合规 |
-| `make app-smoke` | Web 端对接本地假后端（`fake-backend`）的 Playwright 冒烟测试 |
-| `make test-live` | 调用真实模型的 Python 冒烟测试（推荐经 `scripts/run-live.sh python` 运行） |
-| `make app-live` | 临时 `ELLO_HOME` 下对接真实 Ello 服务端与真实模型的全栈 E2E |
-| `make app-desktop` | 构建桌面端壳（Desktop）主进程与前端渲染层产物 |
+| `make storybook-check` | 构建 Storybook 并巡检全部 Story 的亮/暗渲染与无障碍合规 |
+| `./scripts/run-smoke.sh` | 对接本地假后端（`fake-backend`）的 Playwright 离线冒烟测试 |
+| `./scripts/run-fullstack-smoke.sh` | 零模型费用、对接真实 Ello 服务端的全栈 Playwright 冒烟验收 |
+
+完整命令表（含真模型 `make test-live` / `make app-live`、桌面端构建与本地 Langfuse）见 [工程基础](docs/architecture/engineering.md#4-校验测试与构建命令)；本地环境搭建与常见问题排查见 [上手与排障指南](docs/guides/getting-started-and-troubleshooting.md)。
 
 ## 文档导航
 
-- [文档总览与导航](docs/README.md)：按角色与改动类型直达架构、内核、后端、前端、运维与 SOP 文档。
-- [系统总览与宏观架构](docs/architecture/overview.md)：三层形态、36 表控制库与核心领域关系图。
+- [文档总览与导航](docs/README.md)：按角色与改动类型直达上手指南、架构、内核、后端、前端、运维与 SOP 文档。
+- [上手与排障指南](docs/guides/getting-started-and-troubleshooting.md)：本地启动、配置检查与高频报错排查。
+- [系统总览与宏观架构](docs/architecture/overview.md)：三层形态、36 表控制库、JSONL v4 会话存储与核心领域关系图。
 - [DESIGN.md](DESIGN.md)：桌面端视觉体系、语义 Token、组件交互定稿与自动化视觉门禁。
 - [AGENTS.md](AGENTS.md)：仓库架构红线、编码规范与提交验收标准。
