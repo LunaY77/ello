@@ -1,10 +1,11 @@
 # 执行环境、Skills 加载与模型重试策略
 
-> **源码入口**：`python/packages/ello-agent/src/ello_agent/environment/`、`skills/`、`models/profile.py`、`models/file_resolver.py`、`models/retry.py`、`context/sources.py`；服务端 Skills 探测位于 `python/packages/ello/src/ello/services/harness/skills.py`
-> **核心职责**：为工具提供统一的文件与命令执行环境抽象（`Environment` 端口）；按优先级加载并约束 Skills 扩展；提供模型解析、参数覆盖、瞬时错误分类与双预算退避重试。
-> **不可违反的边界**：`Environment` 直接复用 Python 内置异常，不定义平行异常树；所有子进程必须在独立进程组中运行，超时、取消或 `aclose()` 时必须回收整个进程组；模型重试绝不掩盖认证/参数错误，服务端 `Retry-After` 超过 `max_delay_ms` 时必须直接失败。
-> **相关文档**：[Agent 执行循环与并发调度](./agent-loop.md) · [会话存储、上下文与记忆](./session-context-and-memory.md) · [15 个内置工具参考](./builtin-tools.md)
-> **验证命令**：`cd python && uv run pytest tests/unit/environment tests/unit/agent/skills tests/unit/models -q`
+> **Agent 速查卡**
+> - **源码入口**：`python/packages/ello-agent/src/ello_agent/environment/`、`skills/`、`models/profile.py`、`models/file_resolver.py`、`models/retry.py`、`context/sources.py`；服务端 Skills 探测位于 `python/packages/ello/src/ello/services/harness/skills.py`
+> - **核心职责**：为工具提供统一的文件与命令执行环境抽象（`Environment` 端口）；按优先级加载并约束 Skills 扩展；提供模型解析、参数覆盖、瞬时错误分类与双预算退避重试。
+> - **不可违反的边界**：`Environment` 直接复用 Python 内置异常，不定义平行异常树；所有子进程必须在独立进程组中运行，超时、取消或 `aclose()` 时必须回收整个进程组；模型重试绝不掩盖认证/参数错误，服务端 `Retry-After` 超过 `max_delay_ms` 时必须直接失败。
+> - **相关文档**：[Agent 执行循环与并发调度](./agent-loop.md) · [会话存储、上下文与记忆](./session-context-and-memory.md) · [15 个内置工具参考](./builtin-tools.md) · [配置与错误码](../operations/config-errors-and-observability.md)
+> - **验证命令**：`cd python && uv run pytest tests/unit/environment tests/unit/agent/skills tests/unit/models -q`
 
 ---
 
@@ -63,7 +64,7 @@ Skills 用于按需加载特定任务的指令包（`<name>/SKILL.md`），在�
 | :--- | :--- | :--- |
 | `project` | `<project_root>/.ello/skills`、`<project_root>/.agents/skills` | 当前仓库专属工作流与规范 |
 | `bot` | `<bot_root>/skills`、`<bot_root>` | 单个 Bot 绑定的私有技能 |
-| `personal` | `~/.ello/skills`、`~/.agents/skills`、`~/.gemini/config/skills` | 本机用户级通用技能 |
+| `personal` | `ello serve` 实际装配仅扫 `$ELLO_HOME/skills`（`core/runtime.py`）；独立构造且不传 `personal_roots` 时默认扫 `~/.ello/skills`、`~/.agents/skills`、`~/.gemini/config/skills` | 本机用户级通用技能 |
 | `plugin` | 由插件装配传入的 `plugin_roots` | 外部插件扩展技能 |
 | `builtin` | `ello.skills_builtin.BUILTIN_SKILLS_ROOT` | Ello 内置默认技能 |
 
@@ -78,7 +79,35 @@ Skills 用于按需加载特定任务的指令包（`<name>/SKILL.md`），在�
 ### 3.1 `ModelProfile`、`FileModelResolver` 与参数覆盖
 
 - **`ModelProfile`（`models/profile.py`）**：声明单个上游模型的 `api_model`、`base_url`、`api_key` 或 `api_key_env`（二选一互斥）、`http_headers`、`context_window`、`max_output_tokens`、`reasoning_effort`、`image_input`。
-- **`FileModelResolver`（`models/file_resolver.py`）**：每次 `resolve(ref)` 从 `models.json` 读取快照，解析 `primary`、`auxiliary` 或显式模型 ID，并复用共享 `ModelClientPool`。
+- **`FileModelResolver` / `FileResolver`（`models/file_resolver.py` & `ello/core/settings.py`）**：当 `[models] source = "file"` 时，每次 `resolve(ref)` 从 `models.json` 读取快照，解析 `primary`（取 `default`）、`auxiliary` 或显式模型 ID，并复用共享 `ModelClientPool`。
+
+`models.json` 真实结构样例（对应 `ModelFile` / `FileModel`）：
+
+```json
+{
+  "default": "gpt-5.4",
+  "base_url": "http://127.0.0.1:3425/v1",
+  "api_key": "你的网关密钥",
+  "models": [
+    {
+      "id": "gpt-5.4",
+      "name": "GPT-5.4",
+      "context": 200000,
+      "output": 16000,
+      "images": true,
+      "efforts": ["low", "medium", "high"]
+    },
+    {
+      "id": "fastai-deepseek/deepseek-v4.1-flash",
+      "name": "DeepSeek Flash",
+      "context": 128000,
+      "output": 8192,
+      "images": false,
+      "efforts": []
+    }
+  ]
+}
+```
 - **允许覆盖的生成参数**：`ResolvedModel.with_params()` 仅允许定义层与会话层覆盖 `reasoning_effort`、`temperature`、`max_output_tokens`、`top_p`、`fast`、`service_tier`（传 `None` 表示移除该键；若 `reasoning_effort` 不在模型声明的 `efforts` 列表中则记录告警并省略）。
 
 ### 3.2 `RetryPolicy` 双预算与错误分类（`models/retry.py`）
@@ -100,6 +129,24 @@ Skills 用于按需加载特定任务的指令包（`<name>/SKILL.md`），在�
      delay = min(max_delay_ms / 1000, 0.5 * 2^(attempt - 1)) * uniform(0.5, 1.0)
      ```
 3. **流式重试回滚信号**：每次决定重试时清空 `_inflight` 用量并发出 `ModelRetrying(attempt, delay, error)`，通知上游 UI/消费者丢弃本次已渲染的半截流式增量。
+
+```mermaid
+flowchart TD
+    Err["模型请求抛出异常 exc"] --> IsMod{"is_model_error(exc)?"}
+    IsMod -- "否" --> RaiseRaw["原样抛出 (非模型错误)"]
+    IsMod -- "是" --> Bucket{"失败前是否已收到\n流式增量 (streamed)?"}
+    Bucket -- "否 (首帧前)" --> CntReq["request 计数 +1\n对照 request_max_retries (默认 3)"]
+    Bucket -- "是 (流中途)" --> CntStr["stream 计数 +1\n对照 stream_max_retries (默认 3)"]
+    CntReq --> CanRetry{"attempt <= 预算 且\nis_retryable(exc)?"}
+    CntStr --> CanRetry
+    CanRetry -- "否" --> Classify["classify_model_error()\n映射 B2006 / C1001~C1004 并抛出"]
+    CanRetry -- "是" --> HasRA{"响应头含 Retry-After\n或 Retry-After-Ms?"}
+    HasRA -- "是" --> CheckCap{"suggested <= max_delay_ms?"}
+    CheckCap -- "否" --> Classify
+    CheckCap -- "是" --> WaitRetry["清空 _inflight -> 发 ModelRetrying\n等待 delay 秒后重发"]
+    HasRA -- "否" --> Backoff["指数退避 0.5*2^(attempt-1)\n截断至 max_delay_ms * uniform(0.5, 1.0)"]
+    Backoff --> WaitRetry
+```
 4. **最终错误映射（`classify_model_error`）**：重试耗尽或不可重试时，保留原始异常链并映射为对外安全的稳定错误码：
 
 | 上游特征 | 映射异常 | 错误码 | 后续动作 |
