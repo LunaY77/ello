@@ -117,6 +117,7 @@ class SubprocessStreamState:
     """单次子进程运行期累积的流式状态对象。"""
 
     text_chunks: list[str] = field(default_factory=_empty_str_list)
+    thinking_chunks: list[str] = field(default_factory=_empty_str_list)
     harness_ref: str | None = None
     requests: int = 0
     tool_calls: int = 0
@@ -167,6 +168,10 @@ class SubprocessStreamState:
     def output_text(self) -> str:
         """返回拼接后的完整文本输出。"""
         return "".join(self.text_chunks)
+
+    def thinking_text(self) -> str:
+        """返回拼接后的完整推理思考文本。"""
+        return "".join(self.thinking_chunks)
 
 
 def resolve_executable(binary: str, *, env: Mapping[str, str] | None = None) -> str | None:

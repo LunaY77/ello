@@ -337,6 +337,10 @@ class BootstrapService:
             raise ServiceUnavailableError("Database is not configured on app.state.")
         bots, projects, inbox_pending, latest_seq = await self._load_entities(self._db)
         settings_view = await settings_service.get_settings()
+        if harness_registry is not None and "native" in harness_registry.registered_ids():
+            cached_ids = {item.harness_id for item in harness_registry.cached_results()}
+            if "native" not in cached_ids:
+                await harness_registry.probe_one("native", publish=False)
         return BootstrapResponse(
             api_schema_version=2,
             server_time=self._db.now(),

@@ -79,13 +79,20 @@ def _int_value(mapping: Mapping[str, Any], key: str) -> int:
 
 
 def claude_permission_flags(mode: PermissionMode) -> list[str]:
-    """将统一四级权限模式映射为 Claude CLI 参数。"""
+    """将统一四级权限模式映射为 Claude CLI 参数（非 full_access 均启用 stdio 交互审批通道）。"""
     if mode == "ask":
-        return ["--permission-mode", "manual", "--permission-prompts", "host"]
+        return ["--permission-mode", "manual", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]
     if mode == "accept_edits":
-        return ["--permission-mode", "acceptEdits", "--permission-prompts", "host"]
+        return [
+            "--permission-mode",
+            "acceptEdits",
+            "--permission-prompts",
+            "host",
+            "--permission-prompt-tool",
+            "stdio",
+        ]
     if mode == "smart_auto":
-        return ["--permission-mode", "auto", "--permission-prompts", "host"]
+        return ["--permission-mode", "auto", "--permission-prompts", "host", "--permission-prompt-tool", "stdio"]
     return ["--permission-mode", "bypassPermissions"]
 
 
@@ -213,6 +220,15 @@ def accumulate_claude_usage(
     )
 
 
+def _record_thinking_chunk(state: SubprocessStreamState, thinking: str, *, from_stream: bool) -> None:
+    needs_sep = bool(state.extra.pop("needs_thinking_separator", False)) or not from_stream
+    if needs_sep and state.thinking_chunks:
+        state.thinking_chunks.append("\n\n")
+    state.thinking_chunks.append(thinking)
+    if from_stream:
+        state.extra["streamed_thinking"] = True
+
+
 def _translate_stream_delta(
     frame: dict[str, Any],
     request: HarnessRunRequest,
@@ -220,6 +236,15 @@ def _translate_stream_delta(
 ) -> list[HarnessEvent]:
     raw_event = frame.get("event")
     event_map = cast(Mapping[str, Any], raw_event) if isinstance(raw_event, Mapping) else frame
+    if event_map.get("type") == "content_block_start":
+        raw_block = event_map.get("content_block")
+        if (
+            isinstance(raw_block, Mapping)
+            and cast(Mapping[str, Any], raw_block).get("type") == "thinking"
+            and state.thinking_chunks
+        ):
+            state.extra["needs_thinking_separator"] = True
+        return []
     delta = event_map.get("delta")
     if not isinstance(delta, Mapping):
         return []
@@ -244,6 +269,7 @@ def _translate_stream_delta(
         thinking = str(delta_map.get("thinking") or delta_map.get("text") or "")
         if not thinking:
             return []
+        _record_thinking_chunk(state, thinking, from_stream=True)
         return [
             HarnessEvent(
                 event=SessionEventType.THINKING_DELTA,
@@ -262,6 +288,18 @@ def _translate_assistant_block(
     state: SubprocessStreamState,
 ) -> HarnessEvent | None:
     btype = str(block.get("type") or "")
+    if btype == "thinking" and not state.extra.get("streamed_thinking"):
+        thinking = str(block.get("thinking") or block.get("text") or "")
+        if not thinking:
+            return None
+        _record_thinking_chunk(state, thinking, from_stream=False)
+        return HarnessEvent(
+            event=SessionEventType.THINKING_DELTA,
+            session_id=request.session_id,
+            harness="claude",
+            run_id=request.run_id,
+            payload={"delta": thinking},
+        )
     if btype == "text" and not state.extra.get("streamed_text"):
         text = str(block.get("text") or "")
         if not text:

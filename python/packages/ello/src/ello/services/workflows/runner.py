@@ -269,6 +269,7 @@ class WorkflowRunner:
             prompt=rendered_prompt,
             trigger_source=trigger.trigger_source,
             priority=priority,
+            workflow_name=wf.name,
             project_id=wf.project_id,
             worktree_id=wf.worktree_id,
             precheck_output=precheck_output,

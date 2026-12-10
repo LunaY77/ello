@@ -102,6 +102,7 @@ class HarnessRunResult:
     harness: HarnessId
     status: RunTerminalStatus
     output: str = ""
+    thinking: str = ""
     harness_ref: str | None = None
     cli_resume_command: str | None = None
     usage: UsageSnapshot = field(default_factory=UsageSnapshot)

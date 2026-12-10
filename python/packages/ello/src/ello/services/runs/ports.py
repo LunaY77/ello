@@ -116,6 +116,7 @@ class HarnessRunOutcome(BaseModel):
 
     status: RunTerminalStatus
     assistant_text: str = ""
+    thinking_text: str = ""
     harness_ref: str | None = None
     usage: HarnessUsage | None = None
     context_tokens: int | None = Field(default=None, ge=0)
