@@ -329,46 +329,54 @@ export class DesktopApiProxy {
     this.activeStreams.set(streamId, controller);
     const reader = response.body.getReader();
 
-    void (async () => {
-      try {
-        while (!controller.signal.aborted) {
-          const readResult = (await reader.read()) as {
-            done: boolean;
-            value?: Uint8Array;
-          };
-          const isAborted = () => controller.signal.aborted;
-          if (readResult.done) {
-            if (!isAborted()) {
-              emit({ streamId, type: 'end' });
+    // 延后到当前 tick 之后开始推流，确保 IPC invoke 响应先抵达渲染器并完成事件订阅，避免丢失首帧。
+    setImmediate(() => {
+      if (controller.signal.aborted) {
+        this.activeStreams.delete(streamId);
+        void reader.cancel().catch(() => undefined);
+        return;
+      }
+      void (async () => {
+        try {
+          while (!controller.signal.aborted) {
+            const readResult = (await reader.read()) as {
+              done: boolean;
+              value?: Uint8Array;
+            };
+            const isAborted = () => controller.signal.aborted;
+            if (readResult.done) {
+              if (!isAborted()) {
+                emit({ streamId, type: 'end' });
+              }
+              break;
             }
-            break;
+            const chunk = readResult.value;
+            if (chunk && chunk.byteLength > 0 && !isAborted()) {
+              emit({
+                streamId,
+                type: 'data',
+                chunkBase64: Buffer.from(chunk).toString('base64'),
+              });
+            }
           }
-          const chunk = readResult.value;
-          if (chunk && chunk.byteLength > 0 && !isAborted()) {
+        } catch (err) {
+          if (!controller.signal.aborted) {
             emit({
               streamId,
-              type: 'data',
-              chunkBase64: Buffer.from(chunk).toString('base64'),
+              type: 'error',
+              message: `读取 SSE 流失败: ${err instanceof Error ? err.message : String(err)}`,
             });
           }
+        } finally {
+          this.activeStreams.delete(streamId);
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore
+          }
         }
-      } catch (err) {
-        if (!controller.signal.aborted) {
-          emit({
-            streamId,
-            type: 'error',
-            message: `读取 SSE 流失败: ${err instanceof Error ? err.message : String(err)}`,
-          });
-        }
-      } finally {
-        this.activeStreams.delete(streamId);
-        try {
-          await reader.cancel();
-        } catch {
-          // ignore
-        }
-      }
-    })();
+      })();
+    });
 
     return {
       streamId,

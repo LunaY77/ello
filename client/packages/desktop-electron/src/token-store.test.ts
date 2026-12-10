@@ -13,8 +13,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
+  DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
   MAX_TOKEN_BYTES,
+  parseApiPortFromToml,
+  readLocalApiPort,
   readLocalTokenFile,
   resolveLocalTokenPath,
   validateToken,
@@ -154,6 +157,57 @@ describe('DesktopTokenStore & local token security', () => {
       insecureStore.saveRemoteToken('secret');
     }).toThrow(/加密|不可用/);
 
+    // 远端 token 文件不存在时不应触发 safeStorage 报错
+    expect(insecureStore.loadRemoteToken()).toBeNull();
+
+    // encryptString 拒绝时返回友好错误，不暴露底层原始异常
+    const deniedStore = new DesktopTokenStore({
+      userDataDir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: () => {
+          throw new Error('OSStatus -25293 Keychain denied');
+        },
+        decryptString: () => '',
+      },
+    });
+    expect(() => {
+      deniedStore.saveRemoteToken('secret');
+    }).toThrow(/钥匙串|安全加密存储/);
+
     chmodSync(userDataDir, 0o700);
+  });
+
+  it('discovers [api].port from $ELLO_HOME/config.toml and falls back to 8765 safely', () => {
+    expect(
+      parseApiPortFromToml(
+        '[models]\nport = 1111\n\n[api]\nport = 18765 # dev\n',
+      ),
+    ).toBe(18765);
+    expect(parseApiPortFromToml('api.port = 9123\n')).toBe(9123);
+    expect(parseApiPortFromToml('[api]\nport = 99999\n')).toBeNull();
+    expect(parseApiPortFromToml('[api]\nhost = "127.0.0.1"\n')).toBeNull();
+
+    const root = createTempDir('ello-port-');
+    // 缺失 config.toml 时回退 8765
+    expect(readLocalApiPort({ elloHome: root })).toBe(DEFAULT_LOCAL_API_PORT);
+
+    // 存在有效 [api].port 时返回真实端口
+    writeFileSync(
+      path.join(root, 'config.toml'),
+      '[api]\nport = 19234\n',
+      'utf8',
+    );
+    expect(readLocalApiPort({ elloHome: root })).toBe(19234);
+
+    // 符号链接 config.toml 拒绝读取并回退 8765
+    const linkHome = createTempDir('ello-port-link-');
+    symlinkSync(
+      path.join(root, 'config.toml'),
+      path.join(linkHome, 'config.toml'),
+    );
+    expect(readLocalApiPort({ elloHome: linkHome })).toBe(
+      DEFAULT_LOCAL_API_PORT,
+    );
   });
 });

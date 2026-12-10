@@ -69,6 +69,12 @@ function installMockElectronBridge() {
   const bridge: ElloDesktopBridge = {
     isElectron: true,
     platform: 'darwin',
+    setZoomFactor: vi.fn<ElloDesktopBridge['setZoomFactor']>(
+      (factor) => factor,
+    ),
+    getLocalApiPort: vi.fn<ElloDesktopBridge['getLocalApiPort']>(() =>
+      Promise.resolve(8765),
+    ),
     openIn: vi.fn<ElloDesktopBridge['openIn']>((target, path) =>
       Promise.resolve({ ok: true as const, target, path }),
     ),

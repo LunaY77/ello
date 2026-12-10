@@ -193,6 +193,8 @@ export interface DesktopShellState {
 export interface ElloDesktopBridge {
   readonly isElectron: true;
   readonly platform: string;
+  setZoomFactor(factor: number): number;
+  getLocalApiPort(): Promise<number>;
   openIn(
     target: OpenInTarget,
     path: string,
