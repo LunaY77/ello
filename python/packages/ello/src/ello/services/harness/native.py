@@ -25,6 +25,7 @@ from ello_agent.models import ModelClientPool, ModelResolver, ResolvedModel
 from ello_agent.session import DagJsonlSessionStore
 from ello_agent.tools import AnyTool
 
+from ._native_models import discover_native_models
 from .base import (
     CredentialFilter,
     HarnessCapabilities,
@@ -72,9 +73,11 @@ class NativeHarness:
     ) -> None:
         self._client_pool = client_pool or ModelClientPool()
         self._owns_pool = client_pool is None
+        self._raw_resolver = model_resolver
         self._resolver = PooledResolver(model_resolver, self._client_pool)
         self._session_store = session_store
-        self._models = tuple(models)
+        self._explicit_models: tuple[ModelCapabilitySchema, ...] | None = tuple(models) if models else None
+        self._models = self._explicit_models if self._explicit_models is not None else ()
         self._extra_tools = tuple(extra_tools)
         self._memory_sources_factory = memory_sources_factory
         self._skill_roots = tuple(skill_roots)
@@ -162,7 +165,13 @@ class NativeHarness:
         )
 
     async def probe(self) -> HarnessProbeResult:
-        """探测 NativeHarness 模型目录与能力 Schema。"""
+        """探测 NativeHarness 模型目录与能力 Schema（支持从 `config.toml` / `models.json` 动态发现）。"""
+        models = (
+            self._explicit_models
+            if self._explicit_models is not None
+            else await discover_native_models(self._raw_resolver, provider_commands=DEFAULT_NATIVE_COMMANDS)
+        )
+        self._models = models
         return HarnessProbeResult(
             harness_id="native",
             installed=True,
@@ -173,7 +182,7 @@ class NativeHarness:
             upgrade_available=False,
             upgrade_hint=None,
             capabilities=self.capabilities(),
-            models=self._models,
+            models=models,
             provider_commands=DEFAULT_NATIVE_COMMANDS,
             skill_roots=self._skill_roots,
         )

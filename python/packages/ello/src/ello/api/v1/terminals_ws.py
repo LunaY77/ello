@@ -33,6 +33,7 @@ from ello.services.workspace.pty import PtyError, PtyExitedError, PtyManager, Pt
 
 WS_CLOSE_TERMINAL_NOT_FOUND = 4404
 _REPLAY_CHUNK_BYTES = 16 * 1024
+_PROCESS_POLL_INTERVAL_SEC = 0.25
 _JSON_OBJECT_ADAPTER: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue])
 _FALLBACK_WS_MANAGER = WebSocketManager()
 
@@ -256,26 +257,69 @@ async def _accept_terminal_ws(
     return managed, session
 
 
+def _build_process_frame(active: bool, label: str | None) -> dict[str, JsonValue]:
+    frame: dict[str, JsonValue] = {"type": "process", "active": active}
+    if active and label:
+        frame["label"] = label
+    return frame
+
+
+async def _monitor_foreground_process(
+    managed: ManagedWebSocket,
+    session: PtySession,
+    *,
+    initial_state: tuple[bool, str | None],
+    poll_interval_sec: float = _PROCESS_POLL_INTERVAL_SEC,
+) -> None:
+    """定时轻量探测 PTY 前台进程组状态，仅在状态变更时下发 `process` 控制帧。"""
+    last_state = initial_state
+    try:
+        while not managed.is_closed and session.status == "running":
+            await asyncio.sleep(poll_interval_sec)
+            if managed.is_closed or session.status != "running":
+                return
+            current = await session.foreground_process_state()
+            if current == last_state:
+                continue
+            last_state = current
+            await managed.send_json(_build_process_frame(*current))
+            log.debug(
+                "PTY 前台进程状态变更",
+                event_name="terminal_ws_process_state_changed",
+                terminal_id=session.id,
+                active=current[0],
+                label=current[1],
+            )
+    except (WebSocketDisconnect, RuntimeError, OSError):
+        return
+
+
 async def _run_duplex_pumps(
     websocket: WebSocket,
     managed: ManagedWebSocket,
     session: PtySession,
     queue: asyncio.Queue[PtyStreamItem],
+    *,
+    initial_process_state: tuple[bool, str | None],
 ) -> None:
     out_task = asyncio.create_task(_pump_pty_to_ws(queue, managed), name=f"pty-ws-out:{session.id}")
     in_task = asyncio.create_task(_pump_ws_to_pty(websocket, managed, session), name=f"pty-ws-in:{session.id}")
+    proc_task = asyncio.create_task(
+        _monitor_foreground_process(managed, session, initial_state=initial_process_state),
+        name=f"pty-ws-proc:{session.id}",
+    )
     try:
         done, pending = await asyncio.wait({out_task, in_task}, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        await asyncio.gather(*done, return_exceptions=True)
-    finally:
-        for task in (out_task, in_task):
+        for task in (*pending, proc_task):
             if not task.done():
                 task.cancel()
-        await asyncio.gather(out_task, in_task, return_exceptions=True)
+        await asyncio.gather(*pending, proc_task, return_exceptions=True)
+        await asyncio.gather(*done, return_exceptions=True)
+    finally:
+        for task in (out_task, in_task, proc_task):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(out_task, in_task, proc_task, return_exceptions=True)
 
 
 async def _stream_terminal_session(
@@ -300,7 +344,15 @@ async def _stream_terminal_session(
             await managed.send_json({"type": "exit", "code": sub.exit_code})
             return
 
-        await _run_duplex_pumps(websocket, managed, session, sub.queue)
+        initial_process_state = await session.foreground_process_state()
+        await managed.send_json(_build_process_frame(*initial_process_state))
+        await _run_duplex_pumps(
+            websocket,
+            managed,
+            session,
+            sub.queue,
+            initial_process_state=initial_process_state,
+        )
     except (WebSocketDisconnect, RuntimeError, OSError) as exc:
         log.debug(
             "PTY WebSocket 会话断开连接，终端保持存活",

@@ -102,7 +102,7 @@ def collect_process_metadata_sync(
         )
 
     foreground_info = _find_foreground_info(fg_pgid, shell_pgid, live_children)
-    has_active = bool(live_children) or (fg_pgid is not None and fg_pgid != shell_pgid and foreground_info is not None)
+    has_active = bool(live_children) or (fg_pgid is not None and fg_pgid != shell_pgid)
     active_count = len(live_children) if live_children else (1 if has_active else 0)
     return TerminalProcessMetadata(
         shell_pid=shell_pid,

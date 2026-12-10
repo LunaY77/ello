@@ -50,6 +50,7 @@ class WorkflowExecutionRequest:
     prompt: str
     trigger_source: WorkflowRunSource
     priority: int
+    workflow_name: str = ""
     project_id: str | None = None
     worktree_id: str | None = None
     precheck_output: str | None = None
@@ -230,15 +231,26 @@ class SchedulerWorkflowExecutor:
                     return "\n".join(texts).strip()
         return ""
 
+    async def _resolve_session_title(self, request: WorkflowExecutionRequest) -> str:
+        """优先使用可读的 `workflow.name` 作为会话标题，缺失时回退为通用标题，绝不裸露内部 `wf_` ID。"""
+        explicit_name = request.workflow_name.strip()
+        if explicit_name:
+            return explicit_name
+        wf_row = await self._wf_repo.get(request.workflow_id)
+        if wf_row is not None and wf_row.name.strip():
+            return wf_row.name.strip()
+        return "Workflow"
+
     async def execute(self, request: WorkflowExecutionRequest) -> WorkflowExecutionOutcome:
         """为工作流新建 `session_kind='workflow'` 会话，经 `RunScheduler` 调度并等待终态。"""
         harness = cast(HarnessId, request.harness_id) if request.harness_id in HARNESS_IDS else "native"
+        session_title = await self._resolve_session_title(request)
         session_row = await self._wf_repo.create_workflow_session(
             bot_id=request.bot_id,
             harness_id=harness,
             project_id=request.project_id,
             worktree_id=request.worktree_id,
-            title=f"Workflow {request.workflow_id}",
+            title=session_title,
         )
         if self._journal is not None:
             cwd = await self._resolve_cwd(request)

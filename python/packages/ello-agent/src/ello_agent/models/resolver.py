@@ -1,6 +1,7 @@
 """只在生效的档案集合内解析角色和模型名。"""
 
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Self
 
 from ello_agent.errors import ModelConfigError
@@ -23,6 +24,16 @@ class CatalogResolver:
         self._roles = roles
         self._pool = pool or ModelClientPool()
         self._resolved: dict[str, ResolvedModel] = {}
+
+    @property
+    def profiles(self) -> Mapping[str, ModelProfile]:
+        """已配置命名模型档案的只读映射。"""
+        return MappingProxyType(self._profiles)
+
+    @property
+    def roles(self) -> Mapping[str, str | None]:
+        """已配置角色到档案名的只读映射。"""
+        return MappingProxyType(self._roles)
 
     async def resolve(self, ref: str) -> ResolvedModel:
         """解析 `primary`、`auxiliary`、档案名。

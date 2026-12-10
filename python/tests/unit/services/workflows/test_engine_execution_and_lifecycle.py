@@ -648,6 +648,10 @@ async def test_scheduler_workflow_executor_integrates_with_wave1_run_scheduler(t
         assert wfr is not None
         assert wfr.status == "completed"
         assert wfr.session_id is not None and wfr.session_id.startswith("sess_")
+        wf_session = await SessionRepository(db).get(wfr.session_id)
+        assert wf_session is not None
+        assert wf_session.title == "Integrated Patrol"
+        assert wf.id not in (wf_session.title or "")
         assert wfr.run_id is not None and wfr.run_id.startswith("run_")
         assert wfr.precheck_exit == 0
         assert wfr.delivery_status == "sent"
@@ -658,6 +662,81 @@ async def test_scheduler_workflow_executor_integrates_with_wave1_run_scheduler(t
 
         report = await lifespan.shutdown()
         assert report.remaining_tasks == 0
+    finally:
+        await hub.close()
+        await db.close()
+
+
+async def test_workflow_session_title_uses_name_and_falls_back_without_leaking_id(tmp_path: Path) -> None:
+    """回归 P1-3：工作流会话标题优先采用 `workflow.name`，缺失时兜底为 `"Workflow"`，绝不裸露 `wf_` 内部 ID。"""
+    db = Database(tmp_path, clock=_StepClock())
+    hub = RealtimeHub(config=RealtimeHubConfig(sse_heartbeat_interval=None))
+    lifespan = LifespanCoordinator(shutdown_grace_sec=3.0)
+    try:
+        await db.init()
+        bot = await BotRepository(db).create(handle="title-bot", display_name="Title Bot", default_harness_id="native")
+        journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
+        runner = _StubHarnessRunner()
+        run_scheduler = RunScheduler(
+            db=db,
+            journal=journal,
+            runner=runner,
+            realtime=hub,
+            task_registry=lifespan.registry,
+        )
+        executor = SchedulerWorkflowExecutor(
+            db=db,
+            scheduler=run_scheduler,
+            journal=journal,
+            poll_interval_s=0.01,
+        )
+        engine = WorkflowEngine(db=db, executor=executor, realtime=hub, lifespan=lifespan)
+        wf = await engine.create_workflow(
+            CreateWorkflowInput(
+                name="Daily Release Check",
+                bot_id=bot.id,
+                trigger_kind="manual",
+                prompt="Check release status",
+            )
+        )
+
+        # 1. 请求未显式填 workflow_name 时，从 DB 自动回填 workflow.name
+        outcome_from_db = await executor.execute(
+            WorkflowExecutionRequest(
+                workflow_id=wf.id,
+                workflow_run_id="wfr_test_1",
+                bot_id=bot.id,
+                harness_id="native",
+                prompt="Check",
+                trigger_source="manual",
+                priority=50,
+            )
+        )
+        assert outcome_from_db.session_id is not None
+        sess_from_db = await SessionRepository(db).get(outcome_from_db.session_id)
+        assert sess_from_db is not None
+        assert sess_from_db.title == "Daily Release Check"
+
+        # 2. 名称空白且 DB 无对应 workflow 时，兜底为 "Workflow" 且绝不暴露 wf_ ID
+        outcome_fallback = await executor.execute(
+            WorkflowExecutionRequest(
+                workflow_id="wf_01M9INTERNALLEAK",
+                workflow_run_id="wfr_test_2",
+                bot_id=bot.id,
+                harness_id="native",
+                prompt="Check",
+                trigger_source="schedule",
+                priority=30,
+                workflow_name="   ",
+            )
+        )
+        assert outcome_fallback.session_id is not None
+        sess_fallback = await SessionRepository(db).get(outcome_fallback.session_id)
+        assert sess_fallback is not None
+        assert sess_fallback.title == "Workflow"
+        assert "wf_01M9INTERNALLEAK" not in (sess_fallback.title or "")
+
+        await lifespan.shutdown()
     finally:
         await hub.close()
         await db.close()

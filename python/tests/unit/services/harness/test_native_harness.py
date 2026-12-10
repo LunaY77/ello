@@ -4,14 +4,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from ello.core.errors import ModelUnavailableError
+from ello.core.settings import FileResolver
 from ello.services.harness import (
     ApprovalDecision,
     ApprovalRequest,
@@ -29,7 +31,14 @@ from ello.services.realtime import RealtimeHub, SessionEventType
 from ello_agent import AgentSpec, Tool, ToolContext
 from ello_agent.errors import ModelConfigError
 from ello_agent.messages import JsonObject
-from ello_agent.models import ModelClientPool, ResolvedModel, StaticResolver
+from ello_agent.models import (
+    CatalogResolver,
+    FileModelResolver,
+    ModelClientPool,
+    ModelProfile,
+    ResolvedModel,
+    StaticResolver,
+)
 from ello_agent.models.base import StreamEvent
 from ello_agent.session import new_v4_session_id
 
@@ -352,3 +361,125 @@ async def test_native_harness_cancel_during_streaming_has_no_deadlock(tmp_path: 
     assert result.status == "cancelled"
     assert handle.state == "closing"
     await harness.aclose()
+
+
+async def test_native_harness_probe_discovers_catalog_profiles_from_config(tmp_path: Path) -> None:
+    """回归 P1-1：未显式传 `models` 时，`NativeHarness.probe()` 从 `CatalogResolver` 映射 `config.toml` 模型档案。"""
+    resolver = CatalogResolver(
+        profiles={
+            "fast-mini": ModelProfile(
+                api_model="openai/gpt-5-mini",
+                base_url="https://api.example.invalid/v1",
+                api_key=SecretStr("sk-secret-do-not-leak"),
+                context_window=128_000,
+                image_input=False,
+            ),
+            "main-pro": ModelProfile(
+                api_model="zai/glm-5.4",
+                base_url="https://api.example.invalid/v1",
+                api_key=SecretStr("sk-secret-do-not-leak-2"),
+                context_window=1_000_000,
+                reasoning_effort="high",
+                image_input=True,
+            ),
+            "extra": ModelProfile(
+                api_model="extra",
+                base_url="https://api.example.invalid/v1",
+                api_key_env="EXTRA_API_KEY",
+            ),
+        },
+        roles={"primary": "main-pro", "auxiliary": "fast-mini"},
+    )
+    harness = NativeHarness(
+        model_resolver=resolver,
+        session_store=JsonlSessionStoreV4(tmp_path / "sessions"),
+    )
+    try:
+        probe = await harness.probe()
+        assert probe.installed is True
+        assert probe.healthy is True
+        ids = [m.model_id for m in probe.models]
+        assert ids == ["main-pro", "fast-mini", "extra"]
+
+        main = probe.models[0]
+        assert main.display_name == "main-pro (zai/glm-5.4)"
+        assert main.routing_group == "zai"
+        assert main.context_window == 1_000_000
+        assert main.effort_levels == ("low", "medium", "high")
+        assert main.supports_vision is True
+        assert main.available is True
+
+        mini = probe.models[1]
+        assert mini.fast is True
+        assert mini.supports_vision is False
+        assert mini.effort_levels == ()
+
+        assert probe.models[2].display_name == "extra"
+        assert probe.models[2].routing_group == "Native"
+        assert "sk-secret-do-not-leak" not in probe.model_dump_json()
+    finally:
+        await harness.aclose()
+
+
+async def test_native_harness_probe_discovers_models_from_models_json_and_handles_corrupt_file(
+    tmp_path: Path,
+) -> None:
+    """回归 P1-1：`NativeHarness.probe()` 从 `models.json` 映射模型且不泄漏密钥。"""
+    models_file = tmp_path / "models.json"
+    models_file.write_text(
+        json.dumps(
+            {
+                "default": "zai/glm-5.4",
+                "base_url": "https://api.example.invalid/v1",
+                "api_key": "sk-file-secret-canary-999",
+                "models": [
+                    {
+                        "id": "gpt-5-mini",
+                        "name": "GPT-5 Mini",
+                        "context": 128000,
+                        "output": 16384,
+                        "images": False,
+                        "efforts": ["low", "medium"],
+                    },
+                    {
+                        "id": "zai/glm-5.4",
+                        "name": "GLM 5.4",
+                        "context": 1000000,
+                        "output": 32768,
+                        "images": True,
+                        "efforts": ["low", "medium", "high"],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    for resolver in (FileResolver(models_file, None), FileModelResolver(models_file)):
+        harness = NativeHarness(
+            model_resolver=resolver,
+            session_store=JsonlSessionStoreV4(tmp_path / "sessions"),
+        )
+        try:
+            probe = await harness.probe()
+            assert [m.model_id for m in probe.models] == ["zai/glm-5.4", "gpt-5-mini"]
+            assert probe.models[0].display_name == "GLM 5.4"
+            assert probe.models[0].context_window == 1_000_000
+            assert probe.models[0].effort_levels == ("low", "medium", "high")
+            assert probe.models[0].supports_vision is True
+            assert probe.models[1].fast is True
+            assert "sk-file-secret-canary-999" not in probe.model_dump_json()
+        finally:
+            await harness.aclose()
+
+    # 损坏或缺失的 models.json 安全降级为空列表且不抛异常
+    corrupt_file = tmp_path / "corrupt_models.json"
+    corrupt_file.write_text("{broken json", encoding="utf-8")
+    corrupt_harness = NativeHarness(
+        model_resolver=FileResolver(corrupt_file, None),
+        session_store=JsonlSessionStoreV4(tmp_path / "sessions"),
+    )
+    try:
+        assert (await corrupt_harness.probe()).models == ()
+    finally:
+        await corrupt_harness.aclose()

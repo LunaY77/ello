@@ -394,6 +394,20 @@ class PtySession:
         fg_pgid = self._read_fg_pgid_nowait()
         return await asyncio.to_thread(collect_process_metadata_sync, self._pid, self._pgid, fg_pgid)
 
+    async def foreground_process_state(self) -> tuple[bool, str | None]:
+        """探测当前是否存在活跃前台进程及可选命令摘要，供 WebSocket `process` 控制帧推送。"""
+        meta = await self.inspect_process_metadata()
+        if not meta.has_active_foreground_process:
+            return False, None
+        info = meta.foreground_process
+        if info is None:
+            return True, None
+        raw_label = (info.cmdline or info.name).strip()
+        if not raw_label:
+            return True, None
+        label = raw_label[:120] if len(raw_label) > 120 else raw_label
+        return True, label
+
     async def snapshot(self) -> TerminalSnapshot:
         """构建包含活跃子进程元数据的完整终端快照。"""
         proc_meta = await self.inspect_process_metadata()

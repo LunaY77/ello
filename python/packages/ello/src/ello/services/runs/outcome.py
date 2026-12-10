@@ -15,7 +15,14 @@ from ello.core.logging import log
 from ello.models import RunRow, SessionRow
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.session_bus import HarnessId, SessionEventType
-from ello_agent.messages import AssistantMessageItem, ItemMeta, Message, OutputTextPart
+from ello_agent.messages import (
+    AssistantMessageItem,
+    ItemMeta,
+    Message,
+    OutputTextPart,
+    ReasoningItem,
+    ReasoningSummaryPart,
+)
 from ello_agent.session import RunEndedData
 
 from .consistency import WritebackConsistencyGuard
@@ -72,6 +79,19 @@ class RunOutcomePersister:
             if reject_reason == "cancel_requested":
                 await self.mark_cancelled(active)
             return False
+
+        if outcome.status != "cancelled" and outcome.thinking_text.strip():
+            reasoning_msg = Message(
+                item=ReasoningItem(summary=[ReasoningSummaryPart(text=outcome.thinking_text)]),
+                meta=ItemMeta(run_id=active.run_id),
+            )
+            reasoning_entry = await self._journal.append_message(
+                active.session_id,
+                reasoning_msg,
+                has_file_changes=False,
+                run_id=active.run_id,
+            )
+            active.expected_head_node_id = reasoning_entry.node_id
 
         if outcome.assistant_text and outcome.status != "cancelled":
             assistant_msg = Message(

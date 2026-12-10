@@ -442,6 +442,7 @@ class CodexDualTrackHandle:
             harness="codex",
             status=status,
             output=self._run_redactor.redact_text(self._stream_state.output_text()),
+            thinking=self._run_redactor.redact_text(self._stream_state.thinking_text()),
             harness_ref=ref,
             cli_resume_command=self._harness.cli_resume_command(ref),
             usage=self._stream_state.usage_snapshot(),

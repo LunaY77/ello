@@ -308,6 +308,7 @@ def _result_to_outcome(result: HarnessRunResult) -> HarnessRunOutcome:
     return HarnessRunOutcome(
         status=terminal_status,
         assistant_text=result.output,
+        thinking_text=result.thinking,
         harness_ref=result.harness_ref,
         usage=usage,
         context_tokens=context_tokens,

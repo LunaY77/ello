@@ -63,18 +63,28 @@ def test_claude_permission_mapping_and_prompt_suggestions_default_off(tmp_path: 
         return harness.build_argv(req, executable="/usr/local/bin/claude")
 
     ask_argv = _argv_for("ask")
-    assert ask_argv[10:14] == ["--permission-mode", "manual", "--permission-prompts", "host"]
+    assert ask_argv[10:16] == [
+        "--permission-mode",
+        "manual",
+        "--permission-prompts",
+        "host",
+        "--permission-prompt-tool",
+        "stdio",
+    ]
     assert "--prompt-suggestions" not in ask_argv
     assert all(not arg.startswith("-p=") for arg in ask_argv)
 
     edits_argv = _argv_for("accept_edits")
     assert "acceptEdits" in edits_argv
+    assert "--permission-prompt-tool" in edits_argv and "stdio" in edits_argv
 
     auto_argv = _argv_for("smart_auto")
     assert "auto" in auto_argv
+    assert "--permission-prompt-tool" in auto_argv and "stdio" in auto_argv
 
     full_argv = _argv_for("full_access", allow_full=True, suggestions=True, harness_ref="cl_ref_123")
     assert "bypassPermissions" in full_argv
+    assert "--permission-prompt-tool" not in full_argv
     assert "--prompt-suggestions" in full_argv
     assert "--resume" in full_argv and "cl_ref_123" in full_argv
 
@@ -283,6 +293,7 @@ with open({str(captured_path)!r}, "w", encoding="utf-8") as fp:
 
     assert result.status == "completed"
     assert result.output == "hello world!"
+    assert result.thinking == "plan"
     assert result.harness_ref == "cl_sess_abc"
     assert result.cli_resume_command == "claude --resume cl_sess_abc"
     assert result.suggestion == "Run full test suite?"
@@ -291,11 +302,15 @@ with open({str(captured_path)!r}, "w", encoding="utf-8") as fp:
     assert result.context.tokens == 820
     assert len(approval_requests) == 1
     assert approval_requests[0].tool_name == "Bash"
+    assert approval_requests[0].risk_meta.get("cwd") == str(tmp_path)
 
     captured = json.loads(captured_path.read_text(encoding="utf-8"))
     assert all(not arg.startswith("-p=") for arg in captured["argv"])
     assert captured["first"]["message"]["content"] == "initial prompt via stdin"
-    assert captured["ctrl_resp"]["response"]["response"]["behavior"] == "allow"
+    assert captured["ctrl_resp"]["response"]["response"] == {
+        "behavior": "allow",
+        "updatedInput": {"cmd": "pytest"},
+    }
 
     tool_finished = [e for e in sink.published if e.event == SessionEventType.TOOL_FINISHED]
     assert len(tool_finished) == 1
@@ -530,3 +545,181 @@ async def test_claude_probe_gracefully_falls_back_on_missing_or_corrupt_settings
         environ={"CLAUDE_CODE_MODEL_CAPABILITIES": "not-a-valid-capability-spec"},
     )
     assert [m.model_id for m in (await h_garbage_caps.probe()).models] == default_ids
+
+
+async def test_claude_probe_reads_model_picker_options_and_top_level_capabilities(tmp_path: Path) -> None:
+    """回归 P0-3：解析真实 `~/.claude/settings.json` 的 `modelPicker.options` 与顶层 `modelCapabilities` 并去重。"""
+    stub = _write_claude_version_stub(tmp_path)
+    settings_path = tmp_path / "settings.json"
+    settings_path.write_text(
+        json.dumps(
+            {
+                "model": "zero-cat/claude-opus-5-5[1m]",
+                "modelPicker": {
+                    "options": [
+                        {
+                            "label": "Claude Opus 5.5 · routing group",
+                            "model": "auto/claude-opus-5-5[1m]",
+                            "description": "via magpie",
+                        },
+                        {
+                            "label": "GLM-5.4 · Z.ai",
+                            "model": "zai/glm-5.4[1m]",
+                            "description": "private-user@example.com · via magpie",
+                        },
+                        # 重复 base_id 与非法条目必须安全容错去重
+                        {"label": "Duplicate GLM", "model": "zai/glm-5.4"},
+                        {"label": "Missing model field"},
+                        "",
+                        12345,
+                        "custom/plain-picker-model",
+                    ]
+                },
+                "modelCapabilities": {
+                    "zai/glm-5.4": {
+                        "effortLevels": ["low", "medium", "high"],
+                        "supportsVision": True,
+                    },
+                    "top-cap/custom-model[200k]": ["effort", "fast"],
+                },
+                "env": {
+                    "CLAUDE_CODE_MODEL_CAPABILITIES": "zai/glm-5.4=effort,xhigh_effort",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    harness = ClaudeHarness(binary=str(stub), settings_probe_path=settings_path, environ={})
+    probe = await harness.probe()
+    by_id = {m.model_id: m for m in probe.models}
+    ids = [m.model_id for m in probe.models]
+
+    assert len(ids) == len(set(ids))
+    assert ids[0] == "zero-cat/claude-opus-5-5[1m]"
+    assert "zai/glm-5.4[1m]" in by_id
+    assert "zai/glm-5.4" not in by_id
+    assert "auto/claude-opus-5-5[1m]" in by_id
+    assert "custom/plain-picker-model" in by_id
+    assert "top-cap/custom-model" in by_id
+
+    glm = by_id["zai/glm-5.4[1m]"]
+    assert glm.display_name == "GLM-5.4 · Z.ai"
+    assert glm.routing_group == "zai"
+    assert glm.context_window == 1_000_000
+    # env CLAUDE_CODE_MODEL_CAPABILITIES 优先级高于顶层 modelCapabilities
+    assert glm.effort_levels == ("low", "medium", "high", "xhigh")
+    assert glm.supports_vision is True
+
+    top_cap = by_id["top-cap/custom-model"]
+    assert top_cap.context_window == 200_000
+    assert top_cap.fast is True
+
+    # description 中的隐私邮箱绝不进入模型目录
+    assert "private-user@example.com" not in probe.model_dump_json()
+
+
+async def test_claude_thinking_accumulates_redacts_and_deduplicates_assistant_blocks(tmp_path: Path) -> None:
+    """回归 P0-4：流式 thinking_delta 累积、多块分隔、凭据脱敏且不被后续 assistant thinking 块重复叠加。"""
+    script = _write_script(
+        tmp_path / "fake_claude_thinking.py",
+        """
+import json, sys
+_ = sys.stdin.readline()
+secret_tok = "sk-ant-api03-1234567890123456789012345"
+frames = [
+    {"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}},
+    {"type": "stream_event", "event": {"delta": {"type": "thinking_delta", "thinking": "Step 1 "}}},
+    {"type": "stream_event", "event": {"delta": {"type": "thinking_delta", "thinking": f"token {secret_tok}"}}},
+    {"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": f"Step 1 token {secret_tok}"}]}},
+    {"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "thinking"}}},
+    {"type": "stream_event", "event": {"delta": {"type": "thinking_delta", "thinking": "Step 2 done"}}},
+    {"type": "stream_event", "event": {"delta": {"type": "text_delta", "text": "Answer"}}},
+    {"type": "result", "session_id": "cl_think_1", "is_error": False},
+]
+for frame in frames:
+    print(json.dumps(frame), flush=True)
+""",
+    )
+    harness = ClaudeHarness(
+        binary=str(script),
+        concurrency_gate=HarnessConcurrencyGate("claude", max_concurrency=2, stagger_seconds=0.0),
+    )
+    req = HarnessRunRequest(
+        run_id="run_think_1",
+        session_id="ses_think_1",
+        bot_id="bot_1",
+        permission_mode="ask",
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="dev"),
+        inputs=(RunInput("i1", "think"),),
+    )
+    result = await asyncio.wait_for((await harness.start(req)).wait(), timeout=5.0)
+    assert result.status == "completed"
+    assert result.output == "Answer"
+    assert "sk-ant-api03-1234567890123456789012345" not in result.thinking
+    assert result.thinking.startswith("Step 1 ")
+    assert "\n\nStep 2 done" in result.thinking
+    assert result.thinking.count("Step 1 ") == 1
+
+
+async def test_claude_ask_mode_denies_tool_via_control_response_without_updated_input(tmp_path: Path) -> None:
+    """回归 P0-5：ask 模式下拒绝审批返回标准 `behavior=deny` + `message` 且不带 `updatedInput`。"""
+    captured_path = tmp_path / "deny_captured.json"
+    script = _write_script(
+        tmp_path / "fake_claude_deny.py",
+        f"""
+import json, sys
+argv = sys.argv[1:]
+_ = sys.stdin.readline()
+print(json.dumps({{
+    "type": "control_request",
+    "request_id": "req_deny_1",
+    "request": {{"subtype": "can_use_tool", "tool_name": "Bash", "input": {{"command": "touch a.txt"}}}},
+}}), flush=True)
+resp = json.loads(sys.stdin.readline())
+print(json.dumps({{"type": "result", "session_id": "cl_deny_1", "is_error": False, "result": "Aborted."}}), flush=True)
+with open({str(captured_path)!r}, "w", encoding="utf-8") as fp:
+    json.dump({{"argv": argv, "resp": resp}}, fp)
+""",
+    )
+    seen: list[ApprovalRequest] = []
+
+    class _DenyBridge:
+        async def request_approval(self, request: ApprovalRequest) -> ApprovalDecision:
+            seen.append(request)
+            return ApprovalDecision(approved=False, reason="Rejected in inbox")
+
+    harness = ClaudeHarness(
+        binary=str(script),
+        concurrency_gate=HarnessConcurrencyGate("claude", max_concurrency=2, stagger_seconds=0.0),
+    )
+    req = HarnessRunRequest(
+        run_id="run_deny_1",
+        session_id="ses_deny_1",
+        bot_id="bot_1",
+        permission_mode="ask",
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="dev"),
+        inputs=(RunInput("i1", "run bash"),),
+        approval_bridge=_DenyBridge(),
+    )
+    result = await asyncio.wait_for((await harness.start(req)).wait(), timeout=5.0)
+    assert result.status == "completed"
+    assert result.output == "Aborted."
+    assert len(seen) == 1
+    assert seen[0].permission_mode == "ask"
+    assert seen[0].risk_meta.get("cwd") == str(tmp_path)
+
+    captured = json.loads(captured_path.read_text(encoding="utf-8"))
+    assert "--permission-prompt-tool" in captured["argv"]
+    idx = captured["argv"].index("--permission-prompt-tool")
+    assert captured["argv"][idx + 1] == "stdio"
+    assert captured["resp"] == {
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": "req_deny_1",
+            "response": {"behavior": "deny", "message": "Rejected in inbox"},
+        },
+    }
