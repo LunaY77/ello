@@ -1,5 +1,5 @@
 # pyright: strict
-"""工作项域 Pydantic 请求与响应 DTO（严格对齐 `docs/contracts/work-items-openapi.md`）。"""
+"""工作项域 Pydantic 请求与响应 DTO（严格对齐 `docs/openapi.json` 与 `docs/backend/bots-swarm-and-workflows.md`）。"""
 
 from __future__ import annotations
 

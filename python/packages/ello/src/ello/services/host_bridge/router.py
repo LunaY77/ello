@@ -7,10 +7,10 @@ from collections.abc import Awaitable, Callable
 
 from pydantic import JsonValue
 
-from ello.core.errors import DesktopHostUnavailableError
 from ello.core.logging import log
 
 from .bridge import HostBridge
+from .errors import DesktopHostUnavailableError
 from .models import DesktopHostInfo, ExecutionRouteDecision
 from .registry import ExecutionHostRegistry
 

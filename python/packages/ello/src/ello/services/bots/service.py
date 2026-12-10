@@ -1,5 +1,5 @@
 # pyright: strict
-"""`BotRegistry`：一等多 Bot 控制面服务门面（不可变 ULID id、可变唯一 handle、乐观锁、D6 删除与 SSE 广播）。"""
+"""`BotRegistry`：一等多 Bot 控制面服务门面（不可变 ULID id、可变唯一 handle、乐观锁、安全删除与 SSE 广播）。"""
 
 from __future__ import annotations
 
@@ -402,7 +402,7 @@ class BotRegistry:
         """判断指定 Bot 是否获权访问目标 Project。"""
         return await self._bot_projects.is_authorized(bot_id, project_id)
 
-    # ==================== Deletion Policy (D6) ====================
+    # ==================== Deletion Policy ====================
 
     async def delete(
         self,
@@ -413,7 +413,7 @@ class BotRegistry:
         allow_orphan_archive: bool = False,
         expected_revision: int | None = None,
     ) -> DeleteBotResult:
-        """按 D6 策略删除 Bot：默认软归档 `archive`；硬删 `hard` 必须显式移交或确认孤儿归档。"""
+        """按安全删除策略删除 Bot：默认软归档 `archive`；硬删 `hard` 必须显式移交或确认孤儿归档。"""
         if mode == "archive":
             result, revision = await archive_bot_in_db(self._db, bot_id, expected_revision=expected_revision)
             self._emit_global(

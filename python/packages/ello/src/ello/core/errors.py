@@ -27,21 +27,14 @@ class DomainErrorCode(StrEnum):
     INTERNAL_ERROR = "INTERNAL_ERROR"
     REVISION_CONFLICT = "REVISION_CONFLICT"
     ETAG_CONFLICT = "ETAG_CONFLICT"
-    BOT_PROJECT_FORBIDDEN = "BOT_PROJECT_FORBIDDEN"
     MODEL_UNAVAILABLE = "MODEL_UNAVAILABLE"
     TOS_VIOLATION = "TOS_VIOLATION"
-    DESKTOP_HOST_UNAVAILABLE = "DESKTOP_HOST_UNAVAILABLE"
     HARD_BLOCKED_L3 = "HARD_BLOCKED_L3"
     IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
     RUN_ACTIVE = "RUN_ACTIVE"
     SERVER_DRAINING = "SERVER_DRAINING"
     RESOURCE_NOT_FOUND = "RESOURCE_NOT_FOUND"
     INVALID_URI = "INVALID_URI"
-    ITEM_TREE_DEPTH_EXCEEDED = "ITEM_TREE_DEPTH_EXCEEDED"
-    ITEM_DEPENDENCY_CYCLE = "ITEM_DEPENDENCY_CYCLE"
-    ITEM_HIERARCHY_CYCLE = "ITEM_HIERARCHY_CYCLE"
-    WORK_ITEM_SCOPE_FORBIDDEN = "WORK_ITEM_SCOPE_FORBIDDEN"
-    DIFF_STALE = "DIFF_STALE"
 
 
 class DomainError(ElloError):
@@ -228,21 +221,6 @@ class EtagConflictError(DomainError):
         )
 
 
-class BotProjectForbiddenError(DomainError):
-    """目标 Bot 未获得访问该 Project 的授权。"""
-
-    code = DomainErrorCode.BOT_PROJECT_FORBIDDEN
-    http_status = 403
-    retryable = False
-    default_message = "Bot is not authorized to access this project."
-
-    def __init__(self, *, bot_id: str, project_id: str, message: str | None = None) -> None:
-        super().__init__(
-            message or f"Bot '{bot_id}' is not authorized to access project '{project_id}'.",
-            details={"bot_id": bot_id, "project_id": project_id},
-        )
-
-
 class ModelUnavailableError(DomainError):
     """目标模型当前不可用或已失效，可携带备选降级模型建议。"""
 
@@ -278,15 +256,6 @@ class TosViolationError(DomainError):
     http_status = 403
     retryable = False
     default_message = "Operation blocked by provider terms-of-service policy."
-
-
-class DesktopHostUnavailableError(DomainError):
-    """当前无可用的桌面宿主连接（HostBridge 离线）。"""
-
-    code = DomainErrorCode.DESKTOP_HOST_UNAVAILABLE
-    http_status = 503
-    retryable = True
-    default_message = "No active desktop host bridge is available."
 
 
 class HardBlockedL3Error(DomainError):
@@ -356,9 +325,7 @@ class InvalidUriError(DomainError):
 
 
 __all__ = [
-    "BotProjectForbiddenError",
     "ConflictError",
-    "DesktopHostUnavailableError",
     "DomainError",
     "DomainErrorCode",
     "EtagConflictError",

@@ -41,12 +41,28 @@ class BotHandleConflictError(BotServiceError):
 
 
 class BotDeletePolicyError(BotServiceError):
-    """违反 D6 Bot 删除安全策略（例如硬删既未指定 `reassign_to_bot_id` 也未显式 `allow_orphan_archive=true`）。"""
+    """违反 Bot 删除安全策略（例如硬删既未指定 `reassign_to_bot_id` 也未显式 `allow_orphan_archive=true`）。"""
 
     error_code = "BOT_DELETE_POLICY_VIOLATION"
     http_status = 400
     retryable = False
     default_message = "Hard deletion requires explicit reassign_to_bot_id or allow_orphan_archive=true."
+
+
+class BotProjectForbiddenError(BotServiceError):
+    """目标 Bot 未获得访问该 Project 的授权。"""
+
+    code = DomainErrorCode.FORBIDDEN
+    error_code = "BOT_PROJECT_FORBIDDEN"
+    http_status = 403
+    retryable = False
+    default_message = "Bot is not authorized to access this project."
+
+    def __init__(self, *, bot_id: str, project_id: str, message: str | None = None) -> None:
+        super().__init__(
+            message or f"Bot '{bot_id}' is not authorized to access project '{project_id}'.",
+            details={"bot_id": bot_id, "project_id": project_id},
+        )
 
 
 class BotArchivedError(BotServiceError):
@@ -71,6 +87,7 @@ __all__ = [
     "BotArchivedError",
     "BotDeletePolicyError",
     "BotHandleConflictError",
+    "BotProjectForbiddenError",
     "BotServiceError",
     "InvalidBotCursorError",
     "InvalidBotHandleError",

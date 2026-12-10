@@ -1,5 +1,5 @@
 # pyright: strict
-"""跨 Harness Handoff Pack（D3）与 `btw` 旁路回并摘要编译器（剥离私有推理加密块）。"""
+"""跨 Harness Handoff Pack 与 `btw` 旁路回并摘要编译器（剥离私有推理加密块）。"""
 
 from __future__ import annotations
 
@@ -66,7 +66,7 @@ def compile_handoff_pack(
     source_session_id: str,
     forked_at_node_id: str | None = None,
 ) -> str:
-    """按 D3 三档策略编译跨 Harness 结构化交接包，彻底规避跨厂商脏历史与加密块污染。"""
+    """按三档压缩策略编译跨 Harness 结构化交接包，彻底规避跨厂商脏历史与加密块污染。"""
     source_uri = session_uri(source_session_id, forked_at_node_id)
     turns = _project_portable_turns(records)
     header = [

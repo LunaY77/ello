@@ -351,6 +351,9 @@ class SwarmTaskRepository:
         """在单个 `BEGIN IMMEDIATE` 事务中使旧 dispatch 失效、递增 attempt 并切换权威 `active_dispatch_id`。"""
         now = self.db.now()
         did = new_dispatch_id or generate_id(ID_PREFIX_SWARM_DISPATCH)
+        # Fencing 原子性不变量：旧派发标 stale、attempt 递增与 active_dispatch_id 切换
+        # 必须在同一个 BEGIN IMMEDIATE 写事务内完成；若拆分事务，旧 Worker 可能在切换间隙
+        # 完成结果写回并覆盖新派发，造成脑裂。
         async with self.db.uow() as uow:
             task = await uow.session.get(SwarmTaskRow, task_id)
             if task is None:
@@ -451,11 +454,15 @@ class SwarmTaskRepository:
             if task is None:
                 raise ResourceNotFoundError(entity="swarm_task", entity_id=task_id)
 
+            # 唯一写回判据：dispatch_id 必须等于任务当前权威 active_dispatch_id 且派发仍在 running；
+            # 在 BEGIN IMMEDIATE 写锁内执行，彻底序列化 Worker 回报与协调者改派，杜绝 TOCTOU 脏写。
             dispatch = await uow.session.get(SwarmDispatchRow, dispatch_id)
             belongs_to_task = dispatch is not None and dispatch.task_id == task_id
             is_active = task.active_dispatch_id == dispatch_id and belongs_to_task and dispatch is not None
 
             if not is_active or dispatch is None or dispatch.status != "running":
+                # 拒收分支严禁修改 task 主行（包括 status/result_json/revision），
+                # 仅把过期 dispatch 记为 stale 留痕，保护现任活跃派发与既有终态结果。
                 await self._reject_stale_dispatch(uow, task, dispatch, belongs_to_task=belongs_to_task, now=now)
                 return FencedTaskUpdateOutcome(
                     applied=False,

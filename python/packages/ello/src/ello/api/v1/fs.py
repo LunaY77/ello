@@ -1,5 +1,5 @@
 # pyright: strict
-"""安全本地目录浏览 FastAPI 路由（`GET /v1/fs/dirs`，严格遵守 A9 不暴露 Open in 远程命令执行接口）。"""
+"""安全本地目录浏览 FastAPI 路由（`GET /v1/fs/dirs`，严格只读且不暴露外部远程命令执行接口）。"""
 
 from __future__ import annotations
 

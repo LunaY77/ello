@@ -1,5 +1,5 @@
 # pyright: strict
-"""C25 Git Hunk Stage/Unstage/Discard、安全文件级 Discard 与 AI Commit 草稿生成。"""
+"""Git Hunk Stage/Unstage/Discard、安全文件级 Discard 与 AI Commit 草稿生成。"""
 
 from __future__ import annotations
 
@@ -12,8 +12,6 @@ from pathlib import Path
 from sqlalchemy import select
 
 from ello.core.errors import (
-    DomainError,
-    DomainErrorCode,
     HardBlockedL3Error,
     InvalidRequestError,
     RunActiveError,
@@ -24,7 +22,7 @@ from ello.services.workspace._subprocess import (
     strip_agent_coauthors,
     validate_git_pathspec,
 )
-from ello.services.workspace.errors import InvalidWorkspacePathError
+from ello.services.workspace.errors import DiffStaleError, InvalidWorkspacePathError
 from ello.services.workspace.file_io import resolve_contained_path
 from ello.services.workspace.git.models import (
     GitCommitMessageDraftResult,
@@ -48,15 +46,6 @@ _DIFF_GIT_HEADER_RE = re.compile(r"^diff --git a/(.+) b/(.+)$")
 _HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
 
 CommitDraftGenerator = Callable[[str, str | None], Awaitable[str | None]]
-
-
-class DiffStaleError(DomainError):
-    """补丁在 `git apply --check` 阶段无法干净应用，说明工作区或暂存区 Diff 已过期。"""
-
-    code = DomainErrorCode.DIFF_STALE
-    http_status = 409
-    retryable = False
-    default_message = "Patch no longer applies cleanly; refresh diff and retry."
 
 
 def _reject_quoted_header_path(raw: str) -> None:

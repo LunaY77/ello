@@ -366,7 +366,7 @@ async def test_inbox_ask_port_and_internal_ask_hot_path_choice_note_timeout_and_
 
 
 async def test_ws_stream_ticket_single_use_and_bearer_auth_on_control_plane_terminals(tmp_path: Path) -> None:
-    """回归缺陷 3：`bind_runtime_state` 绑定 `ws_token_verifier`，验证一次性票据与 Bearer 通道。"""
+    """回归校验：运行时绑定 `ws_token_verifier`，验证一次性短票据与 Bearer 双通道鉴权。"""
     cp, client, app = await _make_control_plane(tmp_path)
     try:
         repo_dir = tmp_path / "pty-repo"

@@ -1,5 +1,5 @@
 # pyright: strict
-"""Session 视图批量水合、游标编解码与 A9 `cli_resume_command` 构造器（零 N+1 查询）。"""
+"""Session 视图批量水合、游标编解码与外部 CLI 接力命令 `cli_resume_command` 构造器（零 N+1 查询）。"""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def build_cli_resume_command(
     *,
     harness_ref_stale: bool,
 ) -> str | None:
-    """按 A9 裁决在 `harness_ref_valid == True` 时生成外部 CLI 终端接力只读命令。"""
+    """仅在 `harness_ref_valid == True` 时生成外部 CLI 终端接力只读命令。"""
     if not harness_ref or harness_ref_stale:
         return None
     template = _CLI_RESUME_TEMPLATES.get(harness_id)
