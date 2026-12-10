@@ -222,9 +222,7 @@ def accumulate_claude_usage(
 
 def _record_thinking_chunk(state: SubprocessStreamState, thinking: str, *, from_stream: bool) -> None:
     needs_sep = bool(state.extra.pop("needs_thinking_separator", False)) or not from_stream
-    if needs_sep and state.thinking_chunks:
-        state.thinking_chunks.append("\n\n")
-    state.thinking_chunks.append(thinking)
+    state.append_thinking(thinking, separator="\n\n" if needs_sep else "")
     if from_stream:
         state.extra["streamed_thinking"] = True
 
@@ -241,7 +239,7 @@ def _translate_stream_delta(
         if (
             isinstance(raw_block, Mapping)
             and cast(Mapping[str, Any], raw_block).get("type") == "thinking"
-            and state.thinking_chunks
+            and state.has_thinking
         ):
             state.extra["needs_thinking_separator"] = True
         return []

@@ -530,6 +530,12 @@ async def test_claude_probe_gracefully_falls_back_on_missing_or_corrupt_settings
     h_corrupt = ClaudeHarness(binary=str(stub), settings_probe_path=corrupt_path, environ={})
     assert [m.model_id for m in (await h_corrupt.probe()).models] == default_ids
 
+    # 2b. 非法 UTF-8 字节（UnicodeDecodeError）安全降级
+    bad_utf8_path = tmp_path / "bad_utf8.json"
+    bad_utf8_path.write_bytes(b"\xff\xfe\x00\x80")
+    h_bad_utf8 = ClaudeHarness(binary=str(stub), settings_probe_path=bad_utf8_path, environ={})
+    assert [m.model_id for m in (await h_bad_utf8.probe()).models] == default_ids
+
     # 3. CLAUDE_CODE_MODEL_CAPABILITIES 非法（断 JSON / 垃圾文本）
     bad_caps_path = tmp_path / "bad_caps.json"
     bad_caps_path.write_text(

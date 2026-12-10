@@ -23,6 +23,9 @@ from .base import ContextSnapshot, UsageSnapshot
 DEFAULT_STOP_GRACE_SECONDS = 5.0
 STDERR_RING_LIMIT_BYTES = 4096
 STDOUT_STREAM_LIMIT_BYTES = 4 * 1024 * 1024
+# 防止超长推理流无限驻留内存导致 OOM；超限后仅截断并附加一次标记，后续分片直接丢弃
+MAX_THINKING_CHARS = 256_000
+THINKING_TRUNCATED_MARKER = "\n… [thinking truncated]"
 
 _FORBIDDEN_PROMPT_FLAG_PREFIXES: tuple[str, ...] = ("-p=", "--prompt=")
 _VERSION_RE = re.compile(r"(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?)")
@@ -118,6 +121,9 @@ class SubprocessStreamState:
 
     text_chunks: list[str] = field(default_factory=_empty_str_list)
     thinking_chunks: list[str] = field(default_factory=_empty_str_list)
+    max_thinking_chars: int = field(default=MAX_THINKING_CHARS, repr=False)
+    _thinking_chars: int = field(default=0, init=False, repr=False)
+    _thinking_truncated: bool = field(default=False, init=False, repr=False)
     harness_ref: str | None = None
     requests: int = 0
     tool_calls: int = 0
@@ -168,6 +174,27 @@ class SubprocessStreamState:
     def output_text(self) -> str:
         """返回拼接后的完整文本输出。"""
         return "".join(self.text_chunks)
+
+    @property
+    def has_thinking(self) -> bool:
+        """是否已累积至少一段推理思考内容（含截断后状态）。"""
+        return bool(self.thinking_chunks)
+
+    def append_thinking(self, chunk: str, *, separator: str = "") -> None:
+        """有界追加推理思考分片；超过 `max_thinking_chars` 后截断并仅附加一次截断标记，后续分片不再驻留内存。"""
+        if not chunk or self._thinking_truncated:
+            return
+        piece = f"{separator}{chunk}" if (separator and self.thinking_chunks) else chunk
+        remaining = self.max_thinking_chars - self._thinking_chars
+        if len(piece) <= remaining:
+            self.thinking_chunks.append(piece)
+            self._thinking_chars += len(piece)
+            return
+        if remaining > 0:
+            self.thinking_chunks.append(piece[:remaining])
+            self._thinking_chars += remaining
+        self.thinking_chunks.append(THINKING_TRUNCATED_MARKER)
+        self._thinking_truncated = True
 
     def thinking_text(self) -> str:
         """返回拼接后的完整推理思考文本。"""
@@ -243,8 +270,10 @@ def append_raw_line(path: Path, line: str) -> None:
 
 __all__ = [
     "DEFAULT_STOP_GRACE_SECONDS",
+    "MAX_THINKING_CHARS",
     "STDERR_RING_LIMIT_BYTES",
     "STDOUT_STREAM_LIMIT_BYTES",
+    "THINKING_TRUNCATED_MARKER",
     "BoundedStderrBuffer",
     "SubprocessStreamState",
     "append_raw_line",
