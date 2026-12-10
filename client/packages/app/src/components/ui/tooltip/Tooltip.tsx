@@ -8,6 +8,7 @@ import { cn } from '@/utils/cn';
 function TooltipProvider({
   delayDuration = 280,
   skipDelayDuration = 300,
+  disableHoverableContent = true,
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Provider>) {
   return (
@@ -15,6 +16,7 @@ function TooltipProvider({
       data-slot="tooltip-provider"
       delayDuration={delayDuration}
       skipDelayDuration={skipDelayDuration}
+      disableHoverableContent={disableHoverableContent}
       {...props}
     />
   );
@@ -44,7 +46,7 @@ function TooltipContent({
         data-slot="tooltip-content"
         sideOffset={sideOffset}
         className={cn(
-          'pointer-events-none z-50 inline-flex w-fit origin-(--radix-tooltip-content-transform-origin) items-center gap-1.5 rounded-[6px] bg-foreground px-2 py-1 text-[11px] leading-4 text-balance text-background shadow-md',
+          'pointer-events-none z-50 inline-flex w-fit origin-(--radix-tooltip-content-transform-origin) items-center gap-1.5 rounded-[6px] border border-border bg-popover px-2 py-1 text-[11px] leading-4 text-balance text-popover-foreground shadow-sm',
           'data-[state=delayed-open]:animate-in data-[state=delayed-open]:duration-120 data-[state=delayed-open]:ease-[var(--ease-out)] data-[state=delayed-open]:fade-in-0 data-[state=delayed-open]:zoom-in-[0.96]',
           'data-[state=instant-open]:animate-none data-[state=instant-open]:duration-0',
           'data-[state=closed]:animate-out data-[state=closed]:duration-100 data-[state=closed]:fade-out-0',

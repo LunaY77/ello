@@ -1,6 +1,6 @@
 import type { InfiniteData } from '@tanstack/react-query';
-import { BellOff, Folder, Moon, ShieldAlert } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { BellOff, Moon, ShieldAlert, Users } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
 import { DENIED_HOW, NOT_READABLE } from '../model/notification-text';
@@ -32,20 +32,27 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { queryKeys, useBots, useShell } from '@/features/connection';
+import {
+  queryKeys,
+  useBotGroups,
+  useBots,
+  useShell,
+} from '@/features/connection';
 import { useNotificationPermission } from '@/features/notifications';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Bot, BotPage } from '@/lib/api';
+import type {
+  Bot,
+  BotGroupListResponse,
+  BotGroupView,
+  BotPage,
+} from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { isDesktop } from '@/lib/platform';
 import {
-  getPrefsState,
   type NotificationPreset,
   type NotificationTiers,
-  type TeamFolder,
   useNotificationPrefs,
   usePrefsActions,
-  useTeamFolders,
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
@@ -85,20 +92,19 @@ function patchBotsMutedByMap(
   };
 }
 
-/** C32 · Q8 分级通知与免打扰矩阵：Radix Switch + 4 档预设联动 + 跨午夜 DND + Folder/Bot 独立静音。 */
+/** C32 · Q8 分级通知与免打扰矩阵：Radix Switch + 4 档预设联动 + 跨午夜 DND + 群聊/Bot 真实服务端静音。 */
 export function NotificationsSection() {
   const { pick } = useI18n();
   const shell = useShell();
   const prefs = useNotificationPrefs();
-  const teamFolders = useTeamFolders();
   const setNotification = usePrefsActions().setNotification;
   const setDnd = usePrefsActions().setDnd;
   const setNotificationPreset = usePrefsActions().setNotificationPreset;
   const setNotificationTier = usePrefsActions().setNotificationTier;
-  const setMutedFolderIds = usePrefsActions().setMutedFolderIds;
 
   const { permission, ask } = useNotificationPermission();
   const { bots, refetch: refetchBots } = useBots();
+  const { groups: botGroups, refetch: refetchGroups } = useBotGroups();
 
   const [scheduleDraft, setScheduleDraft] = useState({
     start: prefs.dnd.schedule.start,
@@ -112,7 +118,7 @@ export function NotificationsSection() {
   const [pendingBotIds, setPendingBotIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
-  const [pendingFolderIds, setPendingFolderIds] = useState<ReadonlySet<string>>(
+  const [pendingGroupIds, setPendingGroupIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const [muteError, setMuteError] = useState<string | null>(null);
@@ -124,11 +130,6 @@ export function NotificationsSection() {
     });
     setScheduleError(null);
   }, [prefs.dnd.schedule.start, prefs.dnd.schedule.end]);
-
-  const botById = useMemo(
-    () => new Map<string, Bot>(bots.map((bot) => [bot.id, bot])),
-    [bots],
-  );
 
   const syncLegacyKinds = (tiers: NotificationTiers) => {
     setNotification('approval', tiers.p0);
@@ -156,12 +157,25 @@ export function NotificationsSection() {
 
   const hasScheduleFormatError =
     scheduleFormatInvalid.start || scheduleFormatInvalid.end;
+  const localizedScheduleError =
+    scheduleError === '起止时间不能相同'
+      ? pick({
+          zh: '起止时间不能相同',
+          en: 'Start and end times cannot be the same',
+        })
+      : scheduleError === '请选择有效的起止时间'
+        ? pick({
+            zh: '请选择有效的起止时间',
+            en: 'Choose valid start and end times',
+          })
+        : scheduleError;
+
   const displayedScheduleError = hasScheduleFormatError
     ? pick({
         zh: '请输入有效时间（HH:MM，如 23:15）',
         en: 'Enter a valid time (HH:MM, e.g. 23:15)',
       })
-    : scheduleError;
+    : localizedScheduleError;
 
   const handleScheduleTimeChange = (field: 'start' | 'end', value: string) => {
     const next = { ...scheduleDraft, [field]: value };
@@ -277,78 +291,57 @@ export function NotificationsSection() {
     }
   };
 
-  const handleToggleFolderMute = async (
-    folder: TeamFolder,
+  const handleToggleGroupMute = async (
+    group: BotGroupView,
     nextMuted: boolean,
   ) => {
-    if (pendingFolderIds.has(folder.id)) return;
-
-    const folderBots = folder.botIds
-      .map((id) => botById.get(id))
-      .filter((bot): bot is Bot => bot !== undefined);
-
-    if (folderBots.some((bot) => pendingBotIds.has(bot.id))) return;
+    if (pendingGroupIds.has(group.id)) return;
     setMuteError(null);
 
-    const latestBefore = getPrefsState().notifications.mutedFolderIds;
-    const wasMuted = latestBefore.includes(folder.id);
-    const nextMutedFolderIds = nextMuted
-      ? Array.from(new Set([...latestBefore, folder.id]))
-      : latestBefore.filter((id) => id !== folder.id);
-    setMutedFolderIds(nextMutedFolderIds);
+    if (!shell) {
+      toast.error(
+        pick({
+          zh: '尚未连接控制面服务',
+          en: 'Not connected to control plane',
+        }),
+      );
+      return;
+    }
 
-    if (!shell || folderBots.length === 0) return;
-
-    const affectedIds = folderBots.map((bot) => bot.id);
-    setPendingFolderIds((prev) => new Set(prev).add(folder.id));
-    setPendingBotIds((prev) => {
-      const next = new Set(prev);
-      for (const id of affectedIds) next.add(id);
-      return next;
-    });
-    const rollback = applyBotsMuteOptimistic(folderBots, nextMuted);
+    setPendingGroupIds((prev) => new Set(prev).add(group.id));
+    const prevGroups = shell.queryClient.getQueryData<BotGroupListResponse>(
+      queryKeys.botGroups(),
+    );
+    shell.queryClient.setQueryData<BotGroupListResponse>(
+      queryKeys.botGroups(),
+      (old) =>
+        old
+          ? {
+              ...old,
+              items: old.items.map((item) =>
+                item.id === group.id ? { ...item, muted: nextMuted } : item,
+              ),
+            }
+          : old,
+    );
 
     try {
-      const results = await Promise.allSettled(
-        folderBots.map((bot) =>
-          nextMuted
-            ? shell.api.muteBot(bot.id, bot.revision)
-            : shell.api.unmuteBot(bot.id, bot.revision),
-        ),
-      );
-
-      const failedIds = new Set<string>();
-      let firstError: unknown = null;
-      results.forEach((result, index) => {
-        if (result.status === 'rejected') {
-          if (firstError === null) firstError = result.reason;
-          const failedBot = folderBots[index];
-          if (failedBot) failedIds.add(failedBot.id);
-        }
+      await shell.api.updateBotGroup(group.id, {
+        muted: nextMuted,
       });
-
-      if (failedIds.size > 0) {
-        const currentIds = getPrefsState().notifications.mutedFolderIds;
-        const revertedIds = wasMuted
-          ? Array.from(new Set([...currentIds, folder.id]))
-          : currentIds.filter((id) => id !== folder.id);
-        setMutedFolderIds(revertedIds);
-        rollback?.(failedIds);
-        const message = describeError(firstError).text;
-        setMuteError(message);
-        toast.error(message);
-      }
-
-      await refetchBots();
+      await shell.queryClient.invalidateQueries({
+        queryKey: queryKeys.botGroups(),
+      });
+      await refetchGroups();
+    } catch (error) {
+      shell.queryClient.setQueryData(queryKeys.botGroups(), prevGroups);
+      const message = describeError(error).text;
+      setMuteError(message);
+      toast.error(message);
     } finally {
-      setPendingFolderIds((prev) => {
+      setPendingGroupIds((prev) => {
         const next = new Set(prev);
-        next.delete(folder.id);
-        return next;
-      });
-      setPendingBotIds((prev) => {
-        const next = new Set(prev);
-        for (const id of affectedIds) next.delete(id);
+        next.delete(group.id);
         return next;
       });
     }
@@ -398,8 +391,8 @@ export function NotificationsSection() {
       <SettingsSectionHeader
         title={pick({ zh: '通知与免打扰', en: 'Notifications & DND' })}
         description={pick({
-          zh: '配置分级通知预设、跨午夜定时免打扰（DND）以及按分组或单个 Bot 的独立静音策略。',
-          en: 'Configure tiered notification presets, overnight Do Not Disturb schedules, and per-folder or per-bot mutes.',
+          zh: '配置分级通知预设、跨午夜定时免打扰（DND）以及按群聊或单个 Bot 的独立静音策略。',
+          en: 'Configure tiered notification presets, overnight Do Not Disturb schedules, and per-group or per-bot mutes.',
         })}
       />
 
@@ -780,6 +773,7 @@ export function NotificationsSection() {
             onRetry={() => {
               setMuteError(null);
               void refetchBots();
+              void refetchGroups();
             }}
           />
         </SettingsGroup>
@@ -788,22 +782,20 @@ export function NotificationsSection() {
       <SettingsGroup
         title={
           <span className="inline-flex items-center gap-1.5">
-            <span>
-              {pick({ zh: '按分组静音（TeamFolder）', en: 'Mute by folder' })}
-            </span>
+            <span>{pick({ zh: '按群聊静音', en: 'Mute by group' })}</span>
             <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
-              {teamFolders.length}
+              {botGroups.length}
             </span>
           </span>
         }
       >
-        {teamFolders.length > 0 ? (
+        {botGroups.length > 0 ? (
           <CollapsibleSettingsList
-            items={teamFolders}
+            items={botGroups}
             limit={5}
-            ariaLabel={pick({ zh: '分组静音列表', en: 'Folder mute list' })}
-            testIdPrefix="mute-folders"
-            getKey={(folder) => folder.id}
+            ariaLabel={pick({ zh: '群聊静音列表', en: 'Group mute list' })}
+            testIdPrefix="mute-groups"
+            getKey={(group) => group.id}
             expandLabel={(remaining) =>
               pick({
                 zh: `展开其余 ${remaining} 项`,
@@ -811,24 +803,24 @@ export function NotificationsSection() {
               })
             }
             collapseLabel={pick({ zh: '收起', en: 'Show less' })}
-            renderItem={(folder) => {
-              const muted = prefs.mutedFolderIds.includes(folder.id);
-              const busy = pendingFolderIds.has(folder.id);
+            renderItem={(group) => {
+              const muted = group.muted;
+              const busy = pendingGroupIds.has(group.id);
               return (
                 <div className="flex min-h-[44px] items-center justify-between gap-3 px-4 py-2.5">
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <Folder
+                    <Users
                       aria-hidden="true"
                       className="size-3.5 shrink-0 text-muted-foreground"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px] font-medium text-foreground">
-                        {folder.name}
+                        {group.name}
                       </div>
                       <div className="text-[11px] text-muted-foreground tabular-nums">
                         {pick({
-                          zh: `${folder.botIds.length} 个 Bot`,
-                          en: `${folder.botIds.length} bots`,
+                          zh: `${group.member_bot_ids.length} 位成员`,
+                          en: `${group.member_bot_ids.length} members`,
                         })}
                       </div>
                     </div>
@@ -841,13 +833,13 @@ export function NotificationsSection() {
                     </SettingsStatusBadge>
                     <Switch
                       aria-label={pick({
-                        zh: `静音分组 ${folder.name}`,
-                        en: `Mute folder ${folder.name}`,
+                        zh: `静音群聊 ${group.name}`,
+                        en: `Mute group ${group.name}`,
                       })}
                       checked={muted}
                       disabled={busy}
                       onCheckedChange={(checked) => {
-                        void handleToggleFolderMute(folder, checked);
+                        void handleToggleGroupMute(group, checked);
                       }}
                     />
                   </div>
@@ -858,8 +850,8 @@ export function NotificationsSection() {
         ) : (
           <div className="px-4 py-3 text-[12px] text-muted-foreground">
             {pick({
-              zh: '暂无本地分组，可在左侧栏创建 TeamFolder 后按分组批量静音。',
-              en: 'No local team folders yet. Create folders in the sidebar to mute bots in bulk.',
+              zh: '暂无多 Bot 群聊，可在侧栏创建群聊后在此单独静音。',
+              en: 'No bot groups yet. Create a group in the sidebar to mute it here.',
             })}
           </div>
         )}
@@ -949,8 +941,8 @@ export function NotificationsSection() {
 
       <WhereToChange>
         {pick({
-          zh: `分级偏好与免打扰设置保存在本机并立即联动侧栏、底栏与系统通知（跨设备同步将在服务端后续版本接入）。系统通知权限由${isDesktop() ? '系统设置' : '浏览器'}决定，App 改不了。`,
-          en: `Tiered preferences and DND save locally and sync immediately with the sidebar, status bar, and OS alerts (cross-device sync planned for BE-Wave 3). OS permission is managed by ${isDesktop() ? 'System Settings' : 'the browser'}.`,
+          zh: `分级通知与免打扰偏好实时联动侧栏、底栏与系统通知；群聊与单个 Bot 的静音状态持久化在控制面服务端。系统通知权限由${isDesktop() ? '系统设置' : '浏览器'}决定。`,
+          en: `Notification tiers and DND sync immediately across the sidebar, status bar, and OS alerts; group and bot mute states persist on the control plane. OS notification permission is managed by ${isDesktop() ? 'System Settings' : 'the browser'}.`,
         })}
       </WhereToChange>
     </div>

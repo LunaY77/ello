@@ -41,7 +41,7 @@ export function SettingsSectionHeader({
   className?: string;
 }) {
   return (
-    <header
+    <div
       className={cn(
         'flex flex-wrap items-start justify-between gap-3',
         className,
@@ -60,7 +60,7 @@ export function SettingsSectionHeader({
       {actions && (
         <div className="flex shrink-0 items-center gap-2">{actions}</div>
       )}
-    </header>
+    </div>
   );
 }
 

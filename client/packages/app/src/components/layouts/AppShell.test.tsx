@@ -132,12 +132,42 @@ describe('AppRail (C05)', () => {
     await user.keyboard('{ArrowDown}');
     expect(document.activeElement).toBe(screen.getByTestId('rail-automations'));
 
-    // More -> Skills navigates to full-page /settings/agents
+    // More -> Skills navigates to full-page /settings/agents?view=skills
     await user.click(screen.getByTestId('rail-more'));
     await user.click(await screen.findByRole('button', { name: /Skills/ }));
     expect(getOverlaysState().dialog).toBeNull();
     expect(getOverlaysState().settingsTab).toBe('agents');
-    expect(window.location.hash).toBe('#/settings/agents');
+    expect(window.location.hash).toBe('#/settings/agents?view=skills');
+  });
+
+  it('routes rail-bots directly to recent bot/session or /new without bouncing to non-bot routes', async () => {
+    const user = userEvent.setup();
+    const navigated: string[] = [];
+    getPrefsActions().setLastActiveRoute('/connectors');
+
+    const { rerender } = renderWithProviders(
+      <AppRail
+        route={{ kind: 'connectors', sessionId: null, botId: null }}
+        onNavigate={(href) => {
+          navigated.push(href);
+        }}
+      />,
+    );
+
+    await user.click(screen.getByTestId('rail-bots'));
+    expect(navigated.at(-1)).toBe('/new');
+
+    getPrefsActions().setLastActiveRoute('/b/dev-lead');
+    rerender(
+      <AppRail
+        route={{ kind: 'connectors', sessionId: null, botId: null }}
+        onNavigate={(href) => {
+          navigated.push(href);
+        }}
+      />,
+    );
+    await user.click(screen.getByTestId('rail-bots'));
+    expect(navigated.at(-1)).toBe('/b/dev-lead');
   });
 
   it('hides warm amber dot when DND is enabled and allowP0Bypass is false', () => {
@@ -271,5 +301,21 @@ describe('AppShell (C05–C06 geometry invariants)', () => {
 
     const headerSlot = screen.getByTestId('top-chrome-page-header-slot');
     expect(headerSlot).toHaveTextContent('Tasks');
+    // Strictly one <main> landmark in DOM even when Bots pane is kept alive
+    expect(document.querySelectorAll('main')).toHaveLength(1);
+  });
+
+  it('localizes skip link and sidebar controls in EN locale', () => {
+    getPrefsActions().setLocale('en');
+    renderWithProviders(
+      <AppShell viewportWidthOverride={1280} sidebar={() => <div>sidebar</div>}>
+        <div>main</div>
+      </AppShell>,
+    );
+    expect(screen.getByText('Skip to composer')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'Collapse sidebar' }),
+    ).toBeInTheDocument();
+    expect(document.querySelectorAll('main')).toHaveLength(1);
   });
 });

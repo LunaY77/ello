@@ -91,4 +91,58 @@ describe('ConnectorsView', () => {
       await screen.findByRole('article', { name: 'Slack' }),
     ).toBeInTheDocument();
   });
+
+  it('supports Feishu App ID editing, always-visible Probe button, and delete confirmation', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    const feishuCard = await screen.findByRole('article', { name: '飞书' });
+
+    // Probe button is permanently visible in header (even without last_error)
+    await user.click(
+      within(feishuCard).getByRole('button', { name: '测试连接' }),
+    );
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'POST' &&
+            /^\/v1\/connectors\/[^/]+\/probe$/.test(req.path),
+        ),
+      ).toBe(true);
+    });
+
+    // Expand config -> Feishu exposes editable App ID input
+    await user.click(
+      within(feishuCard).getByRole('button', { name: '连接配置' }),
+    );
+    const appIdInput = within(feishuCard).getByLabelText('App ID');
+    await user.clear(appIdInput);
+    await user.type(appIdInput, 'cli_updated_app_id');
+    await user.tab();
+    await waitFor(() => {
+      expect(backend.connectors.find((c) => c.kind === 'feishu')?.app_id).toBe(
+        'cli_updated_app_id',
+      );
+    });
+
+    // Delete connector via confirmation modal
+    await user.click(
+      within(feishuCard).getByRole('button', { name: '删除连接器 飞书' }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'DELETE' &&
+            /^\/v1\/connectors\/[^/]+$/.test(req.path),
+        ),
+      ).toBe(true);
+    });
+  });
 });

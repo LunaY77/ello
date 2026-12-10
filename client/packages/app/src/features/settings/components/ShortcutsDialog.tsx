@@ -1,3 +1,7 @@
+import { useEffect, useRef, useState } from 'react';
+
+import { useShortcutGroups } from '../model/shortcuts-model';
+
 import {
   Dialog,
   DialogContent,
@@ -6,31 +10,49 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Kbd } from '@/components/ui/kbd';
-import {
-  PLAIN_KEYS,
-  SHORTCUTS,
-  shortcutText,
-  type Shortcut,
-  type ShortcutId,
-} from '@/lib/keymap';
-import { isDesktop } from '@/lib/platform';
+import { useI18n } from '@/hooks/use-i18n';
 import { useDialog, useOverlaysActions } from '@/store/overlays';
 
-const GROUPS: { id: Shortcut['group']; title: string }[] = [
-  { id: 'global', title: '全局' },
-  { id: 'composer', title: '输入框' },
-];
-
-const SHORTCUT_ENTRIES = Object.entries(SHORTCUTS) as [ShortcutId, Shortcut][];
-
-/** 按“全局”“输入框”分组列出快捷键，按当前平台显示键位。 */
+/**
+ * 键盘快捷键弹窗（⌘/）：
+ * 与 `ShortcutsSection` 共用同一份 `useShortcutGroups()` 数据源（同步 `sendKeyMode`、双语与去重），
+ * 并在内容超出可视高度时呈现清晰的滚动提示，避免底部快捷键被静默截断。
+ */
 export function ShortcutsDialog() {
-  const desktop = isDesktop();
+  const { pick } = useI18n();
   const open = useDialog() === 'shortcuts';
   const openDialog = useOverlaysActions().openDialog;
-  const shortcuts = SHORTCUT_ENTRIES.filter(
-    ([, shortcut]) => desktop || !shortcut.desktopOnly,
-  ).filter(([id]) => id !== 'app.new-session-desktop' || desktop);
+  const { composerRows, globalRows } = useShortcutGroups();
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [hasMoreBelow, setHasMoreBelow] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const checkOverflow = () => {
+      const el = scrollRef.current;
+      if (!el) return;
+      setHasMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
+    };
+    const raf = window.requestAnimationFrame(checkOverflow);
+    return () => {
+      window.cancelAnimationFrame(raf);
+    };
+  }, [composerRows.length, globalRows.length, open]);
+
+  const sections = [
+    {
+      id: 'composer',
+      title: pick({ zh: '输入框', en: 'Composer' }),
+      rows: composerRows,
+    },
+    {
+      id: 'global',
+      title: pick({ zh: '全局', en: 'Global' }),
+      rows: globalRows,
+    },
+  ];
+
   return (
     <Dialog
       open={open}
@@ -38,46 +60,63 @@ export function ShortcutsDialog() {
         openDialog(value ? 'shortcuts' : null);
       }}
     >
-      <DialogContent className="max-w-[calc(480rem/14)]">
+      <DialogContent className="flex max-h-[84vh] max-w-[calc(500rem/14)] flex-col overflow-hidden">
         <DialogHeader>
-          <DialogTitle>键盘快捷键</DialogTitle>
+          <DialogTitle>
+            {pick({ zh: '键盘快捷键', en: 'Keyboard shortcuts' })}
+          </DialogTitle>
           <DialogDescription className="sr-only">
-            App 的全部快捷键
+            {pick({
+              zh: 'App 的全部快捷键',
+              en: 'All keyboard shortcuts in Ello',
+            })}
           </DialogDescription>
         </DialogHeader>
-        <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto">
-          {GROUPS.map((group) => {
-            const rows = [
-              ...shortcuts
-                .filter(([, shortcut]) => shortcut.group === group.id)
-                .map(([id, shortcut]) => ({
-                  keys: shortcutText(id),
-                  label: shortcut.label,
-                })),
-              ...PLAIN_KEYS.filter((key) => key.group === group.id),
-            ];
-            if (!rows.length) return null;
-            return (
-              <section key={group.id}>
-                <h3 className="mb-1 text-2xs font-medium text-muted-foreground">
-                  {group.title}
-                </h3>
-                <dl className="flex flex-col">
-                  {rows.map((row) => (
-                    <div
-                      key={`${row.keys}-${row.label}`}
-                      className="flex h-8 items-center justify-between gap-4 text-sm"
-                    >
-                      <dt>{row.label}</dt>
-                      <dd>
-                        <Kbd>{row.keys}</Kbd>
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-              </section>
-            );
-          })}
+
+        <div className="relative min-h-0 flex-1">
+          <div
+            ref={scrollRef}
+            onScroll={(event) => {
+              const el = event.currentTarget;
+              setHasMoreBelow(
+                el.scrollHeight - el.scrollTop - el.clientHeight > 8,
+              );
+            }}
+            className="flex max-h-[68vh] flex-col gap-4 overflow-y-auto pr-1"
+          >
+            {sections.map((section) => {
+              if (section.rows.length === 0) return null;
+              return (
+                <section key={section.id}>
+                  <h3 className="mb-1 text-2xs font-medium text-muted-foreground">
+                    {section.title}
+                  </h3>
+                  <dl className="flex flex-col">
+                    {section.rows.map((row) => (
+                      <div
+                        key={row.id}
+                        className="flex min-h-8 items-center justify-between gap-4 py-1 text-sm"
+                      >
+                        <dt className="min-w-0 flex-1 truncate">{row.title}</dt>
+                        <dd className="shrink-0">
+                          <Kbd>{row.keys}</Kbd>
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </section>
+              );
+            })}
+          </div>
+
+          {hasMoreBelow && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none sticky right-0 bottom-0 left-0 flex items-end justify-center bg-gradient-to-t from-background via-background/85 to-transparent pt-5 pb-0.5 text-[11px] text-muted-foreground"
+            >
+              {pick({ zh: '向下滚动查看更多', en: 'Scroll for more' })}
+            </div>
+          )}
         </div>
       </DialogContent>
     </Dialog>

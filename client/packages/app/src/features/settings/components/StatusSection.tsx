@@ -15,6 +15,7 @@ import { Button } from '@/components/ui/button';
 import { useObservabilityStatus } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { Health } from '@/lib/api';
+import { isElectronDesktop } from '@/lib/desktop';
 import { healthReasons, openReason, type HealthReason } from '@/lib/health';
 import { useConnectionPhase, useHealth } from '@/store/connection';
 import { getOverlaysActions } from '@/store/overlays';
@@ -178,7 +179,12 @@ export function StatusSection() {
                 >
                   {health.desktop_host_online
                     ? pick({ zh: '在线', en: 'Online' })
-                    : pick({ zh: '离线 / 纯 Web 模式', en: 'Offline / Web' })}
+                    : isElectronDesktop()
+                      ? pick({
+                          zh: 'Electron 桌面壳已运行 · 远端 Host Bridge 未连接',
+                          en: 'Electron desktop active · Host Bridge disconnected',
+                        })
+                      : pick({ zh: '纯 Web 模式', en: 'Web mode' })}
                 </SettingsStatusBadge>
               }
             />
@@ -226,8 +232,8 @@ export function StatusSection() {
 
       <WhereToChange>
         {pick({
-          zh: '基础引导与追踪配置位于服务所在机器的 $ELLO_HOME/config.toml。',
-          en: 'Bootstrap and tracing configuration live in $ELLO_HOME/config.toml on the server host.',
+          zh: '服务引导与可观测性配置由当前连接的控制面服务端统一托管。',
+          en: 'Bootstrap and observability settings are managed by the connected control-plane server.',
         })}
       </WhereToChange>
     </div>
