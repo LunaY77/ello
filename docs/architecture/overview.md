@@ -151,7 +151,7 @@ erDiagram
 
 ### 4.1 `AppRuntime` 与有序 `lifespan`
 
-进程级共享资源、注册表与领域服务全部托管在 `ello/core/runtime.py` 的 `AppRuntime` 中，由 `ello/assembly/build.py` 读取 `$ELLO_HOME/config.toml` 初始化配置、日志、bundled `rg` 与 `CredentialFilter`，再由 `ello/main.py` 挂载到 FastAPI 应用：
+进程级共享资源、注册表与领域服务全部托管在 `ello/core/runtime.py` 的 `AppRuntime` 中：由 `ello/core/settings.py` 与 `ello/assembly/paths.py` 读取 `$ELLO_HOME/config.toml` 初始化配置、日志、bundled `rg` 与 `CredentialFilter`，再由 `ello/main.py` 挂载到 FastAPI 应用：
 
 - 启动时按依赖顺序初始化控制库迁移、实时总线、调度器、连接器、浏览器池、文件监听、执行主机桥接与追踪导出器，并完成崩溃恢复；
 - 停机时通过 `LifespanCoordinator` 按反向顺序优雅排空并关闭全部子系统。

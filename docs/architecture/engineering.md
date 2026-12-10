@@ -106,7 +106,7 @@ python/packages/
     ├── schemas/             # 公共 HTTP Request / Response / Error Pydantic DTO
     ├── api/                 # deps.py 集中依赖图、errors.py 单一异常出口、auth.py、pagination.py、v1/ 静态公开路由、internal/ 本机桥接路由
     ├── services/            # 领域内聚包（自带 repository.py）：bots、bot_groups、sessions、runs、items、inbox、swarm、workflows、connectors、harness、workspace、browser、host_bridge、permissions、memory、realtime、usage、attachments.py、settings.py
-    ├── assembly/            # ELLO_HOME 路径（paths.py）、基础装配（build.py）与桥接辅助（bridges.py）
+    ├── assembly/            # ELLO_HOME 目录布局（paths.py）与桥接适配（bridges.py）
     ├── config/              # 配置导出转发层
     ├── observability/       # Loguru Trace 上下文关联与审计日志
     ├── tracing/             # OpenTelemetry / Langfuse v4 追踪管线、导出健康与 Scores 客户端
