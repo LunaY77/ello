@@ -8,6 +8,8 @@ import inspect
 from datetime import UTC, datetime
 from pathlib import Path
 
+from pydantic import SecretStr
+
 from ello.api.v1 import bootstrap as bootstrap_route
 from ello.core.database import Database
 from ello.core.lifespan import LifespanCoordinator
@@ -15,12 +17,14 @@ from ello.core.settings import LangfuseExporter, TracingConfig
 from ello.models import SessionRow
 from ello.services.bootstrap import BootstrapService
 from ello.services.bots import BotRepository
+from ello.services.harness import HarnessRegistry, JsonlSessionStoreV4, NativeHarness
 from ello.services.inbox import InboxRepository
 from ello.services.runs import RunRepository
 from ello.services.sessions import SessionRepository
 from ello.services.settings import AppSettingsService
 from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello.tracing.health import TracingExportHealth
+from ello_agent.models import CatalogResolver, ModelProfile
 
 
 def test_bootstrap_route_has_no_orm_sql_or_os_imports() -> None:
@@ -145,3 +149,45 @@ async def test_bootstrap_service_health_degrades_without_db_and_reports_draining
     )
     assert draining.status == "draining"
     assert draining.draining is True
+
+
+async def test_bootstrap_populates_native_model_count_before_harnesses_probe(tmp_path: Path) -> None:
+    """回归 P1-1：首次调用 `get_bootstrap()` 即自动探测进程内 `native` 模型目录并回报准确 `model_count`。"""
+    db = Database(tmp_path, clock=lambda: datetime(2026, 12, 10, 12, 0, tzinfo=UTC))
+    await db.init()
+    resolver = CatalogResolver(
+        profiles={
+            "primary-pro": ModelProfile(
+                api_model="zai/glm-5.4",
+                base_url="https://api.example.invalid/v1",
+                api_key=SecretStr("sk-test-1"),
+                context_window=1_000_000,
+            ),
+            "helper-mini": ModelProfile(
+                api_model="gpt-5-mini",
+                base_url="https://api.example.invalid/v1",
+                api_key=SecretStr("sk-test-2"),
+            ),
+        },
+        roles={"primary": "primary-pro", "auxiliary": "helper-mini"},
+    )
+    native = NativeHarness(model_resolver=resolver, session_store=JsonlSessionStoreV4(tmp_path / "sessions"))
+    registry = HarnessRegistry((native,))
+    try:
+        service = BootstrapService(db, environ={})
+        boot = await service.get_bootstrap(
+            settings_service=AppSettingsService(db),
+            harness_registry=registry,
+            tracing_config=TracingConfig(),
+            export_health=TracingExportHealth(),
+        )
+        assert len(boot.harnesses) == 1
+        native_summary = boot.harnesses[0]
+        assert native_summary.harness_id == "native"
+        assert native_summary.installed is True
+        assert native_summary.healthy is True
+        assert native_summary.cli_version == "in-process"
+        assert native_summary.model_count == 2
+    finally:
+        await registry.aclose()
+        await db.close()
