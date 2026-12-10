@@ -1,5 +1,5 @@
 # pyright: strict
-"""BE-Wave 2 增量迁移：创建 `work_items`、`work_item_comments`、`work_item_links` 与 `item_dependencies`。
+"""增量迁移：创建 `work_items`、`work_item_comments`、`work_item_links` 与 `item_dependencies`。
 
 Revision ID: 0003_be_wave2_work_items
 Revises: 0002_be_wave1_schema

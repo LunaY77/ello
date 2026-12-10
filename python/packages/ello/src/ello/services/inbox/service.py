@@ -1,5 +1,5 @@
 # pyright: strict
-"""统一收件箱核心服务：支持 7 类待办、args_hash 防篡改校验、热路径内联挂起与冷路径持久续跑（D7）。"""
+"""统一收件箱核心服务：支持 7 类待办、args_hash 防篡改校验、热路径内联挂起与冷路径持久续跑。"""
 
 from __future__ import annotations
 

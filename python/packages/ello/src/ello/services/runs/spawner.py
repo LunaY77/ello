@@ -181,6 +181,10 @@ class RunSpawner:
             worktree_id=fresh_session.worktree_id,
             cache_break_reason=cache_break_reason,
         )
+        # 登记顺序不变量：必须先写入 _active_by_session/_active_by_run 再 spawn_run，
+        # 保证协程立即调度执行时可观测到自身注册项，且同会话并发请求能即时感知活跃 Run；
+        # 若 spawn_run 失败（如竞态进入 draining），必须捕获 BaseException 完整回滚索引，
+        # 否则该会话将被永久锁死并持续返回 409 RUN_ACTIVE。
         self._active_by_session[fresh_session.id] = active
         self._active_by_run[run_row.id] = active
         self._publish_run_state(fresh_session.id, harness_id, run_row.id, "queued")

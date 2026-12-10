@@ -210,7 +210,7 @@ class SessionRecordsResponse(_StrictModel):
     has_more: bool = False
 
 
-# ==================== 3. Dual-Mode Rewind & Restore (D4) ====================
+# ==================== 3. Dual-Mode Rewind & Restore ====================
 
 
 class RewindRequest(_StrictModel):
@@ -249,7 +249,7 @@ class RestoreResponse(_StrictModel):
     revision: int = Field(ge=1)
 
 
-# ==================== 4. Fork / btw Dual Exits / Zero-Interrupt Handover (D3) ====================
+# ==================== 4. Fork / btw Dual Exits / Zero-Interrupt Handover ====================
 
 
 class ForkRequest(_StrictModel):
@@ -325,7 +325,7 @@ class HandoverResponse(_StrictModel):
     active_run_interrupted: bool = False
 
 
-# ==================== 5. Stop, Resume & Compact (D12) ====================
+# ==================== 5. Stop, Resume & Compact ====================
 
 
 class StopSessionResponse(_StrictModel):

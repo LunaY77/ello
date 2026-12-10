@@ -162,8 +162,11 @@ class AppRuntime:
     def configure_api_token(self, token: str) -> None:
         """为当前运行时绑定 HTTP/WS Bearer 令牌与一次性流短票据双通道校验器。"""
         token_bytes = token.encode("utf-8")
+        verifier = make_ws_token_verifier(token_bytes, self.resources.stream_tickets)
         self._api_token_bytes = token_bytes
-        self._ws_token_verifier = make_ws_token_verifier(token_bytes, self.resources.stream_tickets)
+        self._ws_token_verifier = verifier
+        # 同步更新 WebSocketManager 的默认鉴权引用，避免未显式传入 verifier 的 WS 入口继续使用旧令牌或空校验器
+        self.resources.realtime_hub.ws.configure_auth(default_token=token_bytes, token_verifier=verifier)
 
     def _register_lifespan_hooks(self) -> None:
         # Step 1: 最先切断新入站并立刻吊销所有单 Run 临时令牌，防止停机窗口内子进程继续发起内部桥接写操作

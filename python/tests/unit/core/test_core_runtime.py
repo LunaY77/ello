@@ -173,6 +173,77 @@ async def test_create_app_binds_only_runtime_on_app_state(tmp_path: Path) -> Non
     await runtime.close()
 
 
+async def test_configure_api_token_syncs_realtime_hub_ws_auth_and_rotation(tmp_path: Path) -> None:
+    """回归校验：`configure_api_token` 同步刷新 `realtime_hub.ws` 默认令牌与校验器（含轮换场景）。"""
+    from ello.services.realtime.ws import WebSocketAuthError
+
+    class _StubWsTransport:
+        def __init__(self) -> None:
+            self.accepted = False
+            self.closed_code: int | None = None
+
+        async def accept(self, subprotocol: str | None = None) -> None:
+            _ = subprotocol
+            self.accepted = True
+
+        async def send_text(self, data: str) -> None:
+            _ = data
+
+        async def send_bytes(self, data: bytes) -> None:
+            _ = data
+
+        async def receive_text(self) -> str:
+            return ""
+
+        async def receive_bytes(self) -> bytes:
+            return b""
+
+        async def close(self, code: int = 1000, reason: str | None = None) -> None:
+            _ = reason
+            self.closed_code = code
+
+    runtime = _make_runtime(tmp_path)
+    try:
+        token_v1 = secrets.token_hex(8)
+        runtime.configure_api_token(token_v1)
+
+        # 未显式传 verifier 时走 WebSocketManager 默认校验器：应接受新 Bearer 与一次性票据
+        tr_bearer = _StubWsTransport()
+        conn1 = await runtime.resources.realtime_hub.ws.accept(
+            tr_bearer, channel="host_bridge", presented_token=token_v1, enable_heartbeat=False
+        )
+        assert tr_bearer.accepted is True
+        await runtime.resources.realtime_hub.ws.disconnect(conn1.connection_id)
+
+        ticket, _ = runtime.resources.stream_tickets.issue()
+        tr_ticket = _StubWsTransport()
+        conn2 = await runtime.resources.realtime_hub.ws.accept(
+            tr_ticket, channel="host_bridge", presented_token=ticket, enable_heartbeat=False
+        )
+        assert tr_ticket.accepted is True
+        await runtime.resources.realtime_hub.ws.disconnect(conn2.connection_id)
+
+        # 轮换令牌后，旧令牌必须立即被 WebSocketManager 拒绝，新令牌可正常通过
+        token_v2 = secrets.token_hex(8)
+        runtime.configure_api_token(token_v2)
+
+        tr_old = _StubWsTransport()
+        with pytest.raises(WebSocketAuthError):
+            await runtime.resources.realtime_hub.ws.accept(
+                tr_old, channel="host_bridge", presented_token=token_v1, enable_heartbeat=False
+            )
+        assert tr_old.accepted is False
+
+        tr_new = _StubWsTransport()
+        conn3 = await runtime.resources.realtime_hub.ws.accept(
+            tr_new, channel="host_bridge", presented_token=token_v2, enable_heartbeat=False
+        )
+        assert tr_new.accepted is True
+        await runtime.resources.realtime_hub.ws.disconnect(conn3.connection_id)
+    finally:
+        await runtime.close()
+
+
 def test_stream_ticket_store_single_use_ttl_and_bounded_eviction() -> None:
     now = 100.0
     store = StreamTicketStore(ttl_sec=10.0, max_tickets=2, monotonic=lambda: now)

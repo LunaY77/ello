@@ -11,10 +11,10 @@ from typing import cast
 import pytest
 from pydantic import JsonValue, ValidationError
 
-from ello.core.errors import DesktopHostUnavailableError, DomainErrorCode
 from ello.core.lifespan import LifespanCoordinator
 from ello.services.browser import AgentBrowserDriver, HeadlessBrowserPool
 from ello.services.host_bridge import (
+    DesktopHostUnavailableError,
     ExecutionHostRegistry,
     ExecutionHostRouter,
     HostBridge,
@@ -219,7 +219,8 @@ async def test_execution_host_router_desktop_fallback_and_computer_unavailable()
         # 2. 无桌面在线 -> computer_* 诚实抛 DesktopHostUnavailableError（绝不伪造成功）
         with pytest.raises(DesktopHostUnavailableError) as exc_info:
             await router.dispatch_computer("computer.click", {"x": 10, "y": 20})
-        assert exc_info.value.code == DomainErrorCode.DESKTOP_HOST_UNAVAILABLE
+        assert exc_info.value.public_code == "DESKTOP_HOST_UNAVAILABLE"
+        assert exc_info.value.to_envelope()["error"]["code"] == "DESKTOP_HOST_UNAVAILABLE"
         assert exc_info.value.http_status == 503
 
         # 3. 接入仅含 webview_browser 的桌面宿主

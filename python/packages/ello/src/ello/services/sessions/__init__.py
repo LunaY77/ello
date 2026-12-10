@@ -1,5 +1,5 @@
 # pyright: strict
-"""统一 Session 控制面服务包（SessionManager、领域仓储、D8 segments、D4 Rewind/Restore、D3 btw 与 Handover）。"""
+"""统一 Session 控制面服务包（SessionManager、领域仓储、富文本 segments、Rewind/Restore、btw 与 Handover）。"""
 
 from ello.models.enums import SessionKind
 

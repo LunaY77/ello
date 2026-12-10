@@ -28,7 +28,7 @@ from .models import (
 )
 from .repository import UsageRepository
 
-_HEATMAP_DAYS = 44 * 7  # 44 周 = 308 天，直接匹配前端 T3 Code UsageDialog 44x7 活跃度热力图
+_HEATMAP_DAYS = 44 * 7  # 44 周 = 308 天，直接匹配前端 UsageDialog 44x7 活跃度热力图
 _USD_ROUND_DIGITS = 6
 _SHARE_ROUND_DIGITS = 6
 _WINDOW_DELTAS: dict[UsageWindow, timedelta] = {

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from .bridge import HostBridge, HostEventHook, normalize_rpc_result_dict
+from .errors import DesktopHostUnavailableError
 from .models import (
     KNOWN_HOST_CAPABILITIES,
     BrowserRouteTarget,
@@ -25,6 +26,7 @@ __all__ = [
     "BrowserRouteTarget",
     "ComputerTargetKind",
     "DesktopHostInfo",
+    "DesktopHostUnavailableError",
     "ExecutionHostRegistry",
     "ExecutionHostRouter",
     "ExecutionRouteDecision",

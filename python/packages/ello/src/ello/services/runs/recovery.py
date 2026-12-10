@@ -1,5 +1,5 @@
 # pyright: strict
-"""服务重启恢复（D12）、孤儿活跃 Run 取消与降级模型原地交接模块。"""
+"""服务重启恢复、孤儿活跃 Run 取消与降级模型原地交接模块。"""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ class RunRecoveryService:
         *,
         resume_session: Callable[[str], Awaitable[RunRow]],
     ) -> StartupRecoveryReport:
-        """服务启动恢复（D12）：原子中断遗留的未终态 Run，并按全局开关决定是否自动续跑。"""
+        """服务启动恢复：原子中断遗留的未终态 Run，并按全局开关决定是否自动续跑。"""
         stale_runs = await self._run_repo.interrupt_incomplete_runs()
 
         setting_row = await self._run_repo.get_app_setting(SETTING_CONTINUE_THREADS_AFTER_RESTART)

@@ -1,5 +1,5 @@
 # pyright: strict
-"""D6 Bot 删除安全策略：软归档、显式移交硬删与显式孤儿归档。"""
+"""Bot 删除安全策略：软归档、显式移交硬删与显式孤儿归档。"""
 
 from __future__ import annotations
 
