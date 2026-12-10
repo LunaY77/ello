@@ -19,9 +19,7 @@ from .database import (
     utc,
 )
 from .errors import (
-    BotProjectForbiddenError,
     ConflictError,
-    DesktopHostUnavailableError,
     DomainError,
     DomainErrorCode,
     EtagConflictError,
@@ -129,7 +127,6 @@ __all__ = [
     "AntigravityConfig",
     "ApiConfig",
     "BotMemoryUri",
-    "BotProjectForbiddenError",
     "ChangeAction",
     "ChangeEvent",
     "ConflictError",
@@ -137,7 +134,6 @@ __all__ = [
     "ContentPolicy",
     "Database",
     "DeepSeekSearchConfig",
-    "DesktopHostUnavailableError",
     "DomainError",
     "DomainErrorCode",
     "DrainCancelReport",

@@ -99,6 +99,16 @@ class WebSocketManager:
         """是否已进入排空或关闭状态。"""
         return self._draining
 
+    def configure_auth(
+        self,
+        *,
+        default_token: str | bytes | None = None,
+        token_verifier: TokenVerifier | None = None,
+    ) -> None:
+        """更新默认静态握手令牌与自定义校验器，供运行时绑定或轮换 API 令牌时同步生效。"""
+        self._default_token = default_token
+        self._token_verifier = token_verifier
+
     def get_connection(self, connection_id: str) -> ManagedWebSocket | None:
         """按连接 ID 查找活跃连接。"""
         return self._connections.get(connection_id)

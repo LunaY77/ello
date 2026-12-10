@@ -105,7 +105,7 @@ class MemoryCandidateInboxPayload(BaseModel):
 
 
 def _reject_browser_page_id_mapping(data: object) -> object:
-    """在校验前拒绝禁止字段 `browser_page_id`（A2 裁决强制使用 `browser_tab_id`）。"""
+    """在校验前拒绝禁止字段 `browser_page_id`（契约强制统一使用 `browser_tab_id`）。"""
     if not isinstance(data, Mapping):
         return data
     mapping = cast(Mapping[object, object], data)
@@ -115,7 +115,7 @@ def _reject_browser_page_id_mapping(data: object) -> object:
 
 
 class BrowserHandoffInboxPayload(BaseModel):
-    """`browser_handoff` 人工接力条目载荷；严格强制 `browser_tab_id`、拒绝 `browser_page_id`（A2 裁决）。"""
+    """`browser_handoff` 人工接力条目载荷；严格强制 `browser_tab_id`、拒绝 `browser_page_id`。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -131,7 +131,7 @@ class BrowserHandoffInboxPayload(BaseModel):
 
 
 class BrowserWriteInboxPayload(BaseModel):
-    """`browser_write` 外站高影响写操作审批载荷；严格强制 `browser_tab_id`（A2 裁决）。"""
+    """`browser_write` 外站高影响写操作审批载荷；严格强制 `browser_tab_id`。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

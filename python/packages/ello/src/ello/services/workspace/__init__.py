@@ -38,6 +38,7 @@ from ello.services.workspace.dirs import (
     GitInitResult,
 )
 from ello.services.workspace.errors import (
+    DiffStaleError,
     ETagConflictError,
     FileTooLargeError,
     GitCommandError,
@@ -216,6 +217,7 @@ __all__ = [
     "DiffFileStatus",
     "DiffHunk",
     "DiffLine",
+    "DiffStaleError",
     "DirectoryBrowser",
     "DirectoryEntry",
     "DirectoryListing",

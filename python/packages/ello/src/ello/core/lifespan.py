@@ -166,6 +166,8 @@ class RunTaskRegistry:
     ) -> asyncio.Task[T]:
         """创建并登记受托管的 Run 协程任务。"""
         if self._draining:
+            # 拒绝注册前必须显式 close 未启动的协程对象，否则 GC 回收时会抛出
+            # "RuntimeWarning: coroutine was never awaited" 并泄漏栈帧资源。
             coro.close()
             raise ServerDrainingError()
         if run_id in self._runs:
@@ -195,6 +197,8 @@ class RunTaskRegistry:
         )
 
         def _cleanup(_done: asyncio.Task[Any]) -> None:
+            # 必须按对象身份（is task）比对再删除，防止旧任务的延迟 done 回调误删
+            # 后续以同 run_id 重新注册的新任务条目。
             current = self._runs.get(run_id)
             if current is not None and current.task is task:
                 self._runs.pop(run_id, None)
@@ -226,6 +230,7 @@ class RunTaskRegistry:
     def spawn_background(self, name: str, coro: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
         """创建并登记受托管的后台协程任务。"""
         if self._draining:
+            # 停机排水阶段直接丢弃未调度协程，避免产生未 await 告警。
             coro.close()
             raise ServerDrainingError()
         task: asyncio.Task[T] = asyncio.create_task(coro, name=f"bg:{name}")
@@ -284,6 +289,8 @@ class RunTaskRegistry:
                         )
                     )
         if kill_tasks:
+            # 先等待底层子进程/PTY 强杀钩子执行完毕，再 cancel 并回收协程；
+            # 若顺序颠倒，协程异常退出后可能留下脱离宿主看管的孤儿进程组。
             await asyncio.gather(*kill_tasks, return_exceptions=True)
         for task in pending:
             if not task.done():
@@ -342,6 +349,7 @@ class RunTaskRegistry:
                 force_killed = await self._escalate_force_kills(run_entries, pty_stop_map, pending, errors)
             await asyncio.gather(*wait_tasks, return_exceptions=True)
 
+        # 不变量：仅移除已终结条目，保留仍未结束的失控任务，使 remaining_tasks 真实反映游离任务数。
         self._ptys.clear()
         self._runs = {rid: entry for rid, entry in self._runs.items() if not entry.task.done()}
         self._background = {task: name for task, name in self._background.items() if not task.done()}
@@ -481,6 +489,11 @@ class LifespanCoordinator:
         errors: list[tuple[str, str]] = []
         exceptions: list[BaseException] = []
 
+        # 停机 5 步依赖顺序不变量（严禁重排）：
+        # Step 1 先切断所有入站源并置 draining，防止 Step 2 取消期间仍有新 Run/事件涌入；
+        # Step 2 共享单一 deadline 排空全部 Run/PTY/后台任务，确保 Step 3 刷盘时无并发写入者；
+        # Step 3 必须在 Step 4/5 关闭外部子系统与 DB 之前落盘 JSONL 与 DB 后台通知；
+        # Step 5 恒定最后关闭数据库池，防止清理中协程访问已关闭连接池报错。
         # Step 1: draining -> 停止接入新 HTTP/WS/Connector 事件
         self._phase = ShutdownPhase.DRAINING
         phases.append(self._phase)
@@ -545,6 +558,8 @@ class LifespanCoordinator:
 
     async def shutdown(self, *, raise_on_error: bool = False) -> ShutdownReport:
         """幂等执行 5 步有序停机并返回完整停机报告；`raise_on_error=True` 时以 `BaseExceptionGroup` 聚合异常。"""
+        # 用单一异步锁序列化并发停机调用（如 SIGTERM 与 ASGI lifespan 同时触发），
+        # 保证 5 步清理钩子严格执行一次且后续调用复用同一份 ShutdownReport。
         async with self._shutdown_lock:
             if self._report is None:
                 self._report = await self._execute_shutdown()

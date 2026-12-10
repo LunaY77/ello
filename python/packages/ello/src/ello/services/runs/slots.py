@@ -1,5 +1,5 @@
 # pyright: strict
-"""LLM 并发槽挂起/恢复协调器（D7）与活跃 Run Tracing 事件打点模块。"""
+"""LLM 并发槽挂起/恢复协调器与活跃 Run Tracing 事件打点模块。"""
 
 from __future__ import annotations
 
@@ -143,6 +143,9 @@ class RunSlotController:
         active = self._active_by_run.get(run_id)
         if active is None:
             raise ResourceNotFoundError(entity="run", entity_id=run_id)
+        # 挂起不变量：先在 active.lock 内原子摘除 permit 并标记 wait_status，
+        # 保持 _active_by_session 占用（禁止同会话并发插入新 Run），但立刻释放全局/Harness LLM 槽，
+        # 防止长时等待审批或对等回复占死并发额度导致系统级联饥饿。
         permit_to_release: SlotPermit | None = None
         async with active.lock:
             if active.wait_status is not None or active.permit is None:
@@ -196,6 +199,8 @@ class RunSlotController:
             priority=max(active.priority, resume_priority),
             is_background=active.is_background,
         )
+        # 竞态防泄漏不变量：gate.acquire() 等待槽位期间 Run 可能已被并发取消/关闭，
+        # 必须在重获 permit 后二次检查状态并立即归还，否则该 SlotPermit 会永久脱离托管造成槽位泄漏。
         should_release = False
         async with active.lock:
             if active.cancel_requested or active.phase in (RunLifecycleState.CLOSING, RunLifecycleState.CLOSED):

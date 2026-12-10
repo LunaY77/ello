@@ -154,6 +154,10 @@ class ConcurrencyGate:
             )
             self._waiters.append(ticket)
             try:
+                # 在单一 Condition 锁内原子校验全部配额维度 + 优先级公平性：
+                # 1) 杜绝多信号量串行 acquire 导致的交叉死锁（如 A 占 Global 等 Harness，B 占 Harness 等 Global）；
+                # 2) _higher_priority_eligible_ahead 仅检查“当前确实有容量可运行”的高优任务，
+                #    防止高优任务因自身 Harness 满载而误阻塞其他空闲 Harness 的低优任务（避免队头阻塞）。
                 while not (
                     self._has_capacity(bot_id=bot_id, harness_id=harness_id, is_background=is_background)
                     and not self._higher_priority_eligible_ahead(ticket)
@@ -162,6 +166,8 @@ class ConcurrencyGate:
                 self._allocate_locked(bot_id=bot_id, harness_id=harness_id, is_background=is_background)
             finally:
                 self._waiters.remove(ticket)
+                # 即使当前等待者因 Task.cancel() 退出，也必须 notify_all：
+                # 它之前可能正阻塞队列后方低优可运行等待者，漏唤醒会导致后者永久挂起。
                 if self._waiters:
                     self._cond.notify_all()
 
@@ -214,6 +220,8 @@ class ConcurrencyGate:
                 if remaining > 0:
                     waited = remaining
                     await self._sleep(remaining)
+            # 时间戳必须在 sleep 完成后重新取 monotonic 写入，否则紧随其后的等待者
+            # 会按“未等待前的旧时刻”计算间隔，导致突发并发击穿错峰保护。
             self._last_launch_at[harness_id] = self._monotonic()
             self._last_launch_at.move_to_end(harness_id)
             if waited > 0:
@@ -226,6 +234,7 @@ class ConcurrencyGate:
             return waited
 
     def _evict_stale_stagger_entries(self) -> None:
+        # 仅淘汰当前未持锁的 LRU 项，避免弹出正在执行错峰等待的锁导致并发创建重复锁失效。
         while len(self._launch_locks) > _MAX_TRACKED_STAGGER_HARNESSES:
             evicted = next((key for key, lock in self._launch_locks.items() if not lock.locked()), None)
             if evicted is None:

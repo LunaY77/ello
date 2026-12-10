@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pydantic import JsonValue, ValidationError
 from starlette.websockets import WebSocketDisconnect
 
-from ello.core.errors import DesktopHostUnavailableError, ResourceNotFoundError
+from ello.core.errors import ResourceNotFoundError
 from ello.core.lifespan import SUBSYSTEM_ORDER_HOST_BRIDGE, LifespanCoordinator
 from ello.core.logging import log
 from ello.services.realtime.global_bus import BrowserTabUpdatedPayload
@@ -30,6 +30,7 @@ from ello.services.realtime.ws import (
     extract_ws_token,
 )
 
+from .errors import DesktopHostUnavailableError
 from .models import (
     DesktopHostInfo,
     HostBridgeConfig,

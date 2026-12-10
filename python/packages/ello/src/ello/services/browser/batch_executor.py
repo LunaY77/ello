@@ -6,10 +6,9 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 
-from ello.core.errors import DesktopHostUnavailableError
 from ello.core.logging import log
 from ello.models.enums import BrowserHostKind
-from ello.services.host_bridge import ExecutionHostRouter
+from ello.services.host_bridge import DesktopHostUnavailableError, ExecutionHostRouter
 from ello_agent.secrets import ResolvedSecret
 
 from .driver import AgentBrowserDriver, DriverBatchStepOutput

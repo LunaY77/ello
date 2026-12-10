@@ -1,5 +1,5 @@
 # pyright: strict
-"""BE-Wave 3 增量迁移：创建 `bot_groups`、`bot_group_members` 与 `bot_group_messages`。
+"""增量迁移：创建 `bot_groups`、`bot_group_members` 与 `bot_group_messages`。
 
 Revision ID: 0004_be_wave3_bot_groups
 Revises: 0003_be_wave2_work_items

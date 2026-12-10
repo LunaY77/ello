@@ -7,7 +7,7 @@ from collections.abc import Mapping
 
 from pydantic import JsonValue
 
-from ello.core.errors import DomainError, EtagConflictError
+from ello.core.errors import DomainError, DomainErrorCode, EtagConflictError
 
 ETagConflictError = EtagConflictError
 
@@ -130,6 +130,16 @@ class GitCommandError(WorkspaceError):
     default_message = "Git command failed."
 
 
+class DiffStaleError(WorkspaceError):
+    """补丁在 `git apply --check` 阶段无法干净应用，说明工作区或暂存区 Diff 已过期。"""
+
+    code = DomainErrorCode.CONFLICT
+    error_code = "DIFF_STALE"
+    http_status = 409
+    retryable = False
+    default_message = "Patch no longer applies cleanly; refresh diff and retry."
+
+
 class WorkspaceServiceUnavailableError(WorkspaceError):
     """请求依赖的工作区服务尚未注入到应用状态。"""
 
@@ -209,6 +219,7 @@ class InvalidCodeCommentError(WorkspaceError):
 
 
 __all__ = [
+    "DiffStaleError",
     "ETagConflictError",
     "FileTooLargeError",
     "GitCommandError",

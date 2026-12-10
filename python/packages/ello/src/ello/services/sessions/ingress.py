@@ -1,5 +1,5 @@
 # pyright: strict
-"""会话消息入站（D8 segments + Idempotency-Key）、排队操作、停止、恢复与手动上下文压缩。"""
+"""会话消息入站（保序 `segments[]` + `Idempotency-Key`）、排队操作、停止、恢复与手动上下文压缩。"""
 
 from __future__ import annotations
 
@@ -128,7 +128,7 @@ class SessionIngressService:
         source_kind: str = "app",
         source_connector_id: str | None = None,
     ) -> MessageIngressResponse:
-        """受理消息入站：解析 D8 保序 `segments[]` / `parts[]`、`reply_to_node_id` 与 `Idempotency-Key` 去重。"""
+        """受理消息入站：解析保序 `segments[]` / `parts[]`、`reply_to_node_id` 与 `Idempotency-Key` 去重。"""
         response, replayed = await self._idempotency.execute(
             idem_key=idempotency_key,
             method="POST",

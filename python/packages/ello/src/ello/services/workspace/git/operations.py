@@ -1,5 +1,5 @@
 # pyright: strict
-"""Git 写操作与轮次快照引擎：stage / unstage / commit / merge / push 与 D4 Checkpoint。"""
+"""Git 写操作与轮次快照引擎：stage / unstage / commit / merge / push 与安全回滚 Checkpoint。"""
 
 from __future__ import annotations
 
@@ -286,7 +286,7 @@ class GitMutationOps:
         clean_untracked: bool = False,
         repo_path: str | None = None,
     ) -> GitCheckpointRestoreResult:
-        """将工作区精准回滚到指定 Checkpoint 快照（支持 D4 `revert_files=true` 且自动留存回滚前备份）。"""
+        """将工作区精准回滚到指定 Checkpoint 快照（支持 `revert_files=true` 且自动留存回滚前备份）。"""
         repo_dir, norm_rel = await self._ctx.resolve_worktree_repo_dir(worktree_id, repo_path)
         safe_ref = validate_git_ref_arg(checkpoint_ref, label="checkpoint_ref")
         async with self._ctx.repo_lock(repo_dir):

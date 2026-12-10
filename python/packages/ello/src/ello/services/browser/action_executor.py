@@ -7,10 +7,9 @@ from collections.abc import Sequence
 
 from pydantic import JsonValue
 
-from ello.core.errors import DesktopHostUnavailableError
 from ello.core.logging import log
 from ello.models.enums import BrowserHostKind
-from ello.services.host_bridge import ExecutionHostRouter, ExecutionRouteDecision
+from ello.services.host_bridge import DesktopHostUnavailableError, ExecutionHostRouter, ExecutionRouteDecision
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
 from ello_agent.secrets import ResolvedSecret
 

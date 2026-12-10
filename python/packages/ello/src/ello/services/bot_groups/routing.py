@@ -48,6 +48,8 @@ def resolve_effective_reply_policy(
         return GroupReplyPolicyAll()
     if stored.kind == "mentioned_only":
         return GroupReplyPolicyMentionedOnly()
+    # 成员被移出群、暂停或归档时绝不保留失效 bot_id，立即安全降级为默认可用策略，
+    # 防止用户发消息后因路由指向失效成员而静默无响应。
     for member in members:
         if member.id == stored.bot_id and is_bot_active_responder(member):
             return stored
@@ -84,6 +86,8 @@ def resolve_group_responders(
     active_by_id = {member.id: member for member in active_members}
     active_by_handle = {member.handle.lower(): member for member in active_members}
 
+    # 路由优先级不变量：显式提及（前端结构化 mentioned_bot_ids + 正文 @handle）永远高于群默认 reply_policy，
+    # 且仅解析处于 active 状态的群成员，过滤跨群或已暂停/归档 Bot。
     mentioned: list[BotRow] = []
     seen_ids: set[str] = set()
 

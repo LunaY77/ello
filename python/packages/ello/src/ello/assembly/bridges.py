@@ -193,7 +193,7 @@ class _InboxApprovalBridge:
         if decision.action == PermissionAction.ALLOW:
             return ApprovalDecision(approved=True, reason=decision.reason)
         if decision.action != PermissionAction.ASK:
-            # 显式拦截 DENY 与 HARD_BLOCKED_L3（A1 不可绕过红线），绝不穿透至 Inbox
+            # 显式拦截 DENY 与 HARD_BLOCKED_L3（不可绕过安全红线），绝不穿透至 Inbox
             return ApprovalDecision(approved=False, reason=decision.reason)
 
         cmd_payload = CmdInboxPayload(

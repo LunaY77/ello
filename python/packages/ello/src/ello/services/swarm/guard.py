@@ -72,6 +72,8 @@ async def verify_dispatch_report_scope(
         )
 
     existing_dispatch = await dispatch_repo.get(dispatch_id)
+    # 找不到 dispatch 或归属其他 task 时放行至 fenced_update_task，统一按 409 STALE_DISPATCH 拒收，
+    # 避免将过期/无效 Fencing Token 误报为 403 越权而误导调用方重试策略。
     if existing_dispatch is None or existing_dispatch.task_id != task_id:
         return
     is_owner = existing_dispatch.bot_id == caller_bot_id and existing_dispatch.session_id == caller_session_id

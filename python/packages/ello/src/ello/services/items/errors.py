@@ -4,16 +4,28 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from enum import StrEnum, unique
 
 from pydantic import JsonValue
 
 from ello.core.errors import DomainError, DomainErrorCode
 
 
+@unique
+class ItemErrorCode(StrEnum):
+    """工作项域稳定业务错误码。"""
+
+    ITEM_TREE_DEPTH_EXCEEDED = "ITEM_TREE_DEPTH_EXCEEDED"
+    ITEM_DEPENDENCY_CYCLE = "ITEM_DEPENDENCY_CYCLE"
+    ITEM_HIERARCHY_CYCLE = "ITEM_HIERARCHY_CYCLE"
+    WORK_ITEM_SCOPE_FORBIDDEN = "WORK_ITEM_SCOPE_FORBIDDEN"
+
+
 class ItemTreeDepthExceededError(DomainError):
     """创建或重挂父节点导致父子树深度超过 `MAX_ITEM_TREE_DEPTH = 3`。"""
 
-    code = DomainErrorCode.ITEM_TREE_DEPTH_EXCEEDED
+    code = DomainErrorCode.INVALID_REQUEST
+    error_code = ItemErrorCode.ITEM_TREE_DEPTH_EXCEEDED.value
     http_status = 400
     retryable = False
     default_message = "Work item tree depth exceeds maximum limit (3)."
@@ -28,7 +40,8 @@ class ItemTreeDepthExceededError(DomainError):
 class ItemHierarchyCycleError(DomainError):
     """更新 `parent_item_id` 将形成父子环。"""
 
-    code = DomainErrorCode.ITEM_HIERARCHY_CYCLE
+    code = DomainErrorCode.CONFLICT
+    error_code = ItemErrorCode.ITEM_HIERARCHY_CYCLE.value
     http_status = 409
     retryable = False
     default_message = "Parent assignment would create a work item hierarchy cycle."
@@ -43,7 +56,8 @@ class ItemHierarchyCycleError(DomainError):
 class ItemDependencyCycleError(DomainError):
     """写入 `item_dependencies` 将形成自环或有向环。"""
 
-    code = DomainErrorCode.ITEM_DEPENDENCY_CYCLE
+    code = DomainErrorCode.CONFLICT
+    error_code = ItemErrorCode.ITEM_DEPENDENCY_CYCLE.value
     http_status = 409
     retryable = False
     default_message = "Dependency edge would create a cycle."
@@ -60,7 +74,8 @@ class ItemDependencyCycleError(DomainError):
 class WorkItemScopeForbiddenError(DomainError):
     """内部 Bot 越权读写或变更不属于自身或同 Swarm 作用域的工作项。"""
 
-    code = DomainErrorCode.WORK_ITEM_SCOPE_FORBIDDEN
+    code = DomainErrorCode.FORBIDDEN
+    error_code = ItemErrorCode.WORK_ITEM_SCOPE_FORBIDDEN.value
     http_status = 403
     retryable = False
     default_message = "Caller bot is not authorized to access this work item."
@@ -82,6 +97,7 @@ class WorkItemScopeForbiddenError(DomainError):
 
 __all__ = [
     "ItemDependencyCycleError",
+    "ItemErrorCode",
     "ItemHierarchyCycleError",
     "ItemTreeDepthExceededError",
     "WorkItemScopeForbiddenError",

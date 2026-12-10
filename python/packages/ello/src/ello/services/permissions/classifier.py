@@ -1,5 +1,5 @@
 # pyright: strict
-"""权限动作分类器与 A1 决策矩阵：模式解析、工具风险归类与四档模式矩阵求值。"""
+"""权限动作分类器与权限决策矩阵：模式解析、工具风险归类与四档模式矩阵求值。"""
 
 from __future__ import annotations
 
@@ -285,7 +285,7 @@ def apply_permission_matrix(
     detail_reason: str,
     fallback_code: str | None,
 ) -> tuple[PermissionAction, str, str]:
-    """按 A1 权限矩阵结合生效模式与操作风险计算最终执行动作。"""
+    """按四档权限矩阵结合生效模式与操作风险计算最终执行动作。"""
     if category == ActionCategory.BROWSER_HANDOFF:
         return PermissionAction.ASK, detail_code, detail_reason
     if risk_level == RiskLevel.L0:

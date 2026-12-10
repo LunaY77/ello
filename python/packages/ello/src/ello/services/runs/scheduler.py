@@ -1,5 +1,5 @@
 # pyright: strict
-"""`RunScheduler`：零全局串行锁并发调度、Per-Harness 防封号护栏、Steer/Queue 操控与 D12 重启恢复门面。"""
+"""`RunScheduler`：零全局串行锁并发调度、Per-Harness 防封号护栏、Steer/Queue 操控与重启恢复门面。"""
 
 from __future__ import annotations
 
@@ -332,7 +332,7 @@ class RunScheduler:
     # ==================== Lifecycle, Recovery & Queue ====================
 
     async def recover_on_startup(self) -> StartupRecoveryReport:
-        """服务启动恢复（D12）：原子中断遗留的未终态 Run 并按配置决定是否自动续跑。"""
+        """服务启动恢复：原子中断遗留的未终态 Run 并按配置决定是否自动续跑。"""
         return await self._recovery.recover_on_startup(resume_session=self.resume_session)
 
     async def submit_message(

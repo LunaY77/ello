@@ -207,7 +207,7 @@ class SessionManager:
         return await self._hydrate_one(session_row)
 
     async def get_session(self, session_id: str) -> SessionResponse:
-        """读取单个统一 Session 资源（含精确 Context 水位、`last_suggestion` 与 A9 `cli_resume_command`）。"""
+        """读取单个统一 Session 资源（含精确 Context 水位、`last_suggestion` 与外部 CLI 接力命令）。"""
         row = await self._require_session(session_id)
         return await self._hydrate_one(row)
 
@@ -343,7 +343,7 @@ class SessionManager:
         source_kind: str = "app",
         source_connector_id: str | None = None,
     ) -> MessageIngressResponse:
-        """受理消息入站（支持 D8 保序段、`reply_to_node_id` 与幂等回放）。"""
+        """受理消息入站（支持保序段、`reply_to_node_id` 与幂等回放）。"""
         return await self._ingress.send_message(
             session_id,
             request,
@@ -353,11 +353,11 @@ class SessionManager:
         )
 
     async def rewind_session(self, session_id: str, request: RewindRequest) -> RewindResponse:
-        """执行双模式非破坏性 Rewind（D4）。"""
+        """执行双模式非破坏性 Rewind。"""
         return await self._rewind.rewind_session(session_id, request)
 
     async def restore_session(self, session_id: str, request: RestoreRequest) -> RestoreResponse:
-        """执行服务端原子 Restore（D4）。"""
+        """执行服务端原子 Restore。"""
         return await self._rewind.restore_session(session_id, request)
 
     async def fork_session(self, session_id: str, request: ForkRequest) -> ForkResponse:
