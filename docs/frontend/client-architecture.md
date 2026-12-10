@@ -1,7 +1,7 @@
 # Ello 前端与桌面端架构
 
 > **Agent 速查卡**
-> - **源码入口**：Web/桌面渲染层 [`client/packages/app/src/`](../../client/packages/app/src/)；Electron 桌面主进程 [`client/packages/desktop-electron/src/`](../../client/packages/desktop-electron/src/)
+> - **源码入口**：Web/桌面渲染层 `client/packages/app/src/`；桌面端壳（Desktop）主进程 `client/packages/desktop-electron/src/`
 > - **权威契约**：[`docs/openapi.json`](../openapi.json) → `pnpm --filter @ello/app gen:api` 生成 `client/packages/app/src/lib/api/schema.d.ts`（`openapi-fetch` + `zod` 边界校验）
 > - **不可违反的边界**：单向依赖 `app → features → components / hooks / lib / store / utils / config`（ESLint `import-x/no-restricted-paths` 守卫）；服务端数据一律归每连接独立 `QueryClient`，`store/shell` 只放 `connection / drafts / outgoing`；Token 绝不进 `localStorage`；Electron 严格 `contextBridge` 隔离且不暴露 `ipcRenderer` / Node 原语；组件内禁止硬编码颜色字面量
 > - **相关文档**：视觉与组件规范唯一事实源 [`DESIGN.md`](../../DESIGN.md)；前端代码规范 [`client/AGENTS.md`](../../client/AGENTS.md)；OpenAPI 契约 [`docs/openapi.json`](../openapi.json)
