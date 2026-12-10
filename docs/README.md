@@ -1,52 +1,70 @@
-# Ello 设计文档
+# Ello 文档总览与导航
 
-本目录保存 Ello 的规范性设计、模块契约与工具参考。每个设计结论只有一个权威位置；本索引提供阅读路径和按任务查找入口。
+> **Agent 速查卡**
+> - **唯一权威原则**：每个架构结论、接口契约或模块设计只保留一份权威文档，修改代码时同步更新。
+> - **阅读起点**：新人与 Agent 先看 [系统总览](architecture/overview.md) 和 [工程基础](architecture/engineering.md)，再按任务直达对应专题。
+> - **API 权威契约**：[openapi.json](openapi.json)（134 条路径 / 182 个操作，由 `make openapi` 自动导出）。
+> - **UI 设计权威**：[DESIGN.md](../DESIGN.md)（亮/暗双主题语义 Token、组件交互定稿与视觉门禁）。
+> - **研发流程**：[研发与测试 SOP](sop/development-and-qa.md)。
 
-## 阅读路径
+本目录收录 Ello 全仓被 Git 追踪的架构设计、模块契约、工具说明与研发规范。
 
-1. [研发与测试 SOP](sop/development-and-qa-sop.md)：目录规范、GitHub Issue/PR/CI 流程、OpenDesign 设计门禁与五层 AI 视觉自测标准。
-2. [宏观架构](design/architecture.md)：三层形态、存储与事实归属、故障恢复与扩展边界。
-3. [Agent 架构](design/agent.md)：纯 Python 内核 `ello_agent`、无状态 Responses API、ReAct Loop、Context、Tool 与 `ToolGate`。
-4. [服务与控制面](modules/shell.md)：常驻进程 `ello serve`、SQLite 控制面、事件驱动 Worker、外发队列与 HTTP/SSE 协议。
-5. [工程基础](design/engineering.md)：仓库目录、Python 与前端技术栈、包依赖边界、测试分层与构建命令。
-6. [App 设计规范](design/app-ui.md)、[设计中心](../design/README.md) 与 [App 工程](modules/app.md)：桌面端视觉交互规范、API 长轮询与流式消费、状态管理及 Tauri 桥接。
+## 推荐阅读顺序
 
-## 按任务查找
+1. [研发与测试 SOP](sop/development-and-qa.md)：工作空间布局、Issue/PR/CI 协作流、五层验证体系与前端质量门禁。
+2. [系统总览与宏观架构](architecture/overview.md)：三层形态、36 表控制库与会话正文分工、核心领域关系、故障恢复与关键架构决策。
+3. [工程基础](architecture/engineering.md)：仓库目录、Python/前端/桌面端技术栈、包依赖边界、测试分层与全部构建校验命令。
+4. [DESIGN.md](../DESIGN.md)：桌面端视觉哲学、语义 Token 清单、全部核心界面交互定稿与自动化视觉验收标准。
 
-| 修改类型 | 必读文档 |
+## 目录结构与专题地图
+
+### 1. 总览与工程（`docs/architecture/`）
+- [系统总览与宏观架构](architecture/overview.md)：三层系统全景图、核心领域 ER 图、组合根、双存储职责与故障恢复。
+- [工程基础](architecture/engineering.md)：仓库布局、技术栈版本、包边界、`Makefile` 命令与测试组织。
+
+### 2. Agent 内核（`docs/kernel/`）
+- [Agent 循环与模型层](kernel/agent-loop.md)：纯 Python 内核 `ello_agent`、无状态 OpenAI Responses API、ReAct 循环、重试策略与错误边界。
+- [会话、上下文与记忆](kernel/session-context-and-memory.md)：JSONL v3 会话持久化、上下文裁剪与压缩（compaction）、记忆存储与索引注入。
+- [运行时、环境与扩展](kernel/runtime-and-extensions.md)：`Environment` 端口与本机实现、Skill 发现与加载、任务注册与装配边界。
+- [15 个内置工具参考](kernel/builtin-tools.md)：全部内置 coding、记忆、任务与检索工具的参数、输出与调度约束。
+
+### 3. Ello 服务端与控制面（`docs/backend/`）
+- [控制面与服务架构](backend/control-plane.md)：常驻进程 `ello serve`、SQLite 36 表控制面、Run 调度、Global Delta SSE 与 `/v1/*` 接口体系。
+- [多 Bot、群聊、Swarm 与工作流](backend/bots-swarm-and-workflows.md)：Bot 管理、多 Bot 群聊（`bot_groups`）、工作项（`work_items`）、Swarm 派发、邮箱与定时/事件工作流。
+- [权限门禁与统一收件箱](backend/permissions-and-inbox.md)：权限级别、Shell AST 安全放行规则、人工审批与 `inbox_items` 决策流转。
+- [外部渠道连接器](backend/connectors.md)：连接器抽象、路由与白名单 ACL、外发队列（Outbox）幂等投递与飞书接入。
+
+### 4. 前端与桌面端（`docs/frontend/`）
+- [前端与桌面端架构](frontend/client-architecture.md)：`@ello/app` 模块分层、Global Delta SSE 同步、Zustand/Query 状态管理、桌面端壳（Desktop）与原生浏览器桥接。
+- [桌面端设计规范](../DESIGN.md)：设计 Token、安全隔离面、核心界面交互、快捷键总表与自动化验收门禁。
+
+### 5. 配置、运维与契约（`docs/operations/` & `docs/openapi.json`）
+- [配置、错误码、可观测性与部署](operations/config-errors-and-observability.md)：`$ELLO_HOME/config.toml` 校验、五位错误码、Loguru 日志、Langfuse v4 OTLP 追踪、Docker/launchd/systemd 部署与 Magpie 集成。
+- [控制面 OpenAPI 3.1 契约](openapi.json)：由 `make openapi` 从后端源码自动导出的唯一 HTTP 接口契约。
+
+### 6. 研发流程（`docs/sop/`）
+- [研发与测试 SOP](sop/development-and-qa.md)：立项到合入的 5 阶段流程、前端质量红线与五层验证体系。
+
+## 按改动类型速查
+
+| 你要修改的内容 | 先读这些文档 |
 | --- | --- |
-| 改变内核与服务的边界、存储分工或故障恢复 | [宏观架构](design/architecture.md) |
-| 改变常驻守护进程、SQLite 控制面、HTTP API、长轮询或 SSE 流式输出 | [服务与控制面](modules/shell.md) |
-| 改变装配根、`$ELLO_HOME` 目录布局、端口组装或 SDK 嵌入 | [装配根](modules/assembly.md)、[宏观架构](design/architecture.md) |
-| 改变 Agent Loop、无状态模型层、Context、Tool、`ToolGate` 或 `TaskRegistry` | [Agent 架构](design/agent.md) |
-| 改变分派机制、子会话、执行边界、外部 Harness（Claude Code）或 `delegate` 工具 | [分派与 Harness](modules/delegation.md)、[delegate 工具](tools/delegate.md) |
-| 改变原生工具权限规则、人工审批流或审批回放 | [权限门禁与审批流](modules/permissions.md) |
-| 改变 SessionStore、会话记录格式、MessageLog、create/resume、会话级控制与内核会话列表 | [Session 与会话持久化](modules/session.md) |
-| 改变会话列表的过滤或删除 | [会话操作](modules/session-ops.md)、[Session 与会话持久化](modules/session.md#会话列表) |
-| 改变 compaction 触发、切点、摘要或视图 | [Compaction](modules/compaction.md) |
-| 改变请求级工具输出裁剪的水位、截断规则或触发 | [请求级工具输出裁剪](modules/context-pruning.md)、[Compaction](modules/compaction.md) |
-| 改变用户输入类型或图片校验 | [Agent 架构](design/agent.md#63-用户输入与图片校验) |
-| 改变 Environment 端口或本机实现 | [Environment](modules/environment.md) |
-| 改变 Skill 的发现、覆盖、catalog 或 `skill` 工具 | [Skill](modules/skills.md)、[skill 工具](tools/skill.md) |
-| 改变定时器、免打扰时段、主动沉默与 `timer` / `send_message` 工具 | [主动性与定时器](modules/schedule.md)、[timer 工具](tools/timer.md)、[send_message 工具](tools/send_message.md) |
-| 改变记忆的文件格式、索引注入、后台抽取、`dream`、HTTP API 或记忆工具 | [Memory](modules/memory.md)、[memory_read](tools/memory_read.md)、[memory_write](tools/memory_write.md)、[memory_delete](tools/memory_delete.md) |
-| 改变 Connector 端口、外发队列拆片与幂等投递，或飞书长连接子进程与卡片降级 | [Connector](modules/connector.md)、[飞书连接器](modules/connectors/feishu.md) |
-| 改变内置工具或主助手工具的参数、输出、调度与 `FileReadState` | [工具参考](tools/README.md) 与对应工具文档 |
-| 改变 `$ELLO_HOME/config.toml` 结构、模型配置或字段校验 | [配置](modules/config.md) |
-| 改变模型错误、429/5xx 重试或 provider 请求 | [模型请求重试](modules/model-retry.md)、[Agent 架构](design/agent.md#4-模型层无状态-responses-api) |
-| 改变异常分类、错误映射或取消 | [异常与错误处理](modules/error-handling.md)、[错误码规范](modules/error-codes.md) |
-| 改变日志、Trace 或 Langfuse | [可观测性](modules/observability.md)、[异常与错误处理](modules/error-handling.md) |
-| 改变 Docker、systemd、launchd 部署或 Magpie 模型热切换插件 | [部署与 Magpie 模型集成](modules/deployment.md) |
-| 改变仓库目录、Python/前端包布局、测试分层或校验构建命令 | [工程基础](design/engineering.md) |
-| 改变 App 的界面 token、布局、组件、交互、快捷键或可访问性 | [App 设计规范](design/app-ui.md) |
-| 改变 App 的技术栈、API 长轮询/SSE、状态管理、Tauri 桥接、连接与构建 | [App 工程](modules/app.md)、[App 设计规范](design/app-ui.md) |
+| 整体边界、双存储职责、崩溃恢复或核心表关系 | [系统总览与宏观架构](architecture/overview.md) |
+| 仓库目录、依赖升级、构建或校验命令 | [工程基础](architecture/engineering.md) |
+| ReAct 循环、模型请求、重试或图片输入 | [Agent 循环与模型层](kernel/agent-loop.md) |
+| 会话 JSONL、上下文裁剪/压缩或记忆抽取 | [会话、上下文与记忆](kernel/session-context-and-memory.md) |
+| 本地执行环境、Skill 机制或 SDK 嵌入 | [运行时、环境与扩展](kernel/runtime-and-extensions.md) |
+| 15 个内置工具的参数、调度或行为 | [15 个内置工具参考](kernel/builtin-tools.md) |
+| `ello serve` 控制面、HTTP/SSE 接口、外部 Harness 调度 | [控制面与服务架构](backend/control-plane.md)、[openapi.json](openapi.json) |
+| 多 Bot、群聊、工作项、Swarm 协作或工作流 | [多 Bot、群聊、Swarm 与工作流](backend/bots-swarm-and-workflows.md) |
+| 权限策略、Shell AST 放行或审批收件箱 | [权限门禁与统一收件箱](backend/permissions-and-inbox.md) |
+| 外部渠道（飞书等）收发与外发队列 | [外部渠道连接器](backend/connectors.md) |
+| 前端分层、SSE 缓存同步、状态管理或 Electron 桌面端壳 | [前端与桌面端架构](frontend/client-architecture.md) |
+| 视觉 Token、布局对齐、组件交互或快捷键 | [DESIGN.md](../DESIGN.md) |
+| `config.toml`、错误码、日志、Langfuse 追踪或部署模板 | [配置、错误码与可观测性](operations/config-errors-and-observability.md) |
+| 分支管理、PR 规范、测试门禁与验收标准 | [研发与测试 SOP](sop/development-and-qa.md) |
 
-## 文档分区
+## 维护约定
 
-- [design/](design/README.md)：宏观架构、Agent 内核、工程基础与 App 设计规范。
-- [modules/](modules/README.md)：常驻服务、内核公共能力与客户端/部署的模块专题设计。
-- [tools/](tools/README.md)：全部内置工具与主助手工具的权威参考。
-
-## 维护规则
-
-设计文档记录当前目标、职责、理由和不变量，不记录聊天过程或被放弃的路径。模块新增时先在对应分区建立模块说明，再从总览文档链接；不要在根目录增加第二份总体设计。
+- 文档只记录当前生效的设计目标、职责边界与不变量，不记录讨论过程或已废弃的历史方案。
+- 本地调研与临时草稿统一放在被 `.gitignore` 忽略的 `docs/research/`、`docs/.scratch/` 或 `design/mockups/` 中，绝不提交入库。

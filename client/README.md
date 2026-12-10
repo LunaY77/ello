@@ -1,63 +1,84 @@
 # Ello Client
 
-Ello App 的 pnpm workspace，包含 `@ello/app`（React Web/桌面渲染层）与 `@ello/desktop-electron`（Electron 桌面壳层，含原生 `WebContentsView` 内嵌浏览器、受控 Token/HTTP/SSE 代理与 CDP 代理），只经外壳的 HTTP API 读写（[App 工程](../docs/modules/app.md)、[App 设计规范](../docs/design/app-ui.md)）。
+> **Agent 速查卡**
+> - **包构成**：`@ello/app`（React 19 Web/渲染层）与 `@ello/desktop-electron`（Electron 40 桌面端壳 Desktop）。
+> - **通信协议**：仅通过 Ello 服务端 `/v1/*` REST、Global Delta SSE（`GET /v1/events/stream` + 兜底 `/v1/events/changes`）、单会话 SSE 与终端/浏览器 WS 交互。
+> - **离线开发**：`pnpm --filter @ello/app fake-backend` 启动本地假后端，无需真实模型或服务端。
+> - **离线门禁**：根目录 `make client-check`、`make storybook-check`、`./scripts/run-smoke.sh`。
+> - **关联文档**：[Client 开发规范](AGENTS.md)、[前端架构](../docs/frontend/client-architecture.md)、[DESIGN.md](../DESIGN.md)。
 
-开发规范（目录分层、单向依赖、store、命名、测试）见 [AGENTS.md](AGENTS.md)。
+Ello 前端与桌面端的 pnpm workspace，包含两个包：
 
-## 命令
+- **`@ello/app`**：React 19 + Vite 8 + Tailwind CSS 4 + TanStack Query + Zustand 构建的单页控制台，同时服务 Web 端与桌面端渲染层。
+- **`@ello/desktop-electron`**：**桌面端壳（Desktop）**，基于 Electron 40，提供原生窗口管理、内置 `WebContentsView` 浏览器、受控 Token/HTTP/SSE 代理、本机 `$ELLO_HOME/run/api.token` 读取与 CDP 代理。
+
+客户端只经 **Ello 服务端（`ello serve`）** 的 HTTP/SSE/WS 接口读写状态，不直接访问控制面数据库或会话文件（详见 [前端架构](../docs/frontend/client-architecture.md) 与 [DESIGN.md](../DESIGN.md)）。开发规范见 [AGENTS.md](AGENTS.md)。
+
+## 常用命令
 
 ```bash
 pnpm install
 pnpm typecheck
-pnpm lint                                # ESLint 与 Prettier
-pnpm test                                # Vitest
-pnpm --filter @ello/app dev              # Web 版开发服务器，http://127.0.0.1:5173
-pnpm --filter @ello/app build            # Web 版产物 packages/app/dist/
-pnpm --filter @ello/app storybook
-pnpm desktop:dev                         # 一键启动 Electron 桌面版 + Vite 开发服务器
-pnpm desktop:dev:mock                    # 一键启动 Electron 桌面版 + Vite + fake-backend（token dev-token）
+pnpm lint                                # ESLint 与 Prettier 检查
+pnpm test                                # Vitest 单元测试
+pnpm --filter @ello/app dev              # Web 版开发服务器（http://127.0.0.1:5173）
+pnpm --filter @ello/app build            # Web 版生产产物（packages/app/dist/）
+pnpm --filter @ello/app storybook        # 启动组件 Storybook（http://127.0.0.1:6006）
+pnpm --filter @ello/app gen:api          # 从 docs/openapi.json 重新生成强类型 API 定义
+pnpm desktop:dev                         # 一键启动桌面端壳（Desktop）+ Vite 开发服务器
+pnpm desktop:dev:mock                    # 一键启动桌面端壳（Desktop）+ Vite + 本地假后端（token: dev-token）
 ```
 
-仓库根目录：`make client-check`（上面的检查加 `@ello/desktop-electron` 与 `@ello/app` 构建）、`make app-smoke`（Playwright 冒烟）、`make app-live`（对着真外壳的端到端测试，见下）、`make app-desktop`（Electron 桌面壳层构建）。
+仓库根目录提供的聚合命令：
 
-`make app-live` 在 `packages/app/e2e/.artifacts/live-home/` 下建临时 `ELLO_HOME`，起 `uv run ello serve`（端口 18798）和 Vite（端口 4198），用 Playwright 走一遍主路径（连接、逐字输出、工具调用、刷新、运行中补一句、两个会话切换），截图在 `packages/app/e2e/.artifacts/live/`，跑完停掉两者并删掉临时目录。调用真实模型，不读写 `~/.ello`，不纳入 `make check`：
+- `make client-check`：执行类型检查、ESLint、Prettier、Vitest，以及 `@ello/desktop-electron` 和 `@ello/app` 生产构建。
+- `make storybook-check`：构建 Storybook 并自动巡检全部 Story 的亮/暗双主题渲染与无障碍合规。
+- `make app-smoke`（或 `./scripts/run-smoke.sh`）：Playwright 对接本地假后端（`fake-backend`）的离线冒烟测试。
+- `make app-live`：在临时 `ELLO_HOME` 下启动真实 Ello 服务端与真实模型的全栈 E2E。
+- `make app-desktop`：构建桌面端壳主进程与前端渲染层产物。
+
+## 使用本地假后端开发
+
+无需启动 Ello 服务端或消耗模型额度，直接对接 **本地假后端（`fake-backend`）**：
 
 ```bash
-ELLO_LIVE_API_KEY=<key> make app-live    # 模型服务缺省是本机网关 http://127.0.0.1:3425/v1
-# 可选：ELLO_LIVE_BASE_URL、ELLO_LIVE_MODEL 换模型服务；ELLO_LIVE_KEEP=1 保留临时目录便于排查
-# 端口缺省 4198（Vite）和 18798（外壳）；几个 worktree 同时跑时用 ELLO_LIVE_APP_PORT、ELLO_LIVE_SHELL_PORT 各换一对
-```
-
-## 不起真外壳开发
-
-```bash
-pnpm --filter @ello/app fake-backend     # 假外壳，http://127.0.0.1:8765，token dev-token
+pnpm --filter @ello/app fake-backend     # 本地假后端，http://127.0.0.1:8765，token: dev-token
 pnpm --filter @ello/app dev
 ```
 
-打开 <http://127.0.0.1:5173>，地址用缺省的 `http://127.0.0.1:8765`，token 填 `dev-token`。假外壳带一组样例会话（工具调用、失败的运行、续跑、日程、委派、飞书当前会话、可分页的旧会话）；发一条消息，它会逐步推进一次假运行。数据只在内存里，停掉就没了。
+打开 <http://127.0.0.1:5173>，地址使用默认 `http://127.0.0.1:8765`，Token 填 `dev-token`。本地假后端内置样例 Bot、群聊、会话、工具调用、工作项与审批数据，并支持 Global Delta SSE（`GET /v1/events/stream`）与兜底增量接口（`GET /v1/events/changes`）；数据仅保存在内存中，进程退出即清空。
 
-| 环境变量 | 缺省 | 作用 |
+| 环境变量 | 默认值 | 作用 |
 | --- | --- | --- |
-| `FAKE_BACKEND_PORT` | `8765` | 端口（只绑定 127.0.0.1） |
-| `FAKE_BACKEND_TOKEN` | `dev-token` | Bearer token；启动时只打印缺省的 `dev-token`，自定义的不回显 |
-| `FAKE_BACKEND_STEP_MS` | `1200` | 假运行每步的间隔（毫秒） |
-| `FAKE_BACKEND_CORS_ORIGINS` | 空 | 逗号分隔，在契约缺省的本地来源（5173）之外追加放行的来源 |
+| `FAKE_BACKEND_PORT` | `8765` | 监听端口（仅绑定 `127.0.0.1`） |
+| `FAKE_BACKEND_TOKEN` | `dev-token` | Bearer Token；自定义值启动时不回显 |
+| `FAKE_BACKEND_STEP_MS` | `1200` | 模拟运行每步的时间间隔（毫秒） |
+| `FAKE_BACKEND_CORS_ORIGINS` | 空 | 逗号分隔，在默认本地来源（`5173`）之外额外放行的来源 |
 
-8765 也是真外壳的缺省端口：两者不能同时开，或者给假外壳换个端口。
+> 注意：`8765` 也是 Ello 服务端的默认端口，两者同时运行时请通过 `FAKE_BACKEND_PORT` 指定其他端口。
 
-## 连真外壳
+## 连接 Ello 服务端
 
-外壳开着 HTTP API 时，桌面版点“使用这台 Mac 上的 Ello”，App 读 `$ELLO_HOME/run/api.token`；Web 版或远端外壳手工填地址和 `ello token` 打印的 token。远端地址必须是 `https://`。
+- **桌面端壳（Desktop）**：本地已启动 `ello serve` 时，直接点击“使用本机 Ello”即可通过 Electron 主进程安全读取 `$ELLO_HOME/run/api.token` 完成连接。
+- **Web 版或连接远端服务端**：手动填写服务地址与 `uv run ello token` 输出的 Token；远端地址必须使用 `https://`。
 
-## Electron 桌面版（macOS / 跨平台）
+## 真实服务端全栈 E2E（`make app-live`）
+
+`make app-live` 会在 `packages/app/e2e/.artifacts/live-home/` 下创建临时 `ELLO_HOME`，自动拉起真实 `ello serve`（默认端口 `18798`）与 Vite（默认端口 `4198`），使用 Playwright 跑完主路径后清理临时进程与目录，不读写 `~/.ello`：
 
 ```bash
-# 以下命令都在仓库根目录执行
-pnpm --dir client install --frozen-lockfile
-pnpm --dir client desktop:dev          # 连接本机真外壳（http://127.0.0.1:8765）
-pnpm --dir client desktop:dev:mock     # 自动拉起 fake-backend（token dev-token）
-make app-desktop                       # 编译 Electron 主进程与前端静态产物
+ELLO_LIVE_API_KEY=<key> make app-live
+# 可选环境变量：ELLO_LIVE_BASE_URL、ELLO_LIVE_MODEL、ELLO_LIVE_KEEP=1
+# 多 worktree 并行时可用 ELLO_LIVE_APP_PORT、ELLO_LIVE_SHELL_PORT 指定独立端口
 ```
 
-Electron 桌面壳层内置真实 `WebContentsView` 内嵌浏览器、受控 Token/HTTP/SSE 代理（`safeStorage` 加密远端 Token、`$ELLO_HOME/run/api.token` 防 symlink 读取）与单实例锁；macOS 上关闭窗口仅隐藏，点击 Dock 或托盘图标重新显示，⌘Q 退出。
+## 桌面端壳（Desktop）说明
+
+```bash
+pnpm --dir client install --frozen-lockfile
+pnpm --dir client desktop:dev            # 连接本机 Ello 服务端（http://127.0.0.1:8765）
+pnpm --dir client desktop:dev:mock       # 自动拉起本地假后端（token: dev-token）
+make app-desktop                         # 编译 Electron 主进程与前端静态产物
+```
+
+桌面端壳内置真实 `WebContentsView` 内嵌浏览器、受控 Token/HTTP/SSE 代理（`safeStorage` 加密远端 Token、`$ELLO_HOME/run/api.token` 防符号链接读取）与单实例锁；macOS 上关闭窗口仅隐藏，点击 Dock 或托盘图标重新显示，`⌘Q` 彻底退出。
