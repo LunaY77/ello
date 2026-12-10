@@ -14,6 +14,7 @@ import type {
   ElloDesktopBridge,
   OpenInOutcome,
   OpenInTarget,
+  ProxySseEventPayload,
   ProxyTokenSource,
 } from './types';
 
@@ -24,13 +25,29 @@ export interface ProxyFetchOptions {
   timeoutMs?: number;
 }
 
+const DEFAULT_LOCAL_API_PORT = 8765;
+
+/** 剥离 Electron IPC `Error invoking remote method '...'` 原始前缀，避免向用户暴露内部通道堆栈。 */
+export function sanitizeDesktopIpcErrorMessage(raw: string): string {
+  let text = raw.trim();
+  text = text.replace(
+    /^(?:Error:\s*)?Error invoking remote method ['"][^'"]+['"]:\s*/i,
+    '',
+  );
+  text = text.replace(/^Error:\s*/i, '').trim();
+  return text || raw.trim();
+}
+
 /** 将 IPC 抛出的异常标准化为 `Error`，确保界面拿到可读失败原因。 */
 function normalizeBridgeError(error: unknown): Error {
-  if (error instanceof Error) return error;
-  if (error && typeof error === 'object' && 'message' in error) {
-    return new Error(String(error.message));
-  }
-  return new Error(String(error));
+  const raw =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === 'object' && 'message' in error
+        ? String(error.message)
+        : String(error);
+  const cleaned = sanitizeDesktopIpcErrorMessage(raw);
+  return new Error(cleaned, { cause: error });
 }
 
 /** 读取当前 Electron Preload 注入的桌面桥接对象；纯 Web 环境返回 null。 */
@@ -55,6 +72,32 @@ function requireElectronDesktopBridge(): ElloDesktopBridge {
 /** 当前是否运行于 Electron 桌面壳层中。 */
 export function isElectronDesktop(): boolean {
   return getElectronDesktopBridge() !== null;
+}
+
+/** 读取本机 `$ELLO_HOME/config.toml` 中 `[api].port`；非桌面环境或读取异常时回退 `8765`。 */
+export async function getLocalApiPort(): Promise<number> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.getLocalApiPort !== 'function') {
+    return DEFAULT_LOCAL_API_PORT;
+  }
+  try {
+    const port = await bridge.getLocalApiPort();
+    if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+      return port;
+    }
+    return DEFAULT_LOCAL_API_PORT;
+  } catch {
+    return DEFAULT_LOCAL_API_PORT;
+  }
+}
+
+/** 设置 Electron 桌面渲染进程的真实缩放倍率（限幅 `0.75..1.5`）；非桌面环境返回 null。 */
+export function desktopSetZoomFactor(factor: number): number | null {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.setZoomFactor !== 'function') {
+    return null;
+  }
+  return bridge.setZoomFactor(factor);
 }
 
 /** 读取本机服务 Token（Electron 主进程侧读 `$ELLO_HOME/run/api.token`）。 */
@@ -244,22 +287,56 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
       (accept?.includes('text/event-stream') || reqPath.includes('/stream'));
 
     if (isSse) {
-      const started = await raceAbort(
-        bridge
-          .proxySseStart({
-            source: options.source,
-            baseUrl: options.baseUrl,
-            path: reqPath,
-            headers,
-            ephemeralToken: options.ephemeralToken,
-          })
-          .catch((error: unknown) => {
-            throw normalizeBridgeError(error);
-          }),
-        signal,
-      );
+      const pendingEvents: ProxySseEventPayload[] = [];
+      let resolvedStreamId: string | null = null;
+      let dispatchEvent: ((payload: ProxySseEventPayload) => void) | null =
+        null;
+      let closed = false;
+      let unlisten: (() => void) | null = bridge.onProxySseEvent((payload) => {
+        if (closed) return;
+        if (resolvedStreamId === null) {
+          pendingEvents.push(payload);
+          return;
+        }
+        if (payload.streamId !== resolvedStreamId) return;
+        if (dispatchEvent) {
+          dispatchEvent(payload);
+        } else {
+          pendingEvents.push(payload);
+        }
+      });
+
+      const cleanupBeforeStream = () => {
+        if (closed) return;
+        closed = true;
+        unlisten?.();
+        unlisten = null;
+        pendingEvents.length = 0;
+      };
+
+      let started;
+      try {
+        started = await raceAbort(
+          bridge
+            .proxySseStart({
+              source: options.source,
+              baseUrl: options.baseUrl,
+              path: reqPath,
+              headers,
+              ephemeralToken: options.ephemeralToken,
+            })
+            .catch((error: unknown) => {
+              throw normalizeBridgeError(error);
+            }),
+          signal,
+        );
+      } catch (error) {
+        cleanupBeforeStream();
+        throw error;
+      }
 
       if (started.bodyBase64 !== null) {
+        cleanupBeforeStream();
         return buildResponse(
           started.status,
           started.headers,
@@ -268,14 +345,15 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
       }
 
       const streamId = started.streamId;
-      let unlisten: (() => void) | null = null;
-      let closed = false;
+      resolvedStreamId = streamId;
 
       const cleanup = () => {
         if (closed) return;
         closed = true;
         unlisten?.();
         unlisten = null;
+        dispatchEvent = null;
+        pendingEvents.length = 0;
         void bridge.proxySseStop(streamId).catch(() => undefined);
       };
 
@@ -296,7 +374,7 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
           }
           signal?.addEventListener('abort', onAbort, { once: true });
 
-          unlisten = bridge.onProxySseEvent((payload) => {
+          const handlePayload = (payload: ProxySseEventPayload) => {
             if (closed || payload.streamId !== streamId) return;
             if (payload.type === 'data') {
               controller.enqueue(decodeBase64(payload.chunkBase64));
@@ -309,7 +387,18 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
               cleanup();
               controller.error(new Error(payload.message));
             }
-          });
+          };
+
+          dispatchEvent = handlePayload;
+          if (pendingEvents.length > 0) {
+            const queued = pendingEvents.splice(0, pendingEvents.length);
+            for (const event of queued) {
+              if (closed) break;
+              if (event.streamId === streamId) {
+                handlePayload(event);
+              }
+            }
+          }
         },
         cancel() {
           cleanup();

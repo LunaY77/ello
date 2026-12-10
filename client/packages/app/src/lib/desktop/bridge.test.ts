@@ -11,10 +11,13 @@ import {
   desktopOpenIn,
   desktopSetKeepAwake,
   desktopSetQuitHold,
+  desktopSetZoomFactor,
+  getLocalApiPort,
   hasDesktopToken,
   isElectronDesktop,
   loadRemoteToken,
   readLocalToken,
+  sanitizeDesktopIpcErrorMessage,
   saveRemoteToken,
   setDesktopBrowserInspectMode,
   subscribeDesktopBrowserEvents,
@@ -63,6 +66,12 @@ function makeMockBridge(): {
   const bridge: ElloDesktopBridge = {
     isElectron: true,
     platform: 'darwin',
+    setZoomFactor: vi.fn<ElloDesktopBridge['setZoomFactor']>((factor) =>
+      Math.min(1.5, Math.max(0.75, factor)),
+    ),
+    getLocalApiPort: vi.fn<ElloDesktopBridge['getLocalApiPort']>(() =>
+      Promise.resolve(18765),
+    ),
     openIn: vi.fn<ElloDesktopBridge['openIn']>((target, path) =>
       Promise.resolve({ ok: true as const, target, path }),
     ),
@@ -446,5 +455,32 @@ describe('lib/desktop bridge', () => {
     const done = await reader.read();
     expect(done.done).toBe(true);
     expect(bridge.proxySseStop).toHaveBeenCalledWith('stream-1');
+  });
+
+  it('sanitizes Electron IPC error prefixes, discovers local API port, and forwards setZoomFactor', async () => {
+    expect(
+      sanitizeDesktopIpcErrorMessage(
+        "Error invoking remote method 'ello:desktop:token:remote-save': Error: 系统安全加密存储不可用",
+      ),
+    ).toBe('系统安全加密存储不可用');
+    expect(
+      describeError(
+        new Error(
+          "Error invoking remote method 'ello:desktop:proxy:http': Error: 无法连接本机",
+        ),
+      ).text,
+    ).toBe('无法连接本机');
+
+    // Pure web fallback
+    delete window.elloDesktop;
+    await expect(getLocalApiPort()).resolves.toBe(8765);
+    expect(desktopSetZoomFactor(16 / 14)).toBeNull();
+
+    // Electron bridge path
+    const { bridge } = makeMockBridge();
+    window.elloDesktop = bridge;
+    await expect(getLocalApiPort()).resolves.toBe(18765);
+    expect(desktopSetZoomFactor(16 / 14)).toBeCloseTo(16 / 14, 6);
+    expect(bridge.setZoomFactor).toHaveBeenCalledWith(16 / 14);
   });
 });

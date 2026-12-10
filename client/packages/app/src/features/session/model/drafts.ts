@@ -66,31 +66,71 @@ function outputsOf(records: readonly RecordLine[]): Output[] {
   return outputs;
 }
 
-/** 草稿里还没出现在记录里的段；一段也没被替换时返回原来的 `items`。 */
+/**
+ * 草稿里还没出现在记录里的段；一段也没被替换时返回原来的 `items`。
+ * 当草稿已结束（`ended === true`）且同 `runId` 已有落盘结果时，整份草稿彻底退场，
+ * 避免后端未落盘或改写思考摘要时在已落盘正文下方遗留孤儿 `reasoning` 草稿。
+ */
 function remaining(
   draft: Draft,
   outputs: readonly Output[],
   claimed: Set<number>,
 ): Draft['items'] {
-  if (draft.baseline === null) return draft.items;
+  if (draft.baseline === null) {
+    if (!draft.ended) return draft.items;
+    const sameRun = outputs.filter((output) => output.runId === draft.runId);
+    if (!sameRun.length) return draft.items;
+    let matchedAny = false;
+    for (const item of draft.items) {
+      if (!item.text.trim()) continue;
+      const match = sameRun.find(
+        (output) =>
+          !claimed.has(output.seq) &&
+          output.kind === item.kind &&
+          normalize(output.text).startsWith(normalize(item.text)),
+      );
+      if (match) {
+        claimed.add(match.seq);
+        matchedAny = true;
+      }
+    }
+    if (matchedAny || sameRun.some((output) => !claimed.has(output.seq))) {
+      return [];
+    }
+    return draft.items;
+  }
+
   const baseline = draft.baseline;
   const newer = outputs.filter(
     (output) => output.seq > baseline && output.runId === draft.runId,
   );
   if (!newer.length) return draft.items;
+
+  let matchedAny = false;
   // 只有空白的段不显示任何东西：记录到了就一起去掉。
-  const kept = draft.items.filter((item) => {
-    if (!item.text.trim()) return false;
+  const kept: Draft['items'][number][] = [];
+  for (const item of draft.items) {
+    if (!item.text.trim()) continue;
     const match = newer.find(
       (output) =>
         !claimed.has(output.seq) &&
         output.kind === item.kind &&
         normalize(output.text).startsWith(normalize(item.text)),
     );
-    if (!match) return true;
-    claimed.add(match.seq);
-    return false;
-  });
+    if (!match) {
+      kept.push(item);
+    } else {
+      claimed.add(match.seq);
+      matchedAny = true;
+    }
+  }
+
+  if (
+    draft.ended &&
+    (matchedAny || newer.some((output) => !claimed.has(output.seq)))
+  ) {
+    return [];
+  }
   return kept.length === draft.items.length ? draft.items : kept;
 }
 

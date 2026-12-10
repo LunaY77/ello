@@ -18,6 +18,11 @@ import type { ElectronSafeStorage } from './electron-types.js';
 /** 与旧 Tauri 壳保持一致的 Token 最大字节数上限（4096B）。 */
 export const MAX_TOKEN_BYTES = 4096;
 
+/** 本机 Ello API 服务默认监听端口（与 Python `ApiSettings.port` 对齐）。 */
+export const DEFAULT_LOCAL_API_PORT = 8765;
+
+const MAX_CONFIG_TOML_BYTES = 256 * 1024;
+
 /** 校验并修剪 Token：非空、<= 4096 字节、禁止 CR/LF。 */
 export function validateToken(raw: string): string {
   if (typeof raw !== 'string') {
@@ -48,6 +53,115 @@ export function resolveLocalTokenPath(
       : null;
   if (!root) return null;
   return path.join(root, 'run', 'api.token');
+}
+
+/** 计算本机配置文件路径：优先 `$ELLO_HOME/config.toml`，否则 `~/.ello/config.toml`。 */
+export function resolveLocalConfigPath(
+  elloHome: string | undefined = process.env.ELLO_HOME,
+  homeDirectory: string | undefined = homedir(),
+): string | null {
+  const custom = elloHome?.trim();
+  const root = custom
+    ? custom
+    : homeDirectory
+      ? path.join(homeDirectory, '.ello')
+      : null;
+  if (!root) return null;
+  return path.join(root, 'config.toml');
+}
+
+/** 从 TOML 文本解析 `[api].port`（也兼容顶层 `api.port`）；缺失或越界时返回 null。 */
+export function parseApiPortFromToml(content: string): number | null {
+  let section = '';
+  for (const rawLine of content.split(/\r?\n/)) {
+    // 去掉行尾注释（端口和表头本身不带引号）
+    const noComment = rawLine.replace(/#.*$/, '').trim();
+    if (!noComment) continue;
+
+    const sectionMatch = /^\[\s*([^\]]+?)\s*\]$/.exec(noComment);
+    if (sectionMatch?.[1]) {
+      section = sectionMatch[1].trim();
+      continue;
+    }
+
+    const kvMatch =
+      section === 'api'
+        ? /^port\s*=\s*([0-9_]+)$/.exec(noComment)
+        : section === ''
+          ? /^api\.port\s*=\s*([0-9_]+)$/.exec(noComment)
+          : null;
+    if (kvMatch?.[1]) {
+      const parsed = Number.parseInt(kvMatch[1].replace(/_/g, ''), 10);
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
+        return parsed;
+      }
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * 安全读取 `$ELLO_HOME/config.toml` 中的 `[api].port`，缺失、不可读或非法时回退 `8765`。
+ */
+export function readLocalApiPort(options?: {
+  elloHome?: string;
+  homeDirectory?: string;
+}): number {
+  const configPath = resolveLocalConfigPath(
+    options?.elloHome ?? process.env.ELLO_HOME,
+    options?.homeDirectory ?? homedir(),
+  );
+  if (!configPath) return DEFAULT_LOCAL_API_PORT;
+
+  let stat;
+  try {
+    stat = lstatSync(configPath);
+  } catch {
+    return DEFAULT_LOCAL_API_PORT;
+  }
+  if (
+    stat.isSymbolicLink() ||
+    !stat.isFile() ||
+    stat.size <= 0 ||
+    stat.size > MAX_CONFIG_TOML_BYTES
+  ) {
+    return DEFAULT_LOCAL_API_PORT;
+  }
+
+  let fd: number;
+  try {
+    fd = openSync(
+      configPath,
+      fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+    );
+  } catch {
+    return DEFAULT_LOCAL_API_PORT;
+  }
+
+  try {
+    const opened = fstatSync(fd);
+    if (
+      !opened.isFile() ||
+      opened.size <= 0 ||
+      opened.size > MAX_CONFIG_TOML_BYTES
+    ) {
+      return DEFAULT_LOCAL_API_PORT;
+    }
+    const buf = Buffer.alloc(opened.size);
+    let offset = 0;
+    while (offset < buf.length) {
+      const read = readSync(fd, buf, offset, buf.length - offset, null);
+      if (read === 0) break;
+      offset += read;
+    }
+    const text = new TextDecoder('utf-8').decode(buf.subarray(0, offset));
+    return parseApiPortFromToml(text) ?? DEFAULT_LOCAL_API_PORT;
+  } catch {
+    return DEFAULT_LOCAL_API_PORT;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function isErrnoCode(err: unknown, code: string): boolean {
@@ -203,9 +317,16 @@ export class DesktopTokenStore {
     return readLocalTokenFile(tokenPath);
   }
 
+  /** 读取本机 `$ELLO_HOME/config.toml` 中 `[api].port`，缺失时回退 8765。 */
+  readLocalApiPort(): number {
+    return readLocalApiPort({
+      elloHome: this.elloHome ?? process.env.ELLO_HOME,
+      homeDirectory: this.homeDirectory ?? homedir(),
+    });
+  }
+
   /** 从 `<userData>/remote-token.enc` 读取并解密远端 Token；不存在时返回 null。 */
   loadRemoteToken(): string | null {
-    const storage = this.requireSafeStorage();
     const targetPath = this.remoteTokenPath;
 
     let stat;
@@ -223,6 +344,8 @@ export class DesktopTokenStore {
     if (stat.size === 0 || stat.size > MAX_TOKEN_BYTES * 8) {
       return null;
     }
+
+    const storage = this.requireSafeStorage();
 
     const openFlags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
     const fd = openSync(targetPath, openFlags);
@@ -265,7 +388,15 @@ export class DesktopTokenStore {
   saveRemoteToken(token: string): void {
     const valid = validateToken(token);
     const storage = this.requireSafeStorage();
-    const encrypted = storage.encryptString(valid);
+    let encrypted: Buffer;
+    try {
+      encrypted = storage.encryptString(valid);
+    } catch (err) {
+      throw new Error(
+        '无法将远端 Token 写入系统安全加密存储，请检查系统钥匙串权限后重试',
+        { cause: err },
+      );
+    }
 
     mkdirSync(this.userDataDir, { recursive: true, mode: 0o700 });
     const targetPath = this.remoteTokenPath;

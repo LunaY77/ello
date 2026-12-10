@@ -4,7 +4,17 @@
  * 关键约束：在 `sandbox: true` 下，Electron preload 仅允许 `require('electron')`，
  * 严禁任何相对模块或 Node 内置模块的运行时 `require()`。
  */
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webFrame } from 'electron';
+
+const MIN_ZOOM_FACTOR = 0.75;
+const MAX_ZOOM_FACTOR = 1.5;
+
+function clampZoomFactor(factor: number): number {
+  if (typeof factor !== 'number' || !Number.isFinite(factor)) {
+    return 1;
+  }
+  return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, factor));
+}
 
 const CHANNELS = {
   openIn: 'ello:desktop:open-in',
@@ -13,6 +23,7 @@ const CHANNELS = {
   setQuitHold: 'ello:desktop:set-quit-hold',
   confirmQuit: 'ello:desktop:confirm-quit',
   getState: 'ello:desktop:get-state',
+  localApiPort: 'ello:desktop:local-api-port',
   localToken: 'ello:desktop:token:local',
   remoteTokenLoad: 'ello:desktop:token:remote-load',
   remoteTokenSave: 'ello:desktop:token:remote-save',
@@ -64,6 +75,12 @@ function subscribe(
 const api = Object.freeze({
   isElectron: true as const,
   platform: process.platform,
+  setZoomFactor: (factor: number): number => {
+    const clamped = clampZoomFactor(factor);
+    webFrame.setZoomFactor(clamped);
+    return clamped;
+  },
+  getLocalApiPort: () => ipcRenderer.invoke(CHANNELS.localApiPort),
   openIn: (target: string, targetPath: string, customApp?: string) =>
     ipcRenderer.invoke(CHANNELS.openIn, target, targetPath, customApp),
   openExternalUrl: (url: string) =>

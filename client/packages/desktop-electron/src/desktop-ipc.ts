@@ -24,7 +24,7 @@ import type {
   BrowserSyncedCommentPin,
   InspectUiLabels,
 } from './inspect-script.js';
-import type { DesktopTokenStore } from './token-store.js';
+import { readLocalApiPort, type DesktopTokenStore } from './token-store.js';
 import type {
   BrowserScreenshotResult,
   BrowserTabBoundsInput,
@@ -68,6 +68,7 @@ export const DESKTOP_IPC_CHANNELS = {
   setQuitHold: 'ello:desktop:set-quit-hold',
   confirmQuit: 'ello:desktop:confirm-quit',
   getState: 'ello:desktop:get-state',
+  localApiPort: 'ello:desktop:local-api-port',
   localToken: 'ello:desktop:token:local',
   remoteTokenLoad: 'ello:desktop:token:remote-load',
   remoteTokenSave: 'ello:desktop:token:remote-save',
@@ -460,6 +461,13 @@ export function registerDesktopIpcHandlers(
     quitHold: quitHold.isEnabled,
     tabs: windowManager.listTabs(),
   }));
+
+  register(DESKTOP_IPC_CHANNELS.localApiPort, () => {
+    if (tokenStore) {
+      return tokenStore.readLocalApiPort();
+    }
+    return readLocalApiPort({ homeDirectory });
+  });
 
   // Token 存储通道
   register(DESKTOP_IPC_CHANNELS.localToken, () => {

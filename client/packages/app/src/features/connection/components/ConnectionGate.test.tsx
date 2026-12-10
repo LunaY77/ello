@@ -1,10 +1,14 @@
-import { screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { LocalAddressError, loadToken } from '../model/credentials';
 
-import { getPrefsState } from '@/store/prefs';
+import { ConnectionGate } from './ConnectionGate';
+import { ConnectionProvider } from './ConnectionProvider';
+
+import type { ElloDesktopBridge, ProxyHttpRequest } from '@/lib/desktop';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -189,5 +193,86 @@ describe('ConnectionGate', () => {
     await screen.findByText('主界面');
     backend.mode = 'down';
     expect(screen.getByText('主界面')).toBeInTheDocument();
+  });
+
+  afterEach(() => {
+    delete window.elloDesktop;
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('auto-discovers non-8765 local port in Electron, routes probe/API through DesktopApiProxy, sanitizes IPC errors, and supports English UI', async () => {
+    const user = userEvent.setup();
+    const proxyRequests: ProxyHttpRequest[] = [];
+    const bridge: Partial<ElloDesktopBridge> = {
+      isElectron: true,
+      platform: 'darwin',
+      setZoomFactor: vi.fn((factor: number) => factor),
+      getLocalApiPort: vi.fn(() => Promise.resolve(19876)),
+      readLocalToken: vi.fn(() => Promise.resolve('local-electron-token')),
+      loadRemoteToken: vi.fn(() => Promise.resolve(null)),
+      saveRemoteToken: vi.fn(() =>
+        Promise.reject(
+          new Error(
+            "Error invoking remote method 'ello:desktop:token:remote-save': Error: safeStorage encryption unavailable",
+          ),
+        ),
+      ),
+      clearRemoteToken: vi.fn(() => Promise.resolve({ ok: true as const })),
+      proxyHasToken: vi.fn(() => Promise.resolve(true)),
+      proxyHttp: vi.fn<ElloDesktopBridge['proxyHttp']>((req) => {
+        proxyRequests.push(req);
+        return Promise.resolve({
+          status: 200,
+          headers: [['content-type', 'application/json']],
+          bodyBase64: btoa(JSON.stringify({ status: 'ok', version: '0.1.0' })),
+        });
+      }),
+      proxySseStart: vi.fn<ElloDesktopBridge['proxySseStart']>(() =>
+        Promise.resolve({
+          streamId: 'stream-1',
+          status: 200,
+          headers: [['content-type', 'text/event-stream']],
+          bodyBase64: null,
+        }),
+      ),
+      proxySseStop: vi.fn(() => Promise.resolve({ ok: true as const })),
+      onProxySseEvent: vi.fn(() => () => undefined),
+    };
+    window.elloDesktop = bridge as ElloDesktopBridge;
+    getPrefsActions().saveConnection(null);
+    getPrefsActions().setLocale('en');
+
+    render(
+      <ConnectionProvider>
+        <ConnectionGate>
+          <Main />
+        </ConnectionGate>
+      </ConnectionProvider>,
+    );
+
+    expect(
+      await screen.findByRole('heading', { name: 'Connect to Ello' }),
+    ).toBeInTheDocument();
+
+    // 自动发现 $ELLO_HOME/config.toml 中非 8765 端口并展示在「连接本机」卡片
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /Use Ello on this Mac/ }),
+      ).toHaveTextContent('http://127.0.0.1:19876');
+    });
+
+    // 切到手动连接：probe 必须走主进程 proxyHttp，且 safeStorage IPC 异常被清洗为友好文案
+    await user.click(
+      screen.getByRole('button', { name: 'Connect to a remote Ello…' }),
+    );
+    await user.type(screen.getByLabelText('Token'), 'manual-secret-token');
+    await user.click(screen.getByRole('button', { name: 'Connect' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).not.toContain('Error invoking remote method');
+    expect(alert.textContent).not.toContain('ello:desktop:token:remote-save');
+    expect(alert.textContent).toMatch(/keychain/i);
+    expect(proxyRequests.some((r) => r.path === '/v1/health')).toBe(true);
+    expect(proxyRequests[0]?.baseUrl).toBe('http://127.0.0.1:19876');
   });
 });

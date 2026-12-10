@@ -183,23 +183,39 @@ export function listAllModelCapabilities(
   return HARNESS_ORDER.flatMap((id) => catalog[id].models);
 }
 
-/** 按 Harness 和模型 ID/展示名解析模型能力声明。 */
+/**
+ * 按 Harness 和模型 ID/展示名解析模型能力声明。
+ * 当 Bot/会话配置的模型不在静态/探测目录中时，构造透传能力声明保留原始模型名，绝不静默回退为 `models[0]`。
+ */
 export function resolveModelCapability(
   catalog: Record<HarnessId, HarnessCapabilitySchema>,
   harness: HarnessId,
   modelNameOrId: string,
 ): ModelCapabilitySchema | null {
+  const trimmed = modelNameOrId.trim();
+  if (!trimmed) {
+    return null;
+  }
   const target = catalog[harness].models.find(
-    (item) => item.id === modelNameOrId || item.name === modelNameOrId,
+    (item) => item.id === trimmed || item.name === trimmed,
   );
   if (target) return target;
   for (const id of HARNESS_ORDER) {
     const cross = catalog[id].models.find(
-      (item) => item.id === modelNameOrId || item.name === modelNameOrId,
+      (item) => item.id === trimmed || item.name === trimmed,
     );
     if (cross) return cross;
   }
-  return catalog[harness].models[0] ?? null;
+  return {
+    id: trimmed,
+    name: trimmed,
+    harness,
+    contextWindow: 128_000,
+    effort_levels: ['low', 'medium', 'high'],
+    fast: false,
+    ultracode: false,
+    available: true,
+  };
 }
 
 const EFFORT_RANK: readonly ReasoningEffort[] = [
