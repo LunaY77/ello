@@ -277,6 +277,7 @@ class SubprocessRunHandle:
     ) -> HarnessRunResult:
         ref = self._stream_state.harness_ref
         safe_output = self._run_redactor.redact_text(self._stream_state.output_text())
+        safe_thinking = self._run_redactor.redact_text(self._stream_state.thinking_text())
         raw_suggestion = self._stream_state.suggestion
         safe_suggestion = self._run_redactor.redact_text(raw_suggestion) if raw_suggestion is not None else None
         safe_error_message = self._run_redactor.redact_text(error_message) if error_message is not None else None
@@ -286,6 +287,7 @@ class SubprocessRunHandle:
             harness=self._harness.id,
             status=status,
             output=safe_output,
+            thinking=safe_thinking,
             harness_ref=ref,
             cli_resume_command=self._harness.cli_resume_command(ref),
             usage=self._stream_state.usage_snapshot(),

@@ -53,14 +53,17 @@ class HarnessRegistry:
             raise ResourceNotFoundError(entity="harness", entity_id=harness_id)
         return adapter
 
-    async def probe_one(self, harness_id: HarnessId, *, force: bool = False) -> HarnessProbeResult:
-        """探测单个 Harness；`force=False` 时优先复用缓存结果。"""
+    async def probe_one(
+        self, harness_id: HarnessId, *, force: bool = False, publish: bool = True
+    ) -> HarnessProbeResult:
+        """探测单个 Harness；`force=False` 时优先复用缓存结果，`publish=False` 可静默预热缓存。"""
         adapter = self.get(harness_id)
         if not force and harness_id in self._cache:
             return self._cache[harness_id]
         result = await adapter.probe()
         self._cache[harness_id] = result
-        self._publish_probe_delta(result)
+        if publish:
+            self._publish_probe_delta(result)
         return result
 
     async def probe_all(

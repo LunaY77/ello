@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ello.core.errors import DomainError
+from ello.core.logging import log
 from ello.services.realtime import SecretRedactor, SessionEventType
 
 from ._claude_models import probe_claude_models
@@ -189,8 +190,8 @@ class ClaudeHarness(SubprocessHarness):
         """构造 `claude -p --input-format stream-json --output-format stream-json` 参数数组（严禁 `-p=`）。
 
         安全边界说明：
-        工作区访问范围与工具执行权限由 `cwd`、`--add-dir`、`--permission-mode`/`--permission-prompts host`
-        （交互审批桥接）、`enforce_permission_baseline` 与 `CredentialFilter` 共同守卫；
+        工作区访问范围与工具执行权限由 `cwd`、`--add-dir`、`--permission-mode`/`--permission-prompts host`/
+        `--permission-prompt-tool stdio`（交互审批桥接）、`enforce_permission_baseline` 与 `CredentialFilter` 共同守卫；
         严禁在 `workspace` 模式下追加 `--restricted`，因为 Claude CLI 的 `--restricted` 会忽略
         user/project/local settings（屏蔽 `~/.claude/settings.json` 中的企业代理与认证配置导致 `Not logged in`）、
         移除 Bash/命令执行与 WebFetch 工具，并拒绝 `bypassPermissions`。
@@ -253,6 +254,14 @@ class ClaudeHarness(SubprocessHarness):
         run_redactor = self.redactor_for_request(request)
         safe_args = self.redact_output(tool_name, args)
         wait_started = time.monotonic()
+        log.info(
+            "收到 Claude CLI 交互式工具审批请求",
+            event_name="harness_claude_approval_requested",
+            run_id=request.run_id,
+            session_id=request.session_id,
+            request_id=req_id,
+            tool_name=tool_name,
+        )
         if request.run_span is not None:
             request.run_span.record_approval_event("requested", approval_id=req_id, tool_name=tool_name)
         if request.event_sink is not None:
@@ -269,6 +278,15 @@ class ClaudeHarness(SubprocessHarness):
                 )
             )
         decision = await self._resolve_approval(request, req_id=req_id, tool_name=tool_name, args=args)
+        log.info(
+            "完成 Claude CLI 工具审批决议",
+            event_name="harness_claude_approval_resolved",
+            run_id=request.run_id,
+            session_id=request.session_id,
+            request_id=req_id,
+            tool_name=tool_name,
+            approved=decision.approved,
+        )
         if request.run_span is not None:
             request.run_span.record_approval_event(
                 "answered",
@@ -291,9 +309,9 @@ class ClaudeHarness(SubprocessHarness):
                 )
             )
         body: dict[str, Any] = {"behavior": "allow" if decision.approved else "deny"}
-        if decision.approved and decision.modified_arguments is not None:
-            body["updatedInput"] = decision.modified_arguments
-        elif not decision.approved:
+        if decision.approved:
+            body["updatedInput"] = decision.modified_arguments if decision.modified_arguments is not None else args
+        else:
             body["message"] = decision.reason or "Denied by Ello approval policy"
         response_frame = {
             "type": "control_response",
@@ -321,6 +339,7 @@ class ClaudeHarness(SubprocessHarness):
                     arguments=args,
                     summary=f"Claude requests permission for {tool_name}",
                     permission_mode=request.permission_mode,
+                    risk_meta={"cwd": str(request.boundary.cwd)},
                 )
             )
         return ApprovalDecision(

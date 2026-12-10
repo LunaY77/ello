@@ -576,3 +576,75 @@ async def test_ws_natural_exit_control_errors_and_exited_reconnect_replay(tmp_pa
         await pty_manager.close()
         await ws_manager.close()
         await db.close()
+
+
+async def _recv_process_frame(
+    ws: _AsgiWebSocketClient,
+    *,
+    expected_active: bool,
+    timeout: float = 5.0,
+) -> dict[str, JsonValue]:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        remaining = deadline - asyncio.get_running_loop().time()
+        assert remaining > 0, f"Timed out waiting for process frame active={expected_active}"
+        msg = await ws.receive(timeout=remaining)
+        if msg["type"] == "websocket.send" and isinstance(msg.get("text"), str):
+            frame = _JSON_DICT_ADAPTER.validate_json(str(msg["text"]))
+            if frame.get("type") == "process" and frame.get("active") is expected_active:
+                return frame
+        elif msg["type"] == "websocket.close":
+            raise AssertionError(f"WebSocket closed early while waiting for process active={expected_active}")
+
+
+async def test_ws_emits_process_frames_when_foreground_command_runs_and_stops(tmp_path: Path) -> None:
+    """回归 P1-2：PTY WS 连接后先下发 `process(active=false)`，运行前台命令后下发 `active=true`，中断后恢复 `false`。"""
+    db, wt_repo, wid, _repo_dir = await _setup_db_with_worktree(tmp_path)
+    ws_manager = WebSocketManager(default_token="ws_proc_" + "cred")
+    pty_manager = PtyManager(
+        worktree_repo=wt_repo,
+        config=PtyConfig(default_shell="/bin/sh", login_shell=False),
+    )
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.dependency_overrides[require_auth] = lambda: None
+    mount_test_runtime(
+        app,
+        token="ws_proc_" + "cred",
+        pty_manager=pty_manager,
+        ws_manager=ws_manager,
+        ws_enable_heartbeat=False,
+    )
+    app.include_router(default_terminals_router, prefix="/v1")
+    ws_headers = {"Authorization": "Bearer ws_proc_" + "cred"}
+
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post(f"/v1/worktrees/{wid}/terminals", json={"cols": 80, "rows": 24})
+            assert resp.status_code == 201
+            tid = resp.json()["id"]
+
+            ws = _AsgiWebSocketClient(app, f"/v1/terminals/{tid}/ws", headers=ws_headers)
+            assert (await ws.connect())["type"] == "websocket.accept"
+            await _recv_until_replay_done(ws)
+
+            # 1. 空闲 Shell 初始帧为 active=False
+            idle_frame = await _recv_process_frame(ws, expected_active=False)
+            assert idle_frame == {"type": "process", "active": False}
+
+            # 2. 运行前台长驻命令 sleep 30 -> WS 自动推送 active=True 且携带命令 label
+            await ws.send_text("sleep 30\n")
+            busy_frame = await _recv_process_frame(ws, expected_active=True)
+            assert busy_frame["active"] is True
+            assert isinstance(busy_frame.get("label"), str) and "sleep" in str(busy_frame["label"])
+
+            # 3. SIGINT 中断前台命令 -> WS 自动回落为 active=False
+            await ws.send_json({"type": "signal", "signal": "SIGINT"})
+            recovered_frame = await _recv_process_frame(ws, expected_active=False)
+            assert recovered_frame == {"type": "process", "active": False}
+
+            await ws.disconnect()
+    finally:
+        await pty_manager.close()
+        await ws_manager.close()
+        await db.close()

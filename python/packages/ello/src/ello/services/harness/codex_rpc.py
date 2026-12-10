@@ -267,6 +267,8 @@ class CodexAppServerEventRouter:
         self._span_bridge.on_first_chunk("text" if record_text else "reasoning")
         if record_text:
             self._stream_state.text_chunks.append(delta)
+        else:
+            self._stream_state.thinking_chunks.append(delta)
         self._emit(
             HarnessEvent(
                 event=event_type,
