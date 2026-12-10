@@ -1,74 +1,77 @@
 # `ello` 服务端控制面（Control Plane）
 
-- **源码入口**：`python/packages/ello/src/ello/core/runtime.py`、`core/lifespan.py`、`core/database.py`、`main.py`、`api/v1/__init__.py`、`api/internal/app.py`、`services/realtime/hub.py`
-- **权威契约**：公开 HTTP/SSE/WS 接口定义以 `docs/openapi.json` 为唯一事实源；数据表与枚举以 `ello/models/` 和 `ello/migrations/` 为准
-- **不可违反的边界**：写事务必须走 `Database` 的 `BEGIN IMMEDIATE` 并经 `change_events` 原子发布；停机必须走 `LifespanCoordinator` 5 步单宽限期排水，绝不留游离 `asyncio.Task`；对外接口绝不绕开 `docs/openapi.json` 手工加字段
-- **相关文档**：[多 Bot 协作、Swarm 与工作流](./bots-swarm-and-workflows.md)、[权限引擎与统一收件箱](./permissions-and-inbox.md)、[外部渠道连接器](./connectors.md)、[配置、错误码与可观测性](../operations/config-errors-and-observability.md)
-- **验证命令**：`cd python && uv run pytest tests/integration/test_control_plane_assembly.py -q`
+> **Agent 速查卡**
+> - **源码入口**：`python/packages/ello/src/ello/core/runtime.py`、`core/lifespan.py`、`main.py`、`api/v1/__init__.py`、`assembly/paths.py`
+> - **关键数据表 / API**：公开 HTTP/SSE（**134 条路径**）以 `docs/openapi.json` 为唯一事实源；WebSocket 路由（`WS /v1/terminals/{tid}/ws`、`WS /v1/hosts/bridge`）不进 OpenAPI，见 `api/v1/{terminals_ws,browser_ws}.py` 与 [实时流与 WS 协议](./realtime-streaming-protocols.md)；完整 36 表见 [数据库 Schema 与迁移](./database-schema-and-migrations.md)
+> - **不可违反的边界**：生产停机宽限期默认 **`10s`**（`[recovery] shutdown_grace_seconds`，`LifespanCoordinator` 兜底 `15.0s`），必须严格走 5 步排水与 11 子系统反序关闭，零游离 `asyncio.Task`；写事务严禁绕过 `Database.write()` 与 `change_events`；绝不绕开 `docs/openapi.json` 私加公开 HTTP 字段
+> - **专题索引**：[工作区与 PTY](./workspace-and-pty.md) · [多 Harness 协议](./harness-protocols.md) · [数据库与迁移](./database-schema-and-migrations.md) · [实时流与 WS](./realtime-streaming-protocols.md) · [浏览器与 HostBridge](./browser-and-host-bridge.md) · [Internal Agent Bridge](./internal-agent-bridge.md) · [多 Bot 与工作流](./bots-swarm-and-workflows.md) · [权限与收件箱](./permissions-and-inbox.md) · [外部渠道连接器](./connectors.md)
+> - **核心验证命令**：`cd python && uv run pytest tests/unit/core/test_core_runtime.py tests/unit/core/test_lifespan_coordinator.py tests/integration/test_control_plane_assembly.py -q`
 
 ---
 
-## 1. 进程组装：`AppRuntime` 与有序启停
+## 1. 进程组装：`AppRuntime` 三层职责与生命周期
 
-`ello` 控制面由单一组合根 **`AppRuntime`**（`ello/core/runtime.py`）托管全进程对象，通过 `build_runtime()` 构造，再由 `create_app()`（`ello/main.py`）和 `bind_runtime_state()` 挂载到 FastAPI 的 `app.state`。
+**防什么事故**：如果把数据库连接池、WebSocket 管理器、子进程调度器和 HTTP 路由散落在全局变量里各自初始化，服务重启或启动一半报错时，必然出现“数据库关了但后台协程还在写库”、“子进程没杀干净变孤儿”的幽灵故障。
 
-`AppRuntime` 把所有进程级状态清晰拆成三组不可变容器：
+`ello` 用单一组合根 **`AppRuntime`**（`ello/core/runtime.py`）托管全进程对象，通过 `build_runtime()` 构造，再由 `create_app()`（`ello/main.py`）和 `bind_runtime_state()` 挂载到 FastAPI 的 `app.state`。整个控制面按三层职责清晰分层：
 
-- **`RuntimeResources`（长生命周期基础设施）**：`Database`（SQLite WAL）、`SecretRedactor`、`CredentialFilter`、`StreamTicketStore`（30 秒一次性 SSE/WS 短票据，最多 1024 张）、`RealtimeHub`、`Tracing` / `TracingExportHealth` / `LangfuseScoresClient` / `RunScoreAuditStore`、`ModelResolver` / `ModelClientPool`、`DagJsonlSessionStore` / `SessionJournal`、`IdempotencyKeyRepository`、`RunRepository`、`HeadlessBrowserPool`、`LocalInternalBridgeServer`（本机 Internal Agent Bridge）。
-- **`RuntimeRegistries`（注册表与端口适配器）**：`RunTokenRegistry`、`HarnessRegistry`、`SkillProbeService`、`AdapterRegistry`、`PermissionEngine`、`HarnessRegistryRunner`、`GitServiceCheckpointAdapter`、`HostBridge`、`ExecutionHostRouter`、`AgentBrowserDriver`、`InternalBridgeDependencies`。
-- **`RuntimeModules`（领域业务服务）**：`MemoryCoordinator`、`BotRegistry`、`BotGroupService`、`InboxService`、`RunScheduler`、`SessionManager`、`SwarmService`、`MailboxService`、`ConnectorManager`、`ConnectorOutbox`、`ChannelRouter`、`WorkflowEngine`、`WorkItemService`、`BrowserService`、`UsageService`、`AppSettingsService` 以及工作区套件（`GitService`、`PrService`、`FileService`、`SearchService`、`CodeCommentService`、`DirectoryBrowser`、`FsWatcher`、`PtyManager`、`PortScanner`）。
+| 架构层次 | 对应容器 | 核心职责（人话版） | 深入专题 |
+| :--- | :--- | :--- | :--- |
+| **请求入口层** | FastAPI `/v1` + `LocalInternalBridgeServer` + `StreamTicketStore` | 承接前端 HTTP/SSE/WS 请求（134 条 OpenAPI 路径 + 2 条 WS）与本机 Agent 子进程内部回呼（19 条 `/internal/v1/*`），签发 30s 一次性流票据与 256-bit 单 Run 短令牌 | [实时流与 WS](./realtime-streaming-protocols.md)、[Internal Bridge](./internal-agent-bridge.md) |
+| **运行编排层** | `RuntimeModules` + `RuntimeRegistries` | 管理多 Bot、群聊、WorkItem 树、Swarm/邮箱、Run 并发调度与 4 Harness 适配、权限 AST 引擎、统一收件箱、工作区 Git/文件/PTY、工作流与外部 IM 渠道 | [多 Bot 与工作流](./bots-swarm-and-workflows.md)、[多 Harness](./harness-protocols.md)、[工作区与 PTY](./workspace-and-pty.md) |
+| **基础设施层** | `RuntimeResources` | 托管 SQLite WAL 引擎、JSONL v4 会话日志、RealtimeHub 三通道总线、模型连接池、无头浏览器池、脱敏器与 W3C/Langfuse 可观测管线 | [数据库与迁移](./database-schema-and-migrations.md)、[配置与可观测](../operations/config-errors-and-observability.md) |
 
-`ELLO_HOME` 目录布局集中在 `ello/assembly/paths.py`（默认 `~/.ello`）：`config.toml`、`ello.db`、`sessions/`、`logs/`、`traces/`、`run/bin`（bundled 工具）、`run/serve.lock`（实例锁）。
+`ELLO_HOME` 目录布局集中在 `ello/assembly/paths.py`（默认 `~/.ello`）：`config.toml`、`ello.db`、`sessions/`、`logs/`、`traces/`、`run/bin`（bundled 工具）、`run/serve.lock`（防双开实例锁）。
 
-### 启动顺序（`AppRuntime.start()`）
+### 启动顺序与失败回滚（`BaseExceptionGroup`）
 
-状态机：`created -> starting -> ready`（失败回滚清理并置 `failed`）。启动过程幂等，严格按顺序执行：
+`AppRuntime.start()` 幂等执行 6 步：① 初始化 SQLite WAL 与 Alembic `upgrade head` → ② `scheduler.recover_on_startup()` 崩溃恢复 → ③ 从 `change_events` 对齐 `global_bus.seed_seq()` → ④ 启动本机 Internal Bridge → ⑤ 零窗口预订阅 `db-change-bridge` → ⑥ 拉起 `WorkflowEngine` 与已启用连接器（单连接器失败记告警不阻断整体启动）。
 
-1. **初始化数据库与迁移**：`database.init()` 打开 SQLite WAL 并运行 Alembic `upgrade head`。
-2. **崩溃恢复**：`scheduler.recover_on_startup()` 扫描重启前未终态的 Run，标记 `interrupted` 或按策略恢复。
-3. **对齐全局事件序号**：读取 `change_events` 最大 `seq` 灌入 `RealtimeHub.global_bus.seed_seq()`，保证重连游标单调递增不倒退。
-4. **启动本机 Internal Bridge**：监听本机 `127.0.0.1` 随机端口或 UDS，供运行中 Agent CLI（`ello`）通过短时 `ELLO_RUN_TOKEN` 回呼控制面（不暴露 OpenAPI）。
-5. **预订阅数据库变更桥**：先同步注册 `database.event_bus.open_subscription()`，再由 `RunTaskRegistry.spawn_background("db-change-bridge", ...)` 持续把已提交的 `change_events` 转发到 `RealtimeHub`。
-6. **拉起后台服务**：启动 `WorkflowEngine` 轮询调度与已启用的 `ConnectorManager` 适配器（单个连接器启动失败记日志不阻断控制面整体启动）。
+**启动失败原子回滚**：若任意步骤抛异常，状态置为 `failed` 并立即调用 `await self.stop()` 清理已分配资源；如果清理过程也抛错，把启动异常与清理异常合并为 Python 标准 **`BaseExceptionGroup`** 一并抛出，绝不吞掉根因异常。
 
-### 5 步单宽限期有序停机（`LifespanCoordinator`）
-
-`AppRuntime.close()` / `stop()` 把清理交给 `LifespanCoordinator`（`ello/core/lifespan.py`），全流程共享单一 `shutdown_grace_sec`（默认 `15.0s`）超时预算：
-
-1. **`draining`**：进入排水状态，后续写请求/新任务注册直接拒绝并返回 `503 SERVER_DRAINING`。
-2. **`cancelling_runs`**：并发优雅取消全部活跃 Run、PTY 进程组和后台任务；超过宽限期升级为 `force_kill`。
-3. **`flushing_persistence`**：刷盘 JSONL 会话日志 Writer 并等待数据库后台通知队列清空。
-4. **`closing_subsystems`**：按固定顺序关闭外部子系统：`ConnectorManager (10)` → `HostBridge (20)` → `FsWatcher (30)` → `HeadlessBrowserPool (40)` → `ModelClientPool (50)` → `Tracing (60)`。
-5. **`closing_database`**：最后关闭 SQLite 连接池，确保没有任何残留协程访问已关闭数据库，且进程内零游离 `asyncio.Task`。
+```mermaid
+stateDiagram-v2
+    [*] --> created
+    created --> starting : "AppRuntime.start()"
+    starting --> ready : "6 步初始化与恢复全部成功"
+    starting --> failed : "任一步失败 -> 自动 stop() 清理(聚合 BaseExceptionGroup)"
+    failed --> starting : "允许修复后重试 start()"
+    ready --> stopping : "AppRuntime.close() / stop()"
+    stopping --> stopped : "LifespanCoordinator 5 步排水完成"
+    stopped --> [*]
+```
 
 ---
 
-## 2. 数据持久层：SQLite WAL、36 张表与 Alembic 迁移
+## 2. 5 步有序停机与 11 子系统反序关闭（`LifespanCoordinator`）
 
-`Database`（`ello/core/database.py`）封装异步 SQLite WAL 引擎：
+**防什么事故**：直接 `Ctrl+C` 或容器 `SIGTERM` 时，如果没有统一宽限期预算，某个卡死的子进程或长连接会拖住关服超过 30 秒被宿主机 `SIGKILL` 硬杀，导致 SQLite WAL 异常、JSONL 会话日志截断或子进程残留。
 
-- **写路径**：通过 `asyncio.Lock` 串行进入真正的 `BEGIN IMMEDIATE` 写事务，默认 `busy_timeout = 5000ms`；超过 `100ms` 的写事务触发慢事务告警（严格测试模式下抛出 `SlowTransactionError`）。
-- **读路径**：免锁快照读，不阻塞并发查询与 SSE 推送。
-- **变更原子登记（`UnitOfWork`）**：任何写事务里调用 `uow.track(entity, action, entity_id, ...)`，提交前统一写入 `change_events` 表并获取自增 `seq`；事务提交成功后才向进程内 `EventBus` 广播，避免脏读或未提交事件泄漏。
-- **全局主键约定**：全仓采用带稳定前缀的时间排序 ULID 字符串（如 `bot_`、`sess_`、`run_`、`witem_`、`bgrp_`、`inb_`、`conn_`、`obx_` 等），时间戳统一为毫秒级 UTC ISO 8601（`...Z`）。
+`AppRuntime` 从 `[recovery] shutdown_grace_seconds` 读取生产默认停机宽限期 **`10s`**（若独立实例化 `LifespanCoordinator` 未传参，则回退为 `DEFAULT_SHUTDOWN_GRACE_SEC = 15.0s`），全流程共享这单一预算按 5 步执行：
 
-### 36 张数据表分布（`ello/models/enums.py`）
+1. **`draining`（停止新入站）**：拒绝所有新写请求（返回 `503 SERVER_DRAINING`）并并发触发 **5 个入站停止钩子**：`workflow_engine`、`internal_bridge`、`inbox_waiters`、`mailbox_waiters`、`run_tokens`。
+2. **`cancelling_runs`（取消活跃任务与 PTY）**：并发优雅取消 `RunTaskRegistry` 托管的全部活跃 Run、PTY 进程组与后台协程，超时立即升级 `force_kill`。
+3. **`flushing_persistence`（持久化刷盘）**：刷盘 JSONL v4 Writer 并等待 `db_bg_tasks` 通知队列排空。
+4. **`closing_subsystems`（按固定优先级反序关闭 11 个子系统）**：确保上游依赖先停、下游基础资源后关，避免“关了池子但上层还在发请求”。
+5. **`closing_database`（最后关闭 SQLite 连接池）**：确认零游离 `asyncio.Task` 后关闭数据库。
 
-Alembic 迁移位于 `python/packages/ello/src/ello/migrations/versions/`（`0001` 至 `0004`），预留 `kb_*`、`canvas_*` 前缀供后续扩展。当前正式表共 **36 张**：
+```mermaid
+flowchart LR
+    S1["1. draining: 停 5 个入站钩子 (workflow / bridge / inbox / mailbox / tokens)"] --> S2["2. cancelling_runs: 优雅取消 Run/PTY/后台任务 (超时 force_kill)"]
+    S2 --> S3["3. flushing_persistence: 刷盘 JSONL + 排空 db_bg_tasks"]
+    S3 --> S4["4. closing_subsystems (11 子系统按序)"]
+    S4 --> S5["5. closing_database: 最后关闭 SQLite WAL"]
 
-| 分域 | 表清单 | 数量 |
-| :--- | :--- | :---: |
-| **Bot 与记忆** | `bots`、`bot_projects`、`memory_tidy_runs` | 3 |
-| **多 Bot 群聊** | `bot_groups`、`bot_group_members`、`bot_group_messages` | 3 |
-| **工作区与代码评审** | `projects`、`worktrees`、`code_comments` | 3 |
-| **会话与运行调度** | `sessions`、`session_nodes`、`session_rewinds`、`session_harness_threads`、`runs`、`run_queue_items` | 6 |
-| **统一收件箱** | `inbox_items` | 1 |
-| **工作项与依赖** | `work_items`、`work_item_comments`、`work_item_links`、`item_dependencies` | 4 |
-| **Swarm 与邮箱** | `swarm_tasks`、`swarm_dispatches`、`bot_messages` | 3 |
-| **工作流自动化** | `workflows`、`workflow_runs` | 2 |
-| **外部渠道与出站** | `connectors`、`connector_whitelist`、`connector_bot_acl`、`connector_routes`、`outbox_items` | 5 |
-| **浏览器控制** | `browser_profiles`、`browser_tabs`、`page_annotations` | 3 |
-| **系统基础设施** | `change_events`、`idempotency_keys`、`app_settings` | 3 |
+    subgraph Subsystems["Step 4 固定关闭顺序 (order 从小到大)"]
+        direction TB
+        O10["10: connectors -> 20: host_bridge -> 21: realtime_hub"]
+        O30["30: fs_watcher -> 31: pty_manager -> 40: headless_browser_pool"]
+        O50["50: harness_registry -> 51: model_client_pool -> 52: model_resolver"]
+        O60["60: langfuse_scores_client -> 61: tracing"]
+        O10 --> O30 --> O50 --> O60
+    end
+    S4 -.-> Subsystems
+```
 
 ---
 
@@ -76,38 +79,29 @@ Alembic 迁移位于 `python/packages/ello/src/ello/migrations/versions/`（`000
 
 ### 中间件执行顺序（`ello/main.py`）
 
-请求由外到内依次经过：`CORSMiddleware` → `RequestIDMiddleware`（`X-Request-ID`）→ `TraceContextMiddleware`（W3C `traceparent`/`tracestate`）→ `AccessLogMiddleware` → `BodyLimitMiddleware`（超限返回 `413 PAYLOAD_TOO_LARGE`）。响应头自动回传 `x-request-id`、`x-trace-id`、`traceparent`、`tracestate`。
+Starlette 中间件按注册逆序包裹，真实请求从外到内依次经过：
+1. **`CORSMiddleware`**：按 `settings.api.cors_origins` 校验跨域，允许 `Authorization`、`Idempotency-Key`、`Last-Event-ID`、`X-Request-ID`、`traceparent`、`tracestate`，暴露 `x-request-id`、`x-trace-id`、`traceparent`、`tracestate`。
+2. **`RequestIDMiddleware`**：生成或透传 `X-Request-ID` 并绑定日志关联上下文。
+3. **`TraceContextMiddleware`**：解析/生成 W3C `traceparent`/`tracestate`。
+4. **`AccessLogMiddleware`**：记录结构化访问日志与耗时。
+5. **`BodyLimitMiddleware`**：校验请求体字节上限，超限直接拦截并返回 **`413 PAYLOAD_TOO_LARGE`**，防止恶意大包打爆内存。
 
 ### 23 个公开 `/v1` 路由域（`ello/api/v1/__init__.py`）
 
-所有公开 HTTP/SSE/WS 接口的精确路径、请求体、响应体和状态码均以 **`docs/openapi.json`** 为唯一权威契约，本文不重复手抄字段：
+- **OpenAPI 覆盖边界**：`docs/openapi.json` 完整覆盖 **134 条** HTTP 与 SSE 公开路径，是唯一字段权威源；2 条双向 WebSocket 端点（`WS /v1/terminals/{tid}/ws`、`WS /v1/hosts/bridge`）不在 OpenAPI 规范内，具体帧协议见 [工作区与 PTY](./workspace-and-pty.md) 和 [实时流与 WS 协议](./realtime-streaming-protocols.md)。
 
 | 类别 | 挂载模块（`ello/api/v1/*.py`） | 职责摘要 |
 | :--- | :--- | :--- |
-| **引导与全局** | `bootstrap`、`usage`、`settings`、`events`、`observability` | 健康检查、`/v1/auth/stream-ticket`、首屏引导快照、用量统计、应用配置、全局 SSE/增量轮询、可观测与评分 |
-| **Bot 与协作** | `bots`、`bot_groups`、`memory`、`items`、`swarm`、`workflows` | Bot CRUD、多 Bot 群聊、人格/记忆整理、WorkItem 树与依赖、Swarm 任务与邮箱、定时/事件工作流 |
-| **会话与审批** | `sessions`、`inbox`、`harnesses`、`skills` | 会话收发/排队/压缩/回退/分叉/移交、单会话 SSE、7 类人工审批收件箱、4 Harness 探测、5 来源技能扫描 |
-| **工作区与宿主** | `projects`、`worktrees`、`fs`、`workspace_files`、`comments`、`terminals`、`browser`、`connectors` | 项目与 Worktree、目录浏览、文件读写与搜索、行级代码批注、PTY 终端 WS、浏览器控制与 HostBridge WS、外部 IM 连接器 |
-
-除公开 `/v1` 外，本机还运行独立的 **Internal Agent Bridge**（`ello/api/internal/app.py`，前缀 `/internal/v1`），仅接受持有有效 `ELLO_RUN_TOKEN` 的子进程回呼，挂载 `bridge_routes`、`browser_routes`、`swarm_routes`、`mail_routes`、`items_routes`。
+| **引导与全局 (5)** | `bootstrap`、`usage`、`settings`、`events`、`observability` | 健康检查、`/v1/auth/stream-ticket`、首屏快照、用量统计、应用配置、全局 SSE/增量轮询、可观测与评分 |
+| **Bot 与协作 (6)** | `bots`、`bot_groups`、`memory`、`items`、`swarm`、`workflows` | Bot CRUD、多 Bot 群聊、人格/记忆整理、WorkItem 树与依赖、Swarm 任务与邮箱、定时/事件工作流 |
+| **会话与审批 (4)** | `sessions`、`inbox`、`harnesses`、`skills` | 会话收发/排队/压缩/回退/分叉/移交、单会话 SSE、7 类人工审批收件箱、4 Harness 探测、5 来源技能扫描 |
+| **工作区与宿主 (8)** | `projects`、`worktrees`、`fs`、`workspace_files`、`comments`、`terminals`、`browser`、`connectors` | 项目与 Worktree、目录浏览、强 ETag 文件读写与搜索、代码批注、PTY 终端 WS、浏览器与 HostBridge WS、外部 IM 连接器 |
 
 ---
 
-## 4. 实时通信与双通道同步（`RealtimeHub`）
+## 4. 消息发送与双通道实时同步（含最小 `curl` 调试样例）
 
-`RealtimeHub`（`ello/services/realtime/hub.py`）统一管理三类实时通道，所有 SSE 输出默认经过 `SecretRedactor` 脱敏：
-
-1. **通道一：全局增量 SSE（`GET /v1/events/stream`）**
-   - 推送 22 类数据库追踪实体的变更事件（`entity.changed`、`bot_group.*`、`bot_group.message.*`、`swarm.*`、`inbox.*` 等），每条帧带单调自增 `id: <seq>`。
-   - 断线重连携带 `Last-Event-ID`（或 `?after=<seq>`）优先从内存环形缓冲（默认 1024 条）重放；若游标已被裁出窗口，客户端回退调用 **`GET /v1/events/changes?after=<seq>`** 从 SQLite `change_events` 补齐，若 `resync_required=true` 则重新拉取快照。
-   - 默认每 `15s` 发送 SSE 心跳保持连接。
-2. **通道二：单会话多 Harness SSE（`GET /v1/sessions/{sid}/stream`）**
-   - 推送单个会话的高频流式输出（文本增量、思考过程、工具调用状态、审批请求卡片、运行状态迁移），按会话独立维护环形重放缓冲（默认 512 条，最多追踪 1024 个活跃会话）。
-3. **通道三：双向 WebSocket（`WebSocketManager`）**
-   - 支撑高交互长连接：PTY 终端流（`WS /v1/terminals/{tid}/ws`）与桌面宿主桥接（`WS /v1/hosts/bridge`）。
-   - **流鉴权约定**：浏览器端 `EventSource` 与 `WebSocket` 不便自定义 `Authorization` 头，先调 `POST /v1/auth/stream-ticket` 换取 30 秒一次性短票据（`stk_...`），建连时消费即失效，也兼容常时 Bearer Token。
-
-### 单聊/群聊消息发送与双通道实时同步时序
+控制面通过 `RealtimeHub` 把“低频全局状态增量（Global SSE）”与“高频单会话流式输出（Session SSE）”彻底拆开，断线超出 1024 条内存窗口时回退 `GET /v1/events/changes`（完整协议与 14 种会话事件见 [实时流与 WS 协议](./realtime-streaming-protocols.md)）。
 
 ```mermaid
 sequenceDiagram
@@ -117,32 +111,43 @@ sequenceDiagram
     participant Hub as "RealtimeHub (Global + Session)"
     participant Sched as "RunScheduler / Harness"
 
-    Note over Client,Hub: 建连前通过 POST /v1/auth/stream-ticket 获取一次性短票据
-    Client->>Hub: "订阅 GET /v1/events/stream (Last-Event-ID)"
-    Client->>Hub: "订阅 GET /v1/sessions/{sid}/stream (单聊活跃会话)"
+    Client->>API: "POST /v1/auth/stream-ticket (Bearer)"
+    API-->>Client: "200 {ticket: 'stk_...' (30s 一次性)}"
+    Client->>Hub: "GET /v1/events/stream?ticket=stk_... (Last-Event-ID)"
+    Client->>Hub: "GET /v1/sessions/{sid}/stream (单聊活跃会话)"
 
     alt 单聊消息
         Client->>API: "POST /v1/sessions/{sid}/messages (Idempotency-Key)"
         API->>DB: "BEGIN IMMEDIATE 写消息/入队 + track(change_events)"
         DB-->>Hub: "db-change-bridge 转发 entity.changed (seq)"
         API-->>Client: "202 Accepted (run_id / queue_id)"
-        Hub-->>Client: "Global SSE: 会话/运行摘要变更"
         API->>Sched: "调度 Harness 执行 Run"
-        Sched-->>Hub: "Session SSE: 文本增量 / 工具调用 / 审批事件"
+        Sched-->>Hub: "Session SSE: text.delta / tool.* / approval.*"
         Hub-->>Client: "实时流式渲染"
     else 群聊消息
         Client->>API: "POST /v1/bot-groups/{group_id}/messages"
         API->>DB: "写用户消息 + 解析目标 Bot + track(change_events)"
         DB-->>Hub: "Global SSE: bot_group.message.created"
-        API-->>Client: "201 Created (dispatched_bot_ids)"
-        API->>Sched: "受界并发(默认上限4)触发各目标 Bot 回复"
-        Sched->>DB: "各 Bot 独立落盘回复 (completed / failed)"
+        API-->>Client: "201 Created (effective_reply_policy, dispatched_bot_ids)"
+        API->>Sched: "受界并发(默认上限4)触发各目标 Bot 独立回复"
+        Sched->>DB: "独立落盘回复 (completed / failed)"
         DB-->>Hub: "Global SSE: bot_group.message.created / updated"
-        Hub-->>Client: "多端群聊实时同步"
     end
+```
 
-    Note over Client,API: 弱网/断线超出内存重放窗口时
-    Client->>API: "GET /v1/events/changes?after=<last_seq>"
-    API->>DB: "免锁快照读 change_events"
-    API-->>Client: "返回增量列表 + resync_required 标记"
+### 最小 `curl` 联调样例（健康检查 → 换票 → 订阅全局 SSE）
+
+```bash
+export ELLO_URL="http://127.0.0.1:8765"
+export ELLO_TOKEN="<your-api-token>"
+
+# 1. 检查控制面就绪态与健康快照
+curl -sS -H "Authorization: Bearer $ELLO_TOKEN" "$ELLO_URL/v1/health" | jq .
+
+# 2. 换取 30s 一次性流票据（避免把主 Token 暴露在 SSE URL 中）
+TICKET=$(curl -sS -X POST -H "Authorization: Bearer $ELLO_TOKEN" \
+  "$ELLO_URL/v1/auth/stream-ticket" | jq -r '.ticket')
+
+# 3. 订阅全局增量事件流（带 -N 禁用缓冲实时看帧）
+curl -sS -N "$ELLO_URL/v1/events/stream?ticket=$TICKET&after=0"
 ```
