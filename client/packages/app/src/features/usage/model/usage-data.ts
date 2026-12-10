@@ -14,6 +14,14 @@ import {
   type HarnessId,
   type UsageReport as ApiUsageReport,
 } from '@/lib/api';
+import {
+  formatResetRelative,
+  formatShare,
+  formatTokenCount,
+  formatUsd,
+} from '@/utils/format';
+
+export { formatShare, formatTokenCount, formatUsd };
 
 const MONTH_SHORT = [
   'JAN',
@@ -38,20 +46,6 @@ function shortDateLabel(isoDate: string): string {
   const month = MONTH_SHORT[monthIdx];
   if (!month || !Number.isFinite(day)) return isoDate;
   return `${month} ${day}`;
-}
-
-function formatResetRelative(resetsAt: string | null | undefined): string {
-  if (!resetsAt) return '—';
-  const ms = Date.parse(resetsAt) - Date.now();
-  if (!Number.isFinite(ms) || ms <= 0) return 'now';
-  const mins = Math.round(ms / 60_000);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  if (hours < 24) return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
 function parseHarnessRecord(
@@ -234,31 +228,6 @@ export function emptyUsageReport(range: UsageRange = '30d'): UsageReport {
     models: [],
     limits: [],
   };
-}
-
-/** 格式化美元金额（保留 2 位小数并支持千分位）。 */
-export function formatUsd(amount: number): string {
-  return `$${amount.toLocaleString('en-US', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-/** 紧凑格式化 Token 总量（如 2.24B / 163M / 17.8K）。 */
-export function formatTokenCount(count: number): string {
-  if (count >= 1_000_000_000) return `${(count / 1_000_000_000).toFixed(2)}B`;
-  if (count >= 100_000_000) return `${(count / 1_000_000).toFixed(0)}M`;
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`;
-  return String(count);
-}
-
-/** 格式化占比百分比（小于 0.1% 显示 `<0.1%`，对照 T3 Code 样式）。 */
-export function formatShare(ratio: number): string {
-  if (ratio <= 0) return '0.0%';
-  const pct = ratio * 100;
-  if (pct < 0.1) return '<0.1%';
-  return `${pct.toFixed(1)}%`;
 }
 
 /** 每个引擎对应的语义 CSS Token（零硬编码色值，亮暗双主题自动适配）。 */

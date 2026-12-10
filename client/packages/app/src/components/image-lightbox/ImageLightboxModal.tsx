@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useI18n } from '@/hooks/use-i18n';
-import { getUiState } from '@/store/ui';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 
 export interface ImageLightboxModalProps {
   src: string | null;
@@ -34,13 +34,7 @@ export function ImageLightboxModal({
   const open = Boolean(src);
 
   // 成对维护原生浏览器遮罩引用计数
-  useEffect(() => {
-    if (!open) return;
-    getUiState().pushNativeBrowserOcclusion();
-    return () => {
-      getUiState().popNativeBrowserOcclusion();
-    };
-  }, [open]);
+  useNativeBrowserOcclusion(open);
 
   // Escape 关闭
   useEffect(() => {

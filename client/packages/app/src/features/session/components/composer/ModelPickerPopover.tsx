@@ -38,6 +38,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { HarnessId, ReasoningEffort } from '@/lib/api';
 import {
   defaultEffortForModel,
@@ -51,7 +52,6 @@ import {
   type ModelCapabilitySchema,
 } from '@/lib/composer';
 import type { MessageKey } from '@/lib/i18n';
-import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 export type ModelSelection = ComposerModelSelection;
@@ -174,13 +174,7 @@ export function ModelPickerPopover({
   }, [allModels, searchQuery, showSearch]);
 
   // 展开时对称递增 nativeBrowserOccludedCount，避让右侧 Electron 原生 WebContentsView
-  useEffect(() => {
-    if (!open) return;
-    getUiState().pushNativeBrowserOcclusion();
-    return () => {
-      getUiState().popNativeBrowserOcclusion();
-    };
-  }, [open]);
+  useNativeBrowserOcclusion(open);
 
   // 切页失活自动收起
   useEffect(() => {

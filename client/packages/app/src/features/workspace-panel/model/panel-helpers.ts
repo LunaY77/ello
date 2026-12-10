@@ -5,6 +5,7 @@ import type {
   SessionPermissionMode,
 } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
+import { validateBotHandleInput } from '@/utils/handle';
 
 export const BOT_ICONS: readonly BotIconName[] = [
   'code',
@@ -95,15 +96,11 @@ export function validateBotHandle(
   selfHandle: string,
   existingHandles: readonly string[],
 ): { handle: string } | { errorKey: MessageKey } {
-  const handle = raw.trim().toLowerCase().replace(/^@/, '');
-  if (!handle) return { errorKey: 'bot.handleRequired' };
-  if (!/^[a-z0-9][a-z0-9-]{1,19}$/.test(handle)) {
-    return { errorKey: 'bot.handleBad' };
+  const result = validateBotHandleInput(raw, existingHandles, selfHandle);
+  if (result.errorKey) {
+    return { errorKey: result.errorKey };
   }
-  if (existingHandles.some((h) => h === handle && h !== selfHandle)) {
-    return { errorKey: 'bot.handleTaken' };
-  }
-  return { handle };
+  return { handle: result.handle };
 }
 
 export function tabDomId(tabId: string): string {

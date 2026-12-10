@@ -13,14 +13,7 @@ import {
   RotateCw,
   X,
 } from 'lucide-react';
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type KeyboardEvent,
-  type RefObject,
-} from 'react';
+import { useId, useState, type KeyboardEvent, type RefObject } from 'react';
 
 import { classifyUrlTrust, type UrlTrustKind } from './browser-types';
 
@@ -38,7 +31,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import { getUiState } from '@/store/ui';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { cn } from '@/utils/cn';
 
 export interface BrowserToolbarProps {
@@ -130,28 +123,14 @@ export function BrowserToolbar({
   const inputId = useId();
   const errorId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
-  const occludedByMenuRef = useRef(false);
+
+  // 工具栏更多菜单展开期间对称避让原生浏览器 WebContentsView
+  useNativeBrowserOcclusion(menuOpen);
 
   const handleMenuOpenChange = (nextOpen: boolean) => {
     setMenuOpen(nextOpen);
-    if (nextOpen && !occludedByMenuRef.current) {
-      occludedByMenuRef.current = true;
-      getUiState().pushNativeBrowserOcclusion();
-    } else if (!nextOpen && occludedByMenuRef.current) {
-      occludedByMenuRef.current = false;
-      getUiState().popNativeBrowserOcclusion();
-    }
     onMoreMenuOpenChange?.(nextOpen);
   };
-
-  useEffect(() => {
-    return () => {
-      if (occludedByMenuRef.current) {
-        occludedByMenuRef.current = false;
-        getUiState().popNativeBrowserOcclusion();
-      }
-    };
-  }, []);
 
   const trustKind = classifyUrlTrust(committedUrl || urlInput);
   const trustLabel =

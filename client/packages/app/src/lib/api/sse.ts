@@ -1,6 +1,8 @@
 import { createParser } from 'eventsource-parser';
 import { z } from 'zod';
 
+import { errorFromResponse, isAbort, NetworkError } from './errors';
+import { abortError, type ApiTransport } from './transport';
 import type {
   GlobalStreamFrame,
   SessionEventType,
@@ -14,6 +16,18 @@ export interface SseFrame {
   id?: string;
   event: string;
   data: string;
+}
+
+export interface GlobalStreamHandlers {
+  onOpen?(): void;
+  onData?(): void;
+  onFrame(frame: GlobalStreamFrame): void;
+}
+
+export interface SessionStreamHandlers {
+  onOpen?(): void;
+  onData?(): void;
+  onFrame(frame: SessionStreamFrame): void;
 }
 
 /**
@@ -176,4 +190,130 @@ export function decodeSessionStreamEvent(
     return null;
   }
   return { kind: 'event', data: parsed.data };
+}
+
+/**
+ * 底层 SSE 流式消费循环：
+ * - 长连接显式跳过默认超时；
+ * - 每帧回调前后检查 `signal.aborted`，并在 `finally` 中安全释放 reader，杜绝连接泄漏。
+ */
+async function consumeSse(
+  transport: ApiTransport,
+  url: string,
+  headers: Record<string, string>,
+  signal: AbortSignal,
+  onOpen: (() => void) | undefined,
+  onData: (() => void) | undefined,
+  onRawFrame: (frame: SseFrame) => void,
+): Promise<void> {
+  const request = new Request(url, {
+    method: 'GET',
+    headers,
+    signal: transport.withNoDefaultTimeout(signal),
+  });
+  const response = await transport.send(request, true);
+  if (!response.ok) {
+    if (response.status === 401) transport.notifyUnauthorized();
+    throw await errorFromResponse(response, signal);
+  }
+  if (!response.body) throw new NetworkError('流式输出没有响应体');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const parser = new SseParser();
+  onOpen?.();
+  try {
+    for (;;) {
+      let chunk: ReadableStreamReadResult<Uint8Array>;
+      try {
+        chunk = await reader.read();
+      } catch (error) {
+        if (isAbort(error) || signal.aborted) throw abortError(error);
+        throw new NetworkError(
+          error instanceof Error ? error.message : String(error),
+          { cause: error },
+        );
+      }
+      if (signal.aborted) throw abortError(signal.reason);
+      const text = chunk.done
+        ? decoder.decode()
+        : decoder.decode(chunk.value, { stream: true });
+      if (!chunk.done) onData?.();
+      const isSignalAborted = () => signal.aborted;
+      for (const frame of parser.push(text)) {
+        onRawFrame(frame);
+        if (isSignalAborted()) throw abortError(signal.reason);
+      }
+      if (chunk.done) return;
+    }
+  } finally {
+    reader.cancel().catch(() => undefined);
+  }
+}
+
+/** 通道一：订阅全局控制面增量流（`GET /v1/events/stream`），支持 `Last-Event-ID` 断点续传。 */
+export async function streamGlobalEvents(
+  transport: ApiTransport,
+  lastEventId: number | undefined,
+  handlers: GlobalStreamHandlers,
+  signal: AbortSignal,
+): Promise<void> {
+  const headers: Record<string, string> = { Accept: 'text/event-stream' };
+  if (lastEventId !== undefined && lastEventId > 0) {
+    headers['Last-Event-ID'] = String(lastEventId);
+  }
+  const url =
+    lastEventId !== undefined && lastEventId > 0
+      ? `${transport.baseUrl}/v1/events/stream?after=${lastEventId}`
+      : `${transport.baseUrl}/v1/events/stream`;
+  await consumeSse(
+    transport,
+    url,
+    headers,
+    signal,
+    () => {
+      handlers.onOpen?.();
+    },
+    () => {
+      handlers.onData?.();
+    },
+    (frame) => {
+      const decoded = decodeGlobalEvent(frame);
+      if (decoded) handlers.onFrame(decoded);
+    },
+  );
+}
+
+/** 通道二：订阅单会话多类型复用流（`GET /v1/sessions/{sid}/stream`），统一支持四大 Harness 与 `btw`。 */
+export async function streamSession(
+  transport: ApiTransport,
+  sessionId: string,
+  handlers: SessionStreamHandlers,
+  signal: AbortSignal,
+  lastEventId?: number,
+): Promise<void> {
+  const headers: Record<string, string> = { Accept: 'text/event-stream' };
+  if (lastEventId !== undefined && lastEventId > 0) {
+    headers['Last-Event-ID'] = String(lastEventId);
+  }
+  const base = `${transport.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/stream`;
+  const url =
+    lastEventId !== undefined && lastEventId > 0
+      ? `${base}?last_event_id=${lastEventId}`
+      : base;
+  await consumeSse(
+    transport,
+    url,
+    headers,
+    signal,
+    () => {
+      handlers.onOpen?.();
+    },
+    () => {
+      handlers.onData?.();
+    },
+    (frame) => {
+      const decoded = decodeSessionStreamEvent(frame);
+      if (decoded) handlers.onFrame(decoded);
+    },
+  );
 }
