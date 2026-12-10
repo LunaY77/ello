@@ -280,4 +280,111 @@ describe('SessionView', () => {
     });
     expect(within(log).getAllByText('完成。')).toHaveLength(1);
   });
+
+  it('Edit & Fork on Turn 2 passes Turn 2 parentNodeId as up_to_node_id instead of Turn 2 own nodeId', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const session = backend.addSession({ id: 's-edit-fork-pnode' });
+    backend.appendRecord(session.id, {
+      node_id: 'node-u1',
+      parent_node_id: null,
+      kind: 'item',
+      data: {
+        item: {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text: '<event kind="owner.message" channel="app" time="2026-06-01T00:00:00Z" reply="expected">\n第一轮消息\n</event>',
+            },
+          ],
+        },
+        meta: {
+          input_id: 'event:101',
+          event: {
+            id: 101,
+            kind: 'owner.message',
+            source: 'app',
+            payload: { text: '第一轮消息', channel: 'app' },
+          },
+        },
+      },
+    });
+    backend.appendRecord(session.id, {
+      node_id: 'node-a1',
+      parent_node_id: 'node-u1',
+      kind: 'item',
+      data: {
+        item: {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: '第一轮回复' }],
+        },
+        meta: {},
+      },
+    });
+    backend.appendRecord(session.id, {
+      node_id: 'node-u2',
+      parent_node_id: 'node-a1',
+      kind: 'item',
+      data: {
+        item: {
+          type: 'message',
+          role: 'user',
+          content: [
+            {
+              type: 'input_text',
+              text: '<event kind="owner.message" channel="app" time="2026-06-01T00:01:00Z" reply="expected">\n第二轮消息\n</event>',
+            },
+          ],
+        },
+        meta: {
+          input_id: 'event:102',
+          event: {
+            id: 102,
+            kind: 'owner.message',
+            source: 'app',
+            payload: { text: '第二轮消息', channel: 'app' },
+          },
+        },
+      },
+    });
+    backend.appendRecord(session.id, {
+      node_id: 'node-a2',
+      parent_node_id: 'node-u2',
+      kind: 'item',
+      data: {
+        item: {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: '第二轮回复' }],
+        },
+        meta: {},
+      },
+    });
+
+    open(backend, `/s/${session.id}`);
+    expect(await screen.findByText('第二轮消息')).toBeInTheDocument();
+
+    const editBtns = screen.getAllByRole('button', { name: /编辑/ });
+    const turn2EditBtn = editBtns[editBtns.length - 1];
+    if (!turn2EditBtn) throw new Error('missing turn 2 edit button');
+    await user.click(turn2EditBtn);
+
+    const box = screen.getByRole('textbox', { name: '消息' });
+    await user.clear(box);
+    await user.type(box, '第二轮分叉重写{Enter}');
+
+    await waitFor(() => {
+      const forkReq = backend.requests.find(
+        (r) =>
+          r.method === 'POST' && r.path === `/v1/sessions/${session.id}/fork`,
+      );
+      expect(forkReq).toBeDefined();
+      const body = forkReq?.body as { up_to_node_id?: string | null };
+      expect(body.up_to_node_id).toBe('node-a1');
+      expect(body.up_to_node_id).not.toBe('node-u2');
+    });
+  });
 });

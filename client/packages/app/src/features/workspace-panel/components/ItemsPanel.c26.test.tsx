@@ -124,6 +124,10 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     expect(formatWorkItemNum('witem_04seed_done')).toBe('#4');
     expect(formatWorkItemNum('item_alpha_beta')).toBe('#BETA');
     expect(formatWorkItemNum('witem_01seed_needs_you')).not.toContain('_');
+    // Never renders fake #0 even for non-ULID trailing zero IDs
+    expect(formatWorkItemNum('witem_sub_0')).not.toBe('#0');
+    expect(formatWorkItemNum('witem_000')).not.toBe('#0');
+    expect(formatWorkItemNum('01J00000000000000000000000')).toBe('#0000');
   });
 
   it('renders pure Bot Home with zero @ prefix, Closed > 5 Show N more collapse, and drills to Bot Settings with Esc focus return', async () => {
@@ -152,13 +156,19 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     expect(header.textContent).toContain('dev-lead');
     expect(header.textContent).not.toContain('@dev-lead');
 
-    // Closed group shows 5 by default + Show N more button
+    // Closed group shows 5 by default + localized expand/collapse button
     const showMoreBtn = await screen.findByRole('button', {
-      name: /Show \d+ more/,
+      name: /展开其余 \d+ 项/,
     });
     await user.click(showMoreBtn);
+    expect(screen.getByRole('button', { name: '收起' })).toBeInTheDocument();
+
+    // Real /v1/workflows automations section: never renders hardcoded fake "Tidy memory" or English prompt
+    expect(screen.queryByText('Tidy memory')).toBeNull();
+    expect(screen.queryByText(/Ask .* in chat/i)).toBeNull();
+    // Unified BotAvatar renders inside bot-home-header
     expect(
-      screen.getByRole('button', { name: 'Show less' }),
+      header.querySelector('[data-slot="bot-avatar"]'),
     ).toBeInTheDocument();
 
     // Drill into Bot Settings via ⚙️ button
@@ -226,9 +236,9 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     expect(within(statusMenu).queryByText(/Snooze/i)).toBeNull();
     expect(within(statusMenu).getAllByRole('menuitem')).toHaveLength(6);
 
-    // Click In progress -> triggers 409 REVISION_CONFLICT auto-refresh
+    // Click 进行中 -> triggers 409 REVISION_CONFLICT auto-refresh
     await user.click(
-      within(statusMenu).getByRole('menuitem', { name: 'In progress' }),
+      within(statusMenu).getByRole('menuitem', { name: '进行中' }),
     );
     expect(
       await screen.findByTestId('item-revision-conflict'),
@@ -314,7 +324,7 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     );
 
     // Return to Bot Home -> progress chip synced to 2/3
-    await user.click(within(detail).getByRole('button', { name: 'Home' }));
+    await user.click(within(detail).getByRole('button', { name: '返回概览' }));
     expect(await screen.findByTestId('item-progress-wi_300')).toHaveTextContent(
       '2/3',
     );
@@ -378,7 +388,7 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     // Keyboard '1' quick-selects option 1 and folds ask card
     detail.focus();
     fireEvent.keyDown(detail, { key: '1' });
-    expect(await within(detail).findByText(/Answered/)).toBeInTheDocument();
+    expect(await within(detail).findByText(/已答复/)).toBeInTheDocument();
     expect(within(detail).getByText('定稿方案 A+')).toBeInTheDocument();
   });
 
@@ -423,6 +433,53 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     expect(authorEl).toBeInTheDocument();
     expect(authorEl).toHaveClass('truncate');
     expect(detail.textContent).not.toContain(rawUlidBotId);
+  });
+
+  it('renders real /v1/workflows automations for the bot and quiet empty hint when none exist', async () => {
+    const backend = new FakeBackend();
+    const botId = backend.bots[0]?.id ?? SEED_BOT_IDS.devLead;
+    backend.workflows = [
+      {
+        id: 'wf_bot_real_1',
+        name: '每日代码质量巡检',
+        bot_id: botId,
+        project_id: null,
+        worktree_id: null,
+        trigger_kind: 'cron',
+        schedule_expr: '0 9 * * *',
+        timezone: 'Asia/Shanghai',
+        prompt: 'Run quality audit',
+        enabled: true,
+        precheck_cmd: null,
+        precheck_timeout_s: 30,
+        overlap_policy: 'skip',
+        delivery_policy: 'never',
+        target_connector_id: null,
+        target_peer_id: null,
+        last_run_id: null,
+        last_status: 'idle',
+        next_fire_at: null,
+        revision: 1,
+        created_at: '2026-06-01T00:00:00Z',
+        updated_at: '2026-06-01T00:00:00Z',
+      },
+    ];
+
+    const { unmount } = renderWithProviders(<BotInfoPanel botId={botId} />, {
+      shell: createTestShell(backend),
+    });
+
+    expect(
+      await screen.findByTestId('bot-automation-wf_bot_real_1'),
+    ).toHaveTextContent('每日代码质量巡检');
+    expect(screen.queryByText('Tidy memory')).toBeNull();
+    unmount();
+
+    backend.workflows = [];
+    renderWithProviders(<BotInfoPanel botId={botId} />, {
+      shell: createTestShell(backend),
+    });
+    expect(await screen.findByTestId('bot-automations-empty')).toBeVisible();
   });
 
   it('renders ArtifactsPanel with heading TOC toggle and markdown body', async () => {

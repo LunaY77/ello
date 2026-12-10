@@ -187,6 +187,13 @@ describe('TerminalTab & C24 minimalist terminal', () => {
       line: 18,
       column: 4,
     });
+
+    const rootMatches = findFileLinksInLine(
+      'See README.md:12 and Makefile:34 (ignore 12:30)',
+    );
+    expect(rootMatches.map((m) => ({ path: m.path, line: m.line }))).toEqual([
+      { path: 'README.md', line: 12 },
+    ]);
   });
 
   it('eliminates all 3 red-box UI elements (no inner tab bar, no header search button, no bottom command input or status pill)', () => {

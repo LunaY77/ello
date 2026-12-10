@@ -1,4 +1,12 @@
-export { Composer, type ComposerProps } from './components/composer/Composer';
+export {
+  Composer,
+  GroupComposer,
+  SessionComposer,
+  type ComposerProps,
+  type GroupComposerProps,
+  type GroupComposerSubmitMeta,
+  type SessionComposerProps,
+} from './components/composer/Composer';
 export {
   GroupRepliesPopover,
   type GroupRepliesPopoverProps,

@@ -28,6 +28,7 @@ import {
 import { BotMultiSelectBar } from './BotMultiSelectBar';
 import { MissionControlDetailPanel } from './MissionControlDetailPanel';
 import { MissionControlHeader } from './MissionControlHeader';
+import { MissionControlResizeHandle } from './MissionControlResizeHandle';
 import { WorkItemRow } from './WorkItemRow';
 
 import { usePaneActive } from '@/components/layouts';
@@ -37,8 +38,8 @@ import { paths } from '@/config/paths';
 import { useBots } from '@/features/connection';
 import { pureBotName } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
-import type { WorkItemView } from '@/lib/api';
-import { useDndPrefs } from '@/store/prefs';
+import type { Bot, WorkItemView } from '@/lib/api';
+import { MC_DRAWER_WIDTH, useDndPrefs, useMcDrawerWidth } from '@/store/prefs';
 import { useMcUrgentJumpSeq } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -69,6 +70,7 @@ export function MissionControlPage({
   const navigate = useNavigate();
   const paneActive = usePaneActive();
   const dnd = useDndPrefs();
+  const mcDrawerWidth = useMcDrawerWidth();
   const mcUrgentJumpSeq = useMcUrgentJumpSeq();
 
   useWorkItemSseSync();
@@ -80,6 +82,31 @@ export function MissionControlPage({
   }, [paneActive, queryClient]);
 
   const { bots } = useBots({ include_paused: false });
+  const botsById = useMemo(() => {
+    const map = new Map<string, Bot>();
+    for (const bot of bots) {
+      map.set(bot.id, bot);
+    }
+    return map;
+  }, [bots]);
+
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const [splitWidth, setSplitWidth] = useState(0);
+  const [drawerResizing, setDrawerResizing] = useState(false);
+
+  useEffect(() => {
+    const el = splitContainerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width === 0 || rect.height === 0) return;
+      setSplitWidth(Math.floor(rect.width));
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+    };
+  }, []);
 
   // Filter & scope state
   const [searchText, setSearchText] = useState('');
@@ -632,6 +659,17 @@ export function MissionControlPage({
 
   const drawerOpen = openDetailItemId !== null;
   const hasSpotlightFocus = drawerOpen && effectiveSelectedRowKey !== null;
+  const maxDrawerWidth =
+    splitWidth > 0
+      ? Math.max(
+          MC_DRAWER_WIDTH.min,
+          Math.min(MC_DRAWER_WIDTH.max, splitWidth - 280),
+        )
+      : MC_DRAWER_WIDTH.max;
+  const effectiveDrawerWidth = Math.min(
+    maxDrawerWidth,
+    Math.max(MC_DRAWER_WIDTH.min, mcDrawerWidth),
+  );
 
   return (
     <div
@@ -648,8 +686,11 @@ export function MissionControlPage({
         searchInputRef={searchInputRef}
       />
 
-      {/* Main split: Left ATC triage list + Same-layer w-[356px] push drawer */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      {/* Main split: Left ATC triage list + Same-layer resizable push drawer */}
+      <div
+        ref={splitContainerRef}
+        className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+      >
         {/* Left main column */}
         <div
           data-slot="mc-list-column"
@@ -876,6 +917,7 @@ export function MissionControlPage({
                             <WorkItemRow
                               key={entry.rowKey}
                               entry={entry}
+                              ownerBot={botsById.get(entry.item.owner_bot_id)}
                               isSelected={
                                 effectiveSelectedRowKey === entry.rowKey
                               }
@@ -928,16 +970,27 @@ export function MissionControlPage({
           </div>
         </div>
 
-        {/* Same-layer push right drawer (w-[356px], zero dark backdrop, 100% shared Scheme A+ ItemDetailView) */}
+        {/* Resizable split handle + same-layer push right drawer (300px–680px, default 380px) */}
+        {drawerOpen ? (
+          <MissionControlResizeHandle
+            effectiveWidth={effectiveDrawerWidth}
+            minWidth={MC_DRAWER_WIDTH.min}
+            maxWidth={maxDrawerWidth}
+            onDraggingChange={setDrawerResizing}
+          />
+        ) : null}
         <aside
           aria-label={t('mc.detailTitle')}
           aria-hidden={!drawerOpen}
           data-testid="mc-drawer-shell"
+          style={{
+            width: drawerOpen ? `${String(effectiveDrawerWidth)}px` : '0px',
+          }}
           className={cn(
-            'shrink-0 overflow-hidden bg-card transition-[width,opacity] duration-[280ms] ease-[cubic-bezier(0.32,0.72,0,1)]',
-            drawerOpen
-              ? 'w-[356px] border-l border-border opacity-100'
-              : 'pointer-events-none w-0 border-l-0 opacity-0',
+            'shrink-0 overflow-hidden bg-card',
+            !drawerResizing &&
+              'transition-[width,opacity] duration-[280ms] ease-[cubic-bezier(0.32,0.72,0,1)]',
+            drawerOpen ? 'opacity-100' : 'pointer-events-none opacity-0',
           )}
         >
           {openDetailItemId ? (

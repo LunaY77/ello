@@ -692,9 +692,10 @@ export function ForkThreadTab({
             <div className="mb-1 flex items-center gap-1.5 text-2xs font-medium text-foreground">
               {bot && (
                 <BotAvatar
-                  icon={isBotIconName(bot.icon) ? bot.icon : 'code'}
+                  icon={isBotIconName(bot.icon) ? bot.icon : undefined}
                   color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
                   avatar={bot.avatar_ref ?? undefined}
+                  name={bot.display_name || bot.handle}
                   size="xs"
                 />
               )}
@@ -734,9 +735,10 @@ export function ForkThreadTab({
                 <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
                   {bot && (
                     <BotAvatar
-                      icon={isBotIconName(bot.icon) ? bot.icon : 'code'}
+                      icon={isBotIconName(bot.icon) ? bot.icon : undefined}
                       color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
                       avatar={bot.avatar_ref ?? undefined}
+                      name={bot.display_name || bot.handle}
                       size="xs"
                     />
                   )}

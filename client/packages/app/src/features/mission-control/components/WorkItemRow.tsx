@@ -11,6 +11,7 @@ import {
 import { ProgressRing } from './ProgressRing';
 import { WorkItemStatusGlyph } from './WorkItemStatusGlyph';
 
+import { BotAvatar } from '@/components/bot-avatar';
 import {
   Tooltip,
   TooltipContent,
@@ -22,10 +23,12 @@ import {
   pureBotName,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
+import type { Bot } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 export interface WorkItemRowProps {
   entry: MissionControlRowEntry;
+  ownerBot?: Bot;
   isSelected: boolean;
   /** 右侧抽屉展开且聚焦某行时启用 Spotlight 轻降噪（其余行 opacity 0.56，hover 回 1）。 */
   hasSpotlightFocus: boolean;
@@ -44,6 +47,7 @@ export interface WorkItemRowProps {
  */
 export function WorkItemRow({
   entry,
+  ownerBot,
   isSelected,
   hasSpotlightFocus,
   isExpanded,
@@ -201,6 +205,13 @@ export function WorkItemRow({
                 </span>
               </>
             ) : null}
+            <BotAvatar
+              avatar={ownerBot?.avatar_ref}
+              icon={ownerBot?.icon}
+              color={ownerBot?.color}
+              name={ownerName}
+              size="2xs"
+            />
             <span className="max-w-[104px] truncate font-medium text-foreground">
               {ownerName}
             </span>
@@ -313,9 +324,16 @@ export function WorkItemRow({
           <ProgressRing progress={item.progress} />
         )}
 
-        {/* Owner pure name (ZERO @ prefix!) */}
-        <span className="max-w-[104px] truncate text-[11.5px] text-muted-foreground">
-          {ownerName}
+        {/* Owner unified BotAvatar + pure name (ZERO @ prefix!) */}
+        <span className="inline-flex max-w-[126px] shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
+          <BotAvatar
+            avatar={ownerBot?.avatar_ref}
+            icon={ownerBot?.icon}
+            color={ownerBot?.color}
+            name={ownerName}
+            size="2xs"
+          />
+          <span className="truncate">{ownerName}</span>
         </span>
 
         <span className="text-[11px] text-muted-foreground tabular-nums">

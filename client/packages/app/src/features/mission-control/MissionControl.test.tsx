@@ -668,4 +668,36 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
     const allClear = await screen.findByTestId('mc-inbox-zero-strip');
     expect(allClear).toHaveTextContent('All clear');
   });
+
+  it('renders resizable Mission Control detail drawer handle with keyboard resize and reset + unified BotAvatar', async () => {
+    const backend = new FakeBackend();
+    renderWithProviders(<MissionControlPage />, {
+      shell: createTestShell(backend),
+    });
+
+    const handle = await screen.findByTestId('mc-drawer-resize-handle');
+    const drawer = screen.getByTestId('mc-drawer-shell');
+    expect(drawer).toHaveStyle({ width: '380px' });
+
+    // ArrowLeft widens right-hand drawer by 16px (380 -> 396)
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' });
+    await waitFor(() => {
+      expect(screen.getByTestId('mc-drawer-shell')).toHaveStyle({
+        width: '396px',
+      });
+    });
+
+    // Enter resets drawer width back to default 380px
+    fireEvent.keyDown(handle, { key: 'Enter' });
+    await waitFor(() => {
+      expect(screen.getByTestId('mc-drawer-shell')).toHaveStyle({
+        width: '380px',
+      });
+    });
+
+    // Unified BotAvatar rendered in both BotMultiSelectBar and WorkItemRow
+    expect(
+      document.querySelectorAll('[data-slot="bot-avatar"]').length,
+    ).toBeGreaterThanOrEqual(2);
+  });
 });

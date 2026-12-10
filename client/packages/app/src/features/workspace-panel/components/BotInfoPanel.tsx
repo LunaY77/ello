@@ -41,6 +41,7 @@ import {
   useConnectors,
   useProjects,
   useShell,
+  useWorkflows,
 } from '@/features/connection';
 import { DeleteBotDialog } from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
@@ -81,6 +82,7 @@ export function BotInfoPanel({
   const { bots } = useBots({ include_paused: true });
   const { projects } = useProjects();
   const { connectors } = useConnectors();
+  const { workflows } = useWorkflows({ bot_id: botId });
   const worktrees = useBootstrapWorktrees();
 
   const botDrill = useBotDrill();
@@ -289,28 +291,23 @@ export function BotInfoPanel({
   );
 
   const automations = useMemo<AutomationSummaryRow[]>(() => {
-    if (!bot) return [];
-    const list: AutomationSummaryRow[] = [];
-    if (bot.mem_tidy_config.enabled) {
-      list.push({
-        id: 'tidy-memory',
-        name: 'Tidy memory',
-        schedule: 'Nightly',
-        enabled: true,
-        icon: 'moon',
-      });
-    }
-    if (bot.patrol_config.enabled) {
-      list.push({
-        id: 'look-around',
-        name: 'Look around',
-        schedule: `every ${String(Math.max(1, Math.round(bot.patrol_config.every_sec / 60)))}m`,
-        enabled: true,
-        icon: 'repeat',
-      });
-    }
-    return list;
-  }, [bot]);
+    return workflows.map((wf) => ({
+      id: wf.id,
+      name: wf.name,
+      schedule:
+        wf.schedule_expr?.trim() ||
+        (wf.trigger_kind === 'manual'
+          ? pick({ zh: '手动触发', en: 'Manual' })
+          : wf.trigger_kind === 'event'
+            ? pick({ zh: '事件触发', en: 'Event' })
+            : pick({ zh: '定时', en: 'Scheduled' })),
+      enabled: wf.enabled,
+      icon:
+        wf.trigger_kind === 'cron' || wf.trigger_kind === 'interval'
+          ? 'repeat'
+          : 'moon',
+    }));
+  }, [pick, workflows]);
 
   if (!bot) {
     return (
@@ -330,12 +327,18 @@ export function BotInfoPanel({
 
   const statusSubtitle =
     needsYouCount > 0
-      ? `${String(needsYouCount)} needs you`
+      ? pick({
+          zh: `${String(needsYouCount)} 项待你处理`,
+          en: `${String(needsYouCount)} needs you`,
+        })
       : !bot.enabled
         ? pick({ zh: '已暂停', en: 'Paused' })
-        : bot.mem_tidy_config.enabled
-          ? 'Idle · next 3:00 AM · Tidy memory'
-          : 'Idle';
+        : automations.some((a) => a.enabled)
+          ? pick({
+              zh: `空闲 · ${String(automations.filter((a) => a.enabled).length)} 条自动化运行中`,
+              en: `Idle · ${String(automations.filter((a) => a.enabled).length)} active automations`,
+            })
+          : pick({ zh: '空闲', en: 'Idle' });
 
   const showNeedsDot = needsYouCount > 0;
 
@@ -393,16 +396,17 @@ export function BotInfoPanel({
       <div className="relative size-8 shrink-0">
         <div className="size-8 overflow-hidden rounded-[8px] ring-1 ring-foreground/[0.10] ring-inset">
           <BotAvatar
-            icon={isBotIconName(bot.icon) ? bot.icon : 'code'}
+            icon={isBotIconName(bot.icon) ? bot.icon : undefined}
             color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
             avatar={bot.avatar_ref ?? undefined}
+            name={displayName}
             size="md"
           />
         </div>
         {showNeedsDot ? (
           <span
             aria-hidden="true"
-            title="Needs you"
+            title={pick({ zh: '待你处理', en: 'Needs you' })}
             data-testid="bot-home-avatar-dot"
             className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-card bg-warning-dot"
           />
@@ -449,16 +453,16 @@ export function BotInfoPanel({
                 {pick({ zh: '全部', en: 'All' })}
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="needs_you">
-                Needs you
+                {pick({ zh: '待你处理', en: 'Needs you' })}
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="in_progress">
-                In progress
+                {pick({ zh: '进行中', en: 'In progress' })}
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="waiting">
-                Waiting
+                {pick({ zh: '等待中', en: 'Waiting' })}
               </DropdownMenuRadioItem>
               <DropdownMenuRadioItem value="closed">
-                Closed
+                {pick({ zh: '已关闭', en: 'Closed' })}
               </DropdownMenuRadioItem>
             </DropdownMenuRadioGroup>
           </DropdownMenuContent>
