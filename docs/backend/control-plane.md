@@ -3,7 +3,7 @@
 > **Agent 速查卡**
 > - **源码入口**：`python/packages/ello/src/ello/core/runtime.py`、`core/lifespan.py`、`main.py`、`api/v1/__init__.py`、`assembly/paths.py`
 > - **关键数据表 / API**：公开 HTTP/SSE（**134 条路径**）以 `docs/openapi.json` 为唯一事实源；WebSocket 路由（`WS /v1/terminals/{tid}/ws`、`WS /v1/hosts/bridge`）不进 OpenAPI，见 `api/v1/{terminals_ws,browser_ws}.py` 与 [实时流与 WS 协议](./realtime-streaming-protocols.md)；完整 36 表见 [数据库 Schema 与迁移](./database-schema-and-migrations.md)
-> - **不可违反的边界**：生产停机宽限期默认 **`10s`**（`[recovery] shutdown_grace_seconds`，`LifespanCoordinator` 兜底 `15.0s`），必须严格走 5 步排水与 11 子系统反序关闭，零游离 `asyncio.Task`；写事务严禁绕过 `Database.write()` 与 `change_events`；绝不绕开 `docs/openapi.json` 私加公开 HTTP 字段
+> - **不可违反的边界**：生产停机宽限期默认 **`10s`**（`[recovery] shutdown_grace_seconds`，`LifespanCoordinator` 兜底 `15.0s`），必须严格走 5 步排水与 11 子系统反序关闭，零游离 `asyncio.Task`；写事务严禁绕过 `Database.uow()` 与 `change_events`；绝不绕开 `docs/openapi.json` 私加公开 HTTP 字段
 > - **专题索引**：[工作区与 PTY](./workspace-and-pty.md) · [多 Harness 协议](./harness-protocols.md) · [数据库与迁移](./database-schema-and-migrations.md) · [实时流与 WS](./realtime-streaming-protocols.md) · [浏览器与 HostBridge](./browser-and-host-bridge.md) · [Internal Agent Bridge](./internal-agent-bridge.md) · [多 Bot 与工作流](./bots-swarm-and-workflows.md) · [权限与收件箱](./permissions-and-inbox.md) · [外部渠道连接器](./connectors.md)
 > - **核心验证命令**：`cd python && uv run pytest tests/unit/core/test_core_runtime.py tests/unit/core/test_lifespan_coordinator.py tests/integration/test_control_plane_assembly.py -q`
 

@@ -327,7 +327,7 @@ base_url = "https://api.deepseek.com"
 ### `json` 格式真实样例（`$ELLO_HOME/logs/ello.log` 与生产 stdout）
 
 ```json
-{"text": "...", "record": {"level": {"name": "INFO"}, "message": "并发槽获取成功", "time": {"repr": "2026-12-10 22:15:03.412000+08:00"}, "extra": {"event_name": "run_slot_acquired", "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "span_id": "00f067aa0ba902b7", "run_id": "run_01jf...", "session_id": "ses_01jf...", "bot_id": "bot_01je...", "harness_id": "native"}}}
+{"text": "...", "record": {"level": {"name": "INFO"}, "message": "并发槽获取成功", "time": {"repr": "2026-12-10 22:15:03.412000+08:00"}, "extra": {"event_name": "run_slot_acquired", "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736", "span_id": "00f067aa0ba902b7", "run_id": "run_01jf...", "session_id": "sess_01jf...", "bot_id": "bot_01je...", "harness_id": "native"}}}
 ```
 
 ---
