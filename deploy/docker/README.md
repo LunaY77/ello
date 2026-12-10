@@ -15,7 +15,7 @@ cp config.example.toml config.toml
 - 选主人的 IANA 时区；若要用 `TZ`，将顶层 `timezone` 设为空并把 `TZ=时区名` 放进 `ello.env`。未指定时依次识别系统时区链接、`/etc/timezone` 和普通 localtime 文件，无法识别才告警并使用 UTC；系统明确设为 UTC 不会告警。
 - 网关在 Linux 宿主机：样例将 `host.docker.internal` 映射到网桥网关。宿主机只监听 `127.0.0.1` 的网关不可从 Linux bridge 到达，让它监听可达的私有网桥地址，防火墙只放行受信容器。不要改成公网监听。网关在另一容器：让两个服务加入同一受信 Docker 网络，使用网关服务名和**容器**端口；`localhost` 是 Ello 自己。此 compose 不启动 magpie。
 - 不配飞书时保持整个 `[connectors.feishu]` 注释；需要时才填三项环境变量并启用该表。权限和订阅见 [Mac 部署](../launchd/README.md)。镜像不装 Claude Code。实测 `ello serve` 和原生回答正常；委派给 `claude-coder` 时该子运行失败（B2201），服务仍健康。需要时另做带 CLI 的派生镜像，在 `[harness.claude_code]` 配置可执行文件和凭据传递。
-- 数据库版本为 3，升级前先备份卷。`[memory]` 默认启用；`[delegation]` 默认最多并行 3 个子任务；不覆盖 `[permissions].ask_bash` 就保留 `git push` 等待批规则。这是原生工具许可闸，不是任意 shell 或外部 CLI 的沙箱。
+- 数据库由 SQLAlchemy 2.0 + Alembic 统一管理（当前 36 张表，启动时自动迁移），升级前先备份卷。`[memory]` 默认启用；`[delegation]` 默认最多并行 3 个子任务；不覆盖 `[permissions].ask_bash` 就保留 `git push` 等待批规则。这是原生工具许可闸，不是任意 shell 或外部 CLI 的沙箱。
 
 ```sh
 docker compose build
@@ -37,11 +37,16 @@ docker compose logs -f --tail=50 ello
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:28765:127.0.0.1:8765 user@server
 ```
 
-保持隧道打开。App 的连接页地址填 `http://127.0.0.1:28765`（不加 `/v1`），token 填服务器 `ELLO_API_TOKEN`，不要读 Mac 本地 token。默认 CORS 已允许桌面 App；不要为排障改成 `*`。
+保持隧道打开。App 的连接页地址填 `http://127.0.0.1:28765`（不加 `/v1`），token 填服务器 `ELLO_API_TOKEN`，不要读 Mac 本地 token。Electron 桌面端经主进程代理访问后端，不触发浏览器跨域；Web 端如需自定义域名访问，请在 `[api].cors_origins` 显式列出可信来源，不要为排障改成 `*`。
 
-如需域名，TLS 在宿主机反代终止，App 改填 `https://ello.example.com`。下面是 nginx 的 `http` 内的最小示例，自行准备证书，不在 Ello 内启 TLS：
+如需域名，TLS 在宿主机反代终止，App 改填 `https://ello.example.com`。下面是 nginx `http` 块内的最小示例（同时支持 SSE 实时流与 WebSocket 终端/桥接），自行准备证书，不在 Ello 内启 TLS：
 
 ```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      '';
+}
+
 server {
     listen 443 ssl;
     server_name ello.example.com;
@@ -51,7 +56,8 @@ server {
     location / {
         proxy_pass http://127.0.0.1:8765;
         proxy_http_version 1.1;
-        proxy_set_header Connection "";
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 120s;
@@ -60,7 +66,7 @@ server {
 }
 ```
 
-Bearer 鉴权仍然必需。SSE 不可缓冲；变化长轮询最长 25 秒，代理空闲超时应大于它。轮换 token：在 `ello.env` 替换 `ELLO_API_TOKEN`，执行 `docker compose up -d --force-recreate --wait`，再更新 App；单纯 `restart` 不会重读 env 文件。外壳启动时原子改写 `run/api.token`。
+Bearer 鉴权仍然必需。必须关闭代理缓冲以保证全局/会话 SSE（`/v1/events/stream`、`/v1/sessions/{sid}/stream`）实时推送，并透传 `Upgrade`/`Connection` 头以支持终端与宿主桥接 WebSocket（`/v1/terminals/{tid}/ws`、`/v1/hosts/bridge`），代理空闲超时建议不低于 120 秒。轮换 token：在 `ello.env` 替换 `ELLO_API_TOKEN`，执行 `docker compose up -d --force-recreate --wait`，再更新 App；单纯 `restart` 不会重读 env 文件。服务启动时会原子改写 `run/api.token`。
 
 ## 升级和备份
 
