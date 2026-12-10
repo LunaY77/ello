@@ -4,6 +4,18 @@ import type { UsageReport } from '../model/usage-types';
 
 import { useI18n } from '@/hooks/use-i18n';
 import { HARNESS_UI_META } from '@/lib/composer';
+import { formatTokenCount } from '@/utils/format';
+
+function formatLimitUnit(
+  unit: string | undefined,
+  pick: (labels: { zh: string; en: string }) => string,
+): string {
+  if (!unit) return '';
+  if (unit === 'concurrent_runs') {
+    return pick({ zh: '并发任务', en: 'concurrent runs' });
+  }
+  return unit;
+}
 
 export interface UsageLimitsViewProps {
   report: UsageReport;
@@ -35,7 +47,18 @@ export function UsageLimitsView({ report }: UsageLimitsViewProps) {
               : pct >= 80
                 ? 'var(--hl-num)'
                 : 'var(--primary)';
-          const harnessLabel = pick(HARNESS_UI_META[limit.harness].label);
+          const harnessLabel =
+            limit.harness === null
+              ? pick({ zh: '全局并发上限', en: 'Global concurrency limit' })
+              : pick(HARNESS_UI_META[limit.harness].label);
+          const localizedUnit = formatLimitUnit(limit.unit, pick);
+          const usedDetailText =
+            typeof limit.used === 'number' && typeof limit.limit === 'number'
+              ? `${formatTokenCount(limit.used)} / ${formatTokenCount(limit.limit)}${localizedUnit ? ` ${localizedUnit}` : ''}`
+              : limit.usedDetail.replace(
+                  /\bconcurrent_runs\b/g,
+                  pick({ zh: '并发任务', en: 'concurrent runs' }),
+                );
 
           return (
             <div key={limit.id} className="grid gap-2 py-4">
@@ -72,7 +95,7 @@ export function UsageLimitsView({ report }: UsageLimitsViewProps) {
                   />
                 </div>
                 <div className="flex items-center justify-between text-2xs text-muted-foreground tabular-nums">
-                  <span>{limit.usedDetail}</span>
+                  <span>{usedDetailText}</span>
                   <span className="font-mono font-medium text-foreground">
                     {pct}%
                   </span>

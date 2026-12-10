@@ -59,10 +59,13 @@ export interface UsageModelBreakdown {
 
 export interface UsageLimitWindow {
   id: string;
-  harness: HarnessId;
+  harness: HarnessId | null;
   windowLabel: string;
   usedPercent: number;
   usedDetail: string;
+  used?: number;
+  limit?: number;
+  unit?: string;
   resetsIn: string;
 }
 

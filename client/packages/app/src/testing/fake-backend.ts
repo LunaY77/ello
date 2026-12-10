@@ -3924,7 +3924,7 @@ export class FakeBackend {
         swarm_task_id: null,
         title: '冻结 BE-Wave 2 /v1/items OpenAPI 契约',
         description: '已完成后端路由与前端 schema.d.ts 生成。',
-        done_means: 'docs/contracts/work-items-openapi.md 已合入 dev',
+        done_means: 'OpenAPI /v1/items 契约与 schema.d.ts 已同步合入 dev',
         status: 'done',
         waiting_note: null,
         priority: 'p1',

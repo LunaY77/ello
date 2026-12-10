@@ -37,6 +37,7 @@ import { navigateTo } from '@/lib/navigation';
 import { isDesktop } from '@/lib/platform';
 import { getOverlaysActions } from '@/store/overlays';
 import {
+  getPrefsState,
   type Theme,
   useDndPrefs,
   usePrefsActions,
@@ -206,8 +207,14 @@ export function AppRail({
               onFocus={() => {
                 setFocusedId('bots');
               }}
-              onClick={() => {
-                go(paths.root.getHref());
+              onClick={(event) => {
+                event.currentTarget.blur();
+                const saved = getPrefsState().lastActiveRoute;
+                const target =
+                  saved && /^\/(b|g|s)\/[^/?#]+/.test(saved)
+                    ? saved
+                    : paths.newChat.getHref();
+                go(target);
               }}
               className={navBtnClass(activeId === 'bots')}
             >
@@ -232,7 +239,8 @@ export function AppRail({
               onFocus={() => {
                 setFocusedId('tasks');
               }}
-              onClick={() => {
+              onClick={(event) => {
+                event.currentTarget.blur();
                 go(paths.missionControl.getHref());
               }}
               className={navBtnClass(activeId === 'tasks')}
@@ -265,7 +273,8 @@ export function AppRail({
               onFocus={() => {
                 setFocusedId('automations');
               }}
-              onClick={() => {
+              onClick={(event) => {
+                event.currentTarget.blur();
                 go(paths.workflows.getHref());
               }}
               className={navBtnClass(activeId === 'automations')}
@@ -297,7 +306,8 @@ export function AppRail({
               onFocus={() => {
                 setFocusedId('connectors');
               }}
-              onClick={() => {
+              onClick={(event) => {
+                event.currentTarget.blur();
                 go(paths.connectors.getHref());
               }}
               className={navBtnClass(activeId === 'connectors')}
@@ -384,6 +394,10 @@ export function AppRail({
               onClick={() => {
                 setMoreOpen(false);
                 getOverlaysActions().openSettings('agents');
+                navigateTo(
+                  `${paths.settings.getHref('agents')}?view=skills`,
+                  true,
+                );
               }}
               className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
             >

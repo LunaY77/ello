@@ -1,4 +1,5 @@
 import {
+  Activity,
   AlertTriangle,
   Check,
   ChevronDown,
@@ -7,10 +8,18 @@ import {
   Trash2,
   UserPlus,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,9 +47,10 @@ interface ConnectorCardProps {
   ) => void;
   onToggleBotAcl: (botId: string, currentlyAllowed: boolean) => void;
   onLifecycle: (action: 'start' | 'stop' | 'probe') => void;
+  onDelete?: () => Promise<void> | void;
 }
 
-/** 单个连接器卡片：状态、错误诊断条、只写不回显密钥输入、白名单成员 CRUD 与 Bot 路由权限。 */
+/** 单个连接器卡片：状态、常驻自检与删除确认、按渠道补全配置输入、只写不回显密钥、白名单成员 CRUD 与 Bot 路由权限。 */
 export function ConnectorCard({
   connector,
   bots,
@@ -48,15 +58,20 @@ export function ConnectorCard({
   onUpdate,
   onToggleBotAcl,
   onLifecycle,
+  onDelete,
 }: ConnectorCardProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
   const [cfgOpen, setCfgOpen] = useState(defaultExpanded);
   const [endpointDraft, setEndpointDraft] = useState(connector.endpoint ?? '');
+  const [appIdDraft, setAppIdDraft] = useState(connector.app_id ?? '');
   const [secretDraft, setSecretDraft] = useState('');
   const [peerIdDraft, setPeerIdDraft] = useState('');
   const [peerNameDraft, setPeerNameDraft] = useState('');
   const [addingPeer, setAddingPeer] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const cancelDeleteRef = useRef<HTMLButtonElement>(null);
 
   const { members: whitelistMembers, refetch: refetchWhitelist } =
     useConnectorWhitelist(connector.id, cfgOpen);
@@ -64,6 +79,10 @@ export function ConnectorCard({
   useEffect(() => {
     setEndpointDraft(connector.endpoint ?? '');
   }, [connector.endpoint]);
+
+  useEffect(() => {
+    setAppIdDraft(connector.app_id ?? '');
+  }, [connector.app_id]);
 
   const isConnected = connector.connection_state === 'connected';
   const isError = connector.connection_state === 'error';
@@ -79,10 +98,39 @@ export function ConnectorCard({
         ? `${t('conn.longConn')}${connector.app_id ? ` · ${connector.app_id}` : ''}`
         : connector.endpoint || t('conn.longConn');
 
+  const showEndpointField = connector.kind !== 'feishu';
+  const showAppIdField =
+    connector.kind === 'feishu' ||
+    connector.kind === 'slack' ||
+    Boolean(connector.app_id);
+
+  const secretFieldLabel =
+    connector.kind === 'slack'
+      ? pick({ zh: 'Bot Token / 密钥', en: 'Bot token / secret' })
+      : connector.kind === 'webhook'
+        ? pick({ zh: 'Webhook Token / 密钥', en: 'Webhook token / secret' })
+        : pick({ zh: '应用密钥', en: 'App secret' });
+
+  const endpointPlaceholder =
+    connector.kind === 'qq'
+      ? 'ws://127.0.0.1:3001'
+      : connector.kind === 'slack'
+        ? 'https://slack.com/api'
+        : 'https://hooks.example.com/webhook';
+
   const commitEndpoint = () => {
     const trimmed = endpointDraft.trim();
-    if (!trimmed || trimmed === connector.endpoint) return;
+    if (!trimmed || trimmed === (connector.endpoint ?? '')) return;
     onUpdate({ endpoint: trimmed });
+  };
+
+  const commitAppId = () => {
+    const trimmed = appIdDraft.trim();
+    if (!trimmed || trimmed === (connector.app_id ?? '')) return;
+    onUpdate(
+      { app_id: trimmed },
+      pick({ zh: '已更新 App ID', en: 'App ID updated' }),
+    );
   };
 
   const commitSecret = () => {
@@ -96,6 +144,17 @@ export function ConnectorCard({
       }),
     );
     setSecretDraft('');
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!onDelete || deleting) return;
+    setDeleting(true);
+    try {
+      await onDelete();
+      setDeleteOpen(false);
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const handleAddWhitelist = async () => {
@@ -150,7 +209,7 @@ export function ConnectorCard({
       className="overflow-hidden rounded-xl border border-border bg-card shadow-sm"
     >
       {/* Card header */}
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3.5 sm:flex-nowrap">
+      <div className="flex flex-wrap items-center gap-2.5 px-4 py-3.5 sm:flex-nowrap">
         <span
           aria-hidden="true"
           className={cn(
@@ -175,7 +234,7 @@ export function ConnectorCard({
 
         <span
           className={cn(
-            'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-2xs font-medium',
+            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-2xs font-medium',
             isConnected
               ? 'bg-diff-add-bg text-diff-add-fg'
               : isError
@@ -205,40 +264,80 @@ export function ConnectorCard({
           </span>
         </span>
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={() => {
-            onLifecycle(isConnected ? 'stop' : 'start');
-          }}
-          title={
-            isConnected
-              ? pick({ zh: '断开连接器', en: 'Disconnect' })
-              : pick({ zh: '启动连接器', en: 'Connect' })
-          }
-        >
-          <Power className="size-3.5" />
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              onLifecycle('probe');
+            }}
+            className="gap-1"
+            title={pick({ zh: '测试连接', en: 'Test connection' })}
+          >
+            <Activity className="size-3.5" />
+            <span>{pick({ zh: '测试连接', en: 'Probe' })}</span>
+          </Button>
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          aria-expanded={cfgOpen}
-          onClick={() => {
-            setCfgOpen((prev) => !prev);
-          }}
-          className="gap-1"
-        >
-          <span>{t('conn.cfg')}</span>
-          <ChevronDown
-            className={cn(
-              'size-3.5 transition-transform',
-              cfgOpen && 'rotate-180',
-            )}
-          />
-        </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            onClick={() => {
+              onLifecycle(isConnected ? 'stop' : 'start');
+            }}
+            aria-label={
+              isConnected
+                ? pick({ zh: '断开连接器', en: 'Disconnect' })
+                : pick({ zh: '启动连接器', en: 'Connect' })
+            }
+            title={
+              isConnected
+                ? pick({ zh: '断开连接器', en: 'Disconnect' })
+                : pick({ zh: '启动连接器', en: 'Connect' })
+            }
+          >
+            <Power className="size-3.5" />
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            aria-expanded={cfgOpen}
+            onClick={() => {
+              setCfgOpen((prev) => !prev);
+            }}
+            className="gap-1"
+          >
+            <span>{t('conn.cfg')}</span>
+            <ChevronDown
+              className={cn(
+                'size-3.5 transition-transform',
+                cfgOpen && 'rotate-180',
+              )}
+            />
+          </Button>
+
+          {onDelete && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={pick({
+                zh: `删除连接器 ${connector.name}`,
+                en: `Delete connector ${connector.name}`,
+              })}
+              title={pick({ zh: '删除连接器', en: 'Delete connector' })}
+              onClick={() => {
+                setDeleteOpen(true);
+              }}
+              className="text-muted-foreground hover:text-destructive"
+            >
+              <Trash2 className="size-3.5" />
+            </Button>
+          )}
+        </div>
       </div>
 
       {/* Diagnostic error strip */}
@@ -251,23 +350,13 @@ export function ConnectorCard({
           <span className="min-w-0 flex-1 font-mono break-words">
             {connector.last_error}
           </span>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => {
-              onLifecycle('probe');
-            }}
-          >
-            {pick({ zh: '自检', en: 'Probe' })}
-          </Button>
         </div>
       )}
 
       {/* Expandable connection configuration + write-only secret + whitelist CRUD */}
       {cfgOpen && (
         <div className="flex flex-col gap-3 border-t border-border bg-muted/30 px-4 py-3 text-xs">
-          <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-[120px_1fr] sm:items-center">
+          <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-[128px_1fr] sm:items-center">
             {connector.kind === 'qq' && (
               <>
                 <span className="text-muted-foreground">
@@ -311,7 +400,11 @@ export function ConnectorCard({
                     </button>
                   </div>
                 </div>
+              </>
+            )}
 
+            {showEndpointField && (
+              <>
                 <label
                   htmlFor={`ep-${connector.id}`}
                   className="text-muted-foreground"
@@ -322,6 +415,7 @@ export function ConnectorCard({
                   <Input
                     id={`ep-${connector.id}`}
                     value={endpointDraft}
+                    placeholder={endpointPlaceholder}
                     onChange={(event) => {
                       setEndpointDraft(event.target.value);
                     }}
@@ -337,12 +431,35 @@ export function ConnectorCard({
               </>
             )}
 
-            {connector.app_id && (
+            {showAppIdField && (
               <>
-                <span className="text-muted-foreground">{t('conn.appId')}</span>
-                <span className="font-mono text-foreground">
-                  {connector.app_id}
-                </span>
+                <label
+                  htmlFor={`appid-${connector.id}`}
+                  className="text-muted-foreground"
+                >
+                  {t('conn.appId')}
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    id={`appid-${connector.id}`}
+                    value={appIdDraft}
+                    placeholder={
+                      connector.kind === 'feishu'
+                        ? 'cli_xxxxxxxxxxxxxxxx'
+                        : pick({ zh: '输入 App ID', en: 'Enter App ID' })
+                    }
+                    onChange={(event) => {
+                      setAppIdDraft(event.target.value);
+                    }}
+                    onBlur={commitAppId}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.currentTarget.blur();
+                      }
+                    }}
+                    className="h-8 max-w-sm font-mono text-xs"
+                  />
+                </div>
               </>
             )}
 
@@ -350,7 +467,7 @@ export function ConnectorCard({
               htmlFor={`sec-${connector.id}`}
               className="text-muted-foreground"
             >
-              {pick({ zh: '应用密钥', en: 'App secret' })}
+              {secretFieldLabel}
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <Input
@@ -402,14 +519,14 @@ export function ConnectorCard({
                   setPeerIdDraft(e.target.value);
                 }}
                 placeholder={pick({
-                  zh: '联系人 ID（如 open_id / QQ 号）',
-                  en: 'Peer ID (e.g. open_id)',
+                  zh: 'open_id / QQ 号',
+                  en: 'Peer ID (open_id / UID)',
                 })}
                 aria-label={pick({
                   zh: '白名单联系人 ID',
                   en: 'Whitelist peer ID',
                 })}
-                className="h-7 max-w-48 font-mono text-xs"
+                className="h-7 min-w-[200px] flex-1 font-mono text-xs sm:max-w-[260px]"
               />
               <Input
                 value={peerNameDraft}
@@ -421,7 +538,7 @@ export function ConnectorCard({
                   zh: '白名单备注名',
                   en: 'Whitelist display name',
                 })}
-                className="h-7 max-w-36 text-xs"
+                className="h-7 min-w-[140px] flex-1 text-xs sm:max-w-[180px]"
               />
               <Button
                 type="button"
@@ -538,6 +655,54 @@ export function ConnectorCard({
           </DropdownMenu>
         </div>
       </div>
+
+      {/* Delete connector confirmation dialog */}
+      <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
+        <DialogContent
+          className="max-w-[420px]"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            cancelDeleteRef.current?.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {pick({ zh: '删除连接器', en: 'Delete connector' })}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {pick({
+                zh: `确认永久删除连接器「${connector.name}」？删除后将立即断开其外部渠道桥接并移除白名单配置。`,
+                en: `Permanently delete connector "${connector.name}"? Its bridge and whitelist entries will be removed immediately.`,
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              ref={cancelDeleteRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={deleting}
+              onClick={() => {
+                setDeleteOpen(false);
+              }}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              loading={deleting}
+              onClick={() => {
+                void handleConfirmDelete();
+              }}
+            >
+              {pick({ zh: '确认删除', en: 'Delete' })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </article>
   );
 }

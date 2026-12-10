@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SettingsPage } from './SettingsPage';
+import { ShortcutsDialog } from './ShortcutsDialog';
+import { WorkspacesSection } from './WorkspacesSection';
 
 import {
   Tooltip,
@@ -211,7 +213,7 @@ describe('SettingsPage (C29 + C30)', () => {
     }
   });
 
-  it('syncs Shortcuts tab with active sendKeyMode and tests Search + Engines tabs', async () => {
+  it('syncs Shortcuts tab with active sendKeyMode, shows honest read-only Search tab, and tests Engines tab', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     getPrefsActions().setSendKeyMode('cmd-enter');
@@ -223,21 +225,17 @@ describe('SettingsPage (C29 + C30)', () => {
     expect(
       await screen.findByText(/当前为 ⌘Enter 发送模式/),
     ).toBeInTheDocument();
+    expect(screen.getAllByText('新会话')).toHaveLength(1);
 
     await user.click(screen.getByRole('tab', { name: '联网搜索' }));
     expect(
       await screen.findByText('Google Gemini Grounding'),
     ).toBeInTheDocument();
-    const testButtons = screen.getAllByRole('button', { name: '测试' });
-    const geminiTest = testButtons[0];
-    const deepseekTest = testButtons[1];
-    if (!geminiTest || !deepseekTest) throw new Error('missing test buttons');
-
-    await user.click(geminiTest);
-    expect(await screen.findByText('连接正常')).toBeInTheDocument();
-
-    await user.click(deepseekTest);
-    expect(await screen.findByText('请先填写 API Key')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '测试' })).toBeNull();
+    expect(screen.queryByDisplayValue(/AIzaSy-demo/)).toBeNull();
+    expect(screen.getAllByText('环境变量托管').length).toBeGreaterThanOrEqual(
+      2,
+    );
 
     // Switch to Engines tab
     await user.click(screen.getByRole('tab', { name: '引擎管理' }));
@@ -253,5 +251,43 @@ describe('SettingsPage (C29 + C30)', () => {
         ),
       ).toBe(true);
     });
+  });
+
+  it('persists default workspace selection across remounts and deduplicates ShortcutsDialog rows', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    localStorage.clear();
+
+    const first = renderWithProviders(<WorkspacesSection />, {
+      shell: createTestShell(backend),
+    });
+    expect(await screen.findByText('ello')).toBeInTheDocument();
+    const secondProject = backend.projects[1];
+    if (secondProject) {
+      const row = screen.getByTestId(`workspace-row-${secondProject.id}`);
+      await user.click(within(row).getByRole('button', { expanded: false }));
+      await user.click(
+        await within(row).findByRole('button', { name: '设为默认' }),
+      );
+      expect(within(row).getByText('默认')).toBeInTheDocument();
+      first.unmount();
+
+      renderWithProviders(<WorkspacesSection />, {
+        shell: createTestShell(backend),
+      });
+      const remountedRow = await screen.findByTestId(
+        `workspace-row-${secondProject.id}`,
+      );
+      expect(within(remountedRow).getByText('默认')).toBeInTheDocument();
+    } else {
+      first.unmount();
+    }
+
+    getPrefsActions().setSendKeyMode('cmd-enter');
+    getOverlaysActions().openDialog('shortcuts');
+    renderWithProviders(<ShortcutsDialog />);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getAllByText('新会话')).toHaveLength(1);
+    expect(within(dialog).getByText('插入换行')).toBeInTheDocument();
   });
 });

@@ -162,10 +162,13 @@ export function adaptApiUsageReport(api: ApiUsageReport): UsageReport {
 
   const limits: UsageLimitWindow[] = api.limits.map((l) => ({
     id: l.id,
-    harness: l.harness ?? 'native',
+    harness: l.harness ?? null,
     windowLabel: l.label,
     usedPercent: Math.round(l.used_percent),
     usedDetail: `${formatTokenCount(l.used)} / ${formatTokenCount(l.limit)}${l.unit ? ` ${l.unit}` : ''}`,
+    used: l.used,
+    limit: l.limit,
+    unit: l.unit,
     resetsIn: formatResetRelative(l.resets_at),
   }));
 
