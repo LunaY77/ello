@@ -2,8 +2,8 @@
 
 > **Agent 速查卡**
 > - **源码入口**：`python/packages/ello/src/ello/core/database.py`、`models/`（`base.py`、`enums.py` 及 11 个领域模型文件）、`migrations/`（`env.py`、`versions/0001..0004`）
-> - **关键数据表 / API**：36 张正式表 + 28 种带前缀 ULID 主键；内部写事务统一经 `Database.write()`（`UnitOfWork`）并原子写入 `change_events`
-> - **不可违反的边界**：严禁在 `Database.write()` 事务块内做网络请求、子进程调用或长时间 `await`（触发 100ms 慢事务守卫）；删群绝不删 Bot，删带子项的 WorkItem 受外键 `RESTRICT` 保护；任何表结构变更必须通过 Alembic 迁移脚本完成，严禁手改线上表结构
+> - **关键数据表 / API**：36 张正式表 + 28 种带前缀 ULID 主键；内部写事务统一经 `Database.uow()`（`UnitOfWork`）并原子写入 `change_events`
+> - **不可违反的边界**：严禁在 `Database.uow()` 事务块内做网络请求、子进程调用或长时间 `await`（触发 100ms 慢事务守卫）；删群绝不删 Bot，删带子项的 WorkItem 受外键 `RESTRICT` 保护；任何表结构变更必须通过 Alembic 迁移脚本完成，严禁手改线上表结构
 > - **核心验证命令**：`cd python && uv run pytest tests/unit/core/test_core_database.py tests/unit/core/test_uow_concurrency.py tests/unit/models/test_orm_models_and_migrations.py -q`
 
 ---
@@ -13,10 +13,10 @@
 **防什么事故**：SQLite 在默认日志模式下，一旦多个异步协程同时发起写事务，很容易报 `database is locked (SQLITE_BUSY)`；更隐蔽的线上事故是某个开发者在写事务里 `await` 了一个 HTTP 请求，把整个进程的 SQLite 写锁捏在手里几秒钟，导致所有并发请求雪崩超时。
 
 `Database`（`ello/core/database.py`）通过四重机制消除这两类事故：
-1. **写路径真 `BEGIN IMMEDIATE` + 进程内串行锁**：所有写操作统一进入 `async with db.write() as uow:`，先在 Python 层获取 `self._tx_lock`（`asyncio.Lock`）排队，再向 SQLite 显式发送 `BEGIN IMMEDIATE` 抢占写锁（配置 `busy_timeout = 5000ms` 兜底跨进程偶发竞争），彻底消灭升级死锁。
+1. **写路径真 `BEGIN IMMEDIATE` + 进程内串行锁**：所有写操作统一进入 `async with db.uow() as uow:`，先在 Python 层获取 `self._tx_lock`（`asyncio.Lock`）排队，再向 SQLite 显式发送 `BEGIN IMMEDIATE` 抢占写锁（配置 `busy_timeout = 5000ms` 兜底跨进程偶发竞争），彻底消灭升级死锁。
 2. **读路径免锁快照读**：WAL 模式下读连接与写连接完全分离，所有查询走免锁快照读，不会被并发写阻塞，也不会阻塞 SSE 推送。
 3. **100ms 慢事务守卫（`DEFAULT_SLOW_TX_THRESHOLD_MS = 100.0`）**：每次写事务提交后用单调时钟核算持锁耗时，超过 `100ms` 立即打印结构化慢事务告警并累加 `_slow_tx_count`；在严格测试模式（`strict_slow_tx=True`）下直接抛 **`SlowTransactionError`**。
-   - **铁律**：写事务块内只允许纯内存计算和 SQL 读写，**严禁在 `with db.write()` 里 `await` 模型 API、子进程、磁盘大文件 IO 或等待外部回调**。
+   - **铁律**：写事务块内只允许纯内存计算和 SQL 读写，**严禁在 `with db.uow()` 里 `await` 模型 API、子进程、磁盘大文件 IO 或等待外部回调**。
 4. **嵌套保存点支持**：`UnitOfWork.fork()` / `merge()` 支持嵌套 `SAVEPOINT`，子事务回滚时不会把未提交的变更事件污染到外层事务。
 
 ### `UnitOfWork.track()` 与 `change_events` 原子发布
