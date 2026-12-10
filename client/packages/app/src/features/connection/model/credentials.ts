@@ -1,31 +1,38 @@
 import { isLoopbackUrl } from '@/lib/api';
 import {
   clearRemoteToken,
-  loadRemoteToken,
-  readLocalToken,
+  hasDesktopToken,
   saveRemoteToken,
 } from '@/lib/desktop';
 import { isDesktop } from '@/lib/platform';
 import type { SavedConnection } from '@/store/prefs';
 
 /**
- * token 从哪来、存在哪。地址存在偏好（localStorage）里，token 从不进 localStorage：
- * - 桌面版“这台 Mac 上的 Ello”：每次启动由 Electron 主进程读 `$ELLO_HOME/run/api.token`，不保存；
- * - 桌面版手工填写：Electron `safeStorage` 加密写进 App 数据目录的 `remote-token.enc`（0600）；
- * - Web 版：sessionStorage，关掉标签页就没了。
+ * 凭据从哪来、存在哪。地址存在偏好（localStorage）里，Token 绝不进 localStorage：
+ * - Electron 桌面版（`managedByHostProxy: true`）：主进程持有本机 `api.token` 与 `safeStorage` 加密的
+ *   `remote-token.enc`，渲染进程仅通过 `proxyHasToken` 感知布尔状态，明文 Token 永不离开主进程；
+ * - 纯浏览器 Web 版：存放在 `sessionStorage`，关闭标签页即销毁。
  */
 export interface Credentials {
-  /** 能否读本机服务的 Token（只有桌面版能）。 */
+  /** 能否连接本机服务（只有桌面版支持）。 */
   readonly localAvailable: boolean;
-  /** 取 token；没有保存过时为 null。本机 token 读不到时抛错，带着原因。 */
+  /** 是否由 Electron 主进程代理层独占持有并注入 Token（为 true 时渲染进程零明文 Token）。 */
+  readonly managedByHostProxy?: boolean;
+  /** 仅查询是否持有可用凭据（不返回明文）。 */
+  has?(connection: SavedConnection): Promise<boolean>;
+  /** Web / 测试模式下读取明文 Token；桌面代理模式下恒返回 null。 */
   load(connection: SavedConnection): Promise<string | null>;
   save(connection: SavedConnection, token: string): Promise<void>;
   clear(connection: SavedConnection): Promise<void>;
 }
 
+/** 凭据解析结果：桌面代理态仅标记可用性，不向渲染层传递任何明文 Token。 */
+export type ResolvedCredential =
+  { kind: 'proxy' } | { kind: 'token'; token: string } | { kind: 'missing' };
+
 export const SESSION_TOKEN_KEY = 'ello.token';
 
-/** 本机的 Token 只能发往本机服务：“本机”连接的地址不是回环地址时拒绝取 Token。 */
+/** 本机凭据只能用于回环地址：偏好被篡改为“本机 + 远端地址”时立即拒绝。 */
 export class LocalAddressError extends Error {
   constructor(baseUrl: string) {
     super(`本机连接的地址必须是 127.0.0.1 或 localhost，不能是 ${baseUrl}`);
@@ -34,25 +41,54 @@ export class LocalAddressError extends Error {
 }
 
 /**
- * 取一个连接的 token。所有读 token 的路径都经过这里：本机 token 只给回环地址，
- * 偏好被改成“本机 + 远端地址”时也不会把它发出去。
+ * 统一解析连接凭据（所有启动与连接路径都经由这里校验本机回环约束）：
+ * - Electron 桌面代理模式下仅返回 `{ kind: 'proxy' } | { kind: 'missing' }`，绝不拉取明文 Token；
+ * - Web / 单测模式下返回 `{ kind: 'token', token } | { kind: 'missing' }`。
+ */
+export async function resolveCredential(
+  credentials: Credentials,
+  connection: SavedConnection,
+): Promise<ResolvedCredential> {
+  if (connection.source === 'local' && !isLoopbackUrl(connection.baseUrl)) {
+    throw new LocalAddressError(connection.baseUrl);
+  }
+  if (credentials.managedByHostProxy) {
+    const present = credentials.has ? await credentials.has(connection) : false;
+    return present ? { kind: 'proxy' } : { kind: 'missing' };
+  }
+  const token = await credentials.load(connection);
+  return token ? { kind: 'token', token } : { kind: 'missing' };
+}
+
+/**
+ * 取一个连接的明文 token（仅 Web / 单测模式有效；Electron 桌面代理模式下返回 null）。
+ * 同样强制校验本机回环地址约束。
  */
 export async function loadToken(
   credentials: Credentials,
   connection: SavedConnection,
 ): Promise<string | null> {
-  if (connection.source === 'local' && !isLoopbackUrl(connection.baseUrl))
+  if (connection.source === 'local' && !isLoopbackUrl(connection.baseUrl)) {
     throw new LocalAddressError(connection.baseUrl);
+  }
   return credentials.load(connection);
 }
 
 export const desktopCredentials: Credentials = {
   localAvailable: true,
-  load: async (connection) => {
-    if (connection.source === 'manual') return loadRemoteToken();
-    if (!isLoopbackUrl(connection.baseUrl))
+  managedByHostProxy: true,
+  has: async (connection) => {
+    if (connection.source === 'local' && !isLoopbackUrl(connection.baseUrl)) {
       throw new LocalAddressError(connection.baseUrl);
-    return readLocalToken();
+    }
+    return hasDesktopToken(connection.source);
+  },
+  load: (connection) => {
+    if (connection.source === 'local' && !isLoopbackUrl(connection.baseUrl)) {
+      return Promise.reject(new LocalAddressError(connection.baseUrl));
+    }
+    // Electron 模式下明文 Token 永不出主进程
+    return Promise.resolve(null);
   },
   save: async (connection, token) => {
     if (connection.source === 'manual') await saveRemoteToken(token);
@@ -64,6 +100,8 @@ export const desktopCredentials: Credentials = {
 
 export const webCredentials: Credentials = {
   localAvailable: false,
+  has: () =>
+    Promise.resolve(Boolean(sessionStorage.getItem(SESSION_TOKEN_KEY))),
   load: () => Promise.resolve(sessionStorage.getItem(SESSION_TOKEN_KEY)),
   save: (_connection, token) => {
     sessionStorage.setItem(SESSION_TOKEN_KEY, token);

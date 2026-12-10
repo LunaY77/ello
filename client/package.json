@@ -7,7 +7,7 @@
   },
   "scripts": {
     "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
+    "test": "pnpm --filter @ello/desktop-contract build && pnpm -r test",
     "lint": "pnpm -r --if-present lint && pnpm -r --if-present format:check",
     "build": "pnpm -r --if-present build",
     "desktop:dev": "node packages/desktop-electron/scripts/dev.mjs",

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "pnpm typecheck && vite build",
+    "build": "pnpm --filter @ello/desktop-contract build && pnpm typecheck && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -p tsconfig.app.json && tsc -p tsconfig.test.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
@@ -16,12 +16,13 @@
     "format": "prettier --write \"src/**/*.{ts,tsx,css}\" \"scripts/**/*.ts\" \"e2e/**/*.ts\" \".storybook/**/*.{ts,tsx}\" \"*.{ts,js}\"",
     "format:check": "prettier --check \"src/**/*.{ts,tsx,css}\" \"scripts/**/*.ts\" \"e2e/**/*.ts\" \".storybook/**/*.{ts,tsx}\" \"*.{ts,js}\"",
     "storybook": "storybook dev -p 6006",
-    "build-storybook": "storybook build",
+    "build-storybook": "pnpm --filter @ello/desktop-contract build && storybook build",
     "verify-storybook": "node scripts/verify-storybook.mjs",
     "fake-backend": "node scripts/fake-backend.ts",
     "gen:api": "openapi-typescript ../../../docs/openapi.json -o src/lib/api/schema.d.ts && prettier --write src/lib/api/schema.d.ts"
   },
   "dependencies": {
+    "@ello/desktop-contract": "workspace:*",
     "@streamdown/cjk": "1.0.4",
     "@streamdown/code": "2.0.0",
     "@tanstack/react-query": "^5.108.4",

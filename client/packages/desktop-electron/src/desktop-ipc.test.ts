@@ -190,6 +190,13 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     expect(createTab).toBeDefined();
     expect(getCdp).toBeDefined();
 
+    // 安全红线：明文 Token 读取通道已永久下线，不得注册任何处理器
+    expect(mock.ipcHandlers.has('ello:desktop:token:local')).toBe(false);
+    expect(mock.ipcHandlers.has('ello:desktop:token:remote-load')).toBe(false);
+    expect(mock.ipcHandlers.has(DESKTOP_IPC_CHANNELS.proxyHasToken)).toBe(true);
+    expect(mock.ipcHandlers.has(DESKTOP_IPC_CHANNELS.proxyHttp)).toBe(true);
+    expect(mock.ipcHandlers.has(DESKTOP_IPC_CHANNELS.proxySseStart)).toBe(true);
+
     await createTab?.(
       {},
       { browserTabId: 'btab_ipc01', url: 'http://localhost:3000' },

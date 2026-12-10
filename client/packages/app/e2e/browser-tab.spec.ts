@@ -195,8 +195,6 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
           quitHold: false,
           tabs: [],
         }),
-      readLocalToken: () => Promise.resolve('dev-token'),
-      loadRemoteToken: () => Promise.resolve(savedRemoteToken),
       saveRemoteToken: (token: string) => {
         savedRemoteToken = token;
         return Promise.resolve({ ok: true });

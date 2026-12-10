@@ -14,9 +14,12 @@
       "import": "./dist/preload.js"
     }
   },
+  "dependencies": {
+    "@ello/desktop-contract": "workspace:*"
+  },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.preload.json --noEmit",
-    "build": "tsc -p tsconfig.build.json && tsc -p tsconfig.preload.json && node scripts/finalize-preload.mjs",
+    "build": "pnpm --filter @ello/desktop-contract build && tsc -p tsconfig.build.json && tsc -p tsconfig.preload.json && node scripts/finalize-preload.mjs",
     "test": "vitest run",
     "lint": "eslint src --max-warnings 0",
     "lint:fix": "eslint src --fix",

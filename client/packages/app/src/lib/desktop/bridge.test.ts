@@ -15,8 +15,6 @@ import {
   getLocalApiPort,
   hasDesktopToken,
   isElectronDesktop,
-  loadRemoteToken,
-  readLocalToken,
   sanitizeDesktopIpcErrorMessage,
   saveRemoteToken,
   setDesktopBrowserInspectMode,
@@ -94,12 +92,6 @@ function makeMockBridge(): {
         quitHold: false,
         tabs: [],
       }),
-    ),
-    readLocalToken: vi.fn<ElloDesktopBridge['readLocalToken']>(() =>
-      Promise.resolve('local-tok'),
-    ),
-    loadRemoteToken: vi.fn<ElloDesktopBridge['loadRemoteToken']>(() =>
-      Promise.resolve('remote-tok'),
     ),
     saveRemoteToken: vi.fn<ElloDesktopBridge['saveRemoteToken']>(() =>
       Promise.resolve({ ok: true as const }),
@@ -317,8 +309,9 @@ describe('lib/desktop bridge', () => {
       'rejected',
     );
 
-    await expect(readLocalToken()).resolves.toBe('local-tok');
-    await expect(loadRemoteToken()).resolves.toBe('remote-tok');
+    expect('readLocalToken' in bridge).toBe(false);
+    expect('loadRemoteToken' in bridge).toBe(false);
+    await expect(hasDesktopToken('local')).resolves.toBe(true);
     await saveRemoteToken('abc');
     expect(bridge.saveRemoteToken).toHaveBeenCalledWith('abc');
     await clearRemoteToken();
@@ -344,10 +337,10 @@ describe('lib/desktop bridge', () => {
     unsubNotify();
 
     // 保留错误对象 message
-    vi.mocked(bridge.readLocalToken).mockRejectedValueOnce({
+    vi.mocked(bridge.proxyHasToken).mockRejectedValueOnce({
       message: '读不到 /x/run/api.token',
     });
-    const error = await readLocalToken().catch((e: unknown) => e);
+    const error = await hasDesktopToken('local').catch((e: unknown) => e);
     expect(error).toBeInstanceOf(Error);
     expect(describeError(error).text).toBe('读不到 /x/run/api.token');
 
