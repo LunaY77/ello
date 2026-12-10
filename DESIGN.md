@@ -4,7 +4,7 @@
 > - **适用范围**：`client/packages/app/`（React 19 + Tailwind CSS 4 + Radix UI + Tiptap + xterm.js + Streamdown）与 `client/packages/desktop-electron/`（桌面端壳 Desktop）。
 > - **视觉基线**：95% 无色相中性灰阶 + Light/Dark 双主题同级一等公民，全站统一 `36px` 顶栏与 `40px` 左侧应用栏。
 > - **绝对红线**：零大面积橙黄铺底、具体 Bot 名称零强加 `@` 前缀、零硬编码颜色字面量、任务分诊台列表点击只聚焦不改状态。
-> - **自动化门禁**：`make client-check`（含 88 组对比度测试与零颜色字面量扫描）、`make storybook-check`（78 个 Story 文件双主题 + axe 零违规）、`./scripts/run-smoke.sh`（7 份离线 E2E）。
+> - **自动化门禁**：`make client-check`（含对比度测试与零颜色字面量扫描）、`make storybook-check`（全部 `*.stories.tsx` 双主题 + axe 零违规）、`./scripts/run-smoke.sh`（离线 E2E）与 `./scripts/run-fullstack-smoke.sh`（零模型费用真后端全栈冒烟）。
 > - **关联文档**：[前端架构](docs/frontend/client-architecture.md)、[Client 开发规范](client/AGENTS.md)、[研发与测试 SOP](docs/sop/development-and-qa.md)。
 
 ---
@@ -30,7 +30,7 @@
 ## 1. 设计原则与视觉方向
 
 1. **95% 中性单色克制**：界面骨架收敛在无色相中性灰阶中，彩色只用于四类高信息量语义：暖琥珀（`Needs you` 待拍板）、冷蓝（运行中 / 正文链接）、克制绿/红（完成、破坏与失败、代码 Diff），以及代码语法高亮。不提供彩色主题强调色预设，不让装饰色分散长时阅读注意力。
-2. **Light & Dark 双主题同等对待**：默认跟随系统 `prefers-color-scheme`，支持显式切换 `light / dark / system`（持久化于 `localStorage['ello.prefs']`，首帧前由 `public/theme-boot.js` 同步挂载 `.dark` 与 `color-scheme`，无闪烁）。双主题均须独立通过 WCAG 2.x AA 对比度测试与 Storybook 全量巡检；暗色主题通过表面明度阶梯（`--background #0a0a0b` < `--sidebar #141416` < `--card #17171a` < `--popover #1c1c20`）与 `1px` 细边表达层次，不依赖厚重阴影。
+2. **Light & Dark 双主题同等对待**：**默认深色主题（`dark`）**，支持显式切换 `light / dark / system`（`system` 跟随系统 `prefers-color-scheme`，持久化于 `localStorage['ello.prefs']`，首帧前由 `public/theme-boot.js` 同步挂载 `.dark` 与 `color-scheme`，无闪烁）。双主题均须独立通过 WCAG 2.x AA 对比度测试与 Storybook 全量巡检；暗色主题通过表面明度阶梯（`--background #0a0a0b` < `--sidebar #141416` < `--card #17171a` < `--popover #1c1c20`）与 `1px` 细边表达层次，不依赖厚重阴影。
 3. **高信息密度、打开即进入工作状态**：
    - **首屏无入场编排动画**：打开应用直接恢复上次活跃 Bot 会话；无会话起点时呈现干净的居中对话画布（无审批流瀑布、无装饰插画），动效仅用于用户触发的微交互与抽屉过渡。
    - **正文回答是主角**：Assistant 回复无气泡、无头像、最大宽度 `max-w-[min(72ch,100%)]`，工具调用过程（`ProcessTrace`）与思考过程收进次级竖线折叠层。
@@ -157,7 +157,7 @@
 | 动效场景 | 精确曲线与时长 | 落地位置 |
 | :--- | :--- | :--- |
 | 全局默认微交互 `--ease-out` | `cubic-bezier(0.23, 1, 0.32, 1)`（按钮 `120ms` + `active:scale-[0.97]`，Popover/Select 入 `150ms scale(0.96)->1`、出 `120ms`） | `index.css`、`Button.tsx`、`Popover.tsx`、`Select.tsx` |
-| Tooltip 悬停延迟 | `delayDuration = 280ms`；同组连续扫过走 `data-[state=instant-open]:duration-0` 零延迟 | `Tooltip.tsx` |
+| Tooltip 悬停延迟 | 组件默认 `delayDuration = 280ms`，应用根 `AppProvider` 当前显式配置为 `400ms`；同组连续扫过走 `data-[state=instant-open]:duration-0` 零延迟 | `Tooltip.tsx`、`AppProvider.tsx` |
 | Mission Control 推挤抽屉 | `transition-[width,opacity] duration-[280ms] ease-[cubic-bezier(0.32,0.72,0,1)]`（`0 ↔ 356px`） | `MissionControlPage.tsx` |
 | Composer 动作按钮变形 | `140ms cubic-bezier(0.22, 1, 0.36, 1)`（`transform 120ms`、`active:scale(0.97)`） | `composer.css` |
 | 流式 Markdown 段落淡入 | `.ello-markdown-streaming > *` `opacity 300ms var(--ease-out)` + `@starting-style { opacity: 0 }` | `index.css` |
@@ -172,18 +172,31 @@
 
 ### 4.1 全局框架、状态微件与导航
 
+> **模块导语**：这一层搭起了 Ello 的“外框”——最左侧 `40px` 一级导航栏、顶栏、底栏与基础状态点。打开应用直接恢复上次活跃会话，不堆欢迎页和弹窗，窗口拉宽拉窄时自动收起或展开侧栏。
+
 | 模块 | 权威源码路径 | 核心规格与约束 |
 | :--- | :--- | :--- |
 | **中性 Token 与安全面** | `src/index.css`、`components/theme/ThemeEffect.tsx`、`public/theme-boot.js` | 全中性双主题 Token、`.security-surface` 宿主隔离、无彩色 Accent 预设 |
-| **基础交互原语** | `components/ui/{button,popover,tooltip,dialog,switch,kbd,select}/` | 统一 Radix UI 原语（禁用原生 checkbox/select）；`Button` 按压 `scale-[0.97]`；`Popover`/`Select` 原点缩放入场；`Tooltip` `280ms` + `instant-open` |
-| **状态点、三层未读与工作项图标** | `components/status/{StatusDot,AvatarStatusOverlay,UnreadIndicator,BotItemStatusIcon,Breathing}.tsx` | **三层未读权重**：第一级 `Needs you`（`h-[18px]` 暖琥珀微签或 `6px` 琥珀点）> 第二级未静音未读（中性高对比 `text-foreground/80` 纯数字，无红点）> 第三级静音/免打扰未读（`text-muted-foreground` + `BellOff`）。**头像状态分层**：`xs(18px)/sm(22px)` 不叠角标改行内相邻 `6px` 点；`md(32px)` 叠 `8px` 点 + `5.5–6.5px` 同心径向镂空；`lg(48px)` 叠 `10px` 点 + `6.5–7.5px` 镂空。`BotItemStatusIcon` 为 `10×10px` 6 态几何 SVG |
-| **Bot 头像体系与选择器** | `components/bot-avatar/{BotAvatar,BotAvatarPicker,avatar-presets}.ts` | 9 枚静态打包 `192×192` 扁平角色 PNG，四档尺寸：`xs 18px(r5)`、`sm 22px(r6)`、`md 32px(r8)`、`lg 48px(r10)`，内置 `ring-1 ring-inset ring-foreground/[0.08] dark:ring-foreground/[0.10]` 防暗底融边。`BotAvatarPicker` 为 `3×3` 网格 + 本地图片上传（`<= 2MB`）+ 重置默认 |
-| **`40px` 左侧应用栏（`AppRail`）** | `components/layouts/AppRail.tsx` | 固定宽 `40px`（`w-10 bg-sidebar border-r border-border`），5 项纵向 `role="toolbar"` 支持 Roving `tabIndex`（`↑/↓/Home/End`）：① `Bots` (`/`) ② `Tasks` (`/mission-control`，挂 `6px` `bg-[var(--warning-dot)]` 全局待拍板点，受 `!dnd.enabled \|\| dnd.allowP0Bypass` 控制，Tooltip 上限 `99+`) ③ `Automations` (`/workflows`) ④ `Connectors` (`/connectors`) ⑤ `More`（Usage / Shortcuts / Skills）。底端 `size-7` 圆形账户菜单含主题/语言/设置入口 |
-| **`36px` 顶栏、`TabBar` 与 4 档响应式 `AppShell`** | `components/layouts/{AppShell,PageHeader,TabBar,ResizeHandle,layout-math,use-mac-traffic-lights}.ts` | 全站顶栏严格 **`36px`（`h-9`）** 齐平（非 Bots 路由经 `PageHeader` Portal 挂载防双顶栏叠高）；Bots 工作区切路由时用 `w-0 inert` + `PaneActiveContext` 保活。**4 档响应式断点**（运行时夹紧，不覆盖用户偏好）：`narrow(<768px)` 左右互斥 `Sheet`、`compact(768–1023px)` 左右栏互斥、`medium(1024–1279px)` 四栏共存（主区 `>=360px`）、`wide(>=1280px)`（侧栏 `200–360px` 默认 `252px`，右栏 `320–760px` 默认 `440px`，主区 `>=380px`）。`ResizeHandle` 流内仅占 `1px`，左右 `7px` 隐形热区（总 `15px`），双击还原默认或 50/50 分屏。`TabBar` 支持滚轮横滑、12px 边缘渐隐、中键关闭与尾端窗口拖拽区 |
-| **`24px` 底部状态栏（`StatusBar`）** | `features/connection/components/ShellStatus.tsx` | 固定高 `24px`（`h-6 bg-sidebar border-t text-[11px] tabular-nums`），左呈配额微条与刷新钮（点击弹 `UsageDialog`），右呈服务连接状态、运行计数与极简素色免打扰（DND）快捷开关（`30m / 1h / 次日 09:00`），`⌘B` 收起侧栏时始终可见 |
-| **首屏起始画布（`HomeView`）** | `features/home/components/HomeView.tsx` | 冷启动一次性 `didBootRestore` 自动恢复上次活跃会话；`/new` 显式新建仅展示居中目标 Bot 选择 + `Composer`，无项目冷启动时在下方展示单行绑定本地仓库引导条 |
+| **基础交互原语** | `components/ui/{button,popover,tooltip,dialog,switch,kbd,select}/` | 统一 Radix UI 原语（禁用原生 checkbox/select）；`Button` 按压 `scale-[0.97]`；`Popover`/`Select` 原点缩放入场；`Tooltip` 组件默认 `280ms`（`AppProvider` 当前显式配置为 `400ms`）+ `instant-open` |
+| **状态点与三层未读** | `components/status/{StatusDot,AvatarStatusOverlay,UnreadIndicator,BotItemStatusIcon,Breathing}.tsx` | 未读按优先级分三层：`Needs you`（琥珀微签/点）> 未静音未读（中性高对比纯数字，无红点）> 静音/免打扰未读（淡灰 + `BellOff`）。小头像 `xs/sm` 不叠角标改行内 `6px` 点；`md/lg` 叠 `8px/10px` 径向镂空角标；`BotItemStatusIcon` 为 `10×10px` 6 态几何 SVG |
+| **Bot 头像与选择器** | `components/bot-avatar/{BotAvatar,BotAvatarPicker,avatar-presets}.ts` | 9 枚静态打包 `192×192` 扁平角色 PNG，四档尺寸 `xs(18px)`/`sm(22px)`/`md(32px)`/`lg(48px)`，内置细内描边防暗底融边；`BotAvatarPicker` 支持 `3×3` 网格、本地上传（`<= 2MB`）与重置 |
+| **`40px` 左侧应用栏** | `components/layouts/AppRail.tsx` | 固定宽 `40px`（`bg-sidebar`），5 项纵向 `toolbar` 支持方向键切换：`Bots`、`Tasks`（挂 `6px` 琥珀待拍板点，受 DND 穿透门控，Tooltip 上限 `99+`）、`Automations`、`Connectors`、`More`；底端圆形账户菜单含主题/语言/设置 |
+| **`36px` 顶栏与 `TabBar`** | `components/layouts/{AppShell,PageHeader,TabBar,ResizeHandle,layout-math,use-mac-traffic-lights}.ts` | 全站顶栏严格 `36px`（`h-9`）齐平（非 Bots 路由经 `PageHeader` Portal 挂载防叠高）；Bots 切路由用 `w-0 inert` 保活；`ResizeHandle` 占 `1px` 配 `15px` 隐形热区，双击还原默认或 50/50 分屏；`TabBar` 支持滚轮横滑、中键关闭与窗口拖拽区 |
+| **`24px` 底部状态栏** | `features/connection/components/ShellStatus.tsx` | 固定高 `24px`（`bg-sidebar`，`tabular-nums`），左侧配额微条点击弹 `UsageDialog`，右侧展示连接状态、运行计数与免打扰（DND）快捷开关（`30m / 1h / 次日 09:00`），`⌘B` 收起侧栏时始终可见 |
+| **首屏起始画布** | `features/home/components/HomeView.tsx` | 冷启动一次性恢复上次活跃会话；`/new` 显式新建仅展示居中目标 Bot 选择 + `Composer`，无项目冷启动时在下方展示单行绑定本地仓库引导条 |
+
+**`AppShell` 4 档响应式断点**（运行时按窗口宽度无损夹紧，不覆盖用户保存的偏好宽度）：
+
+| 断点档位 | 窗口宽度 | 布局行为与宽度约束 |
+| :--- | :--- | :--- |
+| **`narrow`** | `< 768px` | 左右侧栏均转为互斥抽屉（`Sheet`），主对话区占满视口 |
+| **`compact`** | `768–1023px` | 左侧栏与右侧工作台互斥展开，避免挤压主对话区 |
+| **`medium`** | `1024–1279px` | 四栏可共存，优先保障主对话区 `>= 360px` |
+| **`wide`** | `>= 1280px` | 左栏 `200–360px`（默认 `252px`）、右栏 `320–760px`（默认 `440px`）、主对话区 `>= 380px` |
 
 ### 4.2 Bot 优先左侧栏、可折叠群聊与命令面板
+
+> **模块导语**：左侧栏直接围绕“你要找哪个 Bot 或群聊干活”组织，把项目目录和仓库管理收进设置与命令面板；想快速跳会话、切工作区或搜指令，随时按 `⌘K` 零延迟直达。
 
 - **纯 Bot-First 左侧栏（`features/sessions/components/Sidebar.tsx`）**：
   - 上方为 `h-7` `⌘K` 检索条，下方为 `Bots` 分区头（行内轻搜、排序与过滤 `Recent / Activity / Manual` + `onlyUnread / showArchived / hidePausedBots`、以及 `+` 整合下拉菜单：合并 `New bot` 与 `New group`）。
@@ -203,6 +216,8 @@
 
 ### 4.3 对话流与多模态输入器
 
+> **模块导语**：中间主区是每天停留最久的地方——单聊和群聊共用一套富文本输入器，支持 `@` 提及 Bot/文件、`/` 调 Skill、粘贴图片并随时在运行中插话或排队；回答正文平铺展开，工具执行和跨 Bot 委派都安静收进次级折叠行。
+
 - **单/群聊统一复用核心输入器 `Composer`（`features/session/components/composer/`）**：
   - **单/群聊一套内核**：`BotGroupRoomView` 直接复用核心 `Composer`，透传 `draftKeyOverride="group:${id}"`、`mentionBots={members}` 与 `groupReplies`；单聊工具栏为 `+ / ModelPicker | ContextRing / Permission / Send`，群聊工具栏为 `+ / GroupRepliesPopover / Permission | ModelPicker / Send`。
   - **编辑器与焦点纪律**：Tiptap/ProseMirror 内核（`min-height: 1.6lh`，`max-height: min(14lh, 40vh)`），恒定 `1px` 边框，仅键盘落焦（`data-focus-modality='keyboard'`）显 `1px` `--ring`，鼠标点击不闪烁边框。全部行内原子芯片统一 `h-[22px]` 中性微底。
@@ -219,14 +234,16 @@
 - **对话流、安全回退与过程折叠（`Transcript` / `ProcessTrace`）**：
   - `UserMessage`：右对齐 `max-w-[min(82%,560px)] rounded-[12px] bg-muted border-border`，超 `12` 行默认折叠；Hover 操作条含 `Copy`、`Rewind`（原生不支持自动隐藏；弹窗默认聚焦 `Cancel`；支持原子恢复横幅 `RewindRestoreBanner`）与 `Edit & Fork`（始终可用，非原生引擎自动降级并提示）；同源多分支底部挂 `h-5` `< 1 / 2 >` 分支切换胶囊。
   - `Assistant` 与 `ProcessTrace`：`Streamdown` 同实例流式渲染 + `@starting-style 300ms` 柔和淡入，代码块强制 `overflow-x-auto whitespace-pre` 不切碎单词；`AssistantItemRefChip`（`h-[20px]` 带 `BotItemStatusIcon` + `#N`）联动右栏 `ItemDetail`。`ProcessTrace` 无框三级渐进展开（单行竖线摘要 → 同类 `>=2` 归并 → `h-6` 无框工具行），任何过程降噪档位下报错与审批永不隐藏。
-- **无框委派流（`DelegationCard.tsx`）**：
+- **无框委派流（`features/session/components/transcript/DelegationCard.tsx`）**：
   - 整行无外框融入对话流（Incoming `min-h-[30px]` `[18px 头像] <sender> <summary>`；Outgoing `min-h-[28px]` `Send + Asked / Handed to + <target> · <summary>`），纯 Bot 名无 `@` 前缀。
   - 兄弟层定位实现零嵌套按钮（点 Bot 名直跳来源/子会话，点行其余区域展开无框抽屉）；抽屉正文设 `[overflow-wrap:anywhere] break-words` 保障 `360px` 窄屏不破版，超 `110` 字或 `4` 行渐隐折叠，子执行数以扁平纯文本呈现。
-- **决策分流与安全审批（`NeedsYouInlinePrompt.tsx`、`ApprovalCallCard.tsx`）**：
+- **决策分流与安全审批（`features/approvals/components/NeedsYouInlinePrompt.tsx`、`features/approvals/components/ApprovalCallCard.tsx`）**：
   - `approval.kind === 'choice'` 统一收口为对话流单行 **`NeedsYouInlinePrompt`**：待决态 `[Needs you]`（`h-[20px]` 暖琥珀微标）+ 单行截断标题 + 中性 `Open` 钮（定位右栏 `ItemDetail`）；已答复态永久内联收敛为 `✓ 已答复 · <标题> → <答案>` + `View`。
   - 高危执行审批（`cmd` / `browser_write` / `computer_foreground`）就地渲染 `.security-surface` 中性卡（纯白/深灰底 + `7px` 琥珀标题微点 + `ActionDetail` + `AnswerButtons` 携带 `expected_revision` / `expected_args_hash` / 稳定 `Idempotency-Key`）；审批完成后永久收敛为单行可展开无框记录。
 
 ### 4.4 右侧上下文工作台
+
+> **模块导语**：右侧面板把写代码时的辅助工具都聚在一起——固定 `Home` 页看 Bot 状态和工作项，旁边可以按需开代码浏览、内置浏览器、真终端、PR、Soul、产物文档或 `btw` 旁路线程，不必切出应用。
 
 - **`36px` 可拖拽顶部标签栏与容器（`WorkspacePanel.tsx`、`WorkspaceTabBar.tsx`、`NewTabLauncher.tsx`）**：
   - 左端固定 `Home` Tab（`data-tab-id="info"`，不可关闭/不可拖拽，`homeNeedsCount > 0` 显示中性计数徽标）+ `1px` 分隔线 + 动态 Tab 轨（`min-w-[76px] max-w-[164px]`）+ 窄宽自动溢出 `⋯ +N` + 右端 3 枚 `size-7` 按钮（`+` / 最大化 `⇧⌘M` / 收起 `⌘\`）。
@@ -246,11 +263,13 @@
   - `⌘F` 唤出右上角 `30px` 轻浮查找条（`Aa` / `.*` / `tabular-nums` 命中计数 / 上下跳转）；实时同步 `Settings → Terminal` 配置与 Light/Dark `--term-*` 主题；退出或断连仅在底部渲染 `TerminalExitBanner` 重启条。
 - **Bot 详情、设置、无框工作项列表、`Soul`、`Artifacts` 与 `btw` 旁路线程**：
   - `BotInfoPanel` 顶栏：`32px` 头像 + 纯名（无 `@`）+ 单行状态摘要 + 3 枚 `28px` 幽灵钮（Filter / Settings 原地钻取 / More）。
-  - `BotSettingsView` + `BotInfoDrills`：`38px` 面包屑原位钻取（`Esc`/`⌘[` 逐层回退），含 6 组圆角设置卡（头像/纯名、Agent、Project、Schedule、Soul & Memory、Access、Notifications）+ 无框红字删除入口。
+  - `BotSettingsView` + `BotInfoDrills`：`38px` 面包屑原位钻取（`Esc`/`⌘[` 逐层回退），由 **1 张顶部单行身份卡**（头像 / 纯名 / 分享）+ **下方 6 组设置卡**（Agent / Project / Schedule / Soul & Memory / Access / Notifications）+ 无框红字删除入口组成。
   - `ItemsPanel`：无边框 4 分组（`Needs you → In progress → Waiting → Closed`，`Closed` 默认 5 条折叠），单行 `30px`（`BotItemStatusIcon` + `#编号` + 标题 + 进度微签/未读点/极短相对时间，Hover 展示 `✓ Done` / `× Cancel` 携带 `expected_revision`），底部附极简 `Automations` 行。
   - `SoulCard`（`Read / Edit` + `⌘S` + `expected_etag`）、`ArtifactsPanel`（`36px` 顶栏 + 可折叠 `TOC` + `72ch` 正文）、`ForkThreadTab`（`btw` 旁路对话支持 `Add to chat` 与 `Promote` 转正）。
 
 ### 4.5 双端共享工作项详情（`ItemDetailView`）
+
+> **模块导语**：不管是在单聊右栏点开工作项，还是在全局 Mission Control 里点开抽屉，看到的都是同一套 `ItemDetailView`：上面看状态、负责人和上下游协作链，中间看审批与活动记录，底部直接回复 Bot 提问。
 
 源码：`features/workspace-panel/components/ItemDetailView.tsx`、`item-detail-helpers.ts`、`items-helpers.ts`。一套组件经 `mode?: 'panel' | 'drawer'` 共享于单会话右栏（`panel`）与 Mission Control 右侧推挤抽屉（`drawer`）：
 
@@ -275,6 +294,8 @@
 
 ### 4.6 全局任务分诊台（Mission Control）
 
+> **模块导语**：当同时有多个 Bot 在后台并行干活时，Mission Control 是集中“分诊”的总控台——一眼看出哪些卡在 `Needs you` 等你拍板，按 Bot 筛选、用 `j/k` 和 `Enter` 逐条处理，不在这里填表建单。
+
 源码：`features/mission-control/components/{MissionControlPage,MissionControlHeader,BotMultiSelectBar,WorkItemRow,WorkItemStatusGlyph,ProgressRing,MissionControlDetailPanel}.tsx` 及 `model/{work-item-helpers,work-item-queries}.ts`。
 
 - **单层 `36px` 顶栏（`MissionControlHeader`）**：经 `PageHeader` Portal 挂载至 `AppShell` 顶栏（`h-9 = 36px`），左为 `Mission Control` + `{activeCount} missions`，中为窗口拖拽区，右为 `150ms` 防抖搜索框 + `Active | All` 分段切换。不放置 `+ New Item` 按钮。
@@ -293,16 +314,18 @@
 
 ### 4.7 全页设置中心
 
+> **模块导语**：所有全局偏好、工作区仓库、终端参数、执行引擎、模型列表与分级免打扰规则都在独立全页设置中心管理，左侧分组导航支持全文检索，窄屏自动折叠为顶部下拉栏。
+
 源码：`features/settings/components/`。
 
 - **全页设置框架（`SettingsPage.tsx`、`SettingsParts.tsx`）**：`36px` `PageHeader`（`← 返回应用`）；宽屏左 `280px` `bg-sidebar` 分两组（`WORKSPACE` 7 项、`SERVICES` 5 项），`ResizeObserver` 监测 `<960px` 自动折叠为顶部 `Select (172px) + Search` 窄条；右内容列居中 `max-w-[720px]`；`SettingsGroup` 标题置卡外、`[&:has(>div:empty)]:hidden` 空搜索自动隐藏；`CollapsibleSettingsList` 默认 `limit={5}`；捕获阶段三层 `Esc`（关浮层 → 清搜索 → 返回应用）。
-- **工作区与交互设置**：
+- **工作区与交互设置（`WORKSPACE` 7 项）**：
   - `GeneralSection`：发送键模式（`Enter` vs `⌘Enter` 实时联动输入器）、乐观锁 `PATCH /v1/settings` 默认权限与通知开关。
   - `AppearanceSection`：3 张主题无关中性线框预览卡（Light / Dark / System，无彩色强调点）、中/EN 语言切换、桌面端 `12–18px` 基准字号步进。
-  - `WorkspacesSection`：统一管理本地仓库与 Worktree 生命周期（增删 Worktree、嵌套子仓、设默认、安全移出确认默认聚焦 `Cancel`）。
   - `TerminalSection`：4 组实时同步至 xterm.js（Shell 与参数、字体/字号 `11–18px`/行高/光标样式与实时预览、交互与 macOS Option-as-Meta、渲染引擎与 `500–50,000` 滚动缓冲）。
-  - `ShortcutsSection`（随 `sendKeyMode` 动态更新键帽）与 `SearchSection`（Gemini Grounding / DeepSeek 联网搜索配置与连通性测试）。
-- **服务与诊断设置**：`EnginesSection`（Harness 探测）、`ModelsSection`（全局备选模型 + 引擎筛选）、`AgentsSection`（Bot 只读总览）、`ConnectionSection`（端点校验/探活/Token 管理）、`StatusSection`（健康度、异常诊断与跳转修复、WAL/可观测性面板）。
+  - `WorkspacesSection`：统一管理本地仓库与 Worktree 生命周期（增删 Worktree、嵌套子仓、设默认、安全移出确认默认聚焦 `Cancel`）。
+  - `ShortcutsSection`（随 `sendKeyMode` 动态更新键帽）、`SearchSection`（Gemini Grounding / DeepSeek 联网搜索配置与连通性测试）与 `EnginesSection`（本地 Harness 引擎探测与状态检查）。
+- **服务与诊断设置（`SERVICES` 5 项）**：`ModelsSection`（全局备选模型 + 引擎筛选）、`AgentsSection`（Bot 只读总览）、`NotificationsSection`（分级通知与 DND，见下）、`ConnectionSection`（端点校验/探活/Token 管理）、`StatusSection`（健康度、异常诊断与跳转修复、WAL/可观测性面板）。
 - **分级通知与免打扰（DND）设置（`NotificationsSection.tsx`、`notifications-schedule.ts`、`TimePickerInput.tsx`）**：
   - **4 档预设**：`all`（P0+P1+P2）、`mentions`（P0+P1）、`p0-only`（仅 P0 紧急审批/报错）、`custom`（手动细调自动切入），统一使用 Radix Switch/Select。
   - **立即免打扰与 `P0 Needs you` 穿透**：支持手动 / `1h` / `2h` / 次日 `08:00`；`dnd.allowP0Bypass`（默认 `true`）控制免打扰期间是否保留暖琥珀紧急提示，关闭时同步将侧栏、`AppRail` `rail-tasks-dot` 与 Mission Control `mc-needs-you-dot` 降噪为中性灰。
@@ -344,19 +367,20 @@ macOS 主修饰键为 `⌘`，Windows/Linux 对应 `Ctrl`；所有快捷键在�
 
 执行 `typecheck` → `eslint (--max-warnings 0)` → `vitest run` → `@ello/desktop-electron build` → `@ello/app build`，内含两条强制设计单测：
 
-1. **`src/lib/theme/contrast.test.ts`**：对 `:root` 与 `.dark` 各自验证 **44 组**（共 **88 组**）WCAG 2.x 对比度组合——6 类文本色 × 5 类表面色 `>= 4.5:1`、主按钮与破坏按钮前景/背景 `>= 4.5:1`、Diff 增删前后景 `>= 4.5:1`、`--input` / `--ring` 在三类表面 `>= 3:1`。
+1. **`src/lib/theme/contrast.test.ts`**：对 `:root` 与 `.dark` 各自验证全套 WCAG 2.x 对比度组合（当前基线各 44 组、共 88 组）——6 类文本色 × 5 类表面色 `>= 4.5:1`、主按钮与破坏按钮前景/背景 `>= 4.5:1`、Diff 增删前后景 `>= 4.5:1`、`--input` / `--ring` 在三类表面 `>= 3:1`。
 2. **`src/components/no-color-literals.test.ts`**：扫描全仓业务 `.tsx`（排除 `components/ui/**`、`*.test.tsx`、`*.stories.tsx`），出现任何 `#hex`、`rgb()`、`rgba()`、`oklch()`、`hsl()` 即直接失败。
 
 ### 6.2 全量组件双主题与无障碍巡检：`make storybook-check`
 
 执行 `build-storybook` + `node scripts/verify-storybook.mjs`：
-- 覆盖仓库全部 **78 个 `*.stories.tsx` 文件**生成的全部 story（每条 story 同时在 `1280×820` 视口下以 `light` 与 `dark` 双主题渲染，6 路并发）。
+- 覆盖 `client/packages/app/src/` 下全部 `*.stories.tsx` 生成的所有 story（每条 story 同时在 `1280×820` 视口下以 `light` 与 `dark` 双主题渲染，6 路并发）。
 - 硬性通过标准：**0 `pageerror`、0 `console.error`、0 `axe-core` 无障碍违规**（包含颜色对比度、零嵌套可交互元素、ARIA 角色与标签完整性）。
 
 ### 6.3 端到端冒烟与全栈验收门禁
 
-- **离线 Playwright 冒烟（`./scripts/run-smoke.sh`）**：自动分配动态空闲端口对接本地假后端（`scripts/fake-backend.ts`），运行 `client/packages/app/e2e/` 全部 **7 份**核心回归 spec（`bot-groups.spec.ts`、`browser-tab.spec.ts`、`composer.spec.ts`、`mission-control.spec.ts`、`transcript-interactions.spec.ts`、`workbench-panels.spec.ts`、`workbench.spec.ts`）。
-- **真机全栈 E2E（`make app-live`）**：在隔离临时 `ELLO_HOME` 启动真实 Ello 服务端（`ello serve`），运行 `e2e/live/` 全部 **7 份**全栈回归 spec（`activity`、`approvals`、`delegation`、`fullstack`、`main-path`、`memory`、`settings`）。
+- **离线 Playwright 冒烟（`./scripts/run-smoke.sh`）**：自动分配动态空闲端口对接本地假后端（`scripts/fake-backend.ts`），运行 `client/packages/app/e2e/*.spec.ts` 全部离线回归用例（覆盖群聊、内置浏览器、输入器、Mission Control、对话交互与工作台面板）。
+- **零模型费用全栈冒烟（`./scripts/run-fullstack-smoke.sh`）**：在独立临时 `ELLO_HOME` 与动态端口启动真实 `ello serve` + `@ello/app`，验证前后端真实契约且不消耗模型额度。
+- **真机全栈 E2E（`make app-live`）**：在隔离临时 `ELLO_HOME` 启动真实 Ello 服务端（`ello serve`）并调用真实模型，运行 `client/packages/app/e2e/live/*.spec.ts` 全部全栈回归用例。
 
 ### 6.4 设计走查 5 项标尺
 
