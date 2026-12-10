@@ -27,8 +27,6 @@ primary = "flash"
 # ask_tools = []
 # 不覆盖 ask_bash：保留 git push 等默认待批规则。
 
-# 启用飞书时填好环境变量，再取消下面四行注释；整表不存在时不连飞书。
-# [connectors.feishu]
-# app_id_env = "ELLO_FEISHU_APP_ID"
-# app_secret_env = "ELLO_FEISHU_APP_SECRET"
-# owner_open_ids = ["${ELLO_FEISHU_OWNER_OPEN_ID}"]
+# 外部渠道连接器（飞书 / Slack / QQ 等）不再写入 config.toml（[connectors] 启用 extra="forbid"）。
+# 如需接入，请在服务启动后通过桌面端「连接器」页面或 POST /v1/connectors 热创建与管理；
+# [connectors] 仅接受平台无关的全局默认策略（auto_start / default_chunk_chars / default_dedupe_window_minutes）。

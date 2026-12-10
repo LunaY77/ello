@@ -1,10 +1,11 @@
 # Agent 执行循环与并发调度
 
-> **源码入口**：`python/packages/ello-agent/src/ello_agent/api/agent.py`、`loop/react.py`、`loop/state.py`、`events.py`、`queue/service.py`、`tools/scheduler.py`、`models/base.py`
-> **核心职责**：驱动单 Agent 的 ReAct 闭环（输入交付 → 上下文构建与压缩 → OpenAI Responses API 流式请求 → 工具并发/串行调度 → 事件流与结果落盘）。
-> **不可违反的边界**：同一 `Agent` 实例同一时刻只允许一个活动运行或手动压缩（并发调用抛 `RunBusyError`）；每次模型请求均以 `store=False` 无状态发出；无论工具成功、失败还是被取消，历史中绝不允许留下未配对的工具调用。
-> **相关文档**：[会话存储、上下文与记忆](./session-context-and-memory.md) · [执行环境、Skills 与模型重试](./runtime-and-extensions.md) · [15 个内置工具参考](./builtin-tools.md)
-> **验证命令**：`cd python && uv run pytest tests/unit/agent/test_react.py tests/unit/agent/test_context_queue.py tests/unit/agent/test_tools.py -q`
+> **Agent 速查卡**
+> - **源码入口**：`python/packages/ello-agent/src/ello_agent/api/agent.py`、`loop/react.py`、`loop/state.py`、`events.py`、`queue/service.py`、`tools/scheduler.py`、`models/base.py`
+> - **核心职责**：驱动单 Agent 的 ReAct 闭环（输入交付 → 上下文构建与压缩 → OpenAI Responses API 流式请求 → 工具并发/串行调度 → 事件流与结果落盘）。
+> - **不可违反的边界**：同一 `Agent` 实例同一时刻只允许一个活动运行或手动压缩（并发调用抛 `RunBusyError`）；每次模型请求均以 `store=False` 无状态发出；无论工具成功、失败还是被取消，历史中绝不允许留下未配对的工具调用。
+> - **相关文档**：[会话存储、上下文与记忆](./session-context-and-memory.md) · [执行环境、Skills 与模型重试](./runtime-and-extensions.md) · [15 个内置工具参考](./builtin-tools.md) · [错误码总表](../operations/config-errors-and-observability.md#23-ello_agent-内核五位错误码总表全部-38-个-errorcode)
+> - **验证命令**：`cd python && uv run pytest tests/unit/agent/test_react.py tests/unit/agent/test_context_queue.py tests/unit/agent/test_tools.py -q`
 
 ---
 
@@ -15,7 +16,7 @@
 | 装配层 | 核心类型 | 生命周期 | 持有内容 |
 | :--- | :--- | :--- | :--- |
 | 角色规格 | `AgentSpec` / `AgentDefinition` | 静态配置 | `prompt`、`model`、`tools`、`max_turns`、`max_runtime`、`allowed_skills`、`model_settings`、`fast` |
-| 进程运行时 | `AgentRuntime` | 进程级共享 | `model_resolver`、`client_pool`（`ModelClientPool`）、`task_registry`（`TaskRegistry`）、`tools`、`event_sinks`、`retry`、`compaction`、`library`、`web_search`、`tool_gate`、`secret_resolver` |
+| 进程运行时 | `AgentRuntime` | 进程级共享 | `model_resolver`、`client_pool`（`ModelClientPool`）、`task_registry`（`TaskRegistry`）、`tools`、`event_sinks`、`defaults`（`AgentDefaults`）、`retry`、`compaction`、`library`、`web_search`、`tool_gate`、`secret_resolver` |
 | 会话装配 | `AgentConfig` | 单会话独占 | `environment`、`log`（`MessageLog`）、`history`、`checkpoint`、`pruned_before`、`sources`、`sinks`、`model_settings`、`agent_id`、`session_id` |
 
 `Agent.stream()` 与 `Agent.run()` 共用同一条执行路径：`run()` 只是调用 `final_result(self.stream(...))` 消费完整事件流并返回 `AgentResult`（或在 `RunFailed` / `RunCancelled` 时抛出对应的 `ElloError`）。
@@ -146,3 +147,37 @@ sequenceDiagram
 - **主动取消**：调用 `Agent.cancel()` 或提前关闭 `stream()` 异步迭代器都会取消后台 `_drive` 任务，未完成工具补齐取消结果，历史经 `context.sync()` 落盘，最后产出 `RunCancelled`。
 - **运行超时**：`Agent._drive()` 使用 `asyncio.timeout(self._max_runtime)` 包裹整个运行（`UNLIMITED = -1` 表示不限时）；超时后包装为 `RunTimeoutError`（错误码 `B2004`）并通过 `RunFailed` 收口。
 - **手动压缩互斥**：`Agent.compact(instructions)` 同样占用 `_exclusive_operation`，期间 `busy` 为 `True`，事件只发往会话级 `EventSink`（`run_id` 为空）。
+
+### 最小 `stream()` 消费示例
+
+```python
+from ello_agent.events import (
+    ModelRetrying,
+    ModelStream,
+    RunCancelled,
+    RunCompleted,
+    RunFailed,
+    ToolCalled,
+    ToolFinished,
+)
+
+buffer: list[str] = []
+async for event in agent.stream("总结这个仓库的架构"):
+    match event:
+        case ModelStream(kind="text", text=delta):
+            buffer.append(delta)
+        case ModelRetrying():
+            buffer.clear()  # 重试前丢弃本次半截流式增量
+        case ToolCalled(display=disp):
+            print(f"[tool] {disp.title}: {disp.summary}")
+        case ToolFinished(summary=summary):
+            print(f"[done] {summary}")
+        case RunCompleted(result=res):
+            print(res.output)
+        case RunFailed(error=err):
+            print(f"failed [{err.code.value}]: {err.message}")
+        case RunCancelled():
+            print("cancelled")
+```
+
+全部 38 个 `ello_agent` 五位错误码（`A0xxx` / `B2xxx` / `C1xxx`）见 [配置、错误码与可观测性](../operations/config-errors-and-observability.md#23-ello_agent-内核五位错误码总表全部-38-个-errorcode)。

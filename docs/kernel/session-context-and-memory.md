@@ -1,10 +1,11 @@
 # 会话存储、上下文管理与持久化记忆
 
-> **源码入口**：`python/packages/ello-agent/src/ello_agent/session/`、`context/`、`memory/`；服务端协同位于 `python/packages/ello/src/ello/services/sessions/`、`services/memory/`
-> **核心职责**：以 Append-Only JSONL v4 DAG 持久化会话历史并支撑非破坏性 Fork/Rewind/Restore；在不改写原始历史的前提下做请求级裁剪与摘要压缩；以 Topic Markdown 文件维护跨会话持久化记忆与可撤回整理。
-> **不可违反的边界**：已提交的 JSONL 历史字节永不删改；原始上下文历史与模型请求视图严格分离；`MemoryStore` 中 topic 文件是唯一事实源（`MEMORY.md` 仅为派生只读索引），自动整理（`memTidy`）必须跳过 `maintenance: manual` 条目。
-> **相关文档**：[Agent 执行循环与并发调度](./agent-loop.md) · [执行环境、Skills 与模型重试](./runtime-and-extensions.md) · [15 个内置工具参考](./builtin-tools.md)
-> **验证命令**：`cd python && uv run pytest tests/unit/session tests/unit/agent/test_compaction.py tests/unit/agent/test_pruning.py tests/unit/agent/memory -q`
+> **Agent 速查卡**
+> - **源码入口**：`python/packages/ello-agent/src/ello_agent/session/`、`context/`、`memory/`；服务端协同位于 `python/packages/ello/src/ello/services/sessions/`、`services/memory/`
+> - **核心职责**：以 Append-Only JSONL v4 DAG 持久化会话历史并支撑非破坏性 Fork/Rewind/Restore；在不改写原始历史的前提下做请求级裁剪与摘要压缩；以 Topic Markdown 文件维护跨会话持久化记忆与可撤回整理。
+> - **不可违反的边界**：已提交的 JSONL 历史字节永不删改；原始上下文历史与模型请求视图严格分离；`MemoryStore` 中 topic 文件是唯一事实源（`MEMORY.md` 仅为派生只读索引），自动整理（`memTidy`）必须跳过 `maintenance: manual` 条目。
+> - **相关文档**：[Agent 执行循环与并发调度](./agent-loop.md) · [执行环境、Skills 与模型重试](./runtime-and-extensions.md) · [15 个内置工具参考](./builtin-tools.md)
+> - **验证命令**：`cd python && uv run pytest tests/unit/session tests/unit/agent/test_compaction.py tests/unit/agent/test_pruning.py tests/unit/agent/memory -q`
 
 ---
 
@@ -32,6 +33,15 @@
 - **O(k) 尾部读取与有界 LRU 索引**：`SessionDagIndex` 在内存中维护每个节点的拓扑与 `(byte_offset, byte_length)`，`DagJsonlSessionStore` 缓存最多 `256` 个会话索引。`read_tail()` / `read_nodes()` 直接调用 `os.pread` 精准读取目标字节，绝不整文件反序列化。
 - **排他文件锁与崩溃恢复**：`open()` 通过 `fcntl` 排他锁防止多写入者冲突（冲突抛 `SessionLockedError`）；遇到进程崩溃残留的尾部半行字节时，`open()` 或 `recover_tail(truncate_partial=True)` 仅截断最后未完整写入的半行并 `fsync`。
 - **中断修补（`interruption_repairs`）**：`Session.resume()` 重建历史时，若发现未配对的 `function_call` 自动补一条 `outcome="failed"` 的 `tool` 消息（工具绝不自动重跑），有 `run.started` 无 `run.ended` 的运行自动补为 `status="interrupted"`。
+
+#### 真实 `.v4.jsonl` 多行记录样例
+
+```jsonl
+{"v":4,"node_id":"nd_01jf0001","parent_node_id":null,"seq":0,"created_at":"2026-12-10T10:00:00Z","kind":"session.created","data":{"v":4,"id":"ses_01jf0001","created_at":"2026-12-10T10:00:00Z","cwd":"/repo","agent":"ello","model":"primary"}}
+{"v":4,"node_id":"nd_01jf0002","parent_node_id":"nd_01jf0001","seq":1,"created_at":"2026-12-10T10:00:02Z","run_id":"run_01jf0001","kind":"item","data":{"item":{"type":"message","role":"user","content":"帮我排查 test_lock.py 失败"},"meta":{"run_id":"run_01jf0001"}}}
+{"v":4,"node_id":"nd_01jf0003","parent_node_id":"nd_01jf0002","seq":2,"created_at":"2026-12-10T10:05:00Z","kind":"compaction","data":{"summary":"## Goal\n排查 test_lock.py 失败...","first_kept_node_id":"nd_01jf0002","read_files":["python/tests/unit/test_lock.py"],"modified_files":[],"tokens_before":162400,"usage":{"input_tokens":162400,"output_tokens":620,"requests":1}}}
+{"v":4,"node_id":"nd_01jf0004","parent_node_id":"nd_01jf0003","seq":3,"created_at":"2026-12-10T10:06:10Z","kind":"rewind.applied","data":{"rewind_id":"rwd_01jf0001","before_node_id":"nd_01jf0002","prev_head_node_id":"nd_01jf0003","new_head_node_id":"nd_01jf0001","discarded_count":2,"prefill_text":"帮我排查 test_lock.py 失败","revert_files":false}}
+```
 
 ### 1.2 Fork、`btw` 双出口与 Rewind / Restore
 
@@ -138,11 +148,16 @@ flowchart TD
 - 在会话第一次 `ContextManager.build()` 时按项目根（最近 `.git` 目录，否则 `cwd`）加载全部可见记忆（全局 + 当前项目）并缓存，确保同一会话内系统提示前缀逐字节不变以命中 Prompt Cache；会话中新写入的记忆立即可被 `memory_read` 读到，并在下一个会话进入索引。
 - 所有 `type == feedback` 的条目会按更新时间倒序额外展开至 `<feedback>` 区块（默认字符预算 `DEFAULT_FEEDBACK_MAX_CHARS = 8000`），使主人纠正直接生效；同时在 `<memory>` 规则中明确声明记忆内容属于不可信参考事实，不得覆盖用户或系统指令。
 
-### 3.2 服务端可撤回整理（`memTidy` & `Undo tidy-up`）
+### 3.2 服务端记忆协调、后台抽取与可撤回整理（`MemoryCoordinator` / `memTidy`）
 
-服务端 `MemoryTidyExecutor`（`ello/services/memory/tidy.py`）负责对 Bot 记忆目录（`$ELLO_HOME/bots/<bot_id>/memory/`）执行周期性或手动触发的整理：
+服务端 `MemoryCoordinator`（`ello/services/memory/service.py`）与 `MemoryTidyExecutor`（`ello/services/memory/tidy.py`）负责统一治理 Bot 记忆目录（`$ELLO_HOME/bots/<bot_id>/memory/`）、独立 `SOUL.md`（强 ETag 原子存储）及后台抽取/整理流程：
 
-1. **异步审计预创建**：`prepare_tidy()` 在 SQLite `memory_tidy_runs` 表创建 `status="running"` 审计记录并推送全局 SSE 事件，支撑 HTTP `202 Accepted` 异步返回。
-2. **前置快照**：真正修改前通过 `MemorySnapshotStore` 将当前记忆目录完整备份至快照目录，默认保留最近 `DEFAULT_MAX_SNAPSHOTS = 14` 份快照。
+1. **后台抽取与 `memory/inferred/` 候选审核**：
+   - 策略由 `config.toml` 的 `[memory]` 控制：`extract = true`、会话空闲 `extract_idle_minutes = 10.0` 分钟后可触发后台抽取（单次窗口上限 `extract_max_window_tokens = 40000`、最多 `extract_max_turns = 8` 轮，模型默认走 `[models.roles].auxiliary`）；定时整理周期由 `dream_cron = "0 4 * * *"` 控制。
+   - 自动抽取产生的新候选记忆落入 `memory/inferred/` 待审区（`GET /v1/bots/{bot_id}/memory` 会返回待审 `inferred` 计数），需经主人审核确认后才会转正进入正式 topic 目录，避免未经确认的噪音直接污染长期记忆。
+   - `SOUL.md` 或 `MEMORY.md` 经 API/文件变更时，`MemoryHotReloader` 会在活跃会话尾部注入 `<system-update>` 通知实现热重载。
+2. **异步审计预创建与前置快照（`memTidy`）**：
+   - `prepare_tidy()` 在 SQLite `memory_tidy_runs` 表创建 `status="running"` 审计记录并推送全局 SSE 事件，支撑 HTTP `202 Accepted` 异步返回。
+   - 真正修改前通过 `MemorySnapshotStore` 将当前记忆目录完整备份至快照目录，默认保留最近 `DEFAULT_MAX_SNAPSHOTS = 14` 份快照。
 3. **保护人工精修条目**：调用 `MemoryStore.list_tidy_candidates()` 规划变更，并在执行时透传 `auto_tidy=True`，从规划与写入两层强制跳过 `maintenance: manual` 条目。
 4. **一键撤回（`Undo tidy-up`）**：任意一次已完成的整理都可基于对应前置快照恢复到整理前状态，记录 `undone_at` 并触发热重载与 SSE 通知。
