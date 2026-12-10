@@ -9,8 +9,13 @@ from fastapi import APIRouter, Depends, Path, Query
 
 from ello.api.deps import MailboxServiceDep, SwarmServiceDep, require_auth
 from ello.core.errors import InvalidRequestError
-from ello.models.enums import BotMessageKind, BotMessageStatus, SwarmTaskStatus
-from ello.schemas.swarm import SwarmMessageListResponse, SwarmTaskListResponse
+from ello.schemas.swarm import (
+    BotMessageKind,
+    BotMessageStatus,
+    SwarmMessageListResponse,
+    SwarmTaskListResponse,
+    SwarmTaskStatus,
+)
 
 
 def _parse_offset_cursor(cursor: str | None) -> int:

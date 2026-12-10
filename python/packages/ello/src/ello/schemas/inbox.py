@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from ello.models.enums import InboxKind, InboxState
 from ello.services.inbox import (
     BrowserHandoffResolution,
     BrowserWriteResolution,
@@ -154,9 +155,11 @@ __all__ = [
     "ComputerForegroundResolveRequest",
     "FailResolveRequest",
     "InboxItemView",
+    "InboxKind",
     "InboxListResponse",
     "InboxResolveRequest",
     "InboxResolveResponse",
+    "InboxState",
     "MemoryCandidateResolveRequest",
     "to_domain_resolution",
 ]

@@ -30,7 +30,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Literal, cast
 
 import httpx
@@ -750,10 +749,10 @@ async def test_e2e_single_root_langfuse_v4_trace_tree_full_pipeline(tmp_path: Pa
             secret_key=SECRET_LF_SK,
             redactor=redactor,
         )
+        from tests.runtime_helpers import mount_test_runtime
+
         audit_store = RunScoreAuditStore()
         api_app = FastAPI()
-        api_app.state.token = SECRET_API_TOKEN.encode()
-        api_app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
         api_app.add_middleware(TraceContextMiddleware)
 
         async def _resolve_run_trace(rid: str) -> str | None:
@@ -771,13 +770,17 @@ async def test_e2e_single_root_langfuse_v4_trace_tree_full_pipeline(tmp_path: Pa
             return {"run_id": sub.run_id}
 
         register_exception_handlers(api_app)
-        api_app.state.tracing_config = tracing_cfg
-        api_app.state.tracing_export_health = export_health
-        api_app.state.langfuse_scores_client = scores_client
-        api_app.state.score_audit_store = audit_store
-        api_app.state.run_trace_resolver = _resolve_run_trace
-        api_app.state.redactor = redactor
-        api_app.state.observability_environ = lf_env
+        mount_test_runtime(
+            api_app,
+            token=SECRET_API_TOKEN.encode(),
+            tracing_config=tracing_cfg,
+            tracing_export_health=export_health,
+            langfuse_scores_client=scores_client,
+            score_audit_store=audit_store,
+            run_trace_resolver=_resolve_run_trace,
+            redactor=redactor,
+            environ=lf_env,
+        )
         api_app.include_router(observability_router, prefix="/v1")
 
         try:
@@ -1557,21 +1560,25 @@ async def _assert_score_degradation(
         timeout=0.15 if failure_mode == "slow_timeout" else 1.0,
         redactor=redactor,
     )
+    from tests.runtime_helpers import mount_test_runtime
+
     app = FastAPI()
     register_exception_handlers(app)
-    app.state.token = SECRET_API_TOKEN.encode()
-    app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
-    app.state.tracing_config = TracingConfig.model_validate(
-        {"exporter": "langfuse", "langfuse": {"base_url": base_url, "public_key": SECRET_LF_PK}}
-    )
-    app.state.tracing_export_health = health
-    app.state.langfuse_scores_client = scores_client
 
     def _resolve_trace(_run_id: str) -> str | None:
         return trace_id
 
-    app.state.run_trace_resolver = _resolve_trace
-    app.state.redactor = redactor
+    mount_test_runtime(
+        app,
+        token=SECRET_API_TOKEN.encode(),
+        tracing_config=TracingConfig.model_validate(
+            {"exporter": "langfuse", "langfuse": {"base_url": base_url, "public_key": SECRET_LF_PK}}
+        ),
+        tracing_export_health=health,
+        langfuse_scores_client=scores_client,
+        run_trace_resolver=_resolve_trace,
+        redactor=redactor,
+    )
     app.include_router(observability_router, prefix="/v1")
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:

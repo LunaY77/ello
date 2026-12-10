@@ -8,11 +8,11 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Path, Query, Response, status
 
 from ello.api.deps import BrowserServiceDep, require_auth, require_not_draining
-from ello.models.enums import BrowserProfileScope, SessionPermissionMode
 from ello.schemas.browser import (
     BrowserActionResult,
     BrowserBatchResult,
     BrowserProfileListResponse,
+    BrowserProfileScope,
     BrowserProfileView,
     BrowserSnapshotResult,
     BrowserTabListResponse,
@@ -24,6 +24,7 @@ from ello.schemas.browser import (
     HandoffTakeoverRequest,
     HandoffTakeoverResponse,
     PatchBrowserTabRequest,
+    SessionPermissionMode,
     TabActionHttpRequest,
     TabBatchHttpRequest,
 )

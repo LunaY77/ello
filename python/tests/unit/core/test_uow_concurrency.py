@@ -13,9 +13,9 @@ from sqlalchemy import event, select, text
 from sqlalchemy.exc import OperationalError
 
 from ello.core.database import Database, SlowTransactionError
-from ello.core.settings_repository import AppSettingRepository
 from ello.models import AppSettingRow
 from ello.services.bots import BotRepository
+from ello.services.settings_repository import AppSettingRepository
 
 
 class _Clock:

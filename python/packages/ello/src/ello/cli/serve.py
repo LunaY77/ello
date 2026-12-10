@@ -21,12 +21,12 @@ import typer
 import uvicorn
 
 from ello.assembly import Paths
+from ello.assembly.runtime import AppRuntime, build_runtime
 from ello.cli.agent_cli import register_agent_cli
 from ello.cli.swarm_cli import register_swarm_cli
 from ello.core.database import Database
 from ello.core.lock import InstanceLock, InstanceLockedError
 from ello.core.logging import log
-from ello.core.runtime import AppRuntime, build_runtime
 from ello.core.settings import ElloConfig, resolve_env_ref
 from ello.main import create_app
 from ello_agent.errors import ElloError

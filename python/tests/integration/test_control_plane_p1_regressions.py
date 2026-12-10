@@ -16,13 +16,13 @@ from fastapi import FastAPI
 from pydantic import JsonValue
 from starlette.types import Message, Scope
 
-from ello.api import create_app
 from ello.assembly import AppRuntime, Paths, build_runtime
 from ello.assembly.bridges import (
     InboxServiceAskPort,
     _InboxApprovalBridge,  # pyright: ignore[reportPrivateUsage]
 )
 from ello.core.settings import ElloConfig, TracingConfig
+from ello.main import create_app
 from ello.models import InboxKind
 from ello.services.bots import CreateBotInput
 from ello.services.harness import ApprovalRequest

@@ -8,9 +8,8 @@ from typing import cast
 from fastapi import APIRouter, Depends, WebSocket
 
 from ello.api.deps import HostBridgeDep, require_auth, require_not_draining
-from ello.core.lifespan import LifespanCoordinator
+from ello.api.runtime_protocol import RuntimeProtocol
 from ello.core.logging import log
-from ello.core.runtime import AppRuntime
 from ello.schemas.browser import HostListResponse
 from ello.services.host_bridge import HostBridge
 from ello.services.realtime.ws import (
@@ -48,22 +47,17 @@ class _StarletteWebSocketAdapter:
         return await self._ws.receive_bytes()
 
 
-def _resolve_ws_host_bridge(websocket: WebSocket) -> HostBridge | None:
+def _resolve_ws_runtime(websocket: WebSocket) -> RuntimeProtocol | None:
     runtime = getattr(websocket.app.state, "runtime", None)
-    if isinstance(runtime, AppRuntime):
-        return runtime.registries.host_bridge
-    bridge = getattr(websocket.app.state, "host_bridge", None)
-    return bridge if isinstance(bridge, HostBridge) else None
+    return cast(RuntimeProtocol, runtime) if runtime is not None else None
 
 
-def _is_ws_draining(websocket: WebSocket) -> bool:
-    runtime = getattr(websocket.app.state, "runtime", None)
-    if isinstance(runtime, AppRuntime) and runtime.lifespan.is_draining:
-        return True
-    lifespan = getattr(websocket.app.state, "lifespan", None)
-    if isinstance(lifespan, LifespanCoordinator) and lifespan.is_draining:
-        return True
-    return bool(getattr(websocket.app.state, "draining", False))
+def _resolve_ws_host_bridge(runtime: RuntimeProtocol | None) -> HostBridge | None:
+    return runtime.registries.host_bridge if runtime is not None else None
+
+
+def _is_ws_draining(runtime: RuntimeProtocol | None) -> bool:
+    return runtime is not None and runtime.lifespan.is_draining
 
 
 router = APIRouter(tags=["browser"])
@@ -82,20 +76,19 @@ async def list_hosts(bridge: HostBridgeDep) -> HostListResponse:
 @router.websocket("/hosts/bridge")
 async def ws_host_bridge_endpoint(websocket: WebSocket) -> None:
     """`WS /v1/hosts/bridge` 双向 JSON-RPC 2.0 桌面宿主桥接入口（常时鉴权 + 停机排水保护）。"""
-    if _is_ws_draining(websocket):
+    runtime = _resolve_ws_runtime(websocket)
+    if _is_ws_draining(runtime):
         await websocket.close(code=WS_CLOSE_GOING_AWAY, reason="Server draining")
         return
 
-    bridge = _resolve_ws_host_bridge(websocket)
-    if bridge is None:
+    bridge = _resolve_ws_host_bridge(runtime)
+    if bridge is None or runtime is None:
         await websocket.close(code=WS_CLOSE_GOING_AWAY, reason="HostBridge not configured")
         return
 
-    raw_token = getattr(websocket.app.state, "token", None)
-    expected_token: str | bytes | None = raw_token if isinstance(raw_token, (str, bytes)) else None
-    raw_verifier = getattr(websocket.app.state, "ws_token_verifier", None)
-    verifier = cast(TokenVerifier | None, raw_verifier if callable(raw_verifier) else None)
-    enable_heartbeat = bool(getattr(websocket.app.state, "ws_enable_heartbeat", True))
+    expected_token: bytes | None = runtime.api_token_bytes or None
+    verifier: TokenVerifier | None = runtime.ws_token_verifier
+    enable_heartbeat = runtime.ws_enable_heartbeat
 
     adapter = _StarletteWebSocketAdapter(websocket)
     try:

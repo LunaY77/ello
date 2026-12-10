@@ -23,3 +23,22 @@ forbidden_modules =
     codex
     agy
     antigravity
+
+[importlinter:contract:ello_five_layer_architecture]
+name = Five-layer unidirectional architecture (assembly -> api -> services -> models -> core)
+type = layers
+layers =
+    ello.assembly
+    ello.api
+    ello.services
+    ello.models
+    ello.core
+
+[importlinter:contract:ello_api_v1_no_direct_models]
+name = API v1 routes must not directly import ORM models
+type = forbidden
+source_modules =
+    ello.api.v1
+forbidden_modules =
+    ello.models
+allow_indirect_imports = True

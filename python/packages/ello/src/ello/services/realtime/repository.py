@@ -4,13 +4,40 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 
+from pydantic import JsonValue
 from sqlalchemy import CursorResult, delete, func, select
 
 from ello.core.database import Database
 from ello.models.enums import ChangeAction
 from ello.models.system import ChangeEventRow
+from ello.schemas.events import ChangeEventItem, ChangeEventsResponse
+
+
+def _decode_json_dict(raw: str | None) -> dict[str, JsonValue] | None:
+    if raw is None:
+        return None
+    try:
+        loaded = json.loads(raw)
+    except ValueError:
+        return None
+    if isinstance(loaded, dict):
+        return cast(dict[str, JsonValue], loaded)
+    return None
+
+
+def _row_to_item(row: ChangeEventRow) -> ChangeEventItem:
+    return ChangeEventItem(
+        seq=row.seq,
+        entity=row.entity,
+        action=row.action,
+        entity_id=row.entity_id,
+        scope=_decode_json_dict(row.scope_json) or {},
+        revision=row.revision,
+        patch=_decode_json_dict(row.patch_json),
+        created_at=row.created_at,
+    )
 
 
 def _dumps_json(value: Any) -> str:
@@ -51,6 +78,30 @@ class ChangeEventRepository:
                 .limit(limit)
             )
             return list((await session.execute(stmt)).scalars().all())
+
+    async def list_changes_page(self, *, after: int = 0, limit: int = 200) -> ChangeEventsResponse:
+        """在单次只读会话内返回增量变更分页响应，避免路由层直接依赖 ORM 行对象。"""
+        async with self.db.read_session() as session:
+            earliest_raw = (await session.execute(select(func.min(ChangeEventRow.seq)))).scalar_one_or_none()
+            earliest = int(earliest_raw) if earliest_raw is not None else None
+            latest = int((await session.execute(select(func.coalesce(func.max(ChangeEventRow.seq), 0)))).scalar_one())
+            stmt = (
+                select(ChangeEventRow)
+                .where(ChangeEventRow.seq > after)
+                .order_by(ChangeEventRow.seq.asc())
+                .limit(limit + 1)
+            )
+            rows = list((await session.execute(stmt)).scalars().all())
+
+        resync_required = after > 0 and earliest is not None and earliest > after + 1
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        return ChangeEventsResponse(
+            items=tuple(_row_to_item(row) for row in page),
+            latest_seq=latest,
+            has_more=has_more,
+            resync_required=resync_required,
+        )
 
     async def append(
         self,

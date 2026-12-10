@@ -8,7 +8,6 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Depends, Header, Query, Response
 
 from ello.api.deps import BotRegistryDep, SessionManagerDep, require_auth
-from ello.models.enums import ProjectAccessRole
 from ello.schemas.bots import (
     BotActionRequest,
     BotDeleteMode,
@@ -22,6 +21,7 @@ from ello.schemas.bots import (
     DeleteBotResult,
     HomeSessionResetRequest,
     HomeSessionResetResponse,
+    ProjectAccessRole,
     UpdateBotInput,
 )
 

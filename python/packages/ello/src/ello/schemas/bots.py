@@ -56,5 +56,6 @@ __all__ = [
     "DeleteBotResult",
     "HomeSessionResetRequest",
     "HomeSessionResetResponse",
+    "ProjectAccessRole",
     "UpdateBotInput",
 ]
