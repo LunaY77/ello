@@ -4,14 +4,7 @@
 
 1. 在仓库的 `python/` 目录执行 `uv sync --locked`。选定一个持久的 `ELLO_HOME` 目录并建好 `logs` 子目录（权限仅限自己访问），配好模型配置。
 
-   **飞书连接器（可选，不用直接跳过）**：如需接入飞书，在 `config.toml` 中追加：
-
-   ```toml
-   [connectors.feishu]
-   app_id_env = "ELLO_FEISHU_APP_ID"
-   app_secret_env = "ELLO_FEISHU_APP_SECRET"
-   owner_open_ids = ["${ELLO_FEISHU_OWNER_OPEN_ID}"]
-   ```
+   **飞书等外部渠道连接器（可选，不用直接跳过）**：`config.toml` 的 `[connectors]` 已启用 `extra="forbid"`，**不再支持写 `[connectors.feishu]`**。如需接入飞书，请在 `ello serve` 启动后通过桌面端「连接器」页面或 `POST /v1/connectors` 热创建。
 
    飞书企业自建应用需开启机器人能力、使用长连接接收事件并仅订阅 `im.message.receive_v1`；授予接收私聊、发送消息、加表情及读取消息图片/文件权限，发布版本使其对主人可用。
 

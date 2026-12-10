@@ -11,7 +11,7 @@ All commands return JSON (`--json` default). On `ok: false`, inspect `error_code
 
 - Spawn one task:
   `ello swarm spawn --to "@bot" --title "<task>" [--spec-json '{"scope":"..."}'] [--swarm-id "<id>"] --json`
-- Unix pipe fan-out (JSONL or plain lines):
+- Unix pipe fan-out (JSONL or plain lines; **note**: commands containing a shell pipe `|` escalate to L2 human approval outside `full_access` mode — for approval-free fan-out, prefer single-command `ello swarm spawn` calls without `|` or confirm the session is in `full_access`):
   `git diff --name-only | ello swarm spawn --stdin-lines --to "@reviewer" --title-template "Review {item}" --json`
   `printf '{"to":"@a","title":"Part 1"}\n{"to":"@b","title":"Part 2"}\n' | ello swarm spawn --stdin-jsonl --json`
 - Check swarm progress:
