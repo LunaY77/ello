@@ -9,6 +9,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ello.core.database import ChangeAction
+
 type SessionPermissionMode = Literal["ask", "accept_edits", "smart_auto", "full_access"]
 type BotPermissionMode = Literal["inherit", "ask", "accept_edits", "smart_auto", "full_access"]
 type ComputerTarget = Literal["local", "cloud"]
@@ -71,7 +73,7 @@ type BrowserHostKind = Literal["desktop", "headless"]
 type PageAnnotationIntent = Literal["change", "question"]
 type PageAnnotationPriority = Literal["low", "normal", "high"]
 type PageAnnotationStatus = Literal["draft", "sent", "resolved"]
-type ChangeAction = Literal["created", "updated", "deleted", "state_changed"]
+# ChangeAction 权威定义位于 ello.core.database，此处保留重导出以遵守 models -> core 单向依赖
 type BotGroupReplyPolicyKind = Literal["bot", "all", "mentioned_only"]
 type BotGroupMessageSenderKind = Literal["user", "bot"]
 type BotGroupMessageStatus = Literal["pending", "streaming", "completed", "failed"]

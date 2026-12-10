@@ -10,7 +10,6 @@ from fastapi import APIRouter, Depends, Header, Query, Response, status
 from fastapi.responses import StreamingResponse
 
 from ello.api.deps import OptionalRealtimeHubDep, SessionManagerDep, require_auth, require_stream_auth
-from ello.models.enums import SessionKind
 from ello.services.runs import SessionOperationError
 from ello.services.sessions import (
     CompactSessionRequest,
@@ -36,6 +35,7 @@ from ello.services.sessions import (
     RewindResponse,
     SessionBranchesResponse,
     SessionCreateRequest,
+    SessionKind,
     SessionListResponse,
     SessionPatchRequest,
     SessionRecordsResponse,

@@ -8,7 +8,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Response
 
 from ello.api.deps import WorkItemServiceDep, require_auth, require_write_not_draining
-from ello.models.enums import WorkItemStatus
 from ello.services.items import (
     DEFAULT_ITEMS_PAGE_LIMIT,
     MAX_ITEMS_PAGE_LIMIT,
@@ -23,6 +22,7 @@ from ello.services.items import (
     WorkItemDetailView,
     WorkItemLinkView,
     WorkItemListResponse,
+    WorkItemStatus,
     WorkItemView,
 )
 

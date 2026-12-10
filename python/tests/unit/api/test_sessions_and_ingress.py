@@ -33,6 +33,7 @@ from ello.services.runs import (
 from ello.services.sessions import SessionManager
 from ello.services.workspace.repository import ProjectRepository
 from ello_agent.session import DagJsonlSessionStore
+from tests.runtime_helpers import mount_test_runtime
 
 
 class _InstantHandle:
@@ -131,9 +132,7 @@ async def test_sessions_crud_patch_optimistic_lock_pagination_and_a9_cli_resume(
     manager = SessionManager(db=db, journal=journal, scheduler=scheduler, runner=runner)
 
     app = FastAPI()
-    app.state.token = b"test-sessions-token"
-    app.state.session_manager = manager
-    app.state.realtime_hub = realtime
+    mount_test_runtime(app, token=b"test-sessions-token", session_manager=manager, realtime_hub=realtime)
     register_exception_handlers(app)
     app.include_router(sessions_router, prefix="/v1")
 
@@ -274,9 +273,7 @@ async def test_d8_ordered_multi_bot_segments_parts_and_idempotency_replay_confli
     manager = SessionManager(db=db, journal=journal, scheduler=scheduler, runner=runner)
 
     app = FastAPI()
-    app.state.token = b"test-sessions-token"
-    app.state.session_manager = manager
-    app.state.realtime_hub = realtime
+    mount_test_runtime(app, token=b"test-sessions-token", session_manager=manager, realtime_hub=realtime)
     register_exception_handlers(app)
     app.include_router(sessions_router, prefix="/v1")
 
@@ -508,9 +505,7 @@ async def test_sessions_http_routes_rewind_btw_handover_queue_stop_resume_and_cl
     manager = SessionManager(db=db, journal=journal, scheduler=scheduler, runner=runner)
 
     app = FastAPI()
-    app.state.token = b"test-sessions-token"
-    app.state.session_manager = manager
-    app.state.realtime_hub = realtime
+    mount_test_runtime(app, token=b"test-sessions-token", session_manager=manager, realtime_hub=realtime)
     register_exception_handlers(app)
     app.include_router(sessions_router, prefix="/v1")
 

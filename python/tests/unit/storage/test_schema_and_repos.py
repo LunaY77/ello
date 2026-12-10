@@ -19,7 +19,6 @@ from ello.core.errors import (
     ResourceNotFoundError,
     RevisionConflictError,
 )
-from ello.core.settings_repository import AppSettingRepository
 from ello.migrations import ALEMBIC_INI_PATH
 from ello.models import (
     BOT_PERMISSION_MODES,
@@ -52,6 +51,7 @@ from ello.services.sessions import (
     SessionRepository,
     SessionRewindRepository,
 )
+from ello.services.settings_repository import AppSettingRepository
 from ello.services.workflows import WorkflowRepository, WorkflowRunRepository
 from ello.services.workspace.repository import CodeCommentRepository, ProjectRepository, WorktreeRepository
 

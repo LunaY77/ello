@@ -33,6 +33,7 @@ from ello_agent import AgentSpec
 from ello_agent.messages import JsonObject
 from ello_agent.models import ResolvedModel, StaticResolver
 from ello_agent.models.base import StreamEvent
+from tests.runtime_helpers import mount_test_runtime
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[4] / "packages/ello/src/ello"
 
@@ -180,8 +181,7 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
     app = FastAPI()
     register_exception_handlers(app)
     app.dependency_overrides[require_auth] = lambda: None
-    app.state.harness_registry = registry
-    app.state.skill_probe_service = skill_service
+    mount_test_runtime(app, harness_registry=registry, skill_probe_service=skill_service)
     app.include_router(harnesses_router, prefix="/v1")
     app.include_router(skills_router, prefix="/v1")
 

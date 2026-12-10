@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -28,6 +27,7 @@ from ello.services.inbox import (
 )
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.sessions import SessionRepository
+from tests.runtime_helpers import mount_test_runtime
 
 
 class _Clock:
@@ -56,7 +56,7 @@ def _build_asgi_app(service: InboxService) -> FastAPI:
     v1 = APIRouter(prefix="/v1")
     v1.include_router(default_inbox_router)
     app.include_router(v1)
-    app.state.inbox_service = service
+    mount_test_runtime(app, inbox_service=service)
     return app
 
 
@@ -350,9 +350,7 @@ async def test_default_inbox_router_requires_bearer_auth(tmp_path: Path) -> None
         v1.include_router(default_inbox_router)
         app.include_router(v1)
         register_exception_handlers(app)
-        app.state.inbox_service = service
-        app.state.token = b"secret-inbox-token"
-        app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
+        mount_test_runtime(app, inbox_service=service, token=b"secret-inbox-token")
 
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

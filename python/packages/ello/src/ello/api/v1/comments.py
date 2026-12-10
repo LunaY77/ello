@@ -8,7 +8,6 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Response
 
 from ello.api.deps import CodeCommentServiceDep, require_auth
-from ello.models.enums import CodeCommentStatus
 from ello.services.workspace.comments import (
     DEFAULT_COMMENTS_LIMIT,
     MAX_COMMENTS_LIMIT,
@@ -16,6 +15,7 @@ from ello.services.workspace.comments import (
     BatchSendCodeCommentsResponse,
     CodeComment,
     CodeCommentListResponse,
+    CodeCommentStatus,
     CreateCodeCommentInput,
     UpdateCodeCommentInput,
 )

@@ -338,6 +338,7 @@ __all__ = [
     "CodeComment",
     "CodeCommentListResponse",
     "CodeCommentService",
+    "CodeCommentStatus",
     "CreateCodeCommentInput",
     "InvalidCodeCommentError",
     "SessionLookupPort",

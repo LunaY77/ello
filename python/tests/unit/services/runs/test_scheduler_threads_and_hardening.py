@@ -11,7 +11,6 @@ from sqlalchemy import update
 
 from ello.core.database import Database
 from ello.core.lifespan import RunTaskRegistry
-from ello.core.settings_repository import AppSettingRepository
 from ello.models import SessionNodeRow, SessionRewindRow, SessionRow
 from ello.services.bots import BotRepository
 from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
@@ -29,6 +28,7 @@ from ello.services.runs import (
 )
 from ello.services.runs.scheduler import _ActiveRun  # pyright: ignore[reportPrivateUsage]
 from ello.services.sessions import SessionHarnessThreadRepository, SessionRepository, SessionRewindRepository
+from ello.services.settings_repository import AppSettingRepository
 from ello_agent.messages import ItemMeta, Message, ReasoningItem, ReasoningSummaryPart
 from ello_agent.session import DagJsonlSessionStore
 

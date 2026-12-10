@@ -15,10 +15,11 @@ def lint() -> None:
 
 
 def check() -> None:
-    """lint、格式、类型与测试；与 CI 一致。"""
+    """lint、格式、架构分层、类型与测试；与 CI 一致。"""
     _run(
         ["ruff", "check", *PATHS],
         ["ruff", "format", "--check", *PATHS],
+        ["lint-imports"],
         ["pyright", *PATHS],
         ["pytest", "-q"],
     )

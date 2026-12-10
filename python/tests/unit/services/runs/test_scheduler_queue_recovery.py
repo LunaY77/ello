@@ -14,7 +14,6 @@ from typing import Literal
 from ello.core.database import Database
 from ello.core.errors import ModelUnavailableError
 from ello.core.lifespan import RunTaskRegistry
-from ello.core.settings_repository import AppSettingRepository
 from ello.services.bots import BotRepository
 from ello.services.inbox import InboxRepository
 from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
@@ -32,6 +31,7 @@ from ello.services.runs import (
     SessionJournal,
 )
 from ello.services.sessions import SessionNodeRepository, SessionRepository
+from ello.services.settings_repository import AppSettingRepository
 from ello_agent.messages import UserMessageItem, content_text
 from ello_agent.session import DagJsonlSessionStore, ItemRecordV4
 

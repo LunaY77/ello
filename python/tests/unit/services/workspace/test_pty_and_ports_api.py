@@ -10,7 +10,6 @@ import os
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 from fastapi import APIRouter, FastAPI
@@ -32,6 +31,7 @@ from ello.services.realtime.ws import (
 from ello.services.workspace.ports import PortScanConfig, PortScanner
 from ello.services.workspace.pty import PtyConfig, PtyManager
 from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
+from tests.runtime_helpers import mount_test_runtime
 
 
 class _AsgiWebSocketClient:
@@ -178,11 +178,13 @@ async def test_default_router_enforces_bearer_auth_ws_auth_and_422_jsonable_enco
     v1 = APIRouter(prefix="/v1")
     v1.include_router(default_terminals_router)
     app.include_router(v1)
-    app.state.token = api_credential.encode("utf-8")
-    app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
-    app.state.pty_manager = pty_manager
-    app.state.port_scanner = port_scanner
-    app.state.realtime_hub = hub
+    mount_test_runtime(
+        app,
+        token=api_credential.encode("utf-8"),
+        pty_manager=pty_manager,
+        port_scanner=port_scanner,
+        realtime_hub=hub,
+    )
 
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -329,11 +331,14 @@ async def test_ws_real_pty_end_to_end_streaming_resize_signal_reconnect_and_port
     app = FastAPI()
     register_exception_handlers(app)
     app.dependency_overrides[require_auth] = lambda: None
-    app.state.pty_manager = pty_manager
-    app.state.port_scanner = port_scanner
-    app.state.ws_manager = ws_manager
-    app.state.ws_token_verifier = _single_use_ticket_verifier
-    app.state.ws_enable_heartbeat = False
+    mount_test_runtime(
+        app,
+        pty_manager=pty_manager,
+        port_scanner=port_scanner,
+        ws_manager=ws_manager,
+        ws_token_verifier=_single_use_ticket_verifier,
+        ws_enable_heartbeat=False,
+    )
     app.include_router(default_terminals_router, prefix="/v1")
 
     try:
@@ -469,9 +474,8 @@ async def test_ws_router_fails_closed_when_no_auth_configured(tmp_path: Path) ->
     )
     app = FastAPI()
     register_exception_handlers(app)
-    app.state.pty_manager = pty_manager
-    app.state.ws_enable_heartbeat = False
-    # 未配置 token / ws_token / ws_token_verifier / app.state.token -> 必须默认关闭拒绝（4401）
+    mount_test_runtime(app, pty_manager=pty_manager, ws_enable_heartbeat=False)
+    # 未配置 token / ws_token / ws_token_verifier -> 必须默认关闭拒绝（4401）
     app.include_router(default_terminals_router, prefix="/v1")
     try:
         snap = await pty_manager.create_terminal(wid, args=["-i"])
@@ -495,9 +499,12 @@ async def test_ws_natural_exit_control_errors_and_exited_reconnect_replay(tmp_pa
     app = FastAPI()
     register_exception_handlers(app)
     app.dependency_overrides[require_auth] = lambda: None
-    app.state.pty_manager = pty_manager
-    app.state.ws_manager = ws_manager
-    app.state.ws_enable_heartbeat = False
+    mount_test_runtime(
+        app,
+        pty_manager=pty_manager,
+        ws_manager=ws_manager,
+        ws_enable_heartbeat=False,
+    )
     app.include_router(default_terminals_router, prefix="/v1")
     ws_headers = {"Authorization": "Bearer ws_exit_" + "cred"}
 

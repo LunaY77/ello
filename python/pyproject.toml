@@ -16,6 +16,7 @@ ello-agent = { workspace = true }
 
 [dependency-groups]
 dev = [
+    "import-linter>=2.3",
     "pyright>=1.1.414",
     "pytest>=9.0.2",
     "pytest-asyncio>=1.3.0",

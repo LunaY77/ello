@@ -5,20 +5,18 @@ from __future__ import annotations
 import secrets
 from dataclasses import FrozenInstanceError
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
 
-from ello.assembly import Paths
-from ello.core.runtime import (
+from ello.assembly import (
     AppRuntime,
+    Paths,
     RuntimeModules,
     RuntimeRegistries,
     RuntimeResources,
     RuntimeState,
     StreamTicketStore,
-    bind_runtime_state,
     build_runtime,
 )
 from ello.core.settings import ElloConfig
@@ -162,18 +160,16 @@ async def test_main_make_lifespan_starts_and_stops_runtime_and_aggregates_failur
     assert isinstance(exc_info.value.exceptions[1], BaseExceptionGroup)
 
 
-async def test_bind_runtime_state_and_create_app_expose_runtime(tmp_path: Path) -> None:
+async def test_create_app_binds_only_runtime_on_app_state(tmp_path: Path) -> None:
     bearer = secrets.token_hex(8)
     runtime = _make_runtime(tmp_path, api_key_value=bearer)
-    state = SimpleNamespace()
-    bind_runtime_state(state, runtime, token=bearer)
-    assert state.runtime is runtime
-    assert state.control_plane is runtime
-    assert state.database is runtime.resources.database
-    assert state.token == bearer.encode("utf-8")
-
     app = create_app(runtime, bearer)
     assert app.state.runtime is runtime
+    assert runtime.api_token_bytes == bearer.encode("utf-8")
+    assert runtime.ws_token_verifier is not None
+    assert not hasattr(app.state, "control_plane")
+    assert not hasattr(app.state, "database")
+    assert not hasattr(app.state, "token")
     await runtime.close()
 
 

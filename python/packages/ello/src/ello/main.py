@@ -14,7 +14,7 @@ from starlette.types import Lifespan
 from ello import __version__
 from ello.api.errors import JSONResponse, register_exception_handlers
 from ello.api.v1 import v1_router
-from ello.core.runtime import AppRuntime, bind_runtime_state
+from ello.assembly.runtime import AppRuntime
 from ello.middleware import (
     AccessLogMiddleware,
     BodyLimitMiddleware,
@@ -73,7 +73,9 @@ def create_app(
     """构造绑定 ``AppRuntime``、Bearer 鉴权、全链路中间件与统一异常出口的 FastAPI 应用。"""
     effective_lifespan = lifespan if lifespan is not None else (make_lifespan(runtime) if manage_lifespan else None)
     app = create_openapi_app(lifespan=effective_lifespan)
-    bind_runtime_state(app.state, runtime, token=token)
+    runtime.configure_api_token(token)
+    # app.state 仅挂唯一组合根引用，彻底禁止 40+ 散装属性平铺与请求期隐式兜底构造
+    app.state.runtime = runtime
 
     if extra_routes:
         app.router.routes.extend(extra_routes)

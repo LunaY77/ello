@@ -11,12 +11,13 @@ from fastapi import APIRouter, Depends, Header, Path, Query
 from ello.api.deps import InboxServiceDep, require_auth
 from ello.core.errors import InvalidRequestError, ResourceNotFoundError
 from ello.core.pagination import decode_pair_cursor, encode_cursor
-from ello.models.enums import InboxKind, InboxState
 from ello.schemas.inbox import (
     InboxItemView,
+    InboxKind,
     InboxListResponse,
     InboxResolveRequest,
     InboxResolveResponse,
+    InboxState,
     to_domain_resolution,
 )
 from ello.services.inbox import HIGH_RISK_INBOX_KINDS, ResolveIdempotencySpec, canonical_json_bytes

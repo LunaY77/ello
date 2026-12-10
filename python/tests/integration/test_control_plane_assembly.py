@@ -15,12 +15,12 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from ello.api import create_app, create_openapi_app
 from ello.assembly import AppRuntime, Paths, build_runtime
 from ello.assembly.bridges import _InboxApprovalBridge  # pyright: ignore[reportPrivateUsage]
 from ello.core.database import utc
 from ello.core.lifespan import ShutdownPhase
 from ello.core.settings import ElloConfig, LangfuseExporter, TracingConfig
+from ello.main import create_app, create_openapi_app
 from ello.models import RunRow
 from ello.services.bots import CreateBotInput
 from ello.services.harness import ApprovalRequest

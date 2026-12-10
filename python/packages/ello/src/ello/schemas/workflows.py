@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from ello.models.enums import WorkflowTriggerKind
 from ello.services.workflows import (
     CreateWorkflowInput,
     TriggerEventRequest,
@@ -24,5 +25,6 @@ __all__ = [
     "UpdateWorkflowInput",
     "WorkflowPage",
     "WorkflowRunPage",
+    "WorkflowTriggerKind",
     "WorkflowView",
 ]

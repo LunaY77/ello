@@ -158,7 +158,7 @@ class _RecordingSlotReleaser:
     def __init__(self, trace: list[str]) -> None:
         self._trace = trace
 
-    async def release_llm_slot(
+    async def release_slot(
         self,
         *,
         run_id: str,
@@ -168,7 +168,7 @@ class _RecordingSlotReleaser:
     ) -> None:
         self._trace.append(f"release:{run_id}:{inbox_item_id}")
 
-    async def reacquire_llm_slot(
+    async def reacquire_slot(
         self,
         *,
         run_id: str,
