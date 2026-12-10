@@ -17,7 +17,7 @@ from pydantic import JsonValue
 from starlette.types import Message, Scope
 
 from ello.api import create_app
-from ello.assembly import AppRuntime, Paths, build_control_plane
+from ello.assembly import AppRuntime, Paths, build_runtime
 from ello.assembly.bridges import (
     InboxServiceAskPort,
     _InboxApprovalBridge,  # pyright: ignore[reportPrivateUsage]
@@ -59,7 +59,7 @@ async def _make_control_plane(
     *,
     start_internal_bridge: bool = False,
 ) -> tuple[AppRuntime, httpx.AsyncClient, FastAPI]:
-    cp = build_control_plane(
+    cp = build_runtime(
         Paths(tmp_path),
         config=ElloConfig(tracing=TracingConfig()),
         resolver=_dummy_resolver(),
@@ -366,7 +366,7 @@ async def test_inbox_ask_port_and_internal_ask_hot_path_choice_note_timeout_and_
 
 
 async def test_ws_stream_ticket_single_use_and_bearer_auth_on_control_plane_terminals(tmp_path: Path) -> None:
-    """回归缺陷 3：`bind_control_plane_state` 绑定 `ws_token_verifier`，验证一次性票据与 Bearer 通道。"""
+    """回归缺陷 3：`bind_runtime_state` 绑定 `ws_token_verifier`，验证一次性票据与 Bearer 通道。"""
     cp, client, app = await _make_control_plane(tmp_path)
     try:
         repo_dir = tmp_path / "pty-repo"

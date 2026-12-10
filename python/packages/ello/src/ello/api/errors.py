@@ -36,24 +36,6 @@ class JSONResponse(FastAPIJSONResponse):
     media_type = "application/json; charset=utf-8"
 
 
-class Fault(StarletteHTTPException):
-    """携带 Ello 错误码与安全文案的 HTTP 业务异常。"""
-
-    def __init__(
-        self,
-        status_code: int = 400,
-        code: str = "INVALID_REQUEST",
-        detail: str = "Invalid request",
-        details: dict[str, Any] | None = None,
-        *,
-        retryable: bool = False,
-    ) -> None:
-        super().__init__(status_code=status_code, detail=detail)
-        self.code = code
-        self.details = details or {}
-        self.retryable = retryable
-
-
 def error_response(
     status_code: int,
     code: str,
@@ -165,28 +147,6 @@ async def _handle_ello_error(request: Request, exc: Exception) -> JSONResponse:
     return error_response(status_code, code, exc.message, retryable=retryable)
 
 
-async def _handle_fault(request: Request, exc: Exception) -> JSONResponse:
-    if not isinstance(exc, Fault):
-        return await _handle_unhandled(request, exc)
-    log.warning(
-        f"HTTP {request.method} {request.url.path} -> {exc.status_code} {exc.code}",
-        event_name="api_fault_error",
-        method=request.method,
-        path=request.url.path,
-        status_code=exc.status_code,
-        error_code=exc.code,
-        retryable=exc.retryable,
-        exception_type=type(exc).__name__,
-    )
-    return error_response(
-        exc.status_code,
-        exc.code,
-        str(exc.detail),
-        exc.details,
-        retryable=exc.retryable,
-    )
-
-
 async def _handle_validation(request: Request, exc: Exception) -> JSONResponse:
     raw_errors = list(exc.errors()) if isinstance(exc, RequestValidationError) else []
     encoded = jsonable_encoder(raw_errors, custom_encoder={BaseException: str})
@@ -245,22 +205,16 @@ def register_exception_handlers(app: FastAPI) -> None:
     """在 FastAPI 应用上注册唯一异常处理链（DomainError、ElloError、Validation 与兜底 500）。"""
     app.add_exception_handler(DomainError, _handle_domain_error)
     app.add_exception_handler(ElloError, _handle_ello_error)
-    app.add_exception_handler(Fault, _handle_fault)
     app.add_exception_handler(RequestValidationError, _handle_validation)
     app.add_exception_handler(StarletteHTTPException, _handle_http)
     app.add_exception_handler(Exception, _handle_unhandled)
 
 
-install_exception_handlers = register_exception_handlers
-
-
 __all__ = [
     "ErrorDetail",
     "ErrorResponse",
-    "Fault",
     "JSONResponse",
     "error_response",
-    "install_exception_handlers",
     "register_exception_handlers",
     "request_payload_hash",
 ]

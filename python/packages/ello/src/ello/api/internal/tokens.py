@@ -13,9 +13,9 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field
 
+from ello.core.logging import log
 from ello.models.enums import SessionPermissionMode
 from ello.services.realtime.session_bus import HarnessId
 
@@ -153,12 +153,13 @@ class RunTokenRegistry:
             )
             self._digests_by_run.setdefault(run_id, set()).add(digest)
 
-        logger.debug(
-            "已签发单 Run 内部桥接令牌 run_id={} session_id={} bot_id={} dispatch_id={}",
-            run_id,
-            session_id,
-            bot_id,
-            dispatch_id,
+        log.debug(
+            "已签发单 Run 内部桥接令牌",
+            event_name="internal_run_token_issued",
+            run_id=run_id,
+            session_id=session_id,
+            bot_id=bot_id,
+            dispatch_id=dispatch_id,
         )
         return IssuedRunToken(token=raw_token, scope=scope)
 
@@ -189,7 +190,12 @@ class RunTokenRegistry:
             for digest in digests:
                 if self._by_digest.pop(digest, None) is not None:
                     removed += 1
-        logger.debug("已吊销单 Run 内部桥接令牌 run_id={} revoked={}", run_id, removed)
+        log.debug(
+            "已吊销单 Run 内部桥接令牌",
+            event_name="internal_run_token_revoked",
+            run_id=run_id,
+            revoked=removed,
+        )
         return removed
 
     def revoke_token(self, token: str) -> bool:
@@ -202,7 +208,11 @@ class RunTokenRegistry:
             if entry is None or not hmac.compare_digest(entry.raw_token, token):
                 return False
             self._remove_digest_locked(digest)
-        logger.debug("已按令牌吊销单 Run 内部桥接令牌 run_id={}", entry.scope.run_id)
+        log.debug(
+            "已按令牌吊销单 Run 内部桥接令牌",
+            event_name="internal_run_token_revoked_by_value",
+            run_id=entry.scope.run_id,
+        )
         return True
 
     def clear(self) -> None:

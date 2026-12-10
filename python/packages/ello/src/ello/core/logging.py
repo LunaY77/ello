@@ -247,6 +247,13 @@ def configure_logging(
     )
 
 
+def enable_library_logging(*packages: str) -> None:
+    """启用库级 Loguru 命名空间（默认开启 `ello_agent` 与 `ello`）。"""
+    targets = packages if packages else ("ello_agent", "ello")
+    for pkg in targets:
+        logger.enable(pkg)
+
+
 def shutdown_logging() -> None:
     """刷盘并移除所有 Loguru sink，释放异步队列与文件句柄。"""
     logger.complete()
@@ -315,6 +322,7 @@ __all__ = [
     "bind_request_context",
     "clear_request_context",
     "configure_logging",
+    "enable_library_logging",
     "log",
     "log_context",
     "resolve_log_format",

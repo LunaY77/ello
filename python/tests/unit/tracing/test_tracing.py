@@ -180,8 +180,8 @@ async def test_tracing_off_does_not_import_the_sdk(tmp_path: Path) -> None:
     script = (
         "import sys\n"
         "from pathlib import Path\n"
-        "from ello.assembly import Paths, build\n"
-        f"assembly = build(Paths(Path({str(tmp_path)!r})))\n"
+        "from ello.assembly import Paths, build_runtime\n"
+        f"assembly = build_runtime(Paths(Path({str(tmp_path)!r})))\n"
         "assert assembly.tracing is None and assembly.memory_coordinator is not None\n"
         "assert not any(name.startswith('opentelemetry.sdk') for name in sys.modules), 'sdk imported'\n"
     )

@@ -16,7 +16,6 @@ from datetime import UTC, datetime
 from types import TracebackType
 from typing import Literal, Self
 
-from loguru import logger
 from opentelemetry import context, trace
 from opentelemetry.context import Context
 from opentelemetry.trace import (
@@ -30,6 +29,7 @@ from opentelemetry.trace import (
 )
 from opentelemetry.trace.span import TraceState
 
+from ello.core.logging import log
 from ello.core.settings import ContentPolicy
 from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 
@@ -767,12 +767,13 @@ class HarnessRunSpan:
         self._w3c_token: Token[W3CTraceContext | None] | None = (
             set_current_trace_context(span_w3c) if span_w3c is not None else None
         )
-        logger.debug(
-            "Started harness.run span harness={} run_id={} session_id={} trace_id={}",
-            harness,
-            run_id,
-            session_id,
-            span_w3c.trace_id if span_w3c is not None else "",
+        log.debug(
+            "已启动 harness.run Span",
+            event_name="tracing_harness_run_span_started",
+            harness=harness,
+            run_id=run_id,
+            session_id=session_id,
+            trace_id=span_w3c.trace_id if span_w3c is not None else "",
         )
 
     @property
@@ -1098,7 +1099,11 @@ class HarnessRunSpan:
             try:
                 reset_current_trace_context(self._w3c_token)
             except ValueError as exc:
-                logger.debug("Skipped resetting W3C trace context across tasks: {}", exc)
+                log.debug(
+                    "跨协程跳过重置 harness W3C Trace 上下文",
+                    event_name="tracing_harness_w3c_reset_skipped",
+                    error=str(exc),
+                )
             self._w3c_token = None
         if self._otel_token is not None:
             context.detach(self._otel_token)
@@ -1201,7 +1206,11 @@ class WorkflowRunSpan:
             try:
                 reset_current_trace_context(self._w3c_token)
             except ValueError as exc:
-                logger.debug("Skipped resetting workflow W3C trace context across tasks: {}", exc)
+                log.debug(
+                    "跨协程跳过重置 workflow W3C Trace 上下文",
+                    event_name="tracing_workflow_w3c_reset_skipped",
+                    error=str(exc),
+                )
             self._w3c_token = None
         if self._otel_token is not None:
             context.detach(self._otel_token)

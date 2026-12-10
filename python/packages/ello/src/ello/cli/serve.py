@@ -1,5 +1,5 @@
 # pyright: strict
-"""Ello 命令行入口：控制面服务托管、Token 读取、29 表数据库迁移、配置校验与环境诊断。"""
+"""Ello 命令行入口：控制面服务托管、Token 读取、数据库迁移、配置校验与环境诊断。"""
 
 from __future__ import annotations
 
@@ -228,12 +228,15 @@ def token_cmd() -> None:
 
 @db_app.command("migrate")
 def db_migrate_cmd() -> None:
-    """执行控制面数据库 Alembic 迁移（29 张表）。"""
+    """执行控制面数据库 Alembic 迁移。"""
     paths = _paths_from_env()
     try:
+        from ello.models import Base
+
         paths.home.mkdir(parents=True, exist_ok=True)
         asyncio.run(_migrate(paths))
-        typer.echo(f"数据库迁移完成: {paths.home / 'ello.db'}")
+        table_count = len(Base.metadata.tables)
+        typer.echo(f"数据库迁移完成（{table_count} 张表）: {paths.home / 'ello.db'}")
     except (OSError, ValueError, ElloError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from None

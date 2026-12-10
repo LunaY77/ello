@@ -6,14 +6,14 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .app import create_app, create_openapi_app
+    from ello.main import create_app, create_openapi_app
 
 
 def __getattr__(name: str) -> Any:
     if name in ("create_app", "create_openapi_app"):
-        from . import app as app_module
+        from ello import main as main_module
 
-        return getattr(app_module, name)
+        return getattr(main_module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

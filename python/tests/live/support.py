@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ello.assembly import AppRuntime, Paths, build
+from ello.assembly import AppRuntime, Paths, build_runtime
 from ello_agent import AgentDefinition, AgentRuntime, DirectoryLibrary, TaskRegistry
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.session import JsonlSessionStore, SessionDeps
@@ -55,7 +55,7 @@ class LiveKernelEnv:
 
 def build_live_kernel_env(home: Path) -> LiveKernelEnv:
     """基于 `AppRuntime` 配置构造纯内核 `SessionDeps` 供 live 用例复用。"""
-    cp = build(Paths(home))
+    cp = build_runtime(Paths(home))
     library = DirectoryLibrary(home)
     runtime = AgentRuntime(
         model_resolver=cp.model_resolver,

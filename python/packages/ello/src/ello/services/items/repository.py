@@ -12,7 +12,6 @@ from pydantic import JsonValue
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ello.api.pagination import decode_pair_cursor, encode_cursor
 from ello.core.database import Database, UnitOfWork
 from ello.core.errors import (
     ConflictError,
@@ -21,6 +20,7 @@ from ello.core.errors import (
     RevisionConflictError,
 )
 from ello.core.logging import log
+from ello.core.pagination import decode_pair_cursor, encode_cursor
 from ello.models import (
     ID_PREFIX_WORK_ITEM,
     ID_PREFIX_WORK_ITEM_COMMENT,

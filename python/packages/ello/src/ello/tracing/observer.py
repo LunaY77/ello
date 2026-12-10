@@ -14,11 +14,11 @@ from contextvars import Token
 from dataclasses import dataclass
 from typing import Literal, cast
 
-from loguru import logger
 from opentelemetry import context, trace
 from opentelemetry.context import Context
 from opentelemetry.trace import Span, Status, StatusCode, Tracer
 
+from ello.core.logging import log
 from ello.core.settings import ContentPolicy
 from ello_agent import AgentDefinition, AgentEvent
 from ello_agent.events import (
@@ -627,7 +627,11 @@ def _reset_w3c_safely(token: Token[W3CTraceContext | None] | None) -> None:
     try:
         reset_current_trace_context(token)
     except ValueError as exc:
-        logger.debug("Skipped resetting W3C trace context across tasks: {}", exc)
+        log.debug(
+            "跨协程跳过重置 W3C Trace 上下文",
+            event_name="tracing_w3c_context_reset_skipped",
+            error=str(exc),
+        )
 
 
 def _cancel(span: Span) -> None:

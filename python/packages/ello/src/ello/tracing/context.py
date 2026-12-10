@@ -16,7 +16,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Protocol, cast
 
-from loguru import logger
+from ello.core.logging import log
 
 W3C_VERSION = "00"
 FLAG_SAMPLED = 0x01
@@ -278,7 +278,11 @@ def parse_traceparent(header: str | None, *, tracestate: str | None = None) -> W
     try:
         return parse_traceparent_strict(header, tracestate=tracestate)
     except ValueError as exc:
-        logger.debug("Ignored malformed W3C traceparent: {}", exc)
+        log.debug(
+            "忽略格式非法的 W3C traceparent",
+            event_name="tracing_malformed_traceparent_ignored",
+            error=str(exc),
+        )
         return None
 
 
