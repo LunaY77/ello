@@ -1,55 +1,31 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 
+import type {
+  BrowserElementCommentDeletedEvent,
+  BrowserElementCommentEvent,
+  BrowserElementCommentUpdatedEvent,
+  BrowserInspectLabels,
+  BrowserSyncedCommentPin,
+} from '@ello/desktop-contract';
+
 import type { ElectronRectangle } from './electron-types.js';
 
 /** 网页内锚定批注浮窗（新增与编辑）的双语文案配置。 */
-export interface InspectUiLabels {
-  placeholder?: string;
-  cancelLabel?: string;
-  submitLabel?: string;
-  deleteLabel?: string;
-  saveLabel?: string;
-}
+export type InspectUiLabels = BrowserInspectLabels;
 
 /** 网页元素批注提交完成后回传给渲染器的结构化载荷。 */
-export interface BrowserElementCommentPayload {
-  id: string;
-  browser_tab_id: string;
-  url: string;
-  pageTitle: string;
-  faviconUrl: string;
-  tagName: string;
-  idAttr: string;
-  className: string;
-  cssSelector: string;
-  textSnippet: string;
-  rect: ElectronRectangle;
-  comment: string;
-  screenshotDataUrl: string;
-  createdAt: string;
-}
+export type BrowserElementCommentPayload = BrowserElementCommentEvent;
 
 /** 由渲染器同步到主进程及目标页面的已存批注 Pin 数据。 */
-export interface BrowserSyncedCommentPin {
-  id: string;
-  url: string;
-  cssSelector: string;
-  comment: string;
-  rect?: ElectronRectangle;
-}
+export type { BrowserSyncedCommentPin };
 
 /** 网页内 Pin 浮窗编辑保存后回传给渲染器的更新载荷。 */
-export interface BrowserElementCommentUpdatedPayload {
-  browser_tab_id: string;
-  id: string;
-  comment: string;
-}
+export type BrowserElementCommentUpdatedPayload =
+  BrowserElementCommentUpdatedEvent;
 
 /** 网页内 Pin 浮窗删除批注后回传给渲染器的删除载荷。 */
-export interface BrowserElementCommentDeletedPayload {
-  browser_tab_id: string;
-  id: string;
-}
+export type BrowserElementCommentDeletedPayload =
+  BrowserElementCommentDeletedEvent;
 
 export type ParsedInspectConsoleMessage =
   | { kind: 'cancelled' }

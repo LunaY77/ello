@@ -1,45 +1,24 @@
 import { randomUUID } from 'node:crypto';
 
+import type {
+  ProxyHttpRequest,
+  ProxyHttpResponse,
+  ProxySseEventPayload,
+  ProxySseRequest,
+  ProxySseStartResponse,
+  ProxyTokenSource,
+} from '@ello/desktop-contract';
+
 import { validateToken, type DesktopTokenStore } from './token-store.js';
 
-export type ProxyTokenSource = 'local' | 'manual';
-
-export interface ProxyHttpRequest {
-  source: ProxyTokenSource;
-  baseUrl: string;
-  method: string;
-  path: string;
-  headers?: Record<string, string>;
-  body?: string;
-  timeoutMs?: number;
-  ephemeralToken?: string;
-}
-
-export interface ProxyHttpResponse {
-  status: number;
-  headers: [string, string][];
-  bodyBase64: string;
-}
-
-export interface ProxySseRequest {
-  source: ProxyTokenSource;
-  baseUrl: string;
-  path: string;
-  headers?: Record<string, string>;
-  ephemeralToken?: string;
-}
-
-export interface ProxySseStartResponse {
-  streamId: string;
-  status: number;
-  headers: [string, string][];
-  bodyBase64: string | null;
-}
-
-export type ProxySseEventPayload =
-  | { streamId: string; type: 'data'; chunkBase64: string }
-  | { streamId: string; type: 'error'; message: string }
-  | { streamId: string; type: 'end' };
+export type {
+  ProxyHttpRequest,
+  ProxyHttpResponse,
+  ProxySseEventPayload,
+  ProxySseRequest,
+  ProxySseStartResponse,
+  ProxyTokenSource,
+};
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_TIMEOUT_MS = 120_000;

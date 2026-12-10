@@ -98,12 +98,6 @@ function installMockElectronBridge() {
         tabs: [],
       }),
     ),
-    readLocalToken: vi.fn<ElloDesktopBridge['readLocalToken']>(() =>
-      Promise.resolve('local-tok'),
-    ),
-    loadRemoteToken: vi.fn<ElloDesktopBridge['loadRemoteToken']>(() =>
-      Promise.resolve(null),
-    ),
     saveRemoteToken: vi.fn<ElloDesktopBridge['saveRemoteToken']>(() =>
       Promise.resolve({ ok: true as const }),
     ),
