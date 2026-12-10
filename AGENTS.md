@@ -10,7 +10,7 @@
 ## 工作流与设计门禁
 
 - 开工前先阅读 [研发与测试 SOP](docs/sop/development-and-qa.md) 与 [文档总览](docs/README.md)。改动公共契约（Agent API、`AgentDefinition`、事件、错误码、配置字段、HTTP/SSE 接口）或做结构重构前，先与负责人对齐确认并建立 GitHub Issue。
-- **前端工程与视觉质量门禁**：涉及 UI 新增或改版的任务，严格遵守 [DESIGN.md](DESIGN.md) 中的语义 Token、交互约束与无障碍标准，为新增或改动组件补齐五态 Storybook 用例（Default / Empty / Loading / Error / Overflow），并经独立只读前端验收（`fe-verifier`）完成双主题、中英双语与双视口实测；**核心 UI 或重大新交互必须以 Draft PR 暂停合并，等待人工审阅确认后再合入 `dev`**。
+- **前端工程与视觉质量门禁**：涉及 UI 新增或改版的任务，严格遵守 [DESIGN.md](DESIGN.md) 中的语义 Token、交互约束与无障碍标准，为新增或改动组件补齐五态 Storybook 用例（Default / Empty / Loading / Error / Overflow），并经独立只读前端视觉验收角色完成双主题、中英双语与双视口实测；**核心 UI 或重大新交互必须以 Draft PR 暂停合并，等待人工审阅确认后再合入 `dev`**。
 - 发现设计冲突时直接修改源头文档和实现，不在调用方堆兼容分支；代码改变契约、包结构或命令时，在同一 PR 内同步更新对应文档、`docs/openapi.json` 及前端生成类型。
 - 本地草稿目录 `docs/research/`、`docs/.scratch/`、`docs/implementation/` 与 `design/mockups/` 均已写入 `.gitignore`，绝不提交；不使用 `adr/` 目录。
 
@@ -35,10 +35,10 @@
 ## 完成条件（五层验证门禁）
 
 - `make check` 全部通过（离线：`python-check` + `client-check` + `magpie-check`），且 `make openapi` 与前端 `gen:api` 零未提交差异。
-- 改动模型请求路径、模型配置、工具、压缩（compaction）或 Ello 服务端控制面时，额外经 `scripts/run-live.sh python` 运行对应 live 用例。
+- 改动模型请求路径、模型配置、工具、压缩（compaction）或 Ello 服务端控制面时，额外经 `scripts/run-live.sh python` 运行对应 live 用例；改动前后端接口契约时加跑 `./scripts/run-fullstack-smoke.sh` 验证真实控制面联调。
 - 改动 UI 或桌面端壳（Desktop）时，必须额外通过：
-  1. 新增或改动组件具备完整五态 Story，`make storybook-check` 与 `./scripts/run-smoke.sh` 全绿；
-  2. 由独立只读验证 Agent（`fe-verifier`）完成设计走查，以及 `Dark/Light × 中文/English` 四象限与双视口实测截图（涉及原生桌面窗口或内嵌浏览器时叠加 `orca computer` macOS 后台验收）。
+  1. 新增或改动组件具备完整五态 Story，`make storybook-check`、`./scripts/run-smoke.sh` 与 `./scripts/run-fullstack-smoke.sh`（涉及真实契约时）全绿；
+  2. 由独立只读前端视觉验收角色完成设计走查，以及 `Dark/Light × 中文/English` 四象限与双视口实测截图（涉及原生桌面窗口或内嵌浏览器时在 Orca 环境下叠加 `orca computer` 后台验收，通用本地环境直接启动桌面端实测）。
 
 ## 安全、分支与 PR 规矩
 

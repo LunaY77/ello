@@ -28,9 +28,9 @@ ello-workspace/                     # 外层本地工作空间根目录
 ### 1.2 主仓库目录与忽略规则
 
 - **受 Git 追踪的权威内容**：
-  - `.github/`：Actions CI（`ci.yml`，监听 `master` 与 `dev`）、Issue 模板、PR 模板；
+  - `.github/`：Actions CI（`ci.yml`，`push` 监听 `master`，`pull_request` 监听 `master` 与 `dev`，经 `changes` 路径分流触发 `python` / `client` / `storybook` / `e2e-smoke` 4 个核心 Job）、Issue 模板、PR 模板；
   - `DESIGN.md`：桌面端视觉、设计 Token、组件交互与验收规范；
-  - `docs/`：系统架构（`architecture/`）、内核文档（`kernel/`）、服务端文档（`backend/`）、前端文档（`frontend/`）、配置与运维（`operations/`）、研发流程（`sop/`）与自动导出的 `openapi.json`；
+  - `docs/`：上手指南（`guides/`）、系统架构（`architecture/`）、内核文档（`kernel/`）、服务端文档（`backend/`）、前端文档（`frontend/`）、配置与运维（`operations/`）、研发流程（`sop/`）与自动导出的 `openapi.json`；
   - `python/`、`client/`、`integrations/`、`deploy/`、`scripts/`。
 - **严禁进入 Git 索引的本地草稿（已写入 `.gitignore`）**：
   - `docs/research/`：调研报告、竞品截图与 RFC 草稿；
@@ -46,7 +46,7 @@ ello-workspace/                     # 外层本地工作空间根目录
 flowchart LR
     S1["阶段 1：细粒度 Issue 立项\n(场景 / 非目标 / 契约 / 验收标准)"] --> S2["阶段 2：契约冻结与隔离开发\n(scripts/wt.sh 基于 dev)"]
     S2 --> S3["阶段 3：自动化门禁\n(L1 静态 -> L2 单测 -> L3 Storybook -> L4 E2E)"]
-    S3 --> S4["阶段 4：独立只读审查验收\n(be-verifier / fe-verifier L5 四象限实测)"]
+    S3 --> S4["阶段 4：独立只读审查验收\n(独立只读后端审查 / 独立只读前端视觉验收)"]
     S4 --> Gate{"是否核心 UI 或重大新交互？"}
     Gate -->|"否（后端 / 契约 / 常规改动）"| S5A["提 PR -> dev + CI 全绿\n-> squash merge 入 dev -> 清理 Worktree"]
     Gate -->|"是（核心 UI）"| S5B["提 Draft PR -> dev + CI 全绿\n-> 暂停等人工审阅确认 -> 合入 dev"]
@@ -95,12 +95,14 @@ flowchart LR
 | **L1 静态与契约门禁** | `ruff` / `pyright` / `tsc` / `eslint --max-warnings 0` / OpenAPI 同步校验 | 类型错误、格式违规、硬编码色值、前后端契约脱节 | 每次提交与 CI 必跑 |
 | **L2 单元与桥接测试** | Python `pytest` + 前端 `vitest` + 桌面端壳单测 + `magpie-check` | 核心逻辑、SQLite 迁移、键盘与状态机、宿主桥接边界 | 每次提交与 CI 必跑 |
 | **L3 Storybook 双主题巡检** | `make storybook-check` | 五态覆盖、Light/Dark 渲染报错、`axe-core` 无障碍与对比度违规 | 改动 `client/` 必跑 |
-| **L4 Playwright 端到端** | `./scripts/run-smoke.sh`（改动模型/控制面时加跑 `./scripts/run-live.sh`） | 路由跳转、快捷键、Global Delta SSE 与单会话流式同步、断线恢复、中英文切换 | 改动 `client/` 或 `api/` 必跑 |
-| **L5 独立只读视觉与桌面实测** | 独立只读 `fe-verifier`（浏览器实测 + macOS 后台窗口检查） | 布局错位、留白失衡、英文长词溢出、暗色对比度不足、桌面端壳红绿灯与遮挡问题 | 所有 UI / 桌面端 PR 必过 |
+| **L4 Playwright 端到端** | `./scripts/run-smoke.sh`（离线假后端）+ `./scripts/run-fullstack-smoke.sh`（零模型费用真后端全栈）；改动模型/控制面时加跑 `./scripts/run-live.sh` | 路由跳转、快捷键、前后端真实契约、Global Delta SSE 与单会话流式同步、断线恢复、中英文切换 | 改动 `client/` 或 `api/` 必跑 |
+| **L5 独立只读视觉与桌面实测** | 独立只读前端视觉验收（浏览器实测 + 桌面窗口检查） | 布局错位、留白失衡、英文长词溢出、暗色对比度不足、桌面端壳红绿灯与遮挡问题 | 所有 UI / 桌面端 PR 必过 |
+
+> 前端测试排错、Storybook 巡检与全栈联调的详细操作手册见 [前端测试与调试手册](frontend-testing-and-debugging.md)。
 
 ### L5 前端与桌面端独立验收规程
 
-1. **读写分离**：开发完成后必须由独立只读验收 Agent（`fe-verifier`）在目标 Worktree 执行验收，不自写自批。
+1. **读写分离**：开发完成后必须由独立只读前端视觉验收角色在目标 Worktree 执行验收，不自写自批。
 2. **五项核查维度**：
    - **需求与交互契合度**：交互路径、快捷键与边缘态是否完整兑现 Issue 规格；
    - **视觉与 Token 一致性**：Light/Dark 对比度、留白节奏、字阶是否符合 `DESIGN.md`；
@@ -111,7 +113,7 @@ flowchart LR
    - 用 `scripts/free-port.py` 分配空闲端口拉起 Storybook / 本地假后端（或临时 `ELLO_HOME` 的 `ello serve`）与前端服务，记录子进程 PID；
    - 真实点击、输入并采集 **`Dark·中文`、`Dark·English`、`Light·中文`、`Light·English`** 四象限及标准（`1440×900`）/ 紧凑（`1024×720`）视口截图；
    - 确认控制台零报错、网络请求零异常后，按记录 PID 精准终止临时进程（严禁 `pkill` / `killall`）。
-4. **桌面端壳 macOS 后台实测**：涉及原生窗口、标题栏红绿灯避让、全局快捷键或内置 `WebContentsView` 浏览器能力时，以隔离 `ELLO_HOME` 启动桌面端壳，通过 `orca computer` 在后台读取无障碍树与截图核验，完成后按 PID 清理。
+4. **桌面端壳 macOS 实测**：涉及原生窗口、标题栏红绿灯避让、全局快捷键或内置 `WebContentsView` 浏览器能力时，以隔离 `ELLO_HOME` 启动桌面端壳实测（在 Orca 环境下使用 `orca computer` 后台读取无障碍树与截图核验，通用本地环境直接启动桌面端实测），完成后按 PID 清理。
 
 ---
 
