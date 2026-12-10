@@ -1,0 +1,213 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { PREFS_KEY, sanitizePrefs, WORKBENCH_TABS_STORAGE_KEY } from './prefs';
+
+/** 每个用例重新加载模块，模拟 App 重启后从 localStorage 恢复。 */
+async function freshStores() {
+  vi.resetModules();
+  const prefs = await import('./prefs');
+  const workbench = await import('./workbench');
+  await prefs.rehydratePrefs();
+  return { prefs, workbench };
+}
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+describe('prefs store', () => {
+  it('persists theme, locale, panel widths, and workbench tabs across restarts (E3 fix)', async () => {
+    const first = await freshStores();
+    first.prefs.getPrefsActions().setTheme('light');
+    first.prefs.getPrefsActions().setLocale('en');
+    first.prefs.getPrefsActions().setSidebarWidth(320);
+    first.prefs.getPrefsActions().setRightPanelWidth(520);
+    // 模拟右侧工作台新增标签页、打开终端并重排，验证刷新重启后不丢失
+    first.workbench
+      .getWorkbenchActions()
+      .openPanelTab({ id: 'code:README', kind: 'code', file: 'README.md' });
+    first.workbench.getWorkbenchActions().openNewTerminalTab();
+
+    const second = await freshStores();
+    expect(second.prefs.getPrefsState().theme).toBe('light');
+    expect(second.prefs.getPrefsState().locale).toBe('en');
+    expect(second.prefs.getPrefsState().sidebar.width).toBe(320);
+    expect(second.prefs.getPrefsState().rightPanel.width).toBe(520);
+    expect(
+      second.workbench.getWorkbenchState().rpTabs.map((t) => t.id),
+    ).toEqual(['browser', 'code:README', 'terminal:1']);
+  });
+
+  it('migrates legacy ello.workbench.tabs on cold boot while filtering removed tab kinds', async () => {
+    localStorage.setItem(
+      WORKBENCH_TABS_STORAGE_KEY,
+      JSON.stringify({
+        rpTabs: [
+          { id: 'diff', kind: 'diff' },
+          { id: 'items', kind: 'items' },
+          { id: 'browser', kind: 'browser' },
+          { id: 'terminal:1', kind: 'terminal', title: 'Terminal 1' },
+        ],
+      }),
+    );
+    const { workbench } = await freshStores();
+    expect(workbench.getWorkbenchState().rpTabs.map((t) => t.kind)).toEqual([
+      'browser',
+      'terminal',
+    ]);
+  });
+
+  it('migrates v3 prefs by silently dropping legacy accent without losing other fields', async () => {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        version: 3,
+        state: {
+          theme: 'light',
+          accent: 'jade',
+          locale: 'en',
+          fontSize: 16,
+          sidebar: { collapsed: false, width: 310 },
+        },
+      }),
+    );
+    const { prefs } = await freshStores();
+    expect(prefs.getPrefsState().theme).toBe('light');
+    expect(prefs.getPrefsState().locale).toBe('en');
+    expect(prefs.getPrefsState().fontSize).toBe(16);
+    expect(prefs.getPrefsState().sidebar.width).toBe(310);
+    expect('accent' in prefs.getPrefsState()).toBe(false);
+  });
+
+  it('clamps sidebar width, right panel width and font size', async () => {
+    const { prefs } = await freshStores();
+    prefs.getPrefsActions().setSidebarWidth(199);
+    expect(prefs.getPrefsState().sidebar.width).toBe(200);
+    prefs.getPrefsActions().setSidebarWidth(421);
+    expect(prefs.getPrefsState().sidebar.width).toBe(360);
+    prefs.getPrefsActions().setRightPanelWidth(300);
+    expect(prefs.getPrefsState().rightPanel.width).toBe(320);
+    prefs.getPrefsActions().setRightPanelWidth(900);
+    expect(prefs.getPrefsState().rightPanel.width).toBe(760);
+    prefs.getPrefsActions().setFontSize(11);
+    expect(prefs.getPrefsState().fontSize).toBe(12);
+    prefs.getPrefsActions().setFontSize(19);
+    expect(prefs.getPrefsState().fontSize).toBe(18);
+  });
+
+  it('migrates v4 prefs to v5 preserving existing values and initializing defaults', async () => {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        version: 4,
+        state: {
+          theme: 'light',
+          locale: 'en',
+          sidebar: { collapsed: false, width: 280 },
+          rightPanel: { open: true, maximized: true, width: 460 },
+          notifications: { enabled: true, answer: false },
+        },
+      }),
+    );
+    const { prefs } = await freshStores();
+    const state = prefs.getPrefsState();
+    expect(state.theme).toBe('light');
+    expect(state.sidebar.width).toBe(280);
+    expect(state.rightPanel.maximized).toBe(false);
+    expect(state.composer.sendKeyMode).toBe('enter');
+    expect(state.sidebarSort).toBe('recent');
+    expect(state.pinnedBotIds).toEqual([]);
+    expect(state.manualBotOrder).toEqual([]);
+    expect(state.teamFolders).toEqual([]);
+    expect(state.lastActiveRoute).toBeNull();
+    expect(state.notifications.answer).toBe(false);
+    expect(state.notifications.dnd.allowP0Bypass).toBe(true);
+    expect(state.notifications.preset).toBe('all');
+    expect(state.notifications.tiers).toEqual({ p0: true, p1: true, p2: true });
+    expect(state.notifications.mutedFolderIds).toEqual([]);
+  });
+
+  it('persists the connection address but never a token', async () => {
+    const first = await freshStores();
+    first.prefs
+      .getPrefsActions()
+      .saveConnection({ source: 'manual', baseUrl: 'https://ello.example' });
+    const raw = localStorage.getItem(PREFS_KEY) ?? '';
+    expect(raw).toContain('https://ello.example');
+    expect(raw).not.toMatch(/token/i);
+    const second = await freshStores();
+    expect(second.prefs.getPrefsState().connection).toEqual({
+      source: 'manual',
+      baseUrl: 'https://ello.example',
+    });
+  });
+
+  it('falls back to defaults for another version or corrupt data', async () => {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({ version: 1, state: { theme: 'light' } }),
+    );
+    expect((await freshStores()).prefs.getPrefsState().theme).toBe('dark');
+    localStorage.setItem(PREFS_KEY, '{not json');
+    expect((await freshStores()).prefs.getPrefsState().theme).toBe('dark');
+  });
+
+  it('sanitizes out-of-range persisted values and guards non-finite numbers', async () => {
+    const clean = sanitizePrefs({
+      fontSize: Number.NaN,
+      sidebar: { collapsed: false, width: Number.POSITIVE_INFINITY },
+      connection: { source: 'manual', baseUrl: 'http://evil.com' },
+    });
+    expect(clean.fontSize).toBeUndefined();
+    expect(clean.sidebar?.width).toBe(252);
+    expect(clean.connection).toBeUndefined();
+
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        version: 4,
+        state: {
+          theme: 'neon',
+          fontSize: 40,
+          sidebar: { width: 10 },
+          rightPanel: { open: true, width: 100 },
+          connection: { source: 'manual', baseUrl: 'javascript:alert(1)' },
+        },
+      }),
+    );
+    const { prefs } = await freshStores();
+    expect(prefs.getPrefsState().theme).toBe('dark');
+    expect(prefs.getPrefsState().fontSize).toBe(18);
+    expect(prefs.getPrefsState().sidebar.width).toBe(200);
+    expect(prefs.getPrefsState().rightPanel.width).toBe(320);
+    expect(prefs.getPrefsState().connection).toBeNull();
+  });
+});
+
+describe('notification prefs', () => {
+  it('defaults to all on, persists each switch, and ignores wrong types', async () => {
+    const first = await freshStores();
+    first.prefs.getPrefsActions().setNotification('answer', false);
+    first.prefs
+      .getPrefsActions()
+      .setDnd({ enabled: true, allowP0Bypass: false });
+    const second = await freshStores();
+    expect(second.prefs.getPrefsState().notifications.answer).toBe(false);
+    expect(second.prefs.getPrefsState().notifications.proactive).toBe(true);
+    expect(second.prefs.getPrefsState().notifications.dnd.enabled).toBe(true);
+    expect(second.prefs.getPrefsState().notifications.dnd.allowP0Bypass).toBe(
+      false,
+    );
+
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        version: 4,
+        state: { notifications: { enabled: 'no', approval: false } },
+      }),
+    );
+    const third = await freshStores();
+    expect(third.prefs.getPrefsState().notifications.enabled).toBe(true);
+    expect(third.prefs.getPrefsState().notifications.approval).toBe(false);
+  });
+});

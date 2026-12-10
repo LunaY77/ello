@@ -31,7 +31,7 @@ import type { ProcessNoiseLevel } from './transcript-state';
 import { Breathing } from '@/components/status';
 import { ApprovalCallCard, approvalIdOf } from '@/features/approvals';
 import { useI18n } from '@/hooks/use-i18n';
-import { useUiStore } from '@/store/ui';
+import { useExpanded, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { clock } from '@/utils/format';
 
@@ -149,8 +149,8 @@ export const ProcessTrace = memo(function ProcessTrace({
   const { t } = useI18n();
   const l1Id = useId();
   const storeKey = `${sessionId}/trace:${traceKey}`;
-  const storedL1 = useUiStore((state) => state.expanded[storeKey]);
-  const setExpanded = useUiStore((state) => state.setExpanded);
+  const storedL1 = useExpanded(storeKey);
+  const setExpanded = useWorkbenchActions().setExpanded;
 
   const reasoningSteps: Extract<Step, { kind: 'reasoning' }>[] = [];
   const allCalls: ToolCall[] = [];
@@ -354,8 +354,8 @@ function L2CategoryRow({
   const l2Id = useId();
   const shouldGroup = group.calls.length >= 2 && group.kind !== 'edit';
   const groupKey = `${sessionId}/trace-l2:${traceKey}:${group.id}`;
-  const stored = useUiStore((state) => state.expanded[groupKey]);
-  const setExpanded = useUiStore((state) => state.setExpanded);
+  const stored = useExpanded(groupKey);
+  const setExpanded = useWorkbenchActions().setExpanded;
 
   if (!shouldGroup) {
     return (
@@ -472,8 +472,8 @@ const FramelessToolRow = memo(function FramelessToolRow({
   const { t } = useI18n();
   const view = toolView(call);
   const key = `${sessionId}/tool:${view.id}`;
-  const stored = useUiStore((state) => state.expanded[key]);
-  const setExpanded = useUiStore((state) => state.setExpanded);
+  const stored = useExpanded(key);
+  const setExpanded = useWorkbenchActions().setExpanded;
   const id = useId();
   const body =
     view.status === 'running' || view.status === 'interrupted' ? null : (

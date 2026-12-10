@@ -6,8 +6,8 @@ import { AppShell } from './AppShell';
 import { PageHeader } from './PageHeader';
 import { TabBar } from './TabBar';
 
-import { usePrefsStore } from '@/store/prefs';
-import type { MainTab } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import type { MainTab } from '@/store/workbench';
 
 const DEMO_TABS: MainTab[] = [
   { id: 'bot:1', kind: 'bot', botId: '1', title: '@dev-lead' },
@@ -24,11 +24,11 @@ function ShellPrefsSeed({
   children: ReactNode;
 }) {
   useEffect(() => {
-    usePrefsStore.getState().setSidebarCollapsed(collapsed);
-    usePrefsStore.getState().setRightPanelOpen(rightOpen);
+    getPrefsActions().setSidebarCollapsed(collapsed);
+    getPrefsActions().setRightPanelOpen(rightOpen);
     return () => {
-      usePrefsStore.getState().setSidebarCollapsed(false);
-      usePrefsStore.getState().setRightPanelOpen(true);
+      getPrefsActions().setSidebarCollapsed(false);
+      getPrefsActions().setRightPanelOpen(true);
     };
   }, [collapsed, rightOpen]);
   return children;

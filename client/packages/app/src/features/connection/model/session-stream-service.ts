@@ -14,7 +14,7 @@ import {
   type Sleep,
 } from '@/lib/api';
 import { logger } from '@/lib/logger';
-import { getShellState } from '@/store/shell';
+import { getStreamBufferActions } from '@/store/stream-buffer';
 
 export interface SessionStreamOptions {
   api: ApiClient;
@@ -95,7 +95,7 @@ export class SessionStreamService {
                 failures = 0;
                 if (frame.kind === 'resync') {
                   this.#cursors.set(sessionId, frame.data.latest_seq);
-                  getShellState().dropOpenDraft(sessionId);
+                  getStreamBufferActions().dropOpenBuffer(sessionId);
                   void this.#opts.queryClient.invalidateQueries({
                     queryKey: queryKeys.transcript(sessionId),
                   });
@@ -148,7 +148,7 @@ export class SessionStreamService {
     const qc = this.#opts.queryClient;
     const page = qc.getQueryData<RecordsPage>(queryKeys.transcript(sessionId));
     const baseline = page ? (page.last_seq ?? -1) : null;
-    getShellState().applyStreamEvent(sessionId, event, baseline);
+    getStreamBufferActions().applyStreamEvent(sessionId, event, baseline);
 
     switch (event.event) {
       case 'run.state': {

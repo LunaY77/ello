@@ -23,7 +23,7 @@ import { useBots, useConnectors, useShell } from '@/features/connection';
 import { useI18n, type MessageKey } from '@/hooks/use-i18n';
 import type { WorkflowTriggerKind } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { useUiStore } from '@/store/ui';
+import { useDialog, useOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 
 type SchedulePreset = 'everyDay' | 'weekdays' | 'monday' | 'friday' | 'custom';
@@ -61,8 +61,8 @@ export function NewWorkflowDialog() {
   const { bots } = useBots();
   const { connectors } = useConnectors();
 
-  const open = useUiStore((state) => state.dialog === 'new-workflow');
-  const openDialog = useUiStore((state) => state.openDialog);
+  const open = useDialog() === 'new-workflow';
+  const openDialog = useOverlaysActions().openDialog;
 
   const [name, setName] = useState('');
   const [triggerKind, setTriggerKind] = useState<WorkflowTriggerKind>('cron');

@@ -2,8 +2,8 @@ import { toast } from 'sonner';
 
 import type { Bot, Project, Session, TreeNode } from '@/lib/api';
 import { navigate, navigateBot } from '@/lib/navigation';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 
 export interface WorkspaceFileRef {
   path: string;
@@ -167,15 +167,15 @@ export function openWorkspaceFileRef(
   const resolved = resolveWorkspaceFilePath(ref.path, ref.isDir, ctx);
   if (!resolved.file) return;
 
-  getPrefsState().setRightPanelOpen(true);
-  getUiState().openPanelTab({
+  getPrefsActions().setRightPanelOpen(true);
+  getWorkbenchActions().openPanelTab({
     id: `file:${resolved.file}`,
     kind: 'code',
     file: resolved.file,
   });
 
   if (resolved.isDir) {
-    getUiState().setCodeTreeOpen(true);
+    getWorkbenchActions().setCodeTreeOpen(true);
   }
 
   if (typeof ref.startLine === 'number' && ref.startLine > 0) {
@@ -183,7 +183,7 @@ export function openWorkspaceFileRef(
       typeof ref.endLine === 'number' && ref.endLine >= ref.startLine
         ? ref.endLine
         : ref.startLine;
-    getUiState().setCodeFlash({
+    getWorkbenchActions().setCodeFlash({
       file: resolved.file,
       start: ref.startLine,
       end: endLine,
@@ -207,8 +207,8 @@ export function openBotRef(
     (item) => item.id === cleanId || item.handle === cleanId,
   );
   if (matched) {
-    getUiState().setActiveTab('info');
-    getPrefsState().setRightPanelOpen(true);
+    getWorkbenchActions().setActiveTab('info');
+    getPrefsActions().setRightPanelOpen(true);
     navigateBot(matched.id);
     return;
   }

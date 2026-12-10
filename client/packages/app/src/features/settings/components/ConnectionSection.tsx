@@ -17,14 +17,14 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useConnection } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { describeError } from '@/lib/errors';
-import { shellSelectors, useShellStore } from '@/store/shell';
+import { useConnectionPhase, useHealth } from '@/store/connection';
 
 /** C31 · 服务连接：统一迁入 SettingsGroup，含 3 档中性微标、URL/Token `aria-invalid` 校验与宽锁 `loading` 重试。 */
 export function ConnectionSection() {
   const { pick } = useI18n();
   const { boot, connect, probe, disconnect } = useConnection();
-  const health = useShellStore(shellSelectors.health);
-  const phase = useShellStore((state) => state.connection.phase);
+  const health = useHealth();
+  const phase = useConnectionPhase();
 
   const initialUrl = boot.kind === 'ready' ? boot.connection.baseUrl : '';
   const [urlDraft, setUrlDraft] = useState(initialUrl);

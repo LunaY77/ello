@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import { ImageLightboxModal } from '@/components/image-lightbox/ImageLightboxModal';
 import { useI18n } from '@/hooks/use-i18n';
 import { buildLiveImageIndexMap } from '@/lib/composer';
-import type { Attachment } from '@/store/ui';
+import type { Attachment } from '@/store/composer-drafts';
 
 /**
  * C14 顶部附件条：

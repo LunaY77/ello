@@ -97,8 +97,23 @@ import {
   navigateGroup,
   useRoute,
 } from '@/lib/navigation';
-import { getPrefsState, usePrefsStore, type TeamFolder } from '@/store/prefs';
-import { getUiState, useUiStore } from '@/store/ui';
+import { useOverlaysActions } from '@/store/overlays';
+import {
+  getPrefsActions,
+  type TeamFolder,
+  useCollapsedGroupIds,
+  useDndPrefs,
+  useManualBotOrder,
+  usePinnedBotIds,
+  usePrefsActions,
+  useSidebarSort,
+} from '@/store/prefs';
+import {
+  getWorkbenchActions,
+  useSidebarFilter,
+  useSplitView,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 type HandoffTarget =
@@ -185,26 +200,22 @@ export function Sidebar({
   const route = useRoute();
   const { t } = useI18n();
 
-  const split = useUiStore((state) => state.split);
-  const sidebarFilter = useUiStore((state) => state.sidebarFilter);
-  const toggleUnreadFilter = useUiStore((state) => state.toggleUnreadFilter);
-  const toggleArchivedFilter = useUiStore(
-    (state) => state.toggleArchivedFilter,
-  );
-  const openDialog = useUiStore((state) => state.openDialog);
+  const split = useSplitView();
+  const sidebarFilter = useSidebarFilter();
+  const toggleUnreadFilter = useWorkbenchActions().toggleUnreadFilter;
+  const toggleArchivedFilter = useWorkbenchActions().toggleArchivedFilter;
+  const openDialog = useOverlaysActions().openDialog;
 
-  const sidebarSort = usePrefsStore((state) => state.sidebarSort);
-  const setSidebarSort = usePrefsStore((state) => state.setSidebarSort);
-  const pinnedBotIds = usePrefsStore((state) => state.pinnedBotIds);
-  const togglePinnedBot = usePrefsStore((state) => state.togglePinnedBot);
-  const manualBotOrder = usePrefsStore((state) => state.manualBotOrder);
-  const setManualBotOrder = usePrefsStore((state) => state.setManualBotOrder);
-  const collapsedGroupIds = usePrefsStore((state) => state.collapsedGroupIds);
-  const toggleGroupCollapsed = usePrefsStore(
-    (state) => state.toggleGroupCollapsed,
-  );
-  const setGroupCollapsed = usePrefsStore((state) => state.setGroupCollapsed);
-  const dnd = usePrefsStore((state) => state.notifications.dnd);
+  const sidebarSort = useSidebarSort();
+  const setSidebarSort = usePrefsActions().setSidebarSort;
+  const pinnedBotIds = usePinnedBotIds();
+  const togglePinnedBot = usePrefsActions().togglePinnedBot;
+  const manualBotOrder = useManualBotOrder();
+  const setManualBotOrder = usePrefsActions().setManualBotOrder;
+  const collapsedGroupIds = useCollapsedGroupIds();
+  const toggleGroupCollapsed = usePrefsActions().toggleGroupCollapsed;
+  const setGroupCollapsed = usePrefsActions().setGroupCollapsed;
+  const dnd = useDndPrefs();
 
   const wtPrefs = useWorkbenchWorktreesStore((s) => s.prefs);
   const toggleHidePausedBots = useWorkbenchWorktreesStore(
@@ -538,8 +549,8 @@ export function Sidebar({
 
   const handleOpenBotSettings = useCallback((bot: Bot) => {
     navigateBot(bot.id);
-    getUiState().setActiveTab('info');
-    getPrefsState().setRightPanelOpen(true);
+    getWorkbenchActions().setActiveTab('info');
+    getPrefsActions().setRightPanelOpen(true);
   }, []);
 
   const handleTogglePauseBot = useCallback(

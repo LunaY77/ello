@@ -1,4 +1,4 @@
-import { useShallow } from 'zustand/react/shallow';
+import { useMemo } from 'react';
 
 import { Composer } from './composer/Composer';
 import { SessionFrame } from './SessionFrame';
@@ -7,7 +7,7 @@ import { PendingMessage } from './transcript/PendingMessage';
 
 import { ConnectionBanner, useBots, useShell } from '@/features/connection';
 import { navigate } from '@/lib/navigation';
-import { useShellStore } from '@/store/shell';
+import { useOutgoingMap } from '@/store/connection';
 
 /**
  * 新会话：写第一句，通过 `POST /v1/sessions` + `POST /v1/sessions/{sid}/messages` 建会话并发出，成功后打开这个会话。
@@ -17,12 +17,13 @@ export function NewSessionView() {
   const shell = useShell();
   const { bots } = useBots();
   const defaultBotId = bots[0]?.id ?? '';
-  const pending = useShellStore(
-    useShallow((state) =>
-      Object.values(state.outgoing)
+  const outgoingMap = useOutgoingMap();
+  const pending = useMemo(
+    () =>
+      Object.values(outgoingMap)
         .filter((item) => item.sessionId === null)
         .sort((a, b) => a.createdAt - b.createdAt),
-    ),
+    [outgoingMap],
   );
   const sending = pending.some((item) => item.status === 'sending');
   return (

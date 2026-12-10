@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { visibleDrafts } from './drafts';
 
-import type { Draft } from '@/store/shell';
+import type { StreamBuffer as Draft } from '@/store/stream-buffer';
 import { RecordBuilder } from '@/testing/record-builder';
 
 const RUN = '1'.padStart(32, '0');

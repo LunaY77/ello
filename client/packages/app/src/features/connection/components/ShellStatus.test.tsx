@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { ShellStatus } from './ShellStatus';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -14,13 +14,13 @@ import {
 
 describe('ShellStatus (C07 24px StatusBar)', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setDnd({
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().setDnd({
       enabled: false,
       untilIso: null,
       allowP0Bypass: true,
     });
-    getUiState().openDialog(null);
+    getOverlaysActions().openDialog(null);
   });
 
   it('shows the shell online and opens Usage dialog on quota chip click', async () => {
@@ -34,7 +34,7 @@ describe('ShellStatus (C07 24px StatusBar)', () => {
       '已用 4%',
     );
     await user.click(screen.getByTestId('status-quota-chip'));
-    expect(getUiState().dialog).toBe('usage');
+    expect(getOverlaysState().dialog).toBe('usage');
   });
 
   it('shows active running count when a run is executing', async () => {
@@ -54,8 +54,8 @@ describe('ShellStatus (C07 24px StatusBar)', () => {
       name: '控制面数据库异常',
     });
     await user.click(connBtn);
-    expect(getUiState().dialog).toBeNull();
-    expect(getUiState().settingsTab).toBe('status');
+    expect(getOverlaysState().dialog).toBeNull();
+    expect(getOverlaysState().settingsTab).toBe('status');
     expect(window.location.hash).toBe('#/settings/status');
   });
 

@@ -28,7 +28,7 @@ import { ToolBody } from './ToolBodies';
 
 import { Breathing } from '@/components/status';
 import { ApprovalCallCard, approvalIdOf } from '@/features/approvals';
-import { useUiStore } from '@/store/ui';
+import { useExpanded, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const GROUP_MIN = 3;
@@ -112,8 +112,8 @@ function ToolGroup({
 }) {
   const views = calls.map(toolView);
   const key = `${sessionId}/${groupKey}`;
-  const expanded = useUiStore((state) => state.expanded[key] ?? false);
-  const setExpanded = useUiStore((state) => state.setExpanded);
+  const expanded = useExpanded(key) ?? false;
+  const setExpanded = useWorkbenchActions().setExpanded;
   const id = useId();
   const counts = new Map<string, number>();
   for (const view of views)
@@ -217,8 +217,8 @@ const ToolRow = memo(function ToolRow({
 }) {
   const view = toolView(call);
   const key = `${sessionId}/tool:${view.id}`;
-  const stored = useUiStore((state) => state.expanded[key]);
-  const setExpanded = useUiStore((state) => state.setExpanded);
+  const stored = useExpanded(key);
+  const setExpanded = useWorkbenchActions().setExpanded;
   const id = useId();
   const body =
     view.status === 'running' || view.status === 'interrupted' ? null : (

@@ -34,8 +34,16 @@ import {
   navigateTo,
   useRoute,
 } from '@/lib/navigation';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState, useUiStore, type MainTab } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
+import {
+  getWorkbenchActions,
+  getWorkbenchState,
+  type MainTab,
+  useActiveMainTabId,
+  useActiveTab,
+  useMainTabs,
+} from '@/store/workbench';
 
 /** 主界面：四象限安静壳层（40px AppRail + 36px Top Chrome + 24px StatusBar）、全局快捷键与弹窗。 */
 export default function RootRoute() {
@@ -57,9 +65,9 @@ export default function RootRoute() {
     return Math.max(pendingInbox, needsItems);
   }, [inboxQuery.items, needsYouItemsQuery.items.length]);
 
-  const activeTab = useUiStore((s) => s.activeTab);
-  const mainTabs = useUiStore((s) => s.mainTabs);
-  const activeMainTabId = useUiStore((s) => s.activeMainTabId);
+  const activeTab = useActiveTab();
+  const mainTabs = useMainTabs();
+  const activeMainTabId = useActiveMainTabId();
 
   // w-0 inert 保活：离开 Bots 工作区切至 Tasks/Automations/Connectors 时保留上次对话子树
   const lastBotsOutletRef = useRef<ReactNode>(null);
@@ -91,54 +99,57 @@ export default function RootRoute() {
   // 同步当前路由至 lastActiveRoute 与 mainTabs
   useEffect(() => {
     if (!routeKind) return;
-    const ui = getUiState();
-    ui.setBotDrill(null);
+    const wb = getWorkbenchState();
+    const wbActions = getWorkbenchActions();
+    wbActions.setBotDrill(null);
 
     if (routeKind !== 'settings') {
-      ui.setPreviousWorkspaceRoute(location.pathname);
+      getOverlaysActions().setPreviousWorkspaceRoute(location.pathname);
     }
 
     if (routeKind === 'bot' && routeBotId) {
-      ui.setActiveTab('info');
+      wbActions.setActiveTab('info');
       const matchedBot =
         routeBotDetail ?? bootstrap?.bots.find((b) => b.id === routeBotId);
       const botLabel =
         matchedBot?.display_name.trim() || matchedBot?.handle || routeBotId;
-      ui.openMainTab({
+      wbActions.openMainTab({
         id: `bot:${routeBotId}`,
         kind: 'bot',
         botId: routeBotId,
         title: botLabel,
       });
-      getPrefsState().setLastActiveRoute(paths.bot.getHref(routeBotId));
+      getPrefsActions().setLastActiveRoute(paths.bot.getHref(routeBotId));
     } else if (routeKind === 'group' && routeGroupId) {
       const groupName =
         botGroups.find((g) => g.id === routeGroupId)?.name ??
         pick({ zh: '群聊', en: 'Group' });
-      ui.openMainTab({
+      wbActions.openMainTab({
         id: `group:${routeGroupId}`,
         kind: 'group',
         groupId: routeGroupId,
         title: groupName,
       });
-      getPrefsState().setLastActiveRoute(paths.group.getHref(routeGroupId));
+      getPrefsActions().setLastActiveRoute(paths.group.getHref(routeGroupId));
     } else if (routeKind === 'session' && routeSessionId) {
-      const firstCode = ui.rpTabs.find((tab) => tab.kind === 'code');
-      if (ui.activeTab === 'info' && firstCode && !ui.pendingItemDetailId) {
-        ui.setActiveTab(firstCode.id);
+      const firstCode = wb.rpTabs.find((tab) => tab.kind === 'code');
+      if (wb.activeTab === 'info' && firstCode && !wb.pendingItemDetailId) {
+        wbActions.setActiveTab(firstCode.id);
       }
       const title =
         activeSession?.title.trim() ||
         pick({ zh: '新会话', en: 'New session' });
-      ui.openMainTab({
+      wbActions.openMainTab({
         id: `session:${routeSessionId}`,
         kind: 'session',
         sessionId: routeSessionId,
         title,
       });
-      getPrefsState().setLastActiveRoute(paths.session.getHref(routeSessionId));
+      getPrefsActions().setLastActiveRoute(
+        paths.session.getHref(routeSessionId),
+      );
     } else if (routeKind === 'new') {
-      ui.openMainTab({
+      wbActions.openMainTab({
         id: 'new',
         kind: 'new',
         title: pick({ zh: '新对话', en: 'New chat' }),
@@ -147,7 +158,7 @@ export default function RootRoute() {
       routeKind !== 'settings' &&
       location.pathname !== paths.root.getHref()
     ) {
-      getPrefsState().setLastActiveRoute(location.pathname);
+      getPrefsActions().setLastActiveRoute(location.pathname);
     }
   }, [
     activeSession?.title,
@@ -163,7 +174,7 @@ export default function RootRoute() {
   ]);
 
   const handleSelectMainTab = useCallback((tab: MainTab) => {
-    getUiState().setActiveMainTab(tab.id);
+    getWorkbenchActions().setActiveMainTab(tab.id);
     if (tab.kind === 'bot' && tab.botId) {
       navigateBot(tab.botId);
     } else if (tab.kind === 'group' && tab.groupId) {
@@ -176,12 +187,13 @@ export default function RootRoute() {
   }, []);
 
   const handleCloseMainTab = useCallback((tabId: string) => {
-    const ui = getUiState();
-    const wasActive = ui.activeMainTabId === tabId;
-    ui.closeMainTab(tabId);
+    const wasActive = getWorkbenchState().activeMainTabId === tabId;
+    getWorkbenchActions().closeMainTab(tabId);
     if (!wasActive) return;
-    const nextId = getUiState().activeMainTabId;
-    const nextTab = getUiState().mainTabs.find((item) => item.id === nextId);
+    const nextId = getWorkbenchState().activeMainTabId;
+    const nextTab = getWorkbenchState().mainTabs.find(
+      (item) => item.id === nextId,
+    );
     if (!nextTab) {
       navigateTo(paths.newChat.getHref());
     } else if (nextTab.kind === 'bot' && nextTab.botId) {
@@ -196,7 +208,7 @@ export default function RootRoute() {
   }, []);
 
   const handleNewMainTab = useCallback(() => {
-    getUiState().openMainTab({
+    getWorkbenchActions().openMainTab({
       id: 'new',
       kind: 'new',
       title: pick({ zh: '新对话', en: 'New chat' }),

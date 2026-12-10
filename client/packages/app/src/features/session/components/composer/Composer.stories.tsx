@@ -5,8 +5,8 @@ import { fn } from 'storybook/test';
 import { Composer } from './Composer';
 
 import type { ComposerSegment } from '@/lib/composer';
-import { getPrefsState } from '@/store/prefs';
-import { draftKey, getUiState } from '@/store/ui';
+import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
+import { getPrefsActions } from '@/store/prefs';
 
 /** 低对比中性构图 SVG Data URI（base64 编码，Light/Dark 均无纯白刺眼块且零硬编码字面量）。 */
 const NEUTRAL_DIAGRAM_DATA_URL =
@@ -171,13 +171,13 @@ export const OverflowEdge: Story = {
     (Story) => {
       useEffect(() => {
         const key = draftKey('s-overflow');
-        getUiState().addComposerChip(key, {
+        getComposerDraftsActions().addComposerChip(key, {
           id: 'file:init',
           type: 'file',
           label: '__init__.py#L14-20',
         });
         return () => {
-          getUiState().clearComposerChips(key);
+          getComposerDraftsActions().clearComposerChips(key);
         };
       }, []);
       return <div className="w-[460px] max-w-full pt-12">{Story()}</div>;
@@ -213,7 +213,7 @@ export const MixedImagesAndMissingRef: Story = {
     (Story) => {
       useEffect(() => {
         const key = draftKey('s-mixed-images');
-        getUiState().setDraft(key, {
+        getComposerDraftsActions().setDraft(key, {
           text: '对比 [Image #1] 与 [Image #2] 以及失效引用 [Image]',
           segments: MIXED_IMAGE_SEGMENTS,
           attachments: [
@@ -244,7 +244,7 @@ export const MixedImagesAndMissingRef: Story = {
           ],
         });
         return () => {
-          getUiState().clearDraft(key);
+          getComposerDraftsActions().clearDraft(key);
         };
       }, []);
       return <div className="w-[640px] max-w-full pt-12">{Story()}</div>;
@@ -266,9 +266,9 @@ export const CmdEnterAndPathSilent: Story = {
   decorators: [
     (Story) => {
       useEffect(() => {
-        getPrefsState().setSendKeyMode('cmd-enter');
+        getPrefsActions().setSendKeyMode('cmd-enter');
         return () => {
-          getPrefsState().setSendKeyMode('enter');
+          getPrefsActions().setSendKeyMode('enter');
         };
       }, []);
       return <div className="w-[640px] max-w-full pt-12">{Story()}</div>;

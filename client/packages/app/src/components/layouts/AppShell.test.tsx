@@ -8,8 +8,9 @@ import { computeShellLayout } from './layout-math';
 import { PageHeader } from './PageHeader';
 import { TabBar } from './TabBar';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState, type MainTab } from '@/store/ui';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getWorkbenchActions, type MainTab } from '@/store/workbench';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('layout-math (4-tier responsive breakpoints & lossless clamping)', () => {
@@ -102,14 +103,14 @@ describe('layout-math (4-tier responsive breakpoints & lossless clamping)', () =
 
 describe('AppRail (C05)', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setTheme('light');
-    getPrefsState().setDnd({
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().setTheme('light');
+    getPrefsActions().setDnd({
       enabled: false,
       untilIso: null,
       allowP0Bypass: true,
     });
-    getUiState().openDialog(null);
+    getOverlaysActions().openDialog(null);
   });
 
   it('derives active highlight from route, respects DND P0 bypass, caps at 99+, and supports roving tabIndex', async () => {
@@ -134,13 +135,13 @@ describe('AppRail (C05)', () => {
     // More -> Skills navigates to full-page /settings/agents
     await user.click(screen.getByTestId('rail-more'));
     await user.click(await screen.findByRole('button', { name: /Skills/ }));
-    expect(getUiState().dialog).toBeNull();
-    expect(getUiState().settingsTab).toBe('agents');
+    expect(getOverlaysState().dialog).toBeNull();
+    expect(getOverlaysState().settingsTab).toBe('agents');
     expect(window.location.hash).toBe('#/settings/agents');
   });
 
   it('hides warm amber dot when DND is enabled and allowP0Bypass is false', () => {
-    getPrefsState().setDnd({ enabled: true, allowP0Bypass: false });
+    getPrefsActions().setDnd({ enabled: true, allowP0Bypass: false });
     renderWithProviders(
       <AppRail
         route={{ kind: 'home', sessionId: null, botId: null }}
@@ -203,10 +204,10 @@ describe('TabBar (C06)', () => {
 
 describe('AppShell (C05–C06 geometry invariants)', () => {
   beforeEach(() => {
-    getPrefsState().setSidebarCollapsed(false);
-    getPrefsState().setSidebarWidth(252);
-    getPrefsState().setRightPanelOpen(false);
-    getUiState().setRpMax(false);
+    getPrefsActions().setSidebarCollapsed(false);
+    getPrefsActions().setSidebarWidth(252);
+    getPrefsActions().setRightPanelOpen(false);
+    getWorkbenchActions().setRpMax(false);
   });
 
   it('gates macOS traffic light pl-[76px] strictly and switches collapsed left zone to bg-background without border-r', () => {
@@ -227,7 +228,7 @@ describe('AppShell (C05–C06 geometry invariants)', () => {
     expect(leftZone.style.width).toBe('calc(293px)');
     first.unmount();
 
-    getPrefsState().setSidebarCollapsed(true);
+    getPrefsActions().setSidebarCollapsed(true);
     renderWithProviders(
       <AppShell
         simulateMacTrafficLights={false}

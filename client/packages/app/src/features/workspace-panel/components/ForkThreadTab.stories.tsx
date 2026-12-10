@@ -4,7 +4,7 @@ import { fn } from 'storybook/test';
 import { ForkThreadTab } from './ForkThreadTab';
 
 import type { SideChatThread } from '@/features/session';
-import type { PanelTab } from '@/store/ui';
+import type { PanelTab } from '@/store/workbench';
 
 const baseTab: PanelTab = {
   id: 'fork:story:1',

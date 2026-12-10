@@ -6,7 +6,7 @@ import type {
   SessionPermissionMode,
 } from '@/lib/api';
 import type { LocalizedText } from '@/lib/i18n';
-import type { Attachment } from '@/store/types';
+import type { Attachment } from '@/store/composer-drafts';
 
 /** 输入区行内原子块类别。 */
 export type ComposerTokenKind =

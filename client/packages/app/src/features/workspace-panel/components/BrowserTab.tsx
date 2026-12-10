@@ -51,12 +51,19 @@ import {
   type BrowserTabSnapshot,
 } from '@/lib/desktop';
 import {
-  draftKey,
-  EMPTY_DRAFT,
-  getUiState,
-  useUiStore,
   type BrowserElementComment,
-} from '@/store/ui';
+  draftKey,
+  EMPTY_COMPOSER_DRAFT as EMPTY_DRAFT,
+  getComposerDraftsActions,
+  getComposerDraftsState,
+  useComposerDraft,
+} from '@/store/composer-drafts';
+import {
+  useBrowserNavRequest,
+  useNativeBrowserOccludedCount,
+  useOverlaysActions,
+} from '@/store/overlays';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const EMPTY_BROWSER_COMMENTS: readonly BrowserElementComment[] = [];
@@ -252,14 +259,12 @@ export function BrowserTab({
   }, [boot, credentials, handoffApiProp]);
 
   const sessionDraftKey = draftKey(sessionId);
-  const nativeBrowserOccludedCount = useUiStore(
-    (s) => s.nativeBrowserOccludedCount,
-  );
-  const browserNavRequest = useUiStore((s) => s.browserNavRequest);
-  const clearBrowserNavRequest = useUiStore((s) => s.clearBrowserNavRequest);
-  const sessionComments = useUiStore(
-    (s) => s.drafts[sessionDraftKey]?.browserComments ?? EMPTY_BROWSER_COMMENTS,
-  );
+  const nativeBrowserOccludedCount = useNativeBrowserOccludedCount();
+  const browserNavRequest = useBrowserNavRequest();
+  const clearBrowserNavRequest = useOverlaysActions().clearBrowserNavRequest;
+  const sessionDraft = useComposerDraft(sessionDraftKey);
+  const sessionComments =
+    sessionDraft.browserComments ?? EMPTY_BROWSER_COMMENTS;
 
   const inspectLabels = useMemo<BrowserInspectLabels>(
     () => ({
@@ -531,7 +536,7 @@ export function BrowserTab({
       onElementCommentAdded: (payload) => {
         if (payload.browser_tab_id !== browserTabId) return;
         const key = draftKey(sessionId);
-        getUiState().addBrowserComment(key, {
+        getComposerDraftsActions().addBrowserComment(key, {
           id: payload.id,
           url: payload.url,
           pageTitle: payload.pageTitle,
@@ -548,7 +553,7 @@ export function BrowserTab({
       },
       onElementCommentUpdated: (payload) => {
         if (payload.browser_tab_id !== browserTabId) return;
-        getUiState().updateBrowserComment(
+        getComposerDraftsActions().updateBrowserComment(
           draftKey(sessionId),
           payload.id,
           payload.comment,
@@ -556,7 +561,10 @@ export function BrowserTab({
       },
       onElementCommentDeleted: (payload) => {
         if (payload.browser_tab_id !== browserTabId) return;
-        getUiState().removeBrowserComment(draftKey(sessionId), payload.id);
+        getComposerDraftsActions().removeBrowserComment(
+          draftKey(sessionId),
+          payload.id,
+        );
       },
     });
   }, [applyDesktopSnapshot, browserTabId, sessionId, t]);
@@ -952,8 +960,8 @@ export function BrowserTab({
           toast.error(t('browser.screenshotFailed'));
           return;
         }
-        const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
-        getUiState().setDraft(key, {
+        const current = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
+        getComposerDraftsActions().setDraft(key, {
           ...current,
           attachments: [...current.attachments, attachment],
         });
@@ -972,8 +980,8 @@ export function BrowserTab({
         headlessSnapshot.url || effectiveUrl,
       );
       if (attachment) {
-        const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
-        getUiState().setDraft(key, {
+        const current = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
+        getComposerDraftsActions().setDraft(key, {
           ...current,
           attachments: [...current.attachments, attachment],
         });
@@ -1008,7 +1016,7 @@ export function BrowserTab({
       onOpenTerminal();
       return;
     }
-    getUiState().openPanelTab({ id: 'terminal', kind: 'terminal' });
+    getWorkbenchActions().openPanelTab({ id: 'terminal', kind: 'terminal' });
   };
 
   const handleFocusUrlInput = () => {

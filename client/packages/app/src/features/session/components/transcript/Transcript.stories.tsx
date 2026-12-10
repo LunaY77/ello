@@ -8,7 +8,7 @@ import { RewindRestoreBanner } from './RewindRestoreBanner';
 import { Transcript } from './Transcript';
 import { defaultMemoryTidyForBot } from './transcript-state';
 
-import type { Outgoing } from '@/store/shell';
+import type { Outgoing } from '@/store/connection';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 
 function loaded(records: TranscriptData['records']): TranscriptData {

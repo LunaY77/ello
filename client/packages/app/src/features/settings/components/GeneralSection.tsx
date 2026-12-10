@@ -20,7 +20,12 @@ import { useI18n, type MessageKey } from '@/hooks/use-i18n';
 import type { AppSettingsPatch, SessionPermissionMode } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
 import { isMac } from '@/lib/platform';
-import { usePrefsStore, type SendKeyMode } from '@/store/prefs';
+import {
+  type SendKeyMode,
+  useNotificationPrefs,
+  usePrefsActions,
+  useSendKeyMode,
+} from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 const PERM_OPTIONS: readonly {
@@ -58,12 +63,10 @@ export function GeneralSection() {
   const [saving, setSaving] = useState(false);
 
   const mac = isMac();
-  const sendKeyMode = usePrefsStore((state) => state.composer.sendKeyMode);
-  const setSendKeyMode = usePrefsStore((state) => state.setSendKeyMode);
-  const notificationsEnabled = usePrefsStore(
-    (state) => state.notifications.enabled,
-  );
-  const setNotification = usePrefsStore((state) => state.setNotification);
+  const sendKeyMode = useSendKeyMode();
+  const setSendKeyMode = usePrefsActions().setSendKeyMode;
+  const notificationsEnabled = useNotificationPrefs().enabled;
+  const setNotification = usePrefsActions().setNotification;
 
   const defaultPerm: SessionPermissionMode =
     settings?.default_permission_mode ?? 'accept_edits';

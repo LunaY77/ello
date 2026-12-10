@@ -4,8 +4,9 @@ import { paths } from '@/config/paths';
 import { matches, type ShortcutId } from '@/lib/keymap';
 import { navigateTo } from '@/lib/navigation';
 import { isDesktop } from '@/lib/platform';
-import { FONT_SIZE, getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { FONT_SIZE, getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 
 const LANDMARK_ORDER = [
   'app-rail',
@@ -70,96 +71,98 @@ export function useGlobalShortcuts(): void {
       [
         'app.sidebar',
         () => {
-          getPrefsState().toggleSidebar();
+          getPrefsActions().toggleSidebar();
         },
       ],
       [
         'app.palette',
         () => {
-          const ui = getUiState();
-          ui.openDialog(ui.dialog === 'palette' ? null : 'palette');
+          const dialog = getOverlaysState().dialog;
+          getOverlaysActions().openDialog(
+            dialog === 'palette' ? null : 'palette',
+          );
         },
       ],
       [
         'app.right-panel',
         () => {
-          getPrefsState().toggleRightPanel();
+          getPrefsActions().toggleRightPanel();
         },
       ],
       [
         'app.right-panel-max',
         () => {
           const prefs = getPrefsState();
-          const ui = getUiState();
-          if (!ui.rpMax && !prefs.rightPanel.open) {
-            prefs.setRightPanelOpen(true);
+          const wb = getWorkbenchState();
+          if (!wb.rpMax && !prefs.rightPanel.open) {
+            getPrefsActions().setRightPanelOpen(true);
           }
-          ui.toggleRpMax();
+          getWorkbenchActions().toggleRpMax();
         },
       ],
       [
         'app.terminal',
         () => {
           const prefs = getPrefsState();
-          const ui = getUiState();
-          const activeTabObj = ui.rpTabs.find((tab) => tab.id === ui.activeTab);
+          const wb = getWorkbenchState();
+          const activeTabObj = wb.rpTabs.find((tab) => tab.id === wb.activeTab);
           if (prefs.rightPanel.open && activeTabObj?.kind === 'terminal') {
-            prefs.setRightPanelOpen(false);
+            getPrefsActions().setRightPanelOpen(false);
           } else {
-            const existingTerm = ui.rpTabs.find(
+            const existingTerm = wb.rpTabs.find(
               (tab) => tab.kind === 'terminal',
             );
             if (existingTerm) {
-              ui.setActiveTab(existingTerm.id);
+              getWorkbenchActions().setActiveTab(existingTerm.id);
             } else {
-              ui.openNewTerminalTab();
+              getWorkbenchActions().openNewTerminalTab();
             }
-            prefs.setRightPanelOpen(true);
+            getPrefsActions().setRightPanelOpen(true);
           }
         },
       ],
       [
         'app.usage',
         () => {
-          const ui = getUiState();
-          ui.openDialog(ui.dialog === 'usage' ? null : 'usage');
+          const dialog = getOverlaysState().dialog;
+          getOverlaysActions().openDialog(dialog === 'usage' ? null : 'usage');
         },
       ],
       [
         'app.mission-control-urgent',
         () => {
-          getUiState().requestMcUrgentJump();
+          getWorkbenchActions().requestMcUrgentJump();
           navigateTo(paths.missionControl.getHref());
         },
       ],
       [
         'app.settings',
         () => {
-          getUiState().openSettings();
+          getOverlaysActions().openSettings();
         },
       ],
       [
         'app.shortcuts',
         () => {
-          getUiState().openDialog('shortcuts');
+          getOverlaysActions().openDialog('shortcuts');
         },
       ],
       [
         'app.zoom-in',
         () => {
-          getPrefsState().setFontSize(getPrefsState().fontSize + 1);
+          getPrefsActions().setFontSize(getPrefsState().fontSize + 1);
         },
       ],
       [
         'app.zoom-out',
         () => {
-          getPrefsState().setFontSize(getPrefsState().fontSize - 1);
+          getPrefsActions().setFontSize(getPrefsState().fontSize - 1);
         },
       ],
       [
         'app.zoom-reset',
         () => {
-          getPrefsState().setFontSize(FONT_SIZE.default);
+          getPrefsActions().setFontSize(FONT_SIZE.default);
         },
       ],
     ];

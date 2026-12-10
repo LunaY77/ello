@@ -63,7 +63,7 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { isMac } from '@/lib/platform';
-import { resolveTerminalFontFamily, usePrefsStore } from '@/store/prefs';
+import { resolveTerminalFontFamily, useTerminalPrefs } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 function supportsXtermRuntime(): boolean {
@@ -248,7 +248,7 @@ export function PtyTerminalPane({
   const { t } = useI18n();
   const paneActive = usePaneActive();
   const prefersReducedMotion = usePrefersReducedMotion();
-  const terminalPrefs = usePrefsStore((s) => s.terminal);
+  const terminalPrefs = useTerminalPrefs();
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
 
   // 右键菜单展开期间对称避让原生浏览器 WebContentsView，卸载时自动释放

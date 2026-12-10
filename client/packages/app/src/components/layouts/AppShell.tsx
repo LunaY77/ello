@@ -31,8 +31,14 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
-import { SIDEBAR_WIDTH, usePrefsStore } from '@/store/prefs';
-import { useUiStore } from '@/store/ui';
+import { useDrawerOpen, useOverlaysActions } from '@/store/overlays';
+import {
+  SIDEBAR_WIDTH,
+  usePrefsActions,
+  useRightPanelPrefs,
+  useSidebarPrefs,
+} from '@/store/prefs';
+import { useRpMax } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NARROW_MEDIA = '(max-width: 767px)';
@@ -122,24 +128,20 @@ export function AppShell({
     simulateMacTrafficLights,
   );
 
-  const prefSidebarCollapsed = usePrefsStore(
-    (state) => state.sidebar.collapsed,
-  );
-  const prefSidebarWidth = usePrefsStore((state) => state.sidebar.width);
-  const toggleSidebar = usePrefsStore((state) => state.toggleSidebar);
-  const setSidebarCollapsed = usePrefsStore(
-    (state) => state.setSidebarCollapsed,
-  );
-  const setSidebarWidth = usePrefsStore((state) => state.setSidebarWidth);
+  const prefSidebarCollapsed = useSidebarPrefs().collapsed;
+  const prefSidebarWidth = useSidebarPrefs().width;
+  const toggleSidebar = usePrefsActions().toggleSidebar;
+  const setSidebarCollapsed = usePrefsActions().setSidebarCollapsed;
+  const setSidebarWidth = usePrefsActions().setSidebarWidth;
 
-  const prefRightPanelOpen = usePrefsStore((state) => state.rightPanel.open);
-  const prefRightPanelWidth = usePrefsStore((state) => state.rightPanel.width);
-  const setRightPanelWidth = usePrefsStore((state) => state.setRightPanelWidth);
-  const setRightPanelOpen = usePrefsStore((state) => state.setRightPanelOpen);
+  const prefRightPanelOpen = useRightPanelPrefs().open;
+  const prefRightPanelWidth = useRightPanelPrefs().width;
+  const setRightPanelWidth = usePrefsActions().setRightPanelWidth;
+  const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
 
-  const rpMax = useUiStore((state) => state.rpMax);
-  const drawer = useUiStore((state) => state.drawer);
-  const setDrawer = useUiStore((state) => state.setDrawer);
+  const rpMax = useRpMax();
+  const drawer = useDrawerOpen();
+  const setDrawer = useOverlaysActions().setDrawer;
 
   const [rightSheetOpen, setRightSheetOpen] = useState(false);
   const [lastActiveSide, setLastActiveSide] = useState<'left' | 'right'>(

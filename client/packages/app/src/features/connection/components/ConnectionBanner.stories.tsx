@@ -3,7 +3,11 @@ import { useEffect, type ReactNode } from 'react';
 
 import { ConnectionBanner } from './ConnectionBanner';
 
-import { useShellStore, type ConnectionView } from '@/store/shell';
+import {
+  type ConnectionView,
+  patchConnectionState,
+  subscribeConnection,
+} from '@/store/connection';
 
 function ConnectionSeed({
   connection,
@@ -15,10 +19,10 @@ function ConnectionSeed({
   children: ReactNode;
 }) {
   useEffect(() => {
-    useShellStore.setState({ connection });
-    return useShellStore.subscribe((state) => {
+    patchConnectionState({ connection });
+    return subscribeConnection((state) => {
       if (state.connection !== connection) {
-        useShellStore.setState({ connection });
+        patchConnectionState({ connection });
       }
     });
   }, [connection]);

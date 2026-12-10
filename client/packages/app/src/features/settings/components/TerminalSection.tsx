@@ -28,8 +28,6 @@ import {
   TERMINAL_FONT_SIZE,
   TERMINAL_LINE_HEIGHTS,
   TERMINAL_SCROLLBACK,
-  usePrefsStore,
-  validateCustomShellPath,
   type TerminalCursorStyle,
   type TerminalFontPreset,
   type TerminalMacOptionAsMeta,
@@ -37,6 +35,9 @@ import {
   type TerminalRendererMode,
   type TerminalShellArgsMode,
   type TerminalShellMode,
+  usePrefsActions,
+  useTerminalPrefs,
+  validateCustomShellPath,
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
@@ -155,8 +156,8 @@ export interface TerminalSectionProps {
 export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
   const { pick } = useI18n();
   const mac = isMacOverride ?? isMac();
-  const prefs = usePrefsStore((state) => state.terminal);
-  const setTerminalPrefs = usePrefsStore((state) => state.setTerminalPrefs);
+  const prefs = useTerminalPrefs();
+  const setTerminalPrefs = usePrefsActions().setTerminalPrefs;
   const { query, sectionMatched } = useSettingsSearch();
 
   const isPresetScrollback = (

@@ -85,19 +85,21 @@ import {
 } from '@/lib/composer';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
-import { getPrefsState, usePrefsStore } from '@/store/prefs';
 import {
-  draftKey,
-  EMPTY_DRAFT,
-  getUiState,
-  useUiStore,
   type Attachment,
   type ComposerChip,
-  type Draft,
-} from '@/store/ui';
+  type ComposerDraft as Draft,
+  draftKey,
+  EMPTY_COMPOSER_DRAFT as EMPTY_DRAFT,
+  getComposerDraftsState,
+  useComposerChips,
+  useComposerDraft,
+  useComposerDraftsActions,
+} from '@/store/composer-drafts';
+import { getPrefsActions, useSendKeyMode } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
-const EMPTY_CHIPS: readonly ComposerChip[] = [];
 const DELETED_ATTACHMENT_CACHE_MAX = 30;
 
 function extractImageRefIds(segments: readonly ComposerSegment[]): Set<string> {
@@ -511,7 +513,7 @@ export function Composer({
   const queryClient = useQueryClient();
   const { t } = useI18n();
   const paneActive = usePaneActive();
-  const sendKeyMode = usePrefsStore((state) => state.composer.sendKeyMode);
+  const sendKeyMode = useSendKeyMode();
   const suggestOptionPrefix = useId();
 
   const { data: session } = useSession(sessionId);
@@ -567,21 +569,15 @@ export function Composer({
     [harnessCatalogProp, harnesses],
   );
 
-  const draft = useUiStore((state) => state.drafts[key] ?? EMPTY_DRAFT);
-  const setDraft = useUiStore((state) => state.setDraft);
-  const clearDraft = useUiStore((state) => state.clearDraft);
-  const removeBrowserComment = useUiStore(
-    (state) => state.removeBrowserComment,
-  );
-  const clearBrowserComments = useUiStore(
-    (state) => state.clearBrowserComments,
-  );
+  const draft = useComposerDraft(key);
+  const setDraft = useComposerDraftsActions().setDraft;
+  const clearDraft = useComposerDraftsActions().clearDraft;
+  const removeBrowserComment = useComposerDraftsActions().removeBrowserComment;
+  const clearBrowserComments = useComposerDraftsActions().clearBrowserComments;
   const browserComments = draft.browserComments ?? [];
-  const rawChips = useUiStore(
-    (state) => state.composerChips[key] ?? EMPTY_CHIPS,
-  );
-  const removeComposerChip = useUiStore((state) => state.removeComposerChip);
-  const clearComposerChips = useUiStore((state) => state.clearComposerChips);
+  const rawChips = useComposerChips(key);
+  const removeComposerChip = useComposerDraftsActions().removeComposerChip;
+  const clearComposerChips = useComposerDraftsActions().clearComposerChips;
 
   const externalNonBotChips = useMemo(
     () =>
@@ -712,7 +708,7 @@ export function Composer({
   const collectProtectedAttachmentUrls = useCallback(
     (excludeQueueItemId?: string): Set<string> => {
       const protectedUrls = new Set<string>();
-      const currentDraft = getUiState().drafts[key];
+      const currentDraft = getComposerDraftsState().drafts[key];
       if (currentDraft) {
         for (const att of currentDraft.attachments) {
           protectedUrls.add(att.url);
@@ -761,7 +757,9 @@ export function Composer({
       mountedRef.current = false;
       flushDeletedAttachmentCache();
       const draftUrls = new Set(
-        (getUiState().drafts[key]?.attachments ?? []).map((att) => att.url),
+        (getComposerDraftsState().drafts[key]?.attachments ?? []).map(
+          (att) => att.url,
+        ),
       );
       for (const att of queuedCache.values()) {
         if (!draftUrls.has(att.url)) {
@@ -794,7 +792,7 @@ export function Composer({
   useEffect(() => {
     if (prevKeyRef.current !== key) {
       prevKeyRef.current = key;
-      const nextDraft = getUiState().drafts[key] ?? EMPTY_DRAFT;
+      const nextDraft = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
       lastEditorPlainTextRef.current = nextDraft.text;
       lastEditorSegmentsRef.current = nextDraft.segments;
       prevImageRefIdsRef.current = extractImageRefIds(nextDraft.segments ?? []);
@@ -869,7 +867,7 @@ export function Composer({
 
   const updateDraft = useCallback(
     (updater: (current: Draft) => Draft) => {
-      const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+      const current = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
       setDraft(key, updater(current));
     },
     [key, setDraft],
@@ -1011,14 +1009,17 @@ export function Composer({
         return true;
       }
       if (command === '/terminal') {
-        getPrefsState().setRightPanelOpen(true);
-        getUiState().openPanelTab({ id: 'terminal', kind: 'terminal' });
+        getPrefsActions().setRightPanelOpen(true);
+        getWorkbenchActions().openPanelTab({
+          id: 'terminal',
+          kind: 'terminal',
+        });
         return true;
       }
       if (command === '/soul') {
-        getPrefsState().setRightPanelOpen(true);
+        getPrefsActions().setRightPanelOpen(true);
         if (ctx.bot) {
-          getUiState().openPanelTab({
+          getWorkbenchActions().openPanelTab({
             id: `soul:${ctx.bot.id}`,
             kind: 'soul',
             botId: ctx.bot.id,
@@ -1027,9 +1028,9 @@ export function Composer({
         return true;
       }
       if (command === '/btw') {
-        getPrefsState().setRightPanelOpen(true);
+        getPrefsActions().setRightPanelOpen(true);
         const forkId = `fork:${sessionId ?? 'new'}:${Date.now().toString(36)}`;
-        getUiState().openPanelTab({
+        getWorkbenchActions().openPanelTab({
           id: forkId,
           kind: 'fork',
           sourceSessionId: sessionId ?? undefined,
@@ -1046,7 +1047,7 @@ export function Composer({
   const submitCurrent = useCallback(
     (invertDelivery = false) => {
       const currentDoc = editorRef.current?.getSerialized() ?? serialized;
-      const latestDraft = getUiState().drafts[key] ?? EMPTY_DRAFT;
+      const latestDraft = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
       const latestBrowserComments = latestDraft.browserComments ?? [];
       const contentReady =
         currentDoc.hasContent ||
@@ -1342,7 +1343,7 @@ export function Composer({
       for (let i = 0; i < files.length; i += 1) {
         const file = files[i];
         if (!file || !isMounted()) return;
-        const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+        const current = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
         const problem = checkAttachment(file, current.attachments);
         if (problem) {
           setError(problem);
@@ -1378,7 +1379,7 @@ export function Composer({
 
   const handleRemoveAttachment = useCallback(
     (id: string) => {
-      const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+      const current = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
       const target = current.attachments.find((item) => item.id === id);
       if (target) {
         cacheDeletedAttachment(target);
@@ -1400,7 +1401,7 @@ export function Composer({
   }, []);
 
   const handleRemoveAllMissingImages = useCallback(() => {
-    const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+    const current = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
     const liveImageIds = new Set(
       current.attachments
         .filter((att) => att.kind === 'image')

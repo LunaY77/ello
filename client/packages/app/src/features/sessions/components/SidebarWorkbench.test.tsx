@@ -7,8 +7,8 @@ import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
 import { Sidebar } from './Sidebar';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -20,7 +20,7 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
   beforeEach(() => {
     useBotGroupsStore.getState().reset();
     useWorkbenchWorktreesStore.getState().reset();
-    const prefs = getPrefsState();
+    const prefs = getPrefsActions();
     prefs.setLocale('zh-CN');
     prefs.setTheme('light');
     prefs.setSidebarSort('recent');
@@ -28,7 +28,7 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
     prefs.setTeamFolders([]);
     prefs.setCollapsedGroupIds([]);
     prefs.setMutedFolderIds([]);
-    getUiState().openDialog(null);
+    getOverlaysActions().openDialog(null);
   });
 
   it('exposes Orca 5-item group context menu and mutes only the group room without muting individual member bots', async () => {

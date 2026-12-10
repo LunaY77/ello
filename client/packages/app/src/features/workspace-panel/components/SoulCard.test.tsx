@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SoulCard } from './SoulCard';
 
-import { getPrefsState } from '@/store/prefs';
-import { useUiStore } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { patchWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -14,8 +14,8 @@ import {
 
 describe('SoulCard', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    useUiStore.setState({ soulMode: 'read' });
+    getPrefsActions().setLocale('zh-CN');
+    patchWorkbenchState({ soulMode: 'read' });
   });
 
   it('renders in Read mode by default with Streamdown markdown and saved status', async () => {

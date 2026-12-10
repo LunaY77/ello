@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from 'react';
 
-import { getUiState } from '@/store/ui';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 
 const FOLLOW_EPSILON = 4;
 const JUMP_THRESHOLD = 100;
@@ -102,7 +102,7 @@ export function useStickyScroll({
   useLayoutEffect(() => {
     const node = scrollerRef.current;
     if (!node) return;
-    const saved = getUiState().scroll[sessionId];
+    const saved = getWorkbenchState().scroll[sessionId];
     if (saved !== undefined) {
       node.scrollTop = saved;
       followingRef.current =
@@ -116,7 +116,7 @@ export function useStickyScroll({
     prevCountRef.current = itemCount;
     prevHeightRef.current = node.scrollHeight;
     return () => {
-      getUiState().setScroll(sessionId, node.scrollTop);
+      getWorkbenchActions().setScroll(sessionId, node.scrollTop);
     };
     // 仅在切换会话时恢复与保存滚动位置。
     // eslint-disable-next-line react-hooks/exhaustive-deps

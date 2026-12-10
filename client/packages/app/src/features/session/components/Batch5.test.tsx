@@ -14,7 +14,7 @@ import { UserMessage } from './transcript/UserMessage';
 
 import { NeedsYouInlinePrompt } from '@/features/approvals';
 import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -253,7 +253,7 @@ describe('Batch 5 (C17–C20) unit tests', () => {
 
     await user.click(screen.getByTestId('needs-you-inline-open-btn'));
     expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getUiState().activeTab).toBe('items');
+    expect(getWorkbenchState().activeTab).toBe('items');
     expect(onOpen).toHaveBeenCalledWith('item-188');
 
     // Resolved state permanently converges inline with View button
@@ -293,7 +293,7 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     expect(chip).toHaveTextContent('#46');
     await user.click(chip);
     expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getUiState().activeTab).toBe('items');
+    expect(getWorkbenchState().activeTab).toBe('items');
     expect(onSelect).toHaveBeenCalledWith('item-46');
   });
 

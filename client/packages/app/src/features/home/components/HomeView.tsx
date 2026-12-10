@@ -22,8 +22,8 @@ import {
 import { Composer } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
 import { navigate, navigateTo } from '@/lib/navigation';
+import { getOverlaysActions } from '@/store/overlays';
 import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
 
 export interface HomeViewProps {
   /** 显式新建意图（`/new` 路由），跳过冷启动自动恢复重定向。 */
@@ -130,7 +130,7 @@ export function HomeView({
               size="xs"
               data-testid="home-create-first-bot"
               onClick={() => {
-                getUiState().openDialog('new-bot');
+                getOverlaysActions().openDialog('new-bot');
               }}
             >
               <Plus aria-hidden className="size-3.5" />

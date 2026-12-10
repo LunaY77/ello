@@ -24,7 +24,7 @@ import type { Step } from '../../model/steps';
 
 import { Breathing } from '@/components/status';
 import { errorText } from '@/lib/errors';
-import { useUiStore } from '@/store/ui';
+import { useExpanded, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { clock, timeOfDay } from '@/utils/format';
 
@@ -129,8 +129,8 @@ export const EventCard = memo(function EventCard({
   at: string;
 }) {
   const key = `${sessionId}/${stepKey}`;
-  const stored = useUiStore((state) => state.expanded[key]);
-  const setExpanded = useUiStore((state) => state.setExpanded);
+  const stored = useExpanded(key);
+  const setExpanded = useWorkbenchActions().setExpanded;
   const id = useId();
   const Icon = EVENT_ICONS[input.kind ?? ''] ?? Info;
   const body = input.body;

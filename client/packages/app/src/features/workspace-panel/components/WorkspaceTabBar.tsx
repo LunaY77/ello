@@ -41,7 +41,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import { shortcutText } from '@/lib/keymap';
-import type { PanelTab } from '@/store/ui';
+import type { PanelTab } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const DRAG_THRESHOLD_PX = 5;

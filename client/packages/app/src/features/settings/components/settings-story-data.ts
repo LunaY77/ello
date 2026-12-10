@@ -4,7 +4,7 @@ import type {
 } from '@/features/connection';
 import type { Bot, HarnessInfo, Health, Project, Worktree } from '@/lib/api';
 import type { NotificationPermission, NotificationSink } from '@/lib/notify';
-import type { ConnectionView } from '@/store/shell';
+import type { ConnectionView } from '@/store/connection';
 import {
   createDefaultBots,
   createDefaultHarnesses,

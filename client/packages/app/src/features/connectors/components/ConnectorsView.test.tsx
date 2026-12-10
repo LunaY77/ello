@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { ConnectorsView } from './ConnectorsView';
 
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -13,7 +13,7 @@ import {
 
 describe('ConnectorsView', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
+    getPrefsActions().setLocale('zh-CN');
   });
 
   it('renders QQ and Feishu cards, expands QQ config, updates mode and endpoint', async () => {

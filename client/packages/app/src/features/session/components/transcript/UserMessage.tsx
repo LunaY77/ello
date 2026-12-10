@@ -42,8 +42,9 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { SessionBranchGroup } from '@/lib/api';
 import { parseAntigravityBrowserComments } from '@/lib/desktop';
 import { formatMessageTime } from '@/lib/i18n';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const COLLAPSE_LINES = 12;
@@ -198,9 +199,9 @@ export const UserMessage = memo(function UserMessage({
       : t('browser.commentsPlural', { count: parsedBrowser.comments.length });
 
   const handleJumpToSite = (url: string) => {
-    getPrefsState().setRightPanelOpen(true);
-    getUiState().openPanelTab({ id: 'browser', kind: 'browser' });
-    getUiState().requestBrowserNavigate(url);
+    getPrefsActions().setRightPanelOpen(true);
+    getWorkbenchActions().openPanelTab({ id: 'browser', kind: 'browser' });
+    getOverlaysActions().requestBrowserNavigate(url);
   };
 
   return (

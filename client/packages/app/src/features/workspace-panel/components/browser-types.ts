@@ -4,7 +4,7 @@ import {
   type BrowserHandoffReason,
 } from '@/lib/desktop';
 import type { MessageKey } from '@/lib/i18n';
-import type { Attachment } from '@/store/ui';
+import type { Attachment } from '@/store/composer-drafts';
 
 export type BrowserRenderMode = 'desktop' | 'headless';
 

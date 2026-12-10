@@ -9,7 +9,7 @@ import { ConnectScreen } from './ConnectScreen';
 import { Button } from '@/components/ui/button';
 import { useDelayed } from '@/hooks/use-delayed';
 import { describeError, type ErrorView } from '@/lib/errors';
-import { useShellStore, type ConnectionView } from '@/store/shell';
+import { type ConnectionView, useConnectionView } from '@/store/connection';
 
 /**
  * 连上之前的每一种情况都有一个明确的页面，不留白屏：没有连接 -> 连接页；取 Token、第一次请求 ->
@@ -18,7 +18,7 @@ import { useShellStore, type ConnectionView } from '@/store/shell';
  */
 export function ConnectionGate({ children }: { children: ReactNode }) {
   const { boot } = useConnection();
-  const connection = useShellStore((state) => state.connection);
+  const connection = useConnectionView();
   const slow = useDelayed(
     boot.kind === 'loading' ||
       (boot.kind === 'ready' && connection.phase === 'connecting'),

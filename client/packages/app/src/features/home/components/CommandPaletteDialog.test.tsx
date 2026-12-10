@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { CommandPaletteDialog } from './CommandPaletteDialog';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
@@ -15,13 +15,13 @@ import {
 
 describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setTheme('light');
-    getPrefsState().setDnd({ enabled: false });
-    getUiState().openDialog(null);
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().setTheme('light');
+    getPrefsActions().setDnd({ enabled: false });
+    getOverlaysActions().openDialog(null);
     // Reset occlusion counter
-    while (getUiState().nativeBrowserOccludedCount > 0) {
-      getUiState().popNativeBrowserOcclusion();
+    while (getOverlaysState().nativeBrowserOccludedCount > 0) {
+      getOverlaysActions().popNativeBrowserOcclusion();
     }
   });
 
@@ -32,7 +32,7 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
       bot_id: SEED_BOT_IDS.devLead,
       title: 'wt-5-connectors',
     });
-    getUiState().openDialog('palette');
+    getOverlaysActions().openDialog('palette');
 
     renderWithProviders(<CommandPaletteDialog />, {
       shell: createTestShell(backend),
@@ -41,7 +41,7 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
     const dialog = screen.getByRole('dialog', { name: '命令面板' });
     expect(dialog.className).not.toContain('animate-in');
     expect(dialog.className).not.toContain('duration-');
-    expect(getUiState().nativeBrowserOccludedCount).toBe(1);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
 
     // Immediately press ArrowDown before rAF fires — flushSync mounts listbox synchronously
     const input = screen.getByRole('combobox');
@@ -50,8 +50,8 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
 
     // Esc closes and symmetrically decrements nativeBrowserOccludedCount
     fireEvent.keyDown(dialog, { key: 'Escape' });
-    expect(getUiState().dialog).toBeNull();
-    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+    expect(getOverlaysState().dialog).toBeNull();
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
   it('converts empty @ into Bots chip, narrows to @bot chip, and deletes chip on Backspace', async () => {
@@ -65,7 +65,7 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
       title: '旧主会话归档样本',
       archived_at: '2026-11-20T08:00:00.000Z',
     });
-    getUiState().openDialog('palette');
+    getOverlaysActions().openDialog('palette');
 
     renderWithProviders(<CommandPaletteDialog />, {
       shell: createTestShell(backend),
@@ -112,7 +112,7 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
         started_at: '2026-11-23T09:59:00.000Z',
       },
     });
-    getUiState().openDialog('palette');
+    getOverlaysActions().openDialog('palette');
 
     renderWithProviders(<CommandPaletteDialog />, {
       shell: createTestShell(backend),
@@ -125,6 +125,6 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
     act(() => {
       fireEvent.keyDown(dialog, { key: '1', metaKey: true });
     });
-    expect(getUiState().dialog).toBeNull();
+    expect(getOverlaysState().dialog).toBeNull();
   });
 });

@@ -13,8 +13,8 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { Project } from '@/lib/api';
 import type { FollowUpDeliveryMode } from '@/lib/composer';
+import { getOverlaysActions } from '@/store/overlays';
 import type { SendKeyMode } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
 
 export interface FooterWorktreeOption {
   id: string;
@@ -148,7 +148,7 @@ export function ComposerFooterBar({
             disabled={false}
             data-testid="composer-add-project"
             onClick={() => {
-              getUiState().openDialog('add-project');
+              getOverlaysActions().openDialog('add-project');
             }}
             className="shrink-0"
           >
@@ -268,7 +268,7 @@ export function ComposerFooterBar({
                   data-testid="composer-popover-add-repo"
                   onClick={() => {
                     setOpen(false);
-                    getUiState().openDialog('add-project');
+                    getOverlaysActions().openDialog('add-project');
                   }}
                   className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:outline-none"
                 >
@@ -280,7 +280,7 @@ export function ComposerFooterBar({
                   data-testid="composer-popover-new-worktree"
                   onClick={() => {
                     setOpen(false);
-                    getUiState().openDialog('add-project');
+                    getOverlaysActions().openDialog('add-project');
                   }}
                   className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:outline-none"
                 >

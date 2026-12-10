@@ -14,7 +14,7 @@ import {
   type ShortcutId,
 } from '@/lib/keymap';
 import { isDesktop } from '@/lib/platform';
-import { useUiStore } from '@/store/ui';
+import { useDialog, useOverlaysActions } from '@/store/overlays';
 
 const GROUPS: { id: Shortcut['group']; title: string }[] = [
   { id: 'global', title: '全局' },
@@ -26,8 +26,8 @@ const SHORTCUT_ENTRIES = Object.entries(SHORTCUTS) as [ShortcutId, Shortcut][];
 /** 按“全局”“输入框”分组列出快捷键，按当前平台显示键位。 */
 export function ShortcutsDialog() {
   const desktop = isDesktop();
-  const open = useUiStore((state) => state.dialog === 'shortcuts');
-  const openDialog = useUiStore((state) => state.openDialog);
+  const open = useDialog() === 'shortcuts';
+  const openDialog = useOverlaysActions().openDialog;
   const shortcuts = SHORTCUT_ENTRIES.filter(
     ([, shortcut]) => desktop || !shortcut.desktopOnly,
   ).filter(([id]) => id !== 'app.new-session-desktop' || desktop);

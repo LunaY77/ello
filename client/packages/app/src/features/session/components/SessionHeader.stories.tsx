@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 
 import { SessionHeader } from './SessionHeader';
 
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { sessionOf } from '@/testing/record-builder';
 
 const meta = {
@@ -88,9 +88,9 @@ export const RightPanelClosed: Story = {
     (Story) => {
       useEffect(() => {
         const prev = getPrefsState().rightPanel.open;
-        getPrefsState().setRightPanelOpen(false);
+        getPrefsActions().setRightPanelOpen(false);
         return () => {
-          getPrefsState().setRightPanelOpen(prev);
+          getPrefsActions().setRightPanelOpen(prev);
         };
       }, []);
       return Story();

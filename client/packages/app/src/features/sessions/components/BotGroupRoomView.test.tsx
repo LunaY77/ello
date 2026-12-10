@@ -12,8 +12,8 @@ import {
 
 import { BotGroupRoomView } from './BotGroupRoomView';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getComposerDraftsActions } from '@/store/composer-drafts';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -24,9 +24,9 @@ import {
 describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
   beforeEach(() => {
     useBotGroupsStore.getState().reset();
-    getUiState().clearDraft('group:group-core');
-    getUiState().clearDraft('group:group-second');
-    const prefs = getPrefsState();
+    getComposerDraftsActions().clearDraft('group:group-core');
+    getComposerDraftsActions().clearDraft('group:group-second');
+    const prefs = getPrefsActions();
     prefs.setLocale('zh-CN');
     prefs.setTeamFolders([]);
     prefs.setCollapsedGroupIds([]);
@@ -381,7 +381,7 @@ describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
       name: 'Release Room',
       member_bot_ids: [SEED_BOT_IDS.dailyBrief, SEED_BOT_IDS.researcher],
     });
-    getPrefsState().setLocale('en');
+    getPrefsActions().setLocale('en');
     useBotGroupsStore
       .getState()
       .setPendingBatch('group-core', 'bgmsg_pending', [

@@ -2,14 +2,14 @@ import type { NotifyTarget } from './notifier';
 
 import { paths } from '@/config/paths';
 import { navigate, navigateTo } from '@/lib/navigation';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
 
 /** 点了通知后去目标：先收起会盖住的浮层。 */
 export function openNotifyTarget(
   target: NotifyTarget,
   goTo?: (to: string) => void,
 ): void {
-  getUiState().closeOverlays();
+  getOverlaysActions().closeOverlays();
   switch (target.kind) {
     case 'session':
       navigate(target.id);
@@ -22,6 +22,6 @@ export function openNotifyTarget(
       return;
     }
     case 'status':
-      getUiState().openSettings('status');
+      getOverlaysActions().openSettings('status');
   }
 }

@@ -10,8 +10,9 @@ import { HomeView } from './HomeView';
 import { MissionControlView } from './MissionControlView';
 import { NewBotDialog } from './NewBotDialog';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -21,11 +22,11 @@ import {
 describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
   beforeEach(() => {
     resetBootRestoreGuard();
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setTheme('light');
-    getPrefsState().setRightPanelOpen(false);
-    getPrefsState().setLastActiveRoute(null);
-    getUiState().openDialog(null);
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().setTheme('light');
+    getPrefsActions().setRightPanelOpen(false);
+    getPrefsActions().setLastActiveRoute(null);
+    getOverlaysActions().openDialog(null);
   });
 
   it('renders clean starting canvas without inbox waterfall, allows switching @Bot, and shows cold-start CTA when empty', async () => {
@@ -72,7 +73,7 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
     ).toBeInTheDocument();
 
     await user.click(screen.getByTestId('composer-add-project'));
-    expect(getUiState().dialog).toBe('add-project');
+    expect(getOverlaysState().dialog).toBe('add-project');
   });
 
   it('resolves pending Needs you inbox items inside MissionControlView', async () => {
@@ -110,7 +111,7 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     backend.addSession({ id: 's-wt5', title: 'wt-5-connectors' });
-    getUiState().openDialog('palette');
+    getOverlaysActions().openDialog('palette');
 
     renderWithProviders(<CommandPaletteDialog />, {
       shell: createTestShell(backend),
@@ -124,13 +125,13 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
 
     await user.keyboard('{Enter}');
     expect(getPrefsState().theme).toBe('dark');
-    expect(getUiState().dialog).toBeNull();
+    expect(getOverlaysState().dialog).toBeNull();
   });
 
   it('validates and creates a new Bot from template in NewBotDialog', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    getUiState().openDialog('new-bot');
+    getOverlaysActions().openDialog('new-bot');
 
     renderWithProviders(<NewBotDialog />, {
       shell: createTestShell(backend),
@@ -154,15 +155,15 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
     await waitFor(() => {
       expect(backend.bots.some((b) => b.handle === 'coder')).toBe(true);
     });
-    expect(getUiState().dialog).toBeNull();
+    expect(getOverlaysState().dialog).toBeNull();
     expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getUiState().activeTab).toBe('info');
+    expect(getWorkbenchState().activeTab).toBe('info');
   });
 
   it('validates path and creates a project in AddProjectDialog', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    getUiState().openDialog('add-project');
+    getOverlaysActions().openDialog('add-project');
 
     renderWithProviders(<AddProjectDialog />, {
       shell: createTestShell(backend),
@@ -192,6 +193,6 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
         true,
       );
     });
-    expect(getUiState().dialog).toBeNull();
+    expect(getOverlaysState().dialog).toBeNull();
   });
 });

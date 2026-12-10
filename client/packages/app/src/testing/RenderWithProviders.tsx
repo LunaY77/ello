@@ -16,7 +16,7 @@ import {
   type ConnectionSessionOptions,
   type Credentials,
 } from '@/features/connection';
-import { getPrefsState, type SavedConnection } from '@/store/prefs';
+import { getPrefsActions, type SavedConnection } from '@/store/prefs';
 
 export const TEST_BASE_URL = 'http://127.0.0.1:8765';
 
@@ -87,7 +87,7 @@ export function renderWithProviders(
     gate = false,
     ...rest
   } = options;
-  getPrefsState().saveConnection(connection);
+  getPrefsActions().saveConnection(connection);
   const Wrapper = ({ children }: { children: ReactNode }) => {
     // 数据路由：`useBlocker`（离开时确认）只在数据路由里可用。
     const [router] = useState(() =>

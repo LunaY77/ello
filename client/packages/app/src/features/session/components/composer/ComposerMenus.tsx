@@ -25,7 +25,7 @@ import {
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import { fileBaseName, stripTokenTriggerPrefix } from '@/lib/composer';
-import type { ComposerChip } from '@/store/ui';
+import type { ComposerChip } from '@/store/composer-drafts';
 
 export { PermissionPopover } from './PermissionPopover';
 

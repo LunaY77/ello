@@ -18,7 +18,7 @@ import {
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { PrStatus } from '@/lib/api';
-import { useUiStore } from '@/store/ui';
+import { useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface PrTabProps {
@@ -62,7 +62,7 @@ export function PrTab({ prNumber, worktreeId: worktreeIdProp }: PrTabProps) {
   const diffQuery = useWorktreeGitDiff(effectiveWorktreeId, {
     include_hunks: false,
   });
-  const openPanelTab = useUiStore((s) => s.openPanelTab);
+  const openPanelTab = useWorkbenchActions().openPanelTab;
 
   const prs = prsQuery.data?.items ?? [];
   const pr =

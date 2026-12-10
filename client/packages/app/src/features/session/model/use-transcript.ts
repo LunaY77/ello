@@ -9,7 +9,7 @@ import {
   type RecordsPage,
 } from '@/lib/api';
 import { describeError, type ErrorView } from '@/lib/errors';
-import { getShellState } from '@/store/shell';
+import { getConnectionActions } from '@/store/connection';
 
 export interface TranscriptState {
   status: 'loading' | 'ready' | 'missing' | 'error';
@@ -80,7 +80,7 @@ export function useTranscript(sessionId: string): TranscriptState {
 
   useEffect(() => {
     if (query.data?.records.length) {
-      getShellState().confirmDelivered(query.data.records);
+      getConnectionActions().confirmDelivered(query.data.records);
     }
   }, [query.data]);
 

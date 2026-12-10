@@ -23,8 +23,9 @@ import {
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { isMac } from '@/lib/platform';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 interface PendingClosePane {
@@ -143,14 +144,14 @@ export function TerminalTab({
         return;
       }
       if (!effectiveWorktreeId || !filePath) return;
-      getPrefsState().setRightPanelOpen(true);
-      getUiState().openPanelTab({
+      getPrefsActions().setRightPanelOpen(true);
+      getWorkbenchActions().openPanelTab({
         id: `file:${filePath}`,
         kind: 'code',
         file: filePath,
       });
       if (typeof line === 'number' && line > 0) {
-        getUiState().setCodeFlash({
+        getWorkbenchActions().setCodeFlash({
           file: filePath,
           start: line,
           end: line,
@@ -167,9 +168,9 @@ export function TerminalTab({
         return;
       }
       if (!/^https?:\/\//i.test(url)) return;
-      getPrefsState().setRightPanelOpen(true);
-      getUiState().requestBrowserNavigate(url);
-      getUiState().openPanelTab({ id: 'browser', kind: 'browser' });
+      getPrefsActions().setRightPanelOpen(true);
+      getOverlaysActions().requestBrowserNavigate(url);
+      getWorkbenchActions().openPanelTab({ id: 'browser', kind: 'browser' });
     },
     [onOpenUrl],
   );

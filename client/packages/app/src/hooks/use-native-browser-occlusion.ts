@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
 
 /**
  * 统一维护 Electron 原生 `WebContentsView` 遮罩避让计数（`nativeBrowserOccludedCount`）。
@@ -17,10 +17,10 @@ export function useNativeBrowserOcclusion(active: boolean): void {
   useEffect(() => {
     if (active && !occludedRef.current) {
       occludedRef.current = true;
-      getUiState().pushNativeBrowserOcclusion();
+      getOverlaysActions().pushNativeBrowserOcclusion();
     } else if (!active && occludedRef.current) {
       occludedRef.current = false;
-      getUiState().popNativeBrowserOcclusion();
+      getOverlaysActions().popNativeBrowserOcclusion();
     }
   }, [active]);
 
@@ -28,7 +28,7 @@ export function useNativeBrowserOcclusion(active: boolean): void {
     return () => {
       if (occludedRef.current) {
         occludedRef.current = false;
-        getUiState().popNativeBrowserOcclusion();
+        getOverlaysActions().popNativeBrowserOcclusion();
       }
     };
   }, []);

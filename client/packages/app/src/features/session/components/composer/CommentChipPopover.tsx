@@ -16,8 +16,8 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { CodeComment } from '@/lib/api';
 import { formatCommentCount } from '@/lib/i18n';
-import { usePrefsStore } from '@/store/prefs';
-import { useUiStore } from '@/store/ui';
+import { usePrefsActions } from '@/store/prefs';
+import { useWorkbenchActions } from '@/store/workbench';
 
 export interface CommentChipPopoverProps {
   comments: readonly CodeComment[];
@@ -38,9 +38,9 @@ export function CommentChipPopover({
 }: CommentChipPopoverProps) {
   const { locale, t } = useI18n();
   const [open, setOpen] = useState(defaultOpen);
-  const setCodeFlash = useUiStore((state) => state.setCodeFlash);
-  const openPanelTab = useUiStore((state) => state.openPanelTab);
-  const setRightPanelOpen = usePrefsStore((state) => state.setRightPanelOpen);
+  const setCodeFlash = useWorkbenchActions().setCodeFlash;
+  const openPanelTab = useWorkbenchActions().openPanelTab;
+  const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
 
   const groups = useMemo(() => {
     const order: string[] = [];

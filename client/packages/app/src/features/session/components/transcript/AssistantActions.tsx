@@ -15,8 +15,8 @@ import { queryKeys, useBots, useSession } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { Session } from '@/lib/api';
 import { formatMessageTime } from '@/lib/i18n';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 
 interface Props {
   sessionId: string;
@@ -109,8 +109,8 @@ export function AssistantActions({
       excerpt,
     });
 
-    getPrefsState().setRightPanelOpen(true);
-    getUiState().openPanelTab({
+    getPrefsActions().setRightPanelOpen(true);
+    getWorkbenchActions().openPanelTab({
       id: forkTabId,
       kind: 'fork',
       sourceSessionId: sessionId,
