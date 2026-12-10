@@ -52,7 +52,7 @@ ello/
 | 运行时与数据校验 | `asyncio`、Pydantic 2（`>=2.12.5`）、`pydantic-settings` | 异步事件循环、配置/工具参数/HTTP DTO 强类型校验 |
 | 模型接入 | 官方 `openai` SDK（`>=2.54,<3`）、`httpx` | 无状态 Responses API 流式调用（关闭 SDK 重试，由内核统一重试） |
 | HTTP / SSE / WS 服务 | FastAPI、Starlette、`sse-starlette`、uvicorn | 公开控制面 `/v1/*`（134 条路径 / 182 个操作）、Global Delta SSE（`/v1/events/stream` + `/v1/events/changes`）、单会话 SSE、终端/浏览器 WS 与本机 `/internal/v1/*` 桥接 |
-| 控制面与正文存储 | 异步 SQLAlchemy 2.0（`sqlite+aiosqlite`）+ Alembic、JSONL v3 | `ello.db` 36 张 ORM 表管理与 `DagJsonlSessionStore` 追加式会话正文 |
+| 控制面与正文存储 | 异步 SQLAlchemy 2.0（`sqlite+aiosqlite`）+ Alembic、JSONL v4 | `ello.db` 36 张 ORM 表管理与 `DagJsonlSessionStore`（`<session_id>.v4.jsonl`）追加式会话正文 |
 | CLI 与渠道定时 | Typer、`lark-oapi`、`cronsim` | `ello serve` / `token` / `doctor` / `db` / `config` 与 Agent 原语 CLI、飞书长连接、五段 cron 求值 |
 | 工具与配置 | `pyyaml`、`python-frontmatter`、`ripgrep-bin`、`tiktoken`、`filelock`、`psutil`、`tenacity` | Markdown frontmatter 解析、内置 `rg`、Token 计数、文件锁与进程组管理 |
 | 日志与追踪 | Loguru、可选 `ello[tracing]`（OpenTelemetry SDK / Langfuse v4 OTLP） | 结构化 JSON 日志（stdout + 10 MB 轮转文件）、可选单根 Trace 导出与 Scores 客户端 |
@@ -94,7 +94,7 @@ python/packages/
 │   ├── memory/              # 记忆模型、文件存储与 MemoryIndexSource
 │   ├── skills/              # Skill 发现校验与 SkillCatalogSource
 │   ├── environment/         # Environment 端口、LocalEnvironment、进程组回收
-│   ├── session/             # Session、SessionDeps、JSONL v3 记录、崩溃修补、DagJsonlSessionStore / MemorySessionStore
+│   ├── session/             # Session、SessionDeps、JSONL v4（<session_id>.v4.jsonl）记录、崩溃修补、DagJsonlSessionStore / MemorySessionStore
 │   ├── errors/              # 统一异常分类与 A/B/C 五位错误码
 │   └── events.py / messages.py / images.py / library.py / frontmatter.py / runtime.py
 └── ello/src/ello/
@@ -135,15 +135,14 @@ python/packages/
 | `make storybook-check` | `pnpm --dir client --filter @ello/app build-storybook` + `verify-storybook` | 构建 Storybook 并自动巡检全部 78 个 Story 文件的亮/暗渲染与 a11y |
 | `make magpie-check` | `cd integrations/magpie && node --test` | Magpie 插件单元测试 |
 | `make app-smoke` | `pnpm --dir client --filter @ello/app e2e` | Web 端对接本地假后端（`scripts/fake-backend.ts`）的 Playwright 冒烟测试 |
+| `./scripts/run-smoke.sh` | 动态空闲端口 + `fake-backend` + Playwright | 多 worktree 并行安全的离线 Playwright 冒烟测试 |
+| `./scripts/run-fullstack-smoke.sh` | 临时 `ELLO_HOME` + 动态空闲端口 + 真 `ello serve` + `@ello/app` | 零模型费用、对接真实后端控制面的全栈 Playwright 冒烟验收 |
 | `make test-live` | `cd python && uv run test-live` | 调用真实模型的 live 测试（推荐经 `scripts/run-live.sh python` 运行） |
 | `make app-live` | `pnpm --dir client --filter @ello/app e2e:live` | 临时 `ELLO_HOME` 下真实 `ello serve` + 真实模型的 Playwright E2E，不读写 `~/.ello` |
 | `make app-desktop` | `pnpm --dir client --filter @ello/desktop-electron build` + `--filter @ello/app build` | 构建桌面端壳（Desktop）与渲染层产物 |
 | `make langfuse-up` / `langfuse-down` | `docker compose -f deploy/docker/compose.langfuse.yaml up -d / down` | 启停本地 Langfuse v4 开发追踪服务（仅监听 `127.0.0.1:3000`） |
 
-辅助脚本：
-- `./scripts/run-smoke.sh`：在动态空闲端口上运行 Playwright 离线冒烟测试；
-- `./scripts/run-fullstack-smoke.sh`：在独立临时 `ELLO_HOME` 与动态端口启动真实 `ello serve` + `@ello/app`，执行零模型费用的全栈 Playwright 冒烟验收；
-- `./scripts/run-live.sh python | app-live`：加载 `.env.live` 后运行真实模型验收。
+> 本表是全仓常用开发、校验与测试命令的唯一完整参考；日常真模型验收可统一通过 `./scripts/run-live.sh python | app-live` 加载 `.env.live` 执行。
 
 ### 4.2 常用单包开发命令
 
@@ -177,7 +176,7 @@ python/tests/
 │   ├── observability/      # Loguru Trace 关联与审计日志
 │   ├── packaging/          # 包边界检查（ello_agent 不导入 ello）
 │   ├── services/           # 各领域服务与仓储单测
-│   ├── session/            # Session、JSONL v3、修补与恢复
+│   ├── session/            # Session、JSONL v4、修补与恢复
 │   ├── storage/            # 控制面存储与幂等/并发测试
 │   └── tracing/            # OpenTelemetry / Langfuse v4 管线与导出器
 ├── integration/            # 穿过公共 API 的端到端离线集成测试
