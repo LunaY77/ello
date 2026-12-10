@@ -268,7 +268,7 @@ class CodexAppServerEventRouter:
         if record_text:
             self._stream_state.text_chunks.append(delta)
         else:
-            self._stream_state.thinking_chunks.append(delta)
+            self._stream_state.append_thinking(delta)
         self._emit(
             HarnessEvent(
                 event=event_type,

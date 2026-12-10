@@ -28,6 +28,10 @@ from ello.services.harness import (
     SubprocessStreamState,
     assert_no_prompt_cli_args,
 )
+from ello.services.harness.subprocess_exec import (
+    MAX_THINKING_CHARS,
+    THINKING_TRUNCATED_MARKER,
+)
 from ello.services.realtime import RealtimeHub, SessionEventType
 from ello_agent import AgentSpec
 
@@ -185,6 +189,34 @@ def test_bounded_stderr_buffer_keeps_tail_only() -> None:
     text = buf.text()
     assert len(text.encode("utf-8")) <= 128
     assert text.endswith("TAIL_MARKER")
+
+
+def test_stream_state_append_thinking_bounds_memory_and_marks_truncation_once() -> None:
+    """验证超长 thinking 严格按 `MAX_THINKING_CHARS` 截断、仅附加一次截断标记且后续分片不再驻留内存。"""
+    state = SubprocessStreamState()
+    assert state.has_thinking is False
+    state.append_thinking("")
+    assert state.has_thinking is False
+
+    state.append_thinking("a" * 100_000, separator="\n\n")
+    assert state.has_thinking is True
+    assert not state.thinking_text().startswith("\n\n")
+
+    state.append_thinking("b" * 100_000, separator="\n\n")
+    state.append_thinking("c" * 100_000)
+    chunks_after_truncation = len(state.thinking_chunks)
+
+    for _ in range(10):
+        state.append_thinking("d" * 50_000, separator="\n\n")
+
+    assert len(state.thinking_chunks) == chunks_after_truncation
+    assert state.has_thinking is True
+    full = state.thinking_text()
+    assert full.count(THINKING_TRUNCATED_MARKER) == 1
+    assert full.endswith(THINKING_TRUNCATED_MARKER)
+    prefix = full.removesuffix(THINKING_TRUNCATED_MARKER)
+    assert len(prefix) == MAX_THINKING_CHARS
+    assert prefix.startswith("a" * 100_000 + "\n\n" + "b" * 100_000)
 
 
 async def test_subprocess_redacts_tool_output_and_raw_log(tmp_path: Path) -> None:

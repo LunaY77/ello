@@ -194,6 +194,7 @@ def _translate_exec_delta(
         state.text_chunks.append(delta)
         event_type = SessionEventType.TEXT_DELTA
     else:
+        state.append_thinking(delta)
         event_type = SessionEventType.THINKING_DELTA
     return [
         HarnessEvent(

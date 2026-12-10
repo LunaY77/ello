@@ -386,3 +386,47 @@ time.sleep(60)
     result = await handle.wait()
     assert result.status == "cancelled"
     assert not psutil.pid_exists(fallback_pid)
+
+
+async def test_codex_exec_fallback_accumulates_thinking_deltas(tmp_path: Path) -> None:
+    """验证 `codex exec --json` 降级轨的 `reasoning.delta`/`thinking.delta` 均累积入 `result.thinking`。"""
+    script = _write_script(
+        tmp_path / "fake_codex_fb_thinking.py",
+        """
+import json, sys
+if sys.argv[1] == "app-server":
+    print(json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "unsupported"}}), flush=True)
+    sys.exit(2)
+_ = sys.stdin.read()
+print(json.dumps({"type": "reasoning.delta", "delta": "step 1; "}), flush=True)
+print(json.dumps({"type": "thinking.delta", "delta": "step 2"}), flush=True)
+print(json.dumps({"type": "agent_message.delta", "delta": "done"}), flush=True)
+print(json.dumps({"type": "turn.completed"}), flush=True)
+""",
+    )
+    events: list[HarnessEvent] = []
+
+    class _Sink:
+        def emit(self, event: HarnessEvent) -> None:
+            events.append(event)
+
+    harness = CodexHarness(
+        binary=str(script),
+        prefer_app_server=True,
+        concurrency_gate=HarnessConcurrencyGate("codex", max_concurrency=3, stagger_seconds=0.0),
+    )
+    req = HarnessRunRequest(
+        run_id="run_fb_think",
+        session_id="ses_fb_think",
+        bot_id="bot_1",
+        boundary=ExecutionBoundary(cwd=tmp_path, env={"PATH": os.environ.get("PATH", "")}),
+        agent_spec=AgentSpec(name="dev"),
+        inputs=(RunInput("i1", "think"),),
+        event_sink=_Sink(),
+    )
+    result = await asyncio.wait_for((await harness.start(req)).wait(), timeout=5.0)
+    assert result.status == "completed"
+    assert result.thinking == "step 1; step 2"
+    assert result.output == "done"
+    thinking_deltas = [ev.payload["delta"] for ev in events if ev.event == SessionEventType.THINKING_DELTA]
+    assert thinking_deltas == ["step 1; ", "step 2"]

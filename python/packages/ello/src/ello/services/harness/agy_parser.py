@@ -82,7 +82,7 @@ def _translate_step_body(
         delta = str(step.get("delta") or step.get("text") or step.get("content") or "")
         if not delta:
             return None
-        state.thinking_chunks.append(delta)
+        state.append_thinking(delta)
         return HarnessEvent(
             event=SessionEventType.THINKING_DELTA,
             session_id=request.session_id,
