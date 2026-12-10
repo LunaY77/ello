@@ -3,6 +3,9 @@ import type {
   WorkItemStatus,
   WorkItemView,
 } from '@/lib/api';
+import { formatShortItemId } from '@/utils/format';
+
+export { formatShortItemId };
 
 export type MissionControlBucket =
   'needs_you' | 'in_progress' | 'waiting' | 'planned' | 'done';
@@ -169,13 +172,6 @@ export function filterWorkItemTreeByBots(
   }
 
   return { matchedRoots, autoExpandParentIds };
-}
-
-/** 将长 ID 截短为紧凑标识（例如 `witem_parent_mc` -> `parent_mc`）。 */
-export function formatShortItemId(itemId: string): string {
-  const stripped = itemId.startsWith('witem_') ? itemId.slice(6) : itemId;
-  if (stripped.length <= 10) return stripped;
-  return stripped.slice(-6);
 }
 
 export interface BuildBucketsInput {

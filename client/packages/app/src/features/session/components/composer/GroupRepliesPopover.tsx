@@ -15,9 +15,9 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { Bot } from '@/lib/api';
 import type { GroupReplyPolicy } from '@/lib/composer';
-import { getUiState } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 export interface GroupRepliesPopoverProps {
@@ -58,13 +58,7 @@ export function GroupRepliesPopover({
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   // 展开时对称递增 nativeBrowserOccludedCount，避让右侧 Electron 原生 WebContentsView
-  useEffect(() => {
-    if (!open) return;
-    getUiState().pushNativeBrowserOcclusion();
-    return () => {
-      getUiState().popNativeBrowserOcclusion();
-    };
-  }, [open]);
+  useNativeBrowserOcclusion(open);
 
   // 切页失活自动收起
   useEffect(() => {

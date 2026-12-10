@@ -2,15 +2,17 @@ import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
-import { NeedsYouInlinePrompt } from '@/features/approvals';
-import { DiffView } from '@/features/session/components/tools/DiffView';
-import { AssistantItemRefChip } from '@/features/session/components/transcript/AssistantRefChip';
+import type { DelegationStep } from '../model/steps';
+
+import { DiffView } from './tools/DiffView';
+import { AssistantItemRefChip } from './transcript/AssistantRefChip';
 import {
   DelegationCard,
   DelegationStreamGroup,
-} from '@/features/session/components/transcript/DelegationCard';
-import { UserMessage } from '@/features/session/components/transcript/UserMessage';
-import type { DelegationStep } from '@/features/session/model/steps';
+} from './transcript/DelegationCard';
+import { UserMessage } from './transcript/UserMessage';
+
+import { NeedsYouInlinePrompt } from '@/features/approvals';
 import { getPrefsState } from '@/store/prefs';
 import { getUiState } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';

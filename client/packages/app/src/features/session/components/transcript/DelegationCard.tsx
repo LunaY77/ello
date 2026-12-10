@@ -34,7 +34,7 @@ import {
   type ChildStatus,
 } from '@/lib/delegation';
 import { cn } from '@/utils/cn';
-import { timeOfDay } from '@/utils/format';
+import { formatRowTime } from '@/utils/format';
 
 /** 兼容 DelegationReceipt 复用的精简状态签。 */
 export function StatusMark({ status }: { status: ChildStatus }) {
@@ -123,15 +123,6 @@ export function StatusMark({ status }: { status: ChildStatus }) {
 
 const CLAMP_CHAR_THRESHOLD = 110;
 const CLAMP_LINE_THRESHOLD = 4;
-
-function formatRowTime(at?: string | null): string | null {
-  if (!at) return null;
-  const parsed = Date.parse(at);
-  if (Number.isFinite(parsed)) {
-    return timeOfDay(at);
-  }
-  return at;
-}
 
 function needsClamp(text: string): boolean {
   return (

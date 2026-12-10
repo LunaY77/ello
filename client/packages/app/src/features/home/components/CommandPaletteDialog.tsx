@@ -51,6 +51,7 @@ import {
   type CreateWorktreesInput,
 } from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import type { Bot, NestedRepoInfo, Project, Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate, navigateBot, navigateTo } from '@/lib/navigation';
@@ -104,12 +105,9 @@ export function CommandPaletteDialog({
   const open = openOverride ?? storeOpen;
   const openDialog = useUiStore((state) => state.openDialog);
   const openSettings = useUiStore((state) => state.openSettings);
-  const pushNativeBrowserOcclusion = useUiStore(
-    (state) => state.pushNativeBrowserOcclusion,
-  );
-  const popNativeBrowserOcclusion = useUiStore(
-    (state) => state.popNativeBrowserOcclusion,
-  );
+
+  // 命令面板打开期间对称避让原生浏览器 WebContentsView
+  useNativeBrowserOcclusion(open);
 
   const shell = useShell();
   const queryClient = useQueryClient();
@@ -175,7 +173,7 @@ export function CommandPaletteDialog({
     };
   }, [query]);
 
-  // 对称维护原生 Browser 遮罩计数 + 焦点保存与 rAF 还原 + rAF 延迟挂列表
+  // 焦点保存与 rAF 还原 + rAF 延迟挂列表
   useEffect(() => {
     if (!open) return;
 
@@ -183,7 +181,6 @@ export function CommandPaletteDialog({
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    pushNativeBrowserOcclusion();
     inputRef.current?.focus();
 
     let cancelled = false;
@@ -196,7 +193,6 @@ export function CommandPaletteDialog({
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
-      popNativeBrowserOcclusion();
       const prev = previousFocusRef.current;
       previousFocusRef.current = null;
       if (prev && prev.isConnected) {
@@ -205,7 +201,7 @@ export function CommandPaletteDialog({
         });
       }
     };
-  }, [open, popNativeBrowserOcclusion, pushNativeBrowserOcclusion]);
+  }, [open]);
 
   // 接入 BE-Wave 1 GET /v1/sessions（全量含归档 + Home + bot_id）
   const activeBotFilterId = chip?.kind === 'bot' ? chip.bot.id : undefined;

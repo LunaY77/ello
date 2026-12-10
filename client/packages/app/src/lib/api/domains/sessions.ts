@@ -1,0 +1,256 @@
+import { errorFromResponse, isAbort, NetworkError } from '../errors';
+import {
+  abortError,
+  createIdempotencyKey,
+  type ApiTransport,
+} from '../transport';
+import type {
+  MessageIngressRequest,
+  MessageIngressResponse,
+  QueueItem,
+  QueueItemPatchRequest,
+  QueueListResponse,
+  RecordItem,
+  RecordLine,
+  RecordsPage,
+  RecordsQuery,
+  Session,
+  SessionCreateRequest,
+  SessionListResponse,
+  SessionPatchRequest,
+  SessionQuery,
+  SessionRecordsResponse,
+} from '../types';
+
+function recordItemToLine(item: RecordItem): RecordLine {
+  return {
+    seq: item.seq,
+    node_id: item.node_id,
+    parent_node_id: item.parent_node_id ?? null,
+    created_at: item.created_at,
+    has_file_changes: item.has_file_changes,
+    has_file_changes_after: item.has_file_changes_after,
+    reply_to_node_id: item.reply_to_node_id ?? null,
+    uri: item.uri,
+    kind: item.kind,
+    data: item.data,
+  } as RecordLine;
+}
+
+/** 将后端分页记录响应归一化为前端对话流统一使用的 `RecordsPage` 结构。 */
+export function normalizeRecordsPage(
+  response: SessionRecordsResponse,
+  query: RecordsQuery = {},
+): RecordsPage {
+  const records = response.items.map(recordItemToLine);
+  const first = records.length > 0 ? (records[0]?.seq ?? null) : null;
+  const last =
+    records.length > 0 ? (records[records.length - 1]?.seq ?? null) : null;
+  const hasMore = response.has_more;
+  return {
+    records,
+    items: response.items,
+    first_seq: first,
+    last_seq: last,
+    has_more_before: query.after_seq === undefined ? hasMore : false,
+    has_more_after: query.after_seq !== undefined ? hasMore : false,
+    next_cursor: response.next_cursor ?? null,
+  };
+}
+
+/**
+ * 统一 Session 基础 CRUD、消息记录分页、待发队列与会话图片附件接口。
+ */
+export function createSessionsApi(transport: ApiTransport) {
+  return {
+    listSessions: (
+      query: SessionQuery = {},
+      signal?: AbortSignal,
+    ): Promise<SessionListResponse> => {
+      const params = new URLSearchParams();
+      if (query.bot_id !== undefined) params.set('bot_id', query.bot_id);
+      if (query.project_id !== undefined)
+        params.set('project_id', query.project_id);
+      if (query.worktree_id !== undefined)
+        params.set('worktree_id', query.worktree_id);
+      if (query.session_kind !== undefined)
+        params.set('session_kind', query.session_kind);
+      if (query.include_ephemeral !== undefined)
+        params.set('include_ephemeral', String(query.include_ephemeral));
+      if (query.include_archived !== undefined)
+        params.set('include_archived', String(query.include_archived));
+      if (query.include_home !== undefined)
+        params.set('include_home', String(query.include_home));
+      if (query.unread_only !== undefined)
+        params.set('unread_only', String(query.unread_only));
+      if (query.q !== undefined) params.set('q', query.q);
+      if (query.cursor !== undefined && query.cursor !== null)
+        params.set('cursor', query.cursor);
+      if (query.limit !== undefined) params.set('limit', String(query.limit));
+      const qs = params.toString();
+      return transport.requestJson<SessionListResponse>(
+        'GET',
+        `/v1/sessions${qs ? `?${qs}` : ''}`,
+        { signal },
+      );
+    },
+
+    createSession: (
+      body: SessionCreateRequest,
+      signal?: AbortSignal,
+      idempotencyKey = createIdempotencyKey(),
+    ): Promise<Session> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions', {
+          body,
+          headers: { 'Idempotency-Key': idempotencyKey },
+          signal,
+        }),
+      );
+    },
+
+    getSession: (sid: string, signal?: AbortSignal): Promise<Session> => {
+      return transport.unwrap(
+        transport.client.GET('/v1/sessions/{sid}', {
+          params: { path: { sid } },
+          signal,
+        }),
+      );
+    },
+
+    patchSession: (
+      sid: string,
+      body: SessionPatchRequest,
+      signal?: AbortSignal,
+    ): Promise<Session> => {
+      return transport.unwrap(
+        transport.client.PATCH('/v1/sessions/{sid}', {
+          params: { path: { sid } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    deleteSession: (sid: string, signal?: AbortSignal): Promise<void> => {
+      return transport.unwrapVoid(
+        transport.client.DELETE('/v1/sessions/{sid}', {
+          params: { path: { sid } },
+          signal,
+        }),
+      );
+    },
+
+    records: async (
+      sid: string,
+      query: RecordsQuery = {},
+      signal?: AbortSignal,
+    ): Promise<RecordsPage> => {
+      const res = await transport.unwrap(
+        transport.client.GET('/v1/sessions/{sid}/records', {
+          params: { path: { sid }, query },
+          signal,
+        }),
+      );
+      return normalizeRecordsPage(res, query);
+    },
+
+    sendMessage: (
+      sid: string,
+      body: MessageIngressRequest,
+      signal?: AbortSignal,
+      idempotencyKey = createIdempotencyKey(),
+    ): Promise<MessageIngressResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/messages', {
+          params: { path: { sid } },
+          body,
+          headers: { 'Idempotency-Key': idempotencyKey },
+          signal,
+        }),
+      );
+    },
+
+    listQueue: (
+      sid: string,
+      signal?: AbortSignal,
+    ): Promise<QueueListResponse> => {
+      return transport.unwrap(
+        transport.client.GET('/v1/sessions/{sid}/queue', {
+          params: { path: { sid } },
+          signal,
+        }),
+      );
+    },
+
+    patchQueueItem: (
+      sid: string,
+      qid: string,
+      body: QueueItemPatchRequest,
+      signal?: AbortSignal,
+    ): Promise<QueueItem> => {
+      return transport.unwrap(
+        transport.client.PATCH('/v1/sessions/{sid}/queue/{qid}', {
+          params: { path: { sid, qid } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    deleteQueueItem: (
+      sid: string,
+      qid: string,
+      signal?: AbortSignal,
+    ): Promise<void> => {
+      return transport.unwrapVoid(
+        transport.client.DELETE('/v1/sessions/{sid}/queue/{qid}', {
+          params: { path: { sid, qid } },
+          signal,
+        }),
+      );
+    },
+
+    promoteQueueItem: (
+      sid: string,
+      qid: string,
+      signal?: AbortSignal,
+    ): Promise<QueueItem> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/queue/{qid}/promote', {
+          params: { path: { sid, qid } },
+          signal,
+        }),
+      );
+    },
+
+    /** 拉取会话消息内嵌图片附件二进制 Blob。 */
+    image: async (
+      sessionId: string,
+      seq: number,
+      index: number,
+      signal?: AbortSignal,
+    ): Promise<Blob> => {
+      const request = new Request(
+        `${transport.baseUrl}/v1/sessions/${encodeURIComponent(sessionId)}/images/${seq}/${index}`,
+        { method: 'GET', signal },
+      );
+      const response = await transport.send(request);
+      if (!response.ok) {
+        if (response.status === 401) transport.notifyUnauthorized();
+        throw await errorFromResponse(response, signal);
+      }
+      try {
+        return await response.blob();
+      } catch (error) {
+        if (signal?.aborted || isAbort(error)) throw abortError(error);
+        throw new NetworkError(
+          error instanceof Error ? error.message : String(error),
+          { cause: error },
+        );
+      }
+    },
+  };
+}
+
+export type SessionsApi = ReturnType<typeof createSessionsApi>;

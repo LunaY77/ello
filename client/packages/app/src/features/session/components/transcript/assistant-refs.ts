@@ -11,6 +11,8 @@ import {
 } from './transcript-ref-actions';
 import { fileBaseName } from './user-message-tokens';
 
+import { ASSISTANT_MENTION_HANDLE_RE } from '@/utils/handle';
+
 const KNOWN_EXTENSIONLESS_FILES = new Set([
   'Makefile',
   'Dockerfile',
@@ -187,7 +189,6 @@ const VALID_PREFIX_BOUNDARY_RE = /[\s([{（「『【，。；：、]/;
 const TRAILING_PUNCT_RE = /[.,;:!?'")\]}，。；：！？）」』】]+$/;
 const SAFE_PATH_CHARS_RE = /^[A-Za-z0-9._/@~:-]+(?:#L\d+(?:-L?\d+)?)?$/i;
 const DIR_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
-const LOWER_BOT_HANDLE_RE = /^[a-z][a-z0-9_-]{1,63}$/;
 const PROSE_AT_SCAN_RE = /^@([^\s()[\]{}「」『』（）【】，。；：！？、"'`<>]+)/;
 const STREAMDOWN_FILE_PREFIX = 'streamdown:ello-file/';
 
@@ -311,7 +312,7 @@ export function parseMarkdownLinkToFileRef(
 
 /** 判定 prose 正文中的 `@handle` 是否为合法 Bot 引用（排除邮箱、PascalCase 注解及常见装饰器）。 */
 export function isAssistantBotHandle(handle: string): boolean {
-  if (!LOWER_BOT_HANDLE_RE.test(handle)) return false;
+  if (!ASSISTANT_MENTION_HANDLE_RE.test(handle)) return false;
   if (NON_BOT_AT_HANDLES.has(handle)) return false;
   return true;
 }

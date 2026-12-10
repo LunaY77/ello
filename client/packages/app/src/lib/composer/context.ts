@@ -1,6 +1,13 @@
 import type { SessionContextStats } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
 
+export {
+  formatCompactTokens,
+  formatExactContextPct,
+  formatExactTokens,
+  formatMaxTokensLabel,
+} from '@/utils/format';
+
 /** 默认上下文上限（精确整数 Token：1,000,000）。 */
 export const DEFAULT_CONTEXT_MAX_TOKENS = 1_000_000;
 
@@ -141,34 +148,4 @@ export function computeExactContextStats(
     hot: usedPct >= 60,
     rows,
   };
-}
-
-/** 格式化精确整型 Token 数（千位分隔，例如 `12,480`）。 */
-export function formatExactTokens(tokens: number): string {
-  return clampNonNegInt(tokens).toLocaleString('en-US');
-}
-
-/** 格式化紧凑 Token 摘要（例如 `69.2k`、`1.0M`）。 */
-export function formatCompactTokens(tokens: number): string {
-  const safe = clampNonNegInt(tokens);
-  if (safe >= 1_000_000) return `${(safe / 1_000_000).toFixed(1)}M`;
-  if (safe >= 1_000) return `${(safe / 1000).toFixed(1)}k`;
-  return String(safe);
-}
-
-/** 格式化紧凑上限标签（例如 `1M`、`200k`）。 */
-export function formatMaxTokensLabel(maxTokens: number): string {
-  const safe = Math.max(1, clampNonNegInt(maxTokens));
-  if (safe >= 1_000_000) {
-    const m = safe / 1_000_000;
-    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
-  }
-  return `${Math.round(safe / 1000)}k`;
-}
-
-/** 格式化百分比（`< 0.05%` 展示 `<0.1%`，整数省略 `.0`）。 */
-export function formatExactContextPct(pct: number): string {
-  const safe = Math.max(0, Number.isFinite(pct) ? pct : 0);
-  if (safe > 0 && safe < 0.05) return '<0.1%';
-  return `${(Math.round(safe * 10) / 10).toFixed(1).replace(/\.0$/, '')}%`;
 }

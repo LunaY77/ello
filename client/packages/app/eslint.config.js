@@ -122,6 +122,19 @@ export default tseslint.config(
         },
       ],
       'import-x/no-restricted-paths': ['error', { zones: boundaries }],
+      // 显式拦截所有 `@/features/<name>/*` 深层路径导入：跨 Feature 必须经顶层 `index.ts`，同 Feature 内用相对路径。
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/features/*/*', '@/features/*/**'],
+              message:
+                '禁止深层导入 Feature 内部路径：跨 Feature 引用请走 `@/features/<name>` 顶层 index.ts，同一 Feature 内部请使用相对路径导入。',
+            },
+          ],
+        },
+      ],
       'check-file/filename-naming-convention': [
         'error',
         { '**/*.ts': 'KEBAB_CASE', '**/*.tsx': 'PASCAL_CASE' },

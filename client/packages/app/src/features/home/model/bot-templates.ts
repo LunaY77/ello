@@ -6,6 +6,7 @@ import type {
   ReasoningEffort,
 } from '@/lib/api';
 import type { LocalizedText, MessageKey } from '@/lib/i18n';
+import { normalizeBotHandle, validateBotHandleInput } from '@/utils/handle';
 
 export type BotTemplateKey = 'blank' | 'dev' | 'brief' | 'research' | 'qa';
 
@@ -128,23 +129,13 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
   },
 ];
 
-const HANDLE_RE = /^[a-z0-9][a-z0-9-]{1,23}$/;
-
-export function normalizeHandle(raw: string): string {
-  return raw.trim().toLowerCase().replace(/^@/, '');
-}
+export const normalizeHandle = normalizeBotHandle;
 
 export function validateBotHandle(
   raw: string,
   existingHandles: readonly string[],
 ): { handle: string; errorKey: MessageKey | null } {
-  const handle = normalizeHandle(raw);
-  if (!handle) return { handle, errorKey: 'bot.handleRequired' };
-  if (!HANDLE_RE.test(handle)) return { handle, errorKey: 'bot.handleBad' };
-  if (existingHandles.includes(handle)) {
-    return { handle, errorKey: 'bot.handleTaken' };
-  }
-  return { handle, errorKey: null };
+  return validateBotHandleInput(raw, existingHandles);
 }
 
 export function uniqueTemplateHandle(

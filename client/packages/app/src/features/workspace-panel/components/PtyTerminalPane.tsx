@@ -61,9 +61,9 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
+import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { isMac } from '@/lib/platform';
 import { resolveTerminalFontFamily, usePrefsStore } from '@/store/prefs';
-import { useUiStore } from '@/store/ui';
 import { cn } from '@/utils/cn';
 
 function supportsXtermRuntime(): boolean {
@@ -249,12 +249,10 @@ export function PtyTerminalPane({
   const paneActive = usePaneActive();
   const prefersReducedMotion = usePrefersReducedMotion();
   const terminalPrefs = usePrefsStore((s) => s.terminal);
-  const pushNativeBrowserOcclusion = useUiStore(
-    (s) => s.pushNativeBrowserOcclusion,
-  );
-  const popNativeBrowserOcclusion = useUiStore(
-    (s) => s.popNativeBrowserOcclusion,
-  );
+  const [contextMenuOpen, setContextMenuOpen] = useState(false);
+
+  // 右键菜单展开期间对称避让原生浏览器 WebContentsView，卸载时自动释放
+  useNativeBrowserOcclusion(contextMenuOpen);
 
   const [logs, setLogs] = useState<PtyLogEntry[]>(() => initialLogs ?? []);
   const [mode, setMode] = useState<PtyConnectionMode>('mock');
@@ -284,7 +282,6 @@ export function PtyTerminalPane({
   const terminalIdRef = useRef<string | null>(null);
   const paneActiveRef = useRef(paneActive);
   const searchOpenRef = useRef(searchOpen);
-  const contextMenuOccludedRef = useRef(false);
   const terminalPrefsRef = useRef(terminalPrefs);
   const prefersReducedMotionRef = useRef(prefersReducedMotion);
 
@@ -334,29 +331,6 @@ export function PtyTerminalPane({
   useEffect(() => {
     initialLogsRef.current = initialLogs;
   }, [initialLogs]);
-
-  // Cleanup native browser occlusion if unmounted while context menu is open
-  useEffect(() => {
-    return () => {
-      if (contextMenuOccludedRef.current) {
-        contextMenuOccludedRef.current = false;
-        popNativeBrowserOcclusion();
-      }
-    };
-  }, [popNativeBrowserOcclusion]);
-
-  const handleContextMenuOpenChange = useCallback(
-    (open: boolean) => {
-      if (open && !contextMenuOccludedRef.current) {
-        contextMenuOccludedRef.current = true;
-        pushNativeBrowserOcclusion();
-      } else if (!open && contextMenuOccludedRef.current) {
-        contextMenuOccludedRef.current = false;
-        popNativeBrowserOcclusion();
-      }
-    },
-    [popNativeBrowserOcclusion, pushNativeBrowserOcclusion],
-  );
 
   const focusTerminalSurface = useCallback(() => {
     if (termRef.current) {
@@ -1024,7 +998,7 @@ export function PtyTerminalPane({
       </div>
 
       {/* Real @xterm/xterm canvas + ContextMenu + floating ⌘F search bar (sole keyboard focus target) */}
-      <ContextMenu onOpenChange={handleContextMenuOpenChange}>
+      <ContextMenu onOpenChange={setContextMenuOpen}>
         <ContextMenuTrigger asChild>
           <div
             ref={surfaceRef}

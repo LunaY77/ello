@@ -5,6 +5,8 @@
  * - 支持直接透传外层结构化 `segments`，同时保留原始文本供无损复制回填。
  */
 
+import { MENTION_HANDLE_PARSE_RE } from '@/utils/handle';
+
 export type UserMessageTokenKind =
   | 'bot_mention'
   | 'file_mention'
@@ -38,7 +40,6 @@ const VALID_PREFIX_BOUNDARY_RE = /[\s([{（「『【，。；、]/;
 const TRAILING_PUNCTUATION_RE = /[.,;:!?'")\]}，。；：！？）」』】]+$/;
 const FILE_EXT_RE =
   /^[A-Za-z0-9._-]+\.[A-Za-z0-9]{1,10}(?::\d+(?:-\d+)?|#L\d+(?:-L\d+)?)?$/;
-const BOT_HANDLE_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const SKILL_PREFIX_RE =
   /^\/skill:([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?=$|\s|[,;:!?)}\]，。；：！？）」』】]|\.(?=$|\s))/;
 const SLASH_CMD_RE =
@@ -139,7 +140,7 @@ function matchAtToken(
     };
   }
 
-  if (BOT_HANDLE_RE.test(body)) {
+  if (MENTION_HANDLE_PARSE_RE.test(body)) {
     return {
       segment: { type: 'bot_mention', bot_id: body, handle: body, raw },
       length,

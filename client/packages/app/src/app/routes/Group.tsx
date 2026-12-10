@@ -1,7 +1,7 @@
 import { Navigate, useParams } from 'react-router';
 
 import { paths } from '@/config/paths';
-import { BotGroupRoomView } from '@/features/sessions/components/BotGroupRoomView';
+import { BotGroupRoomView } from '@/features/sessions';
 
 export default function GroupRoute() {
   const { groupId } = useParams<{ groupId: string }>();
