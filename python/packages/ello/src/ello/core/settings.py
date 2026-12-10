@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Annotated, Any, Literal, Self, cast, get_args
 
 from dotenv import load_dotenv
-from loguru import logger
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, SecretStr, ValidationError, model_validator
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
@@ -28,6 +27,7 @@ from pydantic_settings import (
     SettingsConfigDict,
 )
 
+from ello.core.logging import log
 from ello_agent.context import CompactionPolicy
 from ello_agent.errors import ModelConfigError
 from ello_agent.memory import DEFAULT_FEEDBACK_MAX_CHARS
@@ -446,8 +446,10 @@ class Settings(BaseSettings):
         toml_data: dict[str, Any] = {}
         if path.exists():
             if path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH):
-                logger.warning(
-                    "{} may contain API keys and is accessible by other users; run `chmod 600 {}`", path, path
+                log.warning(
+                    f"{path} may contain API keys and is accessible by other users; run `chmod 600 {path}`",
+                    event_name="config_file_insecure_permissions",
+                    config_path=str(path),
                 )
             toml_data = _toml(path.read_text(encoding="utf-8"), origin)
             _reject_legacy_keys(toml_data, origin)

@@ -9,7 +9,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from ello.api.deps import SkillProbeServiceDep, require_auth
-from ello.api.errors import ErrorResponse, Fault
+from ello.api.errors import ErrorResponse
+from ello.core.errors import InvalidRequestError
 from ello.schemas.harnesses import SkillListResponse
 from ello.services.harness import HarnessId, SkillSource
 
@@ -20,10 +21,10 @@ def _parse_optional_dir(raw: str | None, *, label: str) -> Path | None:
     if raw is None or not raw.strip():
         return None
     if "\x00" in raw:
-        raise Fault(400, "A0004", f"Invalid {label}: contains NUL byte")
+        raise InvalidRequestError(f"Invalid {label}: contains NUL byte")
     candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
-        raise Fault(400, "A0004", f"Invalid {label}: must be an absolute path")
+        raise InvalidRequestError(f"Invalid {label}: must be an absolute path")
     return candidate
 
 

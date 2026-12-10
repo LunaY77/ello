@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 from collections.abc import Sequence
 from typing import cast
@@ -14,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ello.core.database import Database
 from ello.core.errors import InvalidRequestError, ResourceNotFoundError
+from ello.core.pagination import decode_pair_cursor, encode_cursor
 from ello.models import (
     ID_PREFIX_BOT_GROUP,
     ID_PREFIX_BOT_GROUP_MESSAGE,
@@ -42,27 +42,6 @@ from .models import (
 from .routing import resolve_effective_reply_policy
 
 _POLICY_ADAPTER: TypeAdapter[GroupReplyPolicy] = TypeAdapter(GroupReplyPolicy)
-
-
-def _encode_cursor(created_at: str, msg_id: str) -> str:
-    raw = json.dumps({"c": created_at, "i": msg_id}, separators=(",", ":")).encode("utf-8")
-    return base64.urlsafe_b64encode(raw).decode("ascii")
-
-
-def _decode_cursor(cursor: str) -> tuple[str, str]:
-    try:
-        decoded = base64.urlsafe_b64decode(cursor.encode("ascii"))
-        loaded = json.loads(decoded.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise InvalidRequestError("Invalid message pagination cursor.") from exc
-    if not isinstance(loaded, dict):
-        raise InvalidRequestError("Invalid message pagination cursor.")
-    mapping = cast(dict[str, object], loaded)
-    created_at = mapping.get("c")
-    msg_id = mapping.get("i")
-    if not isinstance(created_at, str) or not isinstance(msg_id, str) or not created_at or not msg_id:
-        raise InvalidRequestError("Invalid message pagination cursor.")
-    return created_at, msg_id
 
 
 def _dedupe_preserve_order(items: Sequence[str]) -> tuple[str, ...]:
@@ -461,7 +440,7 @@ class BotGroupRepository:
         limit: int = DEFAULT_BOT_GROUP_MESSAGES_LIMIT,
     ) -> BotGroupMessageListResponse:
         """按 `(created_at ASC, id ASC)` 稳定顺序键集分页读取群消息。"""
-        decoded_cursor = _decode_cursor(cursor) if cursor else None
+        decoded_cursor = decode_pair_cursor(cursor)
         async with self.db.read_session() as session:
             group = await session.get(BotGroupRow, group_id)
             if group is None:
@@ -483,7 +462,7 @@ class BotGroupRepository:
             rows = list((await session.execute(stmt)).scalars().all())
             has_more = len(rows) > limit
             page = rows[:limit]
-            next_cursor = _encode_cursor(page[-1].created_at, page[-1].id) if (has_more and page) else None
+            next_cursor = encode_cursor(page[-1].created_at, page[-1].id) if (has_more and page) else None
             return BotGroupMessageListResponse(
                 items=tuple(_message_row_to_view(row) for row in page),
                 next_cursor=next_cursor,

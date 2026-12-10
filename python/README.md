@@ -138,7 +138,7 @@ packages/ello-agent/src/ello_agent/
 ├── runtime.py      # AgentRuntime、EventSink
 └── events.py       # AgentEvent
 packages/ello/src/ello/
-├── assembly/       # 装配根：Paths、Assembly、build
+├── assembly/       # 装配目录布局与桥接适配：Paths、bridges
 ├── config/         # ~/.ello/config.toml 的加载
 ├── hooks.py        # SessionHook：会话钩子端口
 ├── lock.py         # InstanceLock：一个 ELLO_HOME 一个常驻进程

@@ -9,11 +9,11 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
-from loguru import logger
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
+from ello.core.logging import log
 from ello.core.settings import LangfuseExporter
 from ello.services.realtime.redaction import SecretRedactor
 
@@ -45,7 +45,13 @@ class JsonlSpanExporter(SpanExporter):
                 with path.open("a", encoding="utf-8") as handle:
                     handle.write(lines)
         except OSError as exc:
-            logger.warning("Failed to export {} spans to {}: {}", len(spans), path, exc)
+            log.warning(
+                f"导出 {len(spans)} 条 Span 到 {path} 失败",
+                event_name="tracing_file_export_failed",
+                span_count=len(spans),
+                path=str(path),
+                error=str(exc),
+            )
             return SpanExportResult.FAILURE
         return SpanExportResult.SUCCESS
 
@@ -91,7 +97,13 @@ class InstrumentedSpanExporter(SpanExporter):
         except (OSError, RuntimeError, ValueError) as exc:
             safe_err = self._redactor.redact_text(f"{type(exc).__name__}: {exc}")
             self._health.record_failure(span_count, safe_err)
-            logger.warning("Span export via {} failed for {} spans: {}", self._name, span_count, safe_err)
+            log.warning(
+                f"经由 {self._name} 导出 {span_count} 条 Span 失败",
+                event_name="tracing_span_export_failed",
+                exporter=self._name,
+                span_count=span_count,
+                error=safe_err,
+            )
             return SpanExportResult.FAILURE
 
         if result == SpanExportResult.SUCCESS:
@@ -100,7 +112,13 @@ class InstrumentedSpanExporter(SpanExporter):
 
         failure_msg = f"{self._name} returned {result.name}"
         self._health.record_failure(span_count, failure_msg)
-        logger.warning("Span export via {} dropped {} spans ({})", self._name, span_count, result.name)
+        log.warning(
+            f"经由 {self._name} 导出时丢弃 {span_count} 条 Span",
+            event_name="tracing_span_export_dropped",
+            exporter=self._name,
+            span_count=span_count,
+            export_result=result.name,
+        )
         return result
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:

@@ -16,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 
 from ello.api import create_app, create_openapi_app
-from ello.assembly import AppRuntime, Paths, build_control_plane
+from ello.assembly import AppRuntime, Paths, build_runtime
 from ello.assembly.bridges import _InboxApprovalBridge  # pyright: ignore[reportPrivateUsage]
 from ello.core.database import utc
 from ello.core.lifespan import ShutdownPhase
@@ -115,7 +115,7 @@ async def _make_control_plane(
     start_internal_bridge: bool = True,
 ) -> tuple[AppRuntime, httpx.AsyncClient, FastAPI]:
     config = ElloConfig(tracing=tracing or TracingConfig())
-    cp = build_control_plane(
+    cp = build_runtime(
         Paths(tmp_path),
         config=config,
         resolver=_dummy_resolver(),

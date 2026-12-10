@@ -11,7 +11,8 @@ from fastapi.responses import StreamingResponse
 
 from ello.api.deps import OptionalRealtimeHubDep, SessionManagerDep, require_auth, require_stream_auth
 from ello.models.enums import SessionKind
-from ello.schemas.sessions import (
+from ello.services.runs import SessionOperationError
+from ello.services.sessions import (
     CompactSessionRequest,
     CompactSessionResponse,
     ForkRequest,
@@ -41,7 +42,6 @@ from ello.schemas.sessions import (
     SessionResponse,
     StopSessionResponse,
 )
-from ello.services.runs import SessionOperationError
 
 router = APIRouter(tags=["sessions"])
 _http_router = APIRouter(dependencies=[Depends(require_auth)])

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from loguru import logger
 
-from ello.assembly import AppRuntime, Paths, build
+from ello.assembly import AppRuntime, Paths, build_runtime
 from ello_agent.errors import ModelConfigError
 
 USER_CONFIG = """
@@ -41,13 +41,13 @@ def _restore_logging() -> Iterator[None]:
 async def _close_assemblies(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     """测试结束后关闭本模块构造的全部 AppRuntime。"""
     built: list[AppRuntime] = []
-    original = build
+    original = build_runtime
 
     def tracking(paths: Paths) -> AppRuntime:
         built.append(cp := original(paths))
         return cp
 
-    monkeypatch.setitem(globals(), "build", tracking)
+    monkeypatch.setitem(globals(), "build_runtime", tracking)
     yield
     for cp in built:
         await cp.close()
@@ -76,7 +76,7 @@ def test_paths_layout_and_environment(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 async def test_build_assembles_control_plane_with_four_harnesses(paths: Paths) -> None:
-    cp = build(paths)
+    cp = build_runtime(paths)
     assert (cp.paths, cp.config.models.roles.primary) == (paths, "flash")
     assert cp.harness_registry.registered_ids() == ("native", "claude", "codex", "agy")
     assert (paths.run / "bin" / "rg").is_symlink()
@@ -90,22 +90,22 @@ async def test_build_assembles_control_plane_with_four_harnesses(paths: Paths) -
 
 def test_build_without_user_config(tmp_path: Path) -> None:
     with pytest.raises(ModelConfigError):
-        build(Paths(tmp_path / "empty"))
+        build_runtime(Paths(tmp_path / "empty"))
 
 
 def test_invalid_user_config_names_the_file(paths: Paths) -> None:
     paths.config.write_text("primary_model = ")
     with pytest.raises(ValueError, match=f"^{re.escape(str(paths.config))}:"):
-        build(paths)
+        build_runtime(paths)
     paths.config.write_text('primary_model = "missing"')
     with pytest.raises(ValueError, match=f"^{re.escape(str(paths.config))}:"):
-        build(paths)
+        build_runtime(paths)
 
 
 def test_unwritable_home_is_an_os_error(tmp_path: Path) -> None:
     (tmp_path / "home").write_text("not a directory")
     with pytest.raises(OSError):
-        build(Paths(tmp_path / "home"))
+        build_runtime(Paths(tmp_path / "home"))
 
 
 def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
@@ -117,12 +117,12 @@ def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
         "import sys\n"
         "from pathlib import Path\n"
         "from loguru import logger\n"
-        "from ello.assembly import Paths, build\n"
+        "from ello.assembly import Paths, build_runtime\n"
         "from ello.config import ElloConfig\n"
         "paths = Paths(Path(sys.argv[1]))\n"
         "ElloConfig.load(paths.config)\n"
         "print('built', file=sys.stderr)\n"
-        "build(paths)\n"
+        "build_runtime(paths)\n"
         "ElloConfig.load(paths.config)\n"
         "logger.complete()\n"
     )

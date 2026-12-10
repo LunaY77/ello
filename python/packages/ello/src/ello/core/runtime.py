@@ -16,7 +16,6 @@ from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
-from loguru import logger
 from pydantic import JsonValue
 
 from ello.assembly.paths import Paths
@@ -32,9 +31,10 @@ from ello.core.lifespan import (
     LifespanCoordinator,
     ShutdownReport,
 )
-from ello.core.logging import configure_logging, log
+from ello.core.logging import configure_logging, enable_library_logging, log
 from ello.core.settings import ElloConfig, Settings
 from ello.observability import install_loguru_trace_patcher
+from ello.services.bootstrap import BootstrapService
 from ello.services.bot_groups import BotGroupService, SchedulerBotGroupReplyExecutor
 from ello.services.bots import BotRegistry
 from ello.services.browser import AgentBrowserDriver, BrowserService, HeadlessBrowserPool
@@ -282,6 +282,7 @@ class RuntimeModules:
     usage_service: UsageService
     settings_service: AppSettingsService
     work_item_service: WorkItemService
+    bootstrap_service: BootstrapService
 
 
 def make_ws_token_verifier(expected_token: str | bytes, stream_tickets: StreamTicketStore) -> TokenVerifier:
@@ -684,6 +685,7 @@ class AppRuntime:
             usage_service=usage_service,
             settings_service=settings_service,
             work_item_service=work_item_service,
+            bootstrap_service=BootstrapService(database, environ=self._environ),
         )
         return resources, registries, modules
 
@@ -1116,8 +1118,7 @@ def build_runtime(
     """加载配置、初始化日志与 bundled 工具并构造完整 ``AppRuntime`` 组合根实例。"""
     install_loguru_trace_patcher()
     if configure_logs:
-        logger.enable("ello_agent")
-        logger.enable("ello")
+        enable_library_logging()
         configure_logging(paths.logs / "ello.log")
 
     loaded_config = config if config is not None else ElloConfig.load(paths.config)
@@ -1181,6 +1182,7 @@ def bind_runtime_state(app_state: object, runtime: AppRuntime, *, token: str) ->
         ("usage_service", runtime.modules.usage_service),
         ("settings_service", runtime.modules.settings_service),
         ("work_item_service", runtime.modules.work_item_service),
+        ("bootstrap_service", runtime.modules.bootstrap_service),
         ("tracing_config", runtime.settings.tracing),
         ("tracing_export_health", runtime.resources.tracing_export_health),
         ("langfuse_scores_client", runtime.resources.langfuse_scores_client),
