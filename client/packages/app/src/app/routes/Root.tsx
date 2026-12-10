@@ -154,12 +154,8 @@ export default function RootRoute() {
         kind: 'new',
         title: pick({ zh: '新对话', en: 'New chat' }),
       });
-    } else if (
-      routeKind !== 'settings' &&
-      location.pathname !== paths.root.getHref()
-    ) {
-      getPrefsActions().setLastActiveRoute(location.pathname);
     }
+    // 仅 Bots 工作区路由（/b/*、/g/*、/s/*）允许写入 lastActiveRoute，严禁将 /connectors、/workflows、/settings/* 写入导致切回 Bots 死锁
   }, [
     activeSession?.title,
     bootstrap?.bots,

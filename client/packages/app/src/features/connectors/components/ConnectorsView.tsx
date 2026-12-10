@@ -130,6 +130,22 @@ export function ConnectorsView({
     }
   };
 
+  const handleDeleteConnector = async (connector: Connector) => {
+    if (!shell) return;
+    try {
+      await shell.api.deleteConnector(connector.id);
+      await invalidateConnectors();
+      toast.success(
+        pick({
+          zh: `已删除连接器 ${connector.name}`,
+          en: `Deleted connector ${connector.name}`,
+        }),
+      );
+    } catch (error) {
+      toast.error(describeError(error).text);
+    }
+  };
+
   const handleLifecycle = async (
     connector: Connector,
     action: 'start' | 'stop' | 'probe',
@@ -233,6 +249,7 @@ export function ConnectorsView({
                 onLifecycle={(action) => {
                   void handleLifecycle(connector, action);
                 }}
+                onDelete={() => handleDeleteConnector(connector)}
               />
             ))}
           </div>

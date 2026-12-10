@@ -147,6 +147,9 @@ export function UsageDialog({
     report.tokens.total === 0 &&
     report.models.length === 0;
 
+  const hasActiveFilters =
+    range !== '30d' || botFilter !== 'all' || harnessFilter !== 'all';
+
   const selectedBot = bots.find((b) => b.id === botFilter);
   const activeBotLabel =
     botFilter === 'all'
@@ -415,18 +418,20 @@ export function UsageDialog({
                 <p className="max-w-sm text-xs text-muted-foreground">
                   {t('usage.emptyDesc')}
                 </p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => {
-                    setRange('30d');
-                    setBotFilter('all');
-                    setHarnessFilter('all');
-                  }}
-                >
-                  {t('usage.resetFilters')}
-                </Button>
+                {hasActiveFilters && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={() => {
+                      setRange('30d');
+                      setBotFilter('all');
+                      setHarnessFilter('all');
+                    }}
+                  >
+                    {t('usage.resetFilters')}
+                  </Button>
+                )}
               </div>
             ) : tab === 'cost' ? (
               <UsageCostView report={report} />

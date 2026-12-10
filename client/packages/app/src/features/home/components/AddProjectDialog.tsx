@@ -1,5 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
+  AlertCircle,
   ArrowUp,
   Check,
   ChevronDown,
@@ -79,62 +80,17 @@ function repoNameFromUrl(url: string): string {
   return raw.replace(/[^a-zA-Z0-9._-]/g, '');
 }
 
-const FALLBACK_DIRS: Record<string, DirectoryListing> = {
-  '~': {
-    path: '~',
-    parent: null,
-    truncated: false,
-    entries: [
-      {
-        name: 'code',
-        path: '~/code',
-        is_git_repo: false,
-        is_git_worktree: false,
-        readable: true,
-      },
-      {
-        name: 'Documents',
-        path: '~/Documents',
-        is_git_repo: false,
-        is_git_worktree: false,
-        readable: true,
-      },
-      {
-        name: 'Projects',
-        path: '~/Projects',
-        is_git_repo: false,
-        is_git_worktree: false,
-        readable: true,
-      },
-    ],
-  },
-  '~/code': {
-    path: '~/code',
-    parent: '~',
-    truncated: false,
-    entries: [
-      {
-        name: 'ello',
-        path: '~/code/ello',
-        is_git_repo: true,
-        is_git_worktree: false,
-        readable: true,
-      },
-      {
-        name: 'ello-web',
-        path: '~/code/ello-web',
-        is_git_repo: true,
-        is_git_worktree: false,
-        readable: true,
-      },
-    ],
-  },
+const EMPTY_LISTING: DirectoryListing = {
+  path: '',
+  parent: null,
+  truncated: false,
+  entries: [],
 };
 
 /**
  * 添加项目对话框：
  * 支持「浏览文件夹…」「从 URL 克隆…」「新建项目…」三种控制面接口（`/v1/projects`, `/v1/projects/clone`, `/v1/projects/init`），
- * 内置交互式本地目录浏览器（`GET /v1/fs/dirs`），兼容原生系统目录选择器。
+ * 100% 从后端 `GET /v1/fs/dirs` 读取真实目录树（零硬编码假目录），失败与路径越界在弹窗内给出清晰内联提示。
  */
 export function AddProjectDialog() {
   const open = useDialog() === 'add-project';
@@ -145,28 +101,22 @@ export function AddProjectDialog() {
   const queryClient = useQueryClient();
   const { bots } = useBots();
   const { projects } = useProjects();
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
 
   const [name, setName] = useState('');
-  const [path, setPath] = useState('~/code/');
+  const [path, setPath] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
   const [defaultBotId, setDefaultBotId] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
   const [pathError, setPathError] = useState<string | null>(null);
   const [repoError, setRepoError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const [explorerOpen, setExplorerOpen] = useState(true);
-  const [browseDir, setBrowseDir] = useState('~/code');
-  const [listing, setListing] = useState<DirectoryListing>(
-    () =>
-      FALLBACK_DIRS['~/code'] ?? {
-        path: '~/code',
-        parent: '~',
-        truncated: false,
-        entries: [],
-      },
-  );
+  const [browseDir, setBrowseDir] = useState<string>('');
+  const [listing, setListing] = useState<DirectoryListing>(EMPTY_LISTING);
+  const [dirError, setDirError] = useState<string | null>(null);
   const [loadingDirs, setLoadingDirs] = useState(false);
 
   const nameInputRef = useRef<HTMLInputElement>(null);
@@ -183,39 +133,42 @@ export function AddProjectDialog() {
   useEffect(() => {
     if (!open) return;
     setExplorerOpen(mode === 'browse');
+    setSubmitError(null);
   }, [open, mode]);
 
   useEffect(() => {
     if (!open || !explorerOpen) return;
     let active = true;
     if (!shell) {
-      setListing(
-        FALLBACK_DIRS[browseDir] ?? {
-          path: browseDir,
-          parent: '~',
-          truncated: false,
-          entries: [],
-        },
+      setListing(EMPTY_LISTING);
+      setDirError(
+        pick({
+          zh: '尚未连接到控制面，无法读取本机目录。',
+          en: 'Not connected to control plane; unable to browse local directories.',
+        }),
       );
       return;
     }
     setLoadingDirs(true);
+    setDirError(null);
     void shell.api
-      .listDirs(browseDir)
+      .listDirs(browseDir || undefined)
       .then((res) => {
-        if (active) setListing(res);
+        if (!active) return;
+        setListing(res);
+        setDirError(null);
+        setPath((prev) => (prev.trim() ? prev : res.path));
       })
-      .catch(() => {
-        if (active) {
-          setListing(
-            FALLBACK_DIRS[browseDir] ?? {
-              path: browseDir,
-              parent: '~',
-              truncated: false,
-              entries: [],
-            },
-          );
-        }
+      .catch((error: unknown) => {
+        if (!active) return;
+        setListing(EMPTY_LISTING);
+        setDirError(
+          describeError(error).text ||
+            pick({
+              zh: '读取目录失败，请检查路径是否存在或位于允许访问的范围内。',
+              en: 'Failed to read directory. Verify the path exists and is accessible.',
+            }),
+        );
       })
       .finally(() => {
         if (active) setLoadingDirs(false);
@@ -223,7 +176,7 @@ export function AddProjectDialog() {
     return () => {
       active = false;
     };
-  }, [open, explorerOpen, browseDir, shell]);
+  }, [open, explorerOpen, browseDir, pick, shell]);
 
   const effectiveDefaultBotId = useMemo(() => {
     if (defaultBotId && bots.some((b) => b.id === defaultBotId)) {
@@ -240,17 +193,22 @@ export function AddProjectDialog() {
   const close = useCallback(() => {
     openDialog(null);
     setName('');
-    setPath('~/code/');
+    setPath('');
+    setBrowseDir('');
+    setListing(EMPTY_LISTING);
     setRepoUrl('');
     setDefaultBotId('');
     setNameError(null);
     setPathError(null);
     setRepoError(null);
+    setDirError(null);
+    setSubmitError(null);
   }, [openDialog]);
 
   const selectFolderPath = useCallback((folderPath: string) => {
     setPath(folderPath);
     setPathError(null);
+    setSubmitError(null);
     const derived = folderBaseName(folderPath);
     setName((prev) => (prev.trim() ? prev : derived));
     setNameError(null);
@@ -264,8 +222,8 @@ export function AddProjectDialog() {
     }
     try {
       const handle = await picker();
-      const base = browseDir.replace(/\/+$/, '') || '~/code';
-      selectFolderPath(`${base}/${handle.name}`);
+      const base = (listing.path || browseDir).replace(/\/+$/, '');
+      selectFolderPath(base ? `${base}/${handle.name}` : `~/${handle.name}`);
     } catch {
       // 用户取消系统目录选择框时不做报错
     }
@@ -274,45 +232,42 @@ export function AddProjectDialog() {
   const handleSubmit = useCallback(async () => {
     const trimmedName = name.trim();
     const trimmedRepo = repoUrl.trim();
+    const currentListingBase = listing.path.replace(/\/+$/, '');
     let trimmedPath = path.trim();
     if (
       mode === 'create' &&
       trimmedName &&
-      (trimmedPath === '~/code/' || trimmedPath === '~/code')
+      currentListingBase &&
+      trimmedPath.replace(/\/+$/, '') === currentListingBase
     ) {
-      trimmedPath = `~/code/${trimmedName}`;
+      trimmedPath = `${currentListingBase}/${trimmedName}`;
     }
 
-    let nextNameErr: string | null = null;
-    let nextPathErr: string | null = null;
-    let nextRepoErr: string | null = null;
+    setNameError(null);
+    setPathError(null);
+    setRepoError(null);
+    setSubmitError(null);
 
     if (mode === 'clone' && !trimmedRepo) {
-      nextRepoErr = t('project.repoUrlReq');
+      setRepoError(t('project.repoUrlReq'));
+      return;
     }
 
     if (!trimmedName) {
-      nextNameErr = t('project.nameReq');
-    } else if (
-      projects.some((p) => p.name.toLowerCase() === trimmedName.toLowerCase())
-    ) {
-      nextNameErr = t('project.exists');
-    }
-
-    if (!PATH_RE.test(trimmedPath)) {
-      nextPathErr = t('project.pathBad');
-    }
-
-    setNameError(nextNameErr);
-    setPathError(nextPathErr);
-    setRepoError(nextRepoErr);
-
-    if (nextRepoErr) return;
-    if (nextNameErr) {
+      setNameError(t('project.nameReq'));
       nameInputRef.current?.focus();
       return;
     }
-    if (nextPathErr) {
+    if (
+      projects.some((p) => p.name.toLowerCase() === trimmedName.toLowerCase())
+    ) {
+      setNameError(t('project.exists'));
+      nameInputRef.current?.focus();
+      return;
+    }
+
+    if (!PATH_RE.test(trimmedPath)) {
+      setPathError(t('project.pathBad'));
       pathInputRef.current?.focus();
       return;
     }
@@ -358,7 +313,18 @@ export function AddProjectDialog() {
       toast(`${t('project.added')} ${projectName}`);
     } catch (error: unknown) {
       if (mountedRef.current) {
-        toast.error(describeError(error).text);
+        const described = describeError(error).text;
+        const friendly =
+          /outside|out of bounds|allowed root|traversal|forbidden|path/i.test(
+            described,
+          )
+            ? pick({
+                zh: `路径校验未通过：${described}`,
+                en: `Path validation failed: ${described}`,
+              })
+            : described;
+        setSubmitError(friendly);
+        toast.error(friendly);
       }
     } finally {
       if (mountedRef.current) {
@@ -368,9 +334,11 @@ export function AddProjectDialog() {
   }, [
     close,
     effectiveDefaultBotId,
+    listing.path,
     mode,
     name,
     path,
+    pick,
     projects,
     queryClient,
     repoUrl,
@@ -443,6 +411,17 @@ export function AddProjectDialog() {
         </div>
 
         <div className="flex min-w-0 flex-col gap-3.5 py-1">
+          {submitError && (
+            <div
+              role="alert"
+              data-testid="add-project-error"
+              className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <AlertCircle aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1 break-words">{submitError}</span>
+            </div>
+          )}
+
           {mode === 'clone' && (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="ap-repo">{t('project.repoUrl')}</Label>
@@ -456,10 +435,15 @@ export function AddProjectDialog() {
                   const next = event.target.value;
                   setRepoUrl(next);
                   if (repoError) setRepoError(null);
+                  if (submitError) setSubmitError(null);
                   const repo = repoNameFromUrl(next);
                   if (repo) {
                     setName(repo);
-                    setPath(`~/code/${repo}`);
+                    const base = (listing.path || browseDir).replace(
+                      /\/+$/,
+                      '',
+                    );
+                    setPath(base ? `${base}/${repo}` : `~/${repo}`);
                     setNameError(null);
                     setPathError(null);
                   }
@@ -514,12 +498,17 @@ export function AddProjectDialog() {
               ref={pathInputRef}
               id="ap-path"
               value={path}
+              placeholder={pick({
+                zh: '输入本机绝对路径或 ~/ 开头路径',
+                en: 'Enter an absolute path or ~/…',
+              })}
               spellCheck={false}
               aria-invalid={Boolean(pathError)}
               aria-describedby={pathError ? 'ap-path-err' : undefined}
               onChange={(event) => {
                 setPath(event.target.value);
                 if (pathError) setPathError(null);
+                if (submitError) setSubmitError(null);
               }}
               className="font-mono text-sm"
             />
@@ -550,15 +539,17 @@ export function AddProjectDialog() {
                     <ArrowUp className="size-3.5" />
                   </Button>
                   <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
-                    {listing.path}
+                    {listing.path ||
+                      pick({ zh: '加载目录中…', en: 'Loading directory…' })}
                   </span>
                   <Button
                     type="button"
                     variant="ghost"
                     size="xs"
+                    disabled={!listing.path}
                     className="h-6 px-2 text-2xs text-link"
                     onClick={() => {
-                      selectFolderPath(listing.path);
+                      if (listing.path) selectFolderPath(listing.path);
                     }}
                   >
                     {t('project.chooseFolder')}
@@ -569,6 +560,20 @@ export function AddProjectDialog() {
                   {loadingDirs ? (
                     <div className="flex items-center justify-center py-5 text-xs text-muted-foreground">
                       <Loader2 className="mr-1.5 size-3.5 animate-spin" />…
+                    </div>
+                  ) : dirError ? (
+                    <div
+                      role="alert"
+                      data-testid="add-project-dir-error"
+                      className="flex items-start gap-2 px-2.5 py-3 text-xs text-destructive"
+                    >
+                      <AlertCircle
+                        aria-hidden
+                        className="mt-0.5 size-3.5 shrink-0"
+                      />
+                      <span className="min-w-0 flex-1 break-words">
+                        {dirError}
+                      </span>
                     </div>
                   ) : entries.length === 0 ? (
                     <div className="py-4 text-center text-xs text-muted-foreground">
@@ -644,10 +649,13 @@ export function AddProjectDialog() {
                 const next = event.target.value;
                 setName(next);
                 if (nameError) setNameError(null);
+                if (submitError) setSubmitError(null);
                 if (mode === 'create' && next.trim()) {
-                  const base = browseDir.replace(/\/+$/, '') || '~/code';
-                  setPath(`${base}/${next.trim()}`);
-                  setPathError(null);
+                  const base = (listing.path || browseDir).replace(/\/+$/, '');
+                  if (base) {
+                    setPath(`${base}/${next.trim()}`);
+                    setPathError(null);
+                  }
                 }
               }}
             />

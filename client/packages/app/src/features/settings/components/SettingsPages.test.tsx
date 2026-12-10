@@ -25,7 +25,8 @@ function render(ui: React.ReactElement, backend = new FakeBackend()) {
 }
 
 describe('Bots overview page (AgentsSection)', () => {
-  it('lists all first-class bots with immutable ID, harness, and runtime summary', async () => {
+  it('lists all first-class bots without raw IDs or @ prefixes, navigates on click, and renders real Skills tab', async () => {
+    const user = userEvent.setup();
     render(<AgentsSection />);
 
     const list = await screen.findByRole('list', { name: 'Bot 列表' });
@@ -33,9 +34,17 @@ describe('Bots overview page (AgentsSection)', () => {
     expect(cards.length).toBeGreaterThanOrEqual(3);
     const firstCard = cards[0];
     if (!firstCard) throw new Error('expected at least one bot card');
-    expect(firstCard.getAttribute('aria-label')).toBe('@dev-lead');
-    expect(within(firstCard).getByText('@dev-lead')).toBeInTheDocument();
+    expect(firstCard.getAttribute('aria-label')).toBe('Dev Lead');
+    expect(within(firstCard).getByText('Dev Lead')).toBeInTheDocument();
     expect(within(firstCard).getByText('启用中')).toBeInTheDocument();
+    expect(within(firstCard).queryByText('不可变 ID')).toBeNull();
+    expect(firstCard.textContent).not.toContain('@dev-lead');
+
+    // Switch to Skills tab -> renders real GET /v1/skills catalog
+    await user.click(screen.getByTestId('agents-subtab-skills'));
+    expect(
+      await screen.findByRole('list', { name: 'Skills 列表' }),
+    ).toBeInTheDocument();
   });
 
   it('shows empty state when no bots exist', async () => {
@@ -102,16 +111,33 @@ describe('Shell status page (StatusSection)', () => {
       await screen.findByText('现在没有连上服务，读不到它的状态。'),
     ).toBeInTheDocument();
   });
+  it('distinguishes Electron desktop shell from Web mode when desktop_host_online is false and omits $ELLO_HOME path', async () => {
+    const prevBridge = (window as { elloDesktop?: unknown }).elloDesktop;
+    (window as { elloDesktop?: unknown }).elloDesktop = { isElectron: true };
+    try {
+      render(<StatusSection />);
+      expect(
+        await screen.findByText(
+          'Electron 桌面壳已运行 · 远端 Host Bridge 未连接',
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/纯 Web 模式/)).toBeNull();
+      expect(screen.queryByText(/\$ELLO_HOME\/config\.toml/)).toBeNull();
+    } finally {
+      (window as { elloDesktop?: unknown }).elloDesktop = prevBridge;
+    }
+  });
 });
 
 describe('SettingsPage full-page framework', () => {
-  it('opens on the requested tab and switches tabs cleanly', async () => {
+  it('opens on the requested tab, switches tabs cleanly, and introduces zero nested <main> landmarks', async () => {
     const user = userEvent.setup();
     getOverlaysActions().setSettingsTab('agents');
     render(<SettingsPage viewportWidthOverride={1280} />);
     expect(
-      await screen.findByRole('tab', { name: 'Agents', selected: true }),
+      await screen.findByRole('tab', { name: 'Bots 与技能', selected: true }),
     ).toBeInTheDocument();
+    expect(document.querySelectorAll('main')).toHaveLength(0);
     await user.click(screen.getByRole('tab', { name: '模型配置' }));
     expect(getOverlaysState().settingsTab).toBe('models');
     expect(

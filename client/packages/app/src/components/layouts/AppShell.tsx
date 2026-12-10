@@ -30,6 +30,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
+import { useI18n } from '@/hooks/use-i18n';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { useDrawerOpen, useOverlaysActions } from '@/store/overlays';
 import {
@@ -139,6 +140,7 @@ export function AppShell({
   const setRightPanelWidth = usePrefsActions().setRightPanelWidth;
   const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
 
+  const { t, pick } = useI18n();
   const rpMax = useRpMax();
   const drawer = useDrawerOpen();
   const setDrawer = useOverlaysActions().setDrawer;
@@ -328,7 +330,7 @@ export function AppShell({
           }}
           className="sr-only z-50 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
         >
-          跳到输入框
+          {pick({ zh: '跳到输入框', en: 'Skip to composer' })}
         </a>
 
         <div className="flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
@@ -360,7 +362,7 @@ export function AppShell({
                       <button
                         type="button"
                         data-testid="top-chrome-sidebar-toggle"
-                        aria-label="收起侧栏"
+                        aria-label={t('nav.collapseSidebar')}
                         aria-keyshortcuts={ariaShortcut('app.sidebar')}
                         onClick={handleToggleSidebarClick}
                         className="app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
@@ -369,7 +371,7 @@ export function AppShell({
                       </button>
                     </TooltipTrigger>
                     <TooltipContent side="bottom">
-                      收起侧栏 {shortcutText('app.sidebar')}
+                      {t('nav.collapseSidebar')} {shortcutText('app.sidebar')}
                     </TooltipContent>
                   </Tooltip>
                 </div>
@@ -386,7 +388,14 @@ export function AppShell({
                       <button
                         type="button"
                         data-testid="top-chrome-sidebar-toggle"
-                        aria-label={layout.narrow ? '打开会话列表' : '展开侧栏'}
+                        aria-label={
+                          layout.narrow
+                            ? pick({
+                                zh: '打开会话列表',
+                                en: 'Open conversations',
+                              })
+                            : t('nav.expandSidebar')
+                        }
                         aria-keyshortcuts={ariaShortcut('app.sidebar')}
                         onClick={handleToggleSidebarClick}
                         className="app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
@@ -400,8 +409,11 @@ export function AppShell({
                     </TooltipTrigger>
                     <TooltipContent side="bottom">
                       {layout.narrow
-                        ? '打开会话列表'
-                        : `展开侧栏 ${shortcutText('app.sidebar')}`}
+                        ? pick({
+                            zh: '打开会话列表',
+                            en: 'Open conversations',
+                          })
+                        : `${t('nav.expandSidebar')} ${shortcutText('app.sidebar')}`}
                     </TooltipContent>
                   </Tooltip>
                   <span aria-hidden className="mx-1 h-3.5 w-px bg-border" />
@@ -437,7 +449,7 @@ export function AppShell({
                           <button
                             type="button"
                             data-testid="top-chrome-right-sheet-toggle"
-                            aria-label="打开右侧栏"
+                            aria-label={t('panel.open')}
                             aria-pressed={rightSheetOpen}
                             onClick={handleToggleRightSheet}
                             className="app-no-drag inline-flex size-7 items-center justify-center rounded-[6px] text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
@@ -446,7 +458,8 @@ export function AppShell({
                           </button>
                         </TooltipTrigger>
                         <TooltipContent side="bottom" align="end">
-                          右侧栏 {shortcutText('app.right-panel')}
+                          {pick({ zh: '右侧栏', en: 'Side panel' })}{' '}
+                          {shortcutText('app.right-panel')}
                         </TooltipContent>
                       </Tooltip>
                     </div>
@@ -512,9 +525,11 @@ export function AppShell({
                   <>
                     <Sheet open={drawer} onOpenChange={handleLeftDrawerChange}>
                       <SheetContent side="left" className="w-[280px] p-0">
-                        <SheetTitle className="sr-only">会话</SheetTitle>
+                        <SheetTitle className="sr-only">
+                          {pick({ zh: '会话', en: 'Conversations' })}
+                        </SheetTitle>
                         <SheetDescription className="sr-only">
-                          会话列表
+                          {pick({ zh: '会话列表', en: 'Conversation list' })}
                         </SheetDescription>
                         {sidebar({
                           onNavigate: () => {
@@ -532,9 +547,14 @@ export function AppShell({
                           side="right"
                           className="w-[min(calc(100vw-40px),420px)] max-w-none p-0 sm:max-w-none"
                         >
-                          <SheetTitle className="sr-only">右侧栏</SheetTitle>
+                          <SheetTitle className="sr-only">
+                            {pick({ zh: '右侧栏', en: 'Side panel' })}
+                          </SheetTitle>
                           <SheetDescription className="sr-only">
-                            工作台辅助面板
+                            {pick({
+                              zh: '工作台辅助面板',
+                              en: 'Workspace side panel',
+                            })}
                           </SheetDescription>
                           {rightPanel}
                         </SheetContent>
@@ -547,7 +567,7 @@ export function AppShell({
                       <>
                         <aside
                           data-landmark="sidebar"
-                          aria-label="侧栏"
+                          aria-label={pick({ zh: '侧栏', en: 'Sidebar' })}
                           style={{ width: `${layout.effectiveSidebarWidth}px` }}
                           className={cn(
                             'relative min-h-0 shrink-0 overflow-hidden bg-sidebar',
@@ -572,15 +592,28 @@ export function AppShell({
                   </>
                 )}
 
-                <main
-                  data-landmark="main"
-                  className={cn(
-                    'flex min-h-0 min-w-0 flex-1 flex-col bg-background',
-                    layout.effectiveRpMax && 'hidden',
-                  )}
-                >
-                  {children}
-                </main>
+                {isBotsRoute ? (
+                  <main
+                    data-landmark="main"
+                    className={cn(
+                      'flex min-h-0 min-w-0 flex-1 flex-col bg-background',
+                      layout.effectiveRpMax && 'hidden',
+                    )}
+                  >
+                    {children}
+                  </main>
+                ) : (
+                  <div
+                    data-landmark="main-inactive"
+                    aria-hidden="true"
+                    className={cn(
+                      'flex min-h-0 min-w-0 flex-1 flex-col bg-background',
+                      layout.effectiveRpMax && 'hidden',
+                    )}
+                  >
+                    {children}
+                  </div>
+                )}
 
                 {!layout.narrow && layout.effectiveRightPanelOpen && (
                   <>
@@ -598,7 +631,7 @@ export function AppShell({
                     )}
                     <aside
                       data-landmark="right-panel"
-                      aria-label="右侧栏"
+                      aria-label={pick({ zh: '右侧栏', en: 'Side panel' })}
                       style={
                         layout.effectiveRpMax
                           ? undefined

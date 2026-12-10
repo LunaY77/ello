@@ -21,8 +21,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useBots, useConnectors, useShell } from '@/features/connection';
 import { useI18n, type MessageKey } from '@/hooks/use-i18n';
-import type { WorkflowTriggerKind } from '@/lib/api';
-import { describeError } from '@/lib/errors';
+import type { Workflow, WorkflowTriggerKind } from '@/lib/api';
+import { describeError, isConflict } from '@/lib/errors';
 import { useDialog, useOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 
@@ -54,15 +54,54 @@ function presetToCron(preset: SchedulePreset, time: string): string {
   }
 }
 
-/** 新建工作流弹窗（支持 Cron/间隔/事件触发器、提示词与零 Token `precheck_cmd`）。 */
-export function NewWorkflowDialog() {
+function parseCronPreset(expr: string | null | undefined): {
+  preset: SchedulePreset;
+  time: string;
+  customExpr: string;
+} {
+  const trimmed = (expr ?? '').trim();
+  const match = /^(\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+(\*|1-5|1|5)$/.exec(
+    trimmed,
+  );
+  if (match) {
+    const minute = String(Number(match[1])).padStart(2, '0');
+    const hour = String(Number(match[2])).padStart(2, '0');
+    const dow = match[3];
+    const preset: SchedulePreset =
+      dow === '1-5'
+        ? 'weekdays'
+        : dow === '1'
+          ? 'monday'
+          : dow === '5'
+            ? 'friday'
+            : 'everyDay';
+    return { preset, time: `${hour}:${minute}`, customExpr: trimmed };
+  }
+  return {
+    preset: trimmed ? 'custom' : 'everyDay',
+    time: '09:00',
+    customExpr: trimmed || '0 9 * * *',
+  };
+}
+
+export interface WorkflowEditorDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** 传入已有工作流时进入编辑模式（调用 `PATCH /v1/workflows/{wf_id}`）；缺省为新建模式。 */
+  workflow?: Workflow | null;
+}
+
+/** 自动化工作流创建/编辑弹窗（支持 Cron/间隔/事件/手动触发、执行指令与前置检查命令）。 */
+export function WorkflowEditorDialog({
+  open,
+  onOpenChange,
+  workflow = null,
+}: WorkflowEditorDialogProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
   const { bots } = useBots();
   const { connectors } = useConnectors();
-
-  const open = useDialog() === 'new-workflow';
-  const openDialog = useOverlaysActions().openDialog;
+  const isEdit = workflow !== null;
 
   const [name, setName] = useState('');
   const [triggerKind, setTriggerKind] = useState<WorkflowTriggerKind>('cron');
@@ -72,33 +111,67 @@ export function NewWorkflowDialog() {
   const [prompt, setPrompt] = useState('');
   const [precheckCmd, setPrecheckCmd] = useState('');
   const [botId, setBotId] = useState('');
-  const [toConnectorId, setToConnectorId] = useState('');
+  const [toConnectorId, setToConnectorId] = useState<string>('__in_app__');
   const [submitting, setSubmitting] = useState(false);
+
+  const initialDefaultConnectorId = connectors[0]?.id ?? '__in_app__';
+  const initialDefaultConnectorRef = { current: initialDefaultConnectorId };
 
   useEffect(() => {
     if (!open) return;
-    setName('');
-    setTriggerKind('cron');
-    setPreset('everyDay');
-    setTime('09:00');
-    setCustomExpr('0 9 * * *');
-    setPrompt('');
-    setPrecheckCmd('');
-    setBotId('');
-    setToConnectorId('');
-  }, [open]);
+    if (workflow) {
+      setName(workflow.name);
+      setTriggerKind(workflow.trigger_kind);
+      if (workflow.trigger_kind === 'cron') {
+        const parsed = parseCronPreset(workflow.schedule_expr);
+        setPreset(parsed.preset);
+        setTime(parsed.time);
+        setCustomExpr(parsed.customExpr);
+      } else {
+        setPreset('custom');
+        setTime('09:00');
+        setCustomExpr(workflow.schedule_expr ?? '');
+      }
+      setPrompt(workflow.prompt);
+      setPrecheckCmd(workflow.precheck_cmd ?? '');
+      setBotId(workflow.bot_id);
+      setToConnectorId(workflow.target_connector_id ?? '__in_app__');
+    } else {
+      setName('');
+      setTriggerKind('cron');
+      setPreset('everyDay');
+      setTime('09:00');
+      setCustomExpr('0 9 * * *');
+      setPrompt('');
+      setPrecheckCmd('');
+      setBotId('');
+      setToConnectorId(initialDefaultConnectorRef.current);
+    }
+    // 仅在弹窗打开或切换编辑目标时重置表单，避免异步 refetch connectors 清空用户输入
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, workflow?.id]);
 
   const effectiveBotId = botId || bots[0]?.id || '';
   const selectedBot = bots.find((b) => b.id === effectiveBotId);
-  const effectiveConnectorId = toConnectorId || connectors[0]?.id || '';
+  const effectiveConnectorId =
+    toConnectorId === '__in_app__' ? '' : toConnectorId;
   const selectedConnector = connectors.find(
     (item) => item.id === effectiveConnectorId,
   );
 
+  const triggerKindLabels: Record<WorkflowTriggerKind, string> = {
+    cron: pick({ zh: '定时', en: 'Schedule' }),
+    interval: pick({ zh: '间隔', en: 'Interval' }),
+    event: pick({ zh: '事件', en: 'Event' }),
+    manual: pick({ zh: '手动', en: 'Manual' }),
+  };
+
   const handleSubmit = async (event: SyntheticEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmed = name.trim();
-    if (!trimmed || !effectiveBotId || !shell || submitting) return;
+    if (!trimmed || (!isEdit && !effectiveBotId) || !shell || submitting) {
+      return;
+    }
     setSubmitting(true);
     try {
       const scheduleExpr =
@@ -112,43 +185,69 @@ export function NewWorkflowDialog() {
               ? customExpr.trim() || 'git.push'
               : null;
 
-      await shell.api.createWorkflow({
-        name: trimmed,
-        bot_id: effectiveBotId,
-        trigger_kind: triggerKind,
-        schedule_expr: scheduleExpr,
-        prompt: prompt.trim() || trimmed,
-        precheck_cmd: precheckCmd.trim() || null,
-        precheck_timeout_s: 30,
-        target_connector_id: effectiveConnectorId || null,
-        delivery_policy: 'on_non_empty',
-        overlap_policy: 'skip',
-        timezone:
-          Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
-        enabled: true,
-      });
-      await shell.queryClient.invalidateQueries({ queryKey: ['workflows'] });
-      openDialog(null);
-      toast.success(t('wf.added'));
+      if (workflow) {
+        await shell.api.updateWorkflow(workflow.id, {
+          name: trimmed,
+          trigger_kind: triggerKind,
+          schedule_expr: scheduleExpr,
+          prompt: prompt.trim() || trimmed,
+          precheck_cmd: precheckCmd.trim() || null,
+          target_connector_id: effectiveConnectorId || null,
+          expected_revision: workflow.revision,
+        });
+        await shell.queryClient.invalidateQueries({ queryKey: ['workflows'] });
+        onOpenChange(false);
+        toast.success(pick({ zh: '已保存工作流修改', en: 'Workflow updated' }));
+      } else {
+        await shell.api.createWorkflow({
+          name: trimmed,
+          bot_id: effectiveBotId,
+          trigger_kind: triggerKind,
+          schedule_expr: scheduleExpr,
+          prompt: prompt.trim() || trimmed,
+          precheck_cmd: precheckCmd.trim() || null,
+          precheck_timeout_s: 30,
+          target_connector_id: effectiveConnectorId || null,
+          delivery_policy: 'on_non_empty',
+          overlap_policy: 'skip',
+          timezone:
+            Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai',
+          enabled: true,
+        });
+        await shell.queryClient.invalidateQueries({ queryKey: ['workflows'] });
+        onOpenChange(false);
+        toast.success(t('wf.added'));
+      }
     } catch (error) {
-      toast.error(describeError(error).text);
+      if (isConflict(error)) {
+        await shell.queryClient.invalidateQueries({ queryKey: ['workflows'] });
+        toast.error(
+          pick({
+            zh: '工作流已被其他端修改，已自动刷新最新内容',
+            en: 'Workflow modified concurrently; refreshed latest version',
+          }),
+        );
+      } else {
+        toast.error(describeError(error).text);
+      }
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) openDialog(null);
-      }}
-    >
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>{t('wf.new')}</DialogTitle>
+          <DialogTitle>
+            {isEdit
+              ? pick({ zh: '编辑工作流', en: 'Edit workflow' })
+              : t('wf.new')}
+          </DialogTitle>
           <DialogDescription className="sr-only">
-            {t('wf.new')}
+            {isEdit
+              ? pick({ zh: '编辑工作流配置', en: 'Edit workflow settings' })
+              : t('wf.new')}
           </DialogDescription>
         </DialogHeader>
 
@@ -198,7 +297,7 @@ export function NewWorkflowDialog() {
                           : 'text-muted-foreground hover:text-foreground',
                       )}
                     >
-                      {kind}
+                      {triggerKindLabels[kind]}
                     </button>
                   ),
                 )}
@@ -298,8 +397,8 @@ export function NewWorkflowDialog() {
                 setPrompt(event.target.value);
               }}
               placeholder={pick({
-                zh: '留空则默认使用工作流名称作为提示词',
-                en: 'Defaults to workflow name if empty',
+                zh: '留空则默认使用工作流名称作为执行说明',
+                en: 'Defaults to workflow name if left empty',
               })}
             />
           </div>
@@ -307,8 +406,8 @@ export function NewWorkflowDialog() {
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="wf-precheck">
               {pick({
-                zh: 'Precheck 命令（可选，非零跳过零 Token）',
-                en: 'Precheck command (optional, skips LLM on non-zero)',
+                zh: '前置检查命令（可选）',
+                en: 'Pre-run check command (optional)',
               })}
             </Label>
             <Input
@@ -320,46 +419,56 @@ export function NewWorkflowDialog() {
               placeholder="git status --porcelain | grep ."
               className="font-mono text-xs"
             />
+            <p className="text-2xs text-muted-foreground">
+              {pick({
+                zh: '命令返回非零状态码时将自动跳过本次执行。',
+                en: 'Skips this run automatically when the command exits with a non-zero status.',
+              })}
+            </p>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="flex flex-col gap-1.5">
-              <Label>{t('wf.bot')}</Label>
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label={t('wf.bot')}
-                    className="w-full justify-between font-mono text-xs"
-                  >
-                    <span className="truncate">
-                      @{selectedBot?.handle ?? (effectiveBotId || '—')}
-                    </span>
-                    <ChevronDown className="size-3.5 text-muted-foreground" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="min-w-44">
-                  {bots.map((bot) => (
-                    <DropdownMenuItem
-                      key={bot.id}
-                      onSelect={() => {
-                        setBotId(bot.id);
-                      }}
-                      className="justify-between font-mono text-xs"
+            {!isEdit && (
+              <div className="flex flex-col gap-1.5">
+                <Label>{t('wf.bot')}</Label>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      aria-label={t('wf.bot')}
+                      className="w-full justify-between font-mono text-xs"
                     >
-                      <span>@{bot.handle}</span>
-                      {bot.id === effectiveBotId && (
-                        <Check className="size-3.5 text-primary" />
-                      )}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
+                      <span className="truncate">
+                        @{selectedBot?.handle ?? (effectiveBotId || '—')}
+                      </span>
+                      <ChevronDown className="size-3.5 text-muted-foreground" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="min-w-44">
+                    {bots.map((bot) => (
+                      <DropdownMenuItem
+                        key={bot.id}
+                        onSelect={() => {
+                          setBotId(bot.id);
+                        }}
+                        className="justify-between font-mono text-xs"
+                      >
+                        <span>@{bot.handle}</span>
+                        {bot.id === effectiveBotId && (
+                          <Check className="size-3.5 text-primary" />
+                        )}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            )}
 
-            <div className="flex flex-col gap-1.5">
+            <div
+              className={cn('flex flex-col gap-1.5', isEdit && 'sm:col-span-2')}
+            >
               <Label>{t('wf.to')}</Label>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
@@ -378,6 +487,17 @@ export function NewWorkflowDialog() {
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="start" className="min-w-44">
+                  <DropdownMenuItem
+                    onSelect={() => {
+                      setToConnectorId('__in_app__');
+                    }}
+                    className="justify-between text-xs"
+                  >
+                    <span>{pick({ zh: '仅工作台内', en: 'In-app only' })}</span>
+                    {!effectiveConnectorId && (
+                      <Check className="size-3.5 text-primary" />
+                    )}
+                  </DropdownMenuItem>
                   {connectors.map((connector) => (
                     <DropdownMenuItem
                       key={connector.id}
@@ -404,7 +524,7 @@ export function NewWorkflowDialog() {
               size="sm"
               disabled={submitting}
               onClick={() => {
-                openDialog(null);
+                onOpenChange(false);
               }}
             >
               {t('common.cancel')}
@@ -412,13 +532,32 @@ export function NewWorkflowDialog() {
             <Button
               type="submit"
               size="sm"
-              disabled={!name.trim() || !effectiveBotId || submitting}
+              disabled={
+                !name.trim() || (!isEdit && !effectiveBotId) || submitting
+              }
             >
-              {t('common.create')}
+              {isEdit
+                ? pick({ zh: '保存修改', en: 'Save changes' })
+                : t('common.create')}
             </Button>
           </DialogFooter>
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** 新建工作流全局弹窗（由 `overlays.dialog === 'new-workflow'` 控制）。 */
+export function NewWorkflowDialog() {
+  const open = useDialog() === 'new-workflow';
+  const openDialog = useOverlaysActions().openDialog;
+
+  return (
+    <WorkflowEditorDialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) openDialog(null);
+      }}
+    />
   );
 }

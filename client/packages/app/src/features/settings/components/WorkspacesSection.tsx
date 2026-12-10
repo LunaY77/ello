@@ -13,6 +13,10 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
+  readDefaultWorkspaceId,
+  writeDefaultWorkspaceId,
+} from '../model/default-workspace';
+import {
   matchesSettingsQuery,
   useSettingsSearch,
 } from '../model/settings-search';
@@ -342,7 +346,9 @@ export function WorkspacesSection() {
   const { query, sectionMatched } = useSettingsSearch();
 
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [defaultProjectId, setDefaultProjectId] = useState<string | null>(null);
+  const [defaultProjectId, setDefaultProjectId] = useState<string | null>(() =>
+    readDefaultWorkspaceId(),
+  );
   const [createTarget, setCreateTarget] = useState<Project | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Project | null>(null);
 
@@ -357,7 +363,10 @@ export function WorkspacesSection() {
 
   const cancelRemoveRef = useRef<HTMLButtonElement>(null);
 
-  const effectiveDefaultId = defaultProjectId ?? projects[0]?.id ?? null;
+  const effectiveDefaultId =
+    (defaultProjectId && projects.some((p) => p.id === defaultProjectId)
+      ? defaultProjectId
+      : projects[0]?.id) ?? null;
 
   const filteredProjects =
     query.trim().length > 0 && !sectionMatched
@@ -540,6 +549,7 @@ export function WorkspacesSection() {
               }}
               onSetDefault={() => {
                 setDefaultProjectId(project.id);
+                writeDefaultWorkspaceId(project.id);
                 toast.success(
                   pick({
                     zh: `已将 ${project.name} 设为默认工作目录`,

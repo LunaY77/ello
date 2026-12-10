@@ -247,7 +247,7 @@ export function SettingsPage({
       search: t('settings.search'),
       engines: t('settings.engines'),
       models: pick({ zh: '模型配置', en: 'Models' }),
-      agents: 'Agents',
+      agents: pick({ zh: 'Bots 与技能', en: 'Bots & Skills' }),
       notifications: pick({ zh: '通知', en: 'Notifications' }),
       connections: pick({ zh: '连接', en: 'Connection' }),
       status: pick({ zh: '服务状态', en: 'Status' }),
@@ -491,7 +491,7 @@ export function SettingsPage({
           </aside>
         )}
 
-        <main
+        <div
           data-testid="settings-content"
           className={cn(
             'min-w-0 flex-1 overflow-y-auto bg-background py-7',
@@ -548,7 +548,7 @@ export function SettingsPage({
               </SettingsSearchProvider>
             )}
           </div>
-        </main>
+        </div>
       </div>
     </div>
   );
