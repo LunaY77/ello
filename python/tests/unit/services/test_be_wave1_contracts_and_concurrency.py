@@ -77,6 +77,7 @@ from ello.services.swarm import SwarmService
 from ello.services.workspace.project_repository import ProjectRepository
 from ello.services.workspace.repository import WorktreeRepository
 from ello_agent.session import DagJsonlSessionStore
+from tests.runtime_helpers import mount_test_runtime
 
 
 class _Clock:
@@ -223,8 +224,7 @@ async def test_c11_home_session_reset_busy_409_force_stop_and_idempotency(tmp_pa
         app = FastAPI()
         register_exception_handlers(app)
         app.dependency_overrides[require_auth] = lambda: None
-        app.state.bot_registry = registry
-        app.state.session_manager = manager
+        mount_test_runtime(app, bot_registry=registry, session_manager=manager)
         app.include_router(bots_router, prefix="/v1")
 
         transport = httpx.ASGITransport(app=app)
@@ -301,7 +301,7 @@ async def test_c14_c15_c17_segments_rewind_cleanup_and_branches(tmp_path: Path) 
         app = FastAPI()
         register_exception_handlers(app)
         app.dependency_overrides[require_auth] = lambda: None
-        app.state.session_manager = manager
+        mount_test_runtime(app, session_manager=manager)
         app.include_router(sessions_router, prefix="/v1")
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -523,7 +523,7 @@ async def test_c20_concurrent_double_click_resolve_returns_200_without_spurious_
         app = FastAPI()
         register_exception_handlers(app)
         app.dependency_overrides[require_auth] = lambda: None
-        app.state.inbox_service = service
+        mount_test_runtime(app, inbox_service=service)
         app.include_router(inbox_router, prefix="/v1")
 
         transport = httpx.ASGITransport(app=app)
@@ -628,7 +628,7 @@ async def test_c23_browser_takeover_409_post_approval_recheck_and_ledger_flush(t
         app = FastAPI()
         register_exception_handlers(app)
         app.dependency_overrides[require_auth] = lambda: None
-        app.state.browser_service = service
+        mount_test_runtime(app, browser_service=service)
         app.include_router(browser_router, prefix="/v1")
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

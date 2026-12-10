@@ -10,7 +10,6 @@ from sqlalchemy import text
 
 from ello.core.database import (
     ALEMBIC_INI_PATH,
-    Base,
     ChangeEvent,
     Database,
     EventBus,
@@ -32,8 +31,8 @@ def test_core_database_exports_and_legacy_db_shim_removed() -> None:
     assert callable(run_alembic_upgrade)
 
 
-def test_core_database_binds_directly_to_models_base_and_migrations_ini() -> None:
-    assert Base is ModelsBase
+def test_core_database_decoupled_from_models_and_binds_migrations_ini() -> None:
+    assert ModelsBase is not None
     assert ALEMBIC_INI_PATH == MIGRATIONS_INI_PATH
     assert ALEMBIC_INI_PATH.is_file()
     assert ALEMBIC_INI_PATH.parts[-2:] == ("migrations", "alembic.ini")

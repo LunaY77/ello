@@ -10,7 +10,6 @@ from fastapi import APIRouter, Body, Depends, Header, Path, Query, Response, sta
 
 from ello.api.deps import WorkflowEngineDep, require_auth, require_write_not_draining
 from ello.core.errors import ServerDrainingError
-from ello.models.enums import WorkflowTriggerKind
 from ello.schemas.workflows import (
     CreateWorkflowInput,
     TriggerEventRequest,
@@ -20,6 +19,7 @@ from ello.schemas.workflows import (
     UpdateWorkflowInput,
     WorkflowPage,
     WorkflowRunPage,
+    WorkflowTriggerKind,
     WorkflowView,
 )
 from ello.services.sessions.idempotency import IdempotencyGuard

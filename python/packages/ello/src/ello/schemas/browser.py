@@ -262,6 +262,7 @@ __all__ = [
     "BrowserActionResult",
     "BrowserBatchResult",
     "BrowserProfileListResponse",
+    "BrowserProfileScope",
     "BrowserProfileView",
     "BrowserSnapshotResult",
     "BrowserTabListResponse",
@@ -274,6 +275,7 @@ __all__ = [
     "HandoffTakeoverResponse",
     "HostListResponse",
     "PatchBrowserTabRequest",
+    "SessionPermissionMode",
     "TabActionHttpRequest",
     "TabBatchHttpRequest",
 ]

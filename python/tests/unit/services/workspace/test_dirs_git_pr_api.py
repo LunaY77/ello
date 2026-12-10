@@ -23,6 +23,7 @@ from ello.services.workspace._common import CommandResult, run_subprocess
 from ello.services.workspace.dirs import DirectoryBrowser
 from ello.services.workspace.git import GitService
 from ello.services.workspace.pr import PrService
+from tests.runtime_helpers import mount_test_runtime
 
 
 class _Clock:
@@ -51,6 +52,7 @@ _AUTH_BEARER = "test-bearer-value"
 
 def _build_default_router_app(
     *,
+    database: Database,
     browser: DirectoryBrowser,
     git_service: GitService,
     pr_service: PrService,
@@ -62,11 +64,15 @@ def _build_default_router_app(
     app.include_router(projects_api.router, prefix="/v1")
     app.include_router(worktrees_api.router, prefix="/v1")
     register_exception_handlers(app)
-    app.state.token = bearer_value.encode("utf-8")
-    app.state.draining = draining
-    app.state.directory_browser = browser
-    app.state.git_service = git_service
-    app.state.pr_service = pr_service
+    mount_test_runtime(
+        app,
+        token=bearer_value.encode("utf-8"),
+        draining=draining,
+        database=database,
+        directory_browser=browser,
+        git_service=git_service,
+        pr_service=pr_service,
+    )
     return app
 
 
@@ -85,7 +91,7 @@ async def test_default_routers_enforce_bearer_auth_draining_and_a9_boundary(tmp_
     browser = DirectoryBrowser(allowed_browse_roots=[tmp_path])
     git_svc = GitService(db, browser=browser, worktrees_base_dir=tmp_path / "wt")
     pr_svc = PrService(git_svc)
-    app = _build_default_router_app(browser=browser, git_service=git_svc, pr_service=pr_svc)
+    app = _build_default_router_app(database=db, browser=browser, git_service=git_svc, pr_service=pr_svc)
 
     # A9 硬边界：绝不暴露 Open in Finder / VS Code 远程命令执行端点
     all_paths = _route_paths(app.routes)
@@ -109,18 +115,18 @@ async def test_default_routers_enforce_bearer_auth_draining_and_a9_boundary(tmp_
             assert r_fs.status_code == 200
             assert (await client.get("/v1/projects", headers=ok_hdr)).status_code == 200
 
-            # 停机排水模式（app.state.draining）：GET 放行 200，写请求返回 503 SERVER_DRAINING
-            app.state.draining = True
+            # 停机排水模式（TestLifespan）：GET 放行 200，写请求返回 503 SERVER_DRAINING
+            app.state.runtime.set_draining(True)
             assert (await client.get("/v1/projects", headers=ok_hdr)).status_code == 200
             r_post = await client.post("/v1/projects", json={"root_path": str(tmp_path)}, headers=ok_hdr)
             assert r_post.status_code == 503
             assert r_post.json()["error"]["code"] == "SERVER_DRAINING"
 
             # 停机排水模式（LifespanCoordinator.is_draining）：写请求返回 503 SERVER_DRAINING
-            app.state.draining = False
+            app.state.runtime.set_draining(False)
             lifespan = LifespanCoordinator(shutdown_grace_sec=1.0)
             await lifespan.shutdown()
-            app.state.lifespan = lifespan
+            app.state.runtime.lifespan = lifespan
             assert (await client.get("/v1/projects", headers=ok_hdr)).status_code == 200
             r_drain = await client.post("/v1/projects", json={"root_path": str(tmp_path)}, headers=ok_hdr)
             assert r_drain.status_code == 503
@@ -136,7 +142,7 @@ async def test_asgi_validation_422_never_500_and_forbids_extra_fields(tmp_path: 
     browser = DirectoryBrowser(allowed_browse_roots=[tmp_path])
     git_svc = GitService(db, browser=browser, worktrees_base_dir=tmp_path / "wt")
     pr_svc = PrService(git_svc)
-    app = _build_default_router_app(browser=browser, git_service=git_svc, pr_service=pr_svc)
+    app = _build_default_router_app(database=db, browser=browser, git_service=git_svc, pr_service=pr_svc)
     hdr = {"Authorization": f"Bearer {_AUTH_BEARER}"}
 
     try:
@@ -201,7 +207,7 @@ async def test_asgi_end_to_end_fs_projects_worktrees_git_and_prs(tmp_path: Path)
         return CommandResult(1, b"", b"not logged into any GitHub hosts")
 
     pr_svc = PrService(git_svc, runner=_gh_offline)
-    app = _build_default_router_app(browser=browser, git_service=git_svc, pr_service=pr_svc)
+    app = _build_default_router_app(database=db, browser=browser, git_service=git_svc, pr_service=pr_svc)
     hdr = {"Authorization": f"Bearer {_AUTH_BEARER}"}
 
     try:

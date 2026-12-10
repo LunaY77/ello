@@ -1,6 +1,8 @@
 # pyright: strict
 """统一 Session 控制面服务包（SessionManager、领域仓储、D8 segments、D4 Rewind/Restore、D3 btw 与 Handover）。"""
 
+from ello.models.enums import SessionKind
+
 from .handoff import compile_handoff_pack, compile_side_chat_merge
 from .idempotency import (
     DEFAULT_IDEMPOTENCY_TTL_SEC,
@@ -134,6 +136,7 @@ __all__ = [
     "SessionCreateRequest",
     "SessionEffectiveConfig",
     "SessionHarnessThreadRepository",
+    "SessionKind",
     "SessionListResponse",
     "SessionManager",
     "SessionNodeRepository",

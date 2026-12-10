@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 
 import httpx
@@ -27,6 +26,7 @@ from ello.services.permissions import PermissionEngine
 from ello.services.realtime import WS_CLOSE_GOING_AWAY, WS_CLOSE_UNAUTHORIZED, RealtimeHub
 from ello.services.sessions import SessionRepository
 from ello_agent.secrets import MappingSecretResolver
+from tests.runtime_helpers import mount_test_runtime
 
 from ._fakes import FakeClock, FakeCommandRunner
 
@@ -69,12 +69,14 @@ async def _setup_app(
     app.include_router(v1)
     if not use_default_auth_router:
         app.dependency_overrides[require_auth] = lambda: None
-    app.state.browser_service = service
-    app.state.host_bridge = bridge
-    app.state.lifespan = lifespan
-    app.state.token = token
-    app.state.ws_enable_heartbeat = False
-    app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
+    mount_test_runtime(
+        app,
+        browser_service=service,
+        host_bridge=bridge,
+        lifespan=lifespan,
+        token=token,
+        ws_enable_heartbeat=False,
+    )
     return app, db, hub, lifespan, runner, bot.id, sess.id
 
 

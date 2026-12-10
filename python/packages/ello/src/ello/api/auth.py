@@ -1,50 +1,44 @@
 # pyright: strict
-"""HTTP Bearer 鉴权、一次性流短票据鉴权与停机排水门禁依赖。"""
+"""HTTP Bearer 鉴权、一次性流短票据鉴权与停机排水门禁依赖（严格基于 `app.state.runtime` 单一真源）。"""
 
 from __future__ import annotations
 
 import hmac
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import Depends, Query, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from ello.api.runtime_protocol import RuntimeProtocol
 from ello.core.errors import ServerDrainingError, UnauthorizedError
 from ello.core.lifespan import LifespanCoordinator
-from ello.core.runtime import AppRuntime, StreamTicketStore
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
-def get_runtime_or_none(request: Request) -> AppRuntime | None:
-    """尝试从 ``app.state`` 解析 ``AppRuntime``（未配置时返回 None）。"""
+def get_runtime(request: Request) -> RuntimeProtocol:
+    """取得挂载在 ``app.state.runtime`` 上的唯一组合根；缺失时显式抛出 ``RuntimeError``。"""
     runtime = getattr(request.app.state, "runtime", None)
-    if isinstance(runtime, AppRuntime):
-        return runtime
-    control_plane = getattr(request.app.state, "control_plane", None)
-    return control_plane if isinstance(control_plane, AppRuntime) else None
+    if runtime is None:
+        raise RuntimeError("AppRuntime is not configured on app.state.runtime.")
+    return cast(RuntimeProtocol, runtime)
+
+
+def get_runtime_or_none(request: Request) -> RuntimeProtocol | None:
+    """尝试从 ``app.state.runtime`` 解析运行时（仅用于显式支持降级探测的可选依赖）。"""
+    runtime = getattr(request.app.state, "runtime", None)
+    return cast(RuntimeProtocol, runtime) if runtime is not None else None
 
 
 def get_lifespan(request: Request) -> LifespanCoordinator | None:
-    """从应用状态获取可选的 ``LifespanCoordinator``。"""
+    """从唯一运行时取得可选的 ``LifespanCoordinator``。"""
     runtime = get_runtime_or_none(request)
-    if runtime is not None:
-        return runtime.lifespan
-    lifespan = getattr(request.app.state, "lifespan", None)
-    return lifespan if isinstance(lifespan, LifespanCoordinator) else None
-
-
-def _expected_token_bytes(request: Request) -> bytes:
-    raw = getattr(request.app.state, "token", None)
-    if isinstance(raw, (bytes, bytearray)):
-        return bytes(raw)
-    if isinstance(raw, str):
-        return raw.encode("utf-8")
-    return b""
+    return runtime.lifespan if runtime is not None else None
 
 
 def _verify_bearer(request: Request, credentials: HTTPAuthorizationCredentials | None) -> bool:
-    expected = _expected_token_bytes(request)
+    runtime = get_runtime_or_none(request)
+    expected = runtime.api_token_bytes if runtime is not None else b""
     if not expected or credentials is None or credentials.scheme.lower() != "bearer":
         return False
     return hmac.compare_digest(credentials.credentials.encode("utf-8"), expected)
@@ -55,8 +49,6 @@ def _assert_not_draining_for_write(request: Request) -> None:
         return
     lifespan = get_lifespan(request)
     if lifespan is not None and lifespan.is_draining:
-        raise ServerDrainingError()
-    if bool(getattr(request.app.state, "draining", False)):
         raise ServerDrainingError()
 
 
@@ -84,10 +76,7 @@ def require_stream_auth(
     if _verify_bearer(request, credentials):
         return
     runtime = get_runtime_or_none(request)
-    store = (
-        runtime.resources.stream_tickets if runtime is not None else getattr(request.app.state, "stream_tickets", None)
-    )
-    if ticket and isinstance(store, StreamTicketStore) and store.consume(ticket):
+    if runtime is not None and ticket and runtime.resources.stream_tickets.consume(ticket):
         return
     raise UnauthorizedError()
 
@@ -96,8 +85,6 @@ def require_not_draining(request: Request) -> None:
     """校验服务未进入停机排水态；排水时拒绝全部受控浏览器与宿主操作请求并返回 503。"""
     lifespan = get_lifespan(request)
     if lifespan is not None and lifespan.is_draining:
-        raise ServerDrainingError()
-    if bool(getattr(request.app.state, "draining", False)):
         raise ServerDrainingError()
 
 
@@ -118,6 +105,7 @@ __all__ = [
     "WriteNotDrainingDep",
     "bearer_scheme",
     "get_lifespan",
+    "get_runtime",
     "get_runtime_or_none",
     "require_auth",
     "require_not_draining",

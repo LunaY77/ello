@@ -137,7 +137,7 @@ async def _wait_for_ask_with_slot_release(
 ) -> InternalAskResponse:
     slot_released = False
     if slot_releaser is not None:
-        await slot_releaser.release_llm_slot(
+        await slot_releaser.release_slot(
             run_id=scope.run_id,
             session_id=scope.session_id,
             bot_id=scope.bot_id,
@@ -164,7 +164,7 @@ async def _wait_for_ask_with_slot_release(
     finally:
         if slot_released and slot_releaser is not None:
             await asyncio.shield(
-                slot_releaser.reacquire_llm_slot(
+                slot_releaser.reacquire_slot(
                     run_id=scope.run_id,
                     session_id=scope.session_id,
                     bot_id=scope.bot_id,

@@ -12,6 +12,9 @@ import pytest
 from loguru import logger
 
 from ello_agent.environment import link_bundled_tools
+from tests.runtime_helpers import make_test_runtime, mount_test_runtime
+
+__all__ = ["make_test_runtime", "mount_test_runtime"]
 
 
 @pytest.hookimpl(wrapper=True)

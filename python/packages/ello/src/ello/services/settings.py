@@ -12,9 +12,9 @@ from pydantic import JsonValue
 from ello.core.database import Database
 from ello.core.errors import RevisionConflictError
 from ello.core.logging import log
-from ello.core.settings_repository import AppSettingRepository
 from ello.models import AppSettingRow
 from ello.schemas.settings import AppSettingsPatchRequest, AppSettingsView
+from ello.services.settings_repository import AppSettingRepository
 
 _SETTINGS_META_KEY = "settings.meta"
 _FOLLOW_UP_BEHAVIOR_KEY = "follow_up_behavior"

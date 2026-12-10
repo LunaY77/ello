@@ -13,19 +13,31 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from alembic import command
 from alembic.config import Config as AlembicConfig
-from sqlalchemy import Connection, event
+from sqlalchemy import Connection, column, event, insert, table
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from ello.core.logging import log
 from ello.migrations import ALEMBIC_INI_PATH
-from ello.models.base import Base
-from ello.models.enums import ChangeAction
-from ello.models.system import ChangeEventRow
+
+type ChangeAction = Literal["created", "updated", "deleted", "state_changed"]
+
+# 使用轻量 SQLAlchemy Core 表描述写入 change_events，避免底层 core/ 反向依赖 models/ ORM 定义
+_CHANGE_EVENTS_TABLE = table(
+    "change_events",
+    column("seq"),
+    column("entity"),
+    column("action"),
+    column("entity_id"),
+    column("scope_json"),
+    column("revision"),
+    column("patch_json"),
+    column("created_at"),
+)
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 DEFAULT_SLOW_TX_THRESHOLD_MS = 100.0
@@ -179,37 +191,39 @@ class UnitOfWork:
         if not self._tracked:
             return
         now = self._clock_now()
-        rows: list[tuple[ChangeEventRow, _TrackedChange]] = []
+        events: list[ChangeEvent] = []
         for item in self._tracked:
-            row = ChangeEventRow(
-                entity=item.entity,
-                action=item.action,
-                entity_id=item.entity_id,
-                scope_json=json.dumps(item.scope, ensure_ascii=False, separators=(",", ":")),
-                revision=item.revision,
-                patch_json=(
-                    json.dumps(item.patch, ensure_ascii=False, separators=(",", ":"))
-                    if item.patch is not None
-                    else None
-                ),
-                created_at=now,
+            stmt = (
+                insert(_CHANGE_EVENTS_TABLE)
+                .values(
+                    entity=item.entity,
+                    action=item.action,
+                    entity_id=item.entity_id,
+                    scope_json=json.dumps(item.scope, ensure_ascii=False, separators=(",", ":")),
+                    revision=item.revision,
+                    patch_json=(
+                        json.dumps(item.patch, ensure_ascii=False, separators=(",", ":"))
+                        if item.patch is not None
+                        else None
+                    ),
+                    created_at=now,
+                )
+                .returning(_CHANGE_EVENTS_TABLE.c.seq)
             )
-            self.session.add(row)
-            rows.append((row, item))
-        await self.session.flush()
-        self.pending_events = [
-            ChangeEvent(
-                seq=row.seq,
-                entity=item.entity,
-                action=item.action,
-                entity_id=item.entity_id,
-                scope=item.scope,
-                revision=item.revision,
-                patch=item.patch,
-                created_at=now,
+            seq = int((await self.session.execute(stmt)).scalar_one())
+            events.append(
+                ChangeEvent(
+                    seq=seq,
+                    entity=item.entity,
+                    action=item.action,
+                    entity_id=item.entity_id,
+                    scope=item.scope,
+                    revision=item.revision,
+                    patch=item.patch,
+                    created_at=now,
+                )
             )
-            for row, item in rows
-        ]
+        self.pending_events = events
 
 
 class Database:
@@ -511,7 +525,6 @@ __all__ = [
     "ALEMBIC_INI_PATH",
     "DEFAULT_BUSY_TIMEOUT_MS",
     "DEFAULT_SLOW_TX_THRESHOLD_MS",
-    "Base",
     "ChangeAction",
     "ChangeEvent",
     "Database",

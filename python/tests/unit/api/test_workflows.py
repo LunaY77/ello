@@ -7,7 +7,6 @@ import shlex
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -25,6 +24,7 @@ from ello.services.workflows import (
     WorkflowExecutionOutcome,
     WorkflowExecutionRequest,
 )
+from tests.runtime_helpers import mount_test_runtime
 
 
 def _py_cmd(code: str) -> str:
@@ -64,11 +64,7 @@ def _build_authenticated_app(
     v1 = APIRouter(prefix="/v1")
     v1.include_router(default_workflows_router)
     app.include_router(v1)
-    app.state.workflow_engine = engine
-    app.state.token = token
-    app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
-    if lifespan is not None:
-        app.state.lifespan = lifespan
+    mount_test_runtime(app, workflow_engine=engine, lifespan=lifespan, token=token)
     return app
 
 
@@ -166,7 +162,7 @@ async def test_workflows_api_cli_compliance_rejects_sub_15m_and_parallel_but_all
         app = FastAPI()
         register_exception_handlers(app)
         app.dependency_overrides[require_auth] = lambda: None
-        app.state.workflow_engine = engine
+        mount_test_runtime(app, workflow_engine=engine)
         app.include_router(default_workflows_router, prefix="/v1")
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -260,7 +256,7 @@ async def test_workflows_api_crud_optimistic_lock_202_idempotency_runs_paginatio
         app = FastAPI()
         register_exception_handlers(app)
         app.dependency_overrides[require_auth] = lambda: None
-        app.state.workflow_engine = engine
+        mount_test_runtime(app, workflow_engine=engine)
         app.include_router(default_workflows_router, prefix="/v1")
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:

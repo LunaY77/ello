@@ -8,10 +8,11 @@ from pathlib import Path
 import httpx
 import pytest
 
-from ello.api import create_app
+from ello.api.deps import get_bot_group_service
 from ello.assembly import Paths, build_runtime
 from ello.core.database import Database
 from ello.core.lifespan import RunTaskRegistry
+from ello.main import create_app
 from ello.services.bot_groups import (
     MAX_GROUP_MEMBERS,
     BotGroupReplyRequest,
@@ -183,9 +184,7 @@ async def test_bot_groups_http_api_and_sse_events(tmp_path: Path) -> None:
             task_registry=runtime.lifespan.registry,
         )
         app = create_app(runtime=runtime, token=api_key)
-        app.state.bot_group_service = group_service
-        # 覆盖 runtime 上挂载的 service 供 deps 优先解析
-        object.__setattr__(runtime.modules, "bot_group_service", group_service)
+        app.dependency_overrides[get_bot_group_service] = lambda: group_service
 
         bot_repo = BotRepository(runtime.db)
         alpha = await bot_repo.create(handle="alpha", display_name="Alpha")

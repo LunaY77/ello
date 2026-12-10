@@ -12,9 +12,9 @@ from typing import Annotated, cast
 from fastapi import APIRouter, Path, WebSocket, WebSocketDisconnect
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
+from ello.api.runtime_protocol import RuntimeProtocol
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
-from ello.core.runtime import AppRuntime
 from ello.schemas.terminals import ResizeTerminalRequest, SignalTerminalRequest
 from ello.services.realtime.ws import (
     WS_CLOSE_GOING_AWAY,
@@ -39,24 +39,17 @@ _FALLBACK_WS_MANAGER = WebSocketManager()
 router = APIRouter(tags=["terminals"])
 
 
-def _resolve_pty_manager(websocket: WebSocket) -> PtyManager | None:
+def _resolve_ws_runtime(websocket: WebSocket) -> RuntimeProtocol | None:
     runtime = getattr(websocket.app.state, "runtime", None)
-    if isinstance(runtime, AppRuntime):
-        return runtime.modules.pty_manager
-    candidate = getattr(websocket.app.state, "pty_manager", None)
-    return candidate if isinstance(candidate, PtyManager) else None
+    return cast(RuntimeProtocol, runtime) if runtime is not None else None
 
 
-def _resolve_ws_manager(websocket: WebSocket) -> WebSocketManager:
-    runtime = getattr(websocket.app.state, "runtime", None)
-    if isinstance(runtime, AppRuntime):
-        return runtime.resources.realtime_hub.ws
-    candidate = getattr(websocket.app.state, "ws_manager", None)
-    if isinstance(candidate, WebSocketManager):
-        return candidate
-    hub = getattr(websocket.app.state, "realtime_hub", None)
-    hub_ws = getattr(hub, "ws", None) if hub is not None else None
-    return hub_ws if isinstance(hub_ws, WebSocketManager) else _FALLBACK_WS_MANAGER
+def _resolve_pty_manager(runtime: RuntimeProtocol | None) -> PtyManager | None:
+    return runtime.modules.pty_manager if runtime is not None else None
+
+
+def _resolve_ws_manager(runtime: RuntimeProtocol | None) -> WebSocketManager:
+    return runtime.resources.realtime_hub.ws if runtime is not None else _FALLBACK_WS_MANAGER
 
 
 async def _evaluate_verifier(verifier: TokenVerifier, presented: str | None) -> bool:
@@ -66,13 +59,13 @@ async def _evaluate_verifier(verifier: TokenVerifier, presented: str | None) -> 
     return bool(result)
 
 
-def _resolve_ws_auth_source(websocket: WebSocket) -> tuple[TokenVerifier | None, str | bytes | None]:
-    state_verifier = getattr(websocket.app.state, "ws_token_verifier", None)
-    if callable(state_verifier):
-        return cast(TokenVerifier, state_verifier), None
-    state_token = getattr(websocket.app.state, "token", None)
-    if isinstance(state_token, (str, bytes)):
-        return None, state_token
+def _resolve_ws_auth_source(runtime: RuntimeProtocol | None) -> tuple[TokenVerifier | None, bytes | None]:
+    if runtime is None:
+        return None, None
+    if runtime.ws_token_verifier is not None:
+        return runtime.ws_token_verifier, None
+    if runtime.api_token_bytes:
+        return None, runtime.api_token_bytes
     return None, None
 
 
@@ -198,17 +191,18 @@ async def _pump_ws_to_pty(
 async def _accept_terminal_ws(
     websocket: WebSocket,
     *,
+    runtime: RuntimeProtocol,
     tid: str,
     manager: PtyManager,
     ws_manager: WebSocketManager,
     enable_ws_heartbeat: bool,
 ) -> tuple[ManagedWebSocket, PtySession] | None:
-    if ws_manager.is_draining or manager.is_draining:
+    if ws_manager.is_draining or manager.is_draining or runtime.lifespan.is_draining:
         await _close_ws_silently(websocket, WS_CLOSE_GOING_AWAY, "Server draining")
         return None
 
     presented = extract_ws_token(dict(websocket.headers), dict(websocket.query_params))
-    verifier, expected_token = _resolve_ws_auth_source(websocket)
+    verifier, expected_token = _resolve_ws_auth_source(runtime)
 
     if verifier is not None or expected_token is not None:
         if verifier is not None:
@@ -325,15 +319,17 @@ async def terminal_websocket(
     tid: Annotated[str, Path(min_length=1)],
 ) -> None:
     """真 PTY 双向 WebSocket 通道：常时令牌鉴权、128KB 环形回放、实时输入输出与断连保活。"""
-    active_ws_manager = _resolve_ws_manager(websocket)
-    manager = _resolve_pty_manager(websocket)
-    if manager is None:
+    runtime = _resolve_ws_runtime(websocket)
+    active_ws_manager = _resolve_ws_manager(runtime)
+    manager = _resolve_pty_manager(runtime)
+    if manager is None or runtime is None:
         await _close_ws_silently(websocket, WS_CLOSE_GOING_AWAY, "PTY manager unavailable")
         return
 
-    enable_heartbeat = bool(getattr(websocket.app.state, "ws_enable_heartbeat", True))
+    enable_heartbeat = runtime.ws_enable_heartbeat
     accepted = await _accept_terminal_ws(
         websocket,
+        runtime=runtime,
         tid=tid,
         manager=manager,
         ws_manager=active_ws_manager,

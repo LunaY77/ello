@@ -6,6 +6,7 @@ import secrets
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi import FastAPI
 
 from ello.api.deps import (
@@ -26,8 +27,7 @@ from ello.api.deps import (
     WorkflowEngineDep,
 )
 from ello.api.errors import register_exception_handlers
-from ello.assembly import Paths
-from ello.core.runtime import AppRuntime, bind_runtime_state, build_runtime
+from ello.assembly import AppRuntime, Paths, build_runtime
 from ello.core.settings import ElloConfig
 
 _TEST_CONFIG = """
@@ -56,7 +56,8 @@ async def test_centralized_deps_derive_from_app_runtime(tmp_path: Path) -> None:
     runtime = _make_runtime(tmp_path, api_key_value=bearer)
     app = FastAPI()
     register_exception_handlers(app)
-    bind_runtime_state(app.state, runtime, token=bearer)
+    runtime.configure_api_token(bearer)
+    app.state.runtime = runtime
 
     @app.get("/inspect")
     async def inspect_deps(
@@ -100,19 +101,17 @@ async def test_centralized_deps_derive_from_app_runtime(tmp_path: Path) -> None:
         await runtime.close()
 
 
-async def test_get_runtime_returns_503_when_unconfigured() -> None:
+async def test_get_runtime_raises_runtime_error_when_unconfigured() -> None:
     app = FastAPI()
-    register_exception_handlers(app)
 
     @app.get("/needs-runtime")
     async def needs_runtime(_rt: RuntimeDep) -> dict[str, str]:
         return {"ok": "true"}
 
-    transport = httpx.ASGITransport(app=app)
+    transport = httpx.ASGITransport(app=app, raise_app_exceptions=True)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        resp = await client.get("/needs-runtime")
-        assert resp.status_code == 503
-        assert resp.json()["error"]["code"] == "SERVICE_UNAVAILABLE"
+        with pytest.raises(RuntimeError, match="AppRuntime is not configured"):
+            await client.get("/needs-runtime")
 
 
 async def test_auth_draining_and_stream_ticket_dependencies(tmp_path: Path) -> None:
@@ -120,7 +119,8 @@ async def test_auth_draining_and_stream_ticket_dependencies(tmp_path: Path) -> N
     runtime = _make_runtime(tmp_path, api_key_value=bearer)
     app = FastAPI()
     register_exception_handlers(app)
-    bind_runtime_state(app.state, runtime, token=bearer)
+    runtime.configure_api_token(bearer)
+    app.state.runtime = runtime
 
     @app.get("/protected")
     async def protected_get(_auth: AuthDep) -> dict[str, str]:
@@ -157,7 +157,7 @@ async def test_auth_draining_and_stream_ticket_dependencies(tmp_path: Path) -> N
             assert (await client.get(f"/stream?ticket={ticket}")).status_code == 401
 
             # 停机排水阶段：GET 仍放行，写请求返回 503 SERVER_DRAINING
-            app.state.draining = True
+            await runtime.close()
             assert (await client.get("/protected", headers=auth_headers)).status_code == 200
             r_draining = await client.post("/protected", headers=auth_headers)
             assert r_draining.status_code == 503
