@@ -1,0 +1,204 @@
+import type { components } from '../schema';
+import { createIdempotencyKey, type ApiTransport } from '../transport';
+import type {
+  CompactSessionRequest,
+  CompactSessionResponse,
+  ForkResponse,
+  ForkSessionInput,
+  HandoverRequest,
+  HandoverResponse,
+  MergeSideChatRequest,
+  MergeSideChatResponse,
+  PromoteSessionRequest,
+  RestoreRequest,
+  RestoreResponse,
+  ResumeSessionRequest,
+  ResumeSessionResponse,
+  RewindRequest,
+  RewindResponse,
+  Session,
+  SessionBranchesResponse,
+  StopSessionResponse,
+} from '../types';
+
+/**
+ * 会话运行控制与分支编排接口：
+ * 停止/取消/恢复/压缩、Rewind/Restore、Fork/分支列表、Side Chat 晋升与合并、以及 Handover 交接。
+ */
+export function createSessionActionsApi(transport: ApiTransport) {
+  return {
+    stopSession: (
+      sid: string,
+      signal?: AbortSignal,
+    ): Promise<StopSessionResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/stop', {
+          params: { path: { sid } },
+          signal,
+        }),
+      );
+    },
+
+    cancelSession: (
+      sid: string,
+      signal?: AbortSignal,
+    ): Promise<StopSessionResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/cancel', {
+          params: { path: { sid } },
+          signal,
+        }),
+      );
+    },
+
+    resumeSession: (
+      sid: string,
+      body: Partial<ResumeSessionRequest> = {},
+      signal?: AbortSignal,
+    ): Promise<ResumeSessionResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/resume', {
+          params: { path: { sid } },
+          body: {
+            allow_in_place_handoff: body.allow_in_place_handoff ?? false,
+            fallback_model: body.fallback_model ?? null,
+          },
+          signal,
+        }),
+      );
+    },
+
+    compactSession: (
+      sid: string,
+      body: CompactSessionRequest = {},
+      signal?: AbortSignal,
+    ): Promise<CompactSessionResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/compact', {
+          params: { path: { sid } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    rewindSession: async (
+      sid: string,
+      body: RewindRequest,
+      signal?: AbortSignal,
+    ): Promise<RewindResponse> => {
+      const raw = await transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/rewind', {
+          params: { path: { sid } },
+          body,
+          signal,
+        }),
+      );
+      return {
+        ...raw,
+        prefill_segments: Array.isArray(raw.prefill_segments)
+          ? (raw.prefill_segments as unknown as RewindResponse['prefill_segments'])
+          : null,
+      };
+    },
+
+    restoreRewind: (
+      sid: string,
+      body: RestoreRequest,
+      signal?: AbortSignal,
+    ): Promise<RestoreResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/restore', {
+          params: { path: { sid } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    forkSession: (
+      sid: string,
+      body: ForkSessionInput = {},
+      signal?: AbortSignal,
+      idempotencyKey = createIdempotencyKey(),
+    ): Promise<ForkResponse> => {
+      const requestBody = {
+        mode: body.mode ?? 'standalone',
+        handoff_strategy: body.handoff_strategy ?? 'recent_turns',
+        up_to_node_id: body.up_to_node_id ?? null,
+        target_bot_id: body.target_bot_id ?? null,
+        target_harness: body.target_harness ?? null,
+        title: body.title ?? null,
+      } as unknown as components['schemas']['ForkRequest'];
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/fork', {
+          params: { path: { sid } },
+          body: requestBody,
+          headers: { 'Idempotency-Key': idempotencyKey },
+          signal,
+        }),
+      );
+    },
+
+    listSessionBranches: (
+      sid: string,
+      signal?: AbortSignal,
+    ): Promise<SessionBranchesResponse> => {
+      return transport.requestJson<SessionBranchesResponse>(
+        'GET',
+        `/v1/sessions/${encodeURIComponent(sid)}/branches`,
+        { signal, notifyUnauthorized: false },
+      );
+    },
+
+    promoteSession: (
+      sid: string,
+      body: PromoteSessionRequest = {},
+      signal?: AbortSignal,
+    ): Promise<Session> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/promote', {
+          params: { path: { sid } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    mergeSideChat: (
+      sid: string,
+      sideId: string,
+      body: Partial<MergeSideChatRequest> = {},
+      signal?: AbortSignal,
+    ): Promise<MergeSideChatResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/side-chats/{side_id}/merge', {
+          params: { path: { sid, side_id: sideId } },
+          body: {
+            mode: body.mode ?? 'summary',
+            conclusion: body.conclusion ?? null,
+          },
+          signal,
+        }),
+      );
+    },
+
+    handoverSession: (
+      sid: string,
+      body: HandoverRequest,
+      signal?: AbortSignal,
+      idempotencyKey = createIdempotencyKey(),
+    ): Promise<HandoverResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/handover', {
+          params: { path: { sid } },
+          body,
+          headers: { 'Idempotency-Key': idempotencyKey },
+          signal,
+        }),
+      );
+    },
+  };
+}
+
+export type SessionActionsApi = ReturnType<typeof createSessionActionsApi>;

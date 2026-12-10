@@ -875,8 +875,8 @@ export const MESSAGES = {
   'bot.created': ['已创建', 'Created'],
   'bot.handleTaken': ['这个名称已被使用', 'This handle is taken'],
   'bot.handleBad': [
-    '只能用小写字母、数字和 -，2–20 个字符',
-    'Use 2–20 lowercase letters, digits or -',
+    '只能用小写字母、数字和 -，2–24 个字符',
+    'Use 2–24 lowercase letters, digits or -',
   ],
   'bot.handleRequired': ['请填写名称', 'Enter a handle'],
 
