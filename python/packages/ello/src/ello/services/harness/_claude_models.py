@@ -129,7 +129,7 @@ def _read_whitelisted_settings_sync(path: Path) -> _WhitelistedSettings:
         return _WhitelistedSettings()
     try:
         raw_obj: object = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         log.warning(
             "读取 Claude settings.json 失败，将回退至内置模型列表",
             event_name="harness_claude_settings_read_failed",
