@@ -47,6 +47,7 @@ import {
   toBotItemStatusIcon,
 } from './items-helpers';
 
+import { BotAvatar } from '@/components/bot-avatar';
 import { BotItemStatusIcon } from '@/components/status';
 import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
@@ -71,6 +72,9 @@ import { useI18n } from '@/hooks/use-i18n';
 import {
   ApiError,
   createIdempotencyKey,
+  isBotColorToken,
+  isBotIconName,
+  type Bot,
   type InboxItem,
   type InboxResolveRequest,
   type WorkItemCommentListResponse,
@@ -273,6 +277,14 @@ export function ItemDetailView({
   const commentRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const highlightTimerRef = useRef<number | null>(null);
 
+  const botById = useMemo(() => {
+    const map = new Map<string, Bot>();
+    for (const bot of bots) {
+      map.set(bot.id, bot);
+    }
+    return map;
+  }, [bots]);
+
   const botNameById = useMemo(() => {
     const map = new Map<string, string>();
     for (const bot of bots) {
@@ -281,6 +293,24 @@ export function ItemDetailView({
     }
     return map;
   }, [bots]);
+
+  const renderBotAvatar = (
+    botId: string | null | undefined,
+    fallbackName: string,
+    size: 18 | 20 = 18,
+  ) => {
+    const bot = botId ? botById.get(botId) : undefined;
+    return (
+      <BotAvatar
+        avatar={bot?.avatar_ref ?? undefined}
+        icon={bot?.icon && isBotIconName(bot.icon) ? bot.icon : undefined}
+        color={bot?.color && isBotColorToken(bot.color) ? bot.color : undefined}
+        name={fallbackName}
+        size="xs"
+        className={size === 20 ? 'size-5 rounded-[5px]' : undefined}
+      />
+    );
+  };
 
   useEffect(() => {
     setDescExpanded(false);
@@ -807,7 +837,7 @@ export function ItemDetailView({
             className="inline-flex items-center gap-1.5 rounded-[5px] px-1.5 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
           >
             <ArrowLeft aria-hidden className="size-3.5" />
-            <span>Home</span>
+            <span>{pick({ zh: '返回概览', en: 'Home' })}</span>
           </button>
         </div>
       ) : null}
@@ -855,7 +885,14 @@ export function ItemDetailView({
                     item.pending_inbox_count,
                   )}
                 />
-                <span>{currentStatusMeta?.buttonLabel ?? 'In progress'}</span>
+                <span>
+                  {currentStatusMeta
+                    ? pick({
+                        zh: currentStatusMeta.zhButtonLabel,
+                        en: currentStatusMeta.buttonLabel,
+                      })
+                    : pick({ zh: '进行中', en: 'In progress' })}
+                </span>
                 <ChevronDown
                   aria-hidden
                   className="size-3 text-muted-foreground"
@@ -885,7 +922,9 @@ export function ItemDetailView({
                         status={toBotItemStatusIcon(entry.key, 0)}
                       />
                     </span>
-                    <span className="flex-1 truncate">{entry.label}</span>
+                    <span className="flex-1 truncate">
+                      {pick({ zh: entry.zhLabel, en: entry.label })}
+                    </span>
                     {isCurrent ? (
                       <Check
                         aria-hidden
@@ -902,7 +941,11 @@ export function ItemDetailView({
             data-testid="item-status-meta"
             className="min-w-0 truncate text-[11.5px] text-muted-foreground tabular-nums"
           >
-            · Item {itemNum.replace('#', '')}
+            ·{' '}
+            {pick({
+              zh: `工作项 ${itemNum.replace('#', '')}`,
+              en: `Item ${itemNum.replace('#', '')}`,
+            })}
             {compactCreatedAge ? ` · ${compactCreatedAge}` : ''}
           </span>
         </div>
@@ -983,15 +1026,19 @@ export function ItemDetailView({
 
         {/* Shared Metadata Table (Scheme B): Assignee / Chat / Parent / Done means */}
         <dl className="grid grid-cols-[76px_minmax(0,1fr)] items-center gap-x-2.5 gap-y-2 text-[12px]">
-          <dt className="self-start pt-0.5 text-muted-foreground">Assignee</dt>
+          <dt className="self-start pt-0.5 text-muted-foreground">
+            {pick({ zh: '负责人', en: 'Assignee' })}
+          </dt>
           <dd className="flex min-w-0 items-center gap-1.5 text-foreground">
-            <MiniAvatar label={botInitials(ownerName)} size={18} />
+            {renderBotAvatar(item.owner_bot_id, ownerName, 18)}
             <span className="truncate">{ownerName}</span>
           </dd>
 
           {chatSessionId ? (
             <>
-              <dt className="self-start pt-0.5 text-muted-foreground">Chat</dt>
+              <dt className="self-start pt-0.5 text-muted-foreground">
+                {pick({ zh: '会话', en: 'Chat' })}
+              </dt>
               <dd className="flex min-w-0 items-center">
                 <button
                   type="button"
@@ -1019,7 +1066,7 @@ export function ItemDetailView({
           {parentCrumbId ? (
             <>
               <dt className="self-start pt-0.5 text-muted-foreground">
-                Parent
+                {pick({ zh: '父项', en: 'Parent' })}
               </dt>
               <dd className="flex min-w-0 items-center">
                 <button
@@ -1054,7 +1101,7 @@ export function ItemDetailView({
           {item.done_means ? (
             <>
               <dt className="self-start pt-0.5 text-muted-foreground">
-                Done means
+                {pick({ zh: '完成标准', en: 'Done means' })}
               </dt>
               <dd className="min-w-0 text-foreground">{item.done_means}</dd>
             </>
@@ -1068,7 +1115,7 @@ export function ItemDetailView({
             className="flex flex-col gap-1.5 rounded-[9px] border border-border bg-foreground/[0.02] px-2.5 py-2"
           >
             <div className="flex items-center text-[11px] text-muted-foreground">
-              <span>协作链</span>
+              <span>{pick({ zh: '协作链', en: 'Collaboration' })}</span>
             </div>
             <div className="flex flex-wrap items-center gap-1">
               {relayChain?.upstream ? (
@@ -1104,10 +1151,11 @@ export function ItemDetailView({
                     }}
                     className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-border bg-secondary pr-2 pl-1 text-[12px] text-foreground transition-colors hover:border-[var(--input)] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
                   >
-                    <MiniAvatar
-                      label={botInitials(relayChain.upstream.name)}
-                      size={18}
-                    />
+                    {renderBotAvatar(
+                      relayChain.upstream.botId,
+                      relayChain.upstream.name,
+                      18,
+                    )}
                     <span>{relayChain.upstream.name}</span>
                     <ArrowUpRight
                       aria-hidden
@@ -1124,7 +1172,7 @@ export function ItemDetailView({
               ) : null}
 
               <span className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-[var(--ring)] bg-background pr-2 pl-1 text-[12px] font-semibold text-foreground">
-                <MiniAvatar label={botInitials(ownerName)} size={18} />
+                {renderBotAvatar(item.owner_bot_id, ownerName, 18)}
                 <span>{ownerName}</span>
               </span>
 
@@ -1150,7 +1198,7 @@ export function ItemDetailView({
                         }}
                         className="inline-flex h-6 items-center gap-1.5 rounded-[6px] border border-border bg-secondary pr-2 pl-1 text-[12px] text-foreground transition-colors hover:border-[var(--input)] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
                       >
-                        <MiniAvatar label={botInitials(childOwner)} size={18} />
+                        {renderBotAvatar(child.owner_bot_id, childOwner, 18)}
                         <span>{childOwner}</span>
                         <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
                           {formatWorkItemNum(child.id)}
@@ -1181,7 +1229,9 @@ export function ItemDetailView({
                     >
                       <BotItemStatusIcon status="planned" />
                       <span>{node.name}</span>
-                      <span className="text-[10px]">待开始</span>
+                      <span className="text-[10px]">
+                        {pick({ zh: '待开始', en: 'Planned' })}
+                      </span>
                     </span>
                   </span>
                 ))
@@ -1204,7 +1254,7 @@ export function ItemDetailView({
               <span>
                 {isDrawer
                   ? pick({ zh: '委派子项', en: 'Delegated items' })
-                  : 'Sub-items'}
+                  : pick({ zh: '子项', en: 'Sub-items' })}
               </span>
               <span
                 data-testid="sub-items-ratio"
@@ -1346,7 +1396,7 @@ export function ItemDetailView({
                 done={checklistDoneCount}
                 total={checklistSteps.length}
               />
-              <span>Checklist</span>
+              <span>{pick({ zh: '检查清单', en: 'Checklist' })}</span>
               <span
                 data-testid="readonly-checklist-ratio"
                 className="font-normal text-muted-foreground tabular-nums"
@@ -1662,7 +1712,7 @@ export function ItemDetailView({
         {/* Activity Neutral Cardized Timeline */}
         <div>
           <div className="mb-1.5 text-[12px] font-medium text-muted-foreground">
-            Activity
+            {pick({ zh: '动态', en: 'Activity' })}
           </div>
 
           {comments.length === 0 && !loadingComments ? (
@@ -1689,8 +1739,9 @@ export function ItemDetailView({
                       pureBotName(comment.author_bot_id) ||
                       ownerName
                     : comment.author_kind === 'user'
-                      ? pureBotName(comment.author_handle) || 'You'
-                      : 'System';
+                      ? pureBotName(comment.author_handle) ||
+                        pick({ zh: '我', en: 'You' })
+                      : pick({ zh: '系统', en: 'System' });
                 const isHighlighted = highlightedCommentId === comment.id;
 
                 // Card 1: System single-line event card
@@ -1736,10 +1787,11 @@ export function ItemDetailView({
                         )}
                       >
                         <div className="flex min-w-0 items-center gap-2">
-                          <MiniAvatar
-                            label={botInitials(authorName)}
-                            size={20}
-                          />
+                          {renderBotAvatar(
+                            comment.author_bot_id ?? item.owner_bot_id,
+                            authorName,
+                            20,
+                          )}
                           <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
                             {authorName}
                           </strong>
@@ -1758,7 +1810,7 @@ export function ItemDetailView({
                           }}
                           className="mt-1 text-left text-[12.5px] text-muted-foreground hover:text-foreground"
                         >
-                          Answered{' '}
+                          {pick({ zh: '已答复', en: 'Answered' })}{' '}
                           <strong className="font-medium text-foreground">
                             {meta.ask.question}
                           </strong>
@@ -1781,7 +1833,11 @@ export function ItemDetailView({
                       )}
                     >
                       <div className="flex min-w-0 items-center gap-2">
-                        <MiniAvatar label={botInitials(authorName)} size={20} />
+                        {renderBotAvatar(
+                          comment.author_bot_id ?? item.owner_bot_id,
+                          authorName,
+                          20,
+                        )}
                         <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
                           {authorName}
                         </strong>
@@ -1794,7 +1850,7 @@ export function ItemDetailView({
                               aria-hidden
                               className="size-1.5 rounded-full bg-warning-dot"
                             />
-                            Needs you
+                            {pick({ zh: '待你处理', en: 'Needs you' })}
                           </span>
                         ) : (
                           <button
@@ -1808,7 +1864,7 @@ export function ItemDetailView({
                             }}
                             className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
                           >
-                            Collapse
+                            {pick({ zh: '收起', en: 'Collapse' })}
                           </button>
                         )}
                         <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
@@ -1891,8 +1947,8 @@ export function ItemDetailView({
                                   );
                                 }
                               }}
-                              placeholder="Other…"
-                              aria-label="Other…"
+                              placeholder={pick({ zh: '其他…', en: 'Other…' })}
+                              aria-label={pick({ zh: '其他…', en: 'Other…' })}
                               className="min-w-0 flex-1 border-none bg-transparent text-[12px] text-foreground placeholder:text-muted-foreground focus:outline-none"
                             />
                           </div>
@@ -1916,14 +1972,18 @@ export function ItemDetailView({
                     )}
                   >
                     <div className="flex min-w-0 items-center gap-2">
-                      <MiniAvatar
-                        label={
-                          comment.author_kind === 'user'
-                            ? 'You'
-                            : botInitials(authorName)
-                        }
-                        size={20}
-                      />
+                      {comment.author_kind === 'bot' ? (
+                        renderBotAvatar(
+                          comment.author_bot_id ?? item.owner_bot_id,
+                          authorName,
+                          20,
+                        )
+                      ) : (
+                        <MiniAvatar
+                          label={pick({ zh: '我', en: 'You' })}
+                          size={20}
+                        />
+                      )}
                       <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
                         {authorName}
                       </strong>
@@ -1947,7 +2007,8 @@ export function ItemDetailView({
                           className="size-3 shrink-0"
                         />
                         <span className="truncate">
-                          {meta.replyToLabel || 'Quoted message'}
+                          {meta.replyToLabel ||
+                            pick({ zh: '引用消息', en: 'Quoted message' })}
                         </span>
                       </button>
                     ) : null}
@@ -1997,7 +2058,7 @@ export function ItemDetailView({
                 }}
                 className="min-w-0 flex-1 truncate text-left hover:text-foreground"
               >
-                Replying to:{' '}
+                {pick({ zh: '回复：', en: 'Replying to: ' })}
                 <strong className="font-medium text-foreground">
                   {openAsk.ask.question}
                 </strong>

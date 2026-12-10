@@ -686,4 +686,39 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
       index: 1,
     });
   });
+
+  it('exposes Steer | Queue segmented toggle in ComposerFooterBar while running even with zero projects', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.projects = [];
+    backend.worktrees = [];
+    const session = backend.addSession({
+      id: 's-running-no-proj',
+      project_id: null,
+      worktree_id: null,
+    });
+
+    renderWithProviders(
+      <Composer
+        sessionId={session.id}
+        running={true}
+        onSubmit={() => undefined}
+        onStop={() => undefined}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const toggle = await screen.findByTestId('composer-followup-toggle');
+    expect(toggle).toBeVisible();
+    const steerBtn = within(toggle).getByTestId('composer-followup-steer');
+    const queueBtn = within(toggle).getByTestId('composer-followup-queue');
+    expect(steerBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(queueBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await user.click(queueBtn);
+    await waitFor(() => {
+      expect(queueBtn).toHaveAttribute('aria-pressed', 'true');
+      expect(steerBtn).toHaveAttribute('aria-pressed', 'false');
+    });
+  });
 });

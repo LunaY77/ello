@@ -34,13 +34,14 @@ import {
   useBots,
   useShell,
 } from '@/features/connection';
-import { Composer } from '@/features/session';
+import { GroupComposer } from '@/features/session';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Bot, BotGroupView } from '@/lib/api';
+import { ApiError, type Bot, type BotGroupView } from '@/lib/api';
 import type { GroupReplyPolicy } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
 import { usePrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 
 export interface BotGroupRoomViewProps {
   groupId: string;
@@ -125,6 +126,29 @@ export function BotGroupRoomView({
       })
       .filter((name): name is string => name !== null);
   }, [botsById, waitingBotIds]);
+
+  // 收到 404 RESOURCE_NOT_FOUND 时自动关闭失效群聊 Tab 并回退首页，杜绝删群后持续刷 404
+  const handledMissingGroupRef = useRef<string | null>(null);
+  useEffect(() => {
+    const err = groupQuery.error ?? messagesQuery.error;
+    const isNotFound =
+      err instanceof ApiError &&
+      (err.status === 404 || err.code === 'RESOURCE_NOT_FOUND');
+    if (!isNotFound || handledMissingGroupRef.current === groupId) return;
+    handledMissingGroupRef.current = groupId;
+    removeBotGroupFromCache(queryClient, groupId);
+    setGroupCollapsed(groupId, false);
+    clearGroup(groupId);
+    getWorkbenchActions().closeMainTab(`group:${groupId}`);
+    navigate(null, true);
+  }, [
+    clearGroup,
+    groupId,
+    groupQuery.error,
+    messagesQuery.error,
+    queryClient,
+    setGroupCollapsed,
+  ]);
 
   // 切群或卸载时清理等待态，避免残留旧批次指示
   useEffect(() => {
@@ -274,6 +298,7 @@ export function BotGroupRoomView({
     clearGroup(group.id);
     try {
       await shell.api.deleteBotGroup(group.id);
+      getWorkbenchActions().closeMainTab(`group:${group.id}`);
       toast(t('group.deletedToast'));
       navigate(null);
     } catch (error: unknown) {
@@ -477,14 +502,13 @@ export function BotGroupRoomView({
         </div>
       </div>
 
-      {/* 群聊输入区：彻底复用核心 Composer（key={group.id} 切群重置补全与草稿态）+ Replies 路由选择器 */}
+      {/* 群聊输入区：显式装配 GroupComposer（仅编辑器 + @成员补全 + Replies 路由 + 发送） */}
       <div className="shrink-0 pt-2">
-        <Composer
+        <GroupComposer
           key={group.id}
-          sessionId={null}
-          draftKeyOverride={`group:${group.id}`}
+          groupId={group.id}
+          members={members}
           history={userHistory}
-          mentionBots={members}
           placeholder={t('group.roomComposerPlaceholder')}
           groupReplies={{
             members,
@@ -494,7 +518,7 @@ export function BotGroupRoomView({
             },
             defaultOpen: defaultRepliesOpen,
           }}
-          onSubmit={(text, _attachments, meta) => {
+          onSubmit={(text, meta) => {
             void handleSubmitMessage(text, meta?.mentionedBotIds);
           }}
         />

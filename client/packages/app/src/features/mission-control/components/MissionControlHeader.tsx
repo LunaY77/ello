@@ -44,7 +44,11 @@ export function MissionControlHeader({
             data-testid="mc-active-count"
             className="font-mono text-[11px] whitespace-nowrap text-muted-foreground tabular-nums"
           >
-            {activeCount} {pick({ zh: 'missions', en: 'missions' })}
+            {activeCount}{' '}
+            {pick({
+              zh: '项任务',
+              en: activeCount === 1 ? 'mission' : 'missions',
+            })}
           </span>
         </div>
 
@@ -89,7 +93,7 @@ export function MissionControlHeader({
 
           <div
             role="group"
-            aria-label="Status scope"
+            aria-label={pick({ zh: '状态范围', en: 'Status scope' })}
             data-testid="mc-scope-toggle"
             className="inline-flex h-[26px] items-center rounded-[7px] border border-border bg-muted p-[2px] text-[11px]"
           >

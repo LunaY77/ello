@@ -12,8 +12,14 @@ import {
 
 import { BotGroupRoomView } from './BotGroupRoomView';
 
+import { registerNavigator } from '@/lib/navigation';
 import { getComposerDraftsActions } from '@/store/composer-drafts';
 import { getPrefsActions } from '@/store/prefs';
+import {
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -24,6 +30,7 @@ import {
 describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
   beforeEach(() => {
     useBotGroupsStore.getState().reset();
+    resetWorkbenchState();
     getComposerDraftsActions().clearDraft('group:group-core');
     getComposerDraftsActions().clearDraft('group:group-second');
     const prefs = getPrefsActions();
@@ -58,9 +65,12 @@ describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
     expect(await screen.findByText(/Dev Lead, Researcher/)).toBeInTheDocument();
     expect(screen.queryByText(/@dev-lead/)).toBeNull();
 
-    // Reuses core Composer card + model picker + Replies trigger (defaults to 1st member)
+    // GroupComposer renders composer card + Replies trigger and strictly omits single-chat fake controls
     expect(screen.getByTestId('composer-card')).toBeInTheDocument();
-    expect(screen.getByTestId('model-picker-trigger')).toBeInTheDocument();
+    expect(screen.queryByTestId('model-picker-trigger')).toBeNull();
+    expect(screen.queryByTestId('permission-trigger')).toBeNull();
+    expect(screen.queryByTestId('composer-file')).toBeNull();
+    expect(screen.queryByTestId('composer-footer-bar')).toBeNull();
     const repliesTrigger = screen.getByTestId('group-replies-trigger');
     expect(repliesTrigger).toHaveTextContent('回复:Dev Lead');
     expect(repliesTrigger).toHaveAttribute(
@@ -91,7 +101,7 @@ describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
     expect(preview?.content).toContain('同步一下今天的发布计划');
   });
 
-  it('supports @ mention completion scoped to group members and / slash command completion', async () => {
+  it('supports @ mention completion scoped to group members and suppresses single-chat / slash commands', async () => {
     const user = userEvent.setup();
     const backend = createBackendWithCoreGroup();
 
@@ -102,18 +112,12 @@ describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
 
     const box = screen.getByRole('textbox', { name: '消息' });
 
-    // `/` command completion works inside group chat Composer
+    // Single-chat `/` slash commands do NOT appear inside GroupComposer
     await user.type(box, '/pl');
-    const slashListbox = await screen.findByRole('listbox', {
-      name: '指令',
-    });
-    expect(
-      within(slashListbox).getByRole('option', { name: /\/plan/ }),
-    ).toBeInTheDocument();
-    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('listbox', { name: '指令' })).toBeNull();
     await user.clear(box);
 
-    // `@` mention completion prioritizes/focuses current group members (excludes non-member Daily Brief)
+    // `@` mention completion focuses strictly on current group members (excludes non-member Daily Brief)
     await user.type(box, '@');
     const botListbox = await screen.findByRole('listbox', { name: '选择 Bot' });
     expect(
@@ -216,10 +220,6 @@ describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
       expect(last?.sender_kind).toBe('bot');
       expect(last?.sender_bot_id).toBe(SEED_BOT_IDS.researcher);
     });
-
-    // 3. Model picker works inside group chat
-    await user.click(screen.getByTestId('model-picker-trigger'));
-    expect(await screen.findByTestId('model-picker-menu')).toBeInTheDocument();
   });
 
   it('renders single bot status="failed" neutrally without blocking other bots or the room', async () => {
@@ -445,6 +445,46 @@ describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
       ).toBeUndefined();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('auto-closes stale group tab and navigates home on 404 RESOURCE_NOT_FOUND', async () => {
+    const backend = new FakeBackend();
+    const prevHash = window.location.hash;
+    window.location.hash = '#/groups/group-deleted-404';
+    const navSpy = vi.fn();
+    const unregister = registerNavigator((to, options) => {
+      navSpy(to, options);
+    });
+    try {
+      getWorkbenchActions().openMainTab({
+        id: 'group:group-deleted-404',
+        kind: 'group',
+        groupId: 'group-deleted-404',
+        title: 'Stale Group',
+      });
+      expect(
+        getWorkbenchState().mainTabs.some(
+          (tab) => tab.id === 'group:group-deleted-404',
+        ),
+      ).toBe(true);
+
+      renderWithProviders(<BotGroupRoomView groupId="group-deleted-404" />, {
+        route: '/groups/group-deleted-404',
+        shell: createTestShell(backend),
+      });
+
+      await waitFor(() => {
+        expect(
+          getWorkbenchState().mainTabs.some(
+            (tab) => tab.id === 'group:group-deleted-404',
+          ),
+        ).toBe(false);
+        expect(navSpy).toHaveBeenCalledWith('/', { replace: true });
+      });
+    } finally {
+      unregister();
+      window.location.hash = prevHash;
     }
   });
 });

@@ -83,6 +83,7 @@ export function EmptySessionOwnerPicker({
                 icon={bot.icon}
                 color={bot.color}
                 avatar={bot.avatar_ref}
+                name={bot.display_name || bot.handle}
                 size="xs"
               />
               <span>@{bot.handle}</span>
@@ -110,6 +111,7 @@ export function EmptySessionOwnerPicker({
                     icon={candidate.icon}
                     color={candidate.color}
                     avatar={candidate.avatar_ref}
+                    name={candidate.display_name || candidate.handle}
                     size="xs"
                   />
                   <div className="flex min-w-0 flex-1 flex-col">

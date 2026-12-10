@@ -148,6 +148,7 @@ export function HandoffDialog({
                     icon={bot.icon}
                     color={bot.color}
                     avatar={bot.avatar_ref}
+                    name={bot.display_name || bot.handle}
                     size="sm"
                   />
                   <div className="min-w-0 flex-1">

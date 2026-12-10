@@ -139,26 +139,33 @@ export function TerminalTab({
 
   const handleOpenFile = useCallback(
     (filePath: string, line?: number) => {
+      const cleanedRaw = filePath.trim();
+      if (!cleanedRaw) return;
+      const wtPath = effectiveWorktree?.path.replace(/\/+$/, '');
+      const normalizedPath =
+        wtPath && cleanedRaw.startsWith(`${wtPath}/`)
+          ? cleanedRaw.slice(wtPath.length + 1)
+          : cleanedRaw.replace(/^\.\//, '');
       if (onOpenFile) {
-        onOpenFile(filePath, line);
+        onOpenFile(normalizedPath, line);
         return;
       }
-      if (!effectiveWorktreeId || !filePath) return;
+      if (!effectiveWorktreeId || !normalizedPath) return;
       getPrefsActions().setRightPanelOpen(true);
       getWorkbenchActions().openPanelTab({
-        id: `file:${filePath}`,
+        id: `file:${normalizedPath}`,
         kind: 'code',
-        file: filePath,
+        file: normalizedPath,
       });
       if (typeof line === 'number' && line > 0) {
         getWorkbenchActions().setCodeFlash({
-          file: filePath,
+          file: normalizedPath,
           start: line,
           end: line,
         });
       }
     },
-    [effectiveWorktreeId, onOpenFile],
+    [effectiveWorktree?.path, effectiveWorktreeId, onOpenFile],
   );
 
   const handleOpenUrl = useCallback(

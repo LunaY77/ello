@@ -27,6 +27,7 @@ interface BuilderState {
   toolResponse: string | undefined;
   delegations: Delegations;
   pending: Map<string, DelegationLike>;
+  lastNodeId: string | null;
 }
 
 interface StepsSnapshot {
@@ -50,6 +51,7 @@ function createState(): BuilderState {
     toolResponse: undefined,
     delegations: createDelegations(),
     pending: new Map(),
+    lastNodeId: null,
   };
 }
 
@@ -75,6 +77,7 @@ function cloneState(prev: BuilderState): BuilderState {
     toolResponse: prev.toolResponse,
     delegations,
     pending,
+    lastNodeId: prev.lastNodeId,
   };
 }
 
@@ -182,6 +185,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             turn: true,
             seq: line.seq,
             nodeId: line.node_id,
+            parentNodeId: line.parent_node_id ?? state.lastNodeId,
             hasFileChangesAfter: line.has_file_changes_after,
             at: meta.at,
             eventId: Number.isFinite(eventId) ? eventId : null,
@@ -335,6 +339,9 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
       }
       break;
     }
+  }
+  if (line.node_id) {
+    state.lastNodeId = line.node_id;
   }
 }
 

@@ -10,7 +10,7 @@ export interface ParsedFileLink {
 }
 
 const FILE_LINK_PATTERN =
-  /(?<![A-Za-z0-9_:/.-])((?:\.\.?\/|\/)?(?:[A-Za-z0-9_@.-]+\/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10})(?::(\d+)(?::(\d+))?|\((\d+)(?:,(\d+))?\))?/g;
+  /(?<![A-Za-z0-9_:/.-])(?:((?:\.\.?\/|\/)?(?:[A-Za-z0-9_@.-]+\/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10})(?::(\d+)(?::(\d+))?|\((\d+)(?:,(\d+))?\))?|([A-Za-z0-9_.-]+\.[A-Za-z0-9]{1,10})(?::(\d+)(?::(\d+))?|\((\d+)(?:,(\d+))?\)))/g;
 
 function isInsideUrl(line: string, startIndex: number): boolean {
   const prefix = line.slice(Math.max(0, startIndex - 12), startIndex);
@@ -25,7 +25,7 @@ export function normalizeTerminalFilePath(rawPath: string): string {
 }
 
 /**
- * 从终端单行文本中识别常见文件路径链接（如 `src/foo/bar.ts:42`、`src/foo/bar.py:10:5`、`path/to/file.tsx(12,4)`）。
+ * 从终端单行文本中识别常见文件路径链接（如 `src/foo/bar.ts:42`、`src/foo/bar.py:10:5`、`path/to/file.tsx(12,4)`、`README.md:12`）。
  * 自动跳过 `http(s)://` / `ws(s)://` URL，避免与 `@xterm/addon-web-links` 冲突。
  */
 export function findFileLinksInLine(lineText: string): ParsedFileLink[] {
@@ -36,13 +36,13 @@ export function findFileLinksInLine(lineText: string): ParsedFileLink[] {
   let match: RegExpExecArray | null = FILE_LINK_PATTERN.exec(lineText);
   while (match !== null) {
     const raw = match[0];
-    const rawPath = match[1];
+    const rawPath = match[1] ?? match[6];
     const startIndex = match.index;
     const endIndex = startIndex + raw.length;
 
     if (rawPath && !isInsideUrl(lineText, startIndex)) {
-      const lineStr = match[2] ?? match[4];
-      const colStr = match[3] ?? match[5];
+      const lineStr = match[2] ?? match[4] ?? match[7] ?? match[9];
+      const colStr = match[3] ?? match[5] ?? match[8] ?? match[10];
       const line = lineStr ? Number.parseInt(lineStr, 10) : undefined;
       const column = colStr ? Number.parseInt(colStr, 10) : undefined;
       results.push({
