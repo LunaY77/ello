@@ -22,6 +22,7 @@ describe('prefs store', () => {
     first.prefs.getPrefsActions().setLocale('en');
     first.prefs.getPrefsActions().setSidebarWidth(320);
     first.prefs.getPrefsActions().setRightPanelWidth(520);
+    first.prefs.getPrefsActions().setMcDrawerWidth(460);
     // 模拟右侧工作台新增标签页、打开终端并重排，验证刷新重启后不丢失
     first.workbench
       .getWorkbenchActions()
@@ -33,6 +34,7 @@ describe('prefs store', () => {
     expect(second.prefs.getPrefsState().locale).toBe('en');
     expect(second.prefs.getPrefsState().sidebar.width).toBe(320);
     expect(second.prefs.getPrefsState().rightPanel.width).toBe(520);
+    expect(second.prefs.getPrefsState().mcDrawerWidth).toBe(460);
     expect(
       second.workbench.getWorkbenchState().rpTabs.map((t) => t.id),
     ).toEqual(['browser', 'code:README', 'terminal:1']);
@@ -89,6 +91,10 @@ describe('prefs store', () => {
     expect(prefs.getPrefsState().rightPanel.width).toBe(320);
     prefs.getPrefsActions().setRightPanelWidth(900);
     expect(prefs.getPrefsState().rightPanel.width).toBe(760);
+    prefs.getPrefsActions().setMcDrawerWidth(200);
+    expect(prefs.getPrefsState().mcDrawerWidth).toBe(300);
+    prefs.getPrefsActions().setMcDrawerWidth(999);
+    expect(prefs.getPrefsState().mcDrawerWidth).toBe(680);
     prefs.getPrefsActions().setFontSize(11);
     expect(prefs.getPrefsState().fontSize).toBe(12);
     prefs.getPrefsActions().setFontSize(19);

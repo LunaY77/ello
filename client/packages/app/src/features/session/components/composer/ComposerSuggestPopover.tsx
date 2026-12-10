@@ -298,6 +298,7 @@ export function ComposerSuggestPopover({
               icon={drillBot.icon}
               color={drillBot.color}
               avatar={drillBot.avatar_ref}
+              name={drillBot.display_name || drillBot.handle}
               size="xs"
             />
             <span className="font-mono text-xs font-medium text-foreground">
@@ -522,6 +523,7 @@ export function ComposerSuggestPopover({
                           icon={item.bot.icon}
                           color={item.bot.color}
                           avatar={item.bot.avatar_ref}
+                          name={item.bot.display_name || item.bot.handle}
                           size="xs"
                         />
                         <span className="shrink-0 font-mono text-[12px] font-medium">

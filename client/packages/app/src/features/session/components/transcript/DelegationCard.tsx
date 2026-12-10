@@ -283,6 +283,7 @@ const StreamRowInner = memo(function StreamRowInner({
                     icon={bot.icon}
                     color={bot.color}
                     avatar={bot.avatar_ref}
+                    name={bot.display_name || bot.handle}
                     size="xs"
                     className="rounded-full"
                   />

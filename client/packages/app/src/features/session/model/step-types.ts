@@ -21,6 +21,7 @@ export type Step =
       turn: true;
       seq: number;
       nodeId?: string;
+      parentNodeId?: string | null;
       hasFileChangesAfter?: boolean;
       at: Timestamp;
       eventId: number | null;

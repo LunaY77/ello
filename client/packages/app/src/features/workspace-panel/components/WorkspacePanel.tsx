@@ -1,9 +1,10 @@
 import { AlertTriangle } from 'lucide-react';
 import {
+  useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
-  useCallback,
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -30,12 +31,19 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { useBootstrap, useSession } from '@/features/connection';
+import { CodeBrowserPanel } from '@/features/code-review';
+import {
+  useBootstrap,
+  useBootstrapWorktrees,
+  useBots,
+  useSession,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { useBrowserNavRequest } from '@/store/overlays';
 import { usePrefsActions } from '@/store/prefs';
 import {
   useActiveTab,
+  useBotDrill,
   useRpMax,
   useRpTabs,
   useWorkbenchActions,
@@ -59,10 +67,50 @@ export function WorkspacePanel({
   const { t } = useI18n();
   const { data: bootstrap } = useBootstrap();
   const { data: session } = useSession(sessionId);
+  const { bots } = useBots({ include_paused: true });
+  const bootstrapWorktrees = useBootstrapWorktrees();
   const effectiveWorktreeId = session?.worktree_id ?? null;
+
+  const codeEffectiveWorktreeId = useMemo(() => {
+    if (session?.worktree_id) return session.worktree_id;
+    const findPrimaryForProject = (projectId: string | null | undefined) => {
+      if (!projectId) return null;
+      const projectWts = bootstrapWorktrees.filter(
+        (wt) => wt.project_id === projectId,
+      );
+      const primary = projectWts.find((wt) => wt.is_primary) ?? projectWts[0];
+      return primary?.id ?? null;
+    };
+    const fromSessionProject = findPrimaryForProject(session?.project_id);
+    if (fromSessionProject) return fromSessionProject;
+    const resolvedBotId = session?.bot_id ?? botId;
+    const targetBot = resolvedBotId
+      ? bots.find((b) => b.id === resolvedBotId)
+      : undefined;
+    return findPrimaryForProject(targetBot?.project_ids[0]) ?? null;
+  }, [
+    bootstrapWorktrees,
+    botId,
+    bots,
+    session?.bot_id,
+    session?.project_id,
+    session?.worktree_id,
+  ]);
+
+  const handleBindWorktree = useCallback(() => {
+    const trigger = document.querySelector<HTMLElement>(
+      '[data-testid="composer-worktree-trigger"], [data-testid="composer-add-project"], [data-testid="composer-worktree-picker"], [data-composer-worktree-trigger]',
+    );
+    if (trigger) {
+      trigger.click();
+      return;
+    }
+    window.dispatchEvent(new CustomEvent('ello:open-worktree-picker'));
+  }, []);
 
   const rpTabs = useRpTabs();
   const activeTab = useActiveTab();
+  const botDrill = useBotDrill();
   const setActiveTab = useWorkbenchActions().setActiveTab;
   const openPanelTab = useWorkbenchActions().openPanelTab;
   const closePanelTab = useWorkbenchActions().closePanelTab;
@@ -108,11 +156,14 @@ export function WorkspacePanel({
     (activeTab === 'info' && hasPinnedInfo) ||
     isKnownDynamic;
 
-  const effectiveActiveTab = isValidActive
-    ? activeTab
-    : hasPinnedInfo
+  const effectiveActiveTab =
+    botDrill !== null && hasPinnedInfo
       ? 'info'
-      : (rpTabs[0]?.id ?? 'launcher');
+      : isValidActive
+        ? activeTab
+        : hasPinnedInfo
+          ? 'info'
+          : (rpTabs[0]?.id ?? 'launcher');
 
   const activeObj = rpTabs.find((tab) => tab.id === effectiveActiveTab) ?? null;
 
@@ -152,9 +203,12 @@ export function WorkspacePanel({
         const filePath = activeObj.file ?? 'README.md';
         if (renderCodeTab) return renderCodeTab(filePath);
         return (
-          <div className="h-full overflow-auto p-4 font-mono text-xs text-foreground">
-            <div className="mb-2 text-muted-foreground">{filePath}</div>
-          </div>
+          <CodeBrowserPanel
+            file={filePath}
+            sessionId={sessionId}
+            worktreeId={codeEffectiveWorktreeId}
+            onBindWorktree={handleBindWorktree}
+          />
         );
       }
       case 'terminal':

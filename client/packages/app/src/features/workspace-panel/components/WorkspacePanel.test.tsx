@@ -517,4 +517,33 @@ describe('WorkspacePanel', () => {
       globalThis.ResizeObserver = OriginalRO;
     }
   });
+
+  it('opens bot memory drill view when clicking Memory row in NewTabLauncher and never opens file:README.md', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+
+    renderWithProviders(
+      <WorkspacePanel
+        botId={SEED_BOT_IDS.devLead}
+        sessionId={`home-${SEED_BOT_IDS.devLead}`}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    await screen.findByTestId('bot-home-header');
+    await user.click(screen.getByRole('button', { name: '新标签页' }));
+
+    const memoryBtn = await screen.findByTestId(
+      `launcher-row-bot-memory:${SEED_BOT_IDS.devLead}`,
+    );
+    await user.click(memoryBtn);
+
+    await waitFor(() => {
+      expect(getWorkbenchState().botDrill).toBe('memory');
+      expect(getWorkbenchState().activeTab).toBe('info');
+      expect(
+        getWorkbenchState().rpTabs.some((tab) => tab.id === 'file:README.md'),
+      ).toBe(false);
+    });
+  });
 });

@@ -4,8 +4,24 @@ import type {
   WorkItemStatus,
   WorkItemView,
 } from '@/lib/api';
+import { formatWorkItemNum as baseFormatWorkItemNum } from '@/utils/format';
 
-export { formatCompactAge, formatWorkItemNum } from '@/utils/format';
+export { formatCompactAge } from '@/utils/format';
+
+/**
+ * 格式化 WorkItem 编号，复用全局 `formatWorkItemNum` 并兜底阻断 `#0` 伪编号
+ * （例如非标准 ID `witem_sub_0` 或以 `0` 结尾的数字串）。
+ */
+export function formatWorkItemNum(id: string): string {
+  const formatted = baseFormatWorkItemNum(id);
+  if (formatted !== '#0') return formatted;
+  const cleaned = id
+    .replace(/^(?:witem|wi|item)[_-]?/i, '')
+    .replace(/[^A-Za-z0-9]/g, '');
+  const tail = cleaned.slice(-4).toUpperCase();
+  if (!tail || /^0+$/.test(tail)) return '#ITEM';
+  return `#${tail}`;
+}
 
 export function toBotItemStatusIcon(
   status: WorkItemStatus,
