@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 from fastapi import APIRouter, FastAPI
@@ -30,6 +29,7 @@ from ello.services.connectors import (
     utc_now_iso,
 )
 from ello.services.realtime.hub import RealtimeHub
+from tests.runtime_helpers import mount_test_runtime
 
 
 class _ApiClock:
@@ -97,10 +97,7 @@ def _build_asgi_app(
     v1.include_router(default_connectors_router)
     app.include_router(v1)
     register_exception_handlers(app)
-    app.state.connector_manager = manager
-    app.state.lifespan = lifespan
-    app.state.token = token
-    app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
+    mount_test_runtime(app, connector_manager=manager, lifespan=lifespan, token=token)
     return app
 
 

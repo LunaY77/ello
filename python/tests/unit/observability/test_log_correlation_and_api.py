@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-from types import SimpleNamespace
 
 import httpx
 from fastapi import FastAPI
@@ -34,6 +33,7 @@ from ello.tracing import (
     parse_traceparent_strict,
     trace_context_scope,
 )
+from tests.runtime_helpers import mount_test_runtime
 
 VALID_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
 VALID_SPAN_ID = "00f067aa0ba902b7"
@@ -152,14 +152,16 @@ def _build_test_app(
 ) -> FastAPI:
     app = FastAPI()
     register_exception_handlers(app)
-    app.state.token = API_TOKEN.encode()
-    app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
-    app.state.tracing_config = tracing_config
-    app.state.tracing_export_health = export_health
-    app.state.langfuse_scores_client = scores_client
-    app.state.score_audit_store = audit_store
-    app.state.score_audit_sink = audit_events.append
-    app.state.observability_environ = environ
+    mount_test_runtime(
+        app,
+        token=API_TOKEN.encode(),
+        tracing_config=tracing_config,
+        tracing_export_health=export_health,
+        langfuse_scores_client=scores_client,
+        score_audit_store=audit_store,
+        score_audit_sink=audit_events.append,
+        environ=environ,
+    )
     app.add_middleware(TraceContextMiddleware)
     app.include_router(observability_router, prefix="/v1")
     return app

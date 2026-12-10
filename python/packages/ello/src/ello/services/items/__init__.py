@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from ello.models.enums import WorkItemStatus
+
 from .errors import (
     ItemDependencyCycleError,
     ItemHierarchyCycleError,
@@ -56,5 +58,6 @@ __all__ = [
     "WorkItemRepository",
     "WorkItemScopeForbiddenError",
     "WorkItemService",
+    "WorkItemStatus",
     "WorkItemView",
 ]

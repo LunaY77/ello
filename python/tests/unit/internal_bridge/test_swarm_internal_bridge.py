@@ -243,16 +243,17 @@ async def test_internal_bridge_swarm_mail_security_and_stale_dispatch(tmp_path: 
             assert r_reply.json()["message"]["reply_to_msg_id"] == msg_id
 
         # 10. 验证只读 /v1/swarms/{swarm_id}/tasks 与 /messages 路由（鉴权、分页与脱敏）
-        from types import SimpleNamespace
-
         from ello.api.errors import register_exception_handlers
+        from tests.runtime_helpers import mount_test_runtime
 
         v1_app = FastAPI()
         register_exception_handlers(v1_app)
-        v1_app.state.token = b"test-api-token"
-        v1_app.state.shell = SimpleNamespace(worker=SimpleNamespace(stopping=False))
-        v1_app.state.swarm_service = swarm_svc
-        v1_app.state.mailbox_service = mailbox_svc
+        mount_test_runtime(
+            v1_app,
+            token=b"test-api-token",
+            swarm_service=swarm_svc,
+            mailbox_service=mailbox_svc,
+        )
 
         v1_app.include_router(swarm_v1_router, prefix="/v1")
 

@@ -129,7 +129,7 @@ class AskInboxPort(Protocol):
 class SlotReleaser(Protocol):
     """`ask --wait` 阻塞期间自动释放并重获 LLM 并发槽的解耦回调协议。"""
 
-    async def release_llm_slot(
+    async def release_slot(
         self,
         *,
         run_id: str,
@@ -140,7 +140,7 @@ class SlotReleaser(Protocol):
         """在挂起等待用户决策前释放当前 Run 占用的 LLM 并发槽。"""
         ...
 
-    async def reacquire_llm_slot(
+    async def reacquire_slot(
         self,
         *,
         run_id: str,

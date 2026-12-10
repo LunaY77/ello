@@ -1,9 +1,7 @@
 # pyright: strict
-"""核心基础设施：组合根、数据库引擎、配置、日志、时区、实例锁、错误域、资源 URI 与停机协调。"""
+"""核心基础设施：数据库引擎、配置、日志、时区、实例锁、错误域、分页游标、流短票据、资源 URI 与停机协调。"""
 
 from __future__ import annotations
-
-from typing import TYPE_CHECKING, Any
 
 from .antigravity_config import AntigravityConfig
 from .connectors import ConnectorsConfig
@@ -11,7 +9,6 @@ from .database import (
     ALEMBIC_INI_PATH,
     DEFAULT_BUSY_TIMEOUT_MS,
     DEFAULT_SLOW_TX_THRESHOLD_MS,
-    Base,
     ChangeAction,
     ChangeEvent,
     Database,
@@ -93,6 +90,11 @@ from .settings import (
     resolve_env_ref,
 )
 from .supervisor import ServiceSpec, Supervisor
+from .tickets import (
+    DEFAULT_MAX_STREAM_TICKETS,
+    DEFAULT_STREAM_TICKET_TTL_SEC,
+    StreamTicketStore,
+)
 from .timezone import owner_zone
 from .uris import (
     ELLO_URI_SCHEME,
@@ -110,44 +112,6 @@ from .uris import (
 )
 from .web_search import DeepSeekSearchConfig, GoogleSearchConfig, SearchProviderName, WebSearchConfig
 
-if TYPE_CHECKING:
-    from .runtime import (
-        DEFAULT_MAX_STREAM_TICKETS,
-        DEFAULT_STREAM_TICKET_TTL_SEC,
-        AppRuntime,
-        RuntimeModules,
-        RuntimeRegistries,
-        RuntimeResources,
-        RuntimeState,
-        StreamTicketStore,
-        bind_runtime_state,
-        build_runtime,
-    )
-
-_RUNTIME_EXPORTS = frozenset(
-    {
-        "DEFAULT_MAX_STREAM_TICKETS",
-        "DEFAULT_STREAM_TICKET_TTL_SEC",
-        "AppRuntime",
-        "RuntimeModules",
-        "RuntimeRegistries",
-        "RuntimeResources",
-        "RuntimeState",
-        "StreamTicketStore",
-        "bind_runtime_state",
-        "build_runtime",
-    }
-)
-
-
-def __getattr__(name: str) -> Any:
-    if name in _RUNTIME_EXPORTS:
-        from . import runtime as runtime_module
-
-        return getattr(runtime_module, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 __all__ = [
     "ALEMBIC_INI_PATH",
     "DEFAULT_BUSY_TIMEOUT_MS",
@@ -164,8 +128,6 @@ __all__ = [
     "SUBSYSTEM_ORDER_TRACING",
     "AntigravityConfig",
     "ApiConfig",
-    "AppRuntime",
-    "Base",
     "BotMemoryUri",
     "BotProjectForbiddenError",
     "ChangeAction",
@@ -207,10 +169,6 @@ __all__ = [
     "RevisionConflictError",
     "RunActiveError",
     "RunTaskRegistry",
-    "RuntimeModules",
-    "RuntimeRegistries",
-    "RuntimeResources",
-    "RuntimeState",
     "SearchProviderName",
     "ServerDrainingError",
     "ServiceSpec",
@@ -231,9 +189,7 @@ __all__ = [
     "UnitOfWork",
     "WebSearchConfig",
     "bind_request_context",
-    "bind_runtime_state",
     "bot_memory_uri",
-    "build_runtime",
     "clear_request_context",
     "configure_logging",
     "decode_cursor_parts",

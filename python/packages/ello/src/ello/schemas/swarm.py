@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict
 
+from ello.models.enums import BotMessageKind, BotMessageStatus, SwarmTaskStatus
 from ello.services.swarm import BotMessageView, SwarmTaskView
 
 
@@ -29,6 +30,9 @@ class SwarmMessageListResponse(BaseModel):
 
 
 __all__ = [
+    "BotMessageKind",
+    "BotMessageStatus",
     "SwarmMessageListResponse",
     "SwarmTaskListResponse",
+    "SwarmTaskStatus",
 ]

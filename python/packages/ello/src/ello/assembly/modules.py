@@ -1,0 +1,323 @@
+# pyright: strict
+"""阶段 3 领域服务装配：将所有业务模块、端口桥接器与本机 Internal Bridge 组合成不可变容器。"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from ello.api.internal import (
+    InternalBridgeDependencies,
+    LocalInternalBridgeServer,
+    create_internal_bridge_app,
+)
+from ello.assembly.bridges import (
+    GitServiceCheckpointAdapter,
+    HarnessRegistryRunner,
+    InboxServiceAskPort,
+    MemoryCoordinatorInternalPort,
+    SchedulerSlotAdapter,
+    SessionManagerConnectorGateway,
+)
+from ello.assembly.paths import Paths
+from ello.assembly.registries import BaseRegistries, RuntimeRegistries, finalize_runtime_registries
+from ello.assembly.resources import CoreResources, RuntimeResources, finalize_runtime_resources
+from ello.core.lifespan import LifespanCoordinator
+from ello.services.bootstrap import BootstrapService
+from ello.services.bot_groups import BotGroupService, SchedulerBotGroupReplyExecutor
+from ello.services.bots import BotRegistry
+from ello.services.browser import BrowserService
+from ello.services.connectors import ChannelRouter, ConnectorManager, ConnectorOutbox
+from ello.services.inbox import InboxService
+from ello.services.items import WorkItemService
+from ello.services.memory import MemoryCoordinator, MemoryHotReloader, MemoryLayout
+from ello.services.runs import HarnessConcurrencyPolicy, RunScheduler
+from ello.services.sessions import SessionManager
+from ello.services.settings import AppSettingsService
+from ello.services.swarm import MailboxService, SwarmService
+from ello.services.usage import UsageService
+from ello.services.workflows import OutboxDeliveryAdapter, SchedulerWorkflowExecutor, WorkflowEngine
+from ello.services.workspace.comments import CodeCommentService
+from ello.services.workspace.dirs import DirectoryBrowser
+from ello.services.workspace.files import FileService
+from ello.services.workspace.git import GitService
+from ello.services.workspace.ports import PortScanner
+from ello.services.workspace.pr import PrService
+from ello.services.workspace.pty import PtyManager
+from ello.services.workspace.repository import WorktreeRepository
+from ello.services.workspace.search import SearchService
+from ello.services.workspace.watcher import FsWatcher
+
+
+@dataclass(slots=True, frozen=True)
+class RuntimeModules:
+    """具有应用级状态或后台协调循环的领域业务模块集合。"""
+
+    memory_layout: MemoryLayout
+    memory_hot_reloader: MemoryHotReloader
+    memory_coordinator: MemoryCoordinator
+    bot_registry: BotRegistry
+    bot_group_service: BotGroupService
+    inbox_service: InboxService
+    directory_browser: DirectoryBrowser
+    fs_watcher: FsWatcher
+    pty_manager: PtyManager
+    git_service: GitService
+    pr_service: PrService
+    file_service: FileService
+    search_service: SearchService
+    code_comment_service: CodeCommentService
+    port_scanner: PortScanner
+    scheduler: RunScheduler
+    session_manager: SessionManager
+    swarm_service: SwarmService
+    mailbox_service: MailboxService
+    connector_manager: ConnectorManager
+    outbox_service: ConnectorOutbox
+    channel_router: ChannelRouter
+    workflow_engine: WorkflowEngine
+    browser_service: BrowserService
+    usage_service: UsageService
+    settings_service: AppSettingsService
+    work_item_service: WorkItemService
+    bootstrap_service: BootstrapService
+
+
+def build_modules(
+    paths: Paths,
+    core: CoreResources,
+    base_registries: BaseRegistries,
+    lifespan: LifespanCoordinator,
+    *,
+    environ: Mapping[str, str],
+    bridge_url_provider: Callable[[], str | None],
+    internal_bridge_host: str | None = "127.0.0.1",
+    internal_bridge_port: int = 0,
+    internal_bridge_uds_path: Path | None = None,
+    allowed_browse_roots: Sequence[str | Path] | None = None,
+) -> tuple[RuntimeResources, RuntimeRegistries, RuntimeModules]:
+    """阶段 3：按依赖拓扑装配全部领域业务模块并合流最终资源与注册表容器。"""
+    database = core.database
+    realtime_hub = core.realtime_hub
+    redactor = core.redactor
+
+    memory_layout = MemoryLayout(paths.home)
+    memory_hot_reloader = MemoryHotReloader(database, memory_layout, realtime=realtime_hub)
+    memory_coordinator = MemoryCoordinator(
+        database,
+        paths.home,
+        realtime=realtime_hub,
+        hot_reloader=memory_hot_reloader,
+    )
+    bot_registry = BotRegistry(
+        database,
+        paths.home,
+        realtime=realtime_hub,
+        memory_coordinator=memory_coordinator,
+        session_journal=core.session_journal,
+    )
+
+    # 通过只读延迟提供者闭包化解 InboxService -> RunScheduler -> HarnessRunner -> InboxService 环形依赖，
+    # 使 SchedulerSlotAdapter 构造完成后完全不可变（无可变 bind() 状态）。
+    scheduler_ref: RunScheduler | None = None
+    slot_adapter = SchedulerSlotAdapter(scheduler_provider=lambda: scheduler_ref)
+
+    inbox_service = InboxService(
+        database,
+        hub=realtime_hub,
+        slot_release=slot_adapter,
+        durable_resume=slot_adapter,
+        trace_observer=slot_adapter,
+    )
+
+    directory_browser = DirectoryBrowser(allowed_browse_roots=allowed_browse_roots, hub=realtime_hub)
+    worktree_repo = WorktreeRepository(database)
+    fs_watcher = FsWatcher(realtime_hub=realtime_hub)
+    pty_manager = PtyManager(
+        worktree_repo=worktree_repo,
+        realtime_hub=realtime_hub,
+        lifespan=lifespan,
+    )
+
+    async def _on_worktree_sleep(worktree_id: str) -> None:
+        # 休眠 worktree 时先收敛 PTY 子进程再撤销文件监控，避免子进程退出瞬间触发冗余文件系统事件
+        await pty_manager.sleep_worktree(worktree_id)
+        await fs_watcher.unwatch_worktree(worktree_id)
+
+    git_service = GitService(
+        database,
+        browser=directory_browser,
+        hub=realtime_hub,
+        on_worktree_sleep=_on_worktree_sleep,
+    )
+    pr_service = PrService(git_service)
+    file_service = FileService(database, worktree_repo=worktree_repo)
+    search_service = SearchService(database, worktree_repo=worktree_repo)
+    code_comment_service = CodeCommentService(database, realtime_hub=realtime_hub)
+    port_scanner = PortScanner(pid_providers=(pty_manager,), worktree_repo=worktree_repo)
+
+    git_checkpoint_adapter = GitServiceCheckpointAdapter(database, git_service)
+    harness_runner = HarnessRegistryRunner(
+        db=database,
+        home=paths.home,
+        harness_registry=base_registries.harness_registry,
+        token_registry=base_registries.token_registry,
+        permission_engine=base_registries.permission_engine,
+        inbox_service=inbox_service,
+        memory_coordinator=memory_coordinator,
+        bridge_url_provider=bridge_url_provider,
+    )
+    scheduler = RunScheduler(
+        db=database,
+        journal=core.session_journal,
+        runner=harness_runner,
+        realtime=realtime_hub,
+        task_registry=lifespan.registry,
+        policy=HarnessConcurrencyPolicy(),
+        git_checkpoint=git_checkpoint_adapter,
+        tracing=core.tracing,
+    )
+    scheduler_ref = scheduler
+
+    session_manager = SessionManager(
+        db=database,
+        journal=core.session_journal,
+        scheduler=scheduler,
+        runner=harness_runner,
+        git_checkpoint=git_checkpoint_adapter,
+        inbox_service=inbox_service,
+    )
+    swarm_service = SwarmService(db=database, scheduler=scheduler, realtime=realtime_hub)
+    mailbox_service = MailboxService(db=database, scheduler=scheduler, realtime=realtime_hub)
+
+    connector_manager = ConnectorManager(
+        database,
+        base_registries.adapter_registry,
+        realtime=realtime_hub,
+        lifespan=lifespan,
+        redactor=redactor,
+    )
+    outbox_service = ConnectorOutbox(
+        database,
+        connector_manager,
+        redactor=redactor,
+        inbox=inbox_service,
+        realtime=realtime_hub,
+    )
+    channel_router = ChannelRouter(
+        database,
+        session_gateway=SessionManagerConnectorGateway(session_manager),
+        outbox=outbox_service,
+        inbox=inbox_service,
+    )
+    connector_manager.set_inbound_sink(channel_router)
+
+    workflow_engine = WorkflowEngine(
+        db=database,
+        executor=SchedulerWorkflowExecutor(db=database, scheduler=scheduler, journal=core.session_journal),
+        realtime=realtime_hub,
+        task_registry=lifespan.registry,
+        lifespan=lifespan,
+        inbox_service=inbox_service,
+        delivery_port=OutboxDeliveryAdapter(database),
+        redactor=redactor,
+        tracing=core.tracing,
+        default_workspace_root=paths.home,
+    )
+
+    browser_service = BrowserService(
+        db=database,
+        router=base_registries.host_router,
+        driver=base_registries.browser_driver,
+        headless_pool=base_registries.headless_browser_pool,
+        permission_engine=base_registries.permission_engine,
+        inbox_service=inbox_service,
+        hub=realtime_hub,
+        redactor=redactor,
+        ledger_persist_path=paths.home / "browser" / "ledger.json",
+    )
+
+    usage_service = UsageService(
+        database,
+        policy_provider=lambda: scheduler.policy,
+        concurrency_provider=scheduler.concurrency_snapshot,
+    )
+    settings_service = AppSettingsService(database)
+    work_item_service = WorkItemService(database)
+    bot_group_service = BotGroupService(
+        database,
+        executor=SchedulerBotGroupReplyExecutor(
+            db=database,
+            scheduler=scheduler,
+            journal=core.session_journal,
+        ),
+        task_registry=lifespan.registry,
+    )
+    bootstrap_service = BootstrapService(database, environ=environ)
+
+    internal_bridge_deps = InternalBridgeDependencies(
+        token_registry=base_registries.token_registry,
+        memory_port=MemoryCoordinatorInternalPort(memory_coordinator),
+        ask_port=InboxServiceAskPort(inbox_service),
+        slot_releaser=slot_adapter,
+        browser_port=browser_service,
+        swarm_port=swarm_service,
+        mailbox_port=mailbox_service,
+        work_item_service=work_item_service,
+        redactor=redactor,
+    )
+    internal_bridge_app = create_internal_bridge_app(internal_bridge_deps)
+    internal_bridge = LocalInternalBridgeServer(
+        internal_bridge_app,
+        host=None if internal_bridge_uds_path is not None else internal_bridge_host,
+        port=internal_bridge_port,
+        uds_path=internal_bridge_uds_path,
+    )
+
+    resources = finalize_runtime_resources(
+        core,
+        headless_browser_pool=base_registries.headless_browser_pool,
+        internal_bridge_app=internal_bridge_app,
+        internal_bridge=internal_bridge,
+    )
+    registries = finalize_runtime_registries(
+        base_registries,
+        harness_runner=harness_runner,
+        git_checkpoint_adapter=git_checkpoint_adapter,
+        internal_bridge_deps=internal_bridge_deps,
+    )
+    modules = RuntimeModules(
+        memory_layout=memory_layout,
+        memory_hot_reloader=memory_hot_reloader,
+        memory_coordinator=memory_coordinator,
+        bot_registry=bot_registry,
+        bot_group_service=bot_group_service,
+        inbox_service=inbox_service,
+        directory_browser=directory_browser,
+        fs_watcher=fs_watcher,
+        pty_manager=pty_manager,
+        git_service=git_service,
+        pr_service=pr_service,
+        file_service=file_service,
+        search_service=search_service,
+        code_comment_service=code_comment_service,
+        port_scanner=port_scanner,
+        scheduler=scheduler,
+        session_manager=session_manager,
+        swarm_service=swarm_service,
+        mailbox_service=mailbox_service,
+        connector_manager=connector_manager,
+        outbox_service=outbox_service,
+        channel_router=channel_router,
+        workflow_engine=workflow_engine,
+        browser_service=browser_service,
+        usage_service=usage_service,
+        settings_service=settings_service,
+        work_item_service=work_item_service,
+        bootstrap_service=bootstrap_service,
+    )
+    return resources, registries, modules
+
+
+__all__ = ["RuntimeModules", "build_modules"]

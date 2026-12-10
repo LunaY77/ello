@@ -535,12 +535,12 @@ class GitServiceCheckpointAdapter:
 class SchedulerSlotAdapter:
     """将 `InboxService` 与 `InternalBridge` 的槽位释放、追踪与冷路径续跑桥接至 `RunScheduler`。"""
 
-    def __init__(self) -> None:
-        self._scheduler: RunScheduler | None = None
+    def __init__(self, *, scheduler_provider: Callable[[], RunScheduler | None]) -> None:
+        # 注入只读调度器提供者闭包，避免初始化阶段暴露可变 bind() 状态
+        self._scheduler_provider = scheduler_provider
 
-    def bind(self, scheduler: RunScheduler) -> None:
-        """绑定已构造的 `RunScheduler` 实例，消除初始化循环依赖。"""
-        self._scheduler = scheduler
+    def _scheduler(self) -> RunScheduler | None:
+        return self._scheduler_provider()
 
     async def release_slot(
         self,
@@ -550,10 +550,11 @@ class SchedulerSlotAdapter:
         bot_id: str,
         inbox_item_id: str,
     ) -> None:
-        if self._scheduler is None or not run_id:
+        scheduler = self._scheduler()
+        if scheduler is None or not run_id:
             return
         try:
-            await self._scheduler.release_llm_slot(run_id, status="waiting_for_user")
+            await scheduler.release_llm_slot(run_id, status="waiting_for_user")
         except ResourceNotFoundError:
             log.debug(
                 "非活跃 Run 跳过释放 LLM 并发槽位",
@@ -570,10 +571,11 @@ class SchedulerSlotAdapter:
         bot_id: str,
         inbox_item_id: str,
     ) -> None:
-        if self._scheduler is None or not run_id:
+        scheduler = self._scheduler()
+        if scheduler is None or not run_id:
             return
         try:
-            await self._scheduler.reacquire_llm_slot(run_id)
+            await scheduler.reacquire_llm_slot(run_id)
         except ResourceNotFoundError:
             log.debug(
                 "非活跃 Run 跳过重新获取 LLM 并发槽位",
@@ -581,26 +583,6 @@ class SchedulerSlotAdapter:
                 run_id=run_id,
                 inbox_item_id=inbox_item_id,
             )
-
-    async def release_llm_slot(
-        self,
-        *,
-        run_id: str,
-        session_id: str,
-        bot_id: str,
-        inbox_item_id: str,
-    ) -> None:
-        await self.release_slot(run_id=run_id, session_id=session_id, bot_id=bot_id, inbox_item_id=inbox_item_id)
-
-    async def reacquire_llm_slot(
-        self,
-        *,
-        run_id: str,
-        session_id: str,
-        bot_id: str,
-        inbox_item_id: str,
-    ) -> None:
-        await self.reacquire_slot(run_id=run_id, session_id=session_id, bot_id=bot_id, inbox_item_id=inbox_item_id)
 
     def record_approval_event(
         self,
@@ -613,9 +595,10 @@ class SchedulerSlotAdapter:
         wait_ms: float | None = None,
         attributes: Mapping[str, object] | None = None,
     ) -> bool:
-        if self._scheduler is None:
+        scheduler = self._scheduler()
+        if scheduler is None:
             return False
-        return self._scheduler.record_approval_event(
+        return scheduler.record_approval_event(
             run_id,
             status,
             approval_id=approval_id,
@@ -626,10 +609,11 @@ class SchedulerSlotAdapter:
         )
 
     async def dispatch_approval_resume(self, event: DurableResumeEvent) -> None:
-        if self._scheduler is None or not event.session_id:
+        scheduler = self._scheduler()
+        if scheduler is None or not event.session_id:
             return
         summary = f"Approval resolved for inbox item {event.item_id} (kind={event.kind})."
-        await self._scheduler.submit_message(
+        await scheduler.submit_message(
             event.session_id,
             RunInputItem(
                 input_id=generate_id(ID_PREFIX_RUN_QUEUE),

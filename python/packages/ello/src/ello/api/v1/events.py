@@ -3,44 +3,16 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import AsyncIterator
-from typing import Annotated, cast
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import StreamingResponse
-from pydantic import JsonValue
 
 from ello.api.deps import DatabaseDep, RealtimeHubDep, require_auth, require_stream_auth
 from ello.core.logging import log
-from ello.models import ChangeEventRow
-from ello.schemas.events import ChangeEventItem, ChangeEventsResponse
+from ello.schemas.events import ChangeEventsResponse
 from ello.services.realtime import ChangeEventRepository, RealtimeHub
-
-
-def _decode_json_dict(raw: str | None) -> dict[str, JsonValue] | None:
-    if raw is None:
-        return None
-    try:
-        loaded = json.loads(raw)
-    except ValueError:
-        return None
-    if isinstance(loaded, dict):
-        return cast(dict[str, JsonValue], loaded)
-    return None
-
-
-def _row_to_item(row: ChangeEventRow) -> ChangeEventItem:
-    return ChangeEventItem(
-        seq=row.seq,
-        entity=row.entity,
-        action=row.action,
-        entity_id=row.entity_id,
-        scope=_decode_json_dict(row.scope_json) or {},
-        revision=row.revision,
-        patch=_decode_json_dict(row.patch_json),
-        created_at=row.created_at,
-    )
 
 
 def _parse_after_cursor(header_val: str | None, query_val: int | None) -> int | None:
@@ -70,19 +42,7 @@ async def list_changes(
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
 ) -> ChangeEventsResponse:
     """按自增序号增量拉取 `change_events`（供非流式调用方与离线补偿）。"""
-    repo = ChangeEventRepository(db)
-    earliest = await repo.earliest_seq()
-    latest = await repo.latest_seq()
-    resync_required = after > 0 and earliest is not None and earliest > after + 1
-    rows = await repo.list_after(after, limit=limit + 1)
-    has_more = len(rows) > limit
-    page = rows[:limit]
-    return ChangeEventsResponse(
-        items=tuple(_row_to_item(row) for row in page),
-        latest_seq=latest,
-        has_more=has_more,
-        resync_required=resync_required,
-    )
+    return await ChangeEventRepository(db).list_changes_page(after=after, limit=limit)
 
 
 @router.get("/events/stream", dependencies=[Depends(require_stream_auth)])
