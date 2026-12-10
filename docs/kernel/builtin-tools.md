@@ -1,16 +1,17 @@
 # 内核 15 个内置工具参考
 
-> **源码入口**：`python/packages/ello-agent/src/ello_agent/tools/builtin/__init__.py`（`BUILTIN_TOOLS`）、`tools/base.py`、`tools/registry.py`、`tools/scheduler.py`、`tools/file_state.py`
-> **核心职责**：定义 `ello-agent` 内核全部 **15 个**真实注册的内置工具（文件读写搜索、Shell 执行、后台任务控制、Topic 记忆管理、Skill 加载与原生联网搜索）的契约、并发调度属性与返回规范。
-> **不可违反的边界**：工具参数与输出均由 Pydantic 强类型声明；覆盖或编辑已存在文件前必须通过 `FileReadState` 校验（先读后改，防过期覆盖）；写工具与有副作用工具严格串行执行，只读并发安全工具才允许进入 `asyncio.TaskGroup` 并发批次。
-> **相关文档**：[Agent 执行循环与并发调度](./agent-loop.md) · [会话存储、上下文与记忆](./session-context-and-memory.md) · [执行环境、Skills 与模型重试](./runtime-and-extensions.md)
-> **验证命令**：`cd python && uv run pytest tests/unit/agent/tools tests/unit/agent/test_tools.py tests/unit/agent/test_tasks.py -q`
+> **Agent 速查卡**
+> - **源码入口**：`python/packages/ello-agent/src/ello_agent/tools/builtin/__init__.py`（`BUILTIN_TOOLS`）、`tools/base.py`、`tools/registry.py`、`tools/scheduler.py`、`tools/file_state.py`
+> - **核心职责**：定义 `ello-agent` 内核全部 **15 个**真实注册的内置工具（文件读写搜索、Shell 执行、后台任务控制、Topic 记忆管理、Skill 加载与原生联网搜索）的契约、并发调度属性与返回规范。
+> - **不可违反的边界**：工具参数与输出均由 Pydantic 强类型声明；覆盖或编辑已存在文件前必须通过 `FileReadState` 校验（先读后改，防过期覆盖）；写工具与有副作用工具严格串行执行，只读并发安全工具才允许进入 `asyncio.TaskGroup` 并发批次。
+> - **相关文档**：[Agent 执行循环与并发调度](./agent-loop.md) · [会话存储、上下文与记忆](./session-context-and-memory.md) · [执行环境、Skills 与模型重试](./runtime-and-extensions.md)
+> - **验证命令**：`cd python && uv run pytest tests/unit/agent/tools tests/unit/agent/test_tools.py tests/unit/agent/test_tasks.py -q`
 
 ---
 
 ## 1. 全部 15 个内置工具总览矩阵
 
-以下清单与 `ello_agent.tools.builtin.BUILTIN_TOOLS` 严格 1:1 对应（共 15 个工具；历史文档中的 `timer`、`delegate`、`send_message` 已移除）：
+以下清单与 `ello_agent.tools.builtin.BUILTIN_TOOLS` 严格 1:1 对应（共 15 个内置工具）：
 
 | # | 工具名 | 分组 | `read_only` | `concurrent_safe` | `parallel`（可并发） | 默认 `timeout` | 输出模型 |
 | :-: | :--- | :--- | :-: | :-: | :-: | :--- | :--- |

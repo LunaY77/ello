@@ -14,7 +14,9 @@ cp config.example.toml config.toml
 
 - 选主人的 IANA 时区；若要用 `TZ`，将顶层 `timezone` 设为空并把 `TZ=时区名` 放进 `ello.env`。未指定时依次识别系统时区链接、`/etc/timezone` 和普通 localtime 文件，无法识别才告警并使用 UTC；系统明确设为 UTC 不会告警。
 - 网关在 Linux 宿主机：样例将 `host.docker.internal` 映射到网桥网关。宿主机只监听 `127.0.0.1` 的网关不可从 Linux bridge 到达，让它监听可达的私有网桥地址，防火墙只放行受信容器。不要改成公网监听。网关在另一容器：让两个服务加入同一受信 Docker 网络，使用网关服务名和**容器**端口；`localhost` 是 Ello 自己。此 compose 不启动 magpie。
-- 不配飞书时保持整个 `[connectors.feishu]` 注释；需要时才填三项环境变量并启用该表。权限和订阅见 [Mac 部署](../launchd/README.md)。镜像不装 Claude Code。实测 `ello serve` 和原生回答正常；委派给 `claude-coder` 时该子运行失败（B2201），服务仍健康。需要时另做带 CLI 的派生镜像，在 `[harness.claude_code]` 配置可执行文件和凭据传递。
+- **外部渠道连接器（飞书等）**：`[connectors]` 启用 `extra="forbid"`，**切勿在 `config.toml` 中写入已废弃的 `[connectors.feishu]`**。请在服务启动后，通过桌面端「连接器」页面或 `POST /v1/connectors` 热创建和管理飞书等平台连接器（飞书应用权限要求见 [Mac 部署](../launchd/README.md)）。
+- **外部 CLI Harness 说明**：默认镜像不预装 Claude Code / Codex / Agy 等外部 CLI。原生模型（`native`）与 `ello serve` 控制面开箱即用；若在容器内将任务指派给未安装对应 CLI 的外部 Harness，该次子运行会以 `B2201` 失败，但不影响服务整体健康。如需使用外部 CLI，请基于本镜像构建包含对应二进制的派生镜像，并在 `[harness.*]` 中配置 `bin` 与 `env_pass`。
+- **Web 自托管跨域**：如果通过浏览器自定义域名访问（非 Electron 桌面端），请在 `[api].cors_origins` 中显式列出可信来源，切勿设为 `*`。
 - 数据库由 SQLAlchemy 2.0 + Alembic 统一管理（当前 36 张表，启动时自动迁移），升级前先备份卷。`[memory]` 默认启用；`[delegation]` 默认最多并行 3 个子任务；不覆盖 `[permissions].ask_bash` 就保留 `git push` 等待批规则。这是原生工具许可闸，不是任意 shell 或外部 CLI 的沙箱。
 
 ```sh
@@ -145,6 +147,26 @@ secret_key_env = "LANGFUSE_SECRET_KEY"
 - 启动 Ello 后，可通过 `GET /v1/observability/status` 查看脱敏后的 Langfuse 配置、Trace 深链模板与导出健康计数。
 - **故障安全降级**：当本地 Langfuse 未启动或容器停止时，OTLP Exporter 使用 `5s` 超时与后台 `BatchSpanProcessor` 异步降级并累计 `failed_exports`/`dropped_spans`，绝不阻塞 Agent 主循环；Scores 客户端失败同样记录告警降级而不影响业务请求。
 
-## 独立走查
+## 独立走查（`smoke.sh`）
 
-走查需要 Compose 2.24.4+（`!override`），使用一次性项目，不加载 `ello.env`；会实际 down/up 重建容器而保留卷，验收结束删除整个测试项目。宿主机需有 bash、curl、Python 3.9+（含 IANA 时区库）。先构建镜像，再从密码管理器导出 `MAGPIE_KEY`，执行 `./smoke.sh`；可用 `GATEWAY_URL`、`MODEL`、`IMAGE` 覆盖默认值，URL 不要包含凭据。脚本会真实请求模型并使用工具；只创建临时卷和容器，随机发布一个回环端口，退出清理，不读生产卷、不用飞书。逐字流收到增量后才强杀，并核对旧运行与同会话下一条回复；跟进预留发起工具调用所需的时间（创建时必须晚于现在 60 秒）。
+使用一次性独立 Compose 项目执行端到端真机冒烟，不读取生产卷、不加载 `ello.env`、退出时自动清理临时容器与卷。
+
+**前置条件**：Docker Compose `2.24.4+`（支持 `!override`）、宿主机已安装 `bash`、`curl` 与 Python `3.9+`（含 IANA 时区库）。
+
+1. **构建镜像并准备临时密钥**：
+
+   ```sh
+   docker compose build
+   export MAGPIE_KEY="你的网关密钥"   # 从密码管理器读取，勿写入命令历史
+   ```
+
+2. **运行走查脚本**（可选通过 `GATEWAY_URL`、`MODEL`、`IMAGE` 覆盖默认值，URL 勿携带凭据）：
+
+   ```sh
+   ./smoke.sh
+   ```
+
+3. **脚本自动验证项**：
+   - 在随机回环端口启动临时容器与数据卷，真实请求模型并触发工具调用；
+   - 在流式增量开始返回后强杀容器并重启（保留卷），核对中断运行恢复与同会话下一条回复正常；
+   - 验收结束后自动销毁临时容器与卷。
