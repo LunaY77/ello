@@ -851,8 +851,13 @@ function TurnView({
               nativeRewindSupported={nativeRewindSupported}
               running={running}
               branchGroup={
-                step.kind === 'owner' && step.nodeId && branchGroupsByNodeId
-                  ? branchGroupsByNodeId.get(step.nodeId)
+                step.kind === 'owner' && branchGroupsByNodeId
+                  ? ((step.parentNodeId
+                      ? branchGroupsByNodeId.get(step.parentNodeId)
+                      : undefined) ??
+                    (step.nodeId
+                      ? branchGroupsByNodeId.get(step.nodeId)
+                      : undefined))
                   : undefined
               }
               onSelectBranch={onSelectBranch}

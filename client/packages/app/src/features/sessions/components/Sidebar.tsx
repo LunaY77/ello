@@ -453,10 +453,16 @@ export function Sidebar({
 
   const handleOpenBotHome = useCallback(
     (bot: Bot) => {
-      navigateBot(bot.id);
+      const homeSession = findBotHomeSession(bot, sessions);
+      const homeSessionId = homeSession?.id ?? bot.home_session_id ?? null;
+      if (homeSessionId) {
+        navigate(homeSessionId);
+      } else {
+        navigateBot(bot.id);
+      }
       onNavigate?.();
     },
-    [onNavigate],
+    [onNavigate, sessions],
   );
 
   const handleNewBotChat = useCallback(
@@ -727,6 +733,7 @@ export function Sidebar({
     setDeleteGroupTarget(null);
     try {
       await shell.api.deleteBotGroup(targetId);
+      getWorkbenchActions().closeMainTab(`group:${targetId}`);
       toast(t('group.deletedToast'));
       if (route?.kind === 'group' && route.groupId === targetId) {
         navigate(null);

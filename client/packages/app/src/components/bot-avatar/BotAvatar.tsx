@@ -19,6 +19,7 @@ import { isBotIconName, type BotIconName } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 const SIZE_STYLES = {
+  '2xs': 'size-4 rounded-[4px] text-[9px] [&>svg]:size-2.5',
   xs: 'size-[18px] rounded-[5px] text-[10px] [&>svg]:size-[11px]',
   sm: 'size-[22px] rounded-[6px] text-[11px] [&>svg]:size-[13px]',
   md: 'size-8 rounded-[8px] text-xs [&>svg]:size-3.5',
@@ -53,7 +54,7 @@ export function BotIconGlyph({
 
 function extractInitial(name?: string | null): string | null {
   if (!name) return null;
-  const trimmed = name.trim();
+  const trimmed = name.replace(/^@+/, '').trim();
   if (!trimmed) return null;
   const first = Array.from(trimmed)[0];
   return first ? first.toUpperCase() : null;
@@ -125,7 +126,7 @@ export function BotAvatar({
     </span>
   );
 
-  if (status === 'none') {
+  if (status === 'none' || size === '2xs') {
     return avatarNode;
   }
 

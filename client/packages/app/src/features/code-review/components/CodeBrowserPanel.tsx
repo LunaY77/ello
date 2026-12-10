@@ -43,6 +43,8 @@ import {
 } from '@/components/ui/tooltip';
 import {
   queryKeys,
+  useBootstrapWorktrees,
+  useBots,
   useCodeComments,
   useSession,
   useShell,
@@ -137,7 +139,34 @@ export function CodeBrowserPanel({
   const queryClient = useQueryClient();
 
   const { data: session } = useSession(sessionId);
-  const effectiveWorktreeId = worktreeIdProp ?? session?.worktree_id ?? null;
+  const { bots } = useBots({ include_paused: true });
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const resolvedFallbackWorktreeId = useMemo(() => {
+    if (session?.worktree_id) return session.worktree_id;
+    const findPrimaryForProject = (projectId: string | null | undefined) => {
+      if (!projectId) return null;
+      const projectWts = bootstrapWorktrees.filter(
+        (wt) => wt.project_id === projectId,
+      );
+      const primary = projectWts.find((wt) => wt.is_primary) ?? projectWts[0];
+      return primary?.id ?? null;
+    };
+    const fromSessionProject = findPrimaryForProject(session?.project_id);
+    if (fromSessionProject) return fromSessionProject;
+    const sessionBot = session?.bot_id
+      ? bots.find((b) => b.id === session.bot_id)
+      : undefined;
+    const fromBotProject = findPrimaryForProject(sessionBot?.project_ids[0]);
+    return fromBotProject ?? null;
+  }, [
+    bootstrapWorktrees,
+    bots,
+    session?.bot_id,
+    session?.project_id,
+    session?.worktree_id,
+  ]);
+  const effectiveWorktreeId =
+    worktreeIdProp !== undefined ? worktreeIdProp : resolvedFallbackWorktreeId;
 
   const fileQuery = useWorktreeFile(effectiveWorktreeId, file);
   const treeQuery = useWorktreeTree(effectiveWorktreeId);
@@ -222,9 +251,18 @@ export function CodeBrowserPanel({
     };
   }, [isDragging]);
 
-  // Scroll & flash target lines when jumped from Composer note chip or search.
+  const lines = useMemo(() => {
+    if (!workspaceFile || workspaceFile.content === null) return [];
+    return workspaceFile.content.replace(/\n$/, '').split('\n');
+  }, [workspaceFile]);
+
+  const shouldVirtualize = lines.length > VIRTUALIZE_LINE_THRESHOLD;
+
+  // Scroll & flash target lines when jumped from Composer note chip, terminal link, or search.
+  // Wait until file content is loaded so newly-opened tabs never consume codeFlash before DOM lines mount.
   useEffect(() => {
     if (!codeFlash || codeFlash.file !== file) return;
+    if (!workspaceFile || workspaceFile.is_binary || lines.length === 0) return;
     const range = {
       start: Math.min(codeFlash.start, codeFlash.end),
       end: Math.max(codeFlash.start, codeFlash.end),
@@ -233,32 +271,43 @@ export function CodeBrowserPanel({
     setCodeFlash(null);
 
     const container = scrollContainerRef.current;
-    const row = container?.querySelector<HTMLElement>(
-      `.code-line[data-line="${range.start}"]`,
-    );
-    if (row && typeof row.scrollIntoView === 'function') {
-      row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (container && shouldVirtualize) {
+      const targetTop = Math.max(0, (range.start - 5) * CODE_ROW_HEIGHT_PX);
+      container.scrollTop = targetTop;
+      setScrollTop(targetTop);
     }
+
+    const scrollTargetRow = () => {
+      const row = scrollContainerRef.current?.querySelector<HTMLElement>(
+        `.code-line[data-line="${range.start}"]`,
+      );
+      if (row && typeof row.scrollIntoView === 'function') {
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    };
+    scrollTargetRow();
+    const rafId = window.requestAnimationFrame(scrollTargetRow);
 
     const timer = window.setTimeout(() => {
       setFlashingRange(null);
     }, 1400);
     return () => {
+      window.cancelAnimationFrame(rafId);
       window.clearTimeout(timer);
     };
-  }, [codeFlash, file, setCodeFlash]);
-
-  const lines = useMemo(() => {
-    if (!workspaceFile || workspaceFile.content === null) return [];
-    return workspaceFile.content.replace(/\n$/, '').split('\n');
-  }, [workspaceFile]);
+  }, [
+    codeFlash,
+    file,
+    lines.length,
+    setCodeFlash,
+    shouldVirtualize,
+    workspaceFile,
+  ]);
 
   const gutterCh = useMemo(
     () => Math.max(3, String(Math.max(1, lines.length)).length),
     [lines.length],
   );
-
-  const shouldVirtualize = lines.length > VIRTUALIZE_LINE_THRESHOLD;
   const virtualWindow = useMemo(() => {
     if (!shouldVirtualize) {
       return { startIdx: 0, endIdx: lines.length, topPad: 0, bottomPad: 0 };
@@ -366,7 +415,7 @@ export function CodeBrowserPanel({
       return;
     }
     const trigger = document.querySelector<HTMLElement>(
-      '[data-testid="composer-worktree-picker"], [data-composer-worktree-trigger]',
+      '[data-testid="composer-worktree-trigger"], [data-testid="composer-add-project"], [data-testid="composer-worktree-picker"], [data-composer-worktree-trigger]',
     );
     if (trigger) {
       trigger.click();
@@ -463,6 +512,7 @@ export function CodeBrowserPanel({
   ) => {
     if (event.button !== 0) return;
     event.preventDefault();
+    scrollContainerRef.current?.focus({ preventScroll: true });
     if (event.shiftKey && selection) {
       setSelection({ anchor: selection.anchor, focus: lineNum });
       setEditing(null);

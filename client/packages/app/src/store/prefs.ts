@@ -15,6 +15,7 @@ export type SendKeyMode = 'enter' | 'cmd-enter';
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:8765';
 export const SIDEBAR_WIDTH = { min: 200, max: 360, default: 252 } as const;
 export const RIGHT_PANEL_WIDTH = { min: 320, max: 760, default: 440 } as const;
+export const MC_DRAWER_WIDTH = { min: 300, max: 680, default: 380 } as const;
 export type SidebarSortMode = 'recent' | 'activity' | 'manual';
 
 export interface SavedConnection {
@@ -260,6 +261,7 @@ export interface PrefsState {
   composer: { sendKeyMode: SendKeyMode };
   sidebar: { collapsed: boolean; width: number };
   rightPanel: { open: boolean; maximized: boolean; width: number };
+  mcDrawerWidth: number;
   lastActiveRoute: string | null;
   sidebarSort: SidebarSortMode;
   pinnedBotIds: string[];
@@ -286,6 +288,7 @@ export interface PrefsActions {
   toggleRightPanel: () => void;
   setRightPanelMaximized: (maximized: boolean) => void;
   toggleRightPanelMaximized: () => void;
+  setMcDrawerWidth: (width: number) => void;
   setLastActiveRoute: (route: string | null) => void;
   setSidebarSort: (sort: SidebarSortMode) => void;
   setPinnedBotIds: (ids: string[]) => void;
@@ -338,6 +341,7 @@ function createInitialPrefsState(): PrefsState {
       maximized: false,
       width: RIGHT_PANEL_WIDTH.default,
     },
+    mcDrawerWidth: MC_DRAWER_WIDTH.default,
     lastActiveRoute: null,
     sidebarSort: 'recent',
     pinnedBotIds: [],
@@ -574,6 +578,16 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
           : RIGHT_PANEL_WIDTH.default,
     };
   }
+  if (
+    typeof raw.mcDrawerWidth === 'number' &&
+    Number.isFinite(raw.mcDrawerWidth)
+  ) {
+    out.mcDrawerWidth = clamp(
+      raw.mcDrawerWidth,
+      MC_DRAWER_WIDTH.min,
+      MC_DRAWER_WIDTH.max,
+    );
+  }
   if (typeof raw.lastActiveRoute === 'string' || raw.lastActiveRoute === null)
     out.lastActiveRoute = raw.lastActiveRoute;
   if (
@@ -695,6 +709,13 @@ const usePrefsStore = create<PrefsStore>()(
                 maximized: nextMax,
               },
             };
+          });
+        },
+        setMcDrawerWidth: (width) => {
+          set({
+            mcDrawerWidth: Math.round(
+              clamp(width, MC_DRAWER_WIDTH.min, MC_DRAWER_WIDTH.max),
+            ),
           });
         },
         setLastActiveRoute: (lastActiveRoute) => {
@@ -857,6 +878,7 @@ const usePrefsStore = create<PrefsStore>()(
         composer,
         sidebar,
         rightPanel,
+        mcDrawerWidth,
         lastActiveRoute,
         sidebarSort,
         pinnedBotIds,
@@ -874,6 +896,7 @@ const usePrefsStore = create<PrefsStore>()(
         composer,
         sidebar,
         rightPanel,
+        mcDrawerWidth,
         lastActiveRoute,
         sidebarSort,
         pinnedBotIds,
@@ -898,6 +921,7 @@ export const useSendKeyMode = () =>
   usePrefsStore((s) => s.composer.sendKeyMode);
 export const useSidebarPrefs = () => usePrefsStore((s) => s.sidebar);
 export const useRightPanelPrefs = () => usePrefsStore((s) => s.rightPanel);
+export const useMcDrawerWidth = () => usePrefsStore((s) => s.mcDrawerWidth);
 export const useLastActiveRoute = () => usePrefsStore((s) => s.lastActiveRoute);
 export const useSidebarSort = () => usePrefsStore((s) => s.sidebarSort);
 export const usePinnedBotIds = () => usePrefsStore((s) => s.pinnedBotIds);

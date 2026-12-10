@@ -13,7 +13,6 @@ import { ItemDetailView } from './ItemDetailView';
 import {
   formatCompactAge,
   formatWorkItemNum,
-  pureBotName,
   toBotItemStatusIcon,
 } from './items-helpers';
 
@@ -71,15 +70,7 @@ interface ItemGroup {
 
 const CLOSED_DEFAULT_LIMIT = 5;
 
-const DEFAULT_AUTOMATIONS: readonly AutomationSummaryRow[] = [
-  {
-    id: 'auto-tidy-memory',
-    name: 'Tidy memory',
-    schedule: 'Nightly',
-    enabled: true,
-    icon: 'moon',
-  },
-];
+const EMPTY_AUTOMATIONS: readonly AutomationSummaryRow[] = [];
 
 /**
  * C26 · 100% 纯净无框分组清单（方案 A+ 定稿）：
@@ -91,7 +82,6 @@ const DEFAULT_AUTOMATIONS: readonly AutomationSummaryRow[] = [
  */
 export function ItemsPanel({
   botId,
-  botDisplayName,
   headerSlot,
   filterGroup = 'all',
   pageSize = 50,
@@ -193,10 +183,26 @@ export function ItemsPanel({
     }
 
     const allGroups: ItemGroup[] = [
-      { key: 'needs_you', label: 'Needs you', items: needsYou },
-      { key: 'in_progress', label: 'In progress', items: inProgress },
-      { key: 'waiting', label: 'Waiting', items: waiting },
-      { key: 'closed', label: 'Closed', items: closed },
+      {
+        key: 'needs_you',
+        label: pick({ zh: '待你处理', en: 'Needs you' }),
+        items: needsYou,
+      },
+      {
+        key: 'in_progress',
+        label: pick({ zh: '进行中', en: 'In progress' }),
+        items: inProgress,
+      },
+      {
+        key: 'waiting',
+        label: pick({ zh: '等待中', en: 'Waiting' }),
+        items: waiting,
+      },
+      {
+        key: 'closed',
+        label: pick({ zh: '已关闭', en: 'Closed' }),
+        items: closed,
+      },
     ];
 
     return allGroups.filter((g) => {
@@ -204,7 +210,7 @@ export function ItemsPanel({
       if (filterGroup === 'all') return true;
       return g.key === filterGroup;
     });
-  }, [filterGroup, items]);
+  }, [filterGroup, items, pick]);
 
   const needsYouCount = useMemo(
     () =>
@@ -222,7 +228,7 @@ export function ItemsPanel({
   }, [needsYouCount, onNeedsCountChange]);
 
   const automations = useMemo<AutomationSummaryRow[]>(
-    () => (automationsProp ? [...automationsProp] : [...DEFAULT_AUTOMATIONS]),
+    () => (automationsProp ? [...automationsProp] : [...EMPTY_AUTOMATIONS]),
     [automationsProp],
   );
 
@@ -348,11 +354,6 @@ export function ItemsPanel({
       />
     );
   }
-
-  const pureName =
-    pureBotName(botDisplayName) ||
-    pureBotName(items[0]?.owner_bot_handle) ||
-    pureBotName(botId);
 
   return (
     <div
@@ -521,8 +522,11 @@ export function ItemsPanel({
                       className="mt-0.5 ml-[24px] inline-flex h-6 items-center rounded-[5px] px-1.5 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     >
                       {closedExpanded
-                        ? 'Show less'
-                        : `Show ${String(hiddenCount)} more`}
+                        ? pick({ zh: '收起', en: 'Show less' })
+                        : pick({
+                            zh: `展开其余 ${String(hiddenCount)} 项`,
+                            en: `Show ${String(hiddenCount)} more`,
+                          })}
                     </button>
                   ) : null}
                 </section>
@@ -549,14 +553,20 @@ export function ItemsPanel({
             {/* Bottom Automations section */}
             <section data-items-group="automations" className="mt-4">
               <div className="px-1.5 pt-0.5 pb-1 text-[12px] font-medium text-muted-foreground">
-                Automations
+                {pick({ zh: '自动化', en: 'Automations' })}
               </div>
               {automations.length > 0 ? (
                 <div className="flex flex-col">
                   {automations.map((auto) => (
                     <div
                       key={auto.id}
-                      className="flex h-[30px] items-center gap-2 rounded-[6px] px-1.5 text-[13px] text-foreground transition-colors hover:bg-accent"
+                      data-testid={`bot-automation-${auto.id}`}
+                      className={cn(
+                        'flex h-[30px] items-center gap-2 rounded-[6px] px-1.5 text-[13px] transition-colors hover:bg-accent',
+                        auto.enabled
+                          ? 'text-foreground'
+                          : 'text-muted-foreground',
+                      )}
                     >
                       {auto.icon === 'moon' ||
                       auto.name.toLowerCase().includes('memory') ? (
@@ -573,14 +583,25 @@ export function ItemsPanel({
                       <span className="min-w-0 flex-1 truncate">
                         {auto.name}
                       </span>
+                      {auto.schedule ? (
+                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                          {auto.schedule}
+                        </span>
+                      ) : null}
                     </div>
                   ))}
                 </div>
-              ) : null}
-              <p className="mt-1 px-1.5 pl-[26px] text-[11.5px] leading-[17px] text-muted-foreground">
-                Ask {pureName} in chat to run something on a schedule or when
-                something happens.
-              </p>
+              ) : (
+                <p
+                  data-testid="bot-automations-empty"
+                  className="px-1.5 py-1 text-[12px] text-muted-foreground"
+                >
+                  {pick({
+                    zh: '暂无关联的自动化工作流',
+                    en: 'No automations configured for this bot',
+                  })}
+                </p>
+              )}
             </section>
           </>
         )}

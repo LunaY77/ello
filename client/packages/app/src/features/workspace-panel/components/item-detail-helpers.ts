@@ -163,14 +163,52 @@ export function buildHonestRelayChain(
 export const MVP_STATUS_MENU_ITEMS: readonly {
   key: WorkItemStatus;
   label: string;
+  zhLabel: string;
   buttonLabel: string;
+  zhButtonLabel: string;
 }[] = [
-  { key: 'planned', label: 'Planned', buttonLabel: 'Planned' },
-  { key: 'in_progress', label: 'In progress', buttonLabel: 'In progress' },
-  { key: 'waiting', label: 'Waiting…', buttonLabel: 'Waiting' },
-  { key: 'needs_you', label: 'Needs you', buttonLabel: 'Needs you' },
-  { key: 'done', label: 'Done', buttonLabel: 'Done' },
-  { key: 'cancelled', label: 'Canceled', buttonLabel: 'Canceled' },
+  {
+    key: 'planned',
+    label: 'Planned',
+    zhLabel: '已规划',
+    buttonLabel: 'Planned',
+    zhButtonLabel: '已规划',
+  },
+  {
+    key: 'in_progress',
+    label: 'In progress',
+    zhLabel: '进行中',
+    buttonLabel: 'In progress',
+    zhButtonLabel: '进行中',
+  },
+  {
+    key: 'waiting',
+    label: 'Waiting…',
+    zhLabel: '等待中…',
+    buttonLabel: 'Waiting',
+    zhButtonLabel: '等待中',
+  },
+  {
+    key: 'needs_you',
+    label: 'Needs you',
+    zhLabel: '待你处理',
+    buttonLabel: 'Needs you',
+    zhButtonLabel: '待你处理',
+  },
+  {
+    key: 'done',
+    label: 'Done',
+    zhLabel: '已完成',
+    buttonLabel: 'Done',
+    zhButtonLabel: '已完成',
+  },
+  {
+    key: 'cancelled',
+    label: 'Canceled',
+    zhLabel: '已取消',
+    buttonLabel: 'Canceled',
+    zhButtonLabel: '已取消',
+  },
 ];
 
 export function botInitials(name: string): string {

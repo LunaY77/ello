@@ -11,12 +11,13 @@ import {
 
 import { computeVisibleActiveChipCount } from '../model/work-item-helpers';
 
+import { BotAvatar } from '@/components/bot-avatar';
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
-import { botInitials, pureBotName } from '@/features/workspace-panel';
+import { pureBotName } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import type { Bot, WorkItemView } from '@/lib/api';
 import { cn } from '@/utils/cn';
@@ -40,7 +41,6 @@ const MORE_BTN_FALLBACK_WIDTH_PX = 64;
 export interface BotLiveStats {
   bot: Bot;
   pureName: string;
-  initials: string;
   needsYouCount: number;
   runningCount: number;
   waitingCount: number;
@@ -82,27 +82,25 @@ function useBrailleFrame(enabled: boolean): string {
 }
 
 function BotMiniAvatar({
-  initials,
+  bot,
+  pureName,
   size = 16,
   stacked = false,
 }: {
-  initials: string;
+  bot: Bot;
+  pureName: string;
   size?: 16 | 18;
   stacked?: boolean;
 }) {
   return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        'inline-flex shrink-0 items-center justify-center border border-border bg-secondary font-semibold tracking-tight text-foreground',
-        size === 16
-          ? 'size-4 rounded-[4px] text-[8px]'
-          : 'size-[18px] rounded-[5px] text-[8.5px]',
-        stacked && '-ml-1 ring-[1.5px] ring-card',
-      )}
-    >
-      {initials}
-    </span>
+    <BotAvatar
+      avatar={bot.avatar_ref}
+      icon={bot.icon}
+      color={bot.color}
+      name={pureName}
+      size={size === 16 ? '2xs' : 'xs'}
+      className={stacked ? '-ml-1 ring-[1.5px] ring-card' : undefined}
+    />
   );
 }
 
@@ -164,7 +162,6 @@ export function BotMultiSelectBar({
       return {
         bot,
         pureName,
-        initials: botInitials(pureName),
         needsYouCount: stat.needsYou,
         runningCount: stat.running,
         waitingCount: stat.waiting,
@@ -331,7 +328,10 @@ export function BotMultiSelectBar({
                 </>
               ) : selectedStats.length === 1 && selectedStats[0] ? (
                 <>
-                  <BotMiniAvatar initials={selectedStats[0].initials} />
+                  <BotMiniAvatar
+                    bot={selectedStats[0].bot}
+                    pureName={selectedStats[0].pureName}
+                  />
                   <span className="max-w-[120px] truncate">
                     {selectedStats[0].pureName}
                   </span>
@@ -342,7 +342,8 @@ export function BotMultiSelectBar({
                     {selectedStats.slice(0, 3).map((stat, i) => (
                       <BotMiniAvatar
                         key={stat.bot.id}
-                        initials={stat.initials}
+                        bot={stat.bot}
+                        pureName={stat.pureName}
                         stacked={i > 0}
                       />
                     ))}
@@ -462,13 +463,20 @@ export function BotMultiSelectBar({
                         >
                           {checked ? <Check className="size-2.5" /> : null}
                         </span>
-                        <BotMiniAvatar initials={stat.initials} size={18} />
+                        <BotMiniAvatar
+                          bot={stat.bot}
+                          pureName={stat.pureName}
+                          size={18}
+                        />
                         <span className="min-w-0 flex-1 truncate">
                           {stat.pureName}
                         </span>
                         {stat.needsYouCount > 0 ? (
                           <span className="shrink-0 text-[11px] font-medium text-warning tabular-nums">
-                            {stat.needsYouCount} needs you
+                            {pick({
+                              zh: `${String(stat.needsYouCount)} 项待拍板`,
+                              en: `${String(stat.needsYouCount)} needs you`,
+                            })}
                           </span>
                         ) : (
                           <span className="inline-flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground tabular-nums">
@@ -478,7 +486,12 @@ export function BotMultiSelectBar({
                             >
                               {braille}
                             </span>
-                            <span>{stat.runningCount} running</span>
+                            <span>
+                              {pick({
+                                zh: `${String(stat.runningCount)} 运行中`,
+                                en: `${String(stat.runningCount)} running`,
+                              })}
+                            </span>
                           </span>
                         )}
                       </button>
@@ -524,13 +537,20 @@ export function BotMultiSelectBar({
                         >
                           {checked ? <Check className="size-2.5" /> : null}
                         </span>
-                        <BotMiniAvatar initials={stat.initials} size={18} />
+                        <BotMiniAvatar
+                          bot={stat.bot}
+                          pureName={stat.pureName}
+                          size={18}
+                        />
                         <span className="min-w-0 flex-1 truncate">
                           {stat.pureName}
                         </span>
                         {stat.waitingCount > 0 ? (
                           <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                            {stat.waitingCount} waiting
+                            {pick({
+                              zh: `${String(stat.waitingCount)} 等待中`,
+                              en: `${String(stat.waitingCount)} waiting`,
+                            })}
                           </span>
                         ) : null}
                       </button>
@@ -594,7 +614,7 @@ export function BotMultiSelectBar({
                         : 'border-transparent bg-transparent text-foreground hover:border-border hover:bg-accent',
                     )}
                   >
-                    <BotMiniAvatar initials={stat.initials} />
+                    <BotMiniAvatar bot={stat.bot} pureName={stat.pureName} />
                     <span className="truncate">{stat.pureName}</span>
                     {stat.needsYouCount > 0 ? (
                       <span className="shrink-0 text-[11px] font-medium text-warning tabular-nums">
@@ -642,7 +662,7 @@ export function BotMultiSelectBar({
                   }}
                   className="inline-flex h-[26px] max-w-[160px] shrink-0 items-center gap-1.5 rounded-[7px] border pr-2 pl-1.5 text-[12px]"
                 >
-                  <BotMiniAvatar initials={stat.initials} />
+                  <BotMiniAvatar bot={stat.bot} pureName={stat.pureName} />
                   <span className="truncate">{stat.pureName}</span>
                   <span className="shrink-0 font-mono text-[11px] tabular-nums">
                     {stat.needsYouCount > 0 ? stat.needsYouCount : '⠋'}

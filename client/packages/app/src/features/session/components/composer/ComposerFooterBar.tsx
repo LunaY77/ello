@@ -13,8 +13,10 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { Project } from '@/lib/api';
 import type { FollowUpDeliveryMode } from '@/lib/composer';
+import { isMac } from '@/lib/platform';
 import { getOverlaysActions } from '@/store/overlays';
 import type { SendKeyMode } from '@/store/prefs';
+import { cn } from '@/utils/cn';
 
 export interface FooterWorktreeOption {
   id: string;
@@ -34,15 +36,18 @@ export interface ComposerFooterBarProps {
   running: boolean;
   hasContent: boolean;
   followUpMode: FollowUpDeliveryMode;
+  queuedCount?: number;
   onSelectWorktree: (projectId: string, worktreeId: string | null) => void;
   onToggleFollowUpMode: () => void;
+  onSelectFollowUpMode?: (mode: FollowUpDeliveryMode) => void;
   onStop: () => void;
 }
 
 /**
  * C13 底部可交互工作目录/分支条（统一收口 C08 冷启动条）：
  * - 零首帧闪烁守卫（`projectsPending && !hasProjectsData` 不渲染 0 项目 CTA）；
- * - `projects.length === 0` 时独立可用（即使上方 Composer 因 0 Bot 被禁用）；
+ * - `projects.length === 0` 时独立可用（即使上方 Composer 因 0 Bot 被禁用），且运行中仍保留 Steer/Queue 切换入口；
+ * - 响应 `ello:open-worktree-picker` 事件（供 CodeBrowserPanel 空态「绑定工作目录」按钮直达）；
  * - `projects.length > 0` 时左侧 `260px` Popover 切换 Project + Worktree，`320px` 窄屏自动隐藏项目名与空闲提示不挤爆。
  */
 export function ComposerFooterBar({
@@ -56,11 +61,13 @@ export function ComposerFooterBar({
   running,
   hasContent,
   followUpMode,
+  queuedCount = 0,
   onSelectWorktree,
   onToggleFollowUpMode,
+  onSelectFollowUpMode,
   onStop,
 }: ComposerFooterBarProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const paneActive = usePaneActive();
   const [open, setOpen] = useState(false);
 
@@ -82,6 +89,21 @@ export function ComposerFooterBar({
     }
   }, [paneActive]);
 
+  useEffect(() => {
+    const handleOpenPicker = () => {
+      if (!paneActive) return;
+      if (projects.length === 0) {
+        getOverlaysActions().openDialog('add-project');
+        return;
+      }
+      setOpen(true);
+    };
+    window.addEventListener('ello:open-worktree-picker', handleOpenPicker);
+    return () => {
+      window.removeEventListener('ello:open-worktree-picker', handleOpenPicker);
+    };
+  }, [paneActive, projects.length]);
+
   const handleStopClick = (event: MouseEvent<HTMLButtonElement>) => {
     if (event.detail > 1) return;
     const startedAt = runningTransitionAtRef.current;
@@ -89,6 +111,15 @@ export function ComposerFooterBar({
       return;
     }
     onStop();
+  };
+
+  const handleChooseFollowUp = (next: FollowUpDeliveryMode) => {
+    if (next === followUpMode) return;
+    if (onSelectFollowUpMode) {
+      onSelectFollowUpMode(next);
+    } else {
+      onToggleFollowUpMode();
+    }
   };
 
   const activeWorktree = useMemo(
@@ -126,6 +157,94 @@ export function ComposerFooterBar({
     sendKeyMode === 'cmd-enter'
       ? t('composer.sendHintCmdEnter')
       : t('composer.sendHintEnter');
+  const invertKeyLabel = isMac()
+    ? sendKeyMode === 'cmd-enter'
+      ? '⌥⌘↩'
+      : '⌘↩'
+    : sendKeyMode === 'cmd-enter'
+      ? 'Alt+Ctrl+↵'
+      : 'Ctrl+↵';
+  const recallKeyLabel = isMac() ? '⌥↑' : 'Alt+↑';
+
+  const runningControls = running ? (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <div
+        role="group"
+        aria-label={t('composer.followUpDefault')}
+        data-testid="composer-followup-toggle"
+        className="inline-flex h-5 items-center rounded-[5px] border border-border bg-muted/60 p-[1px] text-[10.5px]"
+      >
+        <button
+          type="button"
+          aria-pressed={followUpMode === 'steer'}
+          aria-label={`${t('composer.followUpDefault')}: ${t('composer.steer')}`}
+          data-testid="composer-followup-steer"
+          title={t('composer.steerHint')}
+          onClick={() => {
+            handleChooseFollowUp('steer');
+          }}
+          className={cn(
+            'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
+            followUpMode === 'steer'
+              ? 'bg-background text-foreground shadow-2xs'
+              : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {t('composer.steer')}
+        </button>
+        <button
+          type="button"
+          aria-pressed={followUpMode === 'queue'}
+          aria-label={`${t('composer.followUpDefault')}: ${t('composer.queue')}`}
+          data-testid="composer-followup-queue"
+          title={t('composer.queueHint')}
+          onClick={() => {
+            handleChooseFollowUp('queue');
+          }}
+          className={cn(
+            'inline-flex h-4 items-center rounded-[4px] px-1.5 font-medium transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring',
+            followUpMode === 'queue'
+              ? 'bg-background text-foreground shadow-2xs'
+              : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {t('composer.queue')}
+        </button>
+      </div>
+      <span
+        data-testid="composer-followup-shortcut-hint"
+        className="ello-composer-footer-hint hidden shrink-0 font-mono text-[10.5px] text-muted-foreground sm:inline"
+      >
+        {queuedCount > 0
+          ? pick({
+              zh: `${recallKeyLabel} 取回编辑`,
+              en: `${recallKeyLabel} edit queued`,
+            })
+          : followUpMode === 'steer'
+            ? pick({
+                zh: `${invertKeyLabel} 排队`,
+                en: `${invertKeyLabel} queue`,
+              })
+            : pick({
+                zh: `${invertKeyLabel} 插队`,
+                en: `${invertKeyLabel} steer`,
+              })}
+      </span>
+      {hasContent && (
+        <button
+          type="button"
+          aria-label={t('composer.stop')}
+          onClick={handleStopClick}
+          className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-destructive transition-colors duration-[120ms] hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <Square aria-hidden className="size-2.5 fill-current" />
+          <span className="ello-composer-footer-stop-label">
+            {t('composer.stop')}
+          </span>
+        </button>
+      )}
+    </div>
+  ) : null;
 
   return (
     <div
@@ -141,6 +260,7 @@ export function ComposerFooterBar({
             <FolderGit2 aria-hidden className="size-3 shrink-0" />
             <span className="truncate">{t('composer.unboundWorkspace')}</span>
           </div>
+          {runningControls}
           <Button
             type="button"
             variant="outline"
@@ -291,42 +411,16 @@ export function ComposerFooterBar({
             </PopoverContent>
           </Popover>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            {running ? (
-              <>
-                <button
-                  type="button"
-                  aria-label={`${t('composer.followUpDefault')}: ${followUpMode === 'steer' ? t('composer.steer') : t('composer.queue')}`}
-                  onClick={onToggleFollowUpMode}
-                  className="rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-foreground/80 transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-                >
-                  {followUpMode === 'steer'
-                    ? t('composer.steer')
-                    : t('composer.queue')}
-                </button>
-                {hasContent && (
-                  <button
-                    type="button"
-                    aria-label={t('composer.stop')}
-                    onClick={handleStopClick}
-                    className="inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-[11px] font-medium text-destructive transition-colors duration-[120ms] hover:bg-destructive/10 focus-visible:outline-2 focus-visible:outline-ring"
-                  >
-                    <Square aria-hidden className="size-2.5 fill-current" />
-                    <span className="ello-composer-footer-stop-label">
-                      {t('composer.stop')}
-                    </span>
-                  </button>
-                )}
-              </>
-            ) : (
+          {runningControls ?? (
+            <div className="flex shrink-0 items-center gap-1.5">
               <span
                 data-testid="composer-send-hint"
                 className="ello-composer-footer-hint shrink-0 font-mono text-[11px] text-muted-foreground"
               >
                 {sendHint}
               </span>
-            )}
-          </div>
+            </div>
+          )}
         </>
       )}
     </div>

@@ -185,6 +185,7 @@ function SplitPaneHeader({
           icon={ctx.bot.icon}
           color={ctx.bot.color}
           avatar={ctx.bot.avatar_ref}
+          name={ctx.bot.display_name.trim() || ctx.bot.handle}
           size="xs"
         />
       )}
@@ -193,7 +194,7 @@ function SplitPaneHeader({
       </span>
       {ctx.bot && (
         <span className="shrink-0 text-xs text-muted-foreground">
-          @{ctx.bot.handle}
+          {ctx.bot.display_name.trim() || ctx.bot.handle}
         </span>
       )}
       <span className="flex-1" />
@@ -394,6 +395,7 @@ function SessionPane({
   const [editingTurn, setEditingTurn] = useState<{
     turnNumber: number;
     nodeId: string;
+    parentNodeId: string | null;
     mode: 'rewind' | 'edit_fork';
     previousDraft: UiDraft;
   } | null>(null);
@@ -482,6 +484,7 @@ function SessionPane({
       setEditingTurn({
         turnNumber,
         nodeId,
+        parentNodeId: step.parentNodeId ?? null,
         mode: 'edit_fork',
         previousDraft,
       });
@@ -542,6 +545,7 @@ function SessionPane({
         setEditingTurn({
           turnNumber,
           nodeId,
+          parentNodeId: rewindTarget.parentNodeId ?? null,
           mode: 'rewind',
           previousDraft: current,
         });
@@ -1036,18 +1040,25 @@ function SessionPane({
           if (activeEditing?.mode === 'edit_fork' && shell) {
             void (async () => {
               try {
+                // Edit & Fork 必须基于被编辑消息的父节点 parentNodeId 分叉，绝不保留旧用户消息
                 const forked = await shell.api.forkSession(sessionId, {
                   mode: 'edit_fork',
-                  up_to_node_id: activeEditing.nodeId,
+                  up_to_node_id: activeEditing.parentNodeId ?? null,
                 });
                 void queryClient.invalidateQueries({ queryKey: ['sessions'] });
                 void queryClient.invalidateQueries({
                   queryKey: ['session-branches', sessionId],
                 });
+                void queryClient.invalidateQueries({
+                  queryKey: ['session-branches', forked.session.id],
+                });
                 navigate(forked.session.id);
                 await shell.send(forked.session.id, text, attachments, {
                   deliveryMode: meta?.deliveryMode,
                   segments: meta?.apiSegments,
+                });
+                void queryClient.invalidateQueries({
+                  queryKey: ['session-branches', forked.session.id],
                 });
               } catch (error: unknown) {
                 toast.error(describeError(error).text);

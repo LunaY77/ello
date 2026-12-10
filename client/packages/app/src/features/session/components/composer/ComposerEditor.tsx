@@ -388,8 +388,15 @@ export const ComposerEditor = forwardRef<
     ref,
     () => ({
       focus: () => {
-        if (!editorRef.current.isDestroyed) {
-          editorRef.current.commands.focus('end');
+        const active = editorRef.current;
+        if (active.isDestroyed) return;
+        // 直接同步聚焦 ProseMirror 视图，避免 Tiptap commands.focus() 内部 requestAnimationFrame
+        // 延迟抢焦导致挂载首帧内点开的 Popover（如 Replies / ModelPicker）被 DismissableLayer 立即关闭。
+        try {
+          active.commands.setTextSelection(active.state.doc.content.size);
+          active.view.focus();
+        } catch {
+          active.commands.focus('end');
         }
       },
       clear: () => {

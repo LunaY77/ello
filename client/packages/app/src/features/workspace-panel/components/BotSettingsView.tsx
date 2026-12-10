@@ -460,9 +460,10 @@ export function BotSettingsView({
                   className="shrink-0 rounded-[8px] ring-1 ring-foreground/[0.10] transition-transform ring-inset hover:scale-[1.03]"
                 >
                   <BotAvatar
-                    icon={isBotIconName(bot.icon) ? bot.icon : 'code'}
+                    icon={isBotIconName(bot.icon) ? bot.icon : undefined}
                     color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
                     avatar={bot.avatar_ref ?? undefined}
+                    name={bot.display_name || bot.handle}
                     size="md"
                   />
                 </button>

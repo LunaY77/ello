@@ -98,7 +98,15 @@ function LauncherRowButton({ row }: { row: LauncherRow }) {
   return (
     <button
       type="button"
-      onClick={row.onSelect}
+      data-testid={`launcher-row-${row.id}`}
+      onMouseDown={(event) => {
+        event.stopPropagation();
+      }}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        row.onSelect();
+      }}
       className="group flex min-h-8.5 w-full min-w-0 items-center gap-2.5 overflow-hidden rounded-md px-2.5 py-1.5 text-left text-sm text-foreground transition-colors hover:bg-accent"
     >
       <span className="inline-flex shrink-0 text-muted-foreground transition-colors group-hover:text-foreground">
@@ -314,6 +322,7 @@ export function NewTabLauncher({
             label: t('bot.memory'),
             sub: `${botMemoryCount} ${t('bot.items')}`,
             onSelect: () => {
+              setLauncherQuery('');
               setActiveTab('info');
               setBotDrill('memory');
             },
@@ -324,6 +333,7 @@ export function NewTabLauncher({
             label: t('bot.agentAndModel'),
             sub: `${botHarnessLabel} · ${bot.default_model ?? 'default'}`,
             onSelect: () => {
+              setLauncherQuery('');
               setActiveTab('info');
               setBotDrill('agent');
             },
@@ -360,6 +370,7 @@ export function NewTabLauncher({
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key !== 'Enter') return;
     event.preventDefault();
+    if (!query) return;
     if (isUrlLike(query)) {
       onOpenBrowserUrl(normalizeBrowserUrl(query));
       return;

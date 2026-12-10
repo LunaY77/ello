@@ -339,4 +339,91 @@ describe('CodeBrowserPanel', () => {
       'A',
     );
   });
+
+  it('triggers composer-worktree-trigger and dispatches ello:open-worktree-picker when clicking Bind working directory without custom onBindWorktree', async () => {
+    const user = userEvent.setup();
+    const fakeTrigger = document.createElement('button');
+    fakeTrigger.setAttribute('data-testid', 'composer-worktree-trigger');
+    const triggerClickSpy = vi.fn();
+    fakeTrigger.addEventListener('click', triggerClickSpy);
+    document.body.appendChild(fakeTrigger);
+
+    const eventSpy = vi.fn();
+    window.addEventListener('ello:open-worktree-picker', eventSpy);
+
+    try {
+      const { unmount } = renderWithProviders(
+        <CodeBrowserPanel
+          file={SAMPLE_FILE}
+          sessionId="s-unbound-default"
+          worktreeId={null}
+        />,
+      );
+
+      await user.click(screen.getByRole('button', { name: '绑定工作目录' }));
+      expect(triggerClickSpy).toHaveBeenCalledTimes(1);
+
+      // When no trigger DOM node exists, falls back to dispatching ello:open-worktree-picker
+      fakeTrigger.remove();
+      unmount();
+      renderWithProviders(
+        <CodeBrowserPanel
+          file={SAMPLE_FILE}
+          sessionId="s-unbound-default-2"
+          worktreeId={null}
+        />,
+      );
+      await user.click(screen.getByRole('button', { name: '绑定工作目录' }));
+      expect(eventSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener('ello:open-worktree-picker', eventSpy);
+      fakeTrigger.remove();
+    }
+  });
+
+  it('focuses scroll container on line pointerDown so keyboard C opens inline comment editor and Cmd+L quotes lines', async () => {
+    const backend = new FakeBackend();
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const region = await screen.findByRole('region', { name: '__init__.py' });
+    const line10 = await waitFor(() => {
+      const el = region.querySelector<HTMLElement>(
+        '.code-line[data-line="10"]',
+      );
+      if (!el) throw new Error('line 10 not rendered');
+      return el;
+    });
+
+    fireEvent.pointerDown(line10, { button: 0 });
+    fireEvent.pointerUp(window);
+
+    // Keyboard 'c' immediately opens inline comment composer
+    fireEvent.keyDown(document.activeElement ?? region, { key: 'c' });
+    const commentBox = await screen.findByPlaceholderText('写下批注…');
+    expect(commentBox).toBeInTheDocument();
+
+    // Cancel comment box via Escape on the textarea, select line 11, and test Meta+L quoting into composer chips
+    fireEvent.keyDown(commentBox, { key: 'Escape' });
+    const line11 = region.querySelector<HTMLElement>(
+      '.code-line[data-line="11"]',
+    );
+    if (!line11) throw new Error('line 11 not rendered');
+    fireEvent.pointerDown(line11, { button: 0 });
+    fireEvent.pointerUp(window);
+    fireEvent.keyDown(document.activeElement ?? region, {
+      key: 'l',
+      metaKey: true,
+    });
+    await waitFor(() => {
+      const chips = getComposerDraftsState().composerChips['s-acl'] ?? [];
+      expect(chips.some((c) => c.id === `file:${SAMPLE_FILE}#L11`)).toBe(true);
+    });
+  });
 });
