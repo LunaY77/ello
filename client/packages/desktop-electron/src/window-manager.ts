@@ -1,5 +1,13 @@
 import { randomBytes } from 'node:crypto';
 
+import {
+  DESKTOP_IPC_CHANNELS,
+  type BrowserScreenshotResult,
+  type BrowserTabBounds,
+  type BrowserTabLoadError,
+  type BrowserTabSnapshot,
+} from '@ello/desktop-contract';
+
 import { ElectronDebuggerLease, type CdpTargetResolver } from './cdp-proxy.js';
 import type {
   ElectronBrowserWindow,
@@ -29,52 +37,15 @@ import {
 
 const PROFILE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const DEFAULT_PROFILE_ID = 'default';
-const EVENT_TAB_UPDATED_CHANNEL = 'ello:desktop:event:tab-updated';
-const EVENT_ELEMENT_COMMENT_ADDED_CHANNEL =
-  'ello:desktop:event:element-comment-added';
-const EVENT_ELEMENT_COMMENT_UPDATED_CHANNEL =
-  'ello:desktop:event:element-comment-updated';
-const EVENT_ELEMENT_COMMENT_DELETED_CHANNEL =
-  'ello:desktop:event:element-comment-deleted';
 
 /** `captureTabScreenshotResult` 返回的截图载荷。 */
-export interface BrowserScreenshotResult {
-  dataUrl: string;
-  width: number;
-  height: number;
-  url: string;
-  title: string;
-}
+export type {
+  BrowserScreenshotResult,
+  BrowserTabLoadError,
+  BrowserTabSnapshot,
+};
 
-export interface BrowserTabBoundsInput {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  visible: boolean;
-}
-
-export interface BrowserTabLoadError {
-  code: string;
-  message: string;
-  url: string;
-}
-
-export interface BrowserTabSnapshot {
-  browser_tab_id: string;
-  profile_id: string;
-  partition_key: string;
-  url: string;
-  title: string;
-  can_go_back: boolean;
-  can_go_forward: boolean;
-  devtools_open: boolean;
-  inspect_mode?: boolean;
-  is_loading: boolean;
-  load_error: BrowserTabLoadError | null;
-  visible: boolean;
-  bounds: ElectronRectangle;
-}
+export type BrowserTabBoundsInput = BrowserTabBounds;
 
 interface ManagedBrowserTab {
   browserTabId: string;
@@ -919,7 +890,10 @@ export class WindowManager implements CdpTargetResolver {
             id: parsedPin.id,
             comment: parsedPin.comment,
           };
-          this.sendToRenderer(EVENT_ELEMENT_COMMENT_UPDATED_CHANNEL, payload);
+          this.sendToRenderer(
+            DESKTOP_IPC_CHANNELS.eventElementCommentUpdated,
+            payload,
+          );
           return;
         }
         tab.syncedComments = tab.syncedComments.filter(
@@ -929,7 +903,10 @@ export class WindowManager implements CdpTargetResolver {
           browser_tab_id: tab.browserTabId,
           id: parsedPin.id,
         };
-        this.sendToRenderer(EVENT_ELEMENT_COMMENT_DELETED_CHANNEL, payload);
+        this.sendToRenderer(
+          DESKTOP_IPC_CHANNELS.eventElementCommentDeleted,
+          payload,
+        );
         return;
       }
 
@@ -992,7 +969,10 @@ export class WindowManager implements CdpTargetResolver {
           screenshotDataUrl,
           createdAt: new Date().toISOString(),
         };
-        this.sendToRenderer(EVENT_ELEMENT_COMMENT_ADDED_CHANNEL, payload);
+        this.sendToRenderer(
+          DESKTOP_IPC_CHANNELS.eventElementCommentAdded,
+          payload,
+        );
       })();
     };
 
@@ -1069,7 +1049,10 @@ export class WindowManager implements CdpTargetResolver {
   private emitTabUpdated(tab: ManagedBrowserTab): void {
     if (!this.tabs.has(tab.browserTabId)) return;
     if (tab.view.webContents.isDestroyed()) return;
-    this.sendToRenderer(EVENT_TAB_UPDATED_CHANNEL, this.snapshotTab(tab));
+    this.sendToRenderer(
+      DESKTOP_IPC_CHANNELS.eventTabUpdated,
+      this.snapshotTab(tab),
+    );
   }
 
   private requireTab(browserTabId: string): ManagedBrowserTab {

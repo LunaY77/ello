@@ -1,8 +1,11 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 import { describe, expect, it } from 'vitest';
+
+import { buildSelfContainedPreloadBundle } from '../scripts/finalize-preload.mjs';
 
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
 import type { ElectronIpcRenderer } from './electron-types.js';
@@ -54,6 +57,8 @@ describe('preload & main bootstrap', () => {
     expect(Object.isFrozen(api)).toBe(true);
     expect(api.isElectron).toBe(true);
     expect('ipcRenderer' in api).toBe(false);
+    expect('readLocalToken' in api).toBe(false);
+    expect('loadRemoteToken' in api).toBe(false);
 
     // 缩放倍率安全限幅 0.75..1.5，非有限值回退 1
     expect(clampZoomFactor(Number.NaN)).toBe(1);
@@ -69,8 +74,8 @@ describe('preload & main bootstrap', () => {
     await api.switchProfile('btab_01', 'work');
     await api.openDevTools('btab_01', true);
     await api.stopBrowserTab('btab_01');
-    await api.readLocalToken();
     await api.proxyHasToken('local');
+    await api.saveRemoteToken('remote-secret');
     await api.showNotification(1, 'Ello', 'Done');
     await api.desktopLog('info', 'boot');
 
@@ -82,8 +87,8 @@ describe('preload & main bootstrap', () => {
       DESKTOP_IPC_CHANNELS.browserSwitchProfile,
       DESKTOP_IPC_CHANNELS.browserToggleDevTools,
       DESKTOP_IPC_CHANNELS.browserStop,
-      DESKTOP_IPC_CHANNELS.localToken,
       DESKTOP_IPC_CHANNELS.proxyHasToken,
+      DESKTOP_IPC_CHANNELS.remoteTokenSave,
       DESKTOP_IPC_CHANNELS.notificationShow,
       DESKTOP_IPC_CHANNELS.desktopLog,
     ]);
@@ -110,22 +115,105 @@ describe('preload & main bootstrap', () => {
     ).toBe(0);
   });
 
-  it('keeps sandbox preload-entry.ts self-contained with 100% matching IPC channel names', () => {
+  it('keeps sandbox preload-entry.ts consuming @ello/desktop-contract and bundles into a zero-external-require CJS file', async () => {
     const currentDir = path.dirname(fileURLToPath(import.meta.url));
     const source = readFileSync(
       path.join(currentDir, 'preload-entry.ts'),
       'utf8',
     );
 
-    // sandbox: true 下禁止任何非 electron 模块导入
-    const imports = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(
-      (match) => match[1],
-    );
-    expect(imports).toEqual(['electron']);
+    // 源码仅依赖 electron 与共享契约包，不再手抄 40 个通道字符串
+    const imports = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)]
+      .map((match) => match[1])
+      .sort();
+    expect(imports).toEqual(['@ello/desktop-contract', 'electron']);
+    expect(source).not.toContain('ello:desktop:');
 
-    for (const channel of Object.values(DESKTOP_IPC_CHANNELS)) {
-      expect(source).toContain(`'${channel}'`);
-    }
+    // 使用 @ello/desktop-contract 编译产物在严格 sandbox: true 模拟环境中执行单文件 CJS 产物
+    const contractCjsPath = path.resolve(
+      currentDir,
+      '../../desktop-contract/dist/cjs/runtime.js',
+    );
+    const contractCjs = readFileSync(contractCjsPath, 'utf8');
+    const simulatedPreloadJs = `
+      "use strict";
+      Object.defineProperty(exports, "__esModule", { value: true });
+      const desktop_contract_1 = require("@ello/desktop-contract");
+      const electron_1 = require("electron");
+      const api = (0, desktop_contract_1.createElloDesktopBridge)({
+        ipcRenderer: electron_1.ipcRenderer,
+        platform: process.platform,
+        webFrame: electron_1.webFrame,
+      });
+      electron_1.contextBridge.exposeInMainWorld("elloDesktop", api);
+    `;
+
+    const bundle = buildSelfContainedPreloadBundle(
+      simulatedPreloadJs,
+      contractCjs,
+    );
+
+    // 校验最终单文件产物除唯一 require("electron") 外没有任何其他 require
+    const bundleRequires = [
+      ...bundle.matchAll(/\brequire\(\s*(['"])([^'"]+)\1\s*\)/g),
+    ].map((match) => match[2]);
+    expect(bundleRequires).toEqual(['electron']);
+
+    const exposed = new Map<string, Record<string, unknown>>();
+    const invoked: { channel: string; args: unknown[] }[] = [];
+    const zoomCalls: number[] = [];
+
+    const sandboxRequire = (id: string) => {
+      if (id !== 'electron') {
+        throw new Error(`sandbox: true blocked require(${id})`);
+      }
+      return {
+        contextBridge: {
+          exposeInMainWorld: (key: string, value: Record<string, unknown>) => {
+            exposed.set(key, value);
+          },
+        },
+        ipcRenderer: {
+          invoke: (channel: string, ...args: unknown[]) => {
+            invoked.push({ channel, args });
+            return Promise.resolve(true);
+          },
+          on: () => undefined,
+          removeListener: () => undefined,
+        },
+        webFrame: {
+          setZoomFactor: (factor: number) => {
+            zoomCalls.push(factor);
+          },
+        },
+      };
+    };
+
+    const moduleObj = { exports: {} };
+    vm.runInNewContext(bundle, {
+      require: sandboxRequire,
+      module: moduleObj,
+      exports: moduleObj.exports,
+      process: { platform: 'darwin' },
+    });
+
+    const bridge = exposed.get('elloDesktop');
+    expect(bridge).toBeDefined();
+    expect(Object.isFrozen(bridge)).toBe(true);
+    expect(bridge && 'readLocalToken' in bridge).toBe(false);
+    expect(bridge && 'loadRemoteToken' in bridge).toBe(false);
+
+    const setZoom = bridge?.setZoomFactor as (factor: number) => number;
+    expect(setZoom(16 / 14)).toBeCloseTo(16 / 14, 6);
+    expect(zoomCalls).toEqual([16 / 14]);
+
+    const proxyHasToken = bridge?.proxyHasToken as (
+      src: string,
+    ) => Promise<boolean>;
+    await proxyHasToken('local');
+    expect(invoked).toEqual([
+      { channel: DESKTOP_IPC_CHANNELS.proxyHasToken, args: ['local'] },
+    ]);
   });
 
   it('starts and disposes createElloDesktopApp cleanly with single-instance lock, tray, notification, and Quit: Hold', async () => {

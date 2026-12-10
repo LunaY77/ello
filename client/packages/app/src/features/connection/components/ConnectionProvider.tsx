@@ -15,7 +15,7 @@ import {
 import { ConnectionContext, type Boot } from '../model/context';
 import {
   defaultCredentials,
-  loadToken,
+  resolveCredential,
   type Credentials,
 } from '../model/credentials';
 
@@ -83,11 +83,17 @@ export function ConnectionProvider({
       return;
     }
     let cancelled = false;
-    loadToken(credentials, saved).then(
-      (token) => {
+    resolveCredential(credentials, saved).then(
+      (resolved) => {
         if (cancelled) return;
-        if (token) setTarget({ connection: saved, token });
-        else setSetup({ kind: 'setup', error: null, previous: saved });
+        if (resolved.kind === 'proxy') {
+          // Electron 主进程代理独占凭据：渲染进程内存零明文 Token
+          setTarget({ connection: saved, token: '' });
+        } else if (resolved.kind === 'token') {
+          setTarget({ connection: saved, token: resolved.token });
+        } else {
+          setSetup({ kind: 'setup', error: null, previous: saved });
+        }
       },
       (error: unknown) => {
         if (cancelled) return;
@@ -111,9 +117,6 @@ export function ConnectionProvider({
         ? createProxyFetch({
             source: target.connection.source,
             baseUrl: target.connection.baseUrl,
-            ...(target.connection.source === 'manual'
-              ? { ephemeralToken: target.token }
-              : {}),
           })
         : undefined);
     const next = new ConnectionSession(
@@ -135,9 +138,31 @@ export function ConnectionProvider({
   const connect = useCallback(
     async (connection: SavedConnection, token: string | null) => {
       const given = connection.source === 'local' ? null : token;
-      const value = given ?? (await loadToken(credentials, connection));
-      if (!value) throw new Error('没有 token');
-      if (given !== null) await credentials.save(connection, given);
+      let rendererToken = '';
+
+      if (credentials.managedByHostProxy) {
+        if (given !== null) {
+          // 远端 Token 直接落盘到主进程 safeStorage，随后立刻丢弃渲染层明文引用
+          await credentials.save(connection, given);
+        } else {
+          const resolved = await resolveCredential(credentials, connection);
+          if (resolved.kind === 'missing') {
+            throw new Error(
+              '未找到本机服务凭据，请确认 ello serve 已启动或手动填写 Token',
+            );
+          }
+        }
+      } else {
+        let value = given;
+        if (value === null) {
+          const resolved = await resolveCredential(credentials, connection);
+          value = resolved.kind === 'token' ? resolved.token : null;
+        }
+        if (!value) throw new Error('没有 token');
+        if (given !== null) await credentials.save(connection, given);
+        rendererToken = value;
+      }
+
       getPrefsActions().saveConnection(connection);
       queryClientRef.current.clear();
       setQueryState((prev) => ({
@@ -145,7 +170,7 @@ export function ConnectionProvider({
         client: createConnectionQueryClient(),
       }));
       setSetup(null);
-      setTarget({ connection, token: value });
+      setTarget({ connection, token: rendererToken });
     },
     [credentials],
   );
@@ -160,9 +185,10 @@ export function ConnectionProvider({
         ? AbortSignal.any([signal, timeout.signal])
         : timeout.signal;
       try {
+        const useDesktopProxy = !shellOptions?.fetch && isElectronDesktop();
         const probeFetch =
           shellOptions?.fetch ??
-          (isElectronDesktop()
+          (useDesktopProxy
             ? createProxyFetch({
                 source: 'manual',
                 baseUrl,
@@ -171,7 +197,11 @@ export function ConnectionProvider({
               })
             : undefined);
         await new ApiClient(
-          { baseUrl, token, timeoutMs: PROBE_TIMEOUT_MS },
+          {
+            baseUrl,
+            token: useDesktopProxy ? '' : token,
+            timeoutMs: PROBE_TIMEOUT_MS,
+          },
           probeFetch,
         ).health(combined);
       } finally {

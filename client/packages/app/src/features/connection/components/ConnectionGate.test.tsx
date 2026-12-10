@@ -208,8 +208,6 @@ describe('ConnectionGate', () => {
       platform: 'darwin',
       setZoomFactor: vi.fn((factor: number) => factor),
       getLocalApiPort: vi.fn(() => Promise.resolve(19876)),
-      readLocalToken: vi.fn(() => Promise.resolve('local-electron-token')),
-      loadRemoteToken: vi.fn(() => Promise.resolve(null)),
       saveRemoteToken: vi.fn(() =>
         Promise.reject(
           new Error(
@@ -274,5 +272,90 @@ describe('ConnectionGate', () => {
     expect(alert.textContent).toMatch(/keychain/i);
     expect(proxyRequests.some((r) => r.path === '/v1/health')).toBe(true);
     expect(proxyRequests[0]?.baseUrl).toBe('http://127.0.0.1:19876');
+  });
+
+  it('never pulls plaintext tokens into renderer memory in Electron mode (local & manual connect use DesktopApiProxy only)', async () => {
+    const user = userEvent.setup();
+    const proxyRequests: ProxyHttpRequest[] = [];
+    const savedTokens: string[] = [];
+    const backend = new FakeBackend();
+
+    const bridge: Partial<ElloDesktopBridge> = {
+      isElectron: true,
+      platform: 'darwin',
+      setZoomFactor: vi.fn((factor: number) => factor),
+      getLocalApiPort: vi.fn(() => Promise.resolve(19876)),
+      saveRemoteToken: vi.fn((token: string) => {
+        savedTokens.push(token);
+        return Promise.resolve({ ok: true as const });
+      }),
+      clearRemoteToken: vi.fn(() => Promise.resolve({ ok: true as const })),
+      proxyHasToken: vi.fn((source) =>
+        Promise.resolve(source === 'local' || savedTokens.length > 0),
+      ),
+      proxyHttp: vi.fn<ElloDesktopBridge['proxyHttp']>(async (req) => {
+        proxyRequests.push(req);
+        const token =
+          req.source === 'local'
+            ? backend.token
+            : (req.ephemeralToken ?? savedTokens.at(-1) ?? '');
+        const headers = new Headers(req.headers);
+        headers.set('Authorization', `Bearer ${token}`);
+        const res = await backend.fetch(`http://127.0.0.1:19876${req.path}`, {
+          method: req.method,
+          headers,
+          body: req.body,
+        });
+        const text = await res.text();
+        const outHeaders: [string, string][] = [];
+        res.headers.forEach((value, key) => {
+          outHeaders.push([key, value]);
+        });
+        return {
+          status: res.status,
+          headers: outHeaders,
+          bodyBase64: btoa(text),
+        };
+      }),
+      proxySseStart: vi.fn<ElloDesktopBridge['proxySseStart']>(() =>
+        Promise.resolve({
+          streamId: 'stream-1',
+          status: 200,
+          headers: [['content-type', 'text/event-stream']],
+          bodyBase64: null,
+        }),
+      ),
+      proxySseStop: vi.fn(() => Promise.resolve({ ok: true as const })),
+      onProxySseEvent: vi.fn(() => () => undefined),
+    };
+    window.elloDesktop = bridge as ElloDesktopBridge;
+    getPrefsActions().saveConnection(null);
+
+    expect('readLocalToken' in window.elloDesktop).toBe(false);
+    expect('loadRemoteToken' in window.elloDesktop).toBe(false);
+
+    render(
+      <ConnectionProvider>
+        <ConnectionGate>
+          <Main />
+        </ConnectionGate>
+      </ConnectionProvider>,
+    );
+
+    await user.click(
+      await screen.findByRole('button', { name: /使用这台 Mac 上的 Ello/ }),
+    );
+    expect(await screen.findByText('主界面')).toBeInTheDocument();
+
+    // 所有本机代理请求都不携带 ephemeralToken 或 Authorization 头，主进程全权注入
+    expect(proxyRequests.length).toBeGreaterThan(0);
+    for (const req of proxyRequests) {
+      expect(req.source).toBe('local');
+      expect(req.ephemeralToken).toBeUndefined();
+      expect(req.headers?.authorization).toBeUndefined();
+      expect(req.headers?.Authorization).toBeUndefined();
+    }
+    expect(JSON.stringify(localStorage)).not.toContain(backend.token);
+    expect(JSON.stringify(sessionStorage)).not.toContain(backend.token);
   });
 });

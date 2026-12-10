@@ -3,6 +3,12 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import {
+  DESKTOP_IPC_CHANNELS,
+  type DesktopLogLevel,
+  type OpenInTarget,
+} from '@ello/desktop-contract';
+
 import type {
   DesktopApiProxy,
   ProxyHttpRequest,
@@ -34,10 +40,7 @@ import type {
 
 const execFileAsync = promisify(execFile);
 
-/** 决策 A9 规定的桌面端 `Open in` 目标枚举。 */
-export type OpenInTarget = 'finder' | 'vscode' | 'terminal' | 'custom';
-
-export type DesktopLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
+export { DESKTOP_IPC_CHANNELS, type DesktopLogLevel, type OpenInTarget };
 
 const VALID_OPEN_IN_TARGETS = new Set<string>([
   'finder',
@@ -59,50 +62,6 @@ function hasControlChar(value: string): boolean {
   }
   return false;
 }
-
-/** 桌面端主进程与渲染器间全部受控 IPC 通道名（与 `preload-entry.ts` 保持 100% 一致）。 */
-export const DESKTOP_IPC_CHANNELS = {
-  openIn: 'ello:desktop:open-in',
-  openExternalUrl: 'ello:desktop:open-external-url',
-  setKeepAwake: 'ello:desktop:set-keep-awake',
-  setQuitHold: 'ello:desktop:set-quit-hold',
-  confirmQuit: 'ello:desktop:confirm-quit',
-  getState: 'ello:desktop:get-state',
-  localApiPort: 'ello:desktop:local-api-port',
-  localToken: 'ello:desktop:token:local',
-  remoteTokenLoad: 'ello:desktop:token:remote-load',
-  remoteTokenSave: 'ello:desktop:token:remote-save',
-  remoteTokenClear: 'ello:desktop:token:remote-clear',
-  proxyHasToken: 'ello:desktop:proxy:has-token',
-  proxyHttp: 'ello:desktop:proxy:http',
-  proxySseStart: 'ello:desktop:proxy:sse-start',
-  proxySseStop: 'ello:desktop:proxy:sse-stop',
-  notificationShow: 'ello:desktop:notification:show',
-  desktopLog: 'ello:desktop:log',
-  browserCreateTab: 'ello:desktop:browser:create-tab',
-  browserSetBounds: 'ello:desktop:browser:set-bounds',
-  browserNavigate: 'ello:desktop:browser:navigate',
-  browserHistory: 'ello:desktop:browser:history',
-  browserReload: 'ello:desktop:browser:reload',
-  browserStop: 'ello:desktop:browser:stop',
-  browserToggleDevTools: 'ello:desktop:browser:toggle-devtools',
-  browserSwitchProfile: 'ello:desktop:browser:switch-profile',
-  browserCloseTab: 'ello:desktop:browser:close-tab',
-  browserGetCdpEndpoint: 'ello:desktop:browser:get-cdp-endpoint',
-  browserCaptureScreenshot: 'ello:desktop:browser:capture-screenshot',
-  browserSetInspectMode: 'ello:desktop:browser:set-inspect-mode',
-  browserSyncComments: 'ello:desktop:browser:sync-comments',
-  browserFocusComment: 'ello:desktop:browser:focus-comment',
-  eventAgentCursor: 'ello:desktop:event:agent-cursor',
-  eventHandoffRequired: 'ello:desktop:event:handoff-required',
-  eventTabUpdated: 'ello:desktop:event:tab-updated',
-  eventElementCommentAdded: 'ello:desktop:event:element-comment-added',
-  eventElementCommentUpdated: 'ello:desktop:event:element-comment-updated',
-  eventElementCommentDeleted: 'ello:desktop:event:element-comment-deleted',
-  eventQuitHoldPrompt: 'ello:desktop:event:quit-hold-prompt',
-  eventProxySse: 'ello:desktop:event:proxy-sse',
-  eventNotificationClick: 'ello:desktop:event:notification-click',
-} as const;
 
 export type ExecFileRunner = (
   file: string,
@@ -469,21 +428,7 @@ export function registerDesktopIpcHandlers(
     return readLocalApiPort({ homeDirectory });
   });
 
-  // Token 存储通道
-  register(DESKTOP_IPC_CHANNELS.localToken, () => {
-    if (!tokenStore) {
-      throw new Error('Token store unavailable');
-    }
-    return tokenStore.readLocalToken();
-  });
-
-  register(DESKTOP_IPC_CHANNELS.remoteTokenLoad, () => {
-    if (!tokenStore) {
-      throw new Error('Token store unavailable');
-    }
-    return tokenStore.loadRemoteToken();
-  });
-
+  // 远端 Token 写/清通道（明文读取通道已永久下线：Token 永不离开主进程）
   register(DESKTOP_IPC_CHANNELS.remoteTokenSave, (_event, token: unknown) => {
     if (!tokenStore) {
       throw new Error('Token store unavailable');

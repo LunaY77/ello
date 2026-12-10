@@ -193,7 +193,9 @@ export class ApiTransport {
       throw abortError(callerSignal.reason);
     }
     const headers = new Headers(request.headers);
-    headers.set('Authorization', `Bearer ${this.#token}`);
+    if (this.#token) {
+      headers.set('Authorization', `Bearer ${this.#token}`);
+    }
 
     const useTimeout =
       !skipDefaultTimeout &&
