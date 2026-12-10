@@ -27,6 +27,6 @@ systemctl status ello.service
 journalctl -u ello.service -f
 ```
 
-`Type=exec` 让缺少用户、启动程序等立即报错，不代表 API 已就绪。`uv run --offline --no-sync` 只运行预装环境。`KillMode=mixed` 先让主进程接收 TERM、外壳按 recovery 宽限收尾；主进程退出或达到 40 秒后由 systemd 清理控制组余下的子进程。增大应用的停机宽限时也要相应增大此超时。故障退出等 5 秒重启，手动停止不重启。
+`Type=exec` 让缺少用户、启动程序等立即报错，不代表 API 已就绪。`uv run --offline --no-sync` 只运行预装环境。`KillMode=mixed` 先让主进程接收 TERM、服务按 recovery 宽限收尾；主进程退出或达到 40 秒后由 systemd 清理控制组余下的子进程。增大应用的停机宽限时也要相应增大此超时。故障退出等 5 秒重启，手动停止不重启。
 
 `StateDirectory` 为严格只读系统留下可写的持久目录；临时目录私有，禁止提权，不禁止启动 bash。此单元不是恶意工具的沙箱。升级：`systemctl stop ello`、备份 `/var/lib/ello`、更新代码并重跑锁定同步，再 `systemctl start ello`。密钥轮换后 `systemctl restart ello`。SSH 隧道、反代、备份要点见[容器部署](../docker/README.md)。
