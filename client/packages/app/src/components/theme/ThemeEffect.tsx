@@ -2,10 +2,11 @@ import { useEffect } from 'react';
 
 import { useResolvedTheme } from './use-resolved-theme';
 
+import { desktopSetZoomFactor } from '@/lib/desktop';
 import { isDesktop } from '@/lib/platform';
 import { useFontSize, useLocale } from '@/store/prefs';
 
-/** 把主题、语言与根字号写到 `<html>`。 */
+/** 把主题、语言与桌面端真实字号缩放同步到 `<html>` / Electron `webFrame`。 */
 export function ThemeEffect() {
   const desktop = isDesktop();
   const resolved = useResolvedTheme();
@@ -24,7 +25,13 @@ export function ThemeEffect() {
 
   useEffect(() => {
     if (desktop) {
-      document.documentElement.style.fontSize = `${fontSize}px`;
+      const appliedZoom = desktopSetZoomFactor(fontSize / 14);
+      if (appliedZoom !== null) {
+        // Electron 原生 webFrame 缩放已覆盖全部 px/rem 元素，避免再叠乘根字号导致双重放大。
+        document.documentElement.style.removeProperty('font-size');
+      } else {
+        document.documentElement.style.fontSize = `${fontSize}px`;
+      }
     } else {
       document.documentElement.style.removeProperty('font-size');
     }

@@ -289,6 +289,19 @@ describe('composer library', () => {
     expect(agyModel?.effort_levels).toContain('xhigh');
     expect(normalizeEffortForCapability('max', agyModel)).toBe('xhigh');
     expect(defaultEffortForModel(agyModel)).toBe('medium');
+
+    // 未命中静态/探测目录的自定义模型必须保留原值透传，绝不静默回退为 models[0]
+    const customModel = resolveModelCapability(
+      catalog,
+      'native',
+      'zai/glm-5.4[1m]',
+    );
+    expect(customModel).not.toBeNull();
+    expect(customModel?.id).toBe('zai/glm-5.4[1m]');
+    expect(customModel?.name).toBe('zai/glm-5.4[1m]');
+    expect(customModel?.harness).toBe('native');
+    expect(customModel?.available).toBe(true);
+    expect(resolveModelCapability(catalog, 'native', '   ')).toBeNull();
   });
 
   it('parses pasted plain text tokens into atomic segments while rejecting emails, URLs, currency, hex colors, headings, and plain paths', () => {

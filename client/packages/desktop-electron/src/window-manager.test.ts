@@ -146,7 +146,33 @@ describe('WindowManager', () => {
       'http://baidu.com',
     );
     expect(abortedResult.load_error).toBeNull();
+
+    // 模拟网络拒绝 ERR_CONNECTION_REFUSED：转为结构化 load_error 返回，杜绝主进程未捕获异常
+    tabWc.setLoadUrlHandler(() => {
+      const err = new Error(
+        "ERR_CONNECTION_REFUSED (-102) loading 'http://localhost:5173/'",
+      ) as Error & { code?: string; errno?: number };
+      err.code = 'ERR_CONNECTION_REFUSED';
+      err.errno = -102;
+      return Promise.reject(err);
+    });
+    const refusedResult = await manager.navigate(
+      'btab_events',
+      'http://localhost:5173',
+    );
+    expect(refusedResult.load_error).toEqual({
+      code: 'ERR_CONNECTION_REFUSED',
+      message: "ERR_CONNECTION_REFUSED (-102) loading 'http://localhost:5173/'",
+      url: 'http://localhost:5173/',
+    });
     tabWc.setLoadUrlHandler(null);
+
+    // 省略 url 创建空白标签页时不应强连 localhost:5173
+    const emptyTab = await manager.createTab({
+      browserTabId: 'btab_empty',
+    });
+    expect(emptyTab.url).toBe('');
+    expect(emptyTab.load_error).toBeNull();
 
     // 生命周期事件同步至渲染器
     tabWc.emit('did-start-loading');

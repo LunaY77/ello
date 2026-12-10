@@ -91,4 +91,48 @@ describe('visibleDrafts', () => {
     // 第一份已经去掉时，开头相同的记录无法和第二份区分，仍然按开头匹配。
     expect(visibleDrafts([second], late)).toEqual([]);
   });
+
+  it('retires the entire ended draft when the same run already has persisted output, preventing orphan reasoning drafts', () => {
+    const endedWithReasoning = draft({
+      id: 10,
+      ended: true,
+      baseline: 1,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '先梳理一下思路' },
+        { kind: 'text', itemIndex: 0, text: '这是最终回答' },
+      ],
+    });
+    // 后端仅落盘了 assistant 正文（未落盘或改写了 thinking），ended 草稿必须整份退场
+    const textOnlyRecord = base().text('这是最终回答').build();
+    expect(visibleDrafts([endedWithReasoning], textOnlyRecord)).toEqual([]);
+
+    // 即使正文经过重排不再前缀匹配，同 runId 已落盘且草稿已 ended 时也彻底退场
+    const reformattedRecord = base().text('格式化后的最终回答').build();
+    expect(visibleDrafts([endedWithReasoning], reformattedRecord)).toEqual([]);
+
+    // baseline 为 null 但草稿已 ended 且同 runId 已有落盘记录时，同样整份退场
+    const noBaselineEnded = draft({
+      id: 11,
+      ended: true,
+      baseline: null,
+      items: [{ kind: 'reasoning', itemIndex: 0, text: '思考过程' }],
+    });
+    expect(visibleDrafts([noBaselineEnded], textOnlyRecord)).toEqual([]);
+
+    // 仍在流式输出中（ended: false）的 reasoning 段在未匹配到 reasoning 记录前继续保留
+    const stillStreaming = draft({
+      id: 12,
+      ended: false,
+      baseline: 1,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '先梳理一下思路' },
+        { kind: 'text', itemIndex: 0, text: '这是最终回答' },
+      ],
+    });
+    const remainingStreaming = visibleDrafts([stillStreaming], textOnlyRecord);
+    expect(remainingStreaming).toHaveLength(1);
+    expect(remainingStreaming[0]?.items).toEqual([
+      { kind: 'reasoning', itemIndex: 0, text: '先梳理一下思路' },
+    ]);
+  });
 });

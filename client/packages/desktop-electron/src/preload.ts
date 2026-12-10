@@ -15,6 +15,7 @@ import type {
   ElectronContextBridge,
   ElectronIpcRenderer,
   ElectronRectangle,
+  ElectronWebFrame,
 } from './electron-types.js';
 import type {
   BrowserElementCommentDeletedPayload,
@@ -45,6 +46,18 @@ export interface DesktopHandoffPayload {
   message?: string | null;
 }
 
+/** Electron 桌面渲染进程允许的最小与最大缩放倍率（对应 12–18px 字号区间及适度裕量）。 */
+export const MIN_ZOOM_FACTOR = 0.75;
+export const MAX_ZOOM_FACTOR = 1.5;
+
+/** 将缩放倍率安全限幅到 `[0.75, 1.5]`；非有限数值回退为 `1`。 */
+export function clampZoomFactor(factor: number): number {
+  if (typeof factor !== 'number' || !Number.isFinite(factor)) {
+    return 1;
+  }
+  return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, factor));
+}
+
 /**
  * 经由 `contextBridge.exposeInMainWorld('elloDesktop', ...)` 暴露给 `@ello/app` 的受控桌面 API。
  * 严格隔离 `ipcRenderer` 与 Node 原语，绝不向渲染器泄漏底层句柄。
@@ -52,6 +65,8 @@ export interface DesktopHandoffPayload {
 export interface ElloDesktopPreloadApi {
   readonly isElectron: true;
   readonly platform: string;
+  setZoomFactor(factor: number): number;
+  getLocalApiPort(): Promise<number>;
   openIn(
     target: OpenInTarget,
     path: string,
@@ -165,6 +180,7 @@ export interface ElloDesktopPreloadApi {
 export function createPreloadApi(
   ipcRenderer: ElectronIpcRenderer,
   platform: string = process.platform,
+  webFrame?: ElectronWebFrame,
 ): ElloDesktopPreloadApi {
   const subscribe = (
     channel: string,
@@ -182,6 +198,13 @@ export function createPreloadApi(
   const api: ElloDesktopPreloadApi = {
     isElectron: true,
     platform,
+    setZoomFactor: (factor) => {
+      const clamped = clampZoomFactor(factor);
+      webFrame?.setZoomFactor(clamped);
+      return clamped;
+    },
+    getLocalApiPort: () =>
+      ipcRenderer.invoke(DESKTOP_IPC_CHANNELS.localApiPort) as Promise<number>,
     openIn: (target, targetPath, customApp) =>
       ipcRenderer.invoke(
         DESKTOP_IPC_CHANNELS.openIn,
@@ -390,8 +413,9 @@ export function exposeDesktopBridge(
   contextBridge: ElectronContextBridge,
   ipcRenderer: ElectronIpcRenderer,
   platform: string = process.platform,
+  webFrame?: ElectronWebFrame,
 ): ElloDesktopPreloadApi {
-  const api = createPreloadApi(ipcRenderer, platform);
+  const api = createPreloadApi(ipcRenderer, platform, webFrame);
   contextBridge.exposeInMainWorld('elloDesktop', api);
   return api;
 }

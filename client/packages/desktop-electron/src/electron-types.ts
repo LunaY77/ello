@@ -148,6 +148,12 @@ export interface ElectronContextBridge {
   exposeInMainWorld(apiKey: string, api: unknown): void;
 }
 
+/** Electron `webFrame` 最小受控接口（仅限 Preload 使用）。 */
+export interface ElectronWebFrame {
+  setZoomFactor(factor: number): void;
+  getZoomFactor?(): number;
+}
+
 /** Electron `powerSaveBlocker` 最小受控接口。 */
 export interface ElectronPowerSaveBlocker {
   start(type: 'prevent-app-suspension' | 'prevent-display-sleep'): number;

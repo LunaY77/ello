@@ -145,8 +145,13 @@ async function main() {
   electronEnv.ELLO_DESKTOP_APP_URL = appUrl;
 
   console.log(`[ello-desktop] launching Electron -> ${appUrl}`);
+  const electronArgs = [];
+  if (process.env.ELLO_DESKTOP_USE_SYSTEM_KEYCHAIN !== '1') {
+    electronArgs.push('--use-mock-keychain');
+  }
+  electronArgs.push(resolve(pkgDir, 'dist', 'entry.js'));
   const electronProc = trackChild(
-    spawn(electronBinary, [resolve(pkgDir, 'dist', 'entry.js')], {
+    spawn(electronBinary, electronArgs, {
       cwd: pkgDir,
       env: electronEnv,
       stdio: 'inherit',

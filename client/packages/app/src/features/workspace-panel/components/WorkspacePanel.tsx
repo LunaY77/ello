@@ -1,5 +1,11 @@
 import { AlertTriangle } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  useCallback,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 
 import { usePtyStore } from '../model/pty-store';
@@ -36,6 +42,9 @@ import {
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
+/** 跨路由切换保留用户主动打开的浏览器地址；初始为空，绝不默认强连 localhost:5173。 */
+let lastBrowserUrl = '';
+
 export interface WorkspacePanelProps {
   botId: string | null;
   sessionId: string | null;
@@ -67,7 +76,11 @@ export function WorkspacePanel({
   const { rightHeaderSlot, isBotsRoute, narrow } = useTopChromeSlots();
   const usePortalHeader = Boolean(isBotsRoute && !narrow && rightHeaderSlot);
 
-  const [browserUrl, setBrowserUrl] = useState('http://localhost:5173');
+  const [browserUrl, setBrowserUrlState] = useState(lastBrowserUrl);
+  const setBrowserUrl = useCallback((nextUrl: string) => {
+    lastBrowserUrl = nextUrl;
+    setBrowserUrlState(nextUrl);
+  }, []);
   const [homeNeedsCount, setHomeNeedsCount] = useState(0);
   const [pendingCloseTerminal, setPendingCloseTerminal] = useState<{
     tabId: string;
@@ -86,7 +99,7 @@ export function WorkspacePanel({
   useEffect(() => {
     if (!browserNavRequest) return;
     setBrowserUrl(browserNavRequest.url);
-  }, [browserNavRequest]);
+  }, [browserNavRequest, setBrowserUrl]);
 
   const hasPinnedInfo = Boolean(botId);
   const isKnownDynamic = rpTabs.some((tab) => tab.id === activeTab);

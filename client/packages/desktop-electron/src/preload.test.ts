@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
 import type { ElectronIpcRenderer } from './electron-types.js';
 import { createElloDesktopApp } from './main.js';
-import { exposeDesktopBridge } from './preload.js';
+import { clampZoomFactor, exposeDesktopBridge } from './preload.js';
 import { createMockElectronRuntime } from './test-helpers.js';
 
 describe('preload & main bootstrap', () => {
@@ -34,6 +34,7 @@ describe('preload & main bootstrap', () => {
     };
 
     const exposed = new Map<string, unknown>();
+    const zoomCalls: number[] = [];
     const api = exposeDesktopBridge(
       {
         exposeInMainWorld: (key, value) => {
@@ -42,6 +43,11 @@ describe('preload & main bootstrap', () => {
       },
       ipcRenderer,
       'darwin',
+      {
+        setZoomFactor: (factor) => {
+          zoomCalls.push(factor);
+        },
+      },
     );
 
     expect(exposed.get('elloDesktop')).toBe(api);
@@ -49,6 +55,14 @@ describe('preload & main bootstrap', () => {
     expect(api.isElectron).toBe(true);
     expect('ipcRenderer' in api).toBe(false);
 
+    // 缩放倍率安全限幅 0.75..1.5，非有限值回退 1
+    expect(clampZoomFactor(Number.NaN)).toBe(1);
+    expect(api.setZoomFactor(0.2)).toBe(0.75);
+    expect(api.setZoomFactor(18 / 14)).toBeCloseTo(18 / 14, 6);
+    expect(api.setZoomFactor(3)).toBe(1.5);
+    expect(zoomCalls).toEqual([0.75, 18 / 14, 1.5]);
+
+    await api.getLocalApiPort();
     await api.openIn('vscode', '/Users/alice/repo');
     await api.setKeepAwake(true);
     await api.setQuitHold(true);
@@ -61,6 +75,7 @@ describe('preload & main bootstrap', () => {
     await api.desktopLog('info', 'boot');
 
     expect(invoked.map((entry) => entry.channel)).toEqual([
+      DESKTOP_IPC_CHANNELS.localApiPort,
       DESKTOP_IPC_CHANNELS.openIn,
       DESKTOP_IPC_CHANNELS.setKeepAwake,
       DESKTOP_IPC_CHANNELS.setQuitHold,
