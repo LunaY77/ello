@@ -129,7 +129,7 @@ flowchart LR
 
 接入第 5 个外部 CLI 引擎时，**不需要重写子进程生命周期、信号回收或脱敏逻辑**，直接继承 `SubprocessHarness`（`services/harness/subprocess_base.py`）并按 5 步完成：
 
-1. **声明标识与注册**：在 `services/realtime/session_models.py` 的 `HarnessId` 与 `HARNESS_IDS`、以及 `HarnessRegistry.CANONICAL_HARNESS_ORDER` 中补充新引擎 ID，并在 `HarnessConcurrencyPolicy` 中设定合理的默认并发上限与错峰策略。
+1. **声明标识与注册**：在 `services/realtime/session_models.py` 的 `HarnessId` 与 `HARNESS_IDS`、以及模块级常量 `ello.services.harness.registry.CANONICAL_HARNESS_ORDER` 中补充新引擎 ID，并在 `HarnessConcurrencyPolicy` 中设定合理的默认并发上限与错峰策略。
 2. **继承 `SubprocessHarness` 实现 4 个协议钩子**：
    - `build_argv(request: HarnessRunRequest) -> Sequence[str]`：构造不含提示词的参数数组（基类会用 `assert_no_prompt_cli_args()` 强制拦截 `-p=`/`--prompt=` 参数泄漏）；
    - `format_stdin_message(request: HarnessRunRequest, prompt_text: str) -> str | bytes`：将首轮提示词序列化后通过 `stdin` 管道发送；

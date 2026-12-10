@@ -1,7 +1,7 @@
 # 本地快速上手、模型/CLI 接入与常见排障
 
 > **Agent 速查卡**
-> - **源码入口**：`python/packages/ello/src/ello/core/settings.py`、`cli/serve_cmd.py`、`core/lock.py`、`services/harness/`
+> - **源码入口**：`python/packages/ello/src/ello/core/settings.py`、`cli/serve.py`、`core/lock.py`、`services/harness/`
 > - **核心职责**：5 分钟本地从零拉起 `ello serve` 与 Web/Electron 客户端；配置 OpenAI/Magpie/外部 CLI Harness；隔离 `ELLO_HOME` 联调；覆盖 Top 10 高频报错排障。
 > - **不可违反的边界**：`config.toml` 全段落启用 `extra="forbid"`，严禁写入已废弃键（`primary_model`、`auxiliary_model`、`[connectors.feishu]` 等）；绝不手动删除 `run/serve.lock`；生产/联调密钥只经环境变量注入，绝不提交进 Git。
 > - **相关文档**：[配置、错误码与可观测性](../operations/config-errors-and-observability.md) · [全栈开发实战](./fullstack-feature-walkthrough.md) · [工程规范](../architecture/engineering.md)
@@ -158,13 +158,13 @@ EOF
 (cd python && uv run ello serve)
 
 # 3) 拉起独立 Electron 实例联调（终端 2）
+#    - ELLO_HOME="$DEV_HOME"：指向隔离目录（启动后在连接页填写 http://127.0.0.1:18765）
 #    - ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1：允许与正式版 Ello 同时运行
 #    - ELLO_DESKTOP_DISABLE_TRAY=1：不抢占系统托盘图标
 #    - --use-mock-keychain：避免 macOS 开发版反复弹出 Keychain 授权框
+ELLO_HOME="$DEV_HOME" \
 ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE=1 \
 ELLO_DESKTOP_DISABLE_TRAY=1 \
-ELLO_API_URL="http://127.0.0.1:18765" \
-ELLO_API_TOKEN="$ELLO_API_TOKEN" \
 pnpm --dir client desktop:dev -- --use-mock-keychain
 ```
 
