@@ -4,17 +4,28 @@ import {
   Check,
   History,
   Loader2,
+  Pencil,
   Play,
   Plus,
   Terminal,
+  Trash2,
   Workflow as WorkflowIcon,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { WorkflowEditorDialog } from './NewWorkflowDialog';
+
 import { PageHeader } from '@/components/layouts';
-import { RelativeTime } from '@/components/time';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Switch } from '@/components/ui/switch';
 import {
   useBots,
@@ -24,13 +35,66 @@ import {
   useWorkflows,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Workflow } from '@/lib/api';
+import type { Workflow, WorkflowRun } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
 import { useOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
+import { formatCompactAge, relativeAgo } from '@/utils/format';
+
+function formatRunStatus(
+  status: WorkflowRun['status'],
+  pick: (labels: { zh: string; en: string }) => string,
+): { label: string; className: string } {
+  switch (status) {
+    case 'running':
+      return {
+        label: pick({ zh: '运行中', en: 'Running' }),
+        className: 'bg-muted text-foreground',
+      };
+    case 'completed':
+      return {
+        label: pick({ zh: '已完成', en: 'Completed' }),
+        className: 'bg-diff-add-bg text-diff-add-fg',
+      };
+    case 'failed':
+      return {
+        label: pick({ zh: '失败', en: 'Failed' }),
+        className: 'bg-destructive/15 text-destructive',
+      };
+    case 'skipped_precheck':
+      return {
+        label: pick({ zh: '检查未满足已跳过', en: 'Skipped by check' }),
+        className: 'bg-muted text-muted-foreground',
+      };
+    default:
+      return {
+        label: pick({ zh: '空闲', en: 'Idle' }),
+        className: 'bg-muted text-muted-foreground',
+      };
+  }
+}
+
+function formatTriggerSource(
+  source: string,
+  pick: (labels: { zh: string; en: string }) => string,
+): string {
+  switch (source) {
+    case 'manual':
+      return pick({ zh: '手动触发', en: 'Manual' });
+    case 'schedule':
+    case 'cron':
+      return pick({ zh: '定时触发', en: 'Scheduled' });
+    case 'interval':
+      return pick({ zh: '间隔触发', en: 'Interval' });
+    case 'event':
+      return pick({ zh: '事件触发', en: 'Event' });
+    default:
+      return source;
+  }
+}
 
 function WorkflowRunsDrawer({ wfId }: { wfId: string }) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const { data, isLoading } = useWorkflowRuns(wfId);
   const runs = data?.items ?? [];
 
@@ -50,42 +114,57 @@ function WorkflowRunsDrawer({ wfId }: { wfId: string }) {
   }
   return (
     <div className="divide-y divide-border/50 border-t border-border/60 bg-muted/20 px-4 py-1 text-2xs">
-      {runs.slice(0, 8).map((run) => (
-        <div
-          key={run.id}
-          className="flex flex-wrap items-center justify-between gap-2 py-1.5"
-        >
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-muted-foreground">
-              {run.status}
-            </span>
-            <span className="text-muted-foreground">
-              ({run.trigger_source})
-            </span>
-            {run.precheck_exit !== null && run.precheck_exit !== undefined && (
-              <span className="font-mono text-muted-foreground">
-                precheck={run.precheck_exit}
+      {runs.slice(0, 8).map((run) => {
+        const statusMeta = formatRunStatus(run.status, pick);
+        const sourceLabel = formatTriggerSource(run.trigger_source, pick);
+        const startedText =
+          locale === 'en'
+            ? formatCompactAge(run.started_at)
+            : relativeAgo(run.started_at);
+        return (
+          <div
+            key={run.id}
+            className="flex flex-wrap items-center justify-between gap-2 py-1.5"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={cn(
+                  'inline-flex items-center rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+                  statusMeta.className,
+                )}
+              >
+                {statusMeta.label}
               </span>
-            )}
-            {run.error_message && (
-              <span className="truncate text-destructive">
-                {run.error_message}
-              </span>
-            )}
+              <span className="text-muted-foreground">{sourceLabel}</span>
+              {run.precheck_exit !== null &&
+                run.precheck_exit !== undefined && (
+                  <span className="font-mono text-muted-foreground">
+                    {pick({
+                      zh: `检查退出码 ${run.precheck_exit}`,
+                      en: `Check exit ${run.precheck_exit}`,
+                    })}
+                  </span>
+                )}
+              {run.error_message && (
+                <span className="truncate text-destructive">
+                  {run.error_message}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 font-mono text-muted-foreground tabular-nums">
+              {run.duration_ms !== null && run.duration_ms !== undefined && (
+                <span>{run.duration_ms}ms</span>
+              )}
+              <span>{startedText}</span>
+            </div>
           </div>
-          <div className="flex items-center gap-2 font-mono text-muted-foreground tabular-nums">
-            {run.duration_ms !== null && run.duration_ms !== undefined && (
-              <span>{run.duration_ms}ms</span>
-            )}
-            <RelativeTime value={run.started_at} mode="ago" />
-          </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
 
-/** 工作流页面：支持 Cron/间隔/事件、`precheck_cmd`、`202 Accepted` 异步触发与运行历史抽屉。 */
+/** 工作流页面：支持创建、编辑、删除确认、异步触发与本地化运行历史抽屉。 */
 export function WorkflowsView() {
   const { t, pick } = useI18n();
   const shell = useShell();
@@ -97,6 +176,10 @@ export function WorkflowsView() {
   const [runningIds, setRunningIds] = useState<Set<string>>(() => new Set());
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [expandedRunsId, setExpandedRunsId] = useState<string | null>(null);
+  const [editingWorkflow, setEditingWorkflow] = useState<Workflow | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Workflow | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const cancelDeleteRef = useRef<HTMLButtonElement>(null);
 
   const botHandleMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -131,7 +214,7 @@ export function WorkflowsView() {
       });
       toast.success(
         res.disposition === 'queued' || res.accepted
-          ? `${workflow.name} · ${pick({ zh: '已入队异步执行（202）', en: 'Queued for async run (202)' })}`
+          ? `${workflow.name} · ${pick({ zh: '已入队异步执行', en: 'Queued for execution' })}`
           : `${workflow.name} · ${t('wf.justRan')}`,
       );
     } catch (error) {
@@ -171,6 +254,29 @@ export function WorkflowsView() {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!shell || !deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      await shell.api.deleteWorkflow(deleteTarget.id);
+      if (expandedRunsId === deleteTarget.id) {
+        setExpandedRunsId(null);
+      }
+      await invalidateWorkflows();
+      toast.success(
+        pick({
+          zh: `已删除工作流 ${deleteTarget.name}`,
+          en: `Deleted workflow ${deleteTarget.name}`,
+        }),
+      );
+      setDeleteTarget(null);
+    } catch (error) {
+      toast.error(describeError(error).text);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-y-auto bg-background">
       <PageHeader>
@@ -191,13 +297,13 @@ export function WorkflowsView() {
         </div>
       </PageHeader>
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-6">
-        {isLoading && workflows.length === 0 && (
+        {(shell === null || isLoading) && workflows.length === 0 && (
           <div className="rounded-xl border border-border bg-card p-8 text-center text-sm text-muted-foreground">
             {pick({ zh: '正在加载工作流…', en: 'Loading workflows…' })}
           </div>
         )}
 
-        {!isLoading && workflows.length === 0 && (
+        {shell !== null && !isLoading && workflows.length === 0 && (
           <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card/40 px-6 py-14 text-center">
             <WorkflowIcon className="size-6 text-muted-foreground/70" />
             <p className="text-sm font-medium text-muted-foreground">
@@ -244,11 +350,13 @@ export function WorkflowsView() {
                         </span>
                         {workflow.precheck_cmd && (
                           <span
-                            title={`precheck: ${workflow.precheck_cmd}`}
-                            className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+                            title={workflow.precheck_cmd}
+                            className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground"
                           >
                             <Terminal className="size-2.5" />
-                            <span>precheck</span>
+                            <span>
+                              {pick({ zh: '前置检查', en: 'Pre-check' })}
+                            </span>
                           </span>
                         )}
                       </div>
@@ -268,7 +376,7 @@ export function WorkflowsView() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5">
                       {isRunning && (
                         <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
                           <Loader2 className="size-3.5 animate-spin" />
@@ -299,6 +407,39 @@ export function WorkflowsView() {
                         }}
                       >
                         <History className="size-3.5" />
+                      </Button>
+
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={pick({
+                          zh: `编辑 ${workflow.name}`,
+                          en: `Edit ${workflow.name}`,
+                        })}
+                        title={pick({ zh: '编辑', en: 'Edit' })}
+                        onClick={() => {
+                          setEditingWorkflow(workflow);
+                        }}
+                      >
+                        <Pencil className="size-3.5" />
+                      </Button>
+
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={pick({
+                          zh: `删除 ${workflow.name}`,
+                          en: `Delete ${workflow.name}`,
+                        })}
+                        title={pick({ zh: '删除', en: 'Delete' })}
+                        onClick={() => {
+                          setDeleteTarget(workflow);
+                        }}
+                        className="text-muted-foreground hover:text-destructive"
+                      >
+                        <Trash2 className="size-3.5" />
                       </Button>
 
                       <Button
@@ -335,6 +476,72 @@ export function WorkflowsView() {
           </div>
         )}
       </div>
+
+      {/* Edit workflow modal */}
+      {editingWorkflow && (
+        <WorkflowEditorDialog
+          open
+          workflow={editingWorkflow}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) setEditingWorkflow(null);
+          }}
+        />
+      )}
+
+      {/* Delete confirmation dialog */}
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent
+          className="max-w-[420px]"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            cancelDeleteRef.current?.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>
+              {pick({ zh: '删除工作流', en: 'Delete workflow' })}
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              {deleteTarget
+                ? pick({
+                    zh: `确认永久删除工作流「${deleteTarget.name}」？删除后将停止后续自动触发。`,
+                    en: `Permanently delete workflow "${deleteTarget.name}"? Future scheduled or event triggers will stop.`,
+                  })
+                : ''}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              ref={cancelDeleteRef}
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={deleting}
+              onClick={() => {
+                setDeleteTarget(null);
+              }}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              loading={deleting}
+              onClick={() => {
+                void handleConfirmDelete();
+              }}
+            >
+              {pick({ zh: '确认删除', en: 'Delete' })}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

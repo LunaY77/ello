@@ -90,6 +90,50 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
     );
   });
 
+  it('edits and deletes a workflow with confirmation and localizes run history status', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(<WorkflowsView />, {
+      shell: createTestShell(backend),
+    });
+
+    const list = await screen.findByRole('list', { name: '工作流' });
+    const first = within(list).getAllByRole('listitem')[0];
+    if (!first) throw new Error('missing first workflow');
+
+    // Edit workflow via pencil button
+    await user.click(
+      within(first).getByRole('button', { name: /编辑 每日技术早报/ }),
+    );
+    const editDialog = await screen.findByRole('dialog');
+    const nameInput = within(editDialog).getByLabelText('名称');
+    await user.clear(nameInput);
+    await user.type(nameInput, '每日技术晨报');
+    await user.click(
+      within(editDialog).getByRole('button', { name: '保存修改' }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+    expect(await screen.findByText('每日技术晨报')).toBeInTheDocument();
+
+    // Delete workflow via confirmation dialog
+    await user.click(screen.getByRole('button', { name: /删除 每日技术晨报/ }));
+    const deleteDialog = await screen.findByRole('dialog');
+    await user.click(
+      within(deleteDialog).getByRole('button', { name: '确认删除' }),
+    );
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'DELETE' &&
+            /^\/v1\/workflows\/[^/]+$/.test(req.path),
+        ),
+      ).toBe(true);
+    });
+  });
+
   it('renders empty state when no workflows exist', async () => {
     const backend = new FakeBackend();
     backend.workflows = [];

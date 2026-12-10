@@ -120,4 +120,59 @@ describe('UsageDialog (T3 Code layout + Contribution Activity Heatmap)', () => {
       await within(dialog).findByText('所选范围内暂无报告订阅限额的引擎。'),
     ).toBeInTheDocument();
   });
+
+  it('renders global concurrency limit label for harness: null, localizes concurrent_runs, and hides reset button on default empty report', async () => {
+    renderWithProviders(
+      <UsageDialog
+        initialTab="limits"
+        reportOverride={{
+          range: '30d',
+          totalSessions: 0,
+          netSpendUsd: 0,
+          cacheSavingsUsd: 0,
+          costByType: { inputUsd: 0, cacheReadUsd: 0, outputUsd: 0 },
+          tokens: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0,
+          },
+          providers: [],
+          daily: [],
+          activity: { weeks: 0, activeDays: 0, currentStreak: 0, cells: [] },
+          models: [],
+          limits: [
+            {
+              id: 'global-conc',
+              harness: null,
+              windowLabel: '当前并发',
+              usedPercent: 33,
+              usedDetail: '2 / 6 concurrent_runs',
+              used: 2,
+              limit: 6,
+              unit: 'concurrent_runs',
+              resetsIn: '—',
+            },
+          ],
+        }}
+      />,
+    );
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('全局并发上限')).toBeInTheDocument();
+    expect(within(dialog).getByText('2 / 6 并发任务')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Ello 内置')).toBeNull();
+    expect(within(dialog).queryByText(/concurrent_runs/)).toBeNull();
+
+    // Switch to Cost tab (empty default filters) -> Reset filters button must NOT appear
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole('tab', { name: '费用' }));
+    expect(
+      await within(dialog).findByText('当前筛选条件下无用量记录'),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).queryByRole('button', { name: '重置筛选' }),
+    ).toBeNull();
+  });
 });

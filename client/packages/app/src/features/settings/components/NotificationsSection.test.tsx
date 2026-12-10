@@ -178,24 +178,34 @@ describe('Notifications page (C32)', () => {
     expect(getPrefsState().notifications.dnd.allowP0Bypass).toBe(false);
   });
 
-  it('mutes and rolls back on failure for individual bots and TeamFolders', async () => {
+  it('mutes and rolls back on failure for individual bots and real bot groups', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const firstBot = backend.bots[0];
-    if (!firstBot) throw new Error('expected seeded bot');
+    const secondBot = backend.bots[1];
+    if (!firstBot || !secondBot) throw new Error('expected seeded bots');
 
-    patchPrefsState({
-      teamFolders: [
-        {
-          id: 'folder-eng',
-          name: 'Core Eng',
-          botIds: [firstBot.id],
-          collapsed: false,
-        },
-      ],
-    });
+    const now = new Date().toISOString();
+    backend.botGroups = [
+      {
+        id: 'grp_core',
+        name: 'Core Eng',
+        member_bot_ids: [firstBot.id, secondBot.id],
+        reply_policy: { kind: 'all' },
+        muted: false,
+        unread: false,
+        last_message: null,
+        last_message_at: null,
+        revision: 1,
+        created_at: now,
+        updated_at: now,
+      },
+    ];
 
     render(sinkWith('granted'), backend);
+
+    expect(screen.queryByText(/TeamFolder/)).toBeNull();
+    expect(screen.queryByText(/跨设备同步/)).toBeNull();
 
     const botSwitch = await screen.findByRole('switch', {
       name: `静音 @${firstBot.handle}`,
@@ -214,82 +224,97 @@ describe('Notifications page (C32)', () => {
       ).toBe(true);
     });
 
-    // Folder mute fails -> rolls back mutedFolderIds
+    // Group mute succeeds via PATCH /v1/bot-groups/{id}
+    const groupSwitch = await screen.findByRole('switch', {
+      name: '静音群聊 Core Eng',
+    });
+    expect(groupSwitch).toHaveAttribute('aria-checked', 'false');
+    await user.click(groupSwitch);
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'PATCH' && req.path === '/v1/bot-groups/grp_core',
+        ),
+      ).toBe(true);
+    });
+    expect(groupSwitch).toHaveAttribute('aria-checked', 'true');
+
+    // Group unmute fails -> rolls back to muted=true and displays inline error
     backend.failNext(
-      (req) => req.path === `/v1/bots/${firstBot.id}/mute`,
+      (req) => req.method === 'PATCH' && req.path === '/v1/bot-groups/grp_core',
       'network',
     );
-    const folderSwitch = screen.getByRole('switch', {
-      name: '静音分组 Core Eng',
-    });
-    await user.click(folderSwitch);
+    await user.click(groupSwitch);
 
     await waitFor(() => {
-      expect(getPrefsState().notifications.mutedFolderIds).toEqual([]);
+      expect(groupSwitch).toHaveAttribute('aria-checked', 'true');
       expect(
         screen.getByText('更新静音状态失败，已回滚至上次状态。'),
       ).toBeInTheDocument();
     });
   });
 
-  it('rolls back only the failed folder/bot without clobbering concurrent mutations', async () => {
+  it('rolls back only the failed group mute without clobbering concurrent mutations', async () => {
     const backend = new FakeBackend();
     const botA = backend.bots[0];
     const botB = backend.bots[1];
     if (!botA || !botB) throw new Error('expected at least two seeded bots');
+    const now = new Date().toISOString();
 
-    patchPrefsState({
-      teamFolders: [
-        {
-          id: 'folder-a',
-          name: 'Alpha',
-          botIds: [botA.id],
-          collapsed: false,
-        },
-        {
-          id: 'folder-b',
-          name: 'Beta',
-          botIds: [botB.id],
-          collapsed: false,
-        },
-      ],
-    });
+    backend.botGroups = [
+      {
+        id: 'grp_alpha',
+        name: 'Alpha',
+        member_bot_ids: [botA.id, botB.id],
+        reply_policy: { kind: 'all' },
+        muted: false,
+        unread: false,
+        last_message: null,
+        last_message_at: null,
+        revision: 1,
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: 'grp_beta',
+        name: 'Beta',
+        member_bot_ids: [botA.id, botB.id],
+        reply_policy: { kind: 'all' },
+        muted: false,
+        unread: false,
+        last_message: null,
+        last_message_at: null,
+        revision: 1,
+        created_at: now,
+        updated_at: now,
+      },
+    ];
 
     render(sinkWith('granted'), backend);
-    await screen.findByRole('switch', { name: `静音 @${botA.handle}` });
+    const alphaSwitch = await screen.findByRole('switch', {
+      name: '静音群聊 Alpha',
+    });
+    const betaSwitch = screen.getByRole('switch', { name: '静音群聊 Beta' });
 
-    // Folder B succeeds while Folder A fails -> Folder B must remain muted
     backend.failNext(
-      (req) => req.path === `/v1/bots/${botA.id}/mute`,
+      (req) =>
+        req.method === 'PATCH' && req.path === '/v1/bot-groups/grp_alpha',
       'network',
     );
 
-    const folderASwitch = screen.getByRole('switch', {
-      name: '静音分组 Alpha',
-    });
-    const folderBSwitch = screen.getByRole('switch', {
-      name: '静音分组 Beta',
-    });
-
-    fireEvent.click(folderASwitch);
-    fireEvent.click(folderBSwitch);
+    fireEvent.click(alphaSwitch);
+    fireEvent.click(betaSwitch);
 
     await waitFor(() => {
-      expect(getPrefsState().notifications.mutedFolderIds).toEqual([
-        'folder-b',
-      ]);
       expect(
         screen.getByText('更新静音状态失败，已回滚至上次状态。'),
       ).toBeInTheDocument();
     });
 
     await waitFor(() => {
-      expect(
-        screen.getByRole('switch', { name: `静音 @${botB.handle}` }),
-      ).toHaveAttribute('aria-checked', 'true');
-      expect(
-        screen.getByRole('switch', { name: `静音 @${botA.handle}` }),
-      ).toHaveAttribute('aria-checked', 'false');
+      expect(betaSwitch).toHaveAttribute('aria-checked', 'true');
+      expect(alphaSwitch).toHaveAttribute('aria-checked', 'false');
     });
   });
 
@@ -320,9 +345,9 @@ describe('Notifications page (C32)', () => {
     ).toBeInTheDocument();
   });
 
-  it('tells where it is stored and where the system decides', async () => {
+  it('tells where mute states persist and where the system decides', async () => {
     render(sinkWith('granted'));
-    expect(await screen.findByText(/保存在本机/)).toBeInTheDocument();
+    expect(await screen.findByText(/持久化在控制面服务端/)).toBeInTheDocument();
     expect(screen.getByText(/由浏览器决定/)).toBeInTheDocument();
   });
 
