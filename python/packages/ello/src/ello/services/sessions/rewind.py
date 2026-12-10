@@ -1,5 +1,5 @@
 # pyright: strict
-"""双模式非破坏性 Rewind 与服务端原子 Restore 服务（D4）。"""
+"""双模式非破坏性 Rewind 与服务端原子 Restore 服务。"""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ class SessionRewindService:
         self._inbox_repo = InboxRepository(db)
 
     async def rewind_session(self, session_id: str, request: RewindRequest) -> RewindResponse:
-        """双模式非破坏性 Rewind（D4）：共用调度器每会话锁，保留全部 JSONL 字节，可选还原代码。"""
+        """双模式非破坏性 Rewind：共用调度器每会话锁，保留全部 JSONL 字节，可选还原代码。"""
         async with self._scheduler.session_lock(session_id):
             return await self._rewind_session_locked(session_id, request)
 

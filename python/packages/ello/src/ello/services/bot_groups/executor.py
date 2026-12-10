@@ -106,6 +106,9 @@ class SchedulerBotGroupReplyExecutor:
         return "native"
 
     async def _create_ephemeral_session(self, group_id: str, bot: BotRow) -> SessionRow:
+        # 每次群聊回复隔离在独立 ephemeral btw 会话中执行：
+        # 1) 避免多人群聊上下文污染该 Bot 的主私聊/home 会话历史与原生线程；
+        # 2) 消除群内并发触发与用户私聊之间在 RunScheduler 每会话互斥锁上的争用。
         harness = self._resolve_harness(bot)
         now = self._db.now()
         session_id = generate_id(ID_PREFIX_SESSION)

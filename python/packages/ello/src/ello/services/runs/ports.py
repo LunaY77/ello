@@ -170,7 +170,7 @@ class RunSubmissionResult(BaseModel):
 
 
 class StartupRecoveryReport(BaseModel):
-    """服务重启恢复审计报告（对应 D12）。"""
+    """服务重启恢复审计报告（中断清理与按需自动续跑统计）。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

@@ -1,5 +1,5 @@
 # pyright: strict
-"""四级统一权限引擎：实现 D1/A1 矩阵、Bot inherit 解析、smart_auto 安全回退与 L3 不可绕过硬阻断。"""
+"""四级统一权限引擎：实现四档风险决策矩阵、Bot inherit 解析、smart_auto 安全回退与 L3 不可绕过硬阻断。"""
 
 from __future__ import annotations
 

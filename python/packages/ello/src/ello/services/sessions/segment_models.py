@@ -1,5 +1,5 @@
 # pyright: strict
-"""D8 富文本 Composer 保序 `segments[]`、消息入站与运行中排队队列强类型模型。"""
+"""富文本 Composer 保序 `segments[]`、消息入站与运行中排队队列强类型模型。"""
 
 from __future__ import annotations
 

@@ -19,7 +19,6 @@ from ello_agent.messages import AssistantMessageItem, ItemMeta, Message, OutputT
 from ello_agent.session import RunEndedData
 
 from .consistency import WritebackConsistencyGuard
-from .errors import SessionOperationError
 from .journal import SessionJournal
 from .ports import HarnessRunOutcome
 from .repository import INCOMPLETE_RUN_STATUSES, TERMINAL_RUN_STATUSES
@@ -52,6 +51,9 @@ class RunOutcomePersister:
         outcome: HarnessRunOutcome,
     ) -> bool:
         """校验一致性后将 Run 终态、助手回复、上下文水位与原生线程原子落盘。"""
+        # 双重一致性守卫不变量（落盘前读检 + 写事务内复检）：
+        # 1) 写 JSONL 前先读检，阻断已被 cancel/rewind/supersede 的陈旧 Run 向会话日志追加脏节点；
+        # 2) 写 SQLite 时在 BEGIN IMMEDIATE 事务内复检，消除 JSONL 追加到 DB 提交之间的 TOCTOU 窗口。
         async with self._db.read_session() as read_db:
             _, _, reject_reason = await self._consistency.validate_writeback_consistency(
                 read_db,
@@ -161,7 +163,7 @@ class RunOutcomePersister:
 
     async def persist_domain_failure(self, active: ActiveRun, exc: DomainError) -> None:
         """将领域异常写入失败态并广播结构化 `ERROR` 与 `RUN_STATE` 事件。"""
-        code = exc.error_code if isinstance(exc, SessionOperationError) else exc.code.value
+        code = exc.public_code
         if not await self._mark_run_failed_if_active(active, error_code=code, error_message=exc.message):
             return
         if not self._realtime.is_closed:

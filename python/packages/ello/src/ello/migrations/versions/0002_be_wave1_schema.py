@@ -1,5 +1,5 @@
 # pyright: strict
-"""BE-Wave 1 增量迁移：补齐 `idx_sessions_fork_origin` 索引与 `swarm_tasks.origin_bot_id`。
+"""增量迁移：补齐 `idx_sessions_fork_origin` 索引与 `swarm_tasks.origin_bot_id`。
 
 Revision ID: 0002_be_wave1_schema
 Revises: 0001_initial

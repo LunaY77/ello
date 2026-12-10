@@ -27,7 +27,6 @@ from ello.tracing.context import is_valid_trace_id, new_trace_context, trace_con
 from ello_agent.errors import ElloError
 from ello_agent.session import RunStartedData
 
-from .errors import SessionOperationError
 from .gate import ConcurrencyGate, SlotPermit
 from .journal import SessionJournal
 from .outcome import RunOutcomePersister
@@ -149,7 +148,7 @@ class RunExecutor:
                 await self._persister.persist_domain_failure(active, exc)
             except DomainError as exc:
                 final_status = "failed"
-                final_error_type = exc.error_code if isinstance(exc, SessionOperationError) else exc.code.value
+                final_error_type = exc.public_code
                 final_error_message = exc.message
                 await self._persister.persist_domain_failure(active, exc)
             except _UNEXPECTED_EXEC_ERRORS as exc:
@@ -177,6 +176,9 @@ class RunExecutor:
         """按显式生命周期阶段无死锁取消运行中或排队中的 Run。"""
         handle_to_cancel: HarnessRunHandle | None = None
         task_to_cancel: asyncio.Task[None] | None = None
+        # 锁顺序不变量：仅在 active.lock 内完成状态迁移与句柄快照，
+        # 严禁持锁 await handle.cancel()，否则与 _start_and_wait_harness / _cleanup_active_run
+        # 形成互等死锁；在 PENDING/STARTING 阶段尚未产出 handle，需直接 cancel 宿主协程。
         async with active.lock:
             active.cancel_requested = True
             if active.phase in (RunLifecycleState.CLOSING, RunLifecycleState.CLOSED):
@@ -336,6 +338,8 @@ class RunExecutor:
         handle = await self._runner.start(request, ctx)
         active.handle = handle
 
+        # 竞态收口：runner.start() 异步拉起子进程期间可能已并发收到 cancel_active_run，
+        # 必须在拿到 handle 后再次持锁检查 cancel_requested，避免已取消的 Run 泄漏孤儿进程进入 STREAMING。
         cancel_immediately = False
         async with active.lock:
             if active.cancel_requested:
@@ -435,6 +439,9 @@ class RunExecutor:
             active.cancel_requested = True
             active.phase = RunLifecycleState.CLOSING
             handle = active.handle
+        # 取消路径使用 asyncio.shield 保护底层句柄终止与 DB 取消态落盘，
+        # 防止外层二次 cancel 打断清理导致子进程残留或 Run 永久卡死在 running；
+        # 调用方在捕获后仍继续 re-raise CancelledError 以遵守结构化取消传播。
         if handle is not None:
             try:
                 await asyncio.shield(handle.cancel())
@@ -454,7 +461,9 @@ class RunExecutor:
             permit = active.permit
             active.permit = None
         if permit is not None:
+            # 无论正常退出、异常还是取消，都必须 shield 归还并发槽，否则全局/Harness 槽位会永久泄漏。
             await asyncio.shield(self._gate.release(permit))
+        # 按对象身份（is active）清理注册表，防止并发已接替该会话的新 Run 被旧 Run 的 finally 误删。
         if self._active_by_session.get(active.session_id) is active:
             self._active_by_session.pop(active.session_id, None)
         if self._active_by_run.get(active.run_id) is active:

@@ -1,5 +1,5 @@
 # pyright: strict
-"""D8 富文本 Composer 保序 `segments[]` 与结构化 `parts[]` 归一化编译器。"""
+"""富文本 Composer 保序 `segments[]` 与结构化 `parts[]` 归一化编译器。"""
 
 from __future__ import annotations
 
@@ -259,7 +259,7 @@ async def compile_message_payload(
     session_row: SessionRow,
     bot_repo: BotRepository,
 ) -> CompiledMessagePayload:
-    """将 D8 保序 `segments[]` 与结构化 `parts[]` 编译为内核标准消息载荷，严守出现顺序。"""
+    """将保序 `segments[]` 与结构化 `parts[]` 编译为内核标准消息载荷，严守出现顺序。"""
     acc = _SegmentAccumulator(
         text_pieces=[],
         serialized_segments=[],

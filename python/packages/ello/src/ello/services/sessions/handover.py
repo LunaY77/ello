@@ -1,5 +1,5 @@
 # pyright: strict
-"""会话分叉（`btw` / `handoff` / `branch`）、`btw` 双出口与零中断 `Hand to bot` 移交服务（D3）。"""
+"""会话分叉（`btw` / `handoff` / `branch`）、`btw` 双出口与零中断 `Hand to bot` 移交服务。"""
 
 from __future__ import annotations
 

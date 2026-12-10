@@ -7,6 +7,7 @@ from ello.models.enums import WorkItemStatus
 
 from .errors import (
     ItemDependencyCycleError,
+    ItemErrorCode,
     ItemHierarchyCycleError,
     ItemTreeDepthExceededError,
     WorkItemScopeForbiddenError,
@@ -45,6 +46,7 @@ __all__ = [
     "CreateWorkItemInput",
     "CreateWorkItemLinkInput",
     "ItemDependencyCycleError",
+    "ItemErrorCode",
     "ItemHierarchyCycleError",
     "ItemTreeDepthExceededError",
     "UpdateWorkItemInput",

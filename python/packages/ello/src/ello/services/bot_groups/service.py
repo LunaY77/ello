@@ -176,6 +176,9 @@ class BotGroupService:
                 recent_messages=recent_snapshot,
             )
             task_name = f"bot-group-reply:{group_id}:{target_bot.id}:{trigger_message.id}"
+            # 所有回复协程必须经 task_registry 托管并在 done 回调中摘除 _in_flight_tasks：
+            # 1) 保证停机 Step 2 可统一取消并回收全部在途群回复，杜绝游离协程访问已关闭数据库；
+            # 2) _in_flight_tasks 仅作观测/等待集合，依赖 done 回调自动释放避免内存累积。
             task = self._task_registry.spawn_background(task_name, self._run_single_bot_reply(request))
             self._in_flight_tasks.add(task)
             task.add_done_callback(self._in_flight_tasks.discard)
@@ -185,6 +188,8 @@ class BotGroupService:
         executor: BotGroupReplyExecutor,
         request: BotGroupReplyRequest,
     ) -> str:
+        # 信号量仅包裹外部 Harness/LLM 回复生成，拿回文本后立刻释放再落盘 SQLite，
+        # 避免慢 DB 写回占住群级并发配额。
         async with self._semaphore:
             reply_text = await executor.generate_reply(request)
         cleaned = reply_text.strip()
@@ -215,6 +220,7 @@ class BotGroupService:
                 trigger_message_id=request.trigger_message.id,
             )
         except asyncio.CancelledError:
+            # 停机或显式取消必须向外传播 CancelledError，绝不伪装成失败消息写库。
             log.info(
                 "群聊 Bot 回复任务已取消",
                 event_name="bot_group_reply_cancelled",

@@ -54,7 +54,7 @@ class PermissionAction(StrEnum):
 
 @unique
 class ActionCategory(StrEnum):
-    """权限矩阵（A1）使用的标准化操作类别。"""
+    """四档权限矩阵使用的标准化操作类别。"""
 
     READ_ONLY = "read_only"
     WORKSPACE_FILE_EDIT = "workspace_file_edit"

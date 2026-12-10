@@ -187,6 +187,9 @@ class MailboxService:
             tracestate=resolved_ts,
         )
 
+        # 防止丢唤醒（Lost Wakeup）不变量：必须在投递给对等 Bot（_deliver_via_scheduler）之前
+        # 注册内存 waiter；否则若对等 Bot 极快回复，reply_message 将查不到 waiter 而错误走冷路径，
+        # 导致当前协程一直等到 timeout 才退出。
         waiter: PeerWaiter | None = None
         if wait:
             waiter = self._register_waiter(
@@ -213,6 +216,7 @@ class MailboxService:
                 timeout_seconds=timeout_seconds,
             )
         finally:
+            # 无论热路径命中、超时还是投递异常，必须摘除 waiter 防止 _pending_waiters 槽位泄漏。
             if waiter is not None:
                 self._pending_waiters.pop(question_row.id, None)
 
@@ -257,6 +261,8 @@ class MailboxService:
         publish_message_event(self._realtime, consumed_original, created=False)
         publish_message_event(self._realtime, reply_row, created=True)
 
+        # 先落盘回复与消费原消息，再尝试命中内存热路径 waiter：
+        # 保证即便热路径唤醒后发生进程崩溃，冷路径仍可从 SQLite 恢复完整问答记录。
         waiter = self._pending_waiters.get(original.id)
         if waiter is not None and not waiter.future.done():
             waiter.future.set_result(reply_row)

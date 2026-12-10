@@ -141,6 +141,8 @@ async def release_peer_slot_if_active(
     waiter: PeerWaiter,
 ) -> bool:
     """若调用者 Run 处于活跃运行态则释放其 LLM 并发槽进入 `waiting_for_peer`。"""
+    # 若对等回复在投递返回前已率先完成（waiter.future.done()），直接跳过释放/重获槽位，
+    # 避免无意义的槽位抖动和短暂排队饥饿。
     run_id = waiter.caller_run_id
     if waiter.future.done() or run_id is None or not scheduler.is_run_active(run_id):
         return False
@@ -182,6 +184,8 @@ async def reacquire_peer_slot_if_released(
         wait_ms=(time.monotonic() - wait_started) * 1000.0,
         attributes={"ello.swarm_id": question_row.swarm_id},
     )
+    # 使用 shield 保护重获 LLM 槽，确保热路径超时或外部取消退出时仍把 Run 状态从
+    # waiting_for_peer 恢复一致；若 Run 自身正在关闭，reacquire_llm_slot 内部会主动归还槽位并抛 CancelledError。
     with contextlib.suppress(asyncio.CancelledError):
         await asyncio.shield(
             scheduler.reacquire_llm_slot(
