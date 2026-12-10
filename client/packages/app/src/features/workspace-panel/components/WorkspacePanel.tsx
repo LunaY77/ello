@@ -26,8 +26,14 @@ import {
 } from '@/components/ui/dialog';
 import { useBootstrap, useSession } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { usePrefsStore } from '@/store/prefs';
-import { useUiStore } from '@/store/ui';
+import { useBrowserNavRequest } from '@/store/overlays';
+import { usePrefsActions } from '@/store/prefs';
+import {
+  useActiveTab,
+  useRpMax,
+  useRpTabs,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface WorkspacePanelProps {
@@ -46,18 +52,18 @@ export function WorkspacePanel({
   const { data: session } = useSession(sessionId);
   const effectiveWorktreeId = session?.worktree_id ?? null;
 
-  const rpTabs = useUiStore((s) => s.rpTabs);
-  const activeTab = useUiStore((s) => s.activeTab);
-  const setActiveTab = useUiStore((s) => s.setActiveTab);
-  const openPanelTab = useUiStore((s) => s.openPanelTab);
-  const closePanelTab = useUiStore((s) => s.closePanelTab);
-  const reorderRpTabs = useUiStore((s) => s.reorderRpTabs);
-  const openLauncher = useUiStore((s) => s.openLauncher);
-  const browserNavRequest = useUiStore((s) => s.browserNavRequest);
+  const rpTabs = useRpTabs();
+  const activeTab = useActiveTab();
+  const setActiveTab = useWorkbenchActions().setActiveTab;
+  const openPanelTab = useWorkbenchActions().openPanelTab;
+  const closePanelTab = useWorkbenchActions().closePanelTab;
+  const reorderRpTabs = useWorkbenchActions().reorderRpTabs;
+  const openLauncher = useWorkbenchActions().openLauncher;
+  const browserNavRequest = useBrowserNavRequest();
 
-  const maximized = useUiStore((s) => s.rpMax);
-  const toggleRightPanel = usePrefsStore((s) => s.toggleRightPanel);
-  const toggleRightPanelMaximized = useUiStore((s) => s.toggleRpMax);
+  const maximized = useRpMax();
+  const toggleRightPanel = usePrefsActions().toggleRightPanel;
+  const toggleRightPanelMaximized = useWorkbenchActions().toggleRpMax;
   const { rightHeaderSlot, isBotsRoute, narrow } = useTopChromeSlots();
   const usePortalHeader = Boolean(isBotsRoute && !narrow && rightHeaderSlot);
 

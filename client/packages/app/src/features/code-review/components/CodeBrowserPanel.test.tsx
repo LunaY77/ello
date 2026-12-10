@@ -12,8 +12,12 @@ import { CodeBrowserPanel } from './CodeBrowserPanel';
 import { CodeTreeDrawer } from './CodeTreeDrawer';
 
 import type { TreeNode } from '@/lib/api';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import {
+  getComposerDraftsActions,
+  getComposerDraftsState,
+} from '@/store/composer-drafts';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import {
@@ -24,11 +28,11 @@ import {
 const SAMPLE_FILE = 'python/ello/agents/__init__.py';
 
 function resetStores() {
-  getPrefsState().setLocale('zh-CN');
-  getUiState().setCodeTreeOpen(false);
-  getUiState().setCodeFlash(null);
-  getUiState().clearComposerChips('s-acl', false);
-  getUiState().clearComposerChips('__new__', false);
+  getPrefsActions().setLocale('zh-CN');
+  getWorkbenchActions().setCodeTreeOpen(false);
+  getWorkbenchActions().setCodeFlash(null);
+  getComposerDraftsActions().clearComposerChips('s-acl', false);
+  getComposerDraftsActions().clearComposerChips('__new__', false);
 }
 
 describe('CodeBrowserPanel', () => {
@@ -71,7 +75,7 @@ describe('CodeBrowserPanel', () => {
 
     await user.click(quoteBtn);
 
-    const chips = getUiState().composerChips['s-acl'] ?? [];
+    const chips = getComposerDraftsState().composerChips['s-acl'] ?? [];
     expect(chips).toContainEqual({
       id: `file:${SAMPLE_FILE}#L14-18`,
       type: 'file',
@@ -153,7 +157,9 @@ describe('CodeBrowserPanel', () => {
         (c) => c.body === '请确认这里的异常处理' && c.start_line === 20,
       ),
     ).toBe(true);
-    expect(getUiState().composerChips['s-acl'] ?? []).toContainEqual({
+    expect(
+      getComposerDraftsState().composerChips['s-acl'] ?? [],
+    ).toContainEqual({
       id: `note:${SAMPLE_FILE}#L20-22`,
       type: 'note',
       label: '__init__.py#L20-22',
@@ -193,7 +199,7 @@ describe('CodeBrowserPanel', () => {
       within(treeNav).getByRole('button', { name: /permissions\.py/ }),
     );
 
-    expect(getUiState().activeTab).toBe(
+    expect(getWorkbenchState().activeTab).toBe(
       'file:python/ello/agents/permissions.py',
     );
   });
@@ -213,7 +219,11 @@ describe('CodeBrowserPanel', () => {
     });
 
     act(() => {
-      getUiState().setCodeFlash({ file: SAMPLE_FILE, start: 44, end: 46 });
+      getWorkbenchActions().setCodeFlash({
+        file: SAMPLE_FILE,
+        start: 44,
+        end: 46,
+      });
     });
 
     await waitFor(() => {
@@ -223,7 +233,7 @@ describe('CodeBrowserPanel', () => {
           ?.getAttribute('data-flashing'),
       ).toBe('true');
     });
-    expect(getUiState().codeFlash).toBeNull();
+    expect(getWorkbenchState().codeFlash).toBeNull();
   });
 
   it('renders quiet empty state with Bind working directory action when worktreeId is null (no wrong-repo fallback)', async () => {

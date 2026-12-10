@@ -41,7 +41,7 @@ import {
   type ComposerTriggerMatch,
   type SerializedComposerMessage,
 } from '@/lib/composer';
-import type { Attachment } from '@/store/ui';
+import type { Attachment } from '@/store/composer-drafts';
 
 /** 命令式暴露给 Composer 外层的编辑器控制句柄。 */
 export interface ComposerEditorHandle {

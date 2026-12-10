@@ -53,7 +53,7 @@ import {
 } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { describeError } from '@/lib/errors';
-import { useUiStore } from '@/store/ui';
+import { useBotDrill, useWorkbenchActions } from '@/store/workbench';
 
 export interface BotInfoPanelProps {
   botId: string;
@@ -83,9 +83,9 @@ export function BotInfoPanel({
   const { connectors } = useConnectors();
   const worktrees = useBootstrapWorktrees();
 
-  const botDrill = useUiStore((s) => s.botDrill);
-  const setBotDrill = useUiStore((s) => s.setBotDrill);
-  const openPanelTab = useUiStore((s) => s.openPanelTab);
+  const botDrill = useBotDrill();
+  const setBotDrill = useWorkbenchActions().setBotDrill;
+  const openPanelTab = useWorkbenchActions().openPanelTab;
 
   const bot = botDetailQuery.data ?? bots.find((b) => b.id === botId) ?? null;
 
@@ -564,7 +564,7 @@ export function BotInfoPanel({
       botDisplayName={displayName}
       headerSlot={homeHeader}
       filterGroup={filterGroup}
-      automationsOverride={automations}
+      automations={automations}
       onNeedsCountChange={handleNeedsCountChange}
     />
   );

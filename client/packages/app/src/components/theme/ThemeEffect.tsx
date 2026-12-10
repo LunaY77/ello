@@ -3,14 +3,14 @@ import { useEffect } from 'react';
 import { useResolvedTheme } from './use-resolved-theme';
 
 import { isDesktop } from '@/lib/platform';
-import { usePrefsStore } from '@/store/prefs';
+import { useFontSize, useLocale } from '@/store/prefs';
 
 /** 把主题、语言与根字号写到 `<html>`。 */
 export function ThemeEffect() {
   const desktop = isDesktop();
   const resolved = useResolvedTheme();
-  const locale = usePrefsStore((state) => state.locale);
-  const fontSize = usePrefsStore((state) => state.fontSize);
+  const locale = useLocale();
+  const fontSize = useFontSize();
 
   useEffect(() => {
     const root = document.documentElement;

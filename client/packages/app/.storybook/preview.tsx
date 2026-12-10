@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router';
 import '../src/index.css';
 import { TooltipProvider } from '../src/components/ui/tooltip';
 import { ConnectionProvider } from '../src/features/connection';
-import { getPrefsState } from '../src/store/prefs';
+import { getPrefsActions } from '../src/store/prefs';
 import {
   createTestShell,
   TEST_BASE_URL,
@@ -13,7 +13,7 @@ import {
 
 // Story 连到内存假后端；需要数据的 story 自己往 `storyShell.backend` 里放。
 export const storyShell = createTestShell();
-getPrefsState().saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
+getPrefsActions().saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
 
 /** 与 App 相同，在 <html> 上同步切换 dark class，避免并发校验首帧亮暗闪烁。 */
 function ThemeRoot({ dark, children }: { dark: boolean; children: ReactNode }) {

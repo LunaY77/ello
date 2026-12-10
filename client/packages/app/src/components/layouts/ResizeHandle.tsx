@@ -1,6 +1,12 @@
 import { useRef, useState } from 'react';
 
-import { RIGHT_PANEL_WIDTH, SIDEBAR_WIDTH, usePrefsStore } from '@/store/prefs';
+import {
+  RIGHT_PANEL_WIDTH,
+  SIDEBAR_WIDTH,
+  usePrefsActions,
+  useRightPanelPrefs,
+  useSidebarPrefs,
+} from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 const STEP = 16;
@@ -36,12 +42,11 @@ export function ResizeHandle({
   onDraggingChange,
 }: ResizeHandleProps) {
   const isRight = side === 'right';
-  const storedWidth = usePrefsStore((state) =>
-    isRight ? state.rightPanel.width : state.sidebar.width,
-  );
-  const setWidth = usePrefsStore((state) =>
-    isRight ? state.setRightPanelWidth : state.setSidebarWidth,
-  );
+  const sidebarPrefs = useSidebarPrefs();
+  const rightPanelPrefs = useRightPanelPrefs();
+  const { setRightPanelWidth, setSidebarWidth } = usePrefsActions();
+  const storedWidth = isRight ? rightPanelPrefs.width : sidebarPrefs.width;
+  const setWidth = isRight ? setRightPanelWidth : setSidebarWidth;
   const bounds = isRight ? RIGHT_PANEL_WIDTH : SIDEBAR_WIDTH;
   const min = minWidth ?? bounds.min;
   const max = Math.max(min, maxWidth ?? bounds.max);

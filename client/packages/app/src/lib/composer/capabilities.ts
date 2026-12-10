@@ -13,8 +13,6 @@ import {
 } from '@/lib/api';
 import type { LocalizedText } from '@/lib/i18n';
 
-const FAVORITES_STORAGE_KEY = 'ello.composer.favoriteModels.v1';
-
 /** 能力强度短标签（对齐 OpenAPI `ReasoningEffortLevel` + Claude Ultracode）。 */
 export const CAPABILITY_EFFORT_LABELS: Record<CapabilityEffortLevel, string> = {
   none: 'None',
@@ -264,31 +262,4 @@ export function formatContextWindow(tokens: number): string {
     return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
   }
   return `${Math.round(tokens / 1000)}k`;
-}
-
-/** 读取本地收藏模型集合。 */
-export function loadFavoriteModels(): string[] {
-  try {
-    const raw = window.localStorage.getItem(FAVORITES_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (
-      Array.isArray(parsed) &&
-      parsed.every((item): item is string => typeof item === 'string')
-    ) {
-      return parsed;
-    }
-  } catch {
-    // 忽略受限存储环境错误
-  }
-  return [];
-}
-
-/** 持久化收藏模型集合。 */
-export function saveFavoriteModels(keys: readonly string[]): void {
-  try {
-    window.localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(keys));
-  } catch {
-    // 忽略受限存储环境错误
-  }
 }

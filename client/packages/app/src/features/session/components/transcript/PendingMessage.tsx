@@ -5,7 +5,7 @@ import { UserMessage, type BubbleImage } from './UserMessage';
 import { Breathing } from '@/components/status';
 import { useShell } from '@/features/connection';
 import { navigate } from '@/lib/navigation';
-import { getShellState, type Outgoing } from '@/store/shell';
+import { getConnectionActions, type Outgoing } from '@/store/connection';
 
 /**
  * 发出去、记录里还没出现的一条消息。状态：
@@ -75,7 +75,7 @@ function Status({
   onResend: () => void;
 }) {
   const discard = () => {
-    getShellState().discardOutgoing(item.clientId);
+    getConnectionActions().discardOutgoing(item.clientId);
   };
   switch (item.status) {
     case 'sending':

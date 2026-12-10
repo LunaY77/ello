@@ -16,7 +16,7 @@ import {
   type BotGroupListResponse,
   type BotGroupMessageListResponse,
 } from '@/lib/api';
-import { sanitize } from '@/store/prefs/sanitize';
+import { sanitizePrefs as sanitize } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 

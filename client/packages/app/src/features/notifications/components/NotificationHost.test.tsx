@@ -12,8 +12,8 @@ import type {
   NotificationSink,
   SystemNotification,
 } from '@/lib/notify';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -76,15 +76,15 @@ describe('NotificationHost with Global Delta SSE', () => {
   it('closes an open overlay before jumping, so the session is not covered', async () => {
     const { backend, session, sink } = setup();
     await started(backend);
-    getUiState().openDialog('shortcuts');
-    expect(getUiState().dialog).toBe('shortcuts');
+    getOverlaysActions().openDialog('shortcuts');
+    expect(getOverlaysState().dialog).toBe('shortcuts');
     backend.startRun(session.id, 'run-done-2');
     backend.endRun(session.id, 'completed');
     await waitFor(() => {
       expect(sink.shown).toHaveLength(1);
     });
     sink.clicks[0]?.();
-    expect(getUiState().dialog).toBeNull();
+    expect(getOverlaysState().dialog).toBeNull();
     expect(location.hash).toBe(`#/s/${session.id}`);
   });
 
@@ -115,7 +115,7 @@ describe('NotificationHost with Global Delta SSE', () => {
       const { backend, session, sink } = narrow();
       await started(backend);
       act(() => {
-        getUiState().setDrawer(true);
+        getOverlaysActions().setDrawer(true);
       });
       expect(await screen.findByText('侧栏内容')).toBeInTheDocument();
       backend.startRun(session.id, 'run-drawer-1');
@@ -129,7 +129,7 @@ describe('NotificationHost with Global Delta SSE', () => {
       await waitFor(() => {
         expect(screen.queryByText('侧栏内容')).toBeNull();
       });
-      expect(getUiState().drawer).toBe(false);
+      expect(getOverlaysState().drawer).toBe(false);
       expect(location.hash).toBe(`#/s/${session.id}`);
     });
 
@@ -142,7 +142,7 @@ describe('NotificationHost with Global Delta SSE', () => {
         const { backend } = narrow();
         await started(backend);
         act(() => {
-          getUiState().setDrawer(true);
+          getOverlaysActions().setDrawer(true);
         });
         expect(await screen.findByText('侧栏内容')).toBeInTheDocument();
         act(() => {
@@ -151,7 +151,7 @@ describe('NotificationHost with Global Delta SSE', () => {
         await waitFor(() => {
           expect(screen.queryByText('侧栏内容')).toBeNull();
         });
-        expect(getUiState().drawer).toBe(false);
+        expect(getOverlaysState().drawer).toBe(false);
         expect(location.hash).toBe(hash);
       },
     );
@@ -168,7 +168,7 @@ describe('NotificationHost with Global Delta SSE', () => {
 
     const bg = setup(false);
     await started(bg.backend);
-    getPrefsState().setNotification('answer', false);
+    getPrefsActions().setNotification('answer', false);
     bg.backend.startRun(bg.session.id, 'run-muted');
     bg.backend.endRun(bg.session.id, 'completed');
     await new Promise((r) => setTimeout(r, 20));

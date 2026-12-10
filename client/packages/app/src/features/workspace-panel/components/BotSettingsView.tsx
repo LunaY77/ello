@@ -61,7 +61,7 @@ import {
 } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { harnessText } from '@/lib/delegation';
-import type { BotDrillSection } from '@/store/ui';
+import type { BotDrillSection } from '@/store/workbench';
 
 function SettingsGroup({
   title,

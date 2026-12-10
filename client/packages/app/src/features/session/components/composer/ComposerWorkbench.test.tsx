@@ -12,8 +12,9 @@ import { PermissionPopover } from './PermissionPopover';
 
 import type { ReasoningEffort } from '@/lib/api';
 import { buildHarnessCapabilityCatalog } from '@/lib/composer';
-import { getPrefsState } from '@/store/prefs';
-import { draftKey, getUiState } from '@/store/ui';
+import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createDefaultHarnesses,
@@ -384,7 +385,7 @@ describe('Composer Workbench features', () => {
     });
     const shell = createTestShell(backend);
     const user = userEvent.setup();
-    getPrefsState().setRightPanelOpen(false);
+    getPrefsActions().setRightPanelOpen(false);
 
     renderWithProviders(
       <Composer sessionId={session.id} onSubmit={vi.fn()} />,
@@ -399,12 +400,14 @@ describe('Composer Workbench features', () => {
     expect(screen.getByText('这里检查白名单逻辑')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /跳到代码 L44-48/ }));
-    expect(getUiState().codeFlash).toEqual({
+    expect(getWorkbenchState().codeFlash).toEqual({
       file: 'python/ello/agents/__init__.py',
       start: 44,
       end: 48,
     });
-    expect(getUiState().activeTab).toBe('file:python/ello/agents/__init__.py');
+    expect(getWorkbenchState().activeTab).toBe(
+      'file:python/ello/agents/__init__.py',
+    );
     expect(getPrefsState().rightPanel.open).toBe(true);
 
     await user.click(screen.getByRole('button', { name: '1 条批注' }));
@@ -421,7 +424,7 @@ describe('Composer Workbench features', () => {
     const user = userEvent.setup();
     const onPermissionChange = vi.fn();
     const key = draftKey(session.id);
-    getUiState().addComposerChip(key, {
+    getComposerDraftsActions().addComposerChip(key, {
       id: 'file:init',
       type: 'file',
       label: '@__init__.py#L14-20',

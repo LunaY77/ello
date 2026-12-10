@@ -22,7 +22,11 @@ import {
 import { ApiClient } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
-import { getPrefsState, type SavedConnection } from '@/store/prefs';
+import {
+  getPrefsActions,
+  getPrefsState,
+  type SavedConnection,
+} from '@/store/prefs';
 
 interface Props {
   children: ReactNode;
@@ -118,7 +122,7 @@ export function ConnectionProvider({
       const value = given ?? (await loadToken(credentials, connection));
       if (!value) throw new Error('没有 token');
       if (given !== null) await credentials.save(connection, given);
-      getPrefsState().saveConnection(connection);
+      getPrefsActions().saveConnection(connection);
       queryClientRef.current.clear();
       setQueryState((prev) => ({
         epoch: prev.epoch + 1,

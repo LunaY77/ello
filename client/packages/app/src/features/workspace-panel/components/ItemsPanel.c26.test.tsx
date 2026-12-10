@@ -9,13 +9,13 @@ import { formatWorkItemNum } from './items-helpers';
 import { ItemsPanel } from './ItemsPanel';
 
 import type { WorkItemComment, WorkItemView } from '@/lib/api';
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import {
-  getUiState,
+  getWorkbenchState,
   hydrateWorkbenchTabs,
   sanitizePanelTabs,
   WORKBENCH_TABS_STORAGE_KEY,
-} from '@/store/ui';
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -90,7 +90,7 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     HTMLElement.prototype.releasePointerCapture = () => undefined;
     HTMLElement.prototype.scrollIntoView = () => undefined;
     localStorage.clear();
-    getPrefsState().setLocale('zh-CN');
+    getPrefsActions().setLocale('zh-CN');
   });
 
   it('silently filters legacy kind="diff" and kind="items" tabs during localStorage hydration', () => {
@@ -195,7 +195,7 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     });
     if (worktreePill) {
       await user.click(worktreePill);
-      expect(getUiState().activeTab).toBe('code');
+      expect(getWorkbenchState().activeTab).toBe('code');
     }
 
     // Resolve projected inbox item via POST /v1/inbox/{id}/resolve
@@ -349,12 +349,7 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     backend.workItemComments[item.id] = [askComment];
 
     renderWithProviders(
-      <ItemsPanel
-        botId={item.owner_bot_id}
-        itemsOverride={[item]}
-        initialSelectedId={item.id}
-        commentsOverride={[askComment]}
-      />,
+      <ItemsPanel botId={item.owner_bot_id} initialSelectedId={item.id} />,
       { shell: createTestShell(backend) },
     );
 
@@ -363,8 +358,8 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     expect(screen.queryByTestId('honest-relay-strip')).toBeNull();
     expect(screen.queryByTestId('sub-items-card')).toBeNull();
 
-    // Replying to strip is visible and dismissible
-    const strip = screen.getByTestId('replying-to-strip');
+    // Replying to strip is visible and dismissible (comments load via TanStack Query)
+    const strip = await screen.findByTestId('replying-to-strip');
     expect(strip).toHaveTextContent('按方案 A+ 冻结规格吗？');
 
     // Shift+click option 2 populates reply box instead of submitting
@@ -385,6 +380,49 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     fireEvent.keyDown(detail, { key: '1' });
     expect(await within(detail).findByText(/Answered/)).toBeInTheDocument();
     expect(within(detail).getByText('定稿方案 A+')).toBeInTheDocument();
+  });
+
+  it('resolves bot comment author_bot_id ULID to display_name/handle with truncate instead of exposing raw ULID', async () => {
+    const backend = new FakeBackend();
+    const rawUlidBotId = 'bot_01M9G5J4X8Q2K7R3W9N1P4G5JA';
+    const baseBot = backend.bots[0];
+    if (!baseBot) throw new Error('expected seed bot');
+    backend.bots.push({
+      ...baseBot,
+      id: rawUlidBotId,
+      handle: 'qa-specialist',
+      display_name: 'QA Specialist Ultra Long Name',
+    });
+
+    const item = makeWorkItem({
+      id: 'wi_401',
+      owner_bot_id: baseBot.id,
+      owner_bot_handle: baseBot.handle,
+    });
+    const ulidComment: WorkItemComment = {
+      id: 'cmt_ulid_1',
+      item_id: item.id,
+      author_kind: 'bot',
+      author_bot_id: rawUlidBotId,
+      author_handle: null,
+      body: '已复核 E2 回归用例并确认通过。',
+      created_at: new Date().toISOString(),
+    };
+    backend.workItems = [item];
+    backend.workItemComments[item.id] = [ulidComment];
+
+    renderWithProviders(
+      <ItemsPanel botId={item.owner_bot_id} initialSelectedId={item.id} />,
+      { shell: createTestShell(backend) },
+    );
+
+    const detail = await screen.findByTestId('item-detail-view');
+    const authorEl = await within(detail).findByText(
+      'QA Specialist Ultra Long Name',
+    );
+    expect(authorEl).toBeInTheDocument();
+    expect(authorEl).toHaveClass('truncate');
+    expect(detail.textContent).not.toContain(rawUlidBotId);
   });
 
   it('renders ArtifactsPanel with heading TOC toggle and markdown body', async () => {

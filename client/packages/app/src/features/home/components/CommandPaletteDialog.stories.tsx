@@ -5,7 +5,7 @@ import { fn } from 'storybook/test';
 import { CommandPaletteDialog } from './CommandPaletteDialog';
 
 import { ConnectionProvider } from '@/features/connection';
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import {
   FakeBackend,
   SEED_BOT_IDS,
@@ -61,8 +61,11 @@ function PaletteHarness({
   const [shell] = useState(() => createPaletteShell({ manySessions }));
 
   useEffect(() => {
-    getPrefsState().saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
-    getPrefsState().setLocale(locale);
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+    getPrefsActions().setLocale(locale);
   }, [locale]);
 
   return (

@@ -1,4 +1,7 @@
-import type { Attachment, BrowserElementComment } from '@/store/ui';
+import type {
+  Attachment,
+  BrowserElementComment,
+} from '@/store/composer-drafts';
 
 /** 从已发送消息反解析出的单条网页元素批注（用于只读分组 Popover 还原）。 */
 export interface ParsedBrowserComment {

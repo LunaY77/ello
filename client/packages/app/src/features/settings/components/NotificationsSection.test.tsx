@@ -13,7 +13,7 @@ import { SettingsPage } from './SettingsPage';
 
 import { NotificationSinkContext } from '@/features/notifications';
 import type { NotificationPermission, NotificationSink } from '@/lib/notify';
-import { getPrefsState, usePrefsStore } from '@/store/prefs';
+import { getPrefsState, patchPrefsState } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -89,7 +89,7 @@ describe('DND schedule helpers (C32)', () => {
 
 describe('Notifications page (C32)', () => {
   beforeEach(() => {
-    usePrefsStore.setState({
+    patchPrefsState({
       notifications: {
         enabled: true,
         proactive: true,
@@ -184,7 +184,7 @@ describe('Notifications page (C32)', () => {
     const firstBot = backend.bots[0];
     if (!firstBot) throw new Error('expected seeded bot');
 
-    usePrefsStore.setState({
+    patchPrefsState({
       teamFolders: [
         {
           id: 'folder-eng',
@@ -238,7 +238,7 @@ describe('Notifications page (C32)', () => {
     const botB = backend.bots[1];
     if (!botA || !botB) throw new Error('expected at least two seeded bots');
 
-    usePrefsStore.setState({
+    patchPrefsState({
       teamFolders: [
         {
           id: 'folder-a',
@@ -374,7 +374,7 @@ describe('Notifications page (C32)', () => {
   it('picks hours/minutes and quick presets from compact dual-column popover and Esc closes popover without exiting SettingsPage', async () => {
     const user = userEvent.setup();
     const onBack = vi.fn();
-    usePrefsStore.setState((state) => ({
+    patchPrefsState((state) => ({
       notifications: {
         ...state.notifications,
         dnd: {

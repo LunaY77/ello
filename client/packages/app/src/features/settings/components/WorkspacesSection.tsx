@@ -46,7 +46,7 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { Project, Worktree } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 
 function ProjectWorktreesPanel({
@@ -462,7 +462,7 @@ export function WorkspacesSection() {
             variant="outline"
             size="sm"
             onClick={() => {
-              getUiState().openDialog('add-project');
+              getOverlaysActions().openDialog('add-project');
             }}
           >
             <Plus aria-hidden="true" className="size-3.5" />
@@ -508,7 +508,7 @@ export function WorkspacesSection() {
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  getUiState().openDialog('add-project');
+                  getOverlaysActions().openDialog('add-project');
                 }}
               >
                 <Plus aria-hidden="true" className="size-3.5" />

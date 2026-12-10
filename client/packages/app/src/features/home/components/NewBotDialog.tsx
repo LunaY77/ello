@@ -63,8 +63,9 @@ import { buildHarnessCapabilityCatalog } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
 import type { MessageKey } from '@/lib/i18n';
 import { navigateBot } from '@/lib/navigation';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState, useUiStore } from '@/store/ui';
+import { useDialog, useOverlaysActions } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const PERM_LABEL_KEYS: Record<BotPermissionMode, MessageKey> = {
@@ -139,8 +140,8 @@ function initialForm(defaultModel = ''): DraftBotForm {
 
 /** 新建 Bot 对话框：模板预设、头像与色盘、@handle 校验、动态 `/v1/harnesses` 引擎/模型、五级权限、范围与人设说明。 */
 export function NewBotDialog() {
-  const open = useUiStore((state) => state.dialog === 'new-bot');
-  const openDialog = useUiStore((state) => state.openDialog);
+  const open = useDialog() === 'new-bot';
+  const openDialog = useOverlaysActions().openDialog;
   const shell = useShell();
   const queryClient = useQueryClient();
   const { bots } = useBots();
@@ -261,8 +262,8 @@ export function NewBotDialog() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
       if (!mountedRef.current) return;
       close();
-      getPrefsState().setRightPanelOpen(true);
-      getUiState().setActiveTab('info');
+      getPrefsActions().setRightPanelOpen(true);
+      getWorkbenchActions().setActiveTab('info');
       navigateBot(created.id);
       toast(`${t('bot.created')} @${created.handle}`);
     } catch (error: unknown) {

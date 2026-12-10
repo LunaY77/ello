@@ -4,18 +4,18 @@ import { useEffect } from 'react';
 import { SettingsStoryBoundary } from './SettingsStoryBoundary';
 import { TerminalSection } from './TerminalSection';
 
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 
 function SeedCustomShellError() {
   useEffect(() => {
-    getPrefsState().setTerminalPrefs({
+    getPrefsActions().setTerminalPrefs({
       shellMode: 'custom',
       customShellPath: '/bin/zsh --bad arg',
       shellArgsMode: 'custom',
       customShellArgs: '-l -i',
     });
     return () => {
-      getPrefsState().resetTerminalPrefs();
+      getPrefsActions().resetTerminalPrefs();
     };
   }, []);
   return null;

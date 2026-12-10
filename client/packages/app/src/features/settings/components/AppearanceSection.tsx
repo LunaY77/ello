@@ -14,7 +14,13 @@ import {
 import { Button } from '@/components/ui/button';
 import { useI18n, type MessageKey } from '@/hooks/use-i18n';
 import { isDesktop } from '@/lib/platform';
-import { FONT_SIZE, usePrefsStore, type Theme } from '@/store/prefs';
+import {
+  FONT_SIZE,
+  type Theme,
+  useFontSize,
+  usePrefsActions,
+  useTheme,
+} from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 const THEME_CARDS: readonly { value: Theme; key: MessageKey }[] = [
@@ -74,10 +80,10 @@ function ThemeWireframe({ kind }: { kind: Theme }) {
 export function AppearanceSection() {
   const { locale, setLocale, t, pick } = useI18n();
   const desktop = isDesktop();
-  const theme = usePrefsStore((state) => state.theme);
-  const setTheme = usePrefsStore((state) => state.setTheme);
-  const fontSize = usePrefsStore((state) => state.fontSize);
-  const setFontSize = usePrefsStore((state) => state.setFontSize);
+  const theme = useTheme();
+  const setTheme = usePrefsActions().setTheme;
+  const fontSize = useFontSize();
+  const setFontSize = usePrefsActions().setFontSize;
   const { query, sectionMatched } = useSettingsSearch();
 
   const showThemeCards =

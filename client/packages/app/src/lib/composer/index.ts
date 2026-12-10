@@ -7,10 +7,8 @@ export {
   formatContextWindow,
   HARNESS_UI_META,
   listAllModelCapabilities,
-  loadFavoriteModels,
   normalizeEffortForCapability,
   resolveModelCapability,
-  saveFavoriteModels,
 } from './capabilities';
 export {
   computeExactContextStats,

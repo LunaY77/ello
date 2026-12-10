@@ -55,7 +55,12 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { CodeComment } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { isMac } from '@/lib/platform';
-import { useUiStore } from '@/store/ui';
+import { getComposerDraftsActions } from '@/store/composer-drafts';
+import {
+  useCodeFlash,
+  useCodeTreeOpen,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NARROW_DRAWER_BREAKPOINT_PX = 460;
@@ -150,12 +155,12 @@ export function CodeBrowserPanel({
     Boolean(effectiveWorktreeId || sessionId),
   );
 
-  const codeTreeOpen = useUiStore((state) => state.codeTreeOpen);
-  const toggleCodeTree = useUiStore((state) => state.toggleCodeTree);
-  const setCodeTreeOpen = useUiStore((state) => state.setCodeTreeOpen);
-  const openPanelTab = useUiStore((state) => state.openPanelTab);
-  const codeFlash = useUiStore((state) => state.codeFlash);
-  const setCodeFlash = useUiStore((state) => state.setCodeFlash);
+  const codeTreeOpen = useCodeTreeOpen();
+  const toggleCodeTree = useWorkbenchActions().toggleCodeTree;
+  const setCodeTreeOpen = useWorkbenchActions().setCodeTreeOpen;
+  const openPanelTab = useWorkbenchActions().openPanelTab;
+  const codeFlash = useCodeFlash();
+  const setCodeFlash = useWorkbenchActions().setCodeFlash;
 
   const [drawerMode, setDrawerMode] = useState<CodeDrawerMode>('files');
   const [selection, setSelection] = useState<LineSelection | null>(null);
@@ -373,7 +378,7 @@ export function CodeBrowserPanel({
   const handleQuoteSelection = useCallback(() => {
     if (!selBounds) return;
     const range = formatLineRange(selBounds.lo, selBounds.hi);
-    useUiStore.getState().addComposerChip(activeSessionKey, {
+    getComposerDraftsActions().addComposerChip(activeSessionKey, {
       id: `file:${file}#L${range}`,
       type: 'file',
       label: `@${baseName(file)}#L${range}`,
@@ -403,7 +408,7 @@ export function CodeBrowserPanel({
           body: text,
         });
         const range = formatLineRange(editing.start, editing.end);
-        useUiStore.getState().addComposerChip(activeSessionKey, {
+        getComposerDraftsActions().addComposerChip(activeSessionKey, {
           id: `note:${file}#L${range}`,
           type: 'note',
           label: `${baseName(file)}#L${range}`,

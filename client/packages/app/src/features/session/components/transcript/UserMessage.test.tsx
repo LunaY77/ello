@@ -9,8 +9,8 @@ import {
 } from './user-message-tokens';
 import { UserMessage } from './UserMessage';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getWorkbenchState } from '@/store/workbench';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('parseUserMessageTokens', () => {
@@ -130,12 +130,14 @@ describe('UserMessage inline atomic chips', () => {
     expect(writeText).toHaveBeenCalledWith(rawText);
 
     // Clicking a file chip in UserMessage opens the right workspace panel CodeBrowser tab
-    getPrefsState().setRightPanelOpen(false);
+    getPrefsActions().setRightPanelOpen(false);
     const fileChip = chips[3];
     if (!fileChip) throw new Error('expected file chip');
     await user.click(fileChip);
     expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getUiState().activeTab).toBe('file:client/packages/app/src/app.tsx');
+    expect(getWorkbenchState().activeTab).toBe(
+      'file:client/packages/app/src/app.tsx',
+    );
 
     const a11y = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },

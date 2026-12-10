@@ -12,16 +12,24 @@ import { NotificationSinkContext } from '@/features/notifications';
 import type { Bot, HarnessInfo, Project, Worktree } from '@/lib/api';
 import type { NotificationPermission } from '@/lib/notify';
 import {
-  getPrefsState,
-  usePrefsStore,
+  type ConnectionView,
+  patchConnectionState,
+  subscribeConnection,
+} from '@/store/connection';
+import {
+  type Dialog,
+  type SettingsTab,
+  patchOverlaysState,
+} from '@/store/overlays';
+import {
+  getPrefsActions,
   type NotificationPrefs,
   type SavedConnection,
   type SendKeyMode,
   type TeamFolder,
   type Theme,
+  patchPrefsState,
 } from '@/store/prefs';
-import { useShellStore, type ConnectionView } from '@/store/shell';
-import { useUiStore, type Dialog, type SettingsTab } from '@/store/ui';
 import { FakeBackend } from '@/testing/fake-backend';
 import { createTestShell } from '@/testing/RenderWithProviders';
 
@@ -178,10 +186,10 @@ export function SettingsStoryBoundary({
 
   useLayoutEffect(() => {
     if (connection) {
-      useShellStore.setState({ connection });
-      const unsubscribe = useShellStore.subscribe((state) => {
+      patchConnectionState({ connection });
+      const unsubscribe = subscribeConnection((state) => {
         if (state.connection !== connection) {
-          useShellStore.setState({ connection });
+          patchConnectionState({ connection });
         }
       });
       return unsubscribe;
@@ -191,22 +199,22 @@ export function SettingsStoryBoundary({
 
   useLayoutEffect(() => {
     if (dialog !== undefined) {
-      useUiStore.setState({ dialog });
+      patchOverlaysState({ dialog });
     }
     if (settingsTab !== undefined) {
-      useUiStore.setState({ settingsTab });
+      patchOverlaysState({ settingsTab });
     }
     if (notifications !== undefined) {
-      usePrefsStore.setState({ notifications });
+      patchPrefsState({ notifications });
     }
     if (teamFolders !== undefined) {
-      usePrefsStore.setState({ teamFolders });
+      patchPrefsState({ teamFolders });
     }
     if (sendKeyMode !== undefined) {
-      getPrefsState().setSendKeyMode(sendKeyMode);
+      getPrefsActions().setSendKeyMode(sendKeyMode);
     }
     if (savedConnection !== undefined) {
-      getPrefsState().saveConnection(savedConnection);
+      getPrefsActions().saveConnection(savedConnection);
     }
   }, [
     dialog,

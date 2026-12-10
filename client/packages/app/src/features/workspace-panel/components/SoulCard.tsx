@@ -23,7 +23,7 @@ import {
 import { queryKeys, useBotSoul, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { describeError } from '@/lib/errors';
-import { useUiStore } from '@/store/ui';
+import { useSoulMode, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const PLUGINS = { code, cjk };
@@ -110,8 +110,8 @@ export function SoulCard({
   const queryClient = useQueryClient();
   const soulQuery = useBotSoul(botId);
 
-  const soulMode = useUiStore((s) => s.soulMode);
-  const setSoulMode = useUiStore((s) => s.setSoulMode);
+  const soulMode = useSoulMode();
+  const setSoulMode = useWorkbenchActions().setSoulMode;
 
   const remoteContent = soulQuery.data?.content ?? initialContent ?? '';
   const remoteEtag = soulQuery.data?.etag ?? '';

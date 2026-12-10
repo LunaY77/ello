@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react';
 
 import type { Bot } from '@/lib/api';
-import type { Attachment } from '@/store/ui';
+import type { Attachment } from '@/store/composer-drafts';
 
 const ComposerBotsContext = createContext<readonly Bot[]>([]);
 

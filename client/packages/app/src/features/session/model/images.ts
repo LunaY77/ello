@@ -1,4 +1,4 @@
-import type { Attachment } from '@/store/ui';
+import type { Attachment } from '@/store/composer-drafts';
 
 export const IMAGE_TYPES = [
   'image/png',

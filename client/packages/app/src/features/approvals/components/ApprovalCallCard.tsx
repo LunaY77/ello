@@ -25,7 +25,7 @@ import { StatusBadge } from './StatusBadge';
 
 import { paths } from '@/config/paths';
 import type { InboxItem } from '@/lib/api';
-import { useUiStore } from '@/store/ui';
+import { useSelectedItemId } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
@@ -128,7 +128,7 @@ function Card({
 }) {
   const [open, setOpen] = useState(false);
   const [resolvedElsewhere, setResolvedElsewhere] = useState(false);
-  const selectedItemId = useUiStore((state) => state.selectedItemId);
+  const selectedItemId = useSelectedItemId();
   const id = useId();
   const view = actionView(
     approvalToolOf(approval) || tool,

@@ -13,7 +13,7 @@ import {
   type ShortcutId,
 } from '@/lib/keymap';
 import { isDesktop, isMac } from '@/lib/platform';
-import { usePrefsStore } from '@/store/prefs';
+import { useSendKeyMode } from '@/store/prefs';
 
 const SHORTCUT_ENTRIES = Object.entries(SHORTCUTS) as [ShortcutId, Shortcut][];
 
@@ -22,7 +22,7 @@ export function ShortcutsSection() {
   const { pick } = useI18n();
   const desktop = isDesktop();
   const mac = isMac();
-  const sendKeyMode = usePrefsStore((state) => state.composer.sendKeyMode);
+  const sendKeyMode = useSendKeyMode();
 
   const globalShortcuts = SHORTCUT_ENTRIES.filter(
     ([, shortcut]) =>

@@ -3,12 +3,12 @@ import { PlugZap } from 'lucide-react';
 import { useShell } from '../model/context';
 import { useRetryCountdown } from '../model/use-retry-countdown';
 
-import { useShellStore } from '@/store/shell';
+import { useConnectionView } from '@/store/connection';
 
 /** 连通过之后断线：主区顶部一行说明，内容照常显示（可能不是最新的）。恢复后消失。 */
 export function ConnectionBanner() {
   const shell = useShell();
-  const connection = useShellStore((state) => state.connection);
+  const connection = useConnectionView();
   const seconds = useRetryCountdown(connection.nextRetryAt, connection.retryIn);
 
   if (connection.phase !== 'offline' || !connection.everLive) return null;

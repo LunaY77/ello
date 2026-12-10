@@ -3,7 +3,7 @@ import type {
   MessageIngressRequest,
   MessageSegment,
 } from '@/lib/api';
-import type { Attachment } from '@/store/types';
+import type { Attachment } from '@/store/composer-drafts';
 
 function base64FromDataUrl(url: string): string {
   const comma = url.indexOf(',');

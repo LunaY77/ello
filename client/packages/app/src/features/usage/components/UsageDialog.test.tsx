@@ -4,8 +4,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { UsageDialog } from './UsageDialog';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -14,8 +14,8 @@ import {
 
 describe('UsageDialog (T3 Code layout + Contribution Activity Heatmap)', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getUiState().openDialog('usage');
+    getPrefsActions().setLocale('zh-CN');
+    getOverlaysActions().openDialog('usage');
   });
 
   it('renders T3 Code minimalist top bar, Cost hero + daily chart, GitHub activity heatmap, 5-column Totals, and Model/Day breakdown without junk subtitle or C/T/L hints', async () => {

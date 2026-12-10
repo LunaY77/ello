@@ -33,7 +33,7 @@ import type {
   UpdateBotInput,
   WhoCanAskMode,
 } from '@/lib/api';
-import type { BotDrillSection } from '@/store/ui';
+import type { BotDrillSection } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 interface RadioOption<T extends string> {

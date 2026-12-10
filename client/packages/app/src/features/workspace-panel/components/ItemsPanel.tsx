@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { Check, Moon, Repeat, X } from 'lucide-react';
 import {
   useCallback,
@@ -19,17 +20,23 @@ import {
 import { BotItemStatusIcon } from '@/components/status';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useShell } from '@/features/connection';
+import {
+  invalidateWorkItemQueries,
+  useShell,
+  useWorkItemDetailQuery,
+  useWorkItemInfiniteList,
+  useWorkItemRealtimeSync,
+  workItemQueryKeys,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   ApiError,
-  type InboxItem,
-  type WorkItemComment,
+  type WorkItemDetailView,
   type WorkItemStatus,
   type WorkItemView,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { useUiStore } from '@/store/ui';
+import { usePendingItemDetailId, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface AutomationSummaryRow {
@@ -49,15 +56,8 @@ export interface ItemsPanelProps {
   headerSlot?: ReactNode;
   filterGroup?: ItemFilterGroup;
   pageSize?: number;
-  itemsOverride?: readonly WorkItemView[];
-  childrenByParentOverride?: Readonly<Record<string, readonly WorkItemView[]>>;
-  hasMoreOverride?: boolean;
-  automationsOverride?: readonly AutomationSummaryRow[];
+  automations?: readonly AutomationSummaryRow[];
   initialSelectedId?: string | null;
-  commentsOverride?: readonly WorkItemComment[];
-  inboxItemsOverride?: readonly InboxItem[];
-  conflictNoticeOverride?: string | null;
-  onLoadMoreOverride?: () => void;
   onNeedsCountChange?: (count: number) => void;
 }
 
@@ -71,8 +71,19 @@ interface ItemGroup {
 
 const CLOSED_DEFAULT_LIMIT = 5;
 
+const DEFAULT_AUTOMATIONS: readonly AutomationSummaryRow[] = [
+  {
+    id: 'auto-tidy-memory',
+    name: 'Tidy memory',
+    schedule: 'Nightly',
+    enabled: true,
+    icon: 'moon',
+  },
+];
+
 /**
  * C26 · 100% 纯净无框分组清单（方案 A+ 定稿）：
+ * - 服务端工作项数据 100% 归 TanStack Query（与 MissionControlPage 共享 `workItemQueryKeys` 缓存）
  * - 分组顺序：Needs you → In progress → Waiting → Closed（默认展示最近 5 条，超出缩进 ml-[24px] Show N more）；空分组不渲染
  * - 单行 30px BotItemRow：10×10px 状态图标 + #编号 + 单行截断标题 + 右端静息态（可选 2/3 进度微签 + 5px 未读点 + 极短时间）
  * - 开放项 Hover / Focus 原地替换为 ✓ Done / × Cancel 快捷钮
@@ -84,133 +95,84 @@ export function ItemsPanel({
   headerSlot,
   filterGroup = 'all',
   pageSize = 50,
-  itemsOverride,
-  childrenByParentOverride,
-  hasMoreOverride = false,
-  automationsOverride,
+  automations: automationsProp,
   initialSelectedId = null,
-  commentsOverride,
-  inboxItemsOverride,
-  conflictNoticeOverride = null,
-  onLoadMoreOverride,
   onNeedsCountChange,
 }: ItemsPanelProps) {
   const { pick } = useI18n();
   const shell = useShell();
+  const queryClient = useQueryClient();
 
-  const [items, setItems] = useState<WorkItemView[]>(() =>
-    itemsOverride ? [...itemsOverride] : [],
-  );
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(hasMoreOverride);
-  const [loading, setLoading] = useState(!itemsOverride);
-  const [loadingMore, setLoadingMore] = useState(false);
+  useWorkItemRealtimeSync();
+
+  const listQuery = useWorkItemInfiniteList({
+    owner_bot_id: botId,
+    limit: pageSize,
+  });
+
   const [closedExpanded, setClosedExpanded] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(
     initialSelectedId,
   );
   const [mutatingId, setMutatingId] = useState<string | null>(null);
-  const pendingItemDetailId = useUiStore((s) => s.pendingItemDetailId);
-  const setPendingItemDetailId = useUiStore((s) => s.setPendingItemDetailId);
+  const pendingItemDetailId = usePendingItemDetailId();
+  const setPendingItemDetailId = useWorkbenchActions().setPendingItemDetailId;
+
+  // 若待查看项不在当前 Bot 的分页列表内（如跨 Bot 子项或 Mission Control 直跳），通过共享 detail query 补拉
+  const activeTargetId = pendingItemDetailId ?? selectedId;
+  const targetMissingFromList =
+    Boolean(activeTargetId) &&
+    !listQuery.items.some((entry) => entry.id === activeTargetId);
+  const missingDetailQuery = useWorkItemDetailQuery(
+    targetMissingFromList ? activeTargetId : null,
+  );
 
   useEffect(() => {
-    if (!pendingItemDetailId || loading) return;
-    const matched = items.find((it) => it.id === pendingItemDetailId);
+    if (!pendingItemDetailId || listQuery.isLoading) return;
+    const matched = listQuery.items.find((it) => it.id === pendingItemDetailId);
     if (matched) {
       setSelectedId(matched.id);
       setPendingItemDetailId(null);
       return;
     }
-    if (!shell) return;
-    let cancelled = false;
-    void shell.api
-      .getWorkItem(pendingItemDetailId)
-      .then((detail) => {
-        if (cancelled) return;
-        setItems((prev) =>
-          prev.some((it) => it.id === detail.id) ? prev : [detail, ...prev],
-        );
-        setSelectedId(detail.id);
-        setPendingItemDetailId(null);
-      })
-      .catch(() => {
-        if (!cancelled) setPendingItemDetailId(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [items, loading, pendingItemDetailId, setPendingItemDetailId, shell]);
+    if (missingDetailQuery.data?.id === pendingItemDetailId) {
+      setSelectedId(missingDetailQuery.data.id);
+      setPendingItemDetailId(null);
+      return;
+    }
+    if (missingDetailQuery.isError) {
+      setPendingItemDetailId(null);
+    }
+  }, [
+    listQuery.isLoading,
+    listQuery.items,
+    missingDetailQuery.data?.id,
+    missingDetailQuery.isError,
+    pendingItemDetailId,
+    setPendingItemDetailId,
+  ]);
 
-  useEffect(() => {
-    if (itemsOverride) {
-      setItems([...itemsOverride]);
-      setHasMore(hasMoreOverride);
-      setLoading(false);
-      return;
+  const items = useMemo<WorkItemView[]>(() => {
+    const base = listQuery.items;
+    const pinned = missingDetailQuery.data;
+    if (!pinned || base.some((entry) => entry.id === pinned.id)) {
+      return base;
     }
-    if (!shell) {
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    shell.api
-      .listWorkItems({ owner_bot_id: botId, limit: pageSize })
-      .then((res) => {
-        if (cancelled) return;
-        setItems((prev) => {
-          const keepPinned =
-            selectedId &&
-            !res.items.some((it) => it.id === selectedId) &&
-            prev.find((it) => it.id === selectedId);
-          return keepPinned ? [keepPinned, ...res.items] : res.items;
-        });
-        setNextCursor(res.next_cursor);
-        setHasMore(res.has_more);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          toast.error(describeError(err).text);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId, hasMoreOverride, itemsOverride, pageSize, shell]);
+    return [pinned, ...base];
+  }, [listQuery.items, missingDetailQuery.data]);
+
+  const loading = listQuery.isLoading && items.length === 0;
+  const hasMore = listQuery.hasMore;
+  const loadingMore = listQuery.isFetchingNextPage;
 
   const handleLoadMore = useCallback(async () => {
-    if (onLoadMoreOverride) {
-      onLoadMoreOverride();
-      return;
-    }
-    if (!shell || !nextCursor || loadingMore) return;
-    setLoadingMore(true);
+    if (!hasMore || loadingMore) return;
     try {
-      const res = await shell.api.listWorkItems({
-        owner_bot_id: botId,
-        cursor: nextCursor,
-        limit: pageSize,
-      });
-      setItems((prev) => {
-        const seen = new Set(prev.map((x) => x.id));
-        const merged = [...prev];
-        for (const entry of res.items) {
-          if (!seen.has(entry.id)) merged.push(entry);
-        }
-        return merged;
-      });
-      setNextCursor(res.next_cursor);
-      setHasMore(res.has_more);
+      await listQuery.fetchNextPage();
     } catch (err) {
       toast.error(describeError(err).text);
-    } finally {
-      setLoadingMore(false);
     }
-  }, [botId, loadingMore, nextCursor, onLoadMoreOverride, pageSize, shell]);
+  }, [hasMore, listQuery, loadingMore]);
 
   const groups = useMemo<ItemGroup[]>(() => {
     const needsYou: WorkItemView[] = [];
@@ -260,19 +222,8 @@ export function ItemsPanel({
   }, [needsYouCount, onNeedsCountChange]);
 
   const automations = useMemo<AutomationSummaryRow[]>(
-    () =>
-      automationsOverride
-        ? [...automationsOverride]
-        : [
-            {
-              id: 'auto-tidy-memory',
-              name: 'Tidy memory',
-              schedule: 'Nightly',
-              enabled: true,
-              icon: 'moon',
-            },
-          ],
-    [automationsOverride],
+    () => (automationsProp ? [...automationsProp] : [...DEFAULT_AUTOMATIONS]),
+    [automationsProp],
   );
 
   const selectedContext = useMemo(() => {
@@ -298,49 +249,50 @@ export function ItemsPanel({
     return null;
   }, [groups, items, selectedId]);
 
-  const handleItemUpdated = useCallback((updated: WorkItemView) => {
-    setItems((prev) => {
-      const exists = prev.some((entry) => entry.id === updated.id);
-      if (!exists) return [updated, ...prev];
-      return prev.map((entry) => (entry.id === updated.id ? updated : entry));
-    });
-  }, []);
+  const handleItemUpdated = useCallback(
+    (updated: WorkItemView) => {
+      queryClient.setQueryData<WorkItemDetailView>(
+        workItemQueryKeys.detail(updated.id),
+        (prev) =>
+          prev
+            ? {
+                ...prev,
+                ...updated,
+                links: updated.links ?? prev.links,
+                children:
+                  'children' in updated
+                    ? (updated as WorkItemDetailView).children
+                    : prev.children,
+              }
+            : prev,
+      );
+      invalidateWorkItemQueries(queryClient, updated.id);
+    },
+    [queryClient],
+  );
 
   const handleQuickStatus = useCallback(
     async (item: WorkItemView, nextStatus: WorkItemStatus) => {
-      if (mutatingId) return;
+      if (mutatingId || !shell) return;
       setMutatingId(item.id);
       try {
-        if (shell) {
-          const updated = await shell.api.patchWorkItem(item.id, {
-            status: nextStatus,
-            expected_revision: item.revision,
-          });
-          handleItemUpdated(updated);
-        } else {
-          handleItemUpdated({
-            ...item,
-            status: nextStatus,
-            revision: item.revision + 1,
-          });
-        }
+        const updated = await shell.api.patchWorkItem(item.id, {
+          status: nextStatus,
+          expected_revision: item.revision,
+        });
+        handleItemUpdated(updated);
       } catch (err) {
         const isConflict =
           err instanceof ApiError &&
           (err.status === 409 || err.code === 'REVISION_CONFLICT');
-        if (isConflict && shell) {
+        if (isConflict) {
           toast.warning(
             pick({
               zh: '工作项已被更新，已自动刷新最新状态。',
               en: 'Item changed concurrently; refreshed.',
             }),
           );
-          try {
-            const latest = await shell.api.getWorkItem(item.id);
-            handleItemUpdated(latest);
-          } catch {
-            // ignore refresh failure
-          }
+          invalidateWorkItemQueries(queryClient, item.id);
         } else {
           toast.error(describeError(err).text);
         }
@@ -348,38 +300,16 @@ export function ItemsPanel({
         setMutatingId(null);
       }
     },
-    [handleItemUpdated, mutatingId, pick, shell],
+    [handleItemUpdated, mutatingId, pick, queryClient, shell],
   );
 
   const handleDrillChildItem = useCallback((child: WorkItemView) => {
-    setItems((prev) =>
-      prev.some((entry) => entry.id === child.id) ? prev : [...prev, child],
-    );
     setSelectedId(child.id);
   }, []);
 
-  const handleDrillParentItem = useCallback(
-    (parentId: string) => {
-      const existing = items.find((entry) => entry.id === parentId);
-      if (existing) {
-        setSelectedId(existing.id);
-        return;
-      }
-      if (!shell) return;
-      void shell.api
-        .getWorkItem(parentId)
-        .then((detail) => {
-          setItems((prev) =>
-            prev.some((entry) => entry.id === detail.id)
-              ? prev
-              : [detail, ...prev],
-          );
-          setSelectedId(detail.id);
-        })
-        .catch(() => undefined);
-    },
-    [items, shell],
-  );
+  const handleDrillParentItem = useCallback((parentId: string) => {
+    setSelectedId(parentId);
+  }, []);
 
   if (selectedContext?.item) {
     const { group, idx, item } = selectedContext;
@@ -415,10 +345,6 @@ export function ItemsPanel({
         }}
         onItemUpdated={handleItemUpdated}
         onSelectChildItem={handleDrillChildItem}
-        childrenOverride={childrenByParentOverride?.[item.id]}
-        commentsOverride={commentsOverride}
-        inboxItemsOverride={inboxItemsOverride}
-        conflictNoticeOverride={conflictNoticeOverride}
       />
     );
   }

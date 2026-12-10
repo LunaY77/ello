@@ -6,8 +6,10 @@ import {
   type BrowserCommentCardItem,
 } from '@/components/browser-comments/BrowserCommentsPopover';
 import { useI18n } from '@/hooks/use-i18n';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState, type BrowserElementComment } from '@/store/ui';
+import type { BrowserElementComment } from '@/store/composer-drafts';
+import { getOverlaysActions } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 
 export interface BrowserCommentsBarProps {
   comments: readonly BrowserElementComment[];
@@ -60,9 +62,9 @@ export function BrowserCommentsBar({
       onJumpToSite(url);
       return;
     }
-    getPrefsState().setRightPanelOpen(true);
-    getUiState().openPanelTab({ id: 'browser', kind: 'browser' });
-    getUiState().requestBrowserNavigate(url);
+    getPrefsActions().setRightPanelOpen(true);
+    getWorkbenchActions().openPanelTab({ id: 'browser', kind: 'browser' });
+    getOverlaysActions().requestBrowserNavigate(url);
   };
 
   const handleEdit = (card: BrowserCommentCardItem) => {
@@ -72,9 +74,9 @@ export function BrowserCommentsBar({
       onEditComment(matched);
       return;
     }
-    getPrefsState().setRightPanelOpen(true);
-    getUiState().openPanelTab({ id: 'browser', kind: 'browser' });
-    getUiState().requestBrowserCommentEdit(matched.url, matched.id);
+    getPrefsActions().setRightPanelOpen(true);
+    getWorkbenchActions().openPanelTab({ id: 'browser', kind: 'browser' });
+    getOverlaysActions().requestBrowserCommentEdit(matched.url, matched.id);
   };
 
   return (

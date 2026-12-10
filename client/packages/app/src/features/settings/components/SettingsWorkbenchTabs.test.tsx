@@ -9,8 +9,8 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -19,13 +19,13 @@ import {
 
 describe('SettingsPage (C29 + C30)', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setTheme('dark');
-    getPrefsState().setSendKeyMode('enter');
-    getPrefsState().setNotification('enabled', true);
-    getUiState().openDialog(null);
-    getUiState().setSettingsTab('general');
-    getUiState().setPreviousWorkspaceRoute('/b/dev-lead');
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().setTheme('dark');
+    getPrefsActions().setSendKeyMode('enter');
+    getPrefsActions().setNotification('enabled', true);
+    getOverlaysActions().openDialog(null);
+    getOverlaysActions().setSettingsTab('general');
+    getOverlaysActions().setPreviousWorkspaceRoute('/b/dev-lead');
   });
 
   it('switches General controls, Q4 sendKeyMode with paired reverse hint, and updates preferences', async () => {
@@ -99,8 +99,8 @@ describe('SettingsPage (C29 + C30)', () => {
 
     // Clicking "添加本地仓库" opens AddProjectDialog
     await user.click(screen.getByRole('button', { name: '添加本地仓库' }));
-    expect(getUiState().dialog).toBe('add-project');
-    getUiState().openDialog(null);
+    expect(getOverlaysState().dialog).toBe('add-project');
+    getOverlaysActions().openDialog(null);
 
     // Expand first repository to manage worktrees and remove
     const expandButtons = screen.getAllByRole('button', { expanded: false });
@@ -214,7 +214,7 @@ describe('SettingsPage (C29 + C30)', () => {
   it('syncs Shortcuts tab with active sendKeyMode and tests Search + Engines tabs', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    getPrefsState().setSendKeyMode('cmd-enter');
+    getPrefsActions().setSendKeyMode('cmd-enter');
     renderWithProviders(<SettingsPage viewportWidthOverride={1280} />, {
       shell: createTestShell(backend),
     });

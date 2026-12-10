@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { SessionView } from '@/features/session';
 import type { InboxItem } from '@/lib/api';
 import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -269,8 +269,8 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
 
     await user.click(within(prompt).getByTestId('needs-you-inline-open-btn'));
     expect(getPrefsState().rightPanel.open).toBe(true);
-    expect(getUiState().activeTab).toBe('items');
-    expect(getUiState().selectedItemId).toBe('item-choice-42');
+    expect(getWorkbenchState().activeTab).toBe('items');
+    expect(getWorkbenchState().selectedItemId).toBe('item-choice-42');
 
     // Resolved choice converges to permanent single-line record with View button
     choiceItem.state = 'resolved';

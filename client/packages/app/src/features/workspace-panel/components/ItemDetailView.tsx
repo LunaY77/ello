@@ -1,3 +1,4 @@
+import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
   ArrowLeft,
@@ -37,7 +38,6 @@ import {
   findOpenAskComment,
   MVP_STATUS_MENU_ITEMS,
   parseCommentAttachment,
-  type ReadOnlyChecklistStep,
 } from './item-detail-helpers';
 import {
   computeChildrenProgress,
@@ -57,21 +57,31 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { paths } from '@/config/paths';
-import { useShell } from '@/features/connection';
+import {
+  invalidateWorkItemQueries,
+  queryKeys,
+  useBots,
+  useShell,
+  useWorkItemCommentsQuery,
+  useWorkItemDetailQuery,
+  useWorkItemPendingInboxQueries,
+  workItemQueryKeys,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   ApiError,
   createIdempotencyKey,
   type InboxItem,
   type InboxResolveRequest,
-  type WorkItemComment,
+  type WorkItemCommentListResponse,
+  type WorkItemDetailView,
   type WorkItemLink,
   type WorkItemStatus,
   type WorkItemView,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState, useUiStore } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { useWorkbenchActions, getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -177,12 +187,6 @@ export interface ItemDetailViewProps {
   onOpenSession?: (item: WorkItemView) => void;
   /** 审批通过/拒绝成功后回调（通知上层立即失效并刷新列表）。 */
   onInboxResolved?: (inboxId: string, itemId: string) => void;
-  /** 可选覆盖只读 Checklist 步骤（未传时自动从 description 提取）。 */
-  checklistOverride?: readonly ReadOnlyChecklistStep[];
-  childrenOverride?: readonly WorkItemView[];
-  commentsOverride?: readonly WorkItemComment[];
-  inboxItemsOverride?: readonly InboxItem[];
-  conflictNoticeOverride?: string | null;
 }
 
 /**
@@ -209,35 +213,37 @@ export function ItemDetailView({
   onSelectParentItem,
   onOpenSession,
   onInboxResolved,
-  checklistOverride,
-  childrenOverride,
-  commentsOverride,
-  inboxItemsOverride,
-  conflictNoticeOverride = null,
 }: ItemDetailViewProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
+  const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const openPanelTab = useUiStore((s) => s.openPanelTab);
+  const openPanelTab = useWorkbenchActions().openPanelTab;
 
-  const [item, setItem] = useState<WorkItemView>(initialItem);
-  const [children, setChildren] = useState<WorkItemView[]>(() =>
-    childrenOverride ? [...childrenOverride] : [],
+  // 服务端详情、子项、评论与待审投影统一走共享 TanStack Query 缓存
+  const detailQuery = useWorkItemDetailQuery(initialItem.id);
+  const commentsQuery = useWorkItemCommentsQuery(initialItem.id);
+  const { bots } = useBots({ include_paused: true, include_archived: true });
+
+  const item: WorkItemView = detailQuery.data ?? initialItem;
+  const children = useMemo<WorkItemView[]>(
+    () => detailQuery.data?.children ?? [],
+    [detailQuery.data?.children],
   );
+  const comments = commentsQuery.comments;
+  const commentsHasMore = commentsQuery.hasMore;
+  const loadingComments =
+    commentsQuery.isLoading || commentsQuery.isFetchingNextPage;
+  const inboxItems = useWorkItemPendingInboxQueries(item.pending_inbox_ids);
+
   const [updatingStatus, setUpdatingStatus] = useState(false);
   const [togglingChildId, setTogglingChildId] = useState<string | null>(null);
   const [newSubTitle, setNewSubTitle] = useState('');
   const [creatingSub, setCreatingSub] = useState(false);
   const [descExpanded, setDescExpanded] = useState(false);
   const [descTruncatable, setDescTruncatable] = useState(false);
-  const [conflictNotice, setConflictNotice] = useState<string | null>(
-    conflictNoticeOverride,
-  );
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
 
-  // Projected pending inbox items (resolved via POST /v1/inbox/{id}/resolve)
-  const [inboxItems, setInboxItems] = useState<InboxItem[]>(() =>
-    inboxItemsOverride ? [...inboxItemsOverride] : [],
-  );
   const [resolvingInboxId, setResolvingInboxId] = useState<string | null>(null);
   const [morphModeByInboxId, setMorphModeByInboxId] = useState<
     Record<string, 'idle' | 'allow' | 'deny' | 'deny-reason'>
@@ -245,14 +251,6 @@ export function ItemDetailView({
   const [denyReasonByInboxId, setDenyReasonByInboxId] = useState<
     Record<string, string>
   >({});
-
-  // Comments & Activity state
-  const [comments, setComments] = useState<WorkItemComment[]>(() =>
-    commentsOverride ? [...commentsOverride] : [],
-  );
-  const [commentsCursor, setCommentsCursor] = useState<string | null>(null);
-  const [commentsHasMore, setCommentsHasMore] = useState(false);
-  const [loadingComments, setLoadingComments] = useState(false);
 
   // Ask / Reply interaction state
   const [answeredAskIds, setAnsweredAskIds] = useState<Set<string>>(
@@ -275,13 +273,19 @@ export function ItemDetailView({
   const commentRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const highlightTimerRef = useRef<number | null>(null);
 
-  useEffect(() => {
-    setItem(initialItem);
-  }, [initialItem]);
+  const botNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const bot of bots) {
+      const display = pureBotName(bot.display_name || bot.handle);
+      if (display) map.set(bot.id, display);
+    }
+    return map;
+  }, [bots]);
 
   useEffect(() => {
     setDescExpanded(false);
     setReplyStripHidden(false);
+    setConflictNotice(null);
     setAnsweredAskIds(new Set());
     setExpandedAnsweredIds(new Set());
     setOtherDraft('');
@@ -291,10 +295,6 @@ export function ItemDetailView({
   }, [initialItem.id, mode]);
 
   useEffect(() => {
-    setConflictNotice(conflictNoticeOverride);
-  }, [conflictNoticeOverride, initialItem.id]);
-
-  useEffect(() => {
     return () => {
       if (highlightTimerRef.current !== null) {
         window.clearTimeout(highlightTimerRef.current);
@@ -302,90 +302,29 @@ export function ItemDetailView({
     };
   }, []);
 
-  // Load WorkItemDetailView (for real children + latest links/progress)
-  useEffect(() => {
-    if (childrenOverride) {
-      setChildren([...childrenOverride]);
-      return;
-    }
-    if (!shell) {
-      setChildren([]);
-      return;
-    }
-    let cancelled = false;
-    shell.api
-      .getWorkItem(initialItem.id)
-      .then((detail) => {
-        if (cancelled) return;
-        setItem(detail);
-        setChildren(detail.children);
-      })
-      .catch(() => {
-        // fallback to initialItem
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [childrenOverride, initialItem.id, shell]);
-
-  // Load comments
-  useEffect(() => {
-    if (commentsOverride) {
-      setComments([...commentsOverride]);
-      setCommentsHasMore(false);
-      setCommentsCursor(null);
-      return;
-    }
-    if (!shell) return;
-    let cancelled = false;
-    setLoadingComments(true);
-    shell.api
-      .listWorkItemComments(initialItem.id, { limit: 50 })
-      .then((res) => {
-        if (cancelled) return;
-        setComments(res.items);
-        setCommentsCursor(res.next_cursor);
-        setCommentsHasMore(res.has_more);
-      })
-      .catch(() => {
-        if (!cancelled) setComments([]);
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingComments(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [commentsOverride, initialItem.id, shell]);
-
-  // Load projected pending inbox items
-  useEffect(() => {
-    if (inboxItemsOverride) {
-      setInboxItems([...inboxItemsOverride]);
-      return;
-    }
-    if (!shell || item.pending_inbox_ids.length === 0) {
-      setInboxItems([]);
-      return;
-    }
-    let cancelled = false;
-    void Promise.all(
-      item.pending_inbox_ids.map((id) =>
-        shell.api.getInboxItem(id).catch(() => null),
-      ),
-    ).then((loaded) => {
-      if (cancelled) return;
-      setInboxItems(
-        loaded.filter(
-          (entry): entry is InboxItem =>
-            entry !== null && entry.state === 'pending',
-        ),
+  const syncDetailCache = useCallback(
+    (updated: WorkItemView, nextChildren?: WorkItemView[]) => {
+      queryClient.setQueryData<WorkItemDetailView>(
+        workItemQueryKeys.detail(updated.id),
+        (prev) => {
+          const updatedDetail =
+            'children' in updated && 'dependencies' in updated
+              ? (updated as WorkItemDetailView)
+              : null;
+          return {
+            ...updated,
+            links: updated.links ?? prev?.links ?? [],
+            children:
+              nextChildren ?? updatedDetail?.children ?? prev?.children ?? [],
+            dependencies:
+              updatedDetail?.dependencies ?? prev?.dependencies ?? [],
+          };
+        },
       );
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [inboxItemsOverride, item.pending_inbox_ids, shell]);
+      invalidateWorkItemQueries(queryClient, updated.id);
+    },
+    [queryClient],
+  );
 
   const scrollToAndHighlightComment = useCallback((commentId: string) => {
     const el = commentRefs.current.get(commentId);
@@ -403,17 +342,7 @@ export function ItemDetailView({
 
   const handleStatusChange = useCallback(
     async (nextStatus: WorkItemStatus) => {
-      if (nextStatus === item.status || updatingStatus) return;
-      if (!shell) {
-        const updated = {
-          ...item,
-          status: nextStatus,
-          revision: item.revision + 1,
-        };
-        setItem(updated);
-        onItemUpdated?.(updated);
-        return;
-      }
+      if (nextStatus === item.status || updatingStatus || !shell) return;
       setUpdatingStatus(true);
       setConflictNotice(null);
       try {
@@ -421,7 +350,7 @@ export function ItemDetailView({
           status: nextStatus,
           expected_revision: item.revision,
         });
-        setItem(updated);
+        syncDetailCache(updated);
         onItemUpdated?.(updated);
       } catch (err) {
         const isConflict =
@@ -436,11 +365,10 @@ export function ItemDetailView({
           toast.warning(notice);
           try {
             const latest = await shell.api.getWorkItem(item.id);
-            setItem(latest);
-            setChildren(latest.children);
+            syncDetailCache(latest, latest.children);
             onItemUpdated?.(latest);
           } catch {
-            // ignore refresh failure
+            invalidateWorkItemQueries(queryClient, item.id);
           }
         } else {
           toast.error(describeError(err).text);
@@ -449,36 +377,36 @@ export function ItemDetailView({
         setUpdatingStatus(false);
       }
     },
-    [item, onItemUpdated, pick, shell, updatingStatus],
+    [
+      item.id,
+      item.revision,
+      item.status,
+      onItemUpdated,
+      pick,
+      queryClient,
+      shell,
+      syncDetailCache,
+      updatingStatus,
+    ],
   );
 
   const handleToggleSubItem = useCallback(
     async (child: WorkItemView) => {
-      if (togglingChildId) return;
+      if (togglingChildId || !shell) return;
       const nextStatus: WorkItemStatus =
         child.status === 'done' ? 'in_progress' : 'done';
       setTogglingChildId(child.id);
       try {
-        let updatedChild: WorkItemView;
-        if (shell) {
-          updatedChild = await shell.api.patchWorkItem(child.id, {
-            status: nextStatus,
-            expected_revision: child.revision,
-          });
-        } else {
-          updatedChild = {
-            ...child,
-            status: nextStatus,
-            revision: child.revision + 1,
-          };
-        }
+        const updatedChild = await shell.api.patchWorkItem(child.id, {
+          status: nextStatus,
+          expected_revision: child.revision,
+        });
         const nextChildren = children.map((c) =>
           c.id === updatedChild.id ? updatedChild : c,
         );
-        setChildren(nextChildren);
         const nextProgress = computeChildrenProgress(nextChildren);
         const nextParent: WorkItemView = { ...item, progress: nextProgress };
-        setItem(nextParent);
+        syncDetailCache(nextParent, nextChildren);
         onItemUpdated?.(nextParent);
       } catch (err) {
         toast.error(describeError(err).text);
@@ -486,70 +414,27 @@ export function ItemDetailView({
         setTogglingChildId(null);
       }
     },
-    [children, item, onItemUpdated, shell, togglingChildId],
+    [children, item, onItemUpdated, shell, syncDetailCache, togglingChildId],
   );
 
   const handleCreateSubItem = useCallback(async () => {
     const trimmed = newSubTitle.trim();
-    if (!trimmed || creatingSub) return;
+    if (!trimmed || creatingSub || !shell) return;
     setCreatingSub(true);
     try {
-      let created: WorkItemView;
-      if (shell) {
-        created = await shell.api.createWorkItem({
-          owner_bot_id: item.owner_bot_id,
-          parent_item_id: item.id,
-          title: trimmed,
-          status: 'planned',
-          project_id: item.project_id,
-          worktree_id: item.worktree_id,
-          session_id: item.session_id,
-        });
-      } else {
-        const now = new Date().toISOString();
-        created = {
-          id: `wi_sub_${Date.now()}`,
-          parent_item_id: item.id,
-          parent_title: item.title,
-          depth: item.depth + 1,
-          owner_bot_id: item.owner_bot_id,
-          owner_bot_handle: item.owner_bot_handle,
-          origin_bot_id: null,
-          origin_bot_handle: null,
-          project_id: item.project_id,
-          worktree_id: item.worktree_id,
-          worktree_branch: item.worktree_branch,
-          session_id: item.session_id,
-          swarm_task_id: null,
-          title: trimmed,
-          description: '',
-          done_means: '',
-          status: 'planned',
-          waiting_note: null,
-          priority: 'p2',
-          pending_inbox_count: 0,
-          pending_inbox_ids: [],
-          blocked_by_item_ids: [],
-          progress: {
-            total: 0,
-            done: 0,
-            in_progress: 0,
-            needs_you: 0,
-            waiting: 0,
-            cancelled: 0,
-          },
-          links: [],
-          revision: 1,
-          created_at: now,
-          updated_at: now,
-          closed_at: null,
-        };
-      }
+      const created = await shell.api.createWorkItem({
+        owner_bot_id: item.owner_bot_id,
+        parent_item_id: item.id,
+        title: trimmed,
+        status: 'planned',
+        project_id: item.project_id,
+        worktree_id: item.worktree_id,
+        session_id: item.session_id,
+      });
       const nextChildren = [...children, created];
-      setChildren(nextChildren);
       const nextProgress = computeChildrenProgress(nextChildren);
       const nextParent: WorkItemView = { ...item, progress: nextProgress };
-      setItem(nextParent);
+      syncDetailCache(nextParent, nextChildren);
       onItemUpdated?.(nextParent);
       setNewSubTitle('');
     } catch (err) {
@@ -557,7 +442,15 @@ export function ItemDetailView({
     } finally {
       setCreatingSub(false);
     }
-  }, [children, creatingSub, item, newSubTitle, onItemUpdated, shell]);
+  }, [
+    children,
+    creatingSub,
+    item,
+    newSubTitle,
+    onItemUpdated,
+    shell,
+    syncDetailCache,
+  ]);
 
   const handleResolveInbox = async (
     inboxItem: InboxItem,
@@ -565,7 +458,7 @@ export function ItemDetailView({
     rememberScope: 'once' | 'session' = 'once',
     denyReason?: string,
   ) => {
-    if (resolvingInboxId) return;
+    if (resolvingInboxId || !shell) return;
     setResolvingInboxId(inboxItem.id);
     const payload: InboxResolveRequest =
       inboxItem.kind === 'browser_write'
@@ -579,28 +472,29 @@ export function ItemDetailView({
               decided_via: 'app',
             };
     try {
-      if (shell) {
-        await shell.api.resolveInboxItem(inboxItem.id, payload);
-        if (decision === 'deny' && denyReason?.trim()) {
-          await shell.api
-            .createWorkItemComment(
-              item.id,
-              {
-                body: pick({
-                  zh: `拒绝原因：${denyReason.trim()}`,
-                  en: `Denial reason: ${denyReason.trim()}`,
-                }),
-                author_kind: 'user',
-              },
-              { idempotencyKey: createIdempotencyKey() },
-            )
-            .catch(() => undefined);
-        }
-        const refreshed = await shell.api.getWorkItem(item.id);
-        setItem(refreshed);
-        onItemUpdated?.(refreshed);
+      await shell.api.resolveInboxItem(inboxItem.id, payload);
+      if (decision === 'deny' && denyReason?.trim()) {
+        await shell.api
+          .createWorkItemComment(
+            item.id,
+            {
+              body: pick({
+                zh: `拒绝原因：${denyReason.trim()}`,
+                en: `Denial reason: ${denyReason.trim()}`,
+              }),
+              author_kind: 'user',
+            },
+            { idempotencyKey: createIdempotencyKey() },
+          )
+          .catch(() => undefined);
       }
-      setInboxItems((prev) => prev.filter((x) => x.id !== inboxItem.id));
+      const refreshed = await shell.api.getWorkItem(item.id);
+      syncDetailCache(refreshed, refreshed.children);
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.inboxItem(inboxItem.id),
+      });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.inbox() });
+      onItemUpdated?.(refreshed);
       setMorphModeByInboxId((prev) => ({
         ...prev,
         [inboxItem.id]: 'idle',
@@ -624,20 +518,11 @@ export function ItemDetailView({
   };
 
   const handleLoadMoreComments = async () => {
-    if (!shell || !commentsCursor || loadingComments) return;
-    setLoadingComments(true);
+    if (!commentsHasMore || loadingComments) return;
     try {
-      const res = await shell.api.listWorkItemComments(item.id, {
-        cursor: commentsCursor,
-        limit: 50,
-      });
-      setComments((prev) => [...prev, ...res.items]);
-      setCommentsCursor(res.next_cursor);
-      setCommentsHasMore(res.has_more);
+      await commentsQuery.fetchNextPage();
     } catch (err) {
       toast.error(describeError(err).text);
-    } finally {
-      setLoadingComments(false);
     }
   };
 
@@ -647,36 +532,47 @@ export function ItemDetailView({
   );
 
   const submitAnswerOrComment = useCallback(
-    async (text: string, replyToAskId?: string, replyToQuestion?: string) => {
+    async (text: string, replyToAskId?: string, _replyToQuestion?: string) => {
       const trimmed = text.trim();
-      if (!trimmed || submittingReply) return;
+      if (!trimmed || submittingReply || !shell) return;
       setSubmittingReply(true);
       try {
-        let created: WorkItemComment;
-        if (shell) {
-          created = await shell.api.createWorkItemComment(
-            item.id,
-            { body: trimmed, author_kind: 'user' },
-            { idempotencyKey: createIdempotencyKey() },
-          );
-        } else {
-          created = {
-            id: `wicmt_local_${Date.now()}`,
-            item_id: item.id,
-            author_kind: 'user',
-            author_bot_id: null,
-            author_handle: 'You',
-            body: trimmed,
-            attachments_json: replyToAskId
-              ? JSON.stringify({
-                  reply_to_comment_id: replyToAskId,
-                  reply_to_label: replyToQuestion ?? '',
-                })
-              : undefined,
-            created_at: new Date().toISOString(),
-          };
-        }
-        setComments((prev) => [...prev, created]);
+        const created = await shell.api.createWorkItemComment(
+          item.id,
+          { body: trimmed, author_kind: 'user' },
+          { idempotencyKey: createIdempotencyKey() },
+        );
+        queryClient.setQueryData<InfiniteData<WorkItemCommentListResponse>>(
+          workItemQueryKeys.comments(item.id),
+          (prev) => {
+            if (!prev || prev.pages.length === 0) {
+              return {
+                pageParams: [null],
+                pages: [
+                  {
+                    items: [created],
+                    has_more: false,
+                    next_cursor: null,
+                  },
+                ],
+              };
+            }
+            const alreadyExists = prev.pages.some((page) =>
+              page.items.some((entry) => entry.id === created.id),
+            );
+            if (alreadyExists) return prev;
+            const lastIdx = prev.pages.length - 1;
+            return {
+              ...prev,
+              pages: prev.pages.map((page, idx) =>
+                idx === lastIdx
+                  ? { ...page, items: [...page.items, created] }
+                  : page,
+              ),
+            };
+          },
+        );
+        invalidateWorkItemQueries(queryClient, item.id);
         if (replyToAskId) {
           setAnsweredAskIds((prev) => {
             const next = new Set(prev);
@@ -695,7 +591,14 @@ export function ItemDetailView({
         setSubmittingReply(false);
       }
     },
-    [handleStatusChange, item.id, item.status, shell, submittingReply],
+    [
+      handleStatusChange,
+      item.id,
+      item.status,
+      queryClient,
+      shell,
+      submittingReply,
+    ],
   );
 
   const handleOptionClick = useCallback(
@@ -819,14 +722,12 @@ export function ItemDetailView({
     () => extractReadOnlyChecklist(item.description),
     [item.description],
   );
-  const checklistSteps = checklistOverride ?? parsedChecklist.steps;
+  const checklistSteps = parsedChecklist.steps;
   const checklistDoneCount = useMemo(
     () => checklistSteps.filter((s) => s.done).length,
     [checklistSteps],
   );
-  const displayDescription = checklistOverride
-    ? item.description
-    : parsedChecklist.cleanDescription;
+  const displayDescription = parsedChecklist.cleanDescription;
 
   useEffect(() => {
     if (!displayDescription) {
@@ -865,7 +766,10 @@ export function ItemDetailView({
     MVP_STATUS_MENU_ITEMS.find((entry) => entry.key === item.status) ??
     MVP_STATUS_MENU_ITEMS[1];
 
-  const ownerName = pureBotName(item.owner_bot_handle || item.owner_bot_id);
+  const ownerName =
+    pureBotName(item.owner_bot_handle) ||
+    botNameById.get(item.owner_bot_id) ||
+    pureBotName(item.owner_bot_id);
   const itemNum = formatWorkItemNum(item.id);
   const compactCreatedAge = formatCompactAge(item.created_at);
   const chatSessionId = sessionLink?.target_ref ?? item.session_id;
@@ -879,10 +783,10 @@ export function ItemDetailView({
       onOpenSession(item);
       return;
     }
-    const ui = getUiState();
-    ui.setPendingItemDetailId(item.id);
-    ui.setActiveTab('info');
-    getPrefsState().setRightPanelOpen(true);
+    const wb = getWorkbenchActions();
+    wb.setPendingItemDetailId(item.id);
+    wb.setActiveTab('info');
+    getPrefsActions().setRightPanelOpen(true);
     void navigate(paths.session.getHref(chatSessionId));
   }, [chatSessionId, item, navigate, onOpenSession]);
 
@@ -1187,10 +1091,10 @@ export function ItemDetailView({
                           onSelectParentItem?.(parentCrumbId);
                           return;
                         }
-                        const ui = getUiState();
-                        ui.setPendingItemDetailId(parentCrumbId);
-                        ui.setActiveTab('info');
-                        getPrefsState().setRightPanelOpen(true);
+                        const wb = getWorkbenchActions();
+                        wb.setPendingItemDetailId(parentCrumbId);
+                        wb.setActiveTab('info');
+                        getPrefsActions().setRightPanelOpen(true);
                       }
                       if (target.sessionId) {
                         void navigate(paths.session.getHref(target.sessionId));
@@ -1769,13 +1673,21 @@ export function ItemDetailView({
             <div className="flex flex-col gap-[7px]">
               {comments.map((comment) => {
                 const meta = parseCommentAttachment(comment.attachments_json);
+                const resolvedBotName = comment.author_bot_id
+                  ? botNameById.get(comment.author_bot_id)
+                  : undefined;
+                const ownerFallback =
+                  comment.author_bot_id &&
+                  comment.author_bot_id === item.owner_bot_id
+                    ? pureBotName(item.owner_bot_handle)
+                    : '';
                 const authorName =
                   comment.author_kind === 'bot'
-                    ? pureBotName(
-                        comment.author_handle ??
-                          comment.author_bot_id ??
-                          ownerName,
-                      )
+                    ? resolvedBotName ||
+                      pureBotName(comment.author_handle) ||
+                      ownerFallback ||
+                      pureBotName(comment.author_bot_id) ||
+                      ownerName
                     : comment.author_kind === 'user'
                       ? pureBotName(comment.author_handle) || 'You'
                       : 'System';
@@ -1823,15 +1735,15 @@ export function ItemDetailView({
                           isHighlighted && 'border-[var(--ring)]',
                         )}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
                           <MiniAvatar
                             label={botInitials(authorName)}
                             size={20}
                           />
-                          <strong className="text-[12.5px] font-medium text-foreground">
+                          <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
                             {authorName}
                           </strong>
-                          <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                          <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
                             <RelativeTime value={comment.created_at} />
                           </span>
                         </div>
@@ -1868,15 +1780,15 @@ export function ItemDetailView({
                         isHighlighted && 'border-[var(--ring)]',
                       )}
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
                         <MiniAvatar label={botInitials(authorName)} size={20} />
-                        <strong className="text-[12.5px] font-medium text-foreground">
+                        <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
                           {authorName}
                         </strong>
                         {!isAnswered ? (
                           <span
                             data-testid="needs-you-pill"
-                            className="inline-flex h-[18px] items-center gap-1.5 rounded-full bg-warning/15 px-2 text-[11px] font-semibold text-warning"
+                            className="inline-flex h-[18px] shrink-0 items-center gap-1.5 rounded-full bg-warning/15 px-2 text-[11px] font-semibold text-warning"
                           >
                             <span
                               aria-hidden
@@ -1894,12 +1806,12 @@ export function ItemDetailView({
                                 return next;
                               });
                             }}
-                            className="text-[11px] text-muted-foreground hover:text-foreground"
+                            className="shrink-0 text-[11px] text-muted-foreground hover:text-foreground"
                           >
                             Collapse
                           </button>
                         )}
-                        <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                        <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
                           <RelativeTime value={comment.created_at} />
                         </span>
                       </div>
@@ -2003,7 +1915,7 @@ export function ItemDetailView({
                       isHighlighted && 'border-[var(--ring)]',
                     )}
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
                       <MiniAvatar
                         label={
                           comment.author_kind === 'user'
@@ -2012,10 +1924,10 @@ export function ItemDetailView({
                         }
                         size={20}
                       />
-                      <strong className="text-[12.5px] font-medium text-foreground">
+                      <strong className="min-w-0 truncate text-[12.5px] font-medium text-foreground">
                         {authorName}
                       </strong>
-                      <span className="ml-auto text-[11px] text-muted-foreground tabular-nums">
+                      <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
                         <RelativeTime value={comment.created_at} />
                       </span>
                     </div>

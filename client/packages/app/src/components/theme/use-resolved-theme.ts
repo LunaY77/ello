@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-import { usePrefsStore } from '@/store/prefs';
+import { useTheme } from '@/store/prefs';
 
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 
@@ -19,7 +19,7 @@ function subscribeSystem(listener: () => void): () => void {
 
 /** 生效主题：偏好为“跟随系统”时取系统设置。 */
 export function useResolvedTheme(): 'light' | 'dark' {
-  const theme = usePrefsStore((state) => state.theme);
+  const theme = useTheme();
   const dark = useSyncExternalStore(subscribeSystem, systemDark, () => false);
   return theme === 'system' ? (dark ? 'dark' : 'light') : theme;
 }

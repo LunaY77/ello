@@ -3,7 +3,7 @@ import { useState } from 'react';
 
 import { TabBar } from './TabBar';
 
-import type { MainTab } from '@/store/ui';
+import type { MainTab } from '@/store/workbench';
 
 const SAMPLE_TABS: MainTab[] = [
   { id: 'bot:dev', kind: 'bot', botId: 'dev', title: '@dev-lead' },

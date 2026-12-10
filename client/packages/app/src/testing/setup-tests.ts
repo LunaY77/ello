@@ -2,18 +2,24 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach } from 'vitest';
 
-import { usePrefsStore } from '@/store/prefs';
-import { useShellStore } from '@/store/shell';
-import { useUiStore } from '@/store/ui';
+import { resetComposerDraftsState } from '@/store/composer-drafts';
+import { resetConnectionState } from '@/store/connection';
+import { resetOverlaysState } from '@/store/overlays';
+import { resetPrefsState } from '@/store/prefs';
+import { resetStreamBufferState } from '@/store/stream-buffer';
+import { resetWorkbenchState } from '@/store/workbench';
 
 // 测试之间不共享界面状态：store 是模块级单例。
 afterEach(() => {
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
-  useUiStore.setState(useUiStore.getInitialState(), true);
-  usePrefsStore.setState(usePrefsStore.getInitialState(), true);
-  useShellStore.setState(useShellStore.getInitialState(), true);
+  resetPrefsState();
+  resetWorkbenchState();
+  resetOverlaysState();
+  resetComposerDraftsState();
+  resetStreamBufferState();
+  resetConnectionState();
 });
 
 // jsdom 缺少的浏览器 API。
@@ -48,5 +54,5 @@ if (typeof Element.prototype.scrollIntoView !== 'function') {
   Element.prototype.scrollIntoView = function scrollIntoView() {};
 }
 if (typeof Element.prototype.scrollTo !== 'function') {
-  Element.prototype.scrollTo = function scrollTo() {};
+  Element.prototype.scrollTo = function scrollIntoView() {};
 }

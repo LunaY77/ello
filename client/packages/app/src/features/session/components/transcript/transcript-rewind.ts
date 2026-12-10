@@ -8,7 +8,7 @@ import {
   apiSegmentsToComposerSegments,
   type ComposerSegment,
 } from '@/lib/composer';
-import type { Attachment } from '@/store/ui';
+import type { Attachment } from '@/store/composer-drafts';
 
 export interface SafeRewindParams {
   sessionId: string;

@@ -7,11 +7,11 @@ import {
   type LocalizedText,
   type MessageKey,
 } from '@/lib/i18n';
-import { usePrefsStore } from '@/store/prefs';
+import { useLocale, usePrefsActions } from '@/store/prefs';
 
 export function useI18n() {
-  const locale = usePrefsStore((state) => state.locale);
-  const setLocale = usePrefsStore((state) => state.setLocale);
+  const locale = useLocale();
+  const setLocale = usePrefsActions().setLocale;
 
   const t = useCallback(
     (key: MessageKey, vars?: Record<string, string | number>) =>

@@ -13,8 +13,8 @@ import type { ProcessNoiseLevel } from './transcript-state';
 
 import type { RecordLine } from '@/lib/api';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
-import { getPrefsState } from '@/store/prefs';
-import { getShellState, type Outgoing } from '@/store/shell';
+import { getConnectionActions, type Outgoing } from '@/store/connection';
+import { getPrefsActions } from '@/store/prefs';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -354,7 +354,7 @@ describe('Transcript', () => {
   });
 
   it('localizes ProcessTrace tool status labels in English and renders MergedSideChatNotice markdown cleanly', async () => {
-    getPrefsState().setLocale('en');
+    getPrefsActions().setLocale('en');
     try {
       const user = userEvent.setup();
       show(
@@ -394,7 +394,7 @@ describe('Transcript', () => {
       expect(notice.textContent).not.toContain('**');
       expect(notice.textContent).not.toContain('`0`');
     } finally {
-      getPrefsState().setLocale('zh-CN');
+      getPrefsActions().setLocale('zh-CN');
     }
   });
 
@@ -494,8 +494,8 @@ describe('Transcript', () => {
       inputId: 'event:7',
     };
     act(() => {
-      getShellState().putOutgoing(pendingItem);
-      getShellState().outgoingAccepted(
+      getConnectionActions().putOutgoing(pendingItem);
+      getConnectionActions().outgoingAccepted(
         pendingItem.clientId,
         'event:7',
         's-demo',

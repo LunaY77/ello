@@ -9,7 +9,7 @@ import {
   type MemoryTidyRun,
 } from './transcript-state';
 
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('MemoryTidyReceipt (FE-P0-9)', () => {
@@ -109,7 +109,7 @@ describe('MemoryTidyReceipt (FE-P0-9)', () => {
   });
 
   it('renders full English audit copy with zero Chinese fallback when locale is en', async () => {
-    getPrefsState().setLocale('en');
+    getPrefsActions().setLocale('en');
     try {
       const run = defaultMemoryTidyForBot('dev-lead', 'en');
       renderWithProviders(
@@ -120,7 +120,7 @@ describe('MemoryTidyReceipt (FE-P0-9)', () => {
       expect(within(dialog).getByText('Memory tidy-up audit')).toBeVisible();
       expect(dialog.textContent).not.toMatch(/[\u4e00-\u9fff]/);
     } finally {
-      getPrefsState().setLocale('zh-CN');
+      getPrefsActions().setLocale('zh-CN');
     }
   });
 });

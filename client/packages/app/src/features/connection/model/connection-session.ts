@@ -25,8 +25,8 @@ import {
   type Visibility,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { getShellState } from '@/store/shell';
-import type { Attachment } from '@/store/types';
+import type { Attachment } from '@/store/composer-drafts';
+import { getConnectionActions } from '@/store/connection';
 
 export interface ConnectionSessionOptions {
   fetch?: Fetch;
@@ -57,7 +57,7 @@ export class ConnectionSession {
       if (this.#life.signal.aborted) return;
       this.#sync.stop();
       this.#streams.stop();
-      getShellState().markUnauthorized(
+      getConnectionActions().markUnauthorized(
         describeError(error ?? new ApiError(401, 'UNAUTHORIZED', '未授权')),
       );
     };
@@ -115,7 +115,7 @@ export class ConnectionSession {
   }
 
   start(): void {
-    getShellState().beginConnection();
+    getConnectionActions().beginConnection();
     this.#sync.start();
   }
 

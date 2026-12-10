@@ -20,9 +20,9 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { Health } from '@/lib/api';
 import { healthReasons, openReason } from '@/lib/health';
 import { shortcutText } from '@/lib/keymap';
-import { usePrefsStore } from '@/store/prefs';
-import { useShellStore } from '@/store/shell';
-import { getUiState } from '@/store/ui';
+import { useConnectionView } from '@/store/connection';
+import { getOverlaysActions } from '@/store/overlays';
+import { useDndPrefs, usePrefsActions } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 const FOCUS_RING =
@@ -63,11 +63,11 @@ export function ShellStatus({
   degradedReasonOverride,
 }: ShellStatusProps) {
   const { pick } = useI18n();
-  const connection = useShellStore((state) => state.connection);
+  const connection = useConnectionView();
   const shell = useShell();
   const usageQuery = useUsage();
-  const dnd = usePrefsStore((state) => state.notifications.dnd);
-  const setDnd = usePrefsStore((state) => state.setDnd);
+  const dnd = useDndPrefs();
+  const setDnd = usePrefsActions().setDnd;
 
   const [refreshing, setRefreshing] = useState(false);
   const [dndOpen, setDndOpen] = useState(false);
@@ -141,21 +141,21 @@ export function ShellStatus({
       if (shell) {
         shell.retryNow();
       } else {
-        getUiState().openSettings('connections');
+        getOverlaysActions().openSettings('connections');
       }
       return;
     }
     if (effectivePhase === 'degraded' && reasons[0]) {
-      const ui = getUiState();
+      const overlays = getOverlaysActions();
       openReason(reasons[0].target, {
-        openSettings: ui.openSettings,
+        openSettings: overlays.openSettings,
         closeDialogs: () => {
-          ui.openDialog(null);
+          overlays.openDialog(null);
         },
       });
       return;
     }
-    getUiState().openSettings('status');
+    getOverlaysActions().openSettings('status');
   };
 
   return (
@@ -173,7 +173,7 @@ export function ShellStatus({
               type="button"
               data-testid="status-quota-chip"
               onClick={() => {
-                getUiState().openDialog('usage');
+                getOverlaysActions().openDialog('usage');
               }}
               className={cn(
                 'flex h-[18px] items-center gap-1.5 rounded-[4px] px-1.5 transition-colors hover:bg-accent hover:text-foreground',
@@ -396,7 +396,7 @@ export function ShellStatus({
                 type="button"
                 onClick={() => {
                   setDndOpen(false);
-                  getUiState().openSettings('notifications');
+                  getOverlaysActions().openSettings('notifications');
                 }}
                 className="w-full rounded-[4px] px-1.5 py-1 text-left text-2xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
