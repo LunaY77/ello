@@ -6,7 +6,10 @@ import {
   parseAntigravityBrowserComments,
 } from './browser-comments';
 
-import type { Attachment, BrowserElementComment } from '@/store/ui';
+import type {
+  Attachment,
+  BrowserElementComment,
+} from '@/store/composer-drafts';
 
 const PNG_A =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';

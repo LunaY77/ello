@@ -6,7 +6,7 @@ import { SettingsPage } from './SettingsPage';
 import { SettingsSearchProvider } from './SettingsParts';
 import { TerminalSection } from './TerminalSection';
 
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -15,8 +15,8 @@ import {
 
 describe('Settings → Terminal (TerminalSection)', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().resetTerminalPrefs();
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().resetTerminalPrefs();
   });
 
   it('mounts Terminal in WORKSPACE nav at position 3 (after Appearance) and filters via search', async () => {

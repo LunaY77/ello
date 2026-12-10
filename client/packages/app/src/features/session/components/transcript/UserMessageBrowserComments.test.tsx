@@ -5,12 +5,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { UserMessage } from './UserMessage';
 
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
-import { getPrefsState } from '@/store/prefs';
-import {
-  getUiState,
-  type Attachment,
-  type BrowserElementComment,
-} from '@/store/ui';
+import type {
+  Attachment,
+  BrowserElementComment,
+} from '@/store/composer-drafts';
+import { getOverlaysState } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 const PNG_COMMENT =
@@ -20,8 +20,8 @@ const PNG_MANUAL =
 
 describe('UserMessage with Antigravity browser comments', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setTheme('light');
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().setTheme('light');
   });
 
   it('hides raw protocol text, keeps only manual images above bubble, and opens read-only grouped Popover + Lightbox', async () => {
@@ -89,12 +89,12 @@ describe('UserMessage with Antigravity browser comments', () => {
     // 3. Clicking the manual image opens full-window Lightbox + Electron occlusion guard
     await user.click(within(aboveImages).getByRole('button'));
     expect(screen.getByTestId('image-lightbox-modal')).toBeInTheDocument();
-    expect(getUiState().nativeBrowserOccludedCount).toBe(1);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     await user.keyboard('{Escape}');
     expect(
       screen.queryByTestId('image-lightbox-modal'),
     ).not.toBeInTheDocument();
-    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     // 4. Inside bubble top: clickable `2 条网页批注` opens read-only grouped Popover (NO Edit/Delete)
     const trigger = screen.getByTestId('user-message-browser-comments-trigger');

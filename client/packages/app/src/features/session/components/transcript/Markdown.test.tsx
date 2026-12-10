@@ -11,8 +11,8 @@ import {
 } from './assistant-refs';
 import { Markdown } from './Markdown';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -134,10 +134,10 @@ describe('assistant-refs parsers', () => {
 
 describe('Markdown interactive file, directory, and Bot reference chips', () => {
   beforeEach(() => {
-    getPrefsState().setRightPanelOpen(false);
-    getUiState().setActiveTab('info');
-    getUiState().setCodeTreeOpen(false);
-    getUiState().setCodeFlash(null);
+    getPrefsActions().setRightPanelOpen(false);
+    getWorkbenchActions().setActiveTab('info');
+    getWorkbenchActions().setCodeTreeOpen(false);
+    getWorkbenchActions().setCodeFlash(null);
   });
 
   it('renders clickable file/dir/link/Bot chips, opens right panel CodeBrowser with line flash, and protects counterexamples', async () => {
@@ -241,10 +241,10 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
     await user.click(permBtn);
     await waitFor(() => {
       expect(getPrefsState().rightPanel.open).toBe(true);
-      expect(getUiState().activeTab).toBe(
+      expect(getWorkbenchState().activeTab).toBe(
         'file:python/ello/agents/permissions.py',
       );
-      expect(getUiState().codeFlash).toEqual({
+      expect(getWorkbenchState().codeFlash).toEqual({
         file: 'python/ello/agents/permissions.py',
         start: 18,
         end: 24,
@@ -256,7 +256,7 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
     if (!dirBtn) throw new Error('expected directory chip');
     await user.click(dirBtn);
     await waitFor(() => {
-      expect(getUiState().codeTreeOpen).toBe(true);
+      expect(getWorkbenchState().codeTreeOpen).toBe(true);
     });
 
     // Click known @dev-lead bot chip -> switches right panel to Bot info tab
@@ -265,7 +265,7 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
     await user.click(devLeadBtn);
     await waitFor(() => {
       expect(getPrefsState().rightPanel.open).toBe(true);
-      expect(getUiState().activeTab).toBe('info');
+      expect(getWorkbenchState().activeTab).toBe('info');
     });
 
     const a11y = await axe.run(container, {

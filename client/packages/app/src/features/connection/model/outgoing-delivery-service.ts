@@ -12,8 +12,12 @@ import {
   type SessionCreateRequest,
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { getShellState, type Outgoing } from '@/store/shell';
-import type { Attachment } from '@/store/types';
+import type { Attachment } from '@/store/composer-drafts';
+import {
+  getConnectionActions,
+  getConnectionState,
+  type Outgoing,
+} from '@/store/connection';
 
 export interface OutgoingDeliveryOptions {
   api: ApiClient;
@@ -47,7 +51,7 @@ export class OutgoingDeliveryService {
     const clientId = existingClientId ?? crypto.randomUUID();
     const isQueuedSend = options.deliveryMode === 'queue';
     if (!isQueuedSend) {
-      getShellState().putOutgoing(
+      getConnectionActions().putOutgoing(
         createOutgoing(clientId, sessionId, text, attachments),
       );
     }
@@ -66,12 +70,12 @@ export class OutgoingDeliveryService {
         Boolean(result.queue_item_id) ||
         isQueuedSend
       ) {
-        getShellState().discardOutgoing(clientId);
+        getConnectionActions().discardOutgoing(clientId);
       } else {
         const page = this.#opts.queryClient.getQueryData<RecordsPage>(
           queryKeys.transcript(sessionId),
         );
-        getShellState().outgoingAccepted(
+        getConnectionActions().outgoingAccepted(
           clientId,
           result.input_id,
           sessionId,
@@ -102,7 +106,7 @@ export class OutgoingDeliveryService {
     const isAborted = () => this.#opts.signal.aborted;
     if (isAborted()) return { session: null };
     const clientId = existingClientId ?? crypto.randomUUID();
-    const store = getShellState();
+    const store = getConnectionActions();
     store.putOutgoing(createOutgoing(clientId, null, text, attachments));
 
     try {
@@ -125,7 +129,11 @@ export class OutgoingDeliveryService {
         clientId,
       );
       if (isAborted()) return { session };
-      getShellState().outgoingAccepted(clientId, result.input_id, session.id);
+      getConnectionActions().outgoingAccepted(
+        clientId,
+        result.input_id,
+        session.id,
+      );
       void this.#opts.queryClient.invalidateQueries({
         queryKey: queryKeys.transcript(session.id),
       });
@@ -140,7 +148,7 @@ export class OutgoingDeliveryService {
     clientId: string,
     defaultBotId?: string,
   ): Promise<{ session: Session | null }> {
-    const item = getShellState().outgoing[clientId];
+    const item = getConnectionState().outgoing[clientId];
     if (!item || item.status !== 'failed') return { session: null };
     if (item.sessionId) {
       await this.send(
@@ -163,9 +171,9 @@ export class OutgoingDeliveryService {
   }
 
   async resendDropped(clientId: string, defaultBotId?: string): Promise<void> {
-    const item = getShellState().outgoing[clientId];
+    const item = getConnectionState().outgoing[clientId];
     if (!item || item.status !== 'dropped') return;
-    getShellState().discardOutgoing(clientId);
+    getConnectionActions().discardOutgoing(clientId);
     if (item.sessionId) {
       await this.send(item.sessionId, item.text, item.attachments);
     } else if (defaultBotId) {
@@ -178,7 +186,7 @@ export class OutgoingDeliveryService {
   }
 
   discard(clientId: string): void {
-    getShellState().discardOutgoing(clientId);
+    getConnectionActions().discardOutgoing(clientId);
   }
 
   #handleFailure(clientId: string, error: unknown): void {
@@ -189,7 +197,11 @@ export class OutgoingDeliveryService {
     }
     const rejected =
       error instanceof ApiError && REJECTED_STATUSES.has(error.status);
-    getShellState().outgoingFailed(clientId, describeError(error), rejected);
+    getConnectionActions().outgoingFailed(
+      clientId,
+      describeError(error),
+      rejected,
+    );
   }
 }
 

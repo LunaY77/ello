@@ -1,9 +1,14 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useState, type ReactNode } from 'react';
+
+import { storyShell } from '../../../../.storybook/preview';
 
 import { BotInfoPanel } from './BotInfoPanel';
-import { ItemsPanel } from './ItemsPanel';
+import { ItemsPanel, type ItemsPanelProps } from './ItemsPanel';
 
 import type { InboxItem, WorkItemComment, WorkItemView } from '@/lib/api';
+import type { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 
 const NOW = '2026-12-08T10:15:00.000Z';
@@ -239,33 +244,81 @@ const SAMPLE_INBOX_ITEMS: InboxItem[] = [
   },
 ];
 
+function seedStoryBackend(
+  backend: FakeBackend,
+  options: {
+    items?: WorkItemView[];
+    children?: WorkItemView[];
+    comments?: Record<string, WorkItemComment[]>;
+    inbox?: InboxItem[];
+  } = {},
+): void {
+  const rootItems = options.items ?? SAMPLE_ITEMS;
+  const subItems = options.children ?? SUB_ITEMS_NO_NEXT;
+  const allItems = [...rootItems, ...subItems];
+  backend.setWorkItems(allItems, {
+    comments: options.comments ?? { wi_183: SAMPLE_COMMENTS },
+  });
+  if (options.inbox) {
+    const existingIds = new Set(options.inbox.map((entry) => entry.id));
+    backend.inbox = [
+      ...structuredClone(options.inbox),
+      ...backend.inbox.filter((entry) => !existingIds.has(entry.id)),
+    ];
+  }
+}
+
+interface SeededStoryProps extends ItemsPanelProps {
+  setup?: (backend: FakeBackend) => void;
+  paneWidthClass?: string;
+  renderContent?: () => ReactNode;
+}
+
+/** 通过 `FakeBackend` + 共享 `QueryClient` 注入测试数据，零 `xxxOverride` 假 props。 */
+function SeededItemsStory({
+  setup,
+  paneWidthClass = 'w-[400px]',
+  renderContent,
+  ...panelProps
+}: SeededStoryProps) {
+  const queryClient = useQueryClient();
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    const backend = storyShell.backend;
+    if (setup) {
+      setup(backend);
+    } else {
+      seedStoryBackend(backend);
+    }
+    void queryClient.invalidateQueries();
+    setReady(true);
+  }, [queryClient, setup]);
+
+  return (
+    <div
+      className={`h-[640px] ${paneWidthClass} overflow-hidden rounded-[12px] border border-border bg-card`}
+    >
+      {ready ? (
+        renderContent ? (
+          renderContent()
+        ) : (
+          <ItemsPanel {...panelProps} />
+        )
+      ) : null}
+    </div>
+  );
+}
+
 const meta = {
   title: 'Features/WorkspacePanel/ItemsPanel',
-  component: ItemsPanel,
+  component: SeededItemsStory,
   parameters: { layout: 'centered' },
   args: {
     botId: SEED_BOT_IDS.devLead,
     botDisplayName: 'designer',
-    itemsOverride: SAMPLE_ITEMS,
-    childrenByParentOverride: { wi_183: SUB_ITEMS_NO_NEXT },
-    commentsOverride: SAMPLE_COMMENTS,
   },
-  decorators: [
-    (Story, context) => {
-      const widthClass =
-        typeof context.parameters.paneWidthClass === 'string'
-          ? context.parameters.paneWidthClass
-          : 'w-[400px]';
-      return (
-        <div
-          className={`h-[640px] ${widthClass} overflow-hidden rounded-[12px] border border-border bg-card`}
-        >
-          <Story />
-        </div>
-      );
-    },
-  ],
-} satisfies Meta<typeof ItemsPanel>;
+} satisfies Meta<typeof SeededItemsStory>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
@@ -280,29 +333,35 @@ export const BotHomeDark: Story = {
 
 /** 3. 纯净 Bot Home（360px 窄右栏压测） */
 export const BotHomeNarrow360px: Story = {
-  parameters: { paneWidthClass: 'w-[360px]' },
+  args: { paneWidthClass: 'w-[360px]' },
 };
 
 /** 4. 1:1 Orca 结构 Bot Settings（Light） */
 export const BotSettingsLight: Story = {
-  render: () => (
-    <BotInfoPanel botId={SEED_BOT_IDS.devLead} initialSettingsOpen />
-  ),
+  args: {
+    renderContent: () => (
+      <BotInfoPanel botId={SEED_BOT_IDS.devLead} initialSettingsOpen />
+    ),
+  },
 };
 
 /** 5. 1:1 Orca 结构 Bot Settings（Dark） */
 export const BotSettingsDark: Story = {
   globals: { theme: 'dark' },
-  render: () => (
-    <BotInfoPanel botId={SEED_BOT_IDS.devLead} initialSettingsOpen />
-  ),
+  args: {
+    renderContent: () => (
+      <BotInfoPanel botId={SEED_BOT_IDS.devLead} initialSettingsOpen />
+    ),
+  },
 };
 
 /** 6. 方案 A+ 场景 1：进行到 designer（诚实协作链无虚构未来节点 + Sub-items 2/3） */
 export const ItemDetailMidNoNext: Story = {
   args: {
     initialSelectedId: 'wi_183',
-    childrenByParentOverride: { wi_183: SUB_ITEMS_NO_NEXT },
+    setup: (backend) => {
+      seedStoryBackend(backend, { children: SUB_ITEMS_NO_NEXT });
+    },
   },
 };
 
@@ -310,30 +369,37 @@ export const ItemDetailMidNoNext: Story = {
 export const ItemDetailMidPlannedNext: Story = {
   args: {
     initialSelectedId: 'wi_183',
-    childrenByParentOverride: { wi_183: SUB_ITEMS_WITH_PLANNED_NEXT },
+    setup: (backend) => {
+      seedStoryBackend(backend, { children: SUB_ITEMS_WITH_PLANNED_NEXT });
+    },
   },
 };
 
 /** 8. 方案 A+ 场景 3：单 Bot 单步无子项（自动隐藏协作链与 Sub-items 零占位） */
 export const ItemDetailSingleStep: Story = {
   args: {
-    itemsOverride: [
-      makeItem({
-        id: 'wi_188',
-        origin_bot_id: null,
-        origin_bot_handle: null,
-        progress: {
-          total: 0,
-          done: 0,
-          in_progress: 0,
-          needs_you: 0,
-          waiting: 0,
-          cancelled: 0,
-        },
-      }),
-    ],
-    childrenByParentOverride: { wi_188: [] },
     initialSelectedId: 'wi_188',
+    setup: (backend) => {
+      seedStoryBackend(backend, {
+        items: [
+          makeItem({
+            id: 'wi_188',
+            origin_bot_id: null,
+            origin_bot_handle: null,
+            progress: {
+              total: 0,
+              done: 0,
+              in_progress: 0,
+              needs_you: 0,
+              waiting: 0,
+              cancelled: 0,
+            },
+          }),
+        ],
+        children: [],
+        comments: { wi_188: [] },
+      });
+    },
   },
 };
 
@@ -342,17 +408,29 @@ export const ItemDetailDark: Story = {
   globals: { theme: 'dark' },
   args: {
     initialSelectedId: 'wi_183',
-    childrenByParentOverride: { wi_183: SUB_ITEMS_WITH_PLANNED_NEXT },
+    setup: (backend) => {
+      seedStoryBackend(backend, { children: SUB_ITEMS_WITH_PLANNED_NEXT });
+    },
   },
 };
 
-/** 10. WorstCase：360px 窄栏 + 409 乐观锁冲突 + .security-surface 待审投影 */
+/** 10. WorstCase：360px 窄栏 + .security-surface 待审投影 */
 export const ItemDetailWorstCaseConflict360px: Story = {
-  parameters: { paneWidthClass: 'w-[360px]' },
   args: {
+    paneWidthClass: 'w-[360px]',
     initialSelectedId: 'wi_183',
-    childrenByParentOverride: { wi_183: SUB_ITEMS_WITH_PLANNED_NEXT },
-    inboxItemsOverride: SAMPLE_INBOX_ITEMS,
-    conflictNoticeOverride: '工作项已被其他端更新（409），已自动刷新最新状态。',
+    setup: (backend) => {
+      seedStoryBackend(backend, {
+        items: [
+          makeItem({
+            pending_inbox_count: 1,
+            pending_inbox_ids: ['inb_183'],
+          }),
+          ...SAMPLE_ITEMS.slice(1),
+        ],
+        children: SUB_ITEMS_WITH_PLANNED_NEXT,
+        inbox: SAMPLE_INBOX_ITEMS,
+      });
+    },
   },
 };

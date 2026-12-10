@@ -4,8 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BrowserCommentsBar } from './BrowserCommentsBar';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState, type BrowserElementComment } from '@/store/ui';
+import type { BrowserElementComment } from '@/store/composer-drafts';
+import { getOverlaysState } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 const SAMPLE_PNG_DATA_URL =
@@ -52,8 +53,8 @@ const MULTI_SITE_COMMENTS: readonly BrowserElementComment[] = [
 
 describe('BrowserCommentsBar (Antigravity grouped Popover + Lightbox)', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setTheme('light');
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().setTheme('light');
   });
 
   it('groups comments by website with count badges, jumps on site click, supports hover Edit/Delete, and opens Lightbox with occlusion guard', async () => {
@@ -110,13 +111,13 @@ describe('BrowserCommentsBar (Antigravity grouped Popover + Lightbox)', () => {
     if (!firstPreview) throw new Error('Expected preview button');
     await user.click(firstPreview);
     expect(screen.getByTestId('image-lightbox-modal')).toBeInTheDocument();
-    expect(getUiState().nativeBrowserOccludedCount).toBe(1);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
 
     await user.click(screen.getByTestId('image-lightbox-close'));
     expect(
       screen.queryByTestId('image-lightbox-modal'),
     ).not.toBeInTheDocument();
-    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     // Click Delete icon button on first card
     const deleteBtns = within(googleGroup).getAllByTestId(

@@ -24,8 +24,8 @@ import { useBots, useProjects } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { TreeResponse } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 
 function readCachedFilePaths(
   queryClient: ReturnType<typeof useQueryClient>,
@@ -239,9 +239,9 @@ export const AssistantItemRefChip = memo(function AssistantItemRefChip({
       title={`#${number} ${title}`}
       aria-label={`打开工作项 #${number}：${title}`}
       onClick={() => {
-        getPrefsState().setRightPanelOpen(true);
-        getUiState().setActiveTab('items');
-        getUiState().selectItem(itemId);
+        getPrefsActions().setRightPanelOpen(true);
+        getWorkbenchActions().setActiveTab('items');
+        getWorkbenchActions().selectItem(itemId);
         onSelect?.(itemId);
       }}
       className="mx-0.5 inline-flex h-[20px] max-w-[240px] cursor-pointer items-center gap-1.5 rounded-[5px] border border-border bg-secondary/70 px-1.5 align-baseline text-[11px] font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"

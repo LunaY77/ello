@@ -11,7 +11,7 @@ import type {
 } from './types';
 
 import type { MessageSegment } from '@/lib/api';
-import type { Attachment } from '@/store/types';
+import type { Attachment } from '@/store/composer-drafts';
 
 /** 节点类型名，供 Tiptap 节点定义与序列化器共享。 */
 export const COMPOSER_TOKEN_NODE_NAME = 'composerToken';

@@ -16,8 +16,9 @@ import {
   type HarnessCapabilitySchema,
   type ModelCapabilitySchema,
 } from '@/lib/composer';
-import { getPrefsState } from '@/store/prefs';
-import { draftKey, getUiState } from '@/store/ui';
+import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -26,18 +27,18 @@ import {
 
 describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
   beforeEach(() => {
-    getPrefsState().setSendKeyMode('enter');
-    getPrefsState().setLocale('zh-CN');
-    getUiState().clearDraft(draftKey('s1'));
-    getUiState().clearDraft(draftKey(null));
-    getUiState().openDialog(null);
-    while (getUiState().nativeBrowserOccludedCount > 0) {
-      getUiState().popNativeBrowserOcclusion();
+    getPrefsActions().setSendKeyMode('enter');
+    getPrefsActions().setLocale('zh-CN');
+    getComposerDraftsActions().clearDraft(draftKey('s1'));
+    getComposerDraftsActions().clearDraft(draftKey(null));
+    getOverlaysActions().openDialog(null);
+    while (getOverlaysState().nativeBrowserOccludedCount > 0) {
+      getOverlaysActions().popNativeBrowserOcclusion();
     }
   });
 
   afterEach(() => {
-    getPrefsState().setSendKeyMode('enter');
+    getPrefsActions().setSendKeyMode('enter');
   });
 
   it('C13: guards Stop against double click (detail > 1) and 280ms false->true running transition window', async () => {
@@ -129,7 +130,7 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
   });
 
   it('C13: honors prefs.composer.sendKeyMode="cmd-enter" matrix (Enter newline, Cmd+Enter send, Opt+Cmd+Enter invert, Cmd+Enter closes suggest)', async () => {
-    getPrefsState().setSendKeyMode('cmd-enter');
+    getPrefsActions().setSendKeyMode('cmd-enter');
     const user = userEvent.setup();
     const onSubmit = vi.fn<Parameters<typeof Composer>[0]['onSubmit']>();
     const backend = new FakeBackend();
@@ -199,7 +200,7 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
     const addRepoBtn = await screen.findByTestId('composer-add-project');
     expect(addRepoBtn).not.toBeDisabled();
     await user.click(addRepoBtn);
-    expect(getUiState().dialog).toBe('add-project');
+    expect(getOverlaysState().dialog).toBe('add-project');
   });
 
   it('C14: inserts inline Image #1 chip on image upload, keeps #N strictly on live images, and blocks submit on missing image_ref until removed', async () => {
@@ -346,9 +347,9 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
 
     // ModelPicker >= 8 模型显示轻搜，展开对称递增 nativeBrowserOccludedCount
     const trigger = screen.getByTestId('model-picker-trigger');
-    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
     await user.click(trigger);
-    expect(getUiState().nativeBrowserOccludedCount).toBe(1);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     const searchInput = await screen.findByTestId('model-picker-search');
     expect(searchInput.getAttribute('placeholder')).not.toContain('{harness}');
     expect(searchInput.getAttribute('aria-label')).not.toContain('{harness}');
@@ -359,7 +360,7 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
       ),
     ).toBeInTheDocument();
     await user.keyboard('{Escape}');
-    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     // ContextPopover 92% warning & 96% critical 语义色锁定
     const ctxTriggers = screen.getAllByTestId('context-popover-trigger');
@@ -395,7 +396,7 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
     expect(card).toHaveAttribute('data-focus-modality', 'pointer');
 
     // 仅更新 draft.attachments + text（未携带 segments）时绝不洗掉结构化 image_ref 原子块
-    getUiState().setDraft(draftKey('s1'), {
+    getComposerDraftsActions().setDraft(draftKey('s1'), {
       text: 'Inspect [Image #1]',
       attachments: [],
     });
@@ -429,7 +430,7 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
 
     const box = screen.getByRole('textbox', { name: '消息' });
     // 同引用 segments + 新 text 写入草稿（复现 Storybook decorator 场景）
-    getUiState().setDraft(draftKey('s1'), {
+    getComposerDraftsActions().setDraft(draftKey('s1'), {
       text: 'Compare [Image]',
       segments: sharedSegments,
       attachments: [],
@@ -462,7 +463,7 @@ describe('Batch 4 (C13–C16) Composer Multimodal Upgrades', () => {
 
     // 预置带 blob: 预览 URL 的图片附件与行内 image_ref，验证入队不会提前 revokeObjectURL
     const blobUrl = 'blob:http://localhost/queued-img-1';
-    getUiState().setDraft(draftKey('s1'), {
+    getComposerDraftsActions().setDraft(draftKey('s1'), {
       text: 'Check screenshot ',
       segments: [
         { type: 'text', text: 'Check screenshot ' },

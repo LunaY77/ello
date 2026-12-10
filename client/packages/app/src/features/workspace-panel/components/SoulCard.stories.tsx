@@ -4,7 +4,7 @@ import { useLayoutEffect, useState } from 'react';
 import { SoulCard } from './SoulCard';
 
 import { ConnectionProvider } from '@/features/connection';
-import { useUiStore } from '@/store/ui';
+import { patchWorkbenchState } from '@/store/workbench';
 import { FakeBackend, SEED_BOT_IDS } from '@/testing/fake-backend';
 import { createTestShell } from '@/testing/RenderWithProviders';
 
@@ -28,7 +28,7 @@ function SoulCardStoryHost({
   });
 
   useLayoutEffect(() => {
-    useUiStore.setState({ soulMode: mode });
+    patchWorkbenchState({ soulMode: mode });
   }, [mode]);
 
   return (

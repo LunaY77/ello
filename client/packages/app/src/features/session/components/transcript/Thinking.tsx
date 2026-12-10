@@ -4,7 +4,7 @@ import { memo, useId } from 'react';
 import { thinkingTail } from '../../model/thinking';
 
 import { Breathing } from '@/components/status';
-import { useUiStore } from '@/store/ui';
+import { useWorkbenchActions, useExpanded } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 interface Props {
@@ -24,8 +24,8 @@ export const Thinking = memo(function Thinking({
   live = false,
 }: Props) {
   const key = `${sessionId}/${stepKey}`;
-  const expanded = useUiStore((state) => state.expanded[key] ?? false);
-  const setExpanded = useUiStore((state) => state.setExpanded);
+  const expanded = useExpanded(key) ?? false;
+  const setExpanded = useWorkbenchActions().setExpanded;
   const id = useId();
   return (
     <div className="text-xs text-muted-foreground">

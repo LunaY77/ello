@@ -4,11 +4,11 @@ import { useLayoutEffect } from 'react';
 import { WorkspacePanel, type WorkspacePanelProps } from './WorkspacePanel';
 
 import {
-  DEFAULT_RP_TABS,
-  useUiStore,
   type BotDrillSection,
+  DEFAULT_RP_TABS,
   type PanelTab,
-} from '@/store/ui';
+  patchWorkbenchState,
+} from '@/store/workbench';
 
 interface StoryWrapperProps extends WorkspacePanelProps {
   tabs?: PanelTab[];
@@ -25,7 +25,7 @@ function WorkspacePanelStoryHost({
   ...panelProps
 }: StoryWrapperProps) {
   useLayoutEffect(() => {
-    useUiStore.setState({
+    patchWorkbenchState({
       rpTabs: tabs,
       activeTab,
       botDrill,

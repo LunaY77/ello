@@ -1,5 +1,5 @@
 import type { RecordLine } from '@/lib/api';
-import type { Draft } from '@/store/shell';
+import type { StreamBuffer as Draft } from '@/store/stream-buffer';
 
 /** 记录里的一项输出：回答或推理，`seq` 用来保证一条记录只算给一份草稿。 */
 interface Output {

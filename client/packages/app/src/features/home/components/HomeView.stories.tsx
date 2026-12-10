@@ -8,8 +8,8 @@ import { NewBotDialog } from './NewBotDialog';
 
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConnectionProvider } from '@/features/connection';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState, type Dialog } from '@/store/ui';
+import { type Dialog, getOverlaysActions } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -49,11 +49,14 @@ function HomeHarness({
   const [shell] = useState(() => createHomeShell(clearInbox));
 
   useEffect(() => {
-    getPrefsState().saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
-    getPrefsState().setLocale(locale);
-    getUiState().openDialog(dialog);
+    getPrefsActions().saveConnection({
+      source: 'local',
+      baseUrl: TEST_BASE_URL,
+    });
+    getPrefsActions().setLocale(locale);
+    getOverlaysActions().openDialog(dialog);
     return () => {
-      getUiState().openDialog(null);
+      getOverlaysActions().openDialog(null);
     };
   }, [dialog, locale]);
 

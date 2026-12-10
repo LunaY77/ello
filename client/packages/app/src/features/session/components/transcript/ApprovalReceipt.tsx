@@ -3,7 +3,7 @@ import { memo, useId } from 'react';
 
 import { receiptText, type EventInput } from '../../model/event-input';
 
-import { useUiStore } from '@/store/ui';
+import { useWorkbenchActions, useExpanded } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
@@ -25,8 +25,8 @@ export const ApprovalReceipt = memo(function ApprovalReceipt({
   at: string;
 }) {
   const key = `${sessionId}/${stepKey}`;
-  const expanded = useUiStore((state) => state.expanded[key] ?? false);
-  const setExpanded = useUiStore((state) => state.setExpanded);
+  const expanded = useExpanded(key) ?? false;
+  const setExpanded = useWorkbenchActions().setExpanded;
   const id = useId();
   const denied =
     input.approval?.status === 'denied' ||

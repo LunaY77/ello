@@ -19,6 +19,8 @@ import {
 } from '../model/work-item-helpers';
 import {
   invalidateWorkItemQueries,
+  useExpandedChildrenQueries,
+  useWorkItemInfiniteList,
   useWorkItems,
   useWorkItemSseSync,
 } from '../model/work-item-queries';
@@ -32,16 +34,15 @@ import { usePaneActive } from '@/components/layouts';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { paths } from '@/config/paths';
-import { useBots, useShell } from '@/features/connection';
+import { useBots } from '@/features/connection';
 import { pureBotName } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import type { WorkItemView } from '@/lib/api';
-import { usePrefsStore } from '@/store/prefs';
-import { useUiStore } from '@/store/ui';
+import { useDndPrefs } from '@/store/prefs';
+import { useMcUrgentJumpSeq } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const PAGE_SIZE = 50;
-const CHILDREN_LIMIT = 100;
 const SEARCH_DEBOUNCE_MS = 150;
 
 export interface MissionControlPageProps {
@@ -64,14 +65,19 @@ export function MissionControlPage({
   initialSelectedBotIds,
 }: MissionControlPageProps = {}) {
   const { t, pick } = useI18n();
-  const shell = useShell();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const paneActive = usePaneActive();
-  const dnd = usePrefsStore((s) => s.notifications.dnd);
-  const mcUrgentJumpSeq = useUiStore((s) => s.mcUrgentJumpSeq);
+  const dnd = useDndPrefs();
+  const mcUrgentJumpSeq = useMcUrgentJumpSeq();
 
   useWorkItemSseSync();
+
+  // 进入或切回 Mission Control 时主动失效共享缓存，防止 staleTime: Infinity 下遗留外部变更前的旧态
+  useEffect(() => {
+    if (!paneActive) return;
+    invalidateWorkItemQueries(queryClient);
+  }, [paneActive, queryClient]);
 
   const { bots } = useBots({ include_paused: false });
 
@@ -84,20 +90,11 @@ export function MissionControlPage({
   const [scope, setScope] = useState<MissionControlScope>('active');
   const [botPickerOpen, setBotPickerOpen] = useState(false);
 
-  // Tree expansion & lazy-loaded children cache
+  // Tree expansion state
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(
     () => new Set(),
   );
-  const [childrenByParent, setChildrenByParent] = useState<
-    Record<string, WorkItemView[]>
-  >({});
   const [doneExpanded, setDoneExpanded] = useState(false);
-
-  // Pagination state for root list
-  const [extraRootPages, setExtraRootPages] = useState<WorkItemView[]>([]);
-  const [extraCursor, setExtraCursor] = useState<string | null>(null);
-  const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
-  const [loadingMoreRoots, setLoadingMoreRoots] = useState(false);
 
   // Focus & drawer state
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(
@@ -113,7 +110,6 @@ export function MissionControlPage({
   const botPickerSearchRef = useRef<HTMLInputElement>(null);
   const detailContainerRef = useRef<HTMLElement | null>(null);
   const rowElementsRef = useRef<Map<string, HTMLElement>>(new Map());
-  const loadingChildrenRef = useRef<Set<string>>(new Set());
 
   // 150ms debounced search
   useEffect(() => {
@@ -127,15 +123,8 @@ export function MissionControlPage({
 
   const isSearchMode = debouncedQuery.length > 0;
 
-  // Reset pagination when search query changes
-  useEffect(() => {
-    setExtraRootPages([]);
-    setExtraCursor(null);
-    setExtraHasMore(null);
-  }, [debouncedQuery]);
-
-  // Root list query (keyset cursor pagination, limit 50)
-  const rootQuery = useWorkItems({
+  // Root list query (keyset cursor pagination, limit 50, 100% TanStack Query)
+  const rootQuery = useWorkItemInfiniteList({
     root_only: isSearchMode ? undefined : true,
     q: debouncedQuery || undefined,
     limit: PAGE_SIZE,
@@ -168,16 +157,7 @@ export function MissionControlPage({
     scope === 'all' && !isSearchMode,
   );
 
-  const allRootItems = useMemo(() => {
-    const merged: WorkItemView[] = [];
-    const seen = new Set<string>();
-    for (const item of [...rootQuery.items, ...extraRootPages]) {
-      if (seen.has(item.id)) continue;
-      seen.add(item.id);
-      merged.push(item);
-    }
-    return merged;
-  }, [rootQuery.items, extraRootPages]);
+  const allRootItems = rootQuery.items;
 
   const doneRootItems = useMemo(() => {
     const merged: WorkItemView[] = [];
@@ -190,39 +170,36 @@ export function MissionControlPage({
     return merged;
   }, [doneQuery.items, cancelledQuery.items]);
 
-  const loadChildrenForParent = useCallback(
-    async (parentId: string, force = false) => {
-      if (!shell) return;
-      if (!force && childrenByParent[parentId]) return;
-      if (loadingChildrenRef.current.has(parentId)) return;
-      loadingChildrenRef.current.add(parentId);
-      try {
-        const res = await shell.api.listWorkItems({
-          parent_item_id: parentId,
-          limit: CHILDREN_LIMIT,
-        });
-        setChildrenByParent((prev) => ({
-          ...prev,
-          [parentId]: res.items,
-        }));
-      } catch {
-        // Non-blocking
-      } finally {
-        loadingChildrenRef.current.delete(parentId);
-      }
-    },
-    [childrenByParent, shell],
-  );
-
-  // Pre-load children for root items with sub-items so multi-select Bot filter & live stats are 100% accurate
-  useEffect(() => {
-    if (!shell) return;
+  // 合并需要加载直接子项的父节点（含带子项的根项与用户主动展开的父项），全部交由 TanStack Query 管理与同步刷新
+  const childrenQueryParentIds = useMemo(() => {
+    const ids = new Set<string>();
     for (const item of allRootItems) {
-      if ((item.progress?.total ?? 0) > 0 && !childrenByParent[item.id]) {
-        void loadChildrenForParent(item.id);
+      if ((item.progress?.total ?? 0) > 0) {
+        ids.add(item.id);
       }
     }
-  }, [allRootItems, childrenByParent, loadChildrenForParent, shell]);
+    for (const id of expandedParentIds) {
+      ids.add(id);
+    }
+    return Array.from(ids).sort();
+  }, [allRootItems, expandedParentIds]);
+
+  const childrenQueries = useExpandedChildrenQueries(childrenQueryParentIds);
+  const childrenCacheKey = childrenQueries
+    .map((q) => String(q.dataUpdatedAt))
+    .join('|');
+
+  const childrenByParent = useMemo<Record<string, WorkItemView[]>>(() => {
+    const map: Record<string, WorkItemView[]> = {};
+    childrenQueryParentIds.forEach((parentId, idx) => {
+      const items = childrenQueries[idx]?.data?.items;
+      if (items) {
+        map[parentId] = items;
+      }
+    });
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [childrenCacheKey, childrenQueryParentIds]);
 
   // Auto-expand parent rows that contain needs_you children
   useEffect(() => {
@@ -243,17 +220,6 @@ export function MissionControlPage({
       return changed ? next : prev;
     });
   }, [allRootItems]);
-
-  // Refresh children cache when root items update (e.g. via SSE or mutation)
-  useEffect(() => {
-    if (!shell || expandedParentIds.size === 0) return;
-    for (const parentId of expandedParentIds) {
-      if (allRootItems.some((it) => it.id === parentId)) {
-        void loadChildrenForParent(parentId, true);
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rootQuery.dataUpdatedAt]);
 
   const selectedBotSet = useMemo(
     () => new Set(selectedBotIds),
@@ -428,21 +394,17 @@ export function MissionControlPage({
     setSelectedBotIds([]);
   }, []);
 
-  const handleToggleExpand = useCallback(
-    (parentId: string) => {
-      setExpandedParentIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(parentId)) {
-          next.delete(parentId);
-        } else {
-          next.add(parentId);
-          void loadChildrenForParent(parentId);
-        }
-        return next;
-      });
-    },
-    [loadChildrenForParent],
-  );
+  const handleToggleExpand = useCallback((parentId: string) => {
+    setExpandedParentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentId)) {
+        next.delete(parentId);
+      } else {
+        next.add(parentId);
+      }
+      return next;
+    });
+  }, []);
 
   // Clicking ANY parent or delegated child row ONLY Spotlight-focuses & opens its ItemDetail (NEVER mutates status!)
   const handleSelectRow = useCallback((entry: MissionControlRowEntry) => {
@@ -489,31 +451,12 @@ export function MissionControlPage({
     [openDetailItemId, selectedIndex, visibleRows],
   );
 
+  const loadingMoreRoots = rootQuery.isFetchingNextPage;
+
   const handleLoadMoreRoots = useCallback(async () => {
-    const cursor = extraCursor ?? rootQuery.nextCursor;
-    if (!shell || !cursor || loadingMoreRoots) return;
-    setLoadingMoreRoots(true);
-    try {
-      const res = await shell.api.listWorkItems({
-        root_only: isSearchMode ? undefined : true,
-        q: debouncedQuery || undefined,
-        cursor,
-        limit: PAGE_SIZE,
-      });
-      setExtraRootPages((prev) => [...prev, ...res.items]);
-      setExtraCursor(res.next_cursor ?? null);
-      setExtraHasMore(res.has_more);
-    } finally {
-      setLoadingMoreRoots(false);
-    }
-  }, [
-    debouncedQuery,
-    extraCursor,
-    isSearchMode,
-    loadingMoreRoots,
-    rootQuery.nextCursor,
-    shell,
-  ]);
+    if (!rootQuery.hasMore || rootQuery.isFetchingNextPage) return;
+    await rootQuery.fetchNextPage();
+  }, [rootQuery]);
 
   // 5-Layer Guarded Keyboard Triage (`B`, `j`/`k`/`ArrowDown`/`ArrowUp`, `Enter`, `/`, `Esc` — strictly NO `C` or `e`!)
   useEffect(() => {
@@ -620,7 +563,7 @@ export function MissionControlPage({
   ]);
 
   const dndSuppressed = dnd.enabled && !dnd.allowP0Bypass;
-  const hasMoreRoots = extraHasMore ?? rootQuery.hasMore;
+  const hasMoreRoots = rootQuery.hasMore;
   const isInitialLoading =
     rootQuery.isLoading &&
     allRootItems.length === 0 &&

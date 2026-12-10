@@ -3,7 +3,7 @@ import { memo } from 'react';
 import { Markdown } from './Markdown';
 import { Thinking } from './Thinking';
 
-import type { Draft } from '@/store/shell';
+import type { StreamBuffer as Draft } from '@/store/stream-buffer';
 
 /**
  * 流式输出的一份实时响应：推理摘要用“思考”的样式，回答正文用回答的样式，按到达的顺序排列。

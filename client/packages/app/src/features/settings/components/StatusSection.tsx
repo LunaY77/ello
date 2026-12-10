@@ -16,14 +16,14 @@ import { useObservabilityStatus } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { Health } from '@/lib/api';
 import { healthReasons, openReason, type HealthReason } from '@/lib/health';
-import { shellSelectors, useShellStore } from '@/store/shell';
-import { getUiState } from '@/store/ui';
+import { useConnectionPhase, useHealth } from '@/store/connection';
+import { getOverlaysActions } from '@/store/overlays';
 
 /** C31 · 服务状态：统一迁入 SettingsGroup，含 3 档中性状态微标、诊断明细超 5 行截断与宽锁重试。 */
 export function StatusSection() {
   const { pick } = useI18n();
-  const health = useShellStore(shellSelectors.health);
-  const phase = useShellStore((state) => state.connection.phase);
+  const health = useHealth();
+  const phase = useConnectionPhase();
   const {
     data: obs,
     isError: obsError,
@@ -291,11 +291,11 @@ function DiagnosticReasonsSection({
                       variant="outline"
                       size="sm"
                       onClick={() => {
-                        const ui = getUiState();
+                        const overlays = getOverlaysActions();
                         openReason(reason.target, {
-                          openSettings: ui.openSettings,
+                          openSettings: overlays.openSettings,
                           closeDialogs: () => {
-                            ui.openDialog(null);
+                            overlays.openDialog(null);
                           },
                         });
                       }}

@@ -55,3 +55,21 @@ export {
   useWorktreeTerminals,
   useWorktreeTree,
 } from './model/use-queries';
+export {
+  invalidateWorkItemQueries,
+  useDoneRootItemsQuery,
+  useExpandedChildrenQueries,
+  useNeedsYouChildrenQuery,
+  useWorkItemCommentsQuery,
+  useWorkItemDetail,
+  useWorkItemDetailQuery,
+  useWorkItemInfiniteList,
+  useWorkItemPendingInboxQueries,
+  useWorkItemRealtimeSync,
+  useWorkItemRootsQuery,
+  useWorkItems,
+  useWorkItemSseSync,
+  workItemKeys,
+  workItemQueryKeys,
+  type WorkItemScope,
+} from './model/work-item-queries';

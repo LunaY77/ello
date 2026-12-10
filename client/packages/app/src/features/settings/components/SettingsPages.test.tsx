@@ -10,7 +10,7 @@ import { ModelsSection } from './ModelsSection';
 import { SettingsPage } from './SettingsPage';
 import { StatusSection } from './StatusSection';
 
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -107,13 +107,13 @@ describe('Shell status page (StatusSection)', () => {
 describe('SettingsPage full-page framework', () => {
   it('opens on the requested tab and switches tabs cleanly', async () => {
     const user = userEvent.setup();
-    getUiState().setSettingsTab('agents');
+    getOverlaysActions().setSettingsTab('agents');
     render(<SettingsPage viewportWidthOverride={1280} />);
     expect(
       await screen.findByRole('tab', { name: 'Agents', selected: true }),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('tab', { name: '模型配置' }));
-    expect(getUiState().settingsTab).toBe('models');
+    expect(getOverlaysState().settingsTab).toBe('models');
     expect(
       await screen.findByText(
         '由控制面按 Harness 动态探测的可用模型目录与能力矩阵。',

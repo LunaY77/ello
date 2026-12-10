@@ -35,7 +35,11 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { TreeNode } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
-import { useUiStore } from '@/store/ui';
+import {
+  useLauncherQuery,
+  useRpTabs,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface NewTabLauncherProps {
@@ -155,14 +159,14 @@ export function NewTabLauncher({
   const treeQuery = useWorktreeTree(effectiveWorktreeId);
   const prsQuery = useWorktreePrs(effectiveWorktreeId);
 
-  const rpTabs = useUiStore((s) => s.rpTabs);
-  const launcherQuery = useUiStore((s) => s.launcherQuery);
-  const setLauncherQuery = useUiStore((s) => s.setLauncherQuery);
-  const openPanelTab = useUiStore((s) => s.openPanelTab);
-  const openNewTerminalTab = useUiStore((s) => s.openNewTerminalTab);
-  const setActiveTab = useUiStore((s) => s.setActiveTab);
-  const setBotDrill = useUiStore((s) => s.setBotDrill);
-  const setCodeTreeOpen = useUiStore((s) => s.setCodeTreeOpen);
+  const rpTabs = useRpTabs();
+  const launcherQuery = useLauncherQuery();
+  const setLauncherQuery = useWorkbenchActions().setLauncherQuery;
+  const openPanelTab = useWorkbenchActions().openPanelTab;
+  const openNewTerminalTab = useWorkbenchActions().openNewTerminalTab;
+  const setActiveTab = useWorkbenchActions().setActiveTab;
+  const setBotDrill = useWorkbenchActions().setBotDrill;
+  const setCodeTreeOpen = useWorkbenchActions().setCodeTreeOpen;
 
   const query = launcherQuery.trim();
   const needle = query.toLowerCase();

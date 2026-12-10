@@ -55,8 +55,8 @@ import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion'
 import type { Bot, NestedRepoInfo, Project, Session } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate, navigateBot, navigateTo } from '@/lib/navigation';
-import { usePrefsStore } from '@/store/prefs';
-import { useUiStore } from '@/store/ui';
+import { useDialog, useOverlaysActions } from '@/store/overlays';
+import { useDndPrefs, usePrefsActions } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 type PaletteGroup =
@@ -101,10 +101,10 @@ export function CommandPaletteDialog({
   onCloseOverride,
   disablePortal = false,
 }: CommandPaletteDialogProps = {}) {
-  const storeOpen = useUiStore((state) => state.dialog === 'palette');
+  const storeOpen = useDialog() === 'palette';
   const open = openOverride ?? storeOpen;
-  const openDialog = useUiStore((state) => state.openDialog);
-  const openSettings = useUiStore((state) => state.openSettings);
+  const openDialog = useOverlaysActions().openDialog;
+  const openSettings = useOverlaysActions().openSettings;
 
   // 命令面板打开期间对称避让原生浏览器 WebContentsView
   useNativeBrowserOcclusion(open);
@@ -124,9 +124,9 @@ export function CommandPaletteDialog({
 
   const { locale, setLocale, t } = useI18n();
   const resolvedTheme = useResolvedTheme();
-  const setTheme = usePrefsStore((state) => state.setTheme);
-  const dnd = usePrefsStore((state) => state.notifications.dnd);
-  const setDnd = usePrefsStore((state) => state.setDnd);
+  const setTheme = usePrefsActions().setTheme;
+  const dnd = useDndPrefs();
+  const setDnd = usePrefsActions().setDnd;
 
   const [query, setQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');

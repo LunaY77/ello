@@ -5,10 +5,11 @@ import { NewSessionView } from './NewSessionView';
 
 import { ConnectionProvider, type Credentials } from '@/features/connection';
 import {
-  useShellStore,
   type ConnectionView,
   type Outgoing,
-} from '@/store/shell';
+  patchConnectionState,
+  subscribeConnection,
+} from '@/store/connection';
 
 const liveConnection: ConnectionView = {
   phase: 'live',
@@ -40,10 +41,10 @@ function NewSessionSeed({
   children: ReactNode;
 }) {
   useEffect(() => {
-    useShellStore.setState({ outgoing, connection });
-    return useShellStore.subscribe((state) => {
+    patchConnectionState({ outgoing, connection });
+    return subscribeConnection((state) => {
       if (state.connection !== connection || state.outgoing !== outgoing) {
-        useShellStore.setState({ outgoing, connection });
+        patchConnectionState({ outgoing, connection });
       }
     });
   }, [outgoing, connection]);

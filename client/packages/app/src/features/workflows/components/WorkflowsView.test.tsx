@@ -5,8 +5,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { NewWorkflowDialog } from './NewWorkflowDialog';
 import { WorkflowsView } from './WorkflowsView';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -15,8 +15,8 @@ import {
 
 describe('WorkflowsView & NewWorkflowDialog', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getUiState().openDialog(null);
+    getPrefsActions().setLocale('zh-CN');
+    getOverlaysActions().openDialog(null);
   });
 
   it('lists workflows, runs one immediately, and toggles enabled switch', async () => {

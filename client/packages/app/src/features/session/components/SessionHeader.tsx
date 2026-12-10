@@ -53,8 +53,8 @@ import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, navigateBot } from '@/lib/navigation';
-import { usePrefsStore } from '@/store/prefs';
-import { useUiStore } from '@/store/ui';
+import { usePrefsActions, useRightPanelPrefs } from '@/store/prefs';
+import { useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NOISE_OPTIONS: readonly {
@@ -109,10 +109,10 @@ export function SessionHeader({ session }: { session: Session }) {
   const { bots } = useBots();
   const { projects } = useProjects();
   const { harnesses } = useHarnesses();
-  const rightPanelOpen = usePrefsStore((state) => state.rightPanel.open);
-  const setRightPanelOpen = usePrefsStore((state) => state.setRightPanelOpen);
-  const setActiveTab = useUiStore((state) => state.setActiveTab);
-  const openPanelTab = useUiStore((state) => state.openPanelTab);
+  const rightPanelOpen = useRightPanelPrefs().open;
+  const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
+  const setActiveTab = useWorkbenchActions().setActiveTab;
+  const openPanelTab = useWorkbenchActions().openPanelTab;
 
   const noiseLevel = useTranscriptStore((state) => state.noiseLevel);
   const setNoiseLevel = useTranscriptStore((state) => state.setNoiseLevel);
@@ -582,8 +582,8 @@ function Tag({
 /** 新会话与加载中的 header：标题 + 右侧栏收起时的展开入口。 */
 export function PlainHeader({ title }: { title: string }) {
   const { t } = useI18n();
-  const rightPanelOpen = usePrefsStore((state) => state.rightPanel.open);
-  const setRightPanelOpen = usePrefsStore((state) => state.setRightPanelOpen);
+  const rightPanelOpen = useRightPanelPrefs().open;
+  const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
 
   return (
     <header className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3 text-xs">

@@ -39,10 +39,13 @@ import type { Bot, BotPage } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { isDesktop } from '@/lib/platform';
 import {
-  usePrefsStore,
+  getPrefsState,
   type NotificationPreset,
   type NotificationTiers,
   type TeamFolder,
+  useNotificationPrefs,
+  usePrefsActions,
+  useTeamFolders,
 } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
@@ -86,17 +89,13 @@ function patchBotsMutedByMap(
 export function NotificationsSection() {
   const { pick } = useI18n();
   const shell = useShell();
-  const prefs = usePrefsStore((state) => state.notifications);
-  const teamFolders = usePrefsStore((state) => state.teamFolders);
-  const setNotification = usePrefsStore((state) => state.setNotification);
-  const setDnd = usePrefsStore((state) => state.setDnd);
-  const setNotificationPreset = usePrefsStore(
-    (state) => state.setNotificationPreset,
-  );
-  const setNotificationTier = usePrefsStore(
-    (state) => state.setNotificationTier,
-  );
-  const setMutedFolderIds = usePrefsStore((state) => state.setMutedFolderIds);
+  const prefs = useNotificationPrefs();
+  const teamFolders = useTeamFolders();
+  const setNotification = usePrefsActions().setNotification;
+  const setDnd = usePrefsActions().setDnd;
+  const setNotificationPreset = usePrefsActions().setNotificationPreset;
+  const setNotificationTier = usePrefsActions().setNotificationTier;
+  const setMutedFolderIds = usePrefsActions().setMutedFolderIds;
 
   const { permission, ask } = useNotificationPermission();
   const { bots, refetch: refetchBots } = useBots();
@@ -291,7 +290,7 @@ export function NotificationsSection() {
     if (folderBots.some((bot) => pendingBotIds.has(bot.id))) return;
     setMuteError(null);
 
-    const latestBefore = usePrefsStore.getState().notifications.mutedFolderIds;
+    const latestBefore = getPrefsState().notifications.mutedFolderIds;
     const wasMuted = latestBefore.includes(folder.id);
     const nextMutedFolderIds = nextMuted
       ? Array.from(new Set([...latestBefore, folder.id]))
@@ -329,8 +328,7 @@ export function NotificationsSection() {
       });
 
       if (failedIds.size > 0) {
-        const currentIds =
-          usePrefsStore.getState().notifications.mutedFolderIds;
+        const currentIds = getPrefsState().notifications.mutedFolderIds;
         const revertedIds = wasMuted
           ? Array.from(new Set([...currentIds, folder.id]))
           : currentIds.filter((id) => id !== folder.id);

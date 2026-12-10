@@ -35,8 +35,13 @@ import { useI18n } from '@/hooks/use-i18n';
 import { shortcutText } from '@/lib/keymap';
 import { navigateTo } from '@/lib/navigation';
 import { isDesktop } from '@/lib/platform';
-import { usePrefsStore, type Theme } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
+import {
+  type Theme,
+  useDndPrefs,
+  usePrefsActions,
+  useTheme,
+} from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 export interface AppRailProps {
@@ -89,9 +94,9 @@ export function AppRail({
   onNavigate,
 }: AppRailProps) {
   const { locale, setLocale, t, pick } = useI18n();
-  const theme = usePrefsStore((state) => state.theme);
-  const setTheme = usePrefsStore((state) => state.setTheme);
-  const dnd = usePrefsStore((state) => state.notifications.dnd);
+  const theme = useTheme();
+  const setTheme = usePrefsActions().setTheme;
+  const dnd = useDndPrefs();
 
   const [moreOpen, setMoreOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
@@ -340,7 +345,7 @@ export function AppRail({
               type="button"
               onClick={() => {
                 setMoreOpen(false);
-                getUiState().openDialog('usage');
+                getOverlaysActions().openDialog('usage');
               }}
               className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
             >
@@ -359,7 +364,7 @@ export function AppRail({
               type="button"
               onClick={() => {
                 setMoreOpen(false);
-                getUiState().openDialog('shortcuts');
+                getOverlaysActions().openDialog('shortcuts');
               }}
               className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
             >
@@ -378,7 +383,7 @@ export function AppRail({
               type="button"
               onClick={() => {
                 setMoreOpen(false);
-                getUiState().openSettings('agents');
+                getOverlaysActions().openSettings('agents');
               }}
               className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
             >
@@ -508,7 +513,7 @@ export function AppRail({
                 type="button"
                 onClick={() => {
                   setAccountOpen(false);
-                  getUiState().openSettings();
+                  getOverlaysActions().openSettings();
                 }}
                 className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
               >
@@ -529,7 +534,7 @@ export function AppRail({
                 type="button"
                 onClick={() => {
                   setAccountOpen(false);
-                  getUiState().openDialog('shortcuts');
+                  getOverlaysActions().openDialog('shortcuts');
                 }}
                 className="flex w-full items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
               >
