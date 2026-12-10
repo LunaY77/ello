@@ -1,8 +1,10 @@
-# 用 launchd 守护 ello serve（按需手工安装）
+# 用 launchd 守护 ello serve（macOS 按需手工安装）
 
-先前台验证，再决定是否安装。使用登录用户的 LaunchAgent，不需要 sudo；登录后启动，退出登录时停止。以下命令中的绝对路径换成本机实际路径。launchd 不读取交互式 shell 的配置文件。
+建议先在前台跑通 `ello serve`，确认正常后再安装为开机自启。以下使用当前登录用户的 LaunchAgent，不需要 `sudo`（登录后自动启动，退出登录时停止）。命令中的绝对路径请换成本机实际路径；注意 `launchd` 不会加载交互式 shell 的 `~/.zshrc` 等配置。
 
-1. 在仓库的 `python/` 目录执行 `uv sync --locked`。选择持久的专用 `ELLO_HOME`，先建好该目录及其 `logs` 子目录，只允许自己访问。配置模型，并在 `config.toml` 加：
+1. 在仓库的 `python/` 目录执行 `uv sync --locked`。选定一个持久的 `ELLO_HOME` 目录并建好 `logs` 子目录（权限仅限自己访问），配好模型配置。
+
+   **飞书连接器（可选，不用直接跳过）**：如需接入飞书，在 `config.toml` 中追加：
 
    ```toml
    [connectors.feishu]
@@ -11,18 +13,18 @@
    owner_open_ids = ["${ELLO_FEISHU_OWNER_OPEN_ID}"]
    ```
 
-   企业自建应用要启用机器人，选长连接接收事件，仅订阅 `im.message.receive_v1`。授予机器人接收私聊、发送消息、加表情、读取消息中图片和文件的权限；发布版本，使应用对主人可用。
+   飞书企业自建应用需开启机器人能力、使用长连接接收事件并仅订阅 `im.message.receive_v1`；授予接收私聊、发送消息、加表情及读取消息图片/文件权限，发布版本使其对主人可用。
 
-2. 自行在仓库外创建 `start-ello`（权限 `0700`）。下面是启动脚本的内容；指向已准备好的本机 `0600` 环境文件，不要把凭据写进脚本、plist 或命令行参数。文件只允许主人修改，内容必须适合由 sh 加载。模型需要的环境变量也应由启动环境提供。
+2. 在仓库外创建启动脚本 `start-ello`（权限 `0700`），用来加载权限为 `0600` 的本机环境文件（填入模型网关密钥，以及可选的飞书环境变量）。不要把密钥写进脚本、plist 或命令行参数；环境文件应仅允许主人读写，并符合 `sh` 语法。
 
    ```sh
    #!/bin/sh
    set -eu
    umask 077
-   set -a; . /ABSOLUTE/PATH/feishu.env; set +a; exec /ABSOLUTE/PATH/python/.venv/bin/ello serve
+   set -a; . /ABSOLUTE/PATH/ello.env; set +a; exec /ABSOLUTE/PATH/python/.venv/bin/ello serve
    ```
 
-3. 结束前台的 `ello serve`。复制 `local.ello.serve.plist` 到 `~/Library/LaunchAgents/`，替换脚本、`ELLO_HOME`、日志的绝对路径。`EnvironmentVariables` 只用于不敏感的环境变量。不要把密钥设进用户域的全局环境。检查并安装：
+3. 先停掉前台运行的 `ello serve`。将 `local.ello.serve.plist` 复制到 `~/Library/LaunchAgents/`，把里面的脚本路径、`ELLO_HOME` 与日志路径替换成本机绝对路径。`EnvironmentVariables` 只放非敏感变量，不要把密钥写进 plist 或用户全局环境。校验并加载：
 
    ```sh
    p="$HOME/Library/LaunchAgents/local.ello.serve.plist"
@@ -31,6 +33,6 @@
    launchctl print "gui/$(id -u)/local.ello.serve"
    ```
 
-4. `ELLO_HOME/logs/ello.log` 记录飞书连接和事件处理情况；脚本路径、启动与配置错误先看 plist 指定的 `launchd.err`，标准输出在 `launchd.out`。凭据变更后重启服务。不要打开 shell 跟踪或 SDK 调试输出。
+4. 运行日志在 `ELLO_HOME/logs/ello.log`；如果启动失败或报路径/配置错误，先看 plist 指定的 `launchd.err`（标准输出在 `launchd.out`）。修改凭据后需重启服务生效；不要在生产常驻配置里打开 shell 跟踪或 SDK 调试输出。
 
-5. 卸载：执行 `launchctl bootout "gui/$(id -u)/local.ello.serve"`，再移走自己安装的 plist；保留 `ELLO_HOME` 及凭据文件。
+5. 卸载：运行 `launchctl bootout "gui/$(id -u)/local.ello.serve"`，再删掉 `~/Library/LaunchAgents/local.ello.serve.plist`；`ELLO_HOME` 数据和凭据文件会保留。
