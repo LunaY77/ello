@@ -57,6 +57,7 @@ export {
   type ElectronTrayHandle,
   type ElectronWebContents,
   type ElectronWebContentsView,
+  type ElectronWebFrame,
   type ElectronWindowCloseEvent,
 } from './electron-types.js';
 export {
@@ -79,6 +80,9 @@ export {
   type ElloDesktopAppOptions,
 } from './main.js';
 export {
+  MAX_ZOOM_FACTOR,
+  MIN_ZOOM_FACTOR,
+  clampZoomFactor,
   createPreloadApi,
   exposeDesktopBridge,
   type DesktopAgentCursorPayload,
@@ -86,9 +90,13 @@ export {
   type ElloDesktopPreloadApi,
 } from './preload.js';
 export {
+  DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
   MAX_TOKEN_BYTES,
+  parseApiPortFromToml,
+  readLocalApiPort,
   readLocalTokenFile,
+  resolveLocalConfigPath,
   resolveLocalTokenPath,
   validateToken,
   type DesktopTokenStoreOptions,
@@ -114,6 +122,7 @@ export {
 export {
   WindowManager,
   buildProfilePartitionKey,
+  extractBrowserLoadErrorCode,
   generateBrowserTabId,
   isErrAborted,
   sanitizeBounds,

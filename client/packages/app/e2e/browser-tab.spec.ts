@@ -132,6 +132,16 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
     const commentListeners: ((payload: unknown) => void)[] = [];
     const commentUpdatedListeners: ((payload: unknown) => void)[] = [];
     const commentDeletedListeners: ((payload: unknown) => void)[] = [];
+    const proxySseListeners: ((payload: unknown) => void)[] = [];
+    const proxySseControllers = new Map<string, AbortController>();
+    let sseSeq = 0;
+    const bytesToBase64 = (bytes: Uint8Array) => {
+      let binary = '';
+      for (const byte of bytes) {
+        binary += String.fromCharCode(byte);
+      }
+      return btoa(binary);
+    };
     const boundsCalls: unknown[] = [];
     const focusCalls: unknown[] = [];
     let savedRemoteToken: string | null = null;
@@ -169,6 +179,9 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
     w.elloDesktop = {
       isElectron: true,
       platform: 'darwin',
+      setZoomFactor: (factor: number) =>
+        Math.min(1.5, Math.max(0.75, Number.isFinite(factor) ? factor : 1)),
+      getLocalApiPort: () => Promise.resolve(8765),
       openIn: (target: string, path: string) =>
         Promise.resolve({ ok: true, target, path }),
       openExternalUrl: () => Promise.resolve({ ok: true }),
@@ -192,17 +205,110 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         savedRemoteToken = null;
         return Promise.resolve({ ok: true });
       },
-      proxyHasToken: () => Promise.resolve(false),
-      proxyHttp: () =>
-        Promise.resolve({ status: 200, headers: [], bodyBase64: '' }),
-      proxySseStart: () =>
-        Promise.resolve({
-          streamId: 's1',
-          status: 200,
-          headers: [],
+      proxyHasToken: () => Promise.resolve(true),
+      proxyHttp: async (req: {
+        source: 'local' | 'manual';
+        baseUrl: string;
+        method: string;
+        path: string;
+        headers?: Record<string, string>;
+        body?: string;
+        ephemeralToken?: string;
+      }) => {
+        const token =
+          req.source === 'local'
+            ? 'dev-token'
+            : (req.ephemeralToken ?? savedRemoteToken ?? 'dev-token');
+        const headers = new Headers(req.headers);
+        headers.set('Authorization', `Bearer ${token}`);
+        const base = req.baseUrl.replace(/\/+$/, '');
+        const res = await fetch(`${base}${req.path}`, {
+          method: req.method,
+          headers,
+          body: req.body,
+        });
+        const buf = new Uint8Array(await res.arrayBuffer());
+        const outHeaders: [string, string][] = [];
+        res.headers.forEach((v, k) => outHeaders.push([k, v]));
+        return {
+          status: res.status,
+          headers: outHeaders,
+          bodyBase64: bytesToBase64(buf),
+        };
+      },
+      proxySseStart: async (req: {
+        source: 'local' | 'manual';
+        baseUrl: string;
+        path: string;
+        headers?: Record<string, string>;
+        ephemeralToken?: string;
+      }) => {
+        const token =
+          req.source === 'local'
+            ? 'dev-token'
+            : (req.ephemeralToken ?? savedRemoteToken ?? 'dev-token');
+        const headers = new Headers(req.headers);
+        headers.set('Authorization', `Bearer ${token}`);
+        headers.set('Accept', 'text/event-stream');
+        const controller = new AbortController();
+        const streamId = `sse-${++sseSeq}`;
+        const base = req.baseUrl.replace(/\/+$/, '');
+        const res = await fetch(`${base}${req.path}`, {
+          method: 'GET',
+          headers,
+          signal: controller.signal,
+        });
+        const outHeaders: [string, string][] = [];
+        res.headers.forEach((v, k) => outHeaders.push([k, v]));
+        if (!res.ok || !res.body) {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          return {
+            streamId,
+            status: res.status,
+            headers: outHeaders,
+            bodyBase64: bytesToBase64(buf),
+          };
+        }
+        proxySseControllers.set(streamId, controller);
+        const reader = res.body.getReader();
+        void (async () => {
+          try {
+            while (!controller.signal.aborted) {
+              const next = await reader.read();
+              if (next.done) {
+                for (const cb of proxySseListeners) {
+                  cb({ streamId, type: 'end' });
+                }
+                break;
+              }
+              if (next.value.byteLength > 0) {
+                const chunkBase64 = bytesToBase64(next.value);
+                for (const cb of proxySseListeners) {
+                  cb({ streamId, type: 'data', chunkBase64 });
+                }
+              }
+            }
+          } catch {
+            // aborted
+          } finally {
+            proxySseControllers.delete(streamId);
+          }
+        })();
+        return {
+          streamId,
+          status: res.status,
+          headers: outHeaders,
           bodyBase64: null,
-        }),
-      proxySseStop: () => Promise.resolve({ ok: true }),
+        };
+      },
+      proxySseStop: (streamId: string) => {
+        const c = proxySseControllers.get(streamId);
+        if (c) {
+          proxySseControllers.delete(streamId);
+          c.abort();
+        }
+        return Promise.resolve({ ok: true });
+      },
       showNotification: () => Promise.resolve({ ok: true }),
       desktopLog: () => Promise.resolve({ ok: true }),
       createBrowserTab: () => Promise.resolve(snap()),
@@ -295,7 +401,13 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         };
       },
       onQuitHoldPrompt: () => () => undefined,
-      onProxySseEvent: () => () => undefined,
+      onProxySseEvent: (cb: (payload: unknown) => void) => {
+        proxySseListeners.push(cb);
+        return () => {
+          const idx = proxySseListeners.indexOf(cb);
+          if (idx >= 0) proxySseListeners.splice(idx, 1);
+        };
+      },
       onNotificationClick: () => () => undefined,
     };
   }, SAMPLE_PNG_DATA_URL);

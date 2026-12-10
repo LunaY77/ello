@@ -29,7 +29,6 @@ import {
 
 const PROFILE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const DEFAULT_PROFILE_ID = 'default';
-const DEFAULT_INITIAL_URL = 'http://localhost:5173';
 const EVENT_TAB_UPDATED_CHANNEL = 'ello:desktop:event:tab-updated';
 const EVENT_ELEMENT_COMMENT_ADDED_CHANNEL =
   'ello:desktop:event:element-comment-added';
@@ -161,6 +160,23 @@ export function isErrAborted(error: unknown): boolean {
     );
   }
   return false;
+}
+
+/** 从 Electron `loadURL` 异常中提取结构化错误码（如 `ERR_CONNECTION_REFUSED`）。 */
+export function extractBrowserLoadErrorCode(error: unknown): string {
+  if (error && typeof error === 'object') {
+    const record = error as { code?: unknown; message?: unknown };
+    if (typeof record.code === 'string' && record.code.trim()) {
+      return record.code.trim();
+    }
+    if (typeof record.message === 'string') {
+      const match = /\b(ERR_[A-Z0-9_]+)\b/.exec(record.message);
+      if (match?.[1]) {
+        return match[1];
+      }
+    }
+  }
+  return 'ERR_NAVIGATION_FAILED';
 }
 
 /** 将前端传入的浮点矩形裁剪为非负整数布局边界。 */
@@ -322,9 +338,10 @@ export class WindowManager implements CdpTargetResolver {
     const { profileId, partitionKey } = buildProfilePartitionKey(
       options?.profileId ?? DEFAULT_PROFILE_ID,
     );
-    const targetUrl = validateBrowserNavigationUrl(
-      options?.url ?? DEFAULT_INITIAL_URL,
-    );
+    const rawInitialUrl = options?.url?.trim() ?? '';
+    const targetUrl = rawInitialUrl
+      ? validateBrowserNavigationUrl(rawInitialUrl)
+      : '';
     const session = this.runtime.session.fromPartition(partitionKey);
     const view = this.runtime.createWebContentsView({ session });
     const lease = new ElectronDebuggerLease(view.webContents);
@@ -357,7 +374,9 @@ export class WindowManager implements CdpTargetResolver {
       this.setTabBounds(browserTabId, options.bounds);
     }
 
-    await this.loadUrlSafe(managed, targetUrl);
+    if (targetUrl) {
+      await this.loadUrlSafe(managed, targetUrl);
+    }
     return this.snapshotTab(managed);
   }
 
@@ -505,9 +524,13 @@ export class WindowManager implements CdpTargetResolver {
     this.configureWebContents(existing);
 
     this.setTabBounds(browserTabId, preservedBounds);
-    const validUrl = validateBrowserNavigationUrl(preservedUrl);
-    existing.lastUrl = validUrl;
-    await this.loadUrlSafe(existing, validUrl);
+    if (preservedUrl.trim()) {
+      const validUrl = validateBrowserNavigationUrl(preservedUrl);
+      existing.lastUrl = validUrl;
+      await this.loadUrlSafe(existing, validUrl);
+    } else {
+      existing.lastUrl = '';
+    }
     this.emitTabUpdated(existing);
     return this.snapshotTab(existing);
   }
@@ -1032,14 +1055,14 @@ export class WindowManager implements CdpTargetResolver {
       if (isErrAborted(err)) {
         return;
       }
+      // 网络拒绝（如 ERR_CONNECTION_REFUSED）、超时或 DNS 失败转为结构化 loadError，不向主进程抛未捕获异常。
       tab.isLoading = false;
       tab.loadError = {
-        code: 'ERR_NAVIGATION_FAILED',
+        code: extractBrowserLoadErrorCode(err),
         message: err instanceof Error ? err.message : String(err),
         url: targetUrl,
       };
       this.emitTabUpdated(tab);
-      throw err;
     }
   }
 

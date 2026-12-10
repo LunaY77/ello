@@ -20,6 +20,7 @@ import {
 } from '../model/credentials';
 
 import { ApiClient } from '@/lib/api';
+import { createProxyFetch, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
 import {
@@ -104,9 +105,24 @@ export function ConnectionProvider({
 
   useEffect(() => {
     if (!target) return;
+    const resolvedFetch =
+      shellOptions?.fetch ??
+      (isElectronDesktop()
+        ? createProxyFetch({
+            source: target.connection.source,
+            baseUrl: target.connection.baseUrl,
+            ...(target.connection.source === 'manual'
+              ? { ephemeralToken: target.token }
+              : {}),
+          })
+        : undefined);
     const next = new ConnectionSession(
       { baseUrl: target.connection.baseUrl, token: target.token },
-      { ...shellOptions, queryClient: queryClientRef.current },
+      {
+        ...shellOptions,
+        fetch: resolvedFetch,
+        queryClient: queryClientRef.current,
+      },
     );
     next.start();
     setSession(next);
@@ -144,9 +160,19 @@ export function ConnectionProvider({
         ? AbortSignal.any([signal, timeout.signal])
         : timeout.signal;
       try {
+        const probeFetch =
+          shellOptions?.fetch ??
+          (isElectronDesktop()
+            ? createProxyFetch({
+                source: 'manual',
+                baseUrl,
+                ephemeralToken: token,
+                timeoutMs: PROBE_TIMEOUT_MS,
+              })
+            : undefined);
         await new ApiClient(
           { baseUrl, token, timeoutMs: PROBE_TIMEOUT_MS },
-          shellOptions?.fetch,
+          probeFetch,
         ).health(combined);
       } finally {
         clearTimeout(timer);

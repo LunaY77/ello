@@ -1,4 +1,5 @@
 import { ApiError, NetworkError } from './api/errors';
+import { sanitizeDesktopIpcErrorMessage } from './desktop/bridge';
 
 /** 错误码 -> 友好文案；表中没有的错误码显示服务返回的 message。 */
 const MESSAGES: Record<string, string> = {
@@ -70,8 +71,9 @@ export function describeError(error: unknown): ErrorView {
     const message = String((error as { message: unknown }).message);
     return { text: errorText(code, message), code, detail: message };
   }
+  const rawMessage = error instanceof Error ? error.message : String(error);
   return {
-    text: error instanceof Error ? error.message : String(error),
+    text: sanitizeDesktopIpcErrorMessage(rawMessage),
     code: null,
     detail: null,
   };

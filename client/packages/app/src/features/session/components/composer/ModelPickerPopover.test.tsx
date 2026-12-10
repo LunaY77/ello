@@ -286,4 +286,22 @@ describe('ModelPickerPopover long-list scroll & dynamic flyout alignment', () =>
       vi.advanceTimersByTime(200);
     });
   });
+
+  it('preserves a custom model outside the static catalog without silently falling back to models[0]', () => {
+    const catalog = createLongClaudeCatalog(3);
+    renderWithProviders(
+      <ModelPickerPopover
+        engine="native"
+        model="zai/glm-5.4[1m]"
+        effort="medium"
+        fast={false}
+        catalog={catalog}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const trigger = screen.getByTestId('model-picker-trigger');
+    expect(trigger).toHaveTextContent('zai/glm-5.4[1m]');
+    expect(trigger).not.toHaveTextContent('claude-model-01');
+  });
 });

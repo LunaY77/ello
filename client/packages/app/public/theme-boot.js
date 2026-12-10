@@ -38,5 +38,18 @@
   else root.classList.remove('dark');
   root.lang = locale;
   root.style.colorScheme = dark ? 'dark' : 'light';
-  root.style.fontSize = size + 'px';
+  if (
+    window.elloDesktop &&
+    window.elloDesktop.isElectron &&
+    typeof window.elloDesktop.setZoomFactor === 'function'
+  ) {
+    try {
+      window.elloDesktop.setZoomFactor(size / 14);
+      root.style.removeProperty('font-size');
+    } catch (e) {
+      root.style.fontSize = size + 'px';
+    }
+  } else {
+    root.style.fontSize = size + 'px';
+  }
 })();

@@ -1569,6 +1569,33 @@ export const MESSAGES = {
     '回复或选择上方选项…',
     'Reply or pick an option',
   ],
+  'connect.title': ['连接 Ello', 'Connect to Ello'],
+  'connect.subtitle': [
+    'App 经 Ello 服务的 HTTP API 读写，本机和远端用同一种方式连接。',
+    'Ello connects to local or remote servers over the same HTTP API.',
+  ],
+  'connect.localTitle': ['使用这台 Mac 上的 Ello', 'Use Ello on this Mac'],
+  'connect.localDesc': [
+    '读取本机服务的 Token，连接 {url}',
+    'Read the local server token and connect to {url}',
+  ],
+  'connect.remoteToggle': ['连接远端的 Ello…', 'Connect to a remote Ello…'],
+  'connect.addressLabel': ['地址', 'Server URL'],
+  'connect.addressHint': [
+    '本机用 http://127.0.0.1:端口，远端必须是 https://。',
+    'Use http://127.0.0.1:<port> locally, or https:// for remote servers.',
+  ],
+  'connect.tokenLabel': ['Token', 'Token'],
+  'connect.tokenHintPrefix': ['在服务所在的机器上运行', 'Run'],
+  'connect.tokenHintSuffix': [
+    '获取。',
+    'on the server machine to get a token.',
+  ],
+  'connect.submit': ['连接', 'Connect'],
+  'connect.errorKeychain': [
+    '无法将凭据写入系统钥匙串，请检查系统权限或改用本机直连后重试。',
+    'Unable to save credentials to the system keychain. Check system permissions and try again.',
+  ],
 } as const satisfies Record<string, readonly [string, string]>;
 
 export type MessageKey = keyof typeof MESSAGES;
