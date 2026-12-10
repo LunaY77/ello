@@ -34,7 +34,7 @@ Python FastAPI 路由/Schema
 
 ---
 
-## 2. 每连接独立 `QueryClient` 与 47 个 Query Key 家族
+## 2. 每连接独立 `QueryClient` 与 48 个 Query Key 家族
 
 ### `ConnectionSession` 生命周期隔离
 
@@ -43,17 +43,17 @@ Python FastAPI 路由/Schema
 - 之所以设为 `staleTime: Infinity`，是因为 Ello 是**服务端事件推送驱动**而非焦点轮询驱动：缓存一旦拉取就视为新鲜，直到通道一或通道二收到服务端变更事件，或本地写操作显式失效/修补缓存。
 - 断开或切换连接时调用 `stop()`：中止内部 `AbortController`、停掉同步与会话流、释放图片缓存并执行 `queryClient.clear()`，彻底杜绝跨服务器数据串台。
 
-### `query-keys.ts` Key 家族清单（共 47 个工厂）
+### `query-keys.ts` Key 家族清单（共 48 个工厂）
 
 | 领域 | Query Key 工厂 | 失效约定 |
 | --- | --- | --- |
 | **系统与全局（8）** | `health`、`bootstrap`、`settings`、`harnesses`、`skills`、`usage`、`observabilityStatus`、`hosts` | `settings`/`harness`/`models`/`host_bridge` Delta 按需失效 |
 | **Bot / Soul / 记忆（7）** | `botsRoot`、`bots`、`botDetail`、`botSoul`、`botMemory`、`botMemoryTopic`、`botMemoryTidyRuns` | `bot` 变更优先精准 patch；`memory`/`memory_tidy` 失效对应 Bot 记忆键 |
 | **多 Bot 群聊（3）** | `botGroups`、`botGroup`、`botGroupMessages` | `bot_group` / `bot_group_message` 优先原地 patch 列表与消息页 |
-| **项目与 Worktree（13）** | `projects`、`project`、`projectRepos`、`worktrees`、`worktree`、`worktreePorts`、`worktreeTree`、`worktreeFile`、`worktreeSearch`、`worktreeGitStatus`、`worktreeGitDiff`、`worktreePrs`、`worktreeTerminals` | `fs` 变更失效 `tree`/`file`/`search`；`git` 变更失效 `gitStatus`/`gitDiff`/`prs` |
+| **项目与 Worktree（13）** | `projects`、`project`、`projectRepos`、`worktrees`、`worktree`、`worktreePorts`、`worktreeTree`、`worktreeFile`、`worktreeSearch`、`worktreeGitStatus`、`worktreeGitDiff`、`worktreePrs`、`worktreeTerminals` | `fs` 变更仅失效 `tree`/`file`（不失效 `search`）；`git` 变更仅失效 `gitStatus`/`gitDiff`（前缀 `['worktree', wid, 'git']`，不失效 `prs`） |
 | **会话与队列（5）** | `sessionsRoot`、`sessions`、`session`、`transcript`、`sessionQueue` | `session` 变更精准 patch 元数据；`run`/`run_queue` 联动刷新会话、记录与队列 |
 | **代码批注（2）** | `codeCommentsRoot`、`codeComments` | `code_comment` 变更失效 `codeCommentsRoot` |
-| **待办 / 工作流 / 连接器 / Swarm（9）** | `inbox`、`inboxItem`、`workflows`、`workflowRuns`、`connectorsRoot`、`connectors`、`connectorWhitelist`、`connectorBotAcl`、`swarmTasks`、`swarmMessages` | `workflow`/`connector` 优先原地 patch 状态字段，同时失效关联子资源 |
+| **待办 / 工作流 / 连接器 / Swarm（10）** | `inbox`、`inboxItem`、`workflows`、`workflowRuns`、`connectorsRoot`、`connectors`、`connectorWhitelist`、`connectorBotAcl`、`swarmTasks`、`swarmMessages` | `workflow`/`connector` 优先原地 patch 状态字段，同时失效关联子资源 |
 
 ---
 
@@ -101,16 +101,16 @@ stateDiagram-v2
 | `bot` | 原地 patch + 失效关联键 | 直接更新 `handle`、`display_name`、`enabled`、`paused`、`muted`、`default_model` 等 |
 | `bot_group`、`bot_group_message` | 原地 patch 群列表与消息页 | 实时同步群聊元信息、最后一条预览与新消息 |
 | `project`、`worktree` | 失效项目/Worktree 列表与详情 | 同步新建、归档、分支与端口信息 |
-| `inbox` | 失效 `inbox` 列表与 `inboxItem` + `health` | 刷新待办中心与未处理角标 |
+| `inbox` | 失效 `inbox` 列表与 `inboxItem` + `bootstrap` | 刷新待办中心与未处理角标 |
 | `workflow`、`workflow_run` | 原地 patch `workflow` + 失效 `workflowRuns` | 更新启停开关与最近运行状态 |
 | `connector` | 原地 patch 连接态 + 失效白名单/ACL | 同步 `connection_state`、`last_error`、`whitelist_count` |
 | `code_comment` | 失效 `codeCommentsRoot` | 同步代码审阅批注增删改 |
 | `memory`、`memory_tidy` | 失效对应 Bot 记忆列表、主题与整理记录 | 保障多端编辑记忆即时可见 |
-| `settings` | 失效 `settings` + `health` | 刷新全局配置与服务状态 |
-| `harness`、`models` | 失效 `harnesses` + `health` | 刷新可用运行时与模型状态 |
-| `fs`、`git` | 按 `worktree_id` 失效 `tree`/`file`/`search` 或 `gitStatus`/`gitDiff`/`prs` | 工作区文件树与 Diff 面板自动刷新 |
+| `settings` | 失效 `settings` + `bootstrap` | 刷新全局配置与引导状态 |
+| `harness`、`models` | 失效 `harnesses` + `bootstrap` | 刷新可用运行时与模型状态 |
+| `fs`、`git` | 按 `worktree_id`：`fs` 仅失效 `tree`/`file`（不失效 `search`）；`git` 仅失效 `gitStatus`/`gitDiff`（前缀 `['worktree', wid, 'git']`，不失效 `prs`） | 工作区文件树与 Diff 面板自动刷新 |
 | `swarm_task`、`swarm_dispatch`、`bot_message` | 失效对应 `swarmTasks` / `swarmMessages` | 刷新多 Bot 协作任务与邮箱 |
-| `host_bridge` | 失效 `hosts` | 刷新桌面宿主桥接在线状态 |
+| `host_bridge` | 失效 `hosts` + 刷新 `health` | 刷新桌面宿主桥接在线状态与健康度 |
 
 ---
 
@@ -119,8 +119,8 @@ stateDiagram-v2
 ### 14 种单会话 SSE 事件（`SessionEventType`）
 
 打开某个会话后，`SessionStreamService` 建立 `GET /v1/sessions/{sid}/stream`（支持 `Last-Event-ID` 断点续传），统一承接 `native`、`claude`、`codex`、`agy` 与 `btw` 会话的实时推送：
-- **流式内容**：`text.delta`、`thinking.delta`、`tool.started`、`tool.delta`、`tool.finished` —— 写入 `store/shell` 的 `drafts` slice，实现低延迟逐字渲染；
-- **运行与队列**：`run.state`、`context.updated`、`queue.updated`、`error` —— 当 `run.state` 进入终态（`completed`、`failed`、`cancelled`、`interrupted`）或收到 `resync_required` 时，触发 `transcript` 与 `session` query 失效，由落盘记录整步替换草稿；
+- **流式内容与草稿**：`text.delta`、`thinking.delta`、`run.state`（终态）与 `error` 驱动 `store/shell` 的 `drafts` slice，实现低延迟逐字渲染与收口（`tool.started` / `tool.delta` / `tool.finished` 不写 `drafts`）；
+- **运行、工具与队列**：`run.state`、`context.updated`、`queue.updated`、`error`、`tool.finished` —— 当收到 `tool.finished`、`error`、`run.state` 终态（`completed`、`failed`、`cancelled`、`interrupted`）或 `resync_required` 时，均会触发 `transcript` query 失效（`run.state` 终态与 `resync_required` 同时失效 `session`），由落盘记录整步替换草稿；
 - **审批与交互**：`approval.requested`、`approval.resolved`、`suggestion.generated` —— 实时更新审批卡片与后续建议；
 - **浏览器协同**：`browser.agent_cursor`、`browser.handoff_required` —— 联动工作台浏览器标签的光标叠加与人工接管横幅。
 

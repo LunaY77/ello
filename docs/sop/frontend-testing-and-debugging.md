@@ -56,8 +56,14 @@ flowchart TD
 在同一台 Mac 上同时保留日常 Ello 桌面端并调试新分支时，用独立端口与临时 `ELLO_HOME` 隔离：
 
 ```bash
-# 终端 1：可选，起隔离的真实 ello serve
-ELLO_HOME=$(mktemp -d) uv run --directory python ello serve --port 18765
+# 终端 1：可选，起隔离的真实 ello serve（ello serve 不支持 --port 参数，需写入临时 config.toml）
+TMP_HOME=$(mktemp -d)
+cat <<'EOF' > "$TMP_HOME/config.toml"
+[api]
+port = 18765
+cors_origins = ["http://127.0.0.1:5199"]
+EOF
+ELLO_HOME="$TMP_HOME" uv run --directory python ello serve
 
 # 终端 2：起独立 Electron 开发实例（不与主实例抢单实例锁，不占 5173）
 ELLO_DEV_APP_PORT=5199 \

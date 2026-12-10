@@ -21,7 +21,7 @@
 在 `AppRuntime`（`ello/core/runtime.py`）装配 `GitService` 时，注入了 `on_worktree_sleep` 异步回调。当 Worktree 从 `active` 切到 `sleeping`（`services/workspace/git/worktree.py`）：
 1. 立即调用 `PtyManager` 优雅停止该 Worktree 下全部运行中的 PTY 终端及其子进程组（防止孤儿 Dev Server 占用端口）；
 2. 退订 `FsWatcher` 对该 Worktree 目录的监听句柄，释放操作系统 inotify/FSEvents 资源；
-3. 失效 `PortScanner` 中该 Worktree 的端口缓存，避免界面继续显示已关闭的幽灵端口。
+3. PTY 停止后，`PortScanner` 不由 `_on_worktree_sleep` 直接触发，而是随 TTL 过期或按需调用 `invalidate()` 更新端口缓存。
 
 ```mermaid
 flowchart TD
@@ -30,10 +30,8 @@ flowchart TD
     Check -->|"是"| Hook["触发 _on_worktree_sleep(worktree_id)"]
     Hook --> StopPty["PtyManager 停止该 Worktree 全部 PTY 进程组"]
     Hook --> Unwatch["FsWatcher 释放该目录监听句柄"]
-    Hook --> InvalPort["PortScanner 失效对应端口缓存"]
     StopPty --> Persist["写 worktrees.sleep_state = 'sleeping' + 广播 SSE"]
     Unwatch --> Persist
-    InvalPort --> Persist
     Persist --> Sleeping["Worktree 状态: sleeping (零后台资源占用)"]
     Sleeping -->|"用户重新打开 / 会话恢复"| Wake["切回 active -> 按需重建 FsWatcher 与 PTY"]
 ```
