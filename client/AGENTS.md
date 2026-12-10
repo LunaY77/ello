@@ -30,7 +30,8 @@ app -> features -> components / hooks / lib / store / utils / config
 ```
 
 - feature 之间只能通过彼此的 `index.ts` 导入，禁止深挖其他 feature 的内部文件；同一 feature 内部使用相对路径。
-- feature 不导入 `app`；共享层（`components`、`hooks`、`lib`、`store`、`utils`、`config`、`testing`）不导入 `features` 或 `app`。
+- feature 不导入 `app`；共享层（`components`、`hooks`、`lib`、`store`、`utils`、`config`）不导入 `features` 或 `app`。`testing/` 为测试装配辅助层，不受共享层 ESLint 禁令拦截（不进入生产构建产物）。
+- **Electron IPC 3 处同步铁律**：在 `@ello/desktop-electron` 中新增、删除或改名任何 IPC 通道时，必须同时同步 `src/desktop-ipc.ts`、`src/preload.ts` 与 `sandbox: true` 单文件自包含入口 `src/preload-entry.ts`（并同步更新渲染层 `src/lib/desktop/`）。
 - 需要组合两个 feature 时，在 `app/routes/` 的 route module 中拼装，被组合的组件预留 slot（如 `banner`、`footer`），不互相直接渲染。
 - 被多个 feature 复用的能力应上提到 `lib`、`components` 或独立的公共 feature（如 `features/connection`）。
 - 以上规则由 ESLint `import-x/no-restricted-paths` 守护，违规会导致 `make check` 失败。
@@ -49,13 +50,13 @@ app -> features -> components / hooks / lib / store / utils / config
 
 - 统一使用 `createHashRouter`；所有路径与链接构造集中在 `src/config/paths.ts`，禁止在业务代码中硬编码路由字符串。
 - `src/app/routes/*` 只负责读取路由参数、组装 feature 与跳转，可复用逻辑留在 feature 内部。
-- 在 React 组件树之外（如全局快捷键、发送后跳转）统一调用 `lib/navigation.ts` 的 `navigate()`。
+- 在 React 组件树之外（如全局快捷键、发送后跳转）统一调用 `lib/navigation.ts`：`navigate()` 专用于跳转会话，通用路由使用 `navigateTo()`，Bot/群聊使用 `navigateBot()` / `navigateGroup()`。
 
 ## 5. UI、样式与多语言（i18n）
 
 - 基础 UI 原语位于 `src/components/ui/<name>/<Name>.tsx`（配合 `index.ts`），基于 Radix UI 与 Tailwind CSS 4，遵循 [DESIGN.md](../DESIGN.md) 中的语义 Token 与交互约束。
 - 颜色只允许引用 `src/index.css` 语义变量（配合 `color-mix()`）；业务 `.tsx` 中出现 `#hex` / `rgb()` / `hsl()` / `oklch()` 字面量会被 `no-color-literals.test.ts` 直接拦截，亮/暗双主题对比度由 `contrast.test.ts` 自动守卫。
-- **中英双语（i18n）**：通过 `src/lib/i18n/` 提供类型安全的双语能力（默认 `zh-CN`，支持切换 `en`，持久化在 `store/prefs` 的 `locale`）。界面文案统一经 `useI18n()` / `t()` 读取，按钮表面不印快捷键文字（仅在 Tooltip 与菜单项右侧展示）。
+- **中英双语（i18n）**：通过 `src/hooks/use-i18n.ts` 的 `useI18n()` 与 `src/lib/i18n/` 提供类型安全的双语能力（默认 `zh-CN`，支持切换 `en`，持久化在 `store/prefs` 的 `locale`）。统一使用 `t(key, vars?)`（字典强类型键）与 `pick({ zh, en })`（局部或后端结构化双语对象）双轨 API，不散落硬编码 `locale === 'zh-CN'` 分支；按钮表面不印快捷键文字（仅在 Tooltip 与菜单项右侧展示）。
 - **桌面端原生视图避让**：弹出模态框、命令面板或覆盖右侧区域的浮层时，必须对称调用 `pushNativeBrowserOcclusion()` / `popNativeBrowserOcclusion()`，避免被 Electron 原生 `WebContentsView` 遮挡。
 
 ## 6. 命名与格式
@@ -69,6 +70,7 @@ app -> features -> components / hooks / lib / store / utils / config
 - **Vitest**：覆盖单元、组件、hook、store 与 Electron 主进程逻辑。接口测试使用 `testing/fake-backend.ts` 内存版 **本地假后端**（实现会话、记录、Global Delta SSE 与兜底增量接口），配合 `createTestShell` 与手动时钟；不碰真实网络或固定 `sleep`，不 mock `Shell` 或 `ApiClient`。
 - **Storybook**：共享组件与复杂交互组件必须维护 `*.stories.tsx`（覆盖正常、空态、加载、错误与极端数据），改动视觉或行为时同步更新并通过 `make storybook-check`。
 - **Playwright 离线冒烟（`./scripts/run-smoke.sh`）**：真实浏览器对接 `scripts/fake-backend.ts`，验证布局、滚动、快捷键、SSE 同步与多语言切换。
+- **Playwright 真实后端全栈冒烟（`./scripts/run-fullstack-smoke.sh`）**：零模型费用启动真实 Python `ello serve` 与临时 `ELLO_HOME`，验证前后端真实契约与 SSE 联调。
 - **Playwright 真机全栈（`make app-live`）**：在临时 `ELLO_HOME` 启动真实 `ello serve` 并调用真实模型验证主路径；改动 `lib/api`、`ConnectionSession` 或记录解析时务必运行一次。
 
 ## 8. 常用命令
@@ -78,6 +80,7 @@ pnpm install
 pnpm typecheck && pnpm lint && pnpm test      # 根目录 make client-check 另含两个包的生产构建
 make storybook-check                           # 构建 Storybook 并自动巡检亮/暗主题与 a11y
 ./scripts/run-smoke.sh                         # 动态端口运行 Playwright 离线冒烟测试
+./scripts/run-fullstack-smoke.sh               # 动态端口运行零模型费真实 ello serve 全栈冒烟
 ./scripts/run-live.sh app-live                 # 加载 .env.live 运行真实服务端全栈 E2E
 pnpm --filter @ello/app gen:api                # 从 docs/openapi.json 生成前端 API 类型
 pnpm --filter @ello/app dev                    # Web 版开发服务器（127.0.0.1:5173）
