@@ -6,7 +6,7 @@ import {
   type BrowserCommentsBarProps,
 } from './BrowserCommentsBar';
 
-import type { BrowserElementComment } from '@/store/ui';
+import type { BrowserElementComment } from '@/store/composer-drafts';
 
 const SAMPLE_THUMB =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAADCAIAAAA7ljmRAAAAD0lEQVR42mP4z8BQDwAEgAF/QualIQAAAABJRU5ErkJggg==';

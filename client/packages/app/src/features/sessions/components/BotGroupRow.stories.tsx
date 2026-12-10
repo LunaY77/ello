@@ -10,7 +10,7 @@ import { BotGroupRow } from './BotGroupRow';
 
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConnectionProvider } from '@/features/connection';
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-seed';
 import { createTestShell, TEST_BASE_URL } from '@/testing/RenderWithProviders';
@@ -229,7 +229,7 @@ function MockGroupRoomHarness({
   });
 
   useEffect(() => {
-    const prefs = getPrefsState();
+    const prefs = getPrefsActions();
     prefs.saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
     prefs.setLocale(locale);
     const store = useBotGroupsStore.getState();

@@ -12,8 +12,12 @@ import { WorkspacePanel } from './WorkspacePanel';
 
 import { useAnnounceStore } from '@/components/announcer/announce-store';
 import { useWorkbenchWorktreesStore } from '@/features/sessions';
-import { getPrefsState } from '@/store/prefs';
-import { DEFAULT_RP_TABS, getUiState, useUiStore } from '@/store/ui';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import {
+  DEFAULT_RP_TABS,
+  getWorkbenchState,
+  patchWorkbenchState,
+} from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import {
@@ -23,11 +27,11 @@ import {
 
 function resetStores() {
   useWorkbenchWorktreesStore.getState().reset();
-  getPrefsState().setLocale('zh-CN');
-  getPrefsState().setTheme('light');
-  getPrefsState().setRightPanelOpen(true);
-  getPrefsState().setRightPanelMaximized(false);
-  useUiStore.setState({
+  getPrefsActions().setLocale('zh-CN');
+  getPrefsActions().setTheme('light');
+  getPrefsActions().setRightPanelOpen(true);
+  getPrefsActions().setRightPanelMaximized(false);
+  patchWorkbenchState({
     rpMax: false,
     rpTabs: [...DEFAULT_RP_TABS],
     activeTab: 'info',
@@ -106,7 +110,7 @@ describe('WorkspacePanel', () => {
     ).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '最大化面板' }));
-    expect(getUiState().rpMax).toBe(true);
+    expect(getWorkbenchState().rpMax).toBe(true);
 
     await user.click(screen.getByRole('button', { name: '收起右侧栏' }));
     expect(getPrefsState().rightPanel.open).toBe(false);
@@ -270,7 +274,7 @@ describe('WorkspacePanel', () => {
       title: 'Demo',
       worktree_id: SEED_WORKTREE_IDS.elloMain,
     });
-    useUiStore.setState({
+    patchWorkbenchState({
       rpTabs: [
         { id: 'terminal', kind: 'terminal' },
         { id: 'browser', kind: 'browser' },
@@ -335,7 +339,7 @@ describe('WorkspacePanel', () => {
 
   it('closes dynamic tab on middle-click (auxclick button=1) and supports Space/Arrows/Enter/Esc keyboard reorder with announce()', () => {
     const backend = new FakeBackend();
-    useUiStore.setState({
+    patchWorkbenchState({
       rpTabs: [
         { id: 'code', kind: 'code' },
         { id: 'terminal', kind: 'terminal' },
@@ -362,7 +366,7 @@ describe('WorkspacePanel', () => {
 
     // ArrowRight moves code from index 0 -> 1
     fireEvent.keyDown(codeBtn, { key: 'ArrowRight' });
-    expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
+    expect(getWorkbenchState().rpTabs.map((tab) => tab.id)).toEqual([
       'terminal',
       'code',
       'browser',
@@ -377,13 +381,13 @@ describe('WorkspacePanel', () => {
     // Grab again, move right, then Escape cancels and restores order
     fireEvent.keyDown(codeBtn, { key: ' ' });
     fireEvent.keyDown(codeBtn, { key: 'ArrowRight' });
-    expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
+    expect(getWorkbenchState().rpTabs.map((tab) => tab.id)).toEqual([
       'terminal',
       'browser',
       'code',
     ]);
     fireEvent.keyDown(codeBtn, { key: 'Escape' });
-    expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
+    expect(getWorkbenchState().rpTabs.map((tab) => tab.id)).toEqual([
       'terminal',
       'code',
       'browser',
@@ -399,7 +403,7 @@ describe('WorkspacePanel', () => {
       terminalWrap,
       new MouseEvent('auxclick', { bubbles: true, button: 1 }),
     );
-    expect(getUiState().rpTabs.map((tab) => tab.id)).toEqual([
+    expect(getWorkbenchState().rpTabs.map((tab) => tab.id)).toEqual([
       'code',
       'browser',
     ]);
@@ -444,7 +448,7 @@ describe('WorkspacePanel', () => {
 
     try {
       const backend = new FakeBackend();
-      useUiStore.setState({
+      patchWorkbenchState({
         rpTabs: [
           { id: 'code', kind: 'code' },
           { id: 'terminal', kind: 'terminal' },

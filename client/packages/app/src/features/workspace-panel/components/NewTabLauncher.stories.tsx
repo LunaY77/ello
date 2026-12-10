@@ -3,7 +3,7 @@ import { useLayoutEffect } from 'react';
 
 import { NewTabLauncher } from './NewTabLauncher';
 
-import { DEFAULT_RP_TABS, useUiStore } from '@/store/ui';
+import { DEFAULT_RP_TABS, patchWorkbenchState } from '@/store/workbench';
 
 function NewTabLauncherStoryHost({
   botId = 'dev-lead',
@@ -13,7 +13,7 @@ function NewTabLauncherStoryHost({
   query?: string;
 }) {
   useLayoutEffect(() => {
-    useUiStore.setState({
+    patchWorkbenchState({
       rpTabs: [...DEFAULT_RP_TABS],
       activeTab: 'launcher',
       launcherQuery: query,

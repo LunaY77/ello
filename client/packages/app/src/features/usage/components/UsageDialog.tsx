@@ -43,7 +43,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import { HARNESS_ORDER, type HarnessId } from '@/lib/api';
 import { HARNESS_UI_META } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
-import { getUiState, useUiStore } from '@/store/ui';
+import { getOverlaysActions, useDialog } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 
 const RANGES: readonly {
@@ -95,7 +95,7 @@ export function UsageDialog({
 }: UsageDialogProps) {
   const { t, pick } = useI18n();
   const { bots } = useBots();
-  const dialog = useUiStore((s) => s.dialog);
+  const dialog = useDialog();
 
   const open = openOverride ?? dialog === 'usage';
   const handleOpenChange = (next: boolean) => {
@@ -103,7 +103,7 @@ export function UsageDialog({
       onOpenChangeOverride(next);
       return;
     }
-    getUiState().openDialog(next ? 'usage' : null);
+    getOverlaysActions().openDialog(next ? 'usage' : null);
   };
 
   const [tab, setTab] = useState<UsageViewTab>(initialTab);

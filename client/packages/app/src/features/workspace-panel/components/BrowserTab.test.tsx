@@ -16,8 +16,13 @@ import type {
   BrowserTabSnapshot,
   ElloDesktopBridge,
 } from '@/lib/desktop';
-import { getPrefsState } from '@/store/prefs';
-import { draftKey, getUiState } from '@/store/ui';
+import {
+  draftKey,
+  getComposerDraftsActions,
+  getComposerDraftsState,
+} from '@/store/composer-drafts';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { getPrefsActions } from '@/store/prefs';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 const SAMPLE_PNG_DATA_URL =
@@ -259,14 +264,14 @@ function installMockElectronBridge() {
 
 describe('BrowserTab', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().setTheme('light');
-    getUiState().clearDraft(draftKey('s1'));
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().setTheme('light');
+    getComposerDraftsActions().clearDraft(draftKey('s1'));
   });
 
   afterEach(() => {
     delete window.elloDesktop;
-    getUiState().clearDraft(draftKey('s1'));
+    getComposerDraftsActions().clearDraft(draftKey('s1'));
     vi.restoreAllMocks();
   });
 
@@ -404,7 +409,7 @@ describe('BrowserTab', () => {
         undefined,
       );
     });
-    const draftAfterShot = getUiState().drafts[draftKey('s1')];
+    const draftAfterShot = getComposerDraftsState().drafts[draftKey('s1')];
     expect(draftAfterShot?.attachments).toHaveLength(1);
     expect(draftAfterShot?.attachments[0]?.kind).toBe('image');
     expect(draftAfterShot?.attachments[0]?.name).toMatch(
@@ -455,7 +460,7 @@ describe('BrowserTab', () => {
       });
     });
 
-    const draftAfterComment = getUiState().drafts[draftKey('s1')];
+    const draftAfterComment = getComposerDraftsState().drafts[draftKey('s1')];
     expect(draftAfterComment?.text).toBe('');
     expect(draftAfterComment?.browserComments).toHaveLength(1);
     expect(draftAfterComment?.browserComments?.[0]?.cssSelector).toBe(
@@ -470,7 +475,7 @@ describe('BrowserTab', () => {
 
     // Requesting comment edit focuses pin; bidirectional update & delete sync back to store
     act(() => {
-      getUiState().requestBrowserCommentEdit(
+      getOverlaysActions().requestBrowserCommentEdit(
         'https://www.baidu.com/',
         'bcmt_abc123',
       );
@@ -491,7 +496,8 @@ describe('BrowserTab', () => {
       });
     });
     expect(
-      getUiState().drafts[draftKey('s1')]?.browserComments?.[0]?.comment,
+      getComposerDraftsState().drafts[draftKey('s1')]?.browserComments?.[0]
+        ?.comment,
     ).toBe('改成 12px 圆角');
 
     act(() => {
@@ -500,13 +506,13 @@ describe('BrowserTab', () => {
         id: 'bcmt_abc123',
       });
     });
-    expect(getUiState().drafts[draftKey('s1')]?.browserComments).toHaveLength(
-      0,
-    );
+    expect(
+      getComposerDraftsState().drafts[draftKey('s1')]?.browserComments,
+    ).toHaveLength(0);
 
     // Native browser occlusion ref-count (e.g. Lightbox open/close) hides & restores WebContentsView
     act(() => {
-      getUiState().pushNativeBrowserOcclusion();
+      getOverlaysActions().pushNativeBrowserOcclusion();
     });
     await waitFor(() => {
       expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
@@ -515,7 +521,7 @@ describe('BrowserTab', () => {
       );
     });
     act(() => {
-      getUiState().popNativeBrowserOcclusion();
+      getOverlaysActions().popNativeBrowserOcclusion();
     });
     await waitFor(() => {
       expect(bridge.setBrowserTabBounds).toHaveBeenLastCalledWith(
@@ -609,7 +615,7 @@ describe('BrowserTab', () => {
     const onContinue = vi.fn();
     const onCancel = vi.fn();
 
-    getPrefsState().setLocale('en');
+    getPrefsActions().setLocale('en');
     renderWithProviders(
       <ControlledBrowserTab
         sessionId="s1"
@@ -734,26 +740,26 @@ describe('BrowserTab', () => {
       />,
     );
 
-    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     await user.click(screen.getByTestId('browser-more-btn'));
-    expect(getUiState().nativeBrowserOccludedCount).toBe(1);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
 
     await user.click(screen.getByTestId('browser-menu-devtools'));
     await waitFor(() => {
       expect(bridge.openDevTools).toHaveBeenCalledWith('btab_menu01', true);
     });
-    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
 
     await user.click(screen.getByTestId('browser-more-btn'));
-    expect(getUiState().nativeBrowserOccludedCount).toBe(1);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(1);
     await user.click(screen.getByTestId('browser-menu-external'));
     await waitFor(() => {
       expect(bridge.openExternalUrl).toHaveBeenCalledWith(
         'http://localhost:5173',
       );
     });
-    expect(getUiState().nativeBrowserOccludedCount).toBe(0);
+    expect(getOverlaysState().nativeBrowserOccludedCount).toBe(0);
   });
 
   it('supports multiple browser sub-tabs with browser_tab_id switching and closing', async () => {

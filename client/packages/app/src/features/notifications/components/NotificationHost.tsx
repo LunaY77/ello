@@ -7,8 +7,8 @@ import { openNotifyTarget } from '../model/open-target';
 
 import { useShell } from '@/features/connection';
 import { windowInForeground } from '@/lib/notify';
+import { getConnectionState, subscribeConnection } from '@/store/connection';
 import { getPrefsState } from '@/store/prefs';
-import { getShellState, useShellStore } from '@/store/shell';
 
 type NavigateTo = (to: string) => void;
 
@@ -48,9 +48,9 @@ export function NotificationHost({
       isForeground,
       prefs: () => getPrefsState().notifications,
       health: {
-        current: () => getShellState().connection.health,
+        current: () => getConnectionState().connection.health,
         subscribe: (listener) =>
-          useShellStore.subscribe((state, previous) => {
+          subscribeConnection((state, previous) => {
             if (state.connection.health !== previous.connection.health)
               listener(state.connection.health);
           }),

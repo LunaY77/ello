@@ -55,14 +55,15 @@ import { env } from '@/config/env';
 import { paths } from '@/config/paths';
 import { useI18n } from '@/hooks/use-i18n';
 import { navigateTo } from '@/lib/navigation';
-import { getPrefsState } from '@/store/prefs';
-import { shellSelectors, useShellStore } from '@/store/shell';
+import { useHealth } from '@/store/connection';
 import {
-  getUiState,
+  getOverlaysActions,
+  getOverlaysState,
   SETTINGS_TABS,
-  useUiStore,
   type SettingsTab,
-} from '@/store/ui';
+  useSettingsTab,
+} from '@/store/overlays';
+import { getPrefsState } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 const TAB_ICONS: Record<SettingsTab, ComponentType<{ className?: string }>> = {
@@ -194,9 +195,9 @@ export function SettingsPage({
   viewportWidthOverride,
 }: SettingsPageProps) {
   const { t, pick } = useI18n();
-  const storeTab = useUiStore((state) => state.settingsTab);
+  const storeTab = useSettingsTab();
   const activeTab = controlledTab ?? storeTab;
-  const version = useShellStore(shellSelectors.health)?.version ?? null;
+  const version = useHealth()?.version ?? null;
 
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -256,7 +257,7 @@ export function SettingsPage({
 
   const handleSelectTab = useCallback(
     (nextTab: SettingsTab) => {
-      getUiState().setSettingsTab(nextTab);
+      getOverlaysActions().setSettingsTab(nextTab);
       if (onTabChange) {
         onTabChange(nextTab);
       } else {
@@ -271,7 +272,7 @@ export function SettingsPage({
       onBack();
       return;
     }
-    const prev = getUiState().previousWorkspaceRoute;
+    const prev = getOverlaysState().previousWorkspaceRoute;
     const fallback = getPrefsState().lastActiveRoute;
     const target =
       prev && !prev.startsWith('/settings')

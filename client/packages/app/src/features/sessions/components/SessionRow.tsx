@@ -60,8 +60,8 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { Bot, Project, Session, SessionPatchRequest } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { describeError } from '@/lib/errors';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchState, getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const AUTO_COLLAPSE_PANEL_WIDTH = 1600;
@@ -204,10 +204,10 @@ export const SessionRow = memo(function SessionRow({
 
   const handleSplit = useCallback(
     (direction: 'right' | 'down') => {
-      const ui = getUiState();
+      const wb = getWorkbenchState();
       if (
-        ui.split?.sessionId === session.id &&
-        ui.split.direction === direction
+        wb.split?.sessionId === session.id &&
+        wb.split.direction === direction
       ) {
         toast(t('session.alreadyOpen'));
         return;
@@ -217,9 +217,9 @@ export const SessionRow = memo(function SessionRow({
         typeof window !== 'undefined' &&
         window.innerWidth < AUTO_COLLAPSE_PANEL_WIDTH
       ) {
-        getPrefsState().setRightPanelOpen(false);
+        getPrefsActions().setRightPanelOpen(false);
       }
-      ui.setSplit({ sessionId: session.id, direction });
+      getWorkbenchActions().setSplit({ sessionId: session.id, direction });
     },
     [session.id, t],
   );

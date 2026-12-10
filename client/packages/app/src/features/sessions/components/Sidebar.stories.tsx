@@ -10,7 +10,7 @@ import { Sidebar } from './Sidebar';
 
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConnectionProvider } from '@/features/connection';
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   SEED_BOT_IDS,
@@ -170,7 +170,7 @@ function SidebarHarness({
   useEffect(() => {
     useBotGroupsStore.getState().reset();
     useWorkbenchWorktreesStore.getState().reset();
-    const prefs = getPrefsState();
+    const prefs = getPrefsActions();
     prefs.saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
     prefs.setLocale(locale);
     prefs.setSidebarSort('recent');

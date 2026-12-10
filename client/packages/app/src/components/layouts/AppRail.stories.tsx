@@ -3,7 +3,7 @@ import { useEffect, type ReactNode } from 'react';
 
 import { AppRail } from './AppRail';
 
-import { usePrefsStore } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 
 interface DndParam {
   enabled: boolean;
@@ -16,11 +16,13 @@ function DndSeed({
   children,
 }: DndParam & { children: ReactNode }) {
   useEffect(() => {
-    usePrefsStore.getState().setDnd({ enabled, untilIso: null, allowP0Bypass });
+    getPrefsActions().setDnd({ enabled, untilIso: null, allowP0Bypass });
     return () => {
-      usePrefsStore
-        .getState()
-        .setDnd({ enabled: false, untilIso: null, allowP0Bypass: true });
+      getPrefsActions().setDnd({
+        enabled: false,
+        untilIso: null,
+        allowP0Bypass: true,
+      });
     };
   }, [allowP0Bypass, enabled]);
   return children;

@@ -39,7 +39,8 @@ import { Breathing } from '@/components/status';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type { SessionBranchGroup } from '@/lib/api';
-import { useShellStore, type Draft, type Outgoing } from '@/store/shell';
+import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
+import type { StreamBuffer as Draft } from '@/store/stream-buffer';
 import { cn } from '@/utils/cn';
 
 const NO_DRAFTS: readonly Draft[] = [];
@@ -284,9 +285,7 @@ export function Transcript({
     !transcript.loadingOlder &&
     transcript.olderError === null;
 
-  const deliveredClientByInputId = useShellStore(
-    (state) => state.deliveredClientByInputId,
-  );
+  const deliveredClientByInputId = useDeliveredClientMap();
   const [openCommentsTarget, setOpenCommentsTarget] =
     useState<OpenBrowserCommentsTarget | null>(null);
 

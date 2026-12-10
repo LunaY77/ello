@@ -11,8 +11,9 @@ import { getTranscriptState } from './transcript/transcript-state';
 
 import { Toaster } from '@/components/ui/sonner';
 import { registerNavigator } from '@/lib/navigation';
-import { getPrefsState } from '@/store/prefs';
-import { draftKey, getUiState } from '@/store/ui';
+import { draftKey, getComposerDraftsState } from '@/store/composer-drafts';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
@@ -104,7 +105,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
       within(dialog).getByRole('button', { name: '回退并保留文件改动' }),
     );
     await waitFor(() => {
-      expect(getUiState().drafts[draftKey(session.id)]?.text).toBe(
+      expect(getComposerDraftsState().drafts[draftKey(session.id)]?.text).toBe(
         '请帮我重构 permissions.py',
       );
     });
@@ -138,7 +139,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     });
     backend.endRun(session.id);
 
-    getPrefsState().setRightPanelOpen(false);
+    getPrefsActions().setRightPanelOpen(false);
     const user = userEvent.setup();
     renderWithProviders(<RoutedApp />, {
       route: `/s/${session.id}`,
@@ -173,10 +174,12 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     await user.click(forkBtn);
     await waitFor(() => {
       expect(getPrefsState().rightPanel.open).toBe(true);
-      const forkTab = getUiState().rpTabs.find((tab) => tab.kind === 'fork');
+      const forkTab = getWorkbenchState().rpTabs.find(
+        (tab) => tab.kind === 'fork',
+      );
       expect(forkTab).toBeDefined();
       expect(forkTab?.sourceSessionId).toBe(session.id);
-      expect(getUiState().activeTab).toBe(forkTab?.id);
+      expect(getWorkbenchState().activeTab).toBe(forkTab?.id);
     });
     expect(await screen.findByTestId('side-chats-trigger')).toHaveTextContent(
       '1',
@@ -193,7 +196,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
       project_id: SEED_PROJECT_IDS.ello,
       context: { tokens: 52_800, prev_tokens: 47_500, window: 1_000_000 },
     });
-    getPrefsState().setRightPanelOpen(true);
+    getPrefsActions().setRightPanelOpen(true);
 
     const user = userEvent.setup();
     renderWithProviders(<RoutedApp />, {
@@ -219,7 +222,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
     // 收起右侧栏后，顶栏出现唯一的打开右侧栏按钮
     act(() => {
-      getPrefsState().setRightPanelOpen(false);
+      getPrefsActions().setRightPanelOpen(false);
     });
     const openBtn = await within(header).findByRole('button', {
       name: '打开右侧栏',
@@ -247,7 +250,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
       project_id: SEED_PROJECT_IDS.ello,
       context: { tokens: 60_000, prev_tokens: 55_000, window: 1_000_000 },
     });
-    getUiState().setSplit({ sessionId: s2.id, direction: 'right' });
+    getWorkbenchActions().setSplit({ sessionId: s2.id, direction: 'right' });
 
     const user = userEvent.setup();
     renderWithProviders(<RoutedApp />, {

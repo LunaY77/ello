@@ -27,7 +27,7 @@ import { StatusMark } from './DelegationCard';
 import { routeHref } from '@/config/paths';
 import { ApprovalCallCard } from '@/features/approvals';
 import { doneText, taskSummary } from '@/lib/delegation';
-import { useUiStore } from '@/store/ui';
+import { useWorkbenchActions, useExpanded } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { timeOfDay } from '@/utils/format';
 
@@ -157,8 +157,8 @@ export const DelegationReceipt = memo(function DelegationReceipt({
   at: string;
 }) {
   const key = `${sessionId}/${stepKey}`;
-  const expanded = useUiStore((state) => state.expanded[key] ?? false);
-  const setExpanded = useUiStore((state) => state.setExpanded);
+  const expanded = useExpanded(key) ?? false;
+  const setExpanded = useWorkbenchActions().setExpanded;
   const id = useId();
   const delegation = input.delegation;
   if (!delegation) return null;

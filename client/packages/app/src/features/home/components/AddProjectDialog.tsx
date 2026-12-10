@@ -42,7 +42,12 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { DirectoryListing } from '@/lib/api';
 import { describeError } from '@/lib/errors';
-import { useUiStore, type AddProjectMode } from '@/store/ui';
+import { useDialog, useOverlaysActions } from '@/store/overlays';
+import {
+  type AddProjectMode,
+  useAddProjectMode,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const PATH_RE = /^(~\/|\/)./;
@@ -132,10 +137,10 @@ const FALLBACK_DIRS: Record<string, DirectoryListing> = {
  * 内置交互式本地目录浏览器（`GET /v1/fs/dirs`），兼容原生系统目录选择器。
  */
 export function AddProjectDialog() {
-  const open = useUiStore((state) => state.dialog === 'add-project');
-  const mode = useUiStore((state) => state.addProjectMode);
-  const setAddProjectMode = useUiStore((state) => state.setAddProjectMode);
-  const openDialog = useUiStore((state) => state.openDialog);
+  const open = useDialog() === 'add-project';
+  const mode = useAddProjectMode();
+  const setAddProjectMode = useWorkbenchActions().setAddProjectMode;
+  const openDialog = useOverlaysActions().openDialog;
   const shell = useShell();
   const queryClient = useQueryClient();
   const { bots } = useBots();

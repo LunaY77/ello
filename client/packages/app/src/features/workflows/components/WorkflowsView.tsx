@@ -26,7 +26,7 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import type { Workflow } from '@/lib/api';
 import { describeError, isConflict } from '@/lib/errors';
-import { useUiStore } from '@/store/ui';
+import { useOverlaysActions } from '@/store/overlays';
 import { cn } from '@/utils/cn';
 
 function WorkflowRunsDrawer({ wfId }: { wfId: string }) {
@@ -92,7 +92,7 @@ export function WorkflowsView() {
   const { workflows, isLoading, refetch } = useWorkflows();
   const { bots } = useBots();
   const { connectors } = useConnectors();
-  const openDialog = useUiStore((state) => state.openDialog);
+  const openDialog = useOverlaysActions().openDialog;
 
   const [runningIds, setRunningIds] = useState<Set<string>>(() => new Set());
   const [togglingId, setTogglingId] = useState<string | null>(null);

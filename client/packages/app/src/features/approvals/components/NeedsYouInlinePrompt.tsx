@@ -1,7 +1,7 @@
 import { Check } from 'lucide-react';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface NeedsYouInlinePromptProps {
@@ -29,9 +29,9 @@ export function NeedsYouInlinePrompt({
   onOpen,
 }: NeedsYouInlinePromptProps) {
   const handleOpen = () => {
-    getPrefsState().setRightPanelOpen(true);
-    getUiState().setActiveTab('items');
-    getUiState().selectItem(itemId);
+    getPrefsActions().setRightPanelOpen(true);
+    getWorkbenchActions().setActiveTab('items');
+    getWorkbenchActions().selectItem(itemId);
     onOpen?.(itemId);
   };
 

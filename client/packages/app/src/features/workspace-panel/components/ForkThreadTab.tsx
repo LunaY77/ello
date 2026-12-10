@@ -44,7 +44,7 @@ import {
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
-import type { PanelTab } from '@/store/ui';
+import type { PanelTab } from '@/store/workbench';
 
 export interface ForkThreadTabProps {
   tab: PanelTab;

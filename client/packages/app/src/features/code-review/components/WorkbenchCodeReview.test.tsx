@@ -4,16 +4,16 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { CodeBrowserPanel } from './CodeBrowserPanel';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
 describe('CodeBrowserPanel lazy directory tree & rg Contents search', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getUiState().setCodeTreeOpen(false);
-    getUiState().setCodeFlash(null);
+    getPrefsActions().setLocale('zh-CN');
+    getWorkbenchActions().setCodeTreeOpen(false);
+    getWorkbenchActions().setCodeFlash(null);
   });
 
   it('supports Contents (rg) search with Case Sensitive and Whole Word toggles and jumps to line on click', async () => {
@@ -62,7 +62,7 @@ describe('CodeBrowserPanel lazy directory tree & rg Contents search', () => {
     await user.click(firstHit);
 
     await waitFor(() => {
-      expect(getUiState().activeTab).toBe(
+      expect(getWorkbenchState().activeTab).toBe(
         'file:python/ello/agents/permissions.py',
       );
     });

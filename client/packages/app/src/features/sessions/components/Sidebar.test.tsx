@@ -7,8 +7,9 @@ import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
 import { Sidebar } from './Sidebar';
 
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
+import { getPrefsActions, getPrefsState } from '@/store/prefs';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS, SEED_PROJECT_IDS } from '@/testing/fake-seed';
 import {
@@ -59,7 +60,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
   beforeEach(() => {
     useBotGroupsStore.getState().reset();
     useWorkbenchWorktreesStore.getState().reset();
-    const prefs = getPrefsState();
+    const prefs = getPrefsActions();
     prefs.setLocale('zh-CN');
     prefs.setTheme('light');
     prefs.setRightPanelOpen(false);
@@ -69,11 +70,12 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     prefs.setTeamFolders([]);
     prefs.setCollapsedGroupIds([]);
     prefs.setMutedFolderIds([]);
-    const ui = getUiState();
-    ui.openDialog(null);
-    ui.setSplit(null);
-    if (ui.sidebarFilter.unreadOnly) ui.toggleUnreadFilter();
-    if (ui.sidebarFilter.showArchived) ui.toggleArchivedFilter();
+    getOverlaysActions().openDialog(null);
+    const wb = getWorkbenchActions();
+    wb.setSplit(null);
+    if (getWorkbenchState().sidebarFilter.unreadOnly) wb.toggleUnreadFilter();
+    if (getWorkbenchState().sidebarFilter.showArchived)
+      wb.toggleArchivedFilter();
   });
 
   it('renders pure Bot-First sidebar without Projects tree, Inbox card, or border-r, and opens ⌘K from top Search bar', async () => {
@@ -90,7 +92,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
 
     const searchBtn = within(aside).getByTestId('sidebar-search-trigger');
     await user.click(searchBtn);
-    expect(getUiState().dialog).toBe('palette');
+    expect(getOverlaysState().dialog).toBe('palette');
   });
 
   it('deduplicates pinned Bots so they do not appear twice in collapsible bot groups', async () => {
@@ -100,7 +102,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
       name: 'Core Squad',
       member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
     });
-    getPrefsState().setPinnedBotIds([SEED_BOT_IDS.devLead]);
+    getPrefsActions().setPinnedBotIds([SEED_BOT_IDS.devLead]);
 
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
@@ -250,7 +252,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
 
   it('supports Manual pointer drag on BotRow main body without triggering accidental Home Chat click', async () => {
     const backend = seedBackend();
-    getPrefsState().setSidebarSort('manual');
+    getPrefsActions().setSidebarSort('manual');
     const onNavigate = vi.fn();
     renderWithProviders(<Sidebar onNavigate={onNavigate} />, {
       shell: createTestShell(backend),
@@ -303,7 +305,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     await user.click(
       within(emptyRow).getByRole('button', { name: '新建 Bot' }),
     );
-    expect(getUiState().dialog).toBe('new-bot');
+    expect(getOverlaysState().dialog).toBe('new-bot');
   });
 
   it('renders explicit Home session as first child row with Home badge, Start Fresh Home Chat menu, no Delete, and deduplicates active highlight between BotRow and Home row', async () => {
@@ -455,7 +457,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
 
   it('omits duplicate Home badge in EN locale when Home session uses default title "Home"', async () => {
     const backend = seedBackend();
-    getPrefsState().setLocale('en');
+    getPrefsActions().setLocale('en');
     backend.addSession({
       id: 'home-dev-lead',
       title: '',
@@ -508,8 +510,8 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
 
     // Selecting "新建 Bot" opens the new-bot dialog in UI store
     await user.click(newBotItem);
-    expect(getUiState().dialog).toBe('new-bot');
-    getUiState().openDialog(null);
+    expect(getOverlaysState().dialog).toBe('new-bot');
+    getOverlaysActions().openDialog(null);
 
     // Selecting "新建群聊" opens BotGroupMembersDialog
     await user.click(screen.getByTestId('sidebar-add-menu'));

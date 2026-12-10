@@ -2,7 +2,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRightLeft, Plus, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { useShallow } from 'zustand/react/shallow';
 
 import { childRuns } from '../model/child';
 import { ownerHistory } from '../model/history';
@@ -65,15 +64,21 @@ import type { MemoryTidyRun, Session, SessionBranchGroup } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
-import { usePrefsStore } from '@/store/prefs';
-import { shellSelectors, useShellStore } from '@/store/shell';
 import {
+  type ComposerDraft as UiDraft,
   draftKey,
-  EMPTY_DRAFT,
-  getUiState,
-  useUiStore,
-  type Draft as UiDraft,
-} from '@/store/ui';
+  EMPTY_COMPOSER_DRAFT as EMPTY_DRAFT,
+  getComposerDraftsActions,
+  getComposerDraftsState,
+} from '@/store/composer-drafts';
+import { useOutgoingMap } from '@/store/connection';
+import { getPrefsActions } from '@/store/prefs';
+import { useStreamBuffers } from '@/store/stream-buffer';
+import {
+  getWorkbenchActions,
+  useSplitView,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NO_MERGED = [] as const;
@@ -109,8 +114,8 @@ function mapServerTidyRun(run: MemoryTidyRun): TranscriptMemoryTidyRun {
 
 /** 一个会话（支持左右/上下双栏拆分视图）：header、连接横幅、对话视图与输入框。 */
 export function SessionView({ sessionId }: { sessionId: string }) {
-  const split = useUiStore((state) => state.split);
-  const setSplit = useUiStore((state) => state.setSplit);
+  const split = useSplitView();
+  const setSplit = useWorkbenchActions().setSplit;
   const hasSplit = Boolean(split && split.sessionId !== sessionId);
 
   if (!hasSplit || !split) {
@@ -236,13 +241,14 @@ function SessionPane({
   const { projects } = useProjects();
   const { harnesses } = useHarnesses();
   const transcript = useTranscript(sessionId);
-  const drafts = useShellStore(shellSelectors.drafts(sessionId));
-  const outgoing = useShellStore(
-    useShallow((state) =>
-      Object.values(state.outgoing)
+  const drafts = useStreamBuffers(sessionId);
+  const outgoingMap = useOutgoingMap();
+  const outgoing = useMemo(
+    () =>
+      Object.values(outgoingMap)
         .filter((item) => item.sessionId === sessionId)
         .sort((a, b) => a.createdAt - b.createdAt),
-    ),
+    [outgoingMap, sessionId],
   );
   const history = useMemo(
     () => ownerHistory(transcript.records),
@@ -458,17 +464,17 @@ function SessionPane({
   const handleCancelEditing = useCallback(() => {
     if (!editingTurn) return;
     const key = draftKey(sessionId);
-    getUiState().setDraft(key, editingTurn.previousDraft);
+    getComposerDraftsActions().setDraft(key, editingTurn.previousDraft);
     setEditingTurn(null);
   }, [editingTurn, sessionId]);
 
   const handleEditAndFork = useCallback(
     (step: Extract<Step, { kind: 'owner' }>) => {
       const key = draftKey(sessionId);
-      const previousDraft = getUiState().drafts[key] ?? EMPTY_DRAFT;
+      const previousDraft = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
       const turnNumber = ownerTurnIndexByKey.get(step.key) ?? 1;
       const nodeId = step.nodeId ?? `nd_seq_${step.seq}`;
-      getUiState().setDraft(key, {
+      getComposerDraftsActions().setDraft(key, {
         ...previousDraft,
         text: step.input.body,
         segments: undefined,
@@ -521,10 +527,10 @@ function SessionPane({
         });
 
         const key = draftKey(sessionId);
-        const current = getUiState().drafts[key] ?? EMPTY_DRAFT;
+        const current = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
         const turnNumber = ownerTurnIndexByKey.get(rewindTarget.key) ?? 1;
         const nodeId = rewindTarget.nodeId ?? `nd_seq_${rewindTarget.seq}`;
-        getUiState().setDraft(key, {
+        getComposerDraftsActions().setDraft(key, {
           ...current,
           text: result.prefillText,
           attachments:
@@ -540,7 +546,7 @@ function SessionPane({
           previousDraft: current,
         });
         for (const fileName of result.prefillFiles) {
-          getUiState().addComposerChip(key, {
+          getComposerDraftsActions().addComposerChip(key, {
             id: `file:${fileName}`,
             type: 'file',
             label: `@${fileName}`,
@@ -619,8 +625,8 @@ function SessionPane({
   const handleInspectSideChat = useCallback((sideChatId: string) => {
     const thread = getSideChatState().threads[sideChatId];
     if (!thread) return;
-    usePrefsStore.getState().setRightPanelOpen(true);
-    getUiState().openPanelTab({
+    getPrefsActions().setRightPanelOpen(true);
+    getWorkbenchActions().openPanelTab({
       id: thread.id,
       kind: 'fork',
       sourceSessionId: thread.sourceSessionId,

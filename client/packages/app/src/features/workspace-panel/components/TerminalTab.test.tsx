@@ -22,8 +22,8 @@ import { TerminalTab } from './TerminalTab';
 
 import { PaneActiveContext } from '@/components/layouts';
 import cssRaw from '@/index.css?raw';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -124,10 +124,10 @@ describe('Mock zsh character-level state machine', () => {
 
 describe('TerminalTab & C24 minimalist terminal', () => {
   beforeEach(() => {
-    getPrefsState().setLocale('zh-CN');
-    getPrefsState().resetTerminalPrefs();
+    getPrefsActions().setLocale('zh-CN');
+    getPrefsActions().resetTerminalPrefs();
     usePtyStore.getState().reset();
-    getUiState().setCodeFlash(null);
+    getWorkbenchActions().setCodeFlash(null);
   });
 
   afterEach(() => {
@@ -229,9 +229,9 @@ describe('TerminalTab & C24 minimalist terminal', () => {
   });
 
   it('creates independent outer terminal tabs via openNewTerminalTab (Terminal 1, Terminal 2)', () => {
-    const ui = getUiState();
-    const t1 = ui.openNewTerminalTab();
-    const t2 = ui.openNewTerminalTab();
+    const wb = getWorkbenchActions();
+    const t1 = wb.openNewTerminalTab();
+    const t2 = wb.openNewTerminalTab();
     expect(t1.kind).toBe('terminal');
     expect(t1.title).toMatch(/^Terminal \d+$/);
     expect(t2.id).not.toBe(t1.id);
@@ -415,8 +415,10 @@ describe('TerminalTab & C24 minimalist terminal', () => {
     });
     await user.click(linkBtn);
 
-    expect(getUiState().activeTab).toBe('file:src/features/demo/App.tsx');
-    expect(getUiState().codeFlash).toEqual({
+    expect(getWorkbenchState().activeTab).toBe(
+      'file:src/features/demo/App.tsx',
+    );
+    expect(getWorkbenchState().codeFlash).toEqual({
       file: 'src/features/demo/App.tsx',
       start: 42,
       end: 42,

@@ -13,8 +13,8 @@ import { queryKeys } from '@/features/connection';
 import { ItemDetailView } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import type { WorkItemStatus, WorkItemView } from '@/lib/api';
-import { getPrefsState } from '@/store/prefs';
-import { getUiState } from '@/store/ui';
+import { getPrefsActions } from '@/store/prefs';
+import { getWorkbenchActions } from '@/store/workbench';
 
 export interface MissionControlDetailPanelProps {
   itemId: string;
@@ -68,10 +68,10 @@ export function MissionControlDetailPanel({
 
   const handleOpenSession = useCallback(
     (targetItem: WorkItemView) => {
-      const ui = getUiState();
-      ui.setPendingItemDetailId(targetItem.id);
-      ui.setActiveTab('info');
-      getPrefsState().setRightPanelOpen(true);
+      const wb = getWorkbenchActions();
+      wb.setPendingItemDetailId(targetItem.id);
+      wb.setActiveTab('info');
+      getPrefsActions().setRightPanelOpen(true);
       const sessionLink = (targetItem.links ?? []).find(
         (l) => l.link_kind === 'session' && Boolean(l.target_ref),
       );

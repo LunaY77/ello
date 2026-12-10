@@ -14,7 +14,7 @@ export interface ImageLightboxModalProps {
 
 /**
  * 全窗图片放大预览 Lightbox：
- * - 打开时自动递增 `useUiStore.nativeBrowserOccludedCount`，通知 Electron 原生 `WebContentsView` 立即隐藏避让，
+ * - 打开时自动递增 `overlays.nativeBrowserOccludedCount`，通知 Electron 原生 `WebContentsView` 立即隐藏避让，
  *   关闭或卸载时成对递减恢复，杜绝原生浏览器视图遮挡预览图；
  * - 支持点击遮罩或按 `Esc` 关闭，并自动回显图片原始分辨率与文件名。
  */

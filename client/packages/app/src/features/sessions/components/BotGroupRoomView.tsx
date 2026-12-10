@@ -40,7 +40,7 @@ import type { Bot, BotGroupView } from '@/lib/api';
 import type { GroupReplyPolicy } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
 import { navigate } from '@/lib/navigation';
-import { usePrefsStore } from '@/store/prefs';
+import { usePrefsActions } from '@/store/prefs';
 
 export interface BotGroupRoomViewProps {
   groupId: string;
@@ -61,7 +61,7 @@ export function BotGroupRoomView({
   const { t, locale } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
-  const setGroupCollapsed = usePrefsStore((s) => s.setGroupCollapsed);
+  const setGroupCollapsed = usePrefsActions().setGroupCollapsed;
 
   const { bots } = useBots({ include_paused: true });
   const groupsQuery = useBotGroups();

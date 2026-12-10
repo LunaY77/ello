@@ -13,7 +13,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import type { MainTab } from '@/store/ui';
+import type { MainTab } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface TabBarProps {

@@ -11,7 +11,7 @@ import type {
   NotificationSink,
   SystemNotification,
 } from '@/lib/notify';
-import { getPrefsState } from '@/store/prefs';
+import { getPrefsActions } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
 import { createTestShell, TEST_BASE_URL } from '@/testing/RenderWithProviders';
 
@@ -41,7 +41,7 @@ function NotificationHarness({
   }, [triggerDegraded]);
 
   useEffect(() => {
-    getPrefsState().saveConnection({
+    getPrefsActions().saveConnection({
       source: 'local',
       baseUrl: TEST_BASE_URL,
     });

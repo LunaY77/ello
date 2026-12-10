@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { ResizeHandle } from './ResizeHandle';
 
-import { RIGHT_PANEL_WIDTH, SIDEBAR_WIDTH, usePrefsStore } from '@/store/prefs';
+import { getPrefsState, RIGHT_PANEL_WIDTH, SIDEBAR_WIDTH } from '@/store/prefs';
 
 describe('ResizeHandle', () => {
   it('is a focusable separator adjusted with arrows and Home/End', () => {
@@ -14,15 +14,13 @@ describe('ResizeHandle', () => {
       String(SIDEBAR_WIDTH.default),
     );
     fireEvent.keyDown(handle, { key: 'ArrowRight' });
-    expect(usePrefsStore.getState().sidebar.width).toBe(
-      SIDEBAR_WIDTH.default + 16,
-    );
+    expect(getPrefsState().sidebar.width).toBe(SIDEBAR_WIDTH.default + 16);
     fireEvent.keyDown(handle, { key: 'Home' });
-    expect(usePrefsStore.getState().sidebar.width).toBe(SIDEBAR_WIDTH.min);
+    expect(getPrefsState().sidebar.width).toBe(SIDEBAR_WIDTH.min);
     fireEvent.keyDown(handle, { key: 'End' });
     expect(handle).toHaveAttribute('aria-valuenow', String(SIDEBAR_WIDTH.max));
     fireEvent.doubleClick(handle);
-    expect(usePrefsStore.getState().sidebar.width).toBe(SIDEBAR_WIDTH.default);
+    expect(getPrefsState().sidebar.width).toBe(SIDEBAR_WIDTH.default);
   });
 
   it('supports resizing the right side panel and double-click reset', () => {
@@ -33,13 +31,11 @@ describe('ResizeHandle', () => {
       String(RIGHT_PANEL_WIDTH.default),
     );
     fireEvent.keyDown(handle, { key: 'ArrowLeft' });
-    expect(usePrefsStore.getState().rightPanel.width).toBe(
+    expect(getPrefsState().rightPanel.width).toBe(
       RIGHT_PANEL_WIDTH.default + 16,
     );
     fireEvent.doubleClick(handle);
-    expect(usePrefsStore.getState().rightPanel.width).toBe(
-      RIGHT_PANEL_WIDTH.default,
-    );
+    expect(getPrefsState().rightPanel.width).toBe(RIGHT_PANEL_WIDTH.default);
   });
 
   it('ends dragging on pointercancel and lostpointercapture', () => {

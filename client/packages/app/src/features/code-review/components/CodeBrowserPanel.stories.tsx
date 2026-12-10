@@ -4,7 +4,7 @@ import { useLayoutEffect, useMemo } from 'react';
 import { CodeBrowserPanel } from './CodeBrowserPanel';
 
 import { ConnectionProvider } from '@/features/connection';
-import { getUiState } from '@/store/ui';
+import { getWorkbenchActions } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_WORKTREE_IDS } from '@/testing/fake-seed';
 import { createTestShell } from '@/testing/RenderWithProviders';
@@ -17,9 +17,9 @@ function WithTreeState({
   children: React.ReactNode;
 }) {
   useLayoutEffect(() => {
-    getUiState().setCodeTreeOpen(open);
+    getWorkbenchActions().setCodeTreeOpen(open);
     return () => {
-      getUiState().setCodeTreeOpen(false);
+      getWorkbenchActions().setCodeTreeOpen(false);
     };
   }, [open]);
   return children;

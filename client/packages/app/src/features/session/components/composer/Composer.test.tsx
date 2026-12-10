@@ -7,7 +7,11 @@ import { IMAGE_MAX_BYTES } from '../../model/images';
 
 import { Composer } from './Composer';
 
-import { draftKey, getUiState } from '@/store/ui';
+import {
+  draftKey,
+  getComposerDraftsActions,
+  getComposerDraftsState,
+} from '@/store/composer-drafts';
 import { FakeBackend } from '@/testing/fake-backend';
 import { SEED_BOT_IDS } from '@/testing/fake-seed';
 import {
@@ -45,13 +49,13 @@ describe('Composer (Tiptap Rich Editor)', () => {
     expect(attachments).toEqual([]);
     expect(meta?.segments).toEqual([{ type: 'text', text: '第一行\n第二行' }]);
     expect(box.textContent.trim()).toBe('');
-    expect(getUiState().drafts[draftKey('s1')]).toBeUndefined();
+    expect(getComposerDraftsState().drafts[draftKey('s1')]).toBeUndefined();
   });
 
   it('interleaves multiple inline @bot mentions in exact user order with zero floating Bot bar above Composer', async () => {
     const backend = new FakeBackend();
     // 即使外部 store 中残留 bot 芯片，Composer 上方也绝不渲染悬浮 Bot 栏。
-    getUiState().addComposerChip(draftKey('s1'), {
+    getComposerDraftsActions().addComposerChip(draftKey('s1'), {
       id: 'bot:dev-lead',
       type: 'bot',
       label: '@dev-lead',
@@ -420,7 +424,9 @@ describe('Composer (Tiptap Rich Editor)', () => {
   it('keeps drafts per session and attaches files while rejecting an oversized image', async () => {
     const { onSubmit, user, box } = setup();
     await user.type(box, '没写完');
-    expect(getUiState().drafts[draftKey('s1')]?.text).toBe('没写完');
+    expect(getComposerDraftsState().drafts[draftKey('s1')]?.text).toBe(
+      '没写完',
+    );
 
     const input = screen.getByTestId('composer-file');
     const pdf = new File(['%PDF'], '报价.pdf', { type: 'application/pdf' });

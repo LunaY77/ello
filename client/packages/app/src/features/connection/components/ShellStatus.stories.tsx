@@ -4,8 +4,8 @@ import { useEffect, type ReactNode } from 'react';
 import { ShellStatus } from './ShellStatus';
 
 import type { Health } from '@/lib/api';
-import { usePrefsStore } from '@/store/prefs';
-import { useShellStore, type ConnectionView } from '@/store/shell';
+import { type ConnectionView, patchConnectionState } from '@/store/connection';
+import { getPrefsActions } from '@/store/prefs';
 
 function baseHealth(overrides: Partial<Health> = {}): Health {
   return {
@@ -44,10 +44,10 @@ function StatusSeed({
   children: ReactNode;
 }) {
   useEffect(() => {
-    useShellStore.setState({ connection });
-    usePrefsStore.getState().setDnd({ enabled: dndEnabled });
+    patchConnectionState({ connection });
+    getPrefsActions().setDnd({ enabled: dndEnabled });
     return () => {
-      usePrefsStore.getState().setDnd({ enabled: false });
+      getPrefsActions().setDnd({ enabled: false });
     };
   }, [connection, dndEnabled]);
 

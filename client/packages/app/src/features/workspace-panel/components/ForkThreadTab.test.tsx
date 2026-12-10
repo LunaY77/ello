@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ForkThreadTab } from './ForkThreadTab';
 
 import { getSideChatState } from '@/features/session';
-import type { PanelTab } from '@/store/ui';
+import type { PanelTab } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,

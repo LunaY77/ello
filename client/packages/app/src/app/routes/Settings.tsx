@@ -2,7 +2,11 @@ import { useEffect } from 'react';
 import { useParams } from 'react-router';
 
 import { SettingsPage } from '@/features/settings';
-import { getUiState, SETTINGS_TABS, type SettingsTab } from '@/store/ui';
+import {
+  getOverlaysActions,
+  SETTINGS_TABS,
+  type SettingsTab,
+} from '@/store/overlays';
 
 function isSettingsTab(value: string | undefined): value is SettingsTab {
   return Boolean(value && (SETTINGS_TABS as readonly string[]).includes(value));
@@ -14,7 +18,7 @@ export default function SettingsRoute() {
   const activeTab: SettingsTab = isSettingsTab(tab) ? tab : 'general';
 
   useEffect(() => {
-    getUiState().setSettingsTab(activeTab);
+    getOverlaysActions().setSettingsTab(activeTab);
   }, [activeTab]);
 
   return <SettingsPage activeTab={activeTab} />;

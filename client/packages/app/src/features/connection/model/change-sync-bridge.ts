@@ -1,6 +1,7 @@
 import type { InfiniteData, QueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from './query-keys';
+import { workItemQueryKeys } from './work-item-queries';
 
 import {
   ApiError,
@@ -24,7 +25,11 @@ import {
 } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { logger } from '@/lib/logger';
-import { getShellState, type OfflineReason } from '@/store/shell';
+import {
+  getConnectionActions,
+  getConnectionState,
+  type OfflineReason,
+} from '@/store/connection';
 
 export type ChangeListener = (deltas: GlobalDeltaEvent[] | 'reset') => void;
 
@@ -340,11 +345,11 @@ export class ChangeSyncBridge {
       backoff: this.#opts.backoff,
       onState: (state) => {
         if (this.#opts.signal.aborted) return;
-        const store = getShellState();
+        const connection = getConnectionState().connection;
+        const connectionActions = getConnectionActions();
         if (state.kind === 'live') {
-          const firstOrRecovered =
-            !store.connection.everLive || state.recovered;
-          store.markLive();
+          const firstOrRecovered = !connection.everLive || state.recovered;
+          connectionActions.markLive();
           if (firstOrRecovered) {
             void this.refreshHealth();
             void this.#opts.queryClient.invalidateQueries({
@@ -361,7 +366,7 @@ export class ChangeSyncBridge {
             state.error instanceof ApiError && state.error.unavailable
               ? 'unavailable'
               : 'network';
-          store.markOffline(
+          connectionActions.markOffline(
             reason,
             describeError(state.error),
             state.attempt,
@@ -374,7 +379,10 @@ export class ChangeSyncBridge {
       },
       onReset: () => {
         if (this.#opts.signal.aborted) return;
-        // 仅在服务端明确发出 resync_required 时定向刷新活跃查询
+        // 仅在服务端明确发出 resync_required 时定向刷新活跃查询，并失效共享 WorkItem 缓存防失步
+        void this.#opts.queryClient.invalidateQueries({
+          queryKey: workItemQueryKeys.all(),
+        });
         void this.#opts.queryClient.refetchQueries({ type: 'active' });
         void this.refreshHealth();
         this.#notify('reset');
@@ -421,7 +429,7 @@ export class ChangeSyncBridge {
     try {
       const health = await this.#opts.api.health(this.#opts.signal);
       if (isAborted()) return;
-      getShellState().setHealth(health);
+      getConnectionActions().setHealth(health);
       this.#opts.queryClient.setQueryData(queryKeys.health(), health);
     } catch (error) {
       if (isAbort(error) || isAborted()) return;
@@ -614,6 +622,22 @@ export class ChangeSyncBridge {
         case 'inbox': {
           needsBootstrap = true;
           void qc.invalidateQueries({ queryKey: ['inbox'] });
+          void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
+          break;
+        }
+        case 'work_item': {
+          needsBootstrap = true;
+          if (op === 'deleted') {
+            qc.removeQueries({ queryKey: workItemQueryKeys.detail(id) });
+            qc.removeQueries({ queryKey: workItemQueryKeys.comments(id) });
+          }
+          void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
+          break;
+        }
+        case 'work_item_comment':
+        case 'work_item_link':
+        case 'work_item_dependency': {
+          void qc.invalidateQueries({ queryKey: workItemQueryKeys.all() });
           break;
         }
         case 'workflow': {

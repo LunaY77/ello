@@ -18,7 +18,7 @@ import {
 } from './model/work-item-helpers';
 
 import type { Bot, WorkItemView } from '@/lib/api';
-import { getUiState } from '@/store/ui';
+import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
 import { FakeBackend } from '@/testing/fake-backend';
 import {
   createTestShell,
@@ -477,9 +477,9 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
     const chatRow = await within(detail).findByTestId('item-chat-row');
     await user.click(chatRow);
 
-    expect(getUiState().pendingItemDetailId).toBe('witem_parent_mc');
-    expect(getUiState().activeTab).toBe('info');
-    getUiState().setPendingItemDetailId(null);
+    expect(getWorkbenchState().pendingItemDetailId).toBe('witem_parent_mc');
+    expect(getWorkbenchState().activeTab).toBe('info');
+    getWorkbenchActions().setPendingItemDetailId(null);
   });
 
   it('morphs dual-capsule approval in drawer, resolves via /v1/inbox/{id}/resolve, and displays All clear strip', async () => {
@@ -540,7 +540,7 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
 
     // Trigger global ⌘⇧U store signal
     act(() => {
-      getUiState().requestMcUrgentJump();
+      getWorkbenchActions().requestMcUrgentJump();
     });
 
     await waitFor(() => {
@@ -621,5 +621,51 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
     expect(
       await screen.findByTestId('mc-bot-picker-popover'),
     ).toBeInTheDocument();
+  });
+
+  it('syncs left column and shows All clear immediately when external SSE work_item.updated clears all needs_you items', async () => {
+    const backend = new FakeBackend();
+    const bot = backend.bots[0];
+    if (!bot) throw new Error('missing seed bot');
+
+    const urgentItem = makeWorkItem({
+      id: 'witem_e2_urgent',
+      owner_bot_id: bot.id,
+      owner_bot_handle: bot.handle,
+      title: '外部变更同步测试：待拍板项',
+      status: 'needs_you',
+    });
+    const steadyItem = makeWorkItem({
+      id: 'witem_e2_steady',
+      owner_bot_id: bot.id,
+      owner_bot_handle: bot.handle,
+      title: '后台推进中的常规任务',
+      status: 'in_progress',
+    });
+    backend.workItems = [urgentItem, steadyItem];
+
+    renderWithProviders(<MissionControlPage initialOpenDetailItemId={null} />, {
+      shell: createTestShell(backend),
+    });
+
+    // Initially needs_you is shown and All clear is absent
+    expect(
+      await screen.findByText('外部变更同步测试：待拍板项'),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('mc-inbox-zero-strip')).toBeNull();
+
+    // Simulate external update changing needs_you -> in_progress + Global Delta SSE work_item.updated
+    act(() => {
+      const target = backend.workItems.find((w) => w.id === 'witem_e2_urgent');
+      if (target) {
+        target.status = 'in_progress';
+        target.revision += 1;
+      }
+      backend.emitWorkItemChange('witem_e2_urgent', 'updated');
+    });
+
+    // Left column immediately updates and displays All clear
+    const allClear = await screen.findByTestId('mc-inbox-zero-strip');
+    expect(allClear).toHaveTextContent('All clear');
   });
 });

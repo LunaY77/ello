@@ -5,7 +5,7 @@ import { NewWorkflowDialog } from './NewWorkflowDialog';
 import { WorkflowsView } from './WorkflowsView';
 
 import { ConnectionProvider } from '@/features/connection';
-import { getUiState } from '@/store/ui';
+import { getOverlaysActions } from '@/store/overlays';
 import { FakeBackend } from '@/testing/fake-backend';
 import { createTestShell } from '@/testing/RenderWithProviders';
 
@@ -27,9 +27,9 @@ function EmptyWorkflowsBoundary({ children }: { children: ReactNode }) {
 
 function OpenNewDialog({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
-    getUiState().openDialog('new-workflow');
+    getOverlaysActions().openDialog('new-workflow');
     return () => {
-      getUiState().openDialog(null);
+      getOverlaysActions().openDialog(null);
     };
   }, []);
   return children;
