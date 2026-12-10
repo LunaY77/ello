@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -71,6 +77,21 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
   expect(existsSync(DIST_HTML_PATH)).toBe(true);
   expect(existsSync(ELECTRON_ENTRY_PATH)).toBe(true);
 
+  // 校验打包后的 sandbox: true Preload 产物仅含唯一 require("electron")，零外链依赖
+  const preloadBundlePath = resolve(DESKTOP_DIR, 'dist', 'preload-entry.cjs');
+  expect(existsSync(preloadBundlePath)).toBe(true);
+  const preloadBundle = readFileSync(preloadBundlePath, 'utf8');
+  const preloadRequires = [
+    ...preloadBundle.matchAll(/\brequire\(\s*(['"])([^'"]+)\1\s*\)/g),
+  ].map((match) => match[2]);
+  expect(preloadRequires).toEqual(['electron']);
+
+  const realLocalToken = readFileSync(
+    join(elloHome, 'run', 'api.token'),
+    'utf8',
+  ).trim();
+  expect(realLocalToken.length).toBeGreaterThan(0);
+
   const userData = prepareUserDataDir();
   const launchEnv = buildElectronLaunchEnv(elloHome);
 
@@ -131,20 +152,37 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
 
     await page.waitForLoadState('domcontentloaded');
 
-    // 1. 校验确从打包后的 file://.../app/dist/index.html 加载，非白屏，preload 桥接就绪
+    // 1. 校验确从打包后的 file://.../app/dist/index.html 加载，非白屏，preload 桥接就绪且零明文 Token IPC
     expect(page.url()).toMatch(/^file:\/\/.*\/app\/dist\/index\.html(#.*)?$/);
-    const bridgeInfo = await page.evaluate(() => {
-      const desktop = window.elloDesktop;
+    const bridgeInfo = await page.evaluate(async () => {
+      const desktop = window.elloDesktop as
+        | (Record<string, unknown> & {
+            isElectron?: boolean;
+            setZoomFactor?: unknown;
+            getLocalApiPort?: unknown;
+            proxyHasToken?: (source: 'local' | 'manual') => Promise<boolean>;
+          })
+        | undefined;
+      const hasLocalToken =
+        typeof desktop?.proxyHasToken === 'function'
+          ? await desktop.proxyHasToken('local')
+          : false;
       return {
         isElectron: desktop?.isElectron === true,
         hasSetZoom: typeof desktop?.setZoomFactor === 'function',
         hasLocalPort: typeof desktop?.getLocalApiPort === 'function',
+        hasReadLocalToken: desktop ? 'readLocalToken' in desktop : false,
+        hasLoadRemoteToken: desktop ? 'loadRemoteToken' in desktop : false,
+        hasLocalToken,
         rootLength: document.getElementById('root')?.innerHTML.length ?? 0,
       };
     });
     expect(bridgeInfo.isElectron).toBe(true);
     expect(bridgeInfo.hasSetZoom).toBe(true);
     expect(bridgeInfo.hasLocalPort).toBe(true);
+    expect(bridgeInfo.hasReadLocalToken).toBe(false);
+    expect(bridgeInfo.hasLoadRemoteToken).toBe(false);
+    expect(bridgeInfo.hasLocalToken).toBe(true);
 
     // 2. 非白屏且自动发现非 8765 本机端口
     await expect(
@@ -171,6 +209,19 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
     ).toBeVisible();
     await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
     await expect(page.getByRole('button', { name: '在线' })).toBeVisible();
+
+    // 4.5 断言真实本机 Token 未泄漏至渲染进程任何存储或 DOM
+    const tokenLeaked = await page.evaluate((secret) => {
+      const localDump = JSON.stringify(localStorage);
+      const sessionDump = JSON.stringify(sessionStorage);
+      const htmlDump = document.documentElement.innerHTML;
+      return (
+        localDump.includes(secret) ||
+        sessionDump.includes(secret) ||
+        htmlDump.includes(secret)
+      );
+    }, realLocalToken);
+    expect(tokenLeaked).toBe(false);
 
     // 5. 严格零错误断言
     expect(fileNotFoundErrors).toEqual([]);

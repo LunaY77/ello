@@ -100,25 +100,7 @@ export function desktopSetZoomFactor(factor: number): number | null {
   return bridge.setZoomFactor(factor);
 }
 
-/** 读取本机服务 Token（Electron 主进程侧读 `$ELLO_HOME/run/api.token`）。 */
-export async function readLocalToken(): Promise<string> {
-  try {
-    return await requireElectronDesktopBridge().readLocalToken();
-  } catch (error) {
-    throw normalizeBridgeError(error);
-  }
-}
-
-/** 从桌面安全存储读取远端 Token；未保存时返回 null。 */
-export async function loadRemoteToken(): Promise<string | null> {
-  try {
-    return await requireElectronDesktopBridge().loadRemoteToken();
-  } catch (error) {
-    throw normalizeBridgeError(error);
-  }
-}
-
-/** 将远端 Token 加密保存至桌面安全存储。 */
+/** 将远端 Token 加密保存至桌面安全存储（明文 Token 永不回传渲染进程）。 */
 export async function saveRemoteToken(token: string): Promise<void> {
   try {
     await requireElectronDesktopBridge().saveRemoteToken(token);

@@ -32,6 +32,7 @@ import {
   captureDesktopBrowserScreenshot,
   closeDesktopBrowserTab,
   createDesktopBrowserTab,
+  createProxyFetch,
   desktopOpenExternalUrl,
   focusDesktopBrowserComment,
   goDesktopBrowserHistory,
@@ -252,9 +253,17 @@ export function BrowserTab({
     if (handoffApiProp) return handoffApiProp;
     if (boot.kind !== 'ready') return null;
     const { connection, session } = boot;
+    const useDesktopProxy = isElectronDesktop();
     return createBrowserHandoffApi({
       baseUrl: session.api.baseUrl,
-      getToken: () => credentials.load(connection),
+      getToken: () =>
+        useDesktopProxy ? Promise.resolve(null) : credentials.load(connection),
+      fetchImpl: useDesktopProxy
+        ? createProxyFetch({
+            source: connection.source,
+            baseUrl: connection.baseUrl,
+          })
+        : undefined,
     });
   }, [boot, credentials, handoffApiProp]);
 
