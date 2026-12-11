@@ -20,11 +20,17 @@ from ello.services.harness import (
     ClaudeHarness,
     CodexHarness,
     HarnessRegistry,
+    HarnessRunRequest,
     NativeHarness,
     SkillProbeService,
 )
 from ello.services.host_bridge import ExecutionHostRouter, HostBridge
 from ello.services.permissions import PermissionEngine
+from ello.services.runs.journal import SessionJournalMessageLog
+from ello.skills_builtin import BUILTIN_SKILLS_ROOT
+from ello_agent import MessageSource
+from ello_agent.environment import LocalEnvironment
+from ello_agent.memory import MemoryIndexSource, MemoryStore
 
 if TYPE_CHECKING:
     from ello.assembly.bridges import GitServiceCheckpointAdapter, HarnessRegistryRunner
@@ -67,12 +73,45 @@ def build_harness_registry(
     core: CoreResources,
     *,
     environ: Mapping[str, str],
+    paths: Paths | None = None,
 ) -> HarnessRegistry:
     """构造四大执行 Harness（native/claude/codex/agy）并注册至统一 ``HarnessRegistry``。"""
+    native_skill_roots: tuple[str, ...] = (
+        (str(BUILTIN_SKILLS_ROOT), str(paths.home / "skills")) if paths is not None else (str(BUILTIN_SKILLS_ROOT),)
+    )
+
+    def _memory_sources_factory(request: HarnessRunRequest) -> tuple[MessageSource, ...]:
+        if not settings.memory.enabled or paths is None:
+            return ()
+        bot_mem_dir = paths.home / "bots" / request.bot_id / "memory"
+        if not bot_mem_dir.is_dir():
+            return ()
+        store = MemoryStore(bot_mem_dir)
+        env = LocalEnvironment(request.boundary.cwd, roots=request.boundary.roots)
+        return (
+            MemoryIndexSource(
+                store,
+                env,
+                feedback_max_chars=settings.memory.feedback_max_chars,
+            ),
+        )
+
+    def _message_log_factory(request: HarnessRunRequest) -> SessionJournalMessageLog:
+        skip_ids = frozenset(item.input_id for item in request.inputs if item.input_id)
+        return SessionJournalMessageLog(
+            core.session_journal,
+            session_id=request.session_id,
+            run_id=request.run_id,
+            skip_input_ids=skip_ids,
+        )
+
     native = NativeHarness(
         model_resolver=core.model_resolver,
         session_store=core.session_store,
         client_pool=core.model_client_pool,
+        memory_sources_factory=_memory_sources_factory,
+        message_log_factory=_message_log_factory,
+        skill_roots=native_skill_roots,
         credential_filter=core.credential_filter,
         redactor=core.redactor,
         compaction_policy=settings.context,
@@ -111,7 +150,7 @@ def build_base_registries(
 ) -> BaseRegistries:
     """阶段 2：装配单 Run 令牌表、Harness/Skill/Connector 注册表、权限引擎与宿主浏览器驱动。"""
     token_registry = RunTokenRegistry()
-    harness_registry = build_harness_registry(settings, core, environ=environ)
+    harness_registry = build_harness_registry(settings, core, environ=environ, paths=paths)
     skill_probe_service = SkillProbeService(
         personal_roots=(paths.home / "skills",),
         include_builtin=True,

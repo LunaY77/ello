@@ -156,6 +156,7 @@ class AppRuntime:
             internal_bridge_port=internal_bridge_port,
             internal_bridge_uds_path=internal_bridge_uds_path,
             allowed_browse_roots=allowed_browse_roots,
+            allow_full_access=settings.security.allow_full_access,
         )
         self._register_lifespan_hooks()
 
@@ -572,8 +573,12 @@ def build_runtime(
         configure_logging(paths.logs / "ello.log")
 
     loaded_config = config if config is not None else ElloConfig.load(paths.config)
-    if configure_logs and loaded_config.logging.level != "INFO":
-        configure_logging(paths.logs / "ello.log", level=loaded_config.logging.level)
+    if configure_logs and (loaded_config.logging.level != "INFO" or loaded_config.logging.sql_debug):
+        configure_logging(
+            paths.logs / "ello.log",
+            level=loaded_config.logging.level,
+            sql_debug=loaded_config.logging.sql_debug,
+        )
 
     link_bundled_tools(paths.run / "bin")
     return AppRuntime(

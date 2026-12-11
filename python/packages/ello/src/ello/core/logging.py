@@ -184,14 +184,22 @@ class InterceptHandler(logging.Handler):
         logger.opt(depth=depth, exception=record.exc_info).log(level, record.getMessage())
 
 
-def _install_stdlib_intercept(level: str) -> None:
-    """将常见第三方库的标准库日志收编到 Loguru。"""
+_SQL_LOGGERS = frozenset({"sqlalchemy", "sqlalchemy.engine"})
+
+
+def _install_stdlib_intercept(level: str, *, sql_debug: bool = False) -> None:
+    """将常见第三方库的标准库日志收编到 Loguru。
+
+    默认将 `sqlalchemy` / `sqlalchemy.engine` 固定为至少 `WARNING` 级别，避免后台轮询
+    每秒刷屏 SQL `INFO` 日志；仅当显式开启 `sql_debug=True` 时放开。
+    """
     handler = InterceptHandler()
     numeric_level = getattr(logging, level.upper(), logging.INFO)
+    sql_level = numeric_level if sql_debug else max(numeric_level, logging.WARNING)
     for name in _INTERCEPTED_LOGGERS:
         stdlib_logger = logging.getLogger(name)
         stdlib_logger.handlers = [handler]
-        stdlib_logger.setLevel(numeric_level)
+        stdlib_logger.setLevel(sql_level if name in _SQL_LOGGERS else numeric_level)
         stdlib_logger.propagate = False
 
 
@@ -208,12 +216,14 @@ def configure_logging(
     *,
     level: str = "INFO",
     log_format: LogFormat | None = None,
+    sql_debug: bool = False,
 ) -> int:
     """替换全部 handler 并返回新 handler 的标识；可重复调用。
 
     `target` 是日志文件时，stdout 按 `ELLO_LOG_FORMAT`（`dev` 彩色 / 默认 `json`）输出，
     文件固定以 JSON 写入，按 10 MB 轮转，保留 5 份压缩历史；是流时输出到该流。
     异常日志只带调用栈，不带局部变量的值（`diagnose=False`）：局部变量里可能有 API key。
+    默认抑制 `sqlalchemy.engine` 的 `INFO` SQL 刷屏，仅在 `sql_debug=True` 时放开。
 
     Raises:
         OSError: 日志目录无法创建。
@@ -222,7 +232,7 @@ def configure_logging(
     use_json = fmt != "dev"
     logger.remove()
     install_loguru_trace_patcher()
-    _install_stdlib_intercept(level)
+    _install_stdlib_intercept(level, sql_debug=sql_debug)
 
     if not isinstance(target, Path):
         if use_json:

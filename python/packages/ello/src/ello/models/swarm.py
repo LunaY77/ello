@@ -157,6 +157,30 @@ class BotMessageRow(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
     delivered_at: Mapped[str | None] = mapped_column(Text, nullable=True)
     consumed_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hop_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    dedupe_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    awaits_answer: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    expires_at: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-__all__ = ["BotMessageRow", "SwarmDispatchRow", "SwarmTaskRow"]
+class MailboxDeliveryRow(Base):
+    """邮箱消息幂等投递账本表（防止重启恢复或并发唤醒重复投递同一消息）。"""
+
+    __tablename__ = "mailbox_deliveries"
+    __table_args__ = (Index("idx_mailbox_deliveries_message", "message_id"),)
+
+    session_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("sessions.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    message_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("bot_messages.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    operation_id: Mapped[str] = mapped_column(Text, nullable=False)
+    delivered_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+__all__ = ["BotMessageRow", "MailboxDeliveryRow", "SwarmDispatchRow", "SwarmTaskRow"]

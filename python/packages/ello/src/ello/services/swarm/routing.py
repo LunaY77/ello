@@ -44,8 +44,14 @@ class ScopedBotRouter:
         caller_session_id: str | None = None,
         worktree_id: str | None = None,
         project_id: str | None = None,
+        dedicated_session: bool = False,
+        task_title: str | None = None,
     ) -> ResolvedPeerTarget:
-        """按上下文作用域解析目标 `@handle`、`bot_id` 或 `session_id`。"""
+        """按上下文作用域解析目标 `@handle`、`bot_id` 或 `session_id`。
+
+        当 `dedicated_session=True` 时（Swarm 任务派发），严格保证 `1 SwarmTask = 1 独立 delegation 会话`，
+        杜绝同 Bot 并发接多单时共享会话导致 Fencing Token 串台。
+        """
         cleaned = target.strip()
         if not cleaned:
             raise SwarmTargetNotFoundError(entity="peer", target=target, message="Target bot or session is empty.")
@@ -60,6 +66,8 @@ class ScopedBotRouter:
             caller_session_id=caller_session_id,
             worktree_id=worktree_id,
             project_id=project_id,
+            dedicated_session=dedicated_session,
+            task_title=task_title,
         )
 
     async def _resolve_explicit_session(self, *, swarm_id: str, session_id: str) -> ResolvedPeerTarget:
@@ -139,19 +147,22 @@ class ScopedBotRouter:
         caller_session_id: str | None,
         worktree_id: str | None,
         project_id: str | None,
+        dedicated_session: bool = False,
+        task_title: str | None = None,
     ) -> ResolvedPeerTarget:
         """在 `(swarm_id, bot_id)` 互斥保护下复用或创建目标 Bot 的专属子会话。"""
         async with self._lock_for(swarm_id, bot.id):
-            existing_in_swarm = await self._task_repo.find_session_for_bot_in_swarm(swarm_id, bot.id)
-            if existing_in_swarm is not None:
-                return ResolvedPeerTarget(
-                    bot_id=bot.id,
-                    bot_handle=bot.handle,
-                    session_id=existing_in_swarm,
-                    swarm_id=swarm_id,
-                    created_session=False,
-                    resolution_scope="swarm_existing",
-                )
+            if not dedicated_session:
+                existing_in_swarm = await self._task_repo.find_session_for_bot_in_swarm(swarm_id, bot.id)
+                if existing_in_swarm is not None:
+                    return ResolvedPeerTarget(
+                        bot_id=bot.id,
+                        bot_handle=bot.handle,
+                        session_id=existing_in_swarm,
+                        swarm_id=swarm_id,
+                        created_session=False,
+                        resolution_scope="swarm_existing",
+                    )
 
             effective_worktree_id, effective_project_id = await self._resolve_effective_context(
                 caller_session_id=caller_session_id,
@@ -159,7 +170,7 @@ class ScopedBotRouter:
                 project_id=project_id,
             )
 
-            if effective_worktree_id is not None:
+            if not dedicated_session and effective_worktree_id is not None:
                 unbound_wt_session = await self._find_unbound_worktree_session(
                     swarm_id=swarm_id,
                     bot_id=bot.id,
@@ -175,6 +186,7 @@ class ScopedBotRouter:
                         resolution_scope="worktree_existing",
                     )
 
+            session_title = f"Swarm @{bot.handle}: {task_title[:48]}" if task_title else f"Swarm @{bot.handle}"
             created = await self._peers.create_delegation_session(
                 bot_id=bot.id,
                 harness_id=bot.default_harness_id,
@@ -182,7 +194,7 @@ class ScopedBotRouter:
                 worktree_id=effective_worktree_id,
                 parent_session_id=caller_session_id,
                 parent_call_id=f"swarm:{swarm_id}:{bot.id}",
-                title=f"Swarm @{bot.handle}",
+                title=session_title,
             )
             await self._init_journal_if_configured(
                 session_id=created.id,

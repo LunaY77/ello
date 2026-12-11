@@ -127,6 +127,8 @@ class HarnessRunOutcome(BaseModel):
     error_code: str | None = None
     error_message: str | None = None
     fallback_model: str | None = None
+    journal_messages_persisted: bool = False
+    last_journal_node_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
