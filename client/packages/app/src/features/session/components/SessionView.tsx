@@ -73,7 +73,7 @@ import {
 } from '@/store/composer-drafts';
 import { useOutgoingMap } from '@/store/connection';
 import { getPrefsActions } from '@/store/prefs';
-import { useStreamBuffers } from '@/store/stream-buffer';
+import { useStreamBuffers, useStreamRunErrors } from '@/store/stream-buffer';
 import {
   getWorkbenchActions,
   useSplitView,
@@ -243,6 +243,7 @@ function SessionPane({
   const { harnesses } = useHarnesses();
   const transcript = useTranscript(sessionId);
   const drafts = useStreamBuffers(sessionId);
+  const runErrors = useStreamRunErrors(sessionId);
   const outgoingMap = useOutgoingMap();
   const outgoing = useMemo(
     () =>
@@ -967,6 +968,7 @@ function SessionPane({
         outgoing={outgoing}
         runningRunId={activeRunId}
         drafts={drafts}
+        runErrors={runErrors}
         outbox={NO_OUTBOX}
         noiseLevel={noiseLevel}
         topNotice={topNotice}

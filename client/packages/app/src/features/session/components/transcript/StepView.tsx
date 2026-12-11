@@ -27,6 +27,7 @@ import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { UserMessage } from './UserMessage';
 
 import { Breathing } from '@/components/status';
+import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type { SessionBranchGroup } from '@/lib/api';
 import { cn } from '@/utils/cn';
@@ -260,6 +261,7 @@ export function ActivityLine({
   waiting: boolean;
   streaming: boolean;
 }) {
+  const { pick } = useI18n();
   const now = useNow();
   const started = startedAt ? Date.parse(startedAt) : null;
   return (
@@ -268,7 +270,13 @@ export function ActivityLine({
       className="mt-3 flex items-center gap-2 text-xs text-muted-foreground"
     >
       <Breathing />
-      <span>{streaming ? '正在输出' : waiting ? '准备运行' : '运行中'}</span>
+      <span>
+        {streaming
+          ? pick({ zh: '正在输出', en: 'Streaming' })
+          : waiting
+            ? pick({ zh: '准备运行', en: 'Starting' })
+            : pick({ zh: '运行中', en: 'Running' })}
+      </span>
       {started !== null && Number.isFinite(started) && (
         <>
           <span>·</span>

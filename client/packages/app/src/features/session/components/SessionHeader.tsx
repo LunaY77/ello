@@ -105,7 +105,7 @@ function resolveCliResumeCommand(
 export function SessionHeader({ session }: { session: Session }) {
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const { bots } = useBots();
   const { projects } = useProjects();
   const { harnesses } = useHarnesses();
@@ -370,23 +370,32 @@ export function SessionHeader({ session }: { session: Session }) {
                 <>
                   <StatusDot status="needs_you" />
                   <span className="hidden text-[var(--warning)] @[500px]:inline">
-                    等待处理
+                    {pick({ zh: '等待处理', en: 'Needs you' })}
                   </span>
                 </>
               ) : running ? (
                 <>
-                  <Breathing label="运行中" />
-                  <span className="hidden @[500px]:inline">运行中</span>
+                  <Breathing label={pick({ zh: '运行中', en: 'Running' })} />
+                  <span className="hidden @[500px]:inline">
+                    {pick({ zh: '运行中', en: 'Running' })}
+                  </span>
                 </>
               ) : activeRunStatus === 'failed' ? (
                 <>
                   <StatusDot status="failed" />
-                  <span className="hidden @[500px]:inline">上次运行失败</span>
+                  <span className="hidden @[500px]:inline">
+                    {pick({ zh: '上次运行失败', en: 'Last run failed' })}
+                  </span>
                 </>
               ) : (
                 <>
                   <StatusDot status="interrupted" />
-                  <span className="hidden @[500px]:inline">上次运行被打断</span>
+                  <span className="hidden @[500px]:inline">
+                    {pick({
+                      zh: '上次运行被打断',
+                      en: 'Last run interrupted',
+                    })}
+                  </span>
                 </>
               )}
             </span>
