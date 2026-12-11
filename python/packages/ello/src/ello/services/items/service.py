@@ -355,13 +355,23 @@ class WorkItemService:
         )
 
         fields = payload.model_fields_set
-        if "swarm_task_id" in fields and payload.swarm_task_id is not None:
-            await self._assert_swarm_task_in_scope(
-                payload.swarm_task_id,
-                caller_bot_id=caller_bot_id,
-                caller_session_id=caller_session_id,
-                token_swarm_id=token_swarm_id,
-            )
+        if "swarm_task_id" in fields:
+            if row.swarm_task_id is not None and payload.swarm_task_id != row.swarm_task_id:
+                raise WorkItemScopeForbiddenError(
+                    (
+                        f"Bot '{caller_bot_id}' cannot unbind or replace existing swarm_task_id "
+                        f"'{row.swarm_task_id}' on work item '{item_id}'."
+                    ),
+                    item_id=item_id,
+                    caller_bot_id=caller_bot_id,
+                )
+            if payload.swarm_task_id is not None:
+                await self._assert_swarm_task_in_scope(
+                    payload.swarm_task_id,
+                    caller_bot_id=caller_bot_id,
+                    caller_session_id=caller_session_id,
+                    token_swarm_id=token_swarm_id,
+                )
         effective_swarm_task_id = payload.swarm_task_id if "swarm_task_id" in fields else row.swarm_task_id
         if (
             "owner_bot_id" in fields

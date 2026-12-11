@@ -578,6 +578,11 @@ class SwarmService:
             caller_dispatch_id=caller_dispatch_id,
             expected_swarm_id=expected_swarm_id,
         )
+        if new_status == "cancelled":
+            raise SwarmScopeError(
+                f"Worker '{caller_bot_id}' cannot self-cancel assigned task '{task_id}'.",
+                details={"task_id": task_id, "dispatch_id": dispatch_id, "caller_bot_id": caller_bot_id},
+            )
         if new_status == "completed":
             current_task = await self._task_repo.get(task_id)
             if current_task is not None and current_task.verification_policy_json:

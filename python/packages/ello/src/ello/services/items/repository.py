@@ -612,22 +612,27 @@ class WorkItemRepository:
         item_id: str,
         effective_swarm_task_id: str | None,
         failed_checks: list[str],
-    ) -> list[SwarmTaskRow]:
-        """合并收集 `WorkItem.swarm_task_id` 与反向关联 `SwarmTask.work_item_id == item_id` 的去重任务集合。"""
+    ) -> tuple[list[SwarmTaskRow], int]:
+        """合并收集 `WorkItem.swarm_task_id` 与反向关联 `SwarmTask.work_item_id == item_id` 的去重任务及已取消计数。"""
         tasks_by_id: dict[str, SwarmTaskRow] = {}
+        cancelled_ids: set[str] = set()
         reverse_rows = (
             (await session.execute(select(SwarmTaskRow).where(SwarmTaskRow.work_item_id == item_id))).scalars().all()
         )
         for task_row in reverse_rows:
-            if task_row.status != "cancelled":
+            if task_row.status == "cancelled":
+                cancelled_ids.add(task_row.id)
+            else:
                 tasks_by_id[task_row.id] = task_row
         if effective_swarm_task_id is not None and effective_swarm_task_id not in tasks_by_id:
             direct_task = await session.get(SwarmTaskRow, effective_swarm_task_id)
             if direct_task is None:
                 failed_checks.append(f"linked swarm task '{effective_swarm_task_id}' is 'missing', not 'completed'")
+            elif direct_task.status == "cancelled":
+                cancelled_ids.add(direct_task.id)
             else:
                 tasks_by_id[direct_task.id] = direct_task
-        return list(tasks_by_id.values())
+        return list(tasks_by_id.values()), len(cancelled_ids)
 
     @staticmethod
     async def _check_pending_inbox_and_task(
@@ -655,14 +660,18 @@ class WorkItemRepository:
             failed_checks.append(f"pending inbox item(s): {', '.join(str(iid) for iid in pending_inbox_ids[:5])}")
 
         item_policy = WorkItemRepository._parse_verification_policy(row.verification_policy_json)
-        linked_tasks = await WorkItemRepository._collect_linked_swarm_tasks(
+        linked_tasks, cancelled_count = await WorkItemRepository._collect_linked_swarm_tasks(
             session,
             row.id,
             effective_swarm_task_id,
             failed_checks,
         )
         if not linked_tasks:
-            if item_policy is not None:
+            if cancelled_count > 0:
+                failed_checks.append(
+                    f"all {cancelled_count} linked swarm task(s) are cancelled; work item cannot be marked 'done'"
+                )
+            elif item_policy is not None:
                 failed_checks.append("work item has verification_policy configured but no verified swarm task")
             return
 

@@ -119,14 +119,17 @@ class InternalSwarmReassignResponse(BaseModel):
     delivery_disposition: str | None = None
 
 
+type WorkerReportTaskStatus = Literal["running", "blocked", "completed", "failed"]
+
+
 class InternalSwarmCompleteRequest(BaseModel):
-    """`POST /internal/v1/swarm/complete` 请求体（强 Fencing `task_id` + `dispatch_id`）。"""
+    """`POST /internal/v1/swarm/complete` 请求体（强 Fencing `task_id` + `dispatch_id`，禁止 Worker 自取消）。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     task_id: str = Field(min_length=1)
     dispatch_id: str = Field(min_length=1)
-    status: SwarmTaskStatus = "completed"
+    status: WorkerReportTaskStatus = "completed"
     result: dict[str, JsonValue] | None = None
     summary: str | None = None
     swarm_id: str | None = Field(default=None, min_length=1)

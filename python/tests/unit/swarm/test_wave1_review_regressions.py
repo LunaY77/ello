@@ -1079,3 +1079,174 @@ async def test_reverse_work_item_closing_gate_on_spawn_with_work_item_id(tmp_pat
         await asyncio.gather(*task_registry.active_tasks(), return_exceptions=True)
     finally:
         await db.close()
+
+
+async def test_block_worker_self_cancel_unbind_and_all_cancelled_done_poc(tmp_path: Path) -> None:
+    """三轮对抗审计 PoC 1 & PoC 2 回归：禁 Worker 自取消、禁内部 Bot 解绑 swarm_task_id、禁全 cancelled 伪标 done。"""
+    db, git_svc, _scheduler, swarm, task_registry = await _make_swarm_stack(tmp_path)
+    try:
+        repo_dir = tmp_path / "repo"
+        _init_git_repo(repo_dir)
+        project = await git_svc.register_project(root_path=str(repo_dir), name="demo")
+
+        bot_repo = BotRepository(db)
+        sess_repo = SessionRepository(db)
+        lead_bot = await bot_repo.create(handle="lead", display_name="Lead")
+        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
+        reviewer_bot = await bot_repo.create(handle="reviewer", display_name="Reviewer")
+        lead_sess = await sess_repo.create(
+            session_kind="project", bot_id=lead_bot.id, harness_id="native", project_id=project.id
+        )
+
+        item_svc = WorkItemService(db)
+        item1 = await item_svc.create_item(
+            CreateWorkItemInput(owner_bot_id=lead_bot.id, project_id=project.id, title="PoC1 Item")
+        )
+        t_poc1 = await swarm.spawn_task(
+            coordinator_session_id=lead_sess.id,
+            coordinator_bot_id=lead_bot.id,
+            to=f"@{worker_bot.handle}",
+            title="PoC1 Task",
+            worktree_mode="new_child",
+            work_item_id=item1.id,
+            verification_policy={"require_clean_git": True, "require_independent_review": True},
+            dispatch_run=False,
+        )
+
+        tokens = RunTokenRegistry()
+        lead_token = tokens.issue(
+            run_id="run_lead_poc",
+            session_id=lead_sess.id,
+            bot_id=lead_bot.id,
+            project_id=project.id,
+            swarm_id=t_poc1.task.swarm_id,
+        ).token
+        worker_token = tokens.issue(
+            run_id="run_worker_poc1",
+            session_id=t_poc1.target.session_id,
+            bot_id=worker_bot.id,
+            project_id=project.id,
+            swarm_id=t_poc1.task.swarm_id,
+            dispatch_id=t_poc1.dispatch.id,
+        ).token
+        app = create_internal_bridge_app(
+            InternalBridgeDependencies(
+                token_registry=tokens,
+                work_item_service=item_svc,
+                git_service=git_svc,
+                swarm_port=swarm,
+            )
+        )
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://internal") as client:
+            # PoC 1a: Worker 通过 /internal/v1/swarm/complete {"status": "cancelled"} 自取消必被 422 拒收
+            res_self_cancel = await client.post(
+                "/internal/v1/swarm/complete",
+                headers={"Authorization": f"Bearer {worker_token}"},
+                json={"task_id": t_poc1.task.id, "dispatch_id": t_poc1.dispatch.id, "status": "cancelled"},
+            )
+            assert res_self_cancel.status_code == 422
+
+            # PoC 1b: 即使绕过 HTTP Schema 直接调 SwarmService.update_progress(status="cancelled") 也必抛 403
+            with pytest.raises(SwarmScopeError):
+                await swarm.update_progress(
+                    task_id=t_poc1.task.id,
+                    dispatch_id=t_poc1.dispatch.id,
+                    status="cancelled",
+                    caller_session_id=t_poc1.target.session_id,
+                    caller_bot_id=worker_bot.id,
+                    caller_dispatch_id=t_poc1.dispatch.id,
+                )
+
+            # PoC 1c: 内部 Bot 企图传 swarm_task_id=null 清空解绑必被 403 WORK_ITEM_SCOPE_FORBIDDEN 拦下
+            res_unbind = await client.patch(
+                f"/internal/v1/items/{item1.id}",
+                headers={"Authorization": f"Bearer {lead_token}"},
+                json={"expected_revision": item1.revision, "swarm_task_id": None, "status": "done"},
+            )
+            assert res_unbind.status_code == 403
+            assert res_unbind.json()["error_code"] == "WORK_ITEM_SCOPE_FORBIDDEN"
+
+            # PoC 1d: 即使关联任务全部被管理员置为 cancelled，工作项仍禁止伪标 done（必返 409）
+            async with db.uow() as uow:
+                row_t = await uow.session.get(SwarmTaskRow, t_poc1.task.id)
+                assert row_t is not None
+                row_t.status = "cancelled"
+                await uow.session.flush()
+
+            res_all_cancelled = await client.patch(
+                f"/internal/v1/items/{item1.id}",
+                headers={"Authorization": f"Bearer {lead_token}"},
+                json={"expected_revision": item1.revision, "status": "done"},
+            )
+            assert res_all_cancelled.status_code == 409
+            assert res_all_cancelled.json()["error_code"] == "WORK_ITEM_GATE_FAILED"
+
+            # PoC 2: 双任务 Ta 过审 completed，Tb 的 Worker 企图自取消后把 WorkItem 置 done 必被拦下
+            item2 = await item_svc.create_item(
+                CreateWorkItemInput(owner_bot_id=lead_bot.id, project_id=project.id, title="PoC2 Dual Task Item")
+            )
+            ta = await swarm.spawn_task(
+                coordinator_session_id=lead_sess.id,
+                coordinator_bot_id=lead_bot.id,
+                swarm_id=t_poc1.task.swarm_id,
+                to=f"@{worker_bot.handle}",
+                title="PoC2 Ta",
+                worktree_mode="new_child",
+                work_item_id=item2.id,
+                verification_policy={"require_clean_git": True, "require_independent_review": True},
+                dispatch_run=False,
+            )
+            tb = await swarm.spawn_task(
+                coordinator_session_id=lead_sess.id,
+                coordinator_bot_id=lead_bot.id,
+                swarm_id=t_poc1.task.swarm_id,
+                to=f"@{worker_bot.handle}",
+                title="PoC2 Tb",
+                worktree_mode="new_child",
+                work_item_id=item2.id,
+                verification_policy={"require_clean_git": True, "require_independent_review": True},
+                dispatch_run=False,
+            )
+            sub_a = await swarm.submit_task(
+                task_id=ta.task.id,
+                dispatch_id=ta.dispatch.id,
+                handoff_payload={"task_id": ta.task.id, "dispatch_id": ta.dispatch.id, "summary": "Ta done"},
+                caller_session_id=ta.target.session_id,
+                caller_bot_id=worker_bot.id,
+                caller_dispatch_id=ta.dispatch.id,
+            )
+            await swarm.review_task(
+                task_id=ta.task.id,
+                receipt_id=str(sub_a["receipt"]["id"]),  # type: ignore[index]
+                reviewer_bot_id=reviewer_bot.id,
+                verdict="approved",
+                notes="Ta approved",
+            )
+            tb_token = tokens.issue(
+                run_id="run_worker_tb",
+                session_id=tb.target.session_id,
+                bot_id=worker_bot.id,
+                project_id=project.id,
+                swarm_id=tb.task.swarm_id,
+                dispatch_id=tb.dispatch.id,
+            ).token
+            res_tb_cancel = await client.post(
+                "/internal/v1/swarm/complete",
+                headers={"Authorization": f"Bearer {tb_token}"},
+                json={"task_id": tb.task.id, "dispatch_id": tb.dispatch.id, "status": "cancelled"},
+            )
+            assert res_tb_cancel.status_code == 422
+
+            res_item2_done = await client.patch(
+                f"/internal/v1/items/{item2.id}",
+                headers={"Authorization": f"Bearer {lead_token}"},
+                json={"expected_revision": item2.revision, "status": "done"},
+            )
+            assert res_item2_done.status_code == 409
+            assert res_item2_done.json()["error_code"] == "WORK_ITEM_GATE_FAILED"
+
+        task_registry.begin_draining()
+        await asyncio.gather(*task_registry.active_tasks(), return_exceptions=True)
+    finally:
+        await db.close()
