@@ -1,6 +1,7 @@
 import { AlertTriangle, Plus, Terminal } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { destroyPtyEntry } from '../model/pty-pool';
 import { usePtyStore, type PtyPaneState } from '../model/pty-store';
 import type { PtyExitInfo, PtyLogEntry } from '../model/pty-transport';
 
@@ -24,7 +25,6 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { isMac } from '@/lib/platform';
 import { getOverlaysActions } from '@/store/overlays';
-import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -35,11 +35,14 @@ interface PendingClosePane {
 }
 
 export interface TerminalTabProps {
-  /** 外层 WorkspaceTabBar 的终端实例 ID（如 `terminal:1`），每个外层 Tab 独立管理 1–4 分屏窗格。 */
+  /** 外层标签页的终端实例 ID（如 `terminal:1`），每个外层 Tab 独立管理 1–4 分屏窗格。 */
   tabId?: string;
   tabTitle?: string;
   sessionId: string | null;
   worktreeId?: string | null;
+  /** Bot Spaces v2 常驻保活模式：切标签或切 Space 仅 detach DOM，不杀后端进程。 */
+  keepAlive?: boolean;
+  onActiveProcessChange?: (active: boolean, processLabel?: string) => void;
   loadingOverride?: boolean;
   errorOverride?: string | null;
   onOpenFile?: (filePath: string, line?: number) => void;
@@ -61,6 +64,8 @@ export function TerminalTab({
   tabTitle,
   sessionId,
   worktreeId: worktreeIdProp,
+  keepAlive = false,
+  onActiveProcessChange,
   loadingOverride = false,
   errorOverride = null,
   onOpenFile,
@@ -151,7 +156,6 @@ export function TerminalTab({
         return;
       }
       if (!effectiveWorktreeId || !normalizedPath) return;
-      getPrefsActions().setRightPanelOpen(true);
       getWorkbenchActions().openPanelTab({
         id: `file:${normalizedPath}`,
         kind: 'code',
@@ -175,7 +179,6 @@ export function TerminalTab({
         return;
       }
       if (!/^https?:\/\//i.test(url)) return;
-      getPrefsActions().setRightPanelOpen(true);
       getOverlaysActions().requestBrowserNavigate(url);
       getWorkbenchActions().openPanelTab({ id: 'browser', kind: 'browser' });
     },
@@ -185,6 +188,22 @@ export function TerminalTab({
   const activeSession =
     sessions.find((s) => s.id === resolvedTabId) ??
     (tabId ? null : (sessions[0] ?? null));
+
+  // 向上层 SpaceTab 汇总任意内部窗格的活跃进程态，供标签页显示状态点
+  const activeProcessPane = activeSession?.panes.find(
+    (p) => p.hasActiveProcess,
+  );
+  const aggregatedActive = Boolean(activeProcessPane);
+  const aggregatedLabel = activeProcessPane?.processLabel;
+  useEffect(() => {
+    onActiveProcessChange?.(aggregatedActive, aggregatedLabel);
+  }, [aggregatedActive, aggregatedLabel, onActiveProcessChange]);
+
+  const destroyPaneIfPooled = (targetSessionId: string, paneId: string) => {
+    if (keepAlive) {
+      destroyPtyEntry(`${targetSessionId}:${paneId}`, handleDisconnectPty);
+    }
+  };
 
   const requestClosePane = (
     targetSessionId: string,
@@ -201,11 +220,13 @@ export function TerminalTab({
       });
       return;
     }
+    destroyPaneIfPooled(targetSessionId, pane.id);
     closePane(targetSessionId, pane.id);
   };
 
   const confirmPendingClose = () => {
     if (!pendingClose) return;
+    destroyPaneIfPooled(pendingClose.sessionId, pendingClose.paneId);
     closePane(pendingClose.sessionId, pendingClose.paneId);
     setPendingClose(null);
   };
@@ -283,6 +304,9 @@ export function TerminalTab({
               >
                 <PtyTerminalPane
                   paneId={pane.id}
+                  poolKey={
+                    keepAlive ? `${activeSession.id}:${pane.id}` : undefined
+                  }
                   cwd={cwd}
                   branch={branch}
                   isSplit={isSplit}

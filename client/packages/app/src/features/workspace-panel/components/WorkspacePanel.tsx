@@ -1,303 +1,143 @@
-import { AlertTriangle } from 'lucide-react';
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { BookOpen, Home, PanelRightClose, Settings } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
-import { usePtyStore } from '../model/pty-store';
-
-import { ArtifactsPanel } from './ArtifactsPanel';
 import { BotInfoPanel } from './BotInfoPanel';
-import { BrowserTab } from './BrowserTab';
-import { ForkThreadTab } from './ForkThreadTab';
-import { NewTabLauncher } from './NewTabLauncher';
-import { PrTab } from './PrTab';
-import { SoulCard } from './SoulCard';
-import { TerminalTab } from './TerminalTab';
-import { WorkspaceTabBar } from './WorkspaceTabBar';
 
 import { useTopChromeSlots } from '@/components/layouts';
-import { Button } from '@/components/ui/button';
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { CodeBrowserPanel } from '@/features/code-review';
-import {
-  useBootstrap,
-  useBootstrapWorktrees,
-  useBots,
-  useSession,
-} from '@/features/connection';
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import { useBrowserNavRequest } from '@/store/overlays';
+import { shortcutText } from '@/lib/keymap';
 import { usePrefsActions } from '@/store/prefs';
 import {
-  useActiveTab,
-  useBotDrill,
-  useRpMax,
-  useRpTabs,
+  useInspectorTab,
   useWorkbenchActions,
+  type InspectorTab,
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
-/** 跨路由切换保留用户主动打开的浏览器地址；初始为空，绝不默认强连 localhost:5173。 */
-let lastBrowserUrl = '';
-
 export interface WorkspacePanelProps {
   botId: string | null;
-  sessionId: string | null;
+  /** 保留兼容签名（Bot Spaces v2 后工具标签全部归入主区顶栏）。 */
+  sessionId?: string | null;
   renderCodeTab?: (file: string) => ReactNode;
 }
 
-export function WorkspacePanel({
-  botId,
-  sessionId,
-  renderCodeTab,
-}: WorkspacePanelProps) {
-  const { t } = useI18n();
-  const { data: bootstrap } = useBootstrap();
-  const { data: session } = useSession(sessionId);
-  const { bots } = useBots({ include_paused: true });
-  const bootstrapWorktrees = useBootstrapWorktrees();
-  const effectiveWorktreeId = session?.worktree_id ?? null;
-
-  const codeEffectiveWorktreeId = useMemo(() => {
-    if (session?.worktree_id) return session.worktree_id;
-    const findPrimaryForProject = (projectId: string | null | undefined) => {
-      if (!projectId) return null;
-      const projectWts = bootstrapWorktrees.filter(
-        (wt) => wt.project_id === projectId,
-      );
-      const primary = projectWts.find((wt) => wt.is_primary) ?? projectWts[0];
-      return primary?.id ?? null;
-    };
-    const fromSessionProject = findPrimaryForProject(session?.project_id);
-    if (fromSessionProject) return fromSessionProject;
-    const resolvedBotId = session?.bot_id ?? botId;
-    const targetBot = resolvedBotId
-      ? bots.find((b) => b.id === resolvedBotId)
-      : undefined;
-    return findPrimaryForProject(targetBot?.project_ids[0]) ?? null;
-  }, [
-    bootstrapWorktrees,
-    botId,
-    bots,
-    session?.bot_id,
-    session?.project_id,
-    session?.worktree_id,
-  ]);
-
-  const handleBindWorktree = useCallback(() => {
-    const trigger = document.querySelector<HTMLElement>(
-      '[data-testid="composer-worktree-trigger"], [data-testid="composer-add-project"], [data-testid="composer-worktree-picker"], [data-composer-worktree-trigger]',
-    );
-    if (trigger) {
-      trigger.click();
-      return;
-    }
-    window.dispatchEvent(new CustomEvent('ello:open-worktree-picker'));
-  }, []);
-
-  const rpTabs = useRpTabs();
-  const activeTab = useActiveTab();
-  const botDrill = useBotDrill();
-  const setActiveTab = useWorkbenchActions().setActiveTab;
-  const openPanelTab = useWorkbenchActions().openPanelTab;
-  const closePanelTab = useWorkbenchActions().closePanelTab;
-  const reorderRpTabs = useWorkbenchActions().reorderRpTabs;
-  const openLauncher = useWorkbenchActions().openLauncher;
-  const browserNavRequest = useBrowserNavRequest();
-
-  const maximized = useRpMax();
+/**
+ * Bot Spaces v2 瘦身版右侧边栏（对齐 Orca 固定三切页）：
+ * - 仅固定展示 `Home`（Bot 档案 + 工作项列表/原地详情 + 真实自动化）、`Memory`（`SOUL.md` / `MEMORY.md`）与 `Settings`（Bot 配置）；
+ * - 彻底移除动态工具标签栏、Browser / Terminal / File 与 NewTabLauncher，聚焦 Bot 档案与治理；
+ * - 顶栏与 `AppShell` `#right-header-slot` 0.0px 对齐，支持随时一键收起。
+ */
+export function WorkspacePanel({ botId }: WorkspacePanelProps) {
+  const { t, pick } = useI18n();
+  const inspectorTab = useInspectorTab();
+  const setInspectorTab = useWorkbenchActions().setInspectorTab;
   const toggleRightPanel = usePrefsActions().toggleRightPanel;
-  const toggleRightPanelMaximized = useWorkbenchActions().toggleRpMax;
   const { rightHeaderSlot, isBotsRoute, narrow } = useTopChromeSlots();
   const usePortalHeader = Boolean(isBotsRoute && !narrow && rightHeaderSlot);
 
-  const [browserUrl, setBrowserUrlState] = useState(lastBrowserUrl);
-  const setBrowserUrl = useCallback((nextUrl: string) => {
-    lastBrowserUrl = nextUrl;
-    setBrowserUrlState(nextUrl);
-  }, []);
   const [homeNeedsCount, setHomeNeedsCount] = useState(0);
-  const [pendingCloseTerminal, setPendingCloseTerminal] = useState<{
-    tabId: string;
+
+  const tabs: {
+    id: InspectorTab;
     label: string;
-  } | null>(null);
-  const cancelCloseTermBtnRef = useRef<HTMLButtonElement>(null);
+    icon: ReactNode;
+    badge?: number;
+  }[] = [
+    {
+      id: 'home',
+      label: pick({ zh: '主页', en: 'Home' }),
+      icon: <Home aria-hidden className="size-3.5 shrink-0" />,
+      badge: homeNeedsCount > 0 ? homeNeedsCount : undefined,
+    },
+    {
+      id: 'memory',
+      label: pick({ zh: '记忆', en: 'Memory' }),
+      icon: <BookOpen aria-hidden className="size-3.5 shrink-0" />,
+    },
+    {
+      id: 'settings',
+      label: pick({ zh: '设置', en: 'Settings' }),
+      icon: <Settings aria-hidden className="size-3.5 shrink-0" />,
+    },
+  ];
 
-  useEffect(() => {
-    if (pendingCloseTerminal) {
-      requestAnimationFrame(() => {
-        cancelCloseTermBtnRef.current?.focus();
-      });
-    }
-  }, [pendingCloseTerminal]);
-
-  useEffect(() => {
-    if (!browserNavRequest) return;
-    setBrowserUrl(browserNavRequest.url);
-  }, [browserNavRequest, setBrowserUrl]);
-
-  const hasPinnedInfo = Boolean(botId);
-  const isKnownDynamic = rpTabs.some((tab) => tab.id === activeTab);
-  const isValidActive =
-    activeTab === 'launcher' ||
-    (activeTab === 'info' && hasPinnedInfo) ||
-    isKnownDynamic;
-
-  const effectiveActiveTab =
-    botDrill !== null && hasPinnedInfo
-      ? 'info'
-      : isValidActive
-        ? activeTab
-        : hasPinnedInfo
-          ? 'info'
-          : (rpTabs[0]?.id ?? 'launcher');
-
-  const activeObj = rpTabs.find((tab) => tab.id === effectiveActiveTab) ?? null;
-
-  const handleOpenBrowserUrl = (nextUrl: string) => {
-    setBrowserUrl(nextUrl);
-    openPanelTab({ id: 'browser', kind: 'browser' });
-  };
-
-  const renderBody = (): ReactNode => {
-    if (effectiveActiveTab === 'info' && botId) {
-      return (
-        <BotInfoPanel botId={botId} onNeedsCountChange={setHomeNeedsCount} />
-      );
-    }
-    if (effectiveActiveTab === 'launcher') {
-      return (
-        <NewTabLauncher
-          botId={botId}
-          worktreeId={effectiveWorktreeId}
-          browserUrl={browserUrl}
-          onOpenBrowserUrl={handleOpenBrowserUrl}
-        />
-      );
-    }
-    if (!activeObj) {
-      return (
-        <NewTabLauncher
-          botId={botId}
-          worktreeId={effectiveWorktreeId}
-          browserUrl={browserUrl}
-          onOpenBrowserUrl={handleOpenBrowserUrl}
-        />
-      );
-    }
-    switch (activeObj.kind) {
-      case 'code': {
-        const filePath = activeObj.file ?? 'README.md';
-        if (renderCodeTab) return renderCodeTab(filePath);
-        return (
-          <CodeBrowserPanel
-            file={filePath}
-            sessionId={sessionId}
-            worktreeId={codeEffectiveWorktreeId}
-            onBindWorktree={handleBindWorktree}
-          />
-        );
-      }
-      case 'terminal':
-        return (
-          <TerminalTab
-            key={activeObj.id}
-            tabId={activeObj.id}
-            tabTitle={activeObj.title}
-            sessionId={sessionId}
-            worktreeId={effectiveWorktreeId}
-            onOpenUrl={handleOpenBrowserUrl}
-          />
-        );
-      case 'pr':
-        return (
-          <PrTab prNumber={activeObj.pr} worktreeId={effectiveWorktreeId} />
-        );
-      case 'browser':
-        return (
-          <BrowserTab
-            sessionId={sessionId}
-            url={browserUrl}
-            onUrlChange={setBrowserUrl}
-          />
-        );
-      case 'soul': {
-        const targetBotId =
-          activeObj.botId ?? botId ?? bootstrap?.bots[0]?.id ?? null;
-        if (!targetBotId) {
+  const headerBar = (
+    <div
+      data-testid="inspector-tab-bar"
+      className={cn(
+        'flex h-9 w-full min-w-0 items-center justify-between gap-1 bg-card px-1.5 select-none',
+        !usePortalHeader && 'border-b border-border',
+      )}
+    >
+      <div
+        role="tablist"
+        aria-label={pick({ zh: 'Bot 侧栏视图', en: 'Bot inspector views' })}
+        className="flex min-w-0 items-center gap-0.5"
+      >
+        {tabs.map((tab) => {
+          const active = inspectorTab === tab.id;
           return (
-            <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">
-              {t('panel.noResults')}
-            </div>
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={`inspector-tab-${tab.id}`}
+              onClick={() => {
+                setInspectorTab(tab.id);
+              }}
+              className={cn(
+                'app-no-drag inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                active
+                  ? 'bg-accent font-medium text-foreground'
+                  : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+              )}
+            >
+              {tab.icon}
+              <span className="truncate">{tab.label}</span>
+              {tab.badge !== undefined ? (
+                <span
+                  data-testid="inspector-home-needs-badge"
+                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-warning-dot/20 px-1 text-[10px] font-semibold text-warning-dot tabular-nums"
+                >
+                  {tab.badge}
+                </span>
+              ) : null}
+            </button>
           );
-        }
-        return <SoulCard botId={targetBotId} standalone />;
-      }
-      case 'fork':
-        return <ForkThreadTab tab={activeObj} fallbackBotId={botId} />;
-      case 'artifacts':
-        return (
-          <ArtifactsPanel
-            title={activeObj.title}
-            filePath={activeObj.file ?? null}
-            worktreeId={effectiveWorktreeId}
-          />
-        );
-    }
-  };
+        })}
+      </div>
 
-  const tabBarNode = (
-    <WorkspaceTabBar
-      tabs={rpTabs}
-      effectiveActiveTab={effectiveActiveTab}
-      hasPinnedInfo={hasPinnedInfo}
-      homeNeedsCount={homeNeedsCount}
-      maximized={maximized}
-      usePortalHeader={usePortalHeader}
-      onSelectTab={setActiveTab}
-      onCloseTab={(tabId) => {
-        const target = rpTabs.find((tab) => tab.id === tabId);
-        if (target?.kind === 'terminal') {
-          const ptyState = usePtyStore.getState();
-          const ptySession = ptyState.sessions.find((s) => s.id === tabId);
-          const runningPane = ptySession?.panes.find((p) => p.hasActiveProcess);
-          if (runningPane) {
-            const baseLabel = target.title || t('panel.tabTerminal');
-            setPendingCloseTerminal({
-              tabId,
-              label: runningPane.processLabel
-                ? `${baseLabel} (${runningPane.processLabel})`
-                : baseLabel,
-            });
-            return;
-          }
-          ptyState.closeSession(tabId);
-        }
-        closePanelTab(tabId, hasPinnedInfo);
-      }}
-      onReorderTabs={reorderRpTabs}
-      onOpenLauncher={openLauncher}
-      onToggleMaximized={toggleRightPanelMaximized}
-      onCollapse={toggleRightPanel}
-    />
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            data-testid="inspector-collapse-button"
+            aria-label={pick({ zh: '收起右侧栏', en: 'Hide right panel' })}
+            onClick={toggleRightPanel}
+            className="app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <PanelRightClose aria-hidden className="size-3.5" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom" align="end">
+          {pick({ zh: '收起右侧栏', en: 'Hide right panel' })}{' '}
+          {shortcutText('app.right-panel')}
+        </TooltipContent>
+      </Tooltip>
+    </div>
   );
 
   return (
     <aside
       aria-label={t('panel.open')}
+      data-testid="workspace-inspector-panel"
       className={cn(
         'h-full min-h-0 min-w-0 overflow-hidden bg-card',
         usePortalHeader
@@ -306,65 +146,26 @@ export function WorkspacePanel({
       )}
     >
       {usePortalHeader && rightHeaderSlot
-        ? createPortal(tabBarNode, rightHeaderSlot)
-        : tabBarNode}
+        ? createPortal(headerBar, rightHeaderSlot)
+        : headerBar}
 
-      {/* Active Tab Body */}
-      <div className="min-h-0 flex-1 overflow-hidden">{renderBody()}</div>
-
-      {/* Active-process close confirmation guard for outer Terminal tabs (Cancel focused by default) */}
-      <Dialog
-        open={pendingCloseTerminal !== null}
-        onOpenChange={(open) => {
-          if (!open) setPendingCloseTerminal(null);
-        }}
-      >
-        <DialogContent
-          showCloseButton={false}
-          className="grid-cols-[minmax(0,1fr)] overflow-hidden sm:max-w-[420px]"
-        >
-          <DialogHeader className="min-w-0">
-            <DialogTitle className="flex min-w-0 items-center gap-2 text-base">
-              <AlertTriangle
-                aria-hidden
-                className="size-4 shrink-0 text-destructive"
-              />
-              <span className="min-w-0 flex-1 truncate">
-                {t('term.closeActiveTitle')}
-              </span>
-            </DialogTitle>
-            <DialogDescription className="min-w-0 break-words">
-              {t('term.closeActiveDesc', {
-                name: pendingCloseTerminal?.label ?? '',
-              })}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter className="min-w-0">
-            <Button
-              ref={cancelCloseTermBtnRef}
-              type="button"
-              variant="outline"
-              onClick={() => {
-                setPendingCloseTerminal(null);
-              }}
-            >
-              {t('common.cancel')}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() => {
-                if (!pendingCloseTerminal) return;
-                usePtyStore.getState().closeSession(pendingCloseTerminal.tabId);
-                closePanelTab(pendingCloseTerminal.tabId, hasPinnedInfo);
-                setPendingCloseTerminal(null);
-              }}
-            >
-              {t('term.closeActiveConfirm')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <div className="min-h-0 flex-1 overflow-hidden">
+        {botId ? (
+          <BotInfoPanel
+            botId={botId}
+            mode={inspectorTab}
+            onRequestModeChange={setInspectorTab}
+            onNeedsCountChange={setHomeNeedsCount}
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center p-6 text-xs text-muted-foreground">
+            {pick({
+              zh: '选择一个 Bot 以查看主页与记忆',
+              en: 'Select a bot to inspect profile & memory',
+            })}
+          </div>
+        )}
+      </div>
     </aside>
   );
 }

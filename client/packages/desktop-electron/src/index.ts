@@ -120,6 +120,7 @@ export {
   type ParsedPinConsoleMessage,
 } from './inspect-script.js';
 export {
+  MAX_HIDDEN_KEEP_ALIVE_TABS,
   WindowManager,
   buildProfilePartitionKey,
   extractBrowserLoadErrorCode,

@@ -13,10 +13,6 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
-  readDefaultWorkspaceId,
-  writeDefaultWorkspaceId,
-} from '../model/default-workspace';
-import {
   matchesSettingsQuery,
   useSettingsSearch,
 } from '../model/settings-search';
@@ -51,6 +47,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { Project, Worktree } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { getOverlaysActions } from '@/store/overlays';
+import { useDefaultWorkspaceId, usePrefsActions } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 function ProjectWorktreesPanel({
@@ -346,9 +343,8 @@ export function WorkspacesSection() {
   const { query, sectionMatched } = useSettingsSearch();
 
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const [defaultProjectId, setDefaultProjectId] = useState<string | null>(() =>
-    readDefaultWorkspaceId(),
-  );
+  const defaultProjectId = useDefaultWorkspaceId();
+  const setDefaultWorkspaceId = usePrefsActions().setDefaultWorkspaceId;
   const [createTarget, setCreateTarget] = useState<Project | null>(null);
   const [removeTarget, setRemoveTarget] = useState<Project | null>(null);
 
@@ -548,8 +544,7 @@ export function WorkspacesSection() {
                 }));
               }}
               onSetDefault={() => {
-                setDefaultProjectId(project.id);
-                writeDefaultWorkspaceId(project.id);
+                setDefaultWorkspaceId(project.id);
                 toast.success(
                   pick({
                     zh: `已将 ${project.name} 设为默认工作目录`,
