@@ -9,7 +9,6 @@ import json
 import os
 import re
 import time
-import weakref
 from asyncio.subprocess import PIPE
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -261,30 +260,28 @@ def _is_snapshot_stale(fetched_at: str | None, *, now_dt: datetime) -> bool:
     return (now_dt - parsed.astimezone(UTC)).total_seconds() > STALE_AFTER_SECONDS
 
 
-_active_poller_ref: weakref.ReferenceType[AgyQuotaPoller] | None = None
+_USAGE_MAX_STDERR_BYTES: Final[int] = 65536
 
 
-def register_active_agy_quota_poller(poller: AgyQuotaPoller) -> None:
-    """注册当前进程活跃的 `AgyQuotaPoller` 弱引用（供 `UsageService` 免修改装配层读取）。"""
-    global _active_poller_ref
-    _active_poller_ref = weakref.ref(poller)
-
-
-def unregister_active_agy_quota_poller(poller: AgyQuotaPoller) -> None:
-    """在 `AgyHarness.aclose()` 时清理活跃弱引用。"""
-    global _active_poller_ref
-    if _active_poller_ref is not None and _active_poller_ref() is poller:
-        _active_poller_ref = None
-
-
-def get_active_agy_quota_snapshot() -> AgyQuotaSnapshot | None:
-    """获取当前进程内最新的 AGY 额度快照（不触发任何子进程）。"""
-    if _active_poller_ref is None:
-        return None
-    poller = _active_poller_ref()
-    if poller is None:
-        return None
-    return poller.snapshot()
+async def _read_stream_bounded(stream: asyncio.StreamReader | None, max_bytes: int) -> tuple[bytes, bool]:
+    """有界分块读取子进程流，防止异常输出撑爆内存；返回 `(data, truncated)`。"""
+    if stream is None:
+        return b"", False
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        remaining = max_bytes + 1 - total
+        if remaining <= 0:
+            return b"".join(chunks)[:max_bytes], True
+        chunk = await stream.read(min(16384, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    joined = b"".join(chunks)
+    if len(joined) > max_bytes:
+        return joined[:max_bytes], True
+    return joined, False
 
 
 class AgyQuotaPoller:
@@ -411,14 +408,14 @@ class AgyQuotaPoller:
                 is_failure=False,
             )
 
-        known_auth = self._get_known_authenticated()
-        has_creds = (
-            True
-            if known_auth is True
-            else (
-                False if known_auth is False else has_agy_credentials_without_keychain_prompt(self._gemini_dir, env=env)
-            )
-        )
+        # force=True（用户手动刷新）不应被缓存的 known_auth=False 短路，允许外部终端登录后立即生效
+        known_auth = None if force else self._get_known_authenticated()
+        if known_auth is True:
+            has_creds = True
+        elif known_auth is False:
+            has_creds = False
+        else:
+            has_creds = await asyncio.to_thread(has_agy_credentials_without_keychain_prompt, self._gemini_dir, env=env)
         if not has_creds:
             self._suspended_until_login = True
             return self._commit_snapshot(
@@ -437,6 +434,43 @@ class AgyQuotaPoller:
             return self.snapshot()
 
         return self._commit_snapshot(snap, is_failure=(snap.status in {"error", "rate_limited"}))
+
+    async def _reap_proc(self, proc: asyncio.subprocess.Process) -> None:
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                await stop_process_group(proc.pid, 2.0)
+        with contextlib.suppress(ProcessLookupError, OSError, TimeoutError):
+            await asyncio.wait_for(proc.wait(), timeout=2.0)
+
+    def _decode_usage_result(
+        self,
+        executable: str,
+        returncode: int | None,
+        stdout_text: str,
+        stderr_text: str,
+    ) -> AgyQuotaSnapshot:
+        if returncode != 0:
+            status = classify_usage_error(f"{stderr_text}\n{stdout_text}")
+            if status == "missing_credentials":
+                self._suspended_until_login = True
+            return AgyQuotaSnapshot(
+                status=status,
+                fetched_at=self._snapshot.fetched_at if status == "rate_limited" else None,
+                stale=bool(self._snapshot.buckets) if status == "rate_limited" else False,
+                buckets=list(self._snapshot.buckets) if status == "rate_limited" else [],
+                most_constrained_percent=self._snapshot.most_constrained_percent if status == "rate_limited" else None,
+                error_message=(stderr_text.strip() or f"agy /usage exit code {returncode}")[:240],
+            )
+        try:
+            parsed = parse_agy_usage_json(stdout_text, fetched_at=utc_now_iso())
+        except BillingGuardTrippedError as exc:
+            self._blacklisted_binaries.add(executable)
+            self._suspended_until_login = True
+            log.error("harness.agy.quota_billing_guard_tripped", executable=executable, reason=str(exc))
+            return AgyQuotaSnapshot(status="unavailable", error_message=str(exc))
+        if parsed.status == "missing_credentials":
+            self._suspended_until_login = True
+        return parsed
 
     async def _run_usage_command(self, executable: str, *, env: Mapping[str, str]) -> AgyQuotaSnapshot:
         # 绝对禁止传 --disable-slash-commands，否则 /usage 会按普通文本计费！
@@ -459,34 +493,27 @@ class AgyQuotaPoller:
             if proc.stdin is not None:
                 proc.stdin.close()
             async with asyncio.timeout(USAGE_COMMAND_TIMEOUT_SECONDS):
-                stdout_bytes, stderr_bytes = await proc.communicate()
+                (stdout_bytes, stdout_truncated), (stderr_bytes, _) = await asyncio.gather(
+                    _read_stream_bounded(proc.stdout, USAGE_MAX_STDOUT_BYTES),
+                    _read_stream_bounded(proc.stderr, _USAGE_MAX_STDERR_BYTES),
+                )
+                if stdout_truncated:
+                    await self._reap_proc(proc)
+                else:
+                    await proc.wait()
         except TimeoutError:
-            with contextlib.suppress(ProcessLookupError, OSError):
-                await stop_process_group(proc.pid, 2.0)
+            await self._reap_proc(proc)
             return AgyQuotaSnapshot(status="error", error_message="agy /usage 执行超时（30s）。")
+        except asyncio.CancelledError:
+            await self._reap_proc(proc)
+            raise
 
-        stdout_text = stdout_bytes[:USAGE_MAX_STDOUT_BYTES].decode("utf-8", errors="replace")
-        stderr_text = stderr_bytes[:65536].decode("utf-8", errors="replace")
-        if proc.returncode != 0:
-            status = classify_usage_error(f"{stderr_text}\n{stdout_text}")
-            if status == "missing_credentials":
-                self._suspended_until_login = True
-            return AgyQuotaSnapshot(
-                status=status,
-                fetched_at=self._snapshot.fetched_at if status == "rate_limited" else None,
-                stale=bool(self._snapshot.buckets) if status == "rate_limited" else False,
-                buckets=list(self._snapshot.buckets) if status == "rate_limited" else [],
-                most_constrained_percent=self._snapshot.most_constrained_percent if status == "rate_limited" else None,
-                error_message=(stderr_text.strip() or f"agy /usage exit code {proc.returncode}")[:240],
-            )
-
-        try:
-            return parse_agy_usage_json(stdout_text, fetched_at=utc_now_iso())
-        except BillingGuardTrippedError as exc:
-            self._blacklisted_binaries.add(executable)
-            self._suspended_until_login = True
-            log.error("harness.agy.quota_billing_guard_tripped", executable=executable, reason=str(exc))
-            return AgyQuotaSnapshot(status="unavailable", error_message=str(exc))
+        return self._decode_usage_result(
+            executable,
+            proc.returncode,
+            stdout_bytes.decode("utf-8", errors="replace"),
+            stderr_bytes.decode("utf-8", errors="replace"),
+        )
 
     def _commit_snapshot(self, new_snap: AgyQuotaSnapshot, *, is_failure: bool) -> AgyQuotaSnapshot:
         if is_failure:
@@ -511,8 +538,12 @@ class AgyQuotaPoller:
     async def _poll_loop(self) -> None:
         while not self._closed:
             if not self._suspended_until_login:
-                with contextlib.suppress(Exception):
+                try:
                     await self.refresh(force=False)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("harness.agy.quota_poll_iteration_failed", error=str(exc))
             delay = (
                 self._poll_interval_seconds
                 if self._failure_streak == 0
@@ -551,8 +582,5 @@ __all__ = [
     "BillingGuardTrippedError",
     "classify_usage_error",
     "compute_backoff_seconds",
-    "get_active_agy_quota_snapshot",
     "parse_agy_usage_json",
-    "register_active_agy_quota_poller",
-    "unregister_active_agy_quota_poller",
 ]

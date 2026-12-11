@@ -58,12 +58,7 @@ from .agy_guard import (
     sanitize_agy_acp_env,
 )
 from .agy_parser import translate_agy_ndjson_event
-from .agy_quota import (
-    AgyQuotaPoller,
-    AgyQuotaSnapshot,
-    register_active_agy_quota_poller,
-    unregister_active_agy_quota_poller,
-)
+from .agy_quota import AgyQuotaPoller, AgyQuotaSnapshot
 from .base import (
     AlertEvent,
     AlertSink,
@@ -161,7 +156,7 @@ class AgyHarness(SubprocessHarness):
         prefer_acp: bool = True,
         handshake_timeout_seconds: float = 10.0,
         shared_server_idle_seconds: float = DEFAULT_SHARED_SERVER_IDLE_SECONDS,
-        register_global_quota: bool = True,
+        realtime_hub: RealtimeHub | None = None,
         tracing: Tracing | None = None,
     ) -> None:
         super().__init__(
@@ -193,7 +188,7 @@ class AgyHarness(SubprocessHarness):
                 str(Path.home() / ".agents" / "skills"),
             )
         )
-        self._realtime_hub: RealtimeHub | None = None
+        self._realtime_hub: RealtimeHub | None = realtime_hub
         self._probe_lock = asyncio.Lock()
         self._probe_cache: tuple[str, float, _IsolatedProbeOutcome] | None = None
         self._last_authenticated: bool | None = None
@@ -215,8 +210,6 @@ class AgyHarness(SubprocessHarness):
             get_known_authenticated=lambda: self._last_authenticated,
             on_snapshot_changed=self._on_quota_snapshot_changed,
         )
-        if register_global_quota:
-            register_active_agy_quota_poller(self._quota_poller)
 
     @property
     def client_info(self) -> dict[str, str]:
@@ -384,6 +377,52 @@ class AgyHarness(SubprocessHarness):
             self._probe_cache = (sig, time.monotonic(), outcome)
             return outcome
 
+    async def _discover_models_on_probe_client(
+        self,
+        client: AgyAcpClient,
+        *,
+        tmp_root: Path,
+        server_version: str,
+        cli_version: str | None,
+        upgrade_hint: str | None,
+        outdated_hint: str | None,
+    ) -> tuple[ModelCapabilitySchema, ...] | None:
+        try:
+            new_res = await client.request("session/new", {"cwd": str(tmp_root), "mcpServers": []}, timeout=15.0)
+            sid = str(new_res.get("sessionId") or "").strip()
+            models_obj = new_res.get("models")
+            avail_raw = (
+                cast(Mapping[str, Any], models_obj).get("availableModels") if isinstance(models_obj, Mapping) else None
+            )
+            avail_list: list[Mapping[str, Any]] = (
+                [cast(Mapping[str, Any], m) for m in cast(Sequence[object], avail_raw) if isinstance(m, Mapping)]
+                if isinstance(avail_raw, Sequence)
+                else []
+            )
+            cfg_raw = new_res.get("configOptions")
+            cfg_list: list[Mapping[str, Any]] = (
+                [cast(Mapping[str, Any], c) for c in cast(Sequence[object], cfg_raw) if isinstance(c, Mapping)]
+                if isinstance(cfg_raw, Sequence)
+                else []
+            )
+            folded = fold_agy_model_families(
+                avail_list,
+                cfg_list,
+                cli_version=cli_version or server_version,
+                upgrade_hint=upgrade_hint or outdated_hint,
+            )
+            if sid:
+                try:
+                    await client.request("session/close", {"sessionId": sid}, timeout=2.0)
+                except (TimeoutError, OSError, Exception) as close_exc:  # noqa: BLE001
+                    log.debug("harness.agy.probe_session_close_ignored", error=str(close_exc))
+        except (HarnessAuthRequiredError, TosViolationError):
+            raise
+        except (TimeoutError, OSError, Exception) as model_exc:  # noqa: BLE001
+            log.warning("harness.agy.probe_model_discovery_failed", error=str(model_exc))
+            return None
+        return folded or None
+
     async def _execute_isolated_acp_probe(
         self,
         executable: str,
@@ -425,43 +464,14 @@ class AgyHarness(SubprocessHarness):
             client = AgyAcpClient(proc, stop_grace_seconds=2.0)
             init_info = await client.initialize(timeout=max(self._handshake_timeout_seconds, 10.0))
             await client.request("session/list", {"cwd": str(tmp_root)}, timeout=15.0)
-
-            discovered_models: tuple[ModelCapabilitySchema, ...] | None = None
-            with contextlib.suppress(TimeoutError, Exception):
-                new_res = await client.request(
-                    "session/new",
-                    {"cwd": str(tmp_root), "mcpServers": []},
-                    timeout=15.0,
-                )
-                sid = str(new_res.get("sessionId") or "").strip()
-                models_obj = new_res.get("models")
-                avail_raw = (
-                    cast(Mapping[str, Any], models_obj).get("availableModels")
-                    if isinstance(models_obj, Mapping)
-                    else None
-                )
-                avail_list: list[Mapping[str, Any]] = (
-                    [cast(Mapping[str, Any], m) for m in cast(Sequence[object], avail_raw) if isinstance(m, Mapping)]
-                    if isinstance(avail_raw, Sequence)
-                    else []
-                )
-                cfg_raw = new_res.get("configOptions")
-                cfg_list: list[Mapping[str, Any]] = (
-                    [cast(Mapping[str, Any], c) for c in cast(Sequence[object], cfg_raw) if isinstance(c, Mapping)]
-                    if isinstance(cfg_raw, Sequence)
-                    else []
-                )
-                folded = fold_agy_model_families(
-                    avail_list,
-                    cfg_list,
-                    cli_version=cli_version or init_info.server_version,
-                    upgrade_hint=upgrade_hint or init_info.outdated_hint,
-                )
-                if folded:
-                    discovered_models = folded
-                if sid:
-                    with contextlib.suppress(TimeoutError, Exception):
-                        await client.request("session/close", {"sessionId": sid}, timeout=2.0)
+            discovered_models = await self._discover_models_on_probe_client(
+                client,
+                tmp_root=tmp_root,
+                server_version=init_info.server_version,
+                cli_version=cli_version,
+                upgrade_hint=upgrade_hint,
+                outdated_hint=init_info.outdated_hint,
+            )
             outcome = _IsolatedProbeOutcome(
                 authenticated=True,
                 models=discovered_models,
@@ -720,7 +730,6 @@ class AgyHarness(SubprocessHarness):
 
     async def aclose(self) -> None:
         """停机优雅释放配额轮询协程、登录子进程与 `agy acp` 共享进程池。"""
-        unregister_active_agy_quota_poller(self._quota_poller)
         await self._quota_poller.aclose()
         await self._sign_in_manager.aclose()
         await self._acp_pool.aclose()

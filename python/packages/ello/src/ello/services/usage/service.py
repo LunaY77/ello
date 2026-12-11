@@ -12,7 +12,7 @@ from typing import cast
 from ello.core.database import Database, utc
 from ello.core.logging import log
 from ello.models import BotRow, RunRow
-from ello.services.harness.agy_quota import AgyQuotaSnapshot, get_active_agy_quota_snapshot
+from ello.services.harness.agy_quota import AgyQuotaSnapshot
 from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.runs.gate import ConcurrencySnapshot
 from ello.services.runs.policy import HarnessConcurrencyPolicy
@@ -245,7 +245,7 @@ class UsageService:
         self._repo = repository or UsageRepository(db)
         self._policy_provider = policy_provider
         self._concurrency_provider = concurrency_provider
-        self._agy_quota_provider = agy_quota_provider or get_active_agy_quota_snapshot
+        self._agy_quota_provider = agy_quota_provider
         self._clock = clock or db.clock
 
     async def get_usage(

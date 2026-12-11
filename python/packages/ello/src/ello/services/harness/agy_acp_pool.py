@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import json
 from asyncio.subprocess import PIPE
@@ -24,10 +23,14 @@ from .agy_acp_rpc import (
     AgyInitializeInfo,
 )
 from .agy_guard import assert_not_toolless_proxy_argv, sanitize_agy_acp_env
+from .models import RUN_SCOPED_ENV_NAMES, TRACE_ENV_NAMES
 
 DEFAULT_SHARED_SERVER_IDLE_SECONDS: Final[float] = 60.0
 _MAX_EARLY_NOTIFICATIONS_PER_SESSION: Final[int] = 256
 _MAX_BUFFERED_SESSIONS: Final[int] = 64
+_SHARED_SERVER_STRIP_RUN_ENV: frozenset[str] = (
+    RUN_SCOPED_ENV_NAMES | TRACE_ENV_NAMES | frozenset({"ELLO_SWARM_ID", "ELLO_CHAT_SCRATCH_DIR"})
+)
 
 type SessionNotificationHandler = Callable[[str, Mapping[str, Any]], None]
 type SessionRequestHandler = Callable[[Any, str, Mapping[str, Any]], Awaitable[None]]
@@ -176,6 +179,10 @@ class AgyAcpSharedServer:
     def active_lease_count(self) -> int:
         return len(self._active_sessions)
 
+    def cancel_idle_evict(self) -> None:
+        """在共享进程池即将复用本进程前立刻取消空闲回收定时器，消除并发竞态。"""
+        self._cancel_idle_timer()
+
     def _cancel_idle_timer(self) -> None:
         if self._idle_task is not None and not self._idle_task.done():
             self._idle_task.cancel()
@@ -264,9 +271,16 @@ class AgyAcpSharedServer:
             params["additionalDirectories"] = list(additional_directories)
         if system_prompt and system_prompt.strip():
             params["_meta"] = {"antigravity": {"systemPrompt": {"append": system_prompt.strip()}}}
-        result = await self._client.request("session/new", params, timeout=timeout)
+        try:
+            result = await self._client.request("session/new", params, timeout=timeout)
+        except BaseException:
+            if not self._active_sessions:
+                self._schedule_idle_timer()
+            raise
         sid = str(result.get("sessionId") or "").strip()
         if not sid:
+            if not self._active_sessions:
+                self._schedule_idle_timer()
             raise AgyAcpHandshakeError("agy acp session/new returned empty sessionId")
         self._active_sessions.add(sid)
         return AgyAcpSessionLease(server=self, session_id=sid, open_result=result)
@@ -287,7 +301,12 @@ class AgyAcpSharedServer:
             "mcpServers": [dict(srv) for srv in mcp_servers],
         }
         method = "session/resume" if self._init_info.supports_resume else "session/load"
-        result = await self._client.request(method, params, timeout=timeout)
+        try:
+            result = await self._client.request(method, params, timeout=timeout)
+        except BaseException:
+            if not self._active_sessions:
+                self._schedule_idle_timer()
+            raise
         resolved_sid = str(result.get("sessionId") or session_id).strip()
         self._active_sessions.add(resolved_sid)
         return AgyAcpSessionLease(server=self, session_id=resolved_sid, open_result=result)
@@ -298,12 +317,14 @@ class AgyAcpSharedServer:
         self._early_buffer.pop(session_id, None)
         self._active_sessions.discard(session_id)
         if close_remote and self.is_alive:
-            with contextlib.suppress(TimeoutError, OSError, Exception):
+            try:
                 await self._client.request(
                     "session/close",
                     {"sessionId": session_id},
                     timeout=ACP_SESSION_CLOSE_TIMEOUT_SECONDS,
                 )
+            except (TimeoutError, OSError, Exception) as exc:  # noqa: BLE001
+                log.debug("harness.agy.session_close_ignored", session_id=session_id, error=str(exc))
         self._schedule_idle_timer()
 
     async def aclose(self) -> None:
@@ -368,12 +389,17 @@ class AgyAcpSharedServerPool:
     ) -> AgyAcpSharedServer:
         """获取或懒启动匹配的常驻 `agy acp` 共享进程，并完成 `initialize` 硬校验。"""
         cleaned_env = sanitize_agy_acp_env(env, isolated_auth=isolated_gemini_dir is not None)
+        # 严禁将单次 Run 专属敏感变量（如 ELLO_RUN_TOKEN / ELLO_RUN_ID / ELLO_DISPATCH_ID 等）
+        # 注入跨会话复用的常驻共享进程，避免跨 Bot 越权泄漏或首个 Run 吊销令牌后引发后续 401。
+        for run_key in _SHARED_SERVER_STRIP_RUN_ENV:
+            cleaned_env.pop(run_key, None)
         home_dir = isolated_gemini_dir if isolated_gemini_dir is not None else Path.home()
         key = self._build_key(executable=executable, env=cleaned_env, home_dir=home_dir)
 
         async with self._lock:
             existing = self._servers.get(key)
             if existing is not None and existing.is_alive:
+                existing.cancel_idle_evict()
                 return existing
             if existing is not None:
                 self._servers.pop(key, None)

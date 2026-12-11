@@ -284,9 +284,12 @@ class AgySignInManager:
             with contextlib.suppress(ProcessLookupError, OSError, TimeoutError):
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
 
-        if self._watcher_task is not None and not self._watcher_task.done():
-            self._watcher_task.cancel()
+        watcher = self._watcher_task
         self._watcher_task = None
+        if watcher is not None and not watcher.done():
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
 
         if mark_cancelled and self._flow is not None and self._flow.phase in {"starting", "waiting", "verifying"}:
             self._update_flow(self._flow.model_copy(update={"phase": "cancelled", "error": None}))
@@ -306,6 +309,8 @@ class AgySignInManager:
             if proc is not None and proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError, OSError):
                     await stop_process_group(proc.pid, 2.0)
+                with contextlib.suppress(ProcessLookupError, OSError, TimeoutError):
+                    await asyncio.wait_for(proc.wait(), timeout=2.0)
             self._update_flow(
                 self._flow.model_copy(
                     update={"phase": "expired", "error": "登录已超过 5 分钟超时，请重新发起 Google 登录。"}

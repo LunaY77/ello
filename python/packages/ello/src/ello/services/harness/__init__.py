@@ -28,7 +28,6 @@ from .agy_quota import (
     AgyQuotaSnapshot,
     AgyQuotaStatus,
     AgyQuotaWindow,
-    get_active_agy_quota_snapshot,
 )
 from .base import (
     DEFAULT_DENIED_ENV_NAMES,
@@ -246,7 +245,6 @@ __all__ = [
     "build_run_scoped_env",
     "codex_permission_flags",
     "detect_tos_violation",
-    "get_active_agy_quota_snapshot",
     "parse_semver_tuple",
     "probe_cli_version",
     "redact_harness_event",

@@ -12,7 +12,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from ello.api.deps import get_harness_registry, get_realtime_hub, require_auth
+from ello.api.deps import get_harness_registry, require_auth
 from ello.api.errors import register_exception_handlers
 from ello.api.v1.harnesses import router as harnesses_router
 from ello.services.harness import AgyHarness, HarnessRegistry
@@ -84,14 +84,13 @@ sys.exit(1)
         binary=str(script),
         isolated_gemini_dir=gemini_dir,
         prefer_acp=False,
-        register_global_quota=False,
+        realtime_hub=hub,
     )
     registry = HarnessRegistry((agy,), realtime_hub=hub)
     app = FastAPI()
     register_exception_handlers(app)
     app.dependency_overrides[require_auth] = lambda: None
     app.dependency_overrides[get_harness_registry] = lambda: registry
-    app.dependency_overrides[get_realtime_hub] = lambda: hub
     app.include_router(harnesses_router, prefix="/v1")
     transport = ASGITransport(app=app)
     try:

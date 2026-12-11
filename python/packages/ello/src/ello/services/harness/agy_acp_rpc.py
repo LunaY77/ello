@@ -34,7 +34,6 @@ from .base import (
     ApprovalDecision,
     ApprovalRequest,
     HarnessAuthRequiredError,
-    HarnessError,
     HarnessEvent,
     HarnessProcessError,
     HarnessRunRequest,
@@ -612,6 +611,7 @@ class AgyAcpEventRouter:
         self._respond = respond
         self._default_context_window = default_context_window
         self._started_tools: set[str] = set()
+        self._auto_call_seq = 0
         self._pending_approval_tasks: set[asyncio.Task[ApprovalDecision]] = set()
         self._available_commands: list[dict[str, Any]] = []
         self._poisoned_detected = False
@@ -680,13 +680,13 @@ class AgyAcpEventRouter:
     def _handle_tool_update(self, kind: str, update: Mapping[str, Any]) -> None:
         call_id = str(update.get("toolCallId") or update.get("callId") or update.get("id") or "")
         if not call_id:
-            self._stream_state.tool_calls += 1
-            call_id = f"agy_call_{self._stream_state.tool_calls}"
+            self._auto_call_seq += 1
+            call_id = f"agy_call_{self._auto_call_seq}"
         tool_name = str(update.get("title") or update.get("name") or update.get("kind") or "tool")
         status = str(update.get("status") or "").lower()
         normalized = _normalize_tool_payload(update, redactor=self._run_redactor, tool_name=tool_name)
 
-        if kind == "tool_call" or call_id not in self._started_tools:
+        if call_id not in self._started_tools:
             self._started_tools.add(call_id)
             self._stream_state.tool_calls += 1
             self._span_bridge.on_tool_started(call_id, tool_name, arguments=update.get("rawInput"))
@@ -804,8 +804,11 @@ class AgyAcpEventRouter:
         is_interaction = tool_call_id.startswith("interaction_")
         has_sec_warning = _has_security_warning(options)
         allow_once_id = _find_allow_once_option_id(options)
+        # 仅在未装配 ApprovalBridge 时才允许 full_access 本地放行；只要存在 ApprovalBridge，
+        # 所有审批请求必须经由 PermissionEngine（确保 L3 不可绕过红线永不穿透）。
         can_auto_approve = (
-            self._request.permission_mode == "full_access"
+            self._request.approval_bridge is None
+            and self._request.permission_mode == "full_access"
             and self._request.boundary.allow_full_access
             and not is_interaction
             and not has_sec_warning
@@ -824,6 +827,7 @@ class AgyAcpEventRouter:
         args: dict[str, JsonValue] = {str(k): cast(JsonValue, v) for k, v in raw_input.items()}
         risk_meta: dict[str, JsonValue] = {
             "tool_call_id": tool_call_id,
+            "cwd": str(self._request.boundary.cwd),
             "is_interaction": is_interaction,
             "security_warning": has_sec_warning,
             "options": [
@@ -852,7 +856,16 @@ class AgyAcpEventRouter:
             )
         )
 
-        decision = await self._await_bridge_decision(req_id, tool_name, args, is_interaction, risk_meta)
+        # interaction_* 与 agy.security.warning 永不自动放行：强制降级为 ask 保证经 Inbox 人工确认
+        effective_mode = "ask" if (is_interaction or has_sec_warning) else self._request.permission_mode
+        decision = await self._await_bridge_decision(
+            req_id,
+            tool_name,
+            args,
+            is_interaction,
+            risk_meta,
+            permission_mode=effective_mode,
+        )
         self._span_bridge.record_approval(
             "answered",
             approval_id=req_id,
@@ -882,6 +895,8 @@ class AgyAcpEventRouter:
         args: dict[str, JsonValue],
         is_interaction: bool,
         risk_meta: dict[str, JsonValue],
+        *,
+        permission_mode: Any,
     ) -> ApprovalDecision:
         bridge = self._request.approval_bridge
         if bridge is None:
@@ -896,7 +911,7 @@ class AgyAcpEventRouter:
             arguments=args,
             kind="choice" if is_interaction else "cmd",
             summary=f"Antigravity ACP requests approval for {tool_name}",
-            permission_mode=self._request.permission_mode,
+            permission_mode=permission_mode,
             risk_meta=risk_meta,
         )
         task = asyncio.create_task(bridge.request_approval(approval_req))
@@ -910,12 +925,7 @@ class AgyAcpEventRouter:
 
     def emit_error_event(self, error: BaseException) -> None:
         """发布脱敏后的 `SessionEventType.ERROR` 事件。"""
-        if isinstance(error, HarnessError):
-            code = error.public_code
-        elif isinstance(error, DomainError):
-            code = error.code.value
-        else:
-            code = type(error).__name__
+        code = error.public_code if isinstance(error, DomainError) else type(error).__name__
         payload: dict[str, JsonValue] = {
             "code": code,
             "harness_id": "agy",

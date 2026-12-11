@@ -64,6 +64,19 @@ def _find_config_option(
     return None
 
 
+def _is_option_value_allowed(option: Mapping[str, Any], desired: str) -> bool:
+    raw_opts = option.get("options")
+    if not isinstance(raw_opts, Sequence):
+        return True
+    allowed: set[str] = set()
+    for entry in cast(Sequence[object], raw_opts):
+        if isinstance(entry, Mapping):
+            val = str(cast(Mapping[str, Any], entry).get("value") or "").strip()
+            if val:
+                allowed.add(val)
+    return not allowed or desired in allowed
+
+
 def _compose_acp_user_prompt(request: HarnessRunRequest) -> str:
     parts: list[str] = []
     if request.handoff_pack is not None and request.handoff_pack.summary_markdown:
@@ -277,6 +290,13 @@ class AgyDualTrackHandle:
                 current = str(option.get("currentValue") or "")
                 if current == desired:
                     continue
+                if not _is_option_value_allowed(option, desired):
+                    log.debug(
+                        "harness.agy.acp_config_option_skipped_unsupported",
+                        category=category,
+                        desired=desired,
+                    )
+                    continue
                 option_id = str(option.get("id") or category)
                 await lease.client.request(
                     "session/set_config_option",
@@ -292,6 +312,19 @@ class AgyDualTrackHandle:
                         timeout=ACP_OPTION_TIMEOUT_SECONDS,
                         fallback_model=self._request.fallback_model,
                     )
+
+    async def _cancel_steer_tasks(self) -> None:
+        for steer_task in list(self._steer_tasks):
+            if not steer_task.done():
+                steer_task.cancel()
+        if self._steer_tasks:
+            await asyncio.gather(*list(self._steer_tasks), return_exceptions=True)
+
+    async def _release_lease_shielded(self, lease: AgyAcpSessionLease | None) -> None:
+        self._lease = None
+        if lease is not None:
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(lease.release(close_remote=True))
 
     async def _run_acp_primary(self) -> HarnessRunResult:
         env = self._harness.build_env(self._request, active_trace=self._span_bridge.trace_context)
@@ -344,9 +377,8 @@ class AgyDualTrackHandle:
             raise
         finally:
             self._router.cancel_pending_approvals()
-            self._lease = None
-            if lease is not None:
-                await lease.release(close_remote=True)
+            await self._cancel_steer_tasks()
+            await self._release_lease_shielded(lease)
 
         if self._router.poisoned_detected:
             self._poisoned_session = True
@@ -409,7 +441,7 @@ class AgyDualTrackHandle:
             self._span_bridge.finish_run(status="cancelled")
             return self._build_acp_result(status="cancelled")
         except BaseException as exc:
-            err_code = exc.code.value if isinstance(exc, DomainError) else type(exc).__name__
+            err_code = exc.public_code if isinstance(exc, DomainError) else type(exc).__name__
             self._span_bridge.finish_run(status="failed", error_type=err_code, error_message=str(exc))
             raise
         finally:
@@ -421,15 +453,24 @@ class AgyDualTrackHandle:
 
     async def _cleanup_tracks(self) -> None:
         self._router.cancel_pending_approvals()
+        for steer_task in list(self._steer_tasks):
+            if not steer_task.done():
+                steer_task.cancel()
+        if self._steer_tasks:
+            await asyncio.gather(*list(self._steer_tasks), return_exceptions=True)
         if self._fallback_handle is not None and self._fallback_handle.state != "closing":
             await self._fallback_handle.cancel()
         if self._lease is not None:
             lease = self._lease
             self._lease = None
-            await lease.release(close_remote=True)
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.shield(lease.release(close_remote=True))
 
     async def _handle_timeout(self) -> HarnessRunResult:
         self._transition("closing", reason="timeout")
+        if self._lease is not None:
+            with contextlib.suppress(OSError, RuntimeError):
+                await self._lease.client.notify("session/cancel", {"sessionId": self._lease.session_id})
         await self._cleanup_tracks()
         self._span_bridge.finish_run(status="failed", error_type="RUN_TIMEOUT", error_message="AGY ACP run timed out")
         self._emit(

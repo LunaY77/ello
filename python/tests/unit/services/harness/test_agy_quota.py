@@ -144,9 +144,10 @@ print(json.dumps({SAMPLE_USAGE_JSON!r}), flush=True)
         binary=str(script_slow),
         gemini_dir=gemini_dir,
         get_login_revision=lambda: rev["value"],
+        get_known_authenticated=lambda: False,
     )
     try:
-        # 正常抓取
+        # force=True 不应被旧 known_auth=False 锁死，仍应成功抓取
         snap_ok = await poller.refresh(force=True)
         assert snap_ok.status == "ok"
         assert snap_ok.most_constrained_percent == 45
