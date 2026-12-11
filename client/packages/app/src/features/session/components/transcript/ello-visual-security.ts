@@ -40,19 +40,18 @@ export function validateElloVisualFilename(raw: string): boolean {
   return VISUAL_FILENAME_RE.test(trimmed);
 }
 
-/** 生成指定字节数的加密安全十六进制随机数（16 字节 = 32 位十六进制）。 */
+/** 生成指定字节数的加密安全十六进制随机数（16 字节 = 32 位十六进制），不可用时 fail-closed 抛错。 */
 export function generateRandomHex(byteLength = 16): string {
-  const bytes = new Uint8Array(byteLength);
   if (
-    typeof crypto !== 'undefined' &&
-    typeof crypto.getRandomValues === 'function'
+    typeof crypto === 'undefined' ||
+    typeof crypto.getRandomValues !== 'function'
   ) {
-    crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < bytes.length; i += 1) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+    throw new Error(
+      'Cryptographically secure random generator (crypto.getRandomValues) is unavailable.',
+    );
   }
+  const bytes = new Uint8Array(byteLength);
+  crypto.getRandomValues(bytes);
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
@@ -233,18 +232,40 @@ export function buildElloVisualDocument(options: {
   var CHANNEL = ${JSON.stringify(options.channel)};
   var ALLOWED_HREFS = ${allowedHrefs};
   var rafId = 0;
+  function measureContentHeight() {
+    var body = document.body;
+    if (!body) return 0;
+    var scrollY = window.scrollY || 0;
+    var maxBottom = 0;
+    var children = body.children;
+    for (var i = 0; i < children.length; i++) {
+      var el = children[i];
+      if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
+      var rect = el.getBoundingClientRect();
+      var style = typeof getComputedStyle === 'function' ? getComputedStyle(el) : null;
+      var marginBottom = style ? parseFloat(style.marginBottom) || 0 : 0;
+      var bottom = rect.bottom + scrollY + marginBottom;
+      if (bottom > maxBottom) maxBottom = bottom;
+    }
+    var bodyStyle = typeof getComputedStyle === 'function' ? getComputedStyle(body) : null;
+    var paddingBottom = bodyStyle ? parseFloat(bodyStyle.paddingBottom) || 0 : 0;
+    if (maxBottom > 0) {
+      return Math.ceil(maxBottom + paddingBottom);
+    }
+    return Math.ceil(body.getBoundingClientRect().height || body.offsetHeight || 0);
+  }
   function reportHeight() {
     rafId = 0;
-    var h = Math.max(
-      document.documentElement ? document.documentElement.scrollHeight : 0,
-      document.body ? document.body.scrollHeight : 0
-    );
-    if (window.parent) {
+    var h = measureContentHeight();
+    if (window.parent && h > 0) {
       window.parent.postMessage({ type: 'ello-visual:height', channel: CHANNEL, height: h }, '*');
     }
   }
   function scheduleHeight() {
     if (!rafId) rafId = requestAnimationFrame(reportHeight);
+  }
+  if (${JSON.stringify(options.dark)} && document.documentElement) {
+    document.documentElement.classList.add('dark');
   }
   window.addEventListener('message', function(ev) {
     var d = ev && ev.data;
@@ -268,6 +289,9 @@ export function buildElloVisualDocument(options: {
       }
     }
   });
+  if (window.parent) {
+    window.parent.postMessage({ type: 'ello-visual:ready', channel: CHANNEL }, '*');
+  }
   if (ALLOWED_HREFS) {
     document.addEventListener('click', function(ev) {
       var a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
@@ -281,6 +305,7 @@ export function buildElloVisualDocument(options: {
   }
   if (typeof ResizeObserver === 'function') {
     var ro = new ResizeObserver(scheduleHeight);
+    if (document.body) ro.observe(document.body);
     if (document.documentElement) ro.observe(document.documentElement);
   }
   if (typeof MutationObserver === 'function' && document.documentElement) {

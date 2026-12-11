@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import {
   useCallback,
+  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -26,6 +28,8 @@ import { Streamdown } from 'streamdown';
 
 import {
   extractMarkdownToc,
+  nextMarkdownHeadingSlug,
+  parseSimpleMermaidFlow,
   splitMermaidBlocks,
 } from './markdown-preview-helpers';
 
@@ -47,55 +51,11 @@ const SHIKI_THEMES: ['github-light', 'github-dark'] = [
   'github-dark',
 ];
 
-interface ParsedFlowEdge {
-  from: string;
-  to: string;
-  label?: string;
-}
-
-function parseSimpleMermaidFlow(source: string): {
-  nodes: string[];
-  edges: ParsedFlowEdge[];
-} {
-  const nodes: string[] = [];
-  const nodeSet = new Set<string>();
-  const edges: ParsedFlowEdge[] = [];
-  const addNode = (name: string) => {
-    const clean = name.trim().replace(/^["'[]+|["'\]]+$/g, '');
-    if (!clean) return '';
-    if (!nodeSet.has(clean)) {
-      nodeSet.add(clean);
-      nodes.push(clean);
-    }
-    return clean;
-  };
-  for (const rawLine of source.split('\n')) {
-    const line = rawLine.trim();
-    if (
-      !line ||
-      line.startsWith('%%') ||
-      /^(flowchart|graph|sequenceDiagram|subgraph|end)\b/i.test(line)
-    ) {
-      continue;
-    }
-    const arrowMatch =
-      /^([^\s\-=]+(?:\[[^\]]+\])?)\s*(?:-->|-->>|->>|->)\s*(?:\|([^|]+)\|\s*)?([^\s;]+(?:\[[^\]]+\])?)/.exec(
-        line,
-      );
-    if (arrowMatch?.[1] && arrowMatch[3]) {
-      const from = addNode(
-        arrowMatch[1].replace(/\[[^\]]+\]/, (m) => m.slice(1, -1)),
-      );
-      const to = addNode(
-        arrowMatch[3].replace(/\[[^\]]+\]/, (m) => m.slice(1, -1)),
-      );
-      if (from && to) {
-        edges.push({ from, to, label: arrowMatch[2]?.trim() });
-      }
-    }
-  }
-  return { nodes, edges };
-}
+const MERMAID_NODE_WIDTH = 136;
+const MERMAID_NODE_HEIGHT = 44;
+const MERMAID_NODE_GAP = 36;
+const MERMAID_NODE_STEP = MERMAID_NODE_WIDTH + MERMAID_NODE_GAP;
+const MERMAID_PAD_X = 24;
 
 function MermaidInteractiveCanvas({
   source,
@@ -115,6 +75,16 @@ function MermaidInteractiveCanvas({
   onPointerUp: () => void;
 }) {
   const parsed = useMemo(() => parseSimpleMermaidFlow(source), [source]);
+  const nodeIndexById = useMemo(
+    () => new Map(parsed.nodes.map((node, idx) => [node.id, idx])),
+    [parsed.nodes],
+  );
+  const svgWidth = Math.max(
+    360,
+    MERMAID_PAD_X * 2 +
+      parsed.nodes.length * MERMAID_NODE_STEP -
+      MERMAID_NODE_GAP,
+  );
 
   return (
     <div
@@ -137,7 +107,7 @@ function MermaidInteractiveCanvas({
           <svg
             role="img"
             aria-label="Mermaid diagram"
-            viewBox={`0 0 ${Math.max(360, parsed.nodes.length * 148)} 140`}
+            viewBox={`0 0 ${svgWidth} 140`}
             className="h-auto max-w-full overflow-visible"
           >
             <defs>
@@ -157,27 +127,53 @@ function MermaidInteractiveCanvas({
               </marker>
             </defs>
             {parsed.edges.map((edge, idx) => {
-              const fromIdx = parsed.nodes.indexOf(edge.from);
-              const toIdx = parsed.nodes.indexOf(edge.to);
-              if (fromIdx < 0 || toIdx < 0) return null;
-              const x1 = 24 + fromIdx * 148 + 116;
-              const x2 = 24 + toIdx * 148;
+              const fromIdx = nodeIndexById.get(edge.from);
+              const toIdx = nodeIndexById.get(edge.to);
+              if (fromIdx === undefined || toIdx === undefined) return null;
+              const isForwardAdjacent = toIdx === fromIdx + 1;
               const y = 70;
+              const x1 =
+                toIdx >= fromIdx
+                  ? MERMAID_PAD_X +
+                    fromIdx * MERMAID_NODE_STEP +
+                    MERMAID_NODE_WIDTH
+                  : MERMAID_PAD_X + fromIdx * MERMAID_NODE_STEP;
+              const x2 =
+                toIdx >= fromIdx
+                  ? MERMAID_PAD_X + toIdx * MERMAID_NODE_STEP
+                  : MERMAID_PAD_X +
+                    toIdx * MERMAID_NODE_STEP +
+                    MERMAID_NODE_WIDTH;
+              const midX = (x1 + x2) / 2;
+              const arcControlY = toIdx > fromIdx ? 18 : 124;
               return (
-                <g key={`${edge.from}-${edge.to}-${idx}`}>
-                  <line
-                    x1={x1}
-                    y1={y}
-                    x2={x2}
-                    y2={y}
-                    strokeWidth={1.5}
-                    className="stroke-muted-foreground"
-                    markerEnd="url(#ello-mermaid-arrow)"
-                  />
+                <g
+                  key={`${edge.from}-${edge.to}-${idx}`}
+                  data-mermaid-edge={`${edge.from}->${edge.to}`}
+                >
+                  {isForwardAdjacent ? (
+                    <line
+                      x1={x1}
+                      y1={y}
+                      x2={x2}
+                      y2={y}
+                      strokeWidth={1.5}
+                      className="stroke-muted-foreground"
+                      markerEnd="url(#ello-mermaid-arrow)"
+                    />
+                  ) : (
+                    <path
+                      d={`M ${x1} ${y} Q ${midX} ${arcControlY} ${x2} ${y}`}
+                      fill="none"
+                      strokeWidth={1.5}
+                      className="stroke-muted-foreground"
+                      markerEnd="url(#ello-mermaid-arrow)"
+                    />
+                  )}
                   {edge.label && (
                     <text
-                      x={(x1 + x2) / 2}
-                      y={y - 8}
+                      x={midX}
+                      y={isForwardAdjacent ? y - 8 : arcControlY}
                       textAnchor="middle"
                       className="fill-muted-foreground text-[10px]"
                     >
@@ -188,26 +184,31 @@ function MermaidInteractiveCanvas({
               );
             })}
             {parsed.nodes.map((node, idx) => {
-              const x = 24 + idx * 148;
+              const x = MERMAID_PAD_X + idx * MERMAID_NODE_STEP;
               const y = 48;
+              const displayLabel =
+                node.label.length > 18
+                  ? `${node.label.slice(0, 17)}…`
+                  : node.label;
               return (
-                <g key={node}>
+                <g key={node.id} data-mermaid-node-id={node.id}>
+                  <title>{node.label}</title>
                   <rect
                     x={x}
                     y={y}
-                    width={116}
-                    height={44}
+                    width={MERMAID_NODE_WIDTH}
+                    height={MERMAID_NODE_HEIGHT}
                     rx={8}
                     className="fill-card stroke-border"
                     strokeWidth={1.25}
                   />
                   <text
-                    x={x + 58}
+                    x={x + MERMAID_NODE_WIDTH / 2}
                     y={y + 26}
                     textAnchor="middle"
                     className="fill-foreground text-[11px] font-medium"
                   >
-                    {node.length > 16 ? `${node.slice(0, 15)}…` : node}
+                    {displayLabel}
                   </text>
                 </g>
               );
@@ -282,11 +283,13 @@ function MermaidDiagramCard({ source }: { source: string }) {
     <>
       <div
         data-testid="mermaid-diagram-card"
-        className="my-3 rounded-lg border border-border bg-card"
+        className="my-3 overflow-hidden rounded-lg border border-border bg-card"
       >
-        <div className="flex h-8 items-center justify-between border-b border-border px-2.5 text-2xs text-muted-foreground">
-          <span className="font-mono font-medium text-foreground">Mermaid</span>
-          <div className="flex items-center gap-1">
+        <div className="flex min-h-8 min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-border px-2 text-2xs text-muted-foreground">
+          <span className="shrink-0 font-mono font-medium text-foreground">
+            Mermaid
+          </span>
+          <div className="flex shrink-0 items-center gap-0.5">
             <span className="px-1 font-mono tabular-nums">
               {Math.round(zoom * 100)}%
             </span>
@@ -405,6 +408,8 @@ export interface MarkdownRichPreviewProps {
  * - 内置 Mermaid 滚轮/按钮缩放、拖拽平移与全屏查看；
  * - 带 `:line` 时由上层路由自动切至 `source` 模式并高亮闪烁。
  */
+const NARROW_PREVIEW_BREAKPOINT_PX = 560;
+
 export function MarkdownRichPreview({
   filePath,
   worktreeId,
@@ -415,8 +420,40 @@ export function MarkdownRichPreview({
   diffOverride,
 }: MarkdownRichPreviewProps) {
   const { pick } = useI18n();
-  const [tocOpen, setTocOpen] = useState(true);
+  const containerRef = useRef<HTMLElement>(null);
+  const articleRef = useRef<HTMLElement>(null);
+  const [isNarrow, setIsNarrow] = useState(false);
+  const [userTocOverride, setUserTocOverride] = useState<boolean | null>(null);
   const [copied, setCopied] = useState(false);
+
+  // 检测预览容器宽度：< 560px 窄分屏下默认收起 TOC，展开时改浮层避免挤压正文
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const syncWidth = (width: number) => {
+      if (width <= 0) return;
+      const nextNarrow = width < NARROW_PREVIEW_BREAKPOINT_PX;
+      setIsNarrow((prev) => {
+        if (prev !== nextNarrow) {
+          setUserTocOverride(null);
+        }
+        return nextNarrow;
+      });
+    };
+    syncWidth(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      const width =
+        entries[0]?.contentRect.width ?? el.getBoundingClientRect().width;
+      syncWidth(width);
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, []);
+
+  const tocOpen = userTocOverride ?? !isNarrow;
 
   const fileQuery = useWorktreeFile(
     contentOverride === undefined ? (worktreeId ?? null) : null,
@@ -436,6 +473,35 @@ export function MarkdownRichPreview({
   const segments = useMemo(
     () => splitMermaidBlocks(markdownContent),
     [markdownContent],
+  );
+
+  // 为渲染后的 Markdown 标题注入与 extractMarkdownToc 一致的确定性 id/data-toc-id，确保 TOC 点击平滑跳转
+  useLayoutEffect(() => {
+    if (viewMode !== 'preview' || !articleRef.current) return;
+    const headings = Array.from(
+      articleRef.current.querySelectorAll<HTMLHeadingElement>('h1, h2, h3'),
+    );
+    const slugCount = new Map<string, number>();
+    for (const heading of headings) {
+      const id = nextMarkdownHeadingSlug(heading.textContent, slugCount);
+      heading.id = id;
+      heading.dataset.tocId = id;
+    }
+  }, [markdownContent, viewMode]);
+
+  const handleJumpToHeading = useCallback(
+    (id: string) => {
+      const scopedTarget = Array.from(
+        articleRef.current?.querySelectorAll<HTMLElement>('[data-toc-id]') ??
+          [],
+      ).find((el) => el.dataset.tocId === id);
+      const target = scopedTarget ?? document.getElementById(id);
+      target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (isNarrow) {
+        setUserTocOverride(false);
+      }
+    },
+    [isNarrow],
   );
 
   const diffLines = useMemo(() => {
@@ -471,7 +537,9 @@ export function MarkdownRichPreview({
 
   return (
     <section
+      ref={containerRef}
       data-testid="markdown-rich-preview"
+      data-narrow={isNarrow ? 'true' : 'false'}
       aria-label={fileName}
       className="flex h-full min-h-0 flex-col bg-background"
     >
@@ -561,7 +629,7 @@ export function MarkdownRichPreview({
               })}
               aria-pressed={tocOpen}
               onClick={() => {
-                setTocOpen((v) => !v);
+                setUserTocOverride(!tocOpen);
               }}
             >
               <ListTree className="size-3.5" />
@@ -611,8 +679,13 @@ export function MarkdownRichPreview({
           )}
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div className="min-w-0 flex-1 overflow-y-auto px-6 py-5">
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          <div
+            className={cn(
+              'min-w-0 flex-1 overflow-y-auto',
+              isNarrow ? 'px-3.5 py-4' : 'px-6 py-5',
+            )}
+          >
             {fileQuery.isLoading && contentOverride === undefined ? (
               <div className="text-xs text-muted-foreground">
                 {pick({ zh: '正在加载文档…', en: 'Loading document…' })}
@@ -622,14 +695,17 @@ export function MarkdownRichPreview({
                 {pick({ zh: '文档为空', en: 'Document is empty' })}
               </div>
             ) : (
-              <article className="mx-auto max-w-[72ch] text-sm leading-relaxed text-foreground">
+              <article
+                ref={articleRef}
+                className="mx-auto max-w-[72ch] min-w-0 text-sm leading-relaxed [overflow-wrap:anywhere] text-foreground [&_code]:[overflow-wrap:anywhere] [&_h1]:[overflow-wrap:anywhere] [&_h2]:[overflow-wrap:anywhere] [&_h3]:[overflow-wrap:anywhere]"
+              >
                 {segments.map((seg, idx) =>
                   seg.kind === 'mermaid' ? (
                     <MermaidDiagramCard key={`m-${idx}`} source={seg.content} />
                   ) : (
                     <Streamdown
                       key={`md-${idx}`}
-                      className="ello-markdown"
+                      className="ello-markdown min-w-0"
                       plugins={STREAMDOWN_PLUGINS}
                       shikiTheme={SHIKI_THEMES}
                     >
@@ -641,12 +717,18 @@ export function MarkdownRichPreview({
             )}
           </div>
 
-          {/* 可折叠吸顶大纲（TOC） */}
+          {/* 宽屏吸顶侧栏 TOC；< 560px 窄分屏切换为浮层面板，绝不挤压正文宽度 */}
           {tocOpen && tocItems.length > 0 && (
             <aside
               data-testid="markdown-toc"
+              data-toc-layout={isNarrow ? 'overlay' : 'sidebar'}
               aria-label={pick({ zh: '文档大纲', en: 'Table of contents' })}
-              className="w-[184px] shrink-0 overflow-y-auto border-l border-border bg-card/50 px-3 py-3"
+              className={cn(
+                'overflow-y-auto px-3 py-3',
+                isNarrow
+                  ? 'absolute top-2 right-2 z-20 max-h-[65%] w-[220px] max-w-[calc(100%-16px)] rounded-lg border border-border bg-popover/95 shadow-md backdrop-blur-xs'
+                  : 'w-[184px] shrink-0 border-l border-border bg-card/50',
+              )}
             >
               <div className="mb-2 text-2xs font-medium text-muted-foreground uppercase">
                 {pick({ zh: '大纲', en: 'Outline' })}
@@ -660,8 +742,7 @@ export function MarkdownRichPreview({
                     <button
                       type="button"
                       onClick={() => {
-                        const target = document.getElementById(item.id);
-                        target?.scrollIntoView({ behavior: 'smooth' });
+                        handleJumpToHeading(item.id);
                       }}
                       className="w-full cursor-pointer truncate text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
                     >

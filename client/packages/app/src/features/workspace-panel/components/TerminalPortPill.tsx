@@ -129,7 +129,7 @@ export function TerminalPortPill({
     <div
       data-testid="terminal-port-pills"
       className={cn(
-        'flex flex-wrap items-center justify-end gap-1.5 border-b border-border bg-card px-2.5 py-1',
+        'flex [scrollbar-width:none] flex-nowrap items-center gap-1.5 overflow-x-auto border-b border-border bg-card px-2.5 py-1 [&::-webkit-scrollbar]:hidden',
         className,
       )}
     >
@@ -143,7 +143,7 @@ export function TerminalPortPill({
             onClick={() => {
               onOpenPreview(url);
             }}
-            className="inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2.5 text-2xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+            className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border bg-secondary/70 px-2.5 text-2xs font-medium whitespace-nowrap text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
           >
             <span
               aria-hidden

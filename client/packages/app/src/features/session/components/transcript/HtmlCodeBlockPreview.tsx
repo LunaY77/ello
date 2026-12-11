@@ -54,7 +54,7 @@ export const HtmlCodeBlockPreview = memo(function HtmlCodeBlockPreview({
             )}
           >
             <Code2 aria-hidden className="size-3" />
-            <span>Code</span>
+            <span>{pick({ zh: '源码', en: 'Code' })}</span>
           </button>
           <button
             type="button"
@@ -72,7 +72,7 @@ export const HtmlCodeBlockPreview = memo(function HtmlCodeBlockPreview({
             )}
           >
             <Eye aria-hidden className="size-3" />
-            <span>Preview</span>
+            <span>{pick({ zh: '预览', en: 'Preview' })}</span>
           </button>
         </div>
       </div>

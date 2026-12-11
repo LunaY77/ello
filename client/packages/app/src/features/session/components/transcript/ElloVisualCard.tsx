@@ -77,7 +77,7 @@ export const ElloVisualCard = memo(function ElloVisualCard({
 
   const effectiveRevision = revisionOverride ?? fetchedRevision;
   const governorRef = useRef<VisualHeightGovernor>(
-    new VisualHeightGovernor(getCachedVisualHeight(effectiveRevision) ?? 220),
+    new VisualHeightGovernor(getCachedVisualHeight(effectiveRevision) ?? 120),
   );
   const [height, setHeight] = useState<number>(
     () => governorRef.current.currentHeight,
@@ -142,41 +142,44 @@ export const ElloVisualCard = memo(function ElloVisualCard({
     });
   }, [bootstrapNonce, channel, hasLocalImages, rawHtml, validFile]);
 
-  // 监听 html.dark 变化，0ms postMessage 热同步主题变量，不重建 iframe
+  const postTheme = useCallback(() => {
+    const target = iframeRef.current?.contentWindow;
+    if (!target) return;
+    const { dark, vars } = extractElloThemeVars();
+    target.postMessage({ type: 'ello-visual:theme', channel, dark, vars }, '*');
+  }, [channel]);
+
+  // 监听 html.dark 变化并在挂载后立即同步一次主题变量，避免早于 ThemeRoot/ThemeEffect 渲染导致暗黑首帧白底
   useEffect(() => {
     if (typeof document === 'undefined' || !srcDoc) return;
-    const postTheme = () => {
-      const target = iframeRef.current?.contentWindow;
-      if (!target) return;
-      const { dark, vars } = extractElloThemeVars();
-      target.postMessage(
-        { type: 'ello-visual:theme', channel, dark, vars },
-        '*',
-      );
-    };
     const observer = new MutationObserver(postTheme);
     observer.observe(document.documentElement, {
       attributes: true,
       attributeFilter: ['class', 'data-theme'],
     });
+    postTheme();
     return () => {
       observer.disconnect();
     };
-  }, [channel, srcDoc]);
+  }, [postTheme, srcDoc]);
 
-  // 监听 iframe 高度上报与 ping/pong 5 秒心跳熔断
+  // 监听 iframe 高度上报、就绪握手与 ping/pong 5 秒心跳熔断
   useEffect(() => {
     if (!srcDoc || tripwireTripped) return;
     let pingSeq = 0;
     let missedPongs = 0;
 
     const handleMessage = (event: MessageEvent) => {
+      const iframeWindow = iframeRef.current?.contentWindow;
+      if (!iframeWindow || event.source !== iframeWindow) return;
       const data = event.data as
         | { type?: string; channel?: string; height?: number; seq?: number }
         | null
         | undefined;
       if (!data || data.channel !== channel) return;
-      if (
+      if (data.type === 'ello-visual:ready') {
+        postTheme();
+      } else if (
         data.type === 'ello-visual:height' &&
         typeof data.height === 'number'
       ) {
@@ -209,7 +212,7 @@ export const ElloVisualCard = memo(function ElloVisualCard({
       window.removeEventListener('message', handleMessage);
       window.clearInterval(timer);
     };
-  }, [channel, effectiveRevision, srcDoc, tripwireTripped]);
+  }, [channel, effectiveRevision, postTheme, srcDoc, tripwireTripped]);
 
   const handleOpenRightSplit = useCallback(() => {
     if (!rawHtml) return;
@@ -319,16 +322,19 @@ export const ElloVisualCard = memo(function ElloVisualCard({
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
           srcDoc={srcDoc}
+          onLoad={postTheme}
           style={{ height: `${height}px` }}
           className="block w-full border-0 bg-transparent"
         />
       )}
 
-      <figcaption className="flex items-center justify-between border-t border-border/70 px-3 py-1.5 text-2xs text-muted-foreground">
-        <span className="truncate font-medium text-foreground">
+      <figcaption className="flex min-w-0 items-center justify-between gap-2 border-t border-border/70 px-3 py-1.5 text-2xs text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate font-medium text-foreground">
           {displayTitle}
         </span>
-        <span className="shrink-0 font-mono">{file}</span>
+        <span title={file} className="max-w-[40%] shrink-0 truncate font-mono">
+          {file}
+        </span>
       </figcaption>
     </figure>
   );

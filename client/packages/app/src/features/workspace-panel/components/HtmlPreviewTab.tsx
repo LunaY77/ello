@@ -16,6 +16,21 @@ export interface HtmlPreviewTabProps {
   onOpenSource?: (filePath: string) => void;
 }
 
+const HTML_PREVIEW_SRCDOC_CSP =
+  "connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; frame-src 'none'";
+
+/** 为 Web `srcDoc` 降级分支注入网络与表单隔离 CSP，防止预览页外发请求或提交表单。 */
+function injectHtmlPreviewCsp(html: string): string {
+  const metaTag = `<meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_SRCDOC_CSP}">`;
+  if (/<head[\s>]/i.test(html)) {
+    return html.replace(/<head([^>]*)>/i, `<head$1>${metaTag}`);
+  }
+  if (/<html[\s>]/i.test(html)) {
+    return html.replace(/<html([^>]*)>/i, `<html$1><head>${metaTag}</head>`);
+  }
+  return `<!doctype html><html><head>${metaTag}</head><body>${html}</body></html>`;
+}
+
 /**
  * 右分屏 HTML 隔离沙箱预览标签页：
  * - Web 端与内联预览固定使用 `<iframe sandbox="allow-scripts" referrerPolicy="no-referrer">`（**严禁 `allow-same-origin`**）；
@@ -43,6 +58,10 @@ export function HtmlPreviewTab({
   );
 
   const resolvedHtml = htmlOverride ?? fileQuery.data?.content ?? '';
+  const sandboxedSrcDoc = useMemo(
+    () => (resolvedHtml ? injectHtmlPreviewCsp(resolvedHtml) : ''),
+    [resolvedHtml],
+  );
   const displayName = useMemo(
     () => (filePath ? filePath.split('/').pop() || title : title),
     [filePath, title],
@@ -81,10 +100,13 @@ export function HtmlPreviewTab({
           >
             {displayName}
           </span>
-          <span className="shrink-0 rounded border border-border bg-secondary px-1.5 py-px text-2xs text-muted-foreground">
-            {previewProtocolUrl
-              ? 'ello-preview://'
-              : pick({ zh: '沙箱预览', en: 'Sandboxed' })}
+          <span
+            data-preview-transport={
+              previewProtocolUrl ? 'ello-preview' : 'srcdoc'
+            }
+            className="shrink-0 rounded border border-border bg-secondary px-1.5 py-px text-2xs text-muted-foreground"
+          >
+            {pick({ zh: '沙箱预览', en: 'Sandboxed' })}
           </span>
         </div>
 
@@ -141,11 +163,11 @@ export function HtmlPreviewTab({
             referrerPolicy="no-referrer"
             className="h-full w-full border-0 bg-background"
           />
-        ) : resolvedHtml ? (
+        ) : sandboxedSrcDoc ? (
           <iframe
             key={reloadNonce}
             title={displayName}
-            srcDoc={resolvedHtml}
+            srcDoc={sandboxedSrcDoc}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             className="h-full w-full border-0 bg-background"
