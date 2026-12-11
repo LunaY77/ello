@@ -122,6 +122,8 @@ export interface BrowserTabProps {
   sessionId: string | null;
   url: string;
   onUrlChange: (url: string) => void;
+  /** 可选：页面标题变更时回调给外层 SpaceTabBar 显示友好标签标题。 */
+  onTitleChange?: (title: string) => void;
   /** 统一标签页 ID（`btab_...`，遵循 A2 裁决）。 */
   browserTabId?: string;
   /** 可选多子 Tab 初始列表（严守 `browser_tab_id` 命名）。 */
@@ -166,6 +168,7 @@ export function BrowserTab({
   sessionId,
   url,
   onUrlChange,
+  onTitleChange,
   browserTabId: browserTabIdProp,
   initialTabs,
   devServers: devServersProp,
@@ -290,11 +293,21 @@ export function BrowserTab({
   const urlInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const latestUrlRef = useRef(effectiveUrl);
+  const onUrlChangeRef = useRef(onUrlChange);
+  const onTitleChangeRef = useRef(onTitleChange);
   const tabCreatedRef = useRef(false);
   const occludedRef = useRef(nativeBrowserOccludedCount > 0);
   const paneActiveRef = useRef(paneActive);
   const handoffBusyRef = useRef(false);
   const slowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    onUrlChangeRef.current = onUrlChange;
+  }, [onUrlChange]);
+
+  useEffect(() => {
+    onTitleChangeRef.current = onTitleChange;
+  }, [onTitleChange]);
 
   useEffect(() => {
     occludedRef.current = nativeBrowserOccludedCount > 0;
@@ -362,15 +375,16 @@ export function BrowserTab({
         updateActiveSubTabMeta(snapshot.browser_tab_id, {
           title: snapshot.title,
         });
+        onTitleChangeRef.current?.(snapshot.title);
       }
       if (snapshot.url && snapshot.url !== latestUrlRef.current) {
         latestUrlRef.current = snapshot.url;
         setUrlInput(snapshot.url);
         updateActiveSubTabMeta(snapshot.browser_tab_id, { url: snapshot.url });
-        onUrlChange(snapshot.url);
+        onUrlChangeRef.current(snapshot.url);
       }
     },
-    [clearSlowTimer, onUrlChange, updateActiveSubTabMeta],
+    [clearSlowTimer, updateActiveSubTabMeta],
   );
 
   useEffect(() => {
@@ -411,21 +425,55 @@ export function BrowserTab({
     nativeViewVisibleRef.current = nativeViewVisible;
   }, [nativeViewVisible]);
 
+  const recreatingRef = useRef(false);
+
   const pushCurrentBounds = useCallback(
     (visible: boolean) => {
       const hostEl = hostRef.current;
       if (!hostEl) return;
       if (!isElectronDesktop() || !tabCreatedRef.current) return;
       const rect = hostEl.getBoundingClientRect();
-      void syncBrowserTabBounds(browserTabId, {
+      const nextBounds = {
         x: Math.max(0, Math.round(rect.left)),
         y: Math.max(0, Math.round(rect.top)),
         width: Math.max(0, Math.round(rect.width)),
         height: Math.max(0, Math.round(rect.height)),
         visible,
-      }).catch(() => undefined);
+      };
+      void syncBrowserTabBounds(browserTabId, nextBounds).catch(
+        (err: unknown) => {
+          // 若后台隐藏保活池（6-LRU）回收了该视图，再次可见时按保留 URL 自动重建
+          const msg = err instanceof Error ? err.message : String(err);
+          if (
+            !visible ||
+            recreatingRef.current ||
+            !mountedRef.current ||
+            !latestUrlRef.current.trim() ||
+            !/unknown browser_tab_id/i.test(msg)
+          ) {
+            return;
+          }
+          recreatingRef.current = true;
+          void createDesktopBrowserTab({
+            browserTabId,
+            profileId: 'default',
+            url: latestUrlRef.current.trim(),
+            bounds: nextBounds,
+          })
+            .then((snap) => {
+              applyDesktopSnapshot(snap);
+              if (mountedRef.current) {
+                setTabReadySeq((prev) => prev + 1);
+              }
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              recreatingRef.current = false;
+            });
+        },
+      );
     },
-    [browserTabId],
+    [applyDesktopSnapshot, browserTabId],
   );
 
   // Electron Desktop Mode: 仅依赖 [browserTabId, mode]，切换 URL 绝不拆卸重挂载原生视图；底层静默使用单一默认持久化分区。
@@ -469,18 +517,27 @@ export function BrowserTab({
     pushCurrentBounds(initialVisible);
 
     let resizeObserver: ResizeObserver | null = null;
+    let resizeRaf: number | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       resizeObserver = new ResizeObserver((entries) => {
         const rect = entries[0]?.contentRect;
-        if (rect && (rect.width === 0 || rect.height === 0)) {
-          pushCurrentBounds(false);
-          return;
+        if (resizeRaf !== null) {
+          cancelAnimationFrame(resizeRaf);
         }
-        pushCurrentBounds(
-          nativeViewVisibleRef.current &&
-            !hasActiveDomOverlay() &&
-            !occludedRef.current,
-        );
+        // 使用 rAF 合并分屏拖拽期间的高频矩形更新，避免主进程 IPC 抖动
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = null;
+          if (!mountedRef.current) return;
+          if (rect && (rect.width === 0 || rect.height === 0)) {
+            pushCurrentBounds(false);
+            return;
+          }
+          pushCurrentBounds(
+            nativeViewVisibleRef.current &&
+              !hasActiveDomOverlay() &&
+              !occludedRef.current,
+          );
+        });
       });
       resizeObserver.observe(hostEl);
     }
@@ -503,6 +560,9 @@ export function BrowserTab({
     }
 
     return () => {
+      if (resizeRaf !== null) {
+        cancelAnimationFrame(resizeRaf);
+      }
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
       if (isElectronDesktop() && tabCreatedRef.current) {

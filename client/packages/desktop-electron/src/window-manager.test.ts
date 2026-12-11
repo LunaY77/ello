@@ -511,4 +511,57 @@ describe('WindowManager', () => {
     expect(clearRes.syncedCount).toBe(0);
     expect(tabWc.executedScripts.at(-1)).toContain('data-ello-pins-host');
   });
+
+  it('enforces 6-LRU eviction on hidden keep-alive WebContentsViews without evicting visible tabs', async () => {
+    const mock = createMockElectronRuntime();
+    const manager = new WindowManager(mock.runtime);
+    await manager.createMainWindow({ appUrl: 'http://127.0.0.1:4198' });
+
+    // Create 1 visible tab that must NEVER be evicted
+    await manager.createTab({
+      browserTabId: 'btab_visible',
+      url: 'https://example.com/visible',
+      bounds: { x: 0, y: 0, width: 600, height: 400, visible: true },
+    });
+
+    // Create 6 hidden keep-alive tabs (at exact cap)
+    for (let i = 1; i <= 6; i += 1) {
+      await manager.createTab({
+        browserTabId: `btab_h${String(i)}`,
+        url: `https://example.com/h${String(i)}`,
+        bounds: { x: 0, y: 0, width: 0, height: 0, visible: false },
+      });
+    }
+    expect(manager.listTabs().map((t) => t.browser_tab_id)).toHaveLength(7);
+
+    // Touch btab_h1 by showing then hiding it so btab_h2 becomes the LRU victim
+    manager.setTabBounds('btab_h1', {
+      x: 0,
+      y: 0,
+      width: 600,
+      height: 400,
+      visible: true,
+    });
+    manager.setTabBounds('btab_h1', {
+      x: 0,
+      y: 0,
+      width: 0,
+      height: 0,
+      visible: false,
+    });
+
+    // Adding a 7th hidden tab evicts btab_h2 (oldest untouched hidden tab) while keeping btab_visible & btab_h1
+    await manager.createTab({
+      browserTabId: 'btab_h7',
+      url: 'https://example.com/h7',
+      bounds: { x: 0, y: 0, width: 0, height: 0, visible: false },
+    });
+
+    const remainingIds = manager.listTabs().map((t) => t.browser_tab_id);
+    expect(remainingIds).toContain('btab_visible');
+    expect(remainingIds).toContain('btab_h1');
+    expect(remainingIds).toContain('btab_h7');
+    expect(remainingIds).not.toContain('btab_h2');
+    expect(remainingIds).toHaveLength(7);
+  });
 });

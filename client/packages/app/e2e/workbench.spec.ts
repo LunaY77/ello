@@ -75,15 +75,15 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await expect(page.getByRole('button', { name: /1 条批注/ })).toBeVisible();
 
   // Close right panel -> verify top-right expand button works cleanly!
-  await page.getByRole('button', { name: '收起右侧栏' }).click();
-  const reopenBtn = page.getByRole('button', { name: '打开右侧栏' });
+  await page.getByTestId('inspector-collapse-button').click();
+  const reopenBtn = page.getByTestId('space-expand-right-panel');
   await expect(reopenBtn).toBeVisible();
   await reopenBtn.click();
-  await expect(page.getByRole('button', { name: '收起右侧栏' })).toBeVisible();
+  await expect(page.getByTestId('inspector-collapse-button')).toBeVisible();
 
-  // Click Fork -> opens btw side thread tab in right panel (without leaving main chat)
+  // Click Fork -> opens btw side thread tab in right split pane (without leaving main chat)
   await forkBtn.click();
-  await expect(page.getByText('btw', { exact: true })).toBeVisible();
+  await expect(page.getByText('btw', { exact: true }).first()).toBeVisible();
 
   // Typing '/' in session Composer opens slash command menu
   const composer = page.getByRole('textbox', { name: '消息' });
@@ -98,12 +98,9 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await expect(page.getByText('Claude Sonnet 5.5')).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Hybrid right panel: pinned Bot info + '+' launcher + Terminal + Soul Read/Edit
-  await page.getByRole('button', { name: '新标签页' }).click();
-  await expect(
-    page.getByPlaceholder('搜索文件、工具或输入网址…'),
-  ).toBeVisible();
-  await page.getByRole('button', { name: /终端/ }).first().click();
+  // Bot Spaces v2 top tab bar '+': open Terminal tab in right split pane
+  await page.getByTestId('space-tab-add-primary').click();
+  await page.getByTestId('space-add-split-terminal-primary').click();
   const xtermCanvas = page.locator('.xterm').first();
   await expect(xtermCanvas).toBeVisible();
   await xtermCanvas.click();
@@ -111,11 +108,9 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await page.keyboard.press('Enter');
   await expect(page.getByText(/42 passed/).last()).toBeVisible();
 
-  // Pinned Home -> Bot Settings -> Soul Read/Edit
-  await page.getByRole('button', { name: /^Home/ }).click();
-  await page.getByRole('button', { name: 'Bot Settings' }).click();
-  await page.getByRole('button', { name: /人设说明/ }).click();
-  await expect(page.getByText('SOUL.md').first()).toBeVisible();
+  // Slimmed right inspector: Memory tab -> Soul Read/Edit
+  await page.getByTestId('inspector-tab-memory').click();
+  await expect(page.getByTestId('bot-memory-inspector')).toBeVisible();
   await expect(page.getByRole('button', { name: '阅读' })).toHaveAttribute(
     'aria-pressed',
     'true',

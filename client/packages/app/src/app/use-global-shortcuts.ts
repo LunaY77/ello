@@ -3,10 +3,15 @@ import { useEffect } from 'react';
 import { paths } from '@/config/paths';
 import { matches, type ShortcutId } from '@/lib/keymap';
 import { navigateTo } from '@/lib/navigation';
-import { isDesktop } from '@/lib/platform';
+import { isDesktop, isMac } from '@/lib/platform';
 import { getOverlaysActions, getOverlaysState } from '@/store/overlays';
 import { FONT_SIZE, getPrefsActions, getPrefsState } from '@/store/prefs';
-import { getWorkbenchActions, getWorkbenchState } from '@/store/workbench';
+import {
+  getWorkbenchActions,
+  getWorkbenchState,
+  parseSpaceKey,
+  type SpacePaneKey,
+} from '@/store/workbench';
 
 const LANDMARK_ORDER = [
   'app-rail',
@@ -103,22 +108,30 @@ export function useGlobalShortcuts(): void {
       [
         'app.terminal',
         () => {
-          const prefs = getPrefsState();
           const wb = getWorkbenchState();
-          const activeTabObj = wb.rpTabs.find((tab) => tab.id === wb.activeTab);
-          if (prefs.rightPanel.open && activeTabObj?.kind === 'terminal') {
-            getPrefsActions().setRightPanelOpen(false);
-          } else {
-            const existingTerm = wb.rpTabs.find(
-              (tab) => tab.kind === 'terminal',
+          const activeKey = wb.activeSpaceKey;
+          if (!activeKey) return;
+          const parsed = parseSpaceKey(activeKey);
+          if (parsed.kind !== 'bot') return;
+          const layout = wb.spacesByKey[activeKey];
+          const existing =
+            layout?.primary.tabs.find((t) => t.kind === 'terminal') ??
+            layout?.secondary?.tabs.find((t) => t.kind === 'terminal');
+          if (existing && layout) {
+            const inPrimary = layout.primary.tabs.some(
+              (t) => t.id === existing.id,
             );
-            if (existingTerm) {
-              getWorkbenchActions().setActiveTab(existingTerm.id);
-            } else {
-              getWorkbenchActions().openNewTerminalTab();
-            }
-            getPrefsActions().setRightPanelOpen(true);
+            getWorkbenchActions().selectSpaceTab(
+              activeKey,
+              inPrimary ? 'primary' : 'secondary',
+              existing.id,
+            );
+            return;
           }
+          getWorkbenchActions().openToolTab(parsed.id, {
+            kind: 'terminal',
+            title: 'Terminal',
+          });
         },
       ],
       [
@@ -177,6 +190,66 @@ export function useGlobalShortcuts(): void {
         cycleLandmarkFocus(event.shiftKey);
         return;
       }
+
+      // Bot Spaces v2 快捷键（⌘T / ⌘W / ⌘\ / ⌘1-9 精准作用于当前焦点分屏）
+      const mod = isMac()
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      const overlays = getOverlaysState();
+      if (mod && !event.altKey && !event.shiftKey && !overlays.dialog) {
+        const wb = getWorkbenchState();
+        const activeKey = wb.activeSpaceKey;
+        const parsed = activeKey ? parseSpaceKey(activeKey) : null;
+        if (activeKey && parsed?.kind === 'bot') {
+          const lower = event.key.toLowerCase();
+          if (lower === 't') {
+            event.preventDefault();
+            getWorkbenchActions().openDraftTab(parsed.id);
+            return;
+          }
+          if (lower === 'w') {
+            event.preventDefault();
+            window.dispatchEvent(
+              new CustomEvent('ello:space-close-active-tab'),
+            );
+            return;
+          }
+          if (event.key === '\\') {
+            event.preventDefault();
+            getWorkbenchActions().toggleSplit(activeKey);
+            return;
+          }
+          if (event.key >= '1' && event.key <= '9') {
+            const layout = wb.spacesByKey[activeKey];
+            if (layout) {
+              const pane: SpacePaneKey =
+                layout.focusedPane === 'secondary' && layout.secondary
+                  ? 'secondary'
+                  : 'primary';
+              const paneState =
+                pane === 'primary' ? layout.primary : layout.secondary;
+              if (paneState && paneState.tabs.length > 0) {
+                const digit = Number(event.key);
+                const idx =
+                  digit === 9
+                    ? paneState.tabs.length - 1
+                    : Math.min(digit - 1, paneState.tabs.length - 1);
+                const target = paneState.tabs[idx];
+                if (target) {
+                  event.preventDefault();
+                  getWorkbenchActions().selectSpaceTab(
+                    activeKey,
+                    pane,
+                    target.id,
+                  );
+                  return;
+                }
+              }
+            }
+          }
+        }
+      }
+
       for (const [id, run] of handlers) {
         if (matches(event, id, { desktop })) {
           event.preventDefault();

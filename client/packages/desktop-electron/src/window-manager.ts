@@ -38,6 +38,9 @@ import {
 const PROFILE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const DEFAULT_PROFILE_ID = 'default';
 
+/** 跨多 Bot Space 后台隐藏保活的原生 `WebContentsView` 最大数量（超出按 LRU 回收）。 */
+export const MAX_HIDDEN_KEEP_ALIVE_TABS = 6;
+
 /** `captureTabScreenshotResult` 返回的截图载荷。 */
 export type {
   BrowserScreenshotResult,
@@ -66,6 +69,8 @@ interface ManagedBrowserTab {
   syncedComments: BrowserSyncedCommentPin[];
   commentLabels?: InspectUiLabels;
   pendingFocusCommentId: string | null;
+  /** 单调递增访问序号，用于跨 Bot Space 隐藏保活池 6-LRU 回收。 */
+  lastAccessedSeq: number;
   detachWebContentsListeners: () => void;
 }
 
@@ -178,8 +183,10 @@ export function generateBrowserTabId(): string {
 export class WindowManager implements CdpTargetResolver {
   private readonly runtime: ElectronRuntime;
   private readonly platform: NodeJS.Platform;
+  private readonly maxHiddenKeepAliveTabs: number;
   private mainWindow: ElectronBrowserWindow | null = null;
   private quitting = false;
+  private accessSeq = 0;
   private readonly tabs = new Map<string, ManagedBrowserTab>();
   private readonly onTabClosedCallbacks = new Set<
     (browserTabId: string) => void
@@ -187,10 +194,45 @@ export class WindowManager implements CdpTargetResolver {
 
   constructor(
     runtime: ElectronRuntime,
-    options?: { platform?: NodeJS.Platform },
+    options?: {
+      platform?: NodeJS.Platform;
+      maxHiddenKeepAliveTabs?: number;
+    },
   ) {
     this.runtime = runtime;
     this.platform = options?.platform ?? process.platform;
+    this.maxHiddenKeepAliveTabs = Math.max(
+      1,
+      Math.floor(options?.maxHiddenKeepAliveTabs ?? MAX_HIDDEN_KEEP_ALIVE_TABS),
+    );
+  }
+
+  private touchTab(tab: ManagedBrowserTab): void {
+    this.accessSeq += 1;
+    tab.lastAccessedSeq = this.accessSeq;
+  }
+
+  /**
+   * 隐藏保活池 LRU 回收：跨多个 Bot 累计隐藏视图超过上限（默认 6 个）时，
+   * 仅回收最久未访问的隐藏 `WebContentsView`（绝不回收当前可见视图）。
+   */
+  private evictExcessHiddenTabs(protectedTabId?: string): string[] {
+    const hidden = [...this.tabs.values()].filter((tab) => !tab.visible);
+    if (hidden.length <= this.maxHiddenKeepAliveTabs) {
+      return [];
+    }
+    hidden.sort((a, b) => a.lastAccessedSeq - b.lastAccessedSeq);
+    const evicted: string[] = [];
+    let excess = hidden.length - this.maxHiddenKeepAliveTabs;
+    for (const candidate of hidden) {
+      if (excess <= 0) break;
+      if (candidate.browserTabId === protectedTabId) continue;
+      if (this.destroyTab(candidate.browserTabId)) {
+        evicted.push(candidate.browserTabId);
+        excess -= 1;
+      }
+    }
+    return evicted;
   }
 
   /** 标记进程正在退出，macOS 下关闭主窗口不再拦截隐藏。 */
@@ -292,6 +334,7 @@ export class WindowManager implements CdpTargetResolver {
 
     const existing = this.tabs.get(browserTabId);
     if (existing) {
+      this.touchTab(existing);
       if (options?.bounds) {
         this.setTabBounds(browserTabId, options.bounds);
       }
@@ -336,6 +379,7 @@ export class WindowManager implements CdpTargetResolver {
       syncedComments: [],
       commentLabels: undefined,
       pendingFocusCommentId: null,
+      lastAccessedSeq: ++this.accessSeq,
       detachWebContentsListeners: () => undefined,
     };
     this.tabs.set(browserTabId, managed);
@@ -343,6 +387,8 @@ export class WindowManager implements CdpTargetResolver {
 
     if (options?.bounds) {
       this.setTabBounds(browserTabId, options.bounds);
+    } else {
+      this.evictExcessHiddenTabs(browserTabId);
     }
 
     if (targetUrl) {
@@ -362,6 +408,9 @@ export class WindowManager implements CdpTargetResolver {
       boundsInput.visible && bounds.width > 0 && bounds.height > 0;
     tab.bounds = bounds;
     tab.visible = shouldShow;
+    if (shouldShow) {
+      this.touchTab(tab);
+    }
 
     const mainWindow = this.getMainWindow();
     if (mainWindow) {
@@ -378,6 +427,9 @@ export class WindowManager implements CdpTargetResolver {
       shouldShow ? bounds : { x: 0, y: 0, width: 0, height: 0 },
     );
     tab.view.setVisible?.(shouldShow);
+    if (!shouldShow) {
+      this.evictExcessHiddenTabs(browserTabId);
+    }
     return this.snapshotTab(tab);
   }
 
@@ -387,6 +439,7 @@ export class WindowManager implements CdpTargetResolver {
     rawUrl: string,
   ): Promise<BrowserTabSnapshot> {
     const tab = this.requireTab(browserTabId);
+    this.touchTab(tab);
     const validUrl = validateBrowserNavigationUrl(rawUrl);
     tab.lastUrl = validUrl;
     tab.loadError = null;
