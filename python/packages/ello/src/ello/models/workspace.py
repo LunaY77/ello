@@ -99,11 +99,17 @@ class CodeCommentRow(RevisionMixin, TimestampMixin, Base):
 
 
 class WorktreeLeaseRow(Base):
-    """Git Worktree 排他/共享只读租约表（写租约同一时刻仅允许 1 个活跃 Dispatch 持有）。"""
+    """Git Worktree 租约表（`exclusive` 写租约互斥，`shared_readonly` 支持多持有者）。"""
 
     __tablename__ = "worktree_leases"
     __table_args__ = (
         CheckConstraint("mode IN ('exclusive', 'shared_readonly')", name="ck_worktree_leases_mode"),
+        Index(
+            "idx_worktree_leases_exclusive",
+            "worktree_id",
+            unique=True,
+            sqlite_where=text("mode = 'exclusive'"),
+        ),
         Index(
             "idx_worktree_leases_dispatch",
             "holder_dispatch_id",
@@ -121,6 +127,7 @@ class WorktreeLeaseRow(Base):
         ForeignKey("worktrees.id", ondelete="CASCADE"),
         primary_key=True,
     )
+    holder_key: Mapped[str] = mapped_column(Text, primary_key=True)
     holder_dispatch_id: Mapped[str | None] = mapped_column(
         Text,
         ForeignKey("swarm_dispatches.id", ondelete="SET NULL"),

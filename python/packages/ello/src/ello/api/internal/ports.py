@@ -343,6 +343,8 @@ class InternalSwarmPort(Protocol):
         reviewer_bot_id: str,
         verdict: VerificationVerdict,
         notes: str | None = None,
+        caller_session_id: str | None = None,
+        expected_swarm_id: str | None = None,
     ) -> dict[str, JsonValue]:
         """独立只读 Reviewer 签发审查结论。"""
         ...

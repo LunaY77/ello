@@ -17,6 +17,7 @@ from ello.models import (
     RunRow,
     SessionRow,
     SwarmDispatchRow,
+    SwarmTaskRow,
     generate_id,
 )
 from ello.services.realtime.session_bus import HarnessId
@@ -124,15 +125,18 @@ class RunRecoveryService:
         )
 
     async def _scan_recoverable_dispatches(self) -> tuple[list[str], list[str]]:
-        """扫描进程中断时仍在 `running` 的 `swarm_dispatches`，轨道 A 续跑（不计入 `failure_count`）。"""
+        """扫描中断时仍在 `running` 且所属任务已就绪的 `swarm_dispatches`，轨道 A 续跑。"""
         recovered_dispatch_ids: list[str] = []
         resume_session_ids: list[str] = []
         async with self._db.uow() as uow:
             rows = list(
                 (
                     await uow.session.execute(
-                        select(SwarmDispatchRow).where(
+                        select(SwarmDispatchRow)
+                        .join(SwarmTaskRow, SwarmDispatchRow.task_id == SwarmTaskRow.id)
+                        .where(
                             SwarmDispatchRow.status == "running",
+                            SwarmTaskRow.status.in_(("ready", "running")),
                             SwarmDispatchRow.infra_retry_count < MAX_INFRA_RECOVERY_RETRIES,
                         )
                     )
@@ -153,7 +157,9 @@ class RunRecoveryService:
         self,
         deliver_pending_message: Callable[[BotMessageRow], Awaitable[bool]] | None,
     ) -> list[str]:
-        """扫描遗留 `pending` 邮件并结合 `mailbox_deliveries` 幂等去重补投。"""
+        """扫描遗留 `pending` 邮件并结合 `mailbox_deliveries` 幂等去重补投；未注入投递回调时不假标已投递。"""
+        if deliver_pending_message is None:
+            return []
         now = self._db.now()
         async with self._db.read_session() as session:
             pending_msgs = list(
@@ -180,9 +186,7 @@ class RunRecoveryService:
                 continue
             if (msg.to_session_id, msg.id) in existing_pairs:
                 continue
-            delivered_ok = True
-            if deliver_pending_message is not None:
-                delivered_ok = await deliver_pending_message(msg)
+            delivered_ok = await deliver_pending_message(msg)
             if not delivered_ok:
                 continue
             async with self._db.uow() as uow:

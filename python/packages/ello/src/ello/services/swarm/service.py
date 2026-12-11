@@ -146,10 +146,12 @@ class SwarmService:
         dispatch_run: bool = True,
     ) -> SwarmSpawnResult:
         """创建 Swarm 任务与首条派发记录，绑定 Worktree 排他租约并按 Per-Harness 配额调度执行。"""
-        if depth > NESTED_WORKER_MAX_DEPTH:
+        parent_depth = await self._task_repo.get_parent_depth_for_session(coordinator_session_id)
+        effective_depth = max(depth, parent_depth + 1)
+        if effective_depth > NESTED_WORKER_MAX_DEPTH:
             raise SwarmScopeError(
-                f"Nested worker depth {depth} exceeds hard limit {NESTED_WORKER_MAX_DEPTH}.",
-                details={"depth": depth, "max_depth": NESTED_WORKER_MAX_DEPTH},
+                f"Nested worker depth {effective_depth} exceeds hard limit {NESTED_WORKER_MAX_DEPTH}.",
+                details={"depth": effective_depth, "parent_depth": parent_depth, "max_depth": NESTED_WORKER_MAX_DEPTH},
             )
         policy_json: str | None = None
         if verification_policy is not None:
@@ -191,7 +193,7 @@ class SwarmService:
             depends_on_task_ids=depends_on_task_ids,
             verification_policy_json=policy_json,
             max_attempts=max_attempts,
-            depth=depth,
+            depth=effective_depth,
             traceparent=resolved_tp,
             tracestate=resolved_ts,
         )
@@ -576,6 +578,14 @@ class SwarmService:
             caller_dispatch_id=caller_dispatch_id,
             expected_swarm_id=expected_swarm_id,
         )
+        if new_status == "completed":
+            current_task = await self._task_repo.get(task_id)
+            if current_task is not None and current_task.verification_policy_json:
+                raise SwarmInvalidStateError(
+                    f"Task '{task_id}' has a verification_policy configured and cannot bypass "
+                    "'awaiting_verification' via direct completion; use submit_task instead.",
+                    details={"task_id": task_id, "status": current_task.status},
+                )
 
         try:
             outcome = await self._task_repo.fenced_update_task(
@@ -727,22 +737,44 @@ class SwarmService:
         reviewer_bot_id: str,
         verdict: VerificationVerdict,
         notes: str | None = None,
+        caller_session_id: str | None = None,
+        expected_swarm_id: str | None = None,
     ) -> dict[str, JsonValue]:
-        """独立只读 Reviewer 签发审查结论（强制 `reviewer_bot_id != worker_bot_id`）。"""
+        """独立只读 Reviewer 签发审查结论（强制 Swarm 作用域、回执绑定、确定性门禁与非自审校验）。"""
         task_row = await self._task_repo.get(task_id)
         if task_row is None:
             raise SwarmTargetNotFoundError(entity="swarm_task", target=task_id)
+        if expected_swarm_id is not None and expected_swarm_id != task_row.swarm_id:
+            raise SwarmScopeError(
+                f"Reviewer swarm '{expected_swarm_id}' cannot review task '{task_id}' in swarm '{task_row.swarm_id}'.",
+                details={
+                    "task_id": task_id,
+                    "expected_swarm_id": expected_swarm_id,
+                    "task_swarm_id": task_row.swarm_id,
+                },
+            )
+        if expected_swarm_id is None and caller_session_id is not None:
+            caller_swarm = await self._task_repo.find_swarm_id_for_session(caller_session_id)
+            if caller_swarm is not None and caller_swarm != task_row.swarm_id:
+                raise SwarmScopeError(
+                    f"Session '{caller_session_id}' belongs to swarm '{caller_swarm}', not '{task_row.swarm_id}'.",
+                    details={"task_id": task_id, "caller_swarm_id": caller_swarm, "task_swarm_id": task_row.swarm_id},
+                )
         if task_row.status != "awaiting_verification" or task_row.active_dispatch_id is None:
             raise SwarmInvalidStateError(
                 f"Task '{task_id}' is in status '{task_row.status}', expected 'awaiting_verification'.",
                 details={"task_id": task_id, "status": task_row.status},
             )
+        policy = self._load_verification_policy(task_row)
         updated_receipt = await self._verifier.record_independent_review(
             receipt_id=receipt_id,
             reviewer_bot_id=reviewer_bot_id,
             worker_bot_id=task_row.assigned_bot_id,
             verdict=verdict,
             notes=notes,
+            expected_task_id=task_row.id,
+            expected_dispatch_id=task_row.active_dispatch_id,
+            expected_reviewer_bot_id=policy.reviewer_bot_id if policy is not None else None,
         )
         receipt_view = row_to_receipt_view(updated_receipt)
         if verdict == "changes_requested":
@@ -755,23 +787,18 @@ class SwarmService:
                 caller_bot_id=task_row.assigned_bot_id or reviewer_bot_id,
             )
 
-        handoff_dict: dict[str, JsonValue] = {}
+        handoff_payload: HandoffPayload | None = None
         if task_row.handoff_payload_json:
             try:
-                loaded: object = json.loads(task_row.handoff_payload_json)
-                if isinstance(loaded, dict):
-                    handoff_dict = {str(k): v for k, v in loaded.items()}  # type: ignore[misc]
+                handoff_payload = HandoffPayload.model_validate_json(task_row.handoff_payload_json)
             except ValueError:
-                handoff_dict = {}
-        handoff_payload = HandoffPayload.model_validate(
-            handoff_dict
-            if handoff_dict
-            else {
-                "task_id": task_row.id,
-                "dispatch_id": task_row.active_dispatch_id,
-                "summary": "Approved by independent reviewer.",
-            }
-        )
+                handoff_payload = None
+        if handoff_payload is None:
+            handoff_payload = HandoffPayload(
+                task_id=task_row.id,
+                dispatch_id=task_row.active_dispatch_id,
+                summary="Approved by independent reviewer.",
+            )
         return await self._finalize_verified_completion(
             task_id=task_row.id,
             dispatch_id=task_row.active_dispatch_id,
@@ -859,11 +886,16 @@ class SwarmService:
                 increment_failure_count=True,
                 dispatch_status_override="circuit_broken",
             )
+            if not outcome.applied or outcome.dispatch is None:
+                raise StaleDispatchError(
+                    task_id=task_row.id,
+                    dispatch_id=dispatch_id,
+                    active_dispatch_id=outcome.active_dispatch_id,
+                )
             await self._release_dispatch_leases(dispatch_id)
             await self._telemetry.compute_and_persist_summary(outcome.task.swarm_id)
             task_view = await self._hydrate_and_publish_task(outcome.task, op="updated")
-            if outcome.dispatch is not None:
-                publish_dispatch_event(self._realtime, outcome.dispatch, swarm_id=outcome.task.swarm_id, op="updated")
+            publish_dispatch_event(self._realtime, outcome.dispatch, swarm_id=outcome.task.swarm_id, op="updated")
             await self._emit_dag_convergence_if_stalled(outcome.task.swarm_id)
             await self._notify_coordinator_task_settled(
                 task=outcome.task,
@@ -875,11 +907,7 @@ class SwarmService:
             )
             return {
                 "task": task_view.model_dump(mode="json"),
-                "dispatch": (
-                    row_to_dispatch_view(outcome.dispatch).model_dump(mode="json")
-                    if outcome.dispatch is not None
-                    else None
-                ),
+                "dispatch": row_to_dispatch_view(outcome.dispatch).model_dump(mode="json"),
                 "receipt": receipt_view.model_dump(mode="json"),
                 "verdict": "circuit_broken",
                 "promoted_task_ids": [],
@@ -892,6 +920,12 @@ class SwarmService:
             result=rejection_result,
             increment_failure_count=True,
         )
+        if not rework_outcome.applied or rework_outcome.dispatch is None:
+            raise StaleDispatchError(
+                task_id=task_row.id,
+                dispatch_id=dispatch_id,
+                active_dispatch_id=rework_outcome.active_dispatch_id,
+            )
         reassigned = await self.reassign_task(
             task_id=task_row.id,
             to=task_row.assigned_bot_id or caller_bot_id,
@@ -899,7 +933,7 @@ class SwarmService:
             caller_bot_id=task_row.origin_bot_id or caller_bot_id,
             worktree_id=task_row.worktree_id,
             reason=f"Verifier rejected (attempt {next_failures}/{task_row.max_attempts}): {failure_summary[:1000]}",
-            dispatch_run=False,
+            dispatch_run=True,
         )
         return {
             "task": reassigned.task.model_dump(mode="json"),
@@ -973,6 +1007,9 @@ class SwarmService:
             return
         dispatch = await self._dispatch_repo.get(active.dispatch_id)
         if dispatch is None or dispatch.status != "running":
+            return
+        task_row = await self._task_repo.get(dispatch.task_id)
+        if task_row is None or task_row.status == "awaiting_verification":
             return
         fallback_result: dict[str, JsonValue] = {
             "source": "run_terminal_fallback",

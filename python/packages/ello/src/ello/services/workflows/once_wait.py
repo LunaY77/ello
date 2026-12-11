@@ -51,9 +51,15 @@ def _parse_json_dict(raw: str | None) -> dict[str, JsonValue]:
 
 def row_to_once_wait_view(row: OnceWaitRow) -> OnceWaitView:
     """将 ORM `OnceWaitRow` 转换为不可变 `OnceWaitView`。"""
-    state: OnceWaitState = "armed"
-    if row.state in ("armed", "fired", "expired", "cancelled"):
-        state = row.state  # type: ignore[assignment]
+    state: OnceWaitState
+    if row.state == "fired":
+        state = "fired"
+    elif row.state == "expired":
+        state = "expired"
+    elif row.state == "cancelled":
+        state = "cancelled"
+    else:
+        state = "armed"
     return OnceWaitView(
         id=row.id,
         owner_bot_id=row.owner_bot_id,

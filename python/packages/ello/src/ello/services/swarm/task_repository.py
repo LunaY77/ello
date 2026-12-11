@@ -229,6 +229,19 @@ class SwarmTaskRepository:
             parts = sess_row.parent_call_id.split(":", 2)
             return parts[1] if len(parts) >= 2 and parts[1] else None
 
+    async def get_parent_depth_for_session(self, session_id: str) -> int:
+        """反查指定会话作为子任务执行者时的最新 `SwarmTaskRow.depth`（顶层主控返回 0）。"""
+        async with self.db.read_session() as session:
+            row = (
+                await session.execute(
+                    select(SwarmTaskRow.depth)
+                    .where(SwarmTaskRow.assigned_session_id == session_id)
+                    .order_by(SwarmTaskRow.created_at.desc(), SwarmTaskRow.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return int(row) if row is not None else 0
+
     async def find_session_for_bot_in_swarm(self, swarm_id: str, bot_id: str) -> str | None:
         """在指定 `swarm_id` 作用域内查找目标 Bot 的活跃子会话 ID（绝不跨 Swarm 返回）。"""
         async with self.db.read_session() as session:

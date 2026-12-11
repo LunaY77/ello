@@ -288,6 +288,8 @@ async def handle_swarm_review(
         reviewer_bot_id=scope.bot_id,
         verdict=body.verdict,
         notes=body.notes,
+        caller_session_id=scope.session_id,
+        expected_swarm_id=scope.swarm_id,
     )
     return InternalSwarmReviewResponse(data=redact_dict("swarm_review", result, deps))
 

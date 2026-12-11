@@ -141,33 +141,35 @@ async def create_disk_worktrees(
     try:
         for rel_path in targets:
             repo_dir = await ctx.resolve_project_repo_dir(project, rel_path)
-            wt_path = await allocate_worktree_path(
-                project,
-                rel_path,
-                branch,
-                worktrees_base_dir=worktrees_base_dir,
-                retired_names=retired_names,
-            )
-            start_point = await resolve_start_point(
-                ctx,
-                repo_dir,
-                base_branch=base_branch,
-                start_from_remote=start_from_remote,
-            )
-            await git_worktree_add(
-                ctx,
-                repo_dir=repo_dir,
-                wt_path=wt_path,
-                branch=branch,
-                create_branch=create_branch,
-                start_point=start_point,
-            )
-            real_wt_path = await asyncio.to_thread(os.path.realpath, wt_path)
-            created_on_disk.append((rel_path, repo_dir, real_wt_path, start_point))
+            async with ctx.repo_lock(repo_dir):
+                wt_path = await allocate_worktree_path(
+                    project,
+                    rel_path,
+                    branch,
+                    worktrees_base_dir=worktrees_base_dir,
+                    retired_names=retired_names,
+                )
+                start_point = await resolve_start_point(
+                    ctx,
+                    repo_dir,
+                    base_branch=base_branch,
+                    start_from_remote=start_from_remote,
+                )
+                await git_worktree_add(
+                    ctx,
+                    repo_dir=repo_dir,
+                    wt_path=wt_path,
+                    branch=branch,
+                    create_branch=create_branch,
+                    start_point=start_point,
+                )
+                real_wt_path = await asyncio.to_thread(os.path.realpath, wt_path)
+                created_on_disk.append((rel_path, repo_dir, real_wt_path, start_point))
     except Exception:
         for _rel, repo_dir, real_wt_path, _sp in reversed(created_on_disk):
-            await ctx.run_git(repo_dir, ["worktree", "remove", "--force", "--", real_wt_path], check=False)
-            await ctx.run_git(repo_dir, ["worktree", "prune"], check=False)
+            async with ctx.repo_lock(repo_dir):
+                await ctx.run_git(repo_dir, ["worktree", "remove", "--force", "--", real_wt_path], check=False)
+                await ctx.run_git(repo_dir, ["worktree", "prune"], check=False)
         raise
     return created_on_disk
 

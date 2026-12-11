@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
@@ -130,6 +131,13 @@ class RunExecutor:
         self._default_timeout_seconds = default_timeout_seconds
         self._on_run_terminal = on_run_terminal
         self._session_cached_tokens: OrderedDict[str, int] = OrderedDict()
+        self._pending_timers: set[asyncio.TimerHandle] = set()
+
+    def cancel_pending_timers(self) -> None:
+        """取消所有挂起的限流退避定时器（服务停机时统一清理，杜绝游离回调）。"""
+        for handle in list(self._pending_timers):
+            handle.cancel()
+        self._pending_timers.clear()
 
     @property
     def default_timeout_seconds(self) -> float | None:
@@ -265,13 +273,28 @@ class RunExecutor:
         error_code: str | None,
         error_message: str | None,
     ) -> bool:
-        """轨道 A 限流退避：写 `not_before_at` 延迟队列并切关联 `WorkItem` 为 `waiting`，不计任务失败。"""
-        import json
-
+        """轨道 A 限流退避：跨 Run 继承连续重试计数、写 `not_before_at` 延迟队列并切关联 `WorkItem` 为 `waiting`。"""
         now = self._db.now()
         async with self._db.uow() as uow:
             run_row = await uow.session.get(RunRow, active.run_id)
             current_retries = run_row.infra_retry_count if run_row is not None else 0
+            if current_retries == 0:
+                prev_runs = list(
+                    (
+                        await uow.session.execute(
+                            select(RunRow)
+                            .where(RunRow.session_id == active.session_id, RunRow.id != active.run_id)
+                            .order_by(RunRow.created_at.desc(), RunRow.id.desc())
+                            .limit(1)
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                if prev_runs:
+                    prev = prev_runs[0]
+                    if prev.status == "interrupted" and is_rate_limit_error(prev.error_code, prev.error_message):
+                        current_retries = max(current_retries, int(prev.infra_retry_count or 0))
             if current_retries >= MAX_RATE_LIMIT_RETRIES:
                 return False
             next_retry = current_retries + 1
@@ -336,6 +359,14 @@ class RunExecutor:
                 item.waiting_note = waiting_note
                 item.revision += 1
                 item.updated_at = now
+                uow.track(
+                    entity="work_item",
+                    action="updated",
+                    entity_id=item.id,
+                    scope={"bot_id": item.owner_bot_id, "session_id": item.session_id},
+                    revision=item.revision,
+                    patch={"status": "waiting", "waiting_note": waiting_note},
+                )
 
             await uow.session.flush()
 
@@ -352,7 +383,16 @@ class RunExecutor:
             retry_attempt=next_retry,
         )
         loop = asyncio.get_running_loop()
-        loop.call_later(backoff_s, self._schedule_queue_drain, active.session_id)
+        timer_ref: list[asyncio.TimerHandle] = []
+
+        def _fire_drain() -> None:
+            if timer_ref:
+                self._pending_timers.discard(timer_ref[0])
+            self._schedule_queue_drain(active.session_id)
+
+        handle = loop.call_later(backoff_s, _fire_drain)
+        timer_ref.append(handle)
+        self._pending_timers.add(handle)
         return True
 
     async def cancel_active_run(self, active: ActiveRun) -> None:

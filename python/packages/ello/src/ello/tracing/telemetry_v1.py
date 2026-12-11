@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy import select
 
 from ello.core.database import Database
+from ello.core.logging import log
 from ello.models import (
     BotMessageRow,
     RunRow,
@@ -46,16 +47,18 @@ def resolve_server_version() -> str:
 
 @lru_cache(maxsize=1)
 def resolve_server_git_sha() -> str:
-    """获取当前服务端代码 Git 短提交 SHA（优先读取 `ELLO_GIT_SHA` 环境变量）。"""
+    """获取当前 Ello 服务端源码包 Git 短提交 SHA（优先读取 `ELLO_GIT_SHA` 环境变量）。"""
     env_sha = os.environ.get("ELLO_GIT_SHA", "").strip()
     if env_sha:
         return env_sha[:12]
     git_bin = shutil.which("git")
     if not git_bin:
         return "unknown"
+    package_dir = Path(__file__).resolve().parent
     try:
         res = subprocess.run(  # noqa: S603  # 固定只读 git rev-parse 命令
             [git_bin, "rev-parse", "--short=12", "HEAD"],
+            cwd=str(package_dir),
             capture_output=True,
             text=True,
             timeout=3,
@@ -63,9 +66,14 @@ def resolve_server_git_sha() -> str:
         )
         if res.returncode == 0 and res.stdout.strip():
             return res.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
+    except (OSError, subprocess.SubprocessError) as exc:
+        log.debug("无法解析服务端源码 Git SHA，降级为 unknown", error=str(exc))
     return "unknown"
+
+
+async def resolve_server_git_sha_async() -> str:
+    """在工作线程中异步解析并缓存服务端源码 Git SHA，严禁阻塞事件循环。"""
+    return await asyncio.to_thread(resolve_server_git_sha)
 
 
 def compute_stable_hash(payload: Mapping[str, JsonValue] | str) -> str:
@@ -307,6 +315,7 @@ class SwarmTelemetryService:
             )
 
         plan_tasks_json: list[JsonValue] = list(sorted(task_ids))
+        server_git_sha = await resolve_server_git_sha_async()
         summary = self._aggregate_metrics(
             swarm_id=swarm_id,
             tasks=tasks,
@@ -318,6 +327,7 @@ class SwarmTelemetryService:
             plan_hash=plan_hash or compute_stable_hash({"tasks": plan_tasks_json}),
             final_pass=final_pass,
             counters=counters,
+            server_git_sha=server_git_sha,
         )
 
         now = self._db.now()
@@ -383,6 +393,7 @@ class SwarmTelemetryService:
         plan_hash: str,
         final_pass: int | None,
         counters: dict[str, int],
+        server_git_sha: str,
     ) -> SwarmTelemetrySummary:
         start_timestamps: list[int] = []
         end_timestamps: list[int] = []
@@ -460,7 +471,7 @@ class SwarmTelemetryService:
         return SwarmTelemetrySummary(
             swarm_id=swarm_id,
             server_version=resolve_server_version(),
-            server_git_sha=resolve_server_git_sha(),
+            server_git_sha=server_git_sha,
             config_hash=config_hash,
             plan_hash=plan_hash,
             wall_clock_ms=wall_clock_ms,
@@ -548,19 +559,27 @@ class SwarmTelemetryService:
                         usage_map = cast(dict[str, Any], loaded_usage)
                 except ValueError:
                     usage_map = {}
-            in_tok = int(usage_map.get("input_tokens") or 0)
-            out_tok = int(usage_map.get("output_tokens") or 0)
-            cached_tok = int(usage_map.get("cached_tokens") or usage_map.get("cache_read_input_tokens") or 0)
-            run_tokens = in_tok + out_tok + cached_tok
+            prompt_tok = int(usage_map.get("prompt_tokens") or usage_map.get("input_tokens") or 0)
+            completion_tok = int(usage_map.get("completion_tokens") or usage_map.get("output_tokens") or 0)
+            cache_read_tok = int(
+                usage_map.get("cache_read_tokens")
+                or usage_map.get("cached_tokens")
+                or usage_map.get("cache_read_input_tokens")
+                or 0
+            )
+            cache_write_tok = int(usage_map.get("cache_write_tokens") or 0)
+            reasoning_tok = int(usage_map.get("reasoning_tokens") or 0)
+            context_tok = prompt_tok + cache_read_tok + cache_write_tok
+            run_tokens = context_tok + completion_tok + reasoning_tok
             total_tokens += run_tokens
             cost_usd_est += float(run.cost_usd_est or 0.0)
-            cached_tokens_total += cached_tok
-            input_tokens_total += in_tok + cached_tok
+            cached_tokens_total += cache_read_tok
+            input_tokens_total += context_tok
             if run.session_id in coordinator_sessions:
                 coordinator_tokens += run_tokens
-                coordinator_peak_context = max(coordinator_peak_context, in_tok + cached_tok)
+                coordinator_peak_context = max(coordinator_peak_context, context_tok)
             else:
-                worker_peak_context = max(worker_peak_context, in_tok + cached_tok)
+                worker_peak_context = max(worker_peak_context, context_tok)
             if run.error_code and "TIMEOUT" in run.error_code.upper():
                 timeout_kills += 1
         return (
@@ -586,5 +605,6 @@ __all__ = [
     "classify_telemetry_error",
     "compute_stable_hash",
     "resolve_server_git_sha",
+    "resolve_server_git_sha_async",
     "resolve_server_version",
 ]

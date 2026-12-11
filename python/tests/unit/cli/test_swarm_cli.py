@@ -298,8 +298,10 @@ class _SwarmStub:
         reviewer_bot_id: str,
         verdict: Any,
         notes: str | None = None,
+        caller_session_id: str | None = None,
+        expected_swarm_id: str | None = None,
     ) -> dict[str, JsonValue]:
-        _ = (reviewer_bot_id, notes)
+        _ = (reviewer_bot_id, notes, caller_session_id, expected_swarm_id)
         return {"task_id": task_id, "receipt_id": receipt_id, "verdict": str(verdict)}
 
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import deque
 from collections.abc import Sequence
@@ -45,7 +46,7 @@ from ello.models.enums import (
     WorkItemPriority,
     WorkItemStatus,
 )
-from ello.services.swarm.verifier import read_worktree_git_state
+from ello.services.swarm.verifier import VerificationPolicy, read_worktree_git_state
 
 from .errors import (
     ItemDependencyCycleError,
@@ -378,7 +379,13 @@ class WorkItemRepository:
         # 若目标状态为 done 且非强制跳过，提前在事务外采样关联 Worktree 的 HEAD SHA，避免在 SQLite 写事务内做子进程 IO
         worktree_head_sha: str | None = None
         if "status" in fields and payload.status == "done" and not force:
-            worktree_head_sha = await self._sample_item_worktree_head_sha(item_id)
+            worktree_head_sha = await self._sample_item_worktree_head_sha(
+                item_id,
+                override_swarm_task_id=payload.swarm_task_id if "swarm_task_id" in fields else None,
+                override_worktree_id=payload.worktree_id if "worktree_id" in fields else None,
+                has_swarm_task_override="swarm_task_id" in fields,
+                has_worktree_override="worktree_id" in fields,
+            )
 
         async with self._db.uow() as uow:
             row = await uow.session.get(WorkItemRow, item_id)
@@ -392,12 +399,14 @@ class WorkItemRepository:
                     current_revision=row.revision,
                 )
 
+            effective_swarm_task_id = payload.swarm_task_id if "swarm_task_id" in fields else row.swarm_task_id
             if "status" in fields and payload.status is not None and payload.status != row.status:
                 self._assert_legal_transition(row, payload.status, force=force)
                 if payload.status == "done":
                     await self._enforce_done_closing_gates(
                         uow.session,
                         row,
+                        effective_swarm_task_id=effective_swarm_task_id,
                         force=force,
                         force_reason=force_reason,
                         worktree_head_sha=worktree_head_sha,
@@ -434,25 +443,36 @@ class WorkItemRepository:
 
         return view
 
-    async def _sample_item_worktree_head_sha(self, item_id: str) -> str | None:
-        """在事务外读取工作项关联 Worktree 的当前 Git HEAD SHA。"""
+    async def _sample_item_worktree_head_sha(
+        self,
+        item_id: str,
+        *,
+        override_swarm_task_id: str | None = None,
+        override_worktree_id: str | None = None,
+        has_swarm_task_override: bool = False,
+        has_worktree_override: bool = False,
+    ) -> str | None:
+        """在事务外异步读取工作项关联 Worktree 的当前 Git HEAD SHA。"""
         async with self._db.read_session() as session:
             row = await session.get(WorkItemRow, item_id)
             if row is None:
                 return None
-            wt_id = row.worktree_id
-            if row.swarm_task_id is not None:
-                task = await session.get(SwarmTaskRow, row.swarm_task_id)
+            wt_id = override_worktree_id if has_worktree_override else row.worktree_id
+            effective_task_id = override_swarm_task_id if has_swarm_task_override else row.swarm_task_id
+            if effective_task_id is not None:
+                task = await session.get(SwarmTaskRow, effective_task_id)
                 if task is not None and task.worktree_id is not None:
                     wt_id = task.worktree_id
             if wt_id is None:
                 return None
             wt = await session.get(WorktreeRow, wt_id)
             wt_path = Path(wt.path) if wt is not None else None
-        if wt_path is None or not wt_path.is_dir():
+        if wt_path is None or not await asyncio.to_thread(wt_path.is_dir):
             return None
-        head_sha, _ = await read_worktree_git_state(wt_path)
-        return None if head_sha == "unknown" else head_sha
+        head_sha, _, git_error = await read_worktree_git_state(wt_path)
+        if git_error is not None or head_sha == "unknown":
+            return None
+        return head_sha
 
     @staticmethod
     def _assert_legal_transition(row: WorkItemRow, target_status: WorkItemStatus, *, force: bool) -> None:
@@ -479,6 +499,7 @@ class WorkItemRepository:
         session: AsyncSession,
         row: WorkItemRow,
         *,
+        effective_swarm_task_id: str | None,
         force: bool,
         force_reason: str | None,
         worktree_head_sha: str | None,
@@ -506,7 +527,13 @@ class WorkItemRepository:
 
         failed_checks: list[str] = []
         await self._check_children_and_deps(session, row.id, failed_checks)
-        await self._check_pending_inbox_and_task(session, row, worktree_head_sha, failed_checks)
+        await self._check_pending_inbox_and_task(
+            session,
+            row,
+            effective_swarm_task_id,
+            worktree_head_sha,
+            failed_checks,
+        )
         if failed_checks:
             raise WorkItemGateFailedError(item_id=row.id, failed_checks=failed_checks)
 
@@ -545,9 +572,19 @@ class WorkItemRepository:
             failed_checks.append(f"incomplete dependency item(s): {', '.join(str(did) for did in incomplete_deps[:5])}")
 
     @staticmethod
+    def _parse_verification_policy(raw_json: str | None) -> VerificationPolicy | None:
+        if not raw_json:
+            return None
+        try:
+            return VerificationPolicy.model_validate_json(raw_json)
+        except ValueError:
+            return None
+
+    @staticmethod
     async def _check_pending_inbox_and_task(
         session: AsyncSession,
         row: WorkItemRow,
+        effective_swarm_task_id: str | None,
         worktree_head_sha: str | None,
         failed_checks: list[str],
     ) -> None:
@@ -568,14 +605,19 @@ class WorkItemRepository:
         if pending_inbox_ids:
             failed_checks.append(f"pending inbox item(s): {', '.join(str(iid) for iid in pending_inbox_ids[:5])}")
 
-        if row.swarm_task_id is None:
+        item_policy = WorkItemRepository._parse_verification_policy(row.verification_policy_json)
+        if effective_swarm_task_id is None:
+            if item_policy is not None:
+                failed_checks.append("work item has verification_policy configured but no verified swarm task")
             return
-        task = await session.get(SwarmTaskRow, row.swarm_task_id)
+        task = await session.get(SwarmTaskRow, effective_swarm_task_id)
         if task is None or task.status != "completed":
             status_label = task.status if task is not None else "missing"
-            failed_checks.append(f"linked swarm task '{row.swarm_task_id}' is '{status_label}', not 'completed'")
+            failed_checks.append(f"linked swarm task '{effective_swarm_task_id}' is '{status_label}', not 'completed'")
             return
 
+        task_policy = WorkItemRepository._parse_verification_policy(task.verification_policy_json)
+        active_policy = task_policy or item_policy
         latest_receipt = (
             await session.execute(
                 select(VerificationReceiptRow)
@@ -584,11 +626,38 @@ class WorkItemRepository:
                 .limit(1)
             )
         ).scalar_one_or_none()
+        WorkItemRepository._check_verification_receipt(
+            task_id=task.id,
+            active_policy=active_policy,
+            latest_receipt=latest_receipt,
+            worktree_head_sha=worktree_head_sha,
+            failed_checks=failed_checks,
+        )
+
+    @staticmethod
+    def _check_verification_receipt(
+        *,
+        task_id: str,
+        active_policy: VerificationPolicy | None,
+        latest_receipt: VerificationReceiptRow | None,
+        worktree_head_sha: str | None,
+        failed_checks: list[str],
+    ) -> None:
         if latest_receipt is None:
+            if active_policy is not None:
+                failed_checks.append(
+                    f"linked swarm task '{task_id}' requires verification, but no verification receipt exists"
+                )
             return
         if latest_receipt.exit_code != 0:
             failed_checks.append(f"latest verification receipt '{latest_receipt.id}' failed")
-        if latest_receipt.review_verdict == "changes_requested":
+        if active_policy is not None and active_policy.require_independent_review:
+            if latest_receipt.review_verdict != "approved":
+                failed_checks.append(
+                    f"latest verification receipt '{latest_receipt.id}' requires independent review approval "
+                    f"(got '{latest_receipt.review_verdict or 'none'}')"
+                )
+        elif latest_receipt.review_verdict == "changes_requested":
             failed_checks.append(f"latest verification receipt '{latest_receipt.id}' has changes_requested verdict")
         if (
             worktree_head_sha is not None

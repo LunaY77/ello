@@ -278,6 +278,14 @@ class GitService:
         """查询 Worktree 当前有效租约。"""
         return await self._worktree_ops.get_lease(worktree_id)
 
+    async def list_worktree_leases(self, worktree_id: str) -> list[WorktreeLeaseRow]:
+        """查询 Worktree 全部有效租约（支持多只读持有者）。"""
+        return await self._worktree_ops.list_leases(worktree_id)
+
+    async def get_worktree_leases_batch(self, worktree_ids: Sequence[str]) -> dict[str, list[WorktreeLeaseRow]]:
+        """批量查询多个 Worktree 的有效租约（单次 `IN` 查询，消除 N+1）。"""
+        return await self._worktree_ops.get_leases_for_worktrees(worktree_ids)
+
     async def release_worktree_lease(
         self,
         worktree_id: str,

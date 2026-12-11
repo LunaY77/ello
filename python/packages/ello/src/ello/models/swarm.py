@@ -63,7 +63,7 @@ class SwarmTaskRow(RevisionMixin, TimestampMixin, Base):
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     work_item_id: Mapped[str | None] = mapped_column(
         Text,
-        ForeignKey("work_items.id", ondelete="SET NULL"),
+        ForeignKey("work_items.id", ondelete="SET NULL", use_alter=True, name="fk_swarm_tasks_work_item_id"),
         nullable=True,
         sort_order=103,
     )

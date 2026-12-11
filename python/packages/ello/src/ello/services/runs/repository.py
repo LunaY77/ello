@@ -105,6 +105,7 @@ class RunRepository:
         swarm_id: str | None = None,
         dispatch_id: str | None = None,
         timeout_seconds: float | None = None,
+        infra_retry_count: int = 0,
     ) -> RunRow:
         """创建 Run 记录并登记 `run.created` 变更。"""
         now = self.db.now()
@@ -125,6 +126,7 @@ class RunRepository:
                 swarm_id=swarm_id,
                 dispatch_id=dispatch_id,
                 timeout_seconds=timeout_seconds,
+                infra_retry_count=infra_retry_count,
                 created_at=now,
                 started_at=started_at,
             )

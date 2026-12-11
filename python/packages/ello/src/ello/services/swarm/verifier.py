@@ -137,13 +137,17 @@ def _truncate_tail(text: str, max_bytes: int = MAX_RECEIPT_STDOUT_BYTES) -> str:
 
 async def _run_exec(argv: tuple[str, ...], *, cwd: Path, timeout_seconds: int) -> tuple[int, str]:
     """在目标目录以无 Shell 注入风险的 `create_subprocess_exec` 执行命令并捕获有界尾部输出。"""
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
-        cwd=str(cwd),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        start_new_session=True,
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=str(cwd),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        cmd_name = argv[0] if argv else "<empty>"
+        return 127, _truncate_tail(f"Failed to execute command '{cmd_name}': {exc}")
     try:
         stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
     except TimeoutError:
@@ -157,13 +161,19 @@ async def _run_exec(argv: tuple[str, ...], *, cwd: Path, timeout_seconds: int) -
     return int(proc.returncode or 0), _truncate_tail(output_text)
 
 
-async def read_worktree_git_state(worktree_path: Path) -> tuple[str, list[str]]:
-    """读取目标 Worktree 当前 `HEAD` SHA 与 `git status --porcelain` 脏文件列表。"""
+async def read_worktree_git_state(worktree_path: Path) -> tuple[str, list[str], str | None]:
+    """读取目标 Worktree 当前 `HEAD` SHA、`git status --porcelain` 脏文件列表与 Git 命令错误。"""
     head_code, head_out = await _run_exec(("git", "rev-parse", "HEAD"), cwd=worktree_path, timeout_seconds=15)
     head_sha = head_out.splitlines()[0].strip() if head_code == 0 and head_out else "unknown"
     status_code, status_out = await _run_exec(("git", "status", "--porcelain"), cwd=worktree_path, timeout_seconds=15)
     dirty_lines = [line for line in status_out.splitlines() if line.strip()] if status_code == 0 else []
-    return head_sha, dirty_lines
+    errors: list[str] = []
+    if head_code != 0:
+        errors.append(f"git rev-parse HEAD failed (exit {head_code}): {head_out}")
+    if status_code != 0:
+        errors.append(f"git status --porcelain failed (exit {status_code}): {status_out}")
+    git_error = "; ".join(errors) if errors else None
+    return head_sha, dirty_lines, git_error
 
 
 class SwarmVerifierGate:
@@ -184,12 +194,19 @@ class SwarmVerifierGate:
         """在目标 Worktree 执行干净 `git status` 检查与确定性命令，并持久化 `verification_receipts`。"""
         head_sha = fallback_head_sha
         dirty_lines: list[str] = []
+        git_error: str | None = None
         wt_exists = worktree_path is not None and await asyncio.to_thread(worktree_path.is_dir)
         if worktree_path is not None and wt_exists:
-            head_sha, dirty_lines = await read_worktree_git_state(worktree_path)
+            head_sha, dirty_lines, git_error = await read_worktree_git_state(worktree_path)
 
         command_str = policy.command or "git-clean-check"
-        if worktree_path is not None and policy.require_clean_git and dirty_lines:
+        if worktree_path is not None and not wt_exists:
+            exit_code = 1
+            stdout_tail = "Target worktree directory does not exist for deterministic verification."
+        elif worktree_path is not None and git_error is not None:
+            exit_code = 1
+            stdout_tail = _truncate_tail(f"Failed to read git state for verification: {git_error}")
+        elif worktree_path is not None and policy.require_clean_git and dirty_lines:
             exit_code = 1
             stdout_tail = _truncate_tail(
                 f"Dirty worktree detected ({len(dirty_lines)} uncommitted entries):\n" + "\n".join(dirty_lines[:20])
@@ -197,20 +214,25 @@ class SwarmVerifierGate:
         elif policy.command is None:
             exit_code = 0
             stdout_tail = "Clean worktree verified."
-        elif worktree_path is None or not wt_exists:
+        elif worktree_path is None:
             exit_code = 1
             stdout_tail = "Target worktree directory does not exist for deterministic verification."
         else:
-            argv = tuple(shlex.split(policy.command))
-            if not argv:
+            try:
+                argv = tuple(shlex.split(policy.command))
+            except ValueError as exc:
                 exit_code = 1
-                stdout_tail = "Empty verification command."
+                stdout_tail = _truncate_tail(f"Invalid verification command syntax: {exc}")
             else:
-                exit_code, stdout_tail = await _run_exec(
-                    argv,
-                    cwd=worktree_path,
-                    timeout_seconds=policy.timeout_seconds,
-                )
+                if not argv:
+                    exit_code = 1
+                    stdout_tail = "Empty verification command."
+                else:
+                    exit_code, stdout_tail = await _run_exec(
+                        argv,
+                        cwd=worktree_path,
+                        timeout_seconds=policy.timeout_seconds,
+                    )
 
         now = self._db.now()
         receipt = VerificationReceiptRow(
@@ -248,17 +270,49 @@ class SwarmVerifierGate:
         worker_bot_id: str | None,
         verdict: VerificationVerdict,
         notes: str | None = None,
+        expected_task_id: str | None = None,
+        expected_dispatch_id: str | None = None,
+        expected_reviewer_bot_id: str | None = None,
     ) -> VerificationReceiptRow:
-        """记录独立只读审查结论；强制禁止自审（`reviewer_bot_id == worker_bot_id` 抛 403）。"""
+        """记录独立只读审查结论；强制禁止自审、跨任务/过期派发冒用及未通过确定性门禁的放行。"""
         if worker_bot_id is not None and reviewer_bot_id == worker_bot_id:
             raise SwarmScopeError(
                 f"Bot '{reviewer_bot_id}' cannot independently review its own task.",
                 details={"reviewer_bot_id": reviewer_bot_id, "worker_bot_id": worker_bot_id},
             )
+        if expected_reviewer_bot_id is not None and reviewer_bot_id != expected_reviewer_bot_id:
+            raise SwarmScopeError(
+                f"Bot '{reviewer_bot_id}' is not the designated reviewer '{expected_reviewer_bot_id}'.",
+                details={
+                    "reviewer_bot_id": reviewer_bot_id,
+                    "expected_reviewer_bot_id": expected_reviewer_bot_id,
+                },
+            )
         async with self._db.uow() as uow:
             row = await uow.session.get(VerificationReceiptRow, receipt_id)
             if row is None:
                 raise ResourceNotFoundError(entity="verification_receipt", entity_id=receipt_id)
+            if expected_task_id is not None and row.task_id != expected_task_id:
+                raise SwarmScopeError(
+                    f"Verification receipt '{receipt_id}' belongs to task '{row.task_id}', not '{expected_task_id}'.",
+                    details={"receipt_id": receipt_id, "receipt_task_id": row.task_id, "task_id": expected_task_id},
+                )
+            if expected_dispatch_id is not None and row.dispatch_id != expected_dispatch_id:
+                raise SwarmScopeError(
+                    f"Verification receipt '{receipt_id}' belongs to dispatch '{row.dispatch_id}', "
+                    f"not active dispatch '{expected_dispatch_id}'.",
+                    details={
+                        "receipt_id": receipt_id,
+                        "receipt_dispatch_id": row.dispatch_id,
+                        "active_dispatch_id": expected_dispatch_id,
+                    },
+                )
+            if verdict == "approved" and row.exit_code != 0:
+                raise SwarmInvalidStateError(
+                    f"Cannot approve verification receipt '{receipt_id}' because deterministic gate failed "
+                    f"(exit_code={row.exit_code}).",
+                    details={"receipt_id": receipt_id, "exit_code": row.exit_code},
+                )
             row.reviewer_bot_id = reviewer_bot_id
             row.review_verdict = verdict
             row.review_notes = notes

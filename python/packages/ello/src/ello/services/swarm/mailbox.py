@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 
 from pydantic import JsonValue
@@ -106,7 +107,7 @@ class MailboxService:
         self._max_pending_waiters = max_pending_waiters
         self._max_thread_hops = max_thread_hops
         self._pending_waiters: dict[str, PeerWaiter] = {}
-        self._waiting_edges: dict[str, set[str]] = {}
+        self._waiting_edges: dict[str, Counter[str]] = {}
 
     @property
     def pending_waiter_count(self) -> int:
@@ -310,7 +311,7 @@ class MailboxService:
                     caller_session_id=from_session_id,
                     caller_run_id=caller_run_id,
                 )
-                self._waiting_edges.setdefault(from_session_id, set()).add(target.session_id)
+                self._waiting_edges.setdefault(from_session_id, Counter())[target.session_id] += 1
 
         publish_message_event(self._realtime, question_row, created=True)
 
@@ -339,11 +340,20 @@ class MailboxService:
             # 无论热路径命中、超时还是投递异常，必须摘除 waiter 与等待边防止槽位泄漏。
             if waiter is not None:
                 self._pending_waiters.pop(question_row.id, None)
-                targets = self._waiting_edges.get(from_session_id)
-                if targets is not None:
-                    targets.discard(target.session_id)
-                    if not targets:
-                        self._waiting_edges.pop(from_session_id, None)
+                self._release_wait_edge(from_session_id, target.session_id)
+
+    def _release_wait_edge(self, from_session_id: str, target_session_id: str) -> None:
+        """按引用计数递减活跃等待边，仅在计数归零时移除边。"""
+        targets = self._waiting_edges.get(from_session_id)
+        if targets is None:
+            return
+        remaining = targets.get(target_session_id, 0) - 1
+        if remaining <= 0:
+            targets.pop(target_session_id, None)
+        else:
+            targets[target_session_id] = remaining
+        if not targets:
+            self._waiting_edges.pop(from_session_id, None)
 
     async def reply_message(
         self,
@@ -530,6 +540,7 @@ class MailboxService:
         """幂等清理所有活跃的热路径挂起 Future（停机安全，零悬空协程）。"""
         waiters = list(self._pending_waiters.values())
         self._pending_waiters.clear()
+        self._waiting_edges.clear()
         for waiter in waiters:
             if not waiter.future.done():
                 waiter.future.cancel()

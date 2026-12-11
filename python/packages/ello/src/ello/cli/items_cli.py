@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 from typing import Annotated, Any, cast
+from urllib.parse import quote, urlencode
 
 import typer
 from pydantic import JsonValue, ValidationError
@@ -36,18 +37,18 @@ def items_list_cmd(
     json_output: Annotated[bool, typer.Option("--json/--no-json")] = True,
 ) -> None:
     """列举当前 Bot 与同 Swarm 作用域内的工作项。"""
-    params: list[str] = [f"limit={limit}"]
+    params: dict[str, str] = {"limit": str(limit)}
     if status:
-        params.append(f"status={status}")
+        params["status"] = status
     if parent_item_id:
-        params.append(f"parent_item_id={parent_item_id}")
+        params["parent_item_id"] = parent_item_id
     if root_only:
-        params.append("root_only=true")
+        params["root_only"] = "true"
     if q:
-        params.append(f"q={q}")
+        params["q"] = q
     try:
         client = InternalBridgeClient.from_env()
-        data = client.request("GET", f"/internal/v1/items?{'&'.join(params)}")
+        data = client.request("GET", f"/internal/v1/items?{urlencode(params)}")
     except AgentCliError as exc:
         emit_cli_error(
             error_code=exc.error_code,
@@ -65,7 +66,7 @@ def items_show_cmd(
     """查看单个工作项详情（含评论、关联与依赖）。"""
     try:
         client = InternalBridgeClient.from_env()
-        data = client.request("GET", f"/internal/v1/items/{item_id}")
+        data = client.request("GET", f"/internal/v1/items/{quote(item_id, safe='')}")
     except AgentCliError as exc:
         emit_cli_error(
             error_code=exc.error_code,
@@ -149,7 +150,7 @@ def items_update_cmd(
         client = InternalBridgeClient.from_env()
         data = client.request(
             "PATCH",
-            f"/internal/v1/items/{item_id}",
+            f"/internal/v1/items/{quote(item_id, safe='')}",
             payload=validated.model_dump(mode="json", exclude_unset=True),
         )
     except ValidationError as exc:
@@ -191,23 +192,18 @@ def items_done_cmd(
         int | None,
         typer.Option("--expected-revision", help="乐观锁版本号（缺省自动查询）。"),
     ] = None,
-    force: Annotated[bool, typer.Option("--force", help="仅限人类 Owner 强制跳过关单门禁。")] = False,
-    reason: Annotated[str | None, typer.Option("--reason", help="强制关单原因。")] = None,
     json_output: Annotated[bool, typer.Option("--json/--no-json")] = True,
 ) -> None:
     """将工作项置为 `done`（控制面强制校验 5 项关单门禁，不满足返回 409）。"""
     try:
         client = InternalBridgeClient.from_env()
+        safe_id = quote(item_id, safe="")
         rev = expected_revision
         if rev is None:
-            detail = client.request("GET", f"/internal/v1/items/{item_id}")
+            detail = client.request("GET", f"/internal/v1/items/{safe_id}")
             rev = _extract_item_revision(detail)
         body: dict[str, JsonValue] = {"expected_revision": rev, "status": "done"}
-        if force:
-            body["force"] = True
-        if reason is not None:
-            body["force_reason"] = reason
-        data = client.request("PATCH", f"/internal/v1/items/{item_id}", payload=body)
+        data = client.request("PATCH", f"/internal/v1/items/{safe_id}", payload=body)
     except AgentCliError as exc:
         emit_cli_error(
             error_code=exc.error_code,

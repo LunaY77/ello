@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 from typing import Annotated, Any, cast
+from urllib.parse import urlencode
 
 import typer
 from pydantic import ValidationError
@@ -42,14 +43,14 @@ def worktree_list_cmd(
     json_output: Annotated[bool, typer.Option("--json/--no-json")] = True,
 ) -> None:
     """列举项目下的 Worktree 及租约占用情况。"""
-    params: list[str] = [f"limit={limit}"]
+    params: dict[str, str] = {"limit": str(limit)}
     if project_id:
-        params.append(f"project_id={project_id}")
+        params["project_id"] = project_id
     if hide_bot_workspaces:
-        params.append("hide_bot_workspaces=true")
+        params["hide_bot_workspaces"] = "true"
     try:
         client = InternalBridgeClient.from_env()
-        data = client.request("GET", f"/internal/v1/worktree?{'&'.join(params)}")
+        data = client.request("GET", f"/internal/v1/worktree?{urlencode(params)}")
     except AgentCliError as exc:
         emit_cli_error(
             error_code=exc.error_code,
@@ -104,16 +105,14 @@ def worktree_release_cmd(
     worktree_id: Annotated[str, typer.Argument(help="Worktree ID。")],
     delete_worktree: Annotated[bool, typer.Option("--delete", help="释放租约后一并删除非主 Worktree。")] = False,
     delete_branch: Annotated[bool, typer.Option("--delete-branch", help="删除 Worktree 时同步删除本地分支。")] = False,
-    force: Annotated[bool, typer.Option("--force", help="强制释放或清理脏目录。")] = False,
     json_output: Annotated[bool, typer.Option("--json/--no-json")] = True,
 ) -> None:
-    """释放 Worktree 租约，并可选删除非主 Worktree。"""
+    """释放当前持有方的 Worktree 租约，并可选安全删除非主 Worktree。"""
     try:
         req = InternalReleaseWorktreeRequest(
             worktree_id=worktree_id,
             delete_worktree=delete_worktree,
             delete_branch=delete_branch,
-            force=force,
         )
         client = InternalBridgeClient.from_env()
         data = client.post_json("/internal/v1/worktree/release", req.model_dump(mode="json"))
@@ -138,7 +137,7 @@ def worktree_handover_cmd(
     worktree_id: Annotated[str, typer.Argument(help="Worktree ID。")],
     to_bot: Annotated[str, typer.Option("--to", help="目标 Bot ID。")],
     instruction: Annotated[str | None, typer.Option("--instruction", help="交接说明。")] = None,
-    harness_policy: Annotated[str, typer.Option("--harness-policy", help="keep_current|switch_to_target_bot")] = (
+    harness_policy: Annotated[str, typer.Option("--harness-policy", help="keep_current|switch_on_next_turn")] = (
         "keep_current"
     ),
     expected_revision: Annotated[int | None, typer.Option("--expected-revision", min=1)] = None,

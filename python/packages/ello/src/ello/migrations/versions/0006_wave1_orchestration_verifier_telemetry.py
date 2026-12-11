@@ -67,6 +67,7 @@ def upgrade() -> None:
     op.create_table(
         "worktree_leases",
         sa.Column("worktree_id", sa.Text(), nullable=False),
+        sa.Column("holder_key", sa.Text(), nullable=False),
         sa.Column("holder_dispatch_id", sa.Text(), nullable=True),
         sa.Column("holder_session_id", sa.Text(), nullable=True),
         sa.Column("mode", sa.Text(), server_default="exclusive", nullable=False),
@@ -76,7 +77,14 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(["worktree_id"], ["worktrees.id"], ondelete="CASCADE"),
         sa.ForeignKeyConstraint(["holder_dispatch_id"], ["swarm_dispatches.id"], ondelete="SET NULL"),
         sa.ForeignKeyConstraint(["holder_session_id"], ["sessions.id"], ondelete="SET NULL"),
-        sa.PrimaryKeyConstraint("worktree_id"),
+        sa.PrimaryKeyConstraint("worktree_id", "holder_key"),
+    )
+    op.create_index(
+        "idx_worktree_leases_exclusive",
+        "worktree_leases",
+        ["worktree_id"],
+        unique=True,
+        sqlite_where=sa.text("mode = 'exclusive'"),
     )
     op.create_index(
         "idx_worktree_leases_dispatch",

@@ -40,14 +40,13 @@ class InternalCreateWorktreeRequest(BaseModel):
 
 
 class InternalReleaseWorktreeRequest(BaseModel):
-    """内部 Bot 释放 Worktree 租约（并可选移除磁盘 Worktree）请求体。"""
+    """内部 Bot 释放自身 Worktree 租约（并可选安全移除非主 Worktree）请求体。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     worktree_id: str = Field(min_length=1)
     delete_worktree: bool = False
     delete_branch: bool = False
-    force: bool = False
 
 
 class InternalHandoverWorktreeRequest(BaseModel):
@@ -83,6 +82,24 @@ def _require_git_service(deps: InternalDepsDep) -> GitService:
     return service
 
 
+def _assert_project_in_scope(scope: RunScopeDep, requested_project_id: str | None) -> str:
+    """校验调用方 RunToken 绑定的项目边界，拒绝跨项目越权访问。"""
+    if scope.project_id and requested_project_id is not None and requested_project_id != scope.project_id:
+        raise InternalBridgeHttpError(
+            status.HTTP_403_FORBIDDEN,
+            "WORKTREE_SCOPE_FORBIDDEN",
+            f"Run scope is bound to project '{scope.project_id}' and cannot access '{requested_project_id}'.",
+        )
+    resolved = requested_project_id or scope.project_id
+    if not resolved:
+        raise InternalBridgeHttpError(
+            status.HTTP_400_BAD_REQUEST,
+            "PROJECT_ID_REQUIRED",
+            "project_id is required when run scope has no bound project.",
+        )
+    return resolved
+
+
 @router.get("", response_model=InternalWorktreeResponse)
 async def internal_list_worktrees(
     request: Request,
@@ -93,27 +110,34 @@ async def internal_list_worktrees(
     cursor: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> InternalWorktreeResponse:
-    """列举指定项目下的 Worktree 及其活跃租约状态。"""
+    """列举指定项目下的 Worktree 及其活跃租约状态（单次批量查询零 N+1）。"""
     assert_scope_headers_match(request, scope)
     service = _require_git_service(deps)
-    resolved_project = project_id or scope.project_id
-    if not resolved_project:
-        raise InternalBridgeHttpError(
-            status.HTTP_400_BAD_REQUEST,
-            "PROJECT_ID_REQUIRED",
-            "project_id is required when run scope has no bound project.",
-        )
+    resolved_project = _assert_project_in_scope(scope, project_id)
     items, next_cursor, has_more = await service.list_worktrees(
         resolved_project,
         hide_bot_workspaces=hide_bot_workspaces,
         cursor=cursor,
         limit=limit,
     )
+    leases_by_wt = await service.get_worktree_leases_batch([item.id for item in items])
     enriched: list[JsonValue] = []
     for item in items:
-        lease = await service.get_worktree_lease(item.id)
+        wt_leases = leases_by_wt.get(item.id, [])
+        first_lease = wt_leases[0] if wt_leases else None
         entry: dict[str, JsonValue] = dict(item.model_dump(mode="json"))
         entry["lease"] = (
+            {
+                "mode": first_lease.mode,
+                "holder_dispatch_id": first_lease.holder_dispatch_id,
+                "holder_session_id": first_lease.holder_session_id,
+                "acquired_at": first_lease.acquired_at,
+                "expires_at": first_lease.expires_at,
+            }
+            if first_lease is not None
+            else None
+        )
+        entry["leases"] = [
             {
                 "mode": lease.mode,
                 "holder_dispatch_id": lease.holder_dispatch_id,
@@ -121,9 +145,8 @@ async def internal_list_worktrees(
                 "acquired_at": lease.acquired_at,
                 "expires_at": lease.expires_at,
             }
-            if lease is not None
-            else None
-        )
+            for lease in wt_leases
+        ]
         enriched.append(entry)
     return InternalWorktreeResponse(
         data={
@@ -145,13 +168,7 @@ async def internal_create_worktree(
     """创建隔离 Git Worktree 并按需自动绑定排他/共享只读租约。"""
     assert_scope_headers_match(request, scope)
     service = _require_git_service(deps)
-    resolved_project = body.project_id or scope.project_id
-    if not resolved_project:
-        raise InternalBridgeHttpError(
-            status.HTTP_400_BAD_REQUEST,
-            "PROJECT_ID_REQUIRED",
-            "project_id is required when run scope has no bound project.",
-        )
+    resolved_project = _assert_project_in_scope(scope, body.project_id)
     created = await service.create_worktree(
         resolved_project,
         branch=body.branch,
@@ -189,20 +206,33 @@ async def internal_release_worktree(
     scope: RunScopeDep,
     deps: InternalDepsDep,
 ) -> InternalWorktreeResponse:
-    """释放当前持有方的 Worktree 租约，并可选安全清理非主 Worktree。"""
+    """释放当前持有方的 Worktree 租约并可选安全清理非主 Worktree（严禁 Bot 越权或 force 强抢/强删）。"""
     assert_scope_headers_match(request, scope)
     service = _require_git_service(deps)
+    wt = await service.get_worktree(body.worktree_id)
+    if scope.project_id and wt.project_id != scope.project_id:
+        raise InternalBridgeHttpError(
+            status.HTTP_403_FORBIDDEN,
+            "WORKTREE_SCOPE_FORBIDDEN",
+            f"Worktree '{body.worktree_id}' belongs to project '{wt.project_id}', not '{scope.project_id}'.",
+        )
     released = await service.release_worktree_lease(
         body.worktree_id,
         holder_dispatch_id=scope.dispatch_id,
         holder_session_id=scope.session_id,
-        force=body.force,
+        force=False,
     )
     deleted = False
     if body.delete_worktree:
+        if not released and wt.owner_bot_id != scope.bot_id:
+            raise InternalBridgeHttpError(
+                status.HTTP_403_FORBIDDEN,
+                "WORKTREE_SCOPE_FORBIDDEN",
+                f"Bot '{scope.bot_id}' does not own or hold a lease on worktree '{body.worktree_id}'.",
+            )
         await service.delete_worktree(
             body.worktree_id,
-            force=body.force,
+            force=False,
             delete_branch=body.delete_branch,
         )
         deleted = True
@@ -222,9 +252,28 @@ async def internal_handover_worktree(
     scope: RunScopeDep,
     deps: InternalDepsDep,
 ) -> InternalWorktreeResponse:
-    """将 Worktree 及其活跃上下文零中断移交至目标 Bot。"""
+    """将归属当前 Bot 或当前持有租约的 Worktree 零中断移交至目标 Bot。"""
     assert_scope_headers_match(request, scope)
     service = _require_git_service(deps)
+    wt = await service.get_worktree(body.worktree_id)
+    if scope.project_id and wt.project_id != scope.project_id:
+        raise InternalBridgeHttpError(
+            status.HTTP_403_FORBIDDEN,
+            "WORKTREE_SCOPE_FORBIDDEN",
+            f"Worktree '{body.worktree_id}' belongs to project '{wt.project_id}', not '{scope.project_id}'.",
+        )
+    active_leases = await service.list_worktree_leases(body.worktree_id)
+    holds_lease = any(
+        (scope.dispatch_id is not None and lease.holder_dispatch_id == scope.dispatch_id)
+        or (lease.holder_session_id == scope.session_id)
+        for lease in active_leases
+    )
+    if wt.owner_bot_id != scope.bot_id and not holds_lease:
+        raise InternalBridgeHttpError(
+            status.HTTP_403_FORBIDDEN,
+            "WORKTREE_SCOPE_FORBIDDEN",
+            f"Bot '{scope.bot_id}' cannot hand over worktree '{body.worktree_id}' owned by '{wt.owner_bot_id}'.",
+        )
     result = await service.handover_worktree(
         body.worktree_id,
         target_bot_id=body.target_bot_id,

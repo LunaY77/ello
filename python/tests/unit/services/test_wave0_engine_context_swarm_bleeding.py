@@ -716,6 +716,8 @@ async def test_mailbox_cross_turn_dedupe_delivery_idempotency_and_repeat_reply_h
     db = Database(home, _Clock())
     realtime = RealtimeHub()
     task_registry = RunTaskRegistry()
+    scheduler: RunScheduler | None = None
+    mailbox: MailboxService | None = None
     try:
         await db.init()
         store = DagJsonlSessionStore(home / "sessions")
@@ -838,7 +840,14 @@ async def test_mailbox_cross_turn_dedupe_delivery_idempotency_and_repeat_reply_h
         assert exc_repeat.value.http_status == 400
         assert exc_repeat.value.public_code == "MAILBOX_HOP_LIMIT_EXCEEDED"
     finally:
-        await task_registry.drain_with_deadline(2.0)
+        if mailbox is not None:
+            mailbox.close()
+        if scheduler is not None:
+            scheduler.cancel_pending_timers()
+        await task_registry.drain_with_deadline(5.0)
+        pending_tasks = list(task_registry.active_tasks())
+        if pending_tasks:
+            await asyncio.gather(*pending_tasks, return_exceptions=True)
         await realtime.close()
         await db.close()
 
