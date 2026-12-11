@@ -54,13 +54,24 @@ def _compute_dedupe_key(
     from_session_id: str,
     to_session_id: str,
     kind: str,
+    from_run_id: str | None,
     dispatch_id: str | None,
     thread_id: str | None,
     payload: Mapping[str, JsonValue],
 ) -> str:
-    """计算同轮防重复投递的稳定 SHA-256 去重键。"""
+    """计算同轮（绑定 `from_run_id` / `dispatch_id`）防重复投递的稳定 SHA-256 去重键。"""
     canonical = json.dumps(dict(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    raw = f"{from_session_id}|{to_session_id}|{kind}|{dispatch_id or ''}|{thread_id or ''}|{canonical}"
+    raw = "|".join(
+        (
+            from_session_id,
+            to_session_id,
+            kind,
+            from_run_id or "",
+            dispatch_id or "",
+            thread_id or "",
+            canonical,
+        )
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -113,6 +124,7 @@ class MailboxService:
         thread_id: str | None = None,
         dispatch_id: str | None = None,
         worktree_id: str | None = None,
+        caller_run_id: str | None = None,
         traceparent: str | None = None,
         tracestate: str | None = None,
         wake_target: bool = True,
@@ -143,15 +155,19 @@ class MailboxService:
                     details={"thread_id": thread_id, "hop_count": hop_count, "max_hops": self._max_thread_hops},
                 )
 
+        active_run_id = caller_run_id or self._scheduler.active_run_id(from_session_id)
         dedupe_key = _compute_dedupe_key(
             from_session_id=from_session_id,
             to_session_id=target.session_id,
             kind=kind,
+            from_run_id=active_run_id,
             dispatch_id=dispatch_id,
             thread_id=thread_id,
             payload=payload,
         )
-        duplicate = await self._msg_repo.find_by_dedupe_key(dedupe_key)
+        # 有明确发送方活跃 run_id 时限定在该 run 内去重；无活跃 run_id 时仅对未消费（pending/delivered）消息去重，
+        # 绝不让历史已 consumed 消息永久阻断后续轮次的合法投递。
+        duplicate = await self._msg_repo.find_by_dedupe_key(dedupe_key, active_only=(active_run_id is None))
         if duplicate is not None:
             log.info(
                 "邮箱消息命中同轮 dedupe_key 去重，跳过重复唤醒",
@@ -345,8 +361,15 @@ class MailboxService:
                 details={"message_id": original.id, "kind": original.kind},
             )
 
-        # 闸门 3：限制跨 Bot 往返跳数，防止乒乓死循环
-        next_hop = original.hop_count + 1
+        # 闸门 3：限制跨 Bot 往返跳数，防止乒乓或重复回复同一原消息绕过上限
+        if original.thread_id is not None:
+            current_max_hop = max(
+                original.hop_count,
+                await self._msg_repo.max_hop_count_in_thread(original.thread_id),
+            )
+        else:
+            current_max_hop = original.hop_count + await self._msg_repo.count_replies_to(original.id)
+        next_hop = current_max_hop + 1
         if next_hop > self._max_thread_hops:
             log.warning(
                 "邮箱回复触发线程跳数上限熔断",

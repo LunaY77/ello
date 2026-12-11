@@ -107,6 +107,21 @@ async def deliver_mailbox_via_scheduler(
     if target_session_id is None:
         return None, None, None, row
 
+    # 投递前先原子查重占位 mailbox_deliveries，防止并发或重启重试重复触发 submit_message
+    claimed = await msg_repo.claim_delivery(
+        session_id=target_session_id,
+        message_id=row.id,
+        operation_id=f"claiming:{row.id}",
+    )
+    if not claimed:
+        log.info(
+            "邮箱消息已存在幂等投递记录，跳过重复唤醒",
+            event_name="mailbox_delivery_already_claimed",
+            msg_id=row.id,
+            target_session_id=target_session_id,
+        )
+        return target_session_id, None, "already_delivered", row
+
     from_bot = await peers.get_bot(row.from_bot_id)
     from_handle = from_bot.handle if from_bot is not None else row.from_bot_id
     input_item = format_mailbox_input(row, from_handle=from_handle)
@@ -123,19 +138,23 @@ async def deliver_mailbox_via_scheduler(
             dispatch_id=row.dispatch_id,
         )
     except ServerDrainingError:
+        await msg_repo.release_delivery(session_id=target_session_id, message_id=row.id)
         log.warning(
             "服务排水中，邮箱消息暂留 SQLite pending 等待下次恢复",
             event_name="mailbox_delivery_deferred_draining",
             msg_id=row.id,
         )
         return None, None, "deferred_draining", row
+    except BaseException:
+        await msg_repo.release_delivery(session_id=target_session_id, message_id=row.id)
+        raise
 
-    delivered_rows = await msg_repo.mark_delivered([row.id])
-    await msg_repo.record_delivery(
+    await msg_repo.update_delivery_operation(
         session_id=target_session_id,
         message_id=row.id,
         operation_id=submission.run_id or submission.queue_item_id or row.id,
     )
+    delivered_rows = await msg_repo.mark_delivered([row.id])
     updated_row = delivered_rows[0] if delivered_rows else row
     return target_session_id, submission.run_id, submission.disposition, updated_row
 

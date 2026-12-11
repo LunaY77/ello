@@ -300,6 +300,8 @@ class SwarmService:
             target=to,
             caller_session_id=caller_session_id,
             worktree_id=worktree_id if worktree_id is not None else existing.worktree_id,
+            dedicated_session=True,
+            task_title=existing.title,
         )
         resolved_tp, resolved_ts = resolve_outbound_trace(traceparent, tracestate)
         task_row, new_dispatch, prev_dispatch = await self._task_repo.reassign_task(

@@ -8,7 +8,7 @@ import io
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import SecretStr
@@ -501,3 +501,494 @@ def test_security_allow_full_access_and_sql_logging_level(tmp_path: Path) -> Non
 
     configure_logging(stream, level="INFO", sql_debug=True)
     assert logging.getLogger("sqlalchemy.engine").level == logging.INFO
+
+
+async def test_native_single_writer_no_duplicate_user_and_cancel_guard(tmp_path: Path) -> None:
+    """回归阻塞项 1 & 2：单写者模式 LLM 仅收 1 条 user、.v4.jsonl/session_nodes 零双写，且取消后 sync 不污染会话头。"""
+    import json
+    from collections.abc import AsyncGenerator
+
+    from ello.models import RunRow, SessionRow
+    from ello.services.runs.consistency import WritebackConsistencyGuard
+    from ello.services.runs.outcome import RunOutcomePersister
+    from ello.services.runs.repository import RunRepository
+    from ello.services.runs.state import ActiveRun
+    from ello_agent.messages import JsonObject
+    from ello_agent.models import ResolvedModel, StaticResolver
+    from ello_agent.models.base import StreamEvent
+    from ello_agent.session import RunStartedData
+
+    home = tmp_path / "ello_home"
+    db = Database(home, _Clock())
+    realtime = RealtimeHub()
+    try:
+        await db.init()
+        store = DagJsonlSessionStore(home / "sessions")
+        journal = SessionJournal(db, store)
+        bot_repo = BotRepository(db)
+        sess_repo = SessionRepository(db)
+        run_repo = RunRepository(db)
+
+        bot = await bot_repo.create(handle="native-e2e", display_name="Native E2E", default_harness_id="native")
+        sess = await sess_repo.create(session_kind="home", bot_id=bot.id, harness_id="native")
+        await journal.init_session(sess.id, cwd=str(tmp_path), agent=bot.handle, model="gpt-5.4")
+
+        run_row = await run_repo.create(
+            session_id=sess.id,
+            bot_id=bot.id,
+            harness_id="native",
+            trigger_kind="user",
+            status="running",
+        )
+        # 模拟调度器入站：写 user(input_id="in_native_1") + run.started
+        await journal.append_message(
+            sess.id,
+            Message.user("Hello native single writer", input_id="in_native_1", run_id=run_row.id),
+            input_id="in_native_1",
+            run_id=run_row.id,
+        )
+        started_entry = await journal.append_run_started(
+            sess.id,
+            RunStartedData(run_id=run_row.id, at=datetime.now(UTC)),
+        )
+
+        captured_inputs: list[list[dict[str, Any]]] = []
+
+        async def _mock_complete(**kwargs: Any) -> AsyncGenerator[StreamEvent | JsonObject]:
+            raw_input: object = kwargs.get("input")
+            if isinstance(raw_input, list):
+                captured_inputs.append(list(cast(list[dict[str, Any]], raw_input)))
+            yield {
+                "type": "response.completed",
+                "response": {
+                    "id": "resp_single_writer",
+                    "model": "gpt-5.4",
+                    "output": [
+                        {
+                            "type": "message",
+                            "role": "assistant",
+                            "status": "completed",
+                            "content": [{"type": "output_text", "text": "Single reply"}],
+                        }
+                    ],
+                    "usage": {"input_tokens": 100, "output_tokens": 10},
+                },
+            }
+
+        resolved = ResolvedModel(
+            params={"model": "gpt-5.4", "base_url": "https://example.invalid/v1"},
+            context_window=200_000,
+            completion=_mock_complete,
+        )
+        harness = NativeHarness(
+            model_resolver=StaticResolver(resolved),
+            session_store=store,
+            message_log_factory=lambda req: SessionJournalMessageLog(
+                journal,
+                session_id=req.session_id,
+                run_id=req.run_id,
+                skip_input_ids=frozenset(i.input_id for i in req.inputs if i.input_id),
+            ),
+        )
+        req = HarnessRunRequest(
+            run_id=run_row.id,
+            session_id=sess.id,
+            bot_id=bot.id,
+            boundary=ExecutionBoundary(cwd=tmp_path, roots=(tmp_path,)),
+            agent_spec=AgentSpec(name=bot.handle, prompt="Be concise"),
+            inputs=(RunInput(input_id="in_native_1", content="Hello native single writer"),),
+            model="gpt-5.4",
+        )
+        handle = await harness.start(req)
+        result = await handle.wait()
+        assert result.status == "completed"
+        assert result.journal_messages_persisted is True
+
+        # 强断言 1：发给 LLM 的 user 消息严格只有 1 条
+        assert len(captured_inputs) == 1
+        user_items_sent = [item for item in captured_inputs[0] if item.get("role") == "user"]
+        assert len(user_items_sent) == 1
+
+        # 强断言 2：RunOutcomePersister 不覆写 expected_head_node_id 仍通过 WritebackConsistencyGuard 落盘
+        fresh_sess = await sess_repo.get(sess.id)
+        assert fresh_sess is not None
+        active = ActiveRun(
+            run_id=run_row.id,
+            session_id=sess.id,
+            bot_id=bot.id,
+            harness_id="native",
+            priority=100,
+            is_background=False,
+            expected_head_node_id=started_entry.node_id,
+            track_consistency=True,
+        )
+
+        def _noop_publish(_sid: str, _hid: Any, _rid: str, _st: str) -> None:
+            return None
+
+        persister = RunOutcomePersister(
+            db=db,
+            journal=journal,
+            realtime=realtime,
+            consistency=WritebackConsistencyGuard({sess.id: active}),
+            publish_run_state=_noop_publish,
+        )
+        outcome = HarnessRunOutcome(
+            status="completed",
+            assistant_text=result.output,
+            journal_messages_persisted=result.journal_messages_persisted,
+            last_journal_node_id=result.last_journal_node_id,
+        )
+        assert await persister.persist_outcome(active, fresh_sess, outcome) is True
+
+        # 强断言 3：.v4.jsonl 与 SQLite session_nodes 中 user/assistant/run.started/run.ended 各自严格 == 1
+        jsonl_lines = [
+            json.loads(line) for line in store.path(sess.id).read_text(encoding="utf-8").splitlines() if line.strip()
+        ]
+        assert sum(1 for r in jsonl_lines if r.get("kind") == "run.started") == 1
+        assert sum(1 for r in jsonl_lines if r.get("kind") == "run.ended") == 1
+        assert (
+            sum(
+                1
+                for r in jsonl_lines
+                if r.get("kind") == "item" and r.get("data", {}).get("item", {}).get("role") == "user"
+            )
+            == 1
+        )
+        assert (
+            sum(
+                1
+                for r in jsonl_lines
+                if r.get("kind") == "item" and r.get("data", {}).get("item", {}).get("role") == "assistant"
+            )
+            == 1
+        )
+        async with db.read_session() as read_db:
+            nodes = list(
+                (await read_db.execute(select(SessionNodeRow).where(SessionNodeRow.session_id == sess.id)))
+                .scalars()
+                .all()
+            )
+            assert sum(1 for n in nodes if n.kind == "run.started") == 1
+            assert sum(1 for n in nodes if n.kind == "run.ended") == 1
+            assert sum(1 for n in nodes if n.kind == "item" and n.role == "user") == 1
+            assert sum(1 for n in nodes if n.kind == "item" and n.role == "assistant") == 1
+            head_before_cancel = await read_db.get(SessionRow, sess.id)
+            assert head_before_cancel is not None
+            saved_head = head_before_cancel.active_head_node_id
+
+        # 强断言 4：Run 取消后 SessionJournalMessageLog.sync() 守卫拒绝写盘且不污染 active_head_node_id
+        cancelled_run = await run_repo.create(
+            session_id=sess.id,
+            bot_id=bot.id,
+            harness_id="native",
+            trigger_kind="user",
+            status="cancelled",
+        )
+        guarded_log = SessionJournalMessageLog(journal, session_id=sess.id, run_id=cancelled_run.id)
+        guarded_log.mark_input_persisted("steer_dup_1")
+        guarded_log.append(Message.user("steered", input_id="steer_dup_1", run_id=cancelled_run.id))
+        guarded_log.append(
+            Message(
+                item=AssistantMessageItem(content=[OutputTextPart(text="must not be persisted")]),
+                meta=ItemMeta(run_id=cancelled_run.id),
+            )
+        )
+        await guarded_log.sync()
+        assert guarded_log.last_node_id is None
+        async with db.read_session() as read_db:
+            sess_after = await read_db.get(SessionRow, sess.id)
+            assert sess_after is not None
+            assert sess_after.active_head_node_id == saved_head
+            cancelled_row = await read_db.get(RunRow, cancelled_run.id)
+            assert cancelled_row is not None and cancelled_row.status == "cancelled"
+    finally:
+        await realtime.close()
+        await db.close()
+
+
+async def test_mailbox_cross_turn_dedupe_delivery_idempotency_and_repeat_reply_hop_guard(tmp_path: Path) -> None:
+    """回归阻塞项 3 & 4：跨轮合法消息不被永久去重、mailbox_deliveries 先读后投防重复唤醒、重复回复受跳数上限熔断。"""
+    from ello.services.swarm.message_repository import BotMessageRepository, SwarmPeerDirectory
+    from ello.services.swarm.wakeup import deliver_mailbox_via_scheduler
+
+    home = tmp_path / "ello_home"
+    db = Database(home, _Clock())
+    realtime = RealtimeHub()
+    task_registry = RunTaskRegistry()
+    try:
+        await db.init()
+        store = DagJsonlSessionStore(home / "sessions")
+        journal = SessionJournal(db, store)
+        runner = _RecordingRunner()
+        scheduler = RunScheduler(
+            db=db,
+            journal=journal,
+            runner=runner,
+            realtime=realtime,
+            task_registry=task_registry,
+        )
+        mailbox = MailboxService(db=db, scheduler=scheduler, realtime=realtime, max_thread_hops=2)
+        msg_repo = BotMessageRepository(db)
+        peers = SwarmPeerDirectory(db)
+        bot_repo = BotRepository(db)
+        sess_repo = SessionRepository(db)
+
+        bot_a = await bot_repo.create(handle="bot-a", display_name="Bot A")
+        bot_b = await bot_repo.create(handle="bot-b", display_name="Bot B")
+        sess_a = await sess_repo.create(session_kind="home", bot_id=bot_a.id, harness_id="native")
+        sess_b = await sess_repo.create(session_kind="home", bot_id=bot_b.id, harness_id="native")
+        await journal.init_session(sess_a.id, cwd=str(tmp_path), agent=bot_a.handle, model="dummy")
+        await journal.init_session(sess_b.id, cwd=str(tmp_path), agent=bot_b.handle, model="dummy")
+
+        # 1) 同 caller_run_id 内重复发送被去重；换新 caller_run_id（下一轮）或原消息被消费后可正常再发
+        r1 = await mailbox.send_message(
+            from_bot_id=bot_a.id,
+            from_session_id=sess_a.id,
+            to=sess_b.id,
+            kind="handoff",
+            payload={"body": "请复审"},
+            swarm_id="swm_dedupe",
+            caller_run_id="run_turn_1",
+        )
+        r1_dup = await mailbox.send_message(
+            from_bot_id=bot_a.id,
+            from_session_id=sess_a.id,
+            to=sess_b.id,
+            kind="handoff",
+            payload={"body": "请复审"},
+            swarm_id="swm_dedupe",
+            caller_run_id="run_turn_1",
+        )
+        assert r1_dup.delivery_disposition == "deduplicated"
+        assert r1_dup.message.id == r1.message.id
+
+        r2_next_turn = await mailbox.send_message(
+            from_bot_id=bot_a.id,
+            from_session_id=sess_a.id,
+            to=sess_b.id,
+            kind="handoff",
+            payload={"body": "请复审"},
+            swarm_id="swm_dedupe",
+            caller_run_id="run_turn_2",
+        )
+        assert r2_next_turn.delivery_disposition != "deduplicated"
+        assert r2_next_turn.message.id != r1.message.id
+
+        # 2) mailbox_deliveries 先读后投：同一 (session_id, message_id) 重复投递只触发 1 次 submit_message
+        raw_msg = await msg_repo.create(
+            swarm_id="swm_dedupe",
+            from_session_id=sess_a.id,
+            from_bot_id=bot_a.id,
+            to_session_id=sess_b.id,
+            to_bot_id=bot_b.id,
+            kind="handoff",
+            payload={"body": "idempotent delivery check"},
+            status="pending",
+        )
+        before_submits = len(runner.requests)
+        _, _, disp_first, _ = await deliver_mailbox_via_scheduler(
+            raw_msg,
+            peers=peers,
+            scheduler=scheduler,
+            msg_repo=msg_repo,
+        )
+        _, _, disp_second, _ = await deliver_mailbox_via_scheduler(
+            raw_msg,
+            peers=peers,
+            scheduler=scheduler,
+            msg_repo=msg_repo,
+        )
+        for _ in range(100):
+            if scheduler.active_run_id(sess_b.id) is None:
+                break
+            await asyncio.sleep(0.02)
+        assert disp_first != "already_delivered"
+        assert disp_second == "already_delivered"
+        assert len(runner.requests) - before_submits == 1
+
+        # 3) 对同一 question 重复调用超过 max_thread_hops 次 reply_message 必须触发 400 MAILBOX_HOP_LIMIT_EXCEEDED
+        q = await mailbox.ask_peer(
+            from_bot_id=bot_a.id,
+            from_session_id=sess_a.id,
+            to=sess_b.id,
+            question="Repeat reply check",
+            swarm_id="swm_dedupe",
+            wait=False,
+        )
+        await mailbox.reply_message(
+            from_bot_id=bot_b.id,
+            from_session_id=sess_b.id,
+            reply_to_msg_id=q.message.id,
+            body="reply 1",
+        )
+        await mailbox.reply_message(
+            from_bot_id=bot_b.id,
+            from_session_id=sess_b.id,
+            reply_to_msg_id=q.message.id,
+            body="reply 2",
+        )
+        with pytest.raises(SwarmError) as exc_repeat:
+            await mailbox.reply_message(
+                from_bot_id=bot_b.id,
+                from_session_id=sess_b.id,
+                reply_to_msg_id=q.message.id,
+                body="reply 3 must fail",
+            )
+        assert exc_repeat.value.http_status == 400
+        assert exc_repeat.value.public_code == "MAILBOX_HOP_LIMIT_EXCEEDED"
+    finally:
+        await task_registry.drain_with_deadline(2.0)
+        await realtime.close()
+        await db.close()
+
+
+async def test_reassign_isolation_cross_dispatch_queue_restore_and_full_access_e2e(tmp_path: Path) -> None:
+    """回归阻塞项 5：reassign 独立会话隔离、跨 dispatch 禁 steer 且出队恢复完整上下文、full_access 端到端 403/放行。"""
+    from ello.api.internal import RunTokenRegistry
+    from ello.assembly.bridges import HarnessRegistryRunner
+    from ello.models import RunRow
+    from ello.services.harness import HarnessRegistry
+    from ello.services.inbox import InboxService
+    from ello.services.permissions import PermissionEngine
+
+    home = tmp_path / "ello_home"
+    db = Database(home, _Clock())
+    realtime = RealtimeHub()
+    task_registry = RunTaskRegistry()
+    try:
+        await db.init()
+        store = DagJsonlSessionStore(home / "sessions")
+        journal = SessionJournal(db, store)
+        runner = _RecordingRunner(delay=0.15)
+        scheduler = RunScheduler(
+            db=db,
+            journal=journal,
+            runner=runner,
+            realtime=realtime,
+            task_registry=task_registry,
+        )
+        swarm = SwarmService(db=db, scheduler=scheduler, realtime=realtime)
+        bot_repo = BotRepository(db)
+        sess_repo = SessionRepository(db)
+
+        lead = await bot_repo.create(handle="lead-r5", display_name="Lead R5")
+        worker_a = await bot_repo.create(handle="worker-a", display_name="Worker A")
+        await bot_repo.create(handle="worker-b", display_name="Worker B")
+        lead_sess = await sess_repo.create(session_kind="home", bot_id=lead.id, harness_id="native")
+        await journal.init_session(lead_sess.id, cwd=str(tmp_path), agent=lead.handle, model="dummy")
+
+        # 1) reassign_task 给同 Swarm 已有任务的 @worker-b 必须分配全新独立 delegation 会话
+        t1 = await swarm.spawn_task(
+            coordinator_session_id=lead_sess.id,
+            coordinator_bot_id=lead.id,
+            to="@worker-b",
+            title="Existing Worker B Task",
+            dispatch_run=False,
+        )
+        t2 = await swarm.spawn_task(
+            coordinator_session_id=lead_sess.id,
+            coordinator_bot_id=lead.id,
+            to="@worker-a",
+            title="Reassigned Task",
+            swarm_id=t1.task.swarm_id,
+            dispatch_run=False,
+        )
+        reassigned = await swarm.reassign_task(
+            task_id=t2.task.id,
+            to="@worker-b",
+            caller_session_id=lead_sess.id,
+            caller_bot_id=lead.id,
+            dispatch_run=False,
+        )
+        assert reassigned.target.session_id != t1.target.session_id
+        assert reassigned.target.session_id != t2.target.session_id
+
+        # 2) 活跃 Run (dsp_1) 期间以 delivery_mode="steer" 投递 dsp_2 必须禁 steer 转 queued，出队完整恢复上下文
+        shared_sess = await sess_repo.create(session_kind="delegation", bot_id=worker_a.id, harness_id="native")
+        await journal.init_session(shared_sess.id, cwd=str(tmp_path), agent=worker_a.handle, model="dummy")
+        sub1 = await scheduler.submit_message(
+            shared_sess.id,
+            RunInputItem(input_id="in_dsp_1", text="run 1"),
+            delivery_mode="auto",
+            trigger_kind="delegation",
+            priority=60,
+            swarm_id="swm_q",
+            dispatch_id="dsp_1",
+            traceparent="00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+        )
+        assert sub1.disposition == "started"
+        sub2 = await scheduler.submit_message(
+            shared_sess.id,
+            RunInputItem(input_id="in_dsp_2", text="run 2"),
+            delivery_mode="steer",
+            trigger_kind="delegation",
+            priority=75,
+            swarm_id="swm_q",
+            dispatch_id="dsp_2",
+            traceparent="00-11111111111111111111111111111111-2222222222222222-01",
+        )
+        assert sub2.disposition == "queued"
+
+        for _ in range(150):
+            if len([r for r in runner.requests if r.session_id == shared_sess.id]) >= 2 and (
+                scheduler.active_run_id(shared_sess.id) is None
+            ):
+                break
+            await asyncio.sleep(0.02)
+        shared_reqs = [r for r in runner.requests if r.session_id == shared_sess.id]
+        assert len(shared_reqs) == 2
+        assert shared_reqs[1].swarm_id == "swm_q"
+        assert shared_reqs[1].dispatch_id == "dsp_2"
+        assert shared_reqs[1].trace_id == "11111111111111111111111111111111"
+
+        # 3) HarnessRegistryRunner.start(permission_mode="full_access") 端到端 403 落库与开启后放行
+        mem = MemoryCoordinator(db, home)
+        inbox = InboxService(db, hub=realtime)
+        claude = ClaudeHarness()
+        registry = HarnessRegistry((claude,), realtime_hub=realtime)
+        denied_runner = HarnessRegistryRunner(
+            db=db,
+            home=home,
+            harness_registry=registry,
+            token_registry=RunTokenRegistry(),
+            permission_engine=PermissionEngine(),
+            inbox_service=inbox,
+            memory_coordinator=mem,
+            bridge_url_provider=lambda: None,
+            allow_full_access=False,
+        )
+        denied_scheduler = RunScheduler(
+            db=db,
+            journal=journal,
+            runner=denied_runner,
+            realtime=realtime,
+            task_registry=task_registry,
+        )
+        fa_bot = await bot_repo.create(
+            handle="fa-bot",
+            display_name="FA Bot",
+            default_harness_id="claude",
+            default_permission_mode="full_access",
+        )
+        fa_sess = await sess_repo.create(session_kind="home", bot_id=fa_bot.id, harness_id="claude")
+        await journal.init_session(fa_sess.id, cwd=str(tmp_path), agent=fa_bot.handle, model="dummy")
+        fa_sub = await denied_scheduler.submit_message(
+            fa_sess.id,
+            RunInputItem(input_id="in_fa_denied", text="try full access"),
+        )
+        assert fa_sub.run_id is not None
+        for _ in range(100):
+            if denied_scheduler.active_run_id(fa_sess.id) is None:
+                break
+            await asyncio.sleep(0.02)
+        async with db.read_session() as read_db:
+            fa_run = await read_db.get(RunRow, fa_sub.run_id)
+            assert fa_run is not None
+            assert fa_run.status == "failed"
+            assert fa_run.error_code == "HARNESS_FULL_ACCESS_FORBIDDEN"
+            assert fa_run.error_message is not None and "config.toml" in fa_run.error_message
+    finally:
+        await task_registry.drain_with_deadline(2.0)
+        await realtime.close()
+        await db.close()

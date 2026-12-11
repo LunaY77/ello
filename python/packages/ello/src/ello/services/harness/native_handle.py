@@ -87,6 +87,7 @@ class NativeRunHandle:
         self._state: RunLifecycleState = "pending"
         self._cancelled = False
         self._agent: Agent | None = None
+        self._journal_log: MessageLog | None = None
         self._run_redactor = harness.redactor_for_request(request)
         self._span_bridge = HarnessSpanBridge(
             harness="native",
@@ -144,9 +145,12 @@ class NativeRunHandle:
         )
 
     async def steer(self, item: RunInput) -> bool:
-        """在运行中向 `ello_agent.Agent` 实时注入插话输入。"""
+        """在运行中向 `ello_agent.Agent` 实时注入插话输入，并在单写者模式下登记防双写 `input_id`。"""
         if self._state != "streaming" or self._cancelled or self._agent is None:
             return False
+        mark_fn = getattr(self._journal_log, "mark_input_persisted", None)
+        if callable(mark_fn) and item.input_id:
+            mark_fn(item.input_id)
         await self._agent.steer(item.content, idempotency_id=item.input_id)
         return True
 
@@ -202,12 +206,22 @@ class NativeRunHandle:
         return effective_spec, overrides
 
     async def _load_readonly_history(self) -> tuple[Sequence[Message], int]:
-        """在单写者 `SessionJournal` 模式下只读加载既有上下文历史，不直接持有文件写句柄。"""
+        """在单写者 `SessionJournal` 模式下只读加载既有上下文历史，不直接持有文件写句柄。
+
+        若当轮 `request.inputs` 对应的 `user` 消息已由外层调度器入站落盘在历史尾部，
+        从内存中剔除这些尾项（绝不前移 `pruned_before`），避免向 LLM 发送两条连续相同 `user` 消息。
+        """
         try:
             ctx_state = await self._harness.session_store.build_context_state(self._request.session_id)
         except SessionNotFoundError:
             return (), 0
-        return ctx_state.messages, ctx_state.pruned_before
+        messages = list(ctx_state.messages)
+        pruned_before = ctx_state.pruned_before
+        current_input_ids = {item.input_id for item in self._request.inputs if item.input_id}
+        if current_input_ids:
+            while len(messages) > pruned_before and messages[-1].input_id in current_input_ids:
+                messages.pop()
+        return tuple(messages), pruned_before
 
     def _extract_run_thinking(self, agent: Agent) -> str:
         """提取本次 Run 产生的推理摘要文本用于结果回填。"""
@@ -379,6 +393,10 @@ class NativeRunHandle:
         agent: Agent | None = None
         try:
             if journal_log is not None:
+                self._journal_log = journal_log
+                set_guard = getattr(journal_log, "set_write_guard", None)
+                if callable(set_guard):
+                    set_guard(lambda: not self._cancelled)
                 history, pruned_before = await self._load_readonly_history()
                 active_log: MessageLog = journal_log
             else:
@@ -424,8 +442,16 @@ class NativeRunHandle:
                 model=self._effective_model,
                 input_payload=render_run_inputs(self._request.inputs) or None,
             )
+            primary_input_id = next((item.input_id for item in self._request.inputs if item.input_id), None)
+            if journal_log is not None and primary_input_id is not None and user_input:
+                # 经 queue.steer 携带精确 idempotency_id 投递首轮输入，使 ReActLoop._deliver
+                # 写入带 input_id 的 user 消息，从而被 SessionJournalMessageLog 精准去重且 LLM 仅收 1 条。
+                await agent.steer(user_input, idempotency_id=primary_input_id)
+                stream_iter = agent.stream(None, run_id=self._request.run_id)
+            else:
+                stream_iter = agent.stream(user_input, run_id=self._request.run_id)
             terminal: RunCompleted | RunFailed | RunCancelled | None = None
-            async for ev in agent.stream(user_input, run_id=self._request.run_id):
+            async for ev in stream_iter:
                 self._forwarder.forward(ev, agent, skills_tokens=skills_tokens, memory_tokens=memory_tokens)
                 if isinstance(ev, (RunCompleted, RunFailed, RunCancelled)):
                     terminal = ev
@@ -439,6 +465,7 @@ class NativeRunHandle:
             )
         finally:
             self._agent = None
+            self._journal_log = None
             try:
                 if agent is not None:
                     await agent.aclose()

@@ -7,7 +7,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from ello.core.database import Database
@@ -257,15 +257,13 @@ class BotMessageRepository:
             )
             return reply, original
 
-    async def find_by_dedupe_key(self, dedupe_key: str) -> BotMessageRow | None:
-        """按规范化去重键查找同轮已发出的重复邮箱消息。"""
+    async def find_by_dedupe_key(self, dedupe_key: str, *, active_only: bool = False) -> BotMessageRow | None:
+        """按规范化去重键查找同轮已发出的重复邮箱消息；`active_only=True` 时仅匹配未消费消息。"""
         async with self.db.read_session() as session:
-            stmt = (
-                select(BotMessageRow)
-                .where(BotMessageRow.dedupe_key == dedupe_key)
-                .order_by(BotMessageRow.created_at.desc())
-                .limit(1)
-            )
+            stmt = select(BotMessageRow).where(BotMessageRow.dedupe_key == dedupe_key)
+            if active_only:
+                stmt = stmt.where(BotMessageRow.status.in_(("pending", "delivered")))
+            stmt = stmt.order_by(BotMessageRow.created_at.desc()).limit(1)
             return (await session.execute(stmt)).scalar_one_or_none()
 
     async def max_hop_count_in_thread(self, thread_id: str) -> int:
@@ -276,6 +274,35 @@ class BotMessageRepository:
             )
             raw = (await session.execute(stmt)).scalar_one()
             return int(raw)
+
+    async def count_replies_to(self, message_id: str) -> int:
+        """统计针对指定原消息已落盘的回复数量（用于无 `thread_id` 时的重复回复跳数防绕过）。"""
+        async with self.db.read_session() as session:
+            stmt = select(func.count(BotMessageRow.id)).where(BotMessageRow.reply_to_msg_id == message_id)
+            raw = (await session.execute(stmt)).scalar_one()
+            return int(raw)
+
+    async def claim_delivery(self, *, session_id: str, message_id: str, operation_id: str) -> bool:
+        """在投递前原子占位 `mailbox_deliveries` 主键；若已投递返回 False，实现真正幂等去重。"""
+        return await self.record_delivery(session_id=session_id, message_id=message_id, operation_id=operation_id)
+
+    async def update_delivery_operation(self, *, session_id: str, message_id: str, operation_id: str) -> None:
+        """在调度器成功受理后回填真实的 `run_id` / `queue_item_id` 操作标识。"""
+        async with self.db.uow() as uow:
+            existing = await uow.session.get(MailboxDeliveryRow, (session_id, message_id))
+            if existing is not None:
+                existing.operation_id = operation_id
+                await uow.session.flush()
+
+    async def release_delivery(self, *, session_id: str, message_id: str) -> None:
+        """当调度器排水或投递异常未真正提交时撤销占位，确保后续可安全重投。"""
+        async with self.db.uow() as uow:
+            await uow.session.execute(
+                delete(MailboxDeliveryRow).where(
+                    MailboxDeliveryRow.session_id == session_id,
+                    MailboxDeliveryRow.message_id == message_id,
+                )
+            )
 
     async def record_delivery(self, *, session_id: str, message_id: str, operation_id: str) -> bool:
         """幂等写入 `mailbox_deliveries` 投递账本，已存在返回 False。"""
