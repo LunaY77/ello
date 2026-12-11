@@ -254,4 +254,54 @@ describe('workbench store (Bot Spaces v2)', () => {
       prunedState.spacesByKey[botKey]?.primary.tabs.map((t) => t.id),
     ).toEqual(['home:bot_live', 'session:s_29', 'session:s_30']);
   });
+
+  it('opens new sessions in primary pane even when secondary tool pane is focused, preserving secondary tools', () => {
+    const actions = getWorkbenchActions();
+    const key = botSpaceKey('bot_alpha');
+    actions.openHomeTab('bot_alpha');
+    const termTab = actions.openToolTab(
+      'bot_alpha',
+      { kind: 'terminal', title: 'zsh' },
+      'secondary',
+    );
+    expect(getWorkbenchState().spacesByKey[key]?.focusedPane).toBe('secondary');
+
+    // Opening a brand-new session without explicit pane must land in primary (left pane tail)
+    actions.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_new_left',
+      title: '排查接口超时',
+    });
+
+    const layout = getWorkbenchState().spacesByKey[key];
+    expect(layout?.primary.tabs.map((t) => t.id)).toEqual([
+      'home:bot_alpha',
+      'session:sess_new_left',
+    ]);
+    expect(layout?.primary.activeTabId).toBe('session:sess_new_left');
+    expect(layout?.focusedPane).toBe('primary');
+    // Secondary pane terminal must remain completely untouched
+    expect(layout?.secondary?.tabs.map((t) => t.id)).toEqual([termTab.id]);
+    expect(layout?.secondary?.activeTabId).toBe(termTab.id);
+
+    // If a session already lives in secondary, openSessionTab reuses its existing secondary position
+    actions.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_in_sec',
+      title: '右栏已有会话',
+      pane: 'secondary',
+    });
+    actions.setFocusedPane(key, 'primary');
+    actions.openSessionTab({
+      botId: 'bot_alpha',
+      sessionId: 'sess_in_sec',
+      title: '右栏已有会话',
+    });
+    const afterReuse = getWorkbenchState().spacesByKey[key];
+    expect(afterReuse?.focusedPane).toBe('secondary');
+    expect(afterReuse?.secondary?.activeTabId).toBe('session:sess_in_sec');
+    expect(
+      afterReuse?.primary.tabs.some((t) => t.id === 'session:sess_in_sec'),
+    ).toBe(false);
+  });
 });
