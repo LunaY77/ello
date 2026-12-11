@@ -11,7 +11,10 @@ export {
   GroupRepliesPopover,
   type GroupRepliesPopoverProps,
 } from './components/composer/GroupRepliesPopover';
-export { NewSessionView } from './components/NewSessionView';
+export {
+  NewSessionView,
+  type NewSessionViewProps,
+} from './components/NewSessionView';
 export { SessionView } from './components/SessionView';
 export { Markdown } from './components/transcript/Markdown';
 export {

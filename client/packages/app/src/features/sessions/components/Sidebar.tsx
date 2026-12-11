@@ -81,6 +81,10 @@ import {
   useSessions,
   useShell,
 } from '@/features/connection';
+import {
+  destroyPtyEntriesByPrefix,
+  usePtyStore,
+} from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   ApiError,
@@ -90,6 +94,7 @@ import {
   type HomeSessionBusyDetails,
   type Session,
 } from '@/lib/api';
+import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import {
   navigate,
@@ -109,7 +114,9 @@ import {
   useSidebarSort,
 } from '@/store/prefs';
 import {
+  botSpaceKey,
   getWorkbenchActions,
+  getWorkbenchState,
   useSidebarFilter,
   useSplitView,
   useWorkbenchActions,
@@ -453,6 +460,7 @@ export function Sidebar({
 
   const handleOpenBotHome = useCallback(
     (bot: Bot) => {
+      getWorkbenchActions().openHomeTab(bot.id);
       const homeSession = findBotHomeSession(bot, sessions);
       const homeSessionId = homeSession?.id ?? bot.home_session_id ?? null;
       if (homeSessionId) {
@@ -499,6 +507,7 @@ export function Sidebar({
           queryClient.invalidateQueries({ queryKey: queryKeys.bots() }),
           queryClient.invalidateQueries({ queryKey: queryKeys.sessions() }),
         ]);
+        getWorkbenchActions().openHomeTab(bot.id);
         navigate(res.session.id);
         onNavigate?.();
         toast.success(t('bot.freshHomeDone'));
@@ -541,6 +550,7 @@ export function Sidebar({
         queryClient.invalidateQueries({ queryKey: queryKeys.bots() }),
         queryClient.invalidateQueries({ queryKey: queryKeys.sessions() }),
       ]);
+      getWorkbenchActions().openHomeTab(busyReset.bot.id);
       navigate(res.session.id);
       onNavigate?.();
       toast.success(t('bot.freshHomeDone'));
@@ -555,7 +565,7 @@ export function Sidebar({
 
   const handleOpenBotSettings = useCallback((bot: Bot) => {
     navigateBot(bot.id);
-    getWorkbenchActions().setActiveTab('info');
+    getWorkbenchActions().setInspectorTab('settings');
     getPrefsActions().setRightPanelOpen(true);
   }, []);
 
@@ -733,7 +743,7 @@ export function Sidebar({
     setDeleteGroupTarget(null);
     try {
       await shell.api.deleteBotGroup(targetId);
-      getWorkbenchActions().closeMainTab(`group:${targetId}`);
+      getWorkbenchActions().removeGroupSpace(targetId);
       toast(t('group.deletedToast'));
       if (route?.kind === 'group' && route.groupId === targetId) {
         navigate(null);
@@ -993,18 +1003,46 @@ export function Sidebar({
     [bots, handoffTarget, refreshAfterMutation, shell, t],
   );
 
+  const teardownBotSpaceResources = useCallback(
+    (botId: string) => {
+      const space = getWorkbenchState().spacesByKey[botSpaceKey(botId)];
+      if (space) {
+        const allTabs = [
+          ...space.primary.tabs,
+          ...(space.secondary?.tabs ?? []),
+        ];
+        for (const tab of allTabs) {
+          if (tab.kind === 'terminal') {
+            const tid = tab.terminalId ?? tab.id;
+            destroyPtyEntriesByPrefix(tid, (backendId) => {
+              if (!shell) return;
+              void shell.api.deleteTerminal(backendId).catch(() => undefined);
+            });
+            usePtyStore.getState().closeSession(tid);
+          } else if (tab.kind === 'browser' && isElectronDesktop()) {
+            const btabId = tab.browserTabId ?? tab.id;
+            void closeDesktopBrowserTab(btabId).catch(() => undefined);
+          }
+        }
+      }
+      getWorkbenchActions().removeBotSpace(botId);
+    },
+    [shell],
+  );
+
   const handleArchiveBot = useCallback(
     async (botId: string) => {
       if (!shell) return;
       const target = bots.find((b) => b.id === botId);
       await shell.api.deleteBot(botId, { mode: 'archive' });
+      teardownBotSpaceResources(botId);
       await refreshAfterMutation();
       if (target) {
         toast(t('bot.archivedToast', { id: target.handle }));
       }
       setDeleteBotTarget(null);
     },
-    [bots, refreshAfterMutation, shell, t],
+    [bots, refreshAfterMutation, shell, t, teardownBotSpaceResources],
   );
 
   const handleHardDeleteBot = useCallback(
@@ -1015,13 +1053,14 @@ export function Sidebar({
         mode: 'hard',
         reassign_to_bot_id: reassignToBotId,
       });
+      teardownBotSpaceResources(botId);
       await refreshAfterMutation();
       if (target) {
         toast(t('bot.hardDeletedToast', { id: target.handle }));
       }
       setDeleteBotTarget(null);
     },
-    [bots, refreshAfterMutation, shell, t],
+    [bots, refreshAfterMutation, shell, t, teardownBotSpaceResources],
   );
 
   // 渲染单个 Bot 及其显式 Home 首行与紧凑 Side Chat 列表（100% Bot-First，零 WorktreeRow）

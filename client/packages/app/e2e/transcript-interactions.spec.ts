@@ -140,7 +140,8 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
   // Open a second btw via /btw or another fork and test Exit 2: lossless Promote
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
   await page
-    .getByRole('button', { name: '关闭标签页 AgentCatalog 权限审查' })
+    .getByTestId('space-tab-strip-secondary')
+    .getByRole('button', { name: '关闭 AgentCatalog 权限审查' })
     .click();
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
   await nav.getByText('wt-5-connectors').first().click();

@@ -27,6 +27,17 @@ import {
 } from 'react';
 
 import {
+  acquirePtyEntry,
+  attachPtyEntry,
+  detachPtyEntry,
+  getPtyEntryRuntime,
+  resizePtyEntryThrottled,
+  restartPtyEntry,
+  syncPtyEntryPrefs,
+  syncPtyEntrySizeNow,
+  type PtyPoolListener,
+} from '../model/pty-pool';
+import {
   resolveXtermSearchDecorations,
   resolveXtermTheme,
 } from '../model/pty-theme';
@@ -191,6 +202,8 @@ function renderLogLineWithLinks(
 
 export interface PtyTerminalPaneProps {
   paneId: string;
+  /** 传入非空 `poolKey` 时接入常驻 PTY 连接池：切标签/切 Bot Space 仅 detach/attach DOM，不杀后端进程。 */
+  poolKey?: string;
   cwd: string;
   branch: string;
   wsUrl?: string | null;
@@ -224,6 +237,7 @@ export interface PtyTerminalPaneProps {
  */
 export function PtyTerminalPane({
   paneId,
+  poolKey,
   cwd,
   branch,
   wsUrl = null,
@@ -353,6 +367,10 @@ export function PtyTerminalPane({
 
   const syncTerminalSize = useCallback(() => {
     if (!paneActiveRef.current) return;
+    if (poolKey) {
+      syncPtyEntrySizeNow(poolKey);
+      return;
+    }
     const host = xtermHostRef.current;
     const fitAddon = fitAddonRef.current;
     const term = termRef.current;
@@ -366,7 +384,7 @@ export function PtyTerminalPane({
     } catch {
       // Ignore zero-size container while drawer animates/collapses
     }
-  }, []);
+  }, [poolKey]);
 
   // Re-sync terminal dimensions via rAF when pane returns to active from w-0 inert keep-alive
   useEffect(() => {
@@ -381,6 +399,10 @@ export function PtyTerminalPane({
 
   // Live-sync `prefs.terminal` changes to active xterm instance in milliseconds
   useEffect(() => {
+    if (poolKey) {
+      syncPtyEntryPrefs(poolKey, terminalPrefs, prefersReducedMotion);
+      return;
+    }
     const term = termRef.current;
     if (!term) return;
     const nextFontFamily = resolveTerminalFontFamily(terminalPrefs);
@@ -408,9 +430,10 @@ export function PtyTerminalPane({
     if (term.rows > 0) {
       term.refresh(0, term.rows - 1);
     }
-  }, [prefersReducedMotion, syncTerminalSize, terminalPrefs]);
+  }, [poolKey, prefersReducedMotion, syncTerminalSize, terminalPrefs]);
 
   useEffect(() => {
+    if (poolKey) return;
     let cancelled = false;
     if (wsUrl) {
       setResolvedWsUrl(wsUrl);
@@ -450,7 +473,116 @@ export function PtyTerminalPane({
         disconnectPtyRef.current?.(tid);
       }
     };
-  }, [paneId, wsUrl, reconnectSeq]);
+  }, [paneId, poolKey, wsUrl, reconnectSeq]);
+
+  // Bot Spaces v2 常驻连接池模式：仅 attach/detach DOM 与监听，不销毁 xterm 或后端 zsh 进程
+  useEffect(() => {
+    if (!poolKey) return;
+    const host = xtermHostRef.current;
+    const acquireOptions = {
+      cwd,
+      branch,
+      wsUrl,
+      connectPty: connectPtyRef.current,
+      onDisconnectPty: disconnectPtyRef.current,
+      terminalPrefs: terminalPrefsRef.current,
+      prefersReducedMotion: prefersReducedMotionRef.current,
+      supportsXterm: supportsXtermRuntime(),
+      initialLogs: initialLogsRef.current,
+    };
+
+    const listener: PtyPoolListener = {
+      onLogsChange: (nextLogs) => {
+        setLogs(nextLogs);
+      },
+      onModeChange: (nextMode) => {
+        setMode(nextMode);
+      },
+      onActiveProcessChange: (isActive, label) => {
+        setRunningProcess(isActive ? (label ?? 'process') : null);
+        activeProcessCbRef.current?.(isActive, label);
+      },
+      onExit: (info) => {
+        setExitState(info);
+      },
+      onSearchResults: (idx, count) => {
+        setSearchResultIndex(idx);
+        setSearchResultCount(count);
+      },
+      onOpenFile: (filePath, line) => {
+        onOpenFileRef.current?.(filePath, line);
+      },
+      onOpenUrl: (url) => {
+        onOpenUrlRef.current?.(url);
+      },
+      onOpenSearch: () => {
+        setSearchOpen(true);
+        setSearchFocusSeq((seq) => seq + 1);
+      },
+      onCloseSearch: () => {
+        setSearchOpen(false);
+        searchAddonRef.current?.clearDecorations();
+      },
+      isSearchOpen: () => searchOpenRef.current,
+      isPaneActive: () => paneActiveRef.current,
+      getTerminalPrefs: () => terminalPrefsRef.current,
+    };
+
+    if (reconnectSeq > 0) {
+      restartPtyEntry(poolKey, acquireOptions);
+    } else {
+      acquirePtyEntry(poolKey, acquireOptions);
+    }
+
+    const snap = attachPtyEntry(
+      poolKey,
+      host,
+      listener,
+      initialLogsRef.current,
+    );
+    const runtime = getPtyEntryRuntime(poolKey);
+    termRef.current = runtime?.term ?? null;
+    searchAddonRef.current = runtime?.searchAddon ?? null;
+    transportRef.current = runtime?.transport ?? null;
+
+    if (snap) {
+      setLogs(snap.logs);
+      setMode(snap.mode);
+      setRunningProcess(snap.runningProcess);
+      setExitState(snap.exitState);
+      setXtermMounted(snap.xtermMounted);
+      activeProcessCbRef.current?.(
+        Boolean(snap.runningProcess),
+        snap.runningProcess ?? undefined,
+      );
+    }
+
+    const fitRaf = requestAnimationFrame(() => {
+      syncPtyEntrySizeNow(poolKey);
+    });
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (host && typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const rect = entry.contentRect;
+        if (rect.width === 0 || rect.height === 0) return;
+        if (!paneActiveRef.current) return;
+        resizePtyEntryThrottled(poolKey);
+      });
+      resizeObserver.observe(host);
+    }
+
+    return () => {
+      cancelAnimationFrame(fitRaf);
+      resizeObserver?.disconnect();
+      detachPtyEntry(poolKey, host, listener);
+      termRef.current = null;
+      searchAddonRef.current = null;
+      transportRef.current = null;
+    };
+  }, [branch, cwd, poolKey, reconnectSeq, wsUrl]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -460,6 +592,7 @@ export function PtyTerminalPane({
   }, [logs]);
 
   useEffect(() => {
+    if (poolKey) return;
     let term: XTerm | null = null;
     let fitAddon: FitAddon | null = null;
     let searchAddon: SearchAddon | null = null;
@@ -658,7 +791,15 @@ export function PtyTerminalPane({
       term?.dispose();
       setXtermMounted(false);
     };
-  }, [paneId, cwd, branch, resolvedWsUrl, reconnectSeq, syncTerminalSize]);
+  }, [
+    paneId,
+    poolKey,
+    cwd,
+    branch,
+    resolvedWsUrl,
+    reconnectSeq,
+    syncTerminalSize,
+  ]);
 
   // Execute search when query / caseSensitive / regex / searchOpen changes
   const fallbackMatchCount = useMemo(

@@ -254,6 +254,63 @@ export function hydrateWorkbenchTabs(
   }
 }
 
+/** 历史 `ello.defaultWorkspaceId` 键名（供平滑迁入 `prefs.ts` 统一持久化）。 */
+export const DEFAULT_WORKSPACE_STORAGE_KEY = 'ello.defaultWorkspaceId';
+
+/** Bot Spaces v2 独立持久化键名（200ms 防抖写入，仅通过 `prefs.ts` 访问 `localStorage`）。 */
+export const WORKBENCH_SPACES_STORAGE_KEY = 'ello.workbench.spaces.v2';
+
+/** 从 `localStorage` 读取历史 `ello.defaultWorkspaceId`（无损迁移）。 */
+export function hydrateLegacyDefaultWorkspaceId(
+  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
+    ? window.localStorage
+    : null,
+): string | null {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(DEFAULT_WORKSPACE_STORAGE_KEY);
+    return raw && raw.trim().length > 0 ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 读取 Bot Spaces v2 原始持久化 JSON（由 `store/workbench.ts` 清洗水合）。 */
+export function readWorkbenchSpacesRaw(
+  storage: Pick<Storage, 'getItem'> | null = typeof window !== 'undefined'
+    ? window.localStorage
+    : null,
+): unknown {
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(WORKBENCH_SPACES_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/** 写入 Bot Spaces v2 序列化快照至 `ello.workbench.spaces.v2`。 */
+export function writeWorkbenchSpacesRaw(
+  payload: unknown,
+  storage: Pick<Storage, 'setItem' | 'removeItem'> | null = typeof window !==
+  'undefined'
+    ? window.localStorage
+    : null,
+): void {
+  if (!storage) return;
+  try {
+    if (payload === null || payload === undefined) {
+      storage.removeItem(WORKBENCH_SPACES_STORAGE_KEY);
+      return;
+    }
+    storage.setItem(WORKBENCH_SPACES_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // 隐私模式或存储配额不足时静默降级
+  }
+}
+
 export interface PrefsState {
   theme: Theme;
   locale: Locale;
@@ -263,6 +320,7 @@ export interface PrefsState {
   rightPanel: { open: boolean; maximized: boolean; width: number };
   mcDrawerWidth: number;
   lastActiveRoute: string | null;
+  defaultWorkspaceId: string | null;
   sidebarSort: SidebarSortMode;
   pinnedBotIds: string[];
   manualBotOrder: string[];
@@ -290,6 +348,7 @@ export interface PrefsActions {
   toggleRightPanelMaximized: () => void;
   setMcDrawerWidth: (width: number) => void;
   setLastActiveRoute: (route: string | null) => void;
+  setDefaultWorkspaceId: (projectId: string | null) => void;
   setSidebarSort: (sort: SidebarSortMode) => void;
   setPinnedBotIds: (ids: string[]) => void;
   togglePinnedBot: (botId: string) => void;
@@ -343,6 +402,7 @@ function createInitialPrefsState(): PrefsState {
     },
     mcDrawerWidth: MC_DRAWER_WIDTH.default,
     lastActiveRoute: null,
+    defaultWorkspaceId: hydrateLegacyDefaultWorkspaceId(),
     sidebarSort: 'recent',
     pinnedBotIds: [],
     manualBotOrder: [],
@@ -591,6 +651,16 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   if (typeof raw.lastActiveRoute === 'string' || raw.lastActiveRoute === null)
     out.lastActiveRoute = raw.lastActiveRoute;
   if (
+    typeof raw.defaultWorkspaceId === 'string' ||
+    raw.defaultWorkspaceId === null
+  ) {
+    out.defaultWorkspaceId =
+      typeof raw.defaultWorkspaceId === 'string' &&
+      raw.defaultWorkspaceId.trim().length > 0
+        ? raw.defaultWorkspaceId.trim()
+        : null;
+  }
+  if (
     raw.sidebarSort === 'recent' ||
     raw.sidebarSort === 'activity' ||
     raw.sidebarSort === 'manual'
@@ -722,6 +792,26 @@ const usePrefsStore = create<PrefsStore>()(
           set((s) =>
             s.lastActiveRoute === lastActiveRoute ? s : { lastActiveRoute },
           );
+        },
+        setDefaultWorkspaceId: (projectId) => {
+          const normalized =
+            projectId && projectId.trim().length > 0 ? projectId.trim() : null;
+          set({ defaultWorkspaceId: normalized });
+          // 保持旧键同步，向后兼容已有读路径
+          try {
+            if (typeof window !== 'undefined') {
+              if (normalized) {
+                window.localStorage.setItem(
+                  DEFAULT_WORKSPACE_STORAGE_KEY,
+                  normalized,
+                );
+              } else {
+                window.localStorage.removeItem(DEFAULT_WORKSPACE_STORAGE_KEY);
+              }
+            }
+          } catch {
+            // 隐私模式静默忽略
+          }
         },
         setSidebarSort: (sidebarSort) => {
           set({ sidebarSort });
@@ -867,8 +957,12 @@ const usePrefsStore = create<PrefsStore>()(
         return {
           ...current,
           ...clean,
-          // 旧数据尚未包含 workbenchTabs 时自动回退 legacy `ello.workbench.tabs` 水合结果
+          // 旧数据尚未包含 workbenchTabs / defaultWorkspaceId 时自动回退 legacy 键水合结果
           workbenchTabs: clean.workbenchTabs ?? current.workbenchTabs,
+          defaultWorkspaceId:
+            clean.defaultWorkspaceId !== undefined
+              ? clean.defaultWorkspaceId
+              : current.defaultWorkspaceId,
         };
       },
       partialize: ({
@@ -880,6 +974,7 @@ const usePrefsStore = create<PrefsStore>()(
         rightPanel,
         mcDrawerWidth,
         lastActiveRoute,
+        defaultWorkspaceId,
         sidebarSort,
         pinnedBotIds,
         manualBotOrder,
@@ -898,6 +993,7 @@ const usePrefsStore = create<PrefsStore>()(
         rightPanel,
         mcDrawerWidth,
         lastActiveRoute,
+        defaultWorkspaceId,
         sidebarSort,
         pinnedBotIds,
         manualBotOrder,
@@ -923,6 +1019,8 @@ export const useSidebarPrefs = () => usePrefsStore((s) => s.sidebar);
 export const useRightPanelPrefs = () => usePrefsStore((s) => s.rightPanel);
 export const useMcDrawerWidth = () => usePrefsStore((s) => s.mcDrawerWidth);
 export const useLastActiveRoute = () => usePrefsStore((s) => s.lastActiveRoute);
+export const useDefaultWorkspaceId = () =>
+  usePrefsStore((s) => s.defaultWorkspaceId);
 export const useSidebarSort = () => usePrefsStore((s) => s.sidebarSort);
 export const usePinnedBotIds = () => usePrefsStore((s) => s.pinnedBotIds);
 export const useManualBotOrder = () => usePrefsStore((s) => s.manualBotOrder);

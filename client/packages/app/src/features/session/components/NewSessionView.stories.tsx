@@ -62,6 +62,7 @@ function NewSessionSeed({
 const meta = {
   title: 'Session/NewSessionView',
   component: NewSessionView,
+  args: {},
   parameters: { layout: 'fullscreen' },
   decorators: [
     (Story) => <div className="flex h-[640px] flex-col">{Story()}</div>,

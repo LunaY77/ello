@@ -18,5 +18,12 @@ export {
   type ShellChrome,
   type TopChromeSlots,
 } from './shell-context';
+export {
+  SpaceTabBar,
+  type NewSpaceTabAction,
+  type SpaceBotMeta,
+  type SpaceTabBarProps,
+  type SpaceTabDragPayload,
+} from './SpaceTabBar';
 export { TabBar, type TabBarProps } from './TabBar';
 export { useMacTrafficLightInset } from './use-mac-traffic-lights';

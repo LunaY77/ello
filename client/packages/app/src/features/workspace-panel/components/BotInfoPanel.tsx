@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
+import { BotInfoDrills } from './BotInfoDrills';
 import { BotSettingsView } from './BotSettingsView';
 import { pureBotName } from './items-helpers';
 import {
@@ -20,6 +21,7 @@ import {
   type AutomationSummaryRow,
   type ItemFilterGroup,
 } from './ItemsPanel';
+import { SoulCard } from './SoulCard';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
@@ -54,10 +56,19 @@ import {
 } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import { describeError } from '@/lib/errors';
-import { useBotDrill, useWorkbenchActions } from '@/store/workbench';
+import {
+  getWorkbenchActions,
+  useBotDrill,
+  useWorkbenchActions,
+  type InspectorTab,
+} from '@/store/workbench';
+import { cn } from '@/utils/cn';
 
 export interface BotInfoPanelProps {
   botId: string;
+  /** 受控视图切页（由 Bot Spaces v2 右侧三切页 WorkspacePanel 传入）。 */
+  mode?: InspectorTab;
+  onRequestModeChange?: (mode: InspectorTab) => void;
   initialSettingsOpen?: boolean;
   onNeedsCountChange?: (count: number) => void;
 }
@@ -70,6 +81,8 @@ export interface BotInfoPanelProps {
  */
 export function BotInfoPanel({
   botId,
+  mode,
+  onRequestModeChange,
   initialSettingsOpen = false,
   onNeedsCountChange,
 }: BotInfoPanelProps) {
@@ -87,13 +100,13 @@ export function BotInfoPanel({
 
   const botDrill = useBotDrill();
   const setBotDrill = useWorkbenchActions().setBotDrill;
-  const openPanelTab = useWorkbenchActions().openPanelTab;
 
   const bot = botDetailQuery.data ?? bots.find((b) => b.id === botId) ?? null;
 
   const [settingsOpen, setSettingsOpen] = useState(
     initialSettingsOpen || botDrill !== null,
   );
+  const [memoryDocTab, setMemoryDocTab] = useState<'soul' | 'memory'>('soul');
   const [filterGroup, setFilterGroup] = useState<ItemFilterGroup>('all');
   const [needsYouCount, setNeedsYouCount] = useState(0);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -240,6 +253,7 @@ export function BotInfoPanel({
       await shell.api.deleteBot(targetBotId, { mode: 'archive' });
       await invalidateBot();
     }
+    getWorkbenchActions().removeBotSpace(targetBotId);
     if (mountedRef.current) {
       toast.success(
         t('bot.archivedToast', { id: pureBotName(bot?.handle ?? targetBotId) }),
@@ -262,6 +276,7 @@ export function BotInfoPanel({
         queryClient.invalidateQueries({ queryKey: queryKeys.sessionsRoot() }),
       ]);
     }
+    getWorkbenchActions().removeBotSpace(targetBotId);
     const targetBot = bots.find((b) => b.id === reassignToBotId);
     if (mountedRef.current) {
       toast.success(
@@ -277,10 +292,11 @@ export function BotInfoPanel({
   const handleBackToHome = useCallback(() => {
     setBotDrill(null);
     setSettingsOpen(false);
+    onRequestModeChange?.('home');
     requestAnimationFrame(() => {
       settingsBtnRef.current?.focus();
     });
-  }, [setBotDrill]);
+  }, [onRequestModeChange, setBotDrill]);
 
   const handleNeedsCountChange = useCallback(
     (count: number) => {
@@ -341,8 +357,81 @@ export function BotInfoPanel({
           : pick({ zh: '空闲', en: 'Idle' });
 
   const showNeedsDot = needsYouCount > 0;
+  const effectiveMode: InspectorTab =
+    mode ?? (settingsOpen ? 'settings' : 'home');
 
-  if (settingsOpen) {
+  if (effectiveMode === 'memory') {
+    return (
+      <div
+        data-testid="bot-memory-inspector"
+        className="flex h-full min-h-0 flex-col bg-card"
+      >
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <div
+            role="tablist"
+            aria-label={pick({ zh: '记忆文档', en: 'Memory documents' })}
+            className="inline-flex rounded-[7px] bg-muted/65 p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={memoryDocTab === 'soul'}
+              data-testid="bot-memory-tab-soul"
+              onClick={() => {
+                setMemoryDocTab('soul');
+              }}
+              className={cn(
+                'rounded-[5px] px-2.5 py-1 font-mono text-[11px] font-medium transition-colors',
+                memoryDocTab === 'soul'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              SOUL.md
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={memoryDocTab === 'memory'}
+              data-testid="bot-memory-tab-topics"
+              onClick={() => {
+                setMemoryDocTab('memory');
+              }}
+              className={cn(
+                'rounded-[5px] px-2.5 py-1 font-mono text-[11px] font-medium transition-colors',
+                memoryDocTab === 'memory'
+                  ? 'bg-card text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              MEMORY.md
+              {memoryTopicCount > 0 ? ` (${String(memoryTopicCount)})` : ''}
+            </button>
+          </div>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          {memoryDocTab === 'soul' ? (
+            <SoulCard botId={bot.id} standalone />
+          ) : (
+            <div className="p-3">
+              <BotInfoDrills
+                drill="memory"
+                bot={bot}
+                projects={projects}
+                connectors={connectors}
+                onUpdateBot={updateBot}
+                onToggleProject={toggleProject}
+                onToggleConnector={toggleConnector}
+                onDeleteMemoryTopic={deleteMemoryTopic}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (effectiveMode === 'settings') {
     return (
       <>
         <BotSettingsView
@@ -355,11 +444,8 @@ export function BotInfoPanel({
           onSetBotDrill={setBotDrill}
           onBackToHome={handleBackToHome}
           onPopoutSoul={() => {
-            openPanelTab({
-              id: `soul:${bot.id}`,
-              kind: 'soul',
-              botId: bot.id,
-            });
+            setMemoryDocTab('soul');
+            onRequestModeChange?.('memory');
           }}
           onUpdateBot={updateBot}
           onBindProject={bindProject}
@@ -477,7 +563,11 @@ export function BotInfoPanel({
           title="Bot Settings"
           onClick={() => {
             setBotDrill(null);
-            setSettingsOpen(true);
+            if (onRequestModeChange) {
+              onRequestModeChange('settings');
+            } else {
+              setSettingsOpen(true);
+            }
           }}
           className="text-muted-foreground hover:text-foreground"
         >
@@ -530,11 +620,10 @@ export function BotInfoPanel({
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() => {
-                openPanelTab({
-                  id: `soul:${bot.id}`,
-                  kind: 'soul',
-                  botId: bot.id,
-                });
+                setMemoryDocTab('soul');
+                if (onRequestModeChange) {
+                  onRequestModeChange('memory');
+                }
               }}
             >
               <BookOpen aria-hidden className="size-3.5" />

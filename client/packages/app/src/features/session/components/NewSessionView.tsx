@@ -12,22 +12,46 @@ import {
   useSessions,
   useShell,
 } from '@/features/connection';
+import type { Session } from '@/lib/api';
 import { navigate, useRoute } from '@/lib/navigation';
 import { useOutgoingMap } from '@/store/connection';
 
+export interface NewSessionViewProps {
+  /** 显式锁定目标 Bot（Bot Spaces v2 主聊空态 / 新建子会话草稿标签使用）。 */
+  lockedBotId?: string;
+  /** 显式指定创建会话类型：`home`（主聊）或 `project`（子会话）。 */
+  sessionKind?: 'home' | 'project';
+  /** 隔离每个草稿标签的 Composer 输入草稿键。 */
+  draftKeyOverride?: string;
+  titleOverride?: string;
+  /** 首条消息发送并建会话成功后的原位晋升回调（返回后不再触发默认整页跳转）。 */
+  onSessionCreated?: (session: Session) => void;
+}
+
 /**
  * 新会话：写第一句，通过 `POST /v1/sessions` + `POST /v1/sessions/{sid}/messages` 建会话并发出，成功后打开这个会话。
- * 当处于 `/bots/:botId` 单聊路由且该 Bot 已有 `home_session_id` 时，直接复用既有主会话发送，杜绝撞 409 与 `bot_id` 串台。
+ * 当处于 `/bots/:botId` 单聊路由（且未显式要求子会话 `project`）且该 Bot 已有 `home_session_id` 时，直接复用既有主会话发送，杜绝撞 409 与 `bot_id` 串台。
  * 发送失败的第一句留在这里，可以用同一个 client_id 重发。
  */
-export function NewSessionView() {
+export function NewSessionView(props: NewSessionViewProps) {
+  const {
+    lockedBotId,
+    sessionKind,
+    draftKeyOverride,
+    titleOverride,
+    onSessionCreated,
+  } = props;
   const shell = useShell();
   const route = useRoute();
-  const routeBotId = route?.kind === 'bot' ? route.botId : null;
+  const routeBotId =
+    lockedBotId ?? (route?.kind === 'bot' ? route.botId : null);
+  const wantHomeSession =
+    sessionKind === 'home' ||
+    (sessionKind === undefined && route?.kind === 'bot');
   const { bots } = useBots({ include_paused: true });
   const botDetailQuery = useBotDetail(routeBotId);
   const homeSessionsQuery = useSessions(
-    routeBotId
+    routeBotId && wantHomeSession
       ? {
           bot_id: routeBotId,
           session_kind: 'home',
@@ -49,7 +73,7 @@ export function NewSessionView() {
   const targetBotId = routeBotId ?? targetBot?.id ?? '';
 
   const existingHomeSessionId = useMemo(() => {
-    if (!routeBotId) return null;
+    if (!routeBotId || !wantHomeSession) return null;
     if (botDetailQuery.data?.home_session_id) {
       return botDetailQuery.data.home_session_id;
     }
@@ -65,6 +89,7 @@ export function NewSessionView() {
     bots,
     homeSessionsQuery.sessions,
     routeBotId,
+    wantHomeSession,
   ]);
 
   const outgoingMap = useOutgoingMap();
@@ -77,9 +102,13 @@ export function NewSessionView() {
   );
   const sending = pending.some((item) => item.status === 'sending');
   const title =
-    routeBotId && targetBot
+    titleOverride ??
+    (wantHomeSession && routeBotId && targetBot
       ? targetBot.display_name.trim() || targetBot.handle
-      : '新会话';
+      : '新会话');
+
+  const resolvedDraftKey =
+    draftKeyOverride ?? (routeBotId ? `new:bot:${routeBotId}` : undefined);
 
   return (
     <SessionFrame
@@ -105,9 +134,9 @@ export function NewSessionView() {
         </div>
       </div>
       <Composer
-        key={routeBotId ? `bot:${routeBotId}` : 'new'}
+        key={resolvedDraftKey ?? 'new'}
         sessionId={existingHomeSessionId}
-        draftKeyOverride={routeBotId ? `new:bot:${routeBotId}` : undefined}
+        draftKeyOverride={resolvedDraftKey}
         busy={sending || !shell || !targetBotId}
         onSubmit={(text, attachments, meta) => {
           if (!shell || !targetBotId) return;
@@ -121,14 +150,17 @@ export function NewSessionView() {
               });
             return;
           }
-          const isBotHomeRoute = routeBotId !== null;
+          const resolvedKind =
+            sessionKind ?? (wantHomeSession ? 'home' : 'project');
           void shell
             .sendNew(
               {
                 bot_id: targetBotId,
-                project_id: isBotHomeRoute ? null : (meta?.projectId ?? null),
-                worktree_id: isBotHomeRoute ? null : (meta?.worktreeId ?? null),
-                session_kind: isBotHomeRoute ? 'home' : 'project',
+                project_id:
+                  resolvedKind === 'home' ? null : (meta?.projectId ?? null),
+                worktree_id:
+                  resolvedKind === 'home' ? null : (meta?.worktreeId ?? null),
+                session_kind: resolvedKind,
                 title: '',
                 model_override: meta?.modelOverride?.model ?? null,
                 effort_override: meta?.modelOverride?.effort ?? null,
@@ -142,7 +174,12 @@ export function NewSessionView() {
               },
             )
             .then(({ session }) => {
-              if (session) navigate(session.id, true);
+              if (!session) return;
+              if (onSessionCreated) {
+                onSessionCreated(session);
+              } else {
+                navigate(session.id, true);
+              }
             });
         }}
       />
