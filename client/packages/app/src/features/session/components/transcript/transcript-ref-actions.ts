@@ -1,9 +1,14 @@
 import { toast } from 'sonner';
 
 import type { Bot, Project, Session, TreeNode } from '@/lib/api';
+import { openLink } from '@/lib/links';
 import { navigate, navigateBot } from '@/lib/navigation';
 import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import {
+  extractBotIdFromSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+} from '@/store/workbench';
 
 export interface WorkspaceFileRef {
   path: string;
@@ -156,39 +161,171 @@ export function resolveWorkspaceFilePath(
   return { file: normalized, isDir };
 }
 
+const MARKDOWN_EXT_RE = /\.(md|mdx)$/i;
+const HTML_EXT_RE = /\.(html|htm)$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg)$/i;
+const LOCALHOST_URL_RE =
+  /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?/i;
+
+export function isImageFilePath(filePath: string): boolean {
+  return IMAGE_EXT_RE.test(filePath.trim());
+}
+
+export interface OpenInternalResourceOptions {
+  /** 显式指定目标 Bot ID；省略时取当前激活或最近激活的 Bot Space。 */
+  botId?: string | null;
+  /** 按住 ⌘/Ctrl 点击时在外部打开。 */
+  openExternal?: boolean;
+  /** 图片文件点击时的原地 Lightbox 回调；未提供时降级为右分屏打开。 */
+  onOpenImageLightbox?: (filePath: string) => void;
+}
+
 /**
- * 点击对话流中的文件/目录引用芯片：
- * 自动展开右侧工作区面板、打开对应代码浏览标签页；若带行号则触发高亮定位；若为目录则展开文件树。
+ * 全域内部链接统一路由器（Chat / Terminal / Approvals / Deliverable Pills）：
+ * - `⌘+Click`：交给系统外部打开；
+ * - `localhost` URL：直开 Bot Spaces v2 右分屏内置浏览器（同源复用）；
+ * - `.html` / `.htm`：直开 Bot Spaces v2 右分屏 `'preview'` 沙箱标签；
+ * - `.md` / `.mdx`：带 `:line` 时直开右分屏 `source` + `setCodeFlash`，否则直开右分屏 `preview` 富预览；
+ * - 图片：优先唤起原地 Lightbox（支持一键右分屏打开）；
+ * - 其他源码/目录：直开右分屏 `file` 标签（若无活跃 Bot Space 则安全回退旧右栏）。
  */
-export function openWorkspaceFileRef(
+export function openInternalResource(
   ref: WorkspaceFileRef,
   ctx: WorkspaceRefContext | null | undefined,
+  options: OpenInternalResourceOptions = {},
 ): void {
+  const raw = ref.path.trim();
+  if (!raw) return;
+
+  if (options.openExternal) {
+    void openLink(raw);
+    return;
+  }
+
+  const wbState = getWorkbenchState();
+  const wbActions = getWorkbenchActions();
+  const targetBotId =
+    options.botId ??
+    extractBotIdFromSpaceKey(wbState.activeSpaceKey) ??
+    extractBotIdFromSpaceKey(wbState.lastBotSpaceKey);
+
+  if (LOCALHOST_URL_RE.test(raw)) {
+    if (targetBotId) {
+      wbActions.openToolTab(
+        targetBotId,
+        {
+          kind: 'browser',
+          title: raw,
+          url: raw,
+          reuseOrigin: true,
+        },
+        'secondary',
+      );
+      return;
+    }
+    void openLink(raw);
+    return;
+  }
+
   const resolved = resolveWorkspaceFilePath(ref.path, ref.isDir, ctx);
   if (!resolved.file) return;
 
+  if (
+    !resolved.isDir &&
+    isImageFilePath(resolved.file) &&
+    options.onOpenImageLightbox
+  ) {
+    options.onOpenImageLightbox(resolved.file);
+    return;
+  }
+
+  const hasLine = typeof ref.startLine === 'number' && ref.startLine > 0;
+  const endLine =
+    hasLine &&
+    typeof ref.endLine === 'number' &&
+    ref.endLine >= (ref.startLine ?? 0)
+      ? ref.endLine
+      : ref.startLine;
+
+  if (targetBotId) {
+    const fileTitle = resolved.file.split('/').pop() || resolved.file;
+    if (!resolved.isDir && HTML_EXT_RE.test(resolved.file) && !hasLine) {
+      wbActions.openToolTab(
+        targetBotId,
+        {
+          kind: 'preview',
+          title: fileTitle,
+          filePath: resolved.file,
+        },
+        'secondary',
+      );
+      return;
+    }
+
+    const viewMode =
+      !resolved.isDir && MARKDOWN_EXT_RE.test(resolved.file)
+        ? hasLine
+          ? 'source'
+          : 'preview'
+        : 'source';
+
+    wbActions.openToolTab(
+      targetBotId,
+      {
+        kind: 'file',
+        title: fileTitle,
+        filePath: resolved.file,
+        viewMode,
+        revealLine: hasLine ? ref.startLine : undefined,
+      },
+      'secondary',
+    );
+
+    if (resolved.isDir) {
+      wbActions.setCodeTreeOpen(true);
+    }
+
+    if (hasLine && typeof ref.startLine === 'number') {
+      wbActions.setCodeFlash({
+        file: resolved.file,
+        start: ref.startLine,
+        end: endLine ?? ref.startLine,
+      });
+    }
+    return;
+  }
+
+  // 无活跃 Bot Space 时的兼容回退
   getPrefsActions().setRightPanelOpen(true);
-  getWorkbenchActions().openPanelTab({
+  wbActions.openPanelTab({
     id: `file:${resolved.file}`,
     kind: 'code',
     file: resolved.file,
   });
 
   if (resolved.isDir) {
-    getWorkbenchActions().setCodeTreeOpen(true);
+    wbActions.setCodeTreeOpen(true);
   }
 
-  if (typeof ref.startLine === 'number' && ref.startLine > 0) {
-    const endLine =
-      typeof ref.endLine === 'number' && ref.endLine >= ref.startLine
-        ? ref.endLine
-        : ref.startLine;
-    getWorkbenchActions().setCodeFlash({
+  if (hasLine && typeof ref.startLine === 'number') {
+    wbActions.setCodeFlash({
       file: resolved.file,
       start: ref.startLine,
-      end: endLine,
+      end: endLine ?? ref.startLine,
     });
   }
+}
+
+/**
+ * 点击对话流中的文件/目录引用芯片：
+ * 统一委托给 `openInternalResource` 直驱 Bot Spaces v2 右分屏（兼容旧右栏回退）。
+ */
+export function openWorkspaceFileRef(
+  ref: WorkspaceFileRef,
+  ctx: WorkspaceRefContext | null | undefined,
+  options?: OpenInternalResourceOptions,
+): void {
+  openInternalResource(ref, ctx, options);
 }
 
 /**

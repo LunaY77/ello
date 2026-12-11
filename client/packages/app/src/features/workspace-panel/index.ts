@@ -12,6 +12,28 @@ export {
   type ForkThreadTabProps,
 } from './components/ForkThreadTab';
 export {
+  HtmlPreviewTab,
+  type HtmlPreviewTabProps,
+} from './components/HtmlPreviewTab';
+export {
+  extractMarkdownToc,
+  splitMermaidBlocks,
+  type MarkdownTocItem,
+} from './components/markdown-preview-helpers';
+export {
+  MarkdownRichPreview,
+  type MarkdownRichPreviewProps,
+} from './components/MarkdownRichPreview';
+export {
+  StageReadyBanner,
+  type StageReadyBannerProps,
+} from './components/StageReadyBanner';
+export {
+  TerminalPortPill,
+  type ActiveLocalPort,
+  type TerminalPortPillProps,
+} from './components/TerminalPortPill';
+export {
   ItemDetailView,
   type ItemDetailViewProps,
 } from './components/ItemDetailView';

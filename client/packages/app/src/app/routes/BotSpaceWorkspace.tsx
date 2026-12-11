@@ -28,6 +28,8 @@ import { BotGroupRoomView } from '@/features/sessions';
 import {
   BrowserTab,
   ForkThreadTab,
+  HtmlPreviewTab,
+  MarkdownRichPreview,
   TerminalTab,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
@@ -180,8 +182,9 @@ function SpacePaneContent({
                 kind: 'browser',
                 title: nextUrl,
                 url: nextUrl,
+                reuseOrigin: true,
               },
-              pane,
+              'secondary',
             );
           }}
           onOpenFile={(filePath, line) => {
@@ -231,13 +234,59 @@ function SpacePaneContent({
     }
     case 'file': {
       const filePath = tab.filePath ?? 'README.md';
-      return (
+      const isMarkdown = /\.(md|mdx)$/i.test(filePath);
+      const codePanel = (
         <CodeBrowserPanel
           key={tab.id}
           file={filePath}
           sessionId={contextSessionId}
           worktreeId={codeWorktreeId}
           onBindWorktree={onBindWorktree}
+        />
+      );
+      if (isMarkdown && tab.viewMode !== undefined) {
+        const mode = tab.viewMode;
+        return (
+          <MarkdownRichPreview
+            key={tab.id}
+            filePath={filePath}
+            worktreeId={codeWorktreeId}
+            viewMode={mode}
+            onViewModeChange={(nextMode) => {
+              wbActions.updateSpaceTab(spaceKey, tab.id, {
+                viewMode: nextMode,
+              });
+            }}
+            sourceSlot={codePanel}
+          />
+        );
+      }
+      return codePanel;
+    }
+    case 'preview': {
+      return (
+        <HtmlPreviewTab
+          key={tab.id}
+          title={tab.title}
+          filePath={tab.filePath}
+          worktreeId={codeWorktreeId}
+          htmlOverride={tab.previewHtml}
+          onOpenSource={
+            botId
+              ? (targetPath) => {
+                  wbActions.openToolTab(
+                    botId,
+                    {
+                      kind: 'file',
+                      title: targetPath.split('/').pop() || targetPath,
+                      filePath: targetPath,
+                      viewMode: 'source',
+                    },
+                    pane,
+                  );
+                }
+              : undefined
+          }
         />
       );
     }

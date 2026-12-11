@@ -59,6 +59,7 @@ import {
   destroyPtyEntriesByPrefix,
   getPtyRunningProcessLabelByPrefix,
   hasPtyActiveProcessByPrefix,
+  StageReadyBanner,
   usePtyStore,
   WorkspacePanel,
 } from '@/features/workspace-panel';
@@ -692,9 +693,21 @@ export default function RootRoute() {
           ) : undefined
         }
         statusBar={<ShellStatus sessionId={activeSessionId} />}
-        nonBotsContent={isBotsRoute ? null : outlet}
+        nonBotsContent={
+          isBotsRoute ? null : (
+            <div className="flex h-full min-h-0 flex-col">
+              <StageReadyBanner />
+              <div className="min-h-0 flex-1">{outlet}</div>
+            </div>
+          )
+        }
       >
-        {isBotsRoute ? activeBotsNode : lastBotsNodeRef.current}
+        <div className="flex h-full min-h-0 flex-col">
+          <StageReadyBanner />
+          <div className="min-h-0 flex-1">
+            {isBotsRoute ? activeBotsNode : lastBotsNodeRef.current}
+          </div>
+        </div>
       </AppShell>
 
       {/* 活跃进程终端防误关二次确认弹窗（默认聚焦取消钮） */}

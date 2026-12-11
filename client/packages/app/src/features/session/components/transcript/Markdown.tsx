@@ -1,6 +1,13 @@
 import { cjk } from '@streamdown/cjk';
 import { code } from '@streamdown/code';
-import { Component, memo, type ReactNode } from 'react';
+import {
+  Component,
+  isValidElement,
+  memo,
+  useMemo,
+  type ComponentPropsWithoutRef,
+  type ReactNode,
+} from 'react';
 import {
   defaultRehypePlugins,
   defaultRemarkPlugins,
@@ -20,6 +27,14 @@ import {
   AssistantItemRefChip,
   type ItemChipStatus,
 } from './AssistantRefChip';
+import { createRemarkElloVisual } from './ello-visual-plugin';
+import {
+  generateRandomHex,
+  holdIncompleteVisualDirective,
+} from './ello-visual-security';
+import { ElloVisualCard } from './ElloVisualCard';
+import { isCompleteHtmlDocument } from './html-preview-sanitize';
+import { HtmlCodeBlockPreview } from './HtmlCodeBlockPreview';
 import { sanitizeMarkdownUrl } from './markdown-url';
 
 import { Button } from '@/components/ui/button';
@@ -182,12 +197,49 @@ const LINK_SAFETY = {
   renderModal: (props: LinkSafetyModalProps) => <LinkConfirm {...props} />,
 };
 
+function extractCodeBlockMeta(children: ReactNode): {
+  language?: string;
+  codeText: string;
+} | null {
+  if (!isValidElement(children)) return null;
+  const props = children.props as {
+    className?: unknown;
+    children?: unknown;
+  };
+  const className = typeof props.className === 'string' ? props.className : '';
+  const langMatch = /\blanguage-([a-z0-9_-]+)/i.exec(className);
+  const rawCode =
+    typeof props.children === 'string'
+      ? props.children
+      : Array.isArray(props.children)
+        ? props.children.map((c) => (typeof c === 'string' ? c : '')).join('')
+        : '';
+  return {
+    language: langMatch?.[1],
+    codeText: rawCode,
+  };
+}
+
+function RenderPre(props: ComponentPropsWithoutRef<'pre'>) {
+  const meta = extractCodeBlockMeta(props.children);
+  if (meta && isCompleteHtmlDocument(meta.language, meta.codeText)) {
+    return (
+      <HtmlCodeBlockPreview codeText={meta.codeText}>
+        <pre {...props} />
+      </HtmlCodeBlockPreview>
+    );
+  }
+  return <pre {...props} />;
+}
+
 interface Props {
   text: string;
   /** 正在输出：补全未闭合的 Markdown，新文字淡入，末尾带“正在输出”的点。 */
   streaming: boolean;
   /** 流式输出的实时响应（包括已 `end`、等记录替换的）：不给复制按钮。 */
   draft?: boolean;
+  /** 当前会话 ID（供 `::ello-visual` 拉取会话隔离目录 HTML）。 */
+  sessionId?: string | null;
 }
 
 /** 助手回答：流式时 `mode="streaming"`，结束后同一组件转为 isAnimating={false}，不重新挂载。 */
@@ -195,9 +247,49 @@ export const Markdown = memo(function Markdown({
   text,
   streaming,
   draft = false,
+  sessionId,
 }: Props) {
+  const renderNonce = useMemo(() => generateRandomHex(16), []);
+  const displayText = useMemo(
+    () => holdIncompleteVisualDirective(text, streaming),
+    [streaming, text],
+  );
+  const remarkPlugins = useMemo(
+    () => [...REMARK_PLUGINS, createRemarkElloVisual(renderNonce)],
+    [renderNonce],
+  );
+  const components = useMemo<Components & Record<string, unknown>>(
+    () => ({
+      ...MARKDOWN_COMPONENTS,
+      pre: RenderPre,
+      'ello-visual-card': (props: Record<string, unknown>) => {
+        const nodeNonce =
+          typeof props['data-ello-visual-nonce'] === 'string'
+            ? props['data-ello-visual-nonce']
+            : '';
+        // 严格校验本次渲染随机 16-byte renderNonce，防手写 HTML 伪造视觉卡
+        if (!nodeNonce || nodeNonce !== renderNonce) {
+          return null;
+        }
+        const file =
+          typeof props['data-ello-visual-file'] === 'string'
+            ? props['data-ello-visual-file']
+            : '';
+        const title =
+          typeof props['data-ello-visual-title'] === 'string'
+            ? props['data-ello-visual-title']
+            : undefined;
+        if (!file) return null;
+        return (
+          <ElloVisualCard file={file} title={title} sessionId={sessionId} />
+        );
+      },
+    }),
+    [renderNonce, sessionId],
+  );
+
   return (
-    <MarkdownBoundary text={text}>
+    <MarkdownBoundary text={displayText}>
       <Streamdown
         className={
           streaming ? 'ello-markdown ello-markdown-streaming' : 'ello-markdown'
@@ -206,9 +298,9 @@ export const Markdown = memo(function Markdown({
         isAnimating={streaming}
         animated={streaming && !reducedMotion()}
         plugins={PLUGINS}
-        remarkPlugins={REMARK_PLUGINS}
+        remarkPlugins={remarkPlugins}
         rehypePlugins={REHYPE_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
+        components={components}
         shikiTheme={SHIKI_THEMES}
         controls={streaming || draft ? NO_CONTROLS : CONTROLS}
         linkSafety={LINK_SAFETY}
@@ -217,7 +309,7 @@ export const Markdown = memo(function Markdown({
         tableMaxHeight={300}
         urlTransform={sanitizeMarkdownUrl}
       >
-        {text}
+        {displayText}
       </Streamdown>
     </MarkdownBoundary>
   );

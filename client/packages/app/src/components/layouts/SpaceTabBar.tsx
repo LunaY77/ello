@@ -2,6 +2,7 @@ import {
   Check,
   ChevronDown,
   Columns2,
+  Eye,
   FileCode2,
   Globe,
   MessageSquare,
@@ -98,6 +99,8 @@ function renderTabKindIcon(tab: SpaceTab) {
       return <Globe aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'file':
       return <FileCode2 aria-hidden className="size-3.5 shrink-0 opacity-80" />;
+    case 'preview':
+      return <Eye aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'group':
       return <Users aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'session':

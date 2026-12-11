@@ -21,6 +21,10 @@ import {
   HostBridgeClient,
   type WebSocketFactory,
 } from './host-bridge-client.js';
+import {
+  PreviewAuthorizationRegistry,
+  registerElloPreviewProtocol,
+} from './preview-protocol.js';
 import { DesktopTokenStore } from './token-store.js';
 import { WindowManager } from './window-manager.js';
 
@@ -50,6 +54,7 @@ export interface ElloDesktopAppHandle {
   readonly quitHold: QuitHoldGuard;
   readonly tokenStore: DesktopTokenStore;
   readonly apiProxy: DesktopApiProxy;
+  readonly previewRegistry: PreviewAuthorizationRegistry;
   readonly hostBridge: HostBridgeClient | null;
   start(): Promise<{ cdpPort: number; acquiredLock: boolean }>;
   dispose(): Promise<void>;
@@ -82,6 +87,7 @@ export function createElloDesktopApp(
     safeStorage: runtime.safeStorage,
   });
   const apiProxy = new DesktopApiProxy({ tokenStore });
+  const previewRegistry = new PreviewAuthorizationRegistry();
 
   const hostBridge = options.hostBridgeUrl
     ? new HostBridgeClient({
@@ -94,6 +100,7 @@ export function createElloDesktopApp(
     : null;
 
   let unregisterIpc: (() => void) | null = null;
+  let unregisterPreviewProtocol: (() => void) | null = null;
   let unsubscribeTabClosed: (() => void) | null = null;
   let trayHandle: ElectronTrayHandle | null = null;
   let disposed = false;
@@ -147,6 +154,10 @@ export function createElloDesktopApp(
 
     runtime.app.on('second-instance', handleSecondInstance);
     await runtime.app.whenReady();
+    unregisterPreviewProtocol = registerElloPreviewProtocol(
+      runtime,
+      previewRegistry,
+    );
     const { port } = await cdpProxy.start();
 
     unsubscribeTabClosed = windowManager.onTabClosed((browserTabId) => {
@@ -216,6 +227,9 @@ export function createElloDesktopApp(
 
     hostBridge?.dispose();
     apiProxy.dispose();
+    unregisterPreviewProtocol?.();
+    unregisterPreviewProtocol = null;
+    previewRegistry.clear();
     unregisterIpc?.();
     unregisterIpc = null;
     unsubscribeTabClosed?.();
@@ -233,6 +247,7 @@ export function createElloDesktopApp(
     quitHold,
     tokenStore,
     apiProxy,
+    previewRegistry,
     hostBridge,
     start,
     dispose,

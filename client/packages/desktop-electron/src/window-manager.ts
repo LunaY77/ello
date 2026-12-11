@@ -9,6 +9,7 @@ import {
 } from '@ello/desktop-contract';
 
 import { ElectronDebuggerLease, type CdpTargetResolver } from './cdp-proxy.js';
+import { attachElloVisualFrameGuard } from './preview-protocol.js';
 import type {
   ElectronBrowserWindow,
   ElectronRectangle,
@@ -271,6 +272,7 @@ export class WindowManager implements CdpTargetResolver {
       platform: this.platform,
     });
     this.mainWindow = win;
+    const detachVisualFrameGuard = attachElloVisualFrameGuard(win.webContents);
 
     // macOS 上关闭窗口只是隐藏，点 Dock / 托盘可重新显示；退出时才真正销毁。
     win.on('close', (rawEvent: unknown) => {
@@ -282,6 +284,7 @@ export class WindowManager implements CdpTargetResolver {
     });
 
     win.on('closed', () => {
+      detachVisualFrameGuard();
       this.disposeAllTabs();
       if (this.mainWindow === win) {
         this.mainWindow = null;

@@ -7,13 +7,15 @@ import {
   FileText,
   Folder,
 } from 'lucide-react';
-import { memo } from 'react';
+import { memo, useState } from 'react';
 
 import './transcript-tokens.css';
 
+import { ImageLightbox } from './ImageLightbox';
 import {
   collectTreeFilePaths,
   openBotRef,
+  openInternalResource,
   openWorkspaceFileRef,
 } from './transcript-ref-actions';
 import { fileBaseName } from './user-message-tokens';
@@ -107,6 +109,7 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const { projects } = useProjects();
+  const [lightboxPath, setLightboxPath] = useState<string | null>(null);
 
   const baseName = fileBaseName(path) || path;
   const displayName =
@@ -123,33 +126,56 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
     : t('ref.openFile', { path: fullPathLabel });
 
   return (
-    <button
-      type="button"
-      data-assistant-ref="file"
-      data-ref-path={path}
-      data-ref-dir={isDir ? 'true' : 'false'}
-      data-ref-lines={lineBadge ? lineBadge.slice(1) : undefined}
-      title={fullPathLabel}
-      aria-label={ariaLabel}
-      onClick={() => {
-        openWorkspaceFileRef(
-          { path, isDir, startLine, endLine },
-          {
-            filePaths: readCachedFilePaths(queryClient),
-            projects,
-          },
-        );
-      }}
-      className="mx-0.5 inline-flex max-w-[300px] cursor-pointer items-center gap-1 rounded-[5px] px-1 py-px align-[-2px] font-mono text-[0.875em] leading-[1.35] font-medium text-link transition-colors duration-[150ms] hover:bg-accent/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-    >
-      <FileTypeIcon name={baseName} isDir={isDir} />
-      <span className="truncate">{displayName}</span>
-      {lineBadge && (
-        <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
-          {lineBadge}
-        </span>
+    <>
+      <button
+        type="button"
+        data-assistant-ref="file"
+        data-ref-path={path}
+        data-ref-dir={isDir ? 'true' : 'false'}
+        data-ref-lines={lineBadge ? lineBadge.slice(1) : undefined}
+        title={fullPathLabel}
+        aria-label={ariaLabel}
+        onClick={(event) => {
+          openWorkspaceFileRef(
+            { path, isDir, startLine, endLine },
+            {
+              filePaths: readCachedFilePaths(queryClient),
+              projects,
+            },
+            {
+              openExternal: event.metaKey || event.ctrlKey,
+              onOpenImageLightbox: (resolvedPath) => {
+                setLightboxPath(resolvedPath);
+              },
+            },
+          );
+        }}
+        className="mx-0.5 inline-flex max-w-[300px] cursor-pointer items-center gap-1 rounded-[5px] px-1 py-px align-[-2px] font-mono text-[0.875em] leading-[1.35] font-medium text-link transition-colors duration-[150ms] hover:bg-accent/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      >
+        <FileTypeIcon name={baseName} isDir={isDir} />
+        <span className="truncate">{displayName}</span>
+        {lineBadge && (
+          <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
+            {lineBadge}
+          </span>
+        )}
+      </button>
+      {lightboxPath && (
+        <ImageLightbox
+          open
+          filePath={lightboxPath}
+          onOpenChange={(open) => {
+            if (!open) setLightboxPath(null);
+          }}
+          onOpenInRightSplit={(targetPath) => {
+            openInternalResource(
+              { path: targetPath, isDir: false },
+              { filePaths: readCachedFilePaths(queryClient), projects },
+            );
+          }}
+        />
       )}
-    </button>
+    </>
   );
 });
 

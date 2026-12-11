@@ -442,9 +442,8 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await expect(assistantBotChip).toBeVisible();
   await expect(assistantBotChip).toHaveText('qa-watch');
 
-  // Click the file chip in the AI reply -> right panel auto-expands & opens permissions.py in CodeBrowserPanel!
+  // Click the file chip in the AI reply -> Bot Spaces v2 right split opens permissions.py in CodeBrowserPanel!
   await assistantFileChip.click();
-  await expect(page.getByRole('button', { name: '收起右侧栏' })).toBeVisible();
   await expect(page.getByText('SAFE_READ_TOOLS').first()).toBeVisible();
   await expect(page.getByText('PermissionMode').first()).toBeVisible();
 

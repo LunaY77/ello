@@ -21,6 +21,9 @@ import {
   DelegationReceipt,
   DelegationStreamRow,
 } from './Delegation';
+import { DeliverablePillsBar } from './DeliverablePillsBar';
+import { extractDeliverables } from './deliverables';
+import { extractEmbeddedVisualFiles } from './ello-visual-plugin';
 import { Markdown } from './Markdown';
 import { Thinking } from './Thinking';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
@@ -177,7 +180,12 @@ export const StepView = memo(function StepView({
       return (
         <Thinking sessionId={sessionId} stepKey={step.key} text={step.text} />
       );
-    case 'text':
+    case 'text': {
+      const embeddedVisuals = extractEmbeddedVisualFiles(step.text);
+      const deliverables = extractDeliverables({
+        text: step.text,
+        embeddedVisualFiles: embeddedVisuals,
+      });
       return (
         <div
           data-step-key={step.key}
@@ -192,8 +200,15 @@ export const StepView = memo(function StepView({
               step.refusal && 'text-muted-foreground italic',
             )}
           >
-            <Markdown text={step.text} streaming={false} />
+            <Markdown
+              text={step.text}
+              streaming={false}
+              sessionId={sessionId}
+            />
           </div>
+          {deliverables.length > 0 && (
+            <DeliverablePillsBar items={deliverables} />
+          )}
           <AssistantActions
             sessionId={sessionId}
             stepKey={step.key}
@@ -205,6 +220,7 @@ export const StepView = memo(function StepView({
           />
         </div>
       );
+    }
     case 'tools':
       return (
         <ToolRound

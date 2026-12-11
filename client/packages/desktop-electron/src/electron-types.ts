@@ -116,9 +116,25 @@ export interface ElectronBrowserWindow {
   on(event: string, listener: (...args: unknown[]) => void): void;
 }
 
+/** Electron `protocol` 最小受控接口（用于注册 `ello-preview://` 隔离协议）。 */
+export interface ElectronProtocol {
+  handle(
+    scheme: string,
+    handler: (request: Request) => Promise<Response> | Response,
+  ): void;
+  unhandle?(scheme: string): void;
+  registerSchemesAsPrivileged?(
+    schemes: Array<{
+      scheme: string;
+      privileges?: Record<string, boolean>;
+    }>,
+  ): void;
+}
+
 /** Electron `Session` 最小受控接口。 */
 export interface ElectronSession {
   readonly partition?: string;
+  readonly protocol?: ElectronProtocol;
 }
 
 /** Electron `ipcMain` 最小受控接口。 */
@@ -215,6 +231,7 @@ export interface ElectronRuntime {
   powerSaveBlocker: ElectronPowerSaveBlocker;
   shell: ElectronShell;
   safeStorage?: ElectronSafeStorage;
+  protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
   };
@@ -247,6 +264,7 @@ interface RawElectronModule {
   powerSaveBlocker: ElectronPowerSaveBlocker;
   shell: ElectronShell;
   safeStorage?: ElectronSafeStorage;
+  protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
   };
@@ -300,6 +318,7 @@ export function loadElectronRuntime(): ElectronRuntime {
     powerSaveBlocker: mod.powerSaveBlocker,
     shell: mod.shell,
     safeStorage: mod.safeStorage,
+    protocol: mod.protocol,
     session: mod.session,
     createBrowserWindow: ({
       width,
