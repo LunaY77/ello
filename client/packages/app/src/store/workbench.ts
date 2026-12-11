@@ -1003,12 +1003,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             };
           }
 
-          // 3. 新打开：追加至目标分屏末尾并激活
-          const targetPane: SpacePaneKey =
-            pane ??
-            (layout.secondary && layout.focusedPane === 'secondary'
-              ? 'secondary'
-              : 'primary');
+          // 3. 新打开：未显式指定 pane 时一律落入左栏 primary 末尾并聚焦，绝不覆盖右分屏已获焦的工具标签
+          const targetPane: SpacePaneKey = pane ?? 'primary';
           if (targetPane === 'secondary') {
             const prevSecTabs = layout.secondary?.tabs ?? [];
             const nextSecTabs = enforcePaneCap(
