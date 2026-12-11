@@ -1064,6 +1064,146 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/harnesses/agy/auth/cancel': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel Agy Auth Login
+     * @description 取消当前 `agy acp --login` 登录流并终止子进程。
+     */
+    post: operations['cancel_agy_auth_login_v1_harnesses_agy_auth_cancel_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/auth/complete': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Complete Agy Auth Login
+     * @description 校验并回填浏览器 Google OAuth 授权码或回调链接至 `agy acp --login` 子进程 stdin。
+     */
+    post: operations['complete_agy_auth_login_v1_harnesses_agy_auth_complete_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/auth/login': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Start Agy Auth Login
+     * @description 启动官方 `agy acp --login` 客户端内 Google 登录流并返回当前状态与授权链接。
+     */
+    post: operations['start_agy_auth_login_v1_harnesses_agy_auth_login_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/auth/status': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Agy Auth Status
+     * @description 查询 Antigravity 当前登录态、认证模式及进行中的登录流状态。
+     */
+    get: operations['get_agy_auth_status_v1_harnesses_agy_auth_status_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/circuit-breaker/reset': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reset Agy Circuit Breaker
+     * @description 显式复位 `AgyCircuitBreaker` 并立即执行一次强制重新探测。
+     */
+    post: operations['reset_agy_circuit_breaker_v1_harnesses_agy_circuit_breaker_reset_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/quota': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Agy Quota
+     * @description 返回 Antigravity 实时额度快照（首次调用时懒启动后台轮询并在无缓存时执行一次抓取）。
+     */
+    get: operations['get_agy_quota_v1_harnesses_agy_quota_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/quota/refresh': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Refresh Agy Quota
+     * @description 手动触发一次 Antigravity 额度强制刷新（受 30 秒最小间隔保护）。
+     */
+    post: operations['refresh_agy_quota_v1_harnesses_agy_quota_refresh_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/harnesses/probe': {
     parameters: {
       query?: never;
@@ -2915,6 +3055,131 @@ export interface components {
       /** Ok */
       ok: boolean;
     };
+    /**
+     * AgyAuthCancelRequest
+     * @description `POST /v1/harnesses/agy/auth/cancel` 请求体。
+     */
+    AgyAuthCancelRequest: {
+      /** Flow Id */
+      flow_id: string;
+    };
+    /**
+     * AgyAuthCompleteRequest
+     * @description `POST /v1/harnesses/agy/auth/complete` 请求体。
+     */
+    AgyAuthCompleteRequest: {
+      /** Code Or Url */
+      code_or_url: string;
+      /** Flow Id */
+      flow_id: string;
+    };
+    /**
+     * AgyAuthFlowStatus
+     * @description 客户端内 `agy acp --login` 登录流实时状态快照。
+     */
+    AgyAuthFlowStatus: {
+      /** Error */
+      error?: string | null;
+      /** Expires At */
+      expires_at?: string | null;
+      /** Flow Id */
+      flow_id: string;
+      /** @default sign_in */
+      intent: components['schemas']['AgySignInIntent'];
+      /**
+       * Opens Host Browser
+       * @default false
+       */
+      opens_host_browser: boolean;
+      phase: components['schemas']['AgySignInPhase'];
+      /** Url */
+      url?: string | null;
+    };
+    /**
+     * AgyAuthLoginRequest
+     * @description `POST /v1/harnesses/agy/auth/login` 请求体。
+     */
+    AgyAuthLoginRequest: {
+      /** @default sign_in */
+      intent: components['schemas']['AgySignInIntent'];
+    };
+    /**
+     * AgyAuthStatusResponse
+     * @description `GET /v1/harnesses/agy/auth/status` 响应模型。
+     */
+    AgyAuthStatusResponse: {
+      /**
+       * Auth Mode
+       * @default unknown
+       */
+      auth_mode: string;
+      /** Authenticated */
+      authenticated?: boolean | null;
+      flow?: components['schemas']['AgyAuthFlowStatus'] | null;
+    };
+    /**
+     * AgyQuotaBucket
+     * @description 单个 Antigravity 模型池的剩余额度与重置窗口。
+     */
+    AgyQuotaBucket: {
+      /** Group */
+      group: string;
+      /** Id */
+      id: string;
+      /** Label */
+      label: string;
+      /** Remaining Fraction */
+      remaining_fraction: number;
+      /** Resets At */
+      resets_at?: string | null;
+      /** Used Percent */
+      used_percent: number;
+      window: components['schemas']['AgyQuotaWindow'];
+      /** Window Minutes */
+      window_minutes: number;
+    };
+    /**
+     * AgyQuotaSnapshot
+     * @description Antigravity 全局额度快照（供 `/v1/harnesses/agy/quota` 与 `GET /v1/usage` 共用）。
+     */
+    AgyQuotaSnapshot: {
+      /** Buckets */
+      buckets?: components['schemas']['AgyQuotaBucket'][];
+      /** Error Message */
+      error_message?: string | null;
+      /** Fetched At */
+      fetched_at?: string | null;
+      /** Most Constrained Percent */
+      most_constrained_percent?: number | null;
+      /**
+       * Stale
+       * @default false
+       */
+      stale: boolean;
+      /** @default unavailable */
+      status: components['schemas']['AgyQuotaStatus'];
+    };
+    /** @enum {string} */
+    AgyQuotaStatus:
+      | 'ok'
+      | 'missing_credentials'
+      | 'no_subscription'
+      | 'rate_limited'
+      | 'unavailable'
+      | 'error';
+    /** @enum {string} */
+    AgyQuotaWindow: '5h' | 'weekly' | 'unknown';
+    /** @enum {string} */
+    AgySignInIntent: 'sign_in' | 'change_account';
+    /** @enum {string} */
+    AgySignInPhase:
+      | 'starting'
+      | 'waiting'
+      | 'verifying'
+      | 'signedIn'
+      | 'failed'
+      | 'cancelled'
+      | 'expired';
     /**
      * AnnotationAnchor
      * @description 统一的批注定位锚点子结构（对应 `page_annotations.payload_json["anchor"]`）。
@@ -6191,6 +6456,8 @@ export interface components {
     HarnessProbeResult: {
       /** @default unknown */
       auth_mode: components['schemas']['AuthMode'];
+      /** Authenticated */
+      authenticated?: boolean | null;
       capabilities: components['schemas']['HarnessCapabilities'];
       circuit_breaker?: components['schemas']['CircuitBreakerSnapshot'];
       /** Cli Version */
@@ -12067,6 +12334,267 @@ export interface operations {
         };
         content: {
           'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  cancel_agy_auth_login_v1_harnesses_agy_auth_cancel_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AgyAuthCancelRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8':
+            components['schemas']['AgyAuthFlowStatus'] | null;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  complete_agy_auth_login_v1_harnesses_agy_auth_complete_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AgyAuthCompleteRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyAuthFlowStatus'];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  start_agy_auth_login_v1_harnesses_agy_auth_login_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['AgyAuthLoginRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyAuthFlowStatus'];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  get_agy_auth_status_v1_harnesses_agy_auth_status_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyAuthStatusResponse'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  reset_agy_circuit_breaker_v1_harnesses_agy_circuit_breaker_reset_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['HarnessProbeResult'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  get_agy_quota_v1_harnesses_agy_quota_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyQuotaSnapshot'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  refresh_agy_quota_v1_harnesses_agy_quota_refresh_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyQuotaSnapshot'];
         };
       };
       /** @description Service Unavailable */

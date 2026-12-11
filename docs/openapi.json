@@ -88,6 +88,309 @@
         "title": "AdapterProbeResult",
         "type": "object"
       },
+      "AgyAuthCancelRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/harnesses/agy/auth/cancel` 请求体。",
+        "properties": {
+          "flow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Flow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow_id"
+        ],
+        "title": "AgyAuthCancelRequest",
+        "type": "object"
+      },
+      "AgyAuthCompleteRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/harnesses/agy/auth/complete` 请求体。",
+        "properties": {
+          "code_or_url": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Code Or Url",
+            "type": "string"
+          },
+          "flow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Flow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow_id",
+          "code_or_url"
+        ],
+        "title": "AgyAuthCompleteRequest",
+        "type": "object"
+      },
+      "AgyAuthFlowStatus": {
+        "additionalProperties": false,
+        "description": "客户端内 `agy acp --login` 登录流实时状态快照。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "flow_id": {
+            "title": "Flow Id",
+            "type": "string"
+          },
+          "intent": {
+            "$ref": "#/components/schemas/AgySignInIntent",
+            "default": "sign_in"
+          },
+          "opens_host_browser": {
+            "default": false,
+            "title": "Opens Host Browser",
+            "type": "boolean"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/AgySignInPhase"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "flow_id",
+          "phase"
+        ],
+        "title": "AgyAuthFlowStatus",
+        "type": "object"
+      },
+      "AgyAuthLoginRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/harnesses/agy/auth/login` 请求体。",
+        "properties": {
+          "intent": {
+            "$ref": "#/components/schemas/AgySignInIntent",
+            "default": "sign_in"
+          }
+        },
+        "title": "AgyAuthLoginRequest",
+        "type": "object"
+      },
+      "AgyAuthStatusResponse": {
+        "additionalProperties": false,
+        "description": "`GET /v1/harnesses/agy/auth/status` 响应模型。",
+        "properties": {
+          "auth_mode": {
+            "default": "unknown",
+            "title": "Auth Mode",
+            "type": "string"
+          },
+          "authenticated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authenticated"
+          },
+          "flow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgyAuthFlowStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "AgyAuthStatusResponse",
+        "type": "object"
+      },
+      "AgyQuotaBucket": {
+        "additionalProperties": false,
+        "description": "单个 Antigravity 模型池的剩余额度与重置窗口。",
+        "properties": {
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "remaining_fraction": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Remaining Fraction",
+            "type": "number"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At"
+          },
+          "used_percent": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Used Percent",
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/AgyQuotaWindow"
+          },
+          "window_minutes": {
+            "minimum": 0.0,
+            "title": "Window Minutes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "group",
+          "label",
+          "window",
+          "window_minutes",
+          "remaining_fraction",
+          "used_percent"
+        ],
+        "title": "AgyQuotaBucket",
+        "type": "object"
+      },
+      "AgyQuotaSnapshot": {
+        "additionalProperties": false,
+        "description": "Antigravity 全局额度快照（供 `/v1/harnesses/agy/quota` 与 `GET /v1/usage` 共用）。",
+        "properties": {
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/AgyQuotaBucket"
+            },
+            "title": "Buckets",
+            "type": "array"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At"
+          },
+          "most_constrained_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Most Constrained Percent"
+          },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgyQuotaStatus",
+            "default": "unavailable"
+          }
+        },
+        "title": "AgyQuotaSnapshot",
+        "type": "object"
+      },
+      "AgyQuotaStatus": {
+        "enum": [
+          "ok",
+          "missing_credentials",
+          "no_subscription",
+          "rate_limited",
+          "unavailable",
+          "error"
+        ],
+        "type": "string"
+      },
+      "AgyQuotaWindow": {
+        "enum": [
+          "5h",
+          "weekly",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "AgySignInIntent": {
+        "enum": [
+          "sign_in",
+          "change_account"
+        ],
+        "type": "string"
+      },
+      "AgySignInPhase": {
+        "enum": [
+          "starting",
+          "waiting",
+          "verifying",
+          "signedIn",
+          "failed",
+          "cancelled",
+          "expired"
+        ],
+        "type": "string"
+      },
       "AnnotationAnchor": {
         "additionalProperties": false,
         "description": "统一的批注定位锚点子结构（对应 `page_annotations.payload_json[\"anchor\"]`）。",
@@ -7746,6 +8049,17 @@
           "auth_mode": {
             "$ref": "#/components/schemas/AuthMode",
             "default": "unknown"
+          },
+          "authenticated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authenticated"
           },
           "capabilities": {
             "$ref": "#/components/schemas/HarnessCapabilities"
@@ -21554,6 +21868,360 @@
           }
         ],
         "summary": "List Harnesses",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/cancel": {
+      "post": {
+        "description": "取消当前 `agy acp --login` 登录流并终止子进程。",
+        "operationId": "cancel_agy_auth_login_v1_harnesses_agy_auth_cancel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgyAuthCancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgyAuthFlowStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Cancel Agy Auth Login V1 Harnesses Agy Auth Cancel Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Agy Auth Login",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/complete": {
+      "post": {
+        "description": "校验并回填浏览器 Google OAuth 授权码或回调链接至 `agy acp --login` 子进程 stdin。",
+        "operationId": "complete_agy_auth_login_v1_harnesses_agy_auth_complete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgyAuthCompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthFlowStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Complete Agy Auth Login",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/login": {
+      "post": {
+        "description": "启动官方 `agy acp --login` 客户端内 Google 登录流并返回当前状态与授权链接。",
+        "operationId": "start_agy_auth_login_v1_harnesses_agy_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AgyAuthLoginRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthFlowStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Agy Auth Login",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/status": {
+      "get": {
+        "description": "查询 Antigravity 当前登录态、认证模式及进行中的登录流状态。",
+        "operationId": "get_agy_auth_status_v1_harnesses_agy_auth_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Agy Auth Status",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/circuit-breaker/reset": {
+      "post": {
+        "description": "显式复位 `AgyCircuitBreaker` 并立即执行一次强制重新探测。",
+        "operationId": "reset_agy_circuit_breaker_v1_harnesses_agy_circuit_breaker_reset_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessProbeResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reset Agy Circuit Breaker",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/quota": {
+      "get": {
+        "description": "返回 Antigravity 实时额度快照（首次调用时懒启动后台轮询并在无缓存时执行一次抓取）。",
+        "operationId": "get_agy_quota_v1_harnesses_agy_quota_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyQuotaSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Agy Quota",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/quota/refresh": {
+      "post": {
+        "description": "手动触发一次 Antigravity 额度强制刷新（受 30 秒最小间隔保护）。",
+        "operationId": "refresh_agy_quota_v1_harnesses_agy_quota_refresh_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyQuotaSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Refresh Agy Quota",
         "tags": [
           "harnesses"
         ]

@@ -1,0 +1,475 @@
+# pyright: strict
+"""Antigravity 双轨运行句柄：`agy acp` 共享进程多路复用主轨与 `agy --print` 自动降级备轨。"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, cast
+
+from pydantic import JsonValue
+
+from ello.core.errors import DomainError, TosViolationError
+from ello.core.logging import log
+from ello.services.realtime import SessionEventType
+
+from ._tracing_bridge import HarnessSpanBridge, to_bridge_run_status
+from .agy_acp_pool import AgyAcpSessionLease, AgyAcpSharedServer
+from .agy_acp_rpc import (
+    ACP_OPTION_TIMEOUT_SECONDS,
+    ACP_STOP_GRACE_SECONDS,
+    AgyAcpEventRouter,
+    AgyAcpHandshakeError,
+    AgyAcpRpcError,
+)
+from .base import (
+    HarnessAuthRequiredError,
+    HarnessEvent,
+    HarnessRunHandle,
+    HarnessRunRequest,
+    HarnessRunResult,
+    PermissionMode,
+    RunInput,
+    RunLifecycleState,
+    RunTerminalStatus,
+    redact_harness_event,
+    render_run_inputs,
+    resolve_w3c_trace_context,
+)
+from .subprocess_base import SubprocessHarness
+from .subprocess_exec import SubprocessStreamState
+
+if TYPE_CHECKING:
+    from .agy import AgyHarness
+
+
+def _map_permission_to_acp_mode(mode: PermissionMode) -> str:
+    if mode == "ask":
+        return "default"
+    if mode == "accept_edits":
+        return "accept-edits"
+    return "auto"
+
+
+def _find_config_option(
+    config_options: Sequence[Mapping[str, Any]],
+    *,
+    category: str,
+) -> Mapping[str, Any] | None:
+    for item in config_options:
+        if str(item.get("category") or item.get("id") or "") == category:
+            return item
+    return None
+
+
+def _compose_acp_user_prompt(request: HarnessRunRequest) -> str:
+    parts: list[str] = []
+    if request.handoff_pack is not None and request.handoff_pack.summary_markdown:
+        parts.append(request.handoff_pack.summary_markdown)
+    user_text = render_run_inputs(request.inputs)
+    if user_text:
+        parts.append(user_text)
+    return "\n\n".join(parts)
+
+
+class AgyDualTrackHandle:
+    """Antigravity 双轨运行句柄：优先复用 `agy acp` 共享进程，握手失败自动降级 `--print` 轨。"""
+
+    def __init__(self, harness: AgyHarness, request: HarnessRunRequest) -> None:
+        self._harness = harness
+        self._request = request
+        self._state: RunLifecycleState = "pending"
+        self._cancelled = False
+        self._poisoned_session = False
+        self._lease: AgyAcpSessionLease | None = None
+        self._fallback_handle: HarnessRunHandle | None = None
+        self._active_prompt_task: asyncio.Task[dict[str, Any]] | None = None
+        self._steer_tasks: set[asyncio.Task[dict[str, Any]]] = set()
+        self._stream_state = SubprocessStreamState(harness_ref=request.harness_ref)
+        self._run_redactor = harness.redactor_for_request(request)
+        self._span_bridge = HarnessSpanBridge(
+            harness="agy",
+            run_id=request.run_id,
+            session_id=request.session_id,
+            bot_id=request.bot_id,
+            model=request.model,
+            swarm_id=request.swarm_id,
+            dispatch_id=request.dispatch_id,
+            worktree_id=request.worktree_id,
+            input_text=render_run_inputs(request.inputs) or None,
+            parent_context=resolve_w3c_trace_context(request),
+            borrowed_run_span=request.run_span,
+            tracing=harness.tracing,
+        )
+        self._router = AgyAcpEventRouter(
+            request=request,
+            stream_state=self._stream_state,
+            run_redactor=self._run_redactor,
+            span_bridge=self._span_bridge,
+            emit=self._emit,
+            respond=self._respond_server_request,
+            default_context_window=harness.default_context_window,
+        )
+        self._driver: asyncio.Task[HarnessRunResult] = asyncio.create_task(self._drive())
+
+    @property
+    def run_id(self) -> str:
+        return self._request.run_id
+
+    @property
+    def state(self) -> RunLifecycleState:
+        if self._fallback_handle is not None:
+            return self._fallback_handle.state
+        return self._state
+
+    def _emit(self, event: HarnessEvent) -> None:
+        sink = self._request.event_sink
+        if sink is not None:
+            sink.emit(redact_harness_event(event, self._run_redactor))
+
+    def _transition(self, target: RunLifecycleState, *, reason: str | None = None) -> None:
+        if self._state == target:
+            return
+        self._state = target
+        payload: dict[str, JsonValue] = {"state": target}
+        if reason is not None:
+            payload["reason"] = reason
+        self._emit(
+            HarnessEvent(
+                event=SessionEventType.RUN_STATE,
+                session_id=self._request.session_id,
+                harness="agy",
+                run_id=self._request.run_id,
+                payload=payload,
+            )
+        )
+
+    async def _respond_server_request(
+        self,
+        rpc_id: Any,
+        result: Mapping[str, Any] | None,
+        error: Mapping[str, Any] | None,
+    ) -> bool:
+        lease = self._lease
+        if lease is None:
+            return False
+        return await lease.client.respond(rpc_id, result=result, error=error)
+
+    async def _handle_server_request(self, rpc_id: Any, method: str, params: Mapping[str, Any]) -> None:
+        if method == "session/request_permission":
+            await self._router.handle_permission_request(rpc_id, params)
+            return
+        await self._respond_server_request(
+            rpc_id,
+            None,
+            {"code": -32601, "message": f"Unsupported ACP server request: {method}"},
+        )
+
+    async def steer(self, item: RunInput) -> bool:
+        """原生并发 Live Steer：在活跃 `session/prompt` 未结束时直接发送并发 `session/prompt`。"""
+        if self._fallback_handle is not None:
+            return await self._fallback_handle.steer(item)
+        lease = self._lease
+        if self._state != "streaming" or self._cancelled or lease is None:
+            return False
+        text = render_run_inputs((item,))
+        if not text:
+            return False
+        task = asyncio.create_task(
+            lease.client.request(
+                "session/prompt",
+                {
+                    "sessionId": lease.session_id,
+                    "prompt": [{"type": "text", "text": text}],
+                },
+                fallback_model=self._request.fallback_model,
+            ),
+            name=f"agy-acp-steer-{self._request.run_id}",
+        )
+        self._steer_tasks.add(task)
+        task.add_done_callback(self._on_steer_done)
+        return True
+
+    def _on_steer_done(self, task: asyncio.Task[dict[str, Any]]) -> None:
+        self._steer_tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                log.warning("harness.agy.acp_steer_error", run_id=self._request.run_id, error=str(exc))
+
+    async def cancel(self) -> None:
+        """撤回挂起审批、发 `session/cancel` 通知并给 4s 宽限期收尾，零阻塞死锁。"""
+        if self._cancelled and self._driver.done():
+            return
+        self._cancelled = True
+        self._transition("closing", reason="cancelled")
+        self._router.cancel_pending_approvals()
+
+        if self._fallback_handle is not None:
+            await self._fallback_handle.cancel()
+        elif self._lease is not None:
+            with contextlib.suppress(OSError, RuntimeError):
+                await self._lease.client.notify("session/cancel", {"sessionId": self._lease.session_id})
+            prompt_task = self._active_prompt_task
+            if prompt_task is not None and not prompt_task.done():
+                with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
+                    await asyncio.wait_for(asyncio.shield(prompt_task), timeout=ACP_STOP_GRACE_SECONDS)
+                if not prompt_task.done():
+                    prompt_task.cancel()
+
+        for steer_task in list(self._steer_tasks):
+            if not steer_task.done():
+                steer_task.cancel()
+
+        if not self._driver.done():
+            self._driver.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await self._driver
+
+    async def wait(self) -> HarnessRunResult:
+        return await self._driver
+
+    async def _open_or_resume_lease(self, server: AgyAcpSharedServer) -> AgyAcpSessionLease:
+        extra_dirs = [str(root) for root in self._request.boundary.roots if root != self._request.boundary.cwd]
+        system_prompt = self._request.agent_spec.prompt.strip() or None
+        if self._request.harness_ref:
+            try:
+                return await server.resume_session(
+                    session_id=self._request.harness_ref,
+                    cwd=self._request.boundary.cwd,
+                )
+            except AgyAcpRpcError as exc:
+                if not exc.is_poisoned_session:
+                    raise
+                log.warning(
+                    "harness.agy.poisoned_session_replaced",
+                    session_id=self._request.session_id,
+                    old_ref=self._request.harness_ref,
+                    reason=str(exc),
+                )
+                self._poisoned_session = False
+        return await server.open_new_session(
+            cwd=self._request.boundary.cwd,
+            system_prompt=system_prompt,
+            additional_directories=extra_dirs,
+        )
+
+    async def _apply_session_config(self, lease: AgyAcpSessionLease) -> None:
+        raw_opts = lease.open_result.get("configOptions")
+        config_options: list[Mapping[str, Any]] = (
+            [cast(Mapping[str, Any], item) for item in cast(Sequence[object], raw_opts) if isinstance(item, Mapping)]
+            if isinstance(raw_opts, Sequence)
+            else []
+        )
+
+        desired_pairs: list[tuple[str, str | None]] = [
+            ("model", self._request.model),
+            ("thought_level", self._request.effort),
+            ("mode", _map_permission_to_acp_mode(self._request.permission_mode)),
+        ]
+        for category, desired in desired_pairs:
+            if not desired:
+                continue
+            option = _find_config_option(config_options, category=category)
+            if option is not None:
+                current = str(option.get("currentValue") or "")
+                if current == desired:
+                    continue
+                option_id = str(option.get("id") or category)
+                await lease.client.request(
+                    "session/set_config_option",
+                    {"sessionId": lease.session_id, "configId": option_id, "value": desired},
+                    timeout=ACP_OPTION_TIMEOUT_SECONDS,
+                    fallback_model=self._request.fallback_model,
+                )
+            elif category == "model":
+                with contextlib.suppress(AgyAcpRpcError):
+                    await lease.client.request(
+                        "session/set_model",
+                        {"sessionId": lease.session_id, "modelId": desired},
+                        timeout=ACP_OPTION_TIMEOUT_SECONDS,
+                        fallback_model=self._request.fallback_model,
+                    )
+
+    async def _run_acp_primary(self) -> HarnessRunResult:
+        env = self._harness.build_env(self._request, active_trace=self._span_bridge.trace_context)
+        executable = self._harness.resolve_binary(env)
+        lease: AgyAcpSessionLease | None = None
+        try:
+            server = await self._harness.acp_pool.acquire_server(
+                executable=executable,
+                env=env,
+                isolated_gemini_dir=self._harness.isolated_gemini_dir,
+            )
+            lease = await self._open_or_resume_lease(server)
+            self._lease = lease
+            self._stream_state.harness_ref = lease.session_id
+            lease.bind_handlers(
+                on_notification=self._router.handle_notification,
+                on_server_request=self._handle_server_request,
+            )
+            await self._apply_session_config(lease)
+            prompt_text = _compose_acp_user_prompt(self._request)
+            self._span_bridge.start_turn_llm(model=self._request.model, input_payload=prompt_text)
+            self._transition("streaming")
+            self._active_prompt_task = asyncio.create_task(
+                lease.client.request(
+                    "session/prompt",
+                    {
+                        "sessionId": lease.session_id,
+                        "prompt": [{"type": "text", "text": prompt_text}],
+                    },
+                    fallback_model=self._request.fallback_model,
+                ),
+                name=f"agy-acp-prompt-{self._request.run_id}",
+            )
+            await self._active_prompt_task
+            if self._steer_tasks:
+                await asyncio.gather(*list(self._steer_tasks), return_exceptions=True)
+            self._stream_state.turn_completed = True
+        except AgyAcpRpcError as exc:
+            if exc.is_poisoned_session:
+                self._poisoned_session = True
+            self._router.emit_error_event(exc)
+            raise
+        except HarnessAuthRequiredError as exc:
+            self._harness.on_auth_required()
+            self._router.emit_error_event(exc)
+            raise
+        except TosViolationError as exc:
+            await self._harness.on_run_error(exc, self._request, self._stream_state)
+            self._router.emit_error_event(exc)
+            raise
+        finally:
+            self._router.cancel_pending_approvals()
+            self._lease = None
+            if lease is not None:
+                await lease.release(close_remote=True)
+
+        if self._router.poisoned_detected:
+            self._poisoned_session = True
+        return self._build_acp_result(status="cancelled" if self._cancelled else "completed")
+
+    async def _run_print_fallback(self) -> HarnessRunResult:
+        fallback_req = (
+            replace(self._request, run_span=self._span_bridge.run_span)
+            if self._span_bridge.run_span is not None and self._request.run_span is None
+            else self._request
+        )
+        handle = await SubprocessHarness.start(self._harness, fallback_req)
+        self._fallback_handle = handle
+        if self._cancelled:
+            await handle.cancel()
+        return await handle.wait()
+
+    async def _attempt_primary_track(self, timeout: float | None) -> HarnessRunResult | None:
+        async with self._harness.concurrency_gate.acquire():
+            if self._cancelled:
+                return self._build_acp_result(status="cancelled")
+            self._transition("starting")
+            try:
+                if timeout is not None and timeout > 0:
+                    async with asyncio.timeout(timeout):
+                        return await self._run_acp_primary()
+                return await self._run_acp_primary()
+            except (AgyAcpHandshakeError, OSError) as exc:
+                if self._cancelled:
+                    return self._build_acp_result(status="cancelled")
+                log.warning("harness.agy.acp_fallback_to_print", reason=str(exc))
+                return None
+
+    async def _drive(self) -> HarnessRunResult:
+        timeout = (
+            self._request.timeout_seconds
+            if self._request.timeout_seconds is not None
+            else self._harness.default_timeout_seconds
+        )
+        try:
+            if self._cancelled:
+                self._transition("closing", reason="cancelled")
+                self._span_bridge.finish_run(status="cancelled")
+                return self._build_acp_result(status="cancelled")
+            primary = await self._attempt_primary_track(timeout)
+            result = primary if primary is not None else await self._run_print_fallback()
+            self._span_bridge.finish_run(
+                status=to_bridge_run_status(result.status),
+                output=result.output or None,
+                error_type=result.error_code,
+                error_message=result.error_message,
+            )
+            self._transition("closing", reason=result.status)
+        except TimeoutError:
+            return await self._handle_timeout()
+        except asyncio.CancelledError:
+            self._cancelled = True
+            self._transition("closing", reason="cancelled")
+            await self._cleanup_tracks()
+            self._span_bridge.finish_run(status="cancelled")
+            return self._build_acp_result(status="cancelled")
+        except BaseException as exc:
+            err_code = exc.code.value if isinstance(exc, DomainError) else type(exc).__name__
+            self._span_bridge.finish_run(status="failed", error_type=err_code, error_message=str(exc))
+            raise
+        finally:
+            await self._cleanup_tracks()
+            self._span_bridge.finish_run(status="cancelled")
+            if self._state != "closing":
+                self._transition("closing")
+        return result
+
+    async def _cleanup_tracks(self) -> None:
+        self._router.cancel_pending_approvals()
+        if self._fallback_handle is not None and self._fallback_handle.state != "closing":
+            await self._fallback_handle.cancel()
+        if self._lease is not None:
+            lease = self._lease
+            self._lease = None
+            await lease.release(close_remote=True)
+
+    async def _handle_timeout(self) -> HarnessRunResult:
+        self._transition("closing", reason="timeout")
+        await self._cleanup_tracks()
+        self._span_bridge.finish_run(status="failed", error_type="RUN_TIMEOUT", error_message="AGY ACP run timed out")
+        self._emit(
+            HarnessEvent(
+                event=SessionEventType.ERROR,
+                session_id=self._request.session_id,
+                harness="agy",
+                run_id=self._request.run_id,
+                payload={"code": "RUN_TIMEOUT", "harness_id": "agy", "message": "AGY ACP run timed out"},
+            )
+        )
+        return self._build_acp_result(
+            status="timeout",
+            error_code="RUN_TIMEOUT",
+            error_message="AGY ACP run timed out",
+        )
+
+    def _build_acp_result(
+        self,
+        *,
+        status: RunTerminalStatus,
+        error_code: str | None = None,
+        error_message: str | None = None,
+    ) -> HarnessRunResult:
+        ref = None if self._poisoned_session else self._stream_state.harness_ref
+        return HarnessRunResult(
+            run_id=self._request.run_id,
+            session_id=self._request.session_id,
+            harness="agy",
+            status=status,
+            output=self._run_redactor.redact_text(self._stream_state.output_text()),
+            thinking=self._run_redactor.redact_text(self._stream_state.thinking_text()),
+            harness_ref=ref,
+            cli_resume_command=self._harness.cli_resume_command(ref),
+            usage=self._stream_state.usage_snapshot(),
+            context=self._stream_state.context,
+            error_code=error_code,
+            error_message=error_message,
+            transport_mode="acp",
+        )
+
+
+__all__ = ["AgyDualTrackHandle"]
