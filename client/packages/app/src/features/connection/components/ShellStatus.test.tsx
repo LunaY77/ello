@@ -1,6 +1,9 @@
-import { screen } from '@testing-library/react';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useEffect } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
+
+import { useShell } from '../model/context';
 
 import { ShellStatus } from './ShellStatus';
 
@@ -69,5 +72,42 @@ describe('ShellStatus (C07 24px StatusBar)', () => {
     await user.click(await screen.findByRole('button', { name: '30m' }));
     expect(getPrefsState().notifications.dnd.enabled).toBe(true);
     expect(screen.getByTestId('status-dnd-trigger')).toHaveTextContent('DND');
+  });
+
+  it('updates Used % in real time when active session context changes via CONTEXT_UPDATED', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: 'Long multi-turn run' });
+    const shell = createTestShell(backend);
+
+    function LiveShellStatusHost() {
+      const liveShell = useShell();
+      useEffect(() => liveShell?.openStream(session.id), [liveShell]);
+      return <ShellStatus sessionId={session.id} />;
+    }
+
+    renderWithProviders(<LiveShellStatusHost />, { shell });
+
+    // 等待初始连接与会话加载完成
+    expect(await screen.findByText(/在线/)).toBeInTheDocument();
+
+    // 通过真实 SSE 通道广播 context.updated 事件（与后端 SessionEventType.CONTEXT_UPDATED 一致）
+    act(() => {
+      backend.emitSessionEvent(session.id, 'context.updated', {
+        tokens: 74_000,
+        window: 200_000,
+      });
+    });
+
+    expect(await screen.findByTestId('status-quota-chip')).toHaveTextContent(
+      '已用 37%',
+    );
+
+    // 切换英文模式后文案同步对齐
+    act(() => {
+      getPrefsActions().setLocale('en');
+    });
+    expect(screen.getByTestId('status-quota-chip')).toHaveTextContent(
+      'Used 37%',
+    );
   });
 });

@@ -6,21 +6,53 @@
  * 避免各自维护正则与口径漂移。
  */
 
+import type { Locale } from '@/lib/i18n';
+
+const EN_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+] as const;
+
 /** 1 分钟内“刚刚”，1 小时内“N 分钟”，24 小时内“N 小时”，7 天内“N 天”，今年“M月D日”，更早“YYYY/M/D”。 */
-export function relativeTime(iso: string | number, now = Date.now()): string {
+export function relativeTime(
+  iso: string | number,
+  now = Date.now(),
+  locale: Locale = 'zh-CN',
+): string {
   const time = typeof iso === 'number' ? iso : Date.parse(iso);
   if (!Number.isFinite(time)) return '';
   const diff = Math.max(0, now - time);
   const minute = 60_000;
-  if (diff < minute) return '刚刚';
-  if (diff < 60 * minute) return `${Math.floor(diff / minute)} 分钟`;
-  if (diff < 24 * 60 * minute)
-    return `${Math.floor(diff / (60 * minute))} 小时`;
-  if (diff < 7 * 24 * 60 * minute)
-    return `${Math.floor(diff / (24 * 60 * minute))} 天`;
+  const isEn = locale === 'en';
+  if (diff < minute) return isEn ? 'just now' : '刚刚';
+  if (diff < 60 * minute) {
+    const mins = Math.floor(diff / minute);
+    return isEn ? `${mins}m` : `${mins} 分钟`;
+  }
+  if (diff < 24 * 60 * minute) {
+    const hours = Math.floor(diff / (60 * minute));
+    return isEn ? `${hours}h` : `${hours} 小时`;
+  }
+  if (diff < 7 * 24 * 60 * minute) {
+    const days = Math.floor(diff / (24 * 60 * minute));
+    return isEn ? `${days}d` : `${days} 天`;
+  }
   const date = new Date(time);
-  if (date.getFullYear() === new Date(now).getFullYear())
-    return `${date.getMonth() + 1}月${date.getDate()}日`;
+  if (date.getFullYear() === new Date(now).getFullYear()) {
+    return isEn
+      ? `${EN_MONTHS[date.getMonth()] ?? ''} ${date.getDate()}`
+      : `${date.getMonth() + 1}月${date.getDate()}日`;
+  }
   return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }
 
@@ -69,7 +101,11 @@ export function localDateTime(iso: string): string {
  * 一个带时区偏移的 ISO 时间（定时器的 `next_fire_local`）显示为“今天 09:00”“明天 09:00”“11月25日 09:00”。
  * 日期和时刻取文本里写的（即服务时区的墙上时间），“今天”按本机日期比；不是这种格式时原样返回。
  */
-export function localFire(iso: string, now = Date.now()): string {
+export function localFire(
+  iso: string,
+  now = Date.now(),
+  locale: Locale = 'zh-CN',
+): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso);
   if (!match) return iso;
   const [, year, month, day, hour, minute] = match;
@@ -77,31 +113,52 @@ export function localFire(iso: string, now = Date.now()): string {
     `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
   const at = `${hour}:${minute}`;
   const date = `${year}-${month}-${day}`;
-  if (date === key(new Date(now))) return `今天 ${at}`;
-  if (date === key(new Date(now + 86_400_000))) return `明天 ${at}`;
+  const isEn = locale === 'en';
+  if (date === key(new Date(now))) return isEn ? `Today ${at}` : `今天 ${at}`;
+  if (date === key(new Date(now + 86_400_000)))
+    return isEn ? `Tomorrow ${at}` : `明天 ${at}`;
   const sameYear = Number(year) === new Date(now).getFullYear();
+  if (isEn) {
+    const mon = EN_MONTHS[Number(month) - 1] ?? month;
+    return `${mon} ${Number(day)}${sameYear ? '' : `, ${year}`} ${at}`;
+  }
   return `${sameYear ? '' : `${year}年`}${Number(month)}月${Number(day)}日 ${at}`;
 }
 
 /** “刚刚”“5 分钟前”“3 小时前”“2 天前”，更早是日期。 */
-export function relativeAgo(iso: string | number, now = Date.now()): string {
-  const text = relativeTime(iso, now);
+export function relativeAgo(
+  iso: string | number,
+  now = Date.now(),
+  locale: Locale = 'zh-CN',
+): string {
+  const text = relativeTime(iso, now, locale);
+  if (locale === 'en') {
+    return /^\d+[mhd]$/.test(text) ? `${text} ago` : text;
+  }
   return /^\d+ (分钟|小时|天)$/.test(text) ? `${text}前` : text;
 }
 
 /** 已经过了多久：不到 1 分钟“不到 1 分钟”，之后“N 分钟”“N 小时 M 分钟”“N 天 M 小时”。 */
-export function elapsed(since: string | number, now = Date.now()): string {
+export function elapsed(
+  since: string | number,
+  now = Date.now(),
+  locale: Locale = 'zh-CN',
+): string {
   const time = typeof since === 'number' ? since : Date.parse(since);
   if (!Number.isFinite(time)) return '';
   const minutes = Math.floor(Math.max(0, now - time) / 60_000);
-  if (minutes < 1) return '不到 1 分钟';
-  if (minutes < 60) return `${minutes} 分钟`;
+  const isEn = locale === 'en';
+  if (minutes < 1) return isEn ? '< 1m' : '不到 1 分钟';
+  if (minutes < 60) return isEn ? `${minutes}m` : `${minutes} 分钟`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24)
+  if (hours < 24) {
+    if (isEn) return minutes % 60 ? `${hours}h ${minutes % 60}m` : `${hours}h`;
     return minutes % 60
       ? `${hours} 小时 ${minutes % 60} 分钟`
       : `${hours} 小时`;
+  }
   const days = Math.floor(hours / 24);
+  if (isEn) return hours % 24 ? `${days}d ${hours % 24}h` : `${days}d`;
   return hours % 24 ? `${days} 天 ${hours % 24} 小时` : `${days} 天`;
 }
 

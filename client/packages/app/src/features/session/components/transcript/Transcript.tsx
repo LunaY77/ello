@@ -34,6 +34,7 @@ import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { OutboxItem } from './OutboxItem';
 import { PendingMessage } from './PendingMessage';
 import { ProcessTrace, type ProcessStep } from './ProcessTrace';
+import { RunErrorCard } from './RunErrorCard';
 import type { MergedSideChatReceipt, SideChatTurn } from './side-chat-store';
 import { ActivityLine, StepView } from './StepView';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
@@ -50,10 +51,15 @@ import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type { SessionBranchGroup } from '@/lib/api';
 import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
-import type { StreamBuffer as Draft } from '@/store/stream-buffer';
+import {
+  EMPTY_STREAM_RUN_ERRORS,
+  type StreamBuffer as Draft,
+  type StreamRunError,
+} from '@/store/stream-buffer';
 import { cn } from '@/utils/cn';
 
 const NO_DRAFTS: readonly Draft[] = [];
+const NO_RUN_ERRORS: readonly StreamRunError[] = EMPTY_STREAM_RUN_ERRORS;
 const NO_OUTBOX: readonly OutboxRow[] = [];
 const NO_MERGED: readonly MergedSideChatReceipt[] = [];
 const NO_PROMOTED: readonly SideChatTurn[] = [];
@@ -74,6 +80,8 @@ interface Props {
   runningRunId: string | null;
   /** 流式输出的实时响应，接在记录后面显示；只用于显示。 */
   drafts?: readonly Draft[];
+  /** 通过 SSE 收到的 Run 失败记录（用于后端未落盘 `run.ended` 时显式渲染错误卡）。 */
+  runErrors?: readonly StreamRunError[];
   /** 这个会话产生的待发送队列行（主动消息、投递状态），按时间穿插进对话。 */
   outbox?: readonly OutboxRow[];
   /** 过程降噪三档（`show_all` / `hide_successful` / `zen`）；审批与报错永不隐藏。 */
@@ -154,6 +162,7 @@ type VirtualEntry =
   | { kind: 'merged-side-chat'; key: string; receipt: MergedSideChatReceipt }
   | { kind: 'promoted-turns'; key: string; turns: readonly SideChatTurn[] }
   | { kind: 'draft'; key: string; draft: Draft }
+  | { kind: 'run-error'; key: string; error: StreamRunError }
   | { kind: 'outgoing'; key: string; item: Outgoing };
 
 function prefersReducedMotion(): boolean {
@@ -260,6 +269,7 @@ export function Transcript({
   outgoing,
   runningRunId,
   drafts = NO_DRAFTS,
+  runErrors = NO_RUN_ERRORS,
   outbox = NO_OUTBOX,
   noiseLevel = 'show_all',
   topNotice,
@@ -276,12 +286,25 @@ export function Transcript({
   jumpHandleRef,
   emptyState,
 }: Props) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const computedSteps = useMemo(
     () => stepsResult ?? buildSteps(transcript.records),
     [stepsResult, transcript.records],
   );
   const { steps, openRun } = computedSteps;
+  // 只有当服务端确认当前仍在运行同一 runId 时，才将 RunStart 显示为“运行中”，避免失败后永久卡死。
+  const effectiveOpenRun =
+    runningRunId !== null && openRun === runningRunId ? openRun : null;
+  const unpersistedRunErrors = useMemo(() => {
+    if (!runErrors.length) return NO_RUN_ERRORS;
+    const persistedFailedRunIds = new Set<string>();
+    for (const step of steps) {
+      if (step.kind === 'run.ended' && step.status === 'failed') {
+        persistedFailedRunIds.add(step.runId);
+      }
+    }
+    return runErrors.filter((err) => !persistedFailedRunIds.has(err.runId));
+  }, [runErrors, steps]);
   const approvals = useWatchApprovals();
   const renderedApprovalIds = useMemo(
     () => collectRenderedApprovalIds(steps),
@@ -361,6 +384,13 @@ export function Transcript({
     for (const draft of shownDrafts) {
       list.push({ kind: 'draft', key: `draft:${draft.id}`, draft });
     }
+    for (const err of unpersistedRunErrors) {
+      list.push({
+        kind: 'run-error',
+        key: `run-error:${err.runId}:${err.seq}`,
+        error: err,
+      });
+    }
     for (const item of outgoing) {
       if (item.inputId !== null && deliveredInputIds.has(item.inputId)) {
         continue;
@@ -376,6 +406,7 @@ export function Transcript({
     sessionId,
     mergedSideChats,
     shownDrafts,
+    unpersistedRunErrors,
     outgoing,
     deliveredInputIds,
   ]);
@@ -530,7 +561,7 @@ export function Transcript({
         onScroll={handleScroll}
         role="log"
         aria-live="off"
-        aria-label="对话"
+        aria-label={pick({ zh: '对话', en: 'Transcript' })}
         className="h-full overflow-y-auto"
       >
         <div
@@ -543,16 +574,24 @@ export function Transcript({
           {transcript.hasMoreBefore && (
             <div className="pb-4 text-center text-2xs text-muted-foreground">
               {transcript.loadingOlder ? (
-                '正在加载更早的记录…'
+                pick({
+                  zh: '正在加载更早的记录…',
+                  en: 'Loading earlier messages…',
+                })
               ) : transcript.olderError ? (
                 <span className="inline-flex items-center gap-2 text-destructive">
-                  <span>加载更早的记录失败：{transcript.olderError.text}</span>
+                  <span>
+                    {pick({
+                      zh: `加载更早的记录失败：${transcript.olderError.text}`,
+                      en: `Failed to load earlier messages: ${transcript.olderError.text}`,
+                    })}
+                  </span>
                   <button
                     type="button"
                     onClick={loadOlder}
                     className="underline underline-offset-2 hover:text-foreground"
                   >
-                    重试
+                    {pick({ zh: '重试', en: 'Retry' })}
                   </button>
                 </span>
               ) : (
@@ -561,7 +600,7 @@ export function Transcript({
                   onClick={loadOlder}
                   className="underline underline-offset-2 hover:text-foreground"
                 >
-                  加载更早的记录
+                  {pick({ zh: '加载更早的记录', en: 'Load earlier messages' })}
                 </button>
               )}
             </div>
@@ -574,7 +613,12 @@ export function Transcript({
           {empty &&
             (emptyState ?? (
               <p className="py-16 text-center text-sm text-muted-foreground">
-                {running ? 'Ello 正在处理…' : '这个会话还没有记录。'}
+                {running
+                  ? pick({ zh: 'Ello 正在处理…', en: 'Ello is working…' })
+                  : pick({
+                      zh: '这个会话还没有记录。',
+                      en: 'No messages in this session yet.',
+                    })}
               </p>
             ))}
 
@@ -612,7 +656,7 @@ export function Transcript({
                         sessionId={sessionId}
                         turn={entry.turn}
                         hasPrevTurn={entry.hasPrevTurn}
-                        openRun={openRun}
+                        openRun={effectiveOpenRun}
                         noiseLevel={noiseLevel}
                         highlightedStepKey={highlightedStepKey}
                         placementAfter={placement.after}
@@ -696,6 +740,15 @@ export function Transcript({
                         <DraftView sessionId={sessionId} draft={entry.draft} />
                       </div>
                     )}
+                    {entry.kind === 'run-error' && (
+                      <div className="mt-3">
+                        <RunErrorCard
+                          errorCode={entry.error.code}
+                          errorMessage={entry.error.message}
+                          at={entry.error.at}
+                        />
+                      </div>
+                    )}
                     {entry.kind === 'outgoing' && (
                       <div className="mt-8">
                         <PendingMessage
@@ -742,7 +795,7 @@ export function Transcript({
           {running && (
             <ActivityLine
               startedAt={runStartedAt(steps, runningRunId)}
-              waiting={openRun !== runningRunId}
+              waiting={effectiveOpenRun !== runningRunId}
               streaming={streaming}
             />
           )}
@@ -760,7 +813,10 @@ export function Transcript({
       {showJump && (
         <button
           type="button"
-          aria-label="滚动到最新内容"
+          aria-label={pick({
+            zh: '滚动到最新内容',
+            en: 'Scroll to latest',
+          })}
           onClick={() => {
             toBottom(true);
           }}

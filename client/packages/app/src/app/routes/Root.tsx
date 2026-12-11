@@ -691,7 +691,7 @@ export default function RootRoute() {
             <WorkspacePanel botId={activeBotId} sessionId={activeSessionId} />
           ) : undefined
         }
-        statusBar={<ShellStatus />}
+        statusBar={<ShellStatus sessionId={activeSessionId} />}
         nonBotsContent={isBotsRoute ? null : outlet}
       >
         {isBotsRoute ? activeBotsNode : lastBotsNodeRef.current}

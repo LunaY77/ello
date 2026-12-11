@@ -8,13 +8,21 @@ import type { TranscriptState as TranscriptData } from '../../model/use-transcri
 
 import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { ReplyQuoteBar } from './ReplyQuoteBar';
+import { RunErrorCard } from './RunErrorCard';
+import { StreamingToolTrace } from './StreamingToolTrace';
 import { Transcript } from './Transcript';
 import type { ProcessNoiseLevel } from './transcript-state';
 
 import type { RecordLine } from '@/lib/api';
+import { childStatusText, type ChildStatus } from '@/lib/delegation';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { getConnectionActions, type Outgoing } from '@/store/connection';
 import { getPrefsActions } from '@/store/prefs';
+import type {
+  StreamBuffer,
+  StreamRunError,
+  StreamToolItem,
+} from '@/store/stream-buffer';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -519,5 +527,276 @@ describe('Transcript', () => {
     expect(
       within(popoverAfterHandoff).queryAllByTestId('browser-comment-edit-btn'),
     ).toHaveLength(0);
+  });
+
+  it('renders RunErrorCard and exits running state when an unpersisted SSE error fails a run', () => {
+    getPrefsActions().setLocale('zh-CN');
+    const runId = '1'.padStart(32, '0');
+    const records = new RecordBuilder('s-fail')
+      .runStarted()
+      .owner('执行全权限命令', 1)
+      .build();
+    const runErrors: StreamRunError[] = [
+      {
+        runId,
+        code: 'INTERNAL_ERROR',
+        message:
+          'full_access mode requires ExecutionBoundary.allow_full_access=True.',
+        at: '2026-12-11T10:21:00.000Z',
+        seq: 12,
+      },
+    ];
+
+    renderWithProviders(
+      <Transcript
+        sessionId="s-fail"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={null}
+        runErrors={runErrors}
+      />,
+    );
+
+    const card = screen.getByTestId('run-error-card');
+    expect(card).toHaveTextContent('任务失败');
+    expect(card).toHaveTextContent('INTERNAL_ERROR');
+    expect(card).toHaveTextContent(
+      'full_access mode requires ExecutionBoundary.allow_full_access=True.',
+    );
+    // runningRunId 为 null 时绝不能卡在“运行中”
+    expect(screen.queryByText(/运行中/)).toBeNull();
+  });
+
+  it('shows live multi-tool trace during streaming and keeps thinking block above text before and after completion', () => {
+    getPrefsActions().setLocale('zh-CN');
+    const runId = '1'.padStart(32, '0');
+    const liveDraft: StreamBuffer = {
+      id: 1,
+      runId,
+      ended: false,
+      baseline: 2,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '先检查代码库结构' },
+        {
+          kind: 'tool',
+          callId: 't1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: 'clean',
+          outcome: 'ok',
+          startedAt: '2026-12-11T10:22:00.000Z',
+          finishedAt: '2026-12-11T10:22:01.000Z',
+        },
+        {
+          kind: 'tool',
+          callId: 't2',
+          name: 'Read',
+          displayTitle: 'Read',
+          argumentsSummary: 'src/store/stream-buffer.ts',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-11T10:22:02.000Z',
+          finishedAt: null,
+        },
+        { kind: 'text', itemIndex: 0, text: '正在定位问题根因。' },
+      ],
+    };
+
+    const recordsWhileRunning = new RecordBuilder('s-live')
+      .runStarted()
+      .owner('帮我排查问题', 1)
+      .build();
+
+    let updateView!: (next: {
+      records: RecordLine[];
+      runningRunId: string | null;
+      drafts: StreamBuffer[];
+    }) => void;
+
+    function LiveHarness() {
+      const [state, setState] = useState<{
+        records: RecordLine[];
+        runningRunId: string | null;
+        drafts: StreamBuffer[];
+      }>({
+        records: recordsWhileRunning,
+        runningRunId: runId,
+        drafts: [liveDraft],
+      });
+      updateView = setState;
+      return (
+        <Transcript
+          sessionId="s-live"
+          transcript={loaded(state.records)}
+          outgoing={[]}
+          runningRunId={state.runningRunId}
+          drafts={state.drafts}
+        />
+      );
+    }
+
+    renderWithProviders(<LiveHarness />);
+
+    const trace = screen.getByTestId('streaming-tool-trace');
+    expect(trace).toHaveTextContent('Bash');
+    expect(trace).toHaveTextContent('git status -sb');
+    expect(trace).toHaveTextContent('Read');
+    expect(trace).toHaveTextContent('src/store/stream-buffer.ts');
+
+    // 流式阶段：思考块 -> 实时工具轨迹 -> 正文严格按序排列
+    const draftGroup = screen.getByRole('group', { name: '正在输出的回答' });
+    const thinkingBtnLive = within(draftGroup).getByRole('button', {
+      name: /思考/,
+    });
+    expect(draftGroup).toHaveTextContent('正在定位问题根因。');
+    expect(
+      Boolean(
+        thinkingBtnLive.compareDocumentPosition(trace) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    const draftChildren = Array.from(draftGroup.children);
+    expect(draftChildren).toHaveLength(3);
+    expect(draftChildren[0]).toContainElement(thinkingBtnLive);
+    expect(draftChildren[1]).toContainElement(trace);
+    expect(draftChildren[2]).toHaveTextContent('正在定位问题根因。');
+
+    // 落盘完成后：思考块仍稳定在正文上方，绝不跳到正文底部
+    const finishedRecords = new RecordBuilder('s-live')
+      .runStarted()
+      .owner('帮我排查问题', 1)
+      .reasoning('先检查代码库结构')
+      .text('已完成定位与修复。')
+      .runEnded()
+      .build();
+
+    act(() => {
+      updateView({
+        records: finishedRecords,
+        runningRunId: null,
+        drafts: [{ ...liveDraft, ended: true }],
+      });
+    });
+
+    // ProcessTrace 承载思考过程，且必须稳定位于正文上方、绝不跳底
+    const processTrace = screen.getByTestId('process-trace');
+    const finalAnswer = screen.getByText('已完成定位与修复。');
+    expect(
+      Boolean(
+        processTrace.compareDocumentPosition(finalAnswer) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    // 流式草稿已彻底退场，无残留孤儿草稿
+    expect(screen.queryByTestId('streaming-tool-trace')).toBeNull();
+  });
+
+  it('respects English locale without leaking Chinese status labels or INTERNAL_ERROR summary in Transcript', () => {
+    getPrefsActions().setLocale('en');
+    const records = new RecordBuilder('s-en')
+      .runStarted()
+      .owner('Hello', 1)
+      .runEnded('failed', {
+        code: 'INTERNAL_ERROR',
+        message: 'full_access mode requires allow_full_access=True',
+      })
+      .build();
+
+    renderWithProviders(
+      <Transcript
+        sessionId="s-en"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={null}
+      />,
+    );
+
+    expect(screen.getByRole('log', { name: 'Transcript' })).toBeInTheDocument();
+    const card = screen.getByTestId('run-error-card');
+    expect(card).toHaveTextContent('Run failed');
+    expect(card).toHaveTextContent('Internal server error');
+    expect(card).toHaveTextContent(
+      'full_access mode requires allow_full_access=True',
+    );
+    expect(card.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(screen.queryByText(/任务失败|服务内部错误|运行中|开始/)).toBeNull();
+
+    // 恢复默认中文避免影响后续用例
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('collapses unknown errorCode long error messages by default and toggles expand/collapse', async () => {
+    getPrefsActions().setLocale('en');
+    const user = userEvent.setup();
+    const longStack = Array.from(
+      { length: 8 },
+      (_, idx) => `Frame ${idx + 1}: subprocess crashed at line ${idx * 17}`,
+    ).join('\n');
+
+    renderWithProviders(
+      <RunErrorCard
+        errorCode="HARNESS_PROCESS_CRASHED"
+        errorMessage={longStack}
+        at="2026-12-11T10:25:00.000Z"
+      />,
+    );
+
+    const detail = screen.getByTestId('run-error-detail');
+    expect(detail.className).toContain('line-clamp-4');
+    const toggleBtn = screen.getByRole('button', { name: 'Show full error' });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleBtn).toHaveAttribute('aria-controls', detail.id);
+
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(detail.className).not.toContain('line-clamp-4');
+
+    await user.click(screen.getByRole('button', { name: 'Hide details' }));
+    expect(detail.className).toContain('line-clamp-4');
+
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('localizes all ChildStatus labels in English and preserves early failed tools in StreamingToolTrace', () => {
+    const statuses: ChildStatus[] = [
+      'running',
+      'waiting_for_user',
+      'queued',
+      'waiting',
+      'completed',
+      'failed',
+      'cancelled',
+      'interrupted',
+    ];
+    for (const status of statuses) {
+      const en = childStatusText(status, 'en');
+      const zh = childStatusText(status, 'zh-CN');
+      expect(en).toBeTruthy();
+      expect(en).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(zh).toBeTruthy();
+    }
+
+    getPrefsActions().setLocale('en');
+    const tools: StreamToolItem[] = Array.from({ length: 10 }, (_, idx) => ({
+      kind: 'tool',
+      callId: `call-${idx + 1}`,
+      name: 'Bash',
+      displayTitle: `Tool-${idx + 1}`,
+      argumentsSummary: `cmd-${idx + 1}`,
+      outputSummary: '',
+      outcome: idx === 0 ? 'failed' : idx === 9 ? 'running' : 'ok',
+      startedAt: '2026-12-11T10:00:00.000Z',
+      finishedAt: idx === 9 ? null : '2026-12-11T10:00:01.000Z',
+    }));
+
+    renderWithProviders(<StreamingToolTrace tools={tools} live />);
+    const trace = screen.getByTestId('streaming-tool-trace');
+    // 早期失败项 Tool-1 与最新运行项 Tool-10 均必须保留在默认折叠视图中
+    expect(trace).toHaveTextContent('Tool-1');
+    expect(trace).toHaveTextContent('Tool-10');
+    expect(screen.getAllByTestId('streaming-tool-row')).toHaveLength(6);
+
+    getPrefsActions().setLocale('zh-CN');
   });
 });
