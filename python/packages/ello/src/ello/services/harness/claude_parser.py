@@ -180,6 +180,55 @@ def classify_claude_error_text(text: str, *, fallback_model: str | None = None) 
     return None
 
 
+def _extract_claude_usage_counts(usage_map: Mapping[str, Any]) -> tuple[int, int, int, int]:
+    """从 Claude `usage` 映射提取 `(input, output, cache_read, cache_write)` 四个非负整数。"""
+    inp = _int_value(usage_map, "input_tokens") or _int_value(usage_map, "inputTokens")
+    out = _int_value(usage_map, "output_tokens") or _int_value(usage_map, "outputTokens")
+    cache_read = (
+        _int_value(usage_map, "cache_read_input_tokens")
+        or _int_value(usage_map, "cache_read_tokens")
+        or _int_value(usage_map, "cacheReadInputTokens")
+    )
+    cache_write = (
+        _int_value(usage_map, "cache_creation_input_tokens")
+        or _int_value(usage_map, "cache_write_tokens")
+        or _int_value(usage_map, "cacheCreationInputTokens")
+    )
+    return inp, out, cache_read, cache_write
+
+
+def _has_nonzero_usage(usage_map: Mapping[str, Any]) -> bool:
+    """判断一条 `usage` 映射是否包含任意非零 token 计数（过滤代理网关发出的全 0 占位帧）。"""
+    return any(val > 0 for val in _extract_claude_usage_counts(usage_map))
+
+
+def _extract_model_usage_summary(
+    frame: Mapping[str, Any],
+) -> tuple[tuple[int, int, int, int], int | None, str | None]:
+    """从 `result.modelUsage` 汇总各模型真实 token、窗口上限与首个模型名。"""
+    raw_mu = frame.get("modelUsage")
+    if not isinstance(raw_mu, Mapping):
+        return (0, 0, 0, 0), None, None
+    total_inp = total_out = total_cr = total_cw = 0
+    window: int | None = None
+    first_model: str | None = None
+    for model_key, raw_entry in cast(Mapping[str, Any], raw_mu).items():
+        if not isinstance(raw_entry, Mapping):
+            continue
+        entry = cast(Mapping[str, Any], raw_entry)
+        if first_model is None and model_key.strip():
+            first_model = model_key.strip()
+        inp, out, cr, cw = _extract_claude_usage_counts(entry)
+        total_inp += inp
+        total_out += out
+        total_cr += cr
+        total_cw += cw
+        cw_val = _int_value(entry, "contextWindow") or _int_value(entry, "context_window")
+        if cw_val > 0:
+            window = max(window or 0, cw_val)
+    return (total_inp, total_out, total_cr, total_cw), window, first_model
+
+
 def accumulate_claude_usage(
     usage_map: Mapping[str, Any],
     request: HarnessRunRequest,
@@ -189,10 +238,7 @@ def accumulate_claude_usage(
     model: str | None = None,
 ) -> HarnessEvent:
     """累计 Claude 用量并构造 `context.updated` 事件。"""
-    inp = _int_value(usage_map, "input_tokens")
-    out = _int_value(usage_map, "output_tokens")
-    cache_read = _int_value(usage_map, "cache_read_input_tokens") or _int_value(usage_map, "cache_read_tokens")
-    cache_write = _int_value(usage_map, "cache_creation_input_tokens") or _int_value(usage_map, "cache_write_tokens")
+    inp, out, cache_read, cache_write = _extract_claude_usage_counts(usage_map)
     state.requests += 1
     state.prompt_tokens += inp
     state.completion_tokens += out
@@ -210,6 +256,83 @@ def accumulate_claude_usage(
     )
     prev = state.context.tokens if state.context is not None else 0
     snapshot = estimate_claude_context(usage_map, prev_tokens=prev, window=default_context_window)
+    state.context = snapshot
+    return HarnessEvent(
+        event=SessionEventType.CONTEXT_UPDATED,
+        session_id=request.session_id,
+        harness="claude",
+        run_id=request.run_id,
+        payload=cast(dict[str, JsonValue], snapshot.model_dump(mode="json")),
+    )
+
+
+def reconcile_claude_result_usage(
+    frame: Mapping[str, Any],
+    request: HarnessRunRequest,
+    state: SubprocessStreamState,
+    *,
+    default_context_window: int,
+) -> HarnessEvent | None:
+    """用最终 `result` 帧的 `usage` / `modelUsage` 回填校准总用量与上下文窗口水位。
+
+    部分模型代理（如 `zai/glm-5.4[1m]`）在中间 `assistant` 帧下发全 0 占位 usage，仅在末尾
+    `result` 帧返回真实 token。本函数按真实值补齐 `state` 总用量并封顶计算当前上下文占用，
+    彻底消除 `Used 0%` 与用量全 0 问题。
+    """
+    raw_usage = frame.get("usage")
+    usage_map: Mapping[str, Any] = cast(Mapping[str, Any], raw_usage) if isinstance(raw_usage, Mapping) else {}
+    inp, out, cache_read, cache_write = _extract_claude_usage_counts(usage_map)
+    mu_counts, mu_window, mu_model = _extract_model_usage_summary(frame)
+    if (inp + out + cache_read + cache_write) == 0 and sum(mu_counts) > 0:
+        inp, out, cache_read, cache_write = mu_counts
+    if (inp + out + cache_read + cache_write) == 0:
+        return None
+
+    effective_window = mu_window if (mu_window is not None and mu_window > 0) else default_context_window
+    delta_inp = max(0, inp - state.prompt_tokens)
+    delta_out = max(0, out - state.completion_tokens)
+    delta_cr = max(0, cache_read - state.cache_read_tokens)
+    delta_cw = max(0, cache_write - state.cache_write_tokens)
+    if delta_inp or delta_out or delta_cr or delta_cw or state.requests == 0:
+        state.requests = max(state.requests, 1)
+        state.prompt_tokens += delta_inp
+        state.completion_tokens += delta_out
+        state.cache_read_tokens += delta_cr
+        state.cache_write_tokens += delta_cw
+        state.record_llm_usage(
+            StreamLlmUsage(
+                model=mu_model or request.model,
+                input_tokens=delta_inp,
+                output_tokens=delta_out,
+                cached_tokens=delta_cr,
+                cache_write_tokens=delta_cw,
+                input_includes_cached=False,
+            )
+        )
+
+    # 若中间 assistant 帧从未报告有效非零上下文，则用 result 帧真实 token（按窗口封顶）校准 context_tokens
+    if state.context is not None and state.context.tokens > 0:
+        return None
+    normalized_usage: dict[str, int] = {
+        "input_tokens": inp,
+        "output_tokens": out,
+        "cache_read_input_tokens": cache_read,
+        "cache_creation_input_tokens": cache_write,
+    }
+    total_tokens = inp + out + cache_read + cache_write
+    if total_tokens > effective_window > 0:
+        # 多轮 agentic loop 下 result.usage 为累计值，超窗时按单轮均摊且封顶不超过 effective_window
+        num_turns = max(1, _int_value(frame, "num_turns"))
+        scaled_inp = min(effective_window, max(1, inp // num_turns))
+        scaled_out = min(max(0, effective_window - scaled_inp), out // num_turns)
+        normalized_usage = {
+            "input_tokens": scaled_inp,
+            "output_tokens": scaled_out,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        }
+    prev = state.context.tokens if state.context is not None else 0
+    snapshot = estimate_claude_context(normalized_usage, prev_tokens=prev, window=effective_window)
     state.context = snapshot
     return HarnessEvent(
         event=SessionEventType.CONTEXT_UPDATED,
@@ -346,7 +469,7 @@ def _translate_assistant_blocks(
             if ev is not None:
                 events.append(ev)
     raw_usage = msg_map.get("usage")
-    if isinstance(raw_usage, Mapping):
+    if isinstance(raw_usage, Mapping) and _has_nonzero_usage(cast(Mapping[str, Any], raw_usage)):
         msg_model_raw = msg_map.get("model")
         msg_model = msg_model_raw if isinstance(msg_model_raw, str) and msg_model_raw.strip() else None
         events.append(
@@ -420,16 +543,14 @@ def _translate_result_frame(
 ) -> list[HarnessEvent]:
     events: list[HarnessEvent] = []
     state.turn_completed = True
-    raw_usage = frame.get("usage")
-    if isinstance(raw_usage, Mapping) and state.requests == 0:
-        events.append(
-            accumulate_claude_usage(
-                cast(Mapping[str, Any], raw_usage),
-                request,
-                state,
-                default_context_window=default_context_window,
-            )
-        )
+    reconciled_ev = reconcile_claude_result_usage(
+        frame,
+        request,
+        state,
+        default_context_window=default_context_window,
+    )
+    if reconciled_ev is not None:
+        events.append(reconciled_ev)
     if frame.get("is_error"):
         err_msg = redact_text(str(frame.get("result") or frame.get("error") or "Claude run failed"))
         classified = classify_claude_error_text(err_msg, fallback_model=request.fallback_model)

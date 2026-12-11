@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from weakref import WeakValueDictionary
 
-from sqlalchemy import select
+from sqlalchemy import Integer, column, select
 from sqlalchemy.exc import IntegrityError
 
 from ello.core.database import Database
@@ -454,10 +454,11 @@ class SessionJournal:
             run_row = await session.get(RunRow, run_id)
             if run_row is not None and run_row.status in ("cancelled", "failed", "interrupted"):
                 return False
+            rowid_col = column("rowid", Integer)
             stmt = (
                 select(SessionRewindRow.rewind_id)
                 .where(SessionRewindRow.session_id == session_id)
-                .order_by(SessionRewindRow.created_at.desc())
+                .order_by(SessionRewindRow.created_at.desc(), rowid_col.desc())
                 .limit(1)
             )
             latest_rewind = (await session.execute(stmt)).scalar_one_or_none()
@@ -466,10 +467,11 @@ class SessionJournal:
     async def latest_rewind_id(self, session_id: str) -> str | None:
         """读取会话最新一次回退 ID（用于单写者日志记录初始回退水位）。"""
         async with self._db.read_session() as session:
+            rowid_col = column("rowid", Integer)
             stmt = (
                 select(SessionRewindRow.rewind_id)
                 .where(SessionRewindRow.session_id == session_id)
-                .order_by(SessionRewindRow.created_at.desc())
+                .order_by(SessionRewindRow.created_at.desc(), rowid_col.desc())
                 .limit(1)
             )
             return (await session.execute(stmt)).scalar_one_or_none()

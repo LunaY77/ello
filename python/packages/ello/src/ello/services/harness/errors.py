@@ -122,7 +122,7 @@ class HarnessFullAccessForbiddenError(HarnessError):
     retryable = False
     default_message = (
         "full_access permission mode is disabled by host security baseline. "
-        "Enable it in config.toml with `[security]\\nallow_full_access = true` "
+        "Enable it in config.toml by setting `[security] allow_full_access = true` "
         "(or set ELLO_SECURITY__ALLOW_FULL_ACCESS=true)."
     )
 

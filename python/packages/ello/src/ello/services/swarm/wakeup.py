@@ -149,10 +149,15 @@ async def deliver_mailbox_via_scheduler(
         await msg_repo.release_delivery(session_id=target_session_id, message_id=row.id)
         raise
 
+    operation_id = (
+        (submission.queue_item_id or row.id)
+        if submission.disposition == "queued"
+        else (submission.run_id or submission.queue_item_id or row.id)
+    )
     await msg_repo.update_delivery_operation(
         session_id=target_session_id,
         message_id=row.id,
-        operation_id=submission.run_id or submission.queue_item_id or row.id,
+        operation_id=operation_id,
     )
     delivered_rows = await msg_repo.mark_delivered([row.id])
     updated_row = delivered_rows[0] if delivered_rows else row

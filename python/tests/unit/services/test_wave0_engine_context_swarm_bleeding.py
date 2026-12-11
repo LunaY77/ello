@@ -988,7 +988,110 @@ async def test_reassign_isolation_cross_dispatch_queue_restore_and_full_access_e
             assert fa_run.status == "failed"
             assert fa_run.error_code == "HARNESS_FULL_ACCESS_FORBIDDEN"
             assert fa_run.error_message is not None and "config.toml" in fa_run.error_message
+            assert "\\n" not in fa_run.error_message
+            fa_nodes = list(
+                (
+                    await read_db.execute(
+                        select(SessionNodeRow).where(
+                            SessionNodeRow.session_id == fa_sess.id,
+                            SessionNodeRow.run_id == fa_sub.run_id,
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            assert any(n.kind == "run.started" for n in fa_nodes)
+            assert any(n.kind == "run.ended" for n in fa_nodes)
+        fa_records = await journal.read_active_records(fa_sess.id)
+        ended_recs = [r for r in fa_records if r.kind == "run.ended" and r.data.run_id == fa_sub.run_id]
+        assert len(ended_recs) == 1
+        assert ended_recs[0].data.status == "failed"
+        assert ended_recs[0].data.error_message is not None
+        assert "HARNESS_FULL_ACCESS_FORBIDDEN" in ended_recs[0].data.error_message
     finally:
         await task_registry.drain_with_deadline(2.0)
         await realtime.close()
         await db.close()
+
+
+def test_claude_parser_reconciles_result_usage_when_assistant_frames_zero(tmp_path: Path) -> None:
+    """回归真机 E1：中间 assistant 帧为全 0 占位 usage 时，末尾 result.usage 必须真实回填总用量与 context.tokens。"""
+    from ello.services.harness.claude_parser import translate_claude_ndjson_event
+    from ello.services.harness.subprocess_exec import SubprocessStreamState
+    from ello.services.realtime import SessionEventType
+
+    req = HarnessRunRequest(
+        run_id="run_glm54",
+        session_id="sess_glm54",
+        bot_id="bot_glm54",
+        boundary=ExecutionBoundary(cwd=tmp_path, roots=(tmp_path,)),
+        agent_spec=AgentSpec(name="glm-bot", prompt=""),
+        model="zai/glm-5.4[1m]",
+    )
+    state = SubprocessStreamState()
+
+    def _identity_output(_tool: str, content: Any) -> Any:
+        return content
+
+    # 模拟 zai/glm-5.4[1m] 中间多帧 assistant 带全 0 占位 usage
+    for idx in range(3):
+        zero_frame: dict[str, Any] = {
+            "type": "assistant",
+            "message": {
+                "model": "zai/glm-5.4[1m]",
+                "content": [{"type": "text", "text": f"chunk-{idx}"}],
+                "usage": {"input_tokens": 0, "output_tokens": 0},
+            },
+        }
+        evs = translate_claude_ndjson_event(
+            zero_frame,
+            req,
+            state,
+            default_context_window=1_000_000,
+            redact_output=_identity_output,
+            redact_text=lambda s: s,
+        )
+        assert not any(e.event == SessionEventType.CONTEXT_UPDATED for e in evs)
+
+    assert state.requests == 0
+    assert state.prompt_tokens == 0
+
+    # 末尾 result 帧携带真实 usage 与 modelUsage
+    result_frame: dict[str, Any] = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": False,
+        "num_turns": 2,
+        "result": "done",
+        "usage": {
+            "input_tokens": 19246,
+            "cache_read_input_tokens": 512,
+            "output_tokens": 3,
+        },
+        "modelUsage": {
+            "zai/glm-5.4[1m]": {
+                "inputTokens": 19246,
+                "outputTokens": 3,
+                "cacheReadInputTokens": 512,
+                "contextWindow": 1_000_000,
+            }
+        },
+    }
+    final_evs = translate_claude_ndjson_event(
+        result_frame,
+        req,
+        state,
+        default_context_window=1_000_000,
+        redact_output=_identity_output,
+        redact_text=lambda s: s,
+    )
+    ctx_evs = [e for e in final_evs if e.event == SessionEventType.CONTEXT_UPDATED]
+    assert len(ctx_evs) == 1
+    assert state.requests == 1
+    assert state.prompt_tokens == 19246
+    assert state.cache_read_tokens == 512
+    assert state.completion_tokens == 3
+    assert state.context is not None
+    assert state.context.tokens == 19246 + 512 + 3
+    assert state.context.window == 1_000_000
