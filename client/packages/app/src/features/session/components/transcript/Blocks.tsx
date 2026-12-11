@@ -11,7 +11,6 @@ import {
   RotateCcw,
   Scissors,
   ShieldCheck,
-  X,
 } from 'lucide-react';
 import { memo, useId, useState, type ReactNode } from 'react';
 
@@ -22,8 +21,10 @@ import {
 } from '../../model/event-input';
 import type { Step } from '../../model/steps';
 
+import { RunErrorCard } from './RunErrorCard';
+
 import { Breathing } from '@/components/status';
-import { errorText } from '@/lib/errors';
+import { useI18n } from '@/hooks/use-i18n';
 import { useExpanded, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { clock, timeOfDay } from '@/utils/format';
@@ -128,6 +129,7 @@ export const EventCard = memo(function EventCard({
   input: EventInput;
   at: string;
 }) {
+  const { pick } = useI18n();
   const key = `${sessionId}/${stepKey}`;
   const stored = useExpanded(key);
   const setExpanded = useWorkbenchActions().setExpanded;
@@ -164,7 +166,10 @@ export const EventCard = memo(function EventCard({
         <div className="mt-2 flex flex-col gap-1 border-t border-border pt-2 text-xs text-muted-foreground">
           {input.sentBefore.map((item, index) => (
             <div key={index} className="line-clamp-2">
-              {item.sentAt} 发过：{item.text}
+              {pick({
+                zh: `${item.sentAt} 发过：${item.text}`,
+                en: `Sent at ${item.sentAt}: ${item.text}`,
+              })}
             </div>
           ))}
         </div>
@@ -179,7 +184,9 @@ export const EventCard = memo(function EventCard({
           }}
           className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
         >
-          {expanded ? '收起' : '展开'}
+          {expanded
+            ? pick({ zh: '收起', en: 'Collapse' })
+            : pick({ zh: '展开', en: 'Expand' })}
         </button>
       )}
     </section>
@@ -188,9 +195,13 @@ export const EventCard = memo(function EventCard({
 
 /** 进程重启后续跑：系统写的说明，不是你的话。 */
 export const ResumeNote = memo(function ResumeNote({ text }: { text: string }) {
+  const { pick } = useI18n();
   return (
     <Pill icon={<RotateCcw />} detail={text || undefined}>
-      服务重启后继续上一次执行
+      {pick({
+        zh: '服务重启后继续上一次执行',
+        en: 'Resumed previous run after server restart',
+      })}
     </Pill>
   );
 });
@@ -203,64 +214,62 @@ export const RunStart = memo(function RunStart({
   at: string;
   open: boolean;
 }) {
+  const { pick } = useI18n();
+  const startedClock = timeOfDay(at);
   return (
     <div className="flex h-5 items-center gap-1.5 text-2xs text-muted-foreground">
       {open ? (
-        <Breathing label="运行中" />
+        <Breathing label={pick({ zh: '运行中', en: 'Running' })} />
       ) : (
         <Play aria-hidden className="size-3" />
       )}
       <span className="tabular-nums">
-        {open ? '运行中' : '任务'} · {timeOfDay(at)} 开始
+        {open
+          ? pick({
+              zh: `运行中 · ${startedClock} 开始`,
+              en: `Running · started ${startedClock}`,
+            })
+          : pick({
+              zh: `任务 · ${startedClock} 开始`,
+              en: `Run · started ${startedClock}`,
+            })}
       </span>
     </div>
   );
 });
 
-/** 任务结束：失败显示错误块；取消和中断用提示；完成时一行悬停才出现的复制、时间与耗时。 */
+/** 任务结束：失败显示错误卡；取消和中断用提示；完成时一行悬停才出现的耗时。 */
 export const RunEnd = memo(function RunEnd({
   step,
 }: {
   step: Extract<Step, { kind: 'run.ended' }>;
 }) {
+  const { pick } = useI18n();
   if (step.status === 'failed') {
-    const code = step.errorCode;
-    const text = errorText(code, step.errorMessage || '任务失败');
     return (
-      <div
-        role="alert"
-        className="flex items-start gap-2 rounded-md border-l-2 border-destructive bg-card px-3 py-2 text-sm"
-      >
-        <X aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
-        <div className="min-w-0">
-          <div>
-            任务失败：{text}
-            {code && (
-              <span className="ml-2 font-mono text-2xs text-muted-foreground">
-                {code}
-              </span>
-            )}
-          </div>
-          {step.errorMessage && text !== step.errorMessage && (
-            <details className="mt-1 text-xs text-muted-foreground">
-              <summary className="cursor-pointer select-none">详情</summary>
-              <div className="mt-1 whitespace-pre-wrap">
-                {step.errorMessage}
-              </div>
-            </details>
-          )}
-        </div>
-      </div>
+      <RunErrorCard
+        errorCode={step.errorCode}
+        errorMessage={step.errorMessage}
+        at={step.at}
+      />
     );
   }
   if (step.status === 'cancelled')
     return (
-      <Pill icon={<CircleSlash />}>任务已取消 · {timeOfDay(step.at)}</Pill>
+      <Pill icon={<CircleSlash />}>
+        {pick({
+          zh: `任务已取消 · ${timeOfDay(step.at)}`,
+          en: `Run cancelled · ${timeOfDay(step.at)}`,
+        })}
+      </Pill>
     );
   if (step.status === 'interrupted')
     return (
       <Pill icon={<CircleAlert />}>
-        任务被服务重启打断 · {timeOfDay(step.at)}
+        {pick({
+          zh: `任务被服务重启打断 · ${timeOfDay(step.at)}`,
+          en: `Run interrupted by restart · ${timeOfDay(step.at)}`,
+        })}
       </Pill>
     );
   const started = step.startedAt ? Date.parse(step.startedAt) : null;
@@ -268,7 +277,12 @@ export const RunEnd = memo(function RunEnd({
   if (started === null || !Number.isFinite(started)) return null;
   return (
     <div className="flex h-5 items-center gap-2 text-2xs text-muted-foreground opacity-0 transition-opacity duration-[120ms] group-focus-within/turn:opacity-100 group-hover/turn:opacity-100 focus-within:opacity-100">
-      <span className="tabular-nums">耗时 {clock(ended - started)}</span>
+      <span className="tabular-nums">
+        {pick({
+          zh: `耗时 ${clock(ended - started)}`,
+          en: `Duration ${clock(ended - started)}`,
+        })}
+      </span>
     </div>
   );
 });
@@ -280,17 +294,37 @@ export const CompactionPill = memo(function CompactionPill({
   tokensBefore: number;
   summary: string;
 }) {
+  const { pick } = useI18n();
   return (
     <Pill icon={<Archive />} detail={summary || undefined}>
-      上下文已压缩 · 压缩前 {tokens(tokensBefore)} tokens
+      {pick({
+        zh: `上下文已压缩 · 压缩前 ${tokens(tokensBefore)} tokens`,
+        en: `Context compacted · ${tokens(tokensBefore)} tokens before`,
+      })}
     </Pill>
   );
 });
 
 export function PrunePill() {
-  return <Pill icon={<Scissors />}>已裁剪较早的工具输出</Pill>;
+  const { pick } = useI18n();
+  return (
+    <Pill icon={<Scissors />}>
+      {pick({
+        zh: '已裁剪较早的工具输出',
+        en: 'Pruned earlier tool outputs',
+      })}
+    </Pill>
+  );
 }
 
 export function TitlePill({ title }: { title: string }) {
-  return <Pill icon={<PenLine />}>已重命名为“{title}”</Pill>;
+  const { pick } = useI18n();
+  return (
+    <Pill icon={<PenLine />}>
+      {pick({
+        zh: `已重命名为“${title}”`,
+        en: `Renamed to "${title}"`,
+      })}
+    </Pill>
+  );
 }

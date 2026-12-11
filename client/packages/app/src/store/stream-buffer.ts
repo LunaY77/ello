@@ -2,11 +2,39 @@ import { create } from 'zustand';
 
 import type { SessionStreamEvent, StreamKind } from '@/lib/api';
 
-/** 流式缓冲里的一段增量输出（回答正文或推理摘要）。 */
-export interface StreamBufferItem {
-  kind: StreamKind;
-  itemIndex: number;
-  text: string;
+/** 流式工具调用状态。 */
+export type StreamToolOutcome =
+  'running' | 'ok' | 'failed' | 'cancelled' | 'interrupted';
+
+/** 流式缓冲里的一条实时工具调用轨迹。 */
+export interface StreamToolItem {
+  kind: 'tool';
+  callId: string;
+  name: string;
+  displayTitle: string;
+  argumentsSummary: string;
+  outputSummary: string;
+  outcome: StreamToolOutcome;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+/** 流式缓冲里的一段增量输出（回答正文、推理摘要或实时工具调用）。 */
+export type StreamBufferItem =
+  | {
+      kind: StreamKind;
+      itemIndex: number;
+      text: string;
+    }
+  | StreamToolItem;
+
+/** 单次运行通过 SSE 上报的失败记录（用于后端未落盘 `run.ended` 时在对话流显式呈现错误卡）。 */
+export interface StreamRunError {
+  runId: string;
+  code: string | null;
+  message: string;
+  at: string;
+  seq: number;
 }
 
 /**
@@ -23,10 +51,13 @@ export interface StreamBuffer {
 }
 
 export const EMPTY_STREAM_BUFFERS: readonly StreamBuffer[] = [];
+export const EMPTY_STREAM_RUN_ERRORS: readonly StreamRunError[] = [];
 
 export interface StreamBufferState {
   /** key 为会话 ID；按开始顺序排列，最多末尾一份未结束。 */
   buffers: Record<string, readonly StreamBuffer[]>;
+  /** key 为会话 ID；按发生顺序保存流式错误，与落盘 `run.ended(failed)` 按 `runId` 去重。 */
+  runErrors: Record<string, readonly StreamRunError[]>;
 }
 
 export interface StreamBufferActions {
@@ -53,6 +84,95 @@ const TERMINAL_RUN_STATES = new Set([
   'interrupted',
 ]);
 
+const MAX_TOOL_SUMMARY_CHARS = 240;
+
+function compactText(raw: string, maxChars = MAX_TOOL_SUMMARY_CHARS): string {
+  const normalized = raw.replace(/\s+/g, ' ').trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, maxChars - 1)}…`;
+}
+
+function summarizeUnknown(value: unknown): string {
+  if (typeof value === 'string') return compactText(value);
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  if (!value || typeof value !== 'object') return '';
+  if (Array.isArray(value)) {
+    const joined = value
+      .map((entry) => summarizeUnknown(entry))
+      .filter(Boolean)
+      .join(', ');
+    return compactText(joined);
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of [
+    'command',
+    'cmd',
+    'file_path',
+    'path',
+    'pattern',
+    'query',
+    'url',
+    'text',
+    'summary',
+  ]) {
+    const picked = obj[key];
+    if (typeof picked === 'string' && picked.trim()) {
+      return compactText(picked);
+    }
+  }
+  try {
+    return compactText(JSON.stringify(obj));
+  } catch {
+    return '';
+  }
+}
+
+function extractToolArgsSummary(payload: Record<string, unknown>): string {
+  for (const key of [
+    'display_subtitle',
+    'subtitle',
+    'command',
+    'path',
+    'file_path',
+    'arguments',
+    'input',
+  ]) {
+    if (key in payload && payload[key] !== null && payload[key] !== undefined) {
+      const text = summarizeUnknown(payload[key]);
+      if (text) return text;
+    }
+  }
+  return '';
+}
+
+function extractToolOutputSummary(payload: Record<string, unknown>): string {
+  for (const key of [
+    'summary',
+    'output',
+    'content',
+    'delta',
+    'text',
+    'chunk',
+  ]) {
+    if (key in payload && payload[key] !== null && payload[key] !== undefined) {
+      const text = summarizeUnknown(payload[key]);
+      if (text) return text;
+    }
+  }
+  return '';
+}
+
+function normalizeToolOutcome(raw: unknown): StreamToolOutcome {
+  if (typeof raw !== 'string') return 'ok';
+  const lowered = raw.toLowerCase();
+  if (lowered === 'failed' || lowered === 'error') return 'failed';
+  if (lowered === 'cancelled' || lowered === 'canceled') return 'cancelled';
+  if (lowered === 'interrupted') return 'interrupted';
+  return 'ok';
+}
+
 function appendText(
   items: readonly StreamBufferItem[],
   kind: StreamKind,
@@ -66,8 +186,64 @@ function appendText(
     return [...items, { kind, itemIndex, text }];
   }
   return items.map((item, at) =>
-    at === index ? { ...item, text: item.text + text } : item,
+    at === index && item.kind !== 'tool'
+      ? { ...item, text: item.text + text }
+      : item,
   );
+}
+
+function upsertToolItem(
+  items: readonly StreamBufferItem[],
+  nextItem: StreamToolItem,
+): StreamBufferItem[] {
+  const index = items.findIndex(
+    (item) => item.kind === 'tool' && item.callId === nextItem.callId,
+  );
+  if (index < 0) return [...items, nextItem];
+  return items.map((item, at) => (at === index ? nextItem : item));
+}
+
+function updateToolItem(
+  items: readonly StreamBufferItem[],
+  callId: string,
+  updater: (prev: StreamToolItem | null) => StreamToolItem,
+): StreamBufferItem[] {
+  const index = items.findIndex(
+    (item) => item.kind === 'tool' && item.callId === callId,
+  );
+  if (index < 0) return [...items, updater(null)];
+  return items.map((item, at) =>
+    at === index && item.kind === 'tool' ? updater(item) : item,
+  );
+}
+
+function upsertRunError(
+  existing: readonly StreamRunError[],
+  incoming: StreamRunError,
+): readonly StreamRunError[] {
+  const idx = existing.findIndex((entry) => entry.runId === incoming.runId);
+  if (idx < 0) return [...existing, incoming];
+  const prev = existing[idx];
+  if (!prev) return [...existing, incoming];
+  const merged: StreamRunError = {
+    runId: incoming.runId,
+    code: incoming.code ?? prev.code,
+    message: incoming.message || prev.message,
+    at: incoming.at || prev.at,
+    seq: Math.max(prev.seq, incoming.seq),
+  };
+  return existing.map((entry, at) => (at === idx ? merged : entry));
+}
+
+function extractStringField(
+  payload: Record<string, unknown>,
+  keys: readonly string[],
+): string {
+  for (const key of keys) {
+    const val = payload[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return '';
 }
 
 function extractDeltaText(payload: Record<string, unknown>): string {
@@ -92,10 +268,13 @@ let nextBufferId = 1;
 /** AI 流式响应缓冲 Store（私有不裸导出）。 */
 const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
   buffers: {},
+  runErrors: {},
   actions: {
     applyStreamEvent: (sessionId, event, baseline) => {
       set((state) => {
         const buffers = state.buffers[sessionId] ?? EMPTY_STREAM_BUFFERS;
+        const existingErrors =
+          state.runErrors[sessionId] ?? EMPTY_STREAM_RUN_ERRORS;
         const last = buffers.at(-1);
         const open = last?.ended === false ? last : null;
         const closed = open ? buffers.slice(0, -1) : buffers;
@@ -110,6 +289,8 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
         });
 
         let next: readonly StreamBuffer[] | null = null;
+        let nextErrors: readonly StreamRunError[] | null = null;
+
         switch (event.event) {
           case 'text.delta': {
             const text = extractDeltaText(event.payload);
@@ -139,13 +320,133 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
             ];
             break;
           }
+          case 'tool.started': {
+            const callId =
+              extractStringField(event.payload, ['call_id', 'id']) ||
+              `tool_${event.seq}`;
+            const name =
+              extractStringField(event.payload, ['name', 'tool']) || 'tool';
+            const displayTitle =
+              extractStringField(event.payload, ['display_title', 'title']) ||
+              name;
+            const argumentsSummary = extractToolArgsSummary(event.payload);
+            const target = open?.runId === runId ? open : fresh([]);
+            next = [
+              ...closed,
+              {
+                ...target,
+                items: upsertToolItem(target.items, {
+                  kind: 'tool',
+                  callId,
+                  name,
+                  displayTitle,
+                  argumentsSummary,
+                  outputSummary: '',
+                  outcome: 'running',
+                  startedAt: event.at,
+                  finishedAt: null,
+                }),
+              },
+            ];
+            break;
+          }
+          case 'tool.delta': {
+            const callId =
+              extractStringField(event.payload, ['call_id', 'id']) ||
+              `tool_${event.seq}`;
+            const deltaText = extractToolOutputSummary(event.payload);
+            if (!deltaText) return {};
+            const name =
+              extractStringField(event.payload, ['name', 'tool']) || 'tool';
+            const target = open?.runId === runId ? open : fresh([]);
+            next = [
+              ...closed,
+              {
+                ...target,
+                items: updateToolItem(target.items, callId, (prev) => ({
+                  kind: 'tool',
+                  callId,
+                  name: prev?.name ?? name,
+                  displayTitle: prev?.displayTitle ?? name,
+                  argumentsSummary: prev?.argumentsSummary ?? '',
+                  outputSummary: compactText(
+                    prev?.outputSummary
+                      ? `${prev.outputSummary} ${deltaText}`
+                      : deltaText,
+                  ),
+                  outcome: prev?.outcome ?? 'running',
+                  startedAt: prev?.startedAt ?? event.at,
+                  finishedAt: prev?.finishedAt ?? null,
+                })),
+              },
+            ];
+            break;
+          }
+          case 'tool.finished': {
+            const callId =
+              extractStringField(event.payload, ['call_id', 'id']) ||
+              `tool_${event.seq}`;
+            const name =
+              extractStringField(event.payload, ['name', 'tool']) || 'tool';
+            const outcome = normalizeToolOutcome(event.payload.outcome);
+            const outputSummary = extractToolOutputSummary(event.payload);
+            const target = open?.runId === runId ? open : fresh([]);
+            next = [
+              ...closed,
+              {
+                ...target,
+                items: updateToolItem(target.items, callId, (prev) => ({
+                  kind: 'tool',
+                  callId,
+                  name: prev?.name ?? name,
+                  displayTitle: prev?.displayTitle ?? name,
+                  argumentsSummary: prev?.argumentsSummary ?? '',
+                  outputSummary: outputSummary || prev?.outputSummary || '',
+                  outcome,
+                  startedAt: prev?.startedAt ?? event.at,
+                  finishedAt: event.at,
+                })),
+              },
+            ];
+            break;
+          }
           case 'run.state': {
-            const status =
-              typeof event.payload.status === 'string'
-                ? event.payload.status
-                : '';
-            if (TERMINAL_RUN_STATES.has(status) && open) {
-              next = [...closed, { ...open, ended: true }];
+            const status = extractStringField(event.payload, [
+              'status',
+              'state',
+            ]);
+            if (status === 'running' || status === 'queued') {
+              if (existingErrors.some((entry) => entry.runId === runId)) {
+                nextErrors = existingErrors.filter(
+                  (entry) => entry.runId !== runId,
+                );
+              }
+            } else if (TERMINAL_RUN_STATES.has(status)) {
+              if (open) {
+                next = [...closed, { ...open, ended: true }];
+              }
+              if (status === 'failed') {
+                const code =
+                  extractStringField(event.payload, ['error_code', 'code']) ||
+                  null;
+                const message = extractStringField(event.payload, [
+                  'error_message',
+                  'message',
+                  'error',
+                ]);
+                const alreadyRecorded = existingErrors.some(
+                  (entry) => entry.runId === runId,
+                );
+                if (code || message || !alreadyRecorded) {
+                  nextErrors = upsertRunError(existingErrors, {
+                    runId,
+                    code: code ?? (alreadyRecorded ? null : 'INTERNAL_ERROR'),
+                    message,
+                    at: event.at,
+                    seq: event.seq,
+                  });
+                }
+              }
             }
             break;
           }
@@ -153,14 +454,34 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
             if (open) {
               next = [...closed, { ...open, ended: true }];
             }
+            const code =
+              extractStringField(event.payload, ['code', 'error_code']) ||
+              'INTERNAL_ERROR';
+            const message = extractStringField(event.payload, [
+              'message',
+              'error_message',
+              'error',
+            ]);
+            nextErrors = upsertRunError(existingErrors, {
+              runId,
+              code,
+              message,
+              at: event.at,
+              seq: event.seq,
+            });
             break;
           }
           default:
             return {};
         }
 
-        if (!next) return {};
-        return { buffers: { ...state.buffers, [sessionId]: next } };
+        if (!next && !nextErrors) return {};
+        return {
+          ...(next ? { buffers: { ...state.buffers, [sessionId]: next } } : {}),
+          ...(nextErrors
+            ? { runErrors: { ...state.runErrors, [sessionId]: nextErrors } }
+            : {}),
+        };
       });
     },
 
@@ -194,10 +515,13 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
 
     clearBuffers: (sessionId) => {
       set((state) => {
-        if (sessionId === undefined) return { buffers: {} };
-        if (!(sessionId in state.buffers)) return {};
-        const { [sessionId]: _removed, ...buffers } = state.buffers;
-        return { buffers };
+        if (sessionId === undefined) return { buffers: {}, runErrors: {} };
+        const hasBuf = sessionId in state.buffers;
+        const hasErr = sessionId in state.runErrors;
+        if (!hasBuf && !hasErr) return {};
+        const { [sessionId]: _removedBuf, ...buffers } = state.buffers;
+        const { [sessionId]: _removedErr, ...runErrors } = state.runErrors;
+        return { buffers, runErrors };
       });
     },
   },
@@ -206,6 +530,10 @@ const useStreamBufferStore = create<StreamBufferStore>()((set) => ({
 // ---- 原子 Selector Hooks（TkDodo 范式） ----
 export const useStreamBuffers = (sessionId: string) =>
   useStreamBufferStore((s) => s.buffers[sessionId] ?? EMPTY_STREAM_BUFFERS);
+export const useStreamRunErrors = (sessionId: string) =>
+  useStreamBufferStore(
+    (s) => s.runErrors[sessionId] ?? EMPTY_STREAM_RUN_ERRORS,
+  );
 export const useStreamBufferActions = () =>
   useStreamBufferStore((s) => s.actions);
 
@@ -214,5 +542,5 @@ export const getStreamBufferState = (): StreamBufferStore =>
 export const getStreamBufferActions = (): StreamBufferActions =>
   useStreamBufferStore.getState().actions;
 export const resetStreamBufferState = () => {
-  useStreamBufferStore.setState({ buffers: {} });
+  useStreamBufferStore.setState({ buffers: {}, runErrors: {} });
 };

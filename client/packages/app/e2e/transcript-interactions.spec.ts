@@ -293,7 +293,7 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   await page.getByTestId('rail-account').click();
   await page.getByRole('radio', { name: 'EN', exact: true }).click();
   await page.keyboard.press('Escape');
-  const log = page.getByRole('log', { name: '对话' });
+  const log = page.getByRole('log', { name: 'Transcript' });
   await log
     .getByRole('button', { name: /Worked/ })
     .first()

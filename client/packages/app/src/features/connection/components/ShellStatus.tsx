@@ -2,7 +2,7 @@ import { AlertTriangle, Bell, BellOff, Loader2, RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import { useShell } from '../model/context';
-import { useUsage } from '../model/use-queries';
+import { useSession, useUsage } from '../model/use-queries';
 
 import { Breathing } from '@/components/status';
 import {
@@ -24,11 +24,14 @@ import { useConnectionView } from '@/store/connection';
 import { getOverlaysActions } from '@/store/overlays';
 import { useDndPrefs, usePrefsActions } from '@/store/prefs';
 import { cn } from '@/utils/cn';
+import { formatTokens } from '@/utils/format';
 
 const FOCUS_RING =
   'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring';
 
 export interface ShellStatusProps {
+  /** 当前活跃会话 ID（用于实时订阅 `context.updated` 驱动的上下文占用百分比）。 */
+  sessionId?: string | null;
   /** 供 Storybook 覆盖占用率百分比（0–100，null 表示加载/未知）。 */
   quotaPercentOverride?: number | null;
   /** 供 Storybook 覆盖连接阶段。 */
@@ -57,6 +60,7 @@ function untilTomorrowIso(): string {
  * - 右侧：守护进程连接四态（保留 healthReasons 诊断跳转）+ 素色 Q8 DND 快速触发器
  */
 export function ShellStatus({
+  sessionId = null,
   quotaPercentOverride,
   connectionPhaseOverride,
   runningCountOverride,
@@ -66,6 +70,7 @@ export function ShellStatus({
   const connection = useConnectionView();
   const shell = useShell();
   const usageQuery = useUsage();
+  const sessionQuery = useSession(sessionId);
   const dnd = useDndPrefs();
   const setDnd = usePrefsActions().setDnd;
 
@@ -106,12 +111,35 @@ export function ShellStatus({
     [effectivePhase, health],
   );
 
-  // 计算最大配额占用率（若无数据则返回 null 显示 '--'）
+  const sessionContext = sessionQuery.data?.context ?? null;
+  const contextPercent = useMemo<number | null>(() => {
+    if (!sessionContext || sessionContext.window <= 0) return null;
+    if (
+      typeof sessionContext.tokens !== 'number' ||
+      !Number.isFinite(sessionContext.tokens)
+    ) {
+      return null;
+    }
+    return Math.min(
+      100,
+      Math.max(
+        0,
+        Math.round((sessionContext.tokens / sessionContext.window) * 100),
+      ),
+    );
+  }, [sessionContext]);
+
+  // 计算左侧占用率：优先响应当前活跃会话实时上下文水位（消费 context.updated），无上下文或为 0 时回退账户配额。
   const quotaPercent = useMemo<number | null>(() => {
     if (quotaPercentOverride !== undefined) return quotaPercentOverride;
     if (effectivePhase !== 'live' && effectivePhase !== 'degraded') return null;
+    if (contextPercent !== null && contextPercent > 0) {
+      return contextPercent;
+    }
     const limits = usageQuery.data?.limits;
-    if (!limits || limits.length === 0) return null;
+    if (!limits || limits.length === 0) {
+      return contextPercent;
+    }
     let maxPct = 0;
     for (const item of limits) {
       if (
@@ -121,8 +149,17 @@ export function ShellStatus({
         if (item.used_percent > maxPct) maxPct = item.used_percent;
       }
     }
-    return Math.round(maxPct);
-  }, [effectivePhase, quotaPercentOverride, usageQuery.data?.limits]);
+    const roundedLimit = Math.round(maxPct);
+    if (roundedLimit === 0 && contextPercent !== null) {
+      return contextPercent;
+    }
+    return roundedLimit;
+  }, [
+    contextPercent,
+    effectivePhase,
+    quotaPercentOverride,
+    usageQuery.data?.limits,
+  ]);
 
   const isLimitReached = quotaPercent !== null && quotaPercent >= 100;
   const isQuotaWarn =
@@ -198,6 +235,11 @@ export function ShellStatus({
             </button>
           </TooltipTrigger>
           <TooltipContent side="top" align="start">
+            {sessionContext &&
+            sessionContext.window > 0 &&
+            contextPercent !== null
+              ? `${pick({ zh: '上下文', en: 'Context' })} ${formatTokens(sessionContext.tokens)} / ${formatTokens(sessionContext.window)} (${contextPercent}%) · `
+              : ''}
             {pick({ zh: '用量与配额', en: 'Usage & limits' })}{' '}
             {shortcutText('app.usage')}
           </TooltipContent>

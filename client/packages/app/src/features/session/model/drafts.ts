@@ -27,11 +27,19 @@ export function visibleDrafts(
 ): readonly Draft[] {
   if (!drafts.length) return drafts;
   const outputs = outputsOf(records);
+  const persistedToolCalls = toolCallsOf(records);
+  const endedRuns = endedRunsOf(records);
   const claimed = new Set<number>();
   let changed = false;
   const shown: Draft[] = [];
   for (const draft of drafts) {
-    const items = remaining(draft, outputs, claimed);
+    const items = remaining(
+      draft,
+      outputs,
+      persistedToolCalls,
+      endedRuns,
+      claimed,
+    );
     if (items === draft.items) shown.push(draft);
     else {
       changed = true;
@@ -39,6 +47,32 @@ export function visibleDrafts(
     }
   }
   return changed ? shown : drafts;
+}
+
+interface PersistedToolCall {
+  seq: number;
+  runId: string;
+  callId: string;
+}
+
+function toolCallsOf(records: readonly RecordLine[]): PersistedToolCall[] {
+  const calls: PersistedToolCall[] = [];
+  for (const line of records) {
+    if (line.kind !== 'item') continue;
+    const { item, meta } = line.data;
+    if (item.type === 'function_call') {
+      calls.push({ seq: line.seq, runId: meta.run_id, callId: item.call_id });
+    }
+  }
+  return calls;
+}
+
+function endedRunsOf(records: readonly RecordLine[]): Set<string> {
+  const ended = new Set<string>();
+  for (const line of records) {
+    if (line.kind === 'run.ended') ended.add(line.data.run_id);
+  }
+  return ended;
 }
 
 function outputsOf(records: readonly RecordLine[]): Output[] {
@@ -68,20 +102,38 @@ function outputsOf(records: readonly RecordLine[]): Output[] {
 
 /**
  * 草稿里还没出现在记录里的段；一段也没被替换时返回原来的 `items`。
- * 当草稿已结束（`ended === true`）且同 `runId` 已有落盘结果时，整份草稿彻底退场，
- * 避免后端未落盘或改写思考摘要时在已落盘正文下方遗留孤儿 `reasoning` 草稿。
+ * 当草稿已结束（`ended === true`）且同 `runId` 已有落盘结果或 `run.ended` 时，整份草稿彻底退场，
+ * 避免后端未落盘或改写思考摘要时在已落盘正文下方遗留孤儿 `reasoning` / `tool` 草稿。
  */
 function remaining(
   draft: Draft,
   outputs: readonly Output[],
+  persistedToolCalls: readonly PersistedToolCall[],
+  endedRuns: ReadonlySet<string>,
   claimed: Set<number>,
 ): Draft['items'] {
+  if (draft.ended && endedRuns.has(draft.runId)) {
+    return [];
+  }
+
   if (draft.baseline === null) {
-    if (!draft.ended) return draft.items;
+    if (!draft.ended) {
+      const sameRunTools = new Set(
+        persistedToolCalls
+          .filter((tc) => tc.runId === draft.runId)
+          .map((tc) => tc.callId),
+      );
+      if (sameRunTools.size === 0) return draft.items;
+      const kept = draft.items.filter(
+        (item) => item.kind !== 'tool' || !sameRunTools.has(item.callId),
+      );
+      return kept.length === draft.items.length ? draft.items : kept;
+    }
     const sameRun = outputs.filter((output) => output.runId === draft.runId);
     if (!sameRun.length) return draft.items;
     let matchedAny = false;
     for (const item of draft.items) {
+      if (item.kind === 'tool') continue;
       if (!item.text.trim()) continue;
       const match = sameRun.find(
         (output) =>
@@ -104,12 +156,25 @@ function remaining(
   const newer = outputs.filter(
     (output) => output.seq > baseline && output.runId === draft.runId,
   );
-  if (!newer.length) return draft.items;
+  const newerToolIds = new Set(
+    persistedToolCalls
+      .filter((tc) => tc.seq > baseline && tc.runId === draft.runId)
+      .map((tc) => tc.callId),
+  );
+  if (!newer.length && newerToolIds.size === 0) return draft.items;
 
   let matchedAny = false;
   // 只有空白的段不显示任何东西：记录到了就一起去掉。
   const kept: Draft['items'][number][] = [];
   for (const item of draft.items) {
+    if (item.kind === 'tool') {
+      if (newerToolIds.has(item.callId)) {
+        matchedAny = true;
+      } else {
+        kept.push(item);
+      }
+      continue;
+    }
     if (!item.text.trim()) continue;
     const match = newer.find(
       (output) =>

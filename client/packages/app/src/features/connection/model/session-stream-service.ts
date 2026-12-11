@@ -153,8 +153,26 @@ export class SessionStreamService {
     switch (event.event) {
       case 'run.state': {
         const status =
-          typeof event.payload.status === 'string' ? event.payload.status : '';
+          typeof event.payload.status === 'string'
+            ? event.payload.status
+            : typeof event.payload.state === 'string'
+              ? event.payload.state
+              : '';
         if (TERMINAL_RUN_STATES.has(status)) {
+          // 立即收敛本地会话缓存的 active_run，避免等待 refetch 期间左侧仍卡在“运行中”。
+          qc.setQueryData<Session>(queryKeys.session(sessionId), (prev) => {
+            if (!prev?.active_run) return prev;
+            if (event.run_id && prev.active_run.id !== event.run_id) {
+              return prev;
+            }
+            if (status === 'interrupted') {
+              return {
+                ...prev,
+                active_run: { ...prev.active_run, status: 'interrupted' },
+              };
+            }
+            return { ...prev, active_run: null };
+          });
           void qc.invalidateQueries({
             queryKey: queryKeys.transcript(sessionId),
           });
@@ -170,19 +188,31 @@ export class SessionStreamService {
         break;
       }
       case 'context.updated': {
-        const tokens = event.payload.tokens;
-        const windowSize = event.payload.window;
-        if (typeof tokens === 'number') {
+        const tokens =
+          typeof event.payload.tokens === 'number'
+            ? event.payload.tokens
+            : typeof event.payload.total_tokens === 'number'
+              ? event.payload.total_tokens
+              : null;
+        const windowSize =
+          typeof event.payload.window === 'number'
+            ? event.payload.window
+            : typeof event.payload.context_window === 'number'
+              ? event.payload.context_window
+              : null;
+        const breakdown =
+          event.payload.breakdown && typeof event.payload.breakdown === 'object'
+            ? (event.payload.breakdown as SessionContextStats['breakdown'])
+            : undefined;
+        if (tokens !== null) {
           qc.setQueryData<Session>(queryKeys.session(sessionId), (prev) => {
             if (!prev) return prev;
             const nextContext: SessionContextStats = {
               ...prev.context,
               prev_tokens: prev.context.tokens,
               tokens,
-              window:
-                typeof windowSize === 'number'
-                  ? windowSize
-                  : prev.context.window,
+              window: windowSize ?? prev.context.window,
+              ...(breakdown !== undefined ? { breakdown } : {}),
             };
             return { ...prev, context: nextContext };
           });
@@ -217,10 +247,18 @@ export class SessionStreamService {
         break;
       }
       case 'error': {
+        qc.setQueryData<Session>(queryKeys.session(sessionId), (prev) => {
+          if (!prev?.active_run) return prev;
+          if (event.run_id && prev.active_run.id !== event.run_id) {
+            return prev;
+          }
+          return { ...prev, active_run: null };
+        });
         void qc.invalidateQueries({
           queryKey: queryKeys.transcript(sessionId),
         });
         void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+        void qc.invalidateQueries({ queryKey: ['sessions'] });
         break;
       }
       default:

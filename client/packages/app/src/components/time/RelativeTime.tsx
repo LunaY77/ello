@@ -1,3 +1,4 @@
+import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import {
   clock,
@@ -32,13 +33,14 @@ export function RelativeTime({
   suffix = '',
   className,
 }: RelativeTimeProps) {
+  const { locale } = useI18n();
   const liveNow = useNow(fixedNow === undefined, interval);
   const now = fixedNow ?? liveNow;
   let text: string;
-  if (mode === 'time') text = relativeTime(value, now);
-  else if (mode === 'ago') text = relativeAgo(value, now);
-  else if (mode === 'elapsed') text = elapsed(value, now);
-  else text = typeof value === 'string' ? localFire(value, now) : '';
+  if (mode === 'time') text = relativeTime(value, now, locale);
+  else if (mode === 'ago') text = relativeAgo(value, now, locale);
+  else if (mode === 'elapsed') text = elapsed(value, now, locale);
+  else text = typeof value === 'string' ? localFire(value, now, locale) : '';
 
   return (
     <span className={className}>
