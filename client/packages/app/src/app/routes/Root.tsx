@@ -12,6 +12,7 @@ import { useLocation, useOutlet } from 'react-router';
 import { useGlobalShortcuts } from '../use-global-shortcuts';
 
 import { BotSpaceWorkspace } from './BotSpaceWorkspace';
+import { resolveSessionRouteOwnership } from './space-route-helpers';
 
 import {
   AppRail,
@@ -193,17 +194,25 @@ export default function RootRoute() {
   const { data: routeBotDetail } = useBotDetail(routeBotId);
   const { data: routeSession } = useSession(routeSessionId);
 
-  const fallbackBotId = bootstrap?.bots[0]?.id ?? null;
-  const resolvedRouteSessionBotId = routeSession?.bot_id ?? fallbackBotId;
-  const matchedSessionBotHomeId =
-    allBots.find((b) => b.id === resolvedRouteSessionBotId)?.home_session_id ??
-    null;
+  const sessionOwnership = useMemo(
+    () =>
+      resolveSessionRouteOwnership({
+        routeSessionId,
+        routeSession,
+        cachedSessions: allSessions,
+        bots: allBots,
+      }),
+    [allBots, allSessions, routeSession, routeSessionId],
+  );
+  const resolvedRouteSessionBotId = sessionOwnership.botId;
+  const isRouteSessionHome = sessionOwnership.isHome;
+  const routeSessionTitle = sessionOwnership.title;
   const matchedGroupName =
     (routeGroupId
       ? botGroups.find((g) => g.id === routeGroupId)?.name
       : null) ?? null;
 
-  // 路由 -> Bot Spaces v2 同步（严格仅在路由或目标会话归属变更时触发，绝不打断用户当前在终端/浏览器/草稿标签的工作）
+  // 路由 -> Bot Spaces v2 同步（严格仅在路由或目标会话归属就绪时触发；绝不在首帧未解析归属时误回退 bots[0] 污染其他 Bot Space）
   const lastSyncedNavSigRef = useRef<string | null>(null);
   useEffect(() => {
     if (!routeKind) return;
@@ -232,13 +241,9 @@ export default function RootRoute() {
       }
     } else if (routeKind === 'session' && routeSessionId) {
       if (resolvedRouteSessionBotId) {
-        const isHome =
-          routeSession?.session_kind === 'home' ||
-          matchedSessionBotHomeId === routeSessionId;
         const title =
-          routeSession?.title.trim() ||
-          pick({ zh: '新会话', en: 'New session' });
-        const navKey = `session:${routeSessionId}:${resolvedRouteSessionBotId}:${String(isHome)}`;
+          routeSessionTitle || pick({ zh: '新会话', en: 'New session' });
+        const navKey = `session:${routeSessionId}:${resolvedRouteSessionBotId}:${String(isRouteSessionHome)}`;
         if (lastSyncedNavSigRef.current !== navKey) {
           lastSyncedNavSigRef.current = navKey;
           wbActions.setBotDrill(null);
@@ -246,14 +251,14 @@ export default function RootRoute() {
             botId: resolvedRouteSessionBotId,
             sessionId: routeSessionId,
             title,
-            isHome,
+            isHome: isRouteSessionHome,
           });
-        } else if (!isHome && routeSession?.title.trim()) {
+        } else if (!isRouteSessionHome && routeSessionTitle) {
           // 仅静默刷新标题，绝不抢回已切至 Terminal / Browser / Draft 的焦点
           wbActions.updateSpaceTab(
             botSpaceKey(resolvedRouteSessionBotId),
             `session:${routeSessionId}`,
-            { title },
+            { title: routeSessionTitle },
           );
         }
       }
@@ -265,17 +270,16 @@ export default function RootRoute() {
     }
     // 仅 Bots 工作区路由（/b/*、/g/*、/s/*）允许写入 lastActiveRoute，严禁将 /connectors、/workflows、/settings/* 写入导致切回 Bots 死锁
   }, [
+    isRouteSessionHome,
     location.pathname,
     matchedGroupName,
-    matchedSessionBotHomeId,
     pick,
     resolvedRouteSessionBotId,
     routeBotId,
     routeGroupId,
     routeKind,
-    routeSession?.session_kind,
-    routeSession?.title,
     routeSessionId,
+    routeSessionTitle,
   ]);
 
   // 解析当前应展示的 Space（/b/*、/s/*、/g/* 渲染 BotSpaceWorkspace；/new 保留 HomeView / NewSessionView）
@@ -314,16 +318,14 @@ export default function RootRoute() {
       if (
         routeKind === 'session' &&
         routeSessionId &&
-        routeSession?.session_kind !== 'home' &&
-        matchedSessionBotHomeId !== routeSessionId
+        resolvedRouteSessionBotId === parsedSpace.id &&
+        !isRouteSessionHome
       ) {
-        // 首次直达 /s/:sessionId 时直接以目标会话为激活标签，避免先闪挂 Home 会话 1 帧白开 SSE
+        // 首次直达 /s/:sessionId 且归属已明确匹配时直接以目标会话为激活标签，避免先闪挂 Home 会话 1 帧白开 SSE
         const targetTab: SpaceTab = {
           id: `session:${routeSessionId}`,
           kind: 'session',
-          title:
-            routeSession?.title.trim() ||
-            pick({ zh: '新会话', en: 'New session' }),
+          title: routeSessionTitle || pick({ zh: '新会话', en: 'New session' }),
           botId: parsedSpace.id,
           sessionId: routeSessionId,
         };
@@ -340,15 +342,15 @@ export default function RootRoute() {
     const gName = matchedGroupName ?? pick({ zh: '群聊', en: 'Group' });
     return createDefaultGroupSpaceLayout(parsedSpace.id, gName);
   }, [
+    isRouteSessionHome,
     matchedGroupName,
-    matchedSessionBotHomeId,
     parsedSpace,
     pick,
+    resolvedRouteSessionBotId,
     resolvedSpaceKey,
     routeKind,
-    routeSession?.session_kind,
-    routeSession?.title,
     routeSessionId,
+    routeSessionTitle,
     spaces,
   ]);
 
