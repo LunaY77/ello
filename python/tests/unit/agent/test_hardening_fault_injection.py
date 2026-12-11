@@ -982,3 +982,79 @@ async def test_subagent_turns_failed_usage_4xx_sse_and_edit_multi_indent(tmp_pat
             ctx_edit,
         )
     await env.aclose()
+
+
+def test_stream_usage_nested_token_details_tolerance() -> None:
+    """W1-E2 回归：StreamUsage 与 output_items 容忍嵌套 cache_write_tokens_details 等非整型扩展字段。"""
+    from ello_agent.models.base import ResponseCompletedEvent, output_items, parse_stream_event
+
+    raw_event = {
+        "type": "response.completed",
+        "response": {
+            "id": "resp_nested_usage",
+            "model": "auto/gpt-6.1-sol",
+            "output": [
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "ok"}],
+                }
+            ],
+            "usage": {
+                "input_tokens": 512,
+                "output_tokens": 96,
+                "input_tokens_details": {
+                    "cached_tokens": 128,
+                    "cache_write_tokens": 64,
+                    "cache_write_tokens_details": {"ttl_30m_tokens": 64, "ttl_12h_tokens": 0},
+                    "unexpected_flag": True,
+                },
+                "output_tokens_details": {
+                    "reasoning_tokens": 32,
+                    "nested_meta": {"summary_tokens": 12},
+                },
+            },
+        },
+    }
+    parsed = parse_stream_event(raw_event)
+    assert isinstance(parsed, ResponseCompletedEvent)
+    messages = output_items(parsed.response, run_id="run_nested_usage")
+    assert len(messages) == 1
+    usage = messages[0].meta.usage
+    assert usage is not None
+    assert usage.input_tokens == 512
+    assert usage.output_tokens == 96
+    assert usage.cached_tokens == 128
+    assert usage.cache_write_tokens == 64
+    assert usage.reasoning_tokens == 32
+
+    # bool / 负数 / 嵌套 dict 均不被误当成有效整型计数，并能回退到 cache_creation_input_tokens
+    fallback_response = {
+        "id": "resp_fallback_usage",
+        "model": "auto/gpt-6.1-sol",
+        "output": [
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "ok"}],
+            }
+        ],
+        "usage": {
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "input_tokens_details": {
+                "cached_tokens": True,
+                "cache_write_tokens": {"ttl_30m_tokens": 10},
+                "cache_creation_input_tokens": 48,
+            },
+            "output_tokens_details": {
+                "reasoning_tokens": -5,
+            },
+        },
+    }
+    fallback_msgs = output_items(fallback_response, run_id="run_fallback_usage")
+    fallback_usage = fallback_msgs[0].meta.usage
+    assert fallback_usage is not None
+    assert fallback_usage.cached_tokens == 0
+    assert fallback_usage.cache_write_tokens == 48
+    assert fallback_usage.reasoning_tokens == 0

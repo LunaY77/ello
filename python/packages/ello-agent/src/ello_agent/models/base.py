@@ -30,8 +30,8 @@ class StreamUsage(_EventModel):
 
     input_tokens: int = 0
     output_tokens: int = 0
-    input_tokens_details: dict[str, int] | None = None
-    output_tokens_details: dict[str, int] | None = None
+    input_tokens_details: dict[str, Any] | None = None
+    output_tokens_details: dict[str, Any] | None = None
 
 
 class IncompleteDetails(_EventModel):
@@ -428,6 +428,17 @@ class StaticResolver:
         return None
 
 
+def _extract_non_negative_int(mapping: Mapping[str, Any] | None, *keys: str) -> int:
+    """从上游 usage 详情字典按优先级安全提取首个非负整数（排除 bool、负数与嵌套 dict）。"""
+    if not mapping:
+        return 0
+    for key in keys:
+        value = mapping.get(key)
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return value
+    return 0
+
+
 def output_items(response: StreamResponse | JsonObject, run_id: str) -> list[Message]:
     """以终态快照为准，只有最后一项承载用量。"""
     parsed = StreamResponse.model_validate(response) if isinstance(response, dict) else response
@@ -435,17 +446,17 @@ def output_items(response: StreamResponse | JsonObject, run_id: str) -> list[Mes
     if not raw:
         raise IncompleteResponseError("The model returned no output items")
     usage = parsed.usage
-    input_details = usage.input_tokens_details or {} if usage is not None else {}
     counted = (
         ResponseUsage(
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
-            cached_tokens=input_details.get("cached_tokens", 0),
-            cache_write_tokens=input_details.get(
+            cached_tokens=_extract_non_negative_int(usage.input_tokens_details, "cached_tokens"),
+            cache_write_tokens=_extract_non_negative_int(
+                usage.input_tokens_details,
                 "cache_write_tokens",
-                input_details.get("cache_creation_input_tokens", 0),
+                "cache_creation_input_tokens",
             ),
-            reasoning_tokens=(usage.output_tokens_details or {}).get("reasoning_tokens", 0),
+            reasoning_tokens=_extract_non_negative_int(usage.output_tokens_details, "reasoning_tokens"),
         )
         if usage is not None
         else None
