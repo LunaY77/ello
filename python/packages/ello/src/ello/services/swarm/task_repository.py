@@ -363,6 +363,11 @@ class SwarmTaskRepository:
                 updated_at=now,
             )
             uow.session.add(task)
+            if work_item_id is not None:
+                linked_item = await uow.session.get(WorkItemRow, work_item_id)
+                if linked_item is not None and linked_item.swarm_task_id is None:
+                    linked_item.swarm_task_id = tid
+                    linked_item.updated_at = now
             await uow.session.flush()
 
             dispatch = SwarmDispatchRow(

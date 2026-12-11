@@ -924,3 +924,158 @@ def test_items_and_worktree_cli_e2e_with_urlencode(monkeypatch: pytest.MonkeyPat
     assert res_wt_handover.exit_code == 0, res_wt_handover.output
     assert recorded[-1][1] == "/internal/v1/worktree/handover"
     assert json.loads(res_wt_handover.output)["ok"] is True
+
+
+async def test_reverse_work_item_closing_gate_on_spawn_with_work_item_id(tmp_path: Path) -> None:
+    """W1-E2 追补回归：先建 WorkItem 再 spawn_task(work_item_id=...)，反向全集关单门禁严防绕过。"""
+    db, git_svc, _scheduler, swarm, task_registry = await _make_swarm_stack(tmp_path)
+    try:
+        repo_dir = tmp_path / "repo"
+        _init_git_repo(repo_dir)
+        project = await git_svc.register_project(root_path=str(repo_dir), name="demo")
+
+        bot_repo = BotRepository(db)
+        sess_repo = SessionRepository(db)
+        lead_bot = await bot_repo.create(handle="lead", display_name="Lead")
+        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
+        reviewer_bot = await bot_repo.create(handle="reviewer", display_name="Reviewer")
+        lead_sess = await sess_repo.create(
+            session_kind="project", bot_id=lead_bot.id, harness_id="native", project_id=project.id
+        )
+
+        # 1) 先建 WorkItem（不预设 swarm_task_id）
+        item_svc = WorkItemService(db)
+        item = await item_svc.create_item(
+            CreateWorkItemInput(owner_bot_id=lead_bot.id, project_id=project.id, title="Feature via reverse spawn")
+        )
+        assert item.swarm_task_id is None
+
+        tokens = RunTokenRegistry()
+        lead_token = tokens.issue(
+            run_id="run_lead_rev",
+            session_id=lead_sess.id,
+            bot_id=lead_bot.id,
+            project_id=project.id,
+        ).token
+        app = create_internal_bridge_app(
+            InternalBridgeDependencies(
+                token_registry=tokens,
+                work_item_service=item_svc,
+                git_service=git_svc,
+                swarm_port=swarm,
+            )
+        )
+
+        # 2) 再通过 swarm.spawn_task 传入 work_item_id + require_independent_review=True
+        t1 = await swarm.spawn_task(
+            coordinator_session_id=lead_sess.id,
+            coordinator_bot_id=lead_bot.id,
+            to=f"@{worker_bot.handle}",
+            title="Subtask 1",
+            worktree_mode="new_child",
+            work_item_id=item.id,
+            verification_policy={"require_clean_git": True, "require_independent_review": True},
+            dispatch_run=False,
+        )
+        # create_task_with_dispatch 应自动回填空的 WorkItemRow.swarm_task_id
+        refreshed = await item_svc.get_item(item.id)
+        assert refreshed.swarm_task_id == t1.task.id
+
+        # 再派发第 2 个关联同一 work_item_id 的任务，并故意清空 WorkItemRow.swarm_task_id 测试纯反向反查路径
+        t2 = await swarm.spawn_task(
+            coordinator_session_id=lead_sess.id,
+            coordinator_bot_id=lead_bot.id,
+            swarm_id=t1.task.swarm_id,
+            to=f"@{worker_bot.handle}",
+            title="Subtask 2",
+            worktree_mode="new_child",
+            work_item_id=item.id,
+            verification_policy={"require_clean_git": True, "require_independent_review": True},
+            dispatch_run=False,
+        )
+        async with db.uow() as uow:
+            item_row = await uow.session.get(WorkItemRow, item.id)
+            assert item_row is not None
+            item_row.swarm_task_id = None
+            await uow.session.flush()
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://internal") as client:
+            # 3) 任务处于 running 阶段：控制面 Service 与内部路由关单均必返 409 WORK_ITEM_GATE_FAILED
+            with pytest.raises(WorkItemGateFailedError) as exc_running:
+                await item_svc.update_item(item.id, UpdateWorkItemInput(expected_revision=item.revision, status="done"))
+            assert exc_running.value.http_status == 409
+            res_running = await client.patch(
+                f"/internal/v1/items/{item.id}",
+                headers={"Authorization": f"Bearer {lead_token}"},
+                json={"expected_revision": item.revision, "status": "done"},
+            )
+            assert res_running.status_code == 409
+            assert res_running.json()["error_code"] == "WORK_ITEM_GATE_FAILED"
+
+            # 4) T1 提交进入 awaiting_verification（独立审查尚未通过）：关单仍必返 409
+            sub1 = await swarm.submit_task(
+                task_id=t1.task.id,
+                dispatch_id=t1.dispatch.id,
+                handoff_payload={"task_id": t1.task.id, "dispatch_id": t1.dispatch.id, "summary": "t1 ready"},
+                caller_session_id=t1.target.session_id,
+                caller_bot_id=worker_bot.id,
+                caller_dispatch_id=t1.dispatch.id,
+            )
+            assert sub1["verdict"] == "awaiting_independent_review"
+            receipt1_id = str(sub1["receipt"]["id"])  # type: ignore[index]
+
+            res_awaiting = await client.patch(
+                f"/internal/v1/items/{item.id}",
+                headers={"Authorization": f"Bearer {lead_token}"},
+                json={"expected_revision": item.revision, "status": "done"},
+            )
+            assert res_awaiting.status_code == 409
+
+            # 5) 仅 T1 通过独立审查，T2 仍未完成：反向全集校验仍必返 409
+            rev1 = await swarm.review_task(
+                task_id=t1.task.id,
+                receipt_id=receipt1_id,
+                reviewer_bot_id=reviewer_bot.id,
+                verdict="approved",
+                notes="T1 LGTM",
+            )
+            assert rev1["verdict"] == "verified_completed"
+            res_partial = await client.patch(
+                f"/internal/v1/items/{item.id}",
+                headers={"Authorization": f"Bearer {lead_token}"},
+                json={"expected_revision": item.revision, "status": "done"},
+            )
+            assert res_partial.status_code == 409
+
+            # 6) T2 提交并由独立 Reviewer 批准后，关单返回 200 done
+            sub2 = await swarm.submit_task(
+                task_id=t2.task.id,
+                dispatch_id=t2.dispatch.id,
+                handoff_payload={"task_id": t2.task.id, "dispatch_id": t2.dispatch.id, "summary": "t2 ready"},
+                caller_session_id=t2.target.session_id,
+                caller_bot_id=worker_bot.id,
+                caller_dispatch_id=t2.dispatch.id,
+            )
+            assert sub2["verdict"] == "awaiting_independent_review"
+            receipt2_id = str(sub2["receipt"]["id"])  # type: ignore[index]
+            rev2 = await swarm.review_task(
+                task_id=t2.task.id,
+                receipt_id=receipt2_id,
+                reviewer_bot_id=reviewer_bot.id,
+                verdict="approved",
+                notes="T2 LGTM",
+            )
+            assert rev2["verdict"] == "verified_completed"
+
+            res_done = await client.patch(
+                f"/internal/v1/items/{item.id}",
+                headers={"Authorization": f"Bearer {lead_token}"},
+                json={"expected_revision": item.revision, "status": "done"},
+            )
+            assert res_done.status_code == 200
+            assert res_done.json()["status"] == "done"
+
+        task_registry.begin_draining()
+        await asyncio.gather(*task_registry.active_tasks(), return_exceptions=True)
+    finally:
+        await db.close()

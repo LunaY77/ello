@@ -176,6 +176,18 @@ async def read_worktree_git_state(worktree_path: Path) -> tuple[str, list[str], 
     return head_sha, dirty_lines, git_error
 
 
+async def _execute_policy_command(worktree_path: Path, policy: VerificationPolicy) -> tuple[int, str]:
+    """解析并执行确定性验证命令，非法语法或空命令直接早返回 Fail-Closed 错误码。"""
+    command_text = policy.command or ""
+    try:
+        argv = tuple(shlex.split(command_text))
+    except ValueError as exc:
+        return 1, _truncate_tail(f"Invalid verification command syntax: {exc}")
+    if not argv:
+        return 1, "Empty verification command."
+    return await _run_exec(argv, cwd=worktree_path, timeout_seconds=policy.timeout_seconds)
+
+
 class SwarmVerifierGate:
     """控制面双层硬性验证门禁服务：确定性测试执行 + 独立只读审查签发。"""
 
@@ -218,21 +230,7 @@ class SwarmVerifierGate:
             exit_code = 1
             stdout_tail = "Target worktree directory does not exist for deterministic verification."
         else:
-            try:
-                argv = tuple(shlex.split(policy.command))
-            except ValueError as exc:
-                exit_code = 1
-                stdout_tail = _truncate_tail(f"Invalid verification command syntax: {exc}")
-            else:
-                if not argv:
-                    exit_code = 1
-                    stdout_tail = "Empty verification command."
-                else:
-                    exit_code, stdout_tail = await _run_exec(
-                        argv,
-                        cwd=worktree_path,
-                        timeout_seconds=policy.timeout_seconds,
-                    )
+            exit_code, stdout_tail = await _execute_policy_command(worktree_path, policy)
 
         now = self._db.now()
         receipt = VerificationReceiptRow(

@@ -376,10 +376,10 @@ class WorkItemRepository:
         now = self._db.now()
         fields = payload.model_fields_set
 
-        # 若目标状态为 done 且非强制跳过，提前在事务外采样关联 Worktree 的 HEAD SHA，避免在 SQLite 写事务内做子进程 IO
-        worktree_head_sha: str | None = None
+        # 若目标状态为 done 且非强制跳过，提前在事务外按任务维度采样所有关联 Worktree 的 HEAD SHA，避免写事务内子进程 IO
+        worktree_head_shas: dict[str, str | None] = {}
         if "status" in fields and payload.status == "done" and not force:
-            worktree_head_sha = await self._sample_item_worktree_head_sha(
+            worktree_head_shas = await self._sample_item_worktree_head_shas(
                 item_id,
                 override_swarm_task_id=payload.swarm_task_id if "swarm_task_id" in fields else None,
                 override_worktree_id=payload.worktree_id if "worktree_id" in fields else None,
@@ -409,7 +409,7 @@ class WorkItemRepository:
                         effective_swarm_task_id=effective_swarm_task_id,
                         force=force,
                         force_reason=force_reason,
-                        worktree_head_sha=worktree_head_sha,
+                        worktree_head_shas=worktree_head_shas,
                         now=now,
                     )
 
@@ -443,7 +443,7 @@ class WorkItemRepository:
 
         return view
 
-    async def _sample_item_worktree_head_sha(
+    async def _sample_item_worktree_head_shas(
         self,
         item_id: str,
         *,
@@ -451,28 +451,54 @@ class WorkItemRepository:
         override_worktree_id: str | None = None,
         has_swarm_task_override: bool = False,
         has_worktree_override: bool = False,
-    ) -> str | None:
-        """在事务外异步读取工作项关联 Worktree 的当前 Git HEAD SHA。"""
+    ) -> dict[str, str | None]:
+        """在事务外按 `task_id` 异步采样工作项全部正/反向关联 `SwarmTask` 对应 Worktree 的实时 Git HEAD SHA。"""
+        task_to_wt_id: dict[str, str | None] = {}
+        wt_paths: dict[str, Path] = {}
         async with self._db.read_session() as session:
             row = await session.get(WorkItemRow, item_id)
             if row is None:
-                return None
-            wt_id = override_worktree_id if has_worktree_override else row.worktree_id
+                return {}
+            fallback_wt_id = override_worktree_id if has_worktree_override else row.worktree_id
             effective_task_id = override_swarm_task_id if has_swarm_task_override else row.swarm_task_id
-            if effective_task_id is not None:
-                task = await session.get(SwarmTaskRow, effective_task_id)
-                if task is not None and task.worktree_id is not None:
-                    wt_id = task.worktree_id
-            if wt_id is None:
-                return None
-            wt = await session.get(WorktreeRow, wt_id)
-            wt_path = Path(wt.path) if wt is not None else None
-        if wt_path is None or not await asyncio.to_thread(wt_path.is_dir):
-            return None
-        head_sha, _, git_error = await read_worktree_git_state(wt_path)
-        if git_error is not None or head_sha == "unknown":
-            return None
-        return head_sha
+
+            linked_tasks: dict[str, SwarmTaskRow] = {}
+            reverse_rows = (
+                (await session.execute(select(SwarmTaskRow).where(SwarmTaskRow.work_item_id == item_id)))
+                .scalars()
+                .all()
+            )
+            for t_row in reverse_rows:
+                linked_tasks[t_row.id] = t_row
+            if effective_task_id is not None and effective_task_id not in linked_tasks:
+                direct_row = await session.get(SwarmTaskRow, effective_task_id)
+                if direct_row is not None:
+                    linked_tasks[direct_row.id] = direct_row
+
+            needed_wt_ids: set[str] = set()
+            for tid, t_row in linked_tasks.items():
+                resolved_wt = t_row.worktree_id or fallback_wt_id
+                task_to_wt_id[tid] = resolved_wt
+                if resolved_wt is not None:
+                    needed_wt_ids.add(resolved_wt)
+
+            if needed_wt_ids:
+                wt_rows = (
+                    (await session.execute(select(WorktreeRow).where(WorktreeRow.id.in_(list(needed_wt_ids)))))
+                    .scalars()
+                    .all()
+                )
+                wt_paths = {wt.id: Path(wt.path) for wt in wt_rows}
+
+        sampled_by_wt: dict[str, str | None] = {}
+        for wt_id, wt_path in wt_paths.items():
+            if not await asyncio.to_thread(wt_path.is_dir):
+                sampled_by_wt[wt_id] = None
+                continue
+            head_sha, _, git_error = await read_worktree_git_state(wt_path)
+            sampled_by_wt[wt_id] = None if (git_error is not None or head_sha == "unknown") else head_sha
+
+        return {tid: (sampled_by_wt.get(wt_id) if wt_id is not None else None) for tid, wt_id in task_to_wt_id.items()}
 
     @staticmethod
     def _assert_legal_transition(row: WorkItemRow, target_status: WorkItemStatus, *, force: bool) -> None:
@@ -502,7 +528,7 @@ class WorkItemRepository:
         effective_swarm_task_id: str | None,
         force: bool,
         force_reason: str | None,
-        worktree_head_sha: str | None,
+        worktree_head_shas: dict[str, str | None],
         now: str,
     ) -> None:
         """工作项置 `done` 事务内 5 项硬检；仅显式 `force=True` 且带非空 `force_reason` 可跳过。"""
@@ -531,7 +557,7 @@ class WorkItemRepository:
             session,
             row,
             effective_swarm_task_id,
-            worktree_head_sha,
+            worktree_head_shas,
             failed_checks,
         )
         if failed_checks:
@@ -581,11 +607,34 @@ class WorkItemRepository:
             return None
 
     @staticmethod
+    async def _collect_linked_swarm_tasks(
+        session: AsyncSession,
+        item_id: str,
+        effective_swarm_task_id: str | None,
+        failed_checks: list[str],
+    ) -> list[SwarmTaskRow]:
+        """合并收集 `WorkItem.swarm_task_id` 与反向关联 `SwarmTask.work_item_id == item_id` 的去重任务集合。"""
+        tasks_by_id: dict[str, SwarmTaskRow] = {}
+        reverse_rows = (
+            (await session.execute(select(SwarmTaskRow).where(SwarmTaskRow.work_item_id == item_id))).scalars().all()
+        )
+        for task_row in reverse_rows:
+            if task_row.status != "cancelled":
+                tasks_by_id[task_row.id] = task_row
+        if effective_swarm_task_id is not None and effective_swarm_task_id not in tasks_by_id:
+            direct_task = await session.get(SwarmTaskRow, effective_swarm_task_id)
+            if direct_task is None:
+                failed_checks.append(f"linked swarm task '{effective_swarm_task_id}' is 'missing', not 'completed'")
+            else:
+                tasks_by_id[direct_task.id] = direct_task
+        return list(tasks_by_id.values())
+
+    @staticmethod
     async def _check_pending_inbox_and_task(
         session: AsyncSession,
         row: WorkItemRow,
         effective_swarm_task_id: str | None,
-        worktree_head_sha: str | None,
+        worktree_head_shas: dict[str, str | None],
         failed_checks: list[str],
     ) -> None:
         pending_inbox_ids = (
@@ -606,33 +655,38 @@ class WorkItemRepository:
             failed_checks.append(f"pending inbox item(s): {', '.join(str(iid) for iid in pending_inbox_ids[:5])}")
 
         item_policy = WorkItemRepository._parse_verification_policy(row.verification_policy_json)
-        if effective_swarm_task_id is None:
+        linked_tasks = await WorkItemRepository._collect_linked_swarm_tasks(
+            session,
+            row.id,
+            effective_swarm_task_id,
+            failed_checks,
+        )
+        if not linked_tasks:
             if item_policy is not None:
                 failed_checks.append("work item has verification_policy configured but no verified swarm task")
             return
-        task = await session.get(SwarmTaskRow, effective_swarm_task_id)
-        if task is None or task.status != "completed":
-            status_label = task.status if task is not None else "missing"
-            failed_checks.append(f"linked swarm task '{effective_swarm_task_id}' is '{status_label}', not 'completed'")
-            return
 
-        task_policy = WorkItemRepository._parse_verification_policy(task.verification_policy_json)
-        active_policy = task_policy or item_policy
-        latest_receipt = (
-            await session.execute(
-                select(VerificationReceiptRow)
-                .where(VerificationReceiptRow.task_id == task.id)
-                .order_by(VerificationReceiptRow.verified_at.desc(), VerificationReceiptRow.id.desc())
-                .limit(1)
+        for task in linked_tasks:
+            if task.status != "completed":
+                failed_checks.append(f"linked swarm task '{task.id}' is '{task.status}', not 'completed'")
+                continue
+            task_policy = WorkItemRepository._parse_verification_policy(task.verification_policy_json)
+            active_policy = task_policy or item_policy
+            latest_receipt = (
+                await session.execute(
+                    select(VerificationReceiptRow)
+                    .where(VerificationReceiptRow.task_id == task.id)
+                    .order_by(VerificationReceiptRow.verified_at.desc(), VerificationReceiptRow.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            WorkItemRepository._check_verification_receipt(
+                task_id=task.id,
+                active_policy=active_policy,
+                latest_receipt=latest_receipt,
+                worktree_head_sha=worktree_head_shas.get(task.id),
+                failed_checks=failed_checks,
             )
-        ).scalar_one_or_none()
-        WorkItemRepository._check_verification_receipt(
-            task_id=task.id,
-            active_policy=active_policy,
-            latest_receipt=latest_receipt,
-            worktree_head_sha=worktree_head_sha,
-            failed_checks=failed_checks,
-        )
 
     @staticmethod
     def _check_verification_receipt(
