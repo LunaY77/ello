@@ -4,6 +4,7 @@ import { memo, useId } from 'react';
 import { thinkingTail } from '../../model/thinking';
 
 import { Breathing } from '@/components/status';
+import { useI18n } from '@/hooks/use-i18n';
 import { useWorkbenchActions, useExpanded } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
@@ -23,6 +24,7 @@ export const Thinking = memo(function Thinking({
   text,
   live = false,
 }: Props) {
+  const { pick } = useI18n();
   const key = `${sessionId}/${stepKey}`;
   const expanded = useExpanded(key) ?? false;
   const setExpanded = useWorkbenchActions().setExpanded;
@@ -45,8 +47,13 @@ export const Thinking = memo(function Thinking({
             expanded && 'rotate-90',
           )}
         />
-        <span className="shrink-0">思考</span>
-        {live && <Breathing className="mx-0.5" label="正在输出" />}
+        <span className="shrink-0">{pick({ zh: '思考', en: 'Thinking' })}</span>
+        {live && (
+          <Breathing
+            className="mx-0.5"
+            label={pick({ zh: '正在输出', en: 'Streaming' })}
+          />
+        )}
         {!expanded && (
           <span className="min-w-0 truncate">{thinkingTail(text, 80)}</span>
         )}

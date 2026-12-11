@@ -28,6 +28,7 @@ import { Breathing, StatusDot } from '@/components/status';
 import { paths, routeHref } from '@/config/paths';
 import { ApprovalCallCard } from '@/features/approvals';
 import { useBots } from '@/features/connection';
+import { useI18n } from '@/hooks/use-i18n';
 import {
   CHILD_STATUS_TEXT,
   taskSummary,
@@ -38,6 +39,7 @@ import { formatRowTime } from '@/utils/format';
 
 /** 兼容 DelegationReceipt 复用的精简状态签。 */
 export function StatusMark({ status }: { status: ChildStatus }) {
+  const { pick } = useI18n();
   switch (status) {
     case 'running':
       return (
@@ -46,7 +48,7 @@ export function StatusMark({ status }: { status: ChildStatus }) {
           className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground"
         >
           <Breathing />
-          运行中
+          {pick({ zh: '运行中', en: 'Running' })}
         </span>
       );
     case 'queued':
@@ -59,7 +61,7 @@ export function StatusMark({ status }: { status: ChildStatus }) {
             aria-hidden
             className="inline-block size-[7px] rounded-full border-[1.5px] border-muted-foreground/75"
           />
-          排队中
+          {pick({ zh: '排队中', en: 'Queued' })}
         </span>
       );
     case 'waiting_for_user':
@@ -69,7 +71,7 @@ export function StatusMark({ status }: { status: ChildStatus }) {
           className="inline-flex shrink-0 items-center gap-1.5 text-2xs font-medium text-[var(--warning)]"
         >
           <StatusDot status="needs_you" />
-          待你处理
+          {pick({ zh: '待你处理', en: 'Needs you' })}
         </span>
       );
     case 'completed':
@@ -79,7 +81,7 @@ export function StatusMark({ status }: { status: ChildStatus }) {
           className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground"
         >
           <Check aria-hidden className="size-3 text-muted-foreground/70" />
-          已完成
+          {pick({ zh: '已完成', en: 'Done' })}
         </span>
       );
     case 'failed':
@@ -89,7 +91,7 @@ export function StatusMark({ status }: { status: ChildStatus }) {
           className="inline-flex shrink-0 items-center gap-1 text-2xs font-medium text-[var(--destructive)]"
         >
           <X aria-hidden className="size-3 text-[var(--destructive)]" />
-          失败
+          {pick({ zh: '失败', en: 'Failed' })}
         </span>
       );
     case 'cancelled':
@@ -99,7 +101,7 @@ export function StatusMark({ status }: { status: ChildStatus }) {
           className="inline-flex shrink-0 items-center gap-1 text-2xs text-muted-foreground"
         >
           <CircleSlash aria-hidden className="size-3 text-muted-foreground" />
-          已取消
+          {pick({ zh: '已取消', en: 'Cancelled' })}
         </span>
       );
     case 'interrupted':

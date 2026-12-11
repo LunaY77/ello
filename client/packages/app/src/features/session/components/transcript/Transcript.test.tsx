@@ -15,6 +15,7 @@ import type { RecordLine } from '@/lib/api';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { getConnectionActions, type Outgoing } from '@/store/connection';
 import { getPrefsActions } from '@/store/prefs';
+import type { StreamBuffer, StreamRunError } from '@/store/stream-buffer';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -519,5 +520,198 @@ describe('Transcript', () => {
     expect(
       within(popoverAfterHandoff).queryAllByTestId('browser-comment-edit-btn'),
     ).toHaveLength(0);
+  });
+
+  it('renders RunErrorCard and exits running state when an unpersisted SSE error fails a run', () => {
+    getPrefsActions().setLocale('zh-CN');
+    const runId = '1'.padStart(32, '0');
+    const records = new RecordBuilder('s-fail')
+      .runStarted()
+      .owner('执行全权限命令', 1)
+      .build();
+    const runErrors: StreamRunError[] = [
+      {
+        runId,
+        code: 'INTERNAL_ERROR',
+        message:
+          'full_access mode requires ExecutionBoundary.allow_full_access=True.',
+        at: '2026-12-11T10:21:00.000Z',
+        seq: 12,
+      },
+    ];
+
+    renderWithProviders(
+      <Transcript
+        sessionId="s-fail"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={null}
+        runErrors={runErrors}
+      />,
+    );
+
+    const card = screen.getByTestId('run-error-card');
+    expect(card).toHaveTextContent('任务失败');
+    expect(card).toHaveTextContent('INTERNAL_ERROR');
+    expect(card).toHaveTextContent(
+      'full_access mode requires ExecutionBoundary.allow_full_access=True.',
+    );
+    // runningRunId 为 null 时绝不能卡在“运行中”
+    expect(screen.queryByText(/运行中/)).toBeNull();
+  });
+
+  it('shows live multi-tool trace during streaming and keeps thinking block above text before and after completion', () => {
+    getPrefsActions().setLocale('zh-CN');
+    const runId = '1'.padStart(32, '0');
+    const liveDraft: StreamBuffer = {
+      id: 1,
+      runId,
+      ended: false,
+      baseline: 2,
+      items: [
+        { kind: 'reasoning', itemIndex: 0, text: '先检查代码库结构' },
+        {
+          kind: 'tool',
+          callId: 't1',
+          name: 'Bash',
+          displayTitle: 'Bash',
+          argumentsSummary: 'git status -sb',
+          outputSummary: 'clean',
+          outcome: 'ok',
+          startedAt: '2026-12-11T10:22:00.000Z',
+          finishedAt: '2026-12-11T10:22:01.000Z',
+        },
+        {
+          kind: 'tool',
+          callId: 't2',
+          name: 'Read',
+          displayTitle: 'Read',
+          argumentsSummary: 'src/store/stream-buffer.ts',
+          outputSummary: '',
+          outcome: 'running',
+          startedAt: '2026-12-11T10:22:02.000Z',
+          finishedAt: null,
+        },
+        { kind: 'text', itemIndex: 0, text: '正在定位问题根因。' },
+      ],
+    };
+
+    const recordsWhileRunning = new RecordBuilder('s-live')
+      .runStarted()
+      .owner('帮我排查问题', 1)
+      .build();
+
+    let updateView!: (next: {
+      records: RecordLine[];
+      runningRunId: string | null;
+      drafts: StreamBuffer[];
+    }) => void;
+
+    function LiveHarness() {
+      const [state, setState] = useState<{
+        records: RecordLine[];
+        runningRunId: string | null;
+        drafts: StreamBuffer[];
+      }>({
+        records: recordsWhileRunning,
+        runningRunId: runId,
+        drafts: [liveDraft],
+      });
+      updateView = setState;
+      return (
+        <Transcript
+          sessionId="s-live"
+          transcript={loaded(state.records)}
+          outgoing={[]}
+          runningRunId={state.runningRunId}
+          drafts={state.drafts}
+        />
+      );
+    }
+
+    renderWithProviders(<LiveHarness />);
+
+    const trace = screen.getByTestId('streaming-tool-trace');
+    expect(trace).toHaveTextContent('Bash');
+    expect(trace).toHaveTextContent('git status -sb');
+    expect(trace).toHaveTextContent('Read');
+    expect(trace).toHaveTextContent('src/store/stream-buffer.ts');
+
+    // 流式阶段：思考块 -> 实时工具轨迹 -> 正文严格按序排列
+    const draftGroup = screen.getByRole('group', { name: '正在输出的回答' });
+    const thinkingBtnLive = within(draftGroup).getByRole('button', {
+      name: /思考/,
+    });
+    expect(draftGroup).toHaveTextContent('正在定位问题根因。');
+    expect(
+      Boolean(
+        thinkingBtnLive.compareDocumentPosition(trace) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    const draftChildren = Array.from(draftGroup.children);
+    expect(draftChildren).toHaveLength(3);
+    expect(draftChildren[0]).toContainElement(thinkingBtnLive);
+    expect(draftChildren[1]).toContainElement(trace);
+    expect(draftChildren[2]).toHaveTextContent('正在定位问题根因。');
+
+    // 落盘完成后：思考块仍稳定在正文上方，绝不跳到正文底部
+    const finishedRecords = new RecordBuilder('s-live')
+      .runStarted()
+      .owner('帮我排查问题', 1)
+      .reasoning('先检查代码库结构')
+      .text('已完成定位与修复。')
+      .runEnded()
+      .build();
+
+    act(() => {
+      updateView({
+        records: finishedRecords,
+        runningRunId: null,
+        drafts: [{ ...liveDraft, ended: true }],
+      });
+    });
+
+    // ProcessTrace 承载思考过程，且必须稳定位于正文上方、绝不跳底
+    const processTrace = screen.getByTestId('process-trace');
+    const finalAnswer = screen.getByText('已完成定位与修复。');
+    expect(
+      Boolean(
+        processTrace.compareDocumentPosition(finalAnswer) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    // 流式草稿已彻底退场，无残留孤儿草稿
+    expect(screen.queryByTestId('streaming-tool-trace')).toBeNull();
+  });
+
+  it('respects English locale without leaking Chinese status labels in Transcript', () => {
+    getPrefsActions().setLocale('en');
+    const records = new RecordBuilder('s-en')
+      .runStarted()
+      .owner('Hello', 1)
+      .runEnded('failed', {
+        code: 'PERMISSION_DENIED',
+        message: '403 PERMISSION_DENIED',
+      })
+      .build();
+
+    renderWithProviders(
+      <Transcript
+        sessionId="s-en"
+        transcript={loaded(records)}
+        outgoing={[]}
+        runningRunId={null}
+      />,
+    );
+
+    expect(screen.getByRole('log', { name: 'Transcript' })).toBeInTheDocument();
+    expect(screen.getByTestId('run-error-card')).toHaveTextContent(
+      'Run failed',
+    );
+    expect(screen.queryByText(/任务失败|运行中|开始/)).toBeNull();
+
+    // 恢复默认中文避免影响后续用例
+    getPrefsActions().setLocale('zh-CN');
   });
 });
