@@ -37,6 +37,7 @@ class EntryInfo:
     mode: int
     modified_time: datetime
     symlink_target: Path | None = None
+    real_path: Path | None = None
 
 
 @dataclass(frozen=True)

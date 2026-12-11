@@ -35,6 +35,7 @@ from ello_agent.events import (
     AgentEvent,
     AgentResult,
     ContextCompacted,
+    ModelCompleted,
     RunCancelled,
     RunCompleted,
     RunFailed,
@@ -73,6 +74,7 @@ class AgentConfig:
     history: Sequence[Message] = ()
     checkpoint: Checkpoint | None = None
     pruned_before: int = 0
+    message_node_ids: Sequence[str] = ()
     sources: Sequence[MessageSource] = ()
     sinks: Sequence[EventSink] = ()
     model_settings: Mapping[str, Any] | None = None
@@ -87,6 +89,7 @@ class _AgentOptions(TypedDict, total=False):
     history: Sequence[Message]
     checkpoint: Checkpoint | None
     pruned_before: int
+    message_node_ids: Sequence[str]
     sources: Sequence[MessageSource]
     sinks: Sequence[EventSink]
     model_settings: Mapping[str, Any] | None
@@ -137,6 +140,7 @@ class Agent:
             history=cfg.history,
             checkpoint=cfg.checkpoint,
             pruned_before=cfg.pruned_before,
+            message_node_ids=cfg.message_node_ids,
             image_input=self._image_input,
             cwd=cfg.environment.cwd if cfg.environment is not None else None,
         )
@@ -411,7 +415,7 @@ class Agent:
             ),
         )
         preview = " ".join(prompt.split())[:120]
-        if parent_state is not None:
+        if parent_state is not None and self._current_state is parent_state:
             parent_state.emit(SubagentStarted(subagent_id=subagent_id, role=role, prompt_preview=preview))
         turns = 0
         usage = UsageTotals()
@@ -419,7 +423,9 @@ class Agent:
         summary = ""
         try:
             async for event in child.stream(prompt):
-                if isinstance(event, ToolCalled) and parent_state is not None:
+                if isinstance(event, ModelCompleted):
+                    turns += 1
+                elif isinstance(event, ToolCalled) and parent_state is not None and self._current_state is parent_state:
                     parent_state.emit(
                         SubagentProgress(
                             subagent_id=subagent_id,
@@ -435,9 +441,11 @@ class Agent:
                     summary = event.result.output.strip() or "(no output)"
                     status = "completed"
                 elif isinstance(event, RunFailed):
+                    usage = _collect_child_usage(child, aborted_usage=event.aborted_usage)
                     status = "failed"
                     summary = f"Subagent failed ({event.error.code.value}): {event.error.message}"
                 elif isinstance(event, RunCancelled):
+                    usage = _collect_child_usage(child, aborted_usage=event.aborted_usage)
                     status = "cancelled"
                     summary = "Subagent cancelled."
         finally:
@@ -445,7 +453,8 @@ class Agent:
         final_status: Literal["completed", "failed", "cancelled"] = (
             "completed" if status == "completed" else ("cancelled" if status == "cancelled" else "failed")
         )
-        if parent_state is not None:
+        # 仅在父 Run 仍活跃时归并账单并发射 SubagentCompleted，避免向已关闭父流泄漏终态后事件。
+        if parent_state is not None and self._current_state is parent_state:
             parent_state.usage = parent_state.usage.merge(usage)
             parent_state.emit(
                 SubagentCompleted(
@@ -539,6 +548,22 @@ def _sources(
     if environment is not None:
         builtin = (ProjectInstructionsSource(environment, runtime.library), EnvironmentInfoSource(environment))
     return (SystemPromptSource(definition.prompt), *builtin, *session)
+
+
+def _collect_child_usage(child: Agent, *, aborted_usage: object | None = None) -> UsageTotals:
+    """从失败/取消的子智能体历史中汇总已消耗用量与在途 aborted_usage。"""
+    totals = UsageTotals()
+    for msg in child.context.history:
+        if msg.meta.usage is not None:
+            totals = totals.add(msg.meta.usage, requests=1)
+        elif msg.role == "tool" and msg.outcome != "retry":
+            totals = totals.add(tool_calls=1)
+    if aborted_usage is not None:
+        from ello_agent.messages import ResponseUsage
+
+        if isinstance(aborted_usage, ResponseUsage):
+            totals = totals.add(aborted_usage)
+    return totals
 
 
 def _public_error(exc: Exception) -> ElloError:

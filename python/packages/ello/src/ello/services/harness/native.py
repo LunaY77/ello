@@ -284,6 +284,7 @@ class NativeHarness:
                     history=ctx_state.messages,
                     checkpoint=ctx_state.checkpoint,
                     pruned_before=ctx_state.pruned_before,
+                    message_node_ids=ctx_state.message_node_ids,
                     session_id=request.session_id,
                 ),
             )

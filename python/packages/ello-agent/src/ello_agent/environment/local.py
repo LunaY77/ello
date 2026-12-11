@@ -181,6 +181,7 @@ def _entry(path: Path) -> EntryInfo:
         mode=stat.S_IMODE(info.st_mode),
         modified_time=datetime.fromtimestamp(info.st_mtime, UTC),
         symlink_target=Path(os.readlink(path)) if is_link else None,
+        real_path=Path(os.path.realpath(path)),
     )
 
 
@@ -231,6 +232,11 @@ class LocalCommands:
         self._roots = tuple(p.resolve() for p in roots)
         self._processes: set[LocalProcess] = set()
         self._closed = False
+
+    @property
+    def base_env(self) -> Mapping[str, str]:
+        """命令执行器的只读基础环境变量快照。"""
+        return self._env
 
     async def run(
         self,

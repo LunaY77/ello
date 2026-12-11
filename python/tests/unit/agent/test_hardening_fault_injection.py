@@ -735,3 +735,250 @@ async def test_native_control_tools_approval_gate_and_real_compact(tmp_path: Pat
     assert compact_result.compacted is True
     assert compact_result.tokens_after < compact_result.tokens_before
     assert compact_result.summary is not None and "Compact summary" in compact_result.summary
+
+
+# ---------------------------------------------------------------------------
+# Review Round 1 Regression Tests (5 Hard Blockers + Polish)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_bash_state_file_preserves_40kb_tail_and_true_env_delta(tmp_path: Path) -> None:
+    env = LocalEnvironment(tmp_path)
+    ctx = ToolContext("a1", TaskRegistry(), FileReadState(), env)
+    bash = BashTool()
+
+    # 1. >40KB 输出尾部断言绝不被状态捕获挤丢
+    out = await bash.call(
+        BashArgs(command='python3 -c \'print("x" * 45000); print("TAIL_ASSERTION_MARKER_134")\''),
+        ctx,
+    )
+    assert "TAIL_ASSERTION_MARKER_134" in out.stdout
+
+    # 2. 未变更的宿主机环境变量（如 HOME / PATH）不污染 env_delta，新增与 unset 精准生效
+    assert "HOME" not in ctx.shell_state.env_delta
+    assert "PATH" not in ctx.shell_state.env_delta
+    await bash.call(BashArgs(command="export ELLO_DELTA_ONLY=val_134"), ctx)
+    assert ctx.shell_state.env_delta.get("ELLO_DELTA_ONLY") == "val_134"
+    assert "HOME" not in ctx.shell_state.env_delta
+    await bash.call(BashArgs(command="unset ELLO_DELTA_ONLY"), ctx)
+    assert "ELLO_DELTA_ONLY" not in ctx.shell_state.env_delta
+    check_unset = await bash.call(BashArgs(command="echo ${ELLO_DELTA_ONLY:-gone}"), ctx)
+    assert check_unset.stdout.strip() == "gone"
+    await env.aclose()
+
+
+@pytest.mark.asyncio
+async def test_native_run_handle_restores_checkpoint_after_compact(tmp_path: Path) -> None:
+    from ello.services.harness.base import RunInput
+
+    store = DagJsonlSessionStore(tmp_path / "sessions")
+    sid = "sess_01ARZ3NDEKTSV4RRFFQ69G5FB1"
+    writer = await store.create(
+        SessionHeaderV4(
+            id=sid,
+            created_at=datetime.now(UTC),
+            cwd=str(tmp_path),
+            agent="dev",
+            model="test-model",
+        )
+    )
+    for i in range(10):
+        writer.append_item(Message.user(f"Old turn {i}: " + ("verbose " * 30), run_id="r0"))
+    await writer.sync()
+    await writer.close()
+
+    seen_inputs: list[list[dict[str, Any]]] = []
+    responses = iter(
+        [
+            [_completed_event([_text_item("## Goal\nCompacted checkpoint summary with ledger.")])],
+            [_completed_event([_text_item("Continued from checkpoint.")])],
+        ]
+    )
+
+    async def _recording_completion(**kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
+        seen_inputs.append(list(kwargs.get("input", [])))
+        for ev in next(responses):
+            yield ev
+
+    resolved = ResolvedModel(params={"model": "test-model"}, context_window=128_000, completion=_recording_completion)
+    harness = NativeHarness(
+        model_resolver=StaticResolver(resolved),
+        session_store=store,
+        compaction_policy=CompactionPolicy(keep_recent_tokens=40),
+    )
+    comp = await harness.compact(HarnessCompactRequest(session_id=sid, boundary=ExecutionBoundary(cwd=tmp_path)))
+    assert comp.compacted is True
+
+    # 下一轮 start() 必须恢复 Checkpoint（含 Working Ledger）并发送给模型
+    handle = await harness.start(
+        HarnessRunRequest(
+            run_id="run_after_compact",
+            session_id=sid,
+            bot_id="bot_1",
+            boundary=ExecutionBoundary(cwd=tmp_path),
+            agent_spec=AgentSpec(name="dev", model="test-model", tools=()),
+            inputs=(RunInput(input_id="in_next", content="Next step please"),),
+        )
+    )
+    res = await handle.wait()
+    await harness.aclose()
+    assert res.status == "completed"
+    next_turn_input_json = json.dumps(seen_inputs[-1])
+    assert "Compacted checkpoint summary with ledger." in next_turn_input_json
+    assert "Working Ledger" in next_turn_input_json
+
+
+@pytest.mark.asyncio
+async def test_compaction_tool_bypass_map_reduce_no_split_and_crash_node_id(tmp_path: Path) -> None:
+    # 1. _send_hidden 面对 [FunctionCallItem, AssistantMessage("short")] 不被绕过，且触发无工具重试
+    seen_tools_flag: list[bool] = []
+    call_idx = 0
+
+    async def _bypass_completion(**kwargs: Any) -> AsyncGenerator[dict[str, Any]]:
+        nonlocal call_idx
+        call_idx += 1
+        seen_tools_flag.append("tools" in kwargs)
+        if call_idx == 1:
+            yield _completed_event(
+                [
+                    _fc_item("read", {"file_path": "a.py"}, call_id="sum_tc"),
+                    _text_item("Let me check."),
+                ]
+            )
+        else:
+            yield _completed_event([_text_item("## Goal\nClean summary without tools.")])
+
+    resolved = ResolvedModel(params={"model": "test-model"}, context_window=128_000, completion=_bypass_completion)
+    runtime = AgentRuntime(
+        model_resolver=StaticResolver(resolved),
+        compaction=CompactionPolicy(keep_recent_tokens=10),
+    )
+    history = [Message.user(f"turn {i}") for i in range(6)]
+    agent = Agent(AgentSpec(name="dev", model="primary", tools=("read",)), runtime, config=AgentConfig(history=history))
+    await agent.compact()
+    assert seen_tools_flag == [True, False]
+    assert agent.context.last_checkpoint is not None
+    assert "Clean summary without tools." in agent.context.last_checkpoint.summary
+
+    # 2. Map-Reduce 找不到合法配对边界时直接抛 ContextOverflowError（绝不硬切 span // 2）
+    unsplit_history = [
+        Message.user("u0"),
+        Message(item=FunctionCallItem(call_id="c1", name="bash", arguments="{}"), meta=ItemMeta(run_id="r1")),
+        Message.tool("c1", "out1", outcome="success", run_id="r1"),
+        Message.user("u_kept"),
+    ]
+    ctx_mr = ContextManager(history=unsplit_history)
+
+    async def _always_overflow(messages: list[Message], recorder: Any, **kwargs: Any) -> Message:
+        raise ContextOverflowError("overflow")
+
+    comp_mr = ctx_mr.configure_compaction(
+        _always_overflow, CompactionPolicy(keep_recent_tokens=1), threshold=10, cwd=None
+    )
+
+    class _Rec:
+        def emit(self, event: Any) -> None:
+            pass
+
+        def record_response(self, response: Message) -> None:
+            pass
+
+    with pytest.raises(ContextOverflowError):
+        await comp_mr.compact("manual", _Rec())
+
+    # 3. 崩溃修补合成项后，ContextManager.node_id_at(cut) 严格对齐真实 node_id
+    store = DagJsonlSessionStore(tmp_path / "dag_align")
+    sid = "sess_01ARZ3NDEKTSV4RRFFQ69G5FB2"
+    w = await store.create(
+        SessionHeaderV4(id=sid, created_at=datetime.now(UTC), cwd=str(tmp_path), agent="dev", model="m")
+    )
+    w.append_item(Message.user("u1", run_id="r1"))
+    w.append_item(
+        Message(item=FunctionCallItem(call_id="dangling", name="bash", arguments="{}"), meta=ItemMeta(run_id="r1"))
+    )
+    await w.sync()
+    await w.close()
+
+    repaired_state = await store.build_context_state(sid)
+    assert len(repaired_state.messages) == 3
+    assert repaired_state.message_node_ids[-1] == ""  # 合成修补项占位空串
+    w2, _ = await store.open(sid)
+    ctx_aligned = ContextManager(
+        log=w2,
+        history=repaired_state.messages,
+        message_node_ids=repaired_state.message_node_ids,
+    )
+    ctx_aligned.append(Message.user("u_after_crash", run_id="r2"))
+    expected_node_id = w2.active_head_node_id
+    assert ctx_aligned.node_id_at(2) is None  # 合成项不伪造 node_id
+    assert ctx_aligned.node_id_at(3) == expected_node_id  # 真实追加项精准零偏移
+    await w2.close()
+
+
+@pytest.mark.asyncio
+async def test_subagent_turns_failed_usage_4xx_sse_and_edit_multi_indent(tmp_path: Path) -> None:
+    from ello_agent.errors import ModelProviderError
+    from ello_agent.events import SubagentProgress
+    from ello_agent.models.retry import is_retryable
+
+    # 1. 4xx SSE error_type 不可重试
+    assert not is_retryable(ResponseFailedError("bad param", error_type="invalid_request_error"))
+    assert not is_retryable(ResponseFailedError("forbidden", error_type="permission_error"))
+
+    # 2. 截断 tool JSON 超限时返回 ModelProviderError（非 InternalError）
+    bad_call = {"type": "function_call", "call_id": "bad_t", "name": "edit", "arguments": '{"file_path": "a.py'}
+    turns_trunc = [[_incomplete_event([bad_call])] for _ in range(4)]
+    agent_trunc = Agent(
+        AgentSpec(name="dev", model="primary", tools=()),
+        AgentRuntime(model_resolver=StaticResolver(_make_resolved(turns_trunc))),
+    )
+    trunc_events = [ev async for ev in agent_trunc.stream("go")]
+    assert isinstance(trunc_events[-1], RunFailed)
+    assert isinstance(trunc_events[-1].error, ModelProviderError)
+
+    # 3. SubagentProgress 实时递增 turns（>=1），且子智能体失败时已消耗 token 仍归并父账单
+    (tmp_path / "f.py").write_text("x = 1\n", encoding="utf-8")
+    turns_sub = [
+        [
+            _completed_event(
+                [_fc_item("spawn_subagent", {"role": "explore", "prompt": "check f.py", "max_turns": 1}, call_id="s1")]
+            )
+        ],
+        [
+            _completed_event(
+                [_fc_item("read", {"file_path": "f.py"}, call_id="cr1")], input_tokens=123, output_tokens=17
+            )
+        ],
+        [_completed_event([_text_item("Parent handled subagent result.")], input_tokens=50, output_tokens=10)],
+    ]
+    env = LocalEnvironment(tmp_path)
+    agent_sub = Agent(
+        AgentSpec(name="parent", model="primary", tools=("spawn_subagent", "read")),
+        AgentRuntime(model_resolver=StaticResolver(_make_resolved(turns_sub))),
+        config=AgentConfig(environment=env),
+    )
+    sub_events = [ev async for ev in agent_sub.stream("inspect")]
+    await agent_sub.aclose()
+    progress_events = [ev for ev in sub_events if isinstance(ev, SubagentProgress)]
+    assert progress_events and progress_events[0].turns >= 1
+    assert isinstance(sub_events[-1], RunCompleted)
+    # 子智能体在 max_turns=1 失败时仍归并了 123 prompt_tokens
+    assert sub_events[-1].result.usage.prompt_tokens >= 123
+
+    # 4. edit replace_all=True 遇多处缩进偏移匹配时给出明确歧义提示
+    dup = tmp_path / "dup.py"
+    dup.write_text("def a():\n    x = 1\n    y = 2\ndef b():\n        x = 1\n        y = 2\n", encoding="utf-8")
+    ctx_edit = ToolContext("a1", TaskRegistry(), FileReadState(), env)
+    await ReadTool().call(ReadArgs(file_path="dup.py"), ctx_edit)
+    with pytest.raises(ToolError, match="indentation-shifted blocks"):
+        await EditTool().call(
+            EditArgs(
+                file_path="dup.py",
+                old_string="  x = 1\n  y = 2",
+                new_string="  x = 2\n  y = 3",
+                replace_all=True,
+            ),
+            ctx_edit,
+        )
+    await env.aclose()

@@ -143,7 +143,8 @@ async def _await_rg_task(
     try:
         return await run_task
     except asyncio.CancelledError:
-        if not stopped_early():
+        current = asyncio.current_task()
+        if not stopped_early() or (current is not None and current.cancelling() > 0):
             raise
         with contextlib.suppress(BaseException):
             await run_task

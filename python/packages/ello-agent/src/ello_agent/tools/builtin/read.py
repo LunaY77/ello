@@ -5,7 +5,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from ello_agent.environment import EntryInfo, FileType
+from ello_agent.environment import EntryInfo, FileType, LocalEnvironment
 from ello_agent.errors import ToolError
 from ello_agent.images import MAX_IMAGE_BYTES, image_part, sniff_image_type
 from ello_agent.messages import text_part
@@ -73,8 +73,8 @@ class ReadTool(Tool[ReadArgs, ReadOutput]):
                     f"{display} is {info.size} bytes, larger than the 20 MB limit. "
                     "Use grep or bash `head`/`sed -n` to read part of it."
                 )
-            # 大文本文件直接流式按行切片，避免整文件读入内存
-            if info.size > _STREAMING_THRESHOLD_BYTES and info.path.is_file():
+            # 本机环境下的大文本文件直接在工作线程流式按行切片，事件循环零同步 stat/is_file
+            if info.size > _STREAMING_THRESHOLD_BYTES and isinstance(env, LocalEnvironment):
                 return await _stream_read_large_file(info, args, ctx, display)
             data = await env.files.read(args.file_path, format="bytes")
         if (media_type := sniff_image_type(data)) is not None:

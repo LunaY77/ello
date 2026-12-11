@@ -141,7 +141,7 @@ async def _apply_edit(
         shifted_new = _shift_indentation(new, match.indent_delta)
         edited, first_pos = _replace_line_ranges(content, [match], shifted_new)
         return edited, 1, first_pos, shifted_new
-    if len(indent_matches) > 1 and not replace_all:
+    if len(indent_matches) > 1:
         lines = ", ".join(str(m.start_line + 1) for m in indent_matches)
         raise ToolError(
             f"old_string matches {len(indent_matches)} indentation-shifted blocks in {display} (lines: {lines}). "

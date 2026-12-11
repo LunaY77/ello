@@ -1,6 +1,7 @@
 """确定性工作区账本（WorkingLedger）：基于工具成功钩子、真实 git 状态与失败测试尾部断言维护工程事实。"""
 
 import asyncio
+import contextlib
 import json
 import os
 from collections import deque
@@ -206,6 +207,7 @@ def _parse_git_porcelain(output: str) -> list[str]:
 
 
 async def _run_git(cwd: Path, *args: str) -> str | None:
+    proc: asyncio.subprocess.Process | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
             "git",
@@ -216,7 +218,15 @@ async def _run_git(cwd: Path, *args: str) -> str | None:
             stderr=asyncio.subprocess.PIPE,
         )
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=_GIT_CMD_TIMEOUT)
-    except (OSError, TimeoutError) as exc:
+    except TimeoutError:
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            with contextlib.suppress(BaseException):
+                await proc.wait()
+        logger.debug("WorkingLedger git {} timed out in {}", " ".join(args), cwd)
+        return None
+    except OSError as exc:
         logger.debug("WorkingLedger git {} failed in {}: {}", " ".join(args), cwd, exc)
         return None
     if proc.returncode != 0:

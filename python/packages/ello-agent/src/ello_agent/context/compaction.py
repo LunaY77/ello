@@ -260,11 +260,10 @@ class Compactor:
             raise CompactionError("Nothing to compact")
         tokens_before = await self.used_tokens()
         await self._context.ledger.refresh_git(self._cwd)
-        response = await self._summarize(recorder, instructions, first_kept=first_kept, cut=cut)
+        response, summary_usage = await self._summarize(recorder, instructions, first_kept=first_kept, cut=cut)
         summary = response.text.strip()
         if not summary:
             raise CompactionError("Model returned an empty summary")
-        usage = UsageTotals().add(response.usage, requests=int(response.usage is not None))
         read_files, modified_files = self._merged_files(previous, history[first_kept:cut])
         ledger_snapshot = self._context.ledger.render()
         first_kept_node_id = self._context.node_id_at(cut)
@@ -275,7 +274,7 @@ class Compactor:
                 read_files=read_files,
                 modified_files=modified_files,
                 tokens_before=tokens_before,
-                usage=usage,
+                usage=summary_usage,
                 first_kept_node_id=first_kept_node_id,
                 git_head_sha=self._context.ledger.git_head_sha,
                 ledger_snapshot=ledger_snapshot,
@@ -291,14 +290,14 @@ class Compactor:
         *,
         first_kept: int,
         cut: int,
-    ) -> Message:
+    ) -> tuple[Message, UsageTotals]:
         prompt = SUMMARY_INSTRUCTION
         if instructions:
             prompt += f"\n\nAdditional focus from the user: {instructions}"
         # 仅把 history[:cut] 送入摘要，彻底消除与保留原文 history[cut:] 的重叠。
         built = await self._context.build(end=cut)
         try:
-            return await self._request_summary([*built, Message.user(prompt)], recorder)
+            response = await self._request_summary([*built, Message.user(prompt)], recorder)
         except ContextOverflowError:
             return await self._map_reduce_summarize(
                 recorder,
@@ -306,6 +305,8 @@ class Compactor:
                 first_kept=first_kept,
                 cut=cut,
             )
+        usage = UsageTotals().add(response.usage, requests=int(response.usage is not None))
+        return response, usage
 
     async def _map_reduce_summarize(
         self,
@@ -314,41 +315,48 @@ class Compactor:
         prompt: str,
         first_kept: int,
         cut: int,
-    ) -> Message:
-        """超限兜底：Map-Reduce 分块摘要，先压前半段再与后半段归约，绝不静默丢弃早期需求。"""
+    ) -> tuple[Message, UsageTotals]:
+        """超限兜底：仅在合法调用配对边界执行 Map-Reduce 分块摘要，走完整投影管线并累加两段用量。"""
         history = self._context.history
-        span = cut - first_kept
-        if span < 2:
-            raise ContextOverflowError("Single message exceeds model context window during compaction")
         mid = _find_split_boundary(history, first_kept, cut)
         if mid is None or mid <= first_kept or mid >= cut:
-            mid = first_kept + span // 2
+            raise ContextOverflowError("No valid tool-pair split boundary available for Map-Reduce compaction")
 
         system_msgs = [m for m in await self._context.build(end=first_kept) if m.role == "system"]
         previous = self._context.last_checkpoint
         prev_block = [Message.user(previous.render())] if previous else []
 
-        # Map 阶段：分块独立摘要
-        first_half = [*system_msgs, *prev_block, *history[first_kept:mid]]
-        first_summary_msg = await self._request_summary([*first_half, Message.user(prompt)], recorder)
+        # Map 阶段：经 ContextManager 裁剪/渲染/图片过滤管线投影前半段
+        first_chunk = self._context.project_slice(first_kept, mid)
+        first_summary_msg = await self._request_summary(
+            [*system_msgs, *prev_block, *first_chunk, Message.user(prompt)],
+            recorder,
+        )
+        total_usage = UsageTotals().add(first_summary_msg.usage, requests=int(first_summary_msg.usage is not None))
         first_summary_text = first_summary_msg.text.strip()
         if not first_summary_text:
             raise CompactionError("Map-Reduce first chunk returned empty summary")
 
-        # Reduce 阶段：携带前半段摘要 + 后半段原文生成最终统一摘要
+        # Reduce 阶段：前半段摘要 + 投影后的后半段原文生成最终统一摘要
+        second_chunk = self._context.project_slice(mid, cut)
         reduce_messages = [
             *system_msgs,
             Message.user(f"Intermediate summary of earlier portion:\n\n{first_summary_text}"),
-            *history[mid:cut],
+            *second_chunk,
             Message.user(prompt),
         ]
-        return await self._request_summary(reduce_messages, recorder)
+        final_msg = await self._request_summary(reduce_messages, recorder)
+        total_usage = total_usage.add(final_msg.usage, requests=int(final_msg.usage is not None))
+        return final_msg, total_usage
 
     async def _request_summary(self, messages: list[Message], recorder: RunRecorder) -> Message:
-        """强制 `tool_choice="none"` 发起摘要；若模型仍误调工具且正文过短，剥离 tools 重试一次。"""
+        """强制 `tool_choice="none"` 发起摘要；若整组响应含工具调用且正文过短，剥离 tools 重试一次。"""
         response = await self._invoke_request(messages, recorder, include_tools=True, tool_choice="none")
         text = response.text.strip()
-        if response.tool_calls and len(text) < _MIN_NON_TOOL_SUMMARY_CHARS:
+        had_tool_calls = bool(response.tool_calls) or (
+            isinstance(response.metadata, dict) and response.metadata.get("summary_had_tool_calls") is True
+        )
+        if had_tool_calls and len(text) < _MIN_NON_TOOL_SUMMARY_CHARS:
             logger.warning(
                 "Compaction summary attempted tool call with short text ({} chars); retrying without tools",
                 len(text),

@@ -125,7 +125,9 @@ def is_retryable(error: BaseException) -> bool:
             err_type = (item.error_type or "").lower()
             if code in {"rate_limit_exceeded", "server_error", "overloaded", "timeout"} or "server_error" in err_type:
                 return True
-            return code not in {"invalid_request_error", "authentication_error", "invalid_api_key"}
+            if err_type in {"invalid_request_error", "authentication_error", "permission_error"}:
+                return False
+            return code not in {"invalid_request_error", "authentication_error", "invalid_api_key", "permission_error"}
     return any(
         # 没有状态码的 OpenAIError 是流中途的连接失败或无法解析的响应。
         isinstance(item, (OpenAIError, httpx.TransportError, TimeoutError, IncompleteResponseError))

@@ -16,17 +16,27 @@ DEFAULT_SHELL_TTL_SECONDS = 3600.0
 
 @dataclass
 class SessionShellState:
-    """会话级前台 bash 状态：跨轮保持最新工作目录 `cwd` 与导出环境变量增量 `env_delta`。"""
+    """会话级前台 bash 状态：跨轮保持最新工作目录 `cwd`、导出变量增量 `env_delta` 与已取消变量 `unset_keys`。"""
 
     cwd: Path | None = None
     env_delta: dict[str, str] = field(default_factory=dict[str, str])
+    unset_keys: set[str] = field(default_factory=set[str])
 
 
 _KILL_TASKS: set[asyncio.Task[None]] = set()
 
 
+def _on_kill_done(task: asyncio.Task[None], task_id: str) -> None:
+    _KILL_TASKS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("Failed to kill evicted background shell task_id={}: {}", task_id, exc)
+
+
 def _schedule_kill(process: Process, task_id: str) -> None:
-    """在驱逐后台 shell 条目时异步终止其进程组，防止孤儿进程泄漏。"""
+    """在驱逐后台 shell 条目时异步终止其进程组，防止孤儿进程泄漏并消费异常。"""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -34,7 +44,7 @@ def _schedule_kill(process: Process, task_id: str) -> None:
         return
     task = loop.create_task(process.kill())
     _KILL_TASKS.add(task)
-    task.add_done_callback(_KILL_TASKS.discard)
+    task.add_done_callback(lambda done: _on_kill_done(done, task_id))
 
 
 @dataclass

@@ -47,12 +47,20 @@ class ContextManager:
         history: Sequence[Message] = (),
         checkpoint: Checkpoint | None = None,
         pruned_before: int = 0,
+        message_node_ids: Sequence[str] = (),
         image_input: bool = True,
         cwd: Path | None = None,
     ) -> None:
         self._sources = tuple(sources)
         self._log = log
         self._history: list[Message] = list(history)
+        if message_node_ids:
+            aligned = list(message_node_ids[: len(self._history)])
+            if len(aligned) < len(self._history):
+                aligned.extend("" for _ in range(len(self._history) - len(aligned)))
+            self._message_node_ids: list[str] = aligned
+        else:
+            self._message_node_ids = [""] * len(self._history)
         self._checkpoint = checkpoint
         self._pruned_before = pruned_before
         self._view_changed_at = len(self._history) if checkpoint or pruned_before else 0
@@ -102,7 +110,12 @@ class ContextManager:
         self.ledger.record_tool_round(tool_round, cwd=self._cwd)
 
     def node_id_at(self, index: int) -> str | None:
-        """若底层日志为 DAG v4 写入端，返回历史索引 `index` 对应的真实 `node_id`。"""
+        """返回历史索引 `index` 对应的真实 DAG `node_id`；崩溃修补合成项或无日志时返回 None。"""
+        if not 0 <= index < len(self._history):
+            return None
+        if index < len(self._message_node_ids) and self._message_node_ids[index]:
+            return self._message_node_ids[index]
+        # 兼容未显式传入 message_node_ids 的场景：仅当活跃项数量与历史长度严格一致时才按索引回退
         log = self._log
         dag_index = getattr(log, "index", None)
         if dag_index is None:
@@ -113,7 +126,7 @@ class ContextManager:
         node_ids = getter()
         if isinstance(node_ids, Sequence):
             seq = cast(Sequence[object], node_ids)
-            if 0 <= index < len(seq):
+            if len(seq) == len(self._history):
                 candidate = seq[index]
                 return candidate if isinstance(candidate, str) and candidate else None
         return None
@@ -144,10 +157,15 @@ class ContextManager:
         return self._view_changed_at
 
     def append(self, message: Message) -> None:
-        """在历史末尾追加一条完整消息，并写入 MessageLog。"""
+        """在历史末尾追加一条完整消息，并写入 MessageLog 同步对齐 `node_id`。"""
+        node_id = ""
         if self._log is not None:
             self._log.append(message)
+            raw_id = getattr(self._log, "active_head_node_id", None) or getattr(self._log, "last_node_id", None)
+            if isinstance(raw_id, str):
+                node_id = raw_id
         self._history.append(message)
+        self._message_node_ids.append(node_id)
 
     def checkpoint(self, checkpoint: Checkpoint) -> None:
         """保存 checkpoint 并写入 MessageLog；之后的视图使用摘要加近期原始消息。"""
@@ -191,12 +209,12 @@ class ContextManager:
         head = [Message.system("\n\n".join(system))] if system else []
         return [*head, *self._view(omit, end=end), *extra]
 
-    def _view(self, omit: int, *, end: int | None = None) -> list[Message]:
-        start = (self._checkpoint.first_kept if self._checkpoint else 0) + omit
-        stop = len(self._history) if end is None else min(end, len(self._history))
-        slice_history = self._history[:stop]
+    def project_slice(self, start: int, stop: int) -> list[Message]:
+        """对历史区间 `history[start:stop]` 应用裁剪、快照折叠、结构化块渲染与图片过滤管线。"""
+        bounded_stop = min(stop, len(self._history))
+        slice_history = self._history[:bounded_stop]
         latest_browser, latest_computer = _latest_snapshot_indices(slice_history, start)
-        prune_end = min(self._pruned_before, stop)
+        prune_end = min(self._pruned_before, bounded_stop)
         pruned = [prune_message(message) for message in slice_history[start:prune_end]]
         tail_start = max(start, prune_end)
         recent = [
@@ -205,11 +223,19 @@ class ContextManager:
                 prune_browser=latest_browser is not None and index < latest_browser,
                 prune_computer=latest_computer is not None and index < latest_computer,
             )
-            for index, message in enumerate(slice_history[tail_start:stop], start=tail_start)
+            for index, message in enumerate(slice_history[tail_start:bounded_stop], start=tail_start)
         ]
-        head = [Message.user(self._checkpoint.render())] if self._checkpoint else []
-        rendered = [render_message_parts(message) for message in (*head, *pruned, *recent)]
+        rendered = [render_message_parts(message) for message in (*pruned, *recent)]
         return rendered if self.image_input else [omit_images(message) for message in rendered]
+
+    def _view(self, omit: int, *, end: int | None = None) -> list[Message]:
+        start = (self._checkpoint.first_kept if self._checkpoint else 0) + omit
+        stop = len(self._history) if end is None else min(end, len(self._history))
+        body = self.project_slice(start, stop)
+        head = [render_message_parts(Message.user(self._checkpoint.render()))] if self._checkpoint else []
+        if not self.image_input and head:
+            head = [omit_images(message) for message in head]
+        return [*head, *body]
 
 
 def _latest_snapshot_indices(history: Sequence[Message], start: int) -> tuple[int | None, int | None]:

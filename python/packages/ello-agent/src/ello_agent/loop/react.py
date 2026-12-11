@@ -20,7 +20,15 @@ from ello_agent.context import CompactionPolicy, ContextManager, FileRole, RunRe
 from ello_agent.errors import ContextOverflowError, ElloError, ModelConfigError, RunLimitError
 from ello_agent.events import AgentResult, ModelCompleted, ModelRetrying, ModelStream
 from ello_agent.images import UserInput
-from ello_agent.messages import Content, FunctionCallItem, Message, ReasoningItem, ResponseUsage, coerce_part
+from ello_agent.messages import (
+    AssistantMessageItem,
+    Content,
+    FunctionCallItem,
+    Message,
+    ReasoningItem,
+    ResponseUsage,
+    coerce_part,
+)
 from ello_agent.models import (
     IncompleteResponseError,
     OutputTextDeltaEvent,
@@ -203,7 +211,7 @@ class ReActLoop:
                 "Retry with smaller arguments or split the edit into smaller chunks.",
             )
             return continuations + 1
-        raise IncompleteResponseError("Tool call arguments truncated at max_output_tokens")
+        raise classify_model_error(IncompleteResponseError("Tool call arguments truncated at max_output_tokens"))
 
     async def _execute_tools_and_guard(
         self,
@@ -273,7 +281,14 @@ class ReActLoop:
             tool_choice=tool_choice,
         )
         items = turn_output.items
-        return items[-1].with_content("".join(item.text for item in items))
+        combined_text = "".join(item.text for item in items)
+        had_tool_calls = any(item.tool_calls for item in items)
+        last_meta = items[-1].meta
+        meta = (
+            last_meta.model_copy(update={"metadata": {"summary_had_tool_calls": True}}) if had_tool_calls else last_meta
+        )
+        # 始终封装为 AssistantMessageItem，防止末尾是 ReasoningItem 或 FunctionCallItem 时丢失聚合文本。
+        return Message(item=AssistantMessageItem(content=combined_text), meta=meta)
 
     async def _send(
         self,
