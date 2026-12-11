@@ -1,14 +1,21 @@
 import { Code2, Download, RotateCw, Shield } from 'lucide-react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { useWorktreeFile } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
+import {
+  authorizeDesktopHtmlPreview,
+  isElectronDesktop,
+  revokeDesktopHtmlPreview,
+} from '@/lib/desktop';
 
 export interface HtmlPreviewTabProps {
   title: string;
   filePath?: string;
   worktreeId?: string | null;
+  /** 本地 Worktree 绝对根路径（Electron 桌面端用于签发受控 `ello-preview://` 只读令牌）。 */
+  worktreePath?: string | null;
   /** 直接提供的 HTML 文本（如从 `::ello-visual` 卡片放大到右分屏或 Storybook）。 */
   htmlOverride?: string;
   /** Electron 隔离协议 `ello-preview://` 授权 URL（可选，优先用于本地授权产物）。 */
@@ -41,6 +48,7 @@ export function HtmlPreviewTab({
   title,
   filePath,
   worktreeId,
+  worktreePath,
   htmlOverride,
   previewProtocolUrl,
   onOpenSource,
@@ -48,9 +56,83 @@ export function HtmlPreviewTab({
   const { pick } = useI18n();
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const shouldFetchFile =
+  const canUseDesktopPreview =
     htmlOverride === undefined &&
     !previewProtocolUrl &&
+    isElectronDesktop() &&
+    Boolean(worktreePath && filePath && /\.html?$/i.test(filePath));
+
+  const [authorizedPreview, setAuthorizedPreview] = useState<{
+    token: string;
+    previewUrl: string;
+  } | null>(null);
+  const [authorizingDesktop, setAuthorizingDesktop] = useState(
+    () => canUseDesktopPreview,
+  );
+
+  // Electron 桌面端自动向主进程申请当前工作区本地 .html/.htm 的只读 ello-preview:// 令牌，卸载或切文件时立即撤销
+  useEffect(() => {
+    if (!canUseDesktopPreview || !filePath || !worktreePath) {
+      setAuthorizedPreview(null);
+      setAuthorizingDesktop(false);
+      return;
+    }
+
+    let cancelled = false;
+    let activeToken: string | null = null;
+    setAuthorizedPreview(null);
+    setAuthorizingDesktop(true);
+
+    void authorizeDesktopHtmlPreview({
+      filePath,
+      allowedRoot: worktreePath,
+    })
+      .then((result) => {
+        if (cancelled) {
+          if (result?.token) {
+            void revokeDesktopHtmlPreview(result.token);
+          }
+          return;
+        }
+        if (result) {
+          activeToken = result.token;
+          setAuthorizedPreview({
+            token: result.token,
+            previewUrl: result.previewUrl,
+          });
+        } else {
+          setAuthorizedPreview(null);
+        }
+      })
+      .catch(() => {
+        // 远端工作区或本地路径不可达时自动降级走 Web srcDoc CSP 沙箱通道
+        if (!cancelled) {
+          setAuthorizedPreview(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setAuthorizingDesktop(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (activeToken) {
+        const tokenToRevoke = activeToken;
+        activeToken = null;
+        void revokeDesktopHtmlPreview(tokenToRevoke);
+      }
+    };
+  }, [canUseDesktopPreview, filePath, reloadNonce, worktreePath]);
+
+  const effectivePreviewProtocolUrl =
+    previewProtocolUrl ?? authorizedPreview?.previewUrl;
+
+  const shouldFetchFile =
+    htmlOverride === undefined &&
+    !effectivePreviewProtocolUrl &&
+    !authorizingDesktop &&
     Boolean(filePath && worktreeId);
   const fileQuery = useWorktreeFile(
     shouldFetchFile ? (worktreeId ?? null) : null,
@@ -102,7 +184,7 @@ export function HtmlPreviewTab({
           </span>
           <span
             data-preview-transport={
-              previewProtocolUrl ? 'ello-preview' : 'srcdoc'
+              effectivePreviewProtocolUrl ? 'ello-preview' : 'srcdoc'
             }
             className="shrink-0 rounded border border-border bg-secondary px-1.5 py-px text-2xs text-muted-foreground"
           >
@@ -150,15 +232,15 @@ export function HtmlPreviewTab({
       </header>
 
       <div className="relative min-h-0 flex-1 bg-background">
-        {fileQuery.isLoading && shouldFetchFile ? (
+        {authorizingDesktop || (fileQuery.isLoading && shouldFetchFile) ? (
           <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
             {pick({ zh: '正在加载 HTML 预览…', en: 'Loading HTML preview…' })}
           </div>
-        ) : previewProtocolUrl ? (
+        ) : effectivePreviewProtocolUrl ? (
           <iframe
             key={reloadNonce}
             title={displayName}
-            src={previewProtocolUrl}
+            src={effectivePreviewProtocolUrl}
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             className="h-full w-full border-0 bg-background"

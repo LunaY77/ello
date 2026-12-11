@@ -11,6 +11,8 @@ import type {
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
+  DesktopAuthorizeHtmlPreviewRequest,
+  DesktopAuthorizeHtmlPreviewResult,
   DesktopLogLevel,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,
@@ -191,6 +193,16 @@ export interface DesktopInvokeMap {
     [browserTabId: string, commentId: string, labels?: BrowserInspectLabels],
     { focused: boolean }
   >;
+  previewAuthorizeHtml: DesktopInvokeRoute<
+    'ello:desktop:preview:authorize-html',
+    [request: DesktopAuthorizeHtmlPreviewRequest],
+    DesktopAuthorizeHtmlPreviewResult
+  >;
+  previewRevoke: DesktopInvokeRoute<
+    'ello:desktop:preview:revoke',
+    [token: string],
+    { revoked: boolean }
+  >;
 }
 
 /** 全部受控主进程推送事件 IPC 契约映射表（唯一事实源）。 */
@@ -349,6 +361,10 @@ export interface ElloDesktopBridge {
     commentId: string,
     labels?: BrowserInspectLabels,
   ): Promise<{ focused: boolean }>;
+  authorizeHtmlPreview(
+    request: DesktopAuthorizeHtmlPreviewRequest,
+  ): Promise<DesktopAuthorizeHtmlPreviewResult>;
+  revokeHtmlPreview(token: string): Promise<{ revoked: boolean }>;
   onAgentCursor(
     listener: (payload: BrowserAgentCursorEvent) => void,
   ): () => void;

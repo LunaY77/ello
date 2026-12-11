@@ -48,10 +48,14 @@ const MIME_BY_EXT: Record<string, string> = {
   '.md': 'text/markdown; charset=utf-8',
 };
 
+/** 通过桌面 IPC 授权 `ello-preview://` 仅允许的 HTML 扩展名白名单。 */
+export const HTML_PREVIEW_EXTENSIONS = ['.html', '.htm'] as const;
+
 export interface PreviewAuthorizationEntry {
   readonly token: string;
   readonly resolvedFilePath: string;
   readonly resolvedRootPath: string;
+  readonly allowedExtensions?: readonly string[];
   readonly expiresAt: number;
 }
 
@@ -59,6 +63,8 @@ export interface AuthorizePreviewFileInput {
   filePath: string;
   allowedRoot: string;
   ttlMs?: number;
+  /** 可选扩展名白名单（如 `['.html', '.htm']`），在 `realpathSync` 之后强制校验，杜绝同名符号链接绕过。 */
+  allowedExtensions?: readonly string[];
 }
 
 export interface AuthorizedPreviewResult {
@@ -127,6 +133,18 @@ export class PreviewAuthorizationRegistry {
     if (stat.size > MAX_PREVIEW_FILE_BYTES) {
       throw new Error('Preview file exceeds 16 MiB safety limit');
     }
+    const normalizedExts = input.allowedExtensions?.map((ext) =>
+      ext.toLowerCase(),
+    );
+    if (
+      normalizedExts &&
+      normalizedExts.length > 0 &&
+      !normalizedExts.includes(path.extname(resolvedFile).toLowerCase())
+    ) {
+      throw new Error(
+        `Refused to authorize unsupported preview file extension: ${path.extname(resolvedFile) || '(none)'}`,
+      );
+    }
 
     if (this.entries.size >= MAX_ACTIVE_TOKENS) {
       const oldestKey = this.entries.keys().next().value;
@@ -149,6 +167,7 @@ export class PreviewAuthorizationRegistry {
       token,
       resolvedFilePath: resolvedFile,
       resolvedRootPath: resolvedRoot,
+      allowedExtensions: normalizedExts,
       expiresAt,
     });
 
@@ -210,6 +229,17 @@ export class PreviewAuthorizationRegistry {
       const liveResolved = realpathSync(entry.resolvedFilePath);
       if (!isPathInsideRoot(liveResolved, entry.resolvedRootPath)) {
         return new Response('Preview path escaped allowed root', {
+          status: 403,
+        });
+      }
+      if (
+        entry.allowedExtensions &&
+        entry.allowedExtensions.length > 0 &&
+        !entry.allowedExtensions.includes(
+          path.extname(liveResolved).toLowerCase(),
+        )
+      ) {
+        return new Response('Preview file extension is not permitted', {
           status: 403,
         });
       }

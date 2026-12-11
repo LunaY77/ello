@@ -5,6 +5,8 @@ import { promisify } from 'node:util';
 
 import {
   DESKTOP_IPC_CHANNELS,
+  type DesktopAuthorizeHtmlPreviewRequest,
+  type DesktopAuthorizeHtmlPreviewResult,
   type DesktopLogLevel,
   type OpenInTarget,
 } from '@ello/desktop-contract';
@@ -30,6 +32,10 @@ import type {
   BrowserSyncedCommentPin,
   InspectUiLabels,
 } from './inspect-script.js';
+import {
+  HTML_PREVIEW_EXTENSIONS,
+  type PreviewAuthorizationRegistry,
+} from './preview-protocol.js';
 import { readLocalApiPort, type DesktopTokenStore } from './token-store.js';
 import type {
   BrowserScreenshotResult,
@@ -309,6 +315,7 @@ export interface DesktopIpcDependencies {
   quitHold: QuitHoldGuard;
   tokenStore?: DesktopTokenStore;
   apiProxy?: DesktopApiProxy;
+  previewRegistry?: PreviewAuthorizationRegistry;
   showNotification?: (options: {
     id: number;
     title: string;
@@ -346,6 +353,7 @@ export function registerDesktopIpcHandlers(
     quitHold,
     tokenStore,
     apiProxy,
+    previewRegistry,
     showNotification,
     onLog,
     execRunner,
@@ -818,6 +826,57 @@ export function registerDesktopIpcHandlers(
         commentId,
         parseInspectLabels(labels),
       );
+    },
+  );
+
+  // 本地 HTML 只读沙箱预览（ello-preview://）令牌授权与撤销通道
+  register(
+    DESKTOP_IPC_CHANNELS.previewAuthorizeHtml,
+    (_event, rawRequest: unknown): DesktopAuthorizeHtmlPreviewResult => {
+      if (!previewRegistry) {
+        throw new Error('Desktop preview protocol registry is not configured');
+      }
+      if (!rawRequest || typeof rawRequest !== 'object') {
+        throw new Error('previewAuthorizeHtml requires a request object');
+      }
+      const req = rawRequest as Partial<DesktopAuthorizeHtmlPreviewRequest>;
+      if (typeof req.filePath !== 'string' || !req.filePath.trim()) {
+        throw new Error('previewAuthorizeHtml requires a non-empty filePath');
+      }
+      if (typeof req.allowedRoot !== 'string' || !req.allowedRoot.trim()) {
+        throw new Error(
+          'previewAuthorizeHtml requires a non-empty allowedRoot',
+        );
+      }
+      if (hasControlChar(req.filePath)) {
+        throw new Error('Preview filePath contains forbidden control chars');
+      }
+      const normalizedRoot = validateOpenInPath(req.allowedRoot, homeDirectory);
+      const trimmedFile = req.filePath.trim();
+      const candidateFile =
+        path.isAbsolute(trimmedFile) || /^[a-zA-Z]:[\\/]/.test(trimmedFile)
+          ? trimmedFile
+          : path.resolve(normalizedRoot, trimmedFile);
+
+      return previewRegistry.authorizeFile({
+        filePath: candidateFile,
+        allowedRoot: normalizedRoot,
+        ttlMs: typeof req.ttlMs === 'number' ? req.ttlMs : undefined,
+        allowedExtensions: HTML_PREVIEW_EXTENSIONS,
+      });
+    },
+  );
+
+  register(
+    DESKTOP_IPC_CHANNELS.previewRevoke,
+    (_event, rawToken: unknown): { revoked: boolean } => {
+      if (typeof rawToken !== 'string' || !rawToken.trim()) {
+        throw new Error('previewRevoke requires a non-empty token');
+      }
+      if (!previewRegistry) {
+        return { revoked: false };
+      }
+      return { revoked: previewRegistry.revoke(rawToken.trim()) };
     },
   );
 

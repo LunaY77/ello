@@ -3,12 +3,14 @@ import { useEffect, useState } from 'react';
 
 import { useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
+import type { ListeningPortListResponse } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
 export interface ActiveLocalPort {
   port: number;
   host?: string;
   label?: string;
+  url?: string;
 }
 
 export interface TerminalPortPillProps {
@@ -21,15 +23,25 @@ export interface TerminalPortPillProps {
   className?: string;
 }
 
+/**
+ * 归一化 `GET /v1/worktrees/{wid}/ports` 响应：
+ * 优先读取真实后端契约 `ListeningPortListResponse.items`（同时向下兼容旧 `ports` 字段与裸数组）。
+ */
 function normalizePortList(raw: unknown): ActiveLocalPort[] {
-  const list = Array.isArray(raw)
-    ? raw
-    : raw &&
-        typeof raw === 'object' &&
-        'ports' in raw &&
-        Array.isArray((raw as { ports?: unknown }).ports)
-      ? (raw as { ports: unknown[] }).ports
-      : [];
+  let list: readonly unknown[] = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (raw && typeof raw === 'object') {
+    const envelope = raw as Partial<ListeningPortListResponse> & {
+      ports?: unknown;
+    };
+    if (Array.isArray(envelope.items)) {
+      list = envelope.items;
+    } else if (Array.isArray(envelope.ports)) {
+      list = envelope.ports;
+    }
+  }
+
   const out: ActiveLocalPort[] = [];
   const seen = new Set<number>();
   for (const item of list) {
@@ -49,8 +61,10 @@ function normalizePortList(raw: unknown): ActiveLocalPort[] {
       const rec = item as {
         port?: unknown;
         host?: unknown;
+        process_name?: unknown;
         process?: unknown;
         label?: unknown;
+        url?: unknown;
       };
       const port = typeof rec.port === 'number' ? rec.port : Number(rec.port);
       if (
@@ -60,18 +74,26 @@ function normalizePortList(raw: unknown): ActiveLocalPort[] {
         !seen.has(port)
       ) {
         seen.add(port);
+        const host =
+          typeof rec.host === 'string' && rec.host.trim()
+            ? rec.host.trim()
+            : 'localhost';
+        const url =
+          typeof rec.url === 'string' && /^https?:\/\//i.test(rec.url.trim())
+            ? rec.url.trim()
+            : undefined;
         out.push({
           port,
-          host:
-            typeof rec.host === 'string' && rec.host.trim()
-              ? rec.host.trim()
-              : 'localhost',
+          host,
+          url,
           label:
-            typeof rec.label === 'string'
-              ? rec.label
-              : typeof rec.process === 'string'
-                ? rec.process
-                : undefined,
+            typeof rec.label === 'string' && rec.label.trim()
+              ? rec.label.trim()
+              : typeof rec.process_name === 'string' && rec.process_name.trim()
+                ? rec.process_name.trim()
+                : typeof rec.process === 'string' && rec.process.trim()
+                  ? rec.process.trim()
+                  : undefined,
         });
       }
     }
@@ -134,7 +156,7 @@ export function TerminalPortPill({
       )}
     >
       {ports.slice(0, 3).map((entry) => {
-        const url = `http://localhost:${entry.port}`;
+        const url = entry.url ?? `http://localhost:${entry.port}`;
         return (
           <button
             key={entry.port}

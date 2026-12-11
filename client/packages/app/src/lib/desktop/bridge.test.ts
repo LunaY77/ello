@@ -185,6 +185,18 @@ function makeMockBridge(): {
     focusBrowserComment: vi.fn<ElloDesktopBridge['focusBrowserComment']>(() =>
       Promise.resolve({ focused: true }),
     ),
+    authorizeHtmlPreview: vi.fn<ElloDesktopBridge['authorizeHtmlPreview']>(
+      (req) =>
+        Promise.resolve({
+          token: 'tok_mock',
+          previewUrl: `ello-preview://local/tok_mock/${encodeURIComponent(req.filePath.split('/').pop() ?? 'index.html')}`,
+          partition: 'ello-doc-preview',
+          expiresAt: Date.now() + 60_000,
+        }),
+    ),
+    revokeHtmlPreview: vi.fn<ElloDesktopBridge['revokeHtmlPreview']>(() =>
+      Promise.resolve({ revoked: true }),
+    ),
     onAgentCursor: vi.fn<ElloDesktopBridge['onAgentCursor']>((cb) => {
       cursorCb = cb;
       return () => {

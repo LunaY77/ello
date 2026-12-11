@@ -75,6 +75,7 @@ interface SpacePaneContentProps {
   homeSessionId: string | null;
   contextSessionId: string | null;
   codeWorktreeId: string | null;
+  codeWorktreePath: string | null;
   terminalWorktreeId: string | null;
   onBindWorktree: () => void;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
@@ -89,6 +90,7 @@ function SpacePaneContent({
   homeSessionId,
   contextSessionId,
   codeWorktreeId,
+  codeWorktreePath,
   terminalWorktreeId,
   onBindWorktree,
   onCreateTab,
@@ -270,6 +272,7 @@ function SpacePaneContent({
           title={tab.title}
           filePath={tab.filePath}
           worktreeId={codeWorktreeId}
+          worktreePath={codeWorktreePath}
           htmlOverride={tab.previewHtml}
           onOpenSource={
             botId
@@ -385,6 +388,12 @@ export function BotSpaceWorkspace({
       }),
     [bootstrapWorktrees, botId, bots, contextSession],
   );
+  const codeWorktreePath = useMemo(() => {
+    if (!codeWorktreeId) return null;
+    return (
+      bootstrapWorktrees.find((w) => w.id === codeWorktreeId)?.path ?? null
+    );
+  }, [bootstrapWorktrees, codeWorktreeId]);
   const terminalWorktreeId =
     codeWorktreeId ?? bootstrapWorktrees[0]?.id ?? null;
 
@@ -499,6 +508,7 @@ export function BotSpaceWorkspace({
           homeSessionId={homeSessionId}
           contextSessionId={contextSessionId}
           codeWorktreeId={codeWorktreeId}
+          codeWorktreePath={codeWorktreePath}
           terminalWorktreeId={terminalWorktreeId}
           onBindWorktree={handleBindWorktree}
           onCreateTab={onCreateTab}
@@ -553,6 +563,7 @@ export function BotSpaceWorkspace({
             homeSessionId={homeSessionId}
             contextSessionId={contextSessionId}
             codeWorktreeId={codeWorktreeId}
+            codeWorktreePath={codeWorktreePath}
             terminalWorktreeId={terminalWorktreeId}
             onBindWorktree={handleBindWorktree}
             onCreateTab={onCreateTab}

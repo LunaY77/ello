@@ -1,3 +1,13 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { CdpWsProxy } from './cdp-proxy.js';
@@ -11,6 +21,10 @@ import {
   validateOpenInPath,
   validateOpenInTarget,
 } from './desktop-ipc.js';
+import {
+  ELLO_PREVIEW_PARTITION,
+  PreviewAuthorizationRegistry,
+} from './preview-protocol.js';
 import { createMockElectronRuntime } from './test-helpers.js';
 import { WindowManager } from './window-manager.js';
 
@@ -216,5 +230,98 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     unregister();
     expect(mock.ipcHandlers.size).toBe(0);
     await cdpProxy.close();
+  });
+
+  it('authorizes only workspace .html/.htm files via preview IPC, blocks non-HTML & symlink bypass, and revokes cleanly', async () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), 'ello-ipc-preview-root-'));
+    const outsideDir = mkdtempSync(
+      path.join(tmpdir(), 'ello-ipc-preview-out-'),
+    );
+    try {
+      mkdirSync(path.join(rootDir, 'docs'), { recursive: true });
+      const htmlPath = path.join(rootDir, 'docs', 'demo.html');
+      const envPath = path.join(rootDir, '.env');
+      const sneakyLink = path.join(rootDir, 'sneaky.html');
+      const outsideHtml = path.join(outsideDir, 'escape.html');
+      writeFileSync(htmlPath, '<!doctype html><h1>IPC Preview</h1>', 'utf8');
+      writeFileSync(envPath, 'SECRET=1', 'utf8');
+      writeFileSync(outsideHtml, '<h1>Escape</h1>', 'utf8');
+      symlinkSync(envPath, sneakyLink);
+
+      const mock = createMockElectronRuntime();
+      const windowManager = new WindowManager(mock.runtime);
+      const cdpProxy = new CdpWsProxy(windowManager);
+      const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
+      const quitHold = new QuitHoldGuard();
+      const previewRegistry = new PreviewAuthorizationRegistry();
+
+      const unregister = registerDesktopIpcHandlers({
+        ipcMain: mock.runtime.ipcMain,
+        app: mock.runtime.app,
+        shell: mock.runtime.shell,
+        windowManager,
+        cdpProxy,
+        keepAwake,
+        quitHold,
+        previewRegistry,
+      });
+
+      const authorize = mock.ipcHandlers.get(
+        DESKTOP_IPC_CHANNELS.previewAuthorizeHtml,
+      );
+      const revoke = mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.previewRevoke);
+      expect(authorize).toBeDefined();
+      expect(revoke).toBeDefined();
+
+      // 1. 允许工作区内相对路径 .html 并通过 ello-preview:// 返回 200 + 严格 CSP
+      const authorized = authorize?.(
+        {},
+        { filePath: 'docs/demo.html', allowedRoot: rootDir },
+      ) as {
+        token: string;
+        previewUrl: string;
+        partition: string;
+        expiresAt: number;
+      };
+      expect(authorized.partition).toBe(ELLO_PREVIEW_PARTITION);
+      expect(authorized.previewUrl).toMatch(
+        /^ello-preview:\/\/local\/[0-9a-f]+\/demo\.html$/,
+      );
+      const okRes = previewRegistry.handleRequest(authorized.previewUrl);
+      expect(okRes.status).toBe(200);
+      expect(await okRes.text()).toContain('IPC Preview');
+
+      // 2. 拒绝非 HTML 文件（.env）、同名 .html 符号链接绕过（sneaky.html -> .env）与目录越界
+      expect(() =>
+        authorize?.({}, { filePath: '.env', allowedRoot: rootDir }),
+      ).toThrow(/unsupported preview file extension/i);
+      expect(() =>
+        authorize?.({}, { filePath: 'sneaky.html', allowedRoot: rootDir }),
+      ).toThrow(/unsupported preview file extension/i);
+      expect(() =>
+        authorize?.({}, { filePath: outsideHtml, allowedRoot: rootDir }),
+      ).toThrow(/outside allowed workspace root/i);
+      expect(() =>
+        authorize?.(
+          {},
+          {
+            filePath: path.relative(rootDir, outsideHtml),
+            allowedRoot: rootDir,
+          },
+        ),
+      ).toThrow(/outside allowed workspace root/i);
+
+      // 3. 撤销后立即 403
+      const revoked = revoke?.({}, authorized.token) as { revoked: boolean };
+      expect(revoked).toEqual({ revoked: true });
+      expect(previewRegistry.handleRequest(authorized.previewUrl).status).toBe(
+        403,
+      );
+
+      unregister();
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 });

@@ -10,6 +10,8 @@ import type {
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
+  DesktopAuthorizeHtmlPreviewRequest,
+  DesktopAuthorizeHtmlPreviewResult,
   DesktopLogLevel,
   ElloDesktopBridge,
   OpenInOutcome,
@@ -698,6 +700,37 @@ export async function focusDesktopBrowserComment(
   const bridge = getElectronDesktopBridge();
   if (!bridge || typeof bridge.focusBrowserComment !== 'function') return null;
   return await bridge.focusBrowserComment(browserTabId, commentId, labels);
+}
+
+/** 申请 Electron 隔离协议 `ello-preview://` 只读本地 HTML 预览令牌；纯 Web 环境返回 null。 */
+export async function authorizeDesktopHtmlPreview(
+  request: DesktopAuthorizeHtmlPreviewRequest,
+): Promise<DesktopAuthorizeHtmlPreviewResult | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.authorizeHtmlPreview !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.authorizeHtmlPreview(request);
+  } catch (error) {
+    throw normalizeBridgeError(error);
+  }
+}
+
+/** 撤销已签发的 `ello-preview://` 预览令牌（Tab 卸载或切换文件时调用）。 */
+export async function revokeDesktopHtmlPreview(
+  token: string,
+): Promise<boolean> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.revokeHtmlPreview !== 'function' || !token) {
+    return false;
+  }
+  try {
+    const res = await bridge.revokeHtmlPreview(token);
+    return res.revoked;
+  } catch {
+    return false;
+  }
 }
 
 /** 订阅来自桌面主进程的浏览器实时事件（虚拟光标 / 人工接力 / 标签更新 / 元素批注增删改），返回统一清理函数。 */

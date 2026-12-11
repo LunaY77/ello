@@ -178,6 +178,24 @@ export interface DesktopNotificationClickEvent {
   id: number;
 }
 
+/** 申请受控本地 HTML 文件 `ello-preview://` 只读预览令牌的参数。 */
+export interface DesktopAuthorizeHtmlPreviewRequest {
+  /** 待预览的本地 HTML 文件路径（可为相对于 `allowedRoot` 的路径或绝对路径）。 */
+  filePath: string;
+  /** 工作区允许根目录绝对路径（主进程 `realpathSync` 严格校验，严禁逃逸）。 */
+  allowedRoot: string;
+  /** 可选令牌有效期（毫秒，主进程限幅）。 */
+  ttlMs?: number;
+}
+
+/** 主进程签发的 `ello-preview://` 隔离沙箱预览授权结果。 */
+export interface DesktopAuthorizeHtmlPreviewResult {
+  token: string;
+  previewUrl: string;
+  partition: string;
+  expiresAt: number;
+}
+
 /** 最小 `ipcRenderer` 结构子集，供 Preload 桥接工厂在不依赖 Electron 类型包的条件下使用。 */
 export interface DesktopIpcRendererLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;

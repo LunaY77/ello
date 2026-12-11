@@ -10,6 +10,7 @@ export {
   type ParsedBrowserComment,
 } from './browser-comments';
 export {
+  authorizeDesktopHtmlPreview,
   captureDesktopBrowserScreenshot,
   clearRemoteToken,
   closeDesktopBrowserTab,
@@ -32,6 +33,7 @@ export {
   isElectronDesktop,
   navigateDesktopBrowserTab,
   reloadDesktopBrowserTab,
+  revokeDesktopHtmlPreview,
   sanitizeDesktopIpcErrorMessage,
   saveRemoteToken,
   setDesktopBrowserInspectMode,
@@ -59,6 +61,8 @@ export type {
   BrowserTabBounds,
   BrowserTabLoadError,
   BrowserTabSnapshot,
+  DesktopAuthorizeHtmlPreviewRequest,
+  DesktopAuthorizeHtmlPreviewResult,
   DesktopLogLevel,
   DesktopShellState,
   ElloDesktopBridge,

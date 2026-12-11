@@ -15,6 +15,8 @@ export type {
   BrowserTabBounds,
   BrowserTabLoadError,
   BrowserTabSnapshot,
+  DesktopAuthorizeHtmlPreviewRequest,
+  DesktopAuthorizeHtmlPreviewResult,
   DesktopEventChannel,
   DesktopEventKey,
   DesktopEventMap,
