@@ -216,4 +216,18 @@ describe('notification prefs', () => {
     expect(third.prefs.getPrefsState().notifications.enabled).toBe(true);
     expect(third.prefs.getPrefsState().notifications.approval).toBe(false);
   });
+
+  it('persists defaultWorkspaceId and migrates legacy ello.defaultWorkspaceId key', async () => {
+    localStorage.setItem('ello.defaultWorkspaceId', 'proj_legacy_1');
+    const first = await freshStores();
+    expect(first.prefs.getPrefsState().defaultWorkspaceId).toBe(
+      'proj_legacy_1',
+    );
+
+    first.prefs.getPrefsActions().setDefaultWorkspaceId('proj_new_2');
+    expect(localStorage.getItem('ello.defaultWorkspaceId')).toBe('proj_new_2');
+
+    const second = await freshStores();
+    expect(second.prefs.getPrefsState().defaultWorkspaceId).toBe('proj_new_2');
+  });
 });

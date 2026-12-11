@@ -165,7 +165,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   await modelBtn.click();
   const modelMenu = page.getByTestId('model-picker-menu');
   await expect(modelMenu).toBeVisible();
-  await expect(page.getByRole('tablist')).toHaveCount(0);
+  await expect(modelMenu.getByRole('tablist')).toHaveCount(0);
   await expect(
     modelMenu.getByRole('menuitemradio', { name: /Claude Sonnet 5\.5/ }),
   ).toBeVisible();

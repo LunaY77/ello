@@ -32,11 +32,14 @@ async function connectAndOpenBrowser(page: Page) {
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
 
-  await page.getByRole('button', { name: '新标签页' }).click();
-  const launcherInput = page.getByPlaceholder('搜索文件、工具或输入网址…');
-  await launcherInput.fill('localhost:5173');
-  await launcherInput.press('Enter');
+  // Open Browser directly in the right split pane alongside the conversation
+  await page.getByTestId('space-tab-add-primary').click();
+  await page.getByTestId('space-add-split-browser-primary').click();
   await expect(page.getByTestId('browser-tab')).toBeVisible();
+  const addressInput = page.getByLabel('页面地址');
+  await addressInput.fill('localhost:5173');
+  await addressInput.press('Enter');
+  await expect(addressInput).toHaveValue('http://localhost:5173');
 }
 
 test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, navigation, validation, and bilingual parity', async ({
@@ -100,7 +103,7 @@ test('embedded BrowserTab Web/Headless mode: Antigravity single-row toolbar, nav
   await expect(
     page.getByRole('button', { name: 'Add screenshot to conversation' }),
   ).toBeVisible();
-  const moreBtn = page.getByRole('button', { name: 'More actions' });
+  const moreBtn = browserTab.getByRole('button', { name: 'More actions' });
   await expect(moreBtn).toBeVisible();
   await moreBtn.click();
   await expect(
@@ -250,6 +253,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         headers.set('Accept', 'text/event-stream');
         const controller = new AbortController();
         const streamId = `sse-${++sseSeq}`;
+        proxySseControllers.set(streamId, controller);
         const base = req.baseUrl.replace(/\/+$/, '');
         const res = await fetch(`${base}${req.path}`, {
           method: 'GET',
@@ -259,6 +263,7 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         const outHeaders: [string, string][] = [];
         res.headers.forEach((v, k) => outHeaders.push([k, v]));
         if (!res.ok || !res.body) {
+          proxySseControllers.delete(streamId);
           const buf = new Uint8Array(await res.arrayBuffer());
           return {
             streamId,
@@ -267,7 +272,6 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
             bodyBase64: bytesToBase64(buf),
           };
         }
-        proxySseControllers.set(streamId, controller);
         const reader = res.body.getReader();
         void (async () => {
           try {
@@ -309,7 +313,13 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
       },
       showNotification: () => Promise.resolve({ ok: true }),
       desktopLog: () => Promise.resolve({ ok: true }),
-      createBrowserTab: () => Promise.resolve(snap()),
+      createBrowserTab: (opts?: { browserTabId?: string; url?: string }) =>
+        Promise.resolve(
+          snap({
+            browser_tab_id: opts?.browserTabId ?? 'btab_home-dev-lead',
+            url: opts?.url ?? 'http://localhost:5173',
+          }),
+        ),
       setBrowserTabBounds: (id: string, bounds: unknown) => {
         boundsCalls.push({ id, bounds });
         return Promise.resolve(snap({ browser_tab_id: id }));

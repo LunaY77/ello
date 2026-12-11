@@ -8,6 +8,10 @@ export {
 } from './components/BotInfoPanel';
 export { BrowserTab, type BrowserTabProps } from './components/BrowserTab';
 export {
+  ForkThreadTab,
+  type ForkThreadTabProps,
+} from './components/ForkThreadTab';
+export {
   ItemDetailView,
   type ItemDetailViewProps,
 } from './components/ItemDetailView';
@@ -38,3 +42,14 @@ export {
   type WorkspacePanelProps,
 } from './components/WorkspacePanel';
 export { usePtyStore } from './model/pty-store';
+export {
+  destroyAllPtyEntries,
+  destroyPtyEntriesByPrefix,
+  destroyPtyEntry,
+  getPtyRunningProcessLabel,
+  getPtyRunningProcessLabelByPrefix,
+  hasPtyActiveProcess,
+  hasPtyActiveProcessByPrefix,
+  hasPtyPoolEntry,
+  subscribePtyPool,
+} from './model/pty-pool';

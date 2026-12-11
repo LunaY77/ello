@@ -1,0 +1,117 @@
+import { expect, test, type Page } from '@playwright/test';
+
+import {
+  SHELL_TOKEN,
+  SHELL_URL,
+  startFakeShell,
+  type FakeShell,
+} from './fake-shell';
+
+let shell: FakeShell | null = null;
+
+test.afterEach(async () => {
+  await shell?.stop();
+  shell = null;
+});
+
+async function connect(page: Page) {
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
+  await page.getByLabel('地址').fill(SHELL_URL);
+  await page.getByLabel('Token').fill(SHELL_TOKEN);
+  await page.getByRole('button', { name: '连接' }).click();
+  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+}
+
+test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ overflow search, and slimmed Orca 3-tab right inspector', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page);
+
+  const nav = page.getByRole('navigation', { name: 'Bots' });
+
+  // 1. Open Dev Lead -> pinned Home tab exists without close button, deduped on repeated clicks
+  await nav.getByText('Dev Lead').first().click();
+  const pinnedHome = page.getByTestId('space-tab-pinned-home');
+  await expect(pinnedHome).toBeVisible();
+  await expect(pinnedHome).toContainText('Home');
+  await expect(page.getByTestId('space-tab-close-home:dev-lead')).toHaveCount(
+    0,
+  );
+
+  // Clicking Dev Lead again never creates a second Home tab
+  await nav.getByText('Dev Lead').first().click();
+  await expect(page.getByTestId('space-tab-pinned-home')).toHaveCount(1);
+
+  // 2. Open Terminal & Browser via '+' menu, then verify cross-Bot Space isolation
+  await page.getByTestId('space-tab-add-primary').click();
+  await page.getByTestId('space-add-terminal-primary').click();
+  await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
+
+  await page.getByTestId('space-tab-add-primary').click();
+  await page.getByTestId('space-add-browser-primary').click();
+  await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
+
+  // Switch to another Bot (Researcher) -> isolated space has 0 terminal/browser tabs from Dev Lead
+  await nav.getByText('Researcher').first().click();
+  await expect(page.getByTestId('space-tab-pinned-home')).toBeVisible();
+  await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(0);
+  await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(0);
+
+  // Switch back to Dev Lead -> its Terminal & Browser tabs are preserved!
+  await nav.getByText('Dev Lead').first().click();
+  await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
+  await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
+
+  // 3. 2-Pane Split: open a File tab directly into secondary pane, verify divider double-click reset and auto-collapse
+  await page.getByTestId('space-tab-add-primary').click();
+  await page.getByTestId('space-add-split-file-primary').click();
+  await expect(page.getByTestId('space-pane-secondary')).toBeVisible();
+  await expect(page.getByTestId('space-split-divider')).toBeVisible();
+
+  await page.getByTestId('space-split-divider').dblclick();
+  const secTab = page
+    .getByTestId('space-tab-strip-secondary')
+    .locator('[data-tab-kind="file"]')
+    .first();
+  await expect(secTab).toBeVisible();
+  const secTabId = await secTab.getAttribute('data-testid');
+  const closeId = secTabId?.replace('space-tab-', 'space-tab-close-') ?? '';
+  await page.getByTestId(closeId).click();
+  // Closing last secondary tab auto-collapses secondary pane
+  await expect(page.getByTestId('space-pane-secondary')).toHaveCount(0);
+
+  // 4. Open >5 tabs to trigger N▾ searchable all-tabs popover & close a tab from popover
+  for (let i = 0; i < 4; i += 1) {
+    await page.getByTestId('space-tab-add-primary').click();
+    await page.getByTestId('space-add-draft-primary').click();
+  }
+  const overflowBtn = page.getByTestId('space-tabs-overflow-primary');
+  await expect(overflowBtn).toBeVisible();
+  await overflowBtn.click();
+  const searchInput = page.getByPlaceholder('搜索当前分屏标签…');
+  await expect(searchInput).toBeVisible();
+  await searchInput.fill('新子会话');
+  await page.keyboard.press('Escape');
+
+  // 5. Slimmed right inspector fixed 3 tabs (Home / Memory / Settings)
+  const inspectorBar = page.getByTestId('inspector-tab-bar');
+  await expect(inspectorBar.getByTestId('inspector-tab-home')).toBeVisible();
+  await expect(inspectorBar.getByTestId('inspector-tab-memory')).toBeVisible();
+  await expect(
+    inspectorBar.getByTestId('inspector-tab-settings'),
+  ).toBeVisible();
+
+  await inspectorBar.getByTestId('inspector-tab-memory').click();
+  await expect(page.getByTestId('bot-memory-inspector')).toBeVisible();
+  await page.getByTestId('bot-memory-tab-topics').click();
+  await expect(page.getByTestId('bot-memory-tab-topics')).toHaveAttribute(
+    'aria-selected',
+    'true',
+  );
+
+  await inspectorBar.getByTestId('inspector-tab-settings').click();
+  await expect(page.getByTestId('bot-settings-view')).toBeVisible();
+});

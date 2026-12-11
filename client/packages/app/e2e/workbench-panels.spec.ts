@@ -118,27 +118,22 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('bot-home-header')).toBeVisible();
 
-  // Open a Code tab via '+' launcher -> open rg Contents search with Case Sensitive & Whole Word
-  await page.getByRole('button', { name: '新标签页' }).click();
-  const launcherSearch = page.getByPlaceholder('搜索文件、工具或输入网址…');
-  await launcherSearch.fill('__init__.py');
-  await page
-    .getByRole('button', { name: /__init__\.py/ })
-    .first()
-    .click();
+  // Open a File/Code tab via top SpaceTabBar '+' -> open rg Contents search
+  await page.getByTestId('space-tab-add-primary').click();
+  await page.getByTestId('space-add-split-file-primary').click();
   await page.getByRole('button', { name: '全文搜索' }).click();
   const searchInput = page.getByPlaceholder(/rg 全文检索/);
   await searchInput.fill('PermissionMode');
   await expect(page.getByText(/处匹配/)).toBeVisible();
 
-  // Verify sidebar bottom dock does not render a Terminal button; toggle unified right-panel Terminal tab via ⌘J / Ctrl+J
+  // Verify sidebar bottom dock does not render a Terminal button; open Bot Space Terminal tab via ⌘J / Ctrl+J
   await expect(
     nav.getByRole('button', { name: '终端', exact: true }),
   ).toHaveCount(0);
   const terminalShortcut = await resolvePrimaryShortcut(page, 'j');
   await page.keyboard.press(terminalShortcut);
-  const rightAside = page.getByRole('complementary', { name: '右侧栏' });
-  const terminalSection = rightAside.getByRole('region', { name: '终端' });
+  const workspace = page.getByTestId('bot-space-workspace');
+  const terminalSection = workspace.getByRole('region', { name: '终端' });
   await expect(terminalSection).toBeVisible();
 
   await terminalSection.getByRole('button', { name: '水平分屏' }).click();
@@ -177,9 +172,8 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await guardDialog.getByRole('button', { name: '取消' }).click();
   await expect(guardDialog).toBeHidden();
 
-  // Press ⌘J / Ctrl+J again -> cleanly collapses right panel
-  await page.keyboard.press(terminalShortcut);
-  await expect(terminalSection).toBeHidden();
+  // Switch back to pinned Home tab cleanly (terminal stays alive in persistent pool)
+  await page.getByTestId('space-tab-pinned-home').click();
 
   // Open Usage FinOps dialog (⌘U equivalent via C07 StatusBar quota chip) -> T3 Code layout + GitHub Activity heatmap + Tokens + Limits
   await page.getByTestId('status-quota-chip').click();
