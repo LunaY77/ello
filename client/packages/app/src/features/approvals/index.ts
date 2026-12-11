@@ -3,5 +3,9 @@ export {
   NeedsYouInlinePrompt,
   type NeedsYouInlinePromptProps,
 } from './components/NeedsYouInlinePrompt';
-export { approvalIdOf } from './model/status';
+export {
+  approvalArgumentsOf,
+  approvalIdOf,
+  approvalToolOf,
+} from './model/status';
 export { findApproval, useWatchApprovals } from './model/use-approvals';

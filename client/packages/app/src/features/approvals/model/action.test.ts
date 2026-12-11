@@ -288,4 +288,60 @@ describe('arguments the renderers do not show are listed, never dropped', () => 
       ),
     ).toMatchObject({ cwd: '/w', continueSession: 's9', sessionId: null });
   });
+
+  it('normalizes Claude CLI capitalized tool names (Bash, Edit, Write) without falling back to generic JSON', () => {
+    const bashView = actionView(
+      'Bash',
+      JSON.stringify({ command: 'echo hi', timeout: 15 }),
+    );
+    expect(bashView).toEqual({
+      kind: 'bash',
+      command: 'echo hi',
+      background: null,
+      timeout: 15,
+      timeoutListed: false,
+      extra: [],
+    });
+    expect(headline(bashView)).toBe('运行一条命令');
+    expect(toolLabel('Bash')).toBe('命令');
+
+    const editView = actionView(
+      'Edit',
+      JSON.stringify({
+        file_path: '/work/src/main.ts',
+        old_string: 'foo',
+        new_string: 'bar',
+      }),
+    );
+    expect(editView).toEqual({
+      kind: 'edit',
+      path: '/work/src/main.ts',
+      before: 'foo',
+      after: 'bar',
+      replaceAll: null,
+      extra: [],
+    });
+    expect(headline(editView)).toBe('修改文件 main.ts');
+    expect(toolLabel('Edit')).toBe('修改文件');
+
+    const writeView = actionView(
+      'Write',
+      JSON.stringify({ file_path: '/work/README.md', content: '# Hello' }),
+    );
+    expect(writeView).toEqual({
+      kind: 'write',
+      path: '/work/README.md',
+      content: '# Hello',
+      extra: [],
+    });
+    expect(headline(writeView)).toBe('写入文件 README.md');
+    expect(toolLabel('Write')).toBe('写入文件');
+
+    // Original casing is preserved when falling back to raw text
+    expect(actionView('Bash', '{invalid')).toEqual({
+      kind: 'raw',
+      tool: 'Bash',
+      text: '{invalid',
+    });
+  });
 });
