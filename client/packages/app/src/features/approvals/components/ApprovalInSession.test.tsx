@@ -284,4 +284,96 @@ describe('an asked call in the conversation (inbox cmd approval)', () => {
     expect(resolved).toHaveTextContent('已答复');
     expect(resolved).toHaveTextContent('直接基于 Batch 4 HEAD 施工');
   });
+
+  it('mounts live pending /v1/inbox approval card in SessionView without function_call_output.metadata.approval_id, renders Bash block for capitalized tool, and resolves cleanly', async () => {
+    const backend = new FakeBackend();
+    const session = backend.addSession({ title: '真实 Claude 审批链路' });
+    const liveApproval: InboxItem = {
+      id: 'inb-live-bash-1',
+      kind: 'cmd',
+      state: 'pending',
+      bot_id: SEED_BOT_IDS.devLead,
+      session_id: session.id,
+      run_id: 'run-live-1',
+      title: '运行命令 echo hi',
+      summary: '真实 Claude stdio 审批挂起',
+      payload: {
+        tool: 'Bash',
+        command_or_args: { command: 'echo hi' },
+        risk_level: 'L2',
+      },
+      resolution: null,
+      args_hash: 'sha256:echo-hi-live',
+      created_at: '2026-12-11T08:00:00.000Z',
+      resolved_at: null,
+      expires_at: null,
+      revision: 1,
+    };
+    // 另一个会话的审批不应混入当前会话
+    const otherSession = backend.addSession({ title: '其他会话' });
+    backend.inbox.unshift(
+      {
+        ...liveApproval,
+        id: 'inb-other-session',
+        session_id: otherSession.id,
+      },
+      liveApproval,
+    );
+
+    // 严格还原真实后端挂起状态：records 仅含用户消息 + run.started，无 function_call_output.metadata.approval_id
+    backend.appendOwnerMessage(session.id, '帮我运行 echo hi');
+    backend.startRun(session.id, 'run-live-1');
+
+    const user = userEvent.setup();
+    open(backend, session.id);
+
+    const liveContainer = await screen.findByTestId(
+      'transcript-live-approvals',
+    );
+    const card = await within(liveContainer).findByTestId('approval-call-card');
+    expect(card).toHaveClass('security-surface');
+    // 大写 "Bash" 归一为命令视图（而非 raw JSON）
+    expect(within(card).getByText('运行一条命令')).toBeInTheDocument();
+    expect(within(card).getByText('echo hi')).toBeInTheDocument();
+    expect(within(card).queryByText(/"command"/)).toBeNull();
+    // 仅渲染当前会话审批，绝不混入其他会话
+    expect(
+      screen.queryByRole('region', { name: /inb-other-session/ }),
+    ).toBeNull();
+
+    await user.click(
+      within(card).getByRole('button', { name: '允许 #inb-live-bash-1' }),
+    );
+    await waitFor(() => {
+      expect(
+        backend.inbox.find((item) => item.id === 'inb-live-bash-1')?.state,
+      ).toBe('resolved');
+    });
+    const resolveReq = backend.requests.find(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === '/v1/inbox/inb-live-bash-1/resolve',
+    );
+    expect(resolveReq?.body).toMatchObject({
+      kind: 'cmd',
+      decision: 'allow',
+      decided_via: 'app',
+      expected_revision: 1,
+      expected_args_hash: 'sha256:echo-hi-live',
+    });
+
+    // 审批处理完成后，底部实时挂载区自然退场，不留残影
+    await waitFor(() => {
+      expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
+    });
+  });
+
+  it('deduplicates pending approvals that are already rendered inline via function_call_output.metadata.approval_id', async () => {
+    const { backend, session } = setup();
+    open(backend, session.id);
+
+    await screen.findByRole('region', { name: '等你批准 #inb-cmd-1' });
+    expect(screen.getAllByTestId('approval-call-card')).toHaveLength(1);
+    expect(screen.queryByTestId('transcript-live-approvals')).toBeNull();
+  });
 });
