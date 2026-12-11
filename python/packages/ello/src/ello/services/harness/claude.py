@@ -186,6 +186,10 @@ class ClaudeHarness(SubprocessHarness):
             skill_roots=self._skill_roots,
         )
 
+    def injects_system_prompt_via_argv(self) -> bool:
+        """Claude CLI 通过 `--append-system-prompt` 注入系统上下文，不在 stdin 首轮重复拼接。"""
+        return True
+
     def build_argv(self, request: HarnessRunRequest, *, executable: str) -> list[str]:
         """构造 `claude -p --input-format stream-json --output-format stream-json` 参数数组（严禁 `-p=`）。
 
@@ -217,6 +221,9 @@ class ClaudeHarness(SubprocessHarness):
             argv.extend(["--resume", request.harness_ref])
         if request.prompt_suggestions:
             argv.extend(["--prompt-suggestions", "true"])
+        system_prompt = request.agent_spec.prompt.strip()
+        if system_prompt:
+            argv.extend(["--append-system-prompt", system_prompt])
         for root in request.boundary.roots:
             if root != request.boundary.cwd:
                 argv.extend(["--add-dir", str(root)])

@@ -131,6 +131,11 @@ async def deliver_mailbox_via_scheduler(
         return None, None, "deferred_draining", row
 
     delivered_rows = await msg_repo.mark_delivered([row.id])
+    await msg_repo.record_delivery(
+        session_id=target_session_id,
+        message_id=row.id,
+        operation_id=submission.run_id or submission.queue_item_id or row.id,
+    )
     updated_row = delivered_rows[0] if delivered_rows else row
     return target_session_id, submission.run_id, submission.disposition, updated_row
 

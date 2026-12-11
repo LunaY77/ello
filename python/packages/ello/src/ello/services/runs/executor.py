@@ -48,6 +48,8 @@ if TYPE_CHECKING:
 
 _MAX_TRACKED_CACHE_SESSIONS = 4096
 _CACHE_BREAK_DROP_RATIO = 0.5
+DEFAULT_RUN_TIMEOUT_SECONDS: float = 1800.0
+type RunTerminalCallback = Callable[[ActiveRun, str, str | None, str | None], Awaitable[None]]
 _UNEXPECTED_EXEC_ERRORS = (
     ElloError,
     RuntimeError,
@@ -83,6 +85,8 @@ class RunExecutor:
         reacquire_llm_slot: Callable[[str], Awaitable[None]],
         schedule_queue_drain: Callable[[str], None],
         tracing: Tracing | None = None,
+        default_timeout_seconds: float | None = DEFAULT_RUN_TIMEOUT_SECONDS,
+        on_run_terminal: RunTerminalCallback | None = None,
     ) -> None:
         self._db = db
         self._journal = journal
@@ -101,7 +105,18 @@ class RunExecutor:
         self._reacquire_llm_slot = reacquire_llm_slot
         self._schedule_queue_drain = schedule_queue_drain
         self._tracing = tracing
+        self._default_timeout_seconds = default_timeout_seconds
+        self._on_run_terminal = on_run_terminal
         self._session_cached_tokens: OrderedDict[str, int] = OrderedDict()
+
+    @property
+    def default_timeout_seconds(self) -> float | None:
+        """单次 Run 的默认硬超时上限（秒）。"""
+        return self._default_timeout_seconds
+
+    def set_on_run_terminal(self, callback: RunTerminalCallback | None) -> None:
+        """注册 Run 终态/异常退出回调（供 `SwarmService` 在 Worker 崩溃或超时时兜底收敛任务）。"""
+        self._on_run_terminal = callback
 
     async def execute_run(
         self,
@@ -171,6 +186,18 @@ class RunExecutor:
                         error_message=final_error_message,
                     )
                 await self._cleanup_active_run(active, final_status=final_status)
+                if self._on_run_terminal is not None and active.dispatch_id is not None:
+                    try:
+                        await asyncio.shield(
+                            self._on_run_terminal(active, final_status, final_error_type, final_error_message)
+                        )
+                    except _UNEXPECTED_EXEC_ERRORS:
+                        log.exception(
+                            "Run 终态 Swarm 回调执行失败",
+                            event_name="run_terminal_swarm_callback_failed",
+                            run_id=active.run_id,
+                            dispatch_id=active.dispatch_id,
+                        )
 
     async def cancel_active_run(self, active: ActiveRun) -> None:
         """按显式生命周期阶段无死锁取消运行中或排队中的 Run。"""
@@ -355,6 +382,25 @@ class RunExecutor:
             await handle.cancel()
             return HarnessRunOutcome(status="cancelled")
 
+        timeout = self._default_timeout_seconds
+        if timeout is not None and timeout > 0:
+            try:
+                async with asyncio.timeout(timeout):
+                    return await handle.wait()
+            except TimeoutError:
+                log.warning(
+                    "Run 执行触发默认超时上限，正在强停底层句柄",
+                    event_name="run_execution_timed_out",
+                    run_id=active.run_id,
+                    session_id=active.session_id,
+                    timeout_seconds=timeout,
+                )
+                await asyncio.shield(handle.cancel())
+                return HarnessRunOutcome(
+                    status="failed",
+                    error_code="RUN_TIMEOUT",
+                    error_message=f"Run timed out after {timeout:.0f}s.",
+                )
         return await handle.wait()
 
     async def _build_execution_request(

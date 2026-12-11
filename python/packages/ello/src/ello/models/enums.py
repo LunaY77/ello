@@ -131,6 +131,7 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "swarm_tasks",
     "swarm_dispatches",
     "bot_messages",
+    "mailbox_deliveries",
     "work_items",
     "work_item_comments",
     "work_item_links",

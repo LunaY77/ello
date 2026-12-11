@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 
 from pydantic import JsonValue
@@ -13,6 +14,7 @@ from ello.core.logging import log
 from ello.models import SwarmTaskRow, SwarmTaskStatus
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.runs import RunScheduler
+from ello.services.runs.state import ActiveRun
 
 from .errors import (
     StaleDispatchError,
@@ -27,7 +29,7 @@ from .guard import (
     verify_dispatch_report_scope,
     verify_task_mutation_scope,
 )
-from .message_repository import BotMessageRepository, SwarmDispatchRepository
+from .message_repository import BotMessageRepository, SwarmDispatchRepository, SwarmPeerDirectory
 from .models import (
     SwarmDispatchView,
     SwarmSpawnResult,
@@ -39,6 +41,7 @@ from .models import (
 )
 from .routing import ScopedBotRouter
 from .task_repository import TERMINAL_SWARM_TASK_STATUSES, UNSET, SwarmTaskRepository
+from .wakeup import deliver_mailbox_via_scheduler
 
 
 class SwarmService:
@@ -59,6 +62,8 @@ class SwarmService:
         self._task_repo = SwarmTaskRepository(db)
         self._dispatch_repo = SwarmDispatchRepository(db)
         self._msg_repo = BotMessageRepository(db)
+        self._peers = SwarmPeerDirectory(db)
+        scheduler.set_run_terminal_hook(self.handle_run_terminal)
 
     async def _hydrate_tasks(self, rows: Sequence[SwarmTaskRow]) -> list[SwarmTaskView]:
         """批量水合任务的 `origin_bot_id/handle`、`assigned_bot_handle` 与 `worktree_branch`。"""
@@ -120,6 +125,8 @@ class SwarmService:
             target=to,
             caller_session_id=coordinator_session_id,
             worktree_id=worktree_id,
+            dedicated_session=True,
+            task_title=title,
         )
         resolved_tp, resolved_ts = resolve_outbound_trace(traceparent, tracestate)
         task_row, dispatch_row = await self._task_repo.create_task_with_dispatch(
@@ -497,9 +504,132 @@ class SwarmService:
             status=outcome.task.status,
             revision=outcome.task.revision,
         )
+        if new_status in ("completed", "failed"):
+            await self._notify_coordinator_task_settled(
+                task=outcome.task,
+                dispatch_id=outcome.dispatch.id,
+                worker_session_id=caller_session_id,
+                worker_bot_id=caller_bot_id,
+                status=new_status,
+                result=result,
+            )
         return (
             task_view,
             row_to_dispatch_view(outcome.dispatch),
+        )
+
+    async def handle_run_terminal(
+        self,
+        active: ActiveRun,
+        final_status: str,
+        error_code: str | None,
+        error_message: str | None,
+    ) -> None:
+        """Run 终态/异常兜底回调：若 Worker 崩溃或超时且未上报任务结果，自动收敛任务为 `failed` 并唤醒主控。"""
+        if active.dispatch_id is None or final_status not in ("failed", "cancelled"):
+            return
+        dispatch = await self._dispatch_repo.get(active.dispatch_id)
+        if dispatch is None or dispatch.status != "running":
+            return
+        fallback_result: dict[str, JsonValue] = {
+            "source": "run_terminal_fallback",
+            "run_id": active.run_id,
+            "final_status": final_status,
+            "error_code": error_code or "RUN_FAILED",
+            "error_message": error_message or f"Worker run ended with status '{final_status}'.",
+        }
+        outcome = await self._task_repo.fenced_update_task(
+            dispatch.task_id,
+            dispatch_id=dispatch.id,
+            new_status="failed",
+            result=fallback_result,
+        )
+        if not outcome.applied or outcome.dispatch is None:
+            return
+        await self._hydrate_and_publish_task(outcome.task, op="updated")
+        publish_dispatch_event(self._realtime, outcome.dispatch, swarm_id=outcome.task.swarm_id, op="updated")
+        log.warning(
+            "Worker Run 异常终态触发 Swarm 任务自动收敛并唤醒主控",
+            event_name="swarm_dispatch_terminal_fallback",
+            task_id=outcome.task.id,
+            dispatch_id=outcome.dispatch.id,
+            run_id=active.run_id,
+            final_status=final_status,
+            error_code=error_code,
+        )
+        await self._notify_coordinator_task_settled(
+            task=outcome.task,
+            dispatch_id=outcome.dispatch.id,
+            worker_session_id=dispatch.session_id,
+            worker_bot_id=dispatch.bot_id,
+            status="failed",
+            result=fallback_result,
+        )
+
+    async def _notify_coordinator_task_settled(
+        self,
+        *,
+        task: SwarmTaskRow,
+        dispatch_id: str,
+        worker_session_id: str,
+        worker_bot_id: str,
+        status: SwarmTaskStatus,
+        result: Mapping[str, JsonValue] | None,
+    ) -> None:
+        """Worker 完工或失败后，向 `coordinator_session_id` 持久化结果摘要并唤醒主控会话。"""
+        coordinator_session_id = task.coordinator_session_id
+        if not coordinator_session_id or coordinator_session_id == worker_session_id:
+            return
+        coordinator_session = await self._peers.get_session(coordinator_session_id)
+        if coordinator_session is None or coordinator_session.archived_at is not None:
+            return
+        coordinator_bot_id = task.origin_bot_id or coordinator_session.bot_id
+        result_dict: dict[str, JsonValue] = dict(result) if result is not None else {}
+        summary_text = (
+            f"Swarm task '{task.title}' (task_id={task.id}, dispatch_id={dispatch_id}) settled with status={status}."
+        )
+        if result_dict:
+            compact_result = json.dumps(result_dict, ensure_ascii=False)[:2000]
+            summary_text = f"{summary_text}\nResult: {compact_result}"
+
+        resolved_tp, resolved_ts = resolve_outbound_trace(None, None)
+        msg_row = await self._msg_repo.create(
+            swarm_id=task.swarm_id,
+            from_session_id=worker_session_id,
+            from_bot_id=worker_bot_id,
+            to_session_id=coordinator_session_id,
+            to_bot_id=coordinator_bot_id,
+            kind="reply",
+            payload={
+                "task_id": task.id,
+                "dispatch_id": dispatch_id,
+                "title": task.title,
+                "status": status,
+                "result": result_dict,
+                "body": summary_text,
+            },
+            dispatch_id=dispatch_id,
+            status="pending",
+            traceparent=resolved_tp,
+            tracestate=resolved_ts,
+            awaits_answer=False,
+        )
+        publish_message_event(self._realtime, msg_row, created=True)
+        woke_sid, woke_rid, disposition, _ = await deliver_mailbox_via_scheduler(
+            msg_row,
+            peers=self._peers,
+            scheduler=self._scheduler,
+            msg_repo=self._msg_repo,
+        )
+        log.info(
+            "Swarm 任务结算已唤醒主控会话",
+            event_name="swarm_coordinator_woken",
+            task_id=task.id,
+            dispatch_id=dispatch_id,
+            status=status,
+            coordinator_session_id=woke_sid or coordinator_session_id,
+            woke_run_id=woke_rid,
+            disposition=disposition,
         )
 
 

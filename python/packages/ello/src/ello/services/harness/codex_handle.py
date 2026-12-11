@@ -201,13 +201,7 @@ class CodexDualTrackHandle:
         return await self._driver
 
     def _compose_prompt_text(self) -> str:
-        parts: list[str] = []
-        if self._request.handoff_pack is not None and self._request.handoff_pack.summary_markdown:
-            parts.append(self._request.handoff_pack.summary_markdown)
-        user_text = render_run_inputs(self._request.inputs)
-        if user_text:
-            parts.append(user_text)
-        return "\n\n".join(parts)
+        return self._harness.compose_initial_prompt(self._request)
 
     async def _pump_app_server_stdout(self, stdout: asyncio.StreamReader) -> None:
         while (msg := await read_json_line(stdout)) is not None:

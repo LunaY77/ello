@@ -102,6 +102,9 @@ class RunRepository:
         harness_pid: int | None = None,
         trace_id: str | None = None,
         parent_span_id: str | None = None,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
+        timeout_seconds: float | None = None,
     ) -> RunRow:
         """创建 Run 记录并登记 `run.created` 变更。"""
         now = self.db.now()
@@ -119,6 +122,9 @@ class RunRepository:
                 harness_pid=harness_pid,
                 trace_id=trace_id,
                 parent_span_id=parent_span_id,
+                swarm_id=swarm_id,
+                dispatch_id=dispatch_id,
+                timeout_seconds=timeout_seconds,
                 created_at=now,
                 started_at=started_at,
             )
@@ -272,8 +278,15 @@ class RunQueueRepository:
         delivery_mode: QueueDeliveryMode = "auto",
         status: QueueItemStatus = "queued",
         item_id: str | None = None,
+        trigger_kind: RunTriggerKind = "user",
+        priority: int = 100,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
+        traceparent: str | None = None,
+        tracestate: str | None = None,
+        not_before_at: str | None = None,
     ) -> RunQueueItemRow:
-        """在写事务内原子分配下一队列序号并写入排队消息。"""
+        """在写事务内原子分配下一队列序号并写入排队消息（完整保留 Swarm/Dispatch/Trace 上下文）。"""
         now = self.db.now()
         qid = item_id or generate_id(ID_PREFIX_RUN_QUEUE)
         async with self.db.uow() as uow:
@@ -292,6 +305,13 @@ class RunQueueRepository:
                 input_id=input_id,
                 payload_json=_dumps_json(payload),
                 position=int(max_pos) + 1,
+                trigger_kind=trigger_kind,
+                priority=priority,
+                swarm_id=swarm_id,
+                dispatch_id=dispatch_id,
+                traceparent=traceparent,
+                tracestate=tracestate,
+                not_before_at=not_before_at,
                 created_at=now,
                 updated_at=now,
             )

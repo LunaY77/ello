@@ -201,6 +201,10 @@ class RunRow(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
     started_at: Mapped[str | None] = mapped_column(Text, nullable=True)
     ended_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    swarm_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dispatch_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    timeout_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    infra_retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
 class RunQueueItemRow(TimestampMixin, Base):
@@ -223,6 +227,15 @@ class RunQueueItemRow(TimestampMixin, Base):
     input_id: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)
+    trigger_kind: Mapped[str] = mapped_column(
+        Text, nullable=False, default="user", server_default="user", sort_order=201
+    )
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100, server_default="100", sort_order=202)
+    swarm_id: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=203)
+    dispatch_id: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=204)
+    traceparent: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=205)
+    tracestate: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=206)
+    not_before_at: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=207)
 
 
 __all__ = [

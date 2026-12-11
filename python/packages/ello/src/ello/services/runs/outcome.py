@@ -61,6 +61,10 @@ class RunOutcomePersister:
         # 双重一致性守卫不变量（落盘前读检 + 写事务内复检）：
         # 1) 写 JSONL 前先读检，阻断已被 cancel/rewind/supersede 的陈旧 Run 向会话日志追加脏节点；
         # 2) 写 SQLite 时在 BEGIN IMMEDIATE 事务内复检，消除 JSONL 追加到 DB 提交之间的 TOCTOU 窗口。
+        # 若 NativeHarness 已通过 SessionJournal 单写者落盘本轮消息，先对齐活跃头节点再做写回一致性校验
+        if outcome.journal_messages_persisted and outcome.last_journal_node_id is not None:
+            active.expected_head_node_id = outcome.last_journal_node_id
+
         async with self._db.read_session() as read_db:
             _, _, reject_reason = await self._consistency.validate_writeback_consistency(
                 read_db,
@@ -82,31 +86,32 @@ class RunOutcomePersister:
                 await self.mark_cancelled(active)
             return False
 
-        if outcome.status != "cancelled" and outcome.thinking_text.strip():
-            reasoning_msg = Message(
-                item=ReasoningItem(summary=[ReasoningSummaryPart(text=outcome.thinking_text)]),
-                meta=ItemMeta(run_id=active.run_id),
-            )
-            reasoning_entry = await self._journal.append_message(
-                active.session_id,
-                reasoning_msg,
-                has_file_changes=False,
-                run_id=active.run_id,
-            )
-            active.expected_head_node_id = reasoning_entry.node_id
+        if not outcome.journal_messages_persisted:
+            if outcome.status != "cancelled" and outcome.thinking_text.strip():
+                reasoning_msg = Message(
+                    item=ReasoningItem(summary=[ReasoningSummaryPart(text=outcome.thinking_text)]),
+                    meta=ItemMeta(run_id=active.run_id),
+                )
+                reasoning_entry = await self._journal.append_message(
+                    active.session_id,
+                    reasoning_msg,
+                    has_file_changes=False,
+                    run_id=active.run_id,
+                )
+                active.expected_head_node_id = reasoning_entry.node_id
 
-        if outcome.assistant_text and outcome.status != "cancelled":
-            assistant_msg = Message(
-                item=AssistantMessageItem(content=[OutputTextPart(text=outcome.assistant_text)]),
-                meta=ItemMeta(run_id=active.run_id),
-            )
-            msg_entry = await self._journal.append_message(
-                active.session_id,
-                assistant_msg,
-                has_file_changes=outcome.has_file_changes,
-                run_id=active.run_id,
-            )
-            active.expected_head_node_id = msg_entry.node_id
+            if outcome.assistant_text and outcome.status != "cancelled":
+                assistant_msg = Message(
+                    item=AssistantMessageItem(content=[OutputTextPart(text=outcome.assistant_text)]),
+                    meta=ItemMeta(run_id=active.run_id),
+                )
+                msg_entry = await self._journal.append_message(
+                    active.session_id,
+                    assistant_msg,
+                    has_file_changes=outcome.has_file_changes,
+                    run_id=active.run_id,
+                )
+                active.expected_head_node_id = msg_entry.node_id
 
         ended_entry = await self._journal.append_run_ended(
             active.session_id,

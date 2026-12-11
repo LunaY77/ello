@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Literal, cast
@@ -18,12 +17,13 @@ from ello.api.internal import (
     MemoryScope,
     RunTokenRegistry,
 )
+from ello.assembly.context_pack import BotContextPackBuilder
 from ello.core.database import Database
 from ello.core.errors import InvalidRequestError, ResourceNotFoundError
 from ello.core.logging import log
 from ello.models.enums import ID_PREFIX_RUN_QUEUE, SessionPermissionMode, generate_id
 from ello.models.enums import ContextBreakdown as DbContextBreakdown
-from ello.services.bots import BotRepository
+from ello.services.bots import BotProjectRepository, BotRepository
 from ello.services.connectors import InboundAttachment
 from ello.services.harness import (
     ApprovalDecision,
@@ -31,12 +31,14 @@ from ello.services.harness import (
     ExecutionBoundary,
     HandoffPack,
     HarnessEvent,
+    HarnessFullAccessForbiddenError,
     HarnessRegistry,
     HarnessRunHandle,
     HarnessRunRequest,
     HarnessRunResult,
     PermissionMode,
     RunInput,
+    SkillProbeService,
     TraceContext,
 )
 from ello.services.inbox import (
@@ -63,7 +65,7 @@ from ello.services.runs import (
 from ello.services.runs.ports import HarnessRunHandle as SchedulerRunHandle
 from ello.services.sessions import MessageIngressRequest, SessionCreateRequest, SessionManager, TextSegment
 from ello.services.workspace.git import GitService
-from ello.services.workspace.repository import WorktreeRepository
+from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello_agent import AgentSpec
 from ello_agent.memory import MemoryType
 from ello_agent.models.profile import ReasoningEffort
@@ -317,6 +319,8 @@ def _result_to_outcome(result: HarnessRunResult) -> HarnessRunOutcome:
         last_suggestion=result.suggestion,
         error_code=result.error_code,
         error_message=result.error_message,
+        journal_messages_persisted=result.journal_messages_persisted,
+        last_journal_node_id=result.last_journal_node_id,
     )
 
 
@@ -334,6 +338,7 @@ class HarnessRegistryRunner:
         inbox_service: InboxService,
         memory_coordinator: MemoryCoordinator,
         bridge_url_provider: Callable[[], str | None],
+        skill_probe_service: SkillProbeService | None = None,
         allow_full_access: bool = False,
     ) -> None:
         self._db = db
@@ -346,7 +351,18 @@ class HarnessRegistryRunner:
         self._bridge_url_provider = bridge_url_provider
         self._allow_full_access = allow_full_access
         self._bots = BotRepository(db)
+        self._bot_projects = BotProjectRepository(db)
+        self._projects = ProjectRepository(db)
         self._worktrees = WorktreeRepository(db)
+        self._context_builder = BotContextPackBuilder(
+            home=home,
+            memory_coordinator=memory_coordinator,
+            bots=self._bots,
+            bot_projects=self._bot_projects,
+            projects=self._projects,
+            worktrees=self._worktrees,
+            skill_probe_service=skill_probe_service,
+        )
 
     def capabilities(self, harness_id: HarnessId) -> HarnessCapabilitiesView:
         """查询目标 Harness 运行时能力矩阵。"""
@@ -369,62 +385,35 @@ class HarnessRegistryRunner:
         request: HarnessExecutionRequest,
         ctx: RunExecutionContext,
     ) -> SchedulerRunHandle:
-        """动态派生沙箱边界与纯内核 `AgentSpec`，签发单 Run Token 并启动对应 Harness。"""
+        """动态派生沙箱边界与统一 Bot 上下文包，签发单 Run Token 并启动对应 Harness。"""
+        effective_perm = _as_permission_mode(request.permission_mode)
+        if effective_perm == "full_access" and not self._allow_full_access:
+            raise HarnessFullAccessForbiddenError(harness=request.harness_id)
+
         adapter = self._registry.get(request.harness_id)
         bot = await self._bots.get(request.bot_id)
-        cwd_path = await asyncio.to_thread(lambda: Path(request.cwd).resolve())
-        await asyncio.to_thread(cwd_path.mkdir, parents=True, exist_ok=True)
-
-        bot_root = await asyncio.to_thread(lambda: (self._home / "bots" / request.bot_id).resolve())
-        roots: list[Path] = [cwd_path, bot_root]
-        project_id: str | None = None
-        if request.worktree_id is not None:
-            wt = await self._worktrees.get(request.worktree_id)
-            if wt is not None:
-                project_id = wt.project_id
-                proj_dir = self._home / "projects" / project_id / "memory"
-                proj_mem: Path = await asyncio.to_thread(proj_dir.resolve)
-                roots.append(proj_mem)
-
-        soul_prompt = ""
-        try:
-            soul_doc = await self._memory.read_soul(request.bot_id)
-            soul_prompt = soul_doc.content
-        except (ResourceNotFoundError, FileNotFoundError):
-            soul_prompt = ""
-        except Exception as exc:  # noqa: BLE001  # SOUL 读取异常降级为空提示词并告警
-            log.warning(
-                "读取 Bot SOUL.md 失败，已降级为空提示词",
-                event_name="harness_soul_read_failed",
-                bot_id=request.bot_id,
-                run_id=request.run_id,
-                error=str(exc),
-            )
-            soul_prompt = ""
-
-        allowed_skills: tuple[str, ...] = ()
-        if bot is not None and bot.allowed_skills_json:
-            try:
-                loaded_skills: object = json.loads(bot.allowed_skills_json)
-                if isinstance(loaded_skills, list):
-                    allowed_skills = tuple(item for item in cast(list[object], loaded_skills) if isinstance(item, str))
-            except ValueError:
-                allowed_skills = ()
+        context_pack = await self._context_builder.build(
+            bot_id=request.bot_id,
+            bot=bot,
+            run_id=request.run_id,
+            requested_cwd=request.cwd,
+            explicit_worktree_id=request.worktree_id,
+        )
 
         agent_spec = AgentSpec(
             name=bot.handle if bot is not None else request.bot_id,
-            prompt=soul_prompt,
+            prompt=context_pack.system_prompt,
             model=request.model or (bot.default_model if bot is not None else None),
-            allowed_skills=allowed_skills or None,
+            allowed_skills=context_pack.allowed_skills or None,
         )
 
         boundary = ExecutionBoundary(
-            cwd=cwd_path,
-            roots=tuple(dict.fromkeys(roots)),
+            cwd=context_pack.effective_cwd,
+            roots=context_pack.roots,
             allow_full_access=self._allow_full_access,
         )
         policy = PermissionPolicy(
-            cwd=cwd_path,
+            cwd=context_pack.effective_cwd,
             allowed_roots=boundary.roots,
             ello_home=self._home,
             allow_full_access=self._allow_full_access,
@@ -433,8 +422,9 @@ class HarnessRegistryRunner:
             run_id=request.run_id,
             session_id=request.session_id,
             bot_id=request.bot_id,
-            project_id=project_id,
+            project_id=context_pack.project_id,
             dispatch_id=request.dispatch_id,
+            allow_full_access=self._allow_full_access,
         )
         bridge_url = self._bridge_url_provider()
         handoff_pack = (

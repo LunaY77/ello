@@ -347,10 +347,17 @@ class QuietHours(Section):
     end: str = Field(default="08:00", pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
+class SecurityConfig(Section):
+    """宿主安全基线配置（默认关闭 `full_access`，需显式开启）。"""
+
+    allow_full_access: bool = False
+
+
 class LoggingConfig(Section):
-    """日志级别配置。"""
+    """日志级别与 SQL 调试开关配置。"""
 
     level: Literal["TRACE", "DEBUG", "INFO", "SUCCESS", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+    sql_debug: bool = False
 
 
 @dataclass(frozen=True)
@@ -392,6 +399,7 @@ class Settings(BaseSettings):
 
     timezone: str = ""
     api: ApiConfig = ApiConfig()
+    security: SecurityConfig = SecurityConfig()
     connectors: ConnectorsConfig = ConnectorsConfig()
     permissions: PermissionsConfig = PermissionsConfig()
     execution: ExecutionConfig = ExecutionConfig()
