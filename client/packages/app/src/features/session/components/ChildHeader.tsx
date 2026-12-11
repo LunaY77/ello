@@ -11,7 +11,7 @@ import { useBotDetail, useSession, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type { Session } from '@/lib/api';
-import { CHILD_STATUS_TEXT, childStatus, harnessText } from '@/lib/delegation';
+import { childStatus, childStatusText, harnessText } from '@/lib/delegation';
 import { clock } from '@/utils/format';
 
 interface Props {
@@ -25,7 +25,7 @@ interface Props {
  * 子会话的 header：面包屑回到父会话；负责 Bot、Harness、状态与耗时；运行中有“停止”。
  */
 export function ChildHeader({ session, startedAt, endedAt }: Props) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const shell = useShell();
   const parentId = session.parent_session_id ?? '';
   const { data: parent } = useSession(parentId || null);
@@ -87,7 +87,7 @@ export function ChildHeader({ session, startedAt, endedAt }: Props) {
         ) : status === 'interrupted' ? (
           <StatusDot status="interrupted" />
         ) : null}
-        <span>{CHILD_STATUS_TEXT[status]}</span>
+        <span>{childStatusText(status, locale)}</span>
         {elapsed && (
           <span className="tabular-nums">
             ·{' '}

@@ -8,14 +8,21 @@ import type { TranscriptState as TranscriptData } from '../../model/use-transcri
 
 import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { ReplyQuoteBar } from './ReplyQuoteBar';
+import { RunErrorCard } from './RunErrorCard';
+import { StreamingToolTrace } from './StreamingToolTrace';
 import { Transcript } from './Transcript';
 import type { ProcessNoiseLevel } from './transcript-state';
 
 import type { RecordLine } from '@/lib/api';
+import { childStatusText, type ChildStatus } from '@/lib/delegation';
 import { composeSubmissionWithBrowserComments } from '@/lib/desktop';
 import { getConnectionActions, type Outgoing } from '@/store/connection';
 import { getPrefsActions } from '@/store/prefs';
-import type { StreamBuffer, StreamRunError } from '@/store/stream-buffer';
+import type {
+  StreamBuffer,
+  StreamRunError,
+  StreamToolItem,
+} from '@/store/stream-buffer';
 import { demoRecords, RecordBuilder } from '@/testing/record-builder';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -685,14 +692,14 @@ describe('Transcript', () => {
     expect(screen.queryByTestId('streaming-tool-trace')).toBeNull();
   });
 
-  it('respects English locale without leaking Chinese status labels in Transcript', () => {
+  it('respects English locale without leaking Chinese status labels or INTERNAL_ERROR summary in Transcript', () => {
     getPrefsActions().setLocale('en');
     const records = new RecordBuilder('s-en')
       .runStarted()
       .owner('Hello', 1)
       .runEnded('failed', {
-        code: 'PERMISSION_DENIED',
-        message: '403 PERMISSION_DENIED',
+        code: 'INTERNAL_ERROR',
+        message: 'full_access mode requires allow_full_access=True',
       })
       .build();
 
@@ -706,12 +713,90 @@ describe('Transcript', () => {
     );
 
     expect(screen.getByRole('log', { name: 'Transcript' })).toBeInTheDocument();
-    expect(screen.getByTestId('run-error-card')).toHaveTextContent(
-      'Run failed',
+    const card = screen.getByTestId('run-error-card');
+    expect(card).toHaveTextContent('Run failed');
+    expect(card).toHaveTextContent('Internal server error');
+    expect(card).toHaveTextContent(
+      'full_access mode requires allow_full_access=True',
     );
-    expect(screen.queryByText(/任务失败|运行中|开始/)).toBeNull();
+    expect(card.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(screen.queryByText(/任务失败|服务内部错误|运行中|开始/)).toBeNull();
 
     // 恢复默认中文避免影响后续用例
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('collapses unknown errorCode long error messages by default and toggles expand/collapse', async () => {
+    getPrefsActions().setLocale('en');
+    const user = userEvent.setup();
+    const longStack = Array.from(
+      { length: 8 },
+      (_, idx) => `Frame ${idx + 1}: subprocess crashed at line ${idx * 17}`,
+    ).join('\n');
+
+    renderWithProviders(
+      <RunErrorCard
+        errorCode="HARNESS_PROCESS_CRASHED"
+        errorMessage={longStack}
+        at="2026-12-11T10:25:00.000Z"
+      />,
+    );
+
+    const detail = screen.getByTestId('run-error-detail');
+    expect(detail.className).toContain('line-clamp-4');
+    const toggleBtn = screen.getByRole('button', { name: 'Show full error' });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(toggleBtn).toHaveAttribute('aria-controls', detail.id);
+
+    await user.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(detail.className).not.toContain('line-clamp-4');
+
+    await user.click(screen.getByRole('button', { name: 'Hide details' }));
+    expect(detail.className).toContain('line-clamp-4');
+
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  it('localizes all ChildStatus labels in English and preserves early failed tools in StreamingToolTrace', () => {
+    const statuses: ChildStatus[] = [
+      'running',
+      'waiting_for_user',
+      'queued',
+      'waiting',
+      'completed',
+      'failed',
+      'cancelled',
+      'interrupted',
+    ];
+    for (const status of statuses) {
+      const en = childStatusText(status, 'en');
+      const zh = childStatusText(status, 'zh-CN');
+      expect(en).toBeTruthy();
+      expect(en).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(zh).toBeTruthy();
+    }
+
+    getPrefsActions().setLocale('en');
+    const tools: StreamToolItem[] = Array.from({ length: 10 }, (_, idx) => ({
+      kind: 'tool',
+      callId: `call-${idx + 1}`,
+      name: 'Bash',
+      displayTitle: `Tool-${idx + 1}`,
+      argumentsSummary: `cmd-${idx + 1}`,
+      outputSummary: '',
+      outcome: idx === 0 ? 'failed' : idx === 9 ? 'running' : 'ok',
+      startedAt: '2026-12-11T10:00:00.000Z',
+      finishedAt: idx === 9 ? null : '2026-12-11T10:00:01.000Z',
+    }));
+
+    renderWithProviders(<StreamingToolTrace tools={tools} live />);
+    const trace = screen.getByTestId('streaming-tool-trace');
+    // 早期失败项 Tool-1 与最新运行项 Tool-10 均必须保留在默认折叠视图中
+    expect(trace).toHaveTextContent('Tool-1');
+    expect(trace).toHaveTextContent('Tool-10');
+    expect(screen.getAllByTestId('streaming-tool-row')).toHaveLength(6);
+
     getPrefsActions().setLocale('zh-CN');
   });
 });

@@ -1,4 +1,5 @@
 import type { Session } from '@/lib/api';
+import type { Locale } from '@/lib/i18n';
 
 /**
  * 分派出去的任务（子会话）现在怎样：在跑、排队、等待开始，或最近一次执行的结果。
@@ -23,6 +24,27 @@ export const CHILD_STATUS_TEXT: Record<ChildStatus, string> = {
   cancelled: '已取消',
   interrupted: '被打断',
 };
+
+const CHILD_STATUS_TEXT_EN: Record<ChildStatus, string> = {
+  running: 'Running',
+  waiting_for_user: 'Needs you',
+  queued: 'Queued',
+  waiting: 'Waiting',
+  completed: 'Done',
+  failed: 'Failed',
+  cancelled: 'Cancelled',
+  interrupted: 'Interrupted',
+};
+
+/** 双语子会话状态文案。 */
+export function childStatusText(
+  status: ChildStatus,
+  locale: Locale = 'zh-CN',
+): string {
+  return locale === 'en'
+    ? CHILD_STATUS_TEXT_EN[status]
+    : CHILD_STATUS_TEXT[status];
+}
 
 /** 回执的状态（`delegation.done` 的 `status`）-> 状态；未知的当作完成。 */
 export function doneStatus(status: string): ChildStatus {

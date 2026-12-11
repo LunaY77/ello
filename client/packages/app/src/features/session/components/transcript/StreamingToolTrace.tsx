@@ -75,12 +75,26 @@ export const StreamingToolTrace = memo(function StreamingToolTrace({
 
   const runningCount = tools.filter((t) => t.outcome === 'running').length;
   const failedCount = tools.filter((t) => t.outcome === 'failed').length;
-  const hiddenCount =
-    showAll || tools.length <= RECENT_VISIBLE_LIMIT
-      ? 0
-      : tools.length - RECENT_VISIBLE_LIMIT;
-  const visibleTools =
-    hiddenCount > 0 ? tools.slice(tools.length - RECENT_VISIBLE_LIMIT) : tools;
+  const visibleTools = (() => {
+    if (showAll || tools.length <= RECENT_VISIBLE_LIMIT) return tools;
+    // 始终保留所有正在运行或失败的调用，再用最近的其余调用按时间序补齐至上限。
+    const pinnedIndices = new Set<number>();
+    for (let i = 0; i < tools.length; i += 1) {
+      const item = tools[i];
+      if (item && (item.outcome === 'running' || item.outcome === 'failed')) {
+        pinnedIndices.add(i);
+      }
+    }
+    for (
+      let i = tools.length - 1;
+      i >= 0 && pinnedIndices.size < RECENT_VISIBLE_LIMIT;
+      i -= 1
+    ) {
+      pinnedIndices.add(i);
+    }
+    return tools.filter((_, idx) => pinnedIndices.has(idx));
+  })();
+  const hiddenCount = tools.length - visibleTools.length;
 
   return (
     <div
@@ -170,6 +184,10 @@ export const StreamingToolTrace = memo(function StreamingToolTrace({
             }}
             className="flex h-6 items-center gap-1 rounded-sm text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
+            <ChevronRight
+              aria-hidden
+              className="size-2.5 shrink-0 -rotate-90"
+            />
             <span>{pick({ zh: '仅看最近 6 条', en: 'Show recent 6' })}</span>
           </button>
         )}

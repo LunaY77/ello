@@ -1,7 +1,8 @@
 import { ApiError, NetworkError } from './api/errors';
 import { sanitizeDesktopIpcErrorMessage } from './desktop/bridge';
+import type { Locale } from './i18n';
 
-/** 错误码 -> 友好文案；表中没有的错误码显示服务返回的 message。 */
+/** 错误码 -> 中文友好文案；表中没有的错误码显示服务返回的 message。 */
 const MESSAGES: Record<string, string> = {
   INTERNAL_ERROR: '服务内部错误',
   INVALID_PARAMETER: '请求参数不合法',
@@ -10,6 +11,7 @@ const MESSAGES: Record<string, string> = {
   MISSING_AUTH: '缺少 Token',
   UNAUTHORIZED: 'Token 无效或未授权',
   FORBIDDEN: '不允许这个操作',
+  PERMISSION_DENIED: '权限不足，操作被拒绝',
   BOT_PROJECT_FORBIDDEN: '该 Bot 未被授权访问此项目',
   NOT_FOUND: '未找到请求的资源',
   CONFLICT_REVISION: '数据已被其他端修改，请刷新后重试',
@@ -18,6 +20,28 @@ const MESSAGES: Record<string, string> = {
   SERVICE_UNAVAILABLE: '服务正在停止或暂不可用',
   SERVER_DRAINING: '服务正在停止',
   STALE_DISPATCH: '该任务已被改派或取消',
+};
+
+/** 错误码 -> 英文友好文案。 */
+const MESSAGES_EN: Record<string, string> = {
+  INTERNAL_ERROR: 'Internal server error',
+  INVALID_PARAMETER: 'Invalid request parameter',
+  VALIDATION_ERROR: 'Request validation failed',
+  PAYLOAD_TOO_LARGE: 'Request payload is too large or malformed',
+  MISSING_AUTH: 'Missing authentication token',
+  UNAUTHORIZED: 'Invalid or unauthorized token',
+  FORBIDDEN: 'This action is not allowed',
+  PERMISSION_DENIED: 'Permission denied',
+  BOT_PROJECT_FORBIDDEN: 'This bot is not authorized to access this project',
+  NOT_FOUND: 'Requested resource not found',
+  CONFLICT_REVISION:
+    'Data was modified elsewhere; please refresh and try again',
+  RUN_ACTIVE: 'A run is already active in this session; stop or wait for it',
+  MODEL_UNAVAILABLE:
+    'Selected model is currently unavailable; switch to a fallback model or hand off',
+  SERVICE_UNAVAILABLE: 'Service is stopping or temporarily unavailable',
+  SERVER_DRAINING: 'Service is shutting down',
+  STALE_DISPATCH: 'This task has been reassigned or cancelled',
 };
 
 export interface ErrorView {
@@ -30,8 +54,10 @@ export interface ErrorView {
 export function errorText(
   code: string | null | undefined,
   fallback: string,
+  locale: Locale = 'zh-CN',
 ): string {
-  return (code && MESSAGES[code]) || fallback;
+  const table = locale === 'en' ? MESSAGES_EN : MESSAGES;
+  return (code && table[code]) || fallback;
 }
 
 /** 错误码 -> ErrorView。 */

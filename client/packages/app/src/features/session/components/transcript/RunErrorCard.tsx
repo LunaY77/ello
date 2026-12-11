@@ -29,7 +29,7 @@ export const RunErrorCard = memo(function RunErrorCard({
   at,
   className,
 }: RunErrorCardProps) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   const detailId = useId();
   const [expanded, setExpanded] = useState(false);
 
@@ -42,52 +42,88 @@ export const RunErrorCard = memo(function RunErrorCard({
   const localizedSummary = errorText(
     normalizedCode,
     rawMessage || fallbackSummary,
+    locale,
   );
   const showRawDetail = Boolean(rawMessage && rawMessage !== localizedSummary);
-  const detailLines = rawMessage ? rawMessage.split('\n').length : 0;
-  const isLongDetail =
-    showRawDetail &&
-    (rawMessage.length > LONG_DETAIL_CHARS || detailLines > LONG_DETAIL_LINES);
+  const isLongText = (text: string) =>
+    text.length > LONG_DETAIL_CHARS ||
+    text.split('\n').length > LONG_DETAIL_LINES;
+  const isLongDetail = showRawDetail && isLongText(rawMessage);
+  const isLongPrimary = !showRawDetail && isLongText(localizedSummary);
 
   return (
     <div
       role="alert"
       data-testid="run-error-card"
       className={cn(
-        'max-w-[min(72ch,100%)] rounded-lg border border-l-2 border-border border-l-destructive bg-card px-3.5 py-2.5 text-sm text-foreground',
+        'relative max-w-[min(72ch,100%)] overflow-hidden rounded-lg border border-border bg-card py-2.5 pr-3.5 pl-4 text-sm text-foreground',
         className,
       )}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <span
-          aria-hidden
-          className="size-1.5 shrink-0 rounded-full bg-destructive"
-        />
-        <CircleAlert
-          aria-hidden
-          className="size-3.5 shrink-0 text-destructive"
-        />
-        <span className="font-medium text-foreground">
-          {pick({ zh: '任务失败', en: 'Run failed' })}
-        </span>
-        {normalizedCode && (
-          <code
-            data-testid="run-error-code"
-            className="rounded-[4px] border border-border bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
-          >
-            {normalizedCode}
-          </code>
-        )}
+      <span
+        aria-hidden
+        className="absolute inset-y-0 left-0 w-0.5 bg-destructive"
+      />
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <CircleAlert
+            aria-hidden
+            className="size-3.5 shrink-0 text-destructive"
+          />
+          <span className="font-medium text-foreground">
+            {pick({ zh: '任务失败', en: 'Run failed' })}
+          </span>
+          {normalizedCode && (
+            <code
+              data-testid="run-error-code"
+              className="rounded-[4px] border border-border bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+            >
+              {normalizedCode}
+            </code>
+          )}
+        </div>
         {at && (
-          <span className="ml-auto shrink-0 text-2xs text-muted-foreground tabular-nums">
+          <span className="shrink-0 pt-0.5 text-2xs text-muted-foreground tabular-nums">
             {timeOfDay(at)}
           </span>
         )}
       </div>
 
-      <p className="mt-1.5 text-sm leading-[1.55] [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-foreground">
+      <p
+        id={isLongPrimary ? detailId : undefined}
+        data-testid={isLongPrimary ? 'run-error-detail' : undefined}
+        className={cn(
+          'mt-1.5 text-sm leading-[1.55] [overflow-wrap:anywhere] break-words whitespace-pre-wrap text-foreground',
+          isLongPrimary && !expanded && 'line-clamp-4',
+        )}
+      >
         {localizedSummary}
       </p>
+
+      {isLongPrimary && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-controls={detailId}
+          onClick={() => {
+            setExpanded((prev) => !prev);
+          }}
+          className="mt-1.5 inline-flex items-center gap-1 text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        >
+          <ChevronRight
+            aria-hidden
+            className={cn(
+              'size-3 transition-transform duration-[120ms]',
+              expanded && 'rotate-90',
+            )}
+          />
+          <span>
+            {expanded
+              ? pick({ zh: '收起详情', en: 'Hide details' })
+              : pick({ zh: '展开完整报错', en: 'Show full error' })}
+          </span>
+        </button>
+      )}
 
       {showRawDetail && (
         <div className="mt-2 border-t border-border pt-2">

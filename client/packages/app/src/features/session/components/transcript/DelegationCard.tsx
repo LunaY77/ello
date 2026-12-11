@@ -30,7 +30,7 @@ import { ApprovalCallCard } from '@/features/approvals';
 import { useBots } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
-  CHILD_STATUS_TEXT,
+  childStatusText,
   taskSummary,
   type ChildStatus,
 } from '@/lib/delegation';
@@ -39,7 +39,7 @@ import { formatRowTime } from '@/utils/format';
 
 /** 兼容 DelegationReceipt 复用的精简状态签。 */
 export function StatusMark({ status }: { status: ChildStatus }) {
-  const { pick } = useI18n();
+  const { locale, pick } = useI18n();
   switch (status) {
     case 'running':
       return (
@@ -111,13 +111,13 @@ export function StatusMark({ status }: { status: ChildStatus }) {
           className="inline-flex shrink-0 items-center gap-1 text-2xs text-[var(--warning)]"
         >
           <CircleAlert aria-hidden className="size-3" />
-          {CHILD_STATUS_TEXT[status]}
+          {childStatusText(status, locale)}
         </span>
       );
     default:
       return (
         <span className="shrink-0 text-2xs text-muted-foreground">
-          {CHILD_STATUS_TEXT[status]}
+          {childStatusText(status, locale)}
         </span>
       );
   }
@@ -179,6 +179,7 @@ const StreamRowInner = memo(function StreamRowInner({
   step: DelegationStep;
   defaultExpanded: boolean;
 }) {
+  const { locale } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [showFullBody, setShowFullBody] = useState(false);
   const drawerId = useId();
@@ -460,7 +461,7 @@ const StreamRowInner = memo(function StreamRowInner({
                                 'text-[var(--destructive)]',
                             )}
                           >
-                            {CHILD_STATUS_TEXT[rStatus]}
+                            {childStatusText(rStatus, locale)}
                           </span>
                         )}
                       </div>
