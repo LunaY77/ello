@@ -115,3 +115,46 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
   await inspectorBar.getByTestId('inspector-tab-settings').click();
   await expect(page.getByTestId('bot-settings-view')).toBeVisible();
 });
+
+test('Bot Spaces v2 regression: switching bots with secondary terminal focused never pollutes Bot A and sidebar sessions always open in primary pane', async ({
+  page,
+}) => {
+  shell = await startFakeShell();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await connect(page);
+
+  const nav = page.getByRole('navigation', { name: 'Bots' });
+
+  // 1. Open Bot A (Dev Lead) and open Terminal directly in right split pane (secondary focused)
+  await nav.getByText('Dev Lead').first().click();
+  await expect(page.getByTestId('space-tab-pinned-home')).toBeVisible();
+  await page.getByTestId('space-tab-add-primary').click();
+  await page.getByTestId('space-add-split-terminal-primary').click();
+
+  const secStrip = page.getByTestId('space-tab-strip-secondary');
+  await expect(secStrip).toHaveAttribute('data-pane-focused', 'true');
+  await expect(secStrip.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
+
+  // 2. Switch to Bot B (Researcher) Home session -> then switch back to Bot A
+  await nav.getByText('Researcher').first().click();
+  await expect(page.getByTestId('space-tab-pinned-home')).toBeVisible();
+  await expect(page.getByTestId('space-pane-secondary')).toHaveCount(0);
+
+  await nav.getByText('Dev Lead').first().click();
+  // Bot A's secondary pane must contain ONLY its Terminal (zero foreign session tabs from Bot B!)
+  await expect(secStrip.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
+  await expect(secStrip.locator('[data-tab-kind="session"]')).toHaveCount(0);
+
+  // 3. Re-focus secondary terminal pane, then click a side session in Sidebar -> lands in primary pane, secondary terminal untouched
+  await secStrip.locator('[data-tab-kind="terminal"]').first().click();
+  await expect(secStrip).toHaveAttribute('data-pane-focused', 'true');
+  await nav.getByText('AgentCatalog 权限审查').first().click();
+
+  const primStrip = page.getByTestId('space-tab-strip-primary');
+  await expect(primStrip).toHaveAttribute('data-pane-focused', 'true');
+  await expect(
+    primStrip.getByText('AgentCatalog 权限审查', { exact: true }),
+  ).toBeVisible();
+  await expect(secStrip.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
+  await expect(secStrip.locator('[data-tab-kind="session"]')).toHaveCount(0);
+});

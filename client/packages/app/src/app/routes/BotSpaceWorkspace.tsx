@@ -9,6 +9,8 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 
+import { resolveCodeWorktreeId } from './space-route-helpers';
+
 import type {
   NewSpaceTabAction,
   SpaceTabDragPayload,
@@ -70,7 +72,8 @@ interface SpacePaneContentProps {
   groupId: string | null;
   homeSessionId: string | null;
   contextSessionId: string | null;
-  effectiveWorktreeId: string | null;
+  codeWorktreeId: string | null;
+  terminalWorktreeId: string | null;
   onBindWorktree: () => void;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
 }
@@ -83,7 +86,8 @@ function SpacePaneContent({
   groupId,
   homeSessionId,
   contextSessionId,
-  effectiveWorktreeId,
+  codeWorktreeId,
+  terminalWorktreeId,
   onBindWorktree,
   onCreateTab,
 }: SpacePaneContentProps) {
@@ -161,7 +165,7 @@ function SpacePaneContent({
           tabId={tid}
           tabTitle={tab.title}
           sessionId={contextSessionId}
-          worktreeId={effectiveWorktreeId}
+          worktreeId={terminalWorktreeId}
           keepAlive
           onActiveProcessChange={(active) => {
             wbActions.updateSpaceTab(spaceKey, tab.id, {
@@ -232,7 +236,7 @@ function SpacePaneContent({
           key={tab.id}
           file={filePath}
           sessionId={contextSessionId}
-          worktreeId={effectiveWorktreeId}
+          worktreeId={codeWorktreeId}
           onBindWorktree={onBindWorktree}
         />
       );
@@ -322,33 +326,18 @@ export function BotSpaceWorkspace({
 
   const { data: contextSession } = useSession(contextSessionId);
 
-  const effectiveWorktreeId = useMemo(() => {
-    if (contextSession?.worktree_id) return contextSession.worktree_id;
-    const findPrimaryForProject = (projectId: string | null | undefined) => {
-      if (!projectId) return null;
-      const projectWts = bootstrapWorktrees.filter(
-        (wt) => wt.project_id === projectId,
-      );
-      const primary = projectWts.find((wt) => wt.is_primary) ?? projectWts[0];
-      return primary?.id ?? null;
-    };
-    const fromSessionProject = findPrimaryForProject(
-      contextSession?.project_id,
-    );
-    if (fromSessionProject) return fromSessionProject;
-    const targetBot = botId ? bots.find((b) => b.id === botId) : undefined;
-    return (
-      findPrimaryForProject(targetBot?.project_ids[0]) ??
-      bootstrapWorktrees[0]?.id ??
-      null
-    );
-  }, [
-    bootstrapWorktrees,
-    botId,
-    bots,
-    contextSession?.project_id,
-    contextSession?.worktree_id,
-  ]);
+  const codeWorktreeId = useMemo(
+    () =>
+      resolveCodeWorktreeId({
+        contextSession,
+        botId,
+        bots,
+        bootstrapWorktrees,
+      }),
+    [bootstrapWorktrees, botId, bots, contextSession],
+  );
+  const terminalWorktreeId =
+    codeWorktreeId ?? bootstrapWorktrees[0]?.id ?? null;
 
   const handleBindWorktree = useCallback(() => {
     const trigger = document.querySelector<HTMLElement>(
@@ -460,7 +449,8 @@ export function BotSpaceWorkspace({
           groupId={groupId}
           homeSessionId={homeSessionId}
           contextSessionId={contextSessionId}
-          effectiveWorktreeId={effectiveWorktreeId}
+          codeWorktreeId={codeWorktreeId}
+          terminalWorktreeId={terminalWorktreeId}
           onBindWorktree={handleBindWorktree}
           onCreateTab={onCreateTab}
         />
@@ -513,7 +503,8 @@ export function BotSpaceWorkspace({
             groupId={groupId}
             homeSessionId={homeSessionId}
             contextSessionId={contextSessionId}
-            effectiveWorktreeId={effectiveWorktreeId}
+            codeWorktreeId={codeWorktreeId}
+            terminalWorktreeId={terminalWorktreeId}
             onBindWorktree={handleBindWorktree}
             onCreateTab={onCreateTab}
           />
