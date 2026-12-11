@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, Text, UniqueConstraint, text
+from sqlalchemy import CheckConstraint, Float, ForeignKey, Index, Integer, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, RevisionMixin, TimestampMixin
@@ -15,7 +15,8 @@ class SwarmTaskRow(RevisionMixin, TimestampMixin, Base):
     __tablename__ = "swarm_tasks"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending', 'running', 'blocked', 'completed', 'failed', 'cancelled')",
+            "status IN ('pending', 'ready', 'running', 'awaiting_verification', "
+            "'blocked', 'completed', 'failed', 'cancelled')",
             name="ck_swarm_tasks_status",
         ),
         Index("idx_swarm_tasks_swarm_status", "swarm_id", "status", text("updated_at DESC")),
@@ -60,6 +61,24 @@ class SwarmTaskRow(RevisionMixin, TimestampMixin, Base):
         nullable=True,
     )
     result_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    work_item_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("work_items.id", ondelete="SET NULL"),
+        nullable=True,
+        sort_order=103,
+    )
+    depends_on_task_ids_json: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="[]",
+        server_default="[]",
+        sort_order=104,
+    )
+    verification_policy_json: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=105)
+    handoff_payload_json: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=106)
+    failure_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0", sort_order=107)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3, server_default="3", sort_order=108)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1", sort_order=109)
 
 
 class SwarmDispatchRow(Base):
@@ -68,7 +87,7 @@ class SwarmDispatchRow(Base):
     __tablename__ = "swarm_dispatches"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('running', 'completed', 'failed', 'stale', 'cancelled')",
+            "status IN ('running', 'completed', 'failed', 'stale', 'cancelled', 'circuit_broken')",
             name="ck_swarm_dispatches_status",
         ),
         UniqueConstraint("task_id", "attempt", name="uq_swarm_dispatches_task_attempt"),
@@ -87,6 +106,72 @@ class SwarmDispatchRow(Base):
     tracestate: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[str] = mapped_column(Text, nullable=False)
     ended_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    progress_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    infra_retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+
+
+class VerificationReceiptRow(Base):
+    """控制面确定性验证与独立只读审查回执表（强绑定 head_sha）。"""
+
+    __tablename__ = "verification_receipts"
+    __table_args__ = (
+        CheckConstraint(
+            "review_verdict IS NULL OR review_verdict IN ('approved', 'changes_requested')",
+            name="ck_verification_receipts_verdict",
+        ),
+        Index("idx_verification_receipts_task", "task_id", text("verified_at DESC")),
+        Index("idx_verification_receipts_dispatch", "dispatch_id"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    task_id: Mapped[str] = mapped_column(Text, ForeignKey("swarm_tasks.id", ondelete="CASCADE"), nullable=False)
+    dispatch_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("swarm_dispatches.id", ondelete="CASCADE"), nullable=False
+    )
+    head_sha: Mapped[str] = mapped_column(Text, nullable=False)
+    command: Mapped[str] = mapped_column(Text, nullable=False)
+    exit_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    stdout_tail: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    reviewer_bot_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("bots.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    review_verdict: Mapped[str | None] = mapped_column(Text, nullable=True)
+    review_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verified_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class SwarmTelemetrySummaryRow(Base):
+    """毕业论文 `telemetry.v1` 多智能体协作六大维度聚合指标表。"""
+
+    __tablename__ = "swarm_telemetry_summaries"
+
+    swarm_id: Mapped[str] = mapped_column(Text, primary_key=True)
+    schema_version: Mapped[str] = mapped_column(
+        Text,
+        nullable=False,
+        default="telemetry.v1",
+        server_default="telemetry.v1",
+    )
+    server_version: Mapped[str] = mapped_column(Text, nullable=False)
+    server_git_sha: Mapped[str] = mapped_column(Text, nullable=False)
+    config_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    plan_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    summary_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
+    wall_clock_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    sum_worker_active_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    critical_path_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    parallel_speedup: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0.0")
+    total_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    coordination_overhead_ratio: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0.0")
+    coordinator_peak_context_tokens: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    submit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    verifier_reject_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    false_completion_rate: Mapped[float] = mapped_column(Float, nullable=False, default=0.0, server_default="0.0")
+    ping_pong_blocked_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    final_pass: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    updated_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 
 class BotMessageRow(Base):
@@ -183,4 +268,11 @@ class MailboxDeliveryRow(Base):
     delivered_at: Mapped[str] = mapped_column(Text, nullable=False)
 
 
-__all__ = ["BotMessageRow", "MailboxDeliveryRow", "SwarmDispatchRow", "SwarmTaskRow"]
+__all__ = [
+    "BotMessageRow",
+    "MailboxDeliveryRow",
+    "SwarmDispatchRow",
+    "SwarmTaskRow",
+    "SwarmTelemetrySummaryRow",
+    "VerificationReceiptRow",
+]

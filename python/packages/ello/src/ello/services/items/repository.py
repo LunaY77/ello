@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from collections import deque
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, Literal, cast
 
 from pydantic import JsonValue
@@ -31,6 +32,7 @@ from ello.models import (
     ProjectRow,
     SessionRow,
     SwarmTaskRow,
+    VerificationReceiptRow,
     WorkItemCommentRow,
     WorkItemLinkRow,
     WorkItemRow,
@@ -43,11 +45,14 @@ from ello.models.enums import (
     WorkItemPriority,
     WorkItemStatus,
 )
+from ello.services.swarm.verifier import read_worktree_git_state
 
 from .errors import (
     ItemDependencyCycleError,
     ItemHierarchyCycleError,
     ItemTreeDepthExceededError,
+    WorkItemGateFailedError,
+    WorkItemIllegalTransitionError,
 )
 from .models import (
     DEFAULT_ITEMS_PAGE_LIMIT,
@@ -358,10 +363,22 @@ class WorkItemRepository:
         )
         return view
 
-    async def update_item(self, item_id: str, payload: UpdateWorkItemInput) -> WorkItemView:
-        """按乐观锁 `expected_revision` 更新工作项，重挂父节点时校验无环且子树不超 3 层。"""
+    async def update_item(
+        self,
+        item_id: str,
+        payload: UpdateWorkItemInput,
+        *,
+        force: bool = False,
+        force_reason: str | None = None,
+    ) -> WorkItemView:
+        """按乐观锁 `expected_revision` 更新工作项，执行显式状态转移校验与 `done` 5 项硬检。"""
         now = self._db.now()
         fields = payload.model_fields_set
+
+        # 若目标状态为 done 且非强制跳过，提前在事务外采样关联 Worktree 的 HEAD SHA，避免在 SQLite 写事务内做子进程 IO
+        worktree_head_sha: str | None = None
+        if "status" in fields and payload.status == "done" and not force:
+            worktree_head_sha = await self._sample_item_worktree_head_sha(item_id)
 
         async with self._db.uow() as uow:
             row = await uow.session.get(WorkItemRow, item_id)
@@ -374,6 +391,18 @@ class WorkItemRepository:
                     expected_revision=payload.expected_revision,
                     current_revision=row.revision,
                 )
+
+            if "status" in fields and payload.status is not None and payload.status != row.status:
+                self._assert_legal_transition(row, payload.status, force=force)
+                if payload.status == "done":
+                    await self._enforce_done_closing_gates(
+                        uow.session,
+                        row,
+                        force=force,
+                        force_reason=force_reason,
+                        worktree_head_sha=worktree_head_sha,
+                        now=now,
+                    )
 
             await self._ensure_foreign_refs(
                 uow.session,
@@ -404,6 +433,172 @@ class WorkItemRepository:
             view = (await self._hydrate_views(uow.session, [row]))[0]
 
         return view
+
+    async def _sample_item_worktree_head_sha(self, item_id: str) -> str | None:
+        """在事务外读取工作项关联 Worktree 的当前 Git HEAD SHA。"""
+        async with self._db.read_session() as session:
+            row = await session.get(WorkItemRow, item_id)
+            if row is None:
+                return None
+            wt_id = row.worktree_id
+            if row.swarm_task_id is not None:
+                task = await session.get(SwarmTaskRow, row.swarm_task_id)
+                if task is not None and task.worktree_id is not None:
+                    wt_id = task.worktree_id
+            if wt_id is None:
+                return None
+            wt = await session.get(WorktreeRow, wt_id)
+            wt_path = Path(wt.path) if wt is not None else None
+        if wt_path is None or not wt_path.is_dir():
+            return None
+        head_sha, _ = await read_worktree_git_state(wt_path)
+        return None if head_sha == "unknown" else head_sha
+
+    @staticmethod
+    def _assert_legal_transition(row: WorkItemRow, target_status: WorkItemStatus, *, force: bool) -> None:
+        if force:
+            return
+        legal_transitions: dict[str, frozenset[str]] = {
+            "planned": frozenset({"in_progress", "needs_you", "waiting", "done", "cancelled"}),
+            "in_progress": frozenset({"planned", "needs_you", "waiting", "done", "cancelled"}),
+            "needs_you": frozenset({"planned", "in_progress", "waiting", "done", "cancelled"}),
+            "waiting": frozenset({"planned", "in_progress", "needs_you", "done", "cancelled"}),
+            "done": frozenset(),
+            "cancelled": frozenset(),
+        }
+        allowed = legal_transitions.get(row.status, frozenset())
+        if target_status not in allowed:
+            raise WorkItemIllegalTransitionError(
+                item_id=row.id,
+                from_status=row.status,
+                to_status=target_status,
+            )
+
+    async def _enforce_done_closing_gates(
+        self,
+        session: AsyncSession,
+        row: WorkItemRow,
+        *,
+        force: bool,
+        force_reason: str | None,
+        worktree_head_sha: str | None,
+        now: str,
+    ) -> None:
+        """工作项置 `done` 事务内 5 项硬检；仅显式 `force=True` 且带非空 `force_reason` 可跳过。"""
+        if force:
+            if not force_reason or not force_reason.strip():
+                raise WorkItemGateFailedError(
+                    item_id=row.id,
+                    failed_checks=("force=true requires a non-empty force_reason",),
+                )
+            session.add(
+                WorkItemCommentRow(
+                    id=generate_id(ID_PREFIX_WORK_ITEM_COMMENT),
+                    item_id=row.id,
+                    author_kind="system",
+                    author_bot_id=None,
+                    body=f"Force-closed work item (gate override): {force_reason.strip()}",
+                    attachments_json="[]",
+                    created_at=now,
+                )
+            )
+            return
+
+        failed_checks: list[str] = []
+        await self._check_children_and_deps(session, row.id, failed_checks)
+        await self._check_pending_inbox_and_task(session, row, worktree_head_sha, failed_checks)
+        if failed_checks:
+            raise WorkItemGateFailedError(item_id=row.id, failed_checks=failed_checks)
+
+    @staticmethod
+    async def _check_children_and_deps(session: AsyncSession, item_id: str, failed_checks: list[str]) -> None:
+        open_children = (
+            (
+                await session.execute(
+                    select(WorkItemRow.id).where(
+                        WorkItemRow.parent_item_id == item_id,
+                        WorkItemRow.status.notin_(("done", "cancelled")),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if open_children:
+            failed_checks.append(f"open child item(s): {', '.join(str(cid) for cid in open_children[:5])}")
+
+        incomplete_deps = (
+            (
+                await session.execute(
+                    select(WorkItemRow.id)
+                    .join(ItemDependencyRow, ItemDependencyRow.depends_on_item_id == WorkItemRow.id)
+                    .where(
+                        ItemDependencyRow.item_id == item_id,
+                        WorkItemRow.status != "done",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if incomplete_deps:
+            failed_checks.append(f"incomplete dependency item(s): {', '.join(str(did) for did in incomplete_deps[:5])}")
+
+    @staticmethod
+    async def _check_pending_inbox_and_task(
+        session: AsyncSession,
+        row: WorkItemRow,
+        worktree_head_sha: str | None,
+        failed_checks: list[str],
+    ) -> None:
+        pending_inbox_ids = (
+            (
+                await session.execute(
+                    select(InboxItemRow.id)
+                    .join(WorkItemLinkRow, WorkItemLinkRow.inbox_item_id == InboxItemRow.id)
+                    .where(
+                        WorkItemLinkRow.item_id == row.id,
+                        InboxItemRow.state == "pending",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if pending_inbox_ids:
+            failed_checks.append(f"pending inbox item(s): {', '.join(str(iid) for iid in pending_inbox_ids[:5])}")
+
+        if row.swarm_task_id is None:
+            return
+        task = await session.get(SwarmTaskRow, row.swarm_task_id)
+        if task is None or task.status != "completed":
+            status_label = task.status if task is not None else "missing"
+            failed_checks.append(f"linked swarm task '{row.swarm_task_id}' is '{status_label}', not 'completed'")
+            return
+
+        latest_receipt = (
+            await session.execute(
+                select(VerificationReceiptRow)
+                .where(VerificationReceiptRow.task_id == task.id)
+                .order_by(VerificationReceiptRow.verified_at.desc(), VerificationReceiptRow.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if latest_receipt is None:
+            return
+        if latest_receipt.exit_code != 0:
+            failed_checks.append(f"latest verification receipt '{latest_receipt.id}' failed")
+        if latest_receipt.review_verdict == "changes_requested":
+            failed_checks.append(f"latest verification receipt '{latest_receipt.id}' has changes_requested verdict")
+        if (
+            worktree_head_sha is not None
+            and latest_receipt.head_sha not in ("", "unknown", "no-worktree")
+            and worktree_head_sha != latest_receipt.head_sha
+        ):
+            failed_checks.append(
+                f"worktree HEAD '{worktree_head_sha[:8]}' does not match "
+                f"verified receipt head_sha '{latest_receipt.head_sha[:8]}'"
+            )
 
     @staticmethod
     def _apply_item_field_updates(

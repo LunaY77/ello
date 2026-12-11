@@ -46,6 +46,7 @@ class ScopedBotRouter:
         project_id: str | None = None,
         dedicated_session: bool = False,
         task_title: str | None = None,
+        inherit_caller_worktree: bool = True,
     ) -> ResolvedPeerTarget:
         """按上下文作用域解析目标 `@handle`、`bot_id` 或 `session_id`。
 
@@ -68,6 +69,7 @@ class ScopedBotRouter:
             project_id=project_id,
             dedicated_session=dedicated_session,
             task_title=task_title,
+            inherit_caller_worktree=inherit_caller_worktree,
         )
 
     async def _resolve_explicit_session(self, *, swarm_id: str, session_id: str) -> ResolvedPeerTarget:
@@ -127,15 +129,21 @@ class ScopedBotRouter:
         caller_session_id: str | None,
         worktree_id: str | None,
         project_id: str | None,
+        inherit_caller_worktree: bool = True,
     ) -> tuple[str | None, str | None]:
-        """缺省时从调用者会话继承 `worktree_id` 与 `project_id`。"""
+        """按策略解析目标会话的 `worktree_id` 与 `project_id`；禁用隐式继承时仅继承 `project_id`。"""
         if caller_session_id is None or (worktree_id is not None and project_id is not None):
             return worktree_id, project_id
         caller_session = await self._peers.get_session(caller_session_id)
         if caller_session is None:
             return worktree_id, project_id
+        resolved_wt = (
+            worktree_id
+            if worktree_id is not None
+            else (caller_session.worktree_id if inherit_caller_worktree else None)
+        )
         return (
-            worktree_id if worktree_id is not None else caller_session.worktree_id,
+            resolved_wt,
             project_id if project_id is not None else caller_session.project_id,
         )
 
@@ -149,6 +157,7 @@ class ScopedBotRouter:
         project_id: str | None,
         dedicated_session: bool = False,
         task_title: str | None = None,
+        inherit_caller_worktree: bool = True,
     ) -> ResolvedPeerTarget:
         """在 `(swarm_id, bot_id)` 互斥保护下复用或创建目标 Bot 的专属子会话。"""
         async with self._lock_for(swarm_id, bot.id):
@@ -168,6 +177,7 @@ class ScopedBotRouter:
                 caller_session_id=caller_session_id,
                 worktree_id=worktree_id,
                 project_id=project_id,
+                inherit_caller_worktree=inherit_caller_worktree,
             )
 
             if not dedicated_session and effective_worktree_id is not None:

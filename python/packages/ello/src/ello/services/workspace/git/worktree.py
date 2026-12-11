@@ -7,14 +7,14 @@ import asyncio
 import os
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import select, tuple_
+from sqlalchemy import CursorResult, delete, select, tuple_
 
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError
-from ello.models.enums import KanbanStatus
-from ello.models.session import SessionRow
-from ello.models.workspace import WorktreeRow
+from ello.models.enums import KanbanStatus, WorktreeLeaseMode
+from ello.models.session import RunRow, SessionRow
+from ello.models.workspace import RetiredWorktreeNameRow, WorktreeLeaseRow, WorktreeRow
 from ello.services.workspace._subprocess import (
     decode_cursor_parts,
     encode_cursor,
@@ -149,6 +149,7 @@ class GitWorktreeOps:
             await self._ctx.require_worktree_row(parent_worktree_id)
 
         targets = resolve_create_targets(project, repo_rel_paths)
+        retired_names = await self._list_retired_names(project_id)
         created_on_disk = await create_disk_worktrees(
             self._ctx,
             project,
@@ -158,6 +159,7 @@ class GitWorktreeOps:
             create_branch=create_branch,
             start_from_remote=start_from_remote,
             worktrees_base_dir=self._worktrees_base_dir,
+            retired_names=retired_names,
         )
 
         created_rows: list[WorktreeRow] = []
@@ -264,6 +266,8 @@ class GitWorktreeOps:
         project = await self._ctx.require_project_row(wt.project_id)
         repo_dir = await self._ctx.resolve_project_repo_dir(project, wt.repo_rel_path)
 
+        await self._assert_no_active_lease_or_run(worktree_id, allow_force_lease=force)
+
         wt_exists = await asyncio.to_thread(os.path.isdir, wt.path)
         if wt_exists and not force:
             await assert_worktree_clean(self._ctx, worktree_id, wt.path)
@@ -280,13 +284,194 @@ class GitWorktreeOps:
             flag = "-D" if force else "-d"
             await self._ctx.run_git(repo_dir, ["branch", flag, "--", wt.branch], check=False)
 
-        await self._ctx.worktrees.delete(worktree_id)
+        dir_basename = Path(wt.path).name
+        now = self._ctx.db.now()
+        async with self._ctx.db.uow() as uow:
+            await self._ctx.worktrees.delete(worktree_id)
+            if dir_basename:
+                existing_retired = await uow.session.get(
+                    RetiredWorktreeNameRow,
+                    {"project_id": wt.project_id, "dir_basename": dir_basename},
+                )
+                if existing_retired is None:
+                    uow.session.add(
+                        RetiredWorktreeNameRow(
+                            project_id=wt.project_id,
+                            dir_basename=dir_basename,
+                            retired_at=now,
+                        )
+                    )
         self._ctx.emit_global(
             "worktree",
             worktree_id,
             "deleted",
             scope={"project_id": wt.project_id, "worktree_id": worktree_id},
         )
+
+    async def _list_retired_names(self, project_id: str) -> frozenset[str]:
+        """读取指定项目已删除 Worktree 的永久避让目录名集合。"""
+        async with self._ctx.db.read_session() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(RetiredWorktreeNameRow.dir_basename).where(
+                            RetiredWorktreeNameRow.project_id == project_id
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        return frozenset(rows)
+
+    async def _assert_no_active_lease_or_run(self, worktree_id: str, *, allow_force_lease: bool) -> None:
+        """删除 Worktree 前强检活跃租约与运行中 Run，杜绝误删正在使用的工作区。"""
+        now = self._ctx.db.now()
+        async with self._ctx.db.read_session() as session:
+            active_run_ids = list(
+                (
+                    await session.execute(
+                        select(RunRow.id)
+                        .join(SessionRow, RunRow.session_id == SessionRow.id)
+                        .where(
+                            SessionRow.worktree_id == worktree_id,
+                            RunRow.status.in_(("queued", "running", "waiting_for_user", "waiting_for_peer")),
+                        )
+                        .limit(5)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if active_run_ids:
+                raise WorkspaceConflictError(
+                    f"Worktree '{worktree_id}' has active run(s) and cannot be deleted.",
+                    details={"worktree_id": worktree_id, "active_run_ids": list(active_run_ids)},
+                )
+            lease = await session.get(WorktreeLeaseRow, worktree_id)
+            if lease is not None and not allow_force_lease and (lease.expires_at is None or lease.expires_at > now):
+                raise WorkspaceConflictError(
+                    f"Worktree '{worktree_id}' holds an active '{lease.mode}' lease.",
+                    details={
+                        "worktree_id": worktree_id,
+                        "lease_mode": lease.mode,
+                        "holder_dispatch_id": lease.holder_dispatch_id,
+                        "holder_session_id": lease.holder_session_id,
+                    },
+                )
+
+    async def acquire_lease(
+        self,
+        worktree_id: str,
+        *,
+        holder_dispatch_id: str | None = None,
+        holder_session_id: str | None = None,
+        mode: WorktreeLeaseMode = "exclusive",
+        expires_at: str | None = None,
+    ) -> WorktreeLeaseRow:
+        """在原子事务内申请 Worktree 排他/共享只读租约；写租约冲突抛出 409。"""
+        await self._ctx.require_worktree_row(worktree_id)
+        now = self._ctx.db.now()
+        async with self._ctx.db.uow() as uow:
+            existing = await uow.session.get(WorktreeLeaseRow, worktree_id)
+            if existing is not None:
+                is_expired = existing.expires_at is not None and existing.expires_at <= now
+                same_holder = (
+                    holder_dispatch_id is not None and existing.holder_dispatch_id == holder_dispatch_id
+                ) or (
+                    holder_dispatch_id is None
+                    and holder_session_id is not None
+                    and existing.holder_session_id == holder_session_id
+                )
+                if not is_expired and not same_holder and (existing.mode == "exclusive" or mode == "exclusive"):
+                    raise WorkspaceConflictError(
+                        f"Worktree '{worktree_id}' already has an active '{existing.mode}' lease.",
+                        details={
+                            "worktree_id": worktree_id,
+                            "existing_mode": existing.mode,
+                            "requested_mode": mode,
+                            "holder_dispatch_id": existing.holder_dispatch_id,
+                            "holder_session_id": existing.holder_session_id,
+                        },
+                    )
+                existing.holder_dispatch_id = holder_dispatch_id
+                existing.holder_session_id = holder_session_id
+                existing.mode = mode
+                existing.acquired_at = now
+                existing.expires_at = expires_at
+                await uow.session.flush()
+                return existing
+
+            lease = WorktreeLeaseRow(
+                worktree_id=worktree_id,
+                holder_dispatch_id=holder_dispatch_id,
+                holder_session_id=holder_session_id,
+                mode=mode,
+                acquired_at=now,
+                expires_at=expires_at,
+            )
+            uow.session.add(lease)
+            await uow.session.flush()
+            return lease
+
+    async def get_lease(self, worktree_id: str) -> WorktreeLeaseRow | None:
+        """查询指定 Worktree 当前有效租约（若已过期则返回 None）。"""
+        now = self._ctx.db.now()
+        async with self._ctx.db.read_session() as session:
+            lease = await session.get(WorktreeLeaseRow, worktree_id)
+            if lease is None:
+                return None
+            if lease.expires_at is not None and lease.expires_at <= now:
+                return None
+            return lease
+
+    async def release_lease(
+        self,
+        worktree_id: str,
+        *,
+        holder_dispatch_id: str | None = None,
+        holder_session_id: str | None = None,
+        force: bool = False,
+    ) -> bool:
+        """释放指定 Worktree 租约；非持有方且未传 `force=True` 时拒绝释放。"""
+        async with self._ctx.db.uow() as uow:
+            existing = await uow.session.get(WorktreeLeaseRow, worktree_id)
+            if existing is None:
+                return False
+            if not force:
+                if holder_dispatch_id is not None and existing.holder_dispatch_id != holder_dispatch_id:
+                    raise WorkspaceConflictError(
+                        f"Worktree '{worktree_id}' lease is held by another dispatch.",
+                        details={
+                            "worktree_id": worktree_id,
+                            "holder_dispatch_id": existing.holder_dispatch_id,
+                        },
+                    )
+                if (
+                    holder_dispatch_id is None
+                    and holder_session_id is not None
+                    and existing.holder_session_id != holder_session_id
+                ):
+                    raise WorkspaceConflictError(
+                        f"Worktree '{worktree_id}' lease is held by another session.",
+                        details={
+                            "worktree_id": worktree_id,
+                            "holder_session_id": existing.holder_session_id,
+                        },
+                    )
+            await uow.session.delete(existing)
+            return True
+
+    async def release_leases_for_dispatch(self, dispatch_id: str) -> int:
+        """按 `dispatch_id` 批量释放关联的 Worktree 租约（用于任务终态/熔断/改派清理）。"""
+        async with self._ctx.db.uow() as uow:
+            res = cast(
+                CursorResult[object],
+                await uow.session.execute(
+                    delete(WorktreeLeaseRow).where(WorktreeLeaseRow.holder_dispatch_id == dispatch_id)
+                ),
+            )
+            return int(res.rowcount or 0)
 
     async def sleep_worktree(self, worktree_id: str, *, expected_revision: int | None = None) -> WorktreeInfo:
         """休眠 Worktree（调用可选停机钩子清理空闲 PTY/Watcher，完整保留磁盘目录）。"""

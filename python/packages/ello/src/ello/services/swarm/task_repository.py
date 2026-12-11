@@ -7,7 +7,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, or_, select
 
@@ -20,13 +20,28 @@ from ello.models import (
     BotRow,
     SessionRow,
     SwarmDispatchRow,
+    SwarmDispatchStatus,
+    SwarmTaskLifecycleStatus,
     SwarmTaskRow,
-    SwarmTaskStatus,
+    WorkItemRow,
     WorktreeRow,
     generate_id,
 )
 
+from .errors import SwarmInvalidStateError
+
 TERMINAL_SWARM_TASK_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
+NESTED_WORKER_MAX_DEPTH = 4
+LEGAL_SWARM_TASK_TRANSITIONS: Mapping[SwarmTaskLifecycleStatus, frozenset[SwarmTaskLifecycleStatus]] = {
+    "pending": frozenset({"ready", "running", "cancelled"}),
+    "ready": frozenset({"running", "blocked", "cancelled"}),
+    "running": frozenset({"awaiting_verification", "ready", "blocked", "completed", "failed", "cancelled"}),
+    "awaiting_verification": frozenset({"completed", "ready", "failed", "cancelled"}),
+    "blocked": frozenset({"ready", "running", "failed", "cancelled"}),
+    "completed": frozenset(),
+    "failed": frozenset(),
+    "cancelled": frozenset(),
+}
 
 
 class UnsetType(Enum):
@@ -62,6 +77,16 @@ class TaskHydrationMaps:
 
 
 @dataclass(frozen=True, slots=True)
+class DagConvergenceReport:
+    """Swarm DAG 收敛与卡死检测报告。"""
+
+    swarm_id: str
+    counts_by_status: dict[str, int]
+    stalled: bool
+    stalled_reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class FencedTaskUpdateOutcome:
     """原子 Fencing 写回结果：`applied=False` 表示携带过期 `dispatch_id` 已被拒收并标为 `stale`。"""
 
@@ -69,6 +94,7 @@ class FencedTaskUpdateOutcome:
     task: SwarmTaskRow
     dispatch: SwarmDispatchRow | None
     active_dispatch_id: str | None
+    promoted_task_ids: tuple[str, ...] = ()
 
 
 class SwarmTaskRepository:
@@ -127,7 +153,7 @@ class SwarmTaskRepository:
         self,
         swarm_id: str,
         *,
-        status: SwarmTaskStatus | None = None,
+        status: SwarmTaskLifecycleStatus | None = None,
         assigned_session_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -273,6 +299,11 @@ class SwarmTaskRepository:
         origin_bot_id: str | None = None,
         spec: Mapping[str, Any] | None = None,
         worktree_id: str | None = None,
+        work_item_id: str | None = None,
+        depends_on_task_ids: Sequence[str] = (),
+        verification_policy_json: str | None = None,
+        max_attempts: int = 3,
+        depth: int = 1,
         run_id: str | None = None,
         traceparent: str | None = None,
         tracestate: str | None = None,
@@ -283,7 +314,19 @@ class SwarmTaskRepository:
         now = self.db.now()
         tid = task_id or generate_id(ID_PREFIX_SWARM_TASK)
         did = dispatch_id or generate_id(ID_PREFIX_SWARM_DISPATCH)
+        dep_ids = [dep.strip() for dep in depends_on_task_ids if dep.strip()]
         async with self.db.uow() as uow:
+            initial_status: SwarmTaskLifecycleStatus = "running"
+            if dep_ids:
+                dep_rows = (
+                    await uow.session.execute(
+                        select(SwarmTaskRow.id, SwarmTaskRow.status).where(SwarmTaskRow.id.in_(dep_ids))
+                    )
+                ).all()
+                completed_deps = {str(rid) for rid, st in dep_rows if st == "completed"}
+                if any(dep not in completed_deps for dep in dep_ids):
+                    initial_status = "pending"
+
             task = SwarmTaskRow(
                 id=tid,
                 swarm_id=swarm_id,
@@ -291,11 +334,17 @@ class SwarmTaskRepository:
                 origin_bot_id=origin_bot_id,
                 title=title,
                 spec_json=_dumps_json(dict(spec) if spec is not None else {}),
-                status="running",
+                status=initial_status,
                 active_dispatch_id=did,
                 assigned_bot_id=assigned_bot_id,
                 assigned_session_id=assigned_session_id,
                 worktree_id=worktree_id,
+                work_item_id=work_item_id,
+                depends_on_task_ids_json=_dumps_json(dep_ids),
+                verification_policy_json=verification_policy_json,
+                failure_count=0,
+                max_attempts=max(1, max_attempts),
+                depth=max(1, depth),
                 revision=1,
                 created_at=now,
                 updated_at=now,
@@ -325,7 +374,7 @@ class SwarmTaskRepository:
                 tid,
                 scope=scope,
                 revision=1,
-                patch={"status": "running", "active_dispatch_id": did, "title": title},
+                patch={"status": initial_status, "active_dispatch_id": did, "title": title},
             )
             uow.track(
                 "swarm_dispatch",
@@ -444,25 +493,25 @@ class SwarmTaskRepository:
         task_id: str,
         *,
         dispatch_id: str,
-        new_status: SwarmTaskStatus,
+        new_status: SwarmTaskLifecycleStatus,
         result: Mapping[str, Any] | None = None,
+        handoff_payload_json: str | None = None,
+        increment_failure_count: bool = False,
+        dispatch_status_override: SwarmDispatchStatus | None = None,
+        latest_receipt_id: str | None = None,
     ) -> FencedTaskUpdateOutcome:
-        """在单个 `BEGIN IMMEDIATE` 事务内原子校验 `dispatch_id == active_dispatch_id`。"""
+        """在单个 `BEGIN IMMEDIATE` 事务内原子校验 `dispatch_id == active_dispatch_id` 与合法状态转移。"""
         now = self.db.now()
         async with self.db.uow() as uow:
             task = await uow.session.get(SwarmTaskRow, task_id)
             if task is None:
                 raise ResourceNotFoundError(entity="swarm_task", entity_id=task_id)
 
-            # 唯一写回判据：dispatch_id 必须等于任务当前权威 active_dispatch_id 且派发仍在 running；
-            # 在 BEGIN IMMEDIATE 写锁内执行，彻底序列化 Worker 回报与协调者改派，杜绝 TOCTOU 脏写。
             dispatch = await uow.session.get(SwarmDispatchRow, dispatch_id)
             belongs_to_task = dispatch is not None and dispatch.task_id == task_id
             is_active = task.active_dispatch_id == dispatch_id and belongs_to_task and dispatch is not None
 
             if not is_active or dispatch is None or dispatch.status != "running":
-                # 拒收分支严禁修改 task 主行（包括 status/result_json/revision），
-                # 仅把过期 dispatch 记为 stale 留痕，保护现任活跃派发与既有终态结果。
                 await self._reject_stale_dispatch(uow, task, dispatch, belongs_to_task=belongs_to_task, now=now)
                 return FencedTaskUpdateOutcome(
                     applied=False,
@@ -471,17 +520,29 @@ class SwarmTaskRepository:
                     active_dispatch_id=task.active_dispatch_id,
                 )
 
-            task.status = new_status
-            if result is not None:
-                task.result_json = _dumps_json(dict(result))
-            task.revision += 1
-            task.updated_at = now
+            self._validate_and_apply_fenced_fields(
+                task,
+                dispatch,
+                new_status=new_status,
+                result=result,
+                handoff_payload_json=handoff_payload_json,
+                increment_failure_count=increment_failure_count,
+                dispatch_status_override=dispatch_status_override,
+                now=now,
+            )
 
-            if new_status in TERMINAL_SWARM_TASK_STATUSES:
-                dispatch.status = new_status
-                dispatch.ended_at = now
+            if latest_receipt_id is not None and task.work_item_id is not None:
+                work_item = await uow.session.get(WorkItemRow, task.work_item_id)
+                if work_item is not None:
+                    work_item.latest_receipt_id = latest_receipt_id
+                    work_item.updated_at = now
 
             await uow.session.flush()
+
+            promoted_ids: list[str] = []
+            if new_status == "completed":
+                promoted_ids = await self._promote_ready_tasks_in_uow(uow, task.swarm_id, now)
+
             uow.track(
                 "swarm_task",
                 "updated",
@@ -494,7 +555,7 @@ class SwarmTaskRepository:
                 revision=task.revision,
                 patch={"status": new_status, "active_dispatch_id": task.active_dispatch_id},
             )
-            if new_status in TERMINAL_SWARM_TASK_STATUSES:
+            if dispatch.status != "running":
                 uow.track(
                     "swarm_dispatch",
                     "state_changed",
@@ -507,7 +568,105 @@ class SwarmTaskRepository:
                 task=task,
                 dispatch=dispatch,
                 active_dispatch_id=task.active_dispatch_id,
+                promoted_task_ids=tuple(promoted_ids),
             )
+
+    @staticmethod
+    def _validate_and_apply_fenced_fields(
+        task: SwarmTaskRow,
+        dispatch: SwarmDispatchRow,
+        *,
+        new_status: SwarmTaskLifecycleStatus,
+        result: Mapping[str, Any] | None,
+        handoff_payload_json: str | None,
+        increment_failure_count: bool,
+        dispatch_status_override: SwarmDispatchStatus | None,
+        now: str,
+    ) -> None:
+        current_status = task.status
+        if new_status != current_status:
+            allowed = LEGAL_SWARM_TASK_TRANSITIONS.get(cast(SwarmTaskLifecycleStatus, current_status), frozenset())
+            if new_status not in allowed:
+                raise SwarmInvalidStateError(
+                    f"Illegal SwarmTask transition '{current_status}' -> '{new_status}'.",
+                    details={"task_id": task.id, "from_status": current_status, "to_status": new_status},
+                )
+        task.status = new_status
+        if result is not None:
+            task.result_json = _dumps_json(dict(result))
+        if handoff_payload_json is not None:
+            task.handoff_payload_json = handoff_payload_json
+        if increment_failure_count:
+            task.failure_count += 1
+        task.revision += 1
+        task.updated_at = now
+
+        if dispatch_status_override is not None:
+            dispatch.status = dispatch_status_override
+            if dispatch_status_override != "running":
+                dispatch.ended_at = now
+        elif new_status in TERMINAL_SWARM_TASK_STATUSES:
+            dispatch.status = new_status
+            dispatch.ended_at = now
+
+    @staticmethod
+    async def _promote_ready_tasks_in_uow(uow: UnitOfWork, swarm_id: str, now: str) -> list[str]:
+        """在同一事务内扫描同 Swarm 下 `pending` 任务，前置依赖全部 `completed` 时原子推进为 `ready`。"""
+        all_rows = list(
+            (await uow.session.execute(select(SwarmTaskRow).where(SwarmTaskRow.swarm_id == swarm_id))).scalars().all()
+        )
+        completed_ids = {r.id for r in all_rows if r.status == "completed"}
+        promoted: list[str] = []
+        for candidate in all_rows:
+            if candidate.status != "pending":
+                continue
+            try:
+                raw_deps: object = json.loads(candidate.depends_on_task_ids_json or "[]")
+            except ValueError:
+                raw_deps = []
+            dep_ids = [str(d) for d in cast(list[object], raw_deps)] if isinstance(raw_deps, list) else []
+            if all(dep in completed_ids for dep in dep_ids):
+                candidate.status = "ready"
+                candidate.revision += 1
+                candidate.updated_at = now
+                promoted.append(candidate.id)
+                uow.track(
+                    "swarm_task",
+                    "updated",
+                    candidate.id,
+                    scope={
+                        "swarm_id": swarm_id,
+                        "bot_id": candidate.assigned_bot_id,
+                        "session_id": candidate.assigned_session_id,
+                    },
+                    revision=candidate.revision,
+                    patch={"status": "ready", "promoted_by_dag": True},
+                )
+        if promoted:
+            await uow.session.flush()
+        return promoted
+
+    async def evaluate_dag_convergence(self, swarm_id: str) -> DagConvergenceReport:
+        """评估 Swarm DAG 收敛状态；若无就绪/运行中任务但仍有挂起/阻塞任务则判定 `stalled`。"""
+        rows = await self.list_by_swarm(swarm_id, limit=500)
+        counts: dict[str, int] = {}
+        for row in rows:
+            counts[row.status] = counts.get(row.status, 0) + 1
+        active_count = counts.get("ready", 0) + counts.get("running", 0) + counts.get("awaiting_verification", 0)
+        waiting_count = counts.get("pending", 0) + counts.get("blocked", 0)
+        stalled = active_count == 0 and waiting_count > 0
+        reason: str | None = None
+        if stalled:
+            reason = (
+                f"DAG stalled: ready=0, running=0, awaiting_verification=0, "
+                f"but pending={counts.get('pending', 0)}, blocked={counts.get('blocked', 0)}."
+            )
+        return DagConvergenceReport(
+            swarm_id=swarm_id,
+            counts_by_status=counts,
+            stalled=stalled,
+            stalled_reason=reason,
+        )
 
     @staticmethod
     async def _reject_stale_dispatch(
@@ -535,8 +694,11 @@ class SwarmTaskRepository:
 
 
 __all__ = [
+    "LEGAL_SWARM_TASK_TRANSITIONS",
+    "NESTED_WORKER_MAX_DEPTH",
     "TERMINAL_SWARM_TASK_STATUSES",
     "UNSET",
+    "DagConvergenceReport",
     "FencedTaskUpdateOutcome",
     "SwarmTaskRepository",
     "Unset",

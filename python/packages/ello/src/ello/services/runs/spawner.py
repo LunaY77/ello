@@ -238,7 +238,15 @@ class RunSpawner:
             if session_row is None:
                 return
             pending = await self._queue_repo.list_pending(session_id)
-            next_item = next((row for row in pending if row.status == "queued"), None)
+            now_iso = self._run_repo.db.now()
+            next_item = next(
+                (
+                    row
+                    for row in pending
+                    if row.status == "queued" and (row.not_before_at is None or row.not_before_at <= now_iso)
+                ),
+                None,
+            )
             if next_item is None:
                 return
             consumed, input_item, run_id = await self._queue_ops.consume_queued_item_for_run(session_row, next_item)

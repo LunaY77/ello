@@ -320,15 +320,21 @@ class InternalBridgeClient:
         self._transport = transport if transport is not None else _TRANSPORT_OVERRIDE.get()
         self._timeout = timeout
 
-    def post(
+    @classmethod
+    def from_env(cls) -> InternalBridgeClient:
+        """从当前进程环境变量构造内部桥接客户端。"""
+        return cls()
+
+    def request(
         self,
+        method: str,
         path: str,
-        payload: Mapping[str, Any],
         *,
-        usage_hint: str,
+        payload: Mapping[str, Any] | None = None,
+        usage_hint: str = "",
         timeout: float | None = None,
     ) -> dict[str, Any]:
-        """向 `/internal/v1/...` 发送认证 POST 请求并返回结构化 JSON 响应。"""
+        """向 `/internal/v1/...` 发送认证 HTTP 请求（GET/POST/PATCH/DELETE）并返回结构化 JSON 响应。"""
         if not self._bridge_url.strip():
             raise AgentCliError(
                 error_code="MISSING_BRIDGE_CREDENTIALS",
@@ -368,7 +374,12 @@ class InternalBridgeClient:
                 transport=effective_transport,
                 timeout=effective_timeout,
             ) as client:
-                response = client.post(full_path, json=dict(payload), headers=headers)
+                response = client.request(
+                    method.upper(),
+                    full_path,
+                    json=dict(payload) if payload is not None else None,
+                    headers=headers,
+                )
         except httpx.TimeoutException as exc:
             log.warning(
                 f"Internal bridge 请求超时 path={full_path}: {exc}",
@@ -396,6 +407,28 @@ class InternalBridgeClient:
             ) from exc
 
         return self._decode_response(response, usage_hint=usage_hint)
+
+    def post_json(
+        self,
+        path: str,
+        payload: Mapping[str, Any],
+        *,
+        usage_hint: str = "",
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """向 `/internal/v1/...` 发送认证 POST JSON 请求。"""
+        return self.request("POST", path, payload=payload, usage_hint=usage_hint, timeout=timeout)
+
+    def post(
+        self,
+        path: str,
+        payload: Mapping[str, Any],
+        *,
+        usage_hint: str,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        """向 `/internal/v1/...` 发送认证 POST 请求并返回结构化 JSON 响应。"""
+        return self.request("POST", path, payload=payload, usage_hint=usage_hint, timeout=timeout)
 
     @staticmethod
     def _decode_response(response: httpx.Response, *, usage_hint: str) -> dict[str, Any]:

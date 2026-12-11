@@ -173,7 +173,7 @@ class RunSubmissionResult(BaseModel):
 
 
 class StartupRecoveryReport(BaseModel):
-    """服务重启恢复审计报告（中断清理与按需自动续跑统计）。"""
+    """服务重启恢复审计报告（中断清理、Swarm 轨道 A 续跑、Pending 邮件去重补投与队列排水统计）。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -181,6 +181,9 @@ class StartupRecoveryReport(BaseModel):
     interrupted_session_ids: tuple[str, ...]
     auto_resumed_session_ids: tuple[str, ...]
     continue_threads_after_restart: bool
+    recovered_dispatch_ids: tuple[str, ...] = ()
+    redelivered_message_ids: tuple[str, ...] = ()
+    drained_queue_session_ids: tuple[str, ...] = ()
 
 
 class RunExecutionContext:

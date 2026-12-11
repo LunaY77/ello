@@ -92,9 +92,16 @@ class WorkItemService:
         """读取工作项完整详情。"""
         return await self._repo.get_detail(item_id)
 
-    async def update_item(self, item_id: str, payload: UpdateWorkItemInput) -> WorkItemView:
+    async def update_item(
+        self,
+        item_id: str,
+        payload: UpdateWorkItemInput,
+        *,
+        force: bool = False,
+        force_reason: str | None = None,
+    ) -> WorkItemView:
         """按乐观锁更新工作项。"""
-        return await self._repo.update_item(item_id, payload)
+        return await self._repo.update_item(item_id, payload, force=force, force_reason=force_reason)
 
     async def delete_item(self, item_id: str, *, force: bool = False) -> None:
         """删除工作项。"""
@@ -333,6 +340,8 @@ class WorkItemService:
         caller_bot_id: str,
         caller_session_id: str,
         token_swarm_id: str | None,
+        force: bool = False,
+        force_reason: str | None = None,
     ) -> WorkItemView:
         """内部 Bot 更新自身或同 Swarm 工作项，严防越权改绑 `parent_item_id`/`owner_bot_id`/`swarm_task_id`。"""
         row = await self._repo.get_row(item_id)
@@ -383,7 +392,7 @@ class WorkItemService:
                 token_swarm_id=token_swarm_id,
             )
 
-        return await self._repo.update_item(item_id, payload)
+        return await self._repo.update_item(item_id, payload, force=force, force_reason=force_reason)
 
     async def internal_add_comment(
         self,

@@ -15,6 +15,7 @@ import json
 import os
 import sys
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Annotated, Any, cast
 
 import typer
@@ -28,8 +29,10 @@ from ello.api.internal.swarm_models import (
     InternalMailSendRequest,
     InternalSwarmCompleteRequest,
     InternalSwarmReassignRequest,
+    InternalSwarmReviewRequest,
     InternalSwarmSpawnRequest,
     InternalSwarmStatusRequest,
+    InternalSwarmSubmitRequest,
 )
 from ello.cli.agent_cli import (
     DEFAULT_ASK_WAIT_HTTP_BUFFER_SECONDS,
@@ -50,6 +53,13 @@ SWARM_USAGE_HINTS: Mapping[str, str] = {
     "swarm complete": (
         "ello swarm complete --task '<task_id>' --dispatch '<dispatch_id>' "
         "[--status completed|failed|blocked|running] [--result-json '{...}'] --json"
+    ),
+    "swarm submit": (
+        "ello swarm submit --task '<task_id>' --dispatch '<dispatch_id>' --handoff-file '<handoff.json>' --json"
+    ),
+    "swarm review": (
+        "ello swarm review --task '<task_id>' --receipt '<vrc_id>' "
+        "--verdict approved|changes_requested [--notes '<why>'] --json"
     ),
     "mail": "ello mail send|ask|inbox|reply --json",
     "mail send": "ello mail send --to '@bot' --body '<message>' [--kind status|broadcast|handoff] --json",
@@ -464,6 +474,84 @@ def swarm_reassign_cmd(
         model_cls=InternalSwarmReassignRequest,
         raw_payload=payload,
         usage_hint=SWARM_USAGE_HINTS["swarm reassign"],
+        json_output=json_output,
+    )
+
+
+@swarm_app.command("submit", cls=_SwarmCommand)
+def swarm_submit_cmd(
+    task: Annotated[str, typer.Option("--task", help="目标任务 ID（`stask_...`）。")],
+    handoff_file: Annotated[Path, typer.Option("--handoff-file", help="4 KB 以内的 JSON HandoffPayload 文件路径。")],
+    dispatch: Annotated[
+        str | None,
+        typer.Option("--dispatch", help="本次派发的 Fencing Token（`sdsp_...`，缺省读取 `ELLO_DISPATCH_ID`）。"),
+    ] = None,
+    swarm_id: Annotated[str | None, typer.Option("--swarm-id", help="可选 Swarm ID 校验。")] = None,
+    json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
+) -> None:
+    """提交结构化 `HandoffPayload` 进入 `awaiting_verification` 并触发控制面确定性验证门禁。"""
+    resolved_dispatch = dispatch or os.environ.get("ELLO_DISPATCH_ID")
+    if not resolved_dispatch:
+        emit_cli_error(
+            error_code="MISSING_DISPATCH_ID",
+            message="Provide --dispatch or set ELLO_DISPATCH_ID.",
+            usage_hint=SWARM_USAGE_HINTS["swarm submit"],
+            exit_code=2,
+        )
+    try:
+        raw_text = handoff_file.read_text(encoding="utf-8")
+        handoff_obj = json.loads(raw_text)
+    except (OSError, ValueError) as exc:
+        emit_cli_error(
+            error_code="INVALID_HANDOFF_FILE",
+            message=f"Failed to read handoff JSON file '{handoff_file}': {exc}",
+            usage_hint=SWARM_USAGE_HINTS["swarm submit"],
+            exit_code=2,
+        )
+    if not isinstance(handoff_obj, dict):
+        emit_cli_error(
+            error_code="INVALID_HANDOFF_FILE",
+            message="Handoff file must contain a JSON object.",
+            usage_hint=SWARM_USAGE_HINTS["swarm submit"],
+            exit_code=2,
+        )
+    payload: dict[str, Any] = {
+        "task_id": task,
+        "dispatch_id": resolved_dispatch,
+        "handoff_payload": handoff_obj,
+    }
+    if swarm_id is not None:
+        payload["swarm_id"] = swarm_id
+    _execute_swarm_bridge_call(
+        path="/swarm/submit",
+        model_cls=InternalSwarmSubmitRequest,
+        raw_payload=payload,
+        usage_hint=SWARM_USAGE_HINTS["swarm submit"],
+        json_output=json_output,
+    )
+
+
+@swarm_app.command("review", cls=_SwarmCommand)
+def swarm_review_cmd(
+    task: Annotated[str, typer.Option("--task", help="目标任务 ID（`stask_...`）。")],
+    receipt: Annotated[str, typer.Option("--receipt", help="验证回执 ID（`vrc_...`）。")],
+    verdict: Annotated[str, typer.Option("--verdict", help="审查结论：approved | changes_requested。")],
+    notes: Annotated[str | None, typer.Option("--notes", help="审查意见或返工要求。")] = None,
+    json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
+) -> None:
+    """独立只读 Reviewer 签发审查结论（禁止自审）。"""
+    payload: dict[str, Any] = {
+        "task_id": task,
+        "receipt_id": receipt,
+        "verdict": verdict,
+    }
+    if notes is not None:
+        payload["notes"] = notes
+    _execute_swarm_bridge_call(
+        path="/swarm/review",
+        model_cls=InternalSwarmReviewRequest,
+        raw_payload=payload,
+        usage_hint=SWARM_USAGE_HINTS["swarm review"],
         json_output=json_output,
     )
 

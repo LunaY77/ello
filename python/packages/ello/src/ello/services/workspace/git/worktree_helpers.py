@@ -53,8 +53,9 @@ async def allocate_worktree_path(
     branch: str,
     *,
     worktrees_base_dir: Path | None,
+    retired_names: frozenset[str] = frozenset(),
 ) -> str:
-    """为新 Worktree 分配不冲突的磁盘目录路径。"""
+    """为新 Worktree 分配不冲突且永久避让已删 basename 的磁盘目录路径。"""
     base_root = (
         worktrees_base_dir if worktrees_base_dir is not None else Path(project.root_path).parent / ".ello-worktrees"
     )
@@ -64,7 +65,7 @@ async def allocate_worktree_path(
     await asyncio.to_thread(parent_dir.mkdir, parents=True, exist_ok=True)
     candidate = parent_dir / f"{branch_slug}-{repo_slug}"
     suffix = 1
-    while await asyncio.to_thread(os.path.lexists, str(candidate)):
+    while candidate.name in retired_names or await asyncio.to_thread(os.path.lexists, str(candidate)):
         suffix += 1
         candidate = parent_dir / f"{branch_slug}-{repo_slug}-{suffix}"
     return str(candidate)
@@ -133,6 +134,7 @@ async def create_disk_worktrees(
     create_branch: bool,
     start_from_remote: bool,
     worktrees_base_dir: Path | None,
+    retired_names: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str, str, str | None]]:
     """按目标仓库清单在磁盘批量创建 Worktree，遇错回滚已创建的半成品。"""
     created_on_disk: list[tuple[str, str, str, str | None]] = []
@@ -144,6 +146,7 @@ async def create_disk_worktrees(
                 rel_path,
                 branch,
                 worktrees_base_dir=worktrees_base_dir,
+                retired_names=retired_names,
             )
             start_point = await resolve_start_point(
                 ctx,

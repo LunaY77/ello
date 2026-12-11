@@ -49,6 +49,13 @@ class InternalCreateWorkItemRequest(BaseModel):
     depends_on_item_ids: tuple[str, ...] = ()
 
 
+class InternalUpdateWorkItemRequest(UpdateWorkItemInput):
+    """内部 Bot 更新工作项请求体（支持可选关单门禁强制跳过参数，仅限显式授权）。"""
+
+    force: bool = False
+    force_reason: str | None = Field(default=None, max_length=2000)
+
+
 class InternalAddWorkItemCommentRequest(BaseModel):
     """内部 Bot 追加工作项评论请求体（作者身份由 `run_token` 自动绑定）。"""
 
@@ -86,7 +93,7 @@ async def internal_list_work_items(
     return await service.internal_list_items(
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
         status=item_status,
         parent_item_id=parent_item_id,
         root_only=root_only,
@@ -125,7 +132,7 @@ async def internal_create_work_item(
         payload,
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
         idempotency_key=idempotency_key,
     )
 
@@ -142,25 +149,29 @@ async def internal_get_work_item(
         item_id,
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
     )
 
 
 @router.patch("/{item_id}", response_model=WorkItemView)
 async def internal_update_work_item(
     item_id: str,
-    body: UpdateWorkItemInput,
+    body: InternalUpdateWorkItemRequest,
     scope: RunScopeDep,
     deps: InternalDepsDep,
 ) -> WorkItemView:
     """内部 Bot 更新自身或同 Swarm 工作项。"""
     service = _require_work_items_service(deps)
+    base_data = body.model_dump(exclude={"force", "force_reason"}, exclude_unset=True)
+    update_input = UpdateWorkItemInput.model_validate(base_data)
     return await service.internal_update_item(
         item_id,
-        body,
+        update_input,
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
+        force=body.force,
+        force_reason=body.force_reason,
     )
 
 
@@ -184,7 +195,7 @@ async def internal_add_work_item_comment(
         ),
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
         idempotency_key=idempotency_key,
     )
 
@@ -203,7 +214,7 @@ async def internal_add_work_item_link(
         body,
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
     )
 
 

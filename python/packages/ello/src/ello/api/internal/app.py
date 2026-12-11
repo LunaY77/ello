@@ -15,6 +15,7 @@ from .deps import INTERNAL_API_PREFIX, InternalBridgeDependencies, register_brid
 from .items_routes import router as items_router
 from .mail_routes import router as mail_router
 from .swarm_routes import router as swarm_router
+from .worktree_routes import router as worktree_router
 
 internal_router = APIRouter(prefix=INTERNAL_API_PREFIX, tags=["internal-bridge"])
 internal_router.include_router(bridge_routes_router)
@@ -62,6 +63,8 @@ def create_internal_bridge_app(
         mount_internal_subrouter(app, mail_router)
     if deps.work_item_service is not None:
         mount_internal_subrouter(app, items_router)
+    if deps.git_service is not None:
+        mount_internal_subrouter(app, worktree_router)
     return app
 
 
@@ -73,4 +76,5 @@ __all__ = [
     "mount_internal_subrouter",
     "mount_swarm_internal_routers",
     "swarm_router",
+    "worktree_router",
 ]

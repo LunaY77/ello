@@ -23,10 +23,14 @@ from .swarm_models import (
     InternalSwarmCompleteResponse,
     InternalSwarmReassignRequest,
     InternalSwarmReassignResponse,
+    InternalSwarmReviewRequest,
+    InternalSwarmReviewResponse,
     InternalSwarmSpawnRequest,
     InternalSwarmSpawnResponse,
     InternalSwarmStatusRequest,
     InternalSwarmStatusResponse,
+    InternalSwarmSubmitRequest,
+    InternalSwarmSubmitResponse,
 )
 
 router = APIRouter(prefix="/swarm", tags=["internal-swarm"])
@@ -59,6 +63,11 @@ async def handle_swarm_spawn(
                 title=item.title,
                 spec=item.spec,
                 worktree_id=item.worktree_id,
+                worktree_mode=item.worktree_mode,
+                work_item_id=item.work_item_id,
+                depends_on_task_ids=item.depends_on_task_ids,
+                verification_policy=item.verification_policy,
+                max_attempts=item.max_attempts,
             )
             for item in body.items
         ]
@@ -86,6 +95,11 @@ async def handle_swarm_spawn(
         swarm_id=body.swarm_id,
         spec=body.spec,
         worktree_id=body.worktree_id,
+        worktree_mode=body.worktree_mode,
+        work_item_id=body.work_item_id,
+        depends_on_task_ids=body.depends_on_task_ids,
+        verification_policy=body.verification_policy,
+        max_attempts=body.max_attempts,
         traceparent=traceparent,
         tracestate=tracestate,
         dispatch_run=body.dispatch_run,
@@ -224,6 +238,58 @@ async def handle_swarm_complete(
             deps,
         ),
     )
+
+
+@router.post("/submit", response_model=InternalSwarmSubmitResponse)
+async def handle_swarm_submit(
+    body: InternalSwarmSubmitRequest,
+    request: Request,
+    scope: RunScopeDep,
+    deps: InternalDepsDep,
+) -> InternalSwarmSubmitResponse:
+    """提交 4 KB 结构化 `HandoffPayload` 进入 `awaiting_verification` 并执行控制面 Verifier 门禁。"""
+    assert_scope_headers_match(request, scope)
+    if deps.swarm_port is None:
+        raise InternalBridgeHttpError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "SWARM_PORT_UNAVAILABLE",
+            "Swarm service port is not configured.",
+        )
+    result = await deps.swarm_port.submit_task(
+        task_id=body.task_id,
+        dispatch_id=body.dispatch_id,
+        handoff_payload=body.handoff_payload,
+        caller_session_id=scope.session_id,
+        caller_bot_id=scope.bot_id,
+        caller_dispatch_id=scope.dispatch_id,
+        expected_swarm_id=body.swarm_id,
+    )
+    return InternalSwarmSubmitResponse(data=redact_dict("swarm_submit", result, deps))
+
+
+@router.post("/review", response_model=InternalSwarmReviewResponse)
+async def handle_swarm_review(
+    body: InternalSwarmReviewRequest,
+    request: Request,
+    scope: RunScopeDep,
+    deps: InternalDepsDep,
+) -> InternalSwarmReviewResponse:
+    """独立只读 Reviewer 签发审查结论（强制非自审校验）。"""
+    assert_scope_headers_match(request, scope)
+    if deps.swarm_port is None:
+        raise InternalBridgeHttpError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "SWARM_PORT_UNAVAILABLE",
+            "Swarm service port is not configured.",
+        )
+    result = await deps.swarm_port.review_task(
+        task_id=body.task_id,
+        receipt_id=body.receipt_id,
+        reviewer_bot_id=scope.bot_id,
+        verdict=body.verdict,
+        notes=body.notes,
+    )
+    return InternalSwarmReviewResponse(data=redact_dict("swarm_review", result, deps))
 
 
 __all__ = ["router"]

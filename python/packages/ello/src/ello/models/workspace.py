@@ -98,4 +98,56 @@ class CodeCommentRow(RevisionMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(Text, nullable=False, default="open", server_default="open")
 
 
-__all__ = ["CodeCommentRow", "ProjectRow", "WorktreeRow"]
+class WorktreeLeaseRow(Base):
+    """Git Worktree 排他/共享只读租约表（写租约同一时刻仅允许 1 个活跃 Dispatch 持有）。"""
+
+    __tablename__ = "worktree_leases"
+    __table_args__ = (
+        CheckConstraint("mode IN ('exclusive', 'shared_readonly')", name="ck_worktree_leases_mode"),
+        Index(
+            "idx_worktree_leases_dispatch",
+            "holder_dispatch_id",
+            sqlite_where=text("holder_dispatch_id IS NOT NULL"),
+        ),
+        Index(
+            "idx_worktree_leases_session",
+            "holder_session_id",
+            sqlite_where=text("holder_session_id IS NOT NULL"),
+        ),
+    )
+
+    worktree_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("worktrees.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    holder_dispatch_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("swarm_dispatches.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    holder_session_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    mode: Mapped[str] = mapped_column(Text, nullable=False, default="exclusive", server_default="exclusive")
+    acquired_at: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class RetiredWorktreeNameRow(Base):
+    """已删除 Worktree 目录 basename 永久避让表（防止外部 CLI 按 cwd 误继承历史会话）。"""
+
+    __tablename__ = "retired_worktree_names"
+
+    project_id: Mapped[str] = mapped_column(
+        Text,
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    dir_basename: Mapped[str] = mapped_column(Text, primary_key=True)
+    retired_at: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+__all__ = ["CodeCommentRow", "ProjectRow", "RetiredWorktreeNameRow", "WorktreeLeaseRow", "WorktreeRow"]
