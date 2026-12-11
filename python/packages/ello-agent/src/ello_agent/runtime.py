@@ -48,6 +48,10 @@ class AgentRuntime:
     tool_gate: ToolGate | None = None
     secret_resolver: SecretResolver | None = None
 
+    def tool_names(self) -> tuple[str, ...]:
+        """返回本次装配目录中全部可用工具名称（含内置工具）。"""
+        return tuple(dict.fromkeys(tool.name for tool in (*self.tools, *BUILTIN_TOOLS)))
+
     def select_tools(self, names: Iterable[str]) -> ToolRegistry:
         """从本次装配的目录中选择角色可用的工具。"""
         return ToolRegistry((*self.tools, *BUILTIN_TOOLS)).select(names)

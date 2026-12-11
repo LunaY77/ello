@@ -20,7 +20,14 @@ from uuid import uuid4
 from loguru import logger
 
 from ._process import READ_CHUNK, LocalProcess, kill_remaining_group, terminate_group
-from .base import DEFAULT_MAX_OUTPUT_BYTES, CommandResult, EntryInfo, FileType, OutputHandler
+from .base import (
+    DEFAULT_MAX_OUTPUT_BYTES,
+    CommandResult,
+    CommandTimeoutError,
+    EntryInfo,
+    FileType,
+    OutputHandler,
+)
 
 
 class LocalEnvironment:
@@ -86,7 +93,13 @@ class LocalFileSystem:
         def write() -> EntryInfo:
             target = self._resolve(path)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(payload)
+            temporary = target.parent / f".{target.name}.tmp-{os.getpid()}-{uuid4().hex[:8]}"
+            try:
+                temporary.write_bytes(payload)
+                os.replace(temporary, target)
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
             return _entry(target)
 
         return await asyncio.to_thread(write)
@@ -264,17 +277,28 @@ class LocalCommands:
             raise RuntimeError("subprocess pipes missing")
         logger.debug("Started command pid={} cwd={}", process.pid, workdir)
         stdout, stderr = _Capture(max_output_bytes, on_stdout), _Capture(max_output_bytes, on_stderr)
+        stdout_task = asyncio.create_task(stdout.consume(process.stdout))
+        stderr_task = asyncio.create_task(stderr.consume(process.stderr))
+        watcher_task = asyncio.create_task(_watch_exited_children(process, stdout_task, stderr_task))
         try:
             async with asyncio.timeout(timeout):
-                await asyncio.gather(stdout.consume(process.stdout), stderr.consume(process.stderr))
+                await asyncio.gather(stdout_task, stderr_task)
                 exit_code = await process.wait()
-        except TimeoutError:
+        except TimeoutError as exc:
             logger.warning("Command pid={} timed out after {}s", process.pid, timeout)
             await _cleanup_run_group(process)
-            raise
+            await _cancel_tasks(watcher_task, stdout_task, stderr_task)
+            raise CommandTimeoutError(
+                f"Command timed out after {timeout}s",
+                stdout=stdout.text(),
+                stderr=stderr.text(),
+            ) from exc
         except BaseException:
             await _cleanup_run_group(process)
+            await _cancel_tasks(watcher_task, stdout_task, stderr_task)
             raise
+        finally:
+            await _cancel_tasks(watcher_task)
         await asyncio.shield(kill_remaining_group(process.pid))
         logger.debug("Command pid={} exited with code={}", process.pid, exit_code)
         return CommandResult(stdout.text(), stderr.text(), exit_code)
@@ -333,6 +357,30 @@ async def _cleanup_run_group(process: asyncio.subprocess.Process) -> None:
     if process.returncode is None:
         await asyncio.shield(terminate_group(process.pid, process.wait))
     else:
+        await asyncio.shield(kill_remaining_group(process.pid))
+
+
+async def _cancel_tasks(*tasks: asyncio.Task[None]) -> None:
+    for task in tasks:
+        if not task.done():
+            task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def _watch_exited_children(
+    process: asyncio.subprocess.Process,
+    stdout_task: asyncio.Task[None],
+    stderr_task: asyncio.Task[None],
+) -> None:
+    """主进程退出后等待 0.5s 刷缓冲，若残留子进程仍占用管道 FD 则强杀进程组防挂死。"""
+    while process.returncode is None:
+        if stdout_task.done() and stderr_task.done():
+            return
+        await asyncio.sleep(0.025)
+    if stdout_task.done() and stderr_task.done():
+        return
+    await asyncio.sleep(0.5)
+    if not (stdout_task.done() and stderr_task.done()):
         await asyncio.shield(kill_remaining_group(process.pid))
 
 

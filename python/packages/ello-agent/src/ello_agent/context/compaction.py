@@ -1,9 +1,6 @@
-"""Compaction：判断何时裁剪或压缩、选择切点、生成文件清单、请求摘要并写入 checkpoint（ADR-0021）。
+"""Compaction：护 KV Cache 双水位批量裁剪/压缩、仅摘要 history[:cut]、Map-Reduce 分块与 WorkingLedger 注入。"""
 
-超过阈值时先尝试请求级工具输出裁剪（ADR-0026），裁剪不够时才压缩。摘要请求与上一次主请求使用同一个模型、系统指令、工具定义、请求设置和视图前缀，只在末尾
-追加摘要指令，使整段历史命中 prompt cache。
-"""
-
+import inspect
 import os
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -22,7 +19,7 @@ from ello_agent.events import (
     ContextCompacted,
     ContextPruned,
 )
-from ello_agent.messages import FunctionCallItem, Message, UsageTotals
+from ello_agent.messages import FunctionCallItem, JsonObject, Message, UsageTotals
 
 from .checkpoint import Checkpoint
 from .pruning import choose_prune_mark, newly_pruned, prune_savings
@@ -34,6 +31,7 @@ if TYPE_CHECKING:
 MAX_AUTO_FAILURES = 3
 MAX_SUMMARY_OVERFLOW_RETRIES = 3
 MAX_OUTPUT_RESERVE = 32_000
+_MIN_NON_TOOL_SUMMARY_CHARS = 200
 
 type FileRole = Literal["read", "modified"]
 _DEFAULT_FILE_ROLES: dict[str, FileRole] = {"read": "read", "write": "modified", "edit": "modified"}
@@ -64,6 +62,12 @@ wording matters.
 ## Key Decisions
 Decisions made and why.
 
+## Dead Ends (Ruled Out Hypotheses)
+Approaches, edits, or hypotheses that were tried and failed or ruled out, and why, so we never repeat them.
+
+## Last Verification State
+Exact verification commands run (tests, linters, builds), their exit codes, and specific passing/failing test names.
+
 ## Errors and Fixes
 Failures encountered, their causes and how they were resolved.
 
@@ -71,7 +75,7 @@ Failures encountered, their causes and how they were resolved.
 The concrete next actions, in order.
 
 ## Critical Context
-Facts needed to continue: paths, identifiers, commands, test results, values, open questions.
+Facts needed to continue: paths, identifiers, commands, values, open questions.
 
 Keep it dense and factual. Target at most 2,000 words."""
 
@@ -123,7 +127,7 @@ class RunRecorder(Protocol):
         ...
 
 
-type SummaryRequest = Callable[[list[Message], RunRecorder], Awaitable[Message]]
+type SummaryRequest = Callable[..., Awaitable[Message]]
 
 
 class Compactor:
@@ -138,22 +142,15 @@ class Compactor:
         threshold: int | None,
         cwd: Path | None,
         file_roles: Mapping[str, FileRole] | None = None,
+        tool_specs: Sequence[JsonObject] = (),
     ) -> None:
-        """
-        Args:
-            context: 被压缩的上下文。
-            request: 以主模型和主请求设置发出一次请求；上下文超限时抛出 ContextOverflowError。
-            policy: 压缩参数。
-            threshold: 自动压缩阈值；None 表示不自动压缩。
-            cwd: 执行目录，用于文件清单中的路径显示。
-            file_roles: 工具名到文件追踪角色（`read`/`modified`）的映射；默认覆盖内置文件工具。
-        """
         self._context = context
         self._request = request
         self._policy = policy
         self._threshold = threshold
         self._cwd = cwd
         self._file_roles: Mapping[str, FileRole] = _DEFAULT_FILE_ROLES if file_roles is None else file_roles
+        self._tool_specs: tuple[JsonObject, ...] = tuple(tool_specs)
         self._failures = 0
 
     @property
@@ -166,7 +163,7 @@ class Compactor:
         self._threshold = threshold
 
     async def used_tokens(self) -> int:
-        """当前视图的 token 用量：最近响应报告的 usage，加上其后追加内容的估算。"""
+        """当前视图的 token 用量：最近响应报告的 usage，加上其后追加内容的估算（含 tool schemas）。"""
         history = self._context.history
         start = self._context.view_changed_at
         last = next(
@@ -174,37 +171,39 @@ class Compactor:
             None,
         )
         if last is None:
-            return estimate_tokens(await self._context.build())
+            return estimate_tokens(await self._context.build(), tool_specs=self._tool_specs)
         usage = history[last].usage
         if usage is None:
-            return estimate_tokens(await self._context.build())
+            return estimate_tokens(await self._context.build(), tool_specs=self._tool_specs)
         reported = usage.input_tokens + usage.output_tokens
         return reported + estimate_tokens(history[last + 1 :])
 
-    async def maybe_compact(self, recorder: RunRecorder) -> None:
-        """超过阈值时先裁剪，裁剪后仍超过才自动压缩；压缩失败只发出 CompactionFailed，不中断运行。
+    async def maybe_compact(self, recorder: RunRecorder) -> bool:
+        """护 KV Cache 双水位策略：低于硬阈值不改写前缀；超阈值时先批量裁剪，不够则结构化压缩。
 
-        Raises:
-            Exception: 裁剪水位写入 MessageLog 失败；内存水位不变。
+        Returns:
+            True 表示本次执行了结构化 Compaction，False 表示未触发或仅批量裁剪。
         """
         if self.disabled or self._threshold is None:
-            return
+            return False
         used = await self.used_tokens()
         if used <= self._threshold:
-            return
+            return False
         saved = self._prune(used, recorder) if self._policy.prune_tool_output else 0
         if saved and used - saved <= self._threshold:
-            return
-        await self._try_auto_compact(recorder)
+            return False
+        return await self._try_auto_compact(recorder)
 
-    async def _try_auto_compact(self, recorder: RunRecorder) -> None:
+    async def _try_auto_compact(self, recorder: RunRecorder) -> bool:
         try:
             await self.compact("auto", recorder)
         except ElloError as exc:
             logger.warning("Auto compaction failed (failures={}/{}): {}", self._failures, MAX_AUTO_FAILURES, exc.code)
+            return False
+        return True
 
     def _prune(self, used: int, recorder: RunRecorder) -> int:
-        """节省量达到 prune_min_tokens 时前移水位并发出 ContextPruned，返回省下的估算 token；否则返回 0。"""
+        """批量裁剪：仅当单次节省量达到 prune_min_tokens 时一次性前移水位，避免高频小步击穿 KV Cache。"""
         history = self._context.history
         checkpoint = self._context.last_checkpoint
         start = checkpoint.first_kept if checkpoint else 0
@@ -222,13 +221,7 @@ class Compactor:
     async def compact(
         self, trigger: CompactionTrigger, recorder: RunRecorder, instructions: str | None = None
     ) -> ContextCompacted:
-        """压缩较早的历史并写入 checkpoint。
-
-        Raises:
-            CompactionError: 没有可压缩的内容，或模型没有给出摘要。
-            ContextOverflowError: 摘要请求在丢弃重试后仍超出窗口。
-            ElloError: 摘要请求的其他模型错误。
-        """
+        """压缩较早的历史并写入带确定性 WorkingLedger 与真实锚点的 checkpoint。"""
         started_at = time.monotonic()
         logger.info("Compaction started: trigger={}", trigger)
         recorder.emit(CompactionStarted(trigger=trigger))
@@ -266,64 +259,144 @@ class Compactor:
         if cut is None:
             raise CompactionError("Nothing to compact")
         tokens_before = await self.used_tokens()
-        response = await self._summarize(recorder, instructions, first_kept)
-        # 摘要请求保留工具定义以命中缓存；模型若仍调用工具，只取文本部分。
+        await self._context.ledger.refresh_git(self._cwd)
+        response = await self._summarize(recorder, instructions, first_kept=first_kept, cut=cut)
         summary = response.text.strip()
         if not summary:
             raise CompactionError("Model returned an empty summary")
-        # 摘要请求不进入任何 message 记录；checkpoint 承载它的用量，会话累计才能计入。
         usage = UsageTotals().add(response.usage, requests=int(response.usage is not None))
-        read, modified = self._files(previous, history[first_kept:cut])
-        self._context.checkpoint(Checkpoint(summary, cut, read, modified, tokens_before, usage))
-        tokens_after = estimate_tokens(await self._context.build())
+        read_files, modified_files = self._merged_files(previous, history[first_kept:cut])
+        ledger_snapshot = self._context.ledger.render()
+        first_kept_node_id = self._context.node_id_at(cut)
+        self._context.checkpoint(
+            Checkpoint(
+                summary=summary,
+                first_kept=cut,
+                read_files=read_files,
+                modified_files=modified_files,
+                tokens_before=tokens_before,
+                usage=usage,
+                first_kept_node_id=first_kept_node_id,
+                git_head_sha=self._context.ledger.git_head_sha,
+                ledger_snapshot=ledger_snapshot,
+            )
+        )
+        tokens_after = estimate_tokens(await self._context.build(), tool_specs=self._tool_specs)
         return ContextCompacted(trigger=trigger, tokens_before=tokens_before, tokens_after=tokens_after)
 
-    async def _summarize(self, recorder: RunRecorder, instructions: str | None, first_kept: int) -> Message:
+    async def _summarize(
+        self,
+        recorder: RunRecorder,
+        instructions: str | None,
+        *,
+        first_kept: int,
+        cut: int,
+    ) -> Message:
         prompt = SUMMARY_INSTRUCTION
         if instructions:
             prompt += f"\n\nAdditional focus from the user: {instructions}"
-        omit = 0
-        for attempt in range(MAX_SUMMARY_OVERFLOW_RETRIES + 1):
-            built = await self._context.build(omit=omit)
-            try:
-                return await self._request([*built, Message.user(prompt)], recorder)
-            except ContextOverflowError:
-                if attempt == MAX_SUMMARY_OVERFLOW_RETRIES:
-                    raise
-                omit = self._omit_more(first_kept, omit, estimate_tokens(built))
-        raise CompactionError("Summary request exhausted overflow retries")
+        # 仅把 history[:cut] 送入摘要，彻底消除与保留原文 history[cut:] 的重叠。
+        built = await self._context.build(end=cut)
+        try:
+            return await self._request_summary([*built, Message.user(prompt)], recorder)
+        except ContextOverflowError:
+            return await self._map_reduce_summarize(
+                recorder,
+                prompt=prompt,
+                first_kept=first_kept,
+                cut=cut,
+            )
 
-    def _omit_more(self, first_kept: int, omit: int, total: int) -> int:
-        """兜底：从摘要之后的原始消息开头按消息组丢弃约为超出量的内容。"""
+    async def _map_reduce_summarize(
+        self,
+        recorder: RunRecorder,
+        *,
+        prompt: str,
+        first_kept: int,
+        cut: int,
+    ) -> Message:
+        """超限兜底：Map-Reduce 分块摘要，先压前半段再与后半段归约，绝不静默丢弃早期需求。"""
         history = self._context.history
-        start = first_kept + omit
-        excess = total - self._threshold if self._threshold is not None else 0
-        goal = max(excess, total // 4)
-        dropped = 0
-        pending = _pending_calls(history[: start + 1])
-        for index in range(start + 1, len(history) + 1):
-            dropped += estimate_tokens(history[index - 1 : index])
-            if index < len(history) and _is_boundary_at(history, index, pending) and dropped >= goal:
-                return index - first_kept
-            if index < len(history):
-                _advance_pending(pending, history[index])
-        return len(history) - first_kept
+        span = cut - first_kept
+        if span < 2:
+            raise ContextOverflowError("Single message exceeds model context window during compaction")
+        mid = _find_split_boundary(history, first_kept, cut)
+        if mid is None or mid <= first_kept or mid >= cut:
+            mid = first_kept + span // 2
 
-    def _files(
+        system_msgs = [m for m in await self._context.build(end=first_kept) if m.role == "system"]
+        previous = self._context.last_checkpoint
+        prev_block = [Message.user(previous.render())] if previous else []
+
+        # Map 阶段：分块独立摘要
+        first_half = [*system_msgs, *prev_block, *history[first_kept:mid]]
+        first_summary_msg = await self._request_summary([*first_half, Message.user(prompt)], recorder)
+        first_summary_text = first_summary_msg.text.strip()
+        if not first_summary_text:
+            raise CompactionError("Map-Reduce first chunk returned empty summary")
+
+        # Reduce 阶段：携带前半段摘要 + 后半段原文生成最终统一摘要
+        reduce_messages = [
+            *system_msgs,
+            Message.user(f"Intermediate summary of earlier portion:\n\n{first_summary_text}"),
+            *history[mid:cut],
+            Message.user(prompt),
+        ]
+        return await self._request_summary(reduce_messages, recorder)
+
+    async def _request_summary(self, messages: list[Message], recorder: RunRecorder) -> Message:
+        """强制 `tool_choice="none"` 发起摘要；若模型仍误调工具且正文过短，剥离 tools 重试一次。"""
+        response = await self._invoke_request(messages, recorder, include_tools=True, tool_choice="none")
+        text = response.text.strip()
+        if response.tool_calls and len(text) < _MIN_NON_TOOL_SUMMARY_CHARS:
+            logger.warning(
+                "Compaction summary attempted tool call with short text ({} chars); retrying without tools",
+                len(text),
+            )
+            response = await self._invoke_request(messages, recorder, include_tools=False, tool_choice="none")
+        return response
+
+    async def _invoke_request(
+        self,
+        messages: list[Message],
+        recorder: RunRecorder,
+        *,
+        include_tools: bool,
+        tool_choice: str | None,
+    ) -> Message:
+        sig = inspect.signature(self._request)
+        kwargs: dict[str, object] = {}
+        if "include_tools" in sig.parameters:
+            kwargs["include_tools"] = include_tools
+        if "tool_choice" in sig.parameters:
+            kwargs["tool_choice"] = tool_choice
+        return await self._request(messages, recorder, **kwargs)
+
+    def _merged_files(
         self, previous: Checkpoint | None, compacted: Sequence[Message]
     ) -> tuple[tuple[str, ...], tuple[str, ...]]:
-        read = list(previous.read_files) if previous else []
-        modified = list(previous.modified_files) if previous else []
-        for message in compacted:
-            for call in message.tool_calls:
-                role = self._file_roles.get(call.name)
-                if role is None:
-                    continue
-                if not isinstance(path := _arguments(call).get("file_path"), str):
-                    continue
-                target = modified if role == "modified" else read
-                if (shown := self._display(path)) not in target:
-                    target.append(shown)
+        """优先以 WorkingLedger（真实 git 状态 + 成功工具钩子）为准，并兼容无工具钩子的历史回放。"""
+        ledger = self._context.ledger
+        read = list(ledger.read_files)
+        modified = list(ledger.modified_files)
+        # 若 WorkingLedger 尚未记录任何文件（如离线纯历史测试），回退到仅统计成功调用的历史扫描。
+        if not read and not modified:
+            if previous:
+                read.extend(previous.read_files)
+                modified.extend(previous.modified_files)
+            outcomes = {msg.tool_call_id: msg.outcome for msg in compacted if msg.tool_call_id is not None}
+            for message in compacted:
+                for call in message.tool_calls:
+                    if outcomes.get(call.call_id) == "failed":
+                        continue
+                    role = self._file_roles.get(call.name)
+                    if role is None:
+                        continue
+                    if not isinstance(path := _arguments(call).get("file_path"), str):
+                        continue
+                    target = modified if role == "modified" else read
+                    if (shown := self._display(path)) not in target:
+                        target.append(shown)
         return tuple(path for path in read if path not in modified), tuple(modified)
 
     def _display(self, path: str) -> str:
@@ -348,13 +421,16 @@ def _pending_calls(messages: Sequence[Message]) -> set[str]:
 
 
 def _is_boundary_at(history: Sequence[Message], index: int, pending: set[str]) -> bool:
+    """合法切点：任意 `user` 消息，或无悬空工具调用的 `assistant` 响应组起点（解除对 response_id 的强绑定）。"""
     if index >= len(history):
         return False
     item = history[index]
     if item.role == "user":
         return True
+    if item.role != "assistant":
+        return False
     rid = item.meta.response_id
-    if item.role != "assistant" or not rid or (index > 0 and history[index - 1].meta.response_id == rid):
+    if rid and index > 0 and history[index - 1].meta.response_id == rid:
         return False
     return not pending
 
@@ -364,6 +440,21 @@ def is_cut_point(history: Sequence[Message], index: int) -> bool:
     if index >= len(history):
         return False
     return _is_boundary_at(history, index, _pending_calls(history[:index]))
+
+
+def _find_split_boundary(history: Sequence[Message], start: int, end: int) -> int | None:
+    target = start + (end - start) // 2
+    pending = _pending_calls(history[:start])
+    best: int | None = None
+    best_dist = end - start
+    for idx in range(start, end):
+        if idx > start and _is_boundary_at(history, idx, pending):
+            dist = abs(idx - target)
+            if dist < best_dist:
+                best = idx
+                best_dist = dist
+        _advance_pending(pending, history[idx])
+    return best
 
 
 def choose_cut(history: Sequence[Message], first_kept: int, keep_recent_tokens: int) -> int | None:

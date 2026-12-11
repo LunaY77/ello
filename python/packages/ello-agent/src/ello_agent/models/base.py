@@ -18,6 +18,7 @@ from ello_agent.messages import ItemMeta, JsonObject, Message, MessageItem, Resp
 from .retry import IncompleteResponseError
 
 _MAX_POOLED_CLIENTS = 32
+_HTTP_TIMEOUT = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
 
 
 class _EventModel(BaseModel):
@@ -39,6 +40,14 @@ class IncompleteDetails(_EventModel):
     reason: str | None = None
 
 
+class StreamError(_EventModel):
+    """流事件携带的上游错误详情。"""
+
+    code: str | None = None
+    type: str | None = None
+    message: str = ""
+
+
 class StreamResponse(_EventModel):
     """流事件携带的响应对象。"""
 
@@ -47,6 +56,7 @@ class StreamResponse(_EventModel):
     output: list[MessageItem] = Field(default_factory=lambda: [])
     usage: StreamUsage | None = None
     incomplete_details: IncompleteDetails | None = None
+    error: StreamError | None = None
 
 
 class ResponseCompletedEvent(_EventModel):
@@ -68,6 +78,18 @@ class ResponseFailedEvent(_EventModel):
 
     type: Literal["response.failed", "error"]
     response: StreamResponse | None = None
+    error: StreamError | None = None
+    code: str | None = None
+    message: str | None = None
+
+    def error_details(self) -> tuple[str | None, str | None, str]:
+        """提取上游失败事件中的 `(code, error_type, message)`。"""
+        if self.response is not None and self.response.error is not None:
+            err = self.response.error
+            return err.code, err.type, err.message or "Model response failed"
+        if self.error is not None:
+            return self.error.code, self.error.type, self.error.message or "Model response failed"
+        return self.code, None, self.message or "Model response failed"
 
 
 class ResponseInProgressEvent(_EventModel):
@@ -184,7 +206,11 @@ class ModelClientPool:
 
     def _get_http_client_locked(self) -> httpx.AsyncClient:
         if self._http_client is None:
-            self._http_client = DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False)
+            self._http_client = DefaultAsyncHttpxClient(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=_HTTP_TIMEOUT,
+            )
             logger.debug("Initialized shared httpx.AsyncClient for ModelClientPool")
         return self._http_client
 
@@ -264,7 +290,7 @@ async def responses(*, base_url: str, api_key: str = "", **params: Any) -> Async
         project="",
         webhook_secret="",
         max_retries=0,
-        http_client=DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False),
+        http_client=DefaultAsyncHttpxClient(trust_env=False, follow_redirects=False, timeout=_HTTP_TIMEOUT),
     ) as client:
         stream = await client.responses.create(**params, stream=True)
         async with stream:
@@ -316,24 +342,55 @@ class ResolvedModel:
         return replace(self, params=params)
 
     async def stream(
-        self, messages: Sequence[Message], tools: Sequence[JsonObject] = ()
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[JsonObject] = (),
+        *,
+        prompt_cache_key: str | None = None,
+        tool_choice: str | None = None,
+        cache_control: Mapping[str, Any] | None = None,
     ) -> AsyncGenerator[StreamEvent]:
         """每次独立构建请求，不引用服务端历史。"""
+        params = self._build_request_params(
+            messages,
+            tools,
+            prompt_cache_key=prompt_cache_key,
+            tool_choice=tool_choice,
+            cache_control=cache_control,
+        )
+        async for event in self.completion(**params, input=project(messages), store=False):
+            yield parse_stream_event(event)
+
+    def _build_request_params(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[JsonObject],
+        *,
+        prompt_cache_key: str | None,
+        tool_choice: str | None,
+        cache_control: Mapping[str, Any] | None,
+    ) -> dict[str, Any]:
         params = dict(self.params)
         effort = params.pop("reasoning_effort", None)
         if effort is not None:
             params["reasoning"] = {"effort": effort}
-        if effort != "none":
-            params["include"] = ["reasoning.encrypted_content"]
-        fast = params.pop("fast", None)
-        if fast is True and "service_tier" not in params:
+            if effort != "none":
+                params["include"] = ["reasoning.encrypted_content"]
+        if params.pop("fast", None) is True and "service_tier" not in params:
             params["service_tier"] = "priority"
+        if prompt_cache_key and "prompt_cache_key" not in params:
+            params["prompt_cache_key"] = prompt_cache_key
+        if cache_control is not None:
+            extra_body = dict(params.get("extra_body") or {})
+            extra_body.setdefault("cache_control", dict(cache_control))
+            params["extra_body"] = extra_body
         if tools:
             params["tools"] = list(tools)
+        if tool_choice is not None and (tools or tool_choice == "none"):
+            params["tool_choice"] = tool_choice
         if instructions := "\n\n".join(m.text for m in messages if m.role == "system"):
             params["instructions"] = instructions
-        async for event in self.completion(**params, input=project(messages), store=False):
-            yield parse_stream_event(event)
+        return params
 
 
 class ModelResolver(Protocol):
@@ -378,11 +435,16 @@ def output_items(response: StreamResponse | JsonObject, run_id: str) -> list[Mes
     if not raw:
         raise IncompleteResponseError("The model returned no output items")
     usage = parsed.usage
+    input_details = usage.input_tokens_details or {} if usage is not None else {}
     counted = (
         ResponseUsage(
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
-            cached_tokens=(usage.input_tokens_details or {}).get("cached_tokens", 0),
+            cached_tokens=input_details.get("cached_tokens", 0),
+            cache_write_tokens=input_details.get(
+                "cache_write_tokens",
+                input_details.get("cache_creation_input_tokens", 0),
+            ),
             reasoning_tokens=(usage.output_tokens_details or {}).get("reasoning_tokens", 0),
         )
         if usage is not None

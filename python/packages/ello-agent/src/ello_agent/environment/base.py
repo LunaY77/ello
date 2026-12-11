@@ -48,6 +48,15 @@ class CommandResult:
     exit_code: int
 
 
+class CommandTimeoutError(TimeoutError):
+    """命令超时异常，携带超时前已截获的头尾 stdout 与 stderr。"""
+
+    def __init__(self, message: str, *, stdout: str = "", stderr: str = "") -> None:
+        super().__init__(message)
+        self.stdout = stdout
+        self.stderr = stderr
+
+
 @dataclass(frozen=True)
 class ProcessOutput:
     """后台进程从游标起的一段合并输出。

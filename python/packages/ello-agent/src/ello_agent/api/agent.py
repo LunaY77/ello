@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Self, TypedDict, Unpack
+from typing import Any, Literal, Self, TypedDict, Unpack
 from uuid import uuid4
 
 from loguru import logger
@@ -39,11 +39,15 @@ from ello_agent.events import (
     RunCompleted,
     RunFailed,
     RunStarted,
+    SubagentCompleted,
+    SubagentProgress,
+    SubagentStarted,
     TerminalEvent,
+    ToolCalled,
 )
 from ello_agent.images import UserInput, validate_user_input
 from ello_agent.loop import ReActLoop, RunState
-from ello_agent.messages import Message
+from ello_agent.messages import Message, UsageTotals
 from ello_agent.models import ResolvedModel
 from ello_agent.queue import QueueItem, QueueReceipt, QueueSnapshot, SteerQueue
 from ello_agent.runtime import AgentRuntime, EventSink
@@ -51,6 +55,12 @@ from ello_agent.tools import (
     FileReadState,
     ToolContext,
     ToolScheduler,
+)
+from ello_agent.tools.builtin.spawn_subagent import (
+    MAX_SUBAGENT_CONCURRENCY,
+    SpawnSubagentOutput,
+    SubagentModelTier,
+    SubagentRole,
 )
 
 
@@ -68,6 +78,7 @@ class AgentConfig:
     model_settings: Mapping[str, Any] | None = None
     agent_id: str | None = None
     session_id: str | None = None
+    subagent_depth: int = 0
 
 
 class _AgentOptions(TypedDict, total=False):
@@ -81,6 +92,7 @@ class _AgentOptions(TypedDict, total=False):
     model_settings: Mapping[str, Any] | None
     agent_id: str | None
     session_id: str | None
+    subagent_depth: int
 
 
 class Agent:
@@ -114,6 +126,11 @@ class Agent:
         self._image_input = True
         self._context_window: int | None = None
         self._model_resolved = False
+        self._environment = cfg.environment
+        self._subagent_depth = cfg.subagent_depth
+        self._subagent_semaphore = asyncio.Semaphore(MAX_SUBAGENT_CONCURRENCY)
+        self._current_state: RunState | None = None
+        self._file_state = FileReadState()
         self.context = ContextManager(
             _sources(definition, runtime, cfg.environment, cfg.sources),
             log=cfg.log,
@@ -121,6 +138,7 @@ class Agent:
             checkpoint=cfg.checkpoint,
             pruned_before=cfg.pruned_before,
             image_input=self._image_input,
+            cwd=cfg.environment.cwd if cfg.environment is not None else None,
         )
         self.queue = SteerQueue()
         self._sinks = (*runtime.event_sinks, *cfg.sinks)
@@ -136,13 +154,17 @@ class Agent:
                 ToolContext(
                     self.agent_id,
                     runtime.task_registry,
-                    FileReadState(),
+                    self._file_state,
                     cfg.environment,
                     session_id=cfg.session_id,
                     library=runtime.library,
                     web_search=runtime.web_search,
                     allowed_skills=definition.allowed_skills,
                     secret_resolver=runtime.secret_resolver,
+                    ledger=self.context.ledger,
+                    subagent_depth=cfg.subagent_depth,
+                    subagent_semaphore=self._subagent_semaphore,
+                    subagent_runner=self._run_subagent,
                 ),
                 self.queue,
                 runtime.tool_gate,
@@ -150,6 +172,7 @@ class Agent:
             retry=runtime.retry,
             compaction=runtime.compaction,
             cwd=cfg.environment.cwd if cfg.environment is not None else None,
+            session_id=cfg.session_id,
         )
         self._active: asyncio.Task[object] | None = None
 
@@ -351,8 +374,101 @@ class Agent:
         base_fast: Mapping[str, Any] | None = {"fast": True} if self.spec.fast else None
         return resolved.with_params(base_fast, self.spec.model_settings, override)
 
+    async def _run_subagent(
+        self,
+        *,
+        subagent_id: str,
+        role: SubagentRole,
+        prompt: str,
+        max_turns: int,
+        model_tier: SubagentModelTier,
+        allowed_tools: tuple[str, ...],
+        system_prompt: str,
+    ) -> SpawnSubagentOutput:
+        """在独立上下文窗口内运行轻量 Subagent，归并用量并向上透传 SUBAGENT_* 事件。"""
+        parent_state = self._current_state
+        available = set(self._runtime.tool_names())
+        selected_tools = tuple(name for name in allowed_tools if name in available)
+        sub_spec = AgentSpec(
+            name=f"subagent-{role}",
+            prompt=system_prompt,
+            model=self._model_ref,
+            fast=(model_tier == "fast") or self.spec.fast,
+            tools=selected_tools,
+            allowed_skills=self.spec.allowed_skills,
+            max_turns=max_turns,
+            max_runtime=self.spec.max_runtime,
+        )
+        child = Agent(
+            sub_spec,
+            self._runtime,
+            config=AgentConfig(
+                environment=self._environment,
+                model_settings=self._model_settings,
+                agent_id=subagent_id,
+                session_id=self._session_id,
+                subagent_depth=self._subagent_depth + 1,
+            ),
+        )
+        preview = " ".join(prompt.split())[:120]
+        if parent_state is not None:
+            parent_state.emit(SubagentStarted(subagent_id=subagent_id, role=role, prompt_preview=preview))
+        turns = 0
+        usage = UsageTotals()
+        status: str = "completed"
+        summary = ""
+        try:
+            async for event in child.stream(prompt):
+                if isinstance(event, ToolCalled) and parent_state is not None:
+                    parent_state.emit(
+                        SubagentProgress(
+                            subagent_id=subagent_id,
+                            role=role,
+                            turns=turns,
+                            tool_name=event.call.name,
+                            message=event.display.summary,
+                        )
+                    )
+                elif isinstance(event, RunCompleted):
+                    turns = event.result.turns
+                    usage = event.result.usage
+                    summary = event.result.output.strip() or "(no output)"
+                    status = "completed"
+                elif isinstance(event, RunFailed):
+                    status = "failed"
+                    summary = f"Subagent failed ({event.error.code.value}): {event.error.message}"
+                elif isinstance(event, RunCancelled):
+                    status = "cancelled"
+                    summary = "Subagent cancelled."
+        finally:
+            await child.aclose()
+        final_status: Literal["completed", "failed", "cancelled"] = (
+            "completed" if status == "completed" else ("cancelled" if status == "cancelled" else "failed")
+        )
+        if parent_state is not None:
+            parent_state.usage = parent_state.usage.merge(usage)
+            parent_state.emit(
+                SubagentCompleted(
+                    subagent_id=subagent_id,
+                    role=role,
+                    status=final_status,
+                    turns=turns,
+                    summary=summary[:300],
+                    usage=usage,
+                )
+            )
+        return SpawnSubagentOutput(
+            subagent_id=subagent_id,
+            role=role,
+            status=final_status,
+            turns=turns,
+            summary=summary,
+            usage=usage,
+        )
+
     async def _drive(self, state: RunState) -> None:
         started_at = time.monotonic()
+        self._current_state = state
         with logger.contextualize(session_id=self._session_id, run_id=state.run_id):
             logger.info("Agent run started: agent={}", self.definition.name)
             state.emit(RunStarted())
@@ -376,6 +492,7 @@ class Agent:
                 error = RunTimeoutError() if deadline.expired() else _public_error(exc)
                 state.emit(RunFailed(error=error, aborted_usage=self._loop.aborted_usage()))
             finally:
+                self._current_state = None
                 state.close()
 
 

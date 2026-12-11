@@ -477,26 +477,26 @@ class NativeRunHandle:
                     await env.aclose()
 
     async def _run_inside_gate(self) -> HarnessRunResult:
-        async with self._harness.concurrency_gate.acquire():
-            if self._cancelled:
-                self._transition("closing", reason="cancelled")
-                self._span_bridge.finish_run(status="cancelled")
-                return self._build_result("cancelled")
-            self._transition("starting")
-            timeout = self._request.timeout_seconds
-            if timeout is not None and timeout > 0:
-                async with asyncio.timeout(timeout):
-                    result = await self._run_agent()
-            else:
+        # 并发槽位由外层 RunScheduler 统一托管，不再在 NativeRunHandle 内层重复持锁导致审批挂起死占槽位。
+        if self._cancelled:
+            self._transition("closing", reason="cancelled")
+            self._span_bridge.finish_run(status="cancelled")
+            return self._build_result("cancelled")
+        self._transition("starting")
+        timeout = self._request.timeout_seconds
+        if timeout is not None and timeout > 0:
+            async with asyncio.timeout(timeout):
                 result = await self._run_agent()
-            self._span_bridge.finish_run(
-                status=to_bridge_run_status(result.status),
-                output=result.output or None,
-                error_type=result.error_code,
-                error_message=result.error_message,
-            )
-            self._transition("closing", reason=result.status)
-            return result
+        else:
+            result = await self._run_agent()
+        self._span_bridge.finish_run(
+            status=to_bridge_run_status(result.status),
+            output=result.output or None,
+            error_type=result.error_code,
+            error_message=result.error_message,
+        )
+        self._transition("closing", reason=result.status)
+        return result
 
     async def _drive(self) -> HarnessRunResult:
         try:

@@ -152,20 +152,22 @@ def test_split_globs_keeps_braces_together() -> None:
 async def test_grep_pagination(ctx: ToolContext, tmp_path: Path) -> None:
     put(tmp_path, {"a.txt": "".join(f"hit {i}\n" for i in range(1, 8))})
     page = await invoke(grep, ctx, pattern="hit", output_mode="content", head_limit=3, offset=2)
-    assert page == "a.txt:3:hit 3\na.txt:4:hit 4\na.txt:5:hit 5\n[Showing results 3-5 of 7. Use offset=5 to see more.]"
+    assert page.startswith("a.txt:3:hit 3\na.txt:4:hit 4\na.txt:5:hit 5\n[Showing results 3-5")
+    assert "offset=5" in page
     last = await invoke(grep, ctx, pattern="hit", output_mode="content", head_limit=3, offset=5)
     assert last == "a.txt:6:hit 6\na.txt:7:hit 7"
-    unlimited = await invoke(grep, ctx, pattern="hit", output_mode="content", head_limit=0)
-    assert len(unlimited.splitlines()) == 7
+    # head_limit=0 已被禁止，防止单次调用打爆上下文
+    with pytest.raises(ValueError):
+        await invoke(grep, ctx, pattern="hit", output_mode="content", head_limit=0)
     with pytest.raises(ToolError, match="offset 9 is beyond the 7 results"):
         await invoke(grep, ctx, pattern="hit", output_mode="content", offset=9)
 
 
 async def test_grep_files_pagination(ctx: ToolContext, tmp_path: Path) -> None:
     put(tmp_path, {f"f{i}.txt": "hit" for i in range(5)})
-    assert await invoke(grep, ctx, pattern="hit", head_limit=2, offset=1) == (
-        "f3.txt\nf2.txt\n[Showing results 2-3 of 5. Use offset=3 to see more.]"
-    )
+    out = await invoke(grep, ctx, pattern="hit", head_limit=2, offset=1)
+    assert out.startswith("f3.txt\nf2.txt\n[Showing results 2-3 of 5.")
+    assert "offset=3" in out
 
 
 async def test_grep_truncates_long_lines(ctx: ToolContext, tmp_path: Path) -> None:

@@ -6,29 +6,33 @@
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from ello_agent.errors import CompactionError
 from ello_agent.images import omit_images
 from ello_agent.messages import (
     BrowserPageRefPart,
     ComputerSnapshotRefPart,
+    JsonObject,
     Message,
     is_snapshot_part,
     render_message_parts,
 )
 
 from .checkpoint import Checkpoint
+from .ledger import WorkingLedger
 from .log import MessageLog
 from .pruning import prune_message, prune_snapshots
 from .sources import ContextBuildRequest, MessageSource
 
 if TYPE_CHECKING:
+    from ello_agent.tools import ToolRound
+
     from .compaction import CompactionPolicy, Compactor, FileRole, SummaryRequest
 
 
 class ContextManager:
-    """保存 Agent 的完整历史、最新 checkpoint 和裁剪水位；消息一旦追加就不再修改。
+    """保存 Agent 的完整历史、最新 checkpoint、确定性 WorkingLedger 和裁剪水位；消息一旦追加就不再修改。
 
     有 MessageLog 时，每条新追加的消息、checkpoint 和水位前移同步写入日志；`history`、
     `checkpoint` 与 `pruned_before` 是恢复出的已持久化状态，不再写入。`image_input` 为 False
@@ -44,6 +48,7 @@ class ContextManager:
         checkpoint: Checkpoint | None = None,
         pruned_before: int = 0,
         image_input: bool = True,
+        cwd: Path | None = None,
     ) -> None:
         self._sources = tuple(sources)
         self._log = log
@@ -52,7 +57,12 @@ class ContextManager:
         self._pruned_before = pruned_before
         self._view_changed_at = len(self._history) if checkpoint or pruned_before else 0
         self.image_input = image_input
+        self._cwd = cwd
         self._compactor: Compactor | None = None
+        self.ledger = WorkingLedger(
+            read_files=checkpoint.read_files if checkpoint else (),
+            modified_files=checkpoint.modified_files if checkpoint else (),
+        )
 
     @property
     def compactor(self) -> "Compactor":
@@ -69,12 +79,44 @@ class ContextManager:
         threshold: int | None,
         cwd: Path | None,
         file_roles: Mapping[str, "FileRole"] | None = None,
+        tool_specs: Sequence[JsonObject] = (),
     ) -> "Compactor":
         """在当前 ContextManager 下装配 Compactor。"""
         from .compaction import Compactor
 
-        self._compactor = Compactor(self, request, policy, threshold=threshold, cwd=cwd, file_roles=file_roles)
+        if cwd is not None:
+            self._cwd = cwd
+        self._compactor = Compactor(
+            self,
+            request,
+            policy,
+            threshold=threshold,
+            cwd=cwd,
+            file_roles=file_roles,
+            tool_specs=tool_specs,
+        )
         return self._compactor
+
+    def record_tool_round(self, tool_round: "ToolRound") -> None:
+        """把本轮真实工具执行结果写入确定性 WorkingLedger。"""
+        self.ledger.record_tool_round(tool_round, cwd=self._cwd)
+
+    def node_id_at(self, index: int) -> str | None:
+        """若底层日志为 DAG v4 写入端，返回历史索引 `index` 对应的真实 `node_id`。"""
+        log = self._log
+        dag_index = getattr(log, "index", None)
+        if dag_index is None:
+            return None
+        getter = getattr(dag_index, "active_item_node_ids", None)
+        if not callable(getter):
+            return None
+        node_ids = getter()
+        if isinstance(node_ids, Sequence):
+            seq = cast(Sequence[object], node_ids)
+            if 0 <= index < len(seq):
+                candidate = seq[index]
+                return candidate if isinstance(candidate, str) and candidate else None
+        return None
 
     def retarget_compaction(self, threshold: int | None) -> None:
         """模型切换后更新自动压缩阈值。"""
@@ -132,10 +174,10 @@ class ContextManager:
         if self._log is not None:
             await self._log.sync()
 
-    async def build(self, *, omit: int = 0) -> list[Message]:
+    async def build(self, *, omit: int = 0, end: int | None = None) -> list[Message]:
         """组装一次模型请求：合并后的系统指令（一条 system 消息）、历史视图，再接上来源贡献的其他消息。
 
-        `omit` 从视图的原始消息开头再省略若干条，只用于摘要请求超限时的兜底重试。
+        `omit` 从视图的原始消息开头再省略若干条；`end` 用于压缩时仅截断到 `history[:cut]`，消除与保留原文的重叠。
         """
         request = ContextBuildRequest(len(self._history))
         system: list[str] = []
@@ -147,20 +189,23 @@ class ContextManager:
                 else:
                     extra.append(item)
         head = [Message.system("\n\n".join(system))] if system else []
-        return [*head, *self._view(omit), *extra]
+        return [*head, *self._view(omit, end=end), *extra]
 
-    def _view(self, omit: int) -> list[Message]:
+    def _view(self, omit: int, *, end: int | None = None) -> list[Message]:
         start = (self._checkpoint.first_kept if self._checkpoint else 0) + omit
-        latest_browser, latest_computer = _latest_snapshot_indices(self._history, start)
-        pruned = [prune_message(message) for message in self._history[start : self._pruned_before]]
-        tail_start = max(start, self._pruned_before)
+        stop = len(self._history) if end is None else min(end, len(self._history))
+        slice_history = self._history[:stop]
+        latest_browser, latest_computer = _latest_snapshot_indices(slice_history, start)
+        prune_end = min(self._pruned_before, stop)
+        pruned = [prune_message(message) for message in slice_history[start:prune_end]]
+        tail_start = max(start, prune_end)
         recent = [
             prune_snapshots(
                 message,
                 prune_browser=latest_browser is not None and index < latest_browser,
                 prune_computer=latest_computer is not None and index < latest_computer,
             )
-            for index, message in enumerate(self._history[tail_start:], start=tail_start)
+            for index, message in enumerate(slice_history[tail_start:stop], start=tail_start)
         ]
         head = [Message.user(self._checkpoint.render())] if self._checkpoint else []
         rendered = [render_message_parts(message) for message in (*head, *pruned, *recent)]
