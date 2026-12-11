@@ -104,7 +104,8 @@ function rest(tool: string, args: Args, used: readonly string[]): ExtraArg[] {
 export function actionView(tool: string, raw: string): ActionView {
   const args = parse(raw);
   if (!args) return { kind: 'raw', tool, text: raw };
-  switch (tool) {
+  const normalizedTool = tool.toLowerCase();
+  switch (normalizedTool) {
     case 'bash': {
       const command = text(args.command);
       const timeout = int(args.timeout, 1, 600);
@@ -119,7 +120,7 @@ export function actionView(tool: string, raw: string): ActionView {
         background,
         timeout,
         timeoutListed: 'timeout' in args && timeout === null,
-        extra: rest('bash', args, used),
+        extra: rest(normalizedTool, args, used),
       };
     }
     case 'edit': {
@@ -138,7 +139,7 @@ export function actionView(tool: string, raw: string): ActionView {
         before,
         after,
         replaceAll,
-        extra: rest('edit', args, used),
+        extra: rest(normalizedTool, args, used),
       };
     }
     case 'write': {
@@ -151,7 +152,7 @@ export function actionView(tool: string, raw: string): ActionView {
         kind: 'write',
         path,
         content,
-        extra: rest('write', args, used),
+        extra: rest(normalizedTool, args, used),
       };
     }
     case 'send_message': {
@@ -159,7 +160,7 @@ export function actionView(tool: string, raw: string): ActionView {
       return {
         kind: 'message',
         text: body,
-        extra: rest('send_message', args, body === null ? [] : ['text']),
+        extra: rest(normalizedTool, args, body === null ? [] : ['text']),
       };
     }
     case 'delegate': {
@@ -185,14 +186,14 @@ export function actionView(tool: string, raw: string): ActionView {
         cwd: pick('cwd'),
         continueSession: pick('continue_session'),
         sessionId: pick('session_id'),
-        extra: rest('delegate', args, used),
+        extra: rest(normalizedTool, args, used),
       };
     }
     case 'timer':
     case 'schedule': {
       const given = args.action;
       const action =
-        tool === 'timer'
+        normalizedTool === 'timer'
           ? given === 'once' ||
             given === 'recurring' ||
             given === 'list' ||
@@ -228,7 +229,7 @@ export function actionView(tool: string, raw: string): ActionView {
         timezone,
         prompt,
         timerId,
-        extra: rest(tool, args, used),
+        extra: rest(normalizedTool, args, used),
       };
     }
   }
@@ -314,5 +315,5 @@ export function toolLabel(tool: string): string {
     timer: '定时器',
     schedule: '定时器',
   };
-  return names[tool] ?? tool;
+  return names[tool.toLowerCase()] ?? tool;
 }

@@ -11,6 +11,10 @@ import {
 import { Streamdown } from 'streamdown';
 
 import { visibleDrafts } from '../../model/drafts';
+import {
+  collectRenderedApprovalIds,
+  selectUnrenderedSessionApprovals,
+} from '../../model/live-approvals';
 import { placeOutbox, type OutboxRow } from '../../model/outbox-placement';
 import {
   buildSteps,
@@ -36,6 +40,12 @@ import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { TurnRail, type TurnRailItem } from './TurnRail';
 
 import { Breathing } from '@/components/status';
+import {
+  ApprovalCallCard,
+  approvalArgumentsOf,
+  approvalToolOf,
+  useWatchApprovals,
+} from '@/features/approvals';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
 import type { SessionBranchGroup } from '@/lib/api';
@@ -272,6 +282,20 @@ export function Transcript({
     [stepsResult, transcript.records],
   );
   const { steps, openRun } = computedSteps;
+  const approvals = useWatchApprovals();
+  const renderedApprovalIds = useMemo(
+    () => collectRenderedApprovalIds(steps),
+    [steps],
+  );
+  const liveApprovals = useMemo(
+    () =>
+      selectUnrenderedSessionApprovals(
+        approvals.pending.items,
+        sessionId,
+        renderedApprovalIds,
+      ),
+    [approvals.pending.items, renderedApprovalIds, sessionId],
+  );
   const shownDrafts = useMemo(
     () => visibleDrafts(drafts, transcript.records),
     [drafts, transcript.records],
@@ -404,9 +428,9 @@ export function Transcript({
   const { showJump, toBottom, onScroll } = useStickyScroll({
     scrollerRef,
     sessionId,
-    itemCount: entries.length,
+    itemCount: entries.length + liveApprovals.length,
     firstKey: entries[0]?.key ?? null,
-    contentVersion: `${virtualizer.getTotalSize()}:${running}`,
+    contentVersion: `${virtualizer.getTotalSize()}:${running}:${liveApprovals.length}`,
     canLoadOlder,
     onLoadOlder: loadOlder,
   });
@@ -497,7 +521,7 @@ export function Transcript({
     setActiveTurnIdx(active);
   }, [onScroll, turnRailItems, virtualizer]);
 
-  const empty = entries.length === 0;
+  const empty = entries.length === 0 && liveApprovals.length === 0;
   const showTurnRail = !empty && turnRailItems.length > 0;
   return (
     <div className="@container relative min-h-0 flex-1">
@@ -698,6 +722,21 @@ export function Transcript({
                   </div>
                 );
               })}
+            </div>
+          )}
+          {liveApprovals.length > 0 && (
+            <div
+              data-testid="transcript-live-approvals"
+              className="mt-4 flex flex-col gap-3"
+            >
+              {liveApprovals.map((item) => (
+                <ApprovalCallCard
+                  key={item.id}
+                  approvalId={item.id}
+                  tool={approvalToolOf(item)}
+                  args={approvalArgumentsOf(item)}
+                />
+              ))}
             </div>
           )}
           {running && (
