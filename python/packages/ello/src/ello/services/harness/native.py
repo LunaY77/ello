@@ -19,7 +19,7 @@ from ello.core.errors import ModelUnavailableError
 from ello.services.realtime import SecretRedactor
 from ello.tracing.context import W3CTraceContext, inject_trace_env
 from ello_agent import CompactionPolicy, MessageSource
-from ello_agent.context import estimate_tokens
+from ello_agent.context import MessageLog, estimate_tokens
 from ello_agent.errors import ModelConfigError
 from ello_agent.models import ModelClientPool, ModelResolver, ResolvedModel
 from ello_agent.session import DagJsonlSessionStore
@@ -64,6 +64,7 @@ class NativeHarness:
         models: Sequence[ModelCapabilitySchema] = (),
         extra_tools: Sequence[AnyTool] = (),
         memory_sources_factory: Callable[[HarnessRunRequest], Sequence[MessageSource]] | None = None,
+        message_log_factory: Callable[[HarnessRunRequest], MessageLog] | None = None,
         skill_roots: Sequence[str] = (),
         credential_filter: CredentialFilter | None = None,
         redactor: SecretRedactor | None = None,
@@ -80,6 +81,7 @@ class NativeHarness:
         self._models = self._explicit_models if self._explicit_models is not None else ()
         self._extra_tools = tuple(extra_tools)
         self._memory_sources_factory = memory_sources_factory
+        self._message_log_factory = message_log_factory
         self._skill_roots = tuple(skill_roots)
         self._credential_filter = credential_filter or CredentialFilter()
         self._redactor = self._credential_filter.build_redactor(redactor)
@@ -145,6 +147,17 @@ class NativeHarness:
         if self._memory_sources_factory is None:
             return ()
         return tuple(self._memory_sources_factory(request))
+
+    @property
+    def has_message_log_factory(self) -> bool:
+        """是否已装配统一 `SessionJournal` 单写者消息日志工厂。"""
+        return self._message_log_factory is not None
+
+    def build_message_log(self, request: HarnessRunRequest) -> MessageLog | None:
+        """按请求构造经 `SessionJournal` 落盘的单写者 `MessageLog`。"""
+        if self._message_log_factory is None:
+            return None
+        return self._message_log_factory(request)
 
     def capabilities(self) -> HarnessCapabilities:
         """返回 NativeHarness 的完整能力矩阵。"""
@@ -224,10 +237,7 @@ class NativeHarness:
     async def start(self, request: HarnessRunRequest) -> HarnessRunHandle:
         """前置校验权限基线与模型可用性后，启动进程内 `NativeRunHandle`。"""
         if request.permission_mode == "full_access" and not request.boundary.allow_full_access:
-            raise HarnessFullAccessForbiddenError(
-                "full_access mode requires ExecutionBoundary.allow_full_access=True.",
-                harness="native",
-            )
+            raise HarnessFullAccessForbiddenError(harness="native")
         effective_model, resolved = await self._resolve_effective_model(request)
         return NativeRunHandle(self, request, effective_model=effective_model, resolved_model=resolved)
 

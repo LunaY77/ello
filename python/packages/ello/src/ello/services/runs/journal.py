@@ -5,19 +5,20 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from weakref import WeakValueDictionary
 
-from sqlalchemy import select
+from sqlalchemy import Integer, column, select
 from sqlalchemy.exc import IntegrityError
 
 from ello.core.database import Database
 from ello.core.logging import log
-from ello.models import BotRow, SessionNodeRow, SessionRow, WorktreeRow
+from ello.models import BotRow, RunRow, SessionNodeRow, SessionRewindRow, SessionRow, WorktreeRow
 from ello.services.sessions.node_repository import SessionNodeRepository
-from ello_agent.errors import SessionInvalidError, SessionNotFoundError
+from ello_agent.context import Checkpoint
+from ello_agent.errors import InvalidParameterError, SessionInvalidError, SessionNotFoundError
 from ello_agent.messages import Message, SourceCitation
 from ello_agent.session import (
     CheckpointV4,
@@ -25,6 +26,7 @@ from ello_agent.session import (
     DagSessionWriter,
     ForkResult,
     NodeIndexEntry,
+    PruneDataV4,
     RestoreResult,
     RewindResult,
     RunEndedData,
@@ -261,6 +263,66 @@ class SessionJournal:
         await self._record_entry(session_id, entry, is_on_active_branch=True, advance_head=True)
         return entry
 
+    async def append_prune(
+        self,
+        session_id: str,
+        before: int,
+        *,
+        run_id: str | None = None,
+    ) -> NodeIndexEntry:
+        """在会话尾部追加裁剪水位前移记录并同步索引（按活跃链节点锚定）。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._open_writer_locked(session_id)
+            try:
+                item_ids = writer.index.active_item_node_ids()
+                if 0 <= before < len(item_ids):
+                    prune_data = PruneDataV4(before_node_id=item_ids[before], inclusive=False)
+                elif before == len(item_ids) and item_ids:
+                    prune_data = PruneDataV4(before_node_id=item_ids[-1], inclusive=True)
+                else:
+                    raise InvalidParameterError(f"Cannot anchor prune mark {before} for {len(item_ids)} active items")
+                entry = await asyncio.to_thread(writer.append_prune_v4, prune_data, run_id=run_id)
+                await writer.sync()
+            finally:
+                await writer.close()
+        await self._record_entry(session_id, entry, is_on_active_branch=True, advance_head=True)
+        return entry
+
+    async def append_compaction_checkpoint(
+        self,
+        session_id: str,
+        checkpoint: Checkpoint,
+        *,
+        run_id: str | None = None,
+    ) -> NodeIndexEntry:
+        """将内核 `Checkpoint` 转为 `CheckpointV4` 并经单写者锁落盘与同步索引。"""
+        async with self._lock_for(session_id):
+            writer, _ = await self._open_writer_locked(session_id)
+            try:
+                node_id = checkpoint.first_kept_node_id
+                if node_id is None:
+                    item_ids = writer.index.active_item_node_ids()
+                    if not 0 <= checkpoint.first_kept < len(item_ids):
+                        raise InvalidParameterError(
+                            f"Cannot anchor compaction first_kept={checkpoint.first_kept} "
+                            f"for {len(item_ids)} active items"
+                        )
+                    node_id = item_ids[checkpoint.first_kept]
+                cp_v4 = CheckpointV4(
+                    summary=checkpoint.summary,
+                    first_kept_node_id=node_id,
+                    read_files=checkpoint.read_files,
+                    modified_files=checkpoint.modified_files,
+                    tokens_before=checkpoint.tokens_before,
+                    usage=checkpoint.usage,
+                )
+                entry = await asyncio.to_thread(writer.append_compaction_v4, cp_v4, run_id=run_id)
+                await writer.sync()
+            finally:
+                await writer.close()
+        await self._record_entry(session_id, entry, is_on_active_branch=True, advance_head=True)
+        return entry
+
     async def append_run_started(self, session_id: str, data: RunStartedData) -> NodeIndexEntry:
         """追加 `run.started` 记录并同步索引。"""
         async with self._lock_for(session_id):
@@ -386,6 +448,34 @@ class SessionJournal:
                     raise
             return await self._store.active_records(session_id)
 
+    async def is_run_writable(self, *, session_id: str, run_id: str, initial_rewind_id: str | None) -> bool:
+        """校验目标 Run 尚未被取消/终态且会话未在 Run 期间发生回退，防止污染已取消或已回退会话。"""
+        async with self._db.read_session() as session:
+            run_row = await session.get(RunRow, run_id)
+            if run_row is not None and run_row.status in ("cancelled", "failed", "interrupted"):
+                return False
+            rowid_col = column("rowid", Integer)
+            stmt = (
+                select(SessionRewindRow.rewind_id)
+                .where(SessionRewindRow.session_id == session_id)
+                .order_by(SessionRewindRow.created_at.desc(), rowid_col.desc())
+                .limit(1)
+            )
+            latest_rewind = (await session.execute(stmt)).scalar_one_or_none()
+            return latest_rewind == initial_rewind_id
+
+    async def latest_rewind_id(self, session_id: str) -> str | None:
+        """读取会话最新一次回退 ID（用于单写者日志记录初始回退水位）。"""
+        async with self._db.read_session() as session:
+            rowid_col = column("rowid", Integer)
+            stmt = (
+                select(SessionRewindRow.rewind_id)
+                .where(SessionRewindRow.session_id == session_id)
+                .order_by(SessionRewindRow.created_at.desc(), rowid_col.desc())
+                .limit(1)
+            )
+            return (await session.execute(stmt)).scalar_one_or_none()
+
     async def _record_entry(
         self,
         session_id: str,
@@ -417,4 +507,117 @@ class SessionJournal:
         )
 
 
-__all__ = ["SessionJournal"]
+class SessionJournalMessageLog:
+    """将 `ello_agent.context.MessageLog` 协议桥接至 `SessionJournal` 单写者管线。
+
+    同步 `append*` 方法按顺序缓冲待落盘操作，在 `await sync()` 时经由 `SessionJournal`
+    统一持会话锁写入 `.v4.jsonl` 并同步 SQLite `session_nodes` 索引，彻底消除三重写盘。
+    """
+
+    def __init__(
+        self,
+        journal: SessionJournal,
+        *,
+        session_id: str,
+        run_id: str,
+        skip_input_ids: frozenset[str] = frozenset(),
+        write_guard: Callable[[], bool] | None = None,
+    ) -> None:
+        self._journal = journal
+        self._session_id = session_id
+        self._run_id = run_id
+        self._skip_input_ids = set(skip_input_ids)
+        self._write_guard = write_guard
+        self._initial_rewind_id: str | None = None
+        self._rewind_initialized = False
+        self._pending: list[tuple[str, Message | Checkpoint | int]] = []
+        self._last_node_id: str | None = None
+
+    @property
+    def last_node_id(self) -> str | None:
+        """最近一次经 `SessionJournal` 成功落盘的节点 ID。"""
+        return self._last_node_id
+
+    def set_write_guard(self, guard: Callable[[], bool] | None) -> None:
+        """绑定内存取消/失效守卫，返回 False 时跳过 `sync()` 落盘。"""
+        self._write_guard = guard
+
+    def mark_input_persisted(self, input_id: str) -> None:
+        """登记已由外层调度器落盘的输入 ID（用于 live-steer 防双写）。"""
+        if input_id:
+            self._skip_input_ids.add(input_id)
+
+    def append(self, message: Message) -> None:
+        """缓存待落盘消息节点（跳过已在入站/steer 阶段写入的重复用户消息）。"""
+        if message.input_id and message.input_id in self._skip_input_ids:
+            self._skip_input_ids.discard(message.input_id)
+            return
+        self._pending.append(("message", message))
+
+    def append_compaction(self, checkpoint: Checkpoint) -> None:
+        """缓存待落盘的上下文压缩检查点。"""
+        self._pending.append(("compaction", checkpoint))
+
+    def append_prune(self, before: int) -> None:
+        """缓存待落盘的裁剪水位前移事件。"""
+        self._pending.append(("prune", before))
+
+    async def sync(self) -> None:
+        """在取消与回退守卫通过前提下，将已缓冲操作经 `SessionJournal` 落盘并同步 `session_nodes`。"""
+        if not self._pending:
+            return
+        batch = self._pending
+        self._pending = []
+        if self._write_guard is not None and not self._write_guard():
+            log.debug(
+                "跳过已取消/失效 Native Run 的单写者日志落盘",
+                event_name="native_journal_sync_skipped_guard",
+                session_id=self._session_id,
+                run_id=self._run_id,
+                dropped_count=len(batch),
+            )
+            return
+        if not self._rewind_initialized:
+            self._initial_rewind_id = await self._journal.latest_rewind_id(self._session_id)
+            self._rewind_initialized = True
+        if not await self._journal.is_run_writable(
+            session_id=self._session_id,
+            run_id=self._run_id,
+            initial_rewind_id=self._initial_rewind_id,
+        ):
+            log.warning(
+                "检测到 Run 已取消或会话已回退，拒绝 Native 单写者日志落盘",
+                event_name="native_journal_sync_rejected_stale",
+                session_id=self._session_id,
+                run_id=self._run_id,
+                dropped_count=len(batch),
+            )
+            return
+        for kind, payload in batch:
+            if self._write_guard is not None and not self._write_guard():
+                break
+            if kind == "message" and isinstance(payload, Message):
+                entry = await self._journal.append_message(
+                    self._session_id,
+                    payload,
+                    input_id=payload.input_id,
+                    run_id=payload.meta.run_id or self._run_id,
+                )
+                self._last_node_id = entry.node_id
+            elif kind == "compaction" and isinstance(payload, Checkpoint):
+                entry = await self._journal.append_compaction_checkpoint(
+                    self._session_id,
+                    payload,
+                    run_id=self._run_id,
+                )
+                self._last_node_id = entry.node_id
+            elif kind == "prune" and isinstance(payload, int):
+                entry = await self._journal.append_prune(
+                    self._session_id,
+                    payload,
+                    run_id=self._run_id,
+                )
+                self._last_node_id = entry.node_id
+
+
+__all__ = ["SessionJournal", "SessionJournalMessageLog"]

@@ -10,6 +10,7 @@ from pydantic import JsonValue
 
 from ello.core.errors import (
     DomainError,
+    DomainErrorCode,
     HardBlockedL3Error,
     ModelUnavailableError,
     TosViolationError,
@@ -49,6 +50,13 @@ class HarnessError(DomainError):
             payload.setdefault("harness", harness)
         payload["harness_error_code"] = self.harness_code.value
         super().__init__(message or self.default_message, details=payload, retryable=retryable)
+
+    @property
+    def public_code(self) -> str:
+        """返回 Harness 细粒度稳定错误码，避免被父类默认 `INTERNAL_ERROR` 掩盖。"""
+        if self.error_code:
+            return self.error_code
+        return self.harness_code.value
 
     def to_envelope(self) -> dict[str, Any]:
         """构造使用 Harness 细粒度错误码的统一错误信封。"""
@@ -108,10 +116,15 @@ class HarnessProcessError(HarnessError):
 class HarnessFullAccessForbiddenError(HarnessError):
     """宿主安全基线未开启 `allow_full_access`，拒绝提权至 `full_access`。"""
 
+    code = DomainErrorCode.FORBIDDEN
     harness_code = HarnessErrorCode.HARNESS_FULL_ACCESS_FORBIDDEN
     http_status = 403
     retryable = False
-    default_message = "full_access permission mode is disabled by host security baseline."
+    default_message = (
+        "full_access permission mode is disabled by host security baseline. "
+        "Enable it in config.toml by setting `[security] allow_full_access = true` "
+        "(or set ELLO_SECURITY__ALLOW_FULL_ACCESS=true)."
+    )
 
 
 __all__ = [

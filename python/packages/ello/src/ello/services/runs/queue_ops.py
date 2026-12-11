@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from ello.core.errors import DomainError, ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import RunQueueItemRow, SessionRow
-from ello.models.enums import ID_PREFIX_RUN, QueueDeliveryMode, generate_id
+from ello.models.enums import ID_PREFIX_RUN, QueueDeliveryMode, RunTriggerKind, generate_id
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello.services.sessions.repository import SessionRepository
@@ -64,8 +64,15 @@ class RunQueueCoordinator:
         item: RunInputItem,
         *,
         delivery_mode: DeliveryMode,
+        trigger_kind: RunTriggerKind = "user",
+        priority: int = 100,
+        swarm_id: str | None = None,
+        dispatch_id: str | None = None,
+        traceparent: str | None = None,
+        tracestate: str | None = None,
+        not_before_at: str | None = None,
     ) -> RunSubmissionResult:
-        """在会话已有活跃 Run 时按 `delivery_mode` 执行 Interrupt / Steer / Queue 投递。"""
+        """在会话已有活跃 Run 时按 `delivery_mode` 执行 Interrupt / Steer / Queue 投递并保留编排上下文。"""
         if delivery_mode == "interrupt":
             queued = await self._queue_repo.enqueue(
                 session_id=session_row.id,
@@ -73,6 +80,13 @@ class RunQueueCoordinator:
                 payload=item.model_dump(mode="json"),
                 delivery_mode="steer",
                 status="queued",
+                trigger_kind=trigger_kind,
+                priority=priority,
+                swarm_id=swarm_id,
+                dispatch_id=dispatch_id,
+                traceparent=traceparent,
+                tracestate=tracestate,
+                not_before_at=not_before_at,
             )
             promoted = await self._queue_repo.promote(queued.id)
             self.publish_queue_updated(session_row, promoted)
@@ -86,13 +100,22 @@ class RunQueueCoordinator:
                 delivery_mode="interrupt",
             )
 
-        if await self.should_try_steer(active.harness_id, delivery_mode):
+        # 携带独立 dispatch_id 的任务投递严禁 steer 混入前一个 Run（否则 ELLO_RUN_TOKEN 身份串台触发 403）
+        allow_steer = dispatch_id is None or dispatch_id == active.dispatch_id
+        if allow_steer and await self.should_try_steer(active.harness_id, delivery_mode):
             queued = await self._queue_repo.enqueue(
                 session_id=session_row.id,
                 input_id=item.input_id,
                 payload=item.model_dump(mode="json"),
                 delivery_mode="steer",
                 status="steering",
+                trigger_kind=trigger_kind,
+                priority=priority,
+                swarm_id=swarm_id,
+                dispatch_id=dispatch_id,
+                traceparent=traceparent,
+                tracestate=tracestate,
+                not_before_at=not_before_at,
             )
             updated = await self.try_live_steer(session_row, active, queued, item)
             disposition: SubmissionDisposition = "steered" if updated.status == "injected" else "queued"
@@ -111,6 +134,13 @@ class RunQueueCoordinator:
             payload=item.model_dump(mode="json"),
             delivery_mode=stored_mode,
             status="queued",
+            trigger_kind=trigger_kind,
+            priority=priority,
+            swarm_id=swarm_id,
+            dispatch_id=dispatch_id,
+            traceparent=traceparent,
+            tracestate=tracestate,
+            not_before_at=not_before_at,
         )
         self.publish_queue_updated(session_row, queued)
         return RunSubmissionResult(

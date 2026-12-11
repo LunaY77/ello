@@ -26,7 +26,7 @@ from ello.tracing.context import W3CTraceContext
 
 from .consistency import WritebackConsistencyGuard
 from .errors import SessionOperationError
-from .executor import RunExecutor
+from .executor import DEFAULT_RUN_TIMEOUT_SECONDS, RunExecutor, RunTerminalCallback
 from .gate import ConcurrencyGate, ConcurrencySnapshot
 from .journal import SessionJournal
 from .outcome import RunOutcomePersister
@@ -75,6 +75,7 @@ class RunScheduler:
         policy: HarnessConcurrencyPolicy | None = None,
         git_checkpoint: GitCheckpointPort | None = None,
         tracing: Tracing | None = None,
+        default_run_timeout_seconds: float | None = DEFAULT_RUN_TIMEOUT_SECONDS,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -136,6 +137,7 @@ class RunScheduler:
             reacquire_llm_slot=self.reacquire_llm_slot,
             schedule_queue_drain=self._schedule_queue_drain,
             tracing=tracing,
+            default_timeout_seconds=default_run_timeout_seconds,
         )
         self._queue_ops = RunQueueCoordinator(
             journal=journal,
@@ -172,6 +174,10 @@ class RunScheduler:
     def journal(self) -> SessionJournal:
         """当前调度器绑定的 DAG JSONL v4 会话日志协调器。"""
         return self._journal
+
+    def set_run_terminal_hook(self, callback: RunTerminalCallback | None) -> None:
+        """注册 Run 终态/异常回调（供 `SwarmService` 在 Worker 崩溃或超时时收敛任务并唤醒主控）。"""
+        self._executor.set_on_run_terminal(callback)
 
     def concurrency_snapshot(self) -> ConcurrencySnapshot:
         """返回当前多维并发槽与等待数快照。"""
@@ -354,13 +360,22 @@ class RunScheduler:
         async with self.session_lock(session_id):
             session_row = await self._require_session(session_id)
             active = self._active_by_session.get(session_id)
+            effective_priority = priority if priority is not None else default_priority_for_trigger(trigger_kind)
             if active is not None:
                 return await self._queue_ops.handle_mid_run_submission(
-                    session_row, active, item, delivery_mode=delivery_mode
+                    session_row,
+                    active,
+                    item,
+                    delivery_mode=delivery_mode,
+                    trigger_kind=trigger_kind,
+                    priority=effective_priority,
+                    swarm_id=swarm_id,
+                    dispatch_id=dispatch_id,
+                    traceparent=traceparent,
+                    tracestate=tracestate,
                 )
             run_id = generate_id(ID_PREFIX_RUN)
             node_entry = await self._queue_ops.append_user_turn_node(session_row, item, run_id=run_id)
-            effective_priority = priority if priority is not None else default_priority_for_trigger(trigger_kind)
             await self._spawner.spawn_managed_run(
                 session_row,
                 inputs=(item,),

@@ -111,6 +111,8 @@ class HarnessRunResult:
     error_code: str | None = None
     error_message: str | None = None
     transport_mode: str | None = None
+    journal_messages_persisted: bool = False
+    last_journal_node_id: str | None = None
 
 
 class HarnessRunHandle(Protocol):
