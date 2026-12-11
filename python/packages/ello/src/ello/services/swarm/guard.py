@@ -125,7 +125,8 @@ async def dispatch_task_to_scheduler(
         )
         return None, "deferred_draining", dispatch_row
 
-    if submission.run_id is not None:
+    # 仅在立即起跑（disposition == "started"）时绑定 run_id，避免将排队任务误绑定到前一个活跃任务的 run_id
+    if submission.disposition == "started" and submission.run_id is not None:
         dispatch_row = await dispatch_repo.attach_run(dispatch_row.id, submission.run_id)
     return submission.run_id, submission.disposition, dispatch_row
 

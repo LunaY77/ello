@@ -35,6 +35,7 @@ from .base import (
     HarnessRunRequest,
     RunInput,
     build_run_scoped_env,
+    render_run_inputs,
     resolve_w3c_trace_context,
 )
 from .subprocess_exec import (
@@ -53,6 +54,9 @@ from .subprocess_handle import SubprocessRunHandle
 
 if TYPE_CHECKING:
     from ello.tracing.pipeline import Tracing
+
+
+DEFAULT_SUBPROCESS_TIMEOUT_SECONDS: float = 1800.0
 
 
 class SubprocessHarness(ABC):
@@ -75,7 +79,7 @@ class SubprocessHarness(ABC):
         redactor: SecretRedactor | None = None,
         concurrency_gate: HarnessConcurrencyGate | None = None,
         stop_grace_seconds: float = DEFAULT_STOP_GRACE_SECONDS,
-        default_timeout_seconds: float | None = None,
+        default_timeout_seconds: float | None = DEFAULT_SUBPROCESS_TIMEOUT_SECONDS,
         extra_env_pass: Sequence[str] = (),
         tracing: Tracing | None = None,
     ) -> None:
@@ -121,10 +125,24 @@ class SubprocessHarness(ABC):
     def enforce_permission_baseline(self, request: HarnessRunRequest) -> None:
         """校验宿主安全基线：未显式开启 `allow_full_access` 时拒绝 `full_access` 模式。"""
         if request.permission_mode == "full_access" and not request.boundary.allow_full_access:
-            raise HarnessFullAccessForbiddenError(
-                "full_access mode requires ExecutionBoundary.allow_full_access=True.",
-                harness=self.id,
-            )
+            raise HarnessFullAccessForbiddenError(harness=self.id)
+
+    def injects_system_prompt_via_argv(self) -> bool:
+        """子类是否已通过 CLI 原生参数（如 `--append-system-prompt`）注入系统上下文。"""
+        return False
+
+    def compose_initial_prompt(self, request: HarnessRunRequest) -> str:
+        """构造写入子进程首轮 `stdin` 的提示词；未走 argv 注入系统提示词的引擎在首轮自动前置上下文包。"""
+        parts: list[str] = []
+        system_prompt = request.agent_spec.prompt.strip()
+        if system_prompt and not self.injects_system_prompt_via_argv() and not request.harness_ref:
+            parts.append(f"<bot-context>\n{system_prompt}\n</bot-context>")
+        if request.handoff_pack is not None and request.handoff_pack.summary_markdown:
+            parts.append(request.handoff_pack.summary_markdown)
+        user_text = render_run_inputs(request.inputs)
+        if user_text:
+            parts.append(user_text)
+        return "\n\n".join(parts)
 
     def resolve_binary(self, env: Mapping[str, str] | None = None) -> str:
         """解析待启动的可执行文件路径；找不到时保留原名交由 exec 报告。"""
@@ -250,6 +268,7 @@ class SubprocessHarness(ABC):
 __all__ = [
     "DEFAULT_DENIED_ENV_NAMES",
     "DEFAULT_STOP_GRACE_SECONDS",
+    "DEFAULT_SUBPROCESS_TIMEOUT_SECONDS",
     "RUN_SCOPED_ENV_NAMES",
     "STDERR_RING_LIMIT_BYTES",
     "STDOUT_STREAM_LIMIT_BYTES",

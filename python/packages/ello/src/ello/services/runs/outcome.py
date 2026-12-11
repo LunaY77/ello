@@ -8,13 +8,15 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 
 from pydantic import JsonValue
+from sqlalchemy import select
 
 from ello.core.database import Database, UnitOfWork
 from ello.core.errors import DomainError
 from ello.core.logging import log
-from ello.models import RunRow, SessionRow
+from ello.models import RunRow, SessionNodeRow, SessionRow
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.session_bus import HarnessId, SessionEventType
+from ello_agent.errors import ErrorCode
 from ello_agent.messages import (
     AssistantMessageItem,
     ItemMeta,
@@ -82,31 +84,32 @@ class RunOutcomePersister:
                 await self.mark_cancelled(active)
             return False
 
-        if outcome.status != "cancelled" and outcome.thinking_text.strip():
-            reasoning_msg = Message(
-                item=ReasoningItem(summary=[ReasoningSummaryPart(text=outcome.thinking_text)]),
-                meta=ItemMeta(run_id=active.run_id),
-            )
-            reasoning_entry = await self._journal.append_message(
-                active.session_id,
-                reasoning_msg,
-                has_file_changes=False,
-                run_id=active.run_id,
-            )
-            active.expected_head_node_id = reasoning_entry.node_id
+        if not outcome.journal_messages_persisted:
+            if outcome.status != "cancelled" and outcome.thinking_text.strip():
+                reasoning_msg = Message(
+                    item=ReasoningItem(summary=[ReasoningSummaryPart(text=outcome.thinking_text)]),
+                    meta=ItemMeta(run_id=active.run_id),
+                )
+                reasoning_entry = await self._journal.append_message(
+                    active.session_id,
+                    reasoning_msg,
+                    has_file_changes=False,
+                    run_id=active.run_id,
+                )
+                active.expected_head_node_id = reasoning_entry.node_id
 
-        if outcome.assistant_text and outcome.status != "cancelled":
-            assistant_msg = Message(
-                item=AssistantMessageItem(content=[OutputTextPart(text=outcome.assistant_text)]),
-                meta=ItemMeta(run_id=active.run_id),
-            )
-            msg_entry = await self._journal.append_message(
-                active.session_id,
-                assistant_msg,
-                has_file_changes=outcome.has_file_changes,
-                run_id=active.run_id,
-            )
-            active.expected_head_node_id = msg_entry.node_id
+            if outcome.assistant_text and outcome.status != "cancelled":
+                assistant_msg = Message(
+                    item=AssistantMessageItem(content=[OutputTextPart(text=outcome.assistant_text)]),
+                    meta=ItemMeta(run_id=active.run_id),
+                )
+                msg_entry = await self._journal.append_message(
+                    active.session_id,
+                    assistant_msg,
+                    has_file_changes=outcome.has_file_changes,
+                    run_id=active.run_id,
+                )
+                active.expected_head_node_id = msg_entry.node_id
 
         ended_entry = await self._journal.append_run_ended(
             active.session_id,
@@ -182,10 +185,11 @@ class RunOutcomePersister:
         return True
 
     async def persist_domain_failure(self, active: ActiveRun, exc: DomainError) -> None:
-        """将领域异常写入失败态并广播结构化 `ERROR` 与 `RUN_STATE` 事件。"""
+        """将领域异常写入失败态、补齐 `run.ended` 持久化记录并广播结构化 `ERROR` 与 `RUN_STATE` 事件。"""
         code = exc.public_code
         if not await self._mark_run_failed_if_active(active, error_code=code, error_message=exc.message):
             return
+        await self._append_failed_run_ended_if_started(active, error_code=code, error_message=exc.message)
         if not self._realtime.is_closed:
             self._realtime.publish_session(
                 active.session_id,
@@ -197,11 +201,67 @@ class RunOutcomePersister:
             self._publish_run_state(active.session_id, active.harness_id, active.run_id, "failed")
 
     async def persist_unexpected_failure(self, active: ActiveRun, exc: Exception) -> None:
-        """将未预期异常记为 `INTERNAL_ERROR` 并更新 Run 状态为 `failed`。"""
+        """将未预期异常记为 `INTERNAL_ERROR`、补齐 `run.ended` 记录并更新 Run 状态为 `failed`。"""
         message = str(exc) or type(exc).__name__
         if not await self._mark_run_failed_if_active(active, error_code="INTERNAL_ERROR", error_message=message):
             return
+        await self._append_failed_run_ended_if_started(active, error_code="INTERNAL_ERROR", error_message=message)
         self._publish_run_state(active.session_id, active.harness_id, active.run_id, "failed")
+
+    async def _append_failed_run_ended_if_started(
+        self,
+        active: ActiveRun,
+        *,
+        error_code: str,
+        error_message: str,
+    ) -> None:
+        """若本次 Run 已向 `SessionJournal` 写入 `run.started` 且尚未落盘 `run.ended`，补写失败终态记录。"""
+        async with self._db.read_session() as read_db:
+            kinds = set(
+                (
+                    await read_db.execute(
+                        select(SessionNodeRow.kind).where(
+                            SessionNodeRow.session_id == active.session_id,
+                            SessionNodeRow.run_id == active.run_id,
+                            SessionNodeRow.kind.in_(("run.started", "run.ended")),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        if "run.started" not in kinds or "run.ended" in kinds:
+            return
+        parsed_kernel_code: ErrorCode | None = None
+        try:
+            parsed_kernel_code = ErrorCode(error_code)
+        except ValueError:
+            parsed_kernel_code = None
+        formatted_message = (
+            error_message
+            if (parsed_kernel_code is not None or error_code in error_message)
+            else f"{error_code}: {error_message}"
+        )
+        try:
+            ended_entry = await self._journal.append_run_ended(
+                active.session_id,
+                RunEndedData(
+                    run_id=active.run_id,
+                    at=datetime.now(UTC),
+                    status="failed",
+                    error_code=parsed_kernel_code,
+                    error_message=formatted_message,
+                ),
+            )
+            active.expected_head_node_id = ended_entry.node_id
+        except Exception as exc:  # noqa: BLE001  # 兜底日志补写失败不阻断失败态广播
+            log.warning(
+                "早期失败 Run 补写 run.ended 日志失败",
+                event_name="run_failure_journal_ended_failed",
+                run_id=active.run_id,
+                session_id=active.session_id,
+                error=str(exc),
+            )
 
     async def mark_cancelled(self, active: ActiveRun) -> None:
         """若目标 Run 仍处于未终态，则原子标为 `cancelled` 并发布实时状态。"""

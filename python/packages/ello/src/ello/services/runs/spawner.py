@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+from typing import cast
 
 from ello.core.errors import ResourceNotFoundError, RunActiveError, ServerDrainingError
 from ello.core.lifespan import RunTaskRegistry
@@ -163,6 +164,9 @@ class RunSpawner:
             priority=priority,
             trace_id=parent_w3c.trace_id if parent_w3c is not None else None,
             parent_span_id=parent_w3c.span_id if parent_w3c is not None else None,
+            swarm_id=swarm_id,
+            dispatch_id=dispatch_id,
+            timeout_seconds=self._executor.default_timeout_seconds,
         )
         active = ActiveRun(
             run_id=run_row.id,
@@ -226,7 +230,7 @@ class RunSpawner:
             return
 
     async def _drain_next_queued_item(self, session_id: str) -> None:
-        """在会话锁保护下消费下一条 `queued` 消息并启动新 Run。"""
+        """在会话锁保护下消费下一条 `queued` 消息并完整恢复 Swarm/Dispatch/Trace 上下文启动新 Run。"""
         async with self._session_lock(session_id):
             if self._task_registry.is_draining or self._active_by_session.get(session_id) is not None:
                 return
@@ -237,9 +241,19 @@ class RunSpawner:
             next_item = next((row for row in pending if row.status == "queued"), None)
             if next_item is None:
                 return
-            _, input_item, run_id = await self._queue_ops.consume_queued_item_for_run(session_row, next_item)
+            consumed, input_item, run_id = await self._queue_ops.consume_queued_item_for_run(session_row, next_item)
+            restored_trigger = cast(RunTriggerKind, consumed.trigger_kind or "user")
+            restored_priority = consumed.priority
             await self.spawn_managed_run(
-                session_row, inputs=(input_item,), trigger_kind="user", priority=PRIORITY_INTERACTIVE, run_id=run_id
+                session_row,
+                inputs=(input_item,),
+                trigger_kind=restored_trigger,
+                priority=restored_priority,
+                run_id=run_id,
+                traceparent=consumed.traceparent,
+                tracestate=consumed.tracestate,
+                swarm_id=consumed.swarm_id,
+                dispatch_id=consumed.dispatch_id,
             )
 
 

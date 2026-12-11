@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import time
 from collections.abc import Mapping, Sequence
 
@@ -22,7 +24,7 @@ from ello.models import (
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.runs import RunScheduler
 
-from .errors import SwarmScopeError, SwarmTargetNotFoundError
+from .errors import SwarmError, SwarmScopeError, SwarmTargetNotFoundError
 from .events import publish_message_event, resolve_outbound_trace
 from .message_repository import BotMessageRepository, SwarmPeerDirectory
 from .models import (
@@ -42,6 +44,35 @@ from .wakeup import (
 
 DEFAULT_HOT_WAIT_TIMEOUT_SECONDS = 120.0
 DEFAULT_MAX_PENDING_WAITERS = 1024
+DEFAULT_MAX_THREAD_HOPS = 6
+_NON_REPLYABLE_KINDS: frozenset[str] = frozenset({"status", "reply", "broadcast"})
+_AWAITS_ANSWER_KINDS: frozenset[str] = frozenset({"question", "handoff", "task"})
+
+
+def _compute_dedupe_key(
+    *,
+    from_session_id: str,
+    to_session_id: str,
+    kind: str,
+    from_run_id: str | None,
+    dispatch_id: str | None,
+    thread_id: str | None,
+    payload: Mapping[str, JsonValue],
+) -> str:
+    """计算同轮（绑定 `from_run_id` / `dispatch_id`）防重复投递的稳定 SHA-256 去重键。"""
+    canonical = json.dumps(dict(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    raw = "|".join(
+        (
+            from_session_id,
+            to_session_id,
+            kind,
+            from_run_id or "",
+            dispatch_id or "",
+            thread_id or "",
+            canonical,
+        )
+    )
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
 class MailboxService:
@@ -56,11 +87,14 @@ class MailboxService:
         router: ScopedBotRouter | None = None,
         hot_wait_default_timeout: float = DEFAULT_HOT_WAIT_TIMEOUT_SECONDS,
         max_pending_waiters: int = DEFAULT_MAX_PENDING_WAITERS,
+        max_thread_hops: int = DEFAULT_MAX_THREAD_HOPS,
     ) -> None:
         if max_pending_waiters < 1:
             raise ValueError("max_pending_waiters must be >= 1")
         if hot_wait_default_timeout <= 0:
             raise ValueError("hot_wait_default_timeout must be > 0")
+        if max_thread_hops < 1:
+            raise ValueError("max_thread_hops must be >= 1")
         self._db = db
         self._scheduler = scheduler
         self._realtime = realtime
@@ -70,6 +104,7 @@ class MailboxService:
         self._task_repo = SwarmTaskRepository(db)
         self._hot_wait_default_timeout = hot_wait_default_timeout
         self._max_pending_waiters = max_pending_waiters
+        self._max_thread_hops = max_thread_hops
         self._pending_waiters: dict[str, PeerWaiter] = {}
 
     @property
@@ -89,11 +124,12 @@ class MailboxService:
         thread_id: str | None = None,
         dispatch_id: str | None = None,
         worktree_id: str | None = None,
+        caller_run_id: str | None = None,
         traceparent: str | None = None,
         tracestate: str | None = None,
         wake_target: bool = True,
     ) -> MailSendResult:
-        """持久化发送一条点对点或广播邮箱消息，并按需通过 `mailbox_wake` 唤醒目标会话。"""
+        """持久化发送一条邮箱消息，并落地 4 道防死循环闸门（status 静默、跳数上限与同 turn 去重）。"""
         resolved_swarm = await self._resolve_caller_swarm_id(from_session_id, explicit_swarm_id=swarm_id)
         target = await self._router.resolve(
             swarm_id=resolved_swarm,
@@ -101,6 +137,53 @@ class MailboxService:
             caller_session_id=from_session_id,
             worktree_id=worktree_id,
         )
+        hop_count = 0
+        if thread_id is not None and kind != "status":
+            hop_count = (await self._msg_repo.max_hop_count_in_thread(thread_id)) + 1
+            if hop_count > self._max_thread_hops:
+                log.warning(
+                    "邮箱消息触发线程跳数上限熔断",
+                    event_name="mailbox_hop_limit_blocked",
+                    thread_id=thread_id,
+                    hop_count=hop_count,
+                    max_hops=self._max_thread_hops,
+                )
+                raise SwarmError(
+                    "MAILBOX_HOP_LIMIT_EXCEEDED",
+                    f"Thread '{thread_id}' exceeded max cross-bot hop limit ({self._max_thread_hops}).",
+                    http_status=400,
+                    details={"thread_id": thread_id, "hop_count": hop_count, "max_hops": self._max_thread_hops},
+                )
+
+        active_run_id = caller_run_id or self._scheduler.active_run_id(from_session_id)
+        dedupe_key = _compute_dedupe_key(
+            from_session_id=from_session_id,
+            to_session_id=target.session_id,
+            kind=kind,
+            from_run_id=active_run_id,
+            dispatch_id=dispatch_id,
+            thread_id=thread_id,
+            payload=payload,
+        )
+        # 有明确发送方活跃 run_id 时限定在该 run 内去重；无活跃 run_id 时仅对未消费（pending/delivered）消息去重，
+        # 绝不让历史已 consumed 消息永久阻断后续轮次的合法投递。
+        duplicate = await self._msg_repo.find_by_dedupe_key(dedupe_key, active_only=(active_run_id is None))
+        if duplicate is not None:
+            log.info(
+                "邮箱消息命中同轮 dedupe_key 去重，跳过重复唤醒",
+                event_name="mailbox_message_deduplicated",
+                msg_id=duplicate.id,
+                dedupe_key=dedupe_key,
+                kind=kind,
+            )
+            return MailSendResult(
+                message=row_to_message_view(duplicate, redactor=self._realtime.redactor),
+                woke_session_id=None,
+                woke_run_id=None,
+                delivery_disposition="deduplicated",
+            )
+
+        awaits_answer = kind in _AWAITS_ANSWER_KINDS
         resolved_tp, resolved_ts = resolve_outbound_trace(traceparent, tracestate)
         row = await self._msg_repo.create(
             swarm_id=resolved_swarm,
@@ -115,13 +198,19 @@ class MailboxService:
             status="pending",
             traceparent=resolved_tp,
             tracestate=resolved_ts,
+            hop_count=hop_count,
+            dedupe_key=dedupe_key,
+            awaits_answer=awaits_answer,
         )
         publish_message_event(self._realtime, row, created=True)
 
         woke_session_id: str | None = None
         woke_run_id: str | None = None
         disposition: str | None = None
-        if wake_target:
+        # 闸门 1：status 消息永远静默落库不唤醒目标会话，根治“状态汇报互相致谢”死循环
+        if kind == "status":
+            disposition = "silent_persisted"
+        elif wake_target:
             woke_session_id, woke_run_id, disposition, row = await self._deliver_via_scheduler(row)
 
         log.info(
@@ -168,6 +257,16 @@ class MailboxService:
             worktree_id=worktree_id,
         )
         effective_thread = thread_id or generate_id(ID_PREFIX_MAIL_THREAD)
+        hop_count = 0
+        if thread_id is not None:
+            hop_count = (await self._msg_repo.max_hop_count_in_thread(thread_id)) + 1
+            if hop_count > self._max_thread_hops:
+                raise SwarmError(
+                    "MAILBOX_HOP_LIMIT_EXCEEDED",
+                    f"Thread '{thread_id}' exceeded max cross-bot hop limit ({self._max_thread_hops}).",
+                    http_status=400,
+                    details={"thread_id": thread_id, "hop_count": hop_count, "max_hops": self._max_thread_hops},
+                )
         merged_payload: dict[str, JsonValue] = dict(payload) if payload is not None else {}
         merged_payload["question"] = question
 
@@ -185,6 +284,8 @@ class MailboxService:
             status="pending",
             traceparent=resolved_tp,
             tracestate=resolved_ts,
+            hop_count=hop_count,
+            awaits_answer=True,
         )
 
         # 防止丢唤醒（Lost Wakeup）不变量：必须在投递给对等 Bot（_deliver_via_scheduler）之前
@@ -245,6 +346,46 @@ class MailboxService:
             expected_swarm_id=expected_swarm_id,
         )
 
+        # 闸门 2：禁止对 status / reply / broadcast 等不可回复消息调用 reply
+        if original.kind in _NON_REPLYABLE_KINDS:
+            log.warning(
+                "拒绝回复非提问类邮箱消息",
+                event_name="mailbox_reply_not_allowed",
+                original_msg_id=original.id,
+                original_kind=original.kind,
+            )
+            raise SwarmError(
+                "REPLY_NOT_ALLOWED",
+                f"Cannot reply to mailbox message '{original.id}' of kind '{original.kind}'.",
+                http_status=400,
+                details={"message_id": original.id, "kind": original.kind},
+            )
+
+        # 闸门 3：限制跨 Bot 往返跳数，防止乒乓或重复回复同一原消息绕过上限
+        if original.thread_id is not None:
+            current_max_hop = max(
+                original.hop_count,
+                await self._msg_repo.max_hop_count_in_thread(original.thread_id),
+            )
+        else:
+            current_max_hop = original.hop_count + await self._msg_repo.count_replies_to(original.id)
+        next_hop = current_max_hop + 1
+        if next_hop > self._max_thread_hops:
+            log.warning(
+                "邮箱回复触发线程跳数上限熔断",
+                event_name="mailbox_hop_limit_blocked",
+                original_msg_id=original.id,
+                thread_id=original.thread_id,
+                hop_count=next_hop,
+                max_hops=self._max_thread_hops,
+            )
+            raise SwarmError(
+                "MAILBOX_HOP_LIMIT_EXCEEDED",
+                f"Reply to '{original.id}' exceeded max cross-bot hop limit ({self._max_thread_hops}).",
+                http_status=400,
+                details={"message_id": original.id, "hop_count": next_hop, "max_hops": self._max_thread_hops},
+            )
+
         merged_payload: dict[str, JsonValue] = dict(payload) if payload is not None else {}
         merged_payload["body"] = body
 
@@ -257,6 +398,7 @@ class MailboxService:
             dispatch_id=dispatch_id,
             traceparent=resolved_tp,
             tracestate=resolved_ts,
+            hop_count=next_hop,
         )
         publish_message_event(self._realtime, consumed_original, created=False)
         publish_message_event(self._realtime, reply_row, created=True)

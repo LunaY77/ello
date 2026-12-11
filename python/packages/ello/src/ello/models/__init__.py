@@ -113,7 +113,7 @@ from .session import (
     SessionRewindRow,
     SessionRow,
 )
-from .swarm import BotMessageRow, SwarmDispatchRow, SwarmTaskRow
+from .swarm import BotMessageRow, MailboxDeliveryRow, SwarmDispatchRow, SwarmTaskRow
 from .system import AppSettingRow, ChangeEventRow, IdempotencyKeyRow
 from .work_item import ItemDependencyRow, WorkItemCommentRow, WorkItemLinkRow, WorkItemRow
 from .workflow import WorkflowRow, WorkflowRunRow
@@ -194,6 +194,7 @@ __all__ = [
     "InboxState",
     "ItemDependencyRow",
     "KanbanStatus",
+    "MailboxDeliveryRow",
     "MemoryTidyRunRow",
     "MemoryTidyStatus",
     "OutboxItemRow",

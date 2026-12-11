@@ -96,6 +96,7 @@ def build_modules(
     internal_bridge_port: int = 0,
     internal_bridge_uds_path: Path | None = None,
     allowed_browse_roots: Sequence[str | Path] | None = None,
+    allow_full_access: bool = False,
 ) -> tuple[RuntimeResources, RuntimeRegistries, RuntimeModules]:
     """阶段 3：按依赖拓扑装配全部领域业务模块并合流最终资源与注册表容器。"""
     database = core.database
@@ -167,6 +168,8 @@ def build_modules(
         inbox_service=inbox_service,
         memory_coordinator=memory_coordinator,
         bridge_url_provider=bridge_url_provider,
+        skill_probe_service=base_registries.skill_probe_service,
+        allow_full_access=allow_full_access,
     )
     scheduler = RunScheduler(
         db=database,
