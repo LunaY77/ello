@@ -164,6 +164,7 @@ function PaneTabStrip({
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const suppressAddMenuAutoFocusRef = useRef(false);
 
   const [scrolledLeft, setScrolledLeft] = useState(false);
   const [isOverflowing, setIsOverflowing] = useState(false);
@@ -714,7 +715,15 @@ function PaneTabStrip({
         ) : null}
 
         {/* `+` 四项新建菜单（每项带右侧“在右侧分屏打开”小图标） */}
-        <Popover open={addMenuOpen} onOpenChange={setAddMenuOpen}>
+        <Popover
+          open={addMenuOpen}
+          onOpenChange={(open) => {
+            if (open) {
+              suppressAddMenuAutoFocusRef.current = false;
+            }
+            setAddMenuOpen(open);
+          }}
+        >
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -725,7 +734,17 @@ function PaneTabStrip({
               <Plus aria-hidden className="size-3.5" />
             </button>
           </PopoverTrigger>
-          <PopoverContent align="end" sideOffset={6} className="w-60 p-1">
+          <PopoverContent
+            align="end"
+            sideOffset={6}
+            onCloseAutoFocus={(event) => {
+              if (suppressAddMenuAutoFocusRef.current) {
+                event.preventDefault();
+                suppressAddMenuAutoFocusRef.current = false;
+              }
+            }}
+            className="w-60 p-1"
+          >
             {newTabActions.map((item) => (
               <div
                 key={item.id}
@@ -735,6 +754,7 @@ function PaneTabStrip({
                   type="button"
                   data-testid={`space-add-${item.id}-${pane}`}
                   onClick={() => {
+                    suppressAddMenuAutoFocusRef.current = true;
                     onCreateTab(item.id, pane);
                     setAddMenuOpen(false);
                   }}
@@ -759,6 +779,7 @@ function PaneTabStrip({
                       })}
                       onClick={(event) => {
                         event.stopPropagation();
+                        suppressAddMenuAutoFocusRef.current = true;
                         onCreateTab(item.id, 'secondary');
                         setAddMenuOpen(false);
                       }}
