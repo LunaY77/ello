@@ -51,7 +51,6 @@ import {
 import {
   ConnectionBanner,
   queryKeys,
-  useBootstrapWorktrees,
   useBotMemoryTidyRuns,
   useBots,
   useHarnesses,
@@ -281,14 +280,10 @@ function SessionPane({
     [session, bots, projects, harnesses, sessionId],
   );
 
-  const bootstrapWorktrees = useBootstrapWorktrees();
   const primaryWorktreeId = usePrimaryWorktreeId(ctx.project?.id ?? null);
+  // 严格仅解析当前会话或所属项目绑定的 Worktree，绝不向未绑项目会话回退 bootstrapWorktrees[0] 造成错仓串台。
   const effectiveWorktreeId =
-    session?.worktree_id ??
-    ctx.worktreeId ??
-    primaryWorktreeId ??
-    bootstrapWorktrees[0]?.id ??
-    null;
+    session?.worktree_id ?? ctx.worktreeId ?? primaryWorktreeId ?? null;
 
   // Transcript interactive state
   const noiseLevel = useTranscriptStore((state) => state.noiseLevel);

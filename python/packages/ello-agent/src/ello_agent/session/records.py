@@ -14,10 +14,25 @@ from ello_agent.models import ReasoningEffort
 FORMAT_VERSION = 3
 
 type RunStatus = Literal["completed", "failed", "cancelled", "interrupted"]
+type ChangedFileType = Literal["added", "modified", "deleted", "renamed"]
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class ChangedFileEntry(_Model):
+    """单轮运行中实际被工具成功修改的单个文件快照。
+
+    随 `run.ended` 持久化写入会话日志，供前端在单轮 AI 回复末尾内联展示文件列表与当轮 Patch，
+    彻底解耦工作区全局未提交 Git 状态，避免同一仓库多会话之间串出无关脏文件。
+    """
+
+    path: str = Field(min_length=1)
+    change_type: ChangedFileType = "modified"
+    additions: int = Field(default=0, ge=0)
+    deletions: int = Field(default=0, ge=0)
+    patch: str | None = None
 
 
 class SessionHeader(_Model):
@@ -48,6 +63,7 @@ class RunEndedData(_Model):
 
     `aborted_usage` 只在 cancelled 或 failed 时出现：流式中断、因此没有写出响应的那次请求中
     provider 已报告的用量，不与 assistant 消息记录重复计数。
+    `changed_files` 记录本轮工具实际成功写入/编辑/删除的文件快照列表。
     """
 
     run_id: str
@@ -57,6 +73,7 @@ class RunEndedData(_Model):
     error_code: ErrorCode | None = None
     error_message: str | None = None
     aborted_usage: ResponseUsage | None = None
+    changed_files: tuple[ChangedFileEntry, ...] = ()
 
 
 class SessionModelSettings(_Model):

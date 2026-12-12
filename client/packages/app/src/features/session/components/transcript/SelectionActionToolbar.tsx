@@ -109,7 +109,7 @@ export function SelectionActionToolbarPill({
           event.preventDefault();
         }}
         onClick={onQuote}
-        className="pointer-hover:hover:bg-accent inline-flex h-full cursor-pointer items-center gap-1.5 pr-3 pl-3.5 transition-colors duration-[100ms] focus-visible:outline-2 focus-visible:outline-ring active:bg-accent/80"
+        className="inline-flex h-full cursor-pointer items-center gap-1.5 pr-3 pl-3.5 transition-colors duration-[100ms] focus-visible:outline-2 focus-visible:outline-ring active:bg-accent/80 pointer-hover:hover:bg-accent"
       >
         <span className="text-xs font-medium whitespace-nowrap text-foreground">
           {pick({ zh: '引用', en: 'Quote' })}
@@ -126,7 +126,7 @@ export function SelectionActionToolbarPill({
           event.preventDefault();
         }}
         onClick={onSideQuestion}
-        className="pointer-hover:hover:bg-accent inline-flex h-full cursor-pointer items-center gap-1.5 pr-3.5 pl-3 transition-colors duration-[100ms] focus-visible:outline-2 focus-visible:outline-ring active:bg-accent/80"
+        className="inline-flex h-full cursor-pointer items-center gap-1.5 pr-3.5 pl-3 transition-colors duration-[100ms] focus-visible:outline-2 focus-visible:outline-ring active:bg-accent/80 pointer-hover:hover:bg-accent"
       >
         <span className="text-xs font-medium whitespace-nowrap text-foreground">
           {pick({ zh: '顺便追问', en: 'Side Question' })}

@@ -16,9 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from ello_agent.environment import stop_process_group
+from ello_agent.session import ChangedFileEntry
 
 from ._tracing_bridge import StreamLlmUsage
 from .base import ContextSnapshot, UsageSnapshot
+from .changed_files import ChangedFilesTracker
 
 DEFAULT_STOP_GRACE_SECONDS = 5.0
 STDERR_RING_LIMIT_BYTES = 4096
@@ -115,6 +117,10 @@ def _empty_obj_dict() -> dict[str, object]:
     return {}
 
 
+def _empty_str_dict() -> dict[str, str]:
+    return {}
+
+
 @dataclass
 class SubprocessStreamState:
     """单次子进程运行期累积的流式状态对象。"""
@@ -139,6 +145,8 @@ class SubprocessStreamState:
     extra: dict[str, Any] = field(default_factory=_empty_any_dict)
     pending_llm_usages: list[StreamLlmUsage] = field(default_factory=_empty_usage_list)
     tool_arguments: dict[str, object] = field(default_factory=_empty_obj_dict)
+    tool_names: dict[str, str] = field(default_factory=_empty_str_dict)
+    changed_files: ChangedFilesTracker = field(default_factory=ChangedFilesTracker)
 
     def record_llm_usage(self, usage: StreamLlmUsage) -> None:
         """登记单轮模型请求用量，供 `SubprocessRunHandle` 写入 `llm.request` Span。"""
@@ -151,13 +159,38 @@ class SubprocessStreamState:
         return items
 
     def record_tool_arguments(self, call_id: str, arguments: object) -> None:
-        """暂存工具调用参数以供 `HarnessToolSpan` 按 `call_id` 关联脱敏记录。"""
+        """暂存工具调用参数以供 `HarnessToolSpan` 与终态文件变更提取按 `call_id` 关联。"""
         if call_id and arguments is not None:
             self.tool_arguments[call_id] = arguments
+
+    def record_tool_call(self, call_id: str, tool_name: str, arguments: object) -> None:
+        """同时暂存工具名与参数，供 `TOOL_STARTED` 追踪与 `TOOL_FINISHED` 文件变更提取复用。"""
+        if not call_id:
+            return
+        if tool_name:
+            self.tool_names[call_id] = tool_name
+        if arguments is not None:
+            self.tool_arguments[call_id] = arguments
+
+    def peek_tool_arguments(self, call_id: str) -> object:
+        """只读查看指定 `call_id` 的工具调用参数，避免在 `TOOL_STARTED` 阶段过早销毁导致终态提取丢失。"""
+        return self.tool_arguments.get(call_id)
+
+    def peek_tool_name(self, call_id: str) -> str:
+        """只读查看指定 `call_id` 对应的工具名称。"""
+        return self.tool_names.get(call_id, "")
 
     def pop_tool_arguments(self, call_id: str) -> object:
         """取出指定 `call_id` 的工具调用参数。"""
         return self.tool_arguments.pop(call_id, None)
+
+    def pop_tool_call(self, call_id: str) -> tuple[str, object]:
+        """终态清理并取出指定 `call_id` 关联的工具名称与参数。"""
+        return self.tool_names.pop(call_id, ""), self.tool_arguments.pop(call_id, None)
+
+    def changed_files_snapshot(self) -> tuple[ChangedFileEntry, ...]:
+        """导出本轮成功完成的文件变更快照元组。"""
+        return self.changed_files.snapshot()
 
     def usage_snapshot(self) -> UsageSnapshot:
         """构造当前累计精确整型用量快照。"""

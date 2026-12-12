@@ -38,6 +38,7 @@ from .base import (
     HarnessProcessError,
     HarnessRunRequest,
 )
+from .changed_files import record_agy_tool_change
 from .subprocess_exec import BoundedStderrBuffer, SubprocessStreamState, version_is_below
 
 ACP_PROTOCOL_VERSION: Final[int] = 1
@@ -616,6 +617,9 @@ class AgyAcpEventRouter:
         self._respond = respond
         self._default_context_window = default_context_window
         self._started_tools: set[str] = set()
+        self._tool_inputs: dict[str, object] = {}
+        self._tool_kinds: dict[str, str] = {}
+        self._tool_diffs: dict[str, dict[str, Mapping[str, Any]]] = {}
         self._auto_call_seq = 0
         self._pending_approval_tasks: set[asyncio.Task[ApprovalDecision]] = set()
         self._available_commands: list[dict[str, Any]] = []
@@ -682,12 +686,52 @@ class AgyAcpEventRouter:
             )
         )
 
+    def _cache_tool_state(self, call_id: str, update: Mapping[str, Any]) -> None:
+        """缓存单次工具调用的 kind、rawInput 及 `content[type == 'diff']` 块，待 completed 时落盘。
+
+        按 `(call_id, normalized_path)` 幂等覆盖同一工具调用在 `in_progress` 与 `completed`
+        阶段重复上报的 diff 块，防止增删行数翻倍。
+        """
+        tool_kind = str(update.get("kind") or "")
+        if tool_kind:
+            self._tool_kinds[call_id] = tool_kind
+        raw_input = update.get("rawInput")
+        if raw_input is not None:
+            self._tool_inputs[call_id] = raw_input
+        raw_content = update.get("content")
+        if not isinstance(raw_content, Sequence) or isinstance(raw_content, (str, bytes)):
+            return
+        bucket = self._tool_diffs.setdefault(call_id, {})
+        for idx, entry in enumerate(cast(Sequence[object], raw_content)):
+            if isinstance(entry, Mapping):
+                entry_map = cast(Mapping[str, Any], entry)
+                if str(entry_map.get("type") or "").strip().lower() == "diff":
+                    raw_path = entry_map.get("path") or entry_map.get("filePath") or entry_map.get("file_path")
+                    diff_key = raw_path.strip() if isinstance(raw_path, str) and raw_path.strip() else f"__idx_{idx}"
+                    bucket[diff_key] = entry_map
+
+    def _finalize_tool_change(self, call_id: str, tool_name: str, *, succeeded: bool) -> None:
+        """终态清理工具缓存；仅当调用成功完成时写入本轮文件变更快照。"""
+        cached_input = self._tool_inputs.pop(call_id, None)
+        cached_kind = self._tool_kinds.pop(call_id, "")
+        cached_diffs = list(self._tool_diffs.pop(call_id, {}).values())
+        if succeeded:
+            record_agy_tool_change(
+                self._stream_state.changed_files,
+                tool_name=tool_name,
+                tool_kind=cached_kind,
+                raw_input=cached_input,
+                diff_blocks=cached_diffs,
+                cwd=self._request.boundary.cwd,
+            )
+
     def _handle_tool_update(self, kind: str, update: Mapping[str, Any]) -> None:
         call_id = str(update.get("toolCallId") or update.get("callId") or update.get("id") or "")
         if not call_id:
             self._auto_call_seq += 1
             call_id = f"agy_call_{self._auto_call_seq}"
         tool_name = str(update.get("title") or update.get("name") or update.get("kind") or "tool")
+        self._cache_tool_state(call_id, update)
         status = str(update.get("status") or "").lower()
         normalized = _normalize_tool_payload(update, redactor=self._run_redactor, tool_name=tool_name)
 
@@ -718,6 +762,7 @@ class AgyAcpEventRouter:
 
         if status in {"completed", "failed", "error", "cancelled"}:
             outcome = "ok" if status == "completed" else "failed"
+            self._finalize_tool_change(call_id, tool_name, succeeded=outcome == "ok")
             safe_out = normalized.get("output", "")
             self._span_bridge.on_tool_finished(call_id, outcome=outcome, result=safe_out)
             fin_payload: dict[str, JsonValue] = {

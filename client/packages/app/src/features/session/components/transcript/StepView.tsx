@@ -12,7 +12,6 @@ import {
   PrunePill,
   ResumeNote,
   RunEnd,
-  RunStart,
   TitlePill,
 } from './Blocks';
 import {
@@ -37,7 +36,7 @@ import { clock } from '@/utils/format';
 export const StepView = memo(function StepView({
   step,
   sessionId,
-  open,
+  open: _open,
   noiseLevel = 'show_all',
   highlighted = false,
   replyQuote,
@@ -191,7 +190,7 @@ export const StepView = memo(function StepView({
         >
           <div
             className={cn(
-              'max-w-[min(72ch,100%)] text-[14px] leading-[1.65]',
+              'w-full max-w-full min-w-0 text-[14px] leading-[1.65]',
               step.refusal && 'text-muted-foreground italic',
             )}
           >
@@ -222,8 +221,7 @@ export const StepView = memo(function StepView({
         />
       );
     case 'run.started':
-      if (!open) return null;
-      return <RunStart at={step.at} open={open} />;
+      return null;
     case 'run.ended':
       if (noiseLevel === 'zen' && step.status === 'completed') return null;
       return <RunEnd step={step} />;

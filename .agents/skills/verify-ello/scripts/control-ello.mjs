@@ -1051,7 +1051,7 @@ async function cmdLaunch(flags) {
       ELLO_API__HOST: '127.0.0.1',
       ELLO_API__PORT: String(apiPort),
       ELLO_SECURITY__ALLOW_FULL_ACCESS: 'true',
-      ANTHROPIC_MODEL: 'zai/glm-5.4[1m]',
+      ANTHROPIC_MODEL: process.env.ANTHROPIC_MODEL || 'kimi-code-cn/k3[1m]',
       ...extraEnv,
     };
     delete serveEnv.ELLO_API_TOKEN;
@@ -1388,10 +1388,14 @@ async function cmdDoctor(flags) {
   const agyItem = byId.agy ?? null;
   const nativeItem = byId.native ?? null;
 
-  const claudeHasZaiModel = Boolean(
-    claudeItem?.models?.some((model) => (model.model_id ?? model.id) === 'zai/glm-5.4[1m]'),
-  );
-  const claudeOk = Boolean(claudeItem?.installed && claudeItem?.healthy && claudeHasZaiModel);
+  const claudeModelIds = Array.isArray(claudeItem?.models)
+    ? claudeItem.models.map((model) => model.model_id ?? model.id).filter(Boolean)
+    : [];
+  const claudeHasKimiK3 = claudeModelIds.includes('kimi-code-cn/k3[1m]');
+  const claudeHasKimiK31Pro = claudeModelIds.includes('kimi-code-cn/k3.1-pro[1m]');
+  const claudeHasZaiModel = claudeModelIds.includes('zai/glm-5.4[1m]');
+  const claudeHasVerifiedModel = claudeHasKimiK3 || claudeHasKimiK31Pro || claudeHasZaiModel;
+  const claudeOk = Boolean(claudeItem?.installed && claudeItem?.healthy && claudeHasVerifiedModel);
   const agyOk = Boolean(agyItem?.installed && agyItem?.healthy);
   const nativeModels = Array.isArray(nativeItem?.models) ? nativeItem.models : [];
   const nativeUsingSmokeFallback =
@@ -1411,6 +1415,8 @@ async function cmdDoctor(flags) {
       healthy: claudeItem?.healthy ?? false,
       authMode: claudeItem?.auth_mode ?? null,
       cliVersion: claudeItem?.cli_version ?? null,
+      hasKimiK3_1m: claudeHasKimiK3,
+      hasKimiK31Pro_1m: claudeHasKimiK31Pro,
       hasZaiGlm54_1m: claudeHasZaiModel,
       message: claudeItem?.message ?? null,
     },
@@ -1495,7 +1501,7 @@ async function cmdInspect(flags) {
     inspectedAt: new Date().toISOString(),
     bots: querySqliteReadOnly(
       dbPath,
-      'SELECT id, handle, display_name, default_harness_id, default_model, default_permission_mode, tools_config_json, allowed_skills_json, soul_revision FROM bots ORDER BY created_at ASC;',
+      'SELECT id, name, default_harness_id, default_model, default_permission_mode, tools_config_json, allowed_skills_json, soul_revision FROM bots ORDER BY created_at ASC;',
     ),
     sessions: querySqliteReadOnly(
       dbPath,

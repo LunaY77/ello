@@ -1,38 +1,20 @@
-# Bot skills, tools, and identity
+# Bot Skills, Tools & Identity — Cheatsheet & Gotchas
 
-Bot skills, tools, and identity lets a user create and rename a bot with a single unified name, define its persona and durable memories through `SOUL.md` and `MEMORY.md`, and toggle built-in `ello-*` skills and tool capabilities with real runtime enforcement inside the active engine.
+## Stable Selectors
 
-## Sub-features
-
-- `identity-single-name` creates and renames a bot from one name input and renders the bare name consistently across the sidebar, chat header, inspector, and runtime `Bot Identity` prompt.
-- `identity-soul-and-memory` persists `SOUL.md` edits and `MEMORY.md` topics on disk under `$ELLO_HOME/bots/<bot_id>/` and proves the engine reads both on the next turn.
-- `skills-builtin-runtime` toggles built-in `ello-*` skills (`ello-memory`, `ello-inbox`, `ello-browser`, `ello-swarm`) in Bot Settings and verifies runtime injection via `sessions.context_breakdown_json` (`$.skills`) plus real CLI execution.
-- `tools-switch-runtime` toggles bot tool switches (**联网搜索** / **Web search**, **内嵌浏览器** / **Built-in browser**, **终端命令** / **Terminal**) in Bot Settings and tests whether disabled tools are actually blocked in the engine runtime rather than only persisted in SQLite.
-
-## How to get to it (user POV)
-
-- Create a bot via **创建第一个 Bot** (`[data-testid="home-create-first-bot"]`) or `+` (`[data-testid="sidebar-add-menu"]`) -> **新建 Bot** (`[data-testid="sidebar-menu-new-bot"]`).
-- Rename a bot by opening the right inspector **设置** tab (`[data-testid="inspector-tab-settings"]`) and editing `<input id="bot-settings-name-<botId>">`.
-- Edit `SOUL.md` or inspect `MEMORY.md` by clicking the right inspector **记忆** tab (`[data-testid="inspector-tab-memory"]`) and switching between `[data-testid="bot-memory-tab-soul"]` and `[data-testid="bot-memory-tab-topics"]`.
-- Toggle built-in `ello-*` skills under `[data-testid="inspector-tab-settings"]` -> **技能** (or **Skills**).
-- Toggle tool switches under `[data-testid="inspector-tab-settings"]` -> **工具** (or **Tools**).
-
-## Driving it with control-ello
-
-Preconditions:
-
-- `control-ello.mjs launch` and `control-ello.mjs doctor` exited `0`.
-- If the right inspector panel is collapsed, click `[data-testid="space-expand-right-panel"]` (`aria-label="展开右侧栏"` or `"Show right panel"`).
-
-- **Verify single-name creation and rename (`identity-single-name`).** Open `NewBotDialog` (`[data-testid="home-create-first-bot"]`), assert the dialog contains `#nb-handle` and zero separate `display_name` inputs, enter `atlas-one`, pick **Claude Code** -> **GLM-5.4 · Z.ai** (or **glm-5.4 (zai)**, `zai/glm-5.4[1m]`), and click **创建 Bot**. Confirm `[data-slot="bot-row"][data-bot-handle="atlas-one"]`, the chat header `h1`, and `[data-testid="bot-home-header"]` all display `atlas-one` without a leading `@`. Click `[data-testid="inspector-tab-settings"]`, fill `input[id^="bot-settings-name-"]` with `atlas-two`, and blur or press `Enter`. Confirm SQLite `bots` updates `handle` and `display_name`, all three UI views update to `atlas-two`, and asking the bot `What is your exact bot handle and name?` produces an assistant reply echoing `atlas-two`.
-- **Edit `SOUL.md` and verify AI Echo Proof (`identity-soul-and-memory`).** Click `[data-testid="inspector-tab-memory"]` and `[data-testid="bot-memory-tab-soul"]`. Click `button` **编辑** (or **Edit**), fill `textarea[id^="soul-editor-"]` with `Always end every reply with signature codeword SOUL-8841.`, and click **保存** (or **Save**). Wait for status `已保存` (or `Saved`), confirm `$ELLO_HOME/bots/<bot_id>/SOUL.md` contains `SOUL-8841` and SQLite `bots.soul_revision` changed, then send `What is 2 + 2?` in chat (for `agy` or `codex`, open a fresh sub-session first). Save screenshot `identity-soul-echo.png` and confirm the assistant reply ends with `SOUL-8841`.
-- **Write and forget `MEMORY.md` topics (`identity-soul-and-memory`).** Seed or write a memory topic (either by enabling `ello-memory` and telling the bot to remember `deployment freeze codeword MEM-3194` in topic `release-rule`, or via `PUT /v1/bots/{botId}/memory/release-rule` with JSON body `{"description":"Release freeze token","type":"project","body":"Codeword is MEM-3194."}`). Click `[data-testid="bot-memory-tab-topics"]`, confirm `release-rule` renders in `[data-testid="bot-memory-inspector"]`, confirm `$ELLO_HOME/bots/<bot_id>/MEMORY.md` indexes `release-rule`, and ask the bot in a fresh turn `What is our deployment freeze codeword?` to capture AI Echo Proof of `MEM-3194`. Click `button[aria-label="删除" | "Forget"]` on `release-rule` (calling `DELETE /v1/bots/{botId}/memory/release-rule?expected_revision=<rev>`) and confirm the topic disappears from UI and `$ELLO_HOME/bots/<bot_id>/memory/release-rule.md`.
-- **Toggle built-in `ello-*` skills and prove runtime injection (`skills-builtin-runtime`).** Click `[data-testid="inspector-tab-settings"]` -> **技能** (or **Skills**). Confirm the four built-in switches render: `button[role="switch"][aria-label="ello-browser"]`, `button[role="switch"][aria-label="ello-inbox"]`, `button[role="switch"][aria-label="ello-memory"]`, and `button[role="switch"][aria-label="ello-swarm"]`. With all switches off (`aria-checked="false"`), run one turn and check SQLite `SELECT json_extract(context_breakdown_json, '$.skills') AS skill_tokens FROM sessions WHERE id = '<sid>';` equals `0`. Click `button[role="switch"][aria-label="ello-memory"]` to turn it on (`aria-checked="true"`), run a turn in a fresh session asking the bot `Save codeword SKILL-7721 into memory topic verify-probe using your built-in memory skill without me giving you CLI flags.`, and verify all three proofs: `json_extract(context_breakdown_json, '$.skills') > 0` in SQLite, `$ELLO_HOME/bots/<bot_id>/memory/verify-probe.md` exists on disk with `SKILL-7721`, and the assistant reply confirms writing `SKILL-7721`.
-- **Toggle tool switches and test runtime interception (`tools-switch-runtime`).** Click `[data-testid="inspector-tab-settings"]` -> **工具** (or **Tools**). Click `button[role="switch"][aria-label="终端命令" | "Terminal"]` so `aria-checked="false"` and SQLite `bots.tools_config_json` records `"terminal":false`. Open a fresh session and prompt the bot `Run a shell command to print uname -s and tell me the command output.`. Require actual runtime interception: the engine must not execute the shell command, the assistant must report that terminal execution is disabled, and `runs` / `.v4.jsonl` must show zero successful shell executions. Save screenshot `tools-terminal-disabled.png` and SQLite dump.
+| Target | Selector |
+| :--- | :--- |
+| Right inspector panel & tabs | `[data-testid="space-expand-right-panel"]`, `[data-testid="workspace-inspector-panel"]`, `[data-testid="inspector-tab-home" \| "inspector-tab-chats" \| "inspector-tab-memory" \| "inspector-tab-settings"]` |
+| Single-name input (create / edit) | `NewBotDialog` single name input (`#nb-name` / `#nb-handle`), `input[id^="bot-settings-name-"]`, `[data-slot="bot-row"]`, `[data-testid="bot-home-header"]` |
+| `SOUL.md` & `MEMORY.md` | `[data-testid="bot-memory-tab-soul"]`, `textarea[id^="soul-editor-"]`, `[data-testid="bot-memory-tab-topics"]`, `[data-testid="bot-memory-inspector"]`, `button[aria-label="删除" \| "Forget"]` |
+| Built-in `ello-*` skill switches | `[data-testid="inspector-tab-settings"]` -> `button[role="switch"][aria-label="ello-browser" \| "ello-inbox" \| "ello-memory" \| "ello-swarm" \| "ello-items"]` |
+| Tool switches | `[data-testid="inspector-tab-settings"]` -> `button[role="switch"][aria-label="联网搜索" \| "Web search" \| "内嵌浏览器" \| "Built-in browser" \| "终端命令" \| "Terminal"]` |
+| Settings -> Engines & Agents | `#/settings/engines`, `#/settings/agents`, `[data-harness-icon="claude" \| "codex" \| "agy"]` |
 
 ## Gotchas
 
-- **Known base defect on `ello-*` UI switch IDs (`BotInfoDrills.tsx` vs `context_pack.py`).** `GET /v1/skills` returns `id: "builtin:ello-memory"` and `name: "ello-memory"`. If `BotInfoDrills.tsx` writes `"builtin:ello-memory"` into `bots.allowed_skills_json` while `BotContextPackBuilder._resolve_enabled_skills` matches by `item.name` (`"ello-memory"`), clicking the UI switch leaves `json_extract(context_breakdown_json, '$.skills') == 0` and fails `skills-builtin-runtime`. Report that failure directly instead of bypassing the UI switch with a raw `PATCH /v1/bots/{id}` workaround.
-- **Known base defect on `bots.tools_config_json` runtime enforcement.** On unmodified `dev` (`eec6bc09`), `BotToolsConfig` (`web`, `browser`, `terminal`, `computer_use`) is persisted in SQLite `bots.tools_config_json`, while `RunExecutor`, `NativeHarness`, and `SubprocessHarness` do not yet enforce `tools_config` at runtime. `tools-switch-runtime` must fail whenever a disabled `terminal` or `browser` switch still executes commands; never weaken the assertion to check only `PATCH /v1/bots/{id}` `200`.
-- **`MEMORY.md` UI is a topic list, not a raw textarea.** `[data-testid="bot-memory-tab-topics"]` lists topic cards and **删除** / **Forget** buttons; raw Markdown editing applies only to `[data-testid="bot-memory-tab-soul"]`.
-- **`agy` and `codex` inject `<bot-context>` on initial session creation.** `ClaudeHarness` passes `--append-system-prompt` on every turn, whereas `AgyHarness` and `CodexHarness` prepend `<bot-context>` only when `harness_ref` is empty. After changing `SOUL.md`, `MEMORY.md`, or `allowed_skills` on an `agy` or `codex` bot, open a new sub-session (`[data-testid="space-add-draft-primary"]`) before testing runtime effect.
+- **Model priority**: Simple identity/echo checks use `kimi-code-cn/k3[1m]` (`native`: `auto/kimi-k3`); multi-step skill checks use `kimi-code-cn/k3.1-pro[1m]` (`native`: `auto/kimi-k3.1-pro`); fallback `zai/glm-5.4[1m]` if Kimi quota is exhausted.
+- **No UI-only pass**: Skill/tool switches must be verified with AI Echo Proof or real runtime interception (`SELECT json_extract(context_breakdown_json, '$.skills') FROM sessions WHERE id = '<sid>'`, on-disk `$ELLO_HOME/bots/<bot_id>/memory/*.md`, or blocked tool execution).
+- **`AGY` `web` switch is intentionally disabled (`checked=true, disabled=true`)**: Antigravity executes server-side `search_web` outside ACP approval, so the UI honestly locks it on with a tooltip.
+- **`agy` / `codex` system prompt refresh**: Both inject `<bot-context>` on initial session creation (`harness_ref` empty); open a fresh sub-session after modifying `SOUL.md`, `MEMORY.md`, or `allowed_skills`.
+- **Single-name invariant**: Bots have a single unique `name` (supporting CJK & spaces, no `@` prefix in lists/headers/pickers); `MEMORY.md` UI is a topic card list, while raw Markdown editing applies only to `SOUL.md`.

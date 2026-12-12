@@ -211,12 +211,15 @@ class SubprocessRunHandle:
         if event.event == SessionEventType.TOOL_STARTED:
             call_id = str(event.payload.get("call_id") or "")
             tool_name = str(event.payload.get("name") or "tool")
-            arguments = self._stream_state.pop_tool_arguments(call_id)
+            # 使用只读 peek 而非 pop：保留参数直至 TOOL_FINISHED，
+            # 让 Claude / Codex 解析器在确认工具成功后能够回退计算文件变更补丁。
+            arguments = self._stream_state.peek_tool_arguments(call_id)
             self._span_bridge.on_tool_started(call_id, tool_name, arguments=arguments)
             return
         if event.event == SessionEventType.TOOL_FINISHED:
             call_id = str(event.payload.get("call_id") or "")
             outcome = str(event.payload.get("outcome") or "success")
+            self._stream_state.pop_tool_call(call_id)
             self._span_bridge.on_tool_finished(call_id, outcome=outcome, result=event.payload.get("output"))
 
     async def _handle_stdout_frame(self, frame: dict[str, Any]) -> bool:
@@ -290,6 +293,7 @@ class SubprocessRunHandle:
             error_code=error_code,
             error_message=safe_error_message,
             transport_mode=self._harness.transport_mode(),
+            changed_files=self._stream_state.changed_files_snapshot(),
         )
 
     async def _collect_process_exit(

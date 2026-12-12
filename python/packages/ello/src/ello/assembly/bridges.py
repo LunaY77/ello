@@ -333,6 +333,8 @@ def _result_to_outcome(result: HarnessRunResult) -> HarnessRunOutcome:
         context_tokens=context_tokens,
         context_window=context_window,
         context_breakdown=breakdown,
+        has_file_changes=bool(result.changed_files),
+        changed_files=result.changed_files,
         last_suggestion=result.suggestion,
         error_code=result.error_code,
         error_message=result.error_message,

@@ -24,6 +24,7 @@ from .base import (
     PermissionMode,
     SlashCommandSpec,
 )
+from .changed_files import record_codex_file_change
 from .subprocess_exec import SubprocessStreamState
 
 MIN_CODEX_VERSION = "0.20.0"
@@ -246,7 +247,7 @@ def _translate_exec_item_started(
     call_id = str(item_map.get("id") or f"codex_call_{state.tool_calls}")
     name = str(item_map.get("tool") or item_map.get("name") or itype)
     raw_args = _extract_codex_tool_args(item_map)
-    state.record_tool_arguments(call_id, raw_args)
+    state.record_tool_call(call_id, name, raw_args)
     payload: dict[str, JsonValue] = {"call_id": call_id, "name": name, "display_title": name}
     if raw_args is not None:
         payload["arguments"] = redact_output(name, cast(JsonValue, raw_args))
@@ -293,8 +294,11 @@ def _translate_exec_item_completed(
         raw_output = cast(JsonValue, item_map.get("aggregated_output") or item_map.get("output") or "")
         safe_output = redact_output(name, raw_output)
         exit_code = item_map.get("exit_code")
-        failed = (isinstance(exit_code, int) and exit_code != 0) or item_map.get("status") == "failed"
+        status_str = str(item_map.get("status") or "").strip().lower()
+        failed = (isinstance(exit_code, int) and exit_code != 0) or status_str in {"failed", "declined", "cancelled"}
         outcome = "failed" if failed else "ok"
+        if not failed and itype == "file_change":
+            record_codex_file_change(state.changed_files, item_map, cwd=request.boundary.cwd)
         finished_payload: dict[str, JsonValue] = {
             "call_id": call_id,
             "name": name,
