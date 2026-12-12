@@ -98,6 +98,7 @@ class AgyInitializeInfo:
     supports_resume: bool
     supports_list: bool
     supports_system_prompt_append: bool
+    supports_image_prompt: bool = False
     outdated_hint: str | None = None
 
 
@@ -168,6 +169,9 @@ def validate_initialize_result(result: Mapping[str, Any]) -> AgyInitializeInfo:
     has_resume = session_caps.get("resume") is not None and session_caps.get("resume") is not False
     has_list = session_caps.get("list") is not None and session_caps.get("list") is not False
 
+    prompt_caps = _mapping_field(caps, "promptCapabilities", "prompt_capabilities")
+    has_image_prompt = prompt_caps.get("image") is True
+
     meta = _mapping_field(caps, "_meta")
     ag_meta = _mapping_field(meta, "antigravity")
     sp_meta = _mapping_field(ag_meta, "systemPrompt", "system_prompt")
@@ -202,6 +206,7 @@ def validate_initialize_result(result: Mapping[str, Any]) -> AgyInitializeInfo:
         supports_resume=has_resume,
         supports_list=has_list,
         supports_system_prompt_append=has_sp_append,
+        supports_image_prompt=has_image_prompt,
         outdated_hint=outdated_hint,
     )
 
@@ -793,7 +798,15 @@ class AgyAcpEventRouter:
         """桥接 `session/request_permission` 至 `ApprovalBridge`，硬锁 `interaction_*` 与安全警告项。"""
         tool_call = _mapping_field(params, "toolCall", "tool_call")
         tool_call_id = str(tool_call.get("toolCallId") or params.get("toolCallId") or f"perm_{rpc_id}")
-        tool_name = str(tool_call.get("title") or tool_call.get("kind") or "tool")
+        raw_input = _mapping_field(tool_call, "rawInput", "raw_input")
+        call_kind = str(tool_call.get("kind") or "").strip().lower()
+        has_cmd_input = any(
+            key in raw_input for key in ("CommandLine", "commandLine", "command_line", "command", "cmd")
+        )
+        if call_kind == "execute" or has_cmd_input:
+            tool_name = "run_command"
+        else:
+            tool_name = str(tool_call.get("title") or tool_call.get("kind") or "tool")
         raw_options = params.get("options")
         options: list[Mapping[str, Any]] = (
             [cast(Mapping[str, Any], opt) for opt in cast(Sequence[object], raw_options) if isinstance(opt, Mapping)]
@@ -823,7 +836,6 @@ class AgyAcpEventRouter:
             return
 
         req_id = str(rpc_id)
-        raw_input = _mapping_field(tool_call, "rawInput", "raw_input")
         args: dict[str, JsonValue] = {str(k): cast(JsonValue, v) for k, v in raw_input.items()}
         risk_meta: dict[str, JsonValue] = {
             "tool_call_id": tool_call_id,

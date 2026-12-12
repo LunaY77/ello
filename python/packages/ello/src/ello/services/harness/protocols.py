@@ -24,6 +24,7 @@ from .models import (
     HarnessCapabilities,
     HarnessEvent,
     HarnessProbeResult,
+    HarnessToolsPolicy,
     PermissionMode,
     RunInput,
     RunLifecycleState,
@@ -85,6 +86,8 @@ class HarnessRunRequest:
     trace_context: TraceContext | None = None
     bridge_url: str | None = None
     run_token: str | None = None
+    ello_home: Path | None = None
+    tools_policy: HarnessToolsPolicy = field(default_factory=HarnessToolsPolicy)
     swarm_id: str | None = None
     dispatch_id: str | None = None
     worktree_id: str | None = None

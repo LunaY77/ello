@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import JsonValue
@@ -37,6 +38,14 @@ from .base import (
     redact_harness_event,
     render_run_inputs,
     resolve_w3c_trace_context,
+)
+from .run_auth import (
+    ELLO_AGY_SESSIONS_DIR_ENV,
+    RunAuthPayload,
+    is_safe_auth_file_id,
+    resolve_run_auth_dir,
+    unlink_run_auth_file,
+    write_atomic_run_auth_file,
 )
 from .subprocess_base import SubprocessHarness
 from .subprocess_exec import SubprocessStreamState
@@ -326,10 +335,33 @@ class AgyDualTrackHandle:
             with contextlib.suppress(asyncio.CancelledError):
                 await asyncio.shield(lease.release(close_remote=True))
 
+    async def _write_session_auth_file(self, env: Mapping[str, str], provider_session_id: str) -> Path | None:
+        if not self._request.bridge_url or not self._request.run_token:
+            return None
+        if not is_safe_auth_file_id(provider_session_id):
+            return None
+        raw_dir = env.get(ELLO_AGY_SESSIONS_DIR_ENV, "").strip()
+        target_dir = (
+            Path(raw_dir) if raw_dir else resolve_run_auth_dir(self._request.ello_home, sub_dir="agy-sessions", env=env)
+        )
+        trace_ctx = self._span_bridge.trace_context
+        payload = RunAuthPayload(
+            bridge_url=self._request.bridge_url,
+            run_token=self._request.run_token,
+            run_id=self._request.run_id,
+            session_id=self._request.session_id,
+            bot_id=self._request.bot_id,
+            dispatch_id=self._request.dispatch_id,
+            traceparent=trace_ctx.traceparent if trace_ctx is not None else None,
+            tracestate=trace_ctx.tracestate if trace_ctx is not None else None,
+        )
+        return await asyncio.to_thread(write_atomic_run_auth_file, target_dir, provider_session_id, payload)
+
     async def _run_acp_primary(self) -> HarnessRunResult:
         env = self._harness.build_env(self._request, active_trace=self._span_bridge.trace_context)
         executable = self._harness.resolve_binary(env)
         lease: AgyAcpSessionLease | None = None
+        auth_file_path: Path | None = None
         try:
             server = await self._harness.acp_pool.acquire_server(
                 executable=executable,
@@ -339,6 +371,7 @@ class AgyDualTrackHandle:
             lease = await self._open_or_resume_lease(server)
             self._lease = lease
             self._stream_state.harness_ref = lease.session_id
+            auth_file_path = await self._write_session_auth_file(env, lease.session_id)
             lease.bind_handlers(
                 on_notification=self._router.handle_notification,
                 on_server_request=self._handle_server_request,
@@ -378,6 +411,7 @@ class AgyDualTrackHandle:
         finally:
             self._router.cancel_pending_approvals()
             await self._cancel_steer_tasks()
+            unlink_run_auth_file(auth_file_path)
             await self._release_lease_shielded(lease)
 
         if self._router.poisoned_detected:

@@ -35,6 +35,7 @@ from .base import (
     HarnessRunRequest,
     RunInput,
     build_run_scoped_env,
+    prepend_ello_bin_to_path,
     render_run_inputs,
     resolve_w3c_trace_context,
 )
@@ -159,11 +160,13 @@ class SubprocessHarness(ABC):
         resolved_trace = resolve_w3c_trace_context(request, active_override=active_trace)
         overrides: dict[str, str] = inject_trace_env(build_run_scoped_env(request), resolved_trace)
         overrides.update(self.extra_env(request))
-        return self._credential_filter.sanitize(
+        sanitized = self._credential_filter.sanitize(
             base_env,
             extra_pass=self._extra_env_pass,
             explicit_overrides=overrides,
         )
+        sanitized["PATH"] = prepend_ello_bin_to_path(sanitized.get("PATH"))
+        return sanitized
 
     def redactor_for_request(self, request: HarnessRunRequest) -> SecretRedactor:
         """构造包含当前 Run 临时 `run_token` 的输出脱敏器，防止临时令牌泄漏到日志或事件。"""

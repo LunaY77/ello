@@ -61,7 +61,7 @@ _SAFE_GIT_BRANCH_FLAGS: frozenset[str] = frozenset(
     }
 )
 
-_SAFE_ELLO_HOST_SUBCOMMANDS: frozenset[str] = frozenset({"memory", "ask", "mail", "swarm"})
+_SAFE_ELLO_HOST_SUBCOMMANDS: frozenset[str] = frozenset({"memory", "ask", "mail", "swarm", "items", "worktree"})
 _SAFE_ELLO_MEMORY_ACTIONS: frozenset[str] = frozenset({"search", "read", "write", "--help", "-h"})
 _DANGEROUS_ELLO_FLAGS: frozenset[str] = frozenset(
     {

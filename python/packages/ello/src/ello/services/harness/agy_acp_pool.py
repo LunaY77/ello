@@ -24,12 +24,16 @@ from .agy_acp_rpc import (
 )
 from .agy_guard import assert_not_toolless_proxy_argv, sanitize_agy_acp_env
 from .models import RUN_SCOPED_ENV_NAMES, TRACE_ENV_NAMES
+from .run_auth import ELLO_AGY_SESSIONS_DIR_ENV
+from .security import prepend_ello_bin_to_path
 
 DEFAULT_SHARED_SERVER_IDLE_SECONDS: Final[float] = 60.0
 _MAX_EARLY_NOTIFICATIONS_PER_SESSION: Final[int] = 256
 _MAX_BUFFERED_SESSIONS: Final[int] = 64
 _SHARED_SERVER_STRIP_RUN_ENV: frozenset[str] = (
-    RUN_SCOPED_ENV_NAMES | TRACE_ENV_NAMES | frozenset({"ELLO_SWARM_ID", "ELLO_CHAT_SCRATCH_DIR"})
+    (RUN_SCOPED_ENV_NAMES - frozenset({"ELLO_BRIDGE_URL"}))
+    | TRACE_ENV_NAMES
+    | frozenset({"ELLO_SWARM_ID", "ELLO_CHAT_SCRATCH_DIR"})
 )
 
 type SessionNotificationHandler = Callable[[str, Mapping[str, Any]], None]
@@ -64,7 +68,16 @@ def _compute_env_hash(env: Mapping[str, str]) -> str:
     relevant = {
         k: v
         for k, v in sorted(env.items())
-        if k in {"PATH", "HOME", "GEMINI_API_KEY", "AGY_ADC_AUTH", "AGY_CLI_DISABLE_AUTO_UPDATE"}
+        if k
+        in {
+            "PATH",
+            "HOME",
+            "GEMINI_API_KEY",
+            "AGY_ADC_AUTH",
+            "AGY_CLI_DISABLE_AUTO_UPDATE",
+            "ELLO_BRIDGE_URL",
+            ELLO_AGY_SESSIONS_DIR_ENV,
+        }
         or k.startswith(("AGY_", "GOOGLE_"))
     }
     raw = json.dumps(relevant, sort_keys=True, ensure_ascii=False).encode("utf-8")
@@ -389,8 +402,7 @@ class AgyAcpSharedServerPool:
     ) -> AgyAcpSharedServer:
         """获取或懒启动匹配的常驻 `agy acp` 共享进程，并完成 `initialize` 硬校验。"""
         cleaned_env = sanitize_agy_acp_env(env, isolated_auth=isolated_gemini_dir is not None)
-        # 严禁将单次 Run 专属敏感变量（如 ELLO_RUN_TOKEN / ELLO_RUN_ID / ELLO_DISPATCH_ID 等）
-        # 注入跨会话复用的常驻共享进程，避免跨 Bot 越权泄漏或首个 Run 吊销令牌后引发后续 401。
+        cleaned_env["PATH"] = prepend_ello_bin_to_path(cleaned_env.get("PATH"))
         for run_key in _SHARED_SERVER_STRIP_RUN_ENV:
             cleaned_env.pop(run_key, None)
         home_dir = isolated_gemini_dir if isolated_gemini_dir is not None else Path.home()

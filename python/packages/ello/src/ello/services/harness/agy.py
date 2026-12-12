@@ -78,6 +78,7 @@ from .base import (
     RunInput,
     render_run_inputs,
 )
+from .run_auth import ELLO_AGY_SESSIONS_DIR_ENV, resolve_run_auth_dir
 from .subprocess_base import (
     CredentialFilter,
     SubprocessHarness,
@@ -347,8 +348,16 @@ class AgyHarness(SubprocessHarness):
         return f"agy --conversation {harness_ref}"
 
     def extra_env(self, request: HarnessRunRequest) -> Mapping[str, str]:
-        """强制注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`；隔离 API Key 模式按需注入专用 Key。"""
-        env_overrides: dict[str, str] = {AGY_DISABLE_AUTO_UPDATE_ENV: "true"}
+        """强制注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true` 与会话凭据目录，隔离模式按需注入专用 Key。"""
+        agy_sessions_dir = resolve_run_auth_dir(
+            request.ello_home,
+            sub_dir="agy-sessions",
+            env=request.boundary.env,
+        )
+        env_overrides: dict[str, str] = {
+            AGY_DISABLE_AUTO_UPDATE_ENV: "true",
+            ELLO_AGY_SESSIONS_DIR_ENV: str(agy_sessions_dir),
+        }
         if self._isolated_gemini_dir is not None and self._isolated_api_key:
             env_overrides["GEMINI_API_KEY"] = self._isolated_api_key
         return env_overrides

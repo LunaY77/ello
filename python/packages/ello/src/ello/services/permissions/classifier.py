@@ -121,7 +121,7 @@ def collect_paths(arguments: Mapping[str, Any], risk_meta: RiskMetadata) -> tupl
 
 def extract_command_text(arguments: Mapping[str, Any]) -> str:
     """从 Shell 类工具参数中提取待执行的命令字符串。"""
-    for key in ("command", "cmd", "script"):
+    for key in ("command", "cmd", "script", "CommandLine", "command_line", "commandLine"):
         val = arguments.get(key)
         if isinstance(val, str):
             return val

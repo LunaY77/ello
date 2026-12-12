@@ -6,9 +6,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 from asyncio.subprocess import PIPE
 from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import JsonValue
@@ -34,6 +36,14 @@ from .base import (
 )
 from .codex_protocol import APPROVAL_METHODS, AppServerHandshakeError
 from .codex_rpc import CodexAppServerEventRouter, handshake_and_start_codex_turn, read_json_line
+from .run_auth import (
+    ELLO_RUN_AUTH_FILE_ENV,
+    RunAuthPayload,
+    is_safe_auth_file_id,
+    resolve_run_auth_dir,
+    unlink_run_auth_file,
+    write_atomic_run_auth_file,
+)
 from .subprocess_base import SubprocessHarness
 from .subprocess_exec import (
     STDOUT_STREAM_LIMIT_BYTES,
@@ -49,9 +59,17 @@ if TYPE_CHECKING:
 class CodexDualTrackHandle:
     """Codex 双轨运行句柄：先尝试 `codex app-server` JSON-RPC，握手失败自动切换 `codex exec --json`。"""
 
-    def __init__(self, harness: CodexHarness, request: HarnessRunRequest) -> None:
+    def __init__(
+        self,
+        harness: CodexHarness,
+        request: HarnessRunRequest,
+        *,
+        prefer_app_server: bool = True,
+    ) -> None:
         self._harness = harness
         self._request = request
+        self._prefer_app_server = prefer_app_server
+        self._auth_file_path: Path | None = None
         self._state: RunLifecycleState = "pending"
         self._cancelled = False
         self._proc: asyncio.subprocess.Process | None = None
@@ -158,8 +176,8 @@ class CodexDualTrackHandle:
                 "method": "turn/steer",
                 "params": {
                     "threadId": self._thread_id or self._request.session_id,
-                    "turnId": self._turn_id or self._request.run_id,
-                    "input": text,
+                    "expectedTurnId": self._turn_id or self._request.run_id,
+                    "input": [{"type": "text", "text": text}],
                 },
             }
         )
@@ -222,9 +240,39 @@ class CodexDualTrackHandle:
         result_raw = msg.get("result")
         if not isinstance(result_raw, Mapping):
             return
-        turn_id = cast(Mapping[str, Any], result_raw).get("turnId")
+        res_map = cast(Mapping[str, Any], result_raw)
+        nested_turn = res_map.get("turn")
+        nested_id = cast(Mapping[str, Any], nested_turn).get("id") if isinstance(nested_turn, Mapping) else None
+        turn_id = res_map.get("turnId") or nested_id
         if isinstance(turn_id, str) and turn_id:
             self._turn_id = turn_id
+
+    async def _prepare_run_auth_file(self) -> None:
+        if not self._request.bridge_url or not self._request.run_token:
+            return
+        if not is_safe_auth_file_id(self._request.run_id):
+            return
+        auth_dir = resolve_run_auth_dir(
+            self._request.ello_home,
+            sub_dir="auth",
+            env=self._request.boundary.env,
+        )
+        trace_ctx = self._span_bridge.trace_context
+        payload = RunAuthPayload(
+            bridge_url=self._request.bridge_url,
+            run_token=self._request.run_token,
+            run_id=self._request.run_id,
+            session_id=self._request.session_id,
+            bot_id=self._request.bot_id,
+            dispatch_id=self._request.dispatch_id,
+            traceparent=trace_ctx.traceparent if trace_ctx is not None else None,
+            tracestate=trace_ctx.tracestate if trace_ctx is not None else None,
+        )
+        path = await asyncio.to_thread(write_atomic_run_auth_file, auth_dir, self._request.run_id, payload)
+        self._auth_file_path = path
+        base_env = dict(self._request.boundary.env) if self._request.boundary.env else dict(os.environ)
+        base_env[ELLO_RUN_AUTH_FILE_ENV] = str(path)
+        self._request = replace(self._request, boundary=replace(self._request.boundary, env=base_env))
 
     async def _spawn_app_server_proc(self) -> asyncio.subprocess.Process:
         env = self._harness.build_env(self._request, active_trace=self._span_bridge.trace_context)
@@ -282,6 +330,7 @@ class CodexDualTrackHandle:
                 next_rpc_id=self._next_rpc_id,
                 span_bridge=self._span_bridge,
                 stream_state=self._stream_state,
+                auth_file_path=self._auth_file_path,
             )
             self._transition("streaming")
             await self._pump_app_server_stdout(stdout)
@@ -371,7 +420,8 @@ class CodexDualTrackHandle:
                 self._transition("closing", reason="cancelled")
                 self._span_bridge.finish_run(status="cancelled")
                 return self._build_app_server_result(status="cancelled")
-            primary = await self._attempt_primary_track(timeout)
+            await self._prepare_run_auth_file()
+            primary = await self._attempt_primary_track(timeout) if self._prefer_app_server else None
             result = primary if primary is not None else await self._run_exec_fallback()
             self._span_bridge.finish_run(
                 status=to_bridge_run_status(result.status),
@@ -394,6 +444,9 @@ class CodexDualTrackHandle:
             raise
         finally:
             await self._cleanup_active_tracks()
+            auth_file = self._auth_file_path
+            self._auth_file_path = None
+            unlink_run_auth_file(auth_file)
             self._span_bridge.finish_run(status="cancelled")
             if self._state != "closing":
                 self._transition("closing")

@@ -42,6 +42,7 @@ from .base import (
     HarnessRunRequest,
     ModelCapabilitySchema,
     build_run_scoped_env,
+    prepend_ello_bin_to_path,
     resolve_w3c_trace_context,
 )
 from .native_context import DEFAULT_NATIVE_COMMANDS, JsonlSessionStoreV4, PooledResolver
@@ -138,7 +139,9 @@ class NativeHarness:
         base_env = dict(request.boundary.env) if request.boundary.env else dict(os.environ)
         resolved_trace = resolve_w3c_trace_context(request, active_override=active_trace)
         overrides: dict[str, str] = inject_trace_env(build_run_scoped_env(request), resolved_trace)
-        return self._credential_filter.sanitize(base_env, explicit_overrides=overrides)
+        sanitized = self._credential_filter.sanitize(base_env, explicit_overrides=overrides)
+        sanitized["PATH"] = prepend_ello_bin_to_path(sanitized.get("PATH"))
+        return sanitized
 
     def redactor_for_request(self, request: HarnessRunRequest) -> SecretRedactor:
         """构造包含当前 Run 临时 `run_token` 的输出脱敏器。"""

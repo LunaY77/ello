@@ -90,12 +90,23 @@ def _int_value(mapping: Mapping[str, Any], key: str) -> int:
 
 
 def codex_permission_flags(mode: PermissionMode) -> list[str]:
-    """将统一四级权限模式映射为 Codex CLI 原生参数。"""
-    if mode in ("ask", "accept_edits"):
-        return ["-s", "workspace-write", "-a", "on-request"]
+    """将统一四级权限模式映射为 `codex exec` CLI 原生参数。"""
+    if mode == "ask":
+        return ["-s", "read-only", "-c", 'approval_policy="on-request"']
+    if mode == "accept_edits":
+        return ["-s", "workspace-write", "-c", 'approval_policy="on-request"']
     if mode == "smart_auto":
         return ["--approve-for-me"]
     return ["--dangerously-bypass-approvals-and-sandbox"]
+
+
+def codex_thread_permission_params(mode: PermissionMode) -> dict[str, str]:
+    """将统一四级权限模式映射为 `codex app-server` `thread/start|resume` JSON-RPC 参数。"""
+    if mode == "full_access":
+        return {"approvalPolicy": "never", "sandbox": "danger-full-access"}
+    if mode == "ask":
+        return {"approvalPolicy": "on-request", "sandbox": "read-only"}
+    return {"approvalPolicy": "on-request", "sandbox": "workspace-write"}
 
 
 def estimate_codex_context(
@@ -354,6 +365,7 @@ __all__ = [
     "AppServerHandshakeError",
     "classify_codex_error",
     "codex_permission_flags",
+    "codex_thread_permission_params",
     "estimate_codex_context",
     "record_codex_usage",
     "translate_codex_exec_event",

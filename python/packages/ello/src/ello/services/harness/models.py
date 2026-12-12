@@ -44,6 +44,7 @@ RUN_SCOPED_ENV_NAMES: frozenset[str] = frozenset(
     {
         "ELLO_BRIDGE_URL",
         "ELLO_RUN_TOKEN",
+        "ELLO_RUN_AUTH_FILE",
         "ELLO_SESSION_ID",
         "ELLO_BOT_ID",
         "ELLO_RUN_ID",
@@ -299,6 +300,17 @@ class HarnessEvent(BaseModel):
 
 
 @dataclass(frozen=True)
+class HarnessToolsPolicy:
+    """下发至四大 Harness 的单次 Run 工具开关与独立技能挂载点配置。"""
+
+    web: bool = True
+    browser: bool = True
+    terminal: bool = True
+    computer_use: bool = False
+    skill_mount_root: Path | None = None
+
+
+@dataclass(frozen=True)
 class ExecutionBoundary:
     """由 Project/Worktree 与 Bot 目录动态派生的单次 Run 执行边界。"""
 
@@ -408,6 +420,7 @@ __all__ = [
     "HarnessEvent",
     "HarnessId",
     "HarnessProbeResult",
+    "HarnessToolsPolicy",
     "ModelCapabilitySchema",
     "PermissionMode",
     "ReasoningEffort",

@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import JsonValue
@@ -22,8 +24,14 @@ from .base import (
     HarnessEvent,
     HarnessProcessError,
     HarnessRunRequest,
+    prepend_ello_bin_to_path,
 )
-from .codex_protocol import AppServerHandshakeError, classify_codex_error
+from .codex_protocol import (
+    AppServerHandshakeError,
+    classify_codex_error,
+    codex_thread_permission_params,
+)
+from .run_auth import ELLO_RUN_AUTH_FILE_ENV
 from .subprocess_exec import SubprocessStreamState
 
 if TYPE_CHECKING:
@@ -80,6 +88,41 @@ async def rpc_call_handshake(
         raise AppServerHandshakeError(f"app-server {method} timed out", harness="codex") from exc
 
 
+def build_codex_thread_config(
+    request: HarnessRunRequest,
+    *,
+    auth_file_path: Path | None = None,
+) -> dict[str, Any]:
+    """构造 `codex app-server` `thread/start|resume` 的扁平点分 `config` 覆盖项。"""
+    config: dict[str, Any] = {}
+    if request.effort:
+        config["model_reasoning_effort"] = request.effort
+    if request.fast:
+        config["service_tier"] = "fast"
+
+    raw_path = request.boundary.env.get("PATH") if request.boundary.env else os.environ.get("PATH")
+    config["shell_environment_policy.set.PATH"] = prepend_ello_bin_to_path(raw_path)
+    config["shell_environment_policy.set.ELLO_RUN_ID"] = request.run_id
+    config["shell_environment_policy.set.ELLO_SESSION_ID"] = request.session_id
+    config["shell_environment_policy.set.ELLO_BOT_ID"] = request.bot_id
+    if request.dispatch_id:
+        config["shell_environment_policy.set.ELLO_DISPATCH_ID"] = request.dispatch_id
+    if request.bridge_url:
+        config["shell_environment_policy.set.ELLO_BRIDGE_URL"] = request.bridge_url
+    effective_auth = (
+        str(auth_file_path)
+        if auth_file_path is not None
+        else (request.boundary.env.get(ELLO_RUN_AUTH_FILE_ENV, "") if request.boundary.env else "")
+    )
+    if effective_auth:
+        config[f"shell_environment_policy.set.{ELLO_RUN_AUTH_FILE_ENV}"] = effective_auth
+
+    extra_writable = [str(root) for root in request.boundary.roots if root != request.boundary.cwd]
+    if extra_writable:
+        config["sandbox_workspace_write.writable_roots"] = [str(request.boundary.cwd), *extra_writable]
+    return config
+
+
 async def handshake_and_start_codex_turn(
     proc: asyncio.subprocess.Process,
     *,
@@ -91,6 +134,7 @@ async def handshake_and_start_codex_turn(
     next_rpc_id: NextRpcIdFn,
     span_bridge: HarnessSpanBridge,
     stream_state: SubprocessStreamState,
+    auth_file_path: Path | None = None,
 ) -> tuple[asyncio.StreamReader, str | None]:
     """执行 `initialize -> initialized -> thread/start|resume -> turn/start` 完整握手流程。"""
     if proc.stdout is None or proc.stdin is None:
@@ -101,15 +145,26 @@ async def handshake_and_start_codex_turn(
         next_rpc_id=next_rpc_id,
         timeout_seconds=timeout_seconds,
         method="initialize",
-        params={"protocolVersion": 1, "clientInfo": {"name": "ello", "version": __version__}},
+        params={
+            "protocolVersion": 1,
+            "clientInfo": {"name": "ello", "title": "Ello", "version": __version__},
+            "capabilities": {"experimentalApi": True},
+        },
     )
     await send_jsonrpc({"jsonrpc": "2.0", "method": "initialized", "params": {}})
 
     thread_method = "thread/resume" if request.harness_ref else "thread/start"
-    thread_params: dict[str, Any] = {"cwd": str(request.boundary.cwd)}
+    thread_config = build_codex_thread_config(request, auth_file_path=auth_file_path)
+    thread_params: dict[str, Any] = {
+        "cwd": str(request.boundary.cwd),
+        **codex_thread_permission_params(request.permission_mode),
+        "config": thread_config,
+    }
     if request.harness_ref:
         thread_params["threadId"] = request.harness_ref
-    if request.model:
+    else:
+        thread_params["threadSource"] = "user"
+    if request.model and not request.harness_ref:
         thread_params["model"] = request.model
     thread_resp = await rpc_call_handshake(
         proc.stdout,
@@ -123,7 +178,9 @@ async def handshake_and_start_codex_turn(
     result_obj = thread_resp.get("result")
     if isinstance(result_obj, Mapping):
         res_map = cast(Mapping[str, Any], result_obj)
-        tid = res_map.get("threadId") or res_map.get("thread_id")
+        nested_thread = res_map.get("thread")
+        nested_tid = cast(Mapping[str, Any], nested_thread).get("id") if isinstance(nested_thread, Mapping) else None
+        tid = res_map.get("threadId") or res_map.get("thread_id") or nested_tid
         if isinstance(tid, str) and tid.strip():
             thread_id = tid.strip()
             stream_state.harness_ref = thread_id
@@ -136,8 +193,7 @@ async def handshake_and_start_codex_turn(
             "method": "turn/start",
             "params": {
                 "threadId": thread_id or request.session_id,
-                "input": prompt_text,
-                "permissionMode": request.permission_mode,
+                "input": [{"type": "text", "text": prompt_text}],
             },
         }
     )
@@ -375,6 +431,7 @@ class CodexAppServerEventRouter:
 __all__ = [
     "CodexAppServerEventRouter",
     "await_rpc_response",
+    "build_codex_thread_config",
     "decode_json_dict",
     "handshake_and_start_codex_turn",
     "read_json_line",

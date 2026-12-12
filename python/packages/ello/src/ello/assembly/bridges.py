@@ -470,6 +470,7 @@ class HarnessRegistryRunner:
             trace_context=trace_ctx,
             bridge_url=bridge_url,
             run_token=issued.token,
+            ello_home=self._home,
             swarm_id=request.swarm_id,
             dispatch_id=request.dispatch_id,
             worktree_id=request.worktree_id,

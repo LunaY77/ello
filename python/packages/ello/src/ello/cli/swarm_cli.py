@@ -490,7 +490,7 @@ def swarm_submit_cmd(
     json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
 ) -> None:
     """提交结构化 `HandoffPayload` 进入 `awaiting_verification` 并触发控制面确定性验证门禁。"""
-    resolved_dispatch = dispatch or os.environ.get("ELLO_DISPATCH_ID")
+    resolved_dispatch = dispatch or os.environ.get("ELLO_DISPATCH_ID") or InternalBridgeClient().dispatch_id
     if not resolved_dispatch:
         emit_cli_error(
             error_code="MISSING_DISPATCH_ID",
@@ -574,7 +574,9 @@ def swarm_complete_cmd(
 ) -> None:
     """携带权威 `--dispatch` Fencing Token 原子回报任务进度或终态。"""
     hint = SWARM_USAGE_HINTS["swarm complete"]
-    effective_dispatch = dispatch if dispatch is not None else os.environ.get("ELLO_DISPATCH_ID")
+    effective_dispatch = (
+        dispatch if dispatch is not None else (os.environ.get("ELLO_DISPATCH_ID") or InternalBridgeClient().dispatch_id)
+    )
     if not effective_dispatch or not effective_dispatch.strip():
         emit_cli_error(
             error_code="INVALID_ARGS",

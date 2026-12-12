@@ -41,11 +41,20 @@ from ello.api.internal.models import (
     InternalMemoryWriteRequest,
 )
 from ello.core.logging import log
+from ello.services.harness.run_auth import (
+    ELLO_AGY_SESSIONS_DIR_ENV,
+    ELLO_RUN_AUTH_FILE_ENV,
+    RunAuthFileError,
+    RunAuthPayload,
+    is_safe_auth_file_id,
+    read_verified_run_auth_file,
+)
 from ello.tracing.context import (
     W3CTraceContext,
     extract_trace_from_env,
     get_current_trace_context,
     inject_trace_headers,
+    parse_traceparent,
 )
 
 DEFAULT_BRIDGE_TIMEOUT_SECONDS = 30.0
@@ -298,6 +307,37 @@ def parse_bridge_url(bridge_url: str, *, usage_hint: str) -> tuple[str, Path | N
     return cleaned.rstrip("/"), None
 
 
+def _load_fallback_run_auth(source_env: Mapping[str, str]) -> tuple[RunAuthPayload | None, str | None]:
+    """按 `ELLO_RUN_AUTH_FILE` 与 `ELLO_AGY_SESSIONS_DIR` 顺序解析 `0600` 凭据文件。"""
+    auth_file_raw = source_env.get(ELLO_RUN_AUTH_FILE_ENV, "").strip()
+    if auth_file_raw:
+        try:
+            return read_verified_run_auth_file(Path(auth_file_raw)), None
+        except RunAuthFileError as exc:
+            return None, str(exc)
+
+    agy_dir_raw = source_env.get(ELLO_AGY_SESSIONS_DIR_ENV, "").strip()
+    if not agy_dir_raw:
+        return None, None
+    agy_dir = Path(agy_dir_raw)
+    seen_ids: set[str] = set()
+    for id_env in ("ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID"):
+        raw_id = source_env.get(id_env, "").strip()
+        if not raw_id or raw_id in seen_ids:
+            continue
+        seen_ids.add(raw_id)
+        if not is_safe_auth_file_id(raw_id):
+            return None, f"Unsafe {id_env} value for session credential lookup."
+        candidate = agy_dir / f"{raw_id}.json"
+        if not os.path.lexists(candidate):
+            continue
+        try:
+            return read_verified_run_auth_file(candidate), None
+        except RunAuthFileError as exc:
+            return None, str(exc)
+    return None, None
+
+
 class InternalBridgeClient:
     """面向本地 Internal Agent Bridge 的同步 HTTP / Unix Domain Socket 客户端。"""
 
@@ -316,9 +356,43 @@ class InternalBridgeClient:
         self._run_id = source_env.get("ELLO_RUN_ID", "")
         self._session_id = source_env.get("ELLO_SESSION_ID", "")
         self._bot_id = source_env.get("ELLO_BOT_ID", "")
-        self._trace_context: W3CTraceContext | None = extract_trace_from_env(source_env) or get_current_trace_context()
+        self._dispatch_id = source_env.get("ELLO_DISPATCH_ID", "")
+        self._auth_error: str | None = None
+
+        auth_payload = self._hydrate_from_fallback_auth(
+            source_env,
+            allow_fallback=(bridge_url is None or run_token is None),
+        )
+        env_trace = extract_trace_from_env(source_env)
+        if env_trace is None and auth_payload is not None and auth_payload.traceparent:
+            env_trace = parse_traceparent(auth_payload.traceparent, tracestate=auth_payload.tracestate)
+        self._trace_context: W3CTraceContext | None = env_trace or get_current_trace_context()
         self._transport = transport if transport is not None else _TRANSPORT_OVERRIDE.get()
         self._timeout = timeout
+
+    def _hydrate_from_fallback_auth(
+        self,
+        source_env: Mapping[str, str],
+        *,
+        allow_fallback: bool,
+    ) -> RunAuthPayload | None:
+        if not allow_fallback or (self._bridge_url.strip() and self._run_token.strip()):
+            return None
+        auth_payload, self._auth_error = _load_fallback_run_auth(source_env)
+        if auth_payload is None:
+            return None
+        self._bridge_url = self._bridge_url.strip() or auth_payload.bridge_url
+        self._run_token = self._run_token.strip() or auth_payload.run_token
+        self._run_id = self._run_id or auth_payload.run_id
+        self._session_id = self._session_id or auth_payload.session_id
+        self._bot_id = self._bot_id or auth_payload.bot_id
+        self._dispatch_id = self._dispatch_id or (auth_payload.dispatch_id or "")
+        return auth_payload
+
+    @property
+    def dispatch_id(self) -> str:
+        """当前运行上下文绑定的 Swarm `dispatch_id`（无则为空字符串）。"""
+        return self._dispatch_id
 
     @classmethod
     def from_env(cls) -> InternalBridgeClient:
@@ -336,15 +410,17 @@ class InternalBridgeClient:
     ) -> dict[str, Any]:
         """向 `/internal/v1/...` 发送认证 HTTP 请求（GET/POST/PATCH/DELETE）并返回结构化 JSON 响应。"""
         if not self._bridge_url.strip():
+            msg = self._auth_error or "ELLO_BRIDGE_URL is not set in the current run environment."
             raise AgentCliError(
                 error_code="MISSING_BRIDGE_CREDENTIALS",
-                message="ELLO_BRIDGE_URL is not set in the current run environment.",
+                message=msg,
                 usage_hint=usage_hint,
             )
         if not self._run_token.strip():
+            msg = self._auth_error or "ELLO_RUN_TOKEN is not set in the current run environment."
             raise AgentCliError(
                 error_code="MISSING_BRIDGE_CREDENTIALS",
-                message="ELLO_RUN_TOKEN is not set in the current run environment.",
+                message=msg,
                 usage_hint=usage_hint,
             )
 
