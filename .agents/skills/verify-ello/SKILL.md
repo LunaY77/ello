@@ -12,8 +12,9 @@ Verify Ello against a disposable `ello serve` instance and a built Electron 40 w
 Create two separate directories outside the repository and outside `~/.ello`. `STATE_DIR` holds the disposable `ELLO_HOME`, Electron `userData`, sample Git repository, and PID metadata. `EVIDENCE_DIR` holds screenshots, logs, and database proof that survive teardown.
 
 ```bash
-export STATE_DIR="$(mktemp -d /tmp/ello-verify-state.XXXXXX)"
-export EVIDENCE_DIR="$(mktemp -d /tmp/ello-verify-evidence.XXXXXX)"
+mkdir -p "$HOME/.cache/ello-verify"
+export STATE_DIR="$(mktemp -d "$HOME/.cache/ello-verify/state.XXXXXX")"
+export EVIDENCE_DIR="$(mktemp -d "$HOME/.cache/ello-verify/evidence.XXXXXX")"
 
 ./.agents/skills/verify-ello/scripts/control-ello.mjs launch \
 	--state-dir "$STATE_DIR" \
@@ -22,11 +23,11 @@ export EVIDENCE_DIR="$(mktemp -d /tmp/ello-verify-evidence.XXXXXX)"
 
 `launch` performs these steps and exits non-zero if any step fails:
 
-1. Rejects overlapping directories or any path inside `~/.ello`, then hashes file metadata in `~/.ello` into `$STATE_DIR/home-ello-baseline.json`.
+1. Validates `--state-dir` and `--evidence-dir` before creating any directory, rejecting overlapping paths or any path overlapping `~/.ello`, `$HOME` itself, or the Git repository root. Writes `$STATE_DIR/.ello-verify-sentinel.json` (`ello-verify-state-v1`) and hashes file metadata in `~/.ello` into `$STATE_DIR/home-ello-baseline.json`.
 2. Installs missing worktree dependencies (`uv sync --locked` and `pnpm --dir client install --frozen-lockfile`) and builds `@ello/desktop-electron` plus `@ello/app` (pass `--skip-build` only when `dist/` already matches `HEAD`).
-3. Allocates two free loopback ports (`apiPort` other than `8765`, plus `cdpPort`) and writes `$STATE_DIR/ello-home/config.toml` (`0600`) with `allow_full_access = true` and read-only `[models]` pointing at `~/.ello/models.json` or `.env.live`.
+3. Allocates two free loopback ports (`apiPort` other than `8765`, plus `cdpPort`) and writes `$STATE_DIR/ello-home/config.toml` (`0600`) with `allow_full_access = true` and read-only `[models]` pointing at `~/.ello/models.json` or `.env.live` (including `ELLO_LIVE_API_KEY_ENV` indirect resolution).
 4. Starts `uv run --directory python ello serve` in an isolated process group with `ELLO_HOME="$STATE_DIR/ello-home"` and `ANTHROPIC_MODEL="zai/glm-5.4[1m]"`. Waits until `$ELLO_HOME/run/api.token` exists and `GET /v1/health` returns `200` with `db_ok: true` and `draining: false`.
-5. Seeds a disposable Git repository under `~/.cache/ello-verify-repo-*/sample-repo` (recorded as `state.sampleRepoDir`, inside `$HOME` so `POST /v1/projects` browse-root checks pass while staying outside `~/.ello`) so Terminal PTY and Code Explorer run against real Git worktrees instead of `mock-zsh`.
+5. Seeds a disposable Git repository at `$STATE_DIR/sample-repo` when `STATE_DIR` sits under `$HOME` or `/Volumes` (or a sentinel-tracked `$HOME/.cache/ello-verify-repo-*/sample-repo` cleaned on failure and teardown when `STATE_DIR` sits under `/tmp`), recorded as `state.sampleRepoDir`, so `POST /v1/projects` browse-root checks pass and Terminal PTY plus Code Explorer run against real Git worktrees instead of `mock-zsh`.
 6. Launches [electron-daemon.mjs](./scripts/electron-daemon.mjs) via Playwright `_electron.launch` against `client/packages/app/dist/index.html` (`file://`), `--use-mock-keychain`, `--user-data-dir="$STATE_DIR/electron-user-data"`, and `--remote-debugging-port=<cdpPort>`. Captures renderer `console.error`, `pageerror`, `requestfailed`, and main-process crashes from startup (`t=0`) into `$STATE_DIR/telemetry.jsonl`.
 7. Clicks **使用这台 Mac 上的 Ello** (or **Use Ello on this Mac**) on `ConnectScreen` unless `--stay-on-connect-screen` is set, waits for `[data-testid="status-connection"]` to report online, saves `$EVIDENCE_DIR/screenshots/launch-ready.png`, and writes `$STATE_DIR/state.json`.
 
@@ -45,7 +46,7 @@ Run `doctor` before every journey and whenever the window or backend behaves une
 - `health_200` confirms `GET /v1/health` returns HTTP `200` with `status == "ok"`, `db_ok == true`, `draining == false`, and `api_schema_version == 2`.
 - `sqlite_migrations` queries `$ELLO_HOME/ello.db` with `sqlite3 -readonly` to confirm `alembic_version` is populated, at least `36` tables exist, and `PRAGMA foreign_key_check` returns zero rows.
 - `electron_renderer_and_zero_errors` connects over CDP, confirms `window.elloDesktop.isElectron == true` on `file://.../app/dist/index.html`, confirms `proxyHasToken("local") == true`, and asserts `consoleErrors == 0`, `pageErrors == 0`, and `mainProcessErrors == 0` in `telemetry.jsonl`.
-- `engines_auth_ready` calls `POST /v1/harnesses/probe` for `claude`, `agy`, and `native`, requiring all three to report `installed: true` and `healthy: true`, `claude` to expose model `zai/glm-5.4[1m]`, and `native` to expose at least one model.
+- `engines_auth_ready` calls `POST /v1/harnesses/probe` for `claude`, `agy`, and `native`, requiring all three to report `installed: true` and `healthy: true`, `claude` to expose model `zai/glm-5.4[1m]`, and `native` to expose authenticated models (failing honestly whenever `modelsSource` fell back to `smoke-noop`).
 - `host_home_ello_untouched` compares `~/.ello` against `home-ello-baseline.json` and requires zero added, removed, or modified files.
 
 ## Drive
@@ -102,7 +103,7 @@ Always run `cleanup` when finished and after any failed iteration. Never run `pk
 	--state-dir "$STATE_DIR"
 ```
 
-`cleanup` copies `telemetry.jsonl` and redacted daemon logs into `$EVIDENCE_DIR/logs/`, terminates only the recorded `electronPid`, `-daemonPid`, `serveLockPid`, and `-servePgid` after verifying command ownership via `ps`, confirms `apiPort` and `cdpPort` have zero listeners, re-checks `~/.ello` against `home-ello-baseline.json`, deletes `$STATE_DIR`, verifies `$EVIDENCE_DIR` still holds all proof artifacts, and writes `$EVIDENCE_DIR/cleanup.json`.
+`cleanup` refuses to delete any `--state-dir` that lacks both a verified `state.json` and `.ello-verify-sentinel.json`, redacts tokens (`api.token`, `stk_*`, `rtok_*`, `?ticket=*`, `Bearer`, `sk-*`) line by line when archiving `telemetry.jsonl` and daemon logs into `$EVIDENCE_DIR/logs/`, terminates only the recorded `electronPid`, `-daemonPgid`, `serveLockPid`, and `-servePgid` after verifying isolated-path ownership via `ps` and `lsof`, confirms full process-group exit and zero listeners on `apiPort` and `cdpPort`, re-checks `~/.ello` against `home-ello-baseline.json`, deletes `$STATE_DIR`, verifies `$EVIDENCE_DIR` still holds all proof artifacts, and writes `$EVIDENCE_DIR/cleanup.json`.
 
 ## Helpers
 

@@ -3,7 +3,6 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -15,12 +14,13 @@ import {
   renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -30,6 +30,8 @@ const CLIENT_DIR = resolve(REPO_ROOT, 'client');
 const APP_DIR = resolve(CLIENT_DIR, 'packages', 'app');
 const DESKTOP_DIR = resolve(CLIENT_DIR, 'packages', 'desktop-electron');
 const DAEMON_SCRIPT = resolve(SCRIPT_DIR, 'electron-daemon.mjs');
+const SENTINEL_FILENAME = '.ello-verify-sentinel.json';
+const SENTINEL_MAGIC = 'ello-verify-state-v1';
 
 function sleep(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
@@ -60,15 +62,32 @@ function buildAugmentedPath() {
 function redactText(input, extraSecrets = []) {
   let out = String(input ?? '');
   out = out.replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer ***');
+  out = out.replace(/\bstk_[A-Za-z0-9_-]+/g, 'stk_***');
+  out = out.replace(/\brtok_[A-Za-z0-9_-]+/g, 'rtok_***');
+  out = out.replace(/([?&](?:ticket|token|api_key|access_token)=)[^&\s"'#\\]+/gi, '$1***');
+  out = out.replace(
+    /((?:ELLO_RUN_TOKEN|ELLO_API_TOKEN|ELLO_HOST_BRIDGE_TICKET|ELLO_VERIFY_NATIVE_API_KEY|ELLO_LIVE_API_KEY|ELLO_LIVE_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_API_KEY)\s*[=:]\s*["']?)[^\s"',}\\`]+/gi,
+    '$1***',
+  );
+  out = out.replace(
+    /("(?:ticket|api_token|api_key|run_token|hostBridgeTicket)"\s*:\s*")[^"]+(")/gi,
+    '$1***$2',
+  );
   out = out.replace(/\bsk-[A-Za-z0-9_-]{8,}/g, 'sk-***');
   out = out.replace(/\bAIza[A-Za-z0-9_-]{12,}/g, 'AIza***');
-  out = out.replace(/\brtok_[A-Za-z0-9_-]{8,}/g, 'rtok_***');
   for (const secret of extraSecrets) {
-    if (typeof secret === 'string' && secret.length >= 6) {
-      out = out.split(secret).join('***');
+    if (typeof secret === 'string' && secret.trim().length >= 6) {
+      out = out.split(secret.trim()).join('***');
     }
   }
   return out;
+}
+
+function redactMultiline(content, extraSecrets = []) {
+  return String(content ?? '')
+    .split('\n')
+    .map((line) => redactText(line, extraSecrets))
+    .join('\n');
 }
 
 function parseFlags(argv) {
@@ -101,41 +120,150 @@ function parseFlags(argv) {
   return { flags, rest };
 }
 
+function resolveCandidatePathNoCreate(rawPath) {
+  const abs = resolve(rawPath);
+  const tail = [];
+  let cursor = abs;
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      break;
+    }
+    tail.unshift(basename(cursor));
+    cursor = parent;
+  }
+  const realBase = existsSync(cursor) ? realpathSync(cursor) : cursor;
+  return tail.length > 0 ? resolve(realBase, ...tail) : realBase;
+}
+
 function ensureRealDirectory(rawPath) {
   mkdirSync(rawPath, { recursive: true });
   return realpathSync(rawPath);
 }
 
-function validateIsolatedDirs(rawStateDir, rawEvidenceDir) {
+function pathsOverlap(pathA, pathB) {
+  return (
+    pathA === pathB ||
+    pathA.startsWith(`${pathB}${sep}`) ||
+    pathB.startsWith(`${pathA}${sep}`)
+  );
+}
+
+function resolveMainGitRepoRoot() {
+  const gitCommon = spawnSync('git', ['-C', REPO_ROOT, 'rev-parse', '--git-common-dir'], {
+    encoding: 'utf8',
+  });
+  if (gitCommon.status === 0 && gitCommon.stdout.trim()) {
+    const rawCommon = gitCommon.stdout.trim();
+    const absCommon = rawCommon.startsWith('/') ? rawCommon : resolve(REPO_ROOT, rawCommon);
+    const candidate = resolve(absCommon, '..');
+    return existsSync(candidate) ? realpathSync(candidate) : candidate;
+  }
+  return existsSync(REPO_ROOT) ? realpathSync(REPO_ROOT) : REPO_ROOT;
+}
+
+function resolveProtectedPaths() {
+  const fsRoot = parse(resolve('/')).root;
+  const hostHomeReal = existsSync(homedir()) ? realpathSync(homedir()) : resolve(homedir());
+  const hostElloRaw = join(hostHomeReal, '.ello');
+  const hostElloReal = existsSync(hostElloRaw) ? realpathSync(hostElloRaw) : hostElloRaw;
+  const repoRootReal = existsSync(REPO_ROOT) ? realpathSync(REPO_ROOT) : REPO_ROOT;
+  const mainRepoRootReal = resolveMainGitRepoRoot();
+  return { fsRoot, hostHomeReal, hostElloReal, repoRootReal, mainRepoRootReal };
+}
+
+function assertSafeIsolatedCandidate(candidatePath, label, protectedPaths) {
+  if (candidatePath === protectedPaths.fsRoot) {
+    throw new Error(`Refusing ${label} at filesystem root: ${candidatePath}`);
+  }
+  if (
+    candidatePath === protectedPaths.hostHomeReal ||
+    protectedPaths.hostHomeReal.startsWith(`${candidatePath}${sep}`)
+  ) {
+    throw new Error(`Refusing ${label} equal to or enclosing host HOME: ${candidatePath}`);
+  }
+  if (pathsOverlap(candidatePath, protectedPaths.hostElloReal)) {
+    throw new Error(`Refusing ${label} overlapping host ~/.ello: ${candidatePath}`);
+  }
+  if (
+    pathsOverlap(candidatePath, protectedPaths.repoRootReal) ||
+    pathsOverlap(candidatePath, protectedPaths.mainRepoRootReal)
+  ) {
+    throw new Error(`Refusing ${label} overlapping repository root: ${candidatePath}`);
+  }
+}
+
+function validateIsolatedDirsBeforeCreate(rawStateDir, rawEvidenceDir) {
   if (!rawStateDir || typeof rawStateDir !== 'string') {
     throw new Error('Missing --state-dir <path> (or ELLO_VERIFY_STATE_DIR)');
   }
   if (!rawEvidenceDir || typeof rawEvidenceDir !== 'string') {
     throw new Error('Missing --evidence-dir <path> (or ELLO_VERIFY_EVIDENCE_DIR)');
   }
-  const stateDir = ensureRealDirectory(rawStateDir);
-  const evidenceDir = ensureRealDirectory(rawEvidenceDir);
-  const hostEllo = join(homedir(), '.ello');
-  const hostElloReal = existsSync(hostEllo) ? realpathSync(hostEllo) : resolve(hostEllo);
+  const protectedPaths = resolveProtectedPaths();
+  const stateCandidate = resolveCandidatePathNoCreate(rawStateDir);
+  const evidenceCandidate = resolveCandidatePathNoCreate(rawEvidenceDir);
 
-  if (stateDir === evidenceDir) {
-    throw new Error(`--state-dir and --evidence-dir must be separate directories: ${stateDir}`);
+  assertSafeIsolatedCandidate(stateCandidate, '--state-dir', protectedPaths);
+  assertSafeIsolatedCandidate(evidenceCandidate, '--evidence-dir', protectedPaths);
+
+  if (stateCandidate === evidenceCandidate) {
+    throw new Error(`--state-dir and --evidence-dir must be separate directories: ${stateCandidate}`);
   }
-  if (evidenceDir.startsWith(`${stateDir}${sep}`) || stateDir.startsWith(`${evidenceDir}${sep}`)) {
+  if (pathsOverlap(stateCandidate, evidenceCandidate)) {
     throw new Error(
-      `--state-dir (${stateDir}) and --evidence-dir (${evidenceDir}) must not nest inside each other`,
+      `--state-dir (${stateCandidate}) and --evidence-dir (${evidenceCandidate}) must not nest inside each other`,
     );
   }
-  for (const candidate of [stateDir, evidenceDir]) {
-    if (
-      candidate === hostElloReal ||
-      candidate.startsWith(`${hostElloReal}${sep}`) ||
-      hostElloReal.startsWith(`${candidate}${sep}`)
-    ) {
-      throw new Error(`Refusing directory overlapping host ~/.ello: ${candidate}`);
-    }
+  return { stateCandidate, evidenceCandidate, protectedPaths };
+}
+
+function isWithinAllowedBrowseRoots(realTargetPath, hostHomeReal) {
+  const allowed = [hostHomeReal];
+  if (process.platform === 'darwin' && existsSync('/Volumes')) {
+    allowed.push(realpathSync('/Volumes'));
   }
-  return { stateDir, evidenceDir };
+  return allowed.some(
+    (root) => realTargetPath === root || realTargetPath.startsWith(`${root}${sep}`),
+  );
+}
+
+function readVerifiedStateOrSentinel(realStateDir) {
+  const stateFile = join(realStateDir, 'state.json');
+  const sentinelFile = join(realStateDir, SENTINEL_FILENAME);
+  let parsedState = null;
+  let parsedSentinel = null;
+
+  if (existsSync(stateFile)) {
+    try {
+      const candidate = JSON.parse(readFileSync(stateFile, 'utf8'));
+      if (
+        candidate &&
+        typeof candidate === 'object' &&
+        candidate.stateDir === realStateDir &&
+        typeof candidate.elloHome === 'string' &&
+        candidate.elloHome.startsWith(`${realStateDir}${sep}`)
+      ) {
+        parsedState = candidate;
+      }
+    } catch {}
+  }
+
+  if (existsSync(sentinelFile)) {
+    try {
+      const candidate = JSON.parse(readFileSync(sentinelFile, 'utf8'));
+      if (
+        candidate &&
+        typeof candidate === 'object' &&
+        candidate.sentinel === SENTINEL_MAGIC &&
+        candidate.stateDir === realStateDir
+      ) {
+        parsedSentinel = candidate;
+      }
+    } catch {}
+  }
+
+  return { parsedState, parsedSentinel };
 }
 
 function snapshotDirectoryManifest(targetDir) {
@@ -262,15 +390,9 @@ function runSyncOrThrow(cmd, args, options = {}) {
 function findEnvLiveFile() {
   const localEnvLive = resolve(REPO_ROOT, '.env.live');
   if (existsSync(localEnvLive)) return localEnvLive;
-  const gitCommon = spawnSync('git', ['-C', REPO_ROOT, 'rev-parse', '--git-common-dir'], {
-    encoding: 'utf8',
-  });
-  if (gitCommon.status === 0) {
-    const rawCommon = gitCommon.stdout.trim();
-    const absCommon = rawCommon.startsWith('/') ? rawCommon : resolve(REPO_ROOT, rawCommon);
-    const mainEnvLive = resolve(absCommon, '..', '.env.live');
-    if (existsSync(mainEnvLive)) return mainEnvLive;
-  }
+  const mainRoot = resolveMainGitRepoRoot();
+  const mainEnvLive = resolve(mainRoot, '.env.live');
+  if (existsSync(mainEnvLive)) return mainEnvLive;
   return null;
 }
 
@@ -293,6 +415,25 @@ function parseDotEnvFile(filePath) {
   return result;
 }
 
+const DEFAULT_LIVE_BASE_URL = 'http://127.0.0.1:3425/v1';
+const DEFAULT_LIVE_MODEL = 'fastai-deepseek/deepseek-v4.1-flash';
+
+function resolveLiveApiKey(envLive) {
+  const direct = process.env.ELLO_LIVE_API_KEY ?? envLive.ELLO_LIVE_API_KEY;
+  if (direct && direct.trim()) return direct.trim();
+
+  const altKey = process.env.ELLO_LIVE_KEY ?? envLive.ELLO_LIVE_KEY;
+  if (altKey && altKey.trim()) return altKey.trim();
+
+  const indirectVarName = (process.env.ELLO_LIVE_API_KEY_ENV ?? envLive.ELLO_LIVE_API_KEY_ENV ?? '').trim();
+  if (indirectVarName) {
+    const indirectVal = process.env[indirectVarName] ?? envLive[indirectVarName];
+    if (indirectVal && indirectVal.trim()) return indirectVal.trim();
+  }
+
+  return '';
+}
+
 function buildConfigToml(apiPort) {
   const hostModelsJson = join(homedir(), '.ello', 'models.json');
   const lines = [
@@ -306,32 +447,44 @@ function buildConfigToml(apiPort) {
   ];
   const extraEnv = {};
 
-  if (existsSync(hostModelsJson)) {
+  if (!process.env.ELLO_VERIFY_FORCE_ENV_LIVE && !process.env.ELLO_VERIFY_FORCE_SMOKE_FALLBACK && existsSync(hostModelsJson)) {
     const realModelsJson = realpathSync(hostModelsJson);
     lines.push('[models]', 'source = "file"', `file = ${JSON.stringify(realModelsJson)}`, '');
     return { toml: `${lines.join('\n')}\n`, extraEnv, modelsSource: 'host_models_json' };
   }
 
-  const envLivePath = findEnvLiveFile();
-  const envLive = envLivePath ? parseDotEnvFile(envLivePath) : {};
-  const liveBaseUrl = process.env.ELLO_LIVE_BASE_URL ?? envLive.ELLO_LIVE_BASE_URL;
-  const liveModel = process.env.ELLO_LIVE_MODEL ?? envLive.ELLO_LIVE_MODEL;
-  const liveKey = process.env.ELLO_LIVE_API_KEY ?? envLive.ELLO_LIVE_API_KEY;
+  if (!process.env.ELLO_VERIFY_FORCE_SMOKE_FALLBACK) {
+    const envLivePath = process.env.ELLO_VERIFY_ENV_LIVE_FILE
+      ? (existsSync(process.env.ELLO_VERIFY_ENV_LIVE_FILE) ? process.env.ELLO_VERIFY_ENV_LIVE_FILE : null)
+      : findEnvLiveFile();
+    const envLive = envLivePath ? parseDotEnvFile(envLivePath) : {};
+    const liveBaseUrl = (
+      process.env.ELLO_LIVE_BASE_URL ??
+      envLive.ELLO_LIVE_BASE_URL ??
+      DEFAULT_LIVE_BASE_URL
+    ).trim();
+    const liveModel = (
+      process.env.ELLO_LIVE_MODEL ??
+      envLive.ELLO_LIVE_MODEL ??
+      DEFAULT_LIVE_MODEL
+    ).trim();
+    const liveKey = resolveLiveApiKey(envLive);
 
-  if (liveBaseUrl && liveModel && liveKey) {
-    extraEnv.ELLO_VERIFY_NATIVE_API_KEY = liveKey;
-    lines.push(
-      '[models.roles]',
-      'primary = "live"',
-      '',
-      '[models.profiles.live]',
-      `api_model = ${JSON.stringify(liveModel)}`,
-      `base_url = ${JSON.stringify(liveBaseUrl)}`,
-      'api_key_env = "ELLO_VERIFY_NATIVE_API_KEY"',
-      'context_window = 128000',
-      '',
-    );
-    return { toml: `${lines.join('\n')}\n`, extraEnv, modelsSource: 'env_live' };
+    if (liveBaseUrl && liveModel && liveKey) {
+      extraEnv.ELLO_VERIFY_NATIVE_API_KEY = liveKey;
+      lines.push(
+        '[models.roles]',
+        'primary = "live"',
+        '',
+        '[models.profiles.live]',
+        `api_model = ${JSON.stringify(liveModel)}`,
+        `base_url = ${JSON.stringify(liveBaseUrl)}`,
+        'api_key_env = "ELLO_VERIFY_NATIVE_API_KEY"',
+        'context_window = 128000',
+        '',
+      );
+      return { toml: `${lines.join('\n')}\n`, extraEnv, modelsSource: 'env_live' };
+    }
   }
 
   extraEnv.ELLO_SMOKE_DUMMY_KEY = 'verify-ello-no-native-key';
@@ -389,10 +542,41 @@ function isPidAlive(pid) {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
+  const res = spawnSync('ps', ['-p', String(pid), '-o', 'state='], { encoding: 'utf8' });
+  if (res.status !== 0) return false;
+  const procState = res.stdout.trim();
+  return procState.length > 0 && !procState.startsWith('Z');
+}
+
+function readProcessTable() {
+  const res = spawnSync('ps', ['-axo', 'pid=,pgid=,state=,command='], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: buildAugmentedPath() },
+  });
+  const byPid = new Map();
+  const byPgid = new Map();
+  if (res.status !== 0 || !res.stdout) {
+    return { ok: false, byPid, byPgid };
+  }
+  for (const rawLine of res.stdout.split(/\r?\n/)) {
+    const match = rawLine.trim().match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    const pgid = Number(match[2]);
+    const procState = match[3];
+    const command = match[4];
+    if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) continue;
+    if (procState.startsWith('Z')) continue;
+    const entry = { pid, pgid, procState, command };
+    byPid.set(pid, entry);
+    const groupList = byPgid.get(pgid) ?? [];
+    groupList.push(entry);
+    byPgid.set(pgid, groupList);
+  }
+  return { ok: true, byPid, byPgid };
 }
 
 function readProcessCommand(pid) {
@@ -401,7 +585,52 @@ function readProcessCommand(pid) {
   return res.status === 0 ? res.stdout.trim() : '';
 }
 
+function isProcessGroupAlive(pgid) {
+  if (!Number.isInteger(pgid) || pgid <= 1) return false;
+  const table = readProcessTable();
+  if (table.ok) {
+    return (table.byPgid.get(pgid)?.length ?? 0) > 0;
+  }
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function processReferencesIsolatedPath(pid, isolatedPrefixes) {
+  const validPrefixes = isolatedPrefixes.filter(
+    (prefix) => typeof prefix === 'string' && prefix.length > 1,
+  );
+  if (!Number.isInteger(pid) || pid <= 1 || validPrefixes.length === 0) return false;
+
+  const cmd = readProcessCommand(pid);
+  if (cmd && validPrefixes.some((prefix) => cmd.includes(prefix))) {
+    return true;
+  }
+
+  const res = spawnSync('lsof', ['-nP', '-p', String(pid), '-Fn'], {
+    encoding: 'utf8',
+    env: { ...process.env, PATH: buildAugmentedPath() },
+  });
+  if (res.status !== 0 || !res.stdout) return false;
+  for (const line of res.stdout.split(/\r?\n/)) {
+    if (!line.startsWith('n')) continue;
+    const openPath = line.slice(1);
+    if (
+      validPrefixes.some(
+        (prefix) => openPath === prefix || openPath.startsWith(`${prefix}${sep}`),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function listPortListeners(port) {
+  if (!Number.isInteger(port) || port <= 0) return [];
   const res = spawnSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-Fp'], {
     encoding: 'utf8',
     env: { ...process.env, PATH: buildAugmentedPath() },
@@ -417,6 +646,91 @@ function listPortListeners(port) {
     }
   }
   return [...new Set(pids)];
+}
+
+async function terminateProcessGroupVerified(pgid, verifyGroupFn) {
+  if (!Number.isInteger(pgid) || pgid <= 1) return true;
+  const initialTable = readProcessTable();
+  const members = initialTable.byPgid.get(pgid) ?? [];
+  if (members.length === 0 && !isProcessGroupAlive(pgid)) {
+    return true;
+  }
+  if (!verifyGroupFn(members)) {
+    return false;
+  }
+
+  try {
+    process.kill(-pgid, 'SIGTERM');
+  } catch {
+    for (const member of members) {
+      try {
+        process.kill(member.pid, 'SIGTERM');
+      } catch {}
+    }
+  }
+
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (!isProcessGroupAlive(pgid)) {
+      return true;
+    }
+    await sleep(100);
+  }
+
+  try {
+    process.kill(-pgid, 'SIGKILL');
+  } catch {
+    const remaining = readProcessTable().byPgid.get(pgid) ?? [];
+    for (const member of remaining) {
+      try {
+        process.kill(member.pid, 'SIGKILL');
+      } catch {}
+    }
+  }
+  await sleep(200);
+  return !isProcessGroupAlive(pgid);
+}
+
+async function terminateSinglePidVerified(pid, verifyPidFn) {
+  if (!Number.isInteger(pid) || pid <= 1) return true;
+  if (!isPidAlive(pid)) return true;
+  const cmd = readProcessCommand(pid);
+  if (!verifyPidFn(pid, cmd)) {
+    return false;
+  }
+
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch {}
+
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) {
+      return true;
+    }
+    await sleep(100);
+  }
+
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {}
+  await sleep(200);
+  return !isPidAlive(pid);
+}
+
+async function terminateMatchingElectronChildren(userDataDir) {
+  if (!userDataDir) return;
+  const flag = `--user-data-dir=${userDataDir}`;
+  const { byPid } = readProcessTable();
+  const matchingPids = [];
+  for (const entry of byPid.values()) {
+    if (entry.command.includes(flag)) {
+      matchingPids.push(entry.pid);
+    }
+  }
+  for (const pid of matchingPids) {
+    await terminateSinglePidVerified(pid, (_pid, cmd) => cmd.includes(flag));
+  }
 }
 
 async function apiRequest(apiPort, token, pathName, options = {}) {
@@ -530,6 +844,33 @@ function readSessionJournalRecords(elloHome, sessionId) {
   };
 }
 
+function decodeBrowserScreenshotPayload(captured, browserTabId) {
+  if (!captured || typeof captured !== 'object') {
+    throw new Error(`captureBrowserScreenshot returned empty result for tab ${browserTabId}`);
+  }
+  if (typeof captured.dataUrl === 'string' && captured.dataUrl.trim()) {
+    const match = captured.dataUrl
+      .trim()
+      .match(/^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\r\n]+)$/);
+    if (!match) {
+      throw new Error(`Unsupported dataUrl format from captureBrowserScreenshot for tab ${browserTabId}`);
+    }
+    const buf = Buffer.from(match[1], 'base64');
+    if (buf.length < 8) {
+      throw new Error(`Decoded empty screenshot payload for tab ${browserTabId}`);
+    }
+    return buf;
+  }
+  if (typeof captured.dataBase64 === 'string' && captured.dataBase64.trim()) {
+    const buf = Buffer.from(captured.dataBase64.trim(), 'base64');
+    if (buf.length < 8) {
+      throw new Error(`Decoded empty base64 screenshot payload for tab ${browserTabId}`);
+    }
+    return buf;
+  }
+  throw new Error(`captureBrowserScreenshot result missing dataUrl for tab ${browserTabId}`);
+}
+
 function loadPlaywright() {
   const appRequire = createRequire(resolve(APP_DIR, 'package.json'));
   return appRequire('@playwright/test');
@@ -569,42 +910,17 @@ function loadStateOrThrow(rawStateDir) {
   return JSON.parse(readFileSync(stateFile, 'utf8'));
 }
 
-async function killTargetGracefully(target, expectedSubstrings = []) {
-  const { pid, isProcessGroup = false } = target;
-  if (!Number.isInteger(pid) || pid <= 1) return false;
-  if (!isPidAlive(pid)) return false;
-
-  if (expectedSubstrings.length > 0) {
-    const cmd = readProcessCommand(pid);
-    if (cmd && !expectedSubstrings.some((needle) => cmd.includes(needle))) {
-      return false;
-    }
+function removeExternalSampleRepoSafely(sampleRepoRoot, hostHomeReal) {
+  if (!sampleRepoRoot || typeof sampleRepoRoot !== 'string' || !existsSync(sampleRepoRoot)) {
+    return;
   }
-
-  const signalTarget = isProcessGroup ? -pid : pid;
-  try {
-    process.kill(signalTarget, 'SIGTERM');
-  } catch {
-    try {
-      process.kill(pid, 'SIGTERM');
-    } catch {}
+  const cacheDir = join(hostHomeReal, '.cache');
+  const realCache = existsSync(cacheDir) ? realpathSync(cacheDir) : cacheDir;
+  const allowedPrefix = `${realCache}${sep}ello-verify-repo-`;
+  const resolvedRoot = resolveCandidatePathNoCreate(sampleRepoRoot);
+  if (resolvedRoot.startsWith(allowedPrefix)) {
+    rmSync(resolvedRoot, { recursive: true, force: true });
   }
-
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    if (!isPidAlive(pid)) return true;
-    await sleep(100);
-  }
-
-  try {
-    process.kill(signalTarget, 'SIGKILL');
-  } catch {
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {}
-  }
-  await sleep(150);
-  return !isPidAlive(pid);
 }
 
 async function cmdLaunch(flags) {
@@ -613,219 +929,313 @@ async function cmdLaunch(flags) {
   const skipBuild = Boolean(flags['skip-build']);
   const autoConnect = !flags['stay-on-connect-screen'];
 
-  const { stateDir, evidenceDir } = validateIsolatedDirs(rawStateDir, rawEvidenceDir);
-  const existingStateFile = join(stateDir, 'state.json');
-  if (existsSync(existingStateFile)) {
-    const prev = JSON.parse(readFileSync(existingStateFile, 'utf8'));
-    const tokenFile = join(prev.elloHome, 'run', 'api.token');
-    if (isPidAlive(prev.servePid) && isPidAlive(prev.electronPid) && existsSync(tokenFile)) {
-      const token = readFileSync(tokenFile, 'utf8').trim();
-      const health = await apiRequest(prev.apiPort, token, '/v1/health').catch(() => null);
-      if (health && health.ok && health.json?.db_ok === true) {
-        process.stdout.write(`${JSON.stringify({ reused: true, ...prev }, null, 2)}\n`);
-        return;
+  const { stateCandidate, evidenceCandidate, protectedPaths } = validateIsolatedDirsBeforeCreate(
+    rawStateDir,
+    rawEvidenceDir,
+  );
+
+  if (existsSync(stateCandidate)) {
+    const realExistingStateDir = realpathSync(stateCandidate);
+    const { parsedState, parsedSentinel } = readVerifiedStateOrSentinel(realExistingStateDir);
+    if (!parsedState && !parsedSentinel) {
+      const entries = readdirSync(realExistingStateDir);
+      if (entries.length > 0) {
+        throw new Error(
+          `Refusing to overwrite non-empty --state-dir lacking state.json or ${SENTINEL_FILENAME}: ${realExistingStateDir}`,
+        );
       }
     }
-    await cmdCleanup({ 'state-dir': stateDir, 'evidence-dir': evidenceDir, 'preserve-state-root': true });
-    ensureRealDirectory(stateDir);
-  }
-
-  mkdirSync(join(evidenceDir, 'screenshots'), { recursive: true });
-  mkdirSync(join(evidenceDir, 'logs'), { recursive: true });
-
-  const baselineFile = join(stateDir, 'home-ello-baseline.json');
-  writeJsonAtomic(baselineFile, snapshotDirectoryManifest(join(homedir(), '.ello')));
-
-  ensureWorktreeDependenciesAndBuild(skipBuild);
-
-  const elloHome = ensureRealDirectory(join(stateDir, 'ello-home'));
-  chmodSync(elloHome, 0o700);
-  const userDataDir = ensureRealDirectory(join(stateDir, 'electron-user-data'));
-  const cacheBase = ensureRealDirectory(join(homedir(), '.cache'));
-  const sampleRepoRoot = realpathSync(mkdtempSync(join(cacheBase, 'ello-verify-repo-')));
-  const sampleRepoDir = ensureRealDirectory(join(sampleRepoRoot, 'sample-repo'));
-  initSampleGitRepo(sampleRepoDir);
-
-  const [apiPort, cdpPort] = await allocateFreePorts(2, new Set([8765]));
-  const { toml, extraEnv, modelsSource } = buildConfigToml(apiPort);
-  const configTomlPath = join(elloHome, 'config.toml');
-  writeFileSync(configTomlPath, toml, { mode: 0o600 });
-
-  const uvCacheRes = spawnSync('uv', ['cache', 'dir'], {
-    encoding: 'utf8',
-    env: { ...process.env, PATH: buildAugmentedPath() },
-  });
-  const uvPythonRes = spawnSync('uv', ['python', 'dir'], {
-    encoding: 'utf8',
-    env: { ...process.env, PATH: buildAugmentedPath() },
-  });
-
-  const serveLogPath = join(stateDir, 'ello-serve.log');
-  const serveLogFd = openSync(serveLogPath, 'a');
-  const serveEnv = {
-    ...process.env,
-    PATH: buildAugmentedPath(),
-    ELLO_HOME: elloHome,
-    ELLO_API__HOST: '127.0.0.1',
-    ELLO_API__PORT: String(apiPort),
-    ELLO_SECURITY__ALLOW_FULL_ACCESS: 'true',
-    ANTHROPIC_MODEL: 'zai/glm-5.4[1m]',
-    ...extraEnv,
-  };
-  delete serveEnv.ELLO_API_TOKEN;
-  if (uvCacheRes.status === 0 && uvCacheRes.stdout.trim()) {
-    serveEnv.UV_CACHE_DIR = uvCacheRes.stdout.trim();
-  }
-  if (uvPythonRes.status === 0 && uvPythonRes.stdout.trim()) {
-    serveEnv.UV_PYTHON_INSTALL_DIR = uvPythonRes.stdout.trim();
-  }
-
-  const serveProc = spawn('uv', ['run', '--directory', PYTHON_DIR, 'ello', 'serve'], {
-    cwd: stateDir,
-    env: serveEnv,
-    detached: true,
-    stdio: ['ignore', serveLogFd, serveLogFd],
-  });
-  serveProc.unref();
-  const servePid = serveProc.pid;
-  if (!servePid) {
-    throw new Error('Failed to spawn ello serve');
-  }
-
-  const tokenFile = join(elloHome, 'run', 'api.token');
-  let apiToken = '';
-  let serveReady = false;
-  const serveDeadline = Date.now() + 45_000;
-  while (Date.now() < serveDeadline) {
-    if (!isPidAlive(servePid)) {
-      const rawLog = existsSync(serveLogPath) ? readFileSync(serveLogPath, 'utf8') : '';
-      throw new Error(`ello serve exited early:\n${redactText(rawLog, Object.values(extraEnv))}`);
-    }
-    if (existsSync(tokenFile)) {
-      apiToken = readFileSync(tokenFile, 'utf8').trim();
-      if (apiToken) {
-        const health = await apiRequest(apiPort, apiToken, '/v1/health').catch(() => null);
-        if (
-          health &&
-          health.status === 200 &&
-          health.json?.status === 'ok' &&
-          health.json?.db_ok === true &&
-          health.json?.draining === false
-        ) {
-          serveReady = true;
-          break;
+    if (parsedState) {
+      const tokenFile = join(parsedState.elloHome, 'run', 'api.token');
+      if (
+        isPidAlive(parsedState.servePid) &&
+        isPidAlive(parsedState.electronPid) &&
+        existsSync(tokenFile)
+      ) {
+        const token = readFileSync(tokenFile, 'utf8').trim();
+        const health = await apiRequest(parsedState.apiPort, token, '/v1/health').catch(() => null);
+        if (health && health.ok && health.json?.db_ok === true) {
+          process.stdout.write(`${JSON.stringify({ reused: true, ...parsedState }, null, 2)}\n`);
+          return;
         }
       }
     }
-    await sleep(250);
-  }
-  if (!serveReady) {
-    await killTargetGracefully({ pid: servePid, isProcessGroup: true });
-    const rawLog = existsSync(serveLogPath) ? readFileSync(serveLogPath, 'utf8') : '';
-    throw new Error(`Timed out waiting for ello serve on port ${apiPort}:\n${redactText(rawLog)}`);
-  }
-
-  let hostBridgeTicket = '';
-  const ticketRes = await apiRequest(apiPort, apiToken, '/v1/auth/stream-ticket', {
-    method: 'POST',
-  }).catch(() => null);
-  if (ticketRes?.ok && typeof ticketRes.json?.ticket === 'string') {
-    hostBridgeTicket = ticketRes.json.ticket;
-  }
-
-  const telemetryFile = join(stateDir, 'telemetry.jsonl');
-  writeFileSync(telemetryFile, '', { mode: 0o600 });
-  const daemonReadyFile = join(stateDir, 'daemon-ready.json');
-  const daemonConfigFile = join(stateDir, 'daemon-config.json');
-  const initialScreenshotPath = join(evidenceDir, 'screenshots', 'launch-ready.png');
-
-  writeJsonAtomic(daemonConfigFile, {
-    repoRoot: REPO_ROOT,
-    stateDir,
-    elloHome,
-    userDataDir,
-    apiPort,
-    cdpPort,
-    hostBridgeUrl: `ws://127.0.0.1:${apiPort}/v1/hosts/bridge`,
-    hostBridgeTicket,
-    autoConnect,
-    readyFile: daemonReadyFile,
-    telemetryFile,
-    initialScreenshotPath,
-  });
-
-  const daemonLogPath = join(stateDir, 'electron-daemon.log');
-  const daemonLogFd = openSync(daemonLogPath, 'a');
-  const daemonProc = spawn(process.execPath, [DAEMON_SCRIPT, daemonConfigFile], {
-    cwd: stateDir,
-    env: { ...process.env, PATH: buildAugmentedPath() },
-    detached: true,
-    stdio: ['ignore', daemonLogFd, daemonLogFd],
-  });
-  daemonProc.unref();
-  const daemonPid = daemonProc.pid;
-  if (!daemonPid) {
-    await killTargetGracefully({ pid: servePid, isProcessGroup: true });
-    throw new Error('Failed to spawn electron-daemon.mjs');
-  }
-
-  let daemonReady = null;
-  const daemonDeadline = Date.now() + 45_000;
-  while (Date.now() < daemonDeadline) {
-    if (!isPidAlive(daemonPid)) {
-      await killTargetGracefully({ pid: servePid, isProcessGroup: true });
-      const daemonLog = existsSync(daemonLogPath) ? readFileSync(daemonLogPath, 'utf8') : '';
-      throw new Error(`electron-daemon exited early:\n${redactText(daemonLog)}`);
+    if (parsedState || parsedSentinel) {
+      await performCleanup({
+        'state-dir': realExistingStateDir,
+        'evidence-dir': evidenceCandidate,
+        'preserve-state-root': true,
+      });
     }
-    if (existsSync(daemonReadyFile)) {
-      daemonReady = JSON.parse(readFileSync(daemonReadyFile, 'utf8'));
-      break;
+  }
+
+  const stateDir = ensureRealDirectory(rawStateDir);
+  const evidenceDir = ensureRealDirectory(rawEvidenceDir);
+  const sentinelPath = join(stateDir, SENTINEL_FILENAME);
+
+  for (const staleName of [
+    'state.json',
+    'daemon-ready.json',
+    'daemon-config.json',
+    'telemetry.jsonl',
+    'ello-serve.log',
+    'electron-daemon.log',
+  ]) {
+    const staleFile = join(stateDir, staleName);
+    if (existsSync(staleFile)) {
+      rmSync(staleFile, { force: true });
     }
-    await sleep(250);
-  }
-  if (!daemonReady) {
-    await killTargetGracefully({ pid: daemonPid, isProcessGroup: true });
-    await killTargetGracefully({ pid: servePid, isProcessGroup: true });
-    const daemonLog = existsSync(daemonLogPath) ? readFileSync(daemonLogPath, 'utf8') : '';
-    throw new Error(`Timed out waiting for Electron 40 readiness:\n${redactText(daemonLog)}`);
   }
 
-  let lockHolderPid = null;
-  const lockFile = join(elloHome, 'run', 'serve.lock');
-  if (existsSync(lockFile)) {
-    try {
-      lockHolderPid = JSON.parse(readFileSync(lockFile, 'utf8')).pid ?? null;
-    } catch {}
+  let sampleRepoRoot = null;
+  let sampleRepoDir = null;
+  if (isWithinAllowedBrowseRoots(stateDir, protectedPaths.hostHomeReal)) {
+    sampleRepoDir = ensureRealDirectory(join(stateDir, 'sample-repo'));
+  } else {
+    const cacheBase = ensureRealDirectory(join(protectedPaths.hostHomeReal, '.cache'));
+    sampleRepoRoot = realpathSync(mkdtempSync(join(cacheBase, 'ello-verify-repo-')));
+    sampleRepoDir = ensureRealDirectory(join(sampleRepoRoot, 'sample-repo'));
   }
 
-  const state = {
-    repoRoot: REPO_ROOT,
+  writeJsonAtomic(sentinelPath, {
+    sentinel: SENTINEL_MAGIC,
     stateDir,
     evidenceDir,
-    elloHome,
-    userDataDir,
     sampleRepoRoot,
-    sampleRepoDir,
-    apiPort,
-    cdpPort,
-    cdpEndpoint: daemonReady.cdpEndpoint,
-    servePid,
-    servePgid: servePid,
-    serveLockPid: lockHolderPid,
-    daemonPid,
-    daemonPgid: daemonPid,
-    electronPid: daemonReady.electronPid,
-    modelsSource,
-    initialScreenshotPath,
-    telemetryFile,
-    serveLogPath,
-    daemonLogPath,
-    baselineFile,
-    startedAt: new Date().toISOString(),
-  };
+    createdByPid: process.pid,
+    createdAt: new Date().toISOString(),
+  });
 
-  writeJsonAtomic(existingStateFile, state);
-  process.stdout.write(`${JSON.stringify(state, null, 2)}\n`);
+  let servePid = null;
+  let daemonPid = null;
+  let elloHome = null;
+  let userDataDir = null;
+  const secretsForRedaction = [];
+
+  try {
+    mkdirSync(join(evidenceDir, 'screenshots'), { recursive: true });
+    mkdirSync(join(evidenceDir, 'logs'), { recursive: true });
+
+    const baselineFile = join(stateDir, 'home-ello-baseline.json');
+    writeJsonAtomic(baselineFile, snapshotDirectoryManifest(join(homedir(), '.ello')));
+
+    initSampleGitRepo(sampleRepoDir);
+    ensureWorktreeDependenciesAndBuild(skipBuild);
+
+    elloHome = ensureRealDirectory(join(stateDir, 'ello-home'));
+    chmodSync(elloHome, 0o700);
+    userDataDir = ensureRealDirectory(join(stateDir, 'electron-user-data'));
+
+    const [apiPort, cdpPort] = await allocateFreePorts(2, new Set([8765]));
+    const { toml, extraEnv, modelsSource } = buildConfigToml(apiPort);
+    secretsForRedaction.push(...Object.values(extraEnv));
+
+    const configTomlPath = join(elloHome, 'config.toml');
+    writeFileSync(configTomlPath, toml, { mode: 0o600 });
+
+    const uvCacheRes = spawnSync('uv', ['cache', 'dir'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: buildAugmentedPath() },
+    });
+    const uvPythonRes = spawnSync('uv', ['python', 'dir'], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: buildAugmentedPath() },
+    });
+
+    const serveLogPath = join(stateDir, 'ello-serve.log');
+    const serveLogFd = openSync(serveLogPath, 'a');
+    const serveEnv = {
+      ...process.env,
+      PATH: buildAugmentedPath(),
+      ELLO_HOME: elloHome,
+      ELLO_API__HOST: '127.0.0.1',
+      ELLO_API__PORT: String(apiPort),
+      ELLO_SECURITY__ALLOW_FULL_ACCESS: 'true',
+      ANTHROPIC_MODEL: 'zai/glm-5.4[1m]',
+      ...extraEnv,
+    };
+    delete serveEnv.ELLO_API_TOKEN;
+    if (uvCacheRes.status === 0 && uvCacheRes.stdout.trim()) {
+      serveEnv.UV_CACHE_DIR = uvCacheRes.stdout.trim();
+    }
+    if (uvPythonRes.status === 0 && uvPythonRes.stdout.trim()) {
+      serveEnv.UV_PYTHON_INSTALL_DIR = uvPythonRes.stdout.trim();
+    }
+
+    const serveProc = spawn('uv', ['run', '--directory', PYTHON_DIR, 'ello', 'serve'], {
+      cwd: stateDir,
+      env: serveEnv,
+      detached: true,
+      stdio: ['ignore', serveLogFd, serveLogFd],
+    });
+    serveProc.unref();
+    servePid = serveProc.pid ?? null;
+    if (!servePid) {
+      throw new Error('Failed to spawn ello serve');
+    }
+
+    const tokenFile = join(elloHome, 'run', 'api.token');
+    let apiToken = '';
+    let serveReady = false;
+    const serveDeadline = Date.now() + 45_000;
+    while (Date.now() < serveDeadline) {
+      if (!isProcessGroupAlive(servePid)) {
+        const rawLog = existsSync(serveLogPath) ? readFileSync(serveLogPath, 'utf8') : '';
+        throw new Error(`ello serve exited early:\n${redactText(rawLog, secretsForRedaction)}`);
+      }
+      if (existsSync(tokenFile)) {
+        apiToken = readFileSync(tokenFile, 'utf8').trim();
+        if (apiToken) {
+          secretsForRedaction.push(apiToken);
+          const health = await apiRequest(apiPort, apiToken, '/v1/health').catch(() => null);
+          if (
+            health &&
+            health.status === 200 &&
+            health.json?.status === 'ok' &&
+            health.json?.db_ok === true &&
+            health.json?.draining === false
+          ) {
+            serveReady = true;
+            break;
+          }
+        }
+      }
+      await sleep(250);
+    }
+    if (!serveReady) {
+      const rawLog = existsSync(serveLogPath) ? readFileSync(serveLogPath, 'utf8') : '';
+      throw new Error(
+        `Timed out waiting for ello serve on port ${apiPort}:\n${redactText(rawLog, secretsForRedaction)}`,
+      );
+    }
+
+    let hostBridgeTicket = '';
+    const ticketRes = await apiRequest(apiPort, apiToken, '/v1/auth/stream-ticket', {
+      method: 'POST',
+    }).catch(() => null);
+    if (ticketRes?.ok && typeof ticketRes.json?.ticket === 'string') {
+      hostBridgeTicket = ticketRes.json.ticket;
+      secretsForRedaction.push(hostBridgeTicket);
+    }
+
+    const telemetryFile = join(stateDir, 'telemetry.jsonl');
+    writeFileSync(telemetryFile, '', { mode: 0o600 });
+    const daemonReadyFile = join(stateDir, 'daemon-ready.json');
+    const daemonConfigFile = join(stateDir, 'daemon-config.json');
+    const initialScreenshotPath = join(evidenceDir, 'screenshots', 'launch-ready.png');
+
+    writeJsonAtomic(daemonConfigFile, {
+      repoRoot: REPO_ROOT,
+      stateDir,
+      elloHome,
+      userDataDir,
+      apiPort,
+      cdpPort,
+      hostBridgeUrl: `ws://127.0.0.1:${apiPort}/v1/hosts/bridge`,
+      hostBridgeTicket,
+      autoConnect,
+      readyFile: daemonReadyFile,
+      telemetryFile,
+      initialScreenshotPath,
+    });
+
+    const daemonLogPath = join(stateDir, 'electron-daemon.log');
+    const daemonLogFd = openSync(daemonLogPath, 'a');
+    const daemonProc = spawn(process.execPath, [DAEMON_SCRIPT, daemonConfigFile], {
+      cwd: stateDir,
+      env: { ...process.env, PATH: buildAugmentedPath() },
+      detached: true,
+      stdio: ['ignore', daemonLogFd, daemonLogFd],
+    });
+    daemonProc.unref();
+    daemonPid = daemonProc.pid ?? null;
+    if (!daemonPid) {
+      throw new Error('Failed to spawn electron-daemon.mjs');
+    }
+
+    let daemonReady = null;
+    const daemonDeadline = Date.now() + 45_000;
+    while (Date.now() < daemonDeadline) {
+      if (!isPidAlive(daemonPid)) {
+        const daemonLog = existsSync(daemonLogPath) ? readFileSync(daemonLogPath, 'utf8') : '';
+        throw new Error(`electron-daemon exited early:\n${redactText(daemonLog, secretsForRedaction)}`);
+      }
+      if (existsSync(daemonReadyFile)) {
+        daemonReady = JSON.parse(readFileSync(daemonReadyFile, 'utf8'));
+        break;
+      }
+      await sleep(250);
+    }
+    if (!daemonReady) {
+      const daemonLog = existsSync(daemonLogPath) ? readFileSync(daemonLogPath, 'utf8') : '';
+      throw new Error(
+        `Timed out waiting for Electron 40 readiness:\n${redactText(daemonLog, secretsForRedaction)}`,
+      );
+    }
+
+    if (existsSync(daemonConfigFile)) {
+      unlinkSync(daemonConfigFile);
+    }
+
+    let lockHolderPid = null;
+    const lockFile = join(elloHome, 'run', 'serve.lock');
+    if (existsSync(lockFile)) {
+      try {
+        lockHolderPid = JSON.parse(readFileSync(lockFile, 'utf8')).pid ?? null;
+      } catch {}
+    }
+
+    const state = {
+      repoRoot: REPO_ROOT,
+      stateDir,
+      evidenceDir,
+      elloHome,
+      userDataDir,
+      sampleRepoRoot,
+      sampleRepoDir,
+      apiPort,
+      cdpPort,
+      cdpEndpoint: daemonReady.cdpEndpoint,
+      servePid,
+      servePgid: servePid,
+      serveLockPid: lockHolderPid,
+      daemonPid,
+      daemonPgid: daemonPid,
+      electronPid: daemonReady.electronPid,
+      modelsSource,
+      initialScreenshotPath,
+      telemetryFile,
+      serveLogPath,
+      daemonLogPath,
+      baselineFile,
+      startedAt: new Date().toISOString(),
+    };
+
+    writeJsonAtomic(join(stateDir, 'state.json'), state);
+    process.stdout.write(`${JSON.stringify(state, null, 2)}\n`);
+  } catch (err) {
+    if (userDataDir) {
+      await terminateMatchingElectronChildren(userDataDir);
+    }
+    if (daemonPid) {
+      await terminateProcessGroupVerified(daemonPid, (members) =>
+        members.some((m) => m.command.includes(DAEMON_SCRIPT) && m.command.includes(stateDir)),
+      );
+    }
+    if (servePid) {
+      await terminateProcessGroupVerified(
+        servePid,
+        (members) =>
+          members.some(
+            (m) =>
+              /\bello\s+serve\b/.test(m.command) ||
+              processReferencesIsolatedPath(m.pid, [stateDir, elloHome]),
+          ),
+      );
+    }
+    removeExternalSampleRepoSafely(sampleRepoRoot, protectedPaths.hostHomeReal);
+    throw err;
+  }
 }
 
 async function cmdDoctor(flags) {
@@ -839,7 +1249,7 @@ async function cmdDoctor(flags) {
     if (!ok) failures.push(name);
   };
 
-  const serveAlive = isPidAlive(state.servePid);
+  const serveGroupAlive = isProcessGroupAlive(state.servePgid ?? state.servePid);
   const daemonAlive = isPidAlive(state.daemonPid);
   const electronAlive = isPidAlive(state.electronPid);
   const lockFile = join(state.elloHome, 'run', 'serve.lock');
@@ -856,19 +1266,23 @@ async function cmdDoctor(flags) {
     apiListeners.length > 0 &&
     (apiListeners.includes(state.servePid) || (lockPid !== null && apiListeners.includes(lockPid)));
 
-  recordCheck('process_and_port_ownership', serveAlive && daemonAlive && electronAlive && electronOwned && portOwned, {
-    servePid: state.servePid,
-    serveAlive,
-    serveLockPid: lockPid,
-    apiPort: state.apiPort,
-    apiListeners,
-    portOwned,
-    daemonPid: state.daemonPid,
-    daemonAlive,
-    electronPid: state.electronPid,
-    electronAlive,
-    electronOwned,
-  });
+  recordCheck(
+    'process_and_port_ownership',
+    serveGroupAlive && daemonAlive && electronAlive && electronOwned && portOwned,
+    {
+      servePid: state.servePid,
+      serveGroupAlive,
+      serveLockPid: lockPid,
+      apiPort: state.apiPort,
+      apiListeners,
+      portOwned,
+      daemonPid: state.daemonPid,
+      daemonAlive,
+      electronPid: state.electronPid,
+      electronAlive,
+      electronOwned,
+    },
+  );
 
   const tokenFile = join(state.elloHome, 'run', 'api.token');
   const apiToken = existsSync(tokenFile) ? readFileSync(tokenFile, 'utf8').trim() : '';
@@ -979,8 +1393,16 @@ async function cmdDoctor(flags) {
   );
   const claudeOk = Boolean(claudeItem?.installed && claudeItem?.healthy && claudeHasZaiModel);
   const agyOk = Boolean(agyItem?.installed && agyItem?.healthy);
+  const nativeModels = Array.isArray(nativeItem?.models) ? nativeItem.models : [];
+  const nativeUsingSmokeFallback =
+    state.modelsSource === 'smoke_fallback' ||
+    (nativeModels.length > 0 &&
+      nativeModels.every((model) => (model.model_id ?? model.id) === 'smoke-noop'));
   const nativeOk = Boolean(
-    nativeItem?.installed && nativeItem?.healthy && (nativeItem?.models?.length ?? 0) > 0,
+    nativeItem?.installed &&
+      nativeItem?.healthy &&
+      nativeModels.length > 0 &&
+      !nativeUsingSmokeFallback,
   );
 
   recordCheck('engines_auth_ready', claudeOk && agyOk && nativeOk, {
@@ -1001,10 +1423,14 @@ async function cmdDoctor(flags) {
     },
     native: {
       installed: nativeItem?.installed ?? false,
-      healthy: nativeItem?.healthy ?? false,
-      authMode: nativeItem?.auth_mode ?? null,
-      modelCount: nativeItem?.models?.length ?? 0,
-      message: nativeItem?.message ?? null,
+      healthy: Boolean(nativeItem?.healthy && !nativeUsingSmokeFallback),
+      authMode: nativeUsingSmokeFallback ? 'smoke_fallback_unauthenticated' : (nativeItem?.auth_mode ?? null),
+      modelsSource: state.modelsSource ?? null,
+      smokeFallback: nativeUsingSmokeFallback,
+      modelCount: nativeModels.length,
+      message: nativeUsingSmokeFallback
+        ? 'Native engine is using unauthenticated smoke-noop fallback credentials; configure ~/.ello/models.json or .env.live'
+        : (nativeItem?.message ?? null),
     },
   });
 
@@ -1036,7 +1462,7 @@ async function cmdScreenshot(flags) {
   const rawStateDir = flags['state-dir'] ?? process.env.ELLO_VERIFY_STATE_DIR;
   const state = loadStateOrThrow(rawStateDir);
   const slug = typeof flags.name === 'string' && flags.name.trim() ? flags.name.trim() : 'capture';
-  const browserTabId = typeof flags['browser-tab-id'] === 'string' ? flags['browser-tab-id'] : null;
+  const browserTabId = typeof flags['browser-tab-id'] === 'string' ? flags['browser-tab-id'].trim() : null;
 
   mkdirSync(join(state.evidenceDir, 'screenshots'), { recursive: true });
   const mainPath = join(state.evidenceDir, 'screenshots', `${slug}.png`);
@@ -1049,11 +1475,10 @@ async function cmdScreenshot(flags) {
         (tabId) => window.elloDesktop?.captureBrowserScreenshot?.(tabId) ?? null,
         browserTabId,
       );
-      if (captured?.dataBase64) {
-        const webviewPath = join(state.evidenceDir, 'screenshots', `${slug}-webview.png`);
-        writeFileSync(webviewPath, Buffer.from(captured.dataBase64, 'base64'));
-        result.webviewScreenshotPath = webviewPath;
-      }
+      const pngBytes = decodeBrowserScreenshotPayload(captured, browserTabId);
+      const webviewPath = join(state.evidenceDir, 'screenshots', `${slug}-webview.png`);
+      writeFileSync(webviewPath, pngBytes);
+      result.webviewScreenshotPath = webviewPath;
     }
   } finally {
     await browser.close();
@@ -1086,7 +1511,7 @@ async function cmdInspect(flags) {
     ),
     workItems: querySqliteReadOnly(
       dbPath,
-      'SELECT id, parent_item_id, owner_bot_id, origin_bot_id, session_id, title, status, priority, waiting_note, updated_at FROM work_items ORDER BY created_at ASC;',
+      'SELECT id, parent_item_id, owner_bot_id, origin_bot_id, session_id, title, status, priority, waiting_note, created_at, updated_at, closed_at FROM work_items ORDER BY created_at ASC;',
     ),
   };
 
@@ -1144,12 +1569,10 @@ async function cmdRunScript(flags, rest) {
         (tabId) => window.elloDesktop?.captureBrowserScreenshot?.(tabId) ?? null,
         browserTabId,
       );
-      if (!captured?.dataBase64) {
-        throw new Error(`Failed to capture WebContentsView screenshot for tab ${browserTabId}`);
-      }
+      const pngBytes = decodeBrowserScreenshotPayload(captured, browserTabId);
       mkdirSync(join(state.evidenceDir, 'screenshots'), { recursive: true });
       const filePath = join(state.evidenceDir, 'screenshots', `${slug}.png`);
-      writeFileSync(filePath, Buffer.from(captured.dataBase64, 'base64'));
+      writeFileSync(filePath, pngBytes);
       return filePath;
     };
     const assertZeroErrors = () => {
@@ -1203,48 +1626,142 @@ async function cmdRunScript(flags, rest) {
   }
 }
 
-async function cmdCleanup(flags) {
+async function performCleanup(flags) {
   const rawStateDir = flags['state-dir'] ?? process.env.ELLO_VERIFY_STATE_DIR;
   const fallbackEvidenceDir = flags['evidence-dir'] ?? process.env.ELLO_VERIFY_EVIDENCE_DIR;
   if (!rawStateDir || typeof rawStateDir !== 'string') {
     throw new Error('Missing --state-dir <path> (or ELLO_VERIFY_STATE_DIR)');
   }
-  const resolvedStateDir = resolve(rawStateDir);
-  const stateFile = join(resolvedStateDir, 'state.json');
 
-  if (!existsSync(resolvedStateDir) || !existsSync(stateFile)) {
-    if (existsSync(resolvedStateDir) && !flags['preserve-state-root']) {
-      rmSync(resolvedStateDir, { recursive: true, force: true });
+  const protectedPaths = resolveProtectedPaths();
+  const stateCandidate = resolveCandidatePathNoCreate(rawStateDir);
+  assertSafeIsolatedCandidate(stateCandidate, '--state-dir', protectedPaths);
+
+  if (fallbackEvidenceDir && typeof fallbackEvidenceDir === 'string') {
+    const evidenceCandidate = resolveCandidatePathNoCreate(fallbackEvidenceDir);
+    assertSafeIsolatedCandidate(evidenceCandidate, '--evidence-dir', protectedPaths);
+    if (pathsOverlap(stateCandidate, evidenceCandidate)) {
+      throw new Error(
+        `Refusing cleanup because --state-dir (${stateCandidate}) overlaps --evidence-dir (${evidenceCandidate})`,
+      );
     }
+  }
+
+  if (!existsSync(stateCandidate)) {
     const evidenceFiles =
       fallbackEvidenceDir && existsSync(fallbackEvidenceDir)
         ? snapshotDirectoryManifest(fallbackEvidenceDir).entries.map((e) => e.relPath)
         : [];
-    const summary = {
+    return {
       ok: true,
       alreadyClean: true,
-      stateDirRemoved: !existsSync(resolvedStateDir),
-      evidenceDir: fallbackEvidenceDir ? resolve(fallbackEvidenceDir) : null,
+      stateDirRemoved: true,
+      evidenceDir: fallbackEvidenceDir ? resolveCandidatePathNoCreate(fallbackEvidenceDir) : null,
       preservedEvidenceFiles: evidenceFiles,
     };
-    process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`);
-    return;
   }
 
-  const state = JSON.parse(readFileSync(stateFile, 'utf8'));
-  const evidenceDir = state.evidenceDir;
-  mkdirSync(join(evidenceDir, 'logs'), { recursive: true });
+  const realStateDir = realpathSync(stateCandidate);
+  assertSafeIsolatedCandidate(realStateDir, '--state-dir', protectedPaths);
 
-  if (existsSync(state.telemetryFile)) {
-    copyFileSync(state.telemetryFile, join(evidenceDir, 'logs', 'telemetry.jsonl'));
+  const { parsedState, parsedSentinel } = readVerifiedStateOrSentinel(realStateDir);
+  if (!parsedState && !parsedSentinel) {
+    throw new Error(
+      `Refusing to delete unverified directory lacking state.json and ${SENTINEL_FILENAME}: ${realStateDir}`,
+    );
   }
-  if (existsSync(state.serveLogPath)) {
-    const redactedServeLog = redactText(readFileSync(state.serveLogPath, 'utf8'));
-    writeFileSync(join(evidenceDir, 'logs', 'ello-serve.log'), redactedServeLog, 'utf8');
+
+  const evidenceDir =
+    parsedState?.evidenceDir ??
+    parsedSentinel?.evidenceDir ??
+    (fallbackEvidenceDir ? resolveCandidatePathNoCreate(fallbackEvidenceDir) : null);
+
+  if (evidenceDir && pathsOverlap(realStateDir, resolveCandidatePathNoCreate(evidenceDir))) {
+    throw new Error(
+      `Refusing cleanup because stateDir (${realStateDir}) overlaps evidenceDir (${evidenceDir})`,
+    );
   }
-  if (existsSync(state.daemonLogPath)) {
-    const redactedDaemonLog = redactText(readFileSync(state.daemonLogPath, 'utf8'));
-    writeFileSync(join(evidenceDir, 'logs', 'electron-daemon.log'), redactedDaemonLog, 'utf8');
+
+  if (!parsedState) {
+    const partialUserData = join(realStateDir, 'electron-user-data');
+    if (existsSync(partialUserData)) {
+      await terminateMatchingElectronChildren(partialUserData);
+    }
+    const partialLockFile = join(realStateDir, 'ello-home', 'run', 'serve.lock');
+    if (existsSync(partialLockFile)) {
+      try {
+        const partialLockPid = JSON.parse(readFileSync(partialLockFile, 'utf8')).pid ?? null;
+        if (partialLockPid && isPidAlive(partialLockPid)) {
+          await terminateSinglePidVerified(partialLockPid, (pid) =>
+            processReferencesIsolatedPath(pid, [realStateDir]),
+          );
+        }
+      } catch {}
+    }
+    removeExternalSampleRepoSafely(parsedSentinel.sampleRepoRoot, protectedPaths.hostHomeReal);
+    if (flags['preserve-state-root']) {
+      for (const childName of readdirSync(realStateDir)) {
+        rmSync(join(realStateDir, childName), { recursive: true, force: true });
+      }
+    } else {
+      rmSync(realStateDir, { recursive: true, force: true });
+    }
+    const evidenceFiles =
+      evidenceDir && existsSync(evidenceDir)
+        ? snapshotDirectoryManifest(evidenceDir).entries.map((e) => e.relPath)
+        : [];
+    return {
+      ok: true,
+      alreadyClean: false,
+      cleanedPartialSentinelOnly: true,
+      stateDirRemoved: !existsSync(realStateDir),
+      sampleRepoRemoved:
+        !parsedSentinel.sampleRepoRoot || !existsSync(parsedSentinel.sampleRepoRoot),
+      evidenceDir,
+      preservedEvidenceFiles: evidenceFiles,
+    };
+  }
+
+  const state = parsedState;
+  const secretsToScrub = [];
+  const tokenFile = join(state.elloHome, 'run', 'api.token');
+  if (existsSync(tokenFile)) {
+    const tok = readFileSync(tokenFile, 'utf8').trim();
+    if (tok) secretsToScrub.push(tok);
+  }
+  const daemonConfigFile = join(realStateDir, 'daemon-config.json');
+  if (existsSync(daemonConfigFile)) {
+    try {
+      const cfg = JSON.parse(readFileSync(daemonConfigFile, 'utf8'));
+      if (typeof cfg.hostBridgeTicket === 'string' && cfg.hostBridgeTicket) {
+        secretsToScrub.push(cfg.hostBridgeTicket);
+      }
+    } catch {}
+  }
+
+  if (evidenceDir) {
+    mkdirSync(join(evidenceDir, 'logs'), { recursive: true });
+    if (existsSync(state.telemetryFile)) {
+      const redactedTelemetry = redactMultiline(
+        readFileSync(state.telemetryFile, 'utf8'),
+        secretsToScrub,
+      );
+      writeFileSync(join(evidenceDir, 'logs', 'telemetry.jsonl'), redactedTelemetry, 'utf8');
+    }
+    if (existsSync(state.serveLogPath)) {
+      const redactedServeLog = redactMultiline(
+        readFileSync(state.serveLogPath, 'utf8'),
+        secretsToScrub,
+      );
+      writeFileSync(join(evidenceDir, 'logs', 'ello-serve.log'), redactedServeLog, 'utf8');
+    }
+    if (existsSync(state.daemonLogPath)) {
+      const redactedDaemonLog = redactMultiline(
+        readFileSync(state.daemonLogPath, 'utf8'),
+        secretsToScrub,
+      );
+      writeFileSync(join(evidenceDir, 'logs', 'electron-daemon.log'), redactedDaemonLog, 'utf8');
+    }
   }
 
   let lockPid = state.serveLockPid ?? null;
@@ -1255,27 +1772,56 @@ async function cmdCleanup(flags) {
     } catch {}
   }
 
-  await killTargetGracefully(
-    { pid: state.electronPid, isProcessGroup: false },
-    [state.userDataDir, 'desktop-electron'],
-  );
-  await killTargetGracefully(
-    { pid: state.daemonPid, isProcessGroup: true },
-    ['electron-daemon.mjs', state.stateDir],
-  );
-  if (lockPid && lockPid !== state.servePid) {
-    await killTargetGracefully({ pid: lockPid, isProcessGroup: false }, ['ello']);
+  const userDataFlag = `--user-data-dir=${state.userDataDir}`;
+  if (state.electronPid) {
+    await terminateSinglePidVerified(state.electronPid, (_pid, cmd) => cmd.includes(userDataFlag));
   }
-  await killTargetGracefully(
-    { pid: state.servePgid ?? state.servePid, isProcessGroup: true },
-    ['ello', 'uv'],
-  );
+  await terminateMatchingElectronChildren(state.userDataDir);
+
+  const isolatedPrefixes = [realStateDir, state.elloHome, state.userDataDir, state.sampleRepoDir];
+  const daemonGroup = state.daemonPgid ?? state.daemonPid;
+  if (daemonGroup) {
+    await terminateProcessGroupVerified(daemonGroup, (members) =>
+      members.some(
+        (m) =>
+          (m.command.includes(DAEMON_SCRIPT) && m.command.includes(realStateDir)) ||
+          m.command.includes(userDataFlag) ||
+          processReferencesIsolatedPath(m.pid, isolatedPrefixes),
+      ),
+    );
+  }
+
+  const serveGroup = state.servePgid ?? state.servePid;
+  if (serveGroup) {
+    await terminateProcessGroupVerified(serveGroup, (members) =>
+      members.some(
+        (m) =>
+          (m.pid === state.servePid && /\bello\s+serve\b/.test(m.command)) ||
+          (lockPid !== null && m.pid === lockPid && /\bello\s+serve\b/.test(m.command)) ||
+          processReferencesIsolatedPath(m.pid, isolatedPrefixes),
+      ),
+    );
+  }
+
+  if (lockPid && isPidAlive(lockPid)) {
+    await terminateSinglePidVerified(lockPid, (pid) =>
+      processReferencesIsolatedPath(pid, isolatedPrefixes),
+    );
+  }
 
   for (const port of [state.apiPort, state.cdpPort]) {
     for (const listenerPid of listPortListeners(port)) {
-      await killTargetGracefully(
-        { pid: listenerPid, isProcessGroup: false },
-        [state.stateDir, state.userDataDir, 'ello', 'desktop-electron'],
+      const procEntry = readProcessTable().byPid.get(listenerPid);
+      const belongsToRecordedGroup =
+        procEntry !== undefined &&
+        (procEntry.pgid === serveGroup || procEntry.pgid === daemonGroup);
+      await terminateSinglePidVerified(
+        listenerPid,
+        (pid, cmd) =>
+          belongsToRecordedGroup ||
+          cmd.includes(userDataFlag) ||
+          cmd.includes(realStateDir) ||
+          processReferencesIsolatedPath(pid, isolatedPrefixes),
       );
     }
   }
@@ -1289,25 +1835,28 @@ async function cmdCleanup(flags) {
     hostElloUnchanged = hostElloDiff.equal;
   }
 
-  if (state.sampleRepoRoot && existsSync(state.sampleRepoRoot)) {
-    const cachePrefix = `${ensureRealDirectory(join(homedir(), '.cache'))}${sep}ello-verify-repo-`;
-    if (state.sampleRepoRoot.startsWith(cachePrefix)) {
-      rmSync(state.sampleRepoRoot, { recursive: true, force: true });
+  const externalRepoRoot = state.sampleRepoRoot ?? parsedSentinel?.sampleRepoRoot ?? null;
+  removeExternalSampleRepoSafely(externalRepoRoot, protectedPaths.hostHomeReal);
+
+  if (flags['preserve-state-root']) {
+    for (const childName of readdirSync(realStateDir)) {
+      rmSync(join(realStateDir, childName), { recursive: true, force: true });
     }
-  }
-  if (!flags['preserve-state-root']) {
-    rmSync(state.stateDir, { recursive: true, force: true });
+  } else {
+    rmSync(realStateDir, { recursive: true, force: true });
   }
 
   const remainingApiListeners = listPortListeners(state.apiPort);
   const remainingCdpListeners = listPortListeners(state.cdpPort);
   const pidsExited =
-    !isPidAlive(state.servePid) &&
-    !isPidAlive(state.daemonPid) &&
+    !isProcessGroupAlive(serveGroup) &&
+    !isProcessGroupAlive(daemonGroup) &&
     !isPidAlive(state.electronPid) &&
     (!lockPid || !isPidAlive(lockPid));
 
-  const evidenceExists = existsSync(evidenceDir) && statSync(evidenceDir).isDirectory();
+  const evidenceExists = Boolean(
+    evidenceDir && existsSync(evidenceDir) && statSync(evidenceDir).isDirectory(),
+  );
   const preservedFiles = evidenceExists
     ? snapshotDirectoryManifest(evidenceDir).entries.map((entry) => entry.relPath)
     : [];
@@ -1318,15 +1867,18 @@ async function cmdCleanup(flags) {
       remainingApiListeners.length === 0 &&
       remainingCdpListeners.length === 0 &&
       hostElloUnchanged &&
-      (!existsSync(state.stateDir) || Boolean(flags['preserve-state-root'])) &&
+      (!existsSync(realStateDir) || Boolean(flags['preserve-state-root'])) &&
+      (!externalRepoRoot || !existsSync(externalRepoRoot)) &&
       evidenceExists &&
       preservedFiles.length > 0,
     cleanedAt: new Date().toISOString(),
     pidsExited,
     terminated: {
       servePid: state.servePid,
+      servePgid: serveGroup,
       serveLockPid: lockPid,
       daemonPid: state.daemonPid,
+      daemonPgid: daemonGroup,
       electronPid: state.electronPid,
     },
     portsFreed: {
@@ -1337,8 +1889,8 @@ async function cmdCleanup(flags) {
     },
     hostElloUnchanged,
     hostElloDiff,
-    stateDirRemoved: !existsSync(state.stateDir),
-    sampleRepoRemoved: !state.sampleRepoRoot || !existsSync(state.sampleRepoRoot),
+    stateDirRemoved: !existsSync(realStateDir),
+    sampleRepoRemoved: !externalRepoRoot || !existsSync(externalRepoRoot),
     evidenceDir,
     preservedEvidenceFiles: preservedFiles,
   };
@@ -1351,6 +1903,11 @@ async function cmdCleanup(flags) {
     writeJsonAtomic(join(evidenceDir, 'cleanup.json'), cleanupReport);
   }
 
+  return cleanupReport;
+}
+
+async function cmdCleanup(flags) {
+  const cleanupReport = await performCleanup(flags);
   process.stdout.write(`${JSON.stringify(cleanupReport, null, 2)}\n`);
   if (!cleanupReport.ok) {
     process.exit(1);
