@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from ello.services.realtime import HarnessId
 from ello_agent.definition import AgentSpec
 from ello_agent.models.profile import ReasoningEffort
+from ello_agent.session import ChangedFileEntry
 
 from .models import (
     AlertEvent,
@@ -116,6 +117,7 @@ class HarnessRunResult:
     transport_mode: str | None = None
     journal_messages_persisted: bool = False
     last_journal_node_id: str | None = None
+    changed_files: tuple[ChangedFileEntry, ...] = ()
 
 
 class HarnessRunHandle(Protocol):

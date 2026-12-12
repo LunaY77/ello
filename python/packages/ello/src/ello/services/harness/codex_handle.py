@@ -512,6 +512,7 @@ class CodexDualTrackHandle:
             error_code=error_code,
             error_message=error_message,
             transport_mode="app_server",
+            changed_files=self._stream_state.changed_files_snapshot(),
         )
 
 

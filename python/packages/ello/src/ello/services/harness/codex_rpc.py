@@ -27,6 +27,7 @@ from .base import (
     HarnessRunRequest,
     prepend_ello_bin_to_path,
 )
+from .changed_files import record_codex_file_change
 from .codex_protocol import (
     AppServerHandshakeError,
     classify_codex_error,
@@ -387,7 +388,9 @@ class CodexAppServerEventRouter:
             self._stream_state.tool_calls += 1
             call_id = str(params.get("callId") or params.get("id") or f"codex_call_{self._stream_state.tool_calls}")
             name = str(params.get("name") or params.get("tool") or "tool")
-            self._span_bridge.on_tool_started(call_id, name, arguments=params.get("arguments") or params.get("input"))
+            raw_args = params.get("arguments") or params.get("input")
+            self._stream_state.record_tool_call(call_id, name, raw_args)
+            self._span_bridge.on_tool_started(call_id, name, arguments=raw_args)
             self._emit(
                 HarnessEvent(
                     event=SessionEventType.TOOL_STARTED,
@@ -399,9 +402,17 @@ class CodexAppServerEventRouter:
             )
             return
         call_id = str(params.get("callId") or params.get("id") or "")
-        name = str(params.get("name") or params.get("tool") or "tool")
+        cached_name, cached_args = self._stream_state.pop_tool_call(call_id)
+        name = str(params.get("name") or params.get("tool") or cached_name or "tool")
         safe_out = redact_tool_output(name, cast(JsonValue, params.get("output", "")), redactor=self._run_redactor)
-        outcome = "failed" if params.get("isError") or params.get("status") == "failed" else "ok"
+        status_str = str(params.get("status") or "").strip().lower()
+        failed = bool(params.get("isError")) or status_str in {"failed", "declined", "cancelled"}
+        outcome = "failed" if failed else "ok"
+        if not failed and name.lower() in {"file_change", "filechange", "apply_patch"}:
+            merged_item = dict(params)
+            if "arguments" not in merged_item and cached_args is not None:
+                merged_item["arguments"] = cached_args
+            record_codex_file_change(self._stream_state.changed_files, merged_item, cwd=self._request.boundary.cwd)
         self._span_bridge.on_tool_finished(call_id, outcome=outcome, result=safe_out)
         self._emit(
             HarnessEvent(
@@ -412,6 +423,18 @@ class CodexAppServerEventRouter:
                 payload={"call_id": call_id, "name": name, "outcome": outcome, "output": safe_out},
             )
         )
+
+    def _handle_item_completed(self, params: Mapping[str, Any]) -> None:
+        """捕获 Codex `app-server` 终态 `item/completed` 中的成功 `fileChange` 记录。"""
+        raw_item = params.get("item")
+        item_map = cast(Mapping[str, Any], raw_item) if isinstance(raw_item, Mapping) else params
+        itype = str(item_map.get("type") or "").strip()
+        if itype not in {"fileChange", "file_change"}:
+            return
+        status_str = str(item_map.get("status") or "").strip().lower()
+        if status_str in {"failed", "declined", "cancelled", "error"}:
+            return
+        record_codex_file_change(self._stream_state.changed_files, item_map, cwd=self._request.boundary.cwd)
 
     def _record_usage(self, usage_map: Mapping[str, Any]) -> None:
         self._emit(self._harness.record_codex_usage(usage_map, self._request, self._stream_state))
@@ -432,6 +455,9 @@ class CodexAppServerEventRouter:
             return False
         if method in {"item/toolCall/started", "item/toolCall/completed"}:
             self._emit_tool(method, params)
+            return False
+        if method in {"item/completed", "item/fileChange/completed"}:
+            self._handle_item_completed(params)
             return False
         if method == "turn/usage":
             self._record_usage(params)

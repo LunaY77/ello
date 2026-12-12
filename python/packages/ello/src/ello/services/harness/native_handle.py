@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import JsonValue
 
@@ -26,9 +26,9 @@ from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, SessionNotFoundError
 from ello_agent.events import RunCancelled, RunCompleted, RunFailed
 from ello_agent.library import DirectoryLibrary, UserLibrary
-from ello_agent.messages import ReasoningItem
+from ello_agent.messages import FunctionCallItem, FunctionCallOutputItem, ReasoningItem
 from ello_agent.models import ResolvedModel
-from ello_agent.session import DagSessionWriter, RunEndedData, RunStartedData, SessionHeaderV4
+from ello_agent.session import ChangedFileEntry, DagSessionWriter, RunEndedData, RunStartedData, SessionHeaderV4
 from ello_agent.skills import SkillLoader
 from ello_agent.tools import BUILTIN_TOOLS
 
@@ -45,11 +45,13 @@ from .base import (
     render_run_inputs,
     resolve_w3c_trace_context,
 )
+from .changed_files import ChangedFilesTracker, record_native_tool_change
 from .multimodal import stage_run_inputs_sync
 from .native_context import (
     compute_exact_context,
     count_text_tokens,
     merge_inputs_for_agent,
+    parse_tool_arguments,
     usage_from_totals,
 )
 from .native_events import NativeEventForwarder, build_native_tool_gate
@@ -253,6 +255,27 @@ class NativeRunHandle:
                 chunks.extend(part.text for part in msg.item.summary if part.text)
         return "\n".join(chunks).strip()
 
+    def _extract_run_changed_files(self, agent: Agent) -> tuple[ChangedFileEntry, ...]:
+        """从本轮 Native `edit`/`write` 成功工具结果提取单轮文件变更快照（过滤失败或被拒调用）。"""
+        tracker = ChangedFilesTracker()
+        calls_by_id: dict[str, tuple[str, dict[str, JsonValue]]] = {}
+        cwd = self._request.boundary.cwd
+        for msg in agent.context.history:
+            if msg.meta.run_id != self._request.run_id:
+                continue
+            if isinstance(msg.item, FunctionCallItem):
+                calls_by_id[msg.item.call_id] = (msg.item.name, parse_tool_arguments(msg.item.arguments))
+                continue
+            if not isinstance(msg.item, FunctionCallOutputItem) or msg.meta.outcome in {"failed", "retry"}:
+                continue
+            meta_raw = msg.meta.metadata
+            meta: Mapping[str, Any] = cast(Mapping[str, Any], meta_raw) if isinstance(meta_raw, Mapping) else {}
+            if meta.get("approved") is False:
+                continue
+            tool_name, args = calls_by_id.get(msg.item.call_id, ("", {}))
+            record_native_tool_change(tracker, tool_name=tool_name, args=args, meta=meta, cwd=cwd)
+        return tracker.snapshot()
+
     async def _open_or_create_writer(
         self, spec: AgentSpec
     ) -> tuple[DagSessionWriter, Sequence[Message], Checkpoint | None, int, Sequence[str]]:
@@ -285,6 +308,7 @@ class NativeRunHandle:
         error_message: str | None = None,
         journal_messages_persisted: bool = False,
         last_journal_node_id: str | None = None,
+        changed_files: tuple[ChangedFileEntry, ...] = (),
     ) -> HarnessRunResult:
         safe_output = self._run_redactor.redact_text(output) if output else ""
         safe_thinking = self._run_redactor.redact_text(thinking) if thinking else ""
@@ -305,6 +329,7 @@ class NativeRunHandle:
             transport_mode="in_process",
             journal_messages_persisted=journal_messages_persisted,
             last_journal_node_id=last_journal_node_id,
+            changed_files=changed_files,
         )
 
     async def _finalize_terminal_event(
@@ -323,6 +348,7 @@ class NativeRunHandle:
         last_node_raw = getattr(journal_log, "last_node_id", None) if journal_log is not None else None
         last_node_id = last_node_raw if isinstance(last_node_raw, str) else None
         thinking_text = self._extract_run_thinking(agent)
+        changed_files = self._extract_run_changed_files(agent)
 
         if isinstance(terminal, RunCompleted):
             if self._forwarder.latest_context is None:
@@ -339,7 +365,9 @@ class NativeRunHandle:
                         at=datetime.now(UTC),
                         status="completed",
                         usage=terminal.result.usage,
-                    )
+                        changed_files=changed_files,
+                    ),
+                    has_file_changes=bool(changed_files),
                 )
                 await writer.sync()
             reasoning_sum = sum(
@@ -354,6 +382,7 @@ class NativeRunHandle:
                 usage=usage_from_totals(terminal.result.usage, reasoning_tokens=reasoning_sum),
                 journal_messages_persisted=used_journal,
                 last_journal_node_id=last_node_id,
+                changed_files=changed_files,
             )
 
         if isinstance(terminal, RunCancelled):
@@ -364,7 +393,9 @@ class NativeRunHandle:
                         at=datetime.now(UTC),
                         status="cancelled",
                         aborted_usage=terminal.aborted_usage,
-                    )
+                        changed_files=changed_files,
+                    ),
+                    has_file_changes=bool(changed_files),
                 )
                 await writer.sync()
             return self._build_result(
@@ -372,6 +403,7 @@ class NativeRunHandle:
                 thinking=thinking_text,
                 journal_messages_persisted=used_journal,
                 last_journal_node_id=last_node_id,
+                changed_files=changed_files,
             )
 
         err = terminal.error if isinstance(terminal, RunFailed) else ElloError("Native run ended unexpectedly")
@@ -385,7 +417,9 @@ class NativeRunHandle:
                     error_code=err.code,
                     error_message=safe_err_msg,
                     aborted_usage=terminal.aborted_usage if isinstance(terminal, RunFailed) else None,
-                )
+                    changed_files=changed_files,
+                ),
+                has_file_changes=bool(changed_files),
             )
             await writer.sync()
         self._emit(
@@ -404,6 +438,7 @@ class NativeRunHandle:
             error_message=safe_err_msg,
             journal_messages_persisted=used_journal,
             last_journal_node_id=last_node_id,
+            changed_files=changed_files,
         )
 
     async def _run_agent(self) -> HarnessRunResult:

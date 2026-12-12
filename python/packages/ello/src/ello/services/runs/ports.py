@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from ello.models.enums import ContextBreakdown, RunTriggerKind
 from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello.tracing.context import W3CTraceContext
+from ello_agent.session import ChangedFileEntry
 
 if TYPE_CHECKING:
     from ello.tracing.harness import HarnessRunSpan
@@ -123,6 +124,7 @@ class HarnessRunOutcome(BaseModel):
     context_window: int | None = Field(default=None, ge=0)
     context_breakdown: ContextBreakdown | None = None
     has_file_changes: bool = False
+    changed_files: tuple[ChangedFileEntry, ...] = ()
     last_suggestion: str | None = None
     error_code: str | None = None
     error_message: str | None = None
