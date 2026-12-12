@@ -30,10 +30,14 @@ class SessionEventType(StrEnum):
     APPROVAL_REQUESTED = "approval.requested"
     APPROVAL_RESOLVED = "approval.resolved"
     CONTEXT_UPDATED = "context.updated"
+    SUBAGENT_STARTED = "subagent.started"
+    SUBAGENT_PROGRESS = "subagent.progress"
+    SUBAGENT_COMPLETED = "subagent.completed"
     QUEUE_UPDATED = "queue.updated"
     BROWSER_AGENT_CURSOR = "browser.agent_cursor"
     BROWSER_HANDOFF_REQUIRED = "browser.handoff_required"
     SUGGESTION_GENERATED = "suggestion.generated"
+    SYSTEM_NOTICE = "system.notice"
     ERROR = "error"
 
 

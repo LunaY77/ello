@@ -6,7 +6,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from .bootstrap import router as bootstrap_router
-from .bot_groups import router as bot_groups_router
+from .bot_folders import router as bot_folders_router
 from .bots import router as bots_router
 from .browser import router as browser_router
 from .comments import router as comments_router
@@ -35,7 +35,7 @@ v1_router.include_router(usage_router)
 v1_router.include_router(settings_router)
 v1_router.include_router(events_router)
 v1_router.include_router(bots_router)
-v1_router.include_router(bot_groups_router)
+v1_router.include_router(bot_folders_router)
 v1_router.include_router(memory_router)
 v1_router.include_router(projects_router)
 v1_router.include_router(worktrees_router)

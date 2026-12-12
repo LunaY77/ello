@@ -19,6 +19,8 @@ class ItemErrorCode(StrEnum):
     ITEM_DEPENDENCY_CYCLE = "ITEM_DEPENDENCY_CYCLE"
     ITEM_HIERARCHY_CYCLE = "ITEM_HIERARCHY_CYCLE"
     WORK_ITEM_SCOPE_FORBIDDEN = "WORK_ITEM_SCOPE_FORBIDDEN"
+    WORK_ITEM_GATE_FAILED = "WORK_ITEM_GATE_FAILED"
+    WORK_ITEM_ILLEGAL_TRANSITION = "WORK_ITEM_ILLEGAL_TRANSITION"
 
 
 class ItemTreeDepthExceededError(DomainError):
@@ -95,10 +97,45 @@ class WorkItemScopeForbiddenError(DomainError):
         super().__init__(message or self.default_message, details=dict(details))
 
 
+class WorkItemGateFailedError(DomainError):
+    """工作项置 `done` 未通过控制面 5 项关单硬检（409）。"""
+
+    code = DomainErrorCode.CONFLICT
+    error_code = ItemErrorCode.WORK_ITEM_GATE_FAILED.value
+    http_status = 409
+    retryable = False
+    default_message = "Work item cannot be marked done because closing gates failed."
+
+    def __init__(self, *, item_id: str, failed_checks: Sequence[str]) -> None:
+        checks_list: list[JsonValue] = list(failed_checks)
+        super().__init__(
+            f"Work item '{item_id}' failed closing gate(s): {'; '.join(failed_checks)}.",
+            details={"item_id": item_id, "failed_checks": checks_list},
+        )
+
+
+class WorkItemIllegalTransitionError(DomainError):
+    """工作项状态迁移不在 `LEGAL_WORK_ITEM_TRANSITIONS` 允许集合内。"""
+
+    code = DomainErrorCode.CONFLICT
+    error_code = ItemErrorCode.WORK_ITEM_ILLEGAL_TRANSITION.value
+    http_status = 409
+    retryable = False
+    default_message = "Illegal work item status transition."
+
+    def __init__(self, *, item_id: str, from_status: str, to_status: str) -> None:
+        super().__init__(
+            f"Illegal work item transition '{from_status}' -> '{to_status}' for '{item_id}'.",
+            details={"item_id": item_id, "from_status": from_status, "to_status": to_status},
+        )
+
+
 __all__ = [
     "ItemDependencyCycleError",
     "ItemErrorCode",
     "ItemHierarchyCycleError",
     "ItemTreeDepthExceededError",
+    "WorkItemGateFailedError",
+    "WorkItemIllegalTransitionError",
     "WorkItemScopeForbiddenError",
 ]

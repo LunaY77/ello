@@ -27,6 +27,8 @@ from ello.services.sessions import (
     QueueItemResponse,
     QueueListResponse,
     RecordBranchMode,
+    ResolveBotOfferRequest,
+    ResolveBotOfferResponse,
     RestoreRequest,
     RestoreResponse,
     ResumeSessionRequest,
@@ -292,6 +294,20 @@ async def merge_side_chat(
 async def handover_session(sid: str, body: HandoverRequest, manager: SessionManagerDep) -> HandoverResponse:
     """将会话移交至另一 Bot 或 Harness。"""
     return await manager.handover_session(sid, body)
+
+
+@_http_router.post(
+    "/sessions/{sid}/bot-offers/{offer_id}",
+    response_model=ResolveBotOfferResponse,
+)
+async def resolve_bot_offer(
+    sid: str,
+    offer_id: str,
+    body: ResolveBotOfferRequest,
+    manager: SessionManagerDep,
+) -> ResolveBotOfferResponse:
+    """持久化更新对话流中某条 Bot 创建提议卡片的状态（`created` / `dismissed` / `pending`）。"""
+    return await manager.resolve_bot_offer(sid, offer_id, body)
 
 
 router.include_router(_http_router)

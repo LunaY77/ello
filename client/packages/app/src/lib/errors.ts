@@ -17,6 +17,8 @@ const MESSAGES: Record<string, string> = {
   CONFLICT_REVISION: '数据已被其他端修改，请刷新后重试',
   RUN_ACTIVE: '当前会话有任务正在运行，请先停止或等待完成',
   MODEL_UNAVAILABLE: '所选模型当前不可用，可切换备选模型或原地交接',
+  HARNESS_FULL_ACCESS_FORBIDDEN: '当前引擎策略禁止完全访问模式（full_access）',
+  RUN_TIMEOUT: '本次执行已超时终止',
   SERVICE_UNAVAILABLE: '服务正在停止或暂不可用',
   SERVER_DRAINING: '服务正在停止',
   STALE_DISPATCH: '该任务已被改派或取消',
@@ -39,6 +41,9 @@ const MESSAGES_EN: Record<string, string> = {
   RUN_ACTIVE: 'A run is already active in this session; stop or wait for it',
   MODEL_UNAVAILABLE:
     'Selected model is currently unavailable; switch to a fallback model or hand off',
+  HARNESS_FULL_ACCESS_FORBIDDEN:
+    'Full access mode is forbidden by the current engine policy',
+  RUN_TIMEOUT: 'The run timed out and was terminated',
   SERVICE_UNAVAILABLE: 'Service is stopping or temporarily unavailable',
   SERVER_DRAINING: 'Service is shutting down',
   STALE_DISPATCH: 'This task has been reassigned or cancelled',

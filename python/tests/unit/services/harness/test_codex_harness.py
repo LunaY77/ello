@@ -36,8 +36,8 @@ def _write_script(path: Path, body: str) -> Path:
 
 
 def test_codex_four_level_permission_mapping() -> None:
-    assert codex_permission_flags("ask") == ["-s", "workspace-write", "-a", "on-request"]
-    assert codex_permission_flags("accept_edits") == ["-s", "workspace-write", "-a", "on-request"]
+    assert codex_permission_flags("ask") == ["-s", "read-only", "-c", 'approval_policy="on-request"']
+    assert codex_permission_flags("accept_edits") == ["-s", "workspace-write", "-c", 'approval_policy="on-request"']
     assert codex_permission_flags("smart_auto") == ["--approve-for-me"]
     assert codex_permission_flags("full_access") == ["--dangerously-bypass-approvals-and-sandbox"]
 
@@ -98,7 +98,9 @@ send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta
 steer_req = recv()
 assert steer_req["method"] == "turn/steer"
 send({{"jsonrpc": "2.0", "id": steer_req["id"], "result": {{"ok": True}}}})
-send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": steer_req["params"]["input"]}}}})
+steer_input = steer_req["params"]["input"]
+steer_text = steer_input[0]["text"] if isinstance(steer_input, list) else steer_input
+send({{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": {{"delta": steer_text}}}})
 send({{
     "jsonrpc": "2.0",
     "method": "turn/completed",
@@ -164,8 +166,11 @@ with open({str(trace_file)!r}, "w", encoding="utf-8") as fp:
     assert approvals[0].tool_name == "shell"
 
     trace = json.loads(trace_file.read_text(encoding="utf-8"))
-    assert "-s" in trace["argv"] and "workspace-write" in trace["argv"]
-    assert "-a" in trace["argv"] and "on-request" in trace["argv"]
+    assert trace["argv"] == ["app-server", "--stdio"]
+    thread_msg = next(msg for msg in trace["messages"] if msg.get("method") == "thread/start")
+    assert thread_msg["params"]["sandbox"] == "workspace-write"
+    assert thread_msg["params"]["approvalPolicy"] == "on-request"
+    assert thread_msg["params"]["cwd"] == str(tmp_path)
 
 
 async def test_codex_automatic_fallback_to_exec_json_when_app_server_fails(tmp_path: Path) -> None:

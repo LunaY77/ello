@@ -193,7 +193,7 @@ async def test_c11_home_session_reset_busy_409_force_stop_and_idempotency(tmp_pa
         task_registry=task_registry,
     )
     try:
-        bot = await registry.create(CreateBotInput(handle="home-bot", display_name="Home Bot"))
+        bot = await registry.create(CreateBotInput(name="home-bot"))
         old_home = await SessionRepository(db).get_home_for_bot(bot.id)
         assert old_home is not None
 
@@ -294,7 +294,7 @@ async def test_c14_c15_c17_segments_rewind_cleanup_and_branches(tmp_path: Path) 
         task_registry=task_registry,
     )
     try:
-        bot = await registry.create(CreateBotInput(handle="dev-bot", display_name="Dev Bot"))
+        bot = await registry.create(CreateBotInput(name="dev-bot"))
         sess = await manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Main Feature"))
 
         # C14: ImageRefSegment 越界校验返回 400
@@ -402,8 +402,8 @@ async def test_c28_full_history_session_search_archived_home_and_bot_filter(tmp_
     """验证 C28：跨全量历史（>50 条）检索命中老会话、归档旧 Home 与 include_home/bot_id 筛选。"""
     db, hub, _inbox, registry, manager, _scheduler, _runner = await _make_session_stack(tmp_path)
     try:
-        bot_a = await registry.create(CreateBotInput(handle="alpha", display_name="Alpha SearchTarget"))
-        bot_b = await registry.create(CreateBotInput(handle="beta", display_name="Beta Bot"))
+        bot_a = await registry.create(CreateBotInput(name="Alpha SearchTarget"))
+        bot_b = await registry.create(CreateBotInput(name="beta"))
 
         # 重置 Alpha 的 Home Chat，产生一条已归档的旧 Home 会话
         reset_res = await manager.reset_home_session(bot_a.id, HomeSessionResetRequest(force_stop=True))
@@ -449,8 +449,8 @@ async def test_c19_swarm_task_view_and_event_hydrate_handles_and_branch(tmp_path
     """验证 C19：SwarmTaskView 与 Global SSE `swarm.task_updated` 水合 origin/assigned handle 与 worktree_branch。"""
     db, hub, _inbox, registry, manager, scheduler, _runner = await _make_session_stack(tmp_path)
     try:
-        lead_bot = await registry.create(CreateBotInput(handle="lead-bot", display_name="Lead"))
-        worker_bot = await registry.create(CreateBotInput(handle="worker-bot", display_name="Worker"))
+        lead_bot = await registry.create(CreateBotInput(name="lead-bot"))
+        worker_bot = await registry.create(CreateBotInput(name="worker-bot"))
         proj = await ProjectRepository(db).create(name="ello", root_path=str(tmp_path / "repo"))
         wt = await WorktreeRepository(db).create(
             project_id=proj.id,
@@ -473,14 +473,14 @@ async def test_c19_swarm_task_view_and_event_hydrate_handles_and_branch(tmp_path
             dispatch_run=False,
         )
         assert spawned.task.origin_bot_id == lead_bot.id
-        assert spawned.task.origin_bot_handle == "lead-bot"
-        assert spawned.task.assigned_bot_handle == "worker-bot"
+        assert spawned.task.origin_bot_name == "lead-bot"
+        assert spawned.task.assigned_bot_name == "worker-bot"
         assert spawned.task.worktree_branch == "feat/69-ui-ux-be-wave1"
 
         listed = await swarm.list_tasks(spawned.task.swarm_id)
         assert len(listed) == 1
-        assert listed[0].origin_bot_handle == "lead-bot"
-        assert listed[0].assigned_bot_handle == "worker-bot"
+        assert listed[0].origin_bot_name == "lead-bot"
+        assert listed[0].assigned_bot_name == "worker-bot"
         assert listed[0].worktree_branch == "feat/69-ui-ux-be-wave1"
 
         # 校验 Global SSE 广播载荷包含全部水合字段
@@ -492,8 +492,8 @@ async def test_c19_swarm_task_view_and_event_hydrate_handles_and_branch(tmp_path
                 break
         assert task_evt is not None
         assert task_evt.payload["origin_bot_id"] == lead_bot.id
-        assert task_evt.payload["origin_bot_handle"] == "lead-bot"
-        assert task_evt.payload["assigned_bot_handle"] == "worker-bot"
+        assert task_evt.payload["origin_bot_name"] == "lead-bot"
+        assert task_evt.payload["assigned_bot_name"] == "worker-bot"
         assert task_evt.payload["worktree_branch"] == "feat/69-ui-ux-be-wave1"
         sub.close()
     finally:
@@ -509,7 +509,7 @@ async def test_c20_concurrent_double_click_resolve_returns_200_without_spurious_
     db = Database(tmp_path, _Clock())
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="sec-bot", display_name="Sec Bot")
+        bot = await BotRepository(db).create(name="sec-bot")
         sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
         service = InboxService(db)
         item = await service.create_item(
@@ -594,7 +594,7 @@ async def test_c23_browser_takeover_409_post_approval_recheck_and_ledger_flush(t
     hub = RealtimeHub(ws_token="tok")  # noqa: S106
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="br-bot", display_name="Browser Bot")
+        bot = await BotRepository(db).create(name="br-bot")
         sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
         inbox = InboxService(db, hub=hub)
         runner = _RecordingBrowserRunner()
@@ -743,7 +743,7 @@ async def test_c23_batch_executor_mid_batch_takeover_interrupts_remaining_steps(
     hub = RealtimeHub(ws_token="tok")  # noqa: S106
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="batch-bot", display_name="Batch Bot")
+        bot = await BotRepository(db).create(name="batch-bot")
         sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
         inbox = InboxService(db, hub=hub)
         step0_started = asyncio.Event()
@@ -888,7 +888,7 @@ async def test_c11_stop_session_locked_timeout_escalates_force_kill_and_blocks_a
         )
         registry1 = BotRegistry(db1, tmp_path / "case1", realtime=hub1, session_journal=journal1)
         manager1 = SessionManager(db=db1, journal=journal1, scheduler=scheduler1, runner=runner1)
-        bot1 = await registry1.create(CreateBotInput(handle="kill-ok", display_name="Kill OK"))
+        bot1 = await registry1.create(CreateBotInput(name="kill-ok"))
         home1 = await SessionRepository(db1).get_home_for_bot(bot1.id)
         assert home1 is not None
 
@@ -922,7 +922,7 @@ async def test_c11_stop_session_locked_timeout_escalates_force_kill_and_blocks_a
         )
         registry2 = BotRegistry(db2, tmp_path / "case2", realtime=hub2, session_journal=journal2)
         manager2 = SessionManager(db=db2, journal=journal2, scheduler=scheduler2, runner=runner2)
-        bot2 = await registry2.create(CreateBotInput(handle="kill-stuck", display_name="Kill Stuck"))
+        bot2 = await registry2.create(CreateBotInput(name="kill-stuck"))
         home2 = await SessionRepository(db2).get_home_for_bot(bot2.id)
         assert home2 is not None
 
@@ -958,7 +958,7 @@ async def _assert_c17_three_level_nested_lineage(tmp_path: Path, *, run_delay: f
         runner=_StubRunner(run_delay=run_delay),
     )
     try:
-        bot = await registry.create(CreateBotInput(handle="tree-bot", display_name="Tree Bot"))
+        bot = await registry.create(CreateBotInput(name="tree-bot"))
         sess_a = await manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Root A"))
 
         msg_a1 = await manager.send_message(sess_a.id, MessageIngressRequest(segments=[TextSegment(text="turn 1")]))

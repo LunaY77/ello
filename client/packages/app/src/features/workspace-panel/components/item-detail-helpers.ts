@@ -105,9 +105,9 @@ export function buildHonestRelayChain(
   item: WorkItemView,
   children: readonly WorkItemView[],
 ): RelayChainModel | null {
-  const currentName = pureBotName(item.owner_bot_handle || item.owner_bot_id);
+  const currentName = pureBotName(item.owner_bot_name || item.owner_bot_id);
   const originName = item.origin_bot_id
-    ? pureBotName(item.origin_bot_handle || item.origin_bot_id)
+    ? pureBotName(item.origin_bot_name || item.origin_bot_id)
     : '';
   const hasUpstream = Boolean(
     item.origin_bot_id && originName && originName !== currentName,
@@ -121,9 +121,7 @@ export function buildHonestRelayChain(
   const seenDownstream = new Set<string>();
   for (const child of children) {
     if (child.status !== 'planned') continue;
-    const childOwner = pureBotName(
-      child.owner_bot_handle || child.owner_bot_id,
-    );
+    const childOwner = pureBotName(child.owner_bot_name || child.owner_bot_id);
     if (!childOwner || childOwner === currentName) continue;
     if (seenDownstream.has(child.owner_bot_id)) continue;
     seenDownstream.add(child.owner_bot_id);

@@ -19,6 +19,8 @@ from ._fs import clip, display_arg, display_path
 from ._ripgrep import EXCLUDE_VCS, SearchRoot, rg_text, run_rg, search_root, split_globs, stderr_note
 
 MAX_MATCH_CHARS = 500
+MAX_GREP_CHARS = 30_000
+MAX_HEAD_LIMIT = 200
 _STAT_CONCURRENCY = 64
 
 type OutputMode = Literal["files_with_matches", "content", "count"]
@@ -45,9 +47,10 @@ class GrepArgs(BaseModel):
     ignore_case: bool = Field(default=False, alias="-i", description="Case insensitive search")
     multiline: bool = Field(default=False, description="Allow patterns to span lines; `.` also matches newlines")
     head_limit: int = Field(
-        default=250,
-        ge=0,
-        description="Maximum entries to return: lines for content, files otherwise; 0 means no limit",
+        default=100,
+        ge=1,
+        le=MAX_HEAD_LIMIT,
+        description="Maximum entries to return (1-200): lines for content, files otherwise",
     )
     offset: int = Field(default=0, ge=0, description="Skip this many entries, for paging")
 
@@ -73,6 +76,7 @@ class _Page(BaseModel):
     total: int
     offset: int
     warning: str | None = None
+    truncated: bool = False
 
 
 class GrepFilesOutput(_Page):
@@ -150,11 +154,23 @@ class GrepTool(Tool[GrepArgs, GrepOutput]):
         end = output.offset + shown
         if output.warning:
             lines.append(output.warning)
-        if end < output.total:
-            lines.append(
-                f"[Showing results {output.offset + 1}-{end} of {output.total}. Use offset={end} to see more.]"
+        rendered: list[str] = []
+        used_chars = 0
+        char_capped = False
+        for line in lines:
+            cost = len(line) + 1
+            if rendered and used_chars + cost > MAX_GREP_CHARS:
+                char_capped = True
+                break
+            rendered.append(line)
+            used_chars += cost
+        if char_capped or output.truncated or end < output.total:
+            rendered.append(
+                f"[Showing results {output.offset + 1}-{end}"
+                f"{'+' if output.truncated else f' of {output.total}'}. "
+                f"Narrow with path/glob/type/pattern or use offset={end} to see more.]"
             )
-        return "\n".join(lines)
+        return "\n".join(rendered)
 
     def display(self, args: GrepArgs, cwd: Path | None) -> ToolDisplay:
         """带引号的模式、非默认的搜索路径和输出模式。"""
@@ -223,18 +239,34 @@ class _Search:
 
     async def content(self) -> GrepContentOutput:
         args = self.args
-        stop = args.offset + args.head_limit if args.head_limit else None
+        stop = args.offset + args.head_limit
         lines = _ContentLines(self.root, self.env.cwd, args.offset, stop)
         context = [
             *(["-A", str(args.after)] if args.after is not None else []),
             *(["-B", str(args.before)] if args.before is not None else []),
             *(["-C", str(args.context)] if args.context is not None else []),
         ]
-        result = await self._run(["--json", *context], lines.add)
+        result = await self._run(
+            ["--json", *context],
+            lines.add,
+            should_stop=lambda: lines.reached_limit,
+        )
         warning = stderr_note(result, bool(lines.total))
-        return GrepContentOutput(lines=lines.kept, total=lines.total, offset=args.offset, warning=warning)
+        return GrepContentOutput(
+            lines=lines.kept,
+            total=lines.total,
+            offset=args.offset,
+            warning=warning,
+            truncated=lines.reached_limit,
+        )
 
-    async def _run(self, mode: list[str], on_line: Callable[[str], None]) -> CommandResult:
+    async def _run(
+        self,
+        mode: list[str],
+        on_line: Callable[[str], None],
+        *,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> CommandResult:
         args = self.args
         options = [
             "--hidden",
@@ -248,7 +280,7 @@ class _Search:
             "-e",
             args.pattern,
         ]
-        return await run_rg(self.env, self.root, options, on_line)
+        return await run_rg(self.env, self.root, options, on_line, should_stop=should_stop)
 
     async def _by_mtime(self, paths: list[Path]) -> list[Path]:
         limit = asyncio.Semaphore(_STAT_CONCURRENCY)
@@ -279,8 +311,11 @@ class _ContentLines:
     stop: int | None
     total: int = 0
     kept: list[GrepLine] = field(default_factory=list[GrepLine])
+    reached_limit: bool = False
 
     def add(self, raw: str) -> None:
+        if self.reached_limit:
+            return
         event = json.loads(raw)
         if event["type"] not in ("match", "context"):
             return
@@ -288,8 +323,11 @@ class _ContentLines:
         path = display_path(self.root.absolute(rg_text(data["path"])), self.cwd)
         for index, text in enumerate(rg_text(data["lines"]).splitlines() or [""]):
             position, self.total = self.total, self.total + 1
-            if position < self.start or (self.stop is not None and position >= self.stop):
+            if position < self.start:
                 continue
+            if self.stop is not None and position >= self.stop:
+                self.reached_limit = True
+                return
             number = data["line_number"] + index
             match = event["type"] == "match"
             self.kept.append(GrepLine(path=path, line=number, text=clip(text, MAX_MATCH_CHARS), is_match=match))

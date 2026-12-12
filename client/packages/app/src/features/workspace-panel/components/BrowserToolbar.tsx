@@ -4,6 +4,7 @@ import {
   Camera,
   Code2,
   ExternalLink,
+  FileCode2,
   Globe,
   Laptop,
   Lock,
@@ -77,6 +78,14 @@ function TrustIcon({ kind, label }: { kind: UrlTrustKind; label: string }) {
           data-trust="localhost"
         />
       );
+    case 'file':
+      return (
+        <FileCode2
+          aria-label={label}
+          className="size-3 shrink-0 text-muted-foreground"
+          data-trust="file"
+        />
+      );
     case 'http':
     case 'invalid':
       return (
@@ -119,7 +128,7 @@ export function BrowserToolbar({
   onNewSubTab,
   onMoreMenuOpenChange,
 }: BrowserToolbarProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const inputId = useId();
   const errorId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -138,7 +147,9 @@ export function BrowserToolbar({
       ? t('browser.httpsSecure')
       : trustKind === 'localhost'
         ? t('browser.localhostDev')
-        : t('browser.httpUnencrypted');
+        : trustKind === 'file'
+          ? pick({ zh: '本地工作区文件', en: 'Local workspace file' })
+          : t('browser.httpUnencrypted');
 
   const inspectLabel = inspectMode
     ? t('browser.inspectElementStop')

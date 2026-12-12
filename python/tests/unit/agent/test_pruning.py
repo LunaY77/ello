@@ -129,10 +129,11 @@ def compactor(context: ContextManager, summarizer: Summarizer, threshold: int, *
 def test_long_text_keeps_head_and_marker() -> None:
     message = Message.tool("c", BIG, metadata={"path": "a"})
     pruned = prune_message(message)
-    assert pruned.content == (
-        BIG[:1_000] + "\n[Earlier tool output pruned: showing the first 1,000 of 10,000 characters. "
-        "Run the tool again if you need the rest.]"
-    )
+    assert isinstance(pruned.content, str)
+    assert pruned.content.startswith("[Pruned tool output:")
+    assert "path=a" in pruned.content
+    assert BIG[:300] in pruned.content
+    assert BIG[-1_200:] in pruned.content
     assert (pruned.tool_call_id, pruned.at, pruned.outcome, pruned.metadata) == (
         message.tool_call_id,
         message.at,
@@ -148,8 +149,10 @@ def test_small_results_are_unchanged(content: Content) -> None:
 
 
 def test_failed_results_and_other_roles_are_unchanged() -> None:
+    # RFC-1B P1-2: 取消失败工具输出免疫（保尾裁剪），但非 tool 角色仍原样返回
     failed = Message.tool("c", "x" * 5_000, outcome="failed")
-    assert prune_message(failed) is failed
+    pruned_failed = prune_message(failed)
+    assert pruned_failed is not failed and "[Pruned tool output:" in pruned_failed.text
     long_user = user(BIG)
     assert prune_message(long_user) is long_user
 
@@ -171,8 +174,9 @@ def test_long_text_with_image_is_truncated_once() -> None:
     assert isinstance(pruned, list) and len(pruned) == 2
     assert (
         isinstance(pruned[0], InputTextPart)
-        and pruned[0].text.startswith(BIG[:1_000])
-        and "of 10,000 characters" in pruned[0].text
+        and pruned[0].text.startswith("[Pruned tool output:")
+        and BIG[:300] in pruned[0].text
+        and BIG[-1_200:] in pruned[0].text
     )
     assert pruned[1] == text_part(PRUNED_IMAGE)
 
@@ -220,7 +224,7 @@ async def test_view_prunes_only_before_the_mark_and_history_is_unchanged() -> No
     view = await context.build()
     assert view[:4] != history[:4] and view[4:] == history[4:]
     assert context.history == tuple(history)
-    assert view[2].role == "tool" and "Earlier tool output pruned" in view[2].text
+    assert view[2].role == "tool" and "[Pruned tool output:" in view[2].text
 
 
 async def test_view_is_byte_stable_across_builds_appends_and_resume() -> None:
@@ -308,11 +312,11 @@ async def test_under_threshold_or_without_window_nothing_happens() -> None:
 
 
 async def test_failed_and_small_results_never_move_the_mark() -> None:
-    history: list[Message] = [user("go")]
+    # RFC-1B P1-2: 取消失败输出免疫，短结果仍不触发裁剪
+    small_history: list[Message] = [user("go")]
     for index in range(6):
-        history += [call(f"c{index}"), result(f"c{index}", BIG, outcome="failed")]
-    history += [call("r"), result("r", BIG, outcome="retry")]
-    context = ContextManager(history=[*history, answer(usage=50_000)])
+        small_history += [call(f"c{index}"), result(f"c{index}", "short err", outcome="failed")]
+    context = ContextManager(history=[*small_history, answer(usage=50_000)])
     await compactor(context, Summarizer(), threshold=1_000).maybe_compact(Recorder())
     assert context.pruned_before == 0
 

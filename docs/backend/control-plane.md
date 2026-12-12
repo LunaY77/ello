@@ -2,7 +2,7 @@
 
 > **Agent 速查卡**
 > - **源码入口**：`python/packages/ello/src/ello/core/runtime.py`、`core/lifespan.py`、`main.py`、`api/v1/__init__.py`、`assembly/paths.py`
-> - **关键数据表 / API**：公开 HTTP/SSE（**134 条路径**）以 `docs/openapi.json` 为唯一事实源；WebSocket 路由（`WS /v1/terminals/{tid}/ws`、`WS /v1/hosts/bridge`）不进 OpenAPI，见 `api/v1/{terminals_ws,browser_ws}.py` 与 [实时流与 WS 协议](./realtime-streaming-protocols.md)；完整 36 表见 [数据库 Schema 与迁移](./database-schema-and-migrations.md)
+> - **关键数据表 / API**：公开 HTTP/SSE（**141 条路径**）以 `docs/openapi.json` 为唯一事实源；WebSocket 路由（`WS /v1/terminals/{tid}/ws`、`WS /v1/hosts/bridge`）不进 OpenAPI，见 `api/v1/{terminals_ws,browser_ws}.py` 与 [实时流与 WS 协议](./realtime-streaming-protocols.md)；完整 Schema 见 [数据库 Schema 与迁移](./database-schema-and-migrations.md)
 > - **不可违反的边界**：生产停机宽限期默认 **`10s`**（`[recovery] shutdown_grace_seconds`，`LifespanCoordinator` 兜底 `15.0s`），必须严格走 5 步排水与 11 子系统反序关闭，零游离 `asyncio.Task`；写事务严禁绕过 `Database.uow()` 与 `change_events`；绝不绕开 `docs/openapi.json` 私加公开 HTTP 字段
 > - **专题索引**：[工作区与 PTY](./workspace-and-pty.md) · [多 Harness 协议](./harness-protocols.md) · [数据库与迁移](./database-schema-and-migrations.md) · [实时流与 WS](./realtime-streaming-protocols.md) · [浏览器与 HostBridge](./browser-and-host-bridge.md) · [Internal Agent Bridge](./internal-agent-bridge.md) · [多 Bot 与工作流](./bots-swarm-and-workflows.md) · [权限与收件箱](./permissions-and-inbox.md) · [外部渠道连接器](./connectors.md)
 > - **核心验证命令**：`cd python && uv run pytest tests/unit/core/test_core_runtime.py tests/unit/core/test_lifespan_coordinator.py tests/integration/test_control_plane_assembly.py -q`
@@ -17,8 +17,8 @@
 
 | 架构层次 | 对应容器 | 核心职责（人话版） | 深入专题 |
 | :--- | :--- | :--- | :--- |
-| **请求入口层** | FastAPI `/v1` + `LocalInternalBridgeServer` + `StreamTicketStore` | 承接前端 HTTP/SSE/WS 请求（134 条 OpenAPI 路径 + 2 条 WS）与本机 Agent 子进程内部回呼（19 条 `/internal/v1/*`），签发 30s 一次性流票据与 256-bit 单 Run 短令牌 | [实时流与 WS](./realtime-streaming-protocols.md)、[Internal Bridge](./internal-agent-bridge.md) |
-| **运行编排层** | `RuntimeModules` + `RuntimeRegistries` | 管理多 Bot、群聊、WorkItem 树、Swarm/邮箱、Run 并发调度与 4 Harness 适配、权限 AST 引擎、统一收件箱、工作区 Git/文件/PTY、工作流与外部 IM 渠道 | [多 Bot 与工作流](./bots-swarm-and-workflows.md)、[多 Harness](./harness-protocols.md)、[工作区与 PTY](./workspace-and-pty.md) |
+| **请求入口层** | FastAPI `/v1` + `LocalInternalBridgeServer` + `StreamTicketStore` | 承接前端 HTTP/SSE/WS 请求（141 条 OpenAPI 路径 + 2 条 WS）与本机 Agent 子进程内部回呼（19 条 `/internal/v1/*`），签发 30s 一次性流票据与 256-bit 单 Run 短令牌 | [实时流与 WS](./realtime-streaming-protocols.md)、[Internal Bridge](./internal-agent-bridge.md) |
+| **运行编排层** | `RuntimeModules` + `RuntimeRegistries` | 管理多 Bot、单层 Bot 文件夹、WorkItem 树、Swarm/邮箱、Run 并发调度与 4 Harness 适配、权限 AST 引擎、统一收件箱、工作区 Git/文件/PTY、工作流与外部 IM 渠道 | [多 Bot 与工作流](./bots-swarm-and-workflows.md)、[多 Harness](./harness-protocols.md)、[工作区与 PTY](./workspace-and-pty.md) |
 | **基础设施层** | `RuntimeResources` | 托管 SQLite WAL 引擎、JSONL v4 会话日志、RealtimeHub 三通道总线、模型连接池、无头浏览器池、脱敏器与 W3C/Langfuse 可观测管线 | [数据库与迁移](./database-schema-and-migrations.md)、[配置与可观测](../operations/config-errors-and-observability.md) |
 
 `ELLO_HOME` 目录布局集中在 `ello/assembly/paths.py`（默认 `~/.ello`）：`config.toml`、`ello.db`、`sessions/`、`logs/`、`traces/`、`run/bin`（bundled 工具）、`run/serve.lock`（防双开实例锁）。
@@ -88,12 +88,12 @@ Starlette 中间件按注册逆序包裹，真实请求从外到内依次经过�
 
 ### 23 个公开 `/v1` 路由域（`ello/api/v1/__init__.py`）
 
-- **OpenAPI 覆盖边界**：`docs/openapi.json` 完整覆盖 **134 条** HTTP 与 SSE 公开路径，是唯一字段权威源；2 条双向 WebSocket 端点（`WS /v1/terminals/{tid}/ws`、`WS /v1/hosts/bridge`）不在 OpenAPI 规范内，具体帧协议见 [工作区与 PTY](./workspace-and-pty.md) 和 [实时流与 WS 协议](./realtime-streaming-protocols.md)。
+- **OpenAPI 覆盖边界**：`docs/openapi.json` 完整覆盖 **141 条** HTTP 与 SSE 公开路径，是唯一字段权威源；2 条双向 WebSocket 端点（`WS /v1/terminals/{tid}/ws`、`WS /v1/hosts/bridge`）不在 OpenAPI 规范内，具体帧协议见 [工作区与 PTY](./workspace-and-pty.md) 和 [实时流与 WS 协议](./realtime-streaming-protocols.md)。
 
 | 类别 | 挂载模块（`ello/api/v1/*.py`） | 职责摘要 |
 | :--- | :--- | :--- |
 | **引导与全局 (5)** | `bootstrap`、`usage`、`settings`、`events`、`observability` | 健康检查、`/v1/auth/stream-ticket`、首屏快照、用量统计、应用配置、全局 SSE/增量轮询、可观测与评分 |
-| **Bot 与协作 (6)** | `bots`、`bot_groups`、`memory`、`items`、`swarm`、`workflows` | Bot CRUD、多 Bot 群聊、人格/记忆整理、WorkItem 树与依赖、Swarm 任务与邮箱、定时/事件工作流 |
+| **Bot 与协作 (6)** | `bots`、`bot_folders`、`memory`、`items`、`swarm`、`workflows` | Bot CRUD、单层 Bot 文件夹分类与排序、人格/记忆整理、WorkItem 树与依赖、Swarm 任务与邮箱、定时/事件工作流 |
 | **会话与审批 (4)** | `sessions`、`inbox`、`harnesses`、`skills` | 会话收发/排队/压缩/回退/分叉/移交、单会话 SSE、7 类人工审批收件箱、4 Harness 探测、5 来源技能扫描 |
 | **工作区与宿主 (8)** | `projects`、`worktrees`、`fs`、`workspace_files`、`comments`、`terminals`、`browser`、`connectors` | 项目与 Worktree、目录浏览、强 ETag 文件读写与搜索、代码批注、PTY 终端 WS、浏览器与 HostBridge WS、外部 IM 连接器 |
 
@@ -115,24 +115,13 @@ sequenceDiagram
     API-->>Client: "200 {ticket: 'stk_...' (30s 一次性)}"
     Client->>Hub: "GET /v1/events/stream?ticket=stk_... (Last-Event-ID)"
     Client->>Hub: "GET /v1/sessions/{sid}/stream (单聊活跃会话)"
-
-    alt 单聊消息
-        Client->>API: "POST /v1/sessions/{sid}/messages (Idempotency-Key)"
-        API->>DB: "BEGIN IMMEDIATE 写消息/入队 + track(change_events)"
-        DB-->>Hub: "db-change-bridge 转发 entity.changed (seq)"
-        API-->>Client: "202 Accepted (run_id / queue_id)"
-        API->>Sched: "调度 Harness 执行 Run"
-        Sched-->>Hub: "Session SSE: text.delta / tool.* / approval.*"
-        Hub-->>Client: "实时流式渲染"
-    else 群聊消息
-        Client->>API: "POST /v1/bot-groups/{group_id}/messages"
-        API->>DB: "写用户消息 + 解析目标 Bot + track(change_events)"
-        DB-->>Hub: "Global SSE: bot_group.message.created"
-        API-->>Client: "201 Created (effective_reply_policy, dispatched_bot_ids)"
-        API->>Sched: "受界并发(默认上限4)触发各目标 Bot 独立回复"
-        Sched->>DB: "独立落盘回复 (completed / failed)"
-        DB-->>Hub: "Global SSE: bot_group.message.created / updated"
-    end
+    Client->>API: "POST /v1/sessions/{sid}/messages (Idempotency-Key)"
+    API->>DB: "BEGIN IMMEDIATE 写消息/入队 + track(change_events)"
+    DB-->>Hub: "db-change-bridge 转发 entity.changed (seq)"
+    API-->>Client: "202 Accepted (run_id / queue_id)"
+    API->>Sched: "调度 Harness 执行 Run"
+    Sched-->>Hub: "Session SSE: text.delta / tool.* / approval.*"
+    Hub-->>Client: "实时流式渲染"
 ```
 
 ### 最小 `curl` 联调样例（健康检查 → 换票 → 订阅全局 SSE）

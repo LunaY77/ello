@@ -9,12 +9,6 @@ import {
   watchChanges,
   type ApiClient,
   type Bot,
-  type BotGroupLastMessagePreview,
-  type BotGroupListResponse,
-  type BotGroupMessageListResponse,
-  type BotGroupMessageView,
-  type BotGroupReplyPolicy,
-  type BotGroupView,
   type Connector,
   type GlobalDeltaEvent,
   type Session,
@@ -64,7 +58,7 @@ function patchSessionRecord(
   if (typeof patch.queued_count === 'number')
     next.queued_count = patch.queued_count;
   if (typeof patch.bot_id === 'string') next.bot_id = patch.bot_id;
-  if (typeof patch.bot_handle === 'string') next.bot_handle = patch.bot_handle;
+  if (typeof patch.bot_name === 'string') next.bot_name = patch.bot_name;
   if (typeof patch.harness_id === 'string') next.harness_id = patch.harness_id;
   if (typeof patch.ephemeral === 'boolean') next.ephemeral = patch.ephemeral;
   if (typeof patch.archived_at === 'string' || patch.archived_at === null) {
@@ -81,9 +75,7 @@ function patchBotRecord(
   revision: number | null | undefined,
 ): Bot {
   const next: Bot = { ...bot };
-  if (typeof patch.handle === 'string') next.handle = patch.handle;
-  if (typeof patch.display_name === 'string')
-    next.display_name = patch.display_name;
+  if (typeof patch.name === 'string') next.name = patch.name;
   if (typeof patch.role === 'string') next.role = patch.role;
   if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
   if (typeof patch.paused === 'boolean') next.paused = patch.paused;
@@ -92,6 +84,12 @@ function patchBotRecord(
     next.default_harness_id = patch.default_harness_id;
   if (typeof patch.default_model === 'string' || patch.default_model === null) {
     next.default_model = patch.default_model;
+  }
+  if (typeof patch.folder_id === 'string' || patch.folder_id === null) {
+    next.folder_id = patch.folder_id;
+  }
+  if (typeof patch.folder_position === 'number') {
+    next.folder_position = patch.folder_position;
   }
   if (typeof revision === 'number') next.revision = revision;
   return next;
@@ -141,183 +139,6 @@ function patchConnectorRecord(
     next.whitelist_count = patch.whitelist_count;
   }
   if (typeof revision === 'number') next.revision = revision;
-  return next;
-}
-
-function parseBotGroupReplyPolicy(raw: unknown): BotGroupReplyPolicy | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const rec = raw as Record<string, unknown>;
-  if (rec.kind === 'all') return { kind: 'all' };
-  if (rec.kind === 'mentioned_only') return { kind: 'mentioned_only' };
-  if (rec.kind === 'bot' && typeof rec.bot_id === 'string') {
-    return { kind: 'bot', bot_id: rec.bot_id };
-  }
-  return null;
-}
-
-function parseBotGroupLastMessage(
-  raw: unknown,
-): BotGroupLastMessagePreview | null | undefined {
-  if (raw === null) return null;
-  if (!raw || typeof raw !== 'object') return undefined;
-  const rec = raw as Record<string, unknown>;
-  if (
-    typeof rec.id !== 'string' ||
-    (rec.sender_kind !== 'user' && rec.sender_kind !== 'bot') ||
-    typeof rec.sender_name !== 'string' ||
-    typeof rec.content !== 'string' ||
-    (rec.status !== 'pending' &&
-      rec.status !== 'streaming' &&
-      rec.status !== 'completed' &&
-      rec.status !== 'failed') ||
-    typeof rec.created_at !== 'string'
-  ) {
-    return undefined;
-  }
-  return {
-    id: rec.id,
-    sender_kind: rec.sender_kind,
-    sender_bot_id:
-      typeof rec.sender_bot_id === 'string' ? rec.sender_bot_id : null,
-    sender_name: rec.sender_name,
-    content: rec.content,
-    status: rec.status,
-    created_at: rec.created_at,
-  };
-}
-
-function parseBotGroupView(raw: Record<string, unknown>): BotGroupView | null {
-  const policy = parseBotGroupReplyPolicy(raw.reply_policy);
-  if (
-    typeof raw.id !== 'string' ||
-    typeof raw.name !== 'string' ||
-    !Array.isArray(raw.member_bot_ids) ||
-    !raw.member_bot_ids.every(
-      (item): item is string => typeof item === 'string',
-    ) ||
-    !policy ||
-    typeof raw.muted !== 'boolean' ||
-    typeof raw.unread !== 'boolean' ||
-    typeof raw.revision !== 'number' ||
-    typeof raw.created_at !== 'string' ||
-    typeof raw.updated_at !== 'string'
-  ) {
-    return null;
-  }
-  const lastMessage = parseBotGroupLastMessage(raw.last_message);
-  return {
-    id: raw.id,
-    name: raw.name,
-    member_bot_ids: [...raw.member_bot_ids],
-    reply_policy: policy,
-    muted: raw.muted,
-    unread: raw.unread,
-    last_message: lastMessage ?? null,
-    last_message_at:
-      typeof raw.last_message_at === 'string' ? raw.last_message_at : null,
-    revision: raw.revision,
-    created_at: raw.created_at,
-    updated_at: raw.updated_at,
-  };
-}
-
-function patchBotGroupRecord(
-  group: BotGroupView,
-  patch: Record<string, unknown>,
-  revision: number | null | undefined,
-): BotGroupView {
-  const next: BotGroupView = { ...group };
-  if (typeof patch.name === 'string') next.name = patch.name;
-  if (
-    Array.isArray(patch.member_bot_ids) &&
-    patch.member_bot_ids.every(
-      (item): item is string => typeof item === 'string',
-    )
-  ) {
-    next.member_bot_ids = [...patch.member_bot_ids];
-  }
-  const nextPolicy = parseBotGroupReplyPolicy(patch.reply_policy);
-  if (nextPolicy) next.reply_policy = nextPolicy;
-  if (typeof patch.muted === 'boolean') next.muted = patch.muted;
-  if (typeof patch.unread === 'boolean') next.unread = patch.unread;
-  const nextLastMessage = parseBotGroupLastMessage(patch.last_message);
-  if (nextLastMessage !== undefined) next.last_message = nextLastMessage;
-  if (
-    typeof patch.last_message_at === 'string' ||
-    patch.last_message_at === null
-  ) {
-    next.last_message_at = patch.last_message_at;
-  }
-  if (typeof patch.updated_at === 'string') next.updated_at = patch.updated_at;
-  if (typeof revision === 'number') next.revision = revision;
-  return next;
-}
-
-function parseBotGroupMessageView(
-  raw: Record<string, unknown>,
-): BotGroupMessageView | null {
-  if (
-    typeof raw.id !== 'string' ||
-    typeof raw.group_id !== 'string' ||
-    (raw.sender_kind !== 'user' && raw.sender_kind !== 'bot') ||
-    typeof raw.sender_name !== 'string' ||
-    typeof raw.content !== 'string' ||
-    (raw.status !== 'pending' &&
-      raw.status !== 'streaming' &&
-      raw.status !== 'completed' &&
-      raw.status !== 'failed') ||
-    typeof raw.created_at !== 'string'
-  ) {
-    return null;
-  }
-  const mentioned = Array.isArray(raw.mentioned_bot_ids)
-    ? raw.mentioned_bot_ids.filter((id): id is string => typeof id === 'string')
-    : [];
-  return {
-    id: raw.id,
-    group_id: raw.group_id,
-    sender_kind: raw.sender_kind,
-    sender_bot_id:
-      typeof raw.sender_bot_id === 'string' ? raw.sender_bot_id : null,
-    sender_name: raw.sender_name,
-    content: raw.content,
-    reply_policy: parseBotGroupReplyPolicy(raw.reply_policy),
-    mentioned_bot_ids: mentioned,
-    status: raw.status,
-    error_message:
-      typeof raw.error_message === 'string' ? raw.error_message : null,
-    created_at: raw.created_at,
-  };
-}
-
-function sortBotGroupsByActivity(
-  groups: readonly BotGroupView[],
-): BotGroupView[] {
-  return [...groups].sort((a, b) => {
-    const ta = a.last_message_at ?? a.updated_at;
-    const tb = b.last_message_at ?? b.updated_at;
-    if (ta !== tb) return ta < tb ? 1 : -1;
-    return b.id.localeCompare(a.id);
-  });
-}
-
-function upsertBotGroupMessage(
-  existing: readonly BotGroupMessageView[],
-  incoming: BotGroupMessageView,
-): BotGroupMessageView[] {
-  const idx = existing.findIndex((m) => m.id === incoming.id);
-  if (idx >= 0) {
-    const next = [...existing];
-    next[idx] = incoming;
-    return next;
-  }
-  const next = [...existing, incoming];
-  next.sort((a, b) => {
-    if (a.created_at !== b.created_at) {
-      return a.created_at < b.created_at ? -1 : 1;
-    }
-    return a.id.localeCompare(b.id);
-  });
   return next;
 }
 
@@ -443,6 +264,7 @@ export class ChangeSyncBridge {
     const qc = this.#opts.queryClient;
     let needsHealth = false;
     let needsBootstrap = false;
+    let needsBots = false;
     const dirtyWorktreeFs = new Set<string>();
     const dirtyWorktreeGit = new Set<string>();
 
@@ -461,13 +283,25 @@ export class ChangeSyncBridge {
             if (typeof payload.latest_seq === 'number') {
               void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
             }
+            if (
+              typeof payload.unread_count === 'number' ||
+              typeof payload.last_read_seq === 'number' ||
+              typeof payload.latest_seq === 'number' ||
+              'archived_at' in payload ||
+              typeof payload.muted === 'boolean'
+            ) {
+              // 会话未读/已读/归档变更会影响 Bot.runtime_summary.unread_session_count（折叠文件夹聚合徽标）
+              needsBots = true;
+            }
           } else if (op === 'deleted') {
             qc.removeQueries({ queryKey: queryKeys.session(id) });
             this.#filterPagedLists(['sessions'], (s) => s.id !== id);
+            needsBots = true;
           } else {
             void qc.invalidateQueries({ queryKey: ['sessions'] });
             void qc.invalidateQueries({ queryKey: queryKeys.session(id) });
             void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
+            needsBots = true;
           }
           break;
         }
@@ -498,107 +332,17 @@ export class ChangeSyncBridge {
             void qc.invalidateQueries({ queryKey: ['bots'] });
             void qc.invalidateQueries({ queryKey: queryKeys.botDetail(id) });
           }
-          void qc.invalidateQueries({ queryKey: queryKeys.botGroups() });
+          void qc.invalidateQueries({ queryKey: queryKeys.botFolders() });
           break;
         }
-        case 'bot_group': {
-          if (op === 'deleted') {
-            qc.removeQueries({ queryKey: queryKeys.botGroup(id) });
-            qc.removeQueries({ queryKey: queryKeys.botGroupMessages(id) });
-            qc.setQueryData<BotGroupListResponse>(
-              queryKeys.botGroups(),
-              (prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      items: prev.items.filter((g) => g.id !== id),
-                    }
-                  : prev,
-            );
-          } else if (op === 'created') {
-            const parsed = parseBotGroupView(payload);
-            if (parsed) {
-              qc.setQueryData<BotGroupView>(queryKeys.botGroup(id), parsed);
-              qc.setQueryData<BotGroupListResponse>(
-                queryKeys.botGroups(),
-                (prev) => {
-                  const items = prev?.items ?? [];
-                  const exists = items.some((g) => g.id === parsed.id);
-                  const merged = exists
-                    ? items.map((g) => (g.id === parsed.id ? parsed : g))
-                    : [parsed, ...items];
-                  return { items: sortBotGroupsByActivity(merged) };
-                },
-              );
-            } else {
-              void qc.invalidateQueries({ queryKey: queryKeys.botGroups() });
-            }
-          } else {
-            const hasPayload = Object.keys(payload).length > 0;
-            const parsedFull = hasPayload ? parseBotGroupView(payload) : null;
-            const currentList = qc.getQueryData<BotGroupListResponse>(
-              queryKeys.botGroups(),
-            );
-            const hasInList = Boolean(
-              currentList?.items.some((g) => g.id === id),
-            );
-            const canPatchInPlace =
-              hasPayload && (hasInList || parsedFull !== null);
-            if (hasPayload) {
-              qc.setQueryData<BotGroupView>(queryKeys.botGroup(id), (prev) => {
-                if (prev) return patchBotGroupRecord(prev, payload, revision);
-                return parsedFull ?? prev;
-              });
-              qc.setQueryData<BotGroupListResponse>(
-                queryKeys.botGroups(),
-                (prev) => {
-                  if (!prev) return prev;
-                  const idx = prev.items.findIndex((g) => g.id === id);
-                  if (idx === -1) {
-                    if (!parsedFull) return prev;
-                    return {
-                      items: sortBotGroupsByActivity([
-                        parsedFull,
-                        ...prev.items,
-                      ]),
-                    };
-                  }
-                  const nextItems = prev.items.map((g) =>
-                    g.id === id ? patchBotGroupRecord(g, payload, revision) : g,
-                  );
-                  return { items: sortBotGroupsByActivity(nextItems) };
-                },
-              );
-            }
-            if (!canPatchInPlace) {
-              void qc.invalidateQueries({ queryKey: queryKeys.botGroups() });
-              void qc.invalidateQueries({ queryKey: queryKeys.botGroup(id) });
-            }
-          }
-          break;
-        }
-        case 'bot_group_message': {
-          const groupId =
-            scope.group_id ??
-            (typeof payload.group_id === 'string' ? payload.group_id : null);
-          if (!groupId) break;
-          const parsedMsg = parseBotGroupMessageView(payload);
-          if (parsedMsg) {
-            qc.setQueryData<BotGroupMessageListResponse>(
-              queryKeys.botGroupMessages(groupId),
-              (prev) => {
-                // 未打开过的群聊不凭空写入残缺单条缓存页，交由进入群聊时完整拉取历史消息
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  items: upsertBotGroupMessage(prev.items, parsedMsg),
-                };
-              },
-            );
-          } else {
-            void qc.invalidateQueries({
-              queryKey: queryKeys.botGroupMessages(groupId),
-            });
+        case 'bot_folder': {
+          needsBootstrap = true;
+          void qc.invalidateQueries({ queryKey: queryKeys.botFolders() });
+          if (
+            op === 'deleted' ||
+            typeof payload.marked_session_count === 'number'
+          ) {
+            needsBots = true;
           }
           break;
         }
@@ -743,6 +487,9 @@ export class ChangeSyncBridge {
     }
     for (const wid of dirtyWorktreeGit) {
       void qc.invalidateQueries({ queryKey: ['worktree', wid, 'git'] });
+    }
+    if (needsBots) {
+      void qc.invalidateQueries({ queryKey: ['bots'] });
     }
     if (needsBootstrap) {
       void qc.invalidateQueries({ queryKey: queryKeys.bootstrap() });

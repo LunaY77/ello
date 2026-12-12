@@ -438,10 +438,10 @@ export function WorkflowEditorDialog({
                       variant="outline"
                       size="sm"
                       aria-label={t('wf.bot')}
-                      className="w-full justify-between font-mono text-xs"
+                      className="w-full justify-between font-sans text-xs"
                     >
                       <span className="truncate">
-                        @{selectedBot?.handle ?? (effectiveBotId || '—')}
+                        {selectedBot?.name ?? (effectiveBotId || '—')}
                       </span>
                       <ChevronDown className="size-3.5 text-muted-foreground" />
                     </Button>
@@ -453,9 +453,9 @@ export function WorkflowEditorDialog({
                         onSelect={() => {
                           setBotId(bot.id);
                         }}
-                        className="justify-between font-mono text-xs"
+                        className="justify-between font-sans text-xs"
                       >
-                        <span>@{bot.handle}</span>
+                        <span>{bot.name}</span>
                         {bot.id === effectiveBotId && (
                           <Check className="size-3.5 text-primary" />
                         )}

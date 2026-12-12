@@ -13,9 +13,7 @@ import type {
   Bootstrap,
   Bot,
   BotDetail,
-  BotGroupListResponse,
-  BotGroupMessageListResponse,
-  BotGroupView,
+  BotFolderListResponse,
   BotMemoryList,
   BotPage,
   CodeCommentListResponse,
@@ -55,6 +53,7 @@ import type {
   Worktree,
   WorktreeListResponse,
 } from '@/lib/api';
+import { isElectronDesktop, readDesktopLocalTextFile } from '@/lib/desktop';
 
 function flattenPages<T>(
   query: UseInfiniteQueryResult<{ pages: { items: T[] }[] }>,
@@ -507,6 +506,219 @@ export function useWorktreeFile(
   });
 }
 
+function inferLanguageFromPath(filePath: string): string {
+  const base = filePath.split('/').pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return 'text';
+  return base.slice(dot + 1).toLowerCase();
+}
+
+function pickBestSearchMatch(
+  requestedPath: string,
+  items: readonly { path: string }[],
+): string | null {
+  if (items.length === 0) return null;
+  const cleanRequested = requestedPath.replace(/^\.\//, '').replace(/^\/+/, '');
+  const exact = items.find((item) => item.path === cleanRequested);
+  if (exact) return exact.path;
+
+  const suffixMatches = items.filter((item) =>
+    item.path.endsWith(`/${cleanRequested}`),
+  );
+  if (suffixMatches.length > 0) {
+    suffixMatches.sort((a, b) => a.path.length - b.path.length);
+    return suffixMatches[0]?.path ?? null;
+  }
+
+  const baseName = cleanRequested.split('/').pop() ?? cleanRequested;
+  const baseMatches = items.filter(
+    (item) => (item.path.split('/').pop() ?? item.path) === baseName,
+  );
+  if (baseMatches.length === 1) {
+    return baseMatches[0]?.path ?? null;
+  }
+  if (items.length === 1) {
+    return items[0]?.path ?? null;
+  }
+  return null;
+}
+
+/**
+ * 统一的工作区文件读取 Hook（带三层自动兜底）：
+ * 1. 若为绝对路径，优先匹配已加载 Worktree 根目录并还原为对应 `worktreeId + relativePath`；
+ * 2. 若相对路径/文件名直读 `/files/content` 404，自动调 `searchWorktree(mode='names')` 按精确后缀或唯一文件名重定向加载；
+ * 3. 若为当前 Worktree 之外的本机绝对路径且在 Electron 桌面端，走受控只读 `readDesktopLocalTextFile` 兜底渲染。
+ */
+export function useResolvedWorkspaceFile(
+  worktreeId: string | null,
+  filePath: string | null,
+  enabled = true,
+): {
+  data: FileContentResponse | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  resolvedPath: string;
+  resolvedWorktreeId: string | null;
+  isReadOnlyLocal: boolean;
+  refetch: () => Promise<unknown>;
+} {
+  const shell = useShell();
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const normalizedInput = (filePath ?? '').trim().replaceAll('\\', '/');
+
+  const mapped = useMemo(() => {
+    if (!normalizedInput) {
+      return {
+        targetWorktreeId: worktreeId,
+        targetPath: '',
+        isExternalAbsolute: false,
+      };
+    }
+    if (normalizedInput.startsWith('/')) {
+      for (const wt of bootstrapWorktrees) {
+        const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
+        if (wtRoot && normalizedInput.startsWith(`${wtRoot}/`)) {
+          return {
+            targetWorktreeId: wt.id,
+            targetPath: normalizedInput.slice(wtRoot.length + 1),
+            isExternalAbsolute: false,
+          };
+        }
+      }
+      return {
+        targetWorktreeId: null,
+        targetPath: normalizedInput,
+        isExternalAbsolute: true,
+      };
+    }
+    return {
+      targetWorktreeId: worktreeId,
+      targetPath: normalizedInput.replace(/^\.\//, ''),
+      isExternalAbsolute: false,
+    };
+  }, [bootstrapWorktrees, normalizedInput, worktreeId]);
+
+  const primaryQuery = useWorktreeFile(
+    mapped.targetWorktreeId,
+    mapped.targetPath || null,
+    enabled && !mapped.isExternalAbsolute,
+  );
+
+  const searchBasename = useMemo(() => {
+    if (!mapped.targetPath || mapped.isExternalAbsolute) return '';
+    return mapped.targetPath.split('/').pop() ?? mapped.targetPath;
+  }, [mapped.isExternalAbsolute, mapped.targetPath]);
+
+  const shouldSearchFallback =
+    enabled &&
+    !mapped.isExternalAbsolute &&
+    Boolean(mapped.targetWorktreeId) &&
+    Boolean(searchBasename) &&
+    primaryQuery.isError;
+
+  const fallbackSearchQuery = useQuery<SearchResponse>({
+    queryKey: [
+      'worktree',
+      mapped.targetWorktreeId ?? '',
+      'resolve-name-fallback',
+      mapped.targetPath,
+    ],
+    queryFn: ({ signal }) => {
+      if (!shell || !mapped.targetWorktreeId || !searchBasename) {
+        throw new Error('未连接');
+      }
+      return shell.api.searchWorktree(
+        mapped.targetWorktreeId,
+        { mode: 'names', q: searchBasename, limit: 25 },
+        signal,
+      );
+    },
+    enabled: shell !== null && shouldSearchFallback,
+    retry: false,
+    staleTime: 30_000,
+  });
+
+  const matchedFallbackPath = useMemo(() => {
+    if (!shouldSearchFallback || !fallbackSearchQuery.data) return null;
+    const candidate = pickBestSearchMatch(
+      mapped.targetPath,
+      fallbackSearchQuery.data.items,
+    );
+    if (!candidate || candidate === mapped.targetPath) return null;
+    return candidate;
+  }, [fallbackSearchQuery.data, mapped.targetPath, shouldSearchFallback]);
+
+  const fallbackFileQuery = useWorktreeFile(
+    mapped.targetWorktreeId,
+    matchedFallbackPath,
+    enabled && Boolean(matchedFallbackPath),
+  );
+
+  const localTextQuery = useQuery<FileContentResponse>({
+    queryKey: ['desktop-local-file', mapped.targetPath],
+    queryFn: async () => {
+      const res = await readDesktopLocalTextFile(mapped.targetPath);
+      if (!res) {
+        throw new Error('仅桌面端支持读取工作区外本机文件');
+      }
+      return {
+        path: res.path,
+        content: res.content,
+        etag: `local:${res.sizeBytes}`,
+        is_binary: false,
+        language: inferLanguageFromPath(res.path),
+        size_bytes: res.sizeBytes,
+        truncated: false,
+      };
+    },
+    enabled:
+      enabled &&
+      mapped.isExternalAbsolute &&
+      Boolean(mapped.targetPath) &&
+      isElectronDesktop(),
+    retry: false,
+    staleTime: 10_000,
+  });
+
+  if (mapped.isExternalAbsolute) {
+    return {
+      data: localTextQuery.data,
+      isLoading: localTextQuery.isLoading,
+      isError: !isElectronDesktop() || localTextQuery.isError,
+      resolvedPath: localTextQuery.data?.path ?? mapped.targetPath,
+      resolvedWorktreeId: null,
+      isReadOnlyLocal: true,
+      refetch: () => localTextQuery.refetch(),
+    };
+  }
+
+  if (matchedFallbackPath) {
+    return {
+      data: fallbackFileQuery.data,
+      isLoading: fallbackFileQuery.isLoading,
+      isError: fallbackFileQuery.isError,
+      resolvedPath: matchedFallbackPath,
+      resolvedWorktreeId: mapped.targetWorktreeId,
+      isReadOnlyLocal: false,
+      refetch: () => fallbackFileQuery.refetch(),
+    };
+  }
+
+  return {
+    data: primaryQuery.data,
+    isLoading:
+      primaryQuery.isLoading ||
+      (shouldSearchFallback && fallbackSearchQuery.isLoading),
+    isError:
+      primaryQuery.isError &&
+      (!shouldSearchFallback || !fallbackSearchQuery.isLoading),
+    resolvedPath: mapped.targetPath,
+    resolvedWorktreeId: mapped.targetWorktreeId,
+    isReadOnlyLocal: false,
+    refetch: () => primaryQuery.refetch(),
+  };
+}
+
 export function useWorktreeSearch(
   worktreeId: string | null,
   query: {
@@ -620,50 +832,20 @@ export function useWorktreeTerminals(
   return { ...result, terminals: result.data?.items ?? [] };
 }
 
-/** 真实多 Bot 群聊列表（`GET /v1/bot-groups`）。 */
-export function useBotGroups() {
+/** 左侧栏单层 Bot 文件夹列表（`GET /v1/bot-folders`）。 */
+export function useBotFolders() {
   const shell = useShell();
-  const result = useQuery<BotGroupListResponse>({
-    queryKey: queryKeys.botGroups(),
+  const result = useQuery<BotFolderListResponse>({
+    queryKey: queryKeys.botFolders(),
     queryFn: ({ signal }) => {
       if (!shell) throw new Error('未连接');
-      return shell.api.listBotGroups(signal);
+      return shell.api.listBotFolders(signal);
     },
     enabled: shell !== null,
   });
   return {
     ...result,
-    groups: result.data?.items ?? [],
-  };
-}
-
-/** 单个多 Bot 群聊详情（`GET /v1/bot-groups/{group_id}`）。 */
-export function useBotGroup(groupId: string | null) {
-  const shell = useShell();
-  return useQuery<BotGroupView>({
-    queryKey: queryKeys.botGroup(groupId ?? ''),
-    queryFn: ({ signal }) => {
-      if (!shell || !groupId) throw new Error('未连接');
-      return shell.api.getBotGroup(groupId, signal);
-    },
-    enabled: shell !== null && Boolean(groupId),
-  });
-}
-
-/** 多 Bot 群聊消息流（`GET /v1/bot-groups/{group_id}/messages`）。 */
-export function useBotGroupMessages(groupId: string | null) {
-  const shell = useShell();
-  const result = useQuery<BotGroupMessageListResponse>({
-    queryKey: queryKeys.botGroupMessages(groupId ?? ''),
-    queryFn: ({ signal }) => {
-      if (!shell || !groupId) throw new Error('未连接');
-      return shell.api.listBotGroupMessages(groupId, { limit: 200 }, signal);
-    },
-    enabled: shell !== null && Boolean(groupId),
-  });
-  return {
-    ...result,
-    messages: result.data?.items ?? [],
+    folders: result.data?.items ?? [],
   };
 }
 

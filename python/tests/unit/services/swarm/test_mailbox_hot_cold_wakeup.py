@@ -142,8 +142,8 @@ async def test_hot_path_mail_ask_releases_llm_slot_and_wakes_in_place(tmp_path: 
     run_repo = RunRepository(db)
 
     try:
-        bot_a = await bot_repo.create(handle="worker-a", display_name="Worker A")
-        bot_b = await bot_repo.create(handle="worker-b", display_name="Worker B")
+        bot_a = await bot_repo.create(name="worker-a")
+        bot_b = await bot_repo.create(name="worker-b")
         sess_a = await sess_repo.create(session_kind="project", bot_id=bot_a.id, harness_id="native")
         sess_b = await sess_repo.create(
             session_kind="delegation",
@@ -274,8 +274,8 @@ async def test_cold_path_timeout_and_daemon_restart_wakes_via_mailbox_wake(tmp_p
     msg_repo = BotMessageRepository(db)
 
     try:
-        bot_a = await bot_repo.create(handle="cold-a", display_name="Cold A", default_harness_id="codex")
-        bot_b = await bot_repo.create(handle="cold-b", display_name="Cold B", default_harness_id="native")
+        bot_a = await bot_repo.create(name="cold-a", default_harness_id="codex")
+        bot_b = await bot_repo.create(name="cold-b", default_harness_id="native")
         sess_a = await sess_repo.create(
             session_kind="project",
             bot_id=bot_a.id,

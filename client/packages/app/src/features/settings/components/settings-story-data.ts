@@ -44,23 +44,22 @@ const STAMP = '2026-12-02T08:00:00.000Z';
 const DEFAULT_BOTS = createDefaultBots(STAMP);
 
 export const SAMPLE_AGENTS: Record<string, Bot> = Object.fromEntries(
-  DEFAULT_BOTS.map((bot) => [bot.handle, bot]),
+  DEFAULT_BOTS.map((bot) => [bot.name, bot]),
 );
 
 export const OVERFLOW_AGENTS: Record<string, Bot> = {
   ...SAMPLE_AGENTS,
   ...Object.fromEntries(
     Array.from({ length: 5 }, (_, index) => {
-      const handle = `custom-specialist-${index + 1}`;
+      const name = `Custom Specialist ${index + 1}`;
       const base = DEFAULT_BOTS[0];
       if (!base) throw new Error('Missing base seeded bot');
       return [
-        handle,
+        name,
         {
           ...base,
           id: `01JBOTOVERFLOWSTORY000000${index + 1}`,
-          handle,
-          display_name: `Custom Specialist ${index + 1}`,
+          name,
           role: `第 ${index + 1} 个自定义领域 Bot：负责跨仓库分析、文档校验与长链路自动化任务执行，用于验证多卡片滚动与长路径折行。`,
         } satisfies Bot,
       ];

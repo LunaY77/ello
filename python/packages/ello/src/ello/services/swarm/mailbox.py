@@ -7,6 +7,7 @@ import asyncio
 import hashlib
 import json
 import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
 
 from pydantic import JsonValue
@@ -106,6 +107,7 @@ class MailboxService:
         self._max_pending_waiters = max_pending_waiters
         self._max_thread_hops = max_thread_hops
         self._pending_waiters: dict[str, PeerWaiter] = {}
+        self._waiting_edges: dict[str, Counter[str]] = {}
 
     @property
     def pending_waiter_count(self) -> int:
@@ -288,22 +290,40 @@ class MailboxService:
             awaits_answer=True,
         )
 
-        # 防止丢唤醒（Lost Wakeup）不变量：必须在投递给对等 Bot（_deliver_via_scheduler）之前
-        # 注册内存 waiter；否则若对等 Bot 极快回复，reply_message 将查不到 waiter 而错误走冷路径，
-        # 导致当前协程一直等到 timeout 才退出。
+        # 防止双向互问死锁（A 等 B 且 B 等 A）：成环时立即打破热等待并降级异步冷唤醒。
+        deadlock_broken = False
         waiter: PeerWaiter | None = None
         if wait:
-            waiter = self._register_waiter(
-                question_msg_id=question_row.id,
-                swarm_id=resolved_swarm,
-                caller_session_id=from_session_id,
-                caller_run_id=caller_run_id,
-            )
+            if self._would_create_wait_cycle(from_session_id, target.session_id):
+                deadlock_broken = True
+                log.warning(
+                    "检测到双向互问死锁环，已打破热等待并降级为异步冷唤醒",
+                    event_name="mailbox_mutual_wait_deadlock_broken",
+                    from_session_id=from_session_id,
+                    target_session_id=target.session_id,
+                    question_msg_id=question_row.id,
+                    swarm_id=resolved_swarm,
+                )
+            else:
+                waiter = self._register_waiter(
+                    question_msg_id=question_row.id,
+                    swarm_id=resolved_swarm,
+                    caller_session_id=from_session_id,
+                    caller_run_id=caller_run_id,
+                )
+                self._waiting_edges.setdefault(from_session_id, Counter())[target.session_id] += 1
 
         publish_message_event(self._realtime, question_row, created=True)
 
         try:
             _woke_sid, _woke_rid, _disp, question_row = await self._deliver_via_scheduler(question_row)
+            if deadlock_broken:
+                return MailAskResult(
+                    message=row_to_message_view(question_row, redactor=self._realtime.redactor),
+                    status="pending",
+                    reply=None,
+                    wake_mode="cold_fallback",
+                )
             if not wait or waiter is None:
                 return MailAskResult(
                     message=row_to_message_view(question_row, redactor=self._realtime.redactor),
@@ -317,9 +337,23 @@ class MailboxService:
                 timeout_seconds=timeout_seconds,
             )
         finally:
-            # 无论热路径命中、超时还是投递异常，必须摘除 waiter 防止 _pending_waiters 槽位泄漏。
+            # 无论热路径命中、超时还是投递异常，必须摘除 waiter 与等待边防止槽位泄漏。
             if waiter is not None:
                 self._pending_waiters.pop(question_row.id, None)
+                self._release_wait_edge(from_session_id, target.session_id)
+
+    def _release_wait_edge(self, from_session_id: str, target_session_id: str) -> None:
+        """按引用计数递减活跃等待边，仅在计数归零时移除边。"""
+        targets = self._waiting_edges.get(from_session_id)
+        if targets is None:
+            return
+        remaining = targets.get(target_session_id, 0) - 1
+        if remaining <= 0:
+            targets.pop(target_session_id, None)
+        else:
+            targets[target_session_id] = remaining
+        if not targets:
+            self._waiting_edges.pop(from_session_id, None)
 
     async def reply_message(
         self,
@@ -506,6 +540,7 @@ class MailboxService:
         """幂等清理所有活跃的热路径挂起 Future（停机安全，零悬空协程）。"""
         waiters = list(self._pending_waiters.values())
         self._pending_waiters.clear()
+        self._waiting_edges.clear()
         for waiter in waiters:
             if not waiter.future.done():
                 waiter.future.cancel()
@@ -538,6 +573,22 @@ class MailboxService:
         )
         self._pending_waiters[question_msg_id] = waiter
         return waiter
+
+    def _would_create_wait_cycle(self, caller_session_id: str, target_session_id: str) -> bool:
+        """检测 `caller_session_id -> target_session_id` 是否在当前活跃等待图中形成环路。"""
+        if caller_session_id == target_session_id:
+            return True
+        visited: set[str] = set()
+        stack: list[str] = [target_session_id]
+        while stack:
+            current = stack.pop()
+            if current == caller_session_id:
+                return True
+            if current in visited:
+                continue
+            visited.add(current)
+            stack.extend(nxt for nxt in self._waiting_edges.get(current, ()) if nxt not in visited)
+        return False
 
     async def _await_hot_reply(
         self,

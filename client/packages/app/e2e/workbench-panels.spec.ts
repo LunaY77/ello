@@ -64,15 +64,15 @@ test('pure Bot-First sidebar, ⌘K workspace actions, Hand to bot, and D6 delete
   await page.keyboard.press('Escape');
   await expect(palette).toBeHidden();
 
-  // Hand to bot zero-interrupt modal from a Bot-owned side chat session
+  // Unified SessionHandoverDialog from a Bot-owned side chat session
   await botsSec
     .getByText('wt-5-connectors', { exact: true })
     .click({ button: 'right' });
-  await page.getByRole('menuitem', { name: '移交给 Bot…' }).click();
+  await page.getByRole('menuitem', { name: '移交会话…' }).click();
   const handDialog = page.getByRole('dialog');
-  await expect(handDialog.getByText(/运行中的 Agent 不会中断/)).toBeVisible();
-  await handDialog.getByRole('radio', { name: /@researcher/ }).click();
-  await handDialog.getByRole('button', { name: /确认移交/ }).click();
+  await expect(handDialog.getByText(/原会话记录完整保留/)).toBeVisible();
+  await handDialog.getByRole('radio', { name: /Researcher/ }).click();
+  await handDialog.getByTestId('handover-confirm-btn').click();
   await expect(handDialog).toBeHidden();
 
   // Bot context menu -> D6 Two-Step Delete modal (Archive recommended vs Hard delete & reassign)
@@ -118,9 +118,10 @@ test('Pure Bot Home / Bot Settings, zero Diff tab, rg Contents search, unified r
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('bot-home-header')).toBeVisible();
 
-  // Open a File/Code tab via top SpaceTabBar '+' -> open rg Contents search
+  // Open a File/Code tab via top SpaceTabBar '+' full-page launcher -> open rg Contents search
   await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('space-add-split-file-primary').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-split-open-file').click();
   await page.getByRole('button', { name: '全文搜索' }).click();
   const searchInput = page.getByPlaceholder(/rg 全文检索/);
   await searchInput.fill('PermissionMode');

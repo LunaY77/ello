@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -31,6 +32,7 @@ from .base import (
     HarnessRunHandle,
     HarnessRunRequest,
     ModelCapabilitySchema,
+    prepend_ello_bin_to_path,
 )
 from .codex_handle import CodexDualTrackHandle
 from .codex_protocol import (
@@ -42,6 +44,8 @@ from .codex_protocol import (
     record_codex_usage,
     translate_codex_exec_event,
 )
+from .multimodal import extract_staged_image_paths
+from .run_auth import ELLO_RUN_AUTH_FILE_ENV
 from .subprocess_base import (
     CredentialFilter,
     SubprocessHarness,
@@ -52,6 +56,35 @@ from .subprocess_base import (
 
 if TYPE_CHECKING:
     from ello.tracing.pipeline import Tracing
+
+
+def _codex_exec_shell_env_flags(request: HarnessRunRequest) -> list[str]:
+    raw_path = request.boundary.env.get("PATH") if request.boundary.env else os.environ.get("PATH")
+    pairs: list[tuple[str, str]] = [
+        ("PATH", prepend_ello_bin_to_path(raw_path)),
+        ("ELLO_RUN_ID", request.run_id),
+        ("ELLO_SESSION_ID", request.session_id),
+        ("ELLO_BOT_ID", request.bot_id),
+    ]
+    if request.dispatch_id:
+        pairs.append(("ELLO_DISPATCH_ID", request.dispatch_id))
+    if request.bridge_url:
+        pairs.append(("ELLO_BRIDGE_URL", request.bridge_url))
+    auth_file = request.boundary.env.get(ELLO_RUN_AUTH_FILE_ENV, "") if request.boundary.env else ""
+    if auth_file:
+        pairs.append((ELLO_RUN_AUTH_FILE_ENV, auth_file))
+    flags: list[str] = []
+    for env_key, env_val in pairs:
+        flags.extend(["-c", f"shell_environment_policy.set.{env_key}={json.dumps(env_val)}"])
+    if not request.tools_policy.web:
+        flags.extend(["-c", 'web_search="disabled"'])
+    if not request.tools_policy.browser:
+        for feat_key in ("browser_use", "browser_use_external", "browser_use_full_cdp_access", "in_app_browser"):
+            flags.extend(["-c", f"features.{feat_key}=false"])
+    if not request.tools_policy.terminal:
+        for feat_key in ("shell_tool", "unified_exec", "unified_exec_tty"):
+            flags.extend(["-c", f"features.{feat_key}=false"])
+    return flags
 
 
 class CodexHarness(SubprocessHarness):
@@ -191,23 +224,11 @@ class CodexHarness(SubprocessHarness):
         )
 
     def build_app_server_argv(self, request: HarnessRunRequest, *, executable: str) -> list[str]:
-        """构造 `codex app-server` 主轨启动参数（不含提示词）。"""
-        argv: list[str] = [executable, "app-server", "--stdio"]
-        argv.extend(codex_permission_flags(request.permission_mode))
-        argv.extend(["-C", str(request.boundary.cwd)])
-        if request.model:
-            argv.extend(["-m", request.model])
-        if request.effort:
-            argv.extend(["-c", f"model_reasoning_effort={request.effort}"])
-        if request.fast:
-            argv.extend(["-c", 'service_tier="fast"'])
-        for root in request.boundary.roots:
-            if root != request.boundary.cwd:
-                argv.extend(["--add-dir", str(root)])
-        return argv
+        """构造 `codex app-server --stdio` 主轨启动参数（工作目录、模型与沙箱均走 `thread/start` JSON-RPC）。"""
+        return [executable, "app-server", "--stdio"]
 
     def build_argv(self, request: HarnessRunRequest, *, executable: str) -> list[str]:
-        """构造 `codex exec --json -` 兜底轨启动参数（提示词走 stdin `-`）。"""
+        """构造 `codex exec --json -` 兜底轨启动参数（提示词走 stdin `-`，凭据走 `0600` 文件路径）。"""
         argv: list[str] = [executable, "exec"]
         if request.harness_ref:
             argv.extend(["resume", request.harness_ref])
@@ -217,12 +238,19 @@ class CodexHarness(SubprocessHarness):
         if request.model:
             argv.extend(["-m", request.model])
         if request.effort:
-            argv.extend(["-c", f"model_reasoning_effort={request.effort}"])
+            argv.extend(["-c", f"model_reasoning_effort={json.dumps(request.effort)}"])
         if request.fast:
             argv.extend(["-c", 'service_tier="fast"'])
+        argv.extend(_codex_exec_shell_env_flags(request))
         for root in request.boundary.roots:
             if root != request.boundary.cwd:
                 argv.extend(["--add-dir", str(root)])
+        for img_path in extract_staged_image_paths(
+            request.inputs,
+            session_id=request.session_id,
+            ello_home=request.ello_home,
+        ):
+            argv.extend(["-i", img_path])
         argv.append("-")
         return argv
 
@@ -276,9 +304,7 @@ class CodexHarness(SubprocessHarness):
     async def start(self, request: HarnessRunRequest) -> HarnessRunHandle:
         """启动 Codex 运行：优先 `codex app-server`，失败自动无缝降级 `codex exec --json`。"""
         await self.before_start(request)
-        if not self._prefer_app_server:
-            return await super().start(request)
-        return CodexDualTrackHandle(self, request)
+        return CodexDualTrackHandle(self, request, prefer_app_server=self._prefer_app_server)
 
     async def fork(self, request: HarnessForkRequest) -> HarnessForkResult:
         """HEAD 处支持原生 `codex exec fork <ref>`，历史中间节点诚实降级为 Handoff。"""

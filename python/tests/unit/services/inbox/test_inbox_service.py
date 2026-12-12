@@ -84,7 +84,7 @@ class _FakeDurableResumePort:
 
 
 async def _seed_bot_session_run(db: Database) -> tuple[str, str, str]:
-    bot = await BotRepository(db).create(handle="dev-lead", display_name="Dev Lead")
+    bot = await BotRepository(db).create(name="dev-lead")
     session = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
     run = await RunRepository(db).create(
         session_id=session.id,

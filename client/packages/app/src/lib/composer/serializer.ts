@@ -79,7 +79,7 @@ export function composerSegmentsToApiSegments(
       case 'text':
         return { type: 'text', text: seg.text };
       case 'bot_mention':
-        return { type: 'bot', bot_id: seg.bot_id, handle: seg.handle };
+        return { type: 'bot', bot_id: seg.bot_id, name: seg.name };
       case 'file_mention':
         return { type: 'file', path: seg.path };
       case 'chat_mention':
@@ -124,7 +124,7 @@ export function apiSegmentsToComposerSegments(
         out.push({
           type: 'bot_mention',
           bot_id: seg.bot_id ?? '',
-          handle: seg.handle ?? seg.bot_id ?? '',
+          name: seg.name ?? seg.bot_id ?? '',
         });
         break;
       case 'file':
@@ -185,7 +185,7 @@ export function formatSegmentDisplayLabel(
 ): string {
   switch (segment.type) {
     case 'bot_mention':
-      return stripTokenTriggerPrefix(segment.handle || segment.bot_id);
+      return stripTokenTriggerPrefix(segment.name || segment.bot_id);
     case 'file_mention':
       return (
         stripTokenTriggerPrefix(segment.label) ||
@@ -212,8 +212,8 @@ export function formatTokenDisplayLabel(
 
   switch (kind) {
     case 'bot_mention': {
-      const handle = stringAttr(attrs, 'handle') || stringAttr(attrs, 'botId');
-      return stripTokenTriggerPrefix(handle || rawLabel || id);
+      const name = stringAttr(attrs, 'name') || stringAttr(attrs, 'botId');
+      return stripTokenTriggerPrefix(name || rawLabel || id);
     }
     case 'file_mention': {
       const path = stringAttr(attrs, 'path') || id;
@@ -257,14 +257,14 @@ export function tokenAttrsToSegment(
   switch (kind) {
     case 'bot_mention': {
       const botId = stringAttr(attrs, 'botId') || id;
-      const handle =
-        stripTokenTriggerPrefix(stringAttr(attrs, 'handle') || label) || botId;
+      const name =
+        stripTokenTriggerPrefix(stringAttr(attrs, 'name') || label) || botId;
       const sessionId = stringAttr(attrs, 'sessionId');
       const sessionTitle = stripTokenTriggerPrefix(stringAttr(attrs, 'title'));
       return {
         type: 'bot_mention',
         bot_id: botId,
-        handle,
+        name,
         ...(sessionId ? { session_id: sessionId } : {}),
         ...(sessionTitle ? { session_title: sessionTitle } : {}),
       };
@@ -328,7 +328,7 @@ export function segmentToTokenAttrs(
           : segment.bot_id,
         label: displayLabel,
         botId: segment.bot_id,
-        handle: stripTokenTriggerPrefix(segment.handle),
+        name: stripTokenTriggerPrefix(segment.name),
         ...(segment.session_id ? { sessionId: segment.session_id } : {}),
         ...(segment.session_title
           ? { title: stripTokenTriggerPrefix(segment.session_title) }
@@ -383,7 +383,7 @@ export function segmentToPlainText(segment: ComposerSegment): string {
     case 'text':
       return segment.text;
     case 'bot_mention':
-      return `@${segment.handle}`;
+      return `@${segment.name}`;
     case 'file_mention':
       return `@${segment.path}`;
     case 'chat_mention':

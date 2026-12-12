@@ -31,9 +31,9 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
     parent_item_id: null,
     depth: 1,
     owner_bot_id: 'bot_lead',
-    owner_bot_handle: 'lead',
+    owner_bot_name: 'lead',
     origin_bot_id: null,
-    origin_bot_handle: null,
+    origin_bot_name: null,
     project_id: 'proj_1',
     worktree_id: null,
     worktree_branch: null,
@@ -78,10 +78,10 @@ function makeNineBots(backend: FakeBackend): Bot[] {
   ];
   const base = backend.bots[0];
   if (!base) return [];
-  const created: Bot[] = handles.map((handle, idx) => ({
+  const created: Bot[] = handles.map((name, idx) => ({
     ...base,
     id: `bot_roster_${String(idx + 1)}`,
-    handle,
+    name,
   }));
   backend.bots = created;
   return created;
@@ -162,21 +162,21 @@ describe('Mission Control (C27 v3 Phase 1) pure helpers', () => {
     const parent = makeWorkItem({
       id: 'witem_180',
       owner_bot_id: 'bot_lead',
-      owner_bot_handle: 'lead',
+      owner_bot_name: 'lead',
     });
     const child = makeWorkItem({
       id: 'witem_185',
       parent_item_id: 'witem_180',
       depth: 2,
       owner_bot_id: 'bot_fe',
-      owner_bot_handle: 'frontend-dev',
+      owner_bot_name: 'frontend-dev',
       origin_bot_id: 'bot_lead',
-      origin_bot_handle: 'lead',
+      origin_bot_name: 'lead',
     });
     const unrelated = makeWorkItem({
       id: 'witem_190',
       owner_bot_id: 'bot_ops',
-      owner_bot_handle: 'ops',
+      owner_bot_name: 'ops',
     });
 
     const { matchedRoots, autoExpandParentIds } = filterWorkItemTreeByBots(
@@ -291,7 +291,7 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
       makeWorkItem({
         id: 'witem_180',
         owner_bot_id: lead.id,
-        owner_bot_handle: lead.handle,
+        owner_bot_name: lead.name,
         title: 'Ello Mission Control v3 升级',
         status: 'in_progress',
         progress: {
@@ -308,9 +308,9 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
         parent_item_id: 'witem_180',
         depth: 2,
         owner_bot_id: designer.id,
-        owner_bot_handle: designer.handle,
+        owner_bot_name: designer.name,
         origin_bot_id: lead.id,
-        origin_bot_handle: lead.handle,
+        origin_bot_name: lead.name,
         title: '确认终版方案 A+ 冻结规格',
         status: 'needs_you',
       }),
@@ -319,9 +319,9 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
         parent_item_id: 'witem_180',
         depth: 2,
         owner_bot_id: fe.id,
-        owner_bot_handle: fe.handle,
+        owner_bot_name: fe.name,
         origin_bot_id: lead.id,
-        origin_bot_handle: lead.handle,
+        origin_bot_name: lead.name,
         title: '落地 9+ Bot 多选筛选条',
         status: 'in_progress',
       }),
@@ -522,7 +522,7 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
       makeWorkItem({
         id: 'witem_urgent_1',
         owner_bot_id: lead.id,
-        owner_bot_handle: lead.handle,
+        owner_bot_name: lead.name,
         title: '紧急待拍板：确认发布窗口',
         status: 'needs_you',
       }),
@@ -631,14 +631,14 @@ describe('Mission Control (C27 v3 Phase 1) UI & interactions', () => {
     const urgentItem = makeWorkItem({
       id: 'witem_e2_urgent',
       owner_bot_id: bot.id,
-      owner_bot_handle: bot.handle,
+      owner_bot_name: bot.name,
       title: '外部变更同步测试：待拍板项',
       status: 'needs_you',
     });
     const steadyItem = makeWorkItem({
       id: 'witem_e2_steady',
       owner_bot_id: bot.id,
-      owner_bot_handle: bot.handle,
+      owner_bot_name: bot.name,
       title: '后台推进中的常规任务',
       status: 'in_progress',
     });

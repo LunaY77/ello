@@ -138,8 +138,7 @@ async def test_sessions_crud_patch_optimistic_lock_pagination_and_a9_cli_resume(
 
     try:
         bot = await BotRepository(db).create(
-            handle="architect",
-            display_name="Architect",
+            name="architect",
             default_harness_id="claude",
             default_model="claude-opus-4-6",
             fallback_model="claude-sonnet-4-6",
@@ -278,8 +277,8 @@ async def test_d8_ordered_multi_bot_segments_parts_and_idempotency_replay_confli
     app.include_router(sessions_router, prefix="/v1")
 
     try:
-        bot_a = await BotRepository(db).create(handle="alpha", display_name="Alpha", default_harness_id="native")
-        bot_b = await BotRepository(db).create(handle="beta", display_name="Beta", default_harness_id="native")
+        bot_a = await BotRepository(db).create(name="alpha", default_harness_id="native")
+        bot_b = await BotRepository(db).create(name="beta", default_harness_id="native")
         project = await ProjectRepository(db).create(name="ello", root_path="/workspace/ello", is_git_repo=True)
 
         async with AsyncClient(
@@ -311,7 +310,7 @@ async def test_d8_ordered_multi_bot_segments_parts_and_idempotency_replay_confli
                 "delivery_mode": "steer",
                 "segments": [
                     {"type": "text", "text": "Ask "},
-                    {"type": "bot", "handle": "alpha"},
+                    {"type": "bot", "name": "alpha"},
                     {"type": "text", "text": " to audit "},
                     {"type": "file", "path": "src/main.py", "start_line": 10, "end_line": 25},
                     {"type": "text", "text": " then ask "},
@@ -344,7 +343,7 @@ async def test_d8_ordered_multi_bot_segments_parts_and_idempotency_replay_confli
             assert resp1.status_code == 202
             body1 = resp1.json()
             assert body1["replayed"] is False
-            assert [b["handle"] for b in body1["mentioned_bots"]] == ["alpha", "beta"]
+            assert [b["name"] for b in body1["mentioned_bots"]] == ["alpha", "beta"]
             assert [b["position"] for b in body1["mentioned_bots"]] == [1, 5]
             assert body1["file_mentions"][0]["uri"] == f"ello://projects/{project.id}/files/src/main.py#L10-L25"
             assert body1["chat_mentions"][0]["uri"] == f"ello://sessions/{other_sess['id']}"
@@ -510,8 +509,8 @@ async def test_sessions_http_routes_rewind_btw_handover_queue_stop_resume_and_cl
     app.include_router(sessions_router, prefix="/v1")
 
     try:
-        bot_codex = await BotRepository(db).create(handle="codex-bot", display_name="Codex", default_harness_id="codex")
-        bot_agy = await BotRepository(db).create(handle="agy-bot", display_name="Agy", default_harness_id="agy")
+        bot_codex = await BotRepository(db).create(name="codex-bot", default_harness_id="codex")
+        bot_agy = await BotRepository(db).create(name="agy-bot", default_harness_id="agy")
 
         async with AsyncClient(
             transport=ASGITransport(app=app),

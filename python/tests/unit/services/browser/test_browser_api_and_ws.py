@@ -40,7 +40,7 @@ async def _setup_app(
     clock = FakeClock()
     db = Database(tmp_path, clock)
     await db.init()
-    bot = await BotRepository(db).create(handle="web-bot", display_name="Web Bot")
+    bot = await BotRepository(db).create(name="web-bot")
     sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
 
     lifespan = LifespanCoordinator(shutdown_grace_sec=5.0)

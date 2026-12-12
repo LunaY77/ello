@@ -127,7 +127,7 @@ client/packages/app/src/
 
 ## 3. 路由、状态、数据流与桌面端核心摘要
 
-- **Hash 路由与导航（`src/config/paths.ts`、`src/lib/navigation.ts`）**：9 条懒加载路由（`/`、`/new`、`/b/:botId`、`/g/:groupId`、`/s/:sessionId`、`/mission-control`、`/workflows`、`/connectors`、`/settings/:tab?`）。React 之外的跳转：`navigate(sessionId)` 专用于跳转会话，通用路由跳转请用 `navigateTo(path)`，另有 `navigateBot(botId)` 与 `navigateGroup(groupId)`。
+- **Hash 路由与导航（`src/config/paths.ts`、`src/lib/navigation.ts`）**：8 条懒加载路由（`/`、`/new`、`/b/:botId`、`/s/:sessionId`、`/mission-control`、`/workflows`、`/connectors`、`/settings/:tab?`）。React 之外的跳转：`navigate(sessionId)` 专用于跳转会话，通用路由跳转请用 `navigateTo(path)`，另有 `navigateBot(botId)`。
 - **数据层与三大 Store**：服务端实体归 `ConnectionSession` 独占 `QueryClient`（`staleTime: Infinity` + 48 个 Query Key 家族）；本地状态分为 `store/shell`（仅 `connection / drafts / outgoing`，外发遇到 `400/403/413/422` 标记为不可重试 `rejected`）、`store/prefs`（`localStorage` 的 `ello.prefs` v5，绝不含 Token）和 `store/ui`（有界 LRU + `blob:` 回收，且启动时读取 `localStorage` 的 `ello.workbench.tabs` 恢复右侧标签）。详见 [数据流、TanStack Query 与实时同步专篇](data-flow-and-realtime-sync.md)。
 - **桌面端凭据与代理现状**：
   - `features/connection/model/credentials.ts` 的 `loadToken` 守卫“本机模式（`local`）只允许回环地址，否则抛出 `LocalAddressError`”；

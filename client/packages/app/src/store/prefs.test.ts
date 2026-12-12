@@ -124,13 +124,29 @@ describe('prefs store', () => {
     expect(state.sidebarSort).toBe('recent');
     expect(state.pinnedBotIds).toEqual([]);
     expect(state.manualBotOrder).toEqual([]);
-    expect(state.teamFolders).toEqual([]);
+    expect(state.collapsedFolderIds).toEqual([]);
     expect(state.lastActiveRoute).toBeNull();
     expect(state.notifications.answer).toBe(false);
     expect(state.notifications.dnd.allowP0Bypass).toBe(true);
     expect(state.notifications.preset).toBe('all');
     expect(state.notifications.tiers).toEqual({ p0: true, p1: true, p2: true });
-    expect(state.notifications.mutedFolderIds).toEqual([]);
+  });
+
+  it('migrates legacy collapsedGroupIds into collapsedFolderIds on rehydrate', async () => {
+    localStorage.setItem(
+      PREFS_KEY,
+      JSON.stringify({
+        version: 5,
+        state: {
+          collapsedGroupIds: ['bfld_1', 'bfld_2'],
+        },
+      }),
+    );
+    const { prefs } = await freshStores();
+    expect(prefs.getPrefsState().collapsedFolderIds).toEqual([
+      'bfld_1',
+      'bfld_2',
+    ]);
   });
 
   it('persists the connection address but never a token', async () => {

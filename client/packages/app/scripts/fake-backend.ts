@@ -272,7 +272,7 @@ function seedSessions(): void {
   backend.addSession({
     id: 'home-dev-lead',
     bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_name: 'dev-lead',
     session_kind: 'home',
     title: '@dev-lead',
   });
@@ -322,7 +322,7 @@ function seedSessions(): void {
   backend.addSession({
     id: 'home-daily-brief',
     bot_id: SEED_BOT_IDS.dailyBrief,
-    bot_handle: 'daily-brief',
+    bot_name: 'daily-brief',
     session_kind: 'home',
     title: '@daily-brief',
   });
@@ -330,7 +330,7 @@ function seedSessions(): void {
   backend.addSession({
     id: 'home-researcher',
     bot_id: SEED_BOT_IDS.researcher,
-    bot_handle: 'researcher',
+    bot_name: 'researcher',
     session_kind: 'home',
     title: '@researcher',
   });
@@ -338,7 +338,7 @@ function seedSessions(): void {
   backend.addSession({
     id: 'home-qa-watch',
     bot_id: SEED_BOT_IDS.qaWatch,
-    bot_handle: 'qa-watch',
+    bot_name: 'qa-watch',
     session_kind: 'home',
     title: '@qa-watch',
   });
@@ -348,7 +348,7 @@ function seedSessions(): void {
   backend.addSession({
     id: 's-acl',
     bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_name: 'dev-lead',
     project_id: SEED_PROJECT_IDS.ello,
     worktree_id: SEED_WORKTREE_IDS.elloMain,
     branch: 'master',
@@ -450,7 +450,7 @@ function seedSessions(): void {
   backend.addSession({
     id: 's-wt5',
     bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_name: 'dev-lead',
     project_id: SEED_PROJECT_IDS.ello,
     worktree_id: SEED_WORKTREE_IDS.elloConnectors,
     branch: 'refactor/5-connectors',

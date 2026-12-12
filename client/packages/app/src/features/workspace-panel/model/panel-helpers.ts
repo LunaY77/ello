@@ -5,7 +5,7 @@ import type {
   SessionPermissionMode,
 } from '@/lib/api';
 import type { MessageKey } from '@/lib/i18n';
-import { validateBotHandleInput } from '@/utils/handle';
+import { validateBotNameInput } from '@/utils/bot-name';
 
 export const BOT_ICONS: readonly BotIconName[] = [
   'code',
@@ -91,16 +91,16 @@ export function permLabelKey(
   }
 }
 
-export function validateBotHandle(
+export function validateBotName(
   raw: string,
-  selfHandle: string,
-  existingHandles: readonly string[],
-): { handle: string } | { errorKey: MessageKey } {
-  const result = validateBotHandleInput(raw, existingHandles, selfHandle);
+  selfName: string,
+  existingNames: readonly string[],
+): { name: string } | { errorKey: MessageKey } {
+  const result = validateBotNameInput(raw, existingNames, selfName);
   if (result.errorKey) {
     return { errorKey: result.errorKey };
   }
-  return { handle: result.handle };
+  return { name: result.name };
 }
 
 export function tabDomId(tabId: string): string {

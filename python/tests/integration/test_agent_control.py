@@ -111,8 +111,8 @@ async def test_session_settings_override_the_profile_and_follow_updates() -> Non
     await agent.run("y")
     assert agent.context_window == 50_000
     assert [settings for _, settings, _ in calls.seen] == [
-        {"store": False, "include": ["reasoning.encrypted_content"], "max_output_tokens": 100, "temperature": 0.9},
-        {"store": False, "include": ["reasoning.encrypted_content"], "max_output_tokens": 50, "temperature": 0.1},
+        {"store": False, "max_output_tokens": 100, "temperature": 0.9},
+        {"store": False, "max_output_tokens": 50, "temperature": 0.1},
     ]
 
 

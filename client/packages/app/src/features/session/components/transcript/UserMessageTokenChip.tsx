@@ -82,12 +82,15 @@ function BotMentionChip({
   const { t } = useI18n();
   const { bots } = useBots({ include_paused: true });
   const bot = bots.find(
-    (item) => item.id === segment.bot_id || item.handle === segment.bot_id,
+    (item) =>
+      item.id === segment.bot_id ||
+      item.name.toLowerCase() === segment.name.toLowerCase() ||
+      item.name.toLowerCase() === segment.bot_id.toLowerCase(),
   );
-  const resolvedLabel = bot?.handle ?? displayLabel;
+  const resolvedLabel = bot?.name ?? displayLabel;
   const title = bot
-    ? `@${bot.handle} · ${harnessText(bot.default_harness_id)}`
-    : segment.raw || `@${resolvedLabel}`;
+    ? `${bot.name} · ${harnessText(bot.default_harness_id)}`
+    : resolvedLabel;
 
   return (
     <button
@@ -99,22 +102,24 @@ function BotMentionChip({
       aria-label={t('ref.openBot', { bot: resolvedLabel })}
       onClick={() => {
         openBotRef(
-          segment.bot_id,
+          bot?.id ?? segment.bot_id,
           { bots },
           t('ref.botNotFound', { bot: resolvedLabel }),
         );
       }}
       className={cn(
-        BASE_CHIP_CLASS,
+        'mx-0.5 inline-flex h-[21px] max-w-[220px] items-center gap-1 rounded-[5px] border px-1.5 align-[-3px] font-sans text-xs leading-none font-medium text-foreground',
         INTERACTIVE_CHIP_CLASS,
         tokenStyleClass('bot_mention'),
       )}
     >
       {bot ? (
         <BotAvatar
+          botId={bot.id}
           icon={bot.icon}
           color={bot.color}
           avatar={bot.avatar_ref}
+          name={bot.name}
           size="xs"
           className="size-3.5 shrink-0 [&>svg]:size-2.5"
         />

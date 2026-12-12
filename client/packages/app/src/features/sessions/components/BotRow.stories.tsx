@@ -17,8 +17,22 @@ if (!devLeadBot) {
 }
 
 const sampleFolders = [
-  { id: 'f1', name: 'Core Team', botIds: [], collapsed: false },
-  { id: 'f2', name: 'Infra Ops', botIds: [devLeadBot.id], collapsed: false },
+  {
+    id: 'bfld_core',
+    name: '研发主力',
+    position: 0,
+    revision: 1,
+    created_at: '2026-11-23T08:00:00.000Z',
+    updated_at: '2026-11-23T08:00:00.000Z',
+  },
+  {
+    id: 'bfld_ops',
+    name: '运维巡检',
+    position: 1,
+    revision: 1,
+    created_at: '2026-11-23T08:00:00.000Z',
+    updated_at: '2026-11-23T08:00:00.000Z',
+  },
 ];
 
 const meta = {
@@ -51,7 +65,6 @@ const meta = {
     onOpenSettings: fn(),
     onTogglePause: fn(),
     onToggleMute: fn(),
-    onHandToBot: fn(),
     onDeleteBot: fn(),
   },
   decorators: [
@@ -94,7 +107,7 @@ export const WorstCaseNarrowOverflow: Story = {
   args: {
     bot: {
       ...devLeadBot,
-      handle: 'enterprise-principal-distributed-systems-architect-bot',
+      name: 'enterprise-principal-distributed-systems-architect-bot',
       role: '负责跨区域多仓架构演进、自动化代码审查与生产事故应急响应的常驻专家 Bot',
     },
     attention: {
@@ -116,7 +129,7 @@ export const ResetHomeBusy409Dialog: Story = {
       <BotRow {...args} />
       <ResetHomeChatDialog
         open
-        botHandle={args.bot.handle}
+        botHandle={args.bot.name}
         activeRunCount={1}
         pendingInboxCount={2}
         submitting={false}

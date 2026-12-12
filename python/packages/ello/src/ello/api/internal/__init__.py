@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from .app import (
+    bot_offer_router,
     create_internal_bridge_app,
     internal_router,
     mail_router,
@@ -45,6 +46,7 @@ from .ports import (
     AskInboxPort,
     AskResolution,
     AskResolutionStatus,
+    InternalBotOfferPort,
     InternalBrowserPort,
     InternalMailboxPort,
     InternalMemoryPort,
@@ -88,6 +90,7 @@ __all__ = [
     "AskResolutionStatus",
     "InternalAskRequest",
     "InternalAskResponse",
+    "InternalBotOfferPort",
     "InternalBridgeDependencies",
     "InternalBridgeHttpError",
     "InternalBrowserActionRequest",
@@ -135,6 +138,7 @@ __all__ = [
     "RunTokenRegistry",
     "RunTokenScope",
     "SlotReleaser",
+    "bot_offer_router",
     "create_internal_bridge_app",
     "get_internal_bridge_deps",
     "internal_router",

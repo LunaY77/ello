@@ -107,7 +107,7 @@ export const DraftView = memo(function DraftView({
         return (
           <div
             key={`text:${segment.itemIndex}`}
-            className="max-w-[min(72ch,100%)] text-[14px] leading-[1.65]"
+            className="w-full max-w-full min-w-0 text-[14px] leading-[1.65]"
           >
             <Markdown text={segment.text} streaming={live} draft />
           </div>

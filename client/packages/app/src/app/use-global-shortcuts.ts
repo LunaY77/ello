@@ -112,7 +112,6 @@ export function useGlobalShortcuts(): void {
           const activeKey = wb.activeSpaceKey;
           if (!activeKey) return;
           const parsed = parseSpaceKey(activeKey);
-          if (parsed.kind !== 'bot') return;
           const layout = wb.spacesByKey[activeKey];
           const existing =
             layout?.primary.tabs.find((t) => t.kind === 'terminal') ??

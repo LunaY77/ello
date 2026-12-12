@@ -126,6 +126,12 @@ export interface BrowserCreateTabOptions {
   profileId?: string;
   url?: string;
   bounds?: BrowserTabBounds;
+  /**
+   * Optional workspace root directory authorized for local `file://` navigation
+   * in this tab. Main process resolves via `realpathSync` and blocks traversal
+   * outside this root or into sensitive directories (`~/.ello`, `~/.ssh`, `~/.aws`, etc.).
+   */
+  allowedLocalRoot?: string;
 }
 
 export interface BrowserTabSnapshot {
@@ -176,6 +182,23 @@ export interface DesktopQuitHoldPromptEvent {
 
 export interface DesktopNotificationClickEvent {
   id: number;
+}
+
+/** 受控读取当前工作区之外本机只读文本文件（如内置 SKILL.md 或跨仓源码）的请求参数。 */
+export interface DesktopReadLocalTextFileRequest {
+  filePath: string;
+}
+
+/** 本机只读文本文件读取结果。 */
+export interface DesktopReadLocalTextFileResult {
+  path: string;
+  content: string;
+  sizeBytes: number;
+}
+
+/** 标题栏空白处双击动作结果（遵循 macOS 系统 `AppleActionOnDoubleClick` 偏好）。 */
+export interface DesktopTitlebarDoubleClickResult {
+  action: 'maximize' | 'unmaximize' | 'minimize' | 'none';
 }
 
 /** 最小 `ipcRenderer` 结构子集，供 Preload 桥接工厂在不依赖 Electron 类型包的条件下使用。 */

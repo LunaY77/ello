@@ -1,5 +1,5 @@
 # pyright: strict
-"""`/v1/bots/*` FastAPI ASGI 契约测试（CRUD、handle 重命名、乐观锁 409、extra='forbid' 与 D6 删除策略）。"""
+"""`/v1/bots/*` FastAPI ASGI 契约测试（CRUD、name 重命名、乐观锁 409、extra='forbid' 与 D6 删除策略）。"""
 
 from __future__ import annotations
 
@@ -60,8 +60,7 @@ async def test_bots_api_crud_rename_conflict_and_projects(tmp_path: Path) -> Non
         resp = await client.post(
             "/v1/bots",
             json={
-                "handle": "dev-lead",
-                "display_name": "Dev Lead",
+                "name": "Dev Lead",
                 "role": "Lead software architect",
                 "default_permission_mode": "accept_edits",
                 "who_can_ask": "owner_only",
@@ -77,7 +76,9 @@ async def test_bots_api_crud_rename_conflict_and_projects(tmp_path: Path) -> Non
         created = resp.json()
         bot_id = created["id"]
         assert bot_id.startswith("bot_")
-        assert created["handle"] == "dev-lead"
+        assert created["name"] == "Dev Lead"
+        assert "handle" not in created
+        assert "display_name" not in created
         assert isinstance(created["role"], str)
         assert created["created_at"].endswith("Z")
         assert created["runtime_summary"]["active_run_count"] == 0
@@ -90,25 +91,25 @@ async def test_bots_api_crud_rename_conflict_and_projects(tmp_path: Path) -> Non
         assert bad_patch.status_code == 422
         assert bad_patch.json()["error"]["code"] == "VALIDATION_ERROR"
 
-        # handle 重命名 + 配置更新
+        # name 重命名 + 配置更新
         patched = await client.patch(
             f"/v1/bots/{bot_id}",
             json={
                 "expected_revision": 1,
-                "handle": "arch-lead",
+                "name": "Arch Lead",
                 "default_permission_mode": "smart_auto",
                 "allowed_skills": ["refactor", "review"],
             },
         )
         assert patched.status_code == 200
         assert patched.json()["id"] == bot_id
-        assert patched.json()["handle"] == "arch-lead"
+        assert patched.json()["name"] == "Arch Lead"
         assert patched.json()["revision"] == 2
 
         # 过期 expected_revision 返回 409 REVISION_CONFLICT
         conflict = await client.patch(
             f"/v1/bots/{bot_id}",
-            json={"expected_revision": 1, "display_name": "Stale"},
+            json={"expected_revision": 1, "name": "Stale"},
         )
         assert conflict.status_code == 409
         err = conflict.json()["error"]
@@ -146,9 +147,9 @@ async def test_bots_api_crud_rename_conflict_and_projects(tmp_path: Path) -> Non
 
 async def test_bots_api_d6_delete_modes_and_pagination(tmp_path: Path) -> None:
     async with _bots_client(tmp_path) as (client, db, _hub, _registry):
-        b1 = (await client.post("/v1/bots", json={"handle": "bot-one", "display_name": "One"})).json()
-        b2 = (await client.post("/v1/bots", json={"handle": "bot-two", "display_name": "Two"})).json()
-        b3 = (await client.post("/v1/bots", json={"handle": "bot-three", "display_name": "Three"})).json()
+        b1 = (await client.post("/v1/bots", json={"name": "One"})).json()
+        b2 = (await client.post("/v1/bots", json={"name": "Two"})).json()
+        b3 = (await client.post("/v1/bots", json={"name": "Three"})).json()
 
         # 游标分页
         p1 = (await client.get("/v1/bots?limit=2")).json()
@@ -219,24 +220,21 @@ async def test_bots_router_supports_dependency_overrides_custom_prefix_and_depen
             await db.close()
 
 
-async def test_bots_api_value_error_returns_422_and_archived_bot_patch_returns_409(tmp_path: Path) -> None:
+async def test_bots_api_invalid_name_returns_400_and_archived_bot_patch_returns_409(tmp_path: Path) -> None:
     async with _bots_client(tmp_path) as (client, _db, _hub, _registry):
-        # 空白 display_name 触发 @field_validator ValueError，必须返回 422 VALIDATION_ERROR 而非 500
-        blank_create = await client.post("/v1/bots", json={"handle": "valid-bot", "display_name": "   "})
-        assert blank_create.status_code == 422
-        err_create = blank_create.json()["error"]
-        assert err_create["code"] == "VALIDATION_ERROR"
-        assert isinstance(err_create["details"]["errors"], list)
+        blank_create = await client.post("/v1/bots", json={"name": "   "})
+        assert blank_create.status_code == 400
+        assert blank_create.json()["error"]["code"] == "INVALID_BOT_NAME"
 
-        created = (await client.post("/v1/bots", json={"handle": "valid-bot", "display_name": "Valid Bot"})).json()
+        created = (await client.post("/v1/bots", json={"name": "Valid Bot"})).json()
         bot_id = created["id"]
 
         blank_patch = await client.patch(
             f"/v1/bots/{bot_id}",
-            json={"expected_revision": 1, "display_name": "   "},
+            json={"expected_revision": 1, "name": "   "},
         )
-        assert blank_patch.status_code == 422
-        assert blank_patch.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert blank_patch.status_code == 400
+        assert blank_patch.json()["error"]["code"] == "INVALID_BOT_NAME"
 
         # 归档 Bot 后禁止 PATCH 改回 enabled=True 或改写配置（409 BOT_ARCHIVED）
         archived = await client.delete(f"/v1/bots/{bot_id}")

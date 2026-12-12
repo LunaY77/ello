@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import typer
 import uvicorn
@@ -23,7 +23,10 @@ import uvicorn
 from ello.assembly import Paths
 from ello.assembly.runtime import AppRuntime, build_runtime
 from ello.cli.agent_cli import register_agent_cli
+from ello.cli.bot_cli import register_bot_cli
+from ello.cli.items_cli import register_items_cli
 from ello.cli.swarm_cli import register_swarm_cli
+from ello.cli.worktree_cli import register_worktree_cli
 from ello.core.database import Database
 from ello.core.lock import InstanceLock, InstanceLockedError
 from ello.core.logging import log
@@ -34,10 +37,15 @@ from ello_agent.errors import ElloError
 app = typer.Typer(name="ello", help="Ello 常驻服务与运维命令行工具。", no_args_is_help=True)
 db_app = typer.Typer(name="db", help="控制面数据库管理。")
 config_app = typer.Typer(name="config", help="配置检查与校验。")
+telemetry_app = typer.Typer(name="telemetry", help="毕业论文 telemetry.v1 遥测指标导出。")
 app.add_typer(db_app, name="db")
 app.add_typer(config_app, name="config")
+app.add_typer(telemetry_app, name="telemetry")
 register_agent_cli(app)
+register_bot_cli(app)
 register_swarm_cli(app)
+register_items_cli(app)
+register_worktree_cli(app)
 
 
 def _paths_from_env() -> Paths:
@@ -271,6 +279,35 @@ def doctor_cmd() -> None:
         typer.echo(f"[{status}] {name}: {detail}")
     if failed:
         raise typer.Exit(code=1)
+
+
+@telemetry_app.command("export")
+def telemetry_export_cmd(
+    swarm_id: Annotated[str, typer.Option("--swarm-id", help="目标 Swarm ID。")],
+    output: Annotated[Path | None, typer.Option("--output", help="可选 summary.json 输出文件路径。")] = None,
+) -> None:
+    """聚合计算并导出指定 Swarm 的 `telemetry.v1` 六大维度 `summary.json`。"""
+    import json
+
+    from ello.tracing.telemetry_v1 import SwarmTelemetryService
+
+    paths = _paths_from_env()
+
+    async def _run() -> dict[str, Any]:
+        db = Database(paths.home)
+        try:
+            await db.init()
+            svc = SwarmTelemetryService(db)
+            return await svc.export_summary_json(swarm_id, output_path=output, recompute=True)
+        finally:
+            await db.close()
+
+    try:
+        data = asyncio.run(_run())
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+    except (OSError, ValueError, ElloError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from None
 
 
 def main() -> None:

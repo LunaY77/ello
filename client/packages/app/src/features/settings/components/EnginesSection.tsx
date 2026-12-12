@@ -1,4 +1,4 @@
-import { Bot, Cpu, RefreshCw, Sparkles, TerminalSquare } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
@@ -15,21 +15,13 @@ import {
   type SettingsStatusTone,
 } from './SettingsParts';
 
+import { HarnessIcon } from '@/components/bot-avatar';
 import { Button } from '@/components/ui/button';
 import { queryKeys, useHarnesses, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import { HARNESS_ORDER, type HarnessId } from '@/lib/api';
+import { HARNESS_ORDER } from '@/lib/api';
 import { HARNESS_UI_META } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
-
-function HarnessIcon({ id }: { id: HarnessId }) {
-  if (id === 'claude')
-    return <Sparkles className="size-4 text-muted-foreground" />;
-  if (id === 'agy') return <Cpu className="size-4 text-muted-foreground" />;
-  if (id === 'codex')
-    return <TerminalSquare className="size-4 text-muted-foreground" />;
-  return <Bot className="size-4 text-muted-foreground" />;
-}
 
 /** C31 · 引擎管理：统一迁入 SettingsGroup，动态消费 `GET /v1/harnesses` 并支持 `POST /v1/harnesses/probe` 探测与宽锁重试。 */
 export function EnginesSection() {
@@ -195,9 +187,9 @@ export function EnginesSection() {
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <span
                       aria-hidden="true"
-                      className="flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-border bg-muted/40"
+                      className="flex size-7 shrink-0 items-center justify-center rounded-[6px] border border-border bg-muted/40 text-foreground"
                     >
-                      <HarnessIcon id={id} />
+                      <HarnessIcon engine={id} size={16} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13px] font-medium text-foreground">

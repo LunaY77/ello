@@ -1,5 +1,5 @@
 # pyright: strict
-"""`BotRegistry` 单元测试：多 Bot CRUD、可变 handle、乐观锁、runtime_summary、项目授权、D6 删除策略与 Global SSE。"""
+"""`BotRegistry` 单元测试：多 Bot CRUD、唯一 name、乐观锁、runtime_summary、项目授权、D6 删除策略与 Global SSE。"""
 
 from __future__ import annotations
 
@@ -16,15 +16,15 @@ from ello.models import BOT_PERMISSION_MODES
 from ello.services.bots import (
     BotArchivedError,
     BotDeletePolicyError,
-    BotHandleConflictError,
     BotMemoryTidyConfig,
+    BotNameConflictError,
     BotNotifyPrefs,
     BotPatrolConfig,
     BotRegistry,
     BotToolsConfig,
     CreateBotInput,
     InvalidBotCursorError,
-    InvalidBotHandleError,
+    InvalidBotNameError,
     UpdateBotInput,
 )
 from ello.services.connectors import ConnectorRepository
@@ -71,8 +71,7 @@ async def test_multi_bot_crud_layout_home_chat_and_all_permission_modes(tmp_path
         for idx, perm in enumerate(BOT_PERMISSION_MODES):
             bot = await registry.create(
                 CreateBotInput(
-                    handle=f"engineer-{idx}",
-                    display_name=f"Engineer {idx}",
+                    name=f"Engineer {idx}",
                     role="Backend specialist",
                     default_harness_id="claude",
                     default_model="claude-opus-4-6",
@@ -90,7 +89,7 @@ async def test_multi_bot_crud_layout_home_chat_and_all_permission_modes(tmp_path
             )
             created_ids.append(bot.id)
             assert bot.id.startswith("bot_")
-            assert bot.handle == f"engineer-{idx}"
+            assert bot.name == f"Engineer {idx}"
             assert bot.default_permission_mode == perm
             assert bot.home_session_id is not None and bot.home_session_id.startswith("sess_")
             assert bot.revision == 1
@@ -133,52 +132,54 @@ async def test_multi_bot_crud_layout_home_chat_and_all_permission_modes(tmp_path
         await db.close()
 
 
-async def test_handle_validation_rename_uniqueness_and_optimistic_locking(tmp_path: Path) -> None:
+async def test_name_validation_rename_uniqueness_and_optimistic_locking(tmp_path: Path) -> None:
     db, hub, registry = await _make_env(tmp_path)
     try:
-        with pytest.raises(InvalidBotHandleError):
-            CreateBotInput(handle="Bad_Handle!", display_name="Invalid")
+        with pytest.raises(InvalidBotNameError):
+            CreateBotInput(name="bad/name")
 
-        bot_a = await registry.create(CreateBotInput(handle="alpha-dev", display_name="Alpha"))
-        bot_b = await registry.create(CreateBotInput(handle="beta-dev", display_name="Beta"))
+        bot_a = await registry.create(CreateBotInput(name="Alpha"))
+        bot_b = await registry.create(CreateBotInput(name="Beta"))
 
-        # 重复 handle 创建拒绝，且无残留磁盘目录
+        # 重复 name（大小写无关）创建拒绝，且无残留磁盘目录
         dirs_before = set((tmp_path / "bots").iterdir())
-        with pytest.raises(BotHandleConflictError):
-            await registry.create(CreateBotInput(handle="alpha-dev", display_name="Dup"))
+        with pytest.raises(BotNameConflictError):
+            await registry.create(CreateBotInput(name="alpha"))
         assert set((tmp_path / "bots").iterdir()) == dirs_before
 
-        # 重命名 handle：不改变不可变 id，也不搬迁目录，并释放旧 handle 供新 Bot 复用
+        # 重命名 name：不改变不可变 id，也不搬迁目录，并释放旧 name 供新 Bot 复用
         renamed = await registry.update(
             bot_a.id,
-            UpdateBotInput(expected_revision=1, handle="alpha-lead", fallback_model="gpt-5-mini"),
+            UpdateBotInput(expected_revision=1, name="Alpha Lead", fallback_model="gpt-5-mini"),
         )
         assert renamed.id == bot_a.id
-        assert renamed.handle == "alpha-lead"
+        assert renamed.name == "Alpha Lead"
         assert renamed.fallback_model == "gpt-5-mini"
         assert renamed.revision == 2
         assert (tmp_path / "bots" / bot_a.id / "SOUL.md").is_file()
-        assert (await registry.get_by_handle("alpha-lead")).id == bot_a.id
+        assert (await registry.get_by_name("alpha lead")).id == bot_a.id
 
-        # 旧 handle 已释放可被新 Bot 使用
-        reused = await registry.create(CreateBotInput(handle="alpha-dev", display_name="Alpha New"))
+        # 旧 name 已释放可被新 Bot 使用
+        reused = await registry.create(CreateBotInput(name="Alpha"))
         assert reused.id != bot_a.id
 
-        # 重命名为其他 Bot 占用中的 handle 被 409 拦截
-        with pytest.raises(BotHandleConflictError):
-            await registry.update(bot_b.id, UpdateBotInput(expected_revision=1, handle="alpha-lead"))
+        # 重命名为其他 Bot 占用中的 name 被 409 拦截
+        with pytest.raises(BotNameConflictError):
+            await registry.update(bot_b.id, UpdateBotInput(expected_revision=1, name="ALPHA LEAD"))
 
         # 过期 expected_revision 触发 409 RevisionConflictError
         with pytest.raises(RevisionConflictError) as exc_info:
-            await registry.update(bot_a.id, UpdateBotInput(expected_revision=1, display_name="Stale"))
+            await registry.update(bot_a.id, UpdateBotInput(expected_revision=1, name="Stale"))
         assert exc_info.value.expected_revision == 1
         assert exc_info.value.current_revision == 2
 
-        # extra="forbid" 严格拒绝写入只读运行态字段
+        # extra="forbid" 严格拒绝写入只读运行态字段与已废弃的 handle/display_name
         with pytest.raises(ValidationError):
             UpdateBotInput.model_validate({"expected_revision": 2, "runtime_summary": {"active_run_count": 99}})
         with pytest.raises(ValidationError):
-            CreateBotInput.model_validate({"handle": "gamma-dev", "display_name": "Gamma", "status": "running"})
+            CreateBotInput.model_validate({"name": "Gamma", "status": "running"})
+        with pytest.raises(ValidationError):
+            CreateBotInput.model_validate({"handle": "gamma-dev", "display_name": "Gamma"})
     finally:
         await hub.close()
         await db.close()
@@ -195,7 +196,7 @@ async def test_runtime_summary_lifecycle_toggles_project_auth_and_sse(tmp_path: 
     try:
         sub = hub.subscribe_global()
         proj = await projects_repo.create(name="ello", root_path=str(tmp_path / "repo"))
-        bot = await registry.create(CreateBotInput(handle="ops-bot", display_name="Ops"))
+        bot = await registry.create(CreateBotInput(name="Ops"))
 
         # 授权 / 查询 / 撤销项目权限
         grant = await registry.grant_project(bot.id, proj.id, access_role="readonly")
@@ -279,7 +280,7 @@ async def test_d6_delete_policy_archive_reject_reassign_and_orphan_archive(tmp_p
     workflows_repo = WorkflowRepository(db)
 
     try:
-        bot_archive = await registry.create(CreateBotInput(handle="to-archive", display_name="Archive Me"))
+        bot_archive = await registry.create(CreateBotInput(name="Archive Me"))
         wf_arch = await workflows_repo.create(
             name="patrol",
             bot_id=bot_archive.id,
@@ -303,8 +304,8 @@ async def test_d6_delete_policy_archive_reject_reassign_and_orphan_archive(tmp_p
             await registry.update(bot_archive.id, UpdateBotInput(expected_revision=2, enabled=True, paused=False))
 
         # 2. mode="hard" 无 reassign_to_bot_id 且无 allow_orphan_archive=True 必须拒绝
-        bot_src = await registry.create(CreateBotInput(handle="source-bot", display_name="Source"))
-        bot_dst = await registry.create(CreateBotInput(handle="target-bot", display_name="Target"))
+        bot_src = await registry.create(CreateBotInput(name="Source"))
+        bot_dst = await registry.create(CreateBotInput(name="Target"))
         with pytest.raises(BotDeletePolicyError):
             await registry.delete(bot_src.id, mode="hard")
         with pytest.raises(BotDeletePolicyError):
@@ -361,15 +362,15 @@ async def test_d6_delete_policy_archive_reject_reassign_and_orphan_archive(tmp_p
         assert run_moved is not None and run_moved.bot_id == bot_dst.id
 
         # 3a. allow_orphan_archive=True：无历史会话/运行的 Bot 直接物理删除
-        bot_fresh = await registry.create(CreateBotInput(handle="fresh-bot", display_name="Fresh"))
+        bot_fresh = await registry.create(CreateBotInput(name="Fresh"))
         res_fresh = await registry.delete(bot_fresh.id, mode="hard", allow_orphan_archive=True)
         assert res_fresh.hard_deleted is True
         assert res_fresh.orphan_archived is False
         with pytest.raises(ResourceNotFoundError):
             await registry.get(bot_fresh.id)
 
-        # 3b. allow_orphan_archive=True：有历史会话的 Bot 显式解绑外部默认引用、归档只读会话并释放原 handle
-        bot_hist = await registry.create(CreateBotInput(handle="legacy-name", display_name="Historical"))
+        # 3b. allow_orphan_archive=True：有历史会话的 Bot 显式解绑外部默认引用、归档只读会话并释放原 name
+        bot_hist = await registry.create(CreateBotInput(name="Legacy Name"))
         proj2 = await projects_repo.create(name="p2", root_path=str(tmp_path / "p2"), default_bot_id=bot_hist.id)
         hist_sess = await sessions_repo.create(
             session_kind="project", bot_id=bot_hist.id, harness_id="native", project_id=proj2.id
@@ -384,12 +385,12 @@ async def test_d6_delete_policy_archive_reject_reassign_and_orphan_archive(tmp_p
         assert proj2_after is not None and proj2_after.default_bot_id is None
         assert hist_sess_after is not None and hist_sess_after.archived_at is not None
 
-        # 墓碑化孤儿 Bot 同样禁止通过 update() 修改 handle 或重新启用
+        # 墓碑化孤儿 Bot 同样禁止通过 update() 修改 name 或重新启用
         with pytest.raises(BotArchivedError):
-            await registry.update(bot_hist.id, UpdateBotInput(expected_revision=2, enabled=True, handle="revived-bot"))
+            await registry.update(bot_hist.id, UpdateBotInput(expected_revision=2, enabled=True, name="Revived Bot"))
 
-        # 原 handle 已释放可供新 Bot 重建
-        reborn = await registry.create(CreateBotInput(handle="legacy-name", display_name="Reborn"))
+        # 原 name 已释放可供新 Bot 重建
+        reborn = await registry.create(CreateBotInput(name="Legacy Name"))
         assert reborn.id != bot_hist.id
     finally:
         await hub.close()
@@ -407,8 +408,7 @@ async def test_bot_update_nullable_clear_project_reconcile_and_delete_edge_cases
 
         bot = await registry.create(
             CreateBotInput(
-                handle="edge-bot",
-                display_name="Edge Bot",
+                name="Edge Bot",
                 default_model="gpt-5",
                 fallback_model="gpt-5-mini",
                 avatar_ref="preset:owl",
@@ -453,8 +453,8 @@ async def test_bot_update_nullable_clear_project_reconcile_and_delete_edge_cases
             await registry.delete(bot.id, mode="hard", allow_orphan_archive=True)
 
         # 不可将硬删移交目标指向已归档 Bot 或不存在 Bot
-        other = await registry.create(CreateBotInput(handle="other-bot", display_name="Other"))
-        archived_target = await registry.create(CreateBotInput(handle="arch-target", display_name="Archived Target"))
+        other = await registry.create(CreateBotInput(name="Other"))
+        archived_target = await registry.create(CreateBotInput(name="Archived Target"))
         await registry.delete(archived_target.id, mode="archive")
         with pytest.raises(BotArchivedError):
             await registry.delete(other.id, mode="hard", reassign_to_bot_id=archived_target.id)
@@ -494,7 +494,7 @@ async def test_create_bot_rolls_back_sqlite_and_files_when_journal_init_fails(tm
     sessions_repo = SessionRepository(db)
     try:
         with pytest.raises(OSError, match="simulated disk full"):
-            await registry.create(CreateBotInput(handle="rollback-bot", display_name="Rollback Bot"))
+            await registry.create(CreateBotInput(name="Rollback Bot"))
 
         # SQLite 中无残留 Bot 或 Home Session
         page = await registry.list(include_archived=True)
@@ -509,9 +509,9 @@ async def test_create_bot_rolls_back_sqlite_and_files_when_journal_init_fails(tm
         if sessions_dir.exists():
             assert list(sessions_dir.glob("*.v4.jsonl")) == []
 
-        # 使用正常 journal 后，原 handle 可立即重新创建
+        # 使用正常 journal 后，原 name 可立即重新创建
         healthy_registry = BotRegistry(db, tmp_path, realtime=hub, session_journal=SessionJournal(db, store))
-        created = await healthy_registry.create(CreateBotInput(handle="rollback-bot", display_name="Rollback Bot"))
+        created = await healthy_registry.create(CreateBotInput(name="Rollback Bot"))
         assert created.home_session_id is not None
         assert store.path(created.home_session_id).is_file()
     finally:
@@ -530,7 +530,7 @@ async def test_session_journal_idempotent_bootstrap_for_missing_file_and_rejects
     sessions_repo = SessionRepository(db)
     nodes_repo = SessionNodeRepository(db)
     try:
-        bot = await registry.create(CreateBotInput(handle="legacy-bot", display_name="Legacy Bot"))
+        bot = await registry.create(CreateBotInput(name="Legacy Bot"))
 
         # 1. 模拟历史仅写 SQLite 未建 .v4.jsonl 的会话
         legacy_row = await sessions_repo.create(
@@ -590,8 +590,8 @@ async def test_registry_db_records_slow_commit_without_crashing_on_ci_jitter(tmp
     store = DagJsonlSessionStore(tmp_path / "sessions")
     registry = BotRegistry(db, tmp_path, realtime=hub, session_journal=SessionJournal(db, store))
     try:
-        bot = await registry.create(CreateBotInput(handle="ci-jitter-bot", display_name="CI Jitter Bot"))
-        assert bot.handle == "ci-jitter-bot"
+        bot = await registry.create(CreateBotInput(name="CI Jitter Bot"))
+        assert bot.name == "CI Jitter Bot"
         assert db.slow_tx_count == 1
     finally:
         await hub.close()

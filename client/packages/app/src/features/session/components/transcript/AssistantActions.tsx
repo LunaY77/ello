@@ -72,14 +72,14 @@ export function AssistantActions({
 
   const handleReply = () => {
     const clean = text.replace(/\s+/g, ' ').trim();
-    const authorHandle = currentBot?.handle ?? session?.bot_handle ?? null;
+    const authorName = currentBot?.name ?? session?.bot_name ?? null;
     const quote: ReplyQuote = {
       nodeId: resolvedNodeId,
       stepKey,
       seq,
       excerpt: clean.length > 120 ? `${clean.slice(0, 117)}…` : clean,
       fullText: text,
-      authorLabel: authorHandle || undefined,
+      authorLabel: authorName || undefined,
     };
     if (onReply) {
       onReply(quote);

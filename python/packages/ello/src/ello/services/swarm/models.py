@@ -22,6 +22,7 @@ from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
 type PeerResolutionScope = Literal["explicit_session", "swarm_existing", "worktree_existing", "swarm_created"]
 type MailAskStatus = Literal["pending", "replied", "timeout", "cancelled"]
 type MailWakeMode = Literal["none", "hot", "cold_fallback"]
+type SwarmWorktreeMode = Literal["new_child", "existing_shared_readonly", "existing_exclusive"]
 
 
 def parse_json_object(raw: str | None) -> dict[str, JsonValue]:
@@ -46,13 +47,13 @@ class SwarmTaskView(BaseModel):
     swarm_id: str
     coordinator_session_id: str
     origin_bot_id: str | None = None
-    origin_bot_handle: str | None = None
+    origin_bot_name: str | None = None
     title: str
     spec: dict[str, JsonValue] = Field(default_factory=dict)
     status: SwarmTaskStatus
     active_dispatch_id: str | None = None
     assigned_bot_id: str | None = None
-    assigned_bot_handle: str | None = None
+    assigned_bot_name: str | None = None
     assigned_session_id: str | None = None
     worktree_id: str | None = None
     worktree_branch: str | None = None
@@ -110,7 +111,7 @@ class ResolvedPeerTarget(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     bot_id: str
-    bot_handle: str
+    bot_name: str
     session_id: str
     swarm_id: str
     created_session: bool
@@ -126,6 +127,11 @@ class SwarmSpawnSpec(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     spec: dict[str, JsonValue] = Field(default_factory=dict)
     worktree_id: str | None = None
+    worktree_mode: SwarmWorktreeMode = "new_child"
+    work_item_id: str | None = None
+    depends_on_task_ids: tuple[str, ...] = ()
+    verification_policy: dict[str, JsonValue] | None = None
+    max_attempts: int = Field(default=3, ge=1, le=10)
 
 
 class SwarmSpawnResult(BaseModel):
@@ -178,8 +184,8 @@ def row_to_task_view(
     *,
     redactor: SecretRedactor | None = None,
     origin_bot_id: str | None = None,
-    origin_bot_handle: str | None = None,
-    assigned_bot_handle: str | None = None,
+    origin_bot_name: str | None = None,
+    assigned_bot_name: str | None = None,
     worktree_branch: str | None = None,
 ) -> SwarmTaskView:
     """将 `SwarmTaskRow` 转换为脱敏且已水合归属与分支字段的不可变 `SwarmTaskView`。"""
@@ -189,19 +195,26 @@ def row_to_task_view(
         spec = redact_tool_output("swarm_task_spec", spec, redactor=redactor)
         if result is not None:
             result = redact_tool_output("swarm_task_result", result, redactor=redactor)
+    public_status: SwarmTaskStatus
+    if row.status == "ready":
+        public_status = "pending"
+    elif row.status == "awaiting_verification":
+        public_status = "running"
+    else:
+        public_status = cast(SwarmTaskStatus, row.status)
     resolved_origin_bot_id = origin_bot_id if origin_bot_id is not None else row.origin_bot_id
     return SwarmTaskView(
         id=row.id,
         swarm_id=row.swarm_id,
         coordinator_session_id=row.coordinator_session_id,
         origin_bot_id=resolved_origin_bot_id,
-        origin_bot_handle=origin_bot_handle,
+        origin_bot_name=origin_bot_name,
         title=row.title,
         spec=spec,
-        status=cast(SwarmTaskStatus, row.status),
+        status=public_status,
         active_dispatch_id=row.active_dispatch_id,
         assigned_bot_id=row.assigned_bot_id,
-        assigned_bot_handle=assigned_bot_handle,
+        assigned_bot_name=assigned_bot_name,
         assigned_session_id=row.assigned_session_id,
         worktree_id=row.worktree_id,
         worktree_branch=worktree_branch,
@@ -272,6 +285,7 @@ __all__ = [
     "SwarmSpawnSpec",
     "SwarmStatusSnapshot",
     "SwarmTaskView",
+    "SwarmWorktreeMode",
     "parse_json_object",
     "row_to_dispatch_view",
     "row_to_message_view",

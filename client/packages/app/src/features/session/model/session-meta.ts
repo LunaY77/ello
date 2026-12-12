@@ -37,6 +37,8 @@ export interface ResolveSessionContextInput {
   projects: readonly Project[];
   harnesses: readonly HarnessInfo[];
   sessionId?: string | null;
+  /** 尚未物化的草稿会话所属 Bot ID（优先于全局 `bots[0]` 回退）。 */
+  botId?: string | null;
 }
 
 /** 从统一 Session + Bot + Project + Harness 能力解析会话上下文与有效模型配置。 */
@@ -46,12 +48,18 @@ export function resolveSessionContext({
   projects,
   harnesses,
   sessionId,
+  botId: explicitBotId,
 }: ResolveSessionContextInput): ResolvedSessionContext {
   const effectiveSession = session ?? null;
   const homeBotId = sessionId?.startsWith('home-')
     ? sessionId.slice('home-'.length)
     : null;
-  const botId = effectiveSession?.bot_id ?? homeBotId ?? bots[0]?.id ?? null;
+  const botId =
+    effectiveSession?.bot_id ??
+    homeBotId ??
+    explicitBotId ??
+    bots[0]?.id ??
+    null;
   const bot =
     (botId ? bots.find((item) => item.id === botId) : null) ?? bots[0] ?? null;
   const project = effectiveSession?.project_id

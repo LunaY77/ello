@@ -16,7 +16,7 @@
 3. [核心 Design Tokens 清单](#3-核心-design-tokens-清单)
 4. [核心界面与组件交互规范](#4-核心界面与组件交互规范)
    - [4.1 全局框架、状态微件与导航](#41-全局框架状态微件与导航)
-   - [4.2 Bot 优先左侧栏、可折叠群聊与命令面板](#42-bot-优先左侧栏可折叠群聊与命令面板)
+   - [4.2 Bot 优先左侧栏、单层文件夹分类与命令面板](#42-bot-优先左侧栏单层文件夹分类与命令面板)
    - [4.3 对话流与多模态输入器](#43-对话流与多模态输入器)
    - [4.4 右侧上下文工作台](#44-右侧上下文工作台)
    - [4.5 双端共享工作项详情（`ItemDetailView`）](#45-双端共享工作项详情itemdetailview)
@@ -48,11 +48,11 @@
    - 禁止将 `--warning-surface` 用于高度 `> 20px` 的常规容器或卡片底色（现有唯一存量例外是浏览器人工接管临时横幅 `BrowserHandoffBanner`，新增与改版组件不得效仿）。
    - 暖琥珀色（`--warning-dot` / `--warning` / `bg-warning/15`）严格限定在 4 类小面积触点：
      1. **状态微点**：`6px`（`size-1.5`）点（`AppRail` `rail-tasks-dot`、`StatusDot`、`MissionControl` 分组点）、`7px`（`size-[7px]`）审批卡标题点、`8px / 10px` 头像角标；
-     2. **`Needs you` 微胶囊**：高度 `<= 20px`（`BotGroupRow` `h-4`、`UnreadIndicator` `h-[18px]`、`ItemDetailView` `h-[18px]`、`NeedsYouInlinePrompt` `h-[20px]`）；
+     2. **`Needs you` 微胶囊**：高度 `<= 20px`（`BotFolderRow` 折叠态 `7px` 琥珀点 + 紧凑计数、`UnreadIndicator` `h-[18px]`、`ItemDetailView` `h-[18px]`、`NeedsYouInlinePrompt` `h-[20px]`）；
      3. **计数与摘要文字**：`--warning`（Light `#934700` / Dark `#f2b450`）；
      4. **吸底 `Replying to` 提示点**：`ItemDetailView` 回复条左侧 `6px`（`size-1.5`）`bg-warning-dot`。
 2. **具体 Bot 名称不强加 `@` 前缀**：
-   - 所有展示具体 Bot 身份的位置（侧栏 `BotRow` / `BotGroupRow`、`BotGroupMembersDialog`、`BotGroupRoomView`、`DelegationStreamRow`、`BotInfoPanel`、`ItemDetailView`、`BotMultiSelectBar`、`WorkItemRow`）统一经 `pureBotName()` / `botDisplayName()` 输出纯名（如 `lead`、`designer`、`acceptance`），不拼接 `@`。
+   - 所有展示具体 Bot 身份的位置（侧栏 `BotRow` / `BotFolderRow`、`DelegationStreamRow`、`BotInfoPanel`、`ItemDetailView`、`BotMultiSelectBar`、`WorkItemRow`）统一经 `pureBotName()` / `botDisplayName()` 输出纯名（如 `lead`、`designer`、`acceptance`），不拼接 `@`。
    - **唯一允许保留 `@` 符号的两处**：输入框 `@` 提及触发语法（`ComposerSuggestPopover`）与 `⌘K` 命令面板的 `@` Bot 过滤芯片触发器。
 3. **无冗余教学小字、无内部技术字段外泄、无空壳按钮**：
    - 禁止在标题右侧、输入框占位符或副文案中塞入功能说明小字、快捷键推销或后端内部字段名（如 `parent_item_id`、`work_items`、`expected_revision` 等）。
@@ -194,20 +194,20 @@
 | **`medium`** | `1024–1279px` | 四栏可共存，优先保障主对话区 `>= 360px` |
 | **`wide`** | `>= 1280px` | 左栏 `200–360px`（默认 `252px`）、右栏 `320–760px`（默认 `440px`）、主对话区 `>= 380px` |
 
-### 4.2 Bot 优先左侧栏、可折叠群聊与命令面板
+### 4.2 Bot 优先左侧栏、单层文件夹分类与命令面板
 
-> **模块导语**：左侧栏直接围绕“你要找哪个 Bot 或群聊干活”组织，把项目目录和仓库管理收进设置与命令面板；想快速跳会话、切工作区或搜指令，随时按 `⌘K` 零延迟直达。
+> **模块导语**：左侧栏直接围绕“你要找哪个 Bot 干活”组织，提供单层 `BotFolderRow` 文件夹分类（新建、重命名、拖拽归类、安全解散撤销），把项目目录和仓库管理收进设置与命令面板；想快速跳会话、切工作区或搜指令，随时按 `⌘K` 零延迟直达。
 
 - **纯 Bot-First 左侧栏（`features/sessions/components/Sidebar.tsx`）**：
-  - 上方为 `h-7` `⌘K` 检索条，下方为 `Bots` 分区头（行内轻搜、排序与过滤 `Recent / Activity / Manual` + `onlyUnread / showArchived / hidePausedBots`、以及 `+` 整合下拉菜单：合并 `New bot` 与 `New group`）。
-  - 独立 `Pinned` 置顶区（`pinnedSet` 去重，下方 `1px` 分隔线），支持原生 Pointer Events 拖拽重排（`>=4px` 阈值）与键盘 `⌥↑/⌥↓`。
-- **可折叠多 Bot 群聊容器（`BotGroupRow.tsx`、`BotGroupFaces.tsx`、`BotGroupMembersDialog.tsx`、`BotGroupRoomView.tsx`）**：
-  - 群聊行高 `44px`，与下方未分组 Bot 之间无横线分割，共享同一 `10.0px` 左轴；展开后成员缩进并挂 `1px` 竖向导轨（`ml-[9.5px] border-l border-border pl-[6px]`）。
-  - 零嵌套按钮无障碍结构：底层全行按钮进入群聊（`/g/:groupId`），左上独立 `w-4` 箭头切换成员折叠，右端 `⋯` 与右键菜单提供 5 项动作（Rename / Manage members… / Mark Read·Unread / Mute group room / Delete group…）。
-  - `BotGroupFaces` 按 `28px` 基准坐标等比缩放（侧栏 `32px` / 弹窗 `108px`）：`0` 成员虚线圆、`1–3` 成员错落叠放、`>=4` 成员在 3 号位显示 `+N`；折叠态按 `Needs you`（`h-4` 暖琥珀微签）> 静音 > 未读（`5px` 单色点）汇总。
-  - `Manage members` 弹窗（`max-w-[416px] rounded-[13px]`）：顶部实时 `108px` 叠放头像预览、居中下划线群名输入、超过 10 位 Bot 自动展示筛选框、至少勾选 `2` 位成员方可保存。
+  - 上方为 `h-7` `⌘K` 检索条，下方为 `Bots` 分区头（行内轻搜同时匹配 Bot / 文件夹 / 会话、排序与过滤 `Recent / Activity / Manual` + `onlyUnread / showArchived / hidePausedBots`、以及 `+` 整合下拉菜单：合并 `新建 Bot` 与 `新建文件夹`）。
+  - 独立 `Pinned` 置顶区（`pinnedSet` 去重，下方 `1px` 分隔线）：置顶 Bot 仅在顶部置顶区单份展示，数据库保留原 `folder_id` 以便取消置顶自动归回原文件夹；拖入或移入文件夹时自动解除置顶；若某文件夹所有成员均处于置顶态，展开时显示单行轻量提示 `已置顶` / `Pinned above`。
+- **单层 Bot 文件夹分类（`BotFolderRow.tsx`、`SidebarFolderOverlays.tsx`）**：
+  - 文件夹行高 `30px`，与下方未分组 Bot 之间无横线分割，旋转箭头中心与顶层 `BotRow` 箭头中心及展开态 `1px` 纵向引导线严格落于 `10.0px`（`0.0px` 共轴，容器 `ml-[9.5px] border-l border-border pl-[6px]`）。
+  - 展收使用 CSS Grid `0fr -> 1fr`（`200ms var(--ease-out)`）；折叠态右端按需呈现运行呼吸点（`6px --running`）+ 琥珀 `Needs you` 计数（`7px --warning-dot`）或紧凑未读徽标/成员计数，展开后自动隐藏；悬停或聚焦原位展示 `+`（在此新建 Bot）与 `⋯`（4 项菜单：重命名 / 在此新建 Bot / 全部标记已读 / 解散文件夹）。
+  - 零弹窗原地新建与重命名（顶栏 `+ → 新建文件夹`、双击文件夹名或右键 `重命名` 均原地聚焦全选输入框，`Enter` 保存、`Esc` 取消）；全排序模式下支持原生 Pointer Events 跟手拖入/拖出、折叠态悬停 `500ms` 自动展开与文件夹重排，并辅以 `BotRow` 右键 `移至文件夹 ▸` 单行子菜单（含 `✓` 标记、`移出文件夹` 与 `+ 新建文件夹并移入`）。
+  - 安全解散文件夹：立即释放全部成员 Bot 回未分组区（服务端 `ON DELETE SET NULL`，0 Bot 被删），同时弹出 `4800ms` 底部撤销 Toast（悬停或窗口失焦暂停倒计时，点击 `撤销` 完整复原文件夹与成员）。
 - **Bot 行、显式 `Home` 行与侧边会话（`BotRow.tsx`、`SessionRow.tsx`）**：
-  - 顶层 `BotRow` 高 `44px`（`32px` 头像），群内 `BotRow` 紧凑为 `38px`（`26px` 头像）。Hover/Focus 原位切换为 `+`（一键新建 Side Chat）与 `⋯`（含 `Start Fresh Home Chat`，运行中遇 `409 HOME_SESSION_BUSY` 弹 `ResetHomeChatDialog` 支持原子停 Run 归档）。
+  - 顶层 `BotRow` 高 `44px`（`32px` 头像），文件夹内 `BotRow` 紧凑为 `38px`（`26px` 头像）。Hover/Focus 原位切换为 `+`（一键新建 Side Chat）与 `⋯`（含 `移至文件夹 ▸` 与 `Start Fresh Home Chat`，运行中遇 `409 HOME_SESSION_BUSY` 弹 `ResetHomeChatDialog` 支持原子停 Run 归档）。
   - 展开 Bot 后首行为显式 `Home` 会话行，其下为 Side Chats（`h-6` `24px`，默认显示 5 条，超出折为 `Show N older`；置顶、当前激活、运行中与 `waiting_for_user` 永久免折叠）。全站 `waiting_for_user` 统一映射为暖琥珀 `needs_you`。
 - **`0ms` 瞬开全局命令面板 `⌘K`（`features/home/components/CommandPaletteDialog.tsx`）**：
   - 独立 `createPortal` 表面（`w-[min(600px,calc(100vw-32px))] top-[14vh] rounded-[10px]`），无开闭动画；开启/关闭对称调用 `pushNativeBrowserOcclusion()` / `popNativeBrowserOcclusion()` 避让桌面端原生浏览器视图。
@@ -216,10 +216,10 @@
 
 ### 4.3 对话流与多模态输入器
 
-> **模块导语**：中间主区是每天停留最久的地方——单聊和群聊共用一套富文本输入器，支持 `@` 提及 Bot/文件、`/` 调 Skill、粘贴图片并随时在运行中插话或排队；回答正文平铺展开，工具执行和跨 Bot 委派都安静收进次级折叠行。
+> **模块导语**：中间主区是每天停留最久的地方——富文本输入器支持 `@` 提及 Bot/文件、`/` 调 Skill、粘贴图片并随时在运行中插话或排队；回答正文平铺展开，工具执行和跨 Bot 委派都安静收进次级折叠行。
 
-- **单/群聊统一复用核心输入器 `Composer`（`features/session/components/composer/`）**：
-  - **单/群聊一套内核**：`BotGroupRoomView` 直接复用核心 `Composer`，透传 `draftKeyOverride="group:${id}"`、`mentionBots={members}` 与 `groupReplies`；单聊工具栏为 `+ / ModelPicker | ContextRing / Permission / Send`，群聊工具栏为 `+ / GroupRepliesPopover / Permission | ModelPicker / Send`。
+- **核心富文本输入器 `Composer`（`features/session/components/composer/`）**：
+  - **工具栏布局**：单聊工具栏为 `+ / ModelPicker | ContextRing / Permission / Send`，紧凑一致，无冗余弹窗。
   - **编辑器与焦点纪律**：Tiptap/ProseMirror 内核（`min-height: 1.6lh`，`max-height: min(14lh, 40vh)`），恒定 `1px` 边框，仅键盘落焦（`data-focus-modality='keyboard'`）显 `1px` `--ring`，鼠标点击不闪烁边框。全部行内原子芯片统一 `h-[22px]` 中性微底。
   - **队列召回与图片无损保留**：运行中入队提交保护附件 ObjectURL 不被提前回收；`⌥↑` 或点击编辑按钮召回队列项时完整恢复文本、行内芯片与图片附件；`⇧⌘↩` 即时发射队首。运行中 `Stop` 按钮内置 `280ms` 跃迁保护窗与 `event.detail > 1` 防双击误停。
   - **图片粘贴与光标内联 `Image #n`**：粘贴/拖拽/上传图片时顶部呈现 `56×56px` 缩略图（左下 `#N`、右上 `×`，点击打开 Lightbox），并在光标处插入原子 `image_ref` 芯片；`Image #1..#N` 由 `buildLiveImageIndexMap` 实时派生不污染 Undo 栈；删图进 30 条 LRU 支持 `⌘Z` 恢复；失效图呈虚线芯片并在发送前拦截定位重绑。
@@ -228,8 +228,7 @@
     - `ModelPickerPopover`（`w-[276px]`）：仅列当前 Bot 所属 Harness 模型，悬浮/`→` 展开 `w-[192px]` 思考强度二级菜单（`150ms` 桥接防误关，空间不足依次回退 `right → left → inline`），按模型隔离思考强度，开关维护 `nativeBrowserOccludedCount`。
     - `PermissionPopover`（`size-7`）：固定四级 `ask → accept_edits → smart_auto → full_access`（仅 `full_access` 启微琥珀警示）。
     - `ContextPopover`（`size-7` `16px` 进度环）：`<90%` 灰、`90–94%` 琥珀、`>=95%` 红；Hover `150ms` 预览 `w-[288px]` 7 项精确整型明细 + `Compact`。
-    - `GroupRepliesPopover`（`w-[236px]`）：群聊默认回复路由（具体成员 / `All bots` / `Only when mentioned`），显式 `@` 提及优先级高于默认路由，开关维护 `nativeBrowserOccludedCount`。
-  - **窄容器 `@container` 响应式收敛**：`<=520px` 收窄内边距；`<=400px` 隐藏项目名、快捷键提示与底栏 Stop 文字；`<=360px` 紧缩工具栏间距与 Replies 宽度（`max-w-[132px]`）；`<=340px` 隐藏思考强度字样；`<=320px` 隐藏 Replies 前缀。
+  - **窄容器 `@container` 响应式收敛**：`<=520px` 收窄内边距；`<=400px` 隐藏项目名、快捷键提示与底栏 Stop 文字；`<=360px` 紧缩工具栏间距；`<=340px` 隐藏思考强度字样。
   - **发送键模式**：`Enter` 模式（`Enter` 发送、`⌘Enter` 运行中反转 Steer↔Queue）；`⌘Enter` 模式（`⌘Enter` 发送、`Enter` 换行、`⌥⌘Enter` 运行中反转 Steer↔Queue）。
 - **对话流、安全回退与过程折叠（`Transcript` / `ProcessTrace`）**：
   - `UserMessage`：右对齐 `max-w-[min(82%,560px)] rounded-[12px] bg-muted border-border`，超 `12` 行默认折叠；Hover 操作条含 `Copy`、`Rewind`（原生不支持自动隐藏；弹窗默认聚焦 `Cancel`；支持原子恢复横幅 `RewindRestoreBanner`）与 `Edit & Fork`（始终可用，非原生引擎自动降级并提示）；同源多分支底部挂 `h-5` `< 1 / 2 >` 分支切换胶囊。
@@ -378,7 +377,7 @@ macOS 主修饰键为 `⌘`，Windows/Linux 对应 `Ctrl`；所有快捷键在�
 
 ### 6.3 端到端冒烟与全栈验收门禁
 
-- **离线 Playwright 冒烟（`./scripts/run-smoke.sh`）**：自动分配动态空闲端口对接本地假后端（`scripts/fake-backend.ts`），运行 `client/packages/app/e2e/*.spec.ts` 全部离线回归用例（覆盖群聊、内置浏览器、输入器、Mission Control、对话交互与工作台面板）。
+- **离线 Playwright 冒烟（`./scripts/run-smoke.sh`）**：自动分配动态空闲端口对接本地假后端（`scripts/fake-backend.ts`），运行 `client/packages/app/e2e/*.spec.ts` 全部离线回归用例（覆盖 Bot 文件夹分类、Bot Space 分屏、内置浏览器、输入器、Mission Control、对话交互与工作台面板）。
 - **零模型费用全栈冒烟（`./scripts/run-fullstack-smoke.sh`）**：在独立临时 `ELLO_HOME` 与动态端口启动真实 `ello serve` + `@ello/app`，验证前后端真实契约且不消耗模型额度。
 - **真机全栈 E2E（`make app-live`）**：在隔离临时 `ELLO_HOME` 启动真实 Ello 服务端（`ello serve`）并调用真实模型，运行 `client/packages/app/e2e/live/*.spec.ts` 全部全栈回归用例。
 

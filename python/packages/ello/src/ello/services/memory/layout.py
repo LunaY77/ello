@@ -50,10 +50,10 @@ def compute_topic_revision(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()[:12]
 
 
-def default_soul_content(display_name: str, handle: str, role: str = "") -> str:
+def default_soul_content(name: str, role: str = "") -> str:
     """构造新 Bot 初始化时的默认 `SOUL.md` 正文。"""
-    title = display_name.strip() or handle
-    lines = [f"# {title} (@{handle})", ""]
+    title = name.strip()
+    lines = [f"# {title}", ""]
     if role.strip():
         lines.extend([role.strip(), ""])
     lines.append("Be accurate, concise, and transparent about actions and constraints.")

@@ -10,6 +10,7 @@ import type {
 } from './types';
 
 import type { Bot, HarnessId, SlashCommandSpec } from '@/lib/api';
+import { isValidMentionRightBoundary } from '@/utils/bot-name';
 
 /** 粘贴纯文本自动解析为原子芯片时的上下文选项。 */
 export interface ParseComposerPasteOptions {
@@ -185,10 +186,16 @@ export function parsePlainTextToSegments(
   const chatsByBot =
     options.chatsByBot ?? new Map<string, readonly ComposerChatRef[]>();
 
-  const botByKey = new Map<string, Bot>();
+  const sortedBots = [...bots]
+    .map((bot) => {
+      const normName = bot.name.normalize('NFC');
+      return { bot, normName, normKey: normName.toLowerCase() };
+    })
+    .filter((entry) => entry.normName.length > 0)
+    .sort((a, b) => b.normName.length - a.normName.length);
+  const botById = new Map<string, Bot>();
   for (const bot of bots) {
-    botByKey.set(bot.handle.toLowerCase(), bot);
-    botByKey.set(bot.id.toLowerCase(), bot);
+    botById.set(bot.id.toLowerCase(), bot);
   }
 
   const fileByLowerPath = new Map<string, string>();
@@ -233,17 +240,52 @@ export function parsePlainTextToSegments(
               /[\u4e00-\u9fff]/.test(prevChar))))
       ) {
         const rest = line.slice(cursor + 1);
+        // 优先按活跃 Bot 唯一名称长度降序最长前缀匹配（支持中文与带空格的多词名称）。
+        let matchedLongestBot: { bot: Bot; consumedLen: number } | null = null;
+        for (const candidate of sortedBots) {
+          if (rest.length < candidate.normName.length) continue;
+          if (
+            rest.slice(0, candidate.normName.length).toLowerCase() !==
+            candidate.normKey
+          ) {
+            continue;
+          }
+          if (
+            !isValidMentionRightBoundary(
+              candidate.normName,
+              line,
+              cursor + 1 + candidate.normName.length,
+            )
+          ) {
+            continue;
+          }
+          matchedLongestBot = {
+            bot: candidate.bot,
+            consumedLen: candidate.normName.length,
+          };
+          break;
+        }
+        if (matchedLongestBot) {
+          segments.push({
+            type: 'bot_mention',
+            bot_id: matchedLongestBot.bot.id,
+            name: matchedLongestBot.bot.name,
+          });
+          cursor += 1 + matchedLongestBot.consumedLen;
+          continue;
+        }
+
         const rawMatch = /^([a-zA-Z0-9_./:-]+)/.exec(rest);
         if (rawMatch?.[1]) {
           const { core, trailing } = trimTokenTrailingPunctuation(rawMatch[1]);
           if (core.length > 0) {
             const lowerCore = core.toLowerCase();
-            const matchedBot = botByKey.get(lowerCore);
+            const matchedBot = botById.get(lowerCore);
             if (matchedBot) {
               segments.push({
                 type: 'bot_mention',
                 bot_id: matchedBot.id,
-                handle: matchedBot.handle,
+                name: matchedBot.name,
               });
               pushText(segments, trailing);
               cursor += 1 + rawMatch[1].length;
@@ -278,7 +320,7 @@ export function parsePlainTextToSegments(
               segments.push({
                 type: 'bot_mention',
                 bot_id: core,
-                handle: core,
+                name: core,
               });
               pushText(segments, trailing);
               cursor += 1 + rawMatch[1].length;

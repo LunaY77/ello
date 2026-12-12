@@ -24,11 +24,15 @@ class Checkpoint:
     tokens_before: int
     usage: UsageTotals = field(default_factory=UsageTotals)  # 生成本 checkpoint 的摘要请求的用量
     first_kept_node_id: str | None = None  # DAG v4 节点锚点，用于跨 Rewind/Fork 精确重建水位
+    git_head_sha: str | None = None  # 压缩时刻的 git HEAD 短哈希，供可回滚锚定
+    ledger_snapshot: str | None = None  # 压缩时刻确定性 WorkingLedger 渲染快照
 
     def render(self) -> str:
-        """视图中代替早期历史的文本：前言、摘要和 `## Files` 清单。"""
+        """视图中代替早期历史的文本：前言、摘要、确定性 WorkingLedger（或 `## Files` 清单）。"""
         sections = [SUMMARY_PREAMBLE, self.summary]
-        if self.read_files or self.modified_files:
+        if self.ledger_snapshot:
+            sections.append(self.ledger_snapshot)
+        elif self.read_files or self.modified_files:
             lines = ["## Files"]
             if self.read_files:
                 lines += ["Read:", *(f"- {path}" for path in self.read_files)]

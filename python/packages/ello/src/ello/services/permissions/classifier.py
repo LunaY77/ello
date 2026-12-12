@@ -69,6 +69,7 @@ _BROWSER_READ_TOOLS: frozenset[str] = frozenset(
 
 _BROWSER_WRITE_TOOLS: frozenset[str] = frozenset({"browser_goto", "browser_act", "browser_batch", "browser_write"})
 _BROWSER_HANDOFF_TOOLS: frozenset[str] = frozenset({"browser_handoff"})
+BROWSER_ALL_TOOLS: frozenset[str] = _BROWSER_READ_TOOLS | _BROWSER_WRITE_TOOLS | _BROWSER_HANDOFF_TOOLS
 _COMPUTER_READ_TOOLS: frozenset[str] = frozenset(
     {"computer_capabilities", "computer_apps", "computer_windows", "computer_state", "computer_wait"}
 )
@@ -121,7 +122,7 @@ def collect_paths(arguments: Mapping[str, Any], risk_meta: RiskMetadata) -> tupl
 
 def extract_command_text(arguments: Mapping[str, Any]) -> str:
     """从 Shell 类工具参数中提取待执行的命令字符串。"""
-    for key in ("command", "cmd", "script"):
+    for key in ("command", "cmd", "script", "CommandLine", "command_line", "commandLine"):
         val = arguments.get(key)
         if isinstance(val, str):
             return val

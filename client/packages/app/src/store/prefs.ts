@@ -23,13 +23,6 @@ export interface SavedConnection {
   baseUrl: string;
 }
 
-export interface TeamFolder {
-  id: string;
-  name: string;
-  botIds: string[];
-  collapsed: boolean;
-}
-
 export const NOTIFICATION_KINDS = [
   'proactive',
   'answer',
@@ -68,7 +61,6 @@ export interface NotificationPrefs {
   dnd: NotificationDnd;
   preset: NotificationPreset;
   tiers: NotificationTiers;
-  mutedFolderIds: string[];
 }
 
 export type TerminalShellMode = 'system' | 'custom';
@@ -324,8 +316,7 @@ export interface PrefsState {
   sidebarSort: SidebarSortMode;
   pinnedBotIds: string[];
   manualBotOrder: string[];
-  collapsedGroupIds: string[];
-  teamFolders: TeamFolder[];
+  collapsedFolderIds: string[];
   /** 右侧工作台持久化标签页（唯一由 `prefs.ts` 落盘，彻底修复刷新丢失）。 */
   workbenchTabs: PanelTab[];
   connection: SavedConnection | null;
@@ -353,18 +344,15 @@ export interface PrefsActions {
   setPinnedBotIds: (ids: string[]) => void;
   togglePinnedBot: (botId: string) => void;
   setManualBotOrder: (order: string[]) => void;
-  setCollapsedGroupIds: (ids: string[]) => void;
-  setGroupCollapsed: (groupId: string, collapsed: boolean) => void;
-  toggleGroupCollapsed: (groupId: string) => void;
-  setTeamFolders: (folders: TeamFolder[]) => void;
+  setCollapsedFolderIds: (ids: string[]) => void;
+  setFolderCollapsed: (folderId: string, collapsed: boolean) => void;
+  toggleFolderCollapsed: (folderId: string) => void;
   setWorkbenchTabs: (tabs: readonly PanelTab[]) => void;
   saveConnection: (connection: SavedConnection | null) => void;
   setNotification: (key: NotificationToggleKey, value: boolean) => void;
   setDnd: (patch: Partial<NotificationDnd>) => void;
   setNotificationPreset: (preset: NotificationPreset) => void;
   setNotificationTier: (tier: keyof NotificationTiers, value: boolean) => void;
-  setMutedFolderIds: (ids: string[]) => void;
-  toggleMutedFolder: (folderId: string) => void;
   setTerminalPrefs: (patch: Partial<TerminalPrefs>) => void;
   resetTerminalPrefs: () => void;
 }
@@ -385,7 +373,6 @@ const DEFAULT_NOTIFICATIONS: NotificationPrefs = {
   },
   preset: 'all',
   tiers: { p0: true, p1: true, p2: true },
-  mutedFolderIds: [],
 };
 
 function createInitialPrefsState(): PrefsState {
@@ -406,8 +393,7 @@ function createInitialPrefsState(): PrefsState {
     sidebarSort: 'recent',
     pinnedBotIds: [],
     manualBotOrder: [],
-    collapsedGroupIds: [],
-    teamFolders: [],
+    collapsedFolderIds: [],
     workbenchTabs: hydrateWorkbenchTabs(),
     connection: null,
     notifications: {
@@ -417,7 +403,6 @@ function createInitialPrefsState(): PrefsState {
         schedule: { ...DEFAULT_NOTIFICATIONS.dnd.schedule },
       },
       tiers: { ...DEFAULT_NOTIFICATIONS.tiers },
-      mutedFolderIds: [],
     },
     terminal: { ...DEFAULT_TERMINAL_PREFS },
   };
@@ -435,27 +420,6 @@ function isStringArray(value: unknown): value is string[] {
 
 function pickBool(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
-}
-
-function sanitizeTeamFolders(value: unknown): TeamFolder[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const out: TeamFolder[] = [];
-  for (const item of value) {
-    if (
-      !isRecord(item) ||
-      typeof item.id !== 'string' ||
-      typeof item.name !== 'string'
-    ) {
-      continue;
-    }
-    out.push({
-      id: item.id,
-      name: item.name,
-      botIds: isStringArray(item.botIds) ? item.botIds : [],
-      collapsed: item.collapsed === true,
-    });
-  }
-  return out;
 }
 
 function sanitizeNotifications(
@@ -504,9 +468,6 @@ function sanitizeNotifications(
       p1: pickBool(rawTiers?.p1, d.tiers.p1),
       p2: pickBool(rawTiers?.p2, d.tiers.p2),
     },
-    mutedFolderIds: isStringArray(saved.mutedFolderIds)
-      ? saved.mutedFolderIds
-      : d.mutedFolderIds,
   };
 }
 
@@ -670,12 +631,10 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   if (isStringArray(raw.pinnedBotIds)) out.pinnedBotIds = raw.pinnedBotIds;
   if (isStringArray(raw.manualBotOrder))
     out.manualBotOrder = raw.manualBotOrder;
-  const folders = sanitizeTeamFolders(raw.teamFolders);
-  if (folders) out.teamFolders = folders;
-  if (isStringArray(raw.collapsedGroupIds)) {
-    out.collapsedGroupIds = raw.collapsedGroupIds;
-  } else if (folders) {
-    out.collapsedGroupIds = folders.filter((f) => f.collapsed).map((f) => f.id);
+  if (isStringArray(raw.collapsedFolderIds)) {
+    out.collapsedFolderIds = raw.collapsedFolderIds;
+  } else if (isStringArray(raw.collapsedGroupIds)) {
+    out.collapsedFolderIds = raw.collapsedGroupIds;
   }
   if ('workbenchTabs' in raw && Array.isArray(raw.workbenchTabs)) {
     out.workbenchTabs = sanitizePanelTabs(raw.workbenchTabs);
@@ -829,29 +788,26 @@ const usePrefsStore = create<PrefsStore>()(
         setManualBotOrder: (manualBotOrder) => {
           set({ manualBotOrder });
         },
-        setCollapsedGroupIds: (collapsedGroupIds) => {
-          set({ collapsedGroupIds });
+        setCollapsedFolderIds: (collapsedFolderIds) => {
+          set({ collapsedFolderIds });
         },
-        setGroupCollapsed: (groupId, collapsed) => {
+        setFolderCollapsed: (folderId, collapsed) => {
           set((s) => {
-            const exists = s.collapsedGroupIds.includes(groupId);
+            const exists = s.collapsedFolderIds.includes(folderId);
             if (collapsed === exists) return s;
             return {
-              collapsedGroupIds: collapsed
-                ? [...s.collapsedGroupIds, groupId]
-                : s.collapsedGroupIds.filter((id) => id !== groupId),
+              collapsedFolderIds: collapsed
+                ? [...s.collapsedFolderIds, folderId]
+                : s.collapsedFolderIds.filter((id) => id !== folderId),
             };
           });
         },
-        toggleGroupCollapsed: (groupId) => {
+        toggleFolderCollapsed: (folderId) => {
           set((s) => ({
-            collapsedGroupIds: s.collapsedGroupIds.includes(groupId)
-              ? s.collapsedGroupIds.filter((id) => id !== groupId)
-              : [...s.collapsedGroupIds, groupId],
+            collapsedFolderIds: s.collapsedFolderIds.includes(folderId)
+              ? s.collapsedFolderIds.filter((id) => id !== folderId)
+              : [...s.collapsedFolderIds, folderId],
           }));
-        },
-        setTeamFolders: (teamFolders) => {
-          set({ teamFolders });
         },
         setWorkbenchTabs: (tabs) => {
           set({ workbenchTabs: sanitizePanelTabs(tabs) });
@@ -888,24 +844,6 @@ const usePrefsStore = create<PrefsStore>()(
               tiers: { ...s.notifications.tiers, [tier]: value },
             },
           }));
-        },
-        setMutedFolderIds: (mutedFolderIds) => {
-          set((s) => ({
-            notifications: { ...s.notifications, mutedFolderIds },
-          }));
-        },
-        toggleMutedFolder: (folderId) => {
-          set((s) => {
-            const cur = s.notifications.mutedFolderIds;
-            return {
-              notifications: {
-                ...s.notifications,
-                mutedFolderIds: cur.includes(folderId)
-                  ? cur.filter((id) => id !== folderId)
-                  : [...cur, folderId],
-              },
-            };
-          });
         },
         setTerminalPrefs: (patch) => {
           set((s) => {
@@ -978,8 +916,7 @@ const usePrefsStore = create<PrefsStore>()(
         sidebarSort,
         pinnedBotIds,
         manualBotOrder,
-        collapsedGroupIds,
-        teamFolders,
+        collapsedFolderIds,
         workbenchTabs,
         connection,
         notifications,
@@ -997,8 +934,7 @@ const usePrefsStore = create<PrefsStore>()(
         sidebarSort,
         pinnedBotIds,
         manualBotOrder,
-        collapsedGroupIds,
-        teamFolders,
+        collapsedFolderIds,
         workbenchTabs,
         connection,
         notifications,
@@ -1024,9 +960,8 @@ export const useDefaultWorkspaceId = () =>
 export const useSidebarSort = () => usePrefsStore((s) => s.sidebarSort);
 export const usePinnedBotIds = () => usePrefsStore((s) => s.pinnedBotIds);
 export const useManualBotOrder = () => usePrefsStore((s) => s.manualBotOrder);
-export const useCollapsedGroupIds = () =>
-  usePrefsStore((s) => s.collapsedGroupIds);
-export const useTeamFolders = () => usePrefsStore((s) => s.teamFolders);
+export const useCollapsedFolderIds = () =>
+  usePrefsStore((s) => s.collapsedFolderIds);
 export const useWorkbenchTabsPref = () => usePrefsStore((s) => s.workbenchTabs);
 export const useSavedConnection = () => usePrefsStore((s) => s.connection);
 export const useNotificationPrefs = () => usePrefsStore((s) => s.notifications);

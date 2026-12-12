@@ -4,7 +4,7 @@ import { NotificationsSection } from './NotificationsSection';
 import { OVERFLOW_AGENTS, SAMPLE_AGENTS } from './settings-story-data';
 import { SettingsStoryBoundary } from './SettingsStoryBoundary';
 
-import type { NotificationPrefs, TeamFolder } from '@/store/prefs';
+import type { NotificationPrefs } from '@/store/prefs';
 
 const BASE_EXTRAS = {
   dnd: {
@@ -15,7 +15,6 @@ const BASE_EXTRAS = {
   },
   preset: 'all' as const,
   tiers: { p0: true, p1: true, p2: true },
-  mutedFolderIds: [],
 };
 
 const ALL_ON: NotificationPrefs = {
@@ -52,36 +51,7 @@ const OVERNIGHT_DND: NotificationPrefs = {
   },
   preset: 'mentions',
   tiers: { p0: true, p1: true, p2: false },
-  mutedFolderIds: ['folder-ops'],
 };
-
-const SAMPLE_FOLDERS: TeamFolder[] = [
-  {
-    id: 'folder-core',
-    name: 'Core Engineering',
-    botIds: Object.values(SAMPLE_AGENTS)
-      .slice(0, 2)
-      .map((b) => b.id),
-    collapsed: false,
-  },
-  {
-    id: 'folder-ops',
-    name: 'Ops & Patrols',
-    botIds: Object.values(SAMPLE_AGENTS)
-      .slice(2, 3)
-      .map((b) => b.id),
-    collapsed: false,
-  },
-];
-
-const OVERFLOW_FOLDERS: TeamFolder[] = Array.from({ length: 7 }, (_, idx) => ({
-  id: `folder-${idx + 1}`,
-  name: `Team Folder ${idx + 1} · 跨仓协作与后台巡检组`,
-  botIds: Object.values(OVERFLOW_AGENTS)
-    .slice(idx % 3, (idx % 3) + 2)
-    .map((b) => b.id),
-  collapsed: false,
-}));
 
 const WORST_CASE_PREFS: NotificationPrefs = {
   ...OVERNIGHT_DND,
@@ -89,7 +59,6 @@ const WORST_CASE_PREFS: NotificationPrefs = {
     ...OVERNIGHT_DND.dnd,
     schedule: { enabled: true, start: '23:15', end: '07:45' },
   },
-  mutedFolderIds: OVERFLOW_FOLDERS.map((f) => f.id),
 };
 
 const MUTED_OVERFLOW_AGENTS = Object.fromEntries(
@@ -119,7 +88,6 @@ export const Default: Story = {
     (Story) => (
       <SettingsStoryBoundary
         agents={{ byName: SAMPLE_AGENTS, status: 'ready' }}
-        teamFolders={SAMPLE_FOLDERS}
         notifications={ALL_ON}
         notificationPermission="granted"
       >
@@ -134,7 +102,6 @@ export const Empty: Story = {
     (Story) => (
       <SettingsStoryBoundary
         agents={{ byName: {}, status: 'ready' }}
-        teamFolders={[]}
         notifications={ALL_OFF}
         notificationPermission="default"
       >
@@ -149,7 +116,6 @@ export const Loading: Story = {
     (Story) => (
       <SettingsStoryBoundary
         agents={{ byName: SAMPLE_AGENTS, status: 'ready' }}
-        teamFolders={SAMPLE_FOLDERS}
         notifications={ALL_ON}
         notificationPermission="pending"
       >
@@ -164,7 +130,6 @@ export const Error: Story = {
     (Story) => (
       <SettingsStoryBoundary
         agents={{ byName: SAMPLE_AGENTS, status: 'ready' }}
-        teamFolders={SAMPLE_FOLDERS}
         notifications={ALL_ON}
         notificationPermission="denied"
       >
@@ -180,7 +145,6 @@ export const Overflow: Story = {
       <div className="w-[320px]">
         <SettingsStoryBoundary
           agents={{ byName: OVERFLOW_AGENTS, status: 'ready' }}
-          teamFolders={OVERFLOW_FOLDERS}
           notifications={OVERNIGHT_DND}
           notificationPermission="unknown"
         >
@@ -196,7 +160,6 @@ export const Light: Story = {
     (Story) => (
       <SettingsStoryBoundary
         agents={{ byName: SAMPLE_AGENTS, status: 'ready' }}
-        teamFolders={SAMPLE_FOLDERS}
         notifications={OVERNIGHT_DND}
         notificationPermission="granted"
         theme="light"
@@ -213,7 +176,6 @@ export const Dark: Story = {
       <div className="dark rounded-xl bg-background p-6 text-foreground">
         <SettingsStoryBoundary
           agents={{ byName: SAMPLE_AGENTS, status: 'ready' }}
-          teamFolders={SAMPLE_FOLDERS}
           notifications={OVERNIGHT_DND}
           notificationPermission="granted"
           theme="dark"
@@ -231,7 +193,6 @@ export const WorstCase: Story = {
       <div className="w-[360px] border border-border bg-background p-4">
         <SettingsStoryBoundary
           agents={{ byName: MUTED_OVERFLOW_AGENTS, status: 'ready' }}
-          teamFolders={OVERFLOW_FOLDERS}
           notifications={WORST_CASE_PREFS}
           notificationPermission="denied"
           theme="light"

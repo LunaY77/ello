@@ -21,6 +21,8 @@ from ello_agent.messages import (
     BrowserPageRefPart,
     ComputerSnapshotRefPart,
     DesignAnnotationBatchPart,
+    FunctionCallItem,
+    FunctionCallOutputItem,
     JsonObject,
     Message,
     SourceCitation,
@@ -560,6 +562,15 @@ class DagJsonlSessionStore:
                 )
         checkpoint = latest_compaction.to_checkpoint(node_to_index) if latest_compaction is not None else None
         pruned_index = latest_prune.resolve_index(node_to_index) if latest_prune is not None else None
+        repaired = _repair_dangling_tool_calls(messages)
+        if repaired:
+            logger.warning(
+                "Repaired {} dangling function_call item(s) in v4 session_id={}",
+                len(repaired),
+                session_id,
+            )
+            messages.extend(repaired)
+            message_node_ids.extend("" for _ in repaired)
         return DagContextState(
             messages=tuple(messages),
             message_node_ids=tuple(message_node_ids),
@@ -630,6 +641,7 @@ class DagJsonlSessionStore:
         fork_point = _resolve_fork_point(source_index, source_session_id, up_to_node_id)
         chain_entries = source_index.chain_to(fork_point)
         chain_records = _pread_entries(self.path(source_session_id), chain_entries)
+        _ensure_paired_tool_calls(chain_records, operation="fork")
         now = datetime.now(UTC)
         target_id = new_session_id if new_session_id is not None else new_v4_session_id(now)
         if not valid_v4_session_id(target_id):
@@ -724,6 +736,7 @@ class DagSessionWriter:
         self._index = index
         self._release = release
         self._state_lock = state_lock if state_lock is not None else threading.Lock()
+        self._write_lock = threading.RLock()
         self._closed = False
         self._io_lock = asyncio.Lock()
 
@@ -769,6 +782,8 @@ class DagSessionWriter:
                 modified_files=checkpoint.modified_files,
                 tokens_before=checkpoint.tokens_before,
                 usage=checkpoint.usage,
+                git_head_sha=checkpoint.git_head_sha,
+                ledger_snapshot=checkpoint.ledger_snapshot,
             )
         )
 
@@ -897,6 +912,8 @@ class DagSessionWriter:
             if target_pos is None or self._index.active_head_node_id is None:
                 raise InvalidParameterError(f"Node {before_node_id!r} is not on the active branch")
             target_entry = branch[target_pos]
+            kept_records = await asyncio.to_thread(_pread_entries, self._path, branch[:target_pos])
+            _ensure_paired_tool_calls(kept_records, operation="rewind")
             [target_record] = await asyncio.to_thread(_pread_entries, self._path, (target_entry,))
             prefill_text, prefill_attachments = extract_prefill(target_record)
             discarded_slice = branch[target_pos:]
@@ -984,43 +1001,38 @@ class DagSessionWriter:
 
     def write_record(self, record: SessionRecordV4) -> NodeIndexEntry:
         """底层追加单条 v4 记录并在状态锁内原子更新字节偏移索引。"""
-        self._ensure_open()
-        offset, length = _append_line(self._file, record)
-        with self._state_lock:
-            return self._index.apply(record, byte_offset=offset, byte_length=length)
+        with self._write_lock:
+            self._ensure_open()
+            offset, length = _append_line(self._file, record)
+            with self._state_lock:
+                return self._index.apply(record, byte_offset=offset, byte_length=length)
 
     def fsync_sync(self) -> None:
         """在工作线程中将缓冲刷盘。"""
-        if not self._closed:
-            os.fsync(self._file.fileno())
+        with self._write_lock:
+            if not self._closed:
+                os.fsync(self._file.fileno())
 
     def close_sync(self) -> None:
         """在工作线程中 fsync 并关闭文件句柄，幂等。"""
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            _fsync_and_close(self._file)
-        finally:
-            self._release()
-
-    async def sync(self) -> None:
-        """异步在工作线程中 fsync 已写入记录。"""
-        async with self._io_lock:
-            if self._closed:
-                return
-            await asyncio.to_thread(os.fsync, self._file.fileno())
-
-    async def close(self) -> None:
-        """幂等刷盘、关闭文件句柄并释放独占锁。"""
-        async with self._io_lock:
+        with self._write_lock:
             if self._closed:
                 return
             self._closed = True
             try:
-                await asyncio.to_thread(_fsync_and_close, self._file)
+                _fsync_and_close(self._file)
             finally:
                 self._release()
+
+    async def sync(self) -> None:
+        """异步在工作线程中 fsync 已写入记录。"""
+        async with self._io_lock:
+            await asyncio.to_thread(self.fsync_sync)
+
+    async def close(self) -> None:
+        """幂等刷盘、关闭文件句柄并释放独占锁。"""
+        async with self._io_lock:
+            await asyncio.to_thread(self.close_sync)
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -1033,6 +1045,41 @@ def _append_line(file: BinaryIO, record: SessionRecordV4) -> tuple[int, int]:
     file.write(line)
     file.flush()
     return offset, len(line)
+
+
+_INTERRUPTED_TOOL_OUTPUT = "[Session interrupted before tool finished]"
+
+
+def _repair_dangling_tool_calls(messages: Sequence[Message]) -> list[Message]:
+    """为崩溃残留的未配对 `function_call` 合成失败结果，避免恢复后上游 400 死锁。"""
+    pending: dict[str, Message] = {}
+    for message in messages:
+        if isinstance(message.item, FunctionCallItem):
+            pending[message.item.call_id] = message
+        elif message.tool_call_id is not None:
+            pending.pop(message.tool_call_id, None)
+    return [
+        Message.tool(call_id, _INTERRUPTED_TOOL_OUTPUT, outcome="failed", run_id=call_msg.meta.run_id)
+        for call_id, call_msg in pending.items()
+    ]
+
+
+def _ensure_paired_tool_calls(records: Sequence[SessionRecordV4], *, operation: str) -> None:
+    """禁止 rewind/fork 切在 `function_call` 与 `function_call_output` 之间。"""
+    pending: set[str] = set()
+    for record in records:
+        if not isinstance(record, ItemRecordV4):
+            continue
+        item = record.data.item
+        if isinstance(item, FunctionCallItem):
+            pending.add(item.call_id)
+        elif isinstance(item, FunctionCallOutputItem):
+            pending.discard(item.call_id)
+    if pending:
+        raise InvalidParameterError(
+            f"Cannot {operation} between a function_call and its function_call_output "
+            f"(unpaired call_id(s): {', '.join(sorted(pending))})"
+        )
 
 
 def _index_entry(record: SessionRecordV4, *, byte_offset: int, byte_length: int) -> NodeIndexEntry:

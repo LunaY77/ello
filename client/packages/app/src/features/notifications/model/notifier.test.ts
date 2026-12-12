@@ -30,7 +30,6 @@ const ALL_ON: NotificationPrefs = {
   },
   preset: 'all',
   tiers: { p0: true, p1: true, p2: true },
-  mutedFolderIds: [],
 };
 
 function inboxDelta(

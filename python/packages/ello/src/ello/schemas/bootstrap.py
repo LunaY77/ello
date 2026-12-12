@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ello.core.settings import ContentPolicy
 from ello.models.enums import KanbanStatus, SleepState
 from ello.schemas.settings import AppSettingsView
+from ello.services.bot_folders import BotFolderView
 from ello.services.realtime.session_bus import HarnessId
 
 
@@ -19,8 +20,7 @@ class BootstrapBotSummary(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str
-    handle: str
-    display_name: str
+    name: str
     role: str
     icon: str
     color: str
@@ -32,6 +32,8 @@ class BootstrapBotSummary(BaseModel):
     active_run_count: int = Field(ge=0)
     pending_inbox_count: int = Field(ge=0)
     unread_session_count: int = Field(ge=0)
+    folder_id: str | None = None
+    folder_position: int = Field(default=0, ge=0)
     revision: int = Field(ge=1)
 
 
@@ -106,6 +108,7 @@ class BootstrapResponse(BaseModel):
     server_time: str
     latest_change_seq: int = Field(ge=0)
     bots: tuple[BootstrapBotSummary, ...] = ()
+    bot_folders: tuple[BotFolderView, ...] = ()
     projects: tuple[BootstrapProjectSummary, ...] = ()
     inbox_pending_count: int = Field(default=0, ge=0)
     settings: AppSettingsView

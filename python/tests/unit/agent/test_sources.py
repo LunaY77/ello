@@ -137,7 +137,7 @@ async def test_environment_info(repo: Path, tmp_path: Path) -> None:
     uname = f"{uname_info.sysname} {uname_info.release}"
     [info] = await texts(EnvironmentInfoSource(LocalEnvironment(repo / "pkg")))
     assert f"Working directory: {repo / 'pkg'}" in info and f"Platform: {uname}" in info
-    assert "Is a git repository: yes" in info and "Today's date: 20" in info
+    assert "Is a git repository: yes" in info and "Today's date:" not in info
     (tmp_path / "plain").mkdir()
     [plain] = await texts(EnvironmentInfoSource(LocalEnvironment(tmp_path / "plain")))
     assert "Is a git repository: no" in plain

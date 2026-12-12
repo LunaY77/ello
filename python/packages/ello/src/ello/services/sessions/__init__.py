@@ -3,6 +3,18 @@
 
 from ello.models.enums import SessionKind
 
+from .bot_offers import (
+    BOT_CREATE_OFFER_CODE,
+    BOT_CREATE_OFFER_RESOLVED_CODE,
+    BotCreateOfferProposal,
+    BotCreateOfferRequest,
+    BotCreateOfferResponse,
+    BotOfferService,
+    BotOfferStatus,
+    BotOfferToolsConfig,
+    ResolveBotOfferRequest,
+    ResolveBotOfferResponse,
+)
 from .handoff import compile_handoff_pack, compile_side_chat_merge
 from .idempotency import (
     DEFAULT_IDEMPOTENCY_TTL_SEC,
@@ -87,10 +99,18 @@ from .segments import CompiledMessagePayload, compile_message_payload
 from .service import SessionManager
 
 __all__ = [
+    "BOT_CREATE_OFFER_CODE",
+    "BOT_CREATE_OFFER_RESOLVED_CODE",
     "DEFAULT_IDEMPOTENCY_TTL_SEC",
     "UNSET",
     "ActiveRunSummary",
+    "BotCreateOfferProposal",
+    "BotCreateOfferRequest",
+    "BotCreateOfferResponse",
     "BotMentionSegment",
+    "BotOfferService",
+    "BotOfferStatus",
+    "BotOfferToolsConfig",
     "ChatMentionSegment",
     "CommandSegment",
     "CompactSessionRequest",
@@ -120,6 +140,8 @@ __all__ = [
     "QueueListResponse",
     "RecordBranchMode",
     "RecordItemResponse",
+    "ResolveBotOfferRequest",
+    "ResolveBotOfferResponse",
     "ResolvedBotMention",
     "ResolvedChatMention",
     "ResolvedFileMention",

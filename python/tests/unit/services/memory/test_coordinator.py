@@ -56,7 +56,7 @@ async def _setup_memory_env(
 async def test_soul_strong_etag_optimistic_lock_concurrency_and_symlink_guard(tmp_path: Path) -> None:
     db, hub, registry, coord = await _setup_memory_env(tmp_path)
     try:
-        bot = await registry.create(CreateBotInput(handle="soul-bot", display_name="Soul Bot", initial_soul="# V1\n"))
+        bot = await registry.create(CreateBotInput(name="soul-bot", initial_soul="# V1\n"))
         sub = hub.subscribe_global()
 
         doc1 = await coord.read_soul(bot.id)
@@ -100,7 +100,7 @@ async def test_soul_strong_etag_optimistic_lock_concurrency_and_symlink_guard(tm
 async def test_hot_reload_tail_system_update_preserves_prefix_and_escapes_xml(tmp_path: Path) -> None:
     db, hub, registry, coord = await _setup_memory_env(tmp_path)
     try:
-        bot = await registry.create(CreateBotInput(handle="reload-bot", display_name="Reload", initial_soul="# Init\n"))
+        bot = await registry.create(CreateBotInput(name="reload-bot", initial_soul="# Init\n"))
         sub = hub.subscribe_global()
         received: list[str] = []
         coord.hot_reloader.register_listener(lambda payload: received.append(payload.xml_block) or None)
@@ -179,8 +179,8 @@ async def test_project_memory_strict_subdir_hierarchy_and_plural_uris(tmp_path: 
 async def test_mem_tidy_skips_manual_creates_snapshot_and_supports_index_only_and_full_undo(tmp_path: Path) -> None:
     db, hub, registry, coord = await _setup_memory_env(tmp_path, max_snapshots=2)
     try:
-        bot_a = await registry.create(CreateBotInput(handle="tidy-bot", display_name="Tidy Bot"))
-        bot_b = await registry.create(CreateBotInput(handle="other-bot", display_name="Other Bot"))
+        bot_a = await registry.create(CreateBotInput(name="tidy-bot"))
+        bot_b = await registry.create(CreateBotInput(name="other-bot"))
 
         # 预置 auto 与 manual 主题
         auto_upd = await coord.put_bot_topic(
@@ -384,7 +384,7 @@ async def test_full_undo_restores_deleted_skips_recreated_and_handles_failed_or_
 ) -> None:
     db, hub, registry, coord = await _setup_memory_env(tmp_path)
     try:
-        bot = await registry.create(CreateBotInput(handle="restore-bot", display_name="Restore Bot"))
+        bot = await registry.create(CreateBotInput(name="restore-bot"))
         await coord.put_bot_topic(
             bot.id,
             "del-restore",
@@ -450,7 +450,7 @@ async def test_full_undo_restores_deleted_skips_recreated_and_handles_failed_or_
 async def test_concurrent_undo_strictly_once_and_concurrent_topic_writes_preserve_index(tmp_path: Path) -> None:
     db, hub, registry, coord = await _setup_memory_env(tmp_path)
     try:
-        bot = await registry.create(CreateBotInput(handle="race-bot", display_name="Race Bot"))
+        bot = await registry.create(CreateBotInput(name="race-bot"))
 
         # 1. 并发写入 6 个独立主题，验证顶层 MEMORY.md 零丢失更新
         await asyncio.gather(

@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 import time
 from collections import deque
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
 from ello.core.logging import log
 from ello.services.realtime import (
@@ -209,6 +212,13 @@ def redact_harness_event(event: HarnessEvent, redactor: SecretRedactor) -> Harne
     return event.model_copy(update={"payload": safe_payload})
 
 
+def prepend_ello_bin_to_path(raw_path: str | None) -> str:
+    """将当前 Python 运行时 `bin` 目录前置到 `PATH` 首位，确保工具子 Shell 直接命中 `ello` CLI。"""
+    py_bin = str(Path(sys.executable).resolve().parent)
+    segments = [seg for seg in (raw_path or "").split(os.pathsep) if seg and seg != py_bin]
+    return os.pathsep.join((py_bin, *segments))
+
+
 def build_run_scoped_env(request: HarnessRunRequest) -> dict[str, str]:
     """构造单次 Run 的最小作用域环境变量集合（仅包含本地桥接与当前 Run 标识，不含宿主主密钥）。"""
     env: dict[str, str] = {
@@ -314,6 +324,7 @@ __all__ = [
     "HarnessConcurrencyGate",
     "RealtimeHubEventSink",
     "build_run_scoped_env",
+    "prepend_ello_bin_to_path",
     "redact_harness_event",
     "resolve_w3c_trace_context",
 ]

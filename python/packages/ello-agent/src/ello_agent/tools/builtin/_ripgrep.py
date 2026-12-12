@@ -3,7 +3,9 @@
 rg 在搜索根目录下运行，使 `--glob` 相对搜索根目录匹配；输出路径由工具还原并按通用约定显示。
 """
 
+import asyncio
 import base64
+import contextlib
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,7 +21,32 @@ from ._fs import display_path, file_errors, resolve
 SEARCH_TIMEOUT = 20
 _STDERR_BYTES = 16_384
 # 放在用户 glob 之后：rg 中后出现的 --glob 优先。
-EXCLUDE_VCS = ("--glob", "!.git", "--glob", "!.hg", "--glob", "!.svn", "--glob", "!.jj")
+EXCLUDE_VCS = (
+    "--glob",
+    "!.git",
+    "--glob",
+    "!.hg",
+    "--glob",
+    "!.svn",
+    "--glob",
+    "!.jj",
+    "--glob",
+    "!node_modules/**",
+    "--glob",
+    "!.venv/**",
+    "--glob",
+    "!.tox/**",
+    "--glob",
+    "!__pycache__/**",
+    "--glob",
+    "!.pytest_cache/**",
+    "--glob",
+    "!.mypy_cache/**",
+    "--glob",
+    "!dist/**",
+    "--glob",
+    "!build/**",
+)
 
 
 @dataclass(frozen=True)
@@ -60,29 +87,68 @@ async def search_root(env: Environment, path: str | None, *, directory: bool) ->
     return SearchRoot(absolute.parent, absolute.name)
 
 
-async def run_rg(env: Environment, root: SearchRoot, args: list[str], on_line: Callable[[str], None]) -> CommandResult:
-    """运行 rg，stdout 逐行交给 `on_line`；返回的结果只保留 stderr 与退出码。
+async def run_rg(
+    env: Environment,
+    root: SearchRoot,
+    args: list[str],
+    on_line: Callable[[str], None],
+    *,
+    should_stop: Callable[[], bool] | None = None,
+) -> CommandResult:
+    """运行 rg，stdout 逐行交给 `on_line`；`should_stop` 返回真时提前终止 `rg` 子进程。
 
     Raises:
         ToolTimeoutError: 超过 SEARCH_TIMEOUT。
         ToolError: rg 无法启动、不存在或异常退出。
     """
     buffer = ""
+    stopped_early = False
+    run_task: asyncio.Task[CommandResult] | None = None
 
     def feed(text: str) -> None:
-        nonlocal buffer
+        nonlocal buffer, stopped_early
+        if stopped_early:
+            return
         *lines, buffer = (buffer + text).split("\n")
         for line in lines:
             on_line(line)
+            if should_stop is not None and should_stop():
+                stopped_early = True
+                if run_task is not None and not run_task.done():
+                    run_task.cancel()
+                return
 
-    try:
-        result = await env.commands.run(
+    run_task = asyncio.create_task(
+        env.commands.run(
             ["rg", *args, "--", root.target],
             cwd=root.cwd,
             timeout=SEARCH_TIMEOUT,
             max_output_bytes=_STDERR_BYTES,
             on_stdout=feed,
         )
+    )
+    result = await _await_rg_task(run_task, root=root, stopped_early=lambda: stopped_early)
+    if buffer and not stopped_early:
+        on_line(buffer)
+    _check_rg_exit(result)
+    return result
+
+
+async def _await_rg_task(
+    run_task: asyncio.Task[CommandResult],
+    *,
+    root: SearchRoot,
+    stopped_early: Callable[[], bool],
+) -> CommandResult:
+    try:
+        return await run_task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if not stopped_early() or (current is not None and current.cancelling() > 0):
+            raise
+        with contextlib.suppress(BaseException):
+            await run_task
+        return CommandResult(stdout="", stderr="", exit_code=0)
     except TimeoutError as exc:
         logger.warning("ripgrep timed out after {}s in {}", SEARCH_TIMEOUT, root.cwd)
         raise ToolTimeoutError(f"Search timed out after {SEARCH_TIMEOUT}s. Narrow the path.") from exc
@@ -92,8 +158,9 @@ async def run_rg(env: Environment, root: SearchRoot, args: list[str], on_line: C
     except OSError as exc:
         logger.warning("Failed to start ripgrep in {}: {}", root.cwd, exc)
         raise ToolError(f"Cannot run ripgrep: {exc.strerror or exc}") from exc
-    if buffer:
-        on_line(buffer)
+
+
+def _check_rg_exit(result: CommandResult) -> None:
     if result.exit_code == 127:
         raise ToolError("ripgrep (rg) is not available in this environment")
     if result.exit_code not in (0, 1, 2):
@@ -101,7 +168,6 @@ async def run_rg(env: Environment, root: SearchRoot, args: list[str], on_line: C
         logger.warning("ripgrep exited abnormally with code={} stderr={}", result.exit_code, detail)
         message = f"ripgrep failed with exit code {result.exit_code}"
         raise ToolError(f"{message}: {detail}" if detail else message)
-    return result
 
 
 def stderr_note(result: CommandResult, found: bool) -> str | None:

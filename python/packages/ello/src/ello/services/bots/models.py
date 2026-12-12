@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -11,23 +10,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from ello.models.enums import BotPermissionMode, ComputerTarget, ProjectAccessRole, WhoCanAskMode
 from ello.services.memory import BotMemoryStats
 
-from .errors import InvalidBotHandleError
-
-BOT_HANDLE_PATTERN = r"^[a-z0-9][a-z0-9-]{1,23}$"
-_BOT_HANDLE_RE = re.compile(BOT_HANDLE_PATTERN)
+from .naming import BOT_NAME_MAX_LENGTH, normalize_bot_name_key, validate_bot_name
 
 type ReasoningEffortLevel = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
 type BotDeleteMode = Literal["archive", "hard"]
-
-
-def validate_bot_handle(handle: str) -> str:
-    """校验 Bot 可变短名 `handle` 满足 `^[a-z0-9][a-z0-9-]{1,23}$`。"""
-    if not _BOT_HANDLE_RE.fullmatch(handle):
-        raise InvalidBotHandleError(
-            f"Invalid bot handle {handle!r}: must match {BOT_HANDLE_PATTERN}.",
-            details={"handle": handle, "pattern": BOT_HANDLE_PATTERN},
-        )
-    return handle
 
 
 class _FrozenModel(BaseModel):
@@ -87,10 +73,9 @@ class BotProjectGrant(_FrozenModel):
 
 
 class CreateBotInput(_FrozenModel):
-    """创建一等 Bot 实体的强类型入参（禁止未知字段与只读状态字段）。"""
+    """创建一等 Bot 实体的强类型入参（单一 `name`，禁止未知字段与只读状态字段）。"""
 
-    handle: str = Field(min_length=2, max_length=24)
-    display_name: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=BOT_NAME_MAX_LENGTH)
     role: str = Field(default="", max_length=500)
     icon: str = Field(default="code", min_length=1, max_length=64)
     color: str = Field(default="indigo", min_length=1, max_length=64)
@@ -112,30 +97,24 @@ class CreateBotInput(_FrozenModel):
     mem_tidy_config: BotMemoryTidyConfig = Field(default_factory=BotMemoryTidyConfig)
     notify_prefs: BotNotifyPrefs = Field(default_factory=BotNotifyPrefs)
     project_ids: tuple[str, ...] = ()
+    folder_id: str | None = None
+    folder_position: int = Field(default=0, ge=0)
     initial_soul: str | None = None
 
-    @field_validator("handle")
+    @field_validator("name", mode="before")
     @classmethod
-    def _check_handle(cls, value: str) -> str:
-        """校验 `handle` 符合合法字符与长度规范。"""
-        return validate_bot_handle(value)
-
-    @field_validator("display_name")
-    @classmethod
-    def _strip_display_name(cls, value: str) -> str:
-        """去除展示名首尾空白并拒绝纯空白字符串。"""
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("display_name must not be empty")
-        return stripped
+    def _check_name(cls, value: object) -> object:
+        """规范化并校验单一 Bot `name`。"""
+        if isinstance(value, str):
+            return validate_bot_name(value)
+        return value
 
 
 class UpdateBotInput(_FrozenModel):
     """更新 Bot 配置态的严格 PATCH 入参（强制 `expected_revision`，禁止写入只读字段）。"""
 
     expected_revision: int = Field(ge=1)
-    handle: str | None = Field(default=None, min_length=2, max_length=24)
-    display_name: str | None = Field(default=None, min_length=1, max_length=120)
+    name: str | None = Field(default=None, min_length=1, max_length=BOT_NAME_MAX_LENGTH)
     role: str | None = Field(default=None, max_length=500)
     icon: str | None = Field(default=None, min_length=1, max_length=64)
     color: str | None = Field(default=None, min_length=1, max_length=64)
@@ -157,33 +136,23 @@ class UpdateBotInput(_FrozenModel):
     mem_tidy_config: BotMemoryTidyConfig | None = None
     notify_prefs: BotNotifyPrefs | None = None
     project_ids: tuple[str, ...] | None = None
+    folder_id: str | None = None
+    folder_position: int | None = Field(default=None, ge=0)
 
-    @field_validator("handle")
+    @field_validator("name", mode="before")
     @classmethod
-    def _check_handle(cls, value: str | None) -> str | None:
-        """非空时校验更新后的 `handle` 格式。"""
-        if value is None:
-            return None
-        return validate_bot_handle(value)
-
-    @field_validator("display_name")
-    @classmethod
-    def _strip_display_name(cls, value: str | None) -> str | None:
-        """非空时去除展示名首尾空白并拒绝纯空白。"""
-        if value is None:
-            return None
-        stripped = value.strip()
-        if not stripped:
-            raise ValueError("display_name must not be empty")
-        return stripped
+    def _check_name(cls, value: object) -> object:
+        """非空时规范化并校验更新后的单一 Bot `name`。"""
+        if isinstance(value, str):
+            return validate_bot_name(value)
+        return value
 
 
 class BotView(_FrozenModel):
     """Bot 完整资源视图：配置态字段与只读 `runtime_summary` 明确分层。"""
 
     id: str
-    handle: str
-    display_name: str
+    name: str
     role: str
     icon: str
     color: str
@@ -207,6 +176,8 @@ class BotView(_FrozenModel):
     notify_prefs: BotNotifyPrefs
     project_ids: tuple[str, ...]
     projects: tuple[BotProjectGrant, ...]
+    folder_id: str | None = None
+    folder_position: int = 0
     home_session_id: str | None = None
     soul_revision: str
     revision: int
@@ -249,7 +220,7 @@ class DeleteBotResult(_FrozenModel):
 
 
 __all__ = [
-    "BOT_HANDLE_PATTERN",
+    "BOT_NAME_MAX_LENGTH",
     "BotDeleteMode",
     "BotDetailView",
     "BotMemoryTidyConfig",
@@ -264,5 +235,6 @@ __all__ = [
     "DeleteBotResult",
     "ReasoningEffortLevel",
     "UpdateBotInput",
-    "validate_bot_handle",
+    "normalize_bot_name_key",
+    "validate_bot_name",
 ]

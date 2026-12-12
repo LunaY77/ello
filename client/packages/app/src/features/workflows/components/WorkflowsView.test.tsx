@@ -34,7 +34,7 @@ describe('WorkflowsView & NewWorkflowDialog', () => {
     if (!first) throw new Error('missing first workflow');
     expect(first).toHaveTextContent('每日技术早报');
     expect(first).toHaveTextContent('0 8 * * *');
-    expect(first).toHaveTextContent('@daily-brief');
+    expect(first).toHaveTextContent('Daily Brief');
     expect(first).toHaveTextContent('QQ');
 
     // Run now -> dispatches POST /v1/workflows/{id}/run (202 Accepted)

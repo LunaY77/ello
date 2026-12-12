@@ -12,6 +12,7 @@ from pydantic import JsonValue, ValidationError
 from ello.core.errors import InvalidUriError, ResourceNotFoundError
 from ello.core.uris import project_file_uri, session_uri
 from ello.models import SessionRow
+from ello.services.bots.naming import validate_bot_name
 from ello.services.bots.repository import BotRepository
 from ello.services.runs.errors import SessionOperationError
 from ello_agent.messages import coerce_part
@@ -35,6 +36,7 @@ class CompiledMessagePayload:
     """编译后的保序消息文本、规范 ContentPart 与结构化提及索引。"""
 
     rendered_text: str
+    full_text: str
     parts: tuple[dict[str, JsonValue], ...]
     serialized_segments: tuple[dict[str, JsonValue], ...]
     mentioned_bots: tuple[ResolvedBotMention, ...]
@@ -55,20 +57,20 @@ async def _resolve_bot_segment(
         bot_row = await bot_repo.get(segment.bot_id)
         if bot_row is None:
             raise ResourceNotFoundError(entity="bot", entity_id=segment.bot_id)
-    elif segment.handle is not None:
-        normalized_handle = segment.handle.lstrip("@").strip()
-        bot_row = await bot_repo.get_by_handle(normalized_handle)
+    elif segment.name is not None:
+        normalized_name = validate_bot_name(segment.name)
+        bot_row = await bot_repo.get_by_name(normalized_name)
         if bot_row is None:
-            raise ResourceNotFoundError(entity="bot", entity_id=f"@{normalized_handle}")
+            raise ResourceNotFoundError(entity="bot", entity_id=f"@{normalized_name}")
     if bot_row is None:
         raise SessionOperationError("INVALID_MESSAGE_PAYLOAD", "Bot mention segment could not be resolved.")
-    resolved = ResolvedBotMention(position=position, bot_id=bot_row.id, handle=bot_row.handle)
+    resolved = ResolvedBotMention(position=position, bot_id=bot_row.id, name=bot_row.name)
     serialized: dict[str, JsonValue] = {
         "type": "bot",
         "bot_id": bot_row.id,
-        "handle": bot_row.handle,
+        "name": bot_row.name,
     }
-    return f"@{bot_row.handle}", resolved, serialized
+    return f"@{bot_row.name}", resolved, serialized
 
 
 def _compile_file_segment(
@@ -234,22 +236,20 @@ async def _append_segment(
 def _merge_text_and_parts(
     rendered_text: str,
     normalized_parts: list[dict[str, JsonValue]],
-) -> tuple[str, list[dict[str, JsonValue]]]:
-    if rendered_text:
-        has_leading_same_text = (
-            bool(normalized_parts)
-            and normalized_parts[0].get("type") == "input_text"
-            and normalized_parts[0].get("text") == rendered_text
-        )
-        if not has_leading_same_text:
-            normalized_parts.insert(0, {"type": "input_text", "text": rendered_text})
-        return rendered_text, normalized_parts
+    *,
+    only_image_ref_segments: bool = False,
+) -> tuple[str, str, list[dict[str, JsonValue]]]:
+    has_client_text_part = any(part.get("type") == "input_text" for part in normalized_parts)
+    if not has_client_text_part and rendered_text and not (only_image_ref_segments and normalized_parts):
+        normalized_parts.insert(0, {"type": "input_text", "text": rendered_text})
     text_fragments = [
         str(part["text"])
         for part in normalized_parts
         if part.get("type") == "input_text" and isinstance(part.get("text"), str)
     ]
-    return "\n\n".join(text_fragments), normalized_parts
+    full_text = "\n\n".join(text_fragments) if text_fragments else rendered_text
+    effective_rendered = rendered_text if rendered_text else full_text
+    return effective_rendered, full_text, normalized_parts
 
 
 async def compile_message_payload(
@@ -289,12 +289,19 @@ async def compile_message_payload(
                     f"ImageRefSegment index {ref_index} exceeds input_image count ({image_part_count}) in parts.",
                     http_status=400,
                 )
-    rendered_text, normalized_parts = _merge_text_and_parts("".join(acc.text_pieces), normalized_parts)
+    raw_segments = tuple(segments or ())
+    only_image_refs = bool(raw_segments) and all(isinstance(seg, ImageRefSegment) for seg in raw_segments)
+    rendered_text, full_text, normalized_parts = _merge_text_and_parts(
+        "".join(acc.text_pieces),
+        normalized_parts,
+        only_image_ref_segments=only_image_refs,
+    )
     if not normalized_parts:
         raise SessionOperationError("INVALID_MESSAGE_PAYLOAD", "Message payload contains no text or structured parts.")
 
     return CompiledMessagePayload(
         rendered_text=rendered_text,
+        full_text=full_text,
         parts=tuple(normalized_parts),
         serialized_segments=tuple(acc.serialized_segments),
         mentioned_bots=tuple(acc.mentioned_bots),

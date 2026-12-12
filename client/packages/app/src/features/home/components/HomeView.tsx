@@ -70,11 +70,11 @@ export function HomeView({
   const locationState = location.state as { explicitNew?: boolean } | null;
   const isExplicitNew = explicitNew || locationState?.explicitNew === true;
 
-  // 一次性冷启动恢复守卫：仅允许恢复 Bots 工作区路径（/b/*、/g/*、/s/*），绝不被历史 /connectors 等外围路径劫持
+  // 一次性冷启动恢复守卫：仅允许恢复 Bots 工作区路径（/b/*、/s/*），绝不被历史 /connectors 等外围路径劫持
   useEffect(() => {
     if (isExplicitNew || !consumeBootRestoreGuard()) return;
     const saved = getPrefsState().lastActiveRoute;
-    if (saved && /^\/(b|g|s)\/[^/?#]+/.test(saved)) {
+    if (saved && /^\/(b|s)\/[^/?#]+/.test(saved)) {
       navigateTo(saved, true);
     }
   }, [isExplicitNew]);
@@ -142,12 +142,14 @@ export function HomeView({
                   className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-1.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <BotAvatar
+                    botId={activeBot.id}
                     icon={activeBot.icon}
                     color={activeBot.color}
                     avatar={activeBot.avatar_ref}
+                    name={activeBot.name}
                     size="sm"
                   />
-                  <span>@{activeBot.handle}</span>
+                  <span>{activeBot.name}</span>
                   <ChevronDown
                     aria-hidden
                     className="size-3.5 text-muted-foreground"
@@ -163,12 +165,14 @@ export function HomeView({
                     }}
                   >
                     <BotAvatar
+                      botId={bot.id}
                       icon={bot.icon}
                       color={bot.color}
                       avatar={bot.avatar_ref}
+                      name={bot.name}
                       size="sm"
                     />
-                    <span className="truncate font-medium">@{bot.handle}</span>
+                    <span className="truncate font-medium">{bot.name}</span>
                     {bot.role && (
                       <span className="ml-auto truncate text-2xs text-muted-foreground">
                         {bot.role}
@@ -195,8 +199,8 @@ export function HomeView({
                   en: 'Create a Bot first to start chatting',
                 })
               : pick({
-                  zh: `向 @${activeBot.handle} 发送消息…`,
-                  en: `Message @${activeBot.handle}…`,
+                  zh: `向 ${activeBot.name} 发送消息…`,
+                  en: `Message ${activeBot.name}…`,
                 })
           }
           onSubmit={(text, attachments, meta) => {

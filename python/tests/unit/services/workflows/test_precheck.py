@@ -136,5 +136,6 @@ def test_render_workflow_prompt_injects_precheck_and_event() -> None:
         event_payload={"pr": 42, "branch": "dev"},
     )
     assert "<precheck_output>\nfailed test_auth.py\n</precheck_output>" in appended
-    assert '<trigger_event name="pr.ci_failed">' in appended
+    assert "SECURITY BOUNDARY" in appended
+    assert 'name="pr.ci_failed">' in appended
     assert '"pr": 42' in appended

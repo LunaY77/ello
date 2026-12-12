@@ -6,6 +6,7 @@ import {
   BOT_AVATAR_PRESETS,
   normalizeBotAvatarPresetKey,
   resolveBotAvatarSrc,
+  resolveBotAvatarWithFallback,
 } from './avatar-presets';
 import { BotAvatar } from './BotAvatar';
 import { BotAvatarPicker } from './BotAvatarPicker';
@@ -41,19 +42,52 @@ describe('C04 bot avatar system', () => {
     expect(resolveBotAvatarSrc('preset:unknown')).toBeNull();
   });
 
-  it('falls back to neutral initial or linear icon when avatar is null or unknown', () => {
+  it('deterministically resolves C04 illustration fallback and honors explicit preset or custom URL', () => {
+    const presetSrcs = new Set(BOT_AVATAR_PRESETS.map((preset) => preset.src));
+    const fallbackA1 = resolveBotAvatarWithFallback(null, 'bot-lead-01');
+    const fallbackA2 = resolveBotAvatarWithFallback(
+      'preset:unknown',
+      '  bot-lead-01  ',
+    );
+    const fallbackDefault = resolveBotAvatarWithFallback(undefined, '   ');
+
+    expect(fallbackA1).toBe(fallbackA2);
+    expect(presetSrcs.has(fallbackA1)).toBe(true);
+    expect(presetSrcs.has(fallbackDefault)).toBe(true);
+
+    const customUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA';
+    expect(resolveBotAvatarWithFallback(customUrl, 'bot-lead-01')).toBe(
+      customUrl,
+    );
+    expect(resolveBotAvatarWithFallback('preset:fox', 'bot-lead-01')).toBe(
+      resolveBotAvatarSrc('preset:fox'),
+    );
+
     const { rerender, container } = render(
-      <BotAvatar avatar={null} name="lead" size="md" />,
+      <BotAvatar botId="bot-lead-01" avatar={null} name="Lead" size="md" />,
     );
     const root = container.querySelector('[data-slot="bot-avatar"]');
-    expect(root).toHaveAttribute('data-fallback', 'initial');
+    const img = root?.querySelector('img');
     expect(root?.className).toContain('size-8');
-    expect(root?.textContent).toBe('L');
+    expect(root?.textContent).toBe('');
+    expect(img).toHaveAttribute('src', fallbackA1);
+
+    rerender(
+      <BotAvatar
+        botId="bot-lead-01"
+        avatar="preset:fox"
+        name="Lead"
+        size="md"
+      />,
+    );
+    expect(root?.querySelector('img')).toHaveAttribute(
+      'src',
+      resolveBotAvatarSrc('preset:fox'),
+    );
 
     rerender(<BotAvatar avatar="preset:missing" icon="code" size="md" />);
-    const iconRoot = container.querySelector('[data-slot="bot-avatar"]');
-    expect(iconRoot).toHaveAttribute('data-fallback', 'icon');
-    expect(iconRoot?.querySelector('svg')).toBeTruthy();
+    const defaultImg = container.querySelector('[data-slot="bot-avatar"] img');
+    expect(defaultImg).toHaveAttribute('src', fallbackDefault);
   });
 
   it('renders 3x3 BotAvatarPicker and emits preset selection and reset', async () => {

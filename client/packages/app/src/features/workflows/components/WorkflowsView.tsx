@@ -184,7 +184,7 @@ export function WorkflowsView() {
   const botHandleMap = useMemo(() => {
     const map = new Map<string, string>();
     for (const bot of bots) {
-      map.set(bot.id, bot.handle);
+      map.set(bot.id, bot.name);
     }
     return map;
   }, [bots]);
@@ -365,8 +365,8 @@ export function WorkflowsView() {
                           {scheduleSummary}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span className="font-mono text-foreground/85">
-                          @{botHandle}
+                        <span className="font-sans font-medium text-foreground/85">
+                          {botHandle}
                         </span>
                         <ArrowRight
                           aria-hidden="true"

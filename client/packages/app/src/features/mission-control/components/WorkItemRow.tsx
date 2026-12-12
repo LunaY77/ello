@@ -62,8 +62,8 @@ export function WorkItemRow({
   const progress = computeProgressMetrics(item.progress);
   const blockedCount = item.blocked_by_item_ids.length;
   const firstBlocker = item.blocked_by_item_ids[0];
-  const ownerName = pureBotName(item.owner_bot_handle || item.owner_bot_id);
-  const originName = pureBotName(item.origin_bot_handle);
+  const ownerName = pureBotName(item.owner_bot_name || item.owner_bot_id);
+  const originName = pureBotName(item.origin_bot_name);
   const itemNum = formatWorkItemNum(item.id);
   const compactAge = formatCompactAge(item.updated_at);
 
@@ -206,6 +206,7 @@ export function WorkItemRow({
               </>
             ) : null}
             <BotAvatar
+              botId={ownerBot?.id ?? item.owner_bot_id}
               avatar={ownerBot?.avatar_ref}
               icon={ownerBot?.icon}
               color={ownerBot?.color}
@@ -327,6 +328,7 @@ export function WorkItemRow({
         {/* Owner unified BotAvatar + pure name (ZERO @ prefix!) */}
         <span className="inline-flex max-w-[126px] shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
           <BotAvatar
+            botId={ownerBot?.id ?? item.owner_bot_id}
             avatar={ownerBot?.avatar_ref}
             icon={ownerBot?.icon}
             color={ownerBot?.color}

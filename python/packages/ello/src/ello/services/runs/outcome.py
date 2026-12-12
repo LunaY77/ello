@@ -84,8 +84,18 @@ class RunOutcomePersister:
                 await self.mark_cancelled(active)
             return False
 
-        if not outcome.journal_messages_persisted:
-            if outcome.status != "cancelled" and outcome.thinking_text.strip():
+        has_file_changes = outcome.has_file_changes or bool(outcome.changed_files)
+        if not outcome.journal_messages_persisted and outcome.status != "cancelled":
+            if active.external_trace.has_tool_calls():
+                for trace_msg in active.external_trace.build_journal_messages(run_id=active.run_id):
+                    trace_entry = await self._journal.append_message(
+                        active.session_id,
+                        trace_msg,
+                        has_file_changes=False,
+                        run_id=active.run_id,
+                    )
+                    active.expected_head_node_id = trace_entry.node_id
+            elif outcome.thinking_text.strip():
                 reasoning_msg = Message(
                     item=ReasoningItem(summary=[ReasoningSummaryPart(text=outcome.thinking_text)]),
                     meta=ItemMeta(run_id=active.run_id),
@@ -98,7 +108,7 @@ class RunOutcomePersister:
                 )
                 active.expected_head_node_id = reasoning_entry.node_id
 
-            if outcome.assistant_text and outcome.status != "cancelled":
+            if outcome.assistant_text:
                 assistant_msg = Message(
                     item=AssistantMessageItem(content=[OutputTextPart(text=outcome.assistant_text)]),
                     meta=ItemMeta(run_id=active.run_id),
@@ -106,7 +116,7 @@ class RunOutcomePersister:
                 msg_entry = await self._journal.append_message(
                     active.session_id,
                     assistant_msg,
-                    has_file_changes=outcome.has_file_changes,
+                    has_file_changes=has_file_changes,
                     run_id=active.run_id,
                 )
                 active.expected_head_node_id = msg_entry.node_id
@@ -119,8 +129,9 @@ class RunOutcomePersister:
                 status=outcome.status,
                 usage=to_usage_totals(outcome) if outcome.status == "completed" else None,
                 error_message=outcome.error_message,
+                changed_files=outcome.changed_files,
             ),
-            has_file_changes=outcome.has_file_changes,
+            has_file_changes=has_file_changes,
         )
         active.expected_head_node_id = ended_entry.node_id
 

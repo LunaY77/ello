@@ -109,7 +109,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
     `[data-token-kind="bot_mention"][data-token-id="${SEED_BOT_IDS.devLead}"]`,
   );
   await expect(devToken).toBeVisible();
-  await expect(devToken).toHaveText('dev-lead');
+  await expect(devToken).toHaveText('Dev Lead');
 
   // 不手动输入前导空格，验证自动补空格让 `check` 清晰分离
   await page.keyboard.type('check @__init__');
@@ -124,14 +124,14 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   await expect(page.getByRole('listbox', { name: '选择 Bot' })).toBeVisible();
   await page.getByTestId(`mention-chats-drill-${SEED_BOT_IDS.devLead}`).click();
   await expect(
-    page.getByRole('listbox', { name: /dev-lead 其他对话/ }),
+    page.getByRole('listbox', { name: /Dev Lead 其他对话/ }),
   ).toBeVisible();
   await page.keyboard.press('Enter');
   const scopedBotToken = composer.locator(
     '[data-token-kind="bot_mention"][data-token-session-id]',
   );
   await expect(scopedBotToken).toBeVisible();
-  await expect(scopedBotToken).toContainText('dev-lead');
+  await expect(scopedBotToken).toContainText('Dev Lead');
   await expect(scopedBotToken.getByTestId('token-session-scope')).toBeVisible();
 
   // 4. Orca 风格单图标权限弹窗（严格位于 Context 占比环右侧），点击展开四级菜单并切至完全放行琥珀警示态
@@ -255,7 +255,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
     const dt = new DataTransfer();
     dt.setData(
       'text/plain',
-      'Ask @dev-lead check @src/foo/bar.ts with /skill:review /plan email alice@example.com $100 #fff',
+      'Ask @Dev Lead check @src/foo/bar.ts with /skill:review /plan email alice@example.com $100 #fff',
     );
     el.dispatchEvent(
       new ClipboardEvent('paste', {
@@ -270,7 +270,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
     composer.locator(
       `[data-token-kind="bot_mention"][data-token-id="${SEED_BOT_IDS.devLead}"]`,
     ),
-  ).toHaveText('dev-lead');
+  ).toHaveText('Dev Lead');
   await expect(
     composer.locator(
       '[data-token-kind="file_mention"][data-token-id="src/foo/bar.ts"]',
@@ -291,7 +291,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
   await clearComposer(page, composer);
   await composer.evaluate((el) => {
     const dt = new DataTransfer();
-    dt.setData('text/plain', '@dev-lead');
+    dt.setData('text/plain', '@Dev Lead');
     el.dispatchEvent(
       new ClipboardEvent('paste', {
         clipboardData: dt,
@@ -301,7 +301,7 @@ test('inline @bot, /skill (with conditional description bar), /cmd atomic chips 
     );
   });
   await page.keyboard.type('你好');
-  await expect(composer).toContainText('dev-lead 你好');
+  await expect(composer).toContainText('Dev Lead 你好');
 
   // 7. 切换至英文 + 清空编辑器：验证 1024×720 三栏下多行英文占位符完整展示且零裁切，Orca 英文权限项准确
   await clearComposer(page, composer);

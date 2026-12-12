@@ -53,8 +53,9 @@ async def allocate_worktree_path(
     branch: str,
     *,
     worktrees_base_dir: Path | None,
+    retired_names: frozenset[str] = frozenset(),
 ) -> str:
-    """为新 Worktree 分配不冲突的磁盘目录路径。"""
+    """为新 Worktree 分配不冲突且永久避让已删 basename 的磁盘目录路径。"""
     base_root = (
         worktrees_base_dir if worktrees_base_dir is not None else Path(project.root_path).parent / ".ello-worktrees"
     )
@@ -64,7 +65,7 @@ async def allocate_worktree_path(
     await asyncio.to_thread(parent_dir.mkdir, parents=True, exist_ok=True)
     candidate = parent_dir / f"{branch_slug}-{repo_slug}"
     suffix = 1
-    while await asyncio.to_thread(os.path.lexists, str(candidate)):
+    while candidate.name in retired_names or await asyncio.to_thread(os.path.lexists, str(candidate)):
         suffix += 1
         candidate = parent_dir / f"{branch_slug}-{repo_slug}-{suffix}"
     return str(candidate)
@@ -133,38 +134,42 @@ async def create_disk_worktrees(
     create_branch: bool,
     start_from_remote: bool,
     worktrees_base_dir: Path | None,
+    retired_names: frozenset[str] = frozenset(),
 ) -> list[tuple[str, str, str, str | None]]:
     """按目标仓库清单在磁盘批量创建 Worktree，遇错回滚已创建的半成品。"""
     created_on_disk: list[tuple[str, str, str, str | None]] = []
     try:
         for rel_path in targets:
             repo_dir = await ctx.resolve_project_repo_dir(project, rel_path)
-            wt_path = await allocate_worktree_path(
-                project,
-                rel_path,
-                branch,
-                worktrees_base_dir=worktrees_base_dir,
-            )
-            start_point = await resolve_start_point(
-                ctx,
-                repo_dir,
-                base_branch=base_branch,
-                start_from_remote=start_from_remote,
-            )
-            await git_worktree_add(
-                ctx,
-                repo_dir=repo_dir,
-                wt_path=wt_path,
-                branch=branch,
-                create_branch=create_branch,
-                start_point=start_point,
-            )
-            real_wt_path = await asyncio.to_thread(os.path.realpath, wt_path)
-            created_on_disk.append((rel_path, repo_dir, real_wt_path, start_point))
+            async with ctx.repo_lock(repo_dir):
+                wt_path = await allocate_worktree_path(
+                    project,
+                    rel_path,
+                    branch,
+                    worktrees_base_dir=worktrees_base_dir,
+                    retired_names=retired_names,
+                )
+                start_point = await resolve_start_point(
+                    ctx,
+                    repo_dir,
+                    base_branch=base_branch,
+                    start_from_remote=start_from_remote,
+                )
+                await git_worktree_add(
+                    ctx,
+                    repo_dir=repo_dir,
+                    wt_path=wt_path,
+                    branch=branch,
+                    create_branch=create_branch,
+                    start_point=start_point,
+                )
+                real_wt_path = await asyncio.to_thread(os.path.realpath, wt_path)
+                created_on_disk.append((rel_path, repo_dir, real_wt_path, start_point))
     except Exception:
         for _rel, repo_dir, real_wt_path, _sp in reversed(created_on_disk):
-            await ctx.run_git(repo_dir, ["worktree", "remove", "--force", "--", real_wt_path], check=False)
-            await ctx.run_git(repo_dir, ["worktree", "prune"], check=False)
+            async with ctx.repo_lock(repo_dir):
+                await ctx.run_git(repo_dir, ["worktree", "remove", "--force", "--", real_wt_path], check=False)
+                await ctx.run_git(repo_dir, ["worktree", "prune"], check=False)
         raise
     return created_on_disk
 

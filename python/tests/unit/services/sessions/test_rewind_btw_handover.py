@@ -190,7 +190,7 @@ async def test_records_o_k_pread_and_dual_mode_rewind_restore(
     """D4 双模式 Rewind/Restore：O(k) pread、has_file_changes_after、revert_files 真/假与 cli_resume 恢复。"""
     db, journal, _, manager, registry, realtime, runner, git_cp = await _build_stack(tmp_path)
     try:
-        bot = await BotRepository(db).create(handle="dev", display_name="Dev", default_harness_id="claude")
+        bot = await BotRepository(db).create(name="dev", default_harness_id="claude")
         project = await ProjectRepository(db).create(name="ello", root_path="/workspace/ello", is_git_repo=True)
         worktree = await WorktreeRepository(db).create(
             project_id=project.id,
@@ -333,10 +333,8 @@ async def test_btw_promote_merge_and_cross_harness_handoff(tmp_path: Path) -> No
     """D3 btw 双出口（无损 Promote + 尾部回并保 KV Cache）与跨 Harness Handoff 剥离加密推理块。"""
     db, journal, _, manager, registry, realtime, runner, _ = await _build_stack(tmp_path)
     try:
-        bot_main = await BotRepository(db).create(handle="lead", display_name="Lead", default_harness_id="native")
-        bot_codex = await BotRepository(db).create(
-            handle="reviewer", display_name="Reviewer", default_harness_id="codex"
-        )
+        bot_main = await BotRepository(db).create(name="lead", default_harness_id="native")
+        bot_codex = await BotRepository(db).create(name="reviewer", default_harness_id="codex")
         main = await manager.create_session(SessionCreateRequest(bot_id=bot_main.id, title="Main Chat"))
 
         runner.next_outcomes.append(HarnessRunOutcome(status="completed", assistant_text="Main answer 1"))
@@ -422,8 +420,8 @@ async def test_zero_interrupt_handover_and_next_turn_harness_switch(tmp_path: Pa
     """D3 零中断 `Hand to bot`：运行中移交归属 Bot 与 Worktree 绝不杀活跃 Run，交接指令平滑 Steer，并支持下轮切引擎。"""
     db, _, scheduler, manager, registry, realtime, runner, _ = await _build_stack(tmp_path)
     try:
-        bot_a = await BotRepository(db).create(handle="alice", display_name="Alice", default_harness_id="native")
-        bot_b = await BotRepository(db).create(handle="bob", display_name="Bob", default_harness_id="codex")
+        bot_a = await BotRepository(db).create(name="alice", default_harness_id="native")
+        bot_b = await BotRepository(db).create(name="bob", default_harness_id="codex")
         project = await ProjectRepository(db).create(name="repo", root_path="/workspace/repo", is_git_repo=True)
         wt = await WorktreeRepository(db).create(
             project_id=project.id,
@@ -560,7 +558,7 @@ async def test_concurrent_patch_during_run_finalization_never_fails_completed_ru
     run_repo = RunRepository(db)
     run_gate = asyncio.Event()
     try:
-        bot = await BotRepository(db).create(handle="finisher", display_name="Finisher", default_harness_id="claude")
+        bot = await BotRepository(db).create(name="finisher", default_harness_id="claude")
         sess = await manager.create_session(
             SessionCreateRequest(bot_id=bot.id, harness_id="claude", title="Initial Title")
         )
@@ -673,7 +671,7 @@ async def test_rewind_delete_and_send_message_share_unified_session_lock_no_toct
         git_checkpoint=git_cp,
     )
     try:
-        bot = await BotRepository(db).create(handle="guard", display_name="Guard", default_harness_id="native")
+        bot = await BotRepository(db).create(name="guard", default_harness_id="native")
         project = await ProjectRepository(db).create(name="lock-repo", root_path="/workspace/lock", is_git_repo=True)
         wt = await WorktreeRepository(db).create(
             project_id=project.id,
@@ -771,7 +769,7 @@ async def test_cross_harness_btw_merge_side_chat_preserves_all_exploration_turns
     """回归：主会话多轮后分叉跨 Harness btw 探索并回并，绝不按主链长度误切片导致 turns_merged=0。"""
     db, _, _, manager, registry, realtime, runner, _ = await _build_stack(tmp_path)
     try:
-        bot_main = await BotRepository(db).create(handle="main-bot", display_name="Main", default_harness_id="native")
+        bot_main = await BotRepository(db).create(name="main-bot", default_harness_id="native")
         main = await manager.create_session(SessionCreateRequest(bot_id=bot_main.id, title="Multi-Turn Main"))
 
         # 主会话先累积 3 轮对话（活跃链远长于旁路新增轮次）

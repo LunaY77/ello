@@ -103,9 +103,7 @@ export function NewSessionView(props: NewSessionViewProps) {
   const sending = pending.some((item) => item.status === 'sending');
   const title =
     titleOverride ??
-    (wantHomeSession && routeBotId && targetBot
-      ? targetBot.display_name.trim() || targetBot.handle
-      : '新会话');
+    (wantHomeSession && routeBotId && targetBot ? targetBot.name : '新会话');
 
   const resolvedDraftKey =
     draftKeyOverride ?? (routeBotId ? `new:bot:${routeBotId}` : undefined);
@@ -136,6 +134,7 @@ export function NewSessionView(props: NewSessionViewProps) {
       <Composer
         key={resolvedDraftKey ?? 'new'}
         sessionId={existingHomeSessionId}
+        botId={targetBotId || null}
         draftKeyOverride={resolvedDraftKey}
         busy={sending || !shell || !targetBotId}
         onSubmit={(text, attachments, meta) => {
