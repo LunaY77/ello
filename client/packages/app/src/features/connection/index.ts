@@ -1,3 +1,14 @@
+export {
+  AgyQuotaChip,
+  type AgyQuotaChipProps,
+} from './components/AgyQuotaChip';
+export {
+  AgyQuotaPopover,
+  AgyQuotaPopoverPanel,
+  type AgyQuotaPopoverPanelProps,
+  type AgyQuotaPopoverProps,
+  type QuotaDisplayMode,
+} from './components/AgyQuotaPopover';
 export { ConnectionBanner } from './components/ConnectionBanner';
 export { ConnectionGate } from './components/ConnectionGate';
 export { ConnectionProvider } from './components/ConnectionProvider';
@@ -19,6 +30,8 @@ export {
 export type { OutgoingMessageOptions } from './model/outgoing-body';
 export { queryKeys } from './model/query-keys';
 export {
+  useAgyAuthStatus,
+  useAgyQuota,
   useBootstrap,
   useBootstrapWorktrees,
   useBotDetail,

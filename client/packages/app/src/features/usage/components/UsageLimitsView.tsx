@@ -14,6 +14,9 @@ function formatLimitUnit(
   if (unit === 'concurrent_runs') {
     return pick({ zh: '并发任务', en: 'concurrent runs' });
   }
+  if (unit === 'quota_percent') {
+    return '%';
+  }
   return unit;
 }
 
@@ -40,9 +43,15 @@ export function UsageLimitsView({ report }: UsageLimitsViewProps) {
 
       <div className="divide-y divide-border/60 border-t border-border/60">
         {report.limits.map((limit) => {
-          const pct = limit.usedPercent;
-          const barColor =
-            pct >= 95
+          const pct = Math.min(100, Math.max(0, Math.round(limit.usedPercent)));
+          const isQuotaPercent = limit.unit === 'quota_percent';
+          const barColor = isQuotaPercent
+            ? pct >= 90
+              ? 'var(--destructive)'
+              : pct >= 80
+                ? 'var(--warning-dot)'
+                : 'var(--success)'
+            : pct >= 95
               ? 'var(--destructive)'
               : pct >= 80
                 ? 'var(--hl-num)'
@@ -52,8 +61,12 @@ export function UsageLimitsView({ report }: UsageLimitsViewProps) {
               ? pick({ zh: '全局并发上限', en: 'Global concurrency limit' })
               : pick(HARNESS_UI_META[limit.harness].label);
           const localizedUnit = formatLimitUnit(limit.unit, pick);
-          const usedDetailText =
-            typeof limit.used === 'number' && typeof limit.limit === 'number'
+          const usedDetailText = isQuotaPercent
+            ? pick({
+                zh: `已用 ${pct}% · 剩余 ${Math.max(0, 100 - pct)}%`,
+                en: `Used ${pct}% · ${Math.max(0, 100 - pct)}% remaining`,
+              })
+            : typeof limit.used === 'number' && typeof limit.limit === 'number'
               ? `${formatTokenCount(limit.used)} / ${formatTokenCount(limit.limit)}${localizedUnit ? ` ${localizedUnit}` : ''}`
               : limit.usedDetail.replace(
                   /\bconcurrent_runs\b/g,

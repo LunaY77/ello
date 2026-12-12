@@ -247,6 +247,22 @@ export type HarnessCapabilities = components['schemas']['HarnessCapabilities'];
 export type ModelCapability = components['schemas']['ModelCapabilitySchema'];
 export type SlashCommandSpec = components['schemas']['SlashCommandSpec'];
 
+// ---- Antigravity (AGY) Google 登录流与实时分组额度池契约 ----
+export type AgySignInIntent = components['schemas']['AgySignInIntent'];
+export type AgySignInPhase = components['schemas']['AgySignInPhase'];
+export type AgyAuthFlowStatus = components['schemas']['AgyAuthFlowStatus'];
+export type AgyAuthLoginRequest = components['schemas']['AgyAuthLoginRequest'];
+export type AgyAuthCompleteRequest =
+  components['schemas']['AgyAuthCompleteRequest'];
+export type AgyAuthCancelRequest =
+  components['schemas']['AgyAuthCancelRequest'];
+export type AgyAuthStatusResponse =
+  components['schemas']['AgyAuthStatusResponse'];
+export type AgyQuotaWindow = components['schemas']['AgyQuotaWindow'];
+export type AgyQuotaStatus = components['schemas']['AgyQuotaStatus'];
+export type AgyQuotaBucket = components['schemas']['AgyQuotaBucket'];
+export type AgyQuotaSnapshot = components['schemas']['AgyQuotaSnapshot'];
+
 export type SkillDescriptor = components['schemas']['SkillDescriptor'];
 export type SkillListResponse = components['schemas']['SkillListResponse'];
 
