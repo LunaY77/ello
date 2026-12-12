@@ -7,7 +7,6 @@ import {
   GitBranch,
   Info,
   PenLine,
-  Play,
   RotateCcw,
   Scissors,
   ShieldCheck,
@@ -206,7 +205,7 @@ export const ResumeNote = memo(function ResumeNote({ text }: { text: string }) {
   );
 });
 
-/** 任务开始：一行细字；还没结束时带呼吸点。 */
+/** 任务开始：仅运行中显示呼吸点与开始时间；已完成轮次不渲染多余任务开始行。 */
 export const RunStart = memo(function RunStart({
   at,
   open,
@@ -215,24 +214,16 @@ export const RunStart = memo(function RunStart({
   open: boolean;
 }) {
   const { pick } = useI18n();
+  if (!open) return null;
   const startedClock = timeOfDay(at);
   return (
     <div className="flex h-5 items-center gap-1.5 text-2xs text-muted-foreground">
-      {open ? (
-        <Breathing label={pick({ zh: '运行中', en: 'Running' })} />
-      ) : (
-        <Play aria-hidden className="size-3" />
-      )}
+      <Breathing label={pick({ zh: '运行中', en: 'Running' })} />
       <span className="tabular-nums">
-        {open
-          ? pick({
-              zh: `运行中 · ${startedClock} 开始`,
-              en: `Running · started ${startedClock}`,
-            })
-          : pick({
-              zh: `任务 · ${startedClock} 开始`,
-              en: `Run · started ${startedClock}`,
-            })}
+        {pick({
+          zh: `运行中 · ${startedClock} 开始`,
+          en: `Running · started ${startedClock}`,
+        })}
       </span>
     </div>
   );

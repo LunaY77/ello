@@ -101,7 +101,7 @@ describe('assistant-refs parsers', () => {
         'permissions.py',
       ),
     ).toEqual({
-      path: 'Users/dev/ello/python/ello/agents/permissions.py',
+      path: '/Users/dev/ello/python/ello/agents/permissions.py',
       isDir: false,
       startLine: 18,
       endLine: 24,
@@ -200,7 +200,7 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
         text: 'App.tsx:10-20',
       },
       {
-        path: 'Users/dev/ello/python/ello/agents/permissions.py',
+        path: '/Users/dev/ello/python/ello/agents/permissions.py',
         isDir: 'false',
         lines: '22',
         text: 'permissions.py:22',

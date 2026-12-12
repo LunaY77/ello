@@ -65,7 +65,8 @@ const show = (
   );
 
 describe('Transcript', () => {
-  it('shows the owner message, collapses reads and expands edits with a diff', () => {
+  it('shows the owner message, defaults completed ProcessTrace collapsed, and expands edits with a diff on click', async () => {
+    const user = userEvent.setup();
     show(demoRecords());
     const log = screen.getByRole('log', { name: '对话' });
     expect(
@@ -73,6 +74,12 @@ describe('Transcript', () => {
     ).toBeInTheDocument();
     // 事件头不显示。
     expect(log).not.toHaveTextContent('<event');
+    // 已完成无错轮次默认静默折叠（UAT #8），展开后呈现读折叠、写展开 diff。
+    const traceToggle = within(screen.getByTestId('process-trace')).getByRole(
+      'button',
+    );
+    expect(traceToggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(traceToggle);
     expect(screen.getByRole('button', { name: /^read/ })).toHaveAttribute(
       'aria-expanded',
       'false',
@@ -247,7 +254,7 @@ describe('Transcript', () => {
     );
 
     // L1 collapsed by default on completed read/command-only turns
-    const l1Btn = screen.getByRole('button', { name: /处理了/ });
+    const l1Btn = screen.getByRole('button', { name: /工作了/ });
     expect(l1Btn).toHaveAttribute('aria-expanded', 'false');
     expect(
       screen.queryByRole('button', { name: /运行了 3 条命令/ }),
@@ -327,10 +334,15 @@ describe('Transcript', () => {
     const rail = screen.getByTestId('turn-rail');
     const ticks = within(rail).getAllByRole('button');
     expect(ticks).toHaveLength(2);
-    expect(ticks[0]).toHaveAttribute('aria-label', '第 1 / 2 轮: 第一轮问题');
-    expect(ticks[1]).toHaveAttribute('aria-label', '第 2 / 2 轮: 第二轮问题');
+    expect(rail).not.toHaveTextContent('第 1 / 2 轮');
+    expect(ticks[0]).toHaveAttribute('aria-label', '第一轮问题');
+    expect(ticks[1]).toHaveAttribute('aria-label', '第二轮问题');
     const secondTick = ticks[1];
     if (!secondTick) throw new Error('expected second rail tick');
+    await user.hover(secondTick);
+    const previewCard = screen.getByTestId('turn-rail-preview-card');
+    expect(previewCard).toHaveTextContent('第二轮问题');
+    expect(previewCard).toHaveTextContent('第二轮回答');
     await user.click(secondTick);
     expect(secondTick).toHaveAttribute('aria-current', 'step');
 

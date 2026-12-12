@@ -34,11 +34,19 @@ export interface BrowserElementComment {
   createdAt: string;
 }
 
+/** 对话流划词引用条目（展示在 Composer 顶部轻蓝引用胶囊，发送时按 Markdown 引用块拼入消息前缀）。 */
+export interface ComposerQuoteItem {
+  id: string;
+  text: string;
+  sourceStepKey?: string;
+}
+
 /** 用户输入框草稿（与 AI 流式响应 `StreamBuffer` 彻底区分，消除同名 `Draft` 冲突）。 */
 export interface ComposerDraft {
   text: string;
   attachments: readonly Attachment[];
   browserComments?: readonly BrowserElementComment[];
+  quotes?: readonly ComposerQuoteItem[];
   /** 结构化片段草稿字段（切会话与 Rewind 保活，禁用纯文本降级）。 */
   segments?: readonly ComposerSegment[];
 }
@@ -59,6 +67,7 @@ export const EMPTY_COMPOSER_DRAFT: ComposerDraft = {
   text: '',
   attachments: [],
   browserComments: [],
+  quotes: [],
 };
 
 const EMPTY_CHIPS: ComposerChip[] = [];
@@ -66,6 +75,27 @@ const EMPTY_CHIPS: ComposerChip[] = [];
 /** 草稿的 key：会话 ID，新会话为 `new`。 */
 export function draftKey(sessionId: string | null): string {
   return sessionId ?? NEW_DRAFT;
+}
+
+/** 将多条划词引用转为标准 Markdown 前置引用块，发送后可被 UserMessage 顶部引用块优雅渲染。 */
+export function composeTextWithQuotes(
+  text: string,
+  quotes: readonly ComposerQuoteItem[],
+): string {
+  if (quotes.length === 0) return text;
+  const quotedBlocks = quotes
+    .map((item) =>
+      item.text
+        .trim()
+        .split('\n')
+        .map((line) => (line.trim() ? `> ${line}` : '>'))
+        .join('\n'),
+    )
+    .filter(Boolean)
+    .join('\n>\n');
+  if (!quotedBlocks) return text;
+  const trimmedBody = text.trim();
+  return trimmedBody ? `${quotedBlocks}\n\n${text}` : quotedBlocks;
 }
 
 function revokeUnusedUrls(
@@ -98,6 +128,10 @@ export interface ComposerDraftsActions {
   ) => void;
   removeBrowserComment: (key: string, commentId: string) => void;
   clearBrowserComments: (key: string) => void;
+  addQuote: (key: string, quote: ComposerQuoteItem) => void;
+  removeQuote: (key: string, quoteId: string) => void;
+  popLastQuote: (key: string) => void;
+  clearQuotes: (key: string) => void;
   addComposerChip: (key: string, chip: ComposerChip) => void;
   removeComposerChip: (key: string, chipId: string) => void;
   clearComposerChips: (key: string, keepBot?: boolean) => void;
@@ -208,6 +242,72 @@ const useComposerDraftsStore = create<ComposerDraftsStore>()((set) => ({
         const current = state.drafts[key];
         if (!current) return state;
         const next: ComposerDraft = { ...current, browserComments: [] };
+        return {
+          drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
+        };
+      });
+    },
+    addQuote: (key, quote) => {
+      const trimmed = quote.text.trim();
+      if (!trimmed) return;
+      set((state) => {
+        const current = state.drafts[key] ?? EMPTY_COMPOSER_DRAFT;
+        const existing = current.quotes ?? [];
+        if (existing.some((item) => item.text.trim() === trimmed)) {
+          return state;
+        }
+        const nextQuotes = [
+          ...existing.slice(-11),
+          { ...quote, text: trimmed },
+        ];
+        const next: ComposerDraft = {
+          ...current,
+          quotes: nextQuotes,
+        };
+        return {
+          drafts: setLruRecord(
+            state.drafts,
+            key,
+            next,
+            MAX_DRAFTS,
+            (evicted) => {
+              revokeUnusedUrls(evicted, undefined);
+            },
+          ),
+        };
+      });
+    },
+    removeQuote: (key, quoteId) => {
+      set((state) => {
+        const current = state.drafts[key];
+        if (!current?.quotes?.length) return state;
+        const next: ComposerDraft = {
+          ...current,
+          quotes: current.quotes.filter((item) => item.id !== quoteId),
+        };
+        return {
+          drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
+        };
+      });
+    },
+    popLastQuote: (key) => {
+      set((state) => {
+        const current = state.drafts[key];
+        if (!current?.quotes?.length) return state;
+        const next: ComposerDraft = {
+          ...current,
+          quotes: current.quotes.slice(0, -1),
+        };
+        return {
+          drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
+        };
+      });
+    },
+    clearQuotes: (key) => {
+      set((state) => {
+        const current = state.drafts[key];
+        if (!current?.quotes?.length) return state;
+        const next: ComposerDraft = { ...current, quotes: [] };
         return {
           drafts: setLruRecord(state.drafts, key, next, MAX_DRAFTS),
         };

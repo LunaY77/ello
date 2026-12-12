@@ -683,6 +683,7 @@ export type SessionEventType =
   | 'browser.agent_cursor'
   | 'browser.handoff_required'
   | 'suggestion.generated'
+  | 'workbench.command'
   | 'error';
 
 export interface SessionStreamEvent {

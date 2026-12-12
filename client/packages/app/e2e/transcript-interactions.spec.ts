@@ -37,7 +37,7 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
   // 1. Frameless L1 -> L2 -> L3 progressive disclosure
-  const l1Trigger = log.getByRole('button', { name: /处理了/ }).first();
+  const l1Trigger = log.getByRole('button', { name: /工作了/ }).first();
   await expect(l1Trigger).toHaveAttribute('aria-expanded', 'false');
   await l1Trigger.click();
   await expect(l1Trigger).toHaveAttribute('aria-expanded', 'true');
@@ -59,8 +59,8 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   await page.getByRole('radio', { name: /显示全部/ }).click();
   await expect(log.getByTestId('process-trace')).toBeVisible();
 
-  // 3. Minimal vertical turn quick-jump rail
-  await expect(page.getByTestId('turn-rail')).toBeVisible();
+  // 3. Minimal vertical turn quick-jump rail stays hidden on single-turn sessions (UAT #5: >= 2 turns)
+  await expect(page.getByTestId('turn-rail')).toBeHidden();
 
   // 4. Reply quote bar above Composer with reply_to_node_id & clear
   await log.getByRole('button', { name: '引用回复' }).first().click();
@@ -101,6 +101,18 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
     .click();
   await expect(restoreBanner).toBeHidden();
   await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
+
+  // 6. Adding a second turn reveals TurnRail with 2 ticks and no vertical "第 X / Y 轮" counter
+  const mainComposer = page
+    .getByTestId('space-pane-primary')
+    .getByRole('textbox', { name: '消息' });
+  await mainComposer.click();
+  await mainComposer.fill('继续核查第 2 轮权限边界');
+  await mainComposer.press('Enter');
+  await expect(log.getByText('继续核查第 2 轮权限边界')).toBeVisible();
+  const rail = page.getByTestId('turn-rail');
+  await expect(rail).toBeVisible();
+  await expect(rail).not.toContainText(/第 \d+ \/ \d+ 轮/);
 });
 
 test('btw side chat streaming, approval, Add to chat merge, lossless Promote, and side_chats strip', async ({
@@ -124,7 +136,8 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
   await expect(sideChatsTrigger).toContainText('1');
 
   // Trigger inline approval inside btw side chat and allow it
-  const sideInput = forkTab.getByPlaceholder('就此处顺便追问，不影响主对话…');
+  const sideInput = forkTab.getByTestId('composer-editor');
+  await sideInput.click();
   await sideInput.fill('帮我运行测试 pytest 验证一下');
   await sideInput.press('Enter');
   const approvalCard = forkTab.getByTestId('side-chat-approval');
@@ -135,7 +148,7 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
   // Exit 1: Add to chat (KV-cache preserving tail append in main transcript)
   await forkTab.getByRole('button', { name: '回并主对话' }).click();
   await expect(page.getByTestId('merged-side-chat-notice')).toBeVisible();
-  await expect(forkTab.getByText(/结论已回并主对话尾部/)).toBeVisible();
+  await expect(forkTab.getByText(/结论已回并主对话尾部/).first()).toBeVisible();
 
   // Open a second btw via /btw or another fork and test Exit 2: lossless Promote
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
@@ -147,8 +160,8 @@ test('btw side chat streaming, approval, Add to chat merge, lossless Promote, an
   await nav.getByText('wt-5-connectors').first().click();
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
   const promoteTab = page.getByTestId('fork-thread-tab');
-  const promoteInput =
-    promoteTab.getByPlaceholder('就此处顺便追问，不影响主对话…');
+  const promoteInput = promoteTab.getByTestId('composer-editor');
+  await promoteInput.click();
   await promoteInput.fill('将连接器重连退避改为指数退避是否更稳妥？');
   await promoteInput.press('Enter');
   await expect(
@@ -229,6 +242,19 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
   await nav.getByText('AgentCatalog 权限审查').first().click();
+
+  // Send a second turn so TurnRail is active (>= 2 turns) when wide, while hidden below 440px center pane
+  const primaryComposer = page
+    .getByTestId('space-pane-primary')
+    .getByRole('textbox', { name: '消息' });
+  await primaryComposer.click();
+  await primaryComposer.fill('补充第 2 轮窄屏布局校验');
+  await primaryComposer.press('Enter');
+  await expect(
+    page
+      .getByRole('log', { name: '对话' })
+      .getByText('补充第 2 轮窄屏布局校验'),
+  ).toBeVisible();
 
   // Open btw side chat so all 3 panes + SideChatsPopover are active simultaneously at 1024x720
   await page.getByRole('button', { name: '从此回复分支' }).first().click();
@@ -442,9 +468,8 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await expect(assistantBotChip).toBeVisible();
   await expect(assistantBotChip).toHaveText('qa-watch');
 
-  // Click the file chip in the AI reply -> right panel auto-expands & opens permissions.py in CodeBrowserPanel!
+  // Click the file chip in the AI reply -> Bot Spaces v2 right split opens permissions.py in CodeBrowserPanel!
   await assistantFileChip.click();
-  await expect(page.getByRole('button', { name: '收起右侧栏' })).toBeVisible();
   await expect(page.getByText('SAFE_READ_TOOLS').first()).toBeVisible();
   await expect(page.getByText('PermissionMode').first()).toBeVisible();
 

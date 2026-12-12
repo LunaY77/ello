@@ -81,6 +81,20 @@ function installMockElectronBridge() {
     openExternalUrl: vi.fn<ElloDesktopBridge['openExternalUrl']>(() =>
       Promise.resolve({ ok: true as const }),
     ),
+    readLocalTextFile: vi.fn<ElloDesktopBridge['readLocalTextFile']>((req) =>
+      Promise.resolve({
+        ok: true as const,
+        path: req.filePath,
+        content: '# Local Preview',
+        sizeBytes: 15,
+        language: 'markdown',
+      }),
+    ),
+    windowTitlebarDoubleClick: vi.fn<
+      ElloDesktopBridge['windowTitlebarDoubleClick']
+    >(() =>
+      Promise.resolve({ ok: true as const, action: 'maximize' as const }),
+    ),
     setKeepAwake: vi.fn<ElloDesktopBridge['setKeepAwake']>((enabled) =>
       Promise.resolve({ enabled }),
     ),
@@ -192,6 +206,18 @@ function installMockElectronBridge() {
     ),
     focusBrowserComment: vi.fn<ElloDesktopBridge['focusBrowserComment']>(() =>
       Promise.resolve({ focused: true }),
+    ),
+    authorizeHtmlPreview: vi.fn<ElloDesktopBridge['authorizeHtmlPreview']>(
+      (req) =>
+        Promise.resolve({
+          token: 'tok_mock',
+          previewUrl: `ello-preview://local/tok_mock/${encodeURIComponent(req.filePath.split('/').pop() ?? 'index.html')}`,
+          partition: 'ello-doc-preview',
+          expiresAt: Date.now() + 60_000,
+        }),
+    ),
+    revokeHtmlPreview: vi.fn<ElloDesktopBridge['revokeHtmlPreview']>(() =>
+      Promise.resolve({ revoked: true }),
     ),
     onAgentCursor: vi.fn<ElloDesktopBridge['onAgentCursor']>((cb) => {
       onCursor = cb;

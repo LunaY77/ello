@@ -1,6 +1,6 @@
 import { cjk } from '@streamdown/cjk';
 import { code } from '@streamdown/code';
-import { Component, memo, type ReactNode } from 'react';
+import { Component, memo, useMemo, type ReactNode } from 'react';
 import {
   defaultRehypePlugins,
   defaultRemarkPlugins,
@@ -20,6 +20,16 @@ import {
   AssistantItemRefChip,
   type ItemChipStatus,
 } from './AssistantRefChip';
+import {
+  createRehypeHtmlPreview,
+  createRemarkElloVisual,
+} from './ello-visual-plugin';
+import {
+  generateRandomHex,
+  holdIncompleteVisualDirective,
+} from './ello-visual-security';
+import { ElloVisualCard } from './ElloVisualCard';
+import { HtmlCodeBlockPreview } from './HtmlCodeBlockPreview';
 import { sanitizeMarkdownUrl } from './markdown-url';
 
 import { Button } from '@/components/ui/button';
@@ -33,15 +43,18 @@ import {
 } from '@/components/ui/dialog';
 import { openLink } from '@/lib/links';
 
-// 模块顶层：引用稳定，streamdown 的按块 memo 才有效。
+// 模块顶层：单一进程级 128-bit 随机 nonce 与稳定插件列表，避免 DraftView → StepView 跨实例挂载命中 Streamdown 块缓存时 nonce 失配。
+const MODULE_RENDER_NONCE = generateRandomHex(16);
 const PLUGINS = { code, cjk };
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
   remarkWorkspaceFileLinks,
+  createRemarkElloVisual(MODULE_RENDER_NONCE),
 ];
 const REHYPE_PLUGINS = [
   ...Object.values(defaultRehypePlugins),
   rehypeTranscriptRefs,
+  createRehypeHtmlPreview(MODULE_RENDER_NONCE),
 ];
 
 function parseOptionalLine(value: unknown): number | undefined {
@@ -188,6 +201,8 @@ interface Props {
   streaming: boolean;
   /** 流式输出的实时响应（包括已 `end`、等记录替换的）：不给复制按钮。 */
   draft?: boolean;
+  /** 当前会话 ID（供 `::ello-visual` 拉取会话隔离目录 HTML）。 */
+  sessionId?: string | null;
 }
 
 /** 助手回答：流式时 `mode="streaming"`，结束后同一组件转为 isAnimating={false}，不重新挂载。 */
@@ -195,9 +210,66 @@ export const Markdown = memo(function Markdown({
   text,
   streaming,
   draft = false,
+  sessionId,
 }: Props) {
+  const displayText = useMemo(
+    () => holdIncompleteVisualDirective(text, streaming),
+    [streaming, text],
+  );
+  const components = useMemo<Components & Record<string, unknown>>(
+    () => ({
+      ...MARKDOWN_COMPONENTS,
+      'ello-html-preview': (props: Record<string, unknown>) => {
+        const nodeNonce =
+          typeof props['data-ello-html-nonce'] === 'string'
+            ? props['data-ello-html-nonce']
+            : '';
+        if (!nodeNonce || nodeNonce !== MODULE_RENDER_NONCE) {
+          return null;
+        }
+        const codeText =
+          typeof props['data-ello-html-code'] === 'string'
+            ? props['data-ello-html-code']
+            : '';
+        if (!codeText) return null;
+        return (
+          <HtmlCodeBlockPreview codeText={codeText}>
+            <pre className="overflow-x-auto bg-card p-3 font-mono text-xs leading-relaxed text-foreground">
+              <code className="bg-transparent p-0 font-mono text-xs text-foreground">
+                {codeText}
+              </code>
+            </pre>
+          </HtmlCodeBlockPreview>
+        );
+      },
+      'ello-visual-card': (props: Record<string, unknown>) => {
+        const nodeNonce =
+          typeof props['data-ello-visual-nonce'] === 'string'
+            ? props['data-ello-visual-nonce']
+            : '';
+        // 严格校验进程级 16-byte MODULE_RENDER_NONCE，防手写 HTML 伪造视觉卡
+        if (!nodeNonce || nodeNonce !== MODULE_RENDER_NONCE) {
+          return null;
+        }
+        const file =
+          typeof props['data-ello-visual-file'] === 'string'
+            ? props['data-ello-visual-file']
+            : '';
+        const title =
+          typeof props['data-ello-visual-title'] === 'string'
+            ? props['data-ello-visual-title']
+            : undefined;
+        if (!file) return null;
+        return (
+          <ElloVisualCard file={file} title={title} sessionId={sessionId} />
+        );
+      },
+    }),
+    [sessionId],
+  );
+
   return (
-    <MarkdownBoundary text={text}>
+    <MarkdownBoundary text={displayText}>
       <Streamdown
         className={
           streaming ? 'ello-markdown ello-markdown-streaming' : 'ello-markdown'
@@ -208,7 +280,7 @@ export const Markdown = memo(function Markdown({
         plugins={PLUGINS}
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={REHYPE_PLUGINS}
-        components={MARKDOWN_COMPONENTS}
+        components={components}
         shikiTheme={SHIKI_THEMES}
         controls={streaming || draft ? NO_CONTROLS : CONTROLS}
         linkSafety={LINK_SAFETY}
@@ -217,7 +289,7 @@ export const Markdown = memo(function Markdown({
         tableMaxHeight={300}
         urlTransform={sanitizeMarkdownUrl}
       >
-        {text}
+        {displayText}
       </Streamdown>
     </MarkdownBoundary>
   );

@@ -314,9 +314,9 @@ export const MESSAGES = {
   'rewind.dismissBanner': ['关闭恢复提示', 'Dismiss restore banner'],
 
   // Frameless 3-level trace, noise filter, turn rail & reply quote (FE-P1-2)
-  'trace.workedFor': ['处理了 {duration}', 'Worked for {duration}'],
+  'trace.workedFor': ['工作了 {duration}', 'Worked for {duration}'],
   'trace.workingFor': ['正在处理 · {duration}', 'Working · {duration}'],
-  'trace.workedSteps': ['处理了 {count} 步', 'Worked · {count} steps'],
+  'trace.workedSteps': ['工作了 {count} 步', 'Worked · {count} steps'],
   'trace.working': ['正在处理', 'Working'],
   'trace.ranCommands': ['运行了 {n} 条命令', 'Ran {n} commands'],
   'trace.ranCommand': ['运行了 1 条命令', 'Ran 1 command'],

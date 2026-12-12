@@ -59,6 +59,7 @@ import {
   destroyPtyEntriesByPrefix,
   getPtyRunningProcessLabelByPrefix,
   hasPtyActiveProcessByPrefix,
+  StageReadyBanner,
   usePtyStore,
   WorkspacePanel,
 } from '@/features/workspace-panel';
@@ -130,6 +131,32 @@ export default function RootRoute() {
   const [draggingTab, setDraggingTab] = useState<SpaceTabDragPayload | null>(
     null,
   );
+  const clearDraggingTab = useCallback(() => {
+    setDraggingTab(null);
+  }, []);
+
+  // 跨分屏拖拽时源标签可能在 onDrop 期间被卸载导致 onDragEnd 不触发，挂载 window 级兜底清理避免残影
+  useEffect(() => {
+    if (!draggingTab) return;
+    const handleClear = () => {
+      setDraggingTab(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setDraggingTab(null);
+      }
+    };
+    window.addEventListener('dragend', handleClear, true);
+    window.addEventListener('drop', handleClear, true);
+    window.addEventListener('blur', handleClear);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('dragend', handleClear, true);
+      window.removeEventListener('drop', handleClear, true);
+      window.removeEventListener('blur', handleClear);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [draggingTab]);
   const [pendingCloseTerminal, setPendingCloseTerminal] =
     useState<PendingCloseSpaceTerminal | null>(null);
   const cancelCloseTermBtnRef = useRef<HTMLButtonElement>(null);
@@ -574,6 +601,7 @@ export default function RootRoute() {
 
   const handleReorderSpaceTab = useCallback(
     (pane: SpacePaneKey, fromIndex: number, toIndex: number) => {
+      setDraggingTab(null);
       if (!resolvedSpaceKey) return;
       getWorkbenchActions().reorderSpaceTab(
         resolvedSpaceKey,
@@ -592,6 +620,7 @@ export default function RootRoute() {
       toPane: SpacePaneKey,
       toIndex?: number,
     ) => {
+      setDraggingTab(null);
       if (!resolvedSpaceKey) return;
       getWorkbenchActions().moveTabAcrossPanes(
         resolvedSpaceKey,
@@ -639,6 +668,7 @@ export default function RootRoute() {
         groupId={parsedSpace.kind === 'group' ? parsedSpace.id : null}
         layout={activeSpaceLayout}
         draggingTab={draggingTab}
+        onClearDraggingTab={clearDraggingTab}
         onFocusPane={handleFocusPane}
         onMoveTabAcrossPanes={handleMoveTabAcrossPanes}
         onCreateTab={handleCreateSpaceTab}
@@ -692,9 +722,21 @@ export default function RootRoute() {
           ) : undefined
         }
         statusBar={<ShellStatus sessionId={activeSessionId} />}
-        nonBotsContent={isBotsRoute ? null : outlet}
+        nonBotsContent={
+          isBotsRoute ? null : (
+            <div className="flex h-full min-h-0 flex-col">
+              <StageReadyBanner />
+              <div className="min-h-0 flex-1">{outlet}</div>
+            </div>
+          )
+        }
       >
-        {isBotsRoute ? activeBotsNode : lastBotsNodeRef.current}
+        <div className="flex h-full min-h-0 flex-col">
+          <StageReadyBanner />
+          <div className="min-h-0 flex-1">
+            {isBotsRoute ? activeBotsNode : lastBotsNodeRef.current}
+          </div>
+        </div>
       </AppShell>
 
       {/* 活跃进程终端防误关二次确认弹窗（默认聚焦取消钮） */}

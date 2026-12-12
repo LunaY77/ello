@@ -11,10 +11,15 @@ import type {
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
+  DesktopAuthorizeHtmlPreviewRequest,
+  DesktopAuthorizeHtmlPreviewResult,
   DesktopLogLevel,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,
+  DesktopReadLocalTextFileRequest,
+  DesktopReadLocalTextFileResult,
   DesktopShellState,
+  DesktopTitlebarDoubleClickResult,
   OpenInTarget,
   ProxyHttpRequest,
   ProxyHttpResponse,
@@ -191,6 +196,26 @@ export interface DesktopInvokeMap {
     [browserTabId: string, commentId: string, labels?: BrowserInspectLabels],
     { focused: boolean }
   >;
+  previewAuthorizeHtml: DesktopInvokeRoute<
+    'ello:desktop:preview:authorize-html',
+    [request: DesktopAuthorizeHtmlPreviewRequest],
+    DesktopAuthorizeHtmlPreviewResult
+  >;
+  previewRevoke: DesktopInvokeRoute<
+    'ello:desktop:preview:revoke',
+    [token: string],
+    { revoked: boolean }
+  >;
+  readLocalTextFile: DesktopInvokeRoute<
+    'ello:desktop:fs:read-local-text',
+    [request: DesktopReadLocalTextFileRequest],
+    DesktopReadLocalTextFileResult
+  >;
+  windowTitlebarDoubleClick: DesktopInvokeRoute<
+    'ello:desktop:window:titlebar-double-click',
+    [],
+    DesktopTitlebarDoubleClickResult
+  >;
 }
 
 /** 全部受控主进程推送事件 IPC 契约映射表（唯一事实源）。 */
@@ -349,6 +374,14 @@ export interface ElloDesktopBridge {
     commentId: string,
     labels?: BrowserInspectLabels,
   ): Promise<{ focused: boolean }>;
+  authorizeHtmlPreview(
+    request: DesktopAuthorizeHtmlPreviewRequest,
+  ): Promise<DesktopAuthorizeHtmlPreviewResult>;
+  revokeHtmlPreview(token: string): Promise<{ revoked: boolean }>;
+  readLocalTextFile(
+    request: DesktopReadLocalTextFileRequest,
+  ): Promise<DesktopReadLocalTextFileResult>;
+  windowTitlebarDoubleClick(): Promise<DesktopTitlebarDoubleClickResult>;
   onAgentCursor(
     listener: (payload: BrowserAgentCursorEvent) => void,
   ): () => void;

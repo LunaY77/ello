@@ -178,6 +178,41 @@ export interface DesktopNotificationClickEvent {
   id: number;
 }
 
+/** 申请受控本地 HTML 文件 `ello-preview://` 只读预览令牌的参数。 */
+export interface DesktopAuthorizeHtmlPreviewRequest {
+  /** 待预览的本地 HTML 文件路径（可为相对于 `allowedRoot` 的路径或绝对路径）。 */
+  filePath: string;
+  /** 工作区允许根目录绝对路径（主进程 `realpathSync` 严格校验，严禁逃逸）。 */
+  allowedRoot: string;
+  /** 可选令牌有效期（毫秒，主进程限幅）。 */
+  ttlMs?: number;
+}
+
+/** 主进程签发的 `ello-preview://` 隔离沙箱预览授权结果。 */
+export interface DesktopAuthorizeHtmlPreviewResult {
+  token: string;
+  previewUrl: string;
+  partition: string;
+  expiresAt: number;
+}
+
+/** 受控读取当前工作区之外本机只读文本文件（如内置 SKILL.md 或跨仓源码）的请求参数。 */
+export interface DesktopReadLocalTextFileRequest {
+  filePath: string;
+}
+
+/** 本机只读文本文件读取结果。 */
+export interface DesktopReadLocalTextFileResult {
+  path: string;
+  content: string;
+  sizeBytes: number;
+}
+
+/** 标题栏空白处双击动作结果（遵循 macOS 系统 `AppleActionOnDoubleClick` 偏好）。 */
+export interface DesktopTitlebarDoubleClickResult {
+  action: 'maximize' | 'unmaximize' | 'minimize' | 'none';
+}
+
 /** 最小 `ipcRenderer` 结构子集，供 Preload 桥接工厂在不依赖 Electron 类型包的条件下使用。 */
 export interface DesktopIpcRendererLike {
   invoke(channel: string, ...args: unknown[]): Promise<unknown>;

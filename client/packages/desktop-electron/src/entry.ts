@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { loadElectronRuntime } from './electron-types.js';
 import { createElloDesktopApp } from './main.js';
+import { ELLO_PREVIEW_SCHEME } from './preview-protocol.js';
 
 const DEFAULT_DEV_APP_URL = 'http://127.0.0.1:5173';
 
@@ -34,6 +35,17 @@ async function bootstrap(): Promise<void> {
     process.env.ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE !== '1';
 
   const runtime = loadElectronRuntime();
+  runtime.protocol?.registerSchemesAsPrivileged?.([
+    {
+      scheme: ELLO_PREVIEW_SCHEME,
+      privileges: {
+        standard: true,
+        secure: true,
+        supportFetchAPI: false,
+        corsEnabled: false,
+      },
+    },
+  ]);
   const desktopApp = createElloDesktopApp({
     appUrl,
     distHtmlPath,

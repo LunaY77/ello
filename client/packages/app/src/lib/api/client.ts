@@ -34,6 +34,11 @@ import {
   type ApiTarget,
   type Fetch,
 } from './transport';
+import {
+  type SessionVisualPayload,
+  type WorkbenchCommandAckRequest,
+  type WorkbenchCommandAckResponse,
+} from './workbench-contract';
 
 export {
   createIdempotencyKey,
@@ -426,6 +431,31 @@ export class ApiClient {
       handlers,
       signal,
       lastEventId,
+    );
+  }
+
+  /** 回发工作台铺场指令生效确认（`POST /v1/workbench/ack`）。 */
+  ackWorkbenchCommand(
+    payload: WorkbenchCommandAckRequest,
+    signal?: AbortSignal,
+  ): Promise<WorkbenchCommandAckResponse> {
+    return this.#transport.requestJson<WorkbenchCommandAckResponse>(
+      'POST',
+      '/v1/workbench/ack',
+      { body: payload, signal },
+    );
+  }
+
+  /** 读取会话隔离目录下的 `::ello-visual` 动态视觉卡 HTML 与修订摘要。 */
+  getSessionVisual(
+    sessionId: string,
+    filename: string,
+    signal?: AbortSignal,
+  ): Promise<SessionVisualPayload> {
+    return this.#transport.requestJson<SessionVisualPayload>(
+      'GET',
+      `/v1/sessions/${encodeURIComponent(sessionId)}/visuals/${encodeURIComponent(filename)}`,
+      { signal },
     );
   }
 }

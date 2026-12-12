@@ -2,6 +2,7 @@ import {
   Check,
   ChevronDown,
   Columns2,
+  Eye,
   FileCode2,
   Globe,
   MessageSquare,
@@ -37,6 +38,7 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { isBotColorToken, isBotIconName } from '@/lib/api';
+import { handleTitlebarDoubleClick } from '@/lib/desktop';
 import { isMac } from '@/lib/platform';
 import type {
   BotSpaceLayout,
@@ -98,6 +100,8 @@ function renderTabKindIcon(tab: SpaceTab) {
       return <Globe aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'file':
       return <FileCode2 aria-hidden className="size-3.5 shrink-0 opacity-80" />;
+    case 'preview':
+      return <Eye aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'group':
       return <Users aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'session':
@@ -161,6 +165,7 @@ function PaneTabStrip({
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const suppressAddMenuAutoFocusRef = useRef(false);
 
   const [scrolledLeft, setScrolledLeft] = useState(false);
   const [isOverflowing, setIsOverflowing] = useState(false);
@@ -332,6 +337,7 @@ function PaneTabStrip({
     event.stopPropagation();
     setDragOverTabId(null);
     setStripDragOver(false);
+    onTabDragStateChange?.(null);
     const payload = parseDragPayload(event);
     if (!payload || payload.tabId === targetTab.id || targetTab.pinned) return;
 
@@ -352,6 +358,7 @@ function PaneTabStrip({
     event.preventDefault();
     setDragOverTabId(null);
     setStripDragOver(false);
+    onTabDragStateChange?.(null);
     const payload = parseDragPayload(event);
     if (!payload) return;
     if (payload.fromPane !== pane) {
@@ -389,8 +396,9 @@ function PaneTabStrip({
         setStripDragOver(false);
       }}
       onDrop={handleDropOnStrip}
+      onDoubleClick={handleTitlebarDoubleClick}
       className={cn(
-        'flex h-full min-w-0 items-center bg-background transition-colors',
+        'app-drag-region flex h-full min-w-0 items-center bg-background transition-colors',
         widthStyle ? 'shrink-0 border-r border-border' : 'flex-1',
         stripDragOver && 'bg-accent/35',
       )}
@@ -711,7 +719,15 @@ function PaneTabStrip({
         ) : null}
 
         {/* `+` 四项新建菜单（每项带右侧“在右侧分屏打开”小图标） */}
-        <Popover open={addMenuOpen} onOpenChange={setAddMenuOpen}>
+        <Popover
+          open={addMenuOpen}
+          onOpenChange={(open) => {
+            if (open) {
+              suppressAddMenuAutoFocusRef.current = false;
+            }
+            setAddMenuOpen(open);
+          }}
+        >
           <PopoverTrigger asChild>
             <button
               type="button"
@@ -722,7 +738,17 @@ function PaneTabStrip({
               <Plus aria-hidden className="size-3.5" />
             </button>
           </PopoverTrigger>
-          <PopoverContent align="end" sideOffset={6} className="w-60 p-1">
+          <PopoverContent
+            align="end"
+            sideOffset={6}
+            onCloseAutoFocus={(event) => {
+              if (suppressAddMenuAutoFocusRef.current) {
+                event.preventDefault();
+                suppressAddMenuAutoFocusRef.current = false;
+              }
+            }}
+            className="w-60 p-1"
+          >
             {newTabActions.map((item) => (
               <div
                 key={item.id}
@@ -732,6 +758,7 @@ function PaneTabStrip({
                   type="button"
                   data-testid={`space-add-${item.id}-${pane}`}
                   onClick={() => {
+                    suppressAddMenuAutoFocusRef.current = true;
                     onCreateTab(item.id, pane);
                     setAddMenuOpen(false);
                   }}
@@ -756,6 +783,7 @@ function PaneTabStrip({
                       })}
                       onClick={(event) => {
                         event.stopPropagation();
+                        suppressAddMenuAutoFocusRef.current = true;
                         onCreateTab(item.id, 'secondary');
                         setAddMenuOpen(false);
                       }}
@@ -851,7 +879,8 @@ export function SpaceTabBar({
     return (
       <div
         data-testid="space-tab-bar-group"
-        className="flex h-full min-w-0 flex-1 items-center gap-1 bg-background px-1.5"
+        onDoubleClick={handleTitlebarDoubleClick}
+        className="app-drag-region flex h-full min-w-0 flex-1 items-center gap-1 bg-background px-1.5"
       >
         <div
           aria-current="page"
@@ -875,7 +904,8 @@ export function SpaceTabBar({
     <div
       data-testid="space-tab-bar"
       data-split={isSplit ? 'true' : 'false'}
-      className="flex h-full min-w-0 flex-1 items-center bg-background"
+      onDoubleClick={handleTitlebarDoubleClick}
+      className="app-drag-region flex h-full min-w-0 flex-1 items-center bg-background"
     >
       <PaneTabStrip
         pane="primary"

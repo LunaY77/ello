@@ -49,6 +49,7 @@ export {
   type ElectronIpcMain,
   type ElectronIpcRenderer,
   type ElectronPowerSaveBlocker,
+  type ElectronProtocol,
   type ElectronRectangle,
   type ElectronRuntime,
   type ElectronSafeStorage,
@@ -89,6 +90,17 @@ export {
   type DesktopHandoffPayload,
   type ElloDesktopPreloadApi,
 } from './preload.js';
+export {
+  ELLO_PREVIEW_PARTITION,
+  ELLO_PREVIEW_SCHEME,
+  ELLO_VISUAL_FRAME_NAME_PREFIX,
+  PreviewAuthorizationRegistry,
+  attachElloVisualFrameGuard,
+  registerElloPreviewProtocol,
+  type AuthorizePreviewFileInput,
+  type AuthorizedPreviewResult,
+  type PreviewAuthorizationEntry,
+} from './preview-protocol.js';
 export {
   DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,

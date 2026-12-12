@@ -1,0 +1,387 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { MemoryRouter } from 'react-router';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { CleanupReceipt } from './CleanupReceipt';
+import { DeliverablePillsBar } from './DeliverablePillsBar';
+import { extractDeliverables } from './deliverables';
+import {
+  createRemarkElloVisual,
+  parseElloVisualDirectiveLine,
+} from './ello-visual-plugin';
+import {
+  buildElloVisualCsp,
+  buildElloVisualDocument,
+  ELLO_VISUAL_ALLOWED_CDNS,
+  holdIncompleteVisualDirective,
+  validateElloVisualFilename,
+  VisualHeightGovernor,
+} from './ello-visual-security';
+import { ElloVisualCard } from './ElloVisualCard';
+import {
+  isCompleteHtmlDocument,
+  sanitizeStaticHtmlPreview,
+} from './html-preview-sanitize';
+import { HtmlCodeBlockPreview } from './HtmlCodeBlockPreview';
+import { Markdown } from './Markdown';
+
+import { ConnectionProvider } from '@/features/connection';
+import { errorText } from '@/lib/errors';
+import { getPrefsActions } from '@/store/prefs';
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
+import { createTestShell } from '@/testing/RenderWithProviders';
+
+function TestWrapper({ children }: { children: ReactNode }) {
+  const shell = createTestShell();
+  return (
+    <MemoryRouter>
+      <ConnectionProvider
+        credentials={shell.credentials}
+        shellOptions={shell.shellOptions}
+      >
+        {children}
+      </ConnectionProvider>
+    </MemoryRouter>
+  );
+}
+
+describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, HTML Preview, Errors)', () => {
+  beforeEach(() => {
+    resetWorkbenchState();
+    getPrefsActions().setLocale('zh-CN');
+  });
+
+  describe('dual-mode mutually exclusive CSP & visual security', () => {
+    it('allows only 6 static CDNs and blocks connect-src/form-action when no local images', () => {
+      const csp = buildElloVisualCsp({
+        hasLocalImages: false,
+        bootstrapNonce: 'a'.repeat(32),
+      });
+      for (const cdn of ELLO_VISUAL_ALLOWED_CDNS) {
+        expect(csp).toContain(cdn);
+      }
+      expect(csp).toContain("connect-src 'none'");
+      expect(csp).toContain("form-action 'none'");
+      expect(csp).toContain("frame-src 'none'");
+      expect(csp).toContain("base-uri 'none'");
+    });
+
+    it('switches to strict nonce-only script-src and bans all external CDNs when local images are present', () => {
+      const nonce = '0123456789abcdef0123456789abcdef';
+      const csp = buildElloVisualCsp({
+        hasLocalImages: true,
+        bootstrapNonce: nonce,
+      });
+      expect(csp).toContain(`script-src 'nonce-${nonce}'`);
+      expect(csp).not.toContain("script-src 'unsafe-inline'");
+      for (const cdn of ELLO_VISUAL_ALLOWED_CDNS) {
+        expect(csp).not.toContain(cdn);
+      }
+      expect(csp).toContain("connect-src 'none'");
+      expect(csp).toContain('img-src data: blob:');
+    });
+
+    it('validates bare HTML filenames and rejects path traversal and Windows reserved names', () => {
+      expect(validateElloVisualFilename('latency-compare-a3f1.html')).toBe(
+        true,
+      );
+      expect(validateElloVisualFilename('报告_v2.html')).toBe(true);
+      expect(validateElloVisualFilename('../escape.html')).toBe(false);
+      expect(validateElloVisualFilename('sub/chart.html')).toBe(false);
+      expect(validateElloVisualFilename('CON.html')).toBe(false);
+      expect(validateElloVisualFilename('NUL.html')).toBe(false);
+      expect(validateElloVisualFilename('script.js')).toBe(false);
+    });
+
+    it('withholds incomplete ::ello-visual{ tail line during streaming', () => {
+      const partial = '分析完成如下：\n::ello-visual{file="chart.html"';
+      expect(holdIncompleteVisualDirective(partial, true)).toBe(
+        '分析完成如下：',
+      );
+      expect(holdIncompleteVisualDirective(partial, false)).toBe(partial);
+
+      const closed =
+        '分析完成如下：\n::ello-visual{file="chart.html" title="图"}';
+      expect(holdIncompleteVisualDirective(closed, true)).toBe(closed);
+    });
+
+    it('injects renderNonce only for top-level directive and rejects hand-written HTML spoofing', () => {
+      expect(
+        parseElloVisualDirectiveLine(
+          '::ello-visual{file="demo.html" title="Demo"}',
+        ),
+      ).toEqual({ file: 'demo.html', title: 'Demo' });
+
+      const plugin = createRemarkElloVisual('secret-nonce-16b')();
+      const tree: {
+        type: string;
+        children: Array<{
+          type: string;
+          value?: string;
+          children?: Array<{
+            type: string;
+            value?: string;
+            children?: Array<{ type: string; value?: string }>;
+          }>;
+          data?: { hName?: string; hProperties?: Record<string, string> };
+        }>;
+      } = {
+        type: 'root',
+        children: [
+          {
+            type: 'paragraph',
+            children: [
+              {
+                type: 'text',
+                value: '::ello-visual{file="demo.html" title="Demo"}',
+              },
+            ],
+          },
+          {
+            type: 'blockquote',
+            children: [
+              {
+                type: 'paragraph',
+                children: [
+                  {
+                    type: 'text',
+                    value: '::ello-visual{file="nested.html" title="Nested"}',
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      plugin(tree);
+      expect(tree.children[0]?.data?.hName).toBe('ello-visual-card');
+      expect(
+        tree.children[0]?.data?.hProperties?.['data-ello-visual-nonce'],
+      ).toBe('secret-nonce-16b');
+      // 嵌套在 blockquote 内的不被转换
+      expect(tree.children[1]?.type).toBe('blockquote');
+
+      // 伪造的原始 HTML 节点不带匹配 renderNonce，Markdown 渲染器绝不渲染 ElloVisualCard
+      render(
+        <TestWrapper>
+          <Markdown
+            text={
+              '<ello-visual-card data-ello-visual-file="evil.html" data-ello-visual-nonce="forged"></ello-visual-card>'
+            }
+            streaming={false}
+          />
+        </TestWrapper>,
+      );
+      expect(screen.queryByTestId('ello-visual-card')).not.toBeInTheDocument();
+    });
+
+    it('renders ElloVisualCard iframe with sandbox="allow-scripts" (no allow-same-origin) and ello-visual: name', () => {
+      const onOpenInRightSplit = vi.fn();
+      render(
+        <TestWrapper>
+          <ElloVisualCard
+            file="latency.html"
+            title="延迟对比"
+            htmlOverride="<div>Latency Chart</div>"
+            onOpenInRightSplit={onOpenInRightSplit}
+          />
+        </TestWrapper>,
+      );
+
+      const iframe = screen.getByTitle('延迟对比');
+      expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+      expect(iframe.getAttribute('sandbox')).not.toContain('allow-same-origin');
+      expect(iframe.getAttribute('name')).toMatch(/^ello-visual:[0-9a-f]+$/);
+      expect(iframe.getAttribute('referrerpolicy')).toBe('no-referrer');
+
+      fireEvent.click(screen.getByTestId('ello-visual-open-split'));
+      expect(onOpenInRightSplit).toHaveBeenCalledWith({
+        file: 'latency.html',
+        title: '延迟对比',
+        html: '<div>Latency Chart</div>',
+      });
+    });
+
+    it('injects theme variables and CSP into srcDoc document', () => {
+      const doc = buildElloVisualDocument({
+        html: '<!doctype html><html><head></head><body><p>Hi</p></body></html>',
+        channel: 'chan1',
+        hasLocalImages: false,
+        dark: true,
+        themeVars: { '--background': '#0a0a0b', '--foreground': '#ededef' },
+        bootstrapNonce: 'b'.repeat(32),
+      });
+      expect(doc).toContain('id="ello-visual-theme"');
+      expect(doc).toContain('--background: #0a0a0b;');
+      expect(doc).toContain('Content-Security-Policy');
+    });
+
+    it('clamps visual height to 80..4000 and trips circuit-breaker on 10 consecutive equal-step increments', () => {
+      const gov = new VisualHeightGovernor(100);
+      expect(gov.update(10, 1000).height).toBe(80);
+      expect(gov.update(9999, 2000).height).toBe(4000);
+
+      const loopGov = new VisualHeightGovernor(200);
+      let now = 10_000;
+      let res = { height: 200, tripped: false };
+      for (let i = 1; i <= 12; i += 1) {
+        now += 100; // < 500ms
+        res = loopGov.update(200 + i * 20, now);
+      }
+      expect(res.tripped).toBe(true);
+      expect(loopGov.isTripped).toBe(true);
+      const lockedHeight = res.height;
+      // 熔断后继续增长不再改变高度
+      expect(loopGov.update(lockedHeight + 500, now + 1000)).toEqual({
+        height: lockedHeight,
+        tripped: true,
+      });
+    });
+  });
+
+  describe('DeliverablePillsBar sorting, noise filtering, folding, right-split & i18n', () => {
+    it('filters noise files and prioritizes .html > .md > image > data > code', () => {
+      const items = extractDeliverables({
+        metadataDeliverables: [
+          'node_modules/pkg/index.js',
+          'pnpm-lock.yaml.lock',
+          'src/app.tsx',
+          'docs/spec.md',
+          'screenshots/hero.png',
+          'prototypes/demo.html',
+          'data/metrics.json',
+        ],
+      });
+      expect(items.map((i) => i.path)).toEqual([
+        'prototypes/demo.html',
+        'docs/spec.md',
+        'screenshots/hero.png',
+        'data/metrics.json',
+        'src/app.tsx',
+      ]);
+    });
+
+    it('folds overflow beyond 4 pills with ZH/EN labels and opens right split on click', () => {
+      getWorkbenchActions().activateBotSpace('bot_1', 'Home');
+      const items = extractDeliverables({
+        metadataDeliverables: [
+          'a.html',
+          'b.md',
+          'c.md',
+          'd.json',
+          'e.ts',
+          'f.ts',
+        ],
+      });
+
+      const { rerender } = render(
+        <TestWrapper>
+          <DeliverablePillsBar items={items} />
+        </TestWrapper>,
+      );
+
+      expect(screen.getAllByTestId('deliverable-pill')).toHaveLength(4);
+      const toggle = screen.getByTestId('deliverable-pills-toggle');
+      expect(toggle).toHaveTextContent('+2 个文件');
+
+      fireEvent.click(toggle);
+      expect(screen.getAllByTestId('deliverable-pill')).toHaveLength(6);
+      expect(toggle).toHaveTextContent('收起');
+
+      // 点击 .html 胶囊直开右分屏 preview 标签
+      const firstPill = screen.getAllByTestId('deliverable-pill')[0];
+      expect(firstPill).toBeDefined();
+      if (firstPill) fireEvent.click(firstPill);
+      const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_1')];
+      expect(
+        layout?.secondary?.tabs.some(
+          (t) => t.kind === 'preview' && t.filePath === 'a.html',
+        ),
+      ).toBe(true);
+
+      // 切换英文验证零中文渗漏
+      getPrefsActions().setLocale('en');
+      rerender(
+        <TestWrapper>
+          <DeliverablePillsBar items={items} />
+        </TestWrapper>,
+      );
+      expect(screen.getByTestId('deliverable-pills-toggle')).toHaveTextContent(
+        'Show less',
+      );
+    });
+  });
+
+  describe('HTML code block Code | Preview & CleanupReceipt & error messages', () => {
+    it('sanitizes HTML preview and toggles Code | Preview with sandbox=""', () => {
+      expect(isCompleteHtmlDocument('html', '<!doctype html><h1>Hi</h1>')).toBe(
+        true,
+      );
+      expect(isCompleteHtmlDocument('ts', 'const x = 1;')).toBe(false);
+
+      const cleaned = sanitizeStaticHtmlPreview(
+        '<!doctype html><html><body><script>alert(1)</script><img src="x" onerror="alert(2)"><a href="javascript:evil()">x</a></body></html>',
+      );
+      expect(cleaned).not.toContain('<script');
+      expect(cleaned).not.toContain('onerror');
+      expect(cleaned).not.toContain('javascript:');
+
+      render(
+        <TestWrapper>
+          <HtmlCodeBlockPreview codeText="<!doctype html><h1>Preview</h1>">
+            <pre>code content</pre>
+          </HtmlCodeBlockPreview>
+        </TestWrapper>,
+      );
+
+      // 默认直接展示渲染预览（UAT #3）
+      const iframe = screen.getByTestId('html-code-block-preview-iframe');
+      expect(iframe.getAttribute('sandbox')).toBe('');
+      fireEvent.click(screen.getByTestId('html-block-tab-code'));
+      expect(screen.getByText('code content')).toBeInTheDocument();
+    });
+
+    it('renders quiet CleanupReceipt and exposes force kill for stubborn processes', () => {
+      const onForceKill = vi.fn();
+      render(
+        <TestWrapper>
+          <CleanupReceipt
+            processes={[
+              { label: 'Vite', ports: [5173], stopped: true },
+              {
+                label: 'Fake Backend',
+                terminalId: 'term_99',
+                ports: [8787],
+                stopped: false,
+              },
+            ]}
+            onForceKill={onForceKill}
+          />
+        </TestWrapper>,
+      );
+
+      expect(screen.getByTestId('cleanup-receipt')).toHaveTextContent(
+        '已停止 1 个进程，仍有 1 个未退出',
+      );
+      fireEvent.click(screen.getByRole('button', { name: '强制终止' }));
+      expect(onForceKill).toHaveBeenCalledWith('term_99');
+    });
+
+    it('provides bilingual error messages for HARNESS_FULL_ACCESS_FORBIDDEN and RUN_TIMEOUT', () => {
+      expect(
+        errorText('HARNESS_FULL_ACCESS_FORBIDDEN', 'fallback', 'zh-CN'),
+      ).toContain('full_access');
+      expect(
+        errorText('HARNESS_FULL_ACCESS_FORBIDDEN', 'fallback', 'en'),
+      ).toContain('Full access mode is forbidden');
+      expect(errorText('RUN_TIMEOUT', 'fallback', 'zh-CN')).toContain('超时');
+      expect(errorText('RUN_TIMEOUT', 'fallback', 'en')).toContain('timed out');
+    });
+  });
+});

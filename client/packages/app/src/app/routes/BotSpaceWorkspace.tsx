@@ -28,6 +28,8 @@ import { BotGroupRoomView } from '@/features/sessions';
 import {
   BrowserTab,
   ForkThreadTab,
+  HtmlPreviewTab,
+  MarkdownRichPreview,
   TerminalTab,
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
@@ -53,6 +55,7 @@ export interface BotSpaceWorkspaceProps {
   groupId: string | null;
   layout: BotSpaceLayout;
   draggingTab: SpaceTabDragPayload | null;
+  onClearDraggingTab?: () => void;
   onFocusPane: (pane: SpacePaneKey) => void;
   onMoveTabAcrossPanes: (
     fromPane: SpacePaneKey,
@@ -73,6 +76,7 @@ interface SpacePaneContentProps {
   homeSessionId: string | null;
   contextSessionId: string | null;
   codeWorktreeId: string | null;
+  codeWorktreePath: string | null;
   terminalWorktreeId: string | null;
   onBindWorktree: () => void;
   onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
@@ -87,6 +91,7 @@ function SpacePaneContent({
   homeSessionId,
   contextSessionId,
   codeWorktreeId,
+  codeWorktreePath,
   terminalWorktreeId,
   onBindWorktree,
   onCreateTab,
@@ -180,8 +185,9 @@ function SpacePaneContent({
                 kind: 'browser',
                 title: nextUrl,
                 url: nextUrl,
+                reuseOrigin: true,
               },
-              pane,
+              'secondary',
             );
           }}
           onOpenFile={(filePath, line) => {
@@ -231,13 +237,60 @@ function SpacePaneContent({
     }
     case 'file': {
       const filePath = tab.filePath ?? 'README.md';
-      return (
+      const isMarkdown = /\.(md|mdx)$/i.test(filePath);
+      const codePanel = (
         <CodeBrowserPanel
           key={tab.id}
           file={filePath}
           sessionId={contextSessionId}
           worktreeId={codeWorktreeId}
           onBindWorktree={onBindWorktree}
+        />
+      );
+      if (isMarkdown && tab.viewMode !== undefined) {
+        const mode = tab.viewMode;
+        return (
+          <MarkdownRichPreview
+            key={tab.id}
+            filePath={filePath}
+            worktreeId={codeWorktreeId}
+            viewMode={mode}
+            onViewModeChange={(nextMode) => {
+              wbActions.updateSpaceTab(spaceKey, tab.id, {
+                viewMode: nextMode,
+              });
+            }}
+            sourceSlot={codePanel}
+          />
+        );
+      }
+      return codePanel;
+    }
+    case 'preview': {
+      return (
+        <HtmlPreviewTab
+          key={tab.id}
+          title={tab.title}
+          filePath={tab.filePath}
+          worktreeId={codeWorktreeId}
+          worktreePath={codeWorktreePath}
+          htmlOverride={tab.previewHtml}
+          onOpenSource={
+            botId
+              ? (targetPath) => {
+                  wbActions.openToolTab(
+                    botId,
+                    {
+                      kind: 'file',
+                      title: targetPath.split('/').pop() || targetPath,
+                      filePath: targetPath,
+                      viewMode: 'source',
+                    },
+                    pane,
+                  );
+                }
+              : undefined
+          }
         />
       );
     }
@@ -267,6 +320,7 @@ export function BotSpaceWorkspace({
   groupId,
   layout,
   draggingTab,
+  onClearDraggingTab,
   onFocusPane,
   onMoveTabAcrossPanes,
   onCreateTab,
@@ -336,6 +390,12 @@ export function BotSpaceWorkspace({
       }),
     [bootstrapWorktrees, botId, bots, contextSession],
   );
+  const codeWorktreePath = useMemo(() => {
+    if (!codeWorktreeId) return null;
+    return (
+      bootstrapWorktrees.find((w) => w.id === codeWorktreeId)?.path ?? null
+    );
+  }, [bootstrapWorktrees, codeWorktreeId]);
   const terminalWorktreeId =
     codeWorktreeId ?? bootstrapWorktrees[0]?.id ?? null;
 
@@ -399,6 +459,7 @@ export function BotSpaceWorkspace({
   const handleRightEdgeDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setRightDropHover(false);
+    onClearDraggingTab?.();
     const raw = event.dataTransfer.getData(TAB_DRAG_MIME);
     if (!raw) return;
     try {
@@ -450,6 +511,7 @@ export function BotSpaceWorkspace({
           homeSessionId={homeSessionId}
           contextSessionId={contextSessionId}
           codeWorktreeId={codeWorktreeId}
+          codeWorktreePath={codeWorktreePath}
           terminalWorktreeId={terminalWorktreeId}
           onBindWorktree={handleBindWorktree}
           onCreateTab={onCreateTab}
@@ -504,6 +566,7 @@ export function BotSpaceWorkspace({
             homeSessionId={homeSessionId}
             contextSessionId={contextSessionId}
             codeWorktreeId={codeWorktreeId}
+            codeWorktreePath={codeWorktreePath}
             terminalWorktreeId={terminalWorktreeId}
             onBindWorktree={handleBindWorktree}
             onCreateTab={onCreateTab}

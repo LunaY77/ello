@@ -185,11 +185,19 @@ const NON_BOT_AT_HANDLES = new Set([
   'ello',
 ]);
 
-const VALID_PREFIX_BOUNDARY_RE = /[\s([{（「『【，。；：、]/;
+const VALID_PREFIX_BOUNDARY_RE = /[\s([{（「『【，。；：、:]/;
 const TRAILING_PUNCT_RE = /[.,;:!?'")\]}，。；：！？）」』】]+$/;
 const SAFE_PATH_CHARS_RE = /^[A-Za-z0-9._/@~:-]+(?:#L\d+(?:-L?\d+)?)?$/i;
 const DIR_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
 const PROSE_AT_SCAN_RE = /^@([^\s()[\]{}「」『』（）【】，。；：！？、"'`<>]+)/;
+const PROSE_URL_SCHEME_RE =
+  /^(?:https?:\/\/|mailto:|file:\/\/)[^\s()[\]{}「」『』（）【】，。；：！？"'`<>]+/i;
+/** 裸多段路径（含 `/`，支持绝对/相对路径、可选 `:line` / ` :line` / `#Lline`）。 */
+const PROSE_BARE_SLASH_PATH_RE =
+  /^((?:\/|~\/|\.\.?\/)?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+(?:(?:\s?:\d+(?:-\d+)?)|#L\d+(?:-L?\d+)?)?)/i;
+/** 带显式行号锚点的裸文件名（如 `skills.py :26`、`context_pack.py:269`、`app.tsx#L10-L20`）。 */
+const PROSE_BARE_FILE_WITH_LINE_RE =
+  /^([A-Za-z0-9._-]+\.[A-Za-z0-9]+(?:(?:\s?:\d+(?:-\d+)?)|#L\d+(?:-L?\d+)?))/i;
 const STREAMDOWN_FILE_PREFIX = 'streamdown:ello-file/';
 
 function hasControlChars(value: string): boolean {
@@ -243,12 +251,18 @@ export function parseWorkspaceFileRef(raw: string): WorkspaceFileRef | null {
   const parsed = parseFilePathWithLines(withoutLeadingAt);
   if (!parsed.path || parsed.path === '.' || parsed.path === '..') return null;
 
-  // 拒绝明显系统根路径（如 /usr/local/bin），除非带 file:// 协议走链接通道
-  if (parsed.path.startsWith('/')) return null;
-
+  const isAbsolutePath = parsed.path.startsWith('/');
   const segments = parsed.path.split('/').filter(Boolean);
   if (segments.length === 0) return null;
   if (segments.some((seg) => seg === '..')) return null;
+
+  if (isAbsolutePath) {
+    // 仅放行至少 2 层目录且具已知扩展名的本机绝对文件路径（如 `/Users/.../foo.py:12`、`/private/tmp/.../SKILL.md:1`）
+    if (parsed.isDir || segments.length < 2) return null;
+    const base = fileBaseName(parsed.path);
+    if (!base || !hasKnownExtension(base)) return null;
+    return parsed;
+  }
 
   if (parsed.isDir) {
     // 显式以 `/` 结尾的目录路径（如 `python/packages/ello/`、`src/`）
@@ -291,10 +305,11 @@ export function parseMarkdownLinkToFileRef(
   const parsed = parseFilePathWithLines(candidate);
   if (!parsed.path) return null;
 
-  const cleanPath = isFileProtocol
-    ? parsed.path.replace(/^\/+/, '')
-    : parsed.path.replace(/^(?:\.\.\/)+/, '');
-  if (!cleanPath || cleanPath.includes('..')) return null;
+  const cleanPath =
+    isFileProtocol || parsed.path.startsWith('/')
+      ? `/${parsed.path.replace(/^\/+/, '')}`
+      : parsed.path.replace(/^(?:\.\.\/)+/, '');
+  if (!cleanPath || cleanPath === '/' || cleanPath.includes('..')) return null;
 
   if (!parsed.isDir) {
     const base = fileBaseName(cleanPath);
@@ -395,20 +410,32 @@ function createBotRefElement(handle: string): HastNode {
 }
 
 function splitTextForAtRefs(text: string): HastNode[] | null {
-  if (!text.includes('@')) return null;
+  if (!text.includes('@') && !text.includes('/') && !text.includes('.')) {
+    return null;
+  }
   const out: HastNode[] = [];
   let cursor = 0;
   let plainStart = 0;
   let changed = false;
 
   while (cursor < text.length) {
-    if (text[cursor] === '@') {
-      const prev = cursor === 0 ? undefined : text[cursor - 1];
-      const validBoundary =
-        cursor === 0 ||
-        (prev !== undefined && VALID_PREFIX_BOUNDARY_RE.test(prev));
-      if (validBoundary) {
-        const slice = text.slice(cursor);
+    const ch = text[cursor];
+    const prev = cursor === 0 ? undefined : text[cursor - 1];
+    const validBoundary =
+      cursor === 0 ||
+      (prev !== undefined && VALID_PREFIX_BOUNDARY_RE.test(prev));
+
+    if (validBoundary) {
+      const slice = text.slice(cursor);
+
+      // 跳过完整 URL（如 https://example.com/a/b.ts），防止误切 URL 内部路径段
+      const urlMatch = PROSE_URL_SCHEME_RE.exec(slice);
+      if (urlMatch) {
+        cursor += urlMatch[0].length;
+        continue;
+      }
+
+      if (ch === '@') {
         const match = PROSE_AT_SCAN_RE.exec(slice);
         const rawBody = match?.[1]?.replace(TRAILING_PUNCT_RE, '') ?? '';
         if (rawBody && !rawBody.includes('@')) {
@@ -434,6 +461,37 @@ function splitTextForAtRefs(text: string): HastNode[] | null {
             continue;
           }
         }
+      } else {
+        // 识别未加反引号的高置信度裸文件路径（绝对/相对多段路径，或带显式 :line / #Lline 的文件名）
+        const bareMatch =
+          PROSE_BARE_SLASH_PATH_RE.exec(slice) ??
+          PROSE_BARE_FILE_WITH_LINE_RE.exec(slice);
+        const rawMatched = bareMatch?.[1]?.replace(TRAILING_PUNCT_RE, '') ?? '';
+        if (rawMatched) {
+          const afterIdx = cursor + rawMatched.length;
+          const nextCh = text[afterIdx];
+          // 确保右侧不是邮箱域或连续标识符字符，避免误伤 foo/bar@host 或 abc.pyfoo
+          const validRight =
+            nextCh === undefined ||
+            (!/[A-Za-z0-9_@/]/.test(nextCh) && nextCh !== ':');
+          if (validRight) {
+            const normalized = rawMatched.replace(/\s+:/, ':');
+            const fileRef = parseWorkspaceFileRef(normalized);
+            if (fileRef && !fileRef.isDir) {
+              if (cursor > plainStart) {
+                out.push({
+                  type: 'text',
+                  value: text.slice(plainStart, cursor),
+                });
+              }
+              out.push(createFileRefElement(fileRef));
+              cursor += rawMatched.length;
+              plainStart = cursor;
+              changed = true;
+              continue;
+            }
+          }
+        }
       }
     }
     cursor += 1;
@@ -446,6 +504,51 @@ function splitTextForAtRefs(text: string): HastNode[] | null {
   return out;
 }
 
+const ADJACENT_LINE_SUFFIX_RE =
+  /^\s*(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)(?=$|[\s),.;:!?，。；：！？）」』】])/i;
+
+/**
+ * 吸收紧邻 `<ello-file-ref>` 之后的纯文本行号后缀（如 `([skills.py](...) :26)` 或 `` `skills.py` :26 ``），
+ * 避免行号脱落到芯片外部。
+ */
+function absorbAdjacentLineSuffix(
+  fileRef: WorkspaceFileRef,
+  nextSibling: HastNode | undefined,
+): { merged: WorkspaceFileRef; remainingText?: string; consumed: boolean } {
+  if (
+    fileRef.isDir ||
+    fileRef.startLine !== undefined ||
+    !nextSibling ||
+    nextSibling.type !== 'text' ||
+    typeof nextSibling.value !== 'string'
+  ) {
+    return { merged: fileRef, consumed: false };
+  }
+  const match = ADJACENT_LINE_SUFFIX_RE.exec(nextSibling.value);
+  if (!match) {
+    return { merged: fileRef, consumed: false };
+  }
+  const startRaw = match[1] ?? match[3];
+  const endRaw = match[2] ?? match[4];
+  const startLine = startRaw ? Number.parseInt(startRaw, 10) : undefined;
+  const endLine = endRaw ? Number.parseInt(endRaw, 10) : startLine;
+  if (!startLine || !Number.isFinite(startLine) || startLine <= 0) {
+    return { merged: fileRef, consumed: false };
+  }
+  return {
+    merged: {
+      ...fileRef,
+      startLine,
+      endLine:
+        endLine && Number.isFinite(endLine) && endLine >= startLine
+          ? endLine
+          : startLine,
+    },
+    remainingText: nextSibling.value.slice(match[0].length),
+    consumed: true,
+  };
+}
+
 function transformHastChildren(
   parent: HastNode,
   insidePre: boolean,
@@ -454,7 +557,9 @@ function transformHastChildren(
   if (!Array.isArray(parent.children)) return;
   const nextChildren: HastNode[] = [];
 
-  for (const child of parent.children) {
+  for (let i = 0; i < parent.children.length; i += 1) {
+    const child = parent.children[i];
+    if (!child) continue;
     if (child.type === 'element') {
       const tag = child.tagName ?? '';
       if (tag === 'pre') {
@@ -469,7 +574,27 @@ function transformHastChildren(
           const label = extractPlainText(child);
           const fileRef = parseMarkdownLinkToFileRef(href, label);
           if (fileRef) {
-            nextChildren.push(createFileRefElement(fileRef));
+            const absorbed = absorbAdjacentLineSuffix(
+              fileRef,
+              parent.children[i + 1],
+            );
+            nextChildren.push(createFileRefElement(absorbed.merged));
+            if (absorbed.consumed) {
+              i += 1;
+              if (absorbed.remainingText) {
+                const replaced = !insideLinkOrCode
+                  ? splitTextForAtRefs(absorbed.remainingText)
+                  : null;
+                if (replaced) {
+                  nextChildren.push(...replaced);
+                } else {
+                  nextChildren.push({
+                    type: 'text',
+                    value: absorbed.remainingText,
+                  });
+                }
+              }
+            }
             continue;
           }
         }
@@ -490,8 +615,39 @@ function transformHastChildren(
         if (singleText) {
           const fileRef = parseWorkspaceFileRef(singleText);
           if (fileRef) {
-            nextChildren.push(createFileRefElement(fileRef));
+            const absorbed = absorbAdjacentLineSuffix(
+              fileRef,
+              parent.children[i + 1],
+            );
+            nextChildren.push(createFileRefElement(absorbed.merged));
+            if (absorbed.consumed) {
+              i += 1;
+              if (absorbed.remainingText) {
+                const replaced = splitTextForAtRefs(absorbed.remainingText);
+                if (replaced) {
+                  nextChildren.push(...replaced);
+                } else {
+                  nextChildren.push({
+                    type: 'text',
+                    value: absorbed.remainingText,
+                  });
+                }
+              }
+            }
             continue;
+          }
+          // UAT #12a：行内反引号 `@bot`（如 `@claude-uat`、`@agy-uat`）同样转为统一带头像无 `@` 前缀的 Bot 芯片
+          const trimmedCode = singleText.trim();
+          if (
+            trimmedCode.startsWith('@') &&
+            !trimmedCode.includes('/') &&
+            !/\s/.test(trimmedCode)
+          ) {
+            const handle = trimmedCode.slice(1);
+            if (isAssistantBotHandle(handle)) {
+              nextChildren.push(createBotRefElement(handle));
+              continue;
+            }
           }
         }
         nextChildren.push(child);

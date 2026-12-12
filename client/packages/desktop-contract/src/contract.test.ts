@@ -86,12 +86,32 @@ describe('@ello/desktop-contract', () => {
     await bridge.proxyHasToken('local');
     await bridge.saveRemoteToken('secret');
     await bridge.clearRemoteToken();
+    await bridge.authorizeHtmlPreview({
+      filePath: 'demo.html',
+      allowedRoot: '/tmp/wt',
+    });
+    await bridge.revokeHtmlPreview('tok_123');
+    await bridge.readLocalTextFile({ filePath: '/tmp/SKILL.md' });
+    await bridge.windowTitlebarDoubleClick();
 
     expect(invoked).toEqual([
       { channel: DESKTOP_IPC_CHANNELS.localApiPort, args: [] },
       { channel: DESKTOP_IPC_CHANNELS.proxyHasToken, args: ['local'] },
       { channel: DESKTOP_IPC_CHANNELS.remoteTokenSave, args: ['secret'] },
       { channel: DESKTOP_IPC_CHANNELS.remoteTokenClear, args: [] },
+      {
+        channel: DESKTOP_IPC_CHANNELS.previewAuthorizeHtml,
+        args: [{ filePath: 'demo.html', allowedRoot: '/tmp/wt' }],
+      },
+      { channel: DESKTOP_IPC_CHANNELS.previewRevoke, args: ['tok_123'] },
+      {
+        channel: DESKTOP_IPC_CHANNELS.readLocalTextFile,
+        args: [{ filePath: '/tmp/SKILL.md' }],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.windowTitlebarDoubleClick,
+        args: [],
+      },
     ]);
 
     const received: number[] = [];
