@@ -24,6 +24,7 @@ if TYPE_CHECKING:
 
 from .errors import (
     StaleDispatchError,
+    SwarmError,
     SwarmInvalidStateError,
     SwarmScopeError,
     SwarmTargetNotFoundError,
@@ -125,6 +126,64 @@ class SwarmService:
         )
         return view
 
+    async def _resolve_spawn_work_item(
+        self,
+        *,
+        work_item_id: str | None,
+        spec: Mapping[str, JsonValue] | None,
+        coordinator_bot_id: str,
+        resolved_swarm: str,
+    ) -> tuple[str | None, bool]:
+        """解析并鉴权派发关联的 `work_item_id`：显式越权抛 403、显式不存在抛 404，`spec` 无权项安全忽略。"""
+        resolved_id = work_item_id.strip() if isinstance(work_item_id, str) and work_item_id.strip() else None
+        extracted_from_spec = False
+        if resolved_id is None and isinstance(spec, Mapping):
+            raw_wi = spec.get("work_item_id")
+            if isinstance(raw_wi, str) and raw_wi.strip():
+                resolved_id = raw_wi.strip()
+                extracted_from_spec = True
+            else:
+                raw_item_id = spec.get("item_id")
+                if isinstance(raw_item_id, str) and raw_item_id.strip().startswith("witem_"):
+                    resolved_id = raw_item_id.strip()
+                    extracted_from_spec = True
+
+        if resolved_id is None:
+            return None, False
+
+        access = await self._task_repo.check_work_item_access_for_coordinator(
+            work_item_id=resolved_id,
+            coordinator_bot_id=coordinator_bot_id,
+            swarm_id=resolved_swarm,
+        )
+        if access == "ok":
+            return resolved_id, True
+        if extracted_from_spec:
+            log.warning(
+                "spec 中的 work_item_id 不存在或协调方无权操作，已跳过自动关联",
+                event_name="swarm_spawn_spec_work_item_ignored",
+                work_item_id=resolved_id,
+                coordinator_bot_id=coordinator_bot_id,
+                swarm_id=resolved_swarm,
+                access_result=access,
+            )
+            return None, False
+        if access == "not_found":
+            raise ResourceNotFoundError(entity="work_item", entity_id=resolved_id)
+        log.warning(
+            "拒绝无关 Bot 显式通过 --work-item 越权绑定他人工作项",
+            event_name="work_item_scope_forbidden",
+            work_item_id=resolved_id,
+            coordinator_bot_id=coordinator_bot_id,
+            swarm_id=resolved_swarm,
+        )
+        raise SwarmError(
+            "WORK_ITEM_SCOPE_FORBIDDEN",
+            f"Bot '{coordinator_bot_id}' is not authorized to bind work item '{resolved_id}'.",
+            http_status=403,
+            details={"item_id": resolved_id, "caller_bot_id": coordinator_bot_id},
+        )
+
     async def spawn_task(
         self,
         *,
@@ -164,6 +223,12 @@ class SwarmService:
             explicit_swarm_id=swarm_id,
             create_if_missing=True,
         )
+        resolved_work_item_id, can_mutate_work_item = await self._resolve_spawn_work_item(
+            work_item_id=work_item_id,
+            spec=spec,
+            coordinator_bot_id=coordinator_bot_id,
+            resolved_swarm=resolved_swarm,
+        )
         effective_worktree_id = await self._prepare_task_worktree(
             coordinator_session_id=coordinator_session_id,
             explicit_worktree_id=worktree_id,
@@ -179,35 +244,6 @@ class SwarmService:
             task_title=title,
             inherit_caller_worktree=worktree_mode != "new_child",
         )
-        resolved_work_item_id = work_item_id.strip() if isinstance(work_item_id, str) and work_item_id.strip() else None
-        extracted_from_spec = False
-        if resolved_work_item_id is None and isinstance(spec, Mapping):
-            raw_wi = spec.get("work_item_id")
-            if isinstance(raw_wi, str) and raw_wi.strip():
-                resolved_work_item_id = raw_wi.strip()
-                extracted_from_spec = True
-            else:
-                raw_item_id = spec.get("item_id")
-                if isinstance(raw_item_id, str) and raw_item_id.strip().startswith("witem_"):
-                    resolved_work_item_id = raw_item_id.strip()
-                    extracted_from_spec = True
-
-        can_mutate_work_item = False
-        if resolved_work_item_id is not None:
-            can_mutate_work_item = await self._task_repo.is_work_item_accessible_to_coordinator(
-                work_item_id=resolved_work_item_id,
-                coordinator_bot_id=coordinator_bot_id,
-                swarm_id=resolved_swarm,
-            )
-            if not can_mutate_work_item and extracted_from_spec:
-                log.warning(
-                    "spec 中的 work_item_id 不存在或协调方无权操作，已跳过自动关联",
-                    event_name="swarm_spawn_spec_work_item_ignored",
-                    work_item_id=resolved_work_item_id,
-                    coordinator_bot_id=coordinator_bot_id,
-                    swarm_id=resolved_swarm,
-                )
-                resolved_work_item_id = None
 
         resolved_tp, resolved_ts = resolve_outbound_trace(traceparent, tracestate)
         task_row, dispatch_row = await self._task_repo.create_task_with_dispatch(

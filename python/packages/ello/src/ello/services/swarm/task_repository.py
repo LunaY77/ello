@@ -28,7 +28,7 @@ from ello.models import (
     generate_id,
 )
 
-from .errors import SwarmInvalidStateError
+from .errors import SwarmError, SwarmInvalidStateError
 
 TERMINAL_SWARM_TASK_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
 NESTED_WORKER_MAX_DEPTH = 4
@@ -301,6 +301,56 @@ class SwarmTaskRepository:
                     return found
             return None
 
+    @staticmethod
+    async def _coordinator_can_access_work_item(
+        session: Any,
+        *,
+        item: WorkItemRow,
+        coordinator_bot_id: str,
+        swarm_id: str,
+    ) -> bool:
+        """在指定数据库会话内校验协调方是否具备该 `WorkItem` 的委派/写权限。"""
+        if item.owner_bot_id == coordinator_bot_id or item.origin_bot_id == coordinator_bot_id:
+            return True
+        if item.parent_item_id is not None:
+            parent = await session.get(WorkItemRow, item.parent_item_id)
+            if parent is not None and (
+                parent.owner_bot_id == coordinator_bot_id or parent.origin_bot_id == coordinator_bot_id
+            ):
+                return True
+        if item.swarm_task_id is not None:
+            linked_task = await session.get(SwarmTaskRow, item.swarm_task_id)
+            if linked_task is not None and linked_task.swarm_id == swarm_id:
+                return True
+        reverse_match = (
+            await session.execute(
+                select(SwarmTaskRow.id)
+                .where(SwarmTaskRow.work_item_id == item.id, SwarmTaskRow.swarm_id == swarm_id)
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        return reverse_match is not None
+
+    async def check_work_item_access_for_coordinator(
+        self,
+        *,
+        work_item_id: str,
+        coordinator_bot_id: str,
+        swarm_id: str,
+    ) -> str:
+        """检查目标 `WorkItem` 存在性与协调方写权限，返回 `'ok'` / `'not_found'` / `'forbidden'`。"""
+        async with self.db.read_session() as session:
+            item = await session.get(WorkItemRow, work_item_id)
+            if item is None:
+                return "not_found"
+            allowed = await self._coordinator_can_access_work_item(
+                session,
+                item=item,
+                coordinator_bot_id=coordinator_bot_id,
+                swarm_id=swarm_id,
+            )
+            return "ok" if allowed else "forbidden"
+
     async def is_work_item_accessible_to_coordinator(
         self,
         *,
@@ -309,35 +359,48 @@ class SwarmTaskRepository:
         swarm_id: str,
     ) -> bool:
         """校验目标 `WorkItem` 存在且协调方具备写作用域（本人负责/发起、父项负责/发起或同 Swarm）。"""
-        async with self.db.read_session() as session:
-            item = await session.get(WorkItemRow, work_item_id)
-            if item is None:
-                return False
-            if item.owner_bot_id == coordinator_bot_id or item.origin_bot_id == coordinator_bot_id:
-                return True
-            if item.parent_item_id is not None:
-                parent = await session.get(WorkItemRow, item.parent_item_id)
-                if parent is not None and (
-                    parent.owner_bot_id == coordinator_bot_id or parent.origin_bot_id == coordinator_bot_id
-                ):
-                    return True
-            if item.swarm_task_id is not None:
-                linked_task = await session.get(SwarmTaskRow, item.swarm_task_id)
-                if linked_task is not None and linked_task.swarm_id == swarm_id:
-                    return True
-            reverse_match = (
-                await session.execute(
-                    select(SwarmTaskRow.id)
-                    .where(SwarmTaskRow.work_item_id == work_item_id, SwarmTaskRow.swarm_id == swarm_id)
-                    .limit(1)
+        return (
+            await self.check_work_item_access_for_coordinator(
+                work_item_id=work_item_id,
+                coordinator_bot_id=coordinator_bot_id,
+                swarm_id=swarm_id,
+            )
+            == "ok"
+        )
+
+    async def _assert_work_item_writable_in_uow(
+        self,
+        uow: UnitOfWork,
+        *,
+        swarm_id: str,
+        work_item_id: str,
+        origin_bot_id: str | None,
+    ) -> WorkItemRow:
+        """在写事务内校验工作项存在且协调方拥有委派/写权限。"""
+        linked_item = await uow.session.get(WorkItemRow, work_item_id)
+        if linked_item is None:
+            raise ResourceNotFoundError(entity="work_item", entity_id=work_item_id)
+        if origin_bot_id is not None:
+            allowed = await self._coordinator_can_access_work_item(
+                uow.session,
+                item=linked_item,
+                coordinator_bot_id=origin_bot_id,
+                swarm_id=swarm_id,
+            )
+            if not allowed:
+                raise SwarmError(
+                    "WORK_ITEM_SCOPE_FORBIDDEN",
+                    f"Bot '{origin_bot_id}' is not authorized to bind work item '{work_item_id}'.",
+                    http_status=403,
+                    details={"item_id": work_item_id, "caller_bot_id": origin_bot_id},
                 )
-            ).scalar_one_or_none()
-            return reverse_match is not None
+        return linked_item
 
     async def _sync_linked_work_item_in_uow(
         self,
         uow: UnitOfWork,
         *,
+        swarm_id: str,
         work_item_id: str,
         task_id: str,
         assigned_bot_id: str,
@@ -345,10 +408,13 @@ class SwarmTaskRepository:
         transfer_work_item_owner: bool,
         now: str,
     ) -> None:
-        """在任务派发事务内绑定 `swarm_task_id` 并对无子项的独立/子工作项自动移交 `owner_bot_id`。"""
-        linked_item = await uow.session.get(WorkItemRow, work_item_id)
-        if linked_item is None:
-            return
+        """在任务派发事务内二次校验写权限后，绑定 `swarm_task_id` 并对无子项工作项自动移交 `owner_bot_id`。"""
+        linked_item = await self._assert_work_item_writable_in_uow(
+            uow,
+            swarm_id=swarm_id,
+            work_item_id=work_item_id,
+            origin_bot_id=origin_bot_id,
+        )
         item_patch: dict[str, Any] = {}
         if linked_item.swarm_task_id is None:
             linked_item.swarm_task_id = task_id
@@ -480,10 +546,20 @@ class SwarmTaskRepository:
                 created_at=now,
                 updated_at=now,
             )
+            if work_item_id is not None:
+                # 事务内二次权限校验须在写入前执行，越权立即回滚整笔 UOW
+                await self._assert_work_item_writable_in_uow(
+                    uow,
+                    swarm_id=swarm_id,
+                    work_item_id=work_item_id,
+                    origin_bot_id=origin_bot_id,
+                )
             uow.session.add(task)
+            await uow.session.flush()
             if work_item_id is not None:
                 await self._sync_linked_work_item_in_uow(
                     uow,
+                    swarm_id=swarm_id,
                     work_item_id=work_item_id,
                     task_id=tid,
                     assigned_bot_id=assigned_bot_id,
@@ -491,7 +567,7 @@ class SwarmTaskRepository:
                     transfer_work_item_owner=transfer_work_item_owner,
                     now=now,
                 )
-            await uow.session.flush()
+                await uow.session.flush()
 
             dispatch = SwarmDispatchRow(
                 id=did,
@@ -525,6 +601,45 @@ class SwarmTaskRepository:
                 patch={"task_id": tid, "attempt": 1, "status": "running"},
             )
             return task, dispatch
+
+    @staticmethod
+    async def _sync_reassigned_work_item_in_uow(
+        uow: UnitOfWork,
+        *,
+        task: SwarmTaskRow,
+        old_assigned_bot_id: str | None,
+        new_bot_id: str,
+        now: str,
+    ) -> None:
+        """任务改派时，若一对一绑定了旧承接者的专属子工作项，同步移交 `owner_bot_id` 并广播。"""
+        if task.work_item_id is None or old_assigned_bot_id is None or old_assigned_bot_id == new_bot_id:
+            return
+        linked_item = await uow.session.get(WorkItemRow, task.work_item_id)
+        if (
+            linked_item is None
+            or linked_item.swarm_task_id != task.id
+            or linked_item.owner_bot_id != old_assigned_bot_id
+        ):
+            return
+        linked_item.owner_bot_id = new_bot_id
+        linked_item.updated_at = now
+        item_scope: dict[str, Any] = {"bot_id": new_bot_id, "item_id": linked_item.id}
+        if linked_item.project_id is not None:
+            item_scope["project_id"] = linked_item.project_id
+        if linked_item.session_id is not None:
+            item_scope["session_id"] = linked_item.session_id
+        uow.track(
+            "work_item",
+            "updated",
+            linked_item.id,
+            scope=item_scope,
+            revision=linked_item.revision,
+            patch={
+                "status": linked_item.status,
+                "title": linked_item.title,
+                "owner_bot_id": new_bot_id,
+            },
+        )
 
     async def reassign_task(
         self,
@@ -573,6 +688,7 @@ class SwarmTaskRepository:
             )
             uow.session.add(dispatch)
 
+            old_assigned_bot_id = task.assigned_bot_id
             task.active_dispatch_id = did
             task.assigned_bot_id = new_bot_id
             task.assigned_session_id = new_session_id
@@ -581,6 +697,14 @@ class SwarmTaskRepository:
             task.status = "running"
             task.revision += 1
             task.updated_at = now
+
+            await self._sync_reassigned_work_item_in_uow(
+                uow,
+                task=task,
+                old_assigned_bot_id=old_assigned_bot_id,
+                new_bot_id=new_bot_id,
+                now=now,
+            )
             await uow.session.flush()
 
             scope = {"swarm_id": task.swarm_id, "bot_id": new_bot_id, "session_id": new_session_id}

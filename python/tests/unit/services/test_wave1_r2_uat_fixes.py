@@ -17,6 +17,7 @@ from ello.api.internal import (
     create_internal_bridge_app,
 )
 from ello.core.database import Database
+from ello.core.errors import ResourceNotFoundError
 from ello.core.lifespan import RunTaskRegistry
 from ello.models import (
     ID_PREFIX_BOT,
@@ -43,8 +44,10 @@ from ello.services.runs.ports import HarnessCapabilitiesView, HarnessRunOutcome
 from ello.services.runs.scheduler import RunScheduler
 from ello.services.runs.state import build_user_message
 from ello.services.sessions.ingress import format_queue_item
+from ello.services.swarm.errors import SwarmError
 from ello.services.swarm.guard import format_task_dispatch_input
 from ello.services.swarm.service import SwarmService
+from ello.services.swarm.task_repository import SwarmTaskRepository
 from ello.services.swarm.wakeup import format_mailbox_input
 from ello_agent.session import DagJsonlSessionStore
 from ello_agent.tools import ToolContext
@@ -459,5 +462,211 @@ def test_swarm_and_mailbox_inputs_emit_structured_meta_event() -> None:
     assert mail_payload["event_type"] == "result"
     assert mail_payload["from_bot_id"] == "bot_qa"
     assert mail_payload["from_bot_name"] == "原生 质检员"
+    assert mail_payload["title"] == "整理本周 AI 论文"
+    assert mail_payload["subject"] == "整理本周 AI 论文"
     assert mail_payload["body"] == "已推进到 in_progress 并完成初稿"
     assert "task_id=" not in str(mail_payload["body"])
+
+    # 无独立标题的纯邮件消息：subject 为 None（展开卡不重复印粗体正文标题）
+    plain_mail_row = BotMessageRow(
+        id="bmsg_plain",
+        swarm_id="swm_1",
+        from_session_id="sess_qa",
+        from_bot_id="bot_qa",
+        to_session_id="sess_lead",
+        to_bot_id="bot_lead",
+        kind="question",
+        payload_json=json.dumps({"question": "请问阅读清单放在哪里？"}, ensure_ascii=False),
+        status="pending",
+        created_at="2026-12-12T00:02:00Z",
+    )
+    plain_mail_item = format_mailbox_input(plain_mail_row, from_name="原生 质检员", to_name="克劳德 工程师")
+    assert plain_mail_item.event is not None
+    plain_payload = plain_mail_item.event["payload"]
+    assert isinstance(plain_payload, dict)
+    assert plain_payload["subject"] is None
+    assert plain_payload["title"] is None
+    assert plain_payload["body"] == "请问阅读清单放在哪里？"
+
+
+def test_swarm_guard_handles_blank_title_and_empty_spec_without_index_error() -> None:
+    """空白 title + 空 spec 不会触发 splitlines()[0] IndexError。"""
+    task = SwarmTaskRow(
+        id="stsk_blank",
+        swarm_id="swm_blank",
+        coordinator_session_id="sess_lead",
+        origin_bot_id="bot_lead",
+        title="   ",
+        spec_json="{}",
+        status="running",
+        active_dispatch_id="sdsp_blank",
+        assigned_bot_id="bot_qa",
+        assigned_session_id="sess_qa",
+        created_at="2026-12-12T00:00:00Z",
+        updated_at="2026-12-12T00:00:00Z",
+    )
+    dispatch = SwarmDispatchRow(
+        id="sdsp_blank",
+        task_id="stsk_blank",
+        session_id="sess_qa",
+        bot_id="bot_qa",
+        attempt=1,
+        status="running",
+        started_at="2026-12-12T00:00:00Z",
+    )
+    item = format_task_dispatch_input(task, dispatch)
+    assert item.event is not None
+    payload = item.event["payload"]
+    assert isinstance(payload, dict)
+    assert payload["summary"] == "Swarm task"
+
+
+@pytest.mark.asyncio
+async def test_p0_swarm_spawn_blocks_unauthorized_work_item_hijack_and_syncs_reassign(tmp_path: Path) -> None:
+    """回归 P0：拦截显式 --work-item 越权夺权、不存在项返 404、spec 越权安全忽略，并测 reassign 同步 owner。"""
+    db = Database(tmp_path / "db_p0_work_item_hijack")
+    await db.init()
+    realtime = RealtimeHub()
+    try:
+        lead = await _seed_bot(db, "协调者")
+        worker_a = await _seed_bot(db, "执行者A")
+        worker_b = await _seed_bot(db, "执行者B")
+        attacker = await _seed_bot(db, "无关攻击Bot")
+
+        lead_sess = await _seed_session(db, lead.id, "Lead")
+        attacker_sess = await _seed_session(db, attacker.id, "Attacker")
+
+        journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
+        scheduler = RunScheduler(
+            db=db,
+            journal=journal,
+            runner=_NoopHarnessRunner(),
+            realtime=realtime,
+            task_registry=RunTaskRegistry(),
+        )
+        swarm = SwarmService(db=db, scheduler=scheduler, realtime=realtime)
+        item_svc = WorkItemService(db)
+        task_repo = SwarmTaskRepository(db)
+
+        victim_item = await item_svc.create_item(
+            CreateWorkItemInput(owner_bot_id=lead.id, origin_bot_id=lead.id, title="受害者私密工作项")
+        )
+
+        registry = RunTokenRegistry()
+        attacker_tok = registry.issue(run_id="r_atk", session_id=attacker_sess.id, bot_id=attacker.id).token
+        app = create_internal_bridge_app(
+            InternalBridgeDependencies(
+                token_registry=registry,
+                work_item_service=item_svc,
+                swarm_port=swarm,
+            )
+        )
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://internal.local") as client:
+            # (a) 无关第 4 个 Bot 显式 --work-item 企图绑定他人工作项 -> 403 WORK_ITEM_SCOPE_FORBIDDEN
+            r_hijack = await client.post(
+                "/internal/v1/swarm/spawn",
+                headers={"Authorization": f"Bearer {attacker_tok}"},
+                json={"to": worker_a.name, "title": "越权夺权", "work_item_id": victim_item.id, "dispatch_run": False},
+            )
+            assert r_hijack.status_code == 403
+            assert r_hijack.json()["error_code"] == "WORK_ITEM_SCOPE_FORBIDDEN"
+
+            victim_after = await item_svc.get_item(victim_item.id)
+            assert victim_after.swarm_task_id is None
+            assert victim_after.owner_bot_id == lead.id
+
+            # 攻击者随后 GET/PATCH 受害者工作项仍必被 403 拦下
+            r_get = await client.get(
+                f"/internal/v1/items/{victim_item.id}",
+                headers={"Authorization": f"Bearer {attacker_tok}"},
+            )
+            assert r_get.status_code == 403
+            assert r_get.json()["error_code"] == "WORK_ITEM_SCOPE_FORBIDDEN"
+
+            r_patch = await client.patch(
+                f"/internal/v1/items/{victim_item.id}",
+                headers={"Authorization": f"Bearer {attacker_tok}"},
+                json={"expected_revision": victim_item.revision, "status": "in_progress"},
+            )
+            assert r_patch.status_code == 403
+            assert r_patch.json()["error_code"] == "WORK_ITEM_SCOPE_FORBIDDEN"
+
+            # (b) 显式传不存在的 work_item_id -> 404（非 500 IntegrityError）
+            r_missing = await client.post(
+                "/internal/v1/swarm/spawn",
+                headers={"Authorization": f"Bearer {attacker_tok}"},
+                json={
+                    "to": worker_a.name,
+                    "title": "不存在项",
+                    "work_item_id": "witem_nonexistent",
+                    "dispatch_run": False,
+                },
+            )
+            assert r_missing.status_code == 404
+
+        with pytest.raises(ResourceNotFoundError):
+            await swarm.spawn_task(
+                coordinator_session_id=lead_sess.id,
+                coordinator_bot_id=lead.id,
+                to=worker_a.name,
+                title="Missing explicit work item",
+                work_item_id="witem_nonexistent",
+                dispatch_run=False,
+            )
+
+        # (c) spec.work_item_id 指向无权或不存在项 -> 安全忽略，不绑定工作项也不改写受害者
+        spec_ignored = await swarm.spawn_task(
+            coordinator_session_id=attacker_sess.id,
+            coordinator_bot_id=attacker.id,
+            to=worker_a.name,
+            title="spec 无权项降级",
+            spec={"work_item_id": victim_item.id, "instruction": "普通任务"},
+            dispatch_run=False,
+        )
+        spec_ignored_row = await task_repo.get(spec_ignored.task.id)
+        assert spec_ignored_row is not None
+        assert spec_ignored_row.work_item_id is None
+        victim_still_clean = await item_svc.get_item(victim_item.id)
+        assert victim_still_clean.swarm_task_id is None
+        assert victim_still_clean.owner_bot_id == lead.id
+
+        # (d) 存储层二次防御：直接调 create_task_with_dispatch 越权绑定同样抛 403 并回滚 UOW
+        with pytest.raises(SwarmError) as exc_storage:
+            await task_repo.create_task_with_dispatch(
+                swarm_id="swm_forged",
+                coordinator_session_id=attacker_sess.id,
+                origin_bot_id=attacker.id,
+                title="绕过 service 层直接写库",
+                assigned_bot_id=worker_a.id,
+                assigned_session_id=attacker_sess.id,
+                work_item_id=victim_item.id,
+            )
+        assert exc_storage.value.http_status == 403
+        assert exc_storage.value.error_code == "WORK_ITEM_SCOPE_FORBIDDEN"
+
+        # (e) 合法派发后执行 reassign_task，一对一绑定的子项 owner_bot_id 同步切换给新承接者
+        spawned_ok = await swarm.spawn_task(
+            coordinator_session_id=lead_sess.id,
+            coordinator_bot_id=lead.id,
+            to=worker_a.name,
+            title="合法派发",
+            work_item_id=victim_item.id,
+            dispatch_run=False,
+        )
+        bound_item = await item_svc.get_item(victim_item.id)
+        assert bound_item.swarm_task_id == spawned_ok.task.id
+        assert bound_item.owner_bot_id == worker_a.id
+
+        await swarm.reassign_task(
+            task_id=spawned_ok.task.id,
+            to=worker_b.name,
+            caller_session_id=lead_sess.id,
+            caller_bot_id=lead.id,
+            dispatch_run=False,
+        )
+        reassigned_item = await item_svc.get_item(victim_item.id)
+        assert reassigned_item.owner_bot_id == worker_b.id
+    finally:
+        await realtime.close()
+        await db.close()

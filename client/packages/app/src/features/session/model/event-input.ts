@@ -314,7 +314,7 @@ function parseProtocolWakeupFallback(
         fromBotId: null,
         originBotHandle: fromName,
         originSessionId: null,
-        subject: summary,
+        subject: subject,
         summary,
         dispatchId,
       },
@@ -509,11 +509,9 @@ function fromEvent(origin: EventOrigin, parsed: EventInput): EventInput {
         str(payload.body) ?? str(payload.task) ?? str(payload.summary) ?? '';
       result.body = stripMachineTails(rawBody);
       result.continuation = payload.continuation === true;
-      const cleanSubject =
-        str(payload.subject) ??
-        str(payload.title) ??
-        str(payload.summary) ??
-        null;
+      const cleanTitle =
+        str(payload.title)?.trim() || str(payload.subject)?.trim() || null;
+      const cleanSummary = str(payload.summary)?.trim() || cleanTitle || null;
       result.incomingDelegation = {
         eventType: str(payload.event_type) ?? str(payload.mail_kind) ?? null,
         fromBotId: str(payload.from_bot_id) ?? null,
@@ -531,8 +529,8 @@ function fromEvent(origin: EventOrigin, parsed: EventInput): EventInput {
           null,
         toBotId: str(payload.to_bot_id) ?? null,
         toBotName: str(payload.to_bot_name) ?? null,
-        subject: cleanSubject,
-        summary: str(payload.summary) ?? cleanSubject,
+        subject: cleanTitle,
+        summary: cleanSummary,
         taskId: str(payload.task_id) ?? null,
         dispatchId: str(payload.dispatch_id) ?? null,
         workItemId: str(payload.work_item_id) ?? null,

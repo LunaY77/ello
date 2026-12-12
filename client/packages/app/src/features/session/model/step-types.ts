@@ -213,6 +213,8 @@ export interface DelegationStep {
   at?: string | null;
   /** 展开后的完整详情正文（缺省回退至 rounds[0].task）。 */
   detailBody?: string | null;
+  /** 展开卡顶部独立短标题（为 null 时省略粗体标题行，避免与下方正文重复）。 */
+  drawerTitle?: string | null;
   /** BE-Wave 1 水合字段：发起派发的 Coordinator handle（如 `lead`）。 */
   originBotHandle?: string | null;
   /** BE-Wave 1 水合字段：承接执行的 Executor handle（如 `backend-dev`）。 */

@@ -96,7 +96,9 @@ def format_task_dispatch_input(
         f"Complete with: ello swarm complete --task {task.id} --dispatch {dispatch.id} --result-json '<json>' --json",
     ]
     human_body = _extract_human_spec_body(spec_obj, task.title)
-    summary_line = task.title.strip() or human_body.splitlines()[0][:140]
+    clean_title = task.title.strip()
+    first_body_line = (human_body.splitlines() or [clean_title or "Swarm task"])[0].strip()
+    summary_line = clean_title or first_body_line[:140] or "Swarm task"
     from_bot_id = task.origin_bot_id
     sender_label = from_bot_name or from_bot_id or "Coordinator"
     event_payload: dict[str, JsonValue] = {

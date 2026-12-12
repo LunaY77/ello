@@ -151,12 +151,13 @@ export const StepView = memo(function StepView({
           originSessionId,
           childSessionId: null,
           at: step.at,
+          drawerTitle: inc?.subject ?? null,
           detailBody: step.input.body,
           error: null,
           rounds: [
             {
               callId: step.key,
-              task: inc?.subject ?? inc?.summary ?? step.input.body,
+              task: inc?.summary ?? inc?.subject ?? step.input.body,
               queuedBehind: null,
               done: null,
               error: null,

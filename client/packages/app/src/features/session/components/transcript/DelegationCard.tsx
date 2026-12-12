@@ -179,7 +179,7 @@ const StreamRowInner = memo(function StreamRowInner({
   step: DelegationStep;
   defaultExpanded: boolean;
 }) {
-  const { locale } = useI18n();
+  const { locale, pick } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [showFullBody, setShowFullBody] = useState(false);
   const drawerId = useId();
@@ -229,6 +229,19 @@ const StreamRowInner = memo(function StreamRowInner({
 
   const summaryText = taskSummary(first.task);
   const fullBody = step.detailBody ?? first.task;
+  const rawDrawerTitle = isIncoming
+    ? step.drawerTitle !== undefined
+      ? step.drawerTitle?.trim() || null
+      : summaryText
+    : `${verb} ${botName}`;
+  // 展开态若短标题为空，或与正文相同 / 仅为正文首句截断前缀，则省略粗体标题行避免重复展示两遍
+  const normalizedBody = fullBody.trim();
+  const normalizedTitle = rawDrawerTitle?.trim() ?? '';
+  const showDrawerTitle =
+    normalizedTitle.length > 0 &&
+    (!isIncoming ||
+      (normalizedTitle !== normalizedBody &&
+        !normalizedBody.startsWith(normalizedTitle)));
   const clampable = needsClamp(fullBody);
   const isClamped = clampable && !showFullBody;
   const timeLabel = formatRowTime(step.at);
@@ -400,11 +413,25 @@ const StreamRowInner = memo(function StreamRowInner({
                   'max-h-[92px] overflow-hidden [mask-image:linear-gradient(to_bottom,#000_calc(100%-38px),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,#000_calc(100%-38px),transparent)]',
               )}
             >
-              <div className="font-medium [overflow-wrap:anywhere] break-words text-foreground">
-                {isIncoming ? summaryText : `${verb} ${botName}`}
-              </div>
-              {(!isIncoming || fullBody !== summaryText) && (
-                <div className="[overflow-wrap:anywhere] break-words whitespace-pre-wrap text-muted-foreground">
+              {showDrawerTitle && (
+                <div
+                  data-testid="delegation-drawer-title"
+                  className="font-medium [overflow-wrap:anywhere] break-words text-foreground"
+                >
+                  {normalizedTitle}
+                </div>
+              )}
+              {(!isIncoming ||
+                !showDrawerTitle ||
+                normalizedBody !== normalizedTitle) && (
+                <div
+                  className={cn(
+                    '[overflow-wrap:anywhere] break-words whitespace-pre-wrap',
+                    showDrawerTitle
+                      ? 'text-muted-foreground'
+                      : 'text-foreground/90',
+                  )}
+                >
                   {fullBody}
                 </div>
               )}
@@ -419,7 +446,9 @@ const StreamRowInner = memo(function StreamRowInner({
                 }}
                 className="self-start rounded-[4px] text-[12px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               >
-                {showFullBody ? 'Show less' : 'Show more'}
+                {showFullBody
+                  ? pick({ zh: '收起', en: 'Show less' })
+                  : pick({ zh: '展开全部', en: 'Show more' })}
               </button>
             )}
 

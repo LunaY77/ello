@@ -103,7 +103,7 @@ def _format_human_mailbox_event(
         "to_bot_id": row.to_bot_id,
         "to_bot_name": to_name or row.to_bot_id,
         "title": clean_title,
-        "subject": summary,
+        "subject": clean_title,
         "summary": summary,
         "task": clean_body,
         "body": clean_body,
