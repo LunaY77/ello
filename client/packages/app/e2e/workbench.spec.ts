@@ -99,9 +99,10 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await expect(page.getByText('Claude Sonnet 5.5')).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Bot Spaces v2 top tab bar '+': open Terminal tab in right split pane
+  // Bot Spaces v2 top tab bar '+': open Terminal tab in right split pane via full-page launcher
   await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('space-add-split-terminal-primary').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-split-terminal').click();
   const xtermCanvas = page.locator('.xterm').first();
   await expect(xtermCanvas).toBeVisible();
   await xtermCanvas.click();

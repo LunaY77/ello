@@ -8,18 +8,32 @@ import {
   Globe,
   Image as ImageIcon,
 } from 'lucide-react';
-import { memo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 
 import type { DeliverableCategory, DeliverableItem } from './deliverables';
 import { ImageLightbox } from './ImageLightbox';
 import {
-  collectTreeFilePaths,
+  extractSessionTouchedPaths,
   openInternalResource,
+  readScopedWorktreeTreePaths,
+  type WorkspaceRefContext,
 } from './transcript-ref-actions';
 
-import { useProjects } from '@/features/connection';
+import {
+  queryKeys,
+  useBootstrapWorktrees,
+  useBots,
+  useProjects,
+  useSession,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { TreeResponse } from '@/lib/api';
+import type { RecordsPage } from '@/lib/api';
+import {
+  extractBotIdFromSpaceKey,
+  useActiveSpaceKey,
+  useLastBotSpaceKey,
+  useSpacesByKey,
+} from '@/store/workbench';
 
 const DEFAULT_VISIBLE_LIMIT = 4;
 
@@ -59,23 +73,6 @@ function shortFileName(filePath: string): string {
   return parts.at(-1) ?? filePath;
 }
 
-function readCachedFilePaths(
-  queryClient: ReturnType<typeof useQueryClient>,
-): string[] {
-  const entries = queryClient.getQueriesData<TreeResponse>({
-    queryKey: ['worktree'],
-  });
-  const paths = new Set<string>();
-  for (const [, data] of entries) {
-    if (data && Array.isArray(data.entries)) {
-      for (const filePath of collectTreeFilePaths(data.entries)) {
-        paths.add(filePath);
-      }
-    }
-  }
-  return Array.from(paths);
-}
-
 export interface DeliverablePillsBarProps {
   items: readonly DeliverableItem[];
   /** Storybook / 测试点击拦截回调。 */
@@ -87,7 +84,7 @@ export interface DeliverablePillsBarProps {
 /**
  * 消息底部自动产物胶囊栏（Deliverable Pills）：
  * - 克制单色胶囊（类型图标 + 短文件名），默认最多平铺 4 枚，超出折叠为 `+N 个文件 ▾`；
- * - 单击直开 Bot Spaces v2 右分屏富预览（`.html` → 沙箱预览、`.md` → Markdown 富预览、图片 → Lightbox + 右分屏）。
+ * - 单击直开 Bot Spaces v2 右分屏（`.html` → 内置浏览器 `file://`、`.md` → Markdown 富预览、图片 → Lightbox + 右分屏）。
  */
 export const DeliverablePillsBar = memo(function DeliverablePillsBar({
   items,
@@ -97,6 +94,98 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
   const { pick } = useI18n();
   const queryClient = useQueryClient();
   const { projects } = useProjects();
+  const { bots } = useBots({ include_paused: true });
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const activeSpaceKey = useActiveSpaceKey();
+  const lastBotSpaceKey = useLastBotSpaceKey();
+  const spacesByKey = useSpacesByKey();
+
+  const effectiveBotId = useMemo(
+    () =>
+      extractBotIdFromSpaceKey(activeSpaceKey) ??
+      extractBotIdFromSpaceKey(lastBotSpaceKey),
+    [activeSpaceKey, lastBotSpaceKey],
+  );
+
+  const effectiveSessionId = useMemo(() => {
+    const spaceKey = activeSpaceKey ?? lastBotSpaceKey;
+    const layout = spaceKey ? spacesByKey[spaceKey] : undefined;
+    const primaryActive =
+      layout?.primary.tabs.find((t) => t.id === layout.primary.activeTabId) ??
+      layout?.primary.tabs[0];
+    if (primaryActive?.kind === 'session' && primaryActive.sessionId) {
+      return primaryActive.sessionId;
+    }
+    if (effectiveBotId) {
+      const bot = bots.find((b) => b.id === effectiveBotId);
+      if (bot?.home_session_id) return bot.home_session_id;
+    }
+    return null;
+  }, [activeSpaceKey, bots, effectiveBotId, lastBotSpaceKey, spacesByKey]);
+
+  const { data: activeSession } = useSession(effectiveSessionId);
+
+  const effectiveWorktreeId = useMemo(() => {
+    if (activeSession?.worktree_id) return activeSession.worktree_id;
+    const findPrimaryForProject = (projectId: string | null | undefined) => {
+      if (!projectId) return null;
+      const list = bootstrapWorktrees.filter((w) => w.project_id === projectId);
+      return (list.find((w) => w.is_primary) ?? list[0])?.id ?? null;
+    };
+    const fromSessionProject = findPrimaryForProject(activeSession?.project_id);
+    if (fromSessionProject) return fromSessionProject;
+    const bot = effectiveBotId
+      ? bots.find((b) => b.id === effectiveBotId)
+      : undefined;
+    return findPrimaryForProject(bot?.project_ids[0]);
+  }, [
+    activeSession?.project_id,
+    activeSession?.worktree_id,
+    bootstrapWorktrees,
+    bots,
+    effectiveBotId,
+  ]);
+
+  const scopedWorktrees = useMemo(() => {
+    if (effectiveWorktreeId) {
+      const matched = bootstrapWorktrees.find(
+        (w) => w.id === effectiveWorktreeId,
+      );
+      if (matched) return [matched];
+    }
+    return bootstrapWorktrees;
+  }, [bootstrapWorktrees, effectiveWorktreeId]);
+
+  const effectiveWorktreePath = useMemo(() => {
+    if (!effectiveWorktreeId) return null;
+    return (
+      bootstrapWorktrees.find((w) => w.id === effectiveWorktreeId)?.path ?? null
+    );
+  }, [bootstrapWorktrees, effectiveWorktreeId]);
+
+  const buildContext = (): WorkspaceRefContext => {
+    const { filePaths, isStale } = readScopedWorktreeTreePaths(
+      queryClient,
+      effectiveWorktreeId,
+    );
+    const transcriptPage = effectiveSessionId
+      ? queryClient.getQueryData<RecordsPage>(
+          queryKeys.transcript(effectiveSessionId),
+        )
+      : undefined;
+    const touched = extractSessionTouchedPaths(transcriptPage, scopedWorktrees);
+    return {
+      filePaths,
+      treeStale: isStale,
+      projects,
+      worktrees: scopedWorktrees,
+      activeWorktreePath: effectiveWorktreePath,
+      recentTurnTouchedPaths: touched.recentTurnTouchedPaths,
+      recentTurnReadPaths: touched.recentTurnReadPaths,
+      sessionTouchedPaths: touched.sessionTouchedPaths,
+    };
+  };
+
   const [expanded, setExpanded] = useState(false);
   const [lightboxPath, setLightboxPath] = useState<string | null>(null);
 
@@ -114,7 +203,7 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
     }
     openInternalResource(
       { path: item.path, isDir: false, label: item.label },
-      { filePaths: readCachedFilePaths(queryClient), projects },
+      buildContext(),
       {
         openExternal,
         onOpenImageLightbox: (resolvedPath) => {
@@ -189,7 +278,7 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
           onOpenInRightSplit={(targetPath) => {
             openInternalResource(
               { path: targetPath, isDir: false },
-              { filePaths: readCachedFilePaths(queryClient), projects },
+              buildContext(),
             );
           }}
         />

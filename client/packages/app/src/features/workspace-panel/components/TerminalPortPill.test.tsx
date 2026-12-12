@@ -1,13 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { HtmlPreviewTab } from './HtmlPreviewTab';
 import { TerminalPortPill } from './TerminalPortPill';
 
 import { ConnectionProvider } from '@/features/connection';
 import type { ListeningPortListResponse } from '@/lib/api';
-import type { ElloDesktopBridge } from '@/lib/desktop';
 import { getPrefsActions } from '@/store/prefs';
 import { createTestShell, TEST_BASE_URL } from '@/testing/RenderWithProviders';
 
@@ -47,7 +45,7 @@ function renderWithInterceptedFetch(
   );
 }
 
-describe('TerminalPortPill real backend ListeningPortListResponse.items & Electron HtmlPreviewTab IPC', () => {
+describe('TerminalPortPill real backend ListeningPortListResponse.items', () => {
   afterEach(() => {
     delete window.elloDesktop;
     vi.restoreAllMocks();
@@ -111,108 +109,5 @@ describe('TerminalPortPill real backend ListeningPortListResponse.items & Electr
     expect(onOpenPreview).toHaveBeenCalledWith('http://127.0.0.1:8000');
     fireEvent.click(pill5173);
     expect(onOpenPreview).toHaveBeenCalledWith('http://localhost:5173');
-  });
-
-  it('authorizes ello-preview:// URL via Electron bridge in HtmlPreviewTab and revokes token on unmount', async () => {
-    const authorizeHtmlPreview = vi.fn(() =>
-      Promise.resolve({
-        token: 'tok_preview_abc123',
-        previewUrl: 'ello-preview://local/tok_preview_abc123/report.html',
-        partition: 'ello-doc-preview',
-        expiresAt: Date.now() + 60_000,
-      }),
-    );
-    const revokeHtmlPreview = vi.fn(() => Promise.resolve({ revoked: true }));
-
-    window.elloDesktop = {
-      isElectron: true,
-      platform: 'darwin',
-      authorizeHtmlPreview,
-      revokeHtmlPreview,
-    } as unknown as ElloDesktopBridge;
-
-    const { container, unmount } = renderWithInterceptedFetch(
-      <HtmlPreviewTab
-        title="report.html"
-        filePath="docs/report.html"
-        worktreeId="wt_real_01"
-        worktreePath="/Users/alice/repo"
-      />,
-    );
-
-    await waitFor(() => {
-      const iframe = container.querySelector('iframe');
-      expect(iframe?.getAttribute('src')).toBe(
-        'ello-preview://local/tok_preview_abc123/report.html',
-      );
-    });
-
-    expect(authorizeHtmlPreview).toHaveBeenCalledWith({
-      filePath: 'docs/report.html',
-      allowedRoot: '/Users/alice/repo',
-    });
-    expect(
-      container
-        .querySelector('[data-preview-transport]')
-        ?.getAttribute('data-preview-transport'),
-    ).toBe('ello-preview');
-
-    // 卸载时自动撤销 ello-preview:// 令牌
-    unmount();
-    expect(revokeHtmlPreview).toHaveBeenCalledWith('tok_preview_abc123');
-  });
-
-  it('falls back gracefully to Web srcDoc CSP sandbox when Electron authorization fails', async () => {
-    const authorizeHtmlPreview = vi.fn(() =>
-      Promise.reject(new Error('Remote worktree not found on local disk')),
-    );
-    const revokeHtmlPreview = vi.fn(() => Promise.resolve({ revoked: false }));
-
-    window.elloDesktop = {
-      isElectron: true,
-      platform: 'darwin',
-      authorizeHtmlPreview,
-      revokeHtmlPreview,
-    } as unknown as ElloDesktopBridge;
-
-    const { container } = renderWithInterceptedFetch(
-      <HtmlPreviewTab
-        title="remote.html"
-        filePath="docs/remote.html"
-        worktreeId="wt_remote"
-        worktreePath="/remote/server/path"
-      />,
-      (url) => {
-        if (url.includes('/v1/worktrees/wt_remote/file')) {
-          return new Response(
-            JSON.stringify({
-              path: 'docs/remote.html',
-              content:
-                '<!doctype html><html><head></head><body>Remote OK</body></html>',
-              encoding: 'utf-8',
-              truncated: false,
-              size_bytes: 64,
-            }),
-            {
-              status: 200,
-              headers: { 'Content-Type': 'application/json; charset=utf-8' },
-            },
-          );
-        }
-        return null;
-      },
-    );
-
-    await waitFor(() => {
-      const iframe = container.querySelector('iframe');
-      expect(iframe?.getAttribute('srcdoc')).toContain('Remote OK');
-    });
-    const iframe = container.querySelector('iframe');
-    expect(iframe?.getAttribute('srcdoc')).toContain("connect-src 'none'");
-    expect(
-      container
-        .querySelector('[data-preview-transport]')
-        ?.getAttribute('data-preview-transport'),
-    ).toBe('srcdoc');
   });
 });

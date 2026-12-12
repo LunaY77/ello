@@ -34,9 +34,11 @@ import {
   createDesktopBrowserTab,
   createProxyFetch,
   desktopOpenExternalUrl,
+  desktopOpenIn,
   focusDesktopBrowserComment,
   goDesktopBrowserHistory,
   isElectronDesktop,
+  localPathFromFileUrl,
   navigateDesktopBrowserTab,
   reloadDesktopBrowserTab,
   setDesktopBrowserInspectMode,
@@ -128,6 +130,8 @@ export interface BrowserTabProps {
   onTitleChange?: (title: string) => void;
   /** 统一标签页 ID（`btab_...`，遵循 A2 裁决）。 */
   browserTabId?: string;
+  /** 可选本地工作区根路径（打开工作区内 `file://` HTML 时传入主进程做安全围栏校验）。 */
+  allowedLocalRoot?: string | null;
   /** 可选多子 Tab 初始列表（严守 `browser_tab_id` 命名）。 */
   initialTabs?: readonly BrowserSubTabSeed[];
   /** 后端或宿主自动发现的本地监听开发服务端口（仅在空态引导页展示）。 */
@@ -173,6 +177,7 @@ export function BrowserTab({
   onUrlChange,
   onTitleChange,
   browserTabId: browserTabIdProp,
+  allowedLocalRoot,
   initialTabs,
   devServers: devServersProp,
   modeOverride,
@@ -296,6 +301,10 @@ export function BrowserTab({
   const urlInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const latestUrlRef = useRef(effectiveUrl);
+  const lastSyncedDesktopUrlRef = useRef('');
+  const allowedLocalRootRef = useRef<string | undefined>(
+    allowedLocalRoot?.trim() || undefined,
+  );
   const onUrlChangeRef = useRef(onUrlChange);
   const onTitleChangeRef = useRef(onTitleChange);
   const tabCreatedRef = useRef(false);
@@ -323,6 +332,10 @@ export function BrowserTab({
   useEffect(() => {
     latestUrlRef.current = effectiveUrl;
   }, [effectiveUrl]);
+
+  useEffect(() => {
+    allowedLocalRootRef.current = allowedLocalRoot?.trim() || undefined;
+  }, [allowedLocalRoot]);
 
   const devServers = useMemo(
     () => deriveLocalDevServers(devServersProp, effectiveUrl),
@@ -382,6 +395,7 @@ export function BrowserTab({
       }
       if (snapshot.url && snapshot.url !== latestUrlRef.current) {
         latestUrlRef.current = snapshot.url;
+        lastSyncedDesktopUrlRef.current = snapshot.url;
         setUrlInput(snapshot.url);
         updateActiveSubTabMeta(snapshot.browser_tab_id, { url: snapshot.url });
         onUrlChangeRef.current(snapshot.url);
@@ -457,11 +471,14 @@ export function BrowserTab({
             return;
           }
           recreatingRef.current = true;
+          const recreateUrl = latestUrlRef.current.trim();
+          lastSyncedDesktopUrlRef.current = recreateUrl;
           void createDesktopBrowserTab({
             browserTabId,
             profileId: 'default',
-            url: latestUrlRef.current.trim(),
+            url: recreateUrl,
             bounds: nextBounds,
+            allowedLocalRoot: allowedLocalRootRef.current,
           })
             .then((snap) => {
               applyDesktopSnapshot(snap);
@@ -486,6 +503,7 @@ export function BrowserTab({
     if (!hostEl) return;
 
     tabCreatedRef.current = false;
+    lastSyncedDesktopUrlRef.current = '';
     const initialUrl = latestUrlRef.current.trim();
     const initialVisible =
       Boolean(initialUrl) &&
@@ -496,10 +514,12 @@ export function BrowserTab({
     if (isElectronDesktop() && initialUrl) {
       const rect = hostEl.getBoundingClientRect();
       tabCreatedRef.current = true;
+      lastSyncedDesktopUrlRef.current = initialUrl;
       void createDesktopBrowserTab({
         browserTabId,
         profileId: 'default',
         url: initialUrl,
+        allowedLocalRoot: allowedLocalRootRef.current,
         bounds: {
           x: Math.max(0, Math.round(rect.left)),
           y: Math.max(0, Math.round(rect.top)),
@@ -579,6 +599,63 @@ export function BrowserTab({
       }
     };
   }, [applyDesktopSnapshot, browserTabId, mode, pushCurrentBounds]);
+
+  // 当外部复用已有 BrowserTab 并更新 url prop 时，同步驱动原生 WebContentsView 创建或导航，避免地址栏变了但画面停留旧页。
+  useEffect(() => {
+    if (mode !== 'desktop' || !isElectronDesktop()) return;
+    const nextUrl = effectiveUrl.trim();
+    if (!nextUrl || nextUrl === lastSyncedDesktopUrlRef.current) return;
+    lastSyncedDesktopUrlRef.current = nextUrl;
+
+    const root = allowedLocalRoot?.trim() || allowedLocalRootRef.current;
+    const navPromise = !tabCreatedRef.current
+      ? (() => {
+          tabCreatedRef.current = true;
+          const rect = hostRef.current?.getBoundingClientRect();
+          return createDesktopBrowserTab({
+            browserTabId,
+            profileId: 'default',
+            url: nextUrl,
+            allowedLocalRoot: root,
+            bounds: rect
+              ? {
+                  x: Math.max(0, Math.round(rect.left)),
+                  y: Math.max(0, Math.round(rect.top)),
+                  width: Math.max(0, Math.round(rect.width)),
+                  height: Math.max(0, Math.round(rect.height)),
+                  visible:
+                    nativeViewVisibleRef.current &&
+                    !hasActiveDomOverlay() &&
+                    !occludedRef.current,
+                }
+              : undefined,
+          });
+        })()
+      : navigateDesktopBrowserTab(browserTabId, nextUrl, root);
+
+    void navPromise
+      .then((snap) => {
+        applyDesktopSnapshot(snap);
+        if (mountedRef.current) {
+          setTabReadySeq((prev) => prev + 1);
+        }
+      })
+      .catch((err: unknown) => {
+        if (mountedRef.current) {
+          setLoadError({
+            code: 'ERR_NAVIGATION_FAILED',
+            message: err instanceof Error ? err.message : String(err),
+            url: nextUrl,
+          });
+        }
+      });
+  }, [
+    allowedLocalRoot,
+    applyDesktopSnapshot,
+    browserTabId,
+    effectiveUrl,
+    mode,
+  ]);
 
   // 当浮层状态、空状态、错误态或路由激活态（usePaneActive）切换时，实时同步原生视图可见性与最新坐标
   useEffect(() => {
@@ -689,6 +766,8 @@ export function BrowserTab({
           if (mountedRef.current) setSlowLoading(true);
         }, 15_000);
 
+        lastSyncedDesktopUrlRef.current = targetUrl;
+        const root = allowedLocalRootRef.current;
         const navPromise = !tabCreatedRef.current
           ? (() => {
               tabCreatedRef.current = true;
@@ -697,6 +776,7 @@ export function BrowserTab({
                 browserTabId,
                 profileId: 'default',
                 url: targetUrl,
+                allowedLocalRoot: root,
                 bounds: rect
                   ? {
                       x: Math.max(0, Math.round(rect.left)),
@@ -711,7 +791,7 @@ export function BrowserTab({
                   : undefined,
               });
             })()
-          : navigateDesktopBrowserTab(browserTabId, targetUrl);
+          : navigateDesktopBrowserTab(browserTabId, targetUrl, root);
 
         void navPromise
           .then((snap) => {
@@ -1076,6 +1156,14 @@ export function BrowserTab({
 
   const handleOpenExternal = async () => {
     if (!effectiveUrl.trim()) return;
+    const localPath = localPathFromFileUrl(effectiveUrl);
+    if (localPath) {
+      const res = await desktopOpenIn('finder', localPath);
+      if (!res.ok) {
+        toast.error(res.error || t('desktop.openInFailed'));
+      }
+      return;
+    }
     const outcome = await desktopOpenExternalUrl(effectiveUrl);
     if (outcome === 'rejected') {
       toast.error(t('browser.urlInvalid'));

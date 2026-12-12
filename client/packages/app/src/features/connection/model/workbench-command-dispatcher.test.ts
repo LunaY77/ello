@@ -73,9 +73,9 @@ describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
     const state = getWorkbenchState();
     // 绝不强切抢屏：用户仍然停留在 bot_lead
     expect(state.activeSpaceKey).toBe(botSpaceKey('bot_lead'));
-    // 后台已在 bot_acceptance 铺好右分屏
+    // 后台已在 bot_acceptance 铺好右分屏（旧 tab_kind: 'preview' 统一收敛为内置浏览器 'browser'）
     const accLayout = state.spacesByKey[botSpaceKey('bot_acceptance')];
-    expect(accLayout?.secondary?.tabs[0]?.kind).toBe('preview');
+    expect(accLayout?.secondary?.tabs[0]?.kind).toBe('browser');
     expect(accLayout?.secondary?.tabs[0]?.filePath).toBe(
       'prototypes/usage.html',
     );

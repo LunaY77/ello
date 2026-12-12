@@ -8,7 +8,7 @@ import type { Attachment } from '@/store/composer-drafts';
 
 export type BrowserRenderMode = 'desktop' | 'headless';
 
-export type UrlTrustKind = 'https' | 'localhost' | 'http' | 'invalid';
+export type UrlTrustKind = 'https' | 'localhost' | 'file' | 'http' | 'invalid';
 
 export interface HeadlessSnapshotElement {
   ref: string;
@@ -98,6 +98,11 @@ export function parseBrowserAddress(raw: string): string | null {
 
   try {
     const parsed = new URL(candidate);
+    if (parsed.protocol === 'file:') {
+      return parsed.pathname && parsed.pathname !== '/'
+        ? parsed.toString()
+        : null;
+    }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null;
     }
@@ -111,11 +116,12 @@ export function parseBrowserAddress(raw: string): string | null {
   }
 }
 
-/** 判定 URL 安全信任级别（HTTPS / 本地开发回环 / 明文 HTTP / 无效）。 */
+/** 判定 URL 安全信任级别（HTTPS / 本地开发回环 / 本地文件 / 明文 HTTP / 无效）。 */
 export function classifyUrlTrust(rawUrl: string): UrlTrustKind {
   if (!rawUrl.trim()) return 'invalid';
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'file:') return 'file';
     if (
       parsed.hostname === 'localhost' ||
       parsed.hostname === '127.0.0.1' ||
@@ -131,10 +137,18 @@ export function classifyUrlTrust(rawUrl: string): UrlTrustKind {
   }
 }
 
-/** 提取用于紧凑展示的 Host/Port 摘要。 */
+/** 提取用于紧凑展示的 Host/Port 摘要或本地文件名。 */
 export function formatCompactHost(rawUrl: string): string {
   try {
     const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'file:') {
+      const decoded = decodeURIComponent(parsed.pathname);
+      const parts = decoded.split('/').filter(Boolean);
+      if (parts.length >= 2) {
+        return `${parts[parts.length - 2]}/${parts[parts.length - 1]}`;
+      }
+      return parts[0] ?? decoded;
+    }
     return parsed.host + (parsed.pathname === '/' ? '' : parsed.pathname);
   } catch {
     return rawUrl;
@@ -169,8 +183,18 @@ export function buildBrowserScreenshotAttachment(
 ): Attachment | null {
   let hostPart = 'page';
   try {
-    const host = new URL(pageUrl).hostname.replace(/[^a-zA-Z0-9.-]/g, '');
-    if (host) hostPart = host.slice(0, 32);
+    const parsed = new URL(pageUrl);
+    if (parsed.protocol === 'file:') {
+      const base = decodeURIComponent(parsed.pathname)
+        .split('/')
+        .filter(Boolean)
+        .at(-1)
+        ?.replace(/[^a-zA-Z0-9.-]/g, '');
+      if (base) hostPart = base.slice(0, 32);
+    } else {
+      const host = parsed.hostname.replace(/[^a-zA-Z0-9.-]/g, '');
+      if (host) hostPart = host.slice(0, 32);
+    }
   } catch {
     // 使用默认前缀
   }

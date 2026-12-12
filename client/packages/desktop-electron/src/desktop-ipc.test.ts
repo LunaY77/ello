@@ -8,6 +8,8 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { pathToFileURL } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import { CdpWsProxy } from './cdp-proxy.js';
@@ -22,10 +24,6 @@ import {
   validateOpenInPath,
   validateOpenInTarget,
 } from './desktop-ipc.js';
-import {
-  ELLO_PREVIEW_PARTITION,
-  PreviewAuthorizationRegistry,
-} from './preview-protocol.js';
 import { createMockElectronRuntime } from './test-helpers.js';
 import { WindowManager } from './window-manager.js';
 
@@ -233,18 +231,20 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     await cdpProxy.close();
   });
 
-  it('authorizes only workspace .html/.htm files via preview IPC, blocks non-HTML & symlink bypass, and revokes cleanly', async () => {
-    const rootDir = mkdtempSync(path.join(tmpdir(), 'ello-ipc-preview-root-'));
-    const outsideDir = mkdtempSync(
-      path.join(tmpdir(), 'ello-ipc-preview-out-'),
-    );
+  it('opens workspace-scoped file:// HTML directly via WebContentsView IPC and blocks symlink escape & sensitive roots', async () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), 'ello-ipc-file-root-'));
+    const outsideDir = mkdtempSync(path.join(tmpdir(), 'ello-ipc-file-out-'));
     try {
       mkdirSync(path.join(rootDir, 'docs'), { recursive: true });
       const htmlPath = path.join(rootDir, 'docs', 'demo.html');
       const envPath = path.join(rootDir, '.env');
       const sneakyLink = path.join(rootDir, 'sneaky.html');
       const outsideHtml = path.join(outsideDir, 'escape.html');
-      writeFileSync(htmlPath, '<!doctype html><h1>IPC Preview</h1>', 'utf8');
+      writeFileSync(
+        htmlPath,
+        '<!doctype html><h1>Direct Local HTML</h1>',
+        'utf8',
+      );
       writeFileSync(envPath, 'SECRET=1', 'utf8');
       writeFileSync(outsideHtml, '<h1>Escape</h1>', 'utf8');
       symlinkSync(envPath, sneakyLink);
@@ -254,7 +254,6 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       const cdpProxy = new CdpWsProxy(windowManager);
       const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
       const quitHold = new QuitHoldGuard();
-      const previewRegistry = new PreviewAuthorizationRegistry();
 
       const unregister = registerDesktopIpcHandlers({
         ipcMain: mock.runtime.ipcMain,
@@ -264,62 +263,44 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
         cdpProxy,
         keepAwake,
         quitHold,
-        previewRegistry,
       });
 
-      const authorize = mock.ipcHandlers.get(
-        DESKTOP_IPC_CHANNELS.previewAuthorizeHtml,
+      const createTab = mock.ipcHandlers.get(
+        DESKTOP_IPC_CHANNELS.browserCreateTab,
       );
-      const revoke = mock.ipcHandlers.get(DESKTOP_IPC_CHANNELS.previewRevoke);
-      expect(authorize).toBeDefined();
-      expect(revoke).toBeDefined();
+      const navigateTab = mock.ipcHandlers.get(
+        DESKTOP_IPC_CHANNELS.browserNavigate,
+      );
+      expect(createTab).toBeDefined();
+      expect(navigateTab).toBeDefined();
 
-      // 1. 允许工作区内相对路径 .html 并通过 ello-preview:// 返回 200 + 严格 CSP
-      const authorized = authorize?.(
+      // 1. 允许工作区内合法 file:// HTML 在受控 WebContentsView 中直开
+      const htmlUrl = pathToFileURL(htmlPath).toString();
+      const snap = (await createTab?.(
         {},
-        { filePath: 'docs/demo.html', allowedRoot: rootDir },
-      ) as {
-        token: string;
-        previewUrl: string;
-        partition: string;
-        expiresAt: number;
-      };
-      expect(authorized.partition).toBe(ELLO_PREVIEW_PARTITION);
-      expect(authorized.previewUrl).toMatch(
-        /^ello-preview:\/\/local\/[0-9a-f]+\/demo\.html$/,
-      );
-      const okRes = previewRegistry.handleRequest(authorized.previewUrl);
-      expect(okRes.status).toBe(200);
-      expect(await okRes.text()).toContain('IPC Preview');
+        {
+          browserTabId: 'btab_local1',
+          url: htmlUrl,
+          allowedLocalRoot: rootDir,
+        },
+      )) as { browser_tab_id: string; url: string };
+      expect(snap.browser_tab_id).toBe('btab_local1');
+      expect(snap.url).toBe(htmlUrl);
 
-      // 2. 拒绝非 HTML 文件（.env）、同名 .html 符号链接绕过（sneaky.html -> .env）与目录越界
-      expect(() =>
-        authorize?.({}, { filePath: '.env', allowedRoot: rootDir }),
-      ).toThrow(/unsupported preview file extension/i);
-      expect(() =>
-        authorize?.({}, { filePath: 'sneaky.html', allowedRoot: rootDir }),
-      ).toThrow(/unsupported preview file extension/i);
-      expect(() =>
-        authorize?.({}, { filePath: outsideHtml, allowedRoot: rootDir }),
-      ).toThrow(/outside allowed workspace root/i);
-      expect(() =>
-        authorize?.(
-          {},
-          {
-            filePath: path.relative(rootDir, outsideHtml),
-            allowedRoot: rootDir,
-          },
-        ),
-      ).toThrow(/outside allowed workspace root/i);
-
-      // 3. 撤销后立即 403
-      const revoked = revoke?.({}, authorized.token) as { revoked: boolean };
-      expect(revoked).toEqual({ revoked: true });
-      expect(previewRegistry.handleRequest(authorized.previewUrl).status).toBe(
-        403,
-      );
+      // 2. 拒绝敏感文件、符号链接绕过（sneaky.html -> .env）与目录越界
+      await expect(
+        navigateTab?.({}, 'btab_local1', pathToFileURL(envPath).toString()),
+      ).rejects.toThrow(/outside authorized workspace root/i);
+      await expect(
+        navigateTab?.({}, 'btab_local1', pathToFileURL(sneakyLink).toString()),
+      ).rejects.toThrow(/outside authorized workspace root/i);
+      await expect(
+        navigateTab?.({}, 'btab_local1', pathToFileURL(outsideHtml).toString()),
+      ).rejects.toThrow(/outside authorized workspace root/i);
 
       unregister();
+      windowManager.disposeAllTabs();
+      await cdpProxy.close();
     } finally {
       rmSync(rootDir, { recursive: true, force: true });
       rmSync(outsideDir, { recursive: true, force: true });

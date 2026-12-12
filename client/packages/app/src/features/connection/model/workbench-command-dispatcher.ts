@@ -149,8 +149,14 @@ export function dispatchWorkbenchCommand(
     return { applied: true, backgroundStaged: true, tabId };
   }
 
-  // 默认：open_tab
-  const tabKind = payload.tab_kind ?? 'preview';
+  // 默认：open_tab；若服务端仍下发旧值 'preview'，平滑映射为内置浏览器 'browser'（无行号 HTML）或代码页 'file'
+  const rawTabKind = payload.tab_kind;
+  const tabKind: 'terminal' | 'browser' | 'file' =
+    rawTabKind === 'terminal' ||
+    rawTabKind === 'browser' ||
+    rawTabKind === 'file'
+      ? rawTabKind
+      : 'browser';
   const pane = parsePane(payload.pane);
   const wantsFocus = payload.focus !== false;
   const line =

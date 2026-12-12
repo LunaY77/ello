@@ -10,8 +10,6 @@ import type {
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
-  DesktopAuthorizeHtmlPreviewRequest,
-  DesktopAuthorizeHtmlPreviewResult,
   DesktopLogLevel,
   DesktopReadLocalTextFileResult,
   DesktopTitlebarDoubleClickResult,
@@ -300,23 +298,30 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
         pendingEvents.length = 0;
       };
 
+      let abortedBeforeStart = false;
+      const startPromise = bridge
+        .proxySseStart({
+          source: options.source,
+          baseUrl: options.baseUrl,
+          path: reqPath,
+          headers,
+          ephemeralToken: options.ephemeralToken,
+        })
+        .then((res) => {
+          if (abortedBeforeStart && res.bodyBase64 === null) {
+            void bridge.proxySseStop(res.streamId).catch(() => undefined);
+          }
+          return res;
+        })
+        .catch((error: unknown) => {
+          throw normalizeBridgeError(error);
+        });
+
       let started;
       try {
-        started = await raceAbort(
-          bridge
-            .proxySseStart({
-              source: options.source,
-              baseUrl: options.baseUrl,
-              path: reqPath,
-              headers,
-              ephemeralToken: options.ephemeralToken,
-            })
-            .catch((error: unknown) => {
-              throw normalizeBridgeError(error);
-            }),
-          signal,
-        );
+        started = await raceAbort(startPromise, signal);
       } catch (error) {
+        abortedBeforeStart = true;
         cleanupBeforeStream();
         throw error;
       }
@@ -577,6 +582,7 @@ export async function createDesktopBrowserTab(options: {
   profileId: string;
   url: string;
   bounds?: BrowserTabBounds;
+  allowedLocalRoot?: string;
 }): Promise<BrowserTabSnapshot | null> {
   const bridge = getElectronDesktopBridge();
   if (!bridge) return null;
@@ -593,14 +599,17 @@ export async function syncBrowserTabBounds(
   return await bridge.setBrowserTabBounds(browserTabId, bounds);
 }
 
-/** 导航原生 `WebContentsView` 标签页。 */
+/** 导航原生 `WebContentsView` 标签页（打开本地 `file://` 页面时须附带工作区 `allowedLocalRoot`）。 */
 export async function navigateDesktopBrowserTab(
   browserTabId: string,
   url: string,
+  allowedLocalRoot?: string,
 ): Promise<BrowserTabSnapshot | null> {
   const bridge = getElectronDesktopBridge();
   if (!bridge) return null;
-  return await bridge.navigateBrowserTab(browserTabId, url);
+  return allowedLocalRoot
+    ? await bridge.navigateBrowserTab(browserTabId, url, allowedLocalRoot)
+    : await bridge.navigateBrowserTab(browserTabId, url);
 }
 
 /** 控制原生 `WebContentsView` 历史前进或后退。 */
@@ -704,34 +713,68 @@ export async function focusDesktopBrowserComment(
   return await bridge.focusBrowserComment(browserTabId, commentId, labels);
 }
 
-/** 申请 Electron 隔离协议 `ello-preview://` 只读本地 HTML 预览令牌；纯 Web 环境返回 null。 */
-export async function authorizeDesktopHtmlPreview(
-  request: DesktopAuthorizeHtmlPreviewRequest,
-): Promise<DesktopAuthorizeHtmlPreviewResult | null> {
-  const bridge = getElectronDesktopBridge();
-  if (!bridge || typeof bridge.authorizeHtmlPreview !== 'function') {
+const HOST_ABS_PREFIX_RE =
+  /^\/(?:Users|home|tmp|var|private|opt|Volumes|mnt|srv|root|Applications)\//;
+
+/**
+ * 将工作区根路径与相对/绝对文件路径安全拼接为规范的 `file://` URL（编码空格与非 ASCII 字符）。
+ * 当路径以 `/` 开头但并非宿主机绝对路径前缀时（如 `/index.html`），按工作区相对路径还原。
+ */
+export function buildLocalFileUrl(
+  worktreePath: string | null | undefined,
+  filePath: string,
+): string | null {
+  const trimmedFile = filePath.trim();
+  if (!trimmedFile) return null;
+  if (trimmedFile.startsWith('file://')) {
+    return trimmedFile;
+  }
+
+  const normalizedFile = trimmedFile.replaceAll('\\', '/');
+  const normalizedRoot = (worktreePath ?? '')
+    .trim()
+    .replaceAll('\\', '/')
+    .replace(/\/+$/, '');
+
+  let fullPath: string;
+  if (
+    (normalizedRoot && normalizedFile.startsWith(`${normalizedRoot}/`)) ||
+    HOST_ABS_PREFIX_RE.test(normalizedFile) ||
+    /^[a-zA-Z]:\//.test(normalizedFile)
+  ) {
+    fullPath = normalizedFile;
+  } else if (normalizedRoot) {
+    const cleanRel = normalizedFile.replace(/^\.\//, '').replace(/^\/+/, '');
+    fullPath = `${normalizedRoot}/${cleanRel}`;
+  } else {
     return null;
   }
-  try {
-    return await bridge.authorizeHtmlPreview(request);
-  } catch (error) {
-    throw normalizeBridgeError(error);
-  }
+
+  const isWinAbs = /^[a-zA-Z]:\//.test(fullPath);
+  const parts = fullPath.split('/');
+  const encoded = parts
+    .map((segment, index) => {
+      if (index === 0 && isWinAbs) return segment;
+      if (!segment) return '';
+      return encodeURIComponent(segment);
+    })
+    .join('/');
+
+  return isWinAbs ? `file:///${encoded}` : `file://${encoded}`;
 }
 
-/** 撤销已签发的 `ello-preview://` 预览令牌（Tab 卸载或切换文件时调用）。 */
-export async function revokeDesktopHtmlPreview(
-  token: string,
-): Promise<boolean> {
-  const bridge = getElectronDesktopBridge();
-  if (!bridge || typeof bridge.revokeHtmlPreview !== 'function' || !token) {
-    return false;
-  }
+/** 从 `file://` URL 还原解码后的本地文件系统路径；非 `file://` 返回 null。 */
+export function localPathFromFileUrl(rawUrl: string): string | null {
   try {
-    const res = await bridge.revokeHtmlPreview(token);
-    return res.revoked;
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'file:') return null;
+    const decoded = decodeURIComponent(parsed.pathname);
+    if (/^\/[a-zA-Z]:\//.test(decoded)) {
+      return decoded.slice(1);
+    }
+    return decoded || null;
   } catch {
-    return false;
+    return null;
   }
 }
 

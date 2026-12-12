@@ -34,7 +34,8 @@ async function connectAndOpenBrowser(page: Page) {
 
   // Open Browser directly in the right split pane alongside the conversation
   await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('space-add-split-browser-primary').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-split-browser').click();
   await expect(page.getByTestId('browser-tab')).toBeVisible();
   const addressInput = page.getByLabel('页面地址');
   await addressInput.fill('localhost:5173');

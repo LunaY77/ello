@@ -120,7 +120,7 @@ export interface ElectronBrowserWindow {
   on(event: string, listener: (...args: unknown[]) => void): void;
 }
 
-/** Electron `protocol` 最小受控接口（用于注册 `ello-preview://` 隔离协议）。 */
+/** Electron `protocol` 最小受控接口。 */
 export interface ElectronProtocol {
   handle(
     scheme: string,
@@ -135,10 +135,31 @@ export interface ElectronProtocol {
   ): void;
 }
 
+/** Electron `session.webRequest.onBeforeRequest` 请求详情子集。 */
+export interface ElectronBeforeRequestDetails {
+  readonly url: string;
+  readonly resourceType?: string;
+  readonly webContentsId?: number;
+}
+
+/** Electron `session.webRequest` 最小受控接口（用于拦截非法 `file://` 请求与本地 XHR）。 */
+export interface ElectronWebRequest {
+  onBeforeRequest(
+    filter: { urls: string[] },
+    listener:
+      | ((
+          details: ElectronBeforeRequestDetails,
+          callback: (response: { cancel?: boolean }) => void,
+        ) => void)
+      | null,
+  ): void;
+}
+
 /** Electron `Session` 最小受控接口。 */
 export interface ElectronSession {
   readonly partition?: string;
   readonly protocol?: ElectronProtocol;
+  readonly webRequest?: ElectronWebRequest;
 }
 
 /** Electron `ipcMain` 最小受控接口。 */

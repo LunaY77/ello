@@ -65,7 +65,7 @@ import {
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
-const NARROW_DRAWER_BREAKPOINT_PX = 460;
+const NARROW_DRAWER_BREAKPOINT_PX = 480;
 const VIRTUALIZE_LINE_THRESHOLD = 500;
 const CODE_ROW_HEIGHT_PX = 20;
 const VIRTUAL_OVERSCAN_ROWS = 30;
@@ -95,6 +95,11 @@ export interface CodeBrowserPanelProps {
   sessionId: string | null;
   worktreeId?: string | null;
   onBindWorktree?: () => void;
+  /** 点击左侧文件树或全文搜索命中时的导航回调（默认原地更新当前代码 SpaceTab，按住 ⌘/中键新开标签，.html 直开内置浏览器）。 */
+  onNavigateFile?: (
+    filePath: string,
+    options?: { line?: number; openInNewTab?: boolean },
+  ) => void;
 }
 
 function collapseBreadcrumb(filePath: string): string[] {
@@ -133,6 +138,7 @@ export function CodeBrowserPanel({
   sessionId,
   worktreeId: worktreeIdProp,
   onBindWorktree,
+  onNavigateFile,
 }: CodeBrowserPanelProps) {
   const { t, pick } = useI18n();
   const shell = useShell();
@@ -726,8 +732,53 @@ export function CodeBrowserPanel({
         </div>
       </div>
 
-      {/* Main split: LEFT code viewer, RIGHT collapsible file tree (or top overlay when < 460px) */}
+      {/* Main split: LEFT collapsible resizable file tree (or left-edge overlay when < 480px), RIGHT code viewer */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden bg-background">
+        {codeTreeOpen && (
+          <CodeTreeDrawer
+            worktreeId={activeWorktreeId}
+            tree={treeQuery.data?.entries ?? []}
+            modifiedFiles={modifiedFiles}
+            fileStatuses={fileStatuses}
+            activeFile={displayFilePath}
+            mode={drawerMode}
+            overlay={isNarrowPanel}
+            onModeChange={setDrawerMode}
+            onSelectFile={(path, opts) => {
+              if (onNavigateFile) {
+                onNavigateFile(path, { openInNewTab: opts?.openInNewTab });
+              } else {
+                openPanelTab({
+                  id: `file:${path}`,
+                  kind: 'code',
+                  file: path,
+                });
+              }
+              if (isNarrowPanel) {
+                setCodeTreeOpen(false);
+              }
+            }}
+            onSelectMatch={(path, line, opts) => {
+              if (onNavigateFile) {
+                onNavigateFile(path, {
+                  line,
+                  openInNewTab: opts?.openInNewTab,
+                });
+              } else {
+                openPanelTab({
+                  id: `file:${path}`,
+                  kind: 'code',
+                  file: path,
+                });
+                setCodeFlash({ file: path, start: line, end: line });
+              }
+              if (isNarrowPanel) {
+                setCodeTreeOpen(false);
+              }
+            }}
+          />
+        )}
+
         <div
           ref={scrollContainerRef}
           role="region"
@@ -947,41 +998,6 @@ export function CodeBrowserPanel({
             </div>
           )}
         </div>
-
-        {/* Collapsible RIGHT file tree (or top overlay when panel < 460px) */}
-        {codeTreeOpen && (
-          <CodeTreeDrawer
-            worktreeId={effectiveWorktreeId}
-            tree={treeQuery.data?.entries ?? []}
-            modifiedFiles={modifiedFiles}
-            fileStatuses={fileStatuses}
-            activeFile={file}
-            mode={drawerMode}
-            overlay={isNarrowPanel}
-            onModeChange={setDrawerMode}
-            onSelectFile={(path) => {
-              openPanelTab({
-                id: `file:${path}`,
-                kind: 'code',
-                file: path,
-              });
-              if (isNarrowPanel) {
-                setCodeTreeOpen(false);
-              }
-            }}
-            onSelectMatch={(path, line) => {
-              openPanelTab({
-                id: `file:${path}`,
-                kind: 'code',
-                file: path,
-              });
-              setCodeFlash({ file: path, start: line, end: line });
-              if (isNarrowPanel) {
-                setCodeTreeOpen(false);
-              }
-            }}
-          />
-        )}
       </div>
     </div>
   );

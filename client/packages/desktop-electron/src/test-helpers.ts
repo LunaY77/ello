@@ -1,6 +1,7 @@
 import type {
   ElectronApp,
   ElectronBeforeQuitEvent,
+  ElectronBeforeRequestDetails,
   ElectronBrowserWindow,
   ElectronDebugger,
   ElectronIpcMain,
@@ -306,6 +307,13 @@ export interface MockElectronRuntimeHandle {
   quitCalls: number;
   mainWindowVisible: boolean;
   mainWindowFocusCount: number;
+  beforeRequestListeners: Map<
+    string,
+    (
+      details: ElectronBeforeRequestDetails,
+      callback: (response: { cancel?: boolean }) => void,
+    ) => void
+  >;
   setSingleInstanceLockResult(acquired: boolean): void;
   triggerBeforeQuit(): { prevented: boolean };
   triggerMainWindowClose(): { prevented: boolean };
@@ -451,6 +459,14 @@ export function createMockElectronRuntime(options?: {
     },
   };
 
+  const beforeRequestListeners = new Map<
+    string,
+    (
+      details: ElectronBeforeRequestDetails,
+      callback: (response: { cancel?: boolean }) => void,
+    ) => void
+  >();
+
   const runtime: ElectronRuntime = {
     app,
     ipcMain,
@@ -460,7 +476,18 @@ export function createMockElectronRuntime(options?: {
     session: {
       fromPartition: (partition) => {
         createdPartitions.push(partition);
-        return { partition };
+        return {
+          partition,
+          webRequest: {
+            onBeforeRequest: (_filter, listener) => {
+              if (listener) {
+                beforeRequestListeners.set(partition, listener);
+              } else {
+                beforeRequestListeners.delete(partition);
+              }
+            },
+          },
+        };
       },
     },
     createBrowserWindow: () => {
@@ -563,6 +590,7 @@ export function createMockElectronRuntime(options?: {
     runtime,
     ipcHandlers,
     createdPartitions,
+    beforeRequestListeners,
     createdViews,
     childViews,
     openedExternalUrls,

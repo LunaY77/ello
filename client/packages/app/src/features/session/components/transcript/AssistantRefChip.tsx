@@ -1,94 +1,167 @@
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  Bot,
-  FileCode2,
-  FileJson,
-  FileTerminal,
-  FileText,
-  Folder,
-} from 'lucide-react';
-import { memo, useState } from 'react';
+import { Bot } from 'lucide-react';
+import { memo, useMemo, useState } from 'react';
 
 import './transcript-tokens.css';
 
 import { ImageLightbox } from './ImageLightbox';
 import {
-  collectTreeFilePaths,
+  extractSessionTouchedPaths,
   openBotRef,
   openInternalResource,
   openWorkspaceFileRef,
+  readScopedWorktreeTreePaths,
+  type WorkspaceRefContext,
 } from './transcript-ref-actions';
 import { fileBaseName } from './user-message-tokens';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { BotItemStatusIcon, type BotItemStatus } from '@/components/status';
 import {
+  queryKeys,
   useBootstrapWorktrees,
   useBots,
   useProjects,
+  useSession,
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import type { TreeResponse } from '@/lib/api';
+import type { RecordsPage } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
+import { useRunEndedTreeInvalidation } from '@/lib/workbench/run-ended-tree-sync';
 import { getPrefsActions } from '@/store/prefs';
-import { getWorkbenchActions } from '@/store/workbench';
+import {
+  extractBotIdFromSpaceKey,
+  getWorkbenchActions,
+  useActiveSpaceKey,
+  useLastBotSpaceKey,
+  useSpacesByKey,
+} from '@/store/workbench';
 
-function readCachedFilePaths(
-  queryClient: ReturnType<typeof useQueryClient>,
-): string[] {
-  const entries = queryClient.getQueriesData<TreeResponse>({
-    queryKey: ['worktree'],
-  });
-  const paths = new Set<string>();
-  for (const [, data] of entries) {
-    if (data && Array.isArray(data.entries)) {
-      for (const filePath of collectTreeFilePaths(data.entries)) {
-        paths.add(filePath);
-      }
+/**
+ * 解析当前激活会话精确绑定的 Worktree 与工具读写上下文（绝不跨 Worktree 混读目录树缓存）。
+ */
+function useScopedWorkspaceRefContext(): {
+  effectiveSessionId: string | null;
+  effectiveWorktreeId: string | null;
+  effectiveWorktreePath: string | null;
+  buildContext: () => WorkspaceRefContext;
+} {
+  const queryClient = useQueryClient();
+  const { projects } = useProjects();
+  const { bots } = useBots({ include_paused: true });
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const activeSpaceKey = useActiveSpaceKey();
+  const lastBotSpaceKey = useLastBotSpaceKey();
+  const spacesByKey = useSpacesByKey();
+
+  const effectiveBotId = useMemo(
+    () =>
+      extractBotIdFromSpaceKey(activeSpaceKey) ??
+      extractBotIdFromSpaceKey(lastBotSpaceKey),
+    [activeSpaceKey, lastBotSpaceKey],
+  );
+
+  const effectiveSessionId = useMemo(() => {
+    const spaceKey = activeSpaceKey ?? lastBotSpaceKey;
+    const layout = spaceKey ? spacesByKey[spaceKey] : undefined;
+    const primaryActive =
+      layout?.primary.tabs.find((t) => t.id === layout.primary.activeTabId) ??
+      layout?.primary.tabs[0];
+    const secondaryActive = layout?.secondary
+      ? (layout.secondary.tabs.find(
+          (t) => t.id === layout.secondary?.activeTabId,
+        ) ?? layout.secondary.tabs[0])
+      : undefined;
+    const focused =
+      layout?.focusedPane === 'secondary' && secondaryActive
+        ? secondaryActive
+        : primaryActive;
+
+    if (focused?.kind === 'session' && focused.sessionId) {
+      return focused.sessionId;
     }
-  }
-  return Array.from(paths);
-}
+    if (primaryActive?.kind === 'session' && primaryActive.sessionId) {
+      return primaryActive.sessionId;
+    }
+    if (effectiveBotId) {
+      const bot = bots.find((b) => b.id === effectiveBotId);
+      if (bot?.home_session_id) return bot.home_session_id;
+    }
+    return null;
+  }, [activeSpaceKey, bots, effectiveBotId, lastBotSpaceKey, spacesByKey]);
 
-function FileTypeIcon({ name, isDir }: { name: string; isDir: boolean }) {
-  if (isDir) {
-    return <Folder aria-hidden className="size-3.5 shrink-0 text-link/85" />;
-  }
-  const lower = name.toLowerCase();
-  if (
-    lower.endsWith('.json') ||
-    lower.endsWith('.jsonc') ||
-    lower.endsWith('.json5')
-  ) {
-    return <FileJson aria-hidden className="size-3.5 shrink-0 text-warning" />;
-  }
-  if (
-    lower === 'makefile' ||
-    lower === 'dockerfile' ||
-    lower === 'justfile' ||
-    lower.endsWith('.sh') ||
-    lower.endsWith('.bash') ||
-    lower.endsWith('.zsh')
-  ) {
+  const { data: activeSession } = useSession(effectiveSessionId);
+
+  const effectiveWorktreeId = useMemo(() => {
+    if (activeSession?.worktree_id) return activeSession.worktree_id;
+    const findPrimaryForProject = (projectId: string | null | undefined) => {
+      if (!projectId) return null;
+      const list = bootstrapWorktrees.filter((w) => w.project_id === projectId);
+      return (list.find((w) => w.is_primary) ?? list[0])?.id ?? null;
+    };
+    const fromSessionProject = findPrimaryForProject(activeSession?.project_id);
+    if (fromSessionProject) return fromSessionProject;
+    const bot = effectiveBotId
+      ? bots.find((b) => b.id === effectiveBotId)
+      : undefined;
+    return findPrimaryForProject(bot?.project_ids[0]);
+  }, [
+    activeSession?.project_id,
+    activeSession?.worktree_id,
+    bootstrapWorktrees,
+    bots,
+    effectiveBotId,
+  ]);
+
+  const scopedWorktrees = useMemo(() => {
+    if (effectiveWorktreeId) {
+      const matched = bootstrapWorktrees.find(
+        (w) => w.id === effectiveWorktreeId,
+      );
+      if (matched) return [matched];
+    }
+    return bootstrapWorktrees;
+  }, [bootstrapWorktrees, effectiveWorktreeId]);
+
+  const effectiveWorktreePath = useMemo(() => {
+    if (!effectiveWorktreeId) return null;
     return (
-      <FileTerminal aria-hidden className="size-3.5 shrink-0 text-running" />
+      bootstrapWorktrees.find((w) => w.id === effectiveWorktreeId)?.path ?? null
     );
-  }
-  if (
-    lower.endsWith('.md') ||
-    lower.endsWith('.mdx') ||
-    lower.endsWith('.txt') ||
-    lower.endsWith('.rst') ||
-    lower === 'license'
-  ) {
-    return (
-      <FileText
-        aria-hidden
-        className="size-3.5 shrink-0 text-muted-foreground"
-      />
+  }, [bootstrapWorktrees, effectiveWorktreeId]);
+
+  useRunEndedTreeInvalidation(effectiveSessionId, effectiveWorktreeId);
+
+  const buildContext = (): WorkspaceRefContext => {
+    const { filePaths, isStale } = readScopedWorktreeTreePaths(
+      queryClient,
+      effectiveWorktreeId,
     );
-  }
-  return <FileCode2 aria-hidden className="size-3.5 shrink-0 text-link/85" />;
+    const transcriptPage = effectiveSessionId
+      ? queryClient.getQueryData<RecordsPage>(
+          queryKeys.transcript(effectiveSessionId),
+        )
+      : undefined;
+    const touched = extractSessionTouchedPaths(transcriptPage, scopedWorktrees);
+
+    return {
+      filePaths,
+      treeStale: isStale,
+      projects,
+      worktrees: scopedWorktrees,
+      activeWorktreePath: effectiveWorktreePath,
+      recentTurnTouchedPaths: touched.recentTurnTouchedPaths,
+      recentTurnReadPaths: touched.recentTurnReadPaths,
+      sessionTouchedPaths: touched.sessionTouchedPaths,
+    };
+  };
+
+  return {
+    effectiveSessionId,
+    effectiveWorktreeId,
+    effectiveWorktreePath,
+    buildContext,
+  };
 }
 
 export interface AssistantFileRefChipProps {
@@ -100,8 +173,9 @@ export interface AssistantFileRefChipProps {
 }
 
 /**
- * Assistant 回复中的行内文件/目录引用芯片：
- * 带语义文件/目录图标、简洁文件名与可选行号徽标，点击立即展开右侧文件浏览器并高亮对应行。
+ * Assistant 回复中的纯净行内文件/目录引用芯片（对齐 Orca 风格，去除多余前导文件图标）：
+ * - 点击执行三级路径精确解析（本轮工具读写 > 当前 Worktree 根精确匹配 > 最浅层级后缀匹配）；
+ * - `.html`/`.htm`（无行号）直开右分屏内置浏览器（`file://`），源码直开代码查看器并高亮行号。
  */
 export const AssistantFileRefChip = memo(function AssistantFileRefChip({
   path,
@@ -111,9 +185,7 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
   label,
 }: AssistantFileRefChipProps) {
   const { t } = useI18n();
-  const queryClient = useQueryClient();
-  const { projects } = useProjects();
-  const bootstrapWorktrees = useBootstrapWorktrees();
+  const { buildContext } = useScopedWorkspaceRefContext();
   const [lightboxPath, setLightboxPath] = useState<string | null>(null);
 
   const baseName = fileBaseName(path) || path;
@@ -143,11 +215,7 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
         onClick={(event) => {
           openWorkspaceFileRef(
             { path, isDir, startLine, endLine },
-            {
-              filePaths: readCachedFilePaths(queryClient),
-              projects,
-              worktrees: bootstrapWorktrees,
-            },
+            buildContext(),
             {
               openExternal: event.metaKey || event.ctrlKey,
               onOpenImageLightbox: (resolvedPath) => {
@@ -156,12 +224,11 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
             },
           );
         }}
-        className="mx-0.5 inline-flex max-w-[300px] cursor-pointer items-center gap-1 rounded-[5px] px-1 py-px align-[-2px] font-mono text-[0.875em] leading-[1.35] font-medium text-link transition-colors duration-[150ms] hover:bg-accent/70 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+        className="mx-[1px] inline-flex max-w-[300px] cursor-pointer items-baseline rounded-[5px] border border-link/20 bg-link/10 px-1.5 py-[1px] align-baseline font-mono text-[12.5px] leading-[18px] font-normal text-link transition-colors duration-[100ms] select-none hover:border-link/35 hover:bg-link/18 focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.98]"
       >
-        <FileTypeIcon name={baseName} isDir={isDir} />
         <span className="truncate">{displayName}</span>
         {lineBadge && (
-          <span className="shrink-0 font-normal text-muted-foreground tabular-nums">
+          <span className="shrink-0 font-normal text-link tabular-nums">
             {lineBadge}
           </span>
         )}
@@ -176,7 +243,7 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
           onOpenInRightSplit={(targetPath) => {
             openInternalResource(
               { path: targetPath, isDir: false },
-              { filePaths: readCachedFilePaths(queryClient), projects },
+              buildContext(),
             );
           }}
         />

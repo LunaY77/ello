@@ -1,4 +1,10 @@
-import { BookOpen, Home, PanelRightClose, Settings } from 'lucide-react';
+import {
+  BookOpen,
+  Home,
+  MessagesSquare,
+  PanelRightClose,
+  Settings,
+} from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -29,10 +35,9 @@ export interface WorkspacePanelProps {
 }
 
 /**
- * Bot Spaces v2 瘦身版右侧边栏（对齐 Orca 固定三切页）：
- * - 仅固定展示 `Home`（Bot 档案 + 工作项列表/原地详情 + 真实自动化）、`Memory`（`SOUL.md` / `MEMORY.md`）与 `Settings`（Bot 配置）；
- * - 彻底移除动态工具标签栏、Browser / Terminal / File 与 NewTabLauncher，聚焦 Bot 档案与治理；
- * - 顶栏与 `AppShell` `#right-header-slot` 0.0px 对齐，支持随时一键收起。
+ * Bot Spaces v2 右侧 Bot 侧边栏（对齐 Orca 固定四切页）：
+ * - 固定展示 `主页 (Home)`、`会话 (Chats)`、`记忆 (Memory)` 与 `设置 (Settings)`；
+ * - 顶栏与 `AppShell` `#right-header-slot` 0.0px 对齐，切换 0ms 瞬切，支持随时一键收起。
  */
 export function WorkspacePanel({ botId }: WorkspacePanelProps) {
   const { t, pick } = useI18n();
@@ -55,6 +60,11 @@ export function WorkspacePanel({ botId }: WorkspacePanelProps) {
       label: pick({ zh: '主页', en: 'Home' }),
       icon: <Home aria-hidden className="size-3.5 shrink-0" />,
       badge: homeNeedsCount > 0 ? homeNeedsCount : undefined,
+    },
+    {
+      id: 'chats',
+      label: pick({ zh: '会话', en: 'Chats' }),
+      icon: <MessagesSquare aria-hidden className="size-3.5 shrink-0" />,
     },
     {
       id: 'memory',
@@ -80,7 +90,7 @@ export function WorkspacePanel({ botId }: WorkspacePanelProps) {
       <div
         role="tablist"
         aria-label={pick({ zh: 'Bot 侧栏视图', en: 'Bot inspector views' })}
-        className="flex min-w-0 items-center gap-0.5"
+        className="flex min-w-0 flex-1 items-center gap-0.5"
       >
         {tabs.map((tab) => {
           const active = inspectorTab === tab.id;
@@ -95,10 +105,10 @@ export function WorkspacePanel({ botId }: WorkspacePanelProps) {
                 setInspectorTab(tab.id);
               }}
               className={cn(
-                'app-no-drag inline-flex h-7 items-center gap-1.5 rounded-[6px] px-2 text-[12px] transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                'app-no-drag inline-flex h-7 min-w-0 items-center gap-1 rounded-[6px] px-2 text-xs font-medium transition-none select-none focus-visible:outline-2 focus-visible:outline-ring',
                 active
-                  ? 'bg-accent font-medium text-foreground'
-                  : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                  ? 'shrink-0 bg-accent text-foreground'
+                  : 'shrink text-muted-foreground hover:bg-accent/55 hover:text-foreground',
               )}
             >
               {tab.icon}
@@ -106,7 +116,7 @@ export function WorkspacePanel({ botId }: WorkspacePanelProps) {
               {tab.badge !== undefined ? (
                 <span
                   data-testid="inspector-home-needs-badge"
-                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-warning-dot/20 px-1 text-[10px] font-semibold text-warning-dot tabular-nums"
+                  className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 font-mono text-2xs leading-none font-semibold text-background tabular-nums"
                 >
                   {tab.badge}
                 </span>

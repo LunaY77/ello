@@ -56,9 +56,11 @@ export {
   type ElectronSession,
   type ElectronShell,
   type ElectronTrayHandle,
+  type ElectronBeforeRequestDetails,
   type ElectronWebContents,
   type ElectronWebContentsView,
   type ElectronWebFrame,
+  type ElectronWebRequest,
   type ElectronWindowCloseEvent,
 } from './electron-types.js';
 export {
@@ -91,16 +93,9 @@ export {
   type ElloDesktopPreloadApi,
 } from './preload.js';
 export {
-  ELLO_PREVIEW_PARTITION,
-  ELLO_PREVIEW_SCHEME,
   ELLO_VISUAL_FRAME_NAME_PREFIX,
-  PreviewAuthorizationRegistry,
   attachElloVisualFrameGuard,
-  registerElloPreviewProtocol,
-  type AuthorizePreviewFileInput,
-  type AuthorizedPreviewResult,
-  type PreviewAuthorizationEntry,
-} from './preview-protocol.js';
+} from './visual-frame-guard.js';
 export {
   DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
@@ -138,6 +133,9 @@ export {
   extractBrowserLoadErrorCode,
   generateBrowserTabId,
   isErrAborted,
+  isForbiddenLocalRoot,
+  isLocalFileUrlAllowed,
+  normalizeAllowedLocalRoot,
   sanitizeBounds,
   sanitizeBrowserUserAgent,
   validateBrowserNavigationUrl,
