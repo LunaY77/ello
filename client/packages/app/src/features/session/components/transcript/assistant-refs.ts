@@ -11,9 +11,11 @@ import {
 } from './transcript-ref-actions';
 import { fileBaseName } from './user-message-tokens';
 
-/** Assistant Markdown 正文 `@<name>` 解析正则（小写或中文开头，排除 PascalCase 语言装饰器）。 */
+import { isValidMentionRightBoundary } from '@/utils/bot-name';
+
+/** Assistant Markdown 正文 `@<name>` 解析正则（小写或中文开头，排除 PascalCase 语言装饰器与 `.ext` 文件后缀）。 */
 const ASSISTANT_MENTION_NAME_RE =
-  /^(?:[a-z][a-z0-9_-]{1,63}|[\u4e00-\u9fff][^\s()[\]{}「」『』（）【】，。；：！？、"'`<>@/\\]{0,63})$/;
+  /^(?:[a-z][a-z0-9_-]{1,63}|[\u4e00-\u9fff][^\s()[\]{}「」『』（）【】，。；：！？、"'`<>@/\\.]{0,63})$/;
 
 const KNOWN_EXTENSIONLESS_FILES = new Set([
   'Makefile',
@@ -419,14 +421,9 @@ function matchKnownBotPrefix(
   const restLower = rest.toLowerCase();
   for (const item of sortedBotNames) {
     if (!restLower.startsWith(item.lower)) continue;
-    const next = rest[item.name.length];
-    const last = item.name[item.name.length - 1] ?? '';
-    const validRight =
-      next === undefined ||
-      /[\s()[\]{}「」『』（）【】，。；：！？、.,;:!?"'`<>]/.test(next) ||
-      /[\u4e00-\u9fff]/.test(last) ||
-      !/[A-Za-z0-9_-]/.test(next);
-    if (validRight) return item.name;
+    if (isValidMentionRightBoundary(item.name, rest, item.name.length)) {
+      return item.name;
+    }
   }
   return null;
 }

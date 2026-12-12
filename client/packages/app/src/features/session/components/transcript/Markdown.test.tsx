@@ -315,4 +315,34 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
     ).toBeVisible();
     expect(screen.getByRole('button', { name: /dev-lead/ })).toBeVisible();
   });
+
+  it('does not hijack @架构师/spec.md, @src/index.ts, or @app.tsx as bot refs in assistant prose', async () => {
+    const backend = new FakeBackend();
+    const baseBot = backend.bots[0];
+    if (!baseBot) throw new Error('expected seed bot');
+    backend.bots.push(
+      { ...baseBot, id: 'bot_arch_test', name: '架构师' },
+      { ...baseBot, id: 'bot_src_test', name: 'src' },
+      { ...baseBot, id: 'bot_app_test', name: 'app' },
+    );
+
+    const { container } = renderWithProviders(
+      <Markdown
+        text="请 @架构师 检查 @架构师/spec.md、@src/index.ts 和 @app.tsx。"
+        streaming={false}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    await screen.findByRole('button', { name: /架构师/ });
+    const botRefs = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-assistant-ref="bot"]'),
+    ).map((el) => el.textContent.trim());
+    expect(botRefs).toEqual(['架构师']);
+
+    const fileRefs = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-assistant-ref="file"]'),
+    ).map((el) => el.textContent.trim());
+    expect(fileRefs).toEqual(expect.arrayContaining(['index.ts', 'app.tsx']));
+  });
 });

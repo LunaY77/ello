@@ -1,4 +1,6 @@
 import type { Bot, Session, Worktree } from '@/lib/api';
+import { draftKey } from '@/store/composer-drafts';
+import type { SpacePaneKey, SpaceTab } from '@/store/workbench';
 
 export interface SessionRouteOwnership {
   botId: string | null;
@@ -79,4 +81,62 @@ export function resolveCodeWorktreeId(params: {
 
   const targetBot = botId ? bots.find((b) => b.id === botId) : undefined;
   return findPrimaryForProject(targetBot?.project_ids[0]) ?? null;
+}
+
+function resolveChatTabDraftKey(
+  tab: SpaceTab | null,
+  botId: string | null,
+  homeSessionId: string | null,
+): string | null {
+  if (!tab) return null;
+  if (tab.kind === 'draft') {
+    return `draft:${tab.id}`;
+  }
+  if (tab.kind === 'session' && tab.sessionId) {
+    return draftKey(tab.sessionId);
+  }
+  if (tab.kind === 'home') {
+    if (homeSessionId) return draftKey(homeSessionId);
+    const targetBotId = tab.botId ?? botId;
+    return targetBotId ? `new:bot:${targetBotId}` : draftKey(null);
+  }
+  return null;
+}
+
+/**
+ * 解析与工具标签页（如分屏 `BrowserTab`）配对的聊天输入框草稿存储键。
+ * 优先绑定对侧分屏的活跃聊天标签（支持 `draft:${tab.id}`、已建库 `session` 及未建库 `home`），
+ * 防止草稿子会话下分屏浏览器的批注与截图静默串台到 `Home` 标签页。
+ */
+export function resolveCompanionChatDraftKey(params: {
+  pane: SpacePaneKey;
+  primaryActiveTab: SpaceTab | null;
+  secondaryActiveTab: SpaceTab | null;
+  botId: string | null;
+  homeSessionId: string | null;
+  contextSessionId: string | null;
+}): string {
+  const {
+    pane,
+    primaryActiveTab,
+    secondaryActiveTab,
+    botId,
+    homeSessionId,
+    contextSessionId,
+  } = params;
+  const partnerTab =
+    pane === 'secondary' ? primaryActiveTab : secondaryActiveTab;
+  const partnerKey = resolveChatTabDraftKey(partnerTab, botId, homeSessionId);
+  if (partnerKey) return partnerKey;
+
+  const primaryKey = resolveChatTabDraftKey(
+    primaryActiveTab,
+    botId,
+    homeSessionId,
+  );
+  if (primaryKey) return primaryKey;
+
+  if (contextSessionId) return draftKey(contextSessionId);
+  if (homeSessionId) return draftKey(homeSessionId);
+  return botId ? `new:bot:${botId}` : draftKey(null);
 }

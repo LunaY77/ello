@@ -120,6 +120,8 @@ function hasActiveDomOverlay(): boolean {
 
 export interface BrowserTabProps {
   sessionId: string | null;
+  /** 可选覆盖目标 Composer 草稿存储键（如未物化草稿子会话 `draft:${tab.id}`），使网页批注与截图精准投递至配对聊天输入框。 */
+  draftKeyOverride?: string | null;
   url: string;
   onUrlChange: (url: string) => void;
   /** 可选：页面标题变更时回调给外层 SpaceTabBar 显示友好标签标题。 */
@@ -166,6 +168,7 @@ export interface BrowserTabProps {
 
 export function BrowserTab({
   sessionId,
+  draftKeyOverride = null,
   url,
   onUrlChange,
   onTitleChange,
@@ -270,7 +273,7 @@ export function BrowserTab({
     });
   }, [boot, credentials, handoffApiProp]);
 
-  const sessionDraftKey = draftKey(sessionId);
+  const sessionDraftKey = draftKeyOverride ?? draftKey(sessionId);
   const nativeBrowserOccludedCount = useNativeBrowserOccludedCount();
   const browserNavRequest = useBrowserNavRequest();
   const clearBrowserNavRequest = useOverlaysActions().clearBrowserNavRequest;
@@ -604,8 +607,7 @@ export function BrowserTab({
       },
       onElementCommentAdded: (payload) => {
         if (payload.browser_tab_id !== browserTabId) return;
-        const key = draftKey(sessionId);
-        getComposerDraftsActions().addBrowserComment(key, {
+        getComposerDraftsActions().addBrowserComment(sessionDraftKey, {
           id: payload.id,
           url: payload.url,
           pageTitle: payload.pageTitle,
@@ -623,7 +625,7 @@ export function BrowserTab({
       onElementCommentUpdated: (payload) => {
         if (payload.browser_tab_id !== browserTabId) return;
         getComposerDraftsActions().updateBrowserComment(
-          draftKey(sessionId),
+          sessionDraftKey,
           payload.id,
           payload.comment,
         );
@@ -631,12 +633,12 @@ export function BrowserTab({
       onElementCommentDeleted: (payload) => {
         if (payload.browser_tab_id !== browserTabId) return;
         getComposerDraftsActions().removeBrowserComment(
-          draftKey(sessionId),
+          sessionDraftKey,
           payload.id,
         );
       },
     });
-  }, [applyDesktopSnapshot, browserTabId, sessionId, t]);
+  }, [applyDesktopSnapshot, browserTabId, sessionDraftKey, t]);
 
   // 实时双向同步当前会话的网页批注到右侧页面边缘 Pin 图标（切换会话/删改/清空立即清理幽灵 Pin）
   useEffect(() => {
@@ -1011,7 +1013,7 @@ export function BrowserTab({
 
   const handleAddScreenshot = async () => {
     if (!effectiveUrl.trim() || capturingScreenshot) return;
-    const key = draftKey(sessionId);
+    const key = sessionDraftKey;
 
     if (isDesktopRuntime) {
       setCapturingScreenshot(true);

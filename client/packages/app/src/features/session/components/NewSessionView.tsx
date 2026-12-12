@@ -134,6 +134,7 @@ export function NewSessionView(props: NewSessionViewProps) {
       <Composer
         key={resolvedDraftKey ?? 'new'}
         sessionId={existingHomeSessionId}
+        botId={targetBotId || null}
         draftKeyOverride={resolvedDraftKey}
         busy={sending || !shell || !targetBotId}
         onSubmit={(text, attachments, meta) => {

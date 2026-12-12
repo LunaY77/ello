@@ -9,7 +9,10 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 
-import { resolveCodeWorktreeId } from './space-route-helpers';
+import {
+  resolveCodeWorktreeId,
+  resolveCompanionChatDraftKey,
+} from './space-route-helpers';
 
 import type {
   NewSpaceTabAction,
@@ -75,6 +78,8 @@ interface SpacePaneContentProps {
   groupId: string | null;
   homeSessionId: string | null;
   contextSessionId: string | null;
+  /** 分屏配对聊天标签对应的 Composer 草稿键（支持 `draft:${tab.id}`，防止浏览器批注泄漏到 Home）。 */
+  browserDraftKey: string;
   codeWorktreeId: string | null;
   codeWorktreePath: string | null;
   terminalWorktreeId: string | null;
@@ -90,6 +95,7 @@ function SpacePaneContent({
   groupId,
   homeSessionId,
   contextSessionId,
+  browserDraftKey,
   codeWorktreeId,
   codeWorktreePath,
   terminalWorktreeId,
@@ -219,6 +225,7 @@ function SpacePaneContent({
           key={btabId}
           browserTabId={btabId}
           sessionId={contextSessionId}
+          draftKeyOverride={browserDraftKey}
           url={tab.url ?? ''}
           onUrlChange={(nextUrl) => {
             wbActions.updateSpaceTab(spaceKey, tab.id, { url: nextUrl });
@@ -378,6 +385,43 @@ export function BotSpaceWorkspace({
     return homeSessionId;
   }, [homeSessionId, layout.focusedPane, primaryActiveTab, secondaryActiveTab]);
 
+  const primaryBrowserDraftKey = useMemo(
+    () =>
+      resolveCompanionChatDraftKey({
+        pane: 'primary',
+        primaryActiveTab,
+        secondaryActiveTab,
+        botId,
+        homeSessionId,
+        contextSessionId,
+      }),
+    [
+      botId,
+      contextSessionId,
+      homeSessionId,
+      primaryActiveTab,
+      secondaryActiveTab,
+    ],
+  );
+  const secondaryBrowserDraftKey = useMemo(
+    () =>
+      resolveCompanionChatDraftKey({
+        pane: 'secondary',
+        primaryActiveTab,
+        secondaryActiveTab,
+        botId,
+        homeSessionId,
+        contextSessionId,
+      }),
+    [
+      botId,
+      contextSessionId,
+      homeSessionId,
+      primaryActiveTab,
+      secondaryActiveTab,
+    ],
+  );
+
   const { data: contextSession } = useSession(contextSessionId);
 
   const codeWorktreeId = useMemo(
@@ -510,6 +554,7 @@ export function BotSpaceWorkspace({
           groupId={groupId}
           homeSessionId={homeSessionId}
           contextSessionId={contextSessionId}
+          browserDraftKey={primaryBrowserDraftKey}
           codeWorktreeId={codeWorktreeId}
           codeWorktreePath={codeWorktreePath}
           terminalWorktreeId={terminalWorktreeId}
@@ -565,6 +610,7 @@ export function BotSpaceWorkspace({
             groupId={groupId}
             homeSessionId={homeSessionId}
             contextSessionId={contextSessionId}
+            browserDraftKey={secondaryBrowserDraftKey}
             codeWorktreeId={codeWorktreeId}
             codeWorktreePath={codeWorktreePath}
             terminalWorktreeId={terminalWorktreeId}

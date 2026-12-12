@@ -1211,4 +1211,71 @@ describe('BrowserTab', () => {
 
     first.unmount();
   });
+
+  it('routes element comments to draftKeyOverride (draft sub-session) without leaking to Home sessionId', async () => {
+    const mock = installMockElectronBridge();
+    const draftKey = 'draft:tab-sub-42';
+
+    const { unmount } = renderWithProviders(
+      <ControlledBrowserTab
+        sessionId="sess_home_bot2"
+        draftKeyOverride={draftKey}
+        browserTabId="btab_draft42"
+        initialUrl="http://localhost:5173"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mock.bridge.onElementCommentAdded).toHaveBeenCalled();
+    });
+
+    act(() => {
+      mock.emitElementCommentAdded({
+        browser_tab_id: 'btab_draft42',
+        id: 'cmt-draft-1',
+        url: 'http://localhost:5173',
+        pageTitle: 'Draft Preview',
+        faviconUrl: '',
+        tagName: 'button',
+        idAttr: 'cta',
+        className: 'btn',
+        cssSelector: '#cta',
+        textSnippet: 'Start Now',
+        rect: { x: 10, y: 20, width: 100, height: 32 },
+        comment: '把这个按钮改成主色调',
+        screenshotDataUrl: '',
+        createdAt: '2026-12-12T10:00:00Z',
+      });
+    });
+
+    const drafts = getComposerDraftsState().drafts;
+    expect(drafts[draftKey]?.browserComments).toHaveLength(1);
+    expect(drafts[draftKey]?.browserComments?.[0]?.comment).toBe(
+      '把这个按钮改成主色调',
+    );
+    expect(drafts['sess_home_bot2']?.browserComments ?? []).toHaveLength(0);
+
+    act(() => {
+      mock.emitElementCommentUpdated({
+        browser_tab_id: 'btab_draft42',
+        id: 'cmt-draft-1',
+        comment: '更新后的草稿批注',
+      });
+    });
+    expect(
+      getComposerDraftsState().drafts[draftKey]?.browserComments?.[0]?.comment,
+    ).toBe('更新后的草稿批注');
+
+    act(() => {
+      mock.emitElementCommentDeleted({
+        browser_tab_id: 'btab_draft42',
+        id: 'cmt-draft-1',
+      });
+    });
+    expect(
+      getComposerDraftsState().drafts[draftKey]?.browserComments ?? [],
+    ).toHaveLength(0);
+
+    unmount();
+  });
 });

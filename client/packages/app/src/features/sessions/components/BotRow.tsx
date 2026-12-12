@@ -54,6 +54,7 @@ import { useI18n } from '@/hooks/use-i18n';
 import type { Bot } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
 import type { TeamFolder } from '@/store/prefs';
+import { normalizeBotNameKey } from '@/utils/bot-name';
 import { cn } from '@/utils/cn';
 
 export interface BotRowProps {
@@ -127,8 +128,25 @@ export const BotRow = memo(function BotRow({
   const hasUnmutedUnread = !bot.muted && attention.unreadCount > 0;
   const displayName = botDisplayName(bot);
   const botPath = `~/.ello/bots/${bot.id}`;
-  const fallbackSubtitle =
-    bot.role.trim() && bot.role.trim() !== displayName.trim() ? bot.role : '';
+  const botNameKeys = new Set(
+    [displayName, bot.name]
+      .map((value) => normalizeBotNameKey(value))
+      .filter(Boolean),
+  );
+  const isDuplicateBotNameText = (
+    value: string | null | undefined,
+  ): boolean => {
+    const trimmed = value?.trim() ?? '';
+    if (!trimmed) return true;
+    return botNameKeys.has(normalizeBotNameKey(trimmed));
+  };
+  const fallbackSubtitle = isDuplicateBotNameText(bot.role)
+    ? ''
+    : bot.role.trim();
+  const previewSubtitle = isDuplicateBotNameText(attention.latestPreview)
+    ? ''
+    : (attention.latestPreview?.trim() ?? '');
+  const secondarySubtitle = previewSubtitle || fallbackSubtitle;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!manualSortable || !onMoveByKeyboard || !event.altKey) return;
@@ -367,10 +385,8 @@ export const BotRow = memo(function BotRow({
                 </span>
               </span>
 
-              {/* 第 2 行：Needs you 优先暖琥珀副文案，否则最新摘要或非重名 role */}
-              {(attention.needsYouCount > 0 ||
-                attention.latestPreview ||
-                fallbackSubtitle) && (
+              {/* 第 2 行：Needs you 优先暖琥珀副文案，否则去重后的最新摘要或角色简介（绝不重复印出 Bot 名） */}
+              {(attention.needsYouCount > 0 || secondarySubtitle) && (
                 <span
                   className={cn(
                     'truncate leading-[1.3]',
@@ -384,7 +400,7 @@ export const BotRow = memo(function BotRow({
                     ? t('bot.needsYouCount', {
                         count: String(attention.needsYouCount),
                       })
-                    : attention.latestPreview || fallbackSubtitle}
+                    : secondarySubtitle}
                 </span>
               )}
             </span>

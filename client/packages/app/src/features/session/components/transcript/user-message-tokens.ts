@@ -5,6 +5,8 @@
  * - 支持直接透传外层结构化 `segments`，同时保留原始文本供无损复制回填。
  */
 
+import { isValidMentionRightBoundary } from '@/utils/bot-name';
+
 /** 用户消息内 `@<name>` 提及宽容解析正则（当未传入活跃 Bot 名册时作为兜底）。 */
 const MENTION_FALLBACK_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
@@ -104,21 +106,6 @@ function isValidBoundary(text: string, index: number): boolean {
   return prev !== undefined && VALID_PREFIX_BOUNDARY_RE.test(prev);
 }
 
-function isMentionRightBoundary(
-  matchedName: string,
-  rest: string,
-  endIdx: number,
-): boolean {
-  const next = rest[endIdx];
-  if (next === undefined) return true;
-  if (/[\s()[\]{}「」『』（）【】，。；：！？、.,;:!?"'`<>]/.test(next)) {
-    return true;
-  }
-  const last = matchedName[matchedName.length - 1] ?? '';
-  if (/[\u4e00-\u9fff]/.test(last)) return true;
-  return !/[A-Za-z0-9_-]/.test(next);
-}
-
 function matchAtToken(
   slice: string,
   knownBotIds?: ReadonlySet<string>,
@@ -133,7 +120,7 @@ function matchAtToken(
     for (const candidate of sortedKnownBots) {
       if (
         restLower.startsWith(candidate.lower) &&
-        isMentionRightBoundary(candidate.name, rest, candidate.name.length)
+        isValidMentionRightBoundary(candidate.name, rest, candidate.name.length)
       ) {
         const matchedRaw = rest.slice(0, candidate.name.length);
         return {

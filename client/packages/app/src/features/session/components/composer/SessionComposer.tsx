@@ -428,6 +428,8 @@ function mapQueueItemToComposer(
 export interface SessionComposerProps {
   /** 新会话为 null。 */
   sessionId: string | null;
+  /** 未物化草稿会话所属 Bot ID（确保非首 Bot 新建子会话时解析正确的引擎与模型列表）。 */
+  botId?: string | null;
   /** 可选草稿存储键覆盖（例如 `/bots/:botId` 独立草稿键）。 */
   draftKeyOverride?: string;
   /** 可选 `@` 提及候选 Bot 列表覆盖。 */
@@ -487,6 +489,7 @@ export interface SessionComposerProps {
  */
 export function SessionComposer({
   sessionId,
+  botId = null,
   draftKeyOverride,
   mentionBots,
   history = [],
@@ -519,7 +522,7 @@ export function SessionComposer({
   const suggestOptionPrefix = useId();
 
   const { data: session } = useSession(sessionId);
-  const { bots } = useBots();
+  const { bots } = useBots({ include_paused: true });
   const effectiveMentionBots = useMemo(
     () => mentionBots ?? bots,
     [bots, mentionBots],
@@ -548,8 +551,9 @@ export function SessionComposer({
         projects,
         harnesses,
         sessionId,
+        botId,
       }),
-    [session, bots, projects, harnesses, sessionId],
+    [session, bots, projects, harnesses, sessionId, botId],
   );
 
   const bootstrapWorktrees = useBootstrapWorktrees();

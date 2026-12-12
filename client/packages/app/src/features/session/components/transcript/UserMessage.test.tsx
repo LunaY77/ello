@@ -79,6 +79,41 @@ describe('parseUserMessageTokens', () => {
     const segments = parseUserMessageTokens(input);
     expect(segments).toEqual([{ type: 'text', text: input }]);
   });
+
+  it('does not hijack @<botName>/file or @<botName>.ext as bot_mention when knownBots share prefixes', () => {
+    const knownBots = [
+      { id: 'b_arch', name: '架构师' },
+      { id: 'b_src', name: 'src' },
+      { id: 'b_app', name: 'app' },
+    ];
+    const input =
+      '请 @架构师 看 @架构师/spec.md、@src/index.ts 和 @app.tsx，完成后通知 @app.';
+    const tokens = parseUserMessageTokens(input, { knownBots }).filter(
+      (seg) => seg.type !== 'text',
+    );
+    expect(tokens).toEqual([
+      { type: 'bot_mention', bot_id: 'b_arch', name: '架构师', raw: '@架构师' },
+      {
+        type: 'file_mention',
+        path: '架构师/spec.md',
+        label: 'spec.md',
+        raw: '@架构师/spec.md',
+      },
+      {
+        type: 'file_mention',
+        path: 'src/index.ts',
+        label: 'index.ts',
+        raw: '@src/index.ts',
+      },
+      {
+        type: 'file_mention',
+        path: 'app.tsx',
+        label: 'app.tsx',
+        raw: '@app.tsx',
+      },
+      { type: 'bot_mention', bot_id: 'b_app', name: 'app', raw: '@app' },
+    ]);
+  });
 });
 
 describe('UserMessage inline atomic chips', () => {

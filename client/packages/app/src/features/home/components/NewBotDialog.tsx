@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronDown, Shield } from 'lucide-react';
+import { Check, ChevronDown, Lock, Shield } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -40,6 +40,11 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { Textarea } from '@/components/ui/textarea';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import {
   queryKeys,
   useBots,
@@ -133,7 +138,9 @@ function initialForm(defaultModel = ''): DraftBotForm {
     fast: false,
     perm: blank?.perm ?? 'accept_edits',
     projects: [],
-    tools: { web: false, browser: false, terminal: false },
+    tools: blank
+      ? { ...blank.tools }
+      : { web: true, browser: true, terminal: true },
     connectorIds: [],
   };
 }
@@ -204,7 +211,10 @@ export function NewBotDialog() {
         fast: tpl.fast,
         perm: tpl.perm,
         projects: [],
-        tools: { ...tpl.tools },
+        tools: {
+          ...tpl.tools,
+          web: tpl.engine === 'agy' ? true : tpl.tools.web,
+        },
         connectorIds: [],
       });
       setNameError(null);
@@ -241,7 +251,7 @@ export function NewBotDialog() {
         paused: false,
         project_ids: form.projects,
         tools_config: {
-          web: form.tools.web,
+          web: form.engine === 'agy' ? true : form.tools.web,
           browser: form.tools.browser,
           terminal: form.tools.terminal,
           computer_use: false,
@@ -287,6 +297,11 @@ export function NewBotDialog() {
 
   const activeHarnessName = HARNESS_DISPLAY_NAMES[form.engine];
   const activePermLabelKey = PERM_LABEL_KEYS[form.perm];
+  const isAgyEngine = form.engine === 'agy';
+  const agyWebLockedTooltip = pick({
+    zh: 'Antigravity 服务端内置联网搜索不支持客户端关闭；如需禁用请切换至 Ello Native、Claude Code 或 Codex。',
+    en: 'Antigravity runs built-in web search on the server and cannot be disabled on the client. Switch to Ello Native, Claude Code, or Codex to turn it off.',
+  });
 
   const orderedHarnessIds = useMemo(() => {
     const present = new Set(harnesses.map((h) => h.harness_id));
@@ -497,6 +512,10 @@ export function NewBotDialog() {
                                   ...prev,
                                   engine: engineId,
                                   model: model.id,
+                                  tools:
+                                    engineId === 'agy'
+                                      ? { ...prev.tools, web: true }
+                                      : prev.tools,
                                 }));
                               }}
                             >
@@ -514,6 +533,10 @@ export function NewBotDialog() {
                                 ...prev,
                                 engine: engineId,
                                 model: '',
+                                tools:
+                                  engineId === 'agy'
+                                    ? { ...prev.tools, web: true }
+                                    : prev.tools,
                               }));
                             }}
                           >
@@ -627,7 +650,29 @@ export function NewBotDialog() {
                   ['terminal', 'bot.tTerm'],
                 ] as const
               ).map(([toolKey, labelKey]) => {
-                const on = form.tools[toolKey];
+                const lockedOn = toolKey === 'web' && isAgyEngine;
+                const on = lockedOn ? true : form.tools[toolKey];
+                if (lockedOn) {
+                  return (
+                    <Tooltip key={toolKey}>
+                      <TooltipTrigger asChild>
+                        <span
+                          tabIndex={0}
+                          title={agyWebLockedTooltip}
+                          data-testid="new-bot-tool-web-agy-locked"
+                          className="inline-flex cursor-not-allowed"
+                        >
+                          <ToggleChip pressed locked onClick={() => undefined}>
+                            {t(labelKey)}
+                          </ToggleChip>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent className="max-w-[260px]">
+                        {agyWebLockedTooltip}
+                      </TooltipContent>
+                    </Tooltip>
+                  );
+                }
                 return (
                   <ToggleChip
                     key={toolKey}
@@ -710,11 +755,13 @@ function ScopeRow({
 
 function ToggleChip({
   pressed,
+  locked = false,
   mono = false,
   onClick,
   children,
 }: {
   pressed: boolean;
+  locked?: boolean;
   mono?: boolean;
   onClick: () => void;
   children: React.ReactNode;
@@ -723,16 +770,23 @@ function ToggleChip({
     <button
       type="button"
       aria-pressed={pressed}
-      onClick={onClick}
+      aria-disabled={locked || undefined}
+      disabled={locked}
+      onClick={locked ? undefined : onClick}
       className={cn(
         'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors',
         mono && 'font-mono',
         pressed
           ? 'border-primary/50 bg-primary/10 font-medium text-foreground'
           : 'border-border bg-background text-muted-foreground hover:text-foreground',
+        locked && 'pointer-events-none opacity-85',
       )}
     >
-      {pressed && <Check aria-hidden className="size-3 text-primary" />}
+      {locked ? (
+        <Lock aria-hidden className="size-3 text-primary" />
+      ) : (
+        pressed && <Check aria-hidden className="size-3 text-primary" />
+      )}
       {children}
     </button>
   );

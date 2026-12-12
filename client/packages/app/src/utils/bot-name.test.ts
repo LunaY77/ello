@@ -78,4 +78,16 @@ describe('bot-name utilities (single Unicode name)', () => {
     expect(botDisplayName({ id: 'b1', name: '' })).toBe('b1');
     expect(botDisplayName(null)).toBe('');
   });
+
+  it('rejects path and file extension right boundaries like @架构师/spec.md, @src/index.ts, and @app.tsx', () => {
+    const bots = [
+      { id: 'b_arch', name: '架构师' },
+      { id: 'b_src', name: 'src' },
+      { id: 'b_app', name: 'app' },
+    ];
+    const text =
+      '检查 @架构师/spec.md、@src/index.ts、@app.tsx、@架构师.md，然后请 @架构师 和 @app. 回复';
+    const matched = matchBotMentionsLongest(text, bots);
+    expect(matched.map((b) => b.id)).toEqual(['b_arch', 'b_app']);
+  });
 });

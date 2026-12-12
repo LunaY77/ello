@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   resolveCodeWorktreeId,
+  resolveCompanionChatDraftKey,
   resolveSessionRouteOwnership,
 } from './space-route-helpers';
 
@@ -91,5 +92,61 @@ describe('space-route-helpers', () => {
         bootstrapWorktrees: worktrees,
       }),
     ).toBe('wt_repo_1');
+  });
+
+  it('routes split BrowserTab comments to companion draft sub-session draftKey instead of Home', () => {
+    const draftTab = {
+      id: 'tab_draft_99',
+      kind: 'draft' as const,
+      title: '新对话',
+      botId: 'bot_claude',
+    };
+    const browserTab = {
+      id: 'tab_browser_1',
+      kind: 'browser' as const,
+      title: 'Preview',
+      url: 'http://localhost:5173',
+    };
+
+    // Primary draft + secondary browser -> secondary browser binds draft:tab_draft_99
+    expect(
+      resolveCompanionChatDraftKey({
+        pane: 'secondary',
+        primaryActiveTab: draftTab,
+        secondaryActiveTab: browserTab,
+        botId: 'bot_claude',
+        homeSessionId: 'sess_home_claude',
+        contextSessionId: 'sess_home_claude',
+      }),
+    ).toBe('draft:tab_draft_99');
+
+    // Symmetric: primary browser + secondary draft -> primary browser also binds draft:tab_draft_99
+    expect(
+      resolveCompanionChatDraftKey({
+        pane: 'primary',
+        primaryActiveTab: browserTab,
+        secondaryActiveTab: draftTab,
+        botId: 'bot_claude',
+        homeSessionId: 'sess_home_claude',
+        contextSessionId: 'sess_home_claude',
+      }),
+    ).toBe('draft:tab_draft_99');
+
+    // Unmaterialized home tab binds new:bot:${botId}
+    expect(
+      resolveCompanionChatDraftKey({
+        pane: 'secondary',
+        primaryActiveTab: {
+          id: 'tab_home',
+          kind: 'home',
+          title: 'Home',
+          botId: 'bot_claude',
+        },
+        secondaryActiveTab: browserTab,
+        botId: 'bot_claude',
+        homeSessionId: null,
+        contextSessionId: null,
+      }),
+    ).toBe('new:bot:bot_claude');
   });
 });

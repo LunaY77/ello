@@ -106,6 +106,7 @@ class AgyDualTrackHandle:
         self._request = request
         self._state: RunLifecycleState = "pending"
         self._cancelled = False
+        self._auth_file_path: Path | None = None
         self._poisoned_session = False
         self._supports_image_prompt = True
         self._lease: AgyAcpSessionLease | None = None
@@ -351,6 +352,7 @@ class AgyDualTrackHandle:
                 await asyncio.shield(lease.release(close_remote=True))
 
     async def _write_session_auth_file(self, env: Mapping[str, str], provider_session_id: str) -> Path | None:
+        """为当前 ACP 会话原子写入桥接凭据文件，并在写入前预登记路径以防取消残留。"""
         if not self._request.bridge_url or not self._request.run_token:
             return None
         if not is_safe_auth_file_id(provider_session_id):
@@ -370,13 +372,16 @@ class AgyDualTrackHandle:
             traceparent=trace_ctx.traceparent if trace_ctx is not None else None,
             tracestate=trace_ctx.tracestate if trace_ctx is not None else None,
         )
-        return await asyncio.to_thread(write_atomic_run_auth_file, target_dir, provider_session_id, payload)
+        # 预登记目标凭据路径，避免写盘期间收到 CancelledError 时跳过清理
+        self._auth_file_path = target_dir / f"{provider_session_id}.json"
+        written = await asyncio.to_thread(write_atomic_run_auth_file, target_dir, provider_session_id, payload)
+        self._auth_file_path = written
+        return written
 
     async def _run_acp_primary(self) -> HarnessRunResult:
         env = self._harness.build_env(self._request, active_trace=self._span_bridge.trace_context)
         executable = self._harness.resolve_binary(env)
         lease: AgyAcpSessionLease | None = None
-        auth_file_path: Path | None = None
         try:
             server = await self._harness.acp_pool.acquire_server(
                 executable=executable,
@@ -387,7 +392,7 @@ class AgyDualTrackHandle:
             lease = await self._open_or_resume_lease(server)
             self._lease = lease
             self._stream_state.harness_ref = lease.session_id
-            auth_file_path = await self._write_session_auth_file(env, lease.session_id)
+            await self._write_session_auth_file(env, lease.session_id)
             lease.bind_handlers(
                 on_notification=self._router.handle_notification,
                 on_server_request=self._handle_server_request,
@@ -438,9 +443,11 @@ class AgyDualTrackHandle:
             self._router.emit_error_event(exc)
             raise
         finally:
+            auth_file = self._auth_file_path
+            self._auth_file_path = None
+            unlink_run_auth_file(auth_file)
             self._router.cancel_pending_approvals()
             await self._cancel_steer_tasks()
-            unlink_run_auth_file(auth_file_path)
             await self._release_lease_shielded(lease)
 
         if self._router.poisoned_detected:

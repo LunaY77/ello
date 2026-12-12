@@ -276,6 +276,9 @@ class CodexDualTrackHandle:
             traceparent=trace_ctx.traceparent if trace_ctx is not None else None,
             tracestate=trace_ctx.tracestate if trace_ctx is not None else None,
         )
+        expected_path = auth_dir / f"{self._request.run_id}.json"
+        # 先预登记目标凭据路径，防止写入线程尚未返回时任务被取消导致终态清理遗漏
+        self._auth_file_path = expected_path
         path = await asyncio.to_thread(write_atomic_run_auth_file, auth_dir, self._request.run_id, payload)
         self._auth_file_path = path
         base_env = dict(self._request.boundary.env) if self._request.boundary.env else dict(os.environ)
@@ -458,10 +461,10 @@ class CodexDualTrackHandle:
             self._span_bridge.finish_run(status="failed", error_type=err_code, error_message=str(exc))
             raise
         finally:
-            await self._cleanup_active_tracks()
             auth_file = self._auth_file_path
             self._auth_file_path = None
             unlink_run_auth_file(auth_file)
+            await self._cleanup_active_tracks()
             self._span_bridge.finish_run(status="cancelled")
             if self._state != "closing":
                 self._transition("closing")

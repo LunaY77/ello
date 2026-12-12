@@ -61,7 +61,7 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     effort: 'medium',
     fast: false,
     perm: 'accept_edits',
-    tools: { web: false, browser: false, terminal: false },
+    tools: { web: true, browser: true, terminal: true },
   },
   {
     key: 'dev',

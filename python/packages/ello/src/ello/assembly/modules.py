@@ -347,6 +347,7 @@ def _bind_native_control_ports(
     mailbox_service: MailboxService,
     work_item_service: WorkItemService,
 ) -> None:
+    """将 Swarm、Mailbox 与 WorkItem 进程内控制面回调绑定到 NativeHarness。"""
     if "native" not in base_registries.harness_registry.registered_ids():
         return
     adapter = base_registries.harness_registry.get("native")
@@ -384,12 +385,15 @@ def _bind_native_control_ports(
         return snap.model_dump(mode="json")
 
     async def _mail_ask(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
-        kind_raw = str(payload.get("kind") or "question")
+        kind_raw = str(payload.get("kind") or "question").strip().lower()
+        kind: Literal["question", "handoff", "status"] = (
+            "handoff" if kind_raw == "handoff" else ("status" if kind_raw == "status" else "question")
+        )
         sent = await mailbox_service.send_message(
             from_bot_id=str(getattr(ctx, "agent_id", "") or ""),
             from_session_id=str(getattr(ctx, "session_id", "") or ""),
             to=str(payload["to"]),
-            kind="handoff" if kind_raw == "handoff" else "status",
+            kind=kind,
             payload={"subject": str(payload["subject"]), "body": str(payload["body"])},
         )
         return {"message_id": sent.message.id, "status": sent.delivery_disposition}

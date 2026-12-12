@@ -148,7 +148,7 @@ export function isValidMentionLeftBoundary(
   return /\s/.test(prev) || VALID_LEFT_OPENING_PUNCT.has(prev);
 }
 
-/** 判断 Bot 名称右侧是否为合法边界（排除 `@foo/bar` 路径与 ASCII 粘连 `@lead2`）。 */
+/** 判断 Bot 名称右侧是否为合法边界（排除 `@foo/bar`、`@foo\bar`、`@app.tsx` 等文件路径与 ASCII 粘连 `@lead2`）。 */
 export function isValidMentionRightBoundary(
   botName: string,
   text: string,
@@ -156,7 +156,13 @@ export function isValidMentionRightBoundary(
 ): boolean {
   if (endIndex >= text.length) return true;
   const next = text[endIndex] ?? '';
-  if (next === '/') return false;
+  if (next === '/' || next === '\\') return false;
+  if (next === '.') {
+    const afterDot = text[endIndex + 1] ?? '';
+    if (ASCII_TOKEN_CHAR_RE.test(afterDot)) {
+      return false;
+    }
+  }
   const lastChar = botName[botName.length - 1] ?? '';
   if (ASCII_TOKEN_CHAR_RE.test(lastChar) && ASCII_TOKEN_CHAR_RE.test(next)) {
     return false;
