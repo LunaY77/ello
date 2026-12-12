@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -44,6 +45,7 @@ from .base import (
     render_run_inputs,
     resolve_w3c_trace_context,
 )
+from .multimodal import stage_run_inputs_sync
 from .native_context import (
     compute_exact_context,
     count_text_tokens,
@@ -152,7 +154,13 @@ class NativeRunHandle:
         mark_fn = getattr(self._journal_log, "mark_input_persisted", None)
         if callable(mark_fn) and item.input_id:
             mark_fn(item.input_id)
-        await self._agent.steer(item.content, idempotency_id=item.input_id)
+        staged = await asyncio.to_thread(
+            stage_run_inputs_sync,
+            (item,),
+            session_id=self._request.session_id,
+            ello_home=self._request.ello_home,
+        )
+        await self._agent.steer(staged[0].content, idempotency_id=item.input_id)
         return True
 
     async def cancel(self) -> None:
@@ -456,6 +464,13 @@ class NativeRunHandle:
             )
             self._agent = agent
             self._transition("streaming")
+            staged_inputs = await asyncio.to_thread(
+                stage_run_inputs_sync,
+                self._request.inputs,
+                session_id=self._request.session_id,
+                ello_home=self._request.ello_home,
+            )
+            self._request = replace(self._request, inputs=staged_inputs)
             user_input = merge_inputs_for_agent(self._request)
             self._span_bridge.start_turn_llm(
                 model=self._effective_model,

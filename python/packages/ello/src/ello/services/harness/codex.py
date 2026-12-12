@@ -44,6 +44,7 @@ from .codex_protocol import (
     record_codex_usage,
     translate_codex_exec_event,
 )
+from .multimodal import extract_staged_image_paths
 from .run_auth import ELLO_RUN_AUTH_FILE_ENV
 from .subprocess_base import (
     CredentialFilter,
@@ -244,6 +245,12 @@ class CodexHarness(SubprocessHarness):
         for root in request.boundary.roots:
             if root != request.boundary.cwd:
                 argv.extend(["--add-dir", str(root)])
+        for img_path in extract_staged_image_paths(
+            request.inputs,
+            session_id=request.session_id,
+            ello_home=request.ello_home,
+        ):
+            argv.extend(["-i", img_path])
         argv.append("-")
         return argv
 

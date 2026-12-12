@@ -32,6 +32,7 @@ from .codex_protocol import (
     classify_codex_error,
     codex_thread_permission_params,
 )
+from .multimodal import build_codex_user_inputs
 from .run_auth import ELLO_RUN_AUTH_FILE_ENV
 from .subprocess_exec import SubprocessStreamState
 
@@ -212,6 +213,20 @@ async def handshake_and_start_codex_turn(
             thread_id = tid.strip()
             stream_state.harness_ref = thread_id
 
+    prefix_sections: list[str] = []
+    system_prompt = request.agent_spec.prompt.strip()
+    if system_prompt and not request.harness_ref:
+        prefix_sections.append(f"<bot-context>\n{system_prompt}\n</bot-context>")
+    if request.handoff_pack is not None and request.handoff_pack.summary_markdown:
+        prefix_sections.append(request.handoff_pack.summary_markdown)
+    input_blocks = await asyncio.to_thread(
+        build_codex_user_inputs,
+        request.inputs,
+        prefix_sections=prefix_sections,
+        fallback_prompt_text=prompt_text,
+        session_id=request.session_id,
+        ello_home=request.ello_home,
+    )
     span_bridge.start_turn_llm(model=request.model, input_payload=prompt_text)
     await send_jsonrpc(
         {
@@ -220,7 +235,7 @@ async def handshake_and_start_codex_turn(
             "method": "turn/start",
             "params": {
                 "threadId": thread_id or request.session_id,
-                "input": [{"type": "text", "text": prompt_text}],
+                "input": input_blocks,
             },
         }
     )

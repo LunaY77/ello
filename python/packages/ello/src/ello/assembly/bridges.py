@@ -42,6 +42,7 @@ from ello.services.harness import (
     SkillProbeService,
     TraceContext,
 )
+from ello.services.harness.multimodal import stage_run_inputs_sync
 from ello.services.inbox import (
     ChoiceInboxPayload,
     ChoiceOption,
@@ -232,10 +233,14 @@ class _WrappedHarnessRunHandle:
         *,
         inner: HarnessRunHandle,
         run_id: str,
+        session_id: str,
+        ello_home: Path,
         token_registry: RunTokenRegistry,
     ) -> None:
         self._inner = inner
         self._run_id = run_id
+        self._session_id = session_id
+        self._ello_home = ello_home
         self._token_registry = token_registry
         self._revoked = False
 
@@ -257,7 +262,17 @@ class _WrappedHarnessRunHandle:
             self._revoke_once()
 
     async def steer(self, item: RunInputItem) -> bool:
-        return await self._inner.steer(RunInput(input_id=item.input_id, content=item.text))
+        raw_input = RunInput(
+            input_id=item.input_id,
+            content=list(item.parts) if item.parts else item.text,
+        )
+        staged = await asyncio.to_thread(
+            stage_run_inputs_sync,
+            (raw_input,),
+            session_id=self._session_id,
+            ello_home=self._ello_home,
+        )
+        return await self._inner.steer(staged[0])
 
     async def cancel(self) -> None:
         try:
@@ -462,13 +477,26 @@ class HarnessRegistryRunner:
             if (request.traceparent or request.trace_id)
             else None
         )
+        raw_inputs = tuple(
+            RunInput(
+                input_id=item.input_id,
+                content=list(item.parts) if item.parts else item.text,
+            )
+            for item in request.inputs
+        )
+        staged_inputs = await asyncio.to_thread(
+            stage_run_inputs_sync,
+            raw_inputs,
+            session_id=request.session_id,
+            ello_home=self._home,
+        )
         harness_req = HarnessRunRequest(
             run_id=request.run_id,
             session_id=request.session_id,
             bot_id=request.bot_id,
             boundary=boundary,
             agent_spec=agent_spec,
-            inputs=tuple(RunInput(input_id=item.input_id, content=item.text) for item in request.inputs),
+            inputs=staged_inputs,
             harness_ref=request.harness_ref,
             model=request.model,
             fallback_model=request.fallback_model,
@@ -506,6 +534,8 @@ class HarnessRegistryRunner:
         return _WrappedHarnessRunHandle(
             inner=inner,
             run_id=request.run_id,
+            session_id=request.session_id,
+            ello_home=self._home,
             token_registry=self._tokens,
         )
 

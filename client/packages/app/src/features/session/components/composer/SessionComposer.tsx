@@ -70,6 +70,7 @@ import {
   normalizePermissionMode,
   resolveImageRefSegments,
   resolveModelCapability,
+  segmentsToPlainText,
   skillDescriptorToComposerSkill,
   stripTokenTriggerPrefix,
   type ComposerChatRef,
@@ -1097,18 +1098,21 @@ export function SessionComposer({
         }
       }
 
-      const resolvedSegments = resolveImageRefSegments(
-        currentDoc.segments,
-        latestDraft.attachments,
+      const submissionPlainText = segmentsToPlainText(
+        currentDoc.segments.filter((seg) => seg.type !== 'image_ref'),
       );
       const textWithQuotes = composeTextWithQuotes(
-        currentDoc.plainText,
+        submissionPlainText,
         latestQuotes,
       );
       const composed = composeSubmissionWithBrowserComments(
         textWithQuotes,
         latestDraft.attachments,
         latestBrowserComments,
+      );
+      const resolvedSegments = resolveImageRefSegments(
+        currentDoc.segments,
+        composed.attachments,
       );
 
       const effectiveDelivery: FollowUpDeliveryMode | undefined = running
@@ -1121,7 +1125,7 @@ export function SessionComposer({
 
       const apiSegments = composerSegmentsToApiSegments(
         resolvedSegments,
-        latestDraft.attachments,
+        composed.attachments,
       );
       const resolvedProjectId =
         localWorktreeOverride?.projectId ?? ctx.project?.id ?? null;

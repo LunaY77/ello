@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from ello.services.realtime import HARNESS_IDS, HarnessId, SessionEventType
 from ello.tracing.context import TRACEPARENT_ENV, TRACESTATE_ENV
 from ello_agent.images import UserInput
-from ello_agent.messages import InputTextPart
+from ello_agent.messages import InputImagePart, InputTextPart
 from ello_agent.models.profile import ReasoningEffort
 
 type PermissionMode = Literal["ask", "accept_edits", "smart_auto", "full_access"]
@@ -99,17 +99,31 @@ def _empty_json_dict() -> dict[str, JsonValue]:
     return {}
 
 
+def _format_image_summary(raw_url: str, *, staged_path: str | None = None) -> str:
+    if staged_path:
+        return f"[image: {staged_path}]"
+    if raw_url.startswith("data:"):
+        header, _, b64 = raw_url.partition(",")
+        mime = header[len("data:") :].split(";", 1)[0] or "image/*"
+        approx_bytes = max(1, (len(b64.strip()) * 3) // 4) if b64 else 0
+        return f"[image: {mime}, ~{approx_bytes}B]"
+    return f"[image] {raw_url}".strip()
+
+
 def _render_content_part(part: object) -> str:
     if isinstance(part, InputTextPart):
         return part.text
+    if isinstance(part, InputImagePart):
+        return _format_image_summary(part.image_url)
     if isinstance(part, Mapping):
         part_map = cast(Mapping[str, Any], part)
         part_type = str(part_map.get("type", ""))
         if part_type in {"input_text", "text"}:
             return str(part_map.get("text", ""))
         if part_type == "input_image":
-            path_val = part_map.get("path") or part_map.get("image_url") or ""
-            return f"[image] {path_val}".strip()
+            staged = part_map.get("staged_path") or part_map.get("path")
+            raw_url = str(part_map.get("image_url") or "")
+            return _format_image_summary(raw_url, staged_path=str(staged) if staged else None)
         return f"[{part_type or 'part'}]"
     return "[attachment]"
 

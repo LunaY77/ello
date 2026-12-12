@@ -171,7 +171,7 @@ class SessionIngressService:
         input_id = generate_id("inp_")
         run_input = RunInputItem(
             input_id=input_id,
-            text=compiled.rendered_text,
+            text=compiled.full_text,
             parts=compiled.parts,
             segments=compiled.serialized_segments,
             mentioned_bot_ids=tuple(item.bot_id for item in compiled.mentioned_bots),
@@ -224,7 +224,7 @@ class SessionIngressService:
             )
             compiled_item = RunInputItem(
                 input_id=generate_id("inp_"),
-                text=compiled.rendered_text,
+                text=compiled.full_text,
                 parts=compiled.parts,
                 segments=compiled.serialized_segments,
                 mentioned_bot_ids=tuple(item.bot_id for item in compiled.mentioned_bots),

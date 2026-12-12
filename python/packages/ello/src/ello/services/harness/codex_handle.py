@@ -36,6 +36,7 @@ from .base import (
 )
 from .codex_protocol import APPROVAL_METHODS, AppServerHandshakeError
 from .codex_rpc import CodexAppServerEventRouter, handshake_and_start_codex_turn, read_json_line
+from .multimodal import build_codex_user_inputs, stage_run_inputs_sync
 from .run_auth import (
     ELLO_RUN_AUTH_FILE_ENV,
     RunAuthPayload,
@@ -166,8 +167,15 @@ class CodexDualTrackHandle:
             return await self._fallback_handle.steer(item)
         if self._state != "streaming" or self._cancelled or self._proc is None:
             return False
-        text = render_run_inputs((item,))
-        if not text:
+        fallback_text = render_run_inputs((item,))
+        input_blocks = await asyncio.to_thread(
+            build_codex_user_inputs,
+            (item,),
+            fallback_prompt_text=fallback_text,
+            session_id=self._request.session_id,
+            ello_home=self._request.ello_home,
+        )
+        if not fallback_text and not input_blocks:
             return False
         return await self._send_jsonrpc(
             {
@@ -177,7 +185,7 @@ class CodexDualTrackHandle:
                 "params": {
                     "threadId": self._thread_id or self._request.session_id,
                     "expectedTurnId": self._turn_id or self._request.run_id,
-                    "input": [{"type": "text", "text": text}],
+                    "input": input_blocks,
                 },
             }
         )
@@ -421,6 +429,13 @@ class CodexDualTrackHandle:
                 self._span_bridge.finish_run(status="cancelled")
                 return self._build_app_server_result(status="cancelled")
             await self._prepare_run_auth_file()
+            staged_inputs = await asyncio.to_thread(
+                stage_run_inputs_sync,
+                self._request.inputs,
+                session_id=self._request.session_id,
+                ello_home=self._request.ello_home,
+            )
+            self._request = replace(self._request, inputs=staged_inputs)
             primary = await self._attempt_primary_track(timeout) if self._prefer_app_server else None
             result = primary if primary is not None else await self._run_exec_fallback()
             self._span_bridge.finish_run(

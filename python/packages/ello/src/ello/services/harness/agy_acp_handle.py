@@ -40,6 +40,7 @@ from .base import (
     render_run_inputs,
     resolve_w3c_trace_context,
 )
+from .multimodal import build_agy_acp_prompt_blocks
 from .run_auth import (
     ELLO_AGY_SESSIONS_DIR_ENV,
     RunAuthPayload,
@@ -106,6 +107,7 @@ class AgyDualTrackHandle:
         self._state: RunLifecycleState = "pending"
         self._cancelled = False
         self._poisoned_session = False
+        self._supports_image_prompt = True
         self._lease: AgyAcpSessionLease | None = None
         self._fallback_handle: HarnessRunHandle | None = None
         self._active_prompt_task: asyncio.Task[dict[str, Any]] | None = None
@@ -197,15 +199,21 @@ class AgyDualTrackHandle:
         lease = self._lease
         if self._state != "streaming" or self._cancelled or lease is None:
             return False
-        text = render_run_inputs((item,))
-        if not text:
+        prompt_blocks = await asyncio.to_thread(
+            build_agy_acp_prompt_blocks,
+            (item,),
+            supports_image=self._supports_image_prompt,
+            session_id=self._request.session_id,
+            ello_home=self._request.ello_home,
+        )
+        if not prompt_blocks:
             return False
         task = asyncio.create_task(
             lease.client.request(
                 "session/prompt",
                 {
                     "sessionId": lease.session_id,
-                    "prompt": [{"type": "text", "text": text}],
+                    "prompt": prompt_blocks,
                 },
                 fallback_model=self._request.fallback_model,
             ),
@@ -375,6 +383,7 @@ class AgyDualTrackHandle:
                 env=env,
                 isolated_gemini_dir=self._harness.isolated_gemini_dir,
             )
+            self._supports_image_prompt = server.initialize_info.supports_image_prompt
             lease = await self._open_or_resume_lease(server)
             self._lease = lease
             self._stream_state.harness_ref = lease.session_id
@@ -384,15 +393,28 @@ class AgyDualTrackHandle:
                 on_server_request=self._handle_server_request,
             )
             await self._apply_session_config(lease)
-            prompt_text = _compose_acp_user_prompt(self._request)
-            self._span_bridge.start_turn_llm(model=self._request.model, input_payload=prompt_text)
+            prompt_summary = _compose_acp_user_prompt(self._request)
+            handoff_md = (
+                self._request.handoff_pack.summary_markdown
+                if self._request.handoff_pack is not None and self._request.handoff_pack.summary_markdown
+                else None
+            )
+            prompt_blocks = await asyncio.to_thread(
+                build_agy_acp_prompt_blocks,
+                self._request.inputs,
+                handoff_markdown=handoff_md,
+                supports_image=self._supports_image_prompt,
+                session_id=self._request.session_id,
+                ello_home=self._request.ello_home,
+            )
+            self._span_bridge.start_turn_llm(model=self._request.model, input_payload=prompt_summary)
             self._transition("streaming")
             self._active_prompt_task = asyncio.create_task(
                 lease.client.request(
                     "session/prompt",
                     {
                         "sessionId": lease.session_id,
-                        "prompt": [{"type": "text", "text": prompt_text}],
+                        "prompt": prompt_blocks,
                     },
                     fallback_model=self._request.fallback_model,
                 ),

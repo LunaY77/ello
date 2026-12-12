@@ -49,6 +49,7 @@ from .claude_parser import (
     extract_claude_control_request,
     translate_claude_ndjson_event,
 )
+from .multimodal import build_claude_message_content
 from .subprocess_base import (
     CredentialFilter,
     SubprocessHarness,
@@ -246,22 +247,45 @@ class ClaudeHarness(SubprocessHarness):
         return argv
 
     def format_stdin_message(self, request: HarnessRunRequest, prompt_text: str) -> bytes:
-        """将首轮提示词编码为 Claude `stream-json` 用户消息帧经 `stdin` 发送。"""
+        """将首轮提示词（含可选内联图片块）编码为 Claude `stream-json` 用户消息帧经 `stdin` 发送。"""
+        prefix_sections: list[str] = []
+        if request.handoff_pack is not None and request.handoff_pack.summary_markdown:
+            prefix_sections.append(request.handoff_pack.summary_markdown)
+        content = build_claude_message_content(
+            request.inputs,
+            prefix_sections=prefix_sections,
+            fallback_prompt_text=prompt_text,
+            session_id=request.session_id,
+            ello_home=request.ello_home,
+        )
         payload = {
             "type": "user",
             "message": {
                 "role": "user",
-                "content": prompt_text,
+                "content": content,
             },
         }
         return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
     def format_steer_message(self, item: RunInput, request: HarnessRunRequest) -> bytes | None:
-        """将运行中 Steer 指令编码为新的 `stream-json` 用户帧。"""
-        text = render_run_inputs((item,))
-        if not text:
+        """将运行中 Steer 指令（含可选内联图片块）编码为新的 `stream-json` 用户帧。"""
+        fallback_text = render_run_inputs((item,))
+        content = build_claude_message_content(
+            (item,),
+            fallback_prompt_text=fallback_text,
+            session_id=request.session_id,
+            ello_home=request.ello_home,
+        )
+        if not content:
             return None
-        return self.format_stdin_message(request, text)
+        payload = {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": content,
+            },
+        }
+        return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
     async def handle_control_request(
         self,

@@ -57,6 +57,7 @@ class InputImagePart(_ExtraModel):
 
     type: Literal["input_image"] = "input_image"
     image_url: str
+    detail: Literal["low", "high", "auto"] | None = None
 
 
 class RefusalPart(_ExtraModel):
@@ -665,8 +666,44 @@ def total_usage(messages: Iterable[Message]) -> UsageTotals:
     return totals
 
 
+def _sanitize_projected_message_item(dumped: JsonObject) -> JsonObject:
+    raw_content = dumped.get("content")
+    if not isinstance(raw_content, list):
+        return dumped
+    cleaned_parts: list[Any] = []
+    for entry in cast("list[Any]", raw_content):
+        if not isinstance(entry, dict):
+            cleaned_parts.append(entry)
+            continue
+        part_dict = cast("JsonObject", entry)
+        part_type = part_dict.get("type")
+        if part_type == "input_image":
+            img_block: JsonObject = {
+                "type": "input_image",
+                "image_url": part_dict.get("image_url", ""),
+            }
+            if part_dict.get("detail") in {"low", "high", "auto"}:
+                img_block["detail"] = part_dict["detail"]
+            cleaned_parts.append(img_block)
+        elif part_type == "input_text":
+            cleaned_parts.append({"type": "input_text", "text": part_dict.get("text", "")})
+        elif part_type == "output_text":
+            cleaned_parts.append(
+                {
+                    "type": "output_text",
+                    "text": part_dict.get("text", ""),
+                    "annotations": part_dict.get("annotations", []),
+                }
+            )
+        elif part_type == "refusal":
+            cleaned_parts.append({"type": "refusal", "refusal": part_dict.get("refusal", "")})
+        else:
+            cleaned_parts.append(part_dict)
+    return {**dumped, "content": cleaned_parts}
+
+
 def project(messages: Sequence[Message]) -> list[JsonObject]:
-    """只在发送前渲染结构化块、剥离服务端字段，并舍去没有后继输出的推理项。"""
+    """只在发送前渲染结构化块、剥离服务端字段与非标准前端元数据，并舍去没有后继输出的推理项。"""
     seen: set[str | None] = set()
     items: list[JsonObject] = []
     for raw_message in reversed(messages):
@@ -682,7 +719,8 @@ def project(messages: Sequence[Message]) -> list[JsonObject]:
                     )
                 )
         else:
-            items.append(item.model_dump(mode="json", exclude={"id", "status"}, exclude_none=True))
+            dumped = item.model_dump(mode="json", exclude={"id", "status"}, exclude_none=True)
+            items.append(_sanitize_projected_message_item(dumped))
         if message.meta.response_id:
             seen.add(message.meta.response_id)
     return items[::-1]
