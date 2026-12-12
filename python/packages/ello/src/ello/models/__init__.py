@@ -1,14 +1,14 @@
 # pyright: strict
 """Ello 控制面 SQLAlchemy 2.0 ORM 模型、领域枚举与 Schema 常量统一出口。
 
-导入本包即自动向 `Base.metadata` 注册全部 29 张规范表（23 张核心业务表 + 3 张浏览器表 + 3 张系统表）。
+导入本包即自动向 `Base.metadata` 注册全部 40 张规范表（34 张核心业务表 + 3 张浏览器表 + 3 张系统表）。
 """
 
 from __future__ import annotations
 
 from .base import Base, RevisionMixin, TimestampMixin
 from .bot import BotProjectRow, BotRow, MemoryTidyRunRow
-from .bot_group import BotGroupMemberRow, BotGroupMessageRow, BotGroupRow
+from .bot_folder import BotFolderRow
 from .browser import BrowserProfileRow, BrowserTabRow, PageAnnotationRow
 from .connector import (
     ConnectorBotAclRow,
@@ -22,8 +22,7 @@ from .enums import (
     BROWSER_RESERVED_TABLES,
     CORE_BUSINESS_TABLES,
     ID_PREFIX_BOT,
-    ID_PREFIX_BOT_GROUP,
-    ID_PREFIX_BOT_GROUP_MESSAGE,
+    ID_PREFIX_BOT_FOLDER,
     ID_PREFIX_BOT_MESSAGE,
     ID_PREFIX_BROWSER_PROFILE,
     ID_PREFIX_BROWSER_TAB,
@@ -57,9 +56,6 @@ from .enums import (
     TABLE_NAMES,
     AnnotationAnchor,
     AnnotationRect,
-    BotGroupMessageSenderKind,
-    BotGroupMessageStatus,
-    BotGroupReplyPolicyKind,
     BotMessageKind,
     BotMessageStatus,
     BotPermissionMode,
@@ -137,8 +133,7 @@ __all__ = [
     "BROWSER_RESERVED_TABLES",
     "CORE_BUSINESS_TABLES",
     "ID_PREFIX_BOT",
-    "ID_PREFIX_BOT_GROUP",
-    "ID_PREFIX_BOT_GROUP_MESSAGE",
+    "ID_PREFIX_BOT_FOLDER",
     "ID_PREFIX_BOT_MESSAGE",
     "ID_PREFIX_BROWSER_PROFILE",
     "ID_PREFIX_BROWSER_TAB",
@@ -174,12 +169,7 @@ __all__ = [
     "AnnotationRect",
     "AppSettingRow",
     "Base",
-    "BotGroupMemberRow",
-    "BotGroupMessageRow",
-    "BotGroupMessageSenderKind",
-    "BotGroupMessageStatus",
-    "BotGroupReplyPolicyKind",
-    "BotGroupRow",
+    "BotFolderRow",
     "BotMessageKind",
     "BotMessageRow",
     "BotMessageStatus",

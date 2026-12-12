@@ -2,7 +2,6 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useBotGroupsStore } from '../model/bot-groups';
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
 import { Sidebar } from './Sidebar';
@@ -58,7 +57,6 @@ function seedBackend(): FakeBackend {
 
 describe('Sidebar (C09-C12 pure Bot-First)', () => {
   beforeEach(() => {
-    useBotGroupsStore.getState().reset();
     useWorkbenchWorktreesStore.getState().reset();
     const prefs = getPrefsActions();
     prefs.setLocale('zh-CN');
@@ -67,9 +65,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     prefs.setSidebarSort('recent');
     prefs.setPinnedBotIds([]);
     prefs.setManualBotOrder([]);
-    prefs.setTeamFolders([]);
-    prefs.setCollapsedGroupIds([]);
-    prefs.setMutedFolderIds([]);
+    prefs.setCollapsedFolderIds([]);
     getOverlaysActions().openDialog(null);
     const wb = getWorkbenchActions();
     wb.setSplit(null);
@@ -95,12 +91,12 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(getOverlaysState().dialog).toBe('palette');
   });
 
-  it('deduplicates pinned Bots so they do not appear twice in collapsible bot groups', async () => {
+  it('deduplicates pinned Bots in top section, preserves folder_id for unpin restore, and shows subtle Pinned above hint when all folder members are pinned', async () => {
     const backend = seedBackend();
-    backend.seedBotGroup({
-      id: 'f-core',
+    backend.seedBotFolder({
+      id: 'bfld_core',
       name: 'Core Squad',
-      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+      bot_ids: [SEED_BOT_IDS.devLead],
     });
     getPrefsActions().setPinnedBotIds([SEED_BOT_IDS.devLead]);
 
@@ -110,10 +106,27 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
 
     await screen.findByText('Core Squad');
     await screen.findByText('Dev Lead');
-    // Dev Lead must appear exactly once (in Pinned, not duplicated in Core Squad) and without forced @
+    // Dev Lead renders once in Pinned, hidden inside Core Squad, with subtle "已置顶" line inside expanded folder
     expect(screen.getAllByText('Dev Lead')).toHaveLength(1);
     expect(screen.queryByText('@dev-lead')).toBeNull();
-    expect(screen.getByText('QA Watch')).toBeInTheDocument();
+    expect(
+      document.querySelector('[data-slot="folder-pinned-above-hint"]'),
+    ).toHaveTextContent('已置顶');
+
+    // Unpinning Dev Lead automatically restores it inside Core Squad
+    getPrefsActions().setPinnedBotIds([]);
+    await waitFor(() => {
+      expect(
+        document.querySelector('[data-slot="folder-pinned-above-hint"]'),
+      ).toBeNull();
+    });
+    const folderChildren = document.querySelector<HTMLElement>(
+      '[data-slot="bot-folder-children"]',
+    );
+    expect(folderChildren?.textContent).toContain('Dev Lead');
+    expect(
+      backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead)?.folder_id,
+    ).toBe('bfld_core');
   });
 
   it('renders waiting_for_user session with amber needs_you StatusDot instead of blue running spinner', async () => {
@@ -153,7 +166,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
 
     // Open inline search and type needle -> automatically expands older sessions
     await user.click(screen.getByTestId('sidebar-inline-search-toggle'));
-    const input = screen.getByLabelText('筛选 Bot 或会话…');
+    const input = screen.getByLabelText('筛选 Bot 或文件夹…');
     await user.type(input, 'Needle');
 
     expect(
@@ -392,18 +405,18 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(devLeadBotRow.className).toContain('bg-accent');
   });
 
-  it('renders Plan A collapsible group container with 0.0px guide rail, dual hit-zones, zero horizontal divider, single-group deduplication, and multi-group synchronized highlight', async () => {
+  it('renders single-level BotFolderRow with 0.0px guide rail, CSS Grid collapse, zero horizontal divider, and exclusive membership', async () => {
     const user = userEvent.setup();
     const backend = seedBackend();
-    backend.seedBotGroup({
-      id: 'g-core',
+    backend.seedBotFolder({
+      id: 'bfld_core',
       name: 'Core Squad',
-      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+      bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
     });
-    backend.seedBotGroup({
-      id: 'g-release',
+    backend.seedBotFolder({
+      id: 'bfld_release',
       name: 'Release Room',
-      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.dailyBrief],
+      bot_ids: [SEED_BOT_IDS.dailyBrief],
     });
 
     renderWithProviders(<Sidebar />, {
@@ -414,44 +427,39 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     await screen.findByText('Core Squad');
     await screen.findByText('Release Room');
 
-    // Zero horizontal divider between groups and standalone bots (only Pinned may have a separator, and none is pinned here)
+    // Zero horizontal divider between folders and ungrouped bots (no pinned bots here)
     expect(screen.queryByRole('separator')).toBeNull();
 
     // Vertical guide rail aligns at 10.0px (ml-[9.5px] + 1px border-l + pl-[6px])
-    const groupContainers = Array.from(
+    const folderContainers = Array.from(
       document.querySelectorAll<HTMLElement>(
-        '[data-slot="bot-group-children"]',
+        '[data-slot="bot-folder-children"]',
       ),
     );
-    expect(groupContainers).toHaveLength(2);
-    expect(groupContainers[0]?.className).toContain('ml-[9.5px]');
-    expect(groupContainers[0]?.className).toContain('border-l');
-    expect(groupContainers[0]?.className).toContain('pl-[6px]');
+    expect(folderContainers).toHaveLength(2);
+    expect(folderContainers[0]?.className).toContain('ml-[9.5px]');
+    expect(folderContainers[0]?.className).toContain('border-l');
+    expect(folderContainers[0]?.className).toContain('pl-[6px]');
 
-    // Single-group member QA Watch is NOT duplicated in standalone area;
-    // Researcher (ungrouped) appears in standalone area
+    // Each bot renders exactly once: foldered bots in their single folder, Researcher in ungrouped area
+    expect(screen.getAllByText('Dev Lead')).toHaveLength(1);
     expect(screen.getAllByText('QA Watch')).toHaveLength(1);
+    expect(screen.getAllByText('Daily Brief')).toHaveLength(1);
     expect(screen.getAllByText('Researcher')).toHaveLength(1);
 
-    // Multi-group shared member Dev Lead appears in BOTH expanded groups and is highlighted in sync
-    const devLeadRows = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        `[data-bot-id="${SEED_BOT_IDS.devLead}"]`,
-      ),
+    // Clicking folder row toggles collapse and persists collapsedFolderIds
+    const folderRow = document.querySelector<HTMLElement>(
+      '[data-slot="bot-folder-row"][data-folder-id="bfld_core"]',
     );
-    expect(devLeadRows).toHaveLength(2);
-    expect(
-      devLeadRows.every((row) => row.className.includes('bg-accent')),
-    ).toBe(true);
-
-    // Dual hit-zones: clicking left chevron toggles collapse ONLY without changing active route
-    const toggleBtn = screen.getByRole('button', {
-      name: '展开或收起 Core Squad 成员',
-    });
-    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
-    await user.click(toggleBtn);
+    if (!folderRow) throw new Error('bfld_core folder row not found');
+    const folderToggle = folderRow.querySelector<HTMLButtonElement>(
+      '[data-slot="bot-folder-toggle"]',
+    );
+    if (!folderToggle) throw new Error('bfld_core toggle not found');
+    expect(folderToggle).toHaveAttribute('aria-expanded', 'true');
+    await user.click(folderToggle);
     await waitFor(() => {
-      expect(getPrefsState().collapsedGroupIds).toContain('g-core');
+      expect(getPrefsState().collapsedFolderIds).toContain('bfld_core');
     });
   });
 
@@ -484,7 +492,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(homeRow.querySelector('[data-slot="home-badge"]')).toBeNull();
   });
 
-  it('exposes New bot and New group under the + dropdown menu and removes New group from sort menu', async () => {
+  it('exposes New bot and New folder under the + dropdown menu with zero-modal inline folder creation', async () => {
     const user = userEvent.setup();
     const backend = seedBackend();
 
@@ -493,7 +501,7 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     });
     await screen.findByText('Dev Lead');
 
-    // Sort & view menu no longer contains "新建群聊"
+    // Sort & view menu no longer contains group items
     await user.click(screen.getByTestId('sidebar-sort-menu'));
     expect(
       await screen.findByRole('menuitemcheckbox', { name: '只看未读' }),
@@ -501,23 +509,29 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(screen.queryByRole('menuitem', { name: '新建群聊' })).toBeNull();
     await user.keyboard('{Escape}');
 
-    // + dropdown menu exposes both "新建 Bot" and "新建群聊"
+    // + dropdown menu exposes both "新建 Bot" and "新建文件夹"
     await user.click(screen.getByTestId('sidebar-add-menu'));
     const newBotItem = await screen.findByTestId('sidebar-menu-new-bot');
-    const newGroupItem = await screen.findByTestId('sidebar-menu-new-group');
+    const newFolderItem = await screen.findByTestId('sidebar-menu-new-folder');
     expect(newBotItem).toHaveTextContent('新建 Bot');
-    expect(newGroupItem).toHaveTextContent('新建群聊');
+    expect(newFolderItem).toHaveTextContent('新建文件夹');
 
     // Selecting "新建 Bot" opens the new-bot dialog in UI store
     await user.click(newBotItem);
     expect(getOverlaysState().dialog).toBe('new-bot');
     getOverlaysActions().openDialog(null);
 
-    // Selecting "新建群聊" opens BotGroupMembersDialog
+    // Selecting "新建文件夹" opens inline input without any modal dialog
     await user.click(screen.getByTestId('sidebar-add-menu'));
-    await user.click(await screen.findByTestId('sidebar-menu-new-group'));
-    expect(
-      await screen.findByRole('dialog', { name: '新建群聊' }),
-    ).toBeInTheDocument();
+    await user.click(await screen.findByTestId('sidebar-menu-new-folder'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const inlineInput = await screen.findByTestId('folder-inline-create-input');
+    await user.clear(inlineInput);
+    await user.type(inlineInput, '日常运营{Enter}');
+
+    await waitFor(() => {
+      expect(backend.botFolders.some((f) => f.name === '日常运营')).toBe(true);
+    });
+    expect(await screen.findByText('日常运营')).toBeInTheDocument();
   });
 });

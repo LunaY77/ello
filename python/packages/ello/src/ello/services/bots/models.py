@@ -97,6 +97,8 @@ class CreateBotInput(_FrozenModel):
     mem_tidy_config: BotMemoryTidyConfig = Field(default_factory=BotMemoryTidyConfig)
     notify_prefs: BotNotifyPrefs = Field(default_factory=BotNotifyPrefs)
     project_ids: tuple[str, ...] = ()
+    folder_id: str | None = None
+    folder_position: int = Field(default=0, ge=0)
     initial_soul: str | None = None
 
     @field_validator("name", mode="before")
@@ -134,6 +136,8 @@ class UpdateBotInput(_FrozenModel):
     mem_tidy_config: BotMemoryTidyConfig | None = None
     notify_prefs: BotNotifyPrefs | None = None
     project_ids: tuple[str, ...] | None = None
+    folder_id: str | None = None
+    folder_position: int | None = Field(default=None, ge=0)
 
     @field_validator("name", mode="before")
     @classmethod
@@ -172,6 +176,8 @@ class BotView(_FrozenModel):
     notify_prefs: BotNotifyPrefs
     project_ids: tuple[str, ...]
     projects: tuple[BotProjectGrant, ...]
+    folder_id: str | None = None
+    folder_position: int = 0
     home_session_id: str | None = None
     soul_revision: str
     revision: int

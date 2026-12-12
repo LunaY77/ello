@@ -1,5 +1,5 @@
 import type { InfiniteData } from '@tanstack/react-query';
-import { BellOff, Moon, ShieldAlert, Users } from 'lucide-react';
+import { BellOff, Moon, ShieldAlert } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -32,20 +32,10 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import {
-  queryKeys,
-  useBotGroups,
-  useBots,
-  useShell,
-} from '@/features/connection';
+import { queryKeys, useBots, useShell } from '@/features/connection';
 import { useNotificationPermission } from '@/features/notifications';
 import { useI18n } from '@/hooks/use-i18n';
-import type {
-  Bot,
-  BotGroupListResponse,
-  BotGroupView,
-  BotPage,
-} from '@/lib/api';
+import type { Bot, BotPage } from '@/lib/api';
 import { describeError } from '@/lib/errors';
 import { isDesktop } from '@/lib/platform';
 import {
@@ -92,7 +82,7 @@ function patchBotsMutedByMap(
   };
 }
 
-/** C32 · Q8 分级通知与免打扰矩阵：Radix Switch + 4 档预设联动 + 跨午夜 DND + 群聊/Bot 真实服务端静音。 */
+/** C32 · Q8 分级通知与免打扰矩阵：Radix Switch + 4 档预设联动 + 跨午夜 DND + Bot 真实服务端静音。 */
 export function NotificationsSection() {
   const { pick } = useI18n();
   const shell = useShell();
@@ -104,7 +94,6 @@ export function NotificationsSection() {
 
   const { permission, ask } = useNotificationPermission();
   const { bots, refetch: refetchBots } = useBots();
-  const { groups: botGroups, refetch: refetchGroups } = useBotGroups();
 
   const [scheduleDraft, setScheduleDraft] = useState({
     start: prefs.dnd.schedule.start,
@@ -116,9 +105,6 @@ export function NotificationsSection() {
     end: false,
   });
   const [pendingBotIds, setPendingBotIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const [pendingGroupIds, setPendingGroupIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
   const [muteError, setMuteError] = useState<string | null>(null);
@@ -291,62 +277,6 @@ export function NotificationsSection() {
     }
   };
 
-  const handleToggleGroupMute = async (
-    group: BotGroupView,
-    nextMuted: boolean,
-  ) => {
-    if (pendingGroupIds.has(group.id)) return;
-    setMuteError(null);
-
-    if (!shell) {
-      toast.error(
-        pick({
-          zh: '尚未连接控制面服务',
-          en: 'Not connected to control plane',
-        }),
-      );
-      return;
-    }
-
-    setPendingGroupIds((prev) => new Set(prev).add(group.id));
-    const prevGroups = shell.queryClient.getQueryData<BotGroupListResponse>(
-      queryKeys.botGroups(),
-    );
-    shell.queryClient.setQueryData<BotGroupListResponse>(
-      queryKeys.botGroups(),
-      (old) =>
-        old
-          ? {
-              ...old,
-              items: old.items.map((item) =>
-                item.id === group.id ? { ...item, muted: nextMuted } : item,
-              ),
-            }
-          : old,
-    );
-
-    try {
-      await shell.api.updateBotGroup(group.id, {
-        muted: nextMuted,
-      });
-      await shell.queryClient.invalidateQueries({
-        queryKey: queryKeys.botGroups(),
-      });
-      await refetchGroups();
-    } catch (error) {
-      shell.queryClient.setQueryData(queryKeys.botGroups(), prevGroups);
-      const message = describeError(error).text;
-      setMuteError(message);
-      toast.error(message);
-    } finally {
-      setPendingGroupIds((prev) => {
-        const next = new Set(prev);
-        next.delete(group.id);
-        return next;
-      });
-    }
-  };
-
   const presetOptions: readonly {
     id: NotificationPreset;
     label: string;
@@ -391,8 +321,8 @@ export function NotificationsSection() {
       <SettingsSectionHeader
         title={pick({ zh: '通知与免打扰', en: 'Notifications & DND' })}
         description={pick({
-          zh: '配置分级通知预设、跨午夜定时免打扰（DND）以及按群聊或单个 Bot 的独立静音策略。',
-          en: 'Configure tiered notification presets, overnight Do Not Disturb schedules, and per-group or per-bot mutes.',
+          zh: '配置分级通知预设、跨午夜定时免打扰（DND）以及单个 Bot 的独立静音策略。',
+          en: 'Configure tiered notification presets, overnight Do Not Disturb schedules, and per-bot mutes.',
         })}
       />
 
@@ -773,89 +703,10 @@ export function NotificationsSection() {
             onRetry={() => {
               setMuteError(null);
               void refetchBots();
-              void refetchGroups();
             }}
           />
         </SettingsGroup>
       )}
-
-      <SettingsGroup
-        title={
-          <span className="inline-flex items-center gap-1.5">
-            <span>{pick({ zh: '按群聊静音', en: 'Mute by group' })}</span>
-            <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
-              {botGroups.length}
-            </span>
-          </span>
-        }
-      >
-        {botGroups.length > 0 ? (
-          <CollapsibleSettingsList
-            items={botGroups}
-            limit={5}
-            ariaLabel={pick({ zh: '群聊静音列表', en: 'Group mute list' })}
-            testIdPrefix="mute-groups"
-            getKey={(group) => group.id}
-            expandLabel={(remaining) =>
-              pick({
-                zh: `展开其余 ${remaining} 项`,
-                en: `Show ${remaining} more`,
-              })
-            }
-            collapseLabel={pick({ zh: '收起', en: 'Show less' })}
-            renderItem={(group) => {
-              const muted = group.muted;
-              const busy = pendingGroupIds.has(group.id);
-              return (
-                <div className="flex min-h-[44px] items-center justify-between gap-3 px-4 py-2.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <Users
-                      aria-hidden="true"
-                      className="size-3.5 shrink-0 text-muted-foreground"
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-[13px] font-medium text-foreground">
-                        {group.name}
-                      </div>
-                      <div className="text-[11px] text-muted-foreground tabular-nums">
-                        {pick({
-                          zh: `${group.member_bot_ids.length} 位成员`,
-                          en: `${group.member_bot_ids.length} members`,
-                        })}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2.5">
-                    <SettingsStatusBadge tone={muted ? 'neutral' : 'ready'}>
-                      {muted
-                        ? pick({ zh: '已静音', en: 'Muted' })
-                        : pick({ zh: '正常', en: 'Active' })}
-                    </SettingsStatusBadge>
-                    <Switch
-                      aria-label={pick({
-                        zh: `静音群聊 ${group.name}`,
-                        en: `Mute group ${group.name}`,
-                      })}
-                      checked={muted}
-                      disabled={busy}
-                      onCheckedChange={(checked) => {
-                        void handleToggleGroupMute(group, checked);
-                      }}
-                    />
-                  </div>
-                </div>
-              );
-            }}
-          />
-        ) : (
-          <div className="px-4 py-3 text-[12px] text-muted-foreground">
-            {pick({
-              zh: '暂无多 Bot 群聊，可在侧栏创建群聊后在此单独静音。',
-              en: 'No bot groups yet. Create a group in the sidebar to mute it here.',
-            })}
-          </div>
-        )}
-      </SettingsGroup>
 
       <SettingsGroup
         title={
@@ -938,8 +789,8 @@ export function NotificationsSection() {
 
       <WhereToChange>
         {pick({
-          zh: `分级通知与免打扰偏好实时联动侧栏、底栏与系统通知；群聊与单个 Bot 的静音状态持久化在控制面服务端。系统通知权限由${isDesktop() ? '系统设置' : '浏览器'}决定。`,
-          en: `Notification tiers and DND sync immediately across the sidebar, status bar, and OS alerts; group and bot mute states persist on the control plane. OS notification permission is managed by ${isDesktop() ? 'System Settings' : 'the browser'}.`,
+          zh: `分级通知与免打扰偏好实时联动侧栏、底栏与系统通知；单个 Bot 的静音状态持久化在控制面服务端。系统通知权限由${isDesktop() ? '系统设置' : '浏览器'}决定。`,
+          en: `Notification tiers and DND sync immediately across the sidebar, status bar, and OS alerts; per-bot mute states persist on the control plane. OS notification permission is managed by ${isDesktop() ? 'System Settings' : 'the browser'}.`,
         })}
       </WhereToChange>
     </div>

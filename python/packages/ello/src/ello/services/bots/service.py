@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
-from ello.models import BotRow
+from ello.models import BotFolderRow, BotRow
 from ello.models.enums import ID_PREFIX_BOT, ID_PREFIX_SESSION, ProjectAccessRole, generate_id
 from ello.services.memory import MemoryCoordinator, MemoryLayout, default_soul_content
 from ello.services.realtime import RealtimeHub
@@ -110,6 +110,13 @@ class BotRegistry:
 
     # ==================== CRUD & Query ====================
 
+    async def _ensure_folder_exists(self, folder_id: str | None) -> None:
+        if folder_id is None:
+            return
+        async with self._db.read_session() as session:
+            if await session.get(BotFolderRow, folder_id) is None:
+                raise ResourceNotFoundError(entity="bot_folder", entity_id=folder_id)
+
     async def create(self, payload: CreateBotInput) -> BotView:
         """创建新 Bot：生成不可变 ULID `bot_...`、初始化磁盘目录与默认 `SOUL.md`、自动创建唯一 `Home Chat`。"""
         name = validate_bot_name(payload.name)
@@ -118,6 +125,7 @@ class BotRegistry:
 
         unique_project_ids = tuple(dict.fromkeys(payload.project_ids))
         await self._bot_projects.ensure_projects_exist(unique_project_ids)
+        await self._ensure_folder_exists(payload.folder_id)
 
         bot_id = generate_id(ID_PREFIX_BOT)
         initial_soul = (
@@ -247,6 +255,8 @@ class BotRegistry:
         )
         if project_ids_update is not None:
             await self._bot_projects.ensure_projects_exist(project_ids_update)
+        if "folder_id" in fields_set:
+            await self._ensure_folder_exists(payload.folder_id)
 
         if new_name is not None:
             existing_owner = await self._bots.get_by_name(new_name)

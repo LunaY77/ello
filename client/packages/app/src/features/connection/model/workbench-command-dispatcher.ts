@@ -47,8 +47,7 @@ function isViewingBotSpaceRoute(pathname: string): boolean {
     pathname.startsWith('/tasks') ||
     pathname.startsWith('/settings') ||
     pathname.startsWith('/automations') ||
-    pathname.startsWith('/connectors') ||
-    pathname.startsWith('/g/')
+    pathname.startsWith('/connectors')
   ) {
     return false;
   }

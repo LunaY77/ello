@@ -24,6 +24,8 @@ class BotRow(RevisionMixin, TimestampMixin, Base):
             "who_can_ask IN ('owner_only', 'whitelist', 'any_connector_peer')",
             name="ck_bots_who_can_ask",
         ),
+        CheckConstraint("folder_position >= 0", name="ck_bots_folder_position"),
+        Index("idx_bots_folder", "folder_id", text("folder_position ASC")),
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -56,6 +58,12 @@ class BotRow(RevisionMixin, TimestampMixin, Base):
     mem_tidy_config_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
     notify_prefs_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
     soul_revision: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    folder_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("bot_folders.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    folder_position: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
 
 class BotProjectRow(Base):

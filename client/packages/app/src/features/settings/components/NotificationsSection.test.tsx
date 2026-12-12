@@ -104,9 +104,7 @@ describe('Notifications page (C32)', () => {
         },
         preset: 'all',
         tiers: { p0: true, p1: true, p2: true },
-        mutedFolderIds: [],
       },
-      teamFolders: [],
     });
   });
 
@@ -178,33 +176,14 @@ describe('Notifications page (C32)', () => {
     expect(getPrefsState().notifications.dnd.allowP0Bypass).toBe(false);
   });
 
-  it('mutes and rolls back on failure for individual bots and real bot groups', async () => {
+  it('mutes and rolls back on failure for individual bots', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
     const firstBot = backend.bots[0];
-    const secondBot = backend.bots[1];
-    if (!firstBot || !secondBot) throw new Error('expected seeded bots');
-
-    const now = new Date().toISOString();
-    backend.botGroups = [
-      {
-        id: 'grp_core',
-        name: 'Core Eng',
-        member_bot_ids: [firstBot.id, secondBot.id],
-        reply_policy: { kind: 'all' },
-        muted: false,
-        unread: false,
-        last_message: null,
-        last_message_at: null,
-        revision: 1,
-        created_at: now,
-        updated_at: now,
-      },
-    ];
+    if (!firstBot) throw new Error('expected seeded bots');
 
     render(sinkWith('granted'), backend);
 
-    expect(screen.queryByText(/TeamFolder/)).toBeNull();
     expect(screen.queryByText(/跨设备同步/)).toBeNull();
 
     const botSwitch = await screen.findByRole('switch', {
@@ -222,89 +201,44 @@ describe('Notifications page (C32)', () => {
             req.path === `/v1/bots/${firstBot.id}/mute`,
         ),
       ).toBe(true);
+      expect(botSwitch).toHaveAttribute('aria-checked', 'true');
     });
 
-    // Group mute succeeds via PATCH /v1/bot-groups/{id}
-    const groupSwitch = await screen.findByRole('switch', {
-      name: '静音群聊 Core Eng',
-    });
-    expect(groupSwitch).toHaveAttribute('aria-checked', 'false');
-    await user.click(groupSwitch);
-    await waitFor(() => {
-      expect(
-        backend.requests.some(
-          (req) =>
-            req.method === 'PATCH' && req.path === '/v1/bot-groups/grp_core',
-        ),
-      ).toBe(true);
-    });
-    expect(groupSwitch).toHaveAttribute('aria-checked', 'true');
-
-    // Group unmute fails -> rolls back to muted=true and displays inline error
+    // Bot unmute fails -> rolls back to muted=true and displays inline error
     backend.failNext(
-      (req) => req.method === 'PATCH' && req.path === '/v1/bot-groups/grp_core',
+      (req) =>
+        req.method === 'POST' && req.path === `/v1/bots/${firstBot.id}/unmute`,
       'network',
     );
-    await user.click(groupSwitch);
+    await user.click(botSwitch);
 
     await waitFor(() => {
-      expect(groupSwitch).toHaveAttribute('aria-checked', 'true');
+      expect(botSwitch).toHaveAttribute('aria-checked', 'true');
       expect(
         screen.getByText('更新静音状态失败，已回滚至上次状态。'),
       ).toBeInTheDocument();
     });
   });
 
-  it('rolls back only the failed group mute without clobbering concurrent mutations', async () => {
+  it('rolls back only the failed bot mute without clobbering concurrent mutations', async () => {
     const backend = new FakeBackend();
     const botA = backend.bots[0];
     const botB = backend.bots[1];
     if (!botA || !botB) throw new Error('expected at least two seeded bots');
-    const now = new Date().toISOString();
-
-    backend.botGroups = [
-      {
-        id: 'grp_alpha',
-        name: 'Alpha',
-        member_bot_ids: [botA.id, botB.id],
-        reply_policy: { kind: 'all' },
-        muted: false,
-        unread: false,
-        last_message: null,
-        last_message_at: null,
-        revision: 1,
-        created_at: now,
-        updated_at: now,
-      },
-      {
-        id: 'grp_beta',
-        name: 'Beta',
-        member_bot_ids: [botA.id, botB.id],
-        reply_policy: { kind: 'all' },
-        muted: false,
-        unread: false,
-        last_message: null,
-        last_message_at: null,
-        revision: 1,
-        created_at: now,
-        updated_at: now,
-      },
-    ];
 
     render(sinkWith('granted'), backend);
-    const alphaSwitch = await screen.findByRole('switch', {
-      name: '静音群聊 Alpha',
+    const switchA = await screen.findByRole('switch', {
+      name: `静音 ${botA.name}`,
     });
-    const betaSwitch = screen.getByRole('switch', { name: '静音群聊 Beta' });
+    const switchB = screen.getByRole('switch', { name: `静音 ${botB.name}` });
 
     backend.failNext(
-      (req) =>
-        req.method === 'PATCH' && req.path === '/v1/bot-groups/grp_alpha',
+      (req) => req.method === 'POST' && req.path === `/v1/bots/${botA.id}/mute`,
       'network',
     );
 
-    fireEvent.click(alphaSwitch);
-    fireEvent.click(betaSwitch);
+    fireEvent.click(switchA);
+    fireEvent.click(switchB);
 
     await waitFor(() => {
       expect(
@@ -313,8 +247,8 @@ describe('Notifications page (C32)', () => {
     });
 
     await waitFor(() => {
-      expect(betaSwitch).toHaveAttribute('aria-checked', 'true');
-      expect(alphaSwitch).toHaveAttribute('aria-checked', 'false');
+      expect(switchB).toHaveAttribute('aria-checked', 'true');
+      expect(switchA).toHaveAttribute('aria-checked', 'false');
     });
   });
 

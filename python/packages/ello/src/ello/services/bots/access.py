@@ -52,6 +52,7 @@ _NON_NULLABLE_UPDATE_FIELDS: frozenset[str] = frozenset(
         "mem_tidy_config",
         "notify_prefs",
         "project_ids",
+        "folder_position",
     }
 )
 
@@ -120,6 +121,33 @@ def validate_non_null_updates(payload: UpdateBotInput, fields_set: set[str]) -> 
             )
 
 
+def _apply_json_updates(
+    payload: UpdateBotInput,
+    fields_set: set[str],
+    values: dict[str, Any],
+    patch: dict[str, JsonValue],
+) -> None:
+    if "allowed_skills" in fields_set and payload.allowed_skills is not None:
+        skills_list = list(payload.allowed_skills)
+        values["allowed_skills_json"] = dumps_json(skills_list)
+        patch["allowed_skills"] = list(skills_list)
+
+    json_model_fields = (
+        ("tools_config", "tools_config_json"),
+        ("patrol_config", "patrol_config_json"),
+        ("mem_tidy_config", "mem_tidy_config_json"),
+        ("notify_prefs", "notify_prefs_json"),
+    )
+    for attr, col in json_model_fields:
+        if attr not in fields_set:
+            continue
+        model_val = getattr(payload, attr)
+        if model_val is not None:
+            dumped = cast(dict[str, JsonValue], model_val.model_dump(mode="json"))
+            values[col] = dumps_json(dumped)
+            patch[attr] = dumped
+
+
 def build_update_values(
     payload: UpdateBotInput,
     fields_set: set[str],
@@ -142,6 +170,8 @@ def build_update_values(
         "default_permission_mode",
         "computer_target",
         "who_can_ask",
+        "folder_id",
+        "folder_position",
     )
     for field in scalar_fields:
         if field not in fields_set:
@@ -154,32 +184,17 @@ def build_update_values(
         values[field] = val
         patch[field] = val
 
+    if "folder_id" in fields_set and payload.folder_id is None and "folder_position" not in fields_set:
+        values["folder_position"] = 0
+        patch["folder_position"] = 0
+
     for bool_field in ("enabled", "paused", "muted", "default_fast"):
         if bool_field in fields_set:
             bval = bool(getattr(payload, bool_field))
             values[bool_field] = int(bval)
             patch[bool_field] = bval
 
-    if "allowed_skills" in fields_set and payload.allowed_skills is not None:
-        skills_list = list(payload.allowed_skills)
-        values["allowed_skills_json"] = dumps_json(skills_list)
-        patch["allowed_skills"] = list(skills_list)
-
-    json_model_fields = (
-        ("tools_config", "tools_config_json"),
-        ("patrol_config", "patrol_config_json"),
-        ("mem_tidy_config", "mem_tidy_config_json"),
-        ("notify_prefs", "notify_prefs_json"),
-    )
-    for attr, col in json_model_fields:
-        if attr not in fields_set:
-            continue
-        model_val = getattr(payload, attr)
-        if model_val is not None:
-            dumped = cast(dict[str, JsonValue], model_val.model_dump(mode="json"))
-            values[col] = dumps_json(dumped)
-            patch[attr] = dumped
-
+    _apply_json_updates(payload, fields_set, values, patch)
     return values, patch, new_name
 
 
@@ -360,6 +375,8 @@ def row_to_view(row: BotRow, maps: BotHydrationMaps) -> BotView:
         notify_prefs=BotNotifyPrefs.model_validate(_parse_json_dict(row.notify_prefs_json)),
         project_ids=tuple(g.project_id for g in grants),
         projects=grants,
+        folder_id=row.folder_id,
+        folder_position=row.folder_position,
         home_session_id=maps.home_by_bot.get(row.id),
         soul_revision=row.soul_revision,
         revision=row.revision,

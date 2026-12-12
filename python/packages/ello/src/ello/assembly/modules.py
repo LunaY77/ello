@@ -26,7 +26,7 @@ from ello.assembly.registries import BaseRegistries, RuntimeRegistries, finalize
 from ello.assembly.resources import CoreResources, RuntimeResources, finalize_runtime_resources
 from ello.core.lifespan import LifespanCoordinator
 from ello.services.bootstrap import BootstrapService
-from ello.services.bot_groups import BotGroupService, SchedulerBotGroupReplyExecutor
+from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
 from ello.services.connectors import ChannelRouter, ConnectorManager, ConnectorOutbox
@@ -61,7 +61,7 @@ class RuntimeModules:
     memory_hot_reloader: MemoryHotReloader
     memory_coordinator: MemoryCoordinator
     bot_registry: BotRegistry
-    bot_group_service: BotGroupService
+    bot_folder_service: BotFolderService
     inbox_service: InboxService
     directory_browser: DirectoryBrowser
     fs_watcher: FsWatcher
@@ -264,15 +264,7 @@ def build_modules(
         mailbox_service=mailbox_service,
         work_item_service=work_item_service,
     )
-    bot_group_service = BotGroupService(
-        database,
-        executor=SchedulerBotGroupReplyExecutor(
-            db=database,
-            scheduler=scheduler,
-            journal=core.session_journal,
-        ),
-        task_registry=lifespan.registry,
-    )
+    bot_folder_service = BotFolderService(database)
     bootstrap_service = BootstrapService(database, environ=environ)
 
     internal_bridge_deps = InternalBridgeDependencies(
@@ -312,7 +304,7 @@ def build_modules(
         memory_hot_reloader=memory_hot_reloader,
         memory_coordinator=memory_coordinator,
         bot_registry=bot_registry,
-        bot_group_service=bot_group_service,
+        bot_folder_service=bot_folder_service,
         inbox_service=inbox_service,
         directory_browser=directory_browser,
         fs_watcher=fs_watcher,

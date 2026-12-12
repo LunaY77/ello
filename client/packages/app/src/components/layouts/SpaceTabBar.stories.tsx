@@ -294,27 +294,3 @@ export const SplitTwoPaneActive: Story = {
     },
   },
 };
-
-export const GroupSpacePinnedOnly: Story = {
-  args: {
-    spaceKind: 'group',
-    groupTitle: 'Core Engineering',
-    layout: {
-      primary: {
-        tabs: [
-          {
-            id: 'group:grp-core',
-            kind: 'group',
-            pinned: true,
-            title: 'Core Engineering',
-            groupId: 'grp-core',
-          },
-        ],
-        activeTabId: 'group:grp-core',
-      },
-      secondary: null,
-      splitRatio: 0.52,
-      focusedPane: 'primary',
-    },
-  },
-};

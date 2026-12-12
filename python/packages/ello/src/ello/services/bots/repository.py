@@ -209,6 +209,8 @@ class BotRepository:
         mem_tidy_config: dict[str, Any] | None = None,
         notify_prefs: dict[str, Any] | None = None,
         soul_revision: str = "",
+        folder_id: str | None = None,
+        folder_position: int = 0,
     ) -> BotRow:
         """创建 Bot 记录并登记 `bot.created` 增量变更。"""
         cleaned_name = validate_bot_name(name)
@@ -242,6 +244,8 @@ class BotRepository:
                     mem_tidy_config_json=dumps_json(mem_tidy_config or {}),
                     notify_prefs_json=dumps_json(notify_prefs or {}),
                     soul_revision=soul_revision,
+                    folder_id=folder_id,
+                    folder_position=folder_position,
                     revision=1,
                     created_at=now,
                     updated_at=now,
@@ -296,6 +300,8 @@ class BotRepository:
                     mem_tidy_config_json=dumps_json(payload.mem_tidy_config.model_dump(mode="json")),
                     notify_prefs_json=dumps_json(payload.notify_prefs.model_dump(mode="json")),
                     soul_revision=soul_etag,
+                    folder_id=payload.folder_id,
+                    folder_position=payload.folder_position if payload.folder_id is not None else 0,
                     revision=1,
                     created_at=now,
                     updated_at=now,
@@ -360,6 +366,8 @@ class BotRepository:
         mem_tidy_config: dict[str, Any] | Unset = UNSET,
         notify_prefs: dict[str, Any] | Unset = UNSET,
         soul_revision: str | Unset = UNSET,
+        folder_id: str | Unset | None = UNSET,
+        folder_position: int | Unset = UNSET,
     ) -> BotRow:
         """按乐观锁 `expected_revision` 更新 Bot 配置字段。"""
         values, patch, cleaned_name_for_err = _collect_repo_update_payload(
@@ -378,6 +386,8 @@ class BotRepository:
                 "computer_target": computer_target,
                 "who_can_ask": who_can_ask,
                 "soul_revision": soul_revision,
+                "folder_id": folder_id,
+                "folder_position": folder_position,
             },
             bool_updates={
                 "enabled": enabled,

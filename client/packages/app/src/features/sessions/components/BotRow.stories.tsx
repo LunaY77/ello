@@ -17,8 +17,22 @@ if (!devLeadBot) {
 }
 
 const sampleFolders = [
-  { id: 'f1', name: 'Core Team', botIds: [], collapsed: false },
-  { id: 'f2', name: 'Infra Ops', botIds: [devLeadBot.id], collapsed: false },
+  {
+    id: 'bfld_core',
+    name: '研发主力',
+    position: 0,
+    revision: 1,
+    created_at: '2026-11-23T08:00:00.000Z',
+    updated_at: '2026-11-23T08:00:00.000Z',
+  },
+  {
+    id: 'bfld_ops',
+    name: '运维巡检',
+    position: 1,
+    revision: 1,
+    created_at: '2026-11-23T08:00:00.000Z',
+    updated_at: '2026-11-23T08:00:00.000Z',
+  },
 ];
 
 const meta = {

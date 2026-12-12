@@ -177,7 +177,7 @@ export class ApiClient {
   readonly handoverSession: SessionActionsApi['handoverSession'];
   readonly image: SessionsApi['image'];
 
-  // ---- F. Work Items、Connectors 与协同控制面（Inbox/Workflows/Swarms/Bot Groups） ----
+  // ---- F. Work Items、Connectors 与协同控制面（Inbox/Workflows/Swarms/Bot Folders） ----
   readonly listWorkItems: WorkItemsApi['listWorkItems'];
   readonly createWorkItem: WorkItemsApi['createWorkItem'];
   readonly getWorkItem: WorkItemsApi['getWorkItem'];
@@ -217,14 +217,12 @@ export class ApiClient {
   readonly listWorkflowRuns: CoordinationApi['listWorkflowRuns'];
   readonly listSwarmTasks: CoordinationApi['listSwarmTasks'];
   readonly listSwarmMessages: CoordinationApi['listSwarmMessages'];
-  readonly listBotGroups: CoordinationApi['listBotGroups'];
-  readonly createBotGroup: CoordinationApi['createBotGroup'];
-  readonly getBotGroup: CoordinationApi['getBotGroup'];
-  readonly updateBotGroup: CoordinationApi['updateBotGroup'];
-  readonly deleteBotGroup: CoordinationApi['deleteBotGroup'];
-  readonly listBotGroupMessages: CoordinationApi['listBotGroupMessages'];
-  readonly sendBotGroupMessage: CoordinationApi['sendBotGroupMessage'];
-  readonly markBotGroupRead: CoordinationApi['markBotGroupRead'];
+  readonly listBotFolders: CoordinationApi['listBotFolders'];
+  readonly createBotFolder: CoordinationApi['createBotFolder'];
+  readonly updateBotFolder: CoordinationApi['updateBotFolder'];
+  readonly reorderBotFolders: CoordinationApi['reorderBotFolders'];
+  readonly deleteBotFolder: CoordinationApi['deleteBotFolder'];
+  readonly markBotFolderRead: CoordinationApi['markBotFolderRead'];
 
   constructor(target: ApiTarget, fetchImpl: Fetch = fetch) {
     this.#transport = new ApiTransport(target, fetchImpl);
@@ -394,14 +392,12 @@ export class ApiClient {
     this.listWorkflowRuns = coordination.listWorkflowRuns;
     this.listSwarmTasks = coordination.listSwarmTasks;
     this.listSwarmMessages = coordination.listSwarmMessages;
-    this.listBotGroups = coordination.listBotGroups;
-    this.createBotGroup = coordination.createBotGroup;
-    this.getBotGroup = coordination.getBotGroup;
-    this.updateBotGroup = coordination.updateBotGroup;
-    this.deleteBotGroup = coordination.deleteBotGroup;
-    this.listBotGroupMessages = coordination.listBotGroupMessages;
-    this.sendBotGroupMessage = coordination.sendBotGroupMessage;
-    this.markBotGroupRead = coordination.markBotGroupRead;
+    this.listBotFolders = coordination.listBotFolders;
+    this.createBotFolder = coordination.createBotFolder;
+    this.updateBotFolder = coordination.updateBotFolder;
+    this.reorderBotFolders = coordination.reorderBotFolders;
+    this.deleteBotFolder = coordination.deleteBotFolder;
+    this.markBotFolderRead = coordination.markBotFolderRead;
   }
 
   /** 通道一：订阅全局控制面增量流（`GET /v1/events/stream`），支持 `Last-Event-ID` 断点续传。 */

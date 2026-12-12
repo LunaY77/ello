@@ -392,6 +392,8 @@ export function createDefaultBots(stamp: string): Bot[] {
       paused: false,
       archived_at: null,
       home_session_id: 'home-dev-lead',
+      folder_id: null,
+      folder_position: 0,
       project_ids: [SEED_PROJECT_IDS.ello, SEED_PROJECT_IDS.elloWeb],
       projects: [
         {
@@ -448,6 +450,8 @@ export function createDefaultBots(stamp: string): Bot[] {
       paused: false,
       archived_at: null,
       home_session_id: 'home-daily-brief',
+      folder_id: null,
+      folder_position: 0,
       project_ids: [],
       projects: [],
       soul_revision: 'soul-rev-daily-brief',
@@ -491,6 +495,8 @@ export function createDefaultBots(stamp: string): Bot[] {
       paused: false,
       archived_at: null,
       home_session_id: 'home-researcher',
+      folder_id: null,
+      folder_position: 0,
       project_ids: [SEED_PROJECT_IDS.ello],
       projects: [
         {
@@ -541,6 +547,8 @@ export function createDefaultBots(stamp: string): Bot[] {
       paused: true,
       archived_at: null,
       home_session_id: 'home-qa-watch',
+      folder_id: null,
+      folder_position: 0,
       project_ids: [SEED_PROJECT_IDS.ello, SEED_PROJECT_IDS.elloWeb],
       projects: [
         {

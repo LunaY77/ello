@@ -5,7 +5,6 @@ import {
   flushWorkbenchSpacesPersist,
   getWorkbenchActions,
   getWorkbenchState,
-  groupSpaceKey,
   MAX_SPACE_PANE_TABS,
   rehydrateWorkbenchSpaces,
   resetWorkbenchState,
@@ -79,7 +78,7 @@ describe('workbench store (Bot Spaces v2)', () => {
     ).toEqual(['home:bot_alpha', 'session:sess_side_2', 'session:sess_side_1']);
   });
 
-  it('isolates tabs and split layouts across Bot Spaces and Group Spaces', () => {
+  it('isolates tabs and split layouts across Bot Spaces', () => {
     const actions = getWorkbenchActions();
     actions.openToolTab('bot_a', { kind: 'terminal', title: 'zsh A' });
     actions.openToolTab('bot_b', {
@@ -87,10 +86,9 @@ describe('workbench store (Bot Spaces v2)', () => {
       title: 'Docs B',
       url: 'https://example.com',
     });
-    actions.activateGroupSpace('grp_1', 'Core Team');
 
     const state = getWorkbenchState();
-    expect(state.activeSpaceKey).toBe(groupSpaceKey('grp_1'));
+    expect(state.activeSpaceKey).toBe(botSpaceKey('bot_b'));
     expect(state.lastBotSpaceKey).toBe(botSpaceKey('bot_b'));
     expect(
       state.spacesByKey[botSpaceKey('bot_a')]?.primary.tabs.some(
@@ -102,12 +100,51 @@ describe('workbench store (Bot Spaces v2)', () => {
         (t) => t.kind === 'browser',
       ),
     ).toBe(true);
-    expect(
-      state.spacesByKey[groupSpaceKey('grp_1')]?.primary.tabs.map(
-        (t) => t.kind,
-      ),
-    ).toEqual(['group']);
-    expect(state.spacesByKey[groupSpaceKey('grp_1')]?.secondary).toBeNull();
+  });
+
+  it('drops legacy persisted group:* spaces cleanly on cold rehydrate', () => {
+    localStorage.setItem(
+      WORKBENCH_SPACES_STORAGE_KEY,
+      JSON.stringify({
+        activeSpaceKey: 'group:grp_legacy',
+        lastBotSpaceKey: botSpaceKey('bot_live'),
+        spacesByKey: {
+          'group:grp_legacy': {
+            primary: {
+              tabs: [{ id: 'group:grp_legacy', kind: 'group', title: 'Old' }],
+              activeTabId: 'group:grp_legacy',
+            },
+            secondary: null,
+            splitRatio: 0.52,
+            focusedPane: 'primary',
+          },
+          [botSpaceKey('bot_live')]: {
+            primary: {
+              tabs: [
+                {
+                  id: 'home:bot_live',
+                  kind: 'home',
+                  botId: 'bot_live',
+                  title: 'Home',
+                  pinned: true,
+                },
+              ],
+              activeTabId: 'home:bot_live',
+            },
+            secondary: null,
+            splitRatio: 0.52,
+            focusedPane: 'primary',
+          },
+        },
+      }),
+    );
+    resetWorkbenchState();
+    rehydrateWorkbenchSpaces();
+    const state = getWorkbenchState();
+    expect(Object.keys(state.spacesByKey)).not.toContain('group:grp_legacy');
+    expect(state.spacesByKey[botSpaceKey('bot_live')]).toBeDefined();
+    expect(state.activeSpaceKey).toBeNull();
+    expect(state.lastBotSpaceKey).toBe(botSpaceKey('bot_live'));
   });
 
   it('promotes draft tabs in-place on first message and strips unsent drafts on persist', () => {
@@ -220,7 +257,7 @@ describe('workbench store (Bot Spaces v2)', () => {
     );
   });
 
-  it('caps persisted tabs per pane at 25 and prunes deleted bots/sessions/groups on cold start', () => {
+  it('caps persisted tabs per pane at 25 and prunes deleted bots and sessions on cold start', () => {
     const actions = getWorkbenchActions();
     const botKey = botSpaceKey('bot_live');
     for (let i = 1; i <= 30; i += 1) {
@@ -231,7 +268,6 @@ describe('workbench store (Bot Spaces v2)', () => {
       });
     }
     actions.openHomeTab('bot_deleted');
-    actions.activateGroupSpace('grp_deleted', 'Old Group');
     flushWorkbenchSpacesPersist();
 
     resetWorkbenchState();
@@ -243,13 +279,9 @@ describe('workbench store (Bot Spaces v2)', () => {
     actions.pruneDeletedEntities({
       validBotIds: new Set(['bot_live']),
       validSessionIds: new Set(['s_30', 's_29']),
-      validGroupIds: new Set(),
     });
     const prunedState = getWorkbenchState();
     expect(prunedState.spacesByKey[botSpaceKey('bot_deleted')]).toBeUndefined();
-    expect(
-      prunedState.spacesByKey[groupSpaceKey('grp_deleted')],
-    ).toBeUndefined();
     expect(
       prunedState.spacesByKey[botKey]?.primary.tabs.map((t) => t.id),
     ).toEqual(['home:bot_live', 'session:s_29', 'session:s_30']);

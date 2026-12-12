@@ -40,9 +40,8 @@ export const SPLIT_RATIO_DEFAULT = 0.52;
 export const SPLIT_RATIO_RESET = 0.5;
 export const SPACES_PERSIST_DEBOUNCE_MS = 200;
 
-export type SpaceKey = `bot:${string}` | `group:${string}`;
+export type SpaceKey = `bot:${string}`;
 export type BotSpaceKey = `bot:${string}`;
-export type GroupSpaceKey = `group:${string}`;
 
 export type SpaceTabKind =
   | 'home'
@@ -52,8 +51,7 @@ export type SpaceTabKind =
   | 'terminal'
   | 'browser'
   | 'file'
-  | 'fork'
-  | 'group';
+  | 'fork';
 
 export type SpaceFileViewMode = 'preview' | 'source' | 'diff';
 
@@ -74,15 +72,14 @@ export type SpacePaneKey = 'primary' | 'secondary';
 export type InspectorTab = 'home' | 'chats' | 'memory' | 'settings';
 
 export interface SpaceTab {
-  /** home:${botId} | session:${sid} | draft:${botId}:${n} | term:${tid} | browser:${btabId} | file:${path} | group:${gid} */
+  /** home:${botId} | session:${sid} | draft:${botId}:${n} | term:${tid} | browser:${btabId} | file:${path} */
   id: string;
   kind: SpaceTabKind;
-  /** 仅 `home` 与 `group` 为 true：不可关闭、不可拖拽越位。 */
+  /** 仅 `home` 为 true：不可关闭、不可拖拽越位。 */
   pinned?: boolean;
   title: string;
   botId?: string;
   sessionId?: string;
-  groupId?: string;
   /** 关联常驻 PTY 连接池 ID（不随组件卸载销毁）。 */
   terminalId?: string;
   /** 关联 Electron `WebContentsView` 原生视图 ID（`btab_*`）。 */
@@ -133,14 +130,13 @@ export interface PersistedWorkbenchSpaces {
   inspectorTab: InspectorTab;
 }
 
-export type MainTabKind = 'session' | 'bot' | 'group' | 'new';
+export type MainTabKind = 'session' | 'bot' | 'new';
 
 export interface MainTab {
   id: string;
   kind: MainTabKind;
   sessionId?: string;
   botId?: string;
-  groupId?: string;
   title: string;
 }
 
@@ -238,7 +234,6 @@ export interface WorkbenchState {
 export interface WorkbenchActions {
   // ---- Bot Spaces v2 核心操作 ----
   activateBotSpace: (botId: string, homeTitle?: string) => BotSpaceLayout;
-  activateGroupSpace: (groupId: string, groupTitle: string) => BotSpaceLayout;
   openHomeTab: (botId: string, homeTitle?: string) => SpaceTab;
   openSessionTab: (input: OpenSessionTabInput) => SpaceTab;
   openDraftTab: (
@@ -306,10 +301,8 @@ export interface WorkbenchActions {
   pruneDeletedEntities: (valid: {
     validBotIds: ReadonlySet<string>;
     validSessionIds?: ReadonlySet<string>;
-    validGroupIds?: ReadonlySet<string>;
   }) => void;
   removeBotSpace: (botId: string) => SpaceTab[];
-  removeGroupSpace: (groupId: string) => void;
   setInspectorTab: (tab: InspectorTab) => void;
 
   // ---- 兼容现有调用方的适配操作 ----
@@ -354,7 +347,6 @@ const VALID_SPACE_TAB_KINDS = new Set<SpaceTabKind>([
   'browser',
   'file',
   'fork',
-  'group',
 ]);
 
 const VALID_FILE_VIEW_MODES = new Set<SpaceFileViewMode>([
@@ -383,35 +375,16 @@ export function botSpaceKey(botId: string): BotSpaceKey {
   return `bot:${botId}`;
 }
 
-export function groupSpaceKey(groupId: string): GroupSpaceKey {
-  return `group:${groupId}`;
-}
-
 export function isBotSpaceKey(key: SpaceKey | null): key is BotSpaceKey {
   return typeof key === 'string' && key.startsWith('bot:');
-}
-
-export function isGroupSpaceKey(key: SpaceKey | null): key is GroupSpaceKey {
-  return typeof key === 'string' && key.startsWith('group:');
 }
 
 export function extractBotIdFromSpaceKey(key: SpaceKey | null): string | null {
   return isBotSpaceKey(key) ? key.slice(4) : null;
 }
 
-export function parseSpaceKey(
-  key: SpaceKey,
-): { kind: 'bot'; id: string } | { kind: 'group'; id: string } {
-  if (key.startsWith('bot:')) {
-    return { kind: 'bot', id: key.slice(4) };
-  }
-  return { kind: 'group', id: key.slice(6) };
-}
-
-export function extractGroupIdFromSpaceKey(
-  key: SpaceKey | null,
-): string | null {
-  return isGroupSpaceKey(key) ? key.slice(6) : null;
+export function parseSpaceKey(key: SpaceKey): { kind: 'bot'; id: string } {
+  return { kind: 'bot', id: key.slice(4) };
 }
 
 export function homeTabId(botId: string): string {
@@ -437,28 +410,6 @@ export function createBotSpaceLayout(
     primary: {
       tabs: [home],
       activeTabId: home.id,
-    },
-    secondary: null,
-    splitRatio: SPLIT_RATIO_DEFAULT,
-    focusedPane: 'primary',
-  };
-}
-
-export function createGroupSpaceLayout(
-  groupId: string,
-  title: string,
-): BotSpaceLayout {
-  const tab: SpaceTab = {
-    id: `group:${groupId}`,
-    kind: 'group',
-    pinned: true,
-    title,
-    groupId,
-  };
-  return {
-    primary: {
-      tabs: [tab],
-      activeTabId: tab.id,
     },
     secondary: null,
     splitRatio: SPLIT_RATIO_DEFAULT,
@@ -560,7 +511,7 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
   return {
     id: raw.id,
     kind,
-    ...(kind === 'home' || kind === 'group' ? { pinned: true } : {}),
+    ...(kind === 'home' ? { pinned: true } : {}),
     title:
       typeof raw.title === 'string' && raw.title.trim()
         ? raw.title.trim()
@@ -569,7 +520,6 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
           : kind,
     ...(typeof raw.botId === 'string' ? { botId: raw.botId } : {}),
     ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
-    ...(typeof raw.groupId === 'string' ? { groupId: raw.groupId } : {}),
     ...(typeof raw.terminalId === 'string'
       ? { terminalId: raw.terminalId }
       : {}),
@@ -597,7 +547,7 @@ function sanitizeSecondaryPane(raw: unknown): SpacePaneState | null {
   const tabs: SpaceTab[] = [];
   for (const item of raw.tabs) {
     const clean = sanitizeSpaceTab(item);
-    if (!clean || clean.kind === 'home' || clean.kind === 'group') continue;
+    if (!clean || clean.kind === 'home') continue;
     if (seen.has(clean.id)) continue;
     seen.add(clean.id);
     tabs.push({ ...clean, pinned: undefined });
@@ -679,24 +629,13 @@ export function sanitizeWorkbenchSpacesSnapshot(
           splitRatio,
           focusedPane,
         };
-      } else if (key.startsWith('group:')) {
-        const groupId = key.slice(6).trim();
-        if (!groupId) continue;
-        const firstTab = Array.isArray(layoutRaw.primary.tabs)
-          ? sanitizeSpaceTab(layoutRaw.primary.tabs[0])
-          : null;
-        spacesByKey[groupSpaceKey(groupId)] = createGroupSpaceLayout(
-          groupId,
-          firstTab?.title || groupId,
-        );
       }
     }
   }
 
   const rawActiveKey =
     typeof raw.activeSpaceKey === 'string' &&
-    (raw.activeSpaceKey.startsWith('bot:') ||
-      raw.activeSpaceKey.startsWith('group:'))
+    raw.activeSpaceKey.startsWith('bot:')
       ? (raw.activeSpaceKey as SpaceKey)
       : null;
   const activeSpaceKey =
@@ -773,13 +712,6 @@ export function buildPersistedWorkbenchSpaces(
             ? 'secondary'
             : 'primary',
       };
-    } else {
-      const groupId = spaceKey.slice(6);
-      const first = layout.primary.tabs[0];
-      cleanSpaces[spaceKey] = createGroupSpaceLayout(
-        groupId,
-        first?.title || groupId,
-      );
     }
   }
 
@@ -920,25 +852,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             activeSpaceKey: key,
             lastBotSpaceKey: key,
             spacesByKey: { ...state.spacesByKey, [key]: layout },
-          };
-        });
-        return resolved;
-      },
-
-      activateGroupSpace: (groupId, groupTitle) => {
-        const key = groupSpaceKey(groupId);
-        let resolved = createGroupSpaceLayout(groupId, groupTitle);
-        commitSpaces((state) => {
-          const existing = state.spacesByKey[key];
-          if (existing && existing.primary.tabs[0]?.title === groupTitle) {
-            resolved = existing;
-            if (state.activeSpaceKey === key) return null;
-            return { activeSpaceKey: key };
-          }
-          resolved = createGroupSpaceLayout(groupId, groupTitle);
-          return {
-            activeSpaceKey: key,
-            spacesByKey: { ...state.spacesByKey, [key]: resolved },
           };
         });
         return resolved;
@@ -1884,13 +1797,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           const idx = layout.primary.tabs.findIndex((tab) => tab.id === tabId);
           if (idx < 0) return null;
           const target = layout.primary.tabs[idx];
-          // 铁律：固定 Home / Group 标签不可关闭
-          if (
-            !target ||
-            target.pinned ||
-            target.kind === 'home' ||
-            target.kind === 'group'
-          ) {
+          // 铁律：固定 Home 标签不可关闭
+          if (!target || target.pinned || target.kind === 'home') {
             return null;
           }
           closedTab = target;
@@ -2346,11 +2254,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         });
       },
 
-      pruneDeletedEntities: ({
-        validBotIds,
-        validSessionIds,
-        validGroupIds,
-      }) => {
+      pruneDeletedEntities: ({ validBotIds, validSessionIds }) => {
         commitSpaces((state) => {
           let mutated = false;
           const nextSpaces: Record<SpaceKey, BotSpaceLayout> = {};
@@ -2410,13 +2314,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 }
               }
               nextSpaces[spaceKey] = layout;
-            } else if (isGroupSpaceKey(spaceKey)) {
-              const groupId = spaceKey.slice(6);
-              if (validGroupIds && !validGroupIds.has(groupId)) {
-                mutated = true;
-                continue;
-              }
-              nextSpaces[spaceKey] = layout;
+            } else {
+              mutated = true;
             }
           }
 
@@ -2462,26 +2361,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           };
         });
         return removedTabs;
-      },
-
-      removeGroupSpace: (groupId) => {
-        const key = groupSpaceKey(groupId);
-        commitSpaces((state) => {
-          if (!(key in state.spacesByKey)) return null;
-          const nextSpaces: Record<SpaceKey, BotSpaceLayout> = {};
-          for (const [k, v] of Object.entries(state.spacesByKey)) {
-            if (k !== key) {
-              nextSpaces[k as SpaceKey] = v;
-            }
-          }
-          return {
-            activeSpaceKey:
-              state.activeSpaceKey === key
-                ? state.lastBotSpaceKey
-                : state.activeSpaceKey,
-            spacesByKey: nextSpaces,
-          };
-        });
       },
 
       setInspectorTab: (inspectorTab) => {
@@ -2818,13 +2697,6 @@ export function createDefaultBotSpaceLayout(
   homeTitle = 'Home',
 ): BotSpaceLayout {
   return createBotSpaceLayout(botId, homeTitle);
-}
-
-export function createDefaultGroupSpaceLayout(
-  groupId: string,
-  groupTitle: string,
-): BotSpaceLayout {
-  return createGroupSpaceLayout(groupId, groupTitle);
 }
 
 export const useActiveSpaceKey = () =>
