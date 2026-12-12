@@ -83,8 +83,9 @@ class NativeHarness:
         self._session_store = session_store
         self._explicit_models: tuple[ModelCapabilitySchema, ...] | None = tuple(models) if models else None
         self._models = self._explicit_models if self._explicit_models is not None else ()
+        self._base_extra_tools: tuple[AnyTool, ...] = tuple(extra_tools)
         control_tools = build_native_control_tools(control_ports) if control_ports is not None else ()
-        self._extra_tools = (*extra_tools, *control_tools)
+        self._extra_tools = (*self._base_extra_tools, *control_tools)
         self._memory_sources_factory = memory_sources_factory
         self._message_log_factory = message_log_factory
         self._skill_roots = tuple(skill_roots)
@@ -118,6 +119,10 @@ class NativeHarness:
     def extra_tools(self) -> tuple[AnyTool, ...]:
         """额外挂载的宿主工具列表。"""
         return self._extra_tools
+
+    def bind_control_ports(self, ports: NativeControlPlanePorts) -> None:
+        """在应用阶段 3 业务服务就绪后注入进程内控制面直连工具集。"""
+        self._extra_tools = (*self._base_extra_tools, *build_native_control_tools(ports))
 
     @property
     def compaction_policy(self) -> CompactionPolicy:

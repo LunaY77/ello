@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import time
@@ -120,7 +121,22 @@ def build_codex_thread_config(
     extra_writable = [str(root) for root in request.boundary.roots if root != request.boundary.cwd]
     if extra_writable:
         config["sandbox_workspace_write.writable_roots"] = [str(request.boundary.cwd), *extra_writable]
+    _apply_codex_tools_policy_config(config, request)
     return config
+
+
+def _apply_codex_tools_policy_config(config: dict[str, Any], request: HarnessRunRequest) -> None:
+    if not request.tools_policy.web:
+        config["web_search"] = "disabled"
+    if not request.tools_policy.browser:
+        config["features.browser_use"] = False
+        config["features.browser_use_external"] = False
+        config["features.browser_use_full_cdp_access"] = False
+        config["features.in_app_browser"] = False
+    if not request.tools_policy.terminal:
+        config["features.shell_tool"] = False
+        config["features.unified_exec"] = False
+        config["features.unified_exec_tty"] = False
 
 
 async def handshake_and_start_codex_turn(
@@ -152,6 +168,17 @@ async def handshake_and_start_codex_turn(
         },
     )
     await send_jsonrpc({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+    if request.tools_policy.skill_mount_root is not None:
+        skills_dir = request.tools_policy.skill_mount_root / ".agents" / "skills"
+        with contextlib.suppress(AppServerHandshakeError):
+            await rpc_call_handshake(
+                proc.stdout,
+                send_jsonrpc=send_jsonrpc,
+                next_rpc_id=next_rpc_id,
+                timeout_seconds=timeout_seconds,
+                method="skills/extraRoots/set",
+                params={"extraRoots": [str(skills_dir)]},
+            )
 
     thread_method = "thread/resume" if request.harness_ref else "thread/start"
     thread_config = build_codex_thread_config(request, auth_file_path=auth_file_path)
@@ -298,6 +325,11 @@ class CodexAppServerEventRouter:
         tool_name: str,
         args: dict[str, JsonValue],
     ) -> ApprovalDecision:
+        lowered_tool = tool_name.lower()
+        if not self._request.tools_policy.terminal and (
+            "command" in lowered_tool or lowered_tool in {"bash", "shell", "run_command", "exec_command"}
+        ):
+            return ApprovalDecision(approved=False, reason="Terminal tool is disabled for this bot.")
         if self._request.approval_bridge is not None:
             return await self._request.approval_bridge.request_approval(
                 ApprovalRequest(

@@ -391,7 +391,9 @@ class Agent:
     ) -> SpawnSubagentOutput:
         """在独立上下文窗口内运行轻量 Subagent，归并用量并向上透传 SUBAGENT_* 事件。"""
         parent_state = self._current_state
-        available = set(self._runtime.tool_names())
+        runtime_tools = set(self._runtime.tool_names())
+        parent_tools = set(self.spec.tools) if self.spec.tools is not None else runtime_tools
+        available = runtime_tools & parent_tools
         selected_tools = tuple(name for name in allowed_tools if name in available)
         sub_spec = AgentSpec(
             name=f"subagent-{role}",

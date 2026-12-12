@@ -28,6 +28,7 @@ from .agy_acp_rpc import (
 from .base import (
     HarnessAuthRequiredError,
     HarnessEvent,
+    HarnessProcessError,
     HarnessRunHandle,
     HarnessRunRequest,
     HarnessRunResult,
@@ -54,10 +55,10 @@ if TYPE_CHECKING:
     from .agy import AgyHarness
 
 
-def _map_permission_to_acp_mode(mode: PermissionMode) -> str:
+def _map_permission_to_acp_mode(mode: PermissionMode, *, terminal_enabled: bool = True) -> str:
     if mode == "ask":
         return "default"
-    if mode == "accept_edits":
+    if mode == "accept_edits" or not terminal_enabled:
         return "accept-edits"
     return "auto"
 
@@ -289,7 +290,13 @@ class AgyDualTrackHandle:
         desired_pairs: list[tuple[str, str | None]] = [
             ("model", self._request.model),
             ("thought_level", self._request.effort),
-            ("mode", _map_permission_to_acp_mode(self._request.permission_mode)),
+            (
+                "mode",
+                _map_permission_to_acp_mode(
+                    self._request.permission_mode,
+                    terminal_enabled=self._request.tools_policy.terminal,
+                ),
+            ),
         ]
         for category, desired in desired_pairs:
             if not desired:
@@ -419,6 +426,13 @@ class AgyDualTrackHandle:
         return self._build_acp_result(status="cancelled" if self._cancelled else "completed")
 
     async def _run_print_fallback(self) -> HarnessRunResult:
+        if not self._request.tools_policy.terminal:
+            err = HarnessProcessError(
+                "Antigravity ACP unavailable; --print fallback is disabled when terminal tool is turned off.",
+                harness="agy",
+            )
+            self._router.emit_error_event(err)
+            raise err
         fallback_req = (
             replace(self._request, run_span=self._span_bridge.run_span)
             if self._span_bridge.run_span is not None and self._request.run_span is None

@@ -75,6 +75,14 @@ def _codex_exec_shell_env_flags(request: HarnessRunRequest) -> list[str]:
     flags: list[str] = []
     for env_key, env_val in pairs:
         flags.extend(["-c", f"shell_environment_policy.set.{env_key}={json.dumps(env_val)}"])
+    if not request.tools_policy.web:
+        flags.extend(["-c", 'web_search="disabled"'])
+    if not request.tools_policy.browser:
+        for feat_key in ("browser_use", "browser_use_external", "browser_use_full_cdp_access", "in_app_browser"):
+            flags.extend(["-c", f"features.{feat_key}=false"])
+    if not request.tools_policy.terminal:
+        for feat_key in ("shell_tool", "unified_exec", "unified_exec_tty"):
+            flags.extend(["-c", f"features.{feat_key}=false"])
     return flags
 
 

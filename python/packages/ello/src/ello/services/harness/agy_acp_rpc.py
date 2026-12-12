@@ -807,6 +807,9 @@ class AgyAcpEventRouter:
             tool_name = "run_command"
         else:
             tool_name = str(tool_call.get("title") or tool_call.get("kind") or "tool")
+        if tool_name == "run_command" and not self._request.tools_policy.terminal:
+            await self._respond(rpc_id, {"outcome": {"outcome": "cancelled"}}, None)
+            return
         raw_options = params.get("options")
         options: list[Mapping[str, Any]] = (
             [cast(Mapping[str, Any], opt) for opt in cast(Sequence[object], raw_options) if isinstance(opt, Mapping)]

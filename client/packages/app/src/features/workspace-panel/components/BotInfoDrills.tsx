@@ -36,6 +36,27 @@ import type {
 import type { BotDrillSection } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
+const KNOWN_SKILL_PREFIXES = new Set([
+  'builtin',
+  'project',
+  'personal',
+  'bot',
+  'plugin',
+]);
+
+function normalizeSkillName(raw: string): string {
+  const trimmed = raw.trim();
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx > 0) {
+    const prefix = trimmed.slice(0, colonIdx).toLowerCase();
+    const rest = trimmed.slice(colonIdx + 1).trim();
+    if (KNOWN_SKILL_PREFIXES.has(prefix) && rest.length > 0) {
+      return rest;
+    }
+  }
+  return trimmed;
+}
+
 interface RadioOption<T extends string> {
   id: T;
   label: string;
@@ -303,21 +324,55 @@ export function BotInfoDrills({
   }
 
   if (drill === 'tools') {
+    const isAgy = bot.default_harness_id === 'agy';
+    const agyWebTooltip = pick({
+      zh: 'Antigravity 服务端内置联网搜索不支持客户端关闭；如需禁用请切换至 Ello Native、Claude Code 或 Codex。',
+      en: 'Antigravity runs built-in web search on the server and cannot be disabled on the client. Switch to Ello Native, Claude Code, or Codex to turn it off.',
+    });
     return (
       <div className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card">
         <DrillRow
           icon={<Globe aria-hidden className="size-4" />}
           label={t('bot.tWeb')}
+          hint={
+            isAgy
+              ? pick({
+                  zh: '由 Antigravity 服务端托管',
+                  en: 'Managed by Antigravity server',
+                })
+              : undefined
+          }
           control={
-            <Switch
-              checked={bot.tools_config.web}
-              aria-label={t('bot.tWeb')}
-              onCheckedChange={(web) => {
-                void onUpdateBot({
-                  tools_config: { ...bot.tools_config, web },
-                });
-              }}
-            />
+            isAgy ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    tabIndex={0}
+                    data-testid="bot-tool-web-agy-locked"
+                    className="inline-flex cursor-not-allowed"
+                  >
+                    <Switch
+                      checked
+                      disabled
+                      aria-label={t('bot.tWeb')}
+                    />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="left" className="max-w-[260px]">
+                  {agyWebTooltip}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              <Switch
+                checked={bot.tools_config.web}
+                aria-label={t('bot.tWeb')}
+                onCheckedChange={(web) => {
+                  void onUpdateBot({
+                    tools_config: { ...bot.tools_config, web },
+                  });
+                }}
+              />
+            )
           }
         />
         <DrillRow
@@ -365,10 +420,15 @@ export function BotInfoDrills({
         </div>
       );
     }
+    const normalizedAllowed = Array.from(
+      new Set(bot.allowed_skills.map(normalizeSkillName).filter(Boolean)),
+    );
     return (
       <div className="divide-y divide-border/70 overflow-hidden rounded-lg border border-border bg-card">
         {skills.map((skill) => {
-          const enabled = bot.allowed_skills.includes(skill.id);
+          const enabled =
+            normalizedAllowed.includes(skill.name) ||
+            bot.allowed_skills.includes(skill.id);
           return (
             <DrillRow
               key={skill.id}
@@ -381,8 +441,8 @@ export function BotInfoDrills({
                   aria-label={skill.name}
                   onCheckedChange={(checked) => {
                     const next = checked
-                      ? [...bot.allowed_skills, skill.id]
-                      : bot.allowed_skills.filter((id) => id !== skill.id);
+                      ? Array.from(new Set([...normalizedAllowed, skill.name]))
+                      : normalizedAllowed.filter((name) => name !== skill.name);
                     void onUpdateBot({ allowed_skills: next });
                   }}
                 />

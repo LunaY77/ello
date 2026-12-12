@@ -348,7 +348,7 @@ export function BotSettingsView({
     c.allowed_bot_ids.includes(bot.id),
   ).length;
   const toolCount = [
-    bot.tools_config.web,
+    harnessId === 'agy' ? true : bot.tools_config.web,
     bot.tools_config.browser,
     bot.tools_config.terminal,
     bot.tools_config.computer_use,

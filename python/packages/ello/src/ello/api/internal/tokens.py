@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ello.core.logging import log
 from ello.models.enums import SessionPermissionMode
+from ello.services.bots.models import BotToolsConfig
 from ello.services.realtime.session_bus import HarnessId
 
 DEFAULT_MAX_ACTIVE_RUN_TOKENS = 4096
@@ -44,6 +45,7 @@ class RunTokenScope(BaseModel):
     harness: HarnessId = "native"
     permission_mode: SessionPermissionMode = "accept_edits"
     allow_full_access: bool = False
+    tools_config: BotToolsConfig = Field(default_factory=lambda: BotToolsConfig(browser=True))
     issued_at: str = Field(default_factory=_utc_now_iso)
 
 
@@ -123,6 +125,7 @@ class RunTokenRegistry:
         harness: HarnessId = "native",
         permission_mode: SessionPermissionMode = "accept_edits",
         allow_full_access: bool = False,
+        tools_config: BotToolsConfig | None = None,
         ttl_seconds: float | None = None,
     ) -> IssuedRunToken:
         """为指定 Run 签发 256-bit 随机临时令牌。"""
@@ -139,6 +142,7 @@ class RunTokenRegistry:
             harness=harness,
             permission_mode=permission_mode,
             allow_full_access=allow_full_access,
+            tools_config=tools_config if tools_config is not None else BotToolsConfig(browser=True),
         )
         raw_token = secrets.token_urlsafe(32)
         digest = _token_digest(raw_token)

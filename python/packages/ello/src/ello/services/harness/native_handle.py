@@ -24,6 +24,7 @@ from ello_agent.context import Checkpoint, ContextBuildRequest, MessageLog, esti
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, SessionNotFoundError
 from ello_agent.events import RunCancelled, RunCompleted, RunFailed
+from ello_agent.library import DirectoryLibrary, UserLibrary
 from ello_agent.messages import ReasoningItem
 from ello_agent.models import ResolvedModel
 from ello_agent.session import DagSessionWriter, RunEndedData, RunStartedData, SessionHeaderV4
@@ -173,8 +174,9 @@ class NativeRunHandle:
         self,
         env: Environment,
         memory_sources: Sequence[MessageSource],
+        library: UserLibrary | None = None,
     ) -> tuple[int, int]:
-        skill_loader = SkillLoader(env, None, allowed_skills=self._request.agent_spec.allowed_skills)
+        skill_loader = SkillLoader(env, library, allowed_skills=self._request.agent_spec.allowed_skills)
         skill_list = await skill_loader.list()
         skills_text = "\n".join(f"{item.name}: {item.description}" for item in skill_list.skills)
         skills_tokens = count_text_tokens(skills_text) if skills_text else 0
@@ -182,15 +184,19 @@ class NativeRunHandle:
         return skills_tokens, memory_tokens
 
     def resolve_effective_spec(self) -> tuple[AgentSpec, dict[str, Any]]:
-        """解析最终生效的 `AgentSpec`（含默认 15 个内置工具与额外宿主工具）及模型覆盖参数。"""
+        """解析最终生效的 `AgentSpec`（按 Bot `tools_policy` 裁剪内置工具与宿主工具）及模型覆盖参数。"""
         return self._build_spec_and_settings()
 
     def _build_spec_and_settings(self) -> tuple[AgentSpec, dict[str, Any]]:
         spec = self._request.agent_spec
         extra_names = tuple(tool.name for tool in self._harness.extra_tools)
-        # spec.tools 未显式限定时，默认装配全部 15 个 BUILTIN_TOOLS 并叠加宿主 extra_tools
         base_tools = spec.tools if spec.tools is not None else tuple(tool.name for tool in BUILTIN_TOOLS)
-        merged_tools = tuple(dict.fromkeys((*base_tools, *extra_names)))
+        blocked_tools: set[str] = set()
+        if not self._request.tools_policy.web:
+            blocked_tools.update({"web_search", "web_fetch"})
+        if not self._request.tools_policy.terminal:
+            blocked_tools.update({"bash", "bash_output"})
+        merged_tools = tuple(name for name in dict.fromkeys((*base_tools, *extra_names)) if name not in blocked_tools)
         effective_spec = spec.model_copy(
             update={
                 "model": self._effective_model,
@@ -414,7 +420,9 @@ class NativeRunHandle:
                 active_log = writer
 
             memory_sources = self._harness.build_memory_sources(self._request)
-            skills_tokens, memory_tokens = await self._estimate_aux_tokens(env, memory_sources)
+            mount_root = self._request.tools_policy.skill_mount_root
+            skill_library: UserLibrary | None = DirectoryLibrary(mount_root) if mount_root is not None else None
+            skills_tokens, memory_tokens = await self._estimate_aux_tokens(env, memory_sources, skill_library)
             tool_gate = build_native_tool_gate(
                 self._request.approval_bridge,
                 request=self._request,
@@ -427,6 +435,7 @@ class NativeRunHandle:
                 client_pool=self._harness.client_pool,
                 tools=self._harness.extra_tools,
                 compaction=self._harness.compaction_policy,
+                library=skill_library,
                 tool_gate=tool_gate,
             )
             agent = Agent(

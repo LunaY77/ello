@@ -61,6 +61,21 @@ if TYPE_CHECKING:
     from ello.tracing.pipeline import Tracing
 
 
+def _claude_tools_policy_flags(request: HarnessRunRequest) -> list[str]:
+    flags: list[str] = []
+    disallowed: list[str] = []
+    if not request.tools_policy.web:
+        disallowed.extend(["WebSearch", "WebFetch"])
+    if not request.tools_policy.browser:
+        flags.append("--no-chrome")
+        disallowed.append("mcp__claude-in-chrome__*")
+    if not request.tools_policy.terminal:
+        disallowed.extend(["Bash", "PowerShell"])
+    if disallowed:
+        flags.extend(["--disallowedTools", *disallowed])
+    return flags
+
+
 class ClaudeHarness(SubprocessHarness):
     """Claude Code 官方 CLI 适配器（`stream-json` 双向 stdin 管道）。"""
 
@@ -227,6 +242,7 @@ class ClaudeHarness(SubprocessHarness):
         for root in request.boundary.roots:
             if root != request.boundary.cwd:
                 argv.extend(["--add-dir", str(root)])
+        argv.extend(_claude_tools_policy_flags(request))
         return argv
 
     def format_stdin_message(self, request: HarnessRunRequest, prompt_text: str) -> bytes:
