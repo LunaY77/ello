@@ -876,22 +876,51 @@ function loadPlaywright() {
   return appRequire('@playwright/test');
 }
 
+/**
+ * Return true when a CDP target URL points to the built Ello desktop renderer
+ * `dist/index.html` rather than a guest `file://` page opened inside a BrowserTab
+ * `WebContentsView`.
+ */
+function isMainWorkbenchAppUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl) {
+    return false;
+  }
+  const distHtml = resolve(APP_DIR, 'dist', 'index.html');
+  const expectedUrls = new Set([pathToFileURL(distHtml).href]);
+  if (existsSync(distHtml)) {
+    expectedUrls.add(pathToFileURL(realpathSync(distHtml)).href);
+  }
+  const baseUrl = rawUrl.split(/[?#]/, 1)[0];
+  return expectedUrls.has(baseUrl);
+}
+
+/**
+ * Connect Playwright over CDP to the main Electron workbench renderer page.
+ * Prioritizes pages exposing `window.elloDesktop.isElectron === true` and falls
+ * back only to the main app `dist/index.html` URL so guest `file://`
+ * `WebContentsView` tabs are never selected as the workbench target.
+ */
 async function connectWorkbenchOverCdp(state) {
   const playwright = loadPlaywright();
   const browser = await playwright.chromium.connectOverCDP(state.cdpEndpoint);
   let workbenchPage = null;
+  let mainAppUrlFallback = null;
   for (const context of browser.contexts()) {
     for (const candidate of context.pages()) {
       const isDesktop = await candidate
         .evaluate(() => Boolean(window.elloDesktop && window.elloDesktop.isElectron === true))
         .catch(() => false);
-      if (isDesktop || candidate.url().startsWith('file://')) {
+      if (isDesktop) {
         workbenchPage = candidate;
         break;
+      }
+      if (!mainAppUrlFallback && isMainWorkbenchAppUrl(candidate.url())) {
+        mainAppUrlFallback = candidate;
       }
     }
     if (workbenchPage) break;
   }
+  workbenchPage = workbenchPage ?? mainAppUrlFallback;
   if (!workbenchPage) {
     await browser.close();
     throw new Error(`No Electron workbench page found via CDP at ${state.cdpEndpoint}`);
