@@ -51,7 +51,7 @@ class AgentSpec(BaseModel):
     fast: bool = False
     tools: tuple[str, ...] | None = None
     allowed_skills: tuple[str, ...] | None = None
-    max_turns: int = UNLIMITED
+    max_turns: int = 60
     max_runtime: float = Field(default=UNLIMITED, allow_inf_nan=False)
 
     @field_validator("tools")

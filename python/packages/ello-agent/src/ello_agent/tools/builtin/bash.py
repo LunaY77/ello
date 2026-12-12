@@ -1,10 +1,17 @@
-"""bash 工具：在执行目录运行一条 shell 命令，或在后台运行并立即返回任务 ID。"""
+"""bash 工具：在执行目录运行一条 shell 命令，支持非交互默认环境、超时保输出与独立临时状态文件跨轮保持 cwd/env。"""
 
 import asyncio
+import contextlib
+import os
+import re
+import shlex
+import tempfile
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from ello_agent.environment import CommandTimeoutError
+from ello_agent.environment.local import LocalCommands
 from ello_agent.errors import ToolError, ToolTimeoutError
 from ello_agent.tasks import TaskExecutor
 
@@ -12,7 +19,20 @@ from ..base import Tool, ToolContext, ToolDisplay
 from ._shell import completion_content
 
 MAX_OUTPUT_BYTES = 30_000
-_ENVS = {"PAGER": "cat", "GIT_PAGER": "cat"}
+_ENVS: dict[str, str] = {
+    "PAGER": "cat",
+    "GIT_PAGER": "cat",
+    "CI": "true",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_EDITOR": "true",
+    "EDITOR": "true",
+    "DEBIAN_FRONTEND": "noninteractive",
+    "NO_COLOR": "1",
+    "TERM": "dumb",
+    "PIP_NO_INPUT": "1",
+}
+_VOLATILE_ENV_KEYS = frozenset({"_", "SHLVL", "PWD", "OLDPWD", "BASH_EXECUTION_STRING", "RANDOM", "SECONDS", "LINENO"})
+_VALID_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class BashArgs(BaseModel):
@@ -40,8 +60,9 @@ class BashTool(Tool[BashArgs, BashOutput]):
     name = "bash"
     description = (
         "Run a shell command with `bash -c` in the working directory and return stdout, stderr and the exit code. "
-        "Each call starts a fresh shell: `cd`, `export` and shell variables do not persist between calls. "
-        "stdin is empty, so interactive commands get EOF. "
+        "Working directory (`cd`) and exported environment variables (`export`, virtualenvs) persist across "
+        "foreground calls within the session. Non-interactive defaults (CI=true, GIT_TERMINAL_PROMPT=0, NO_COLOR=1) "
+        "are set automatically and stdin is empty. "
         "Output is truncated to the first and last 15 KB of each stream. "
         "Set run_in_background to start long-running commands such as dev servers or watchers: the call returns "
         "a task_id immediately, you are notified when the command exits, bash_output reads new output and writes "
@@ -61,8 +82,10 @@ class BashTool(Tool[BashArgs, BashOutput]):
         """
         if not args.run_in_background:
             return None
+        envs = {**_ENVS, **ctx.shell_state.env_delta}
+        cwd = ctx.shell_state.cwd
         try:
-            process = await ctx.env.commands.spawn(args.command, envs=_ENVS)
+            process = await ctx.env.commands.spawn(args.command, cwd=cwd, envs=envs)
         except OSError as exc:
             raise ToolError(f"Cannot start bash: {exc.strerror or exc}") from None
         except RuntimeError as exc:
@@ -80,15 +103,40 @@ class BashTool(Tool[BashArgs, BashOutput]):
         return wait
 
     async def call(self, args: BashArgs, ctx: ToolContext) -> BashOutput:
-        """在前台运行命令；非零退出码不是错误。"""
+        """在前台运行命令；状态写入独立 0600 临时文件脱离 stdout，并仅记录真实 env 差量。"""
+        envs = {**_ENVS, **ctx.shell_state.env_delta}
+        baseline = _baseline_env(ctx, envs)
+        cwd = ctx.shell_state.cwd
+        state_path = await asyncio.to_thread(_create_state_file)
+        wrapped = _wrap_with_state_file(
+            args.command,
+            state_path=state_path,
+            unset_keys=ctx.shell_state.unset_keys,
+        )
         try:
-            result = await ctx.env.commands.run(
-                args.command, envs=_ENVS, timeout=args.timeout, max_output_bytes=MAX_OUTPUT_BYTES
-            )
-        except TimeoutError:
-            raise ToolTimeoutError(f"Command timed out after {args.timeout}s") from None
-        except OSError as exc:
-            raise ToolError(f"Cannot start bash: {exc.strerror or exc}") from None
+            try:
+                result = await ctx.env.commands.run(
+                    wrapped,
+                    cwd=cwd,
+                    envs=envs,
+                    timeout=args.timeout,
+                    max_output_bytes=MAX_OUTPUT_BYTES,
+                )
+            except CommandTimeoutError as exc:
+                raise ToolTimeoutError(_format_timeout_message(args.timeout, exc.stdout, exc.stderr)) from None
+            except TimeoutError:
+                raise ToolTimeoutError(f"Command timed out after {args.timeout}s") from None
+            except OSError as exc:
+                raise ToolError(f"Cannot start bash: {exc.strerror or exc}") from None
+
+            captured_cwd, captured_env = await asyncio.to_thread(_read_state_file, state_path)
+        finally:
+            await asyncio.to_thread(_unlink_quiet, state_path)
+
+        if captured_cwd is not None:
+            ctx.shell_state.cwd = captured_cwd
+        if captured_env is not None:
+            _apply_env_delta(ctx, baseline=baseline, captured_env=captured_env)
         return BashOutput(stdout=result.stdout, stderr=result.stderr, exit_code=result.exit_code)
 
     def to_content(self, output: BashOutput) -> str:
@@ -109,3 +157,94 @@ class BashTool(Tool[BashArgs, BashOutput]):
     def result_summary(self, output: BashOutput) -> str:
         """退出码。"""
         return f"exit code {output.exit_code}"
+
+
+def _create_state_file() -> Path:
+    fd, raw_path = tempfile.mkstemp(prefix="ello-sh-", suffix=".state")
+    try:
+        os.fchmod(fd, 0o600)
+    finally:
+        os.close(fd)
+    return Path(raw_path)
+
+
+def _unlink_quiet(path: Path) -> None:
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def _wrap_with_state_file(command: str, *, state_path: Path, unset_keys: set[str]) -> str:
+    quoted_path = shlex.quote(str(state_path))
+    safe_unsets = sorted(k for k in unset_keys if _VALID_ENV_KEY_RE.match(k))
+    unset_prefix = f"unset {' '.join(safe_unsets)}\n" if safe_unsets else ""
+    return (
+        f"{unset_prefix}"
+        f"{{\n{command}\n}}\n"
+        f"__ello_ec=$?\n"
+        f"printf '%s\\0' \"$PWD\" > {quoted_path} 2>/dev/null || true\n"
+        f"env -0 >> {quoted_path} 2>/dev/null || true\n"
+        f'exit "$__ello_ec"'
+    )
+
+
+def _read_state_file(path: Path) -> tuple[Path | None, dict[str, str] | None]:
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None, None
+    if not raw:
+        return None, None
+    parts = raw.split(b"\0")
+    pwd_str = parts[0].decode("utf-8", errors="replace").strip()
+    captured_cwd: Path | None = None
+    if pwd_str:
+        candidate = Path(pwd_str)
+        if candidate.is_dir():
+            captured_cwd = candidate
+    captured_env: dict[str, str] = {}
+    for entry in parts[1:]:
+        if not entry or b"=" not in entry:
+            continue
+        key_bytes, val_bytes = entry.split(b"=", 1)
+        key = key_bytes.decode("utf-8", errors="replace")
+        if _VALID_ENV_KEY_RE.match(key):
+            captured_env[key] = val_bytes.decode("utf-8", errors="replace")
+    return captured_cwd, captured_env
+
+
+def _baseline_env(ctx: ToolContext, envs: dict[str, str]) -> dict[str, str]:
+    """构造子进程启动前的完整基线环境（宿主机/环境快照 + _ENVS + 既有 delta - unset_keys）。"""
+    base: dict[str, str] = (
+        dict(ctx.env.commands.base_env) if isinstance(ctx.env.commands, LocalCommands) else dict(os.environ)
+    )
+    base.update(envs)
+    for key in ctx.shell_state.unset_keys:
+        base.pop(key, None)
+    return base
+
+
+def _apply_env_delta(ctx: ToolContext, *, baseline: dict[str, str], captured_env: dict[str, str]) -> None:
+    """仅记录相对完整基线真实新增、修改或被 unset 的环境变量，严禁复制未变更的宿主机 env。"""
+    for key, value in captured_env.items():
+        if key in _VOLATILE_ENV_KEYS:
+            continue
+        if baseline.get(key) != value:
+            ctx.shell_state.env_delta[key] = value
+            ctx.shell_state.unset_keys.discard(key)
+    for key in list(baseline):
+        if key in _VOLATILE_ENV_KEYS:
+            continue
+        if key not in captured_env:
+            ctx.shell_state.env_delta.pop(key, None)
+            ctx.shell_state.unset_keys.add(key)
+
+
+def _format_timeout_message(timeout: int, stdout: str, stderr: str) -> str:
+    parts = [f"Command timed out after {timeout}s"]
+    out = stdout.strip()
+    err = stderr.strip()
+    if out:
+        parts.append(f"[stdout before timeout]\n{out}")
+    if err:
+        parts.append(f"[stderr before timeout]\n{err}")
+    return "\n".join(parts)

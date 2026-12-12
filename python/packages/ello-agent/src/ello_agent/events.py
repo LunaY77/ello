@@ -114,6 +114,38 @@ class CompactionFailed(_Event):
 
 
 @dataclass(frozen=True, kw_only=True)
+class SubagentStarted(_Event):
+    """进程内轻量 Subagent 已启动。"""
+
+    subagent_id: str
+    role: Literal["explore", "verify", "review"]
+    prompt_preview: str = ""
+
+
+@dataclass(frozen=True, kw_only=True)
+class SubagentProgress(_Event):
+    """进程内轻量 Subagent 执行进度更新。"""
+
+    subagent_id: str
+    role: Literal["explore", "verify", "review"]
+    turns: int = 0
+    tool_name: str | None = None
+    message: str = ""
+
+
+@dataclass(frozen=True, kw_only=True)
+class SubagentCompleted(_Event):
+    """进程内轻量 Subagent 已到达终态。"""
+
+    subagent_id: str
+    role: Literal["explore", "verify", "review"]
+    status: Literal["completed", "failed", "cancelled"]
+    turns: int = 0
+    summary: str = ""
+    usage: UsageTotals = field(default_factory=UsageTotals)
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunCompleted(_Event):
     """运行成功结束。"""
 
@@ -146,6 +178,9 @@ AgentEvent = (
     | CompactionStarted
     | ContextCompacted
     | CompactionFailed
+    | SubagentStarted
+    | SubagentProgress
+    | SubagentCompleted
     | RunCompleted
     | RunFailed
     | RunCancelled

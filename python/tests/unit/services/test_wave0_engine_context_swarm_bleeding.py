@@ -260,7 +260,7 @@ async def test_native_harness_default_15_builtin_tools_and_single_writer_journal
         await handle.cancel()
         effective_spec, _ = handle.resolve_effective_spec()
         expected_names = {tool.name for tool in BUILTIN_TOOLS}
-        assert len(expected_names) == 15
+        assert len(expected_names) == 17
         assert effective_spec.tools is not None
         assert expected_names.issubset(set(effective_spec.tools))
 

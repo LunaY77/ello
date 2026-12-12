@@ -81,11 +81,15 @@ class CheckpointV4(_Model):
     modified_files: tuple[str, ...] = ()
     tokens_before: int = Field(ge=0)
     usage: UsageTotals = Field(default_factory=UsageTotals)
+    git_head_sha: str | None = None
+    ledger_snapshot: str | None = None
 
     def render(self) -> str:
-        """渲染压缩摘要前言、正文与文件清单。"""
+        """渲染压缩摘要前言、正文与 WorkingLedger（或文件清单）。"""
         sections = [SUMMARY_PREAMBLE, self.summary]
-        if self.read_files or self.modified_files:
+        if self.ledger_snapshot:
+            sections.append(self.ledger_snapshot)
+        elif self.read_files or self.modified_files:
             lines = ["## Files"]
             if self.read_files:
                 lines += ["Read:", *(f"- {path}" for path in self.read_files)]
@@ -107,6 +111,8 @@ class CheckpointV4(_Model):
             tokens_before=self.tokens_before,
             usage=self.usage,
             first_kept_node_id=self.first_kept_node_id,
+            git_head_sha=self.git_head_sha,
+            ledger_snapshot=self.ledger_snapshot,
         )
 
 

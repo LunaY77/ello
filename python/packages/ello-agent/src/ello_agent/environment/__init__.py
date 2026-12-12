@@ -5,6 +5,7 @@ from .base import (
     PROCESS_BUFFER_CHARS,
     CommandResult,
     Commands,
+    CommandTimeoutError,
     EntryInfo,
     Environment,
     FileSystem,
@@ -18,6 +19,7 @@ from .local import LocalEnvironment, link_bundled_tools
 __all__ = [
     "PROCESS_BUFFER_CHARS",
     "CommandResult",
+    "CommandTimeoutError",
     "Commands",
     "EntryInfo",
     "Environment",

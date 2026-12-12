@@ -3,7 +3,6 @@
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -101,7 +100,7 @@ class ProjectInstructionsSource(_LoadOnce):
 
 
 class EnvironmentInfoSource(_LoadOnce):
-    """执行环境信息：执行目录、平台、当天日期（UTC）、是否位于 git 仓库内。"""
+    """执行环境信息：执行目录、平台、是否位于 git 仓库内（不含跨天变动的 UTC 日期，保护 Prompt Cache）。"""
 
     def __init__(self, environment: Environment) -> None:
         self._environment = environment
@@ -115,7 +114,6 @@ class EnvironmentInfoSource(_LoadOnce):
                 "<environment>",
                 f"Working directory: {env.cwd}",
                 f"Platform: {platform or 'unknown'}",
-                f"Today's date: {datetime.now(UTC).date().isoformat()}",
                 f"Is a git repository: {'yes' if in_git else 'no'}",
                 "</environment>",
             ]

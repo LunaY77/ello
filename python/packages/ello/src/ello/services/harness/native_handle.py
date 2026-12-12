@@ -20,7 +20,7 @@ from ello_agent import (
     Message,
     MessageSource,
 )
-from ello_agent.context import ContextBuildRequest, MessageLog, estimate_tokens
+from ello_agent.context import Checkpoint, ContextBuildRequest, MessageLog, estimate_tokens
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, SessionNotFoundError
 from ello_agent.events import RunCancelled, RunCompleted, RunFailed
@@ -205,23 +205,29 @@ class NativeRunHandle:
             overrides["fast"] = True
         return effective_spec, overrides
 
-    async def _load_readonly_history(self) -> tuple[Sequence[Message], int]:
-        """在单写者 `SessionJournal` 模式下只读加载既有上下文历史，不直接持有文件写句柄。
+    async def _load_readonly_history(self) -> tuple[Sequence[Message], Checkpoint | None, int, Sequence[str]]:
+        """在单写者 `SessionJournal` 模式下只读加载既有上下文历史、Checkpoint、裁剪水位与节点 ID 对齐表。
 
         若当轮 `request.inputs` 对应的 `user` 消息已由外层调度器入站落盘在历史尾部，
-        从内存中剔除这些尾项（绝不前移 `pruned_before`），避免向 LLM 发送两条连续相同 `user` 消息。
+        从内存中剔除这些尾项（下界受 `max(pruned_before, checkpoint.first_kept)` 保护，绝不剪穿锚点），
+        避免向 LLM 发送两条连续相同 `user` 消息。
         """
         try:
             ctx_state = await self._harness.session_store.build_context_state(self._request.session_id)
         except SessionNotFoundError:
-            return (), 0
+            return (), None, 0, ()
         messages = list(ctx_state.messages)
+        node_ids = list(ctx_state.message_node_ids)
+        checkpoint = ctx_state.checkpoint
         pruned_before = ctx_state.pruned_before
+        min_keep = max(pruned_before, checkpoint.first_kept if checkpoint is not None else 0)
         current_input_ids = {item.input_id for item in self._request.inputs if item.input_id}
         if current_input_ids:
-            while len(messages) > pruned_before and messages[-1].input_id in current_input_ids:
+            while len(messages) > min_keep and messages[-1].input_id in current_input_ids:
                 messages.pop()
-        return tuple(messages), pruned_before
+                if node_ids:
+                    node_ids.pop()
+        return tuple(messages), checkpoint, pruned_before, tuple(node_ids)
 
     def _extract_run_thinking(self, agent: Agent) -> str:
         """提取本次 Run 产生的推理摘要文本用于结果回填。"""
@@ -233,7 +239,9 @@ class NativeRunHandle:
                 chunks.extend(part.text for part in msg.item.summary if part.text)
         return "\n".join(chunks).strip()
 
-    async def _open_or_create_writer(self, spec: AgentSpec) -> tuple[DagSessionWriter, Sequence[Message], int]:
+    async def _open_or_create_writer(
+        self, spec: AgentSpec
+    ) -> tuple[DagSessionWriter, Sequence[Message], Checkpoint | None, int, Sequence[str]]:
         store = self._harness.session_store
         sid = self._request.session_id
         try:
@@ -248,9 +256,9 @@ class NativeRunHandle:
                     model=self._effective_model,
                 )
             )
-            return writer, (), 0
+            return writer, (), None, 0, ()
         ctx_state = await store.build_context_state(sid)
-        return writer, ctx_state.messages, ctx_state.pruned_before
+        return writer, ctx_state.messages, ctx_state.checkpoint, ctx_state.pruned_before, ctx_state.message_node_ids
 
     def _build_result(
         self,
@@ -397,10 +405,10 @@ class NativeRunHandle:
                 set_guard = getattr(journal_log, "set_write_guard", None)
                 if callable(set_guard):
                     set_guard(lambda: not self._cancelled)
-                history, pruned_before = await self._load_readonly_history()
+                history, checkpoint, pruned_before, message_node_ids = await self._load_readonly_history()
                 active_log: MessageLog = journal_log
             else:
-                writer, history, pruned_before = await self._open_or_create_writer(spec)
+                writer, history, checkpoint, pruned_before, message_node_ids = await self._open_or_create_writer(spec)
                 writer.append_run_started(RunStartedData(run_id=self._request.run_id, at=datetime.now(UTC)))
                 await writer.sync()
                 active_log = writer
@@ -428,7 +436,9 @@ class NativeRunHandle:
                     environment=env,
                     log=active_log,
                     history=history,
+                    checkpoint=checkpoint,
                     pruned_before=pruned_before,
+                    message_node_ids=message_node_ids,
                     sources=memory_sources,
                     model_settings=model_overrides or None,
                     agent_id=self._request.bot_id,
@@ -477,26 +487,26 @@ class NativeRunHandle:
                     await env.aclose()
 
     async def _run_inside_gate(self) -> HarnessRunResult:
-        async with self._harness.concurrency_gate.acquire():
-            if self._cancelled:
-                self._transition("closing", reason="cancelled")
-                self._span_bridge.finish_run(status="cancelled")
-                return self._build_result("cancelled")
-            self._transition("starting")
-            timeout = self._request.timeout_seconds
-            if timeout is not None and timeout > 0:
-                async with asyncio.timeout(timeout):
-                    result = await self._run_agent()
-            else:
+        # 并发槽位由外层 RunScheduler 统一托管，不再在 NativeRunHandle 内层重复持锁导致审批挂起死占槽位。
+        if self._cancelled:
+            self._transition("closing", reason="cancelled")
+            self._span_bridge.finish_run(status="cancelled")
+            return self._build_result("cancelled")
+        self._transition("starting")
+        timeout = self._request.timeout_seconds
+        if timeout is not None and timeout > 0:
+            async with asyncio.timeout(timeout):
                 result = await self._run_agent()
-            self._span_bridge.finish_run(
-                status=to_bridge_run_status(result.status),
-                output=result.output or None,
-                error_type=result.error_code,
-                error_message=result.error_message,
-            )
-            self._transition("closing", reason=result.status)
-            return result
+        else:
+            result = await self._run_agent()
+        self._span_bridge.finish_run(
+            status=to_bridge_run_status(result.status),
+            output=result.output or None,
+            error_type=result.error_code,
+            error_message=result.error_message,
+        )
+        self._transition("closing", reason=result.status)
+        return result
 
     async def _drive(self) -> HarnessRunResult:
         try:

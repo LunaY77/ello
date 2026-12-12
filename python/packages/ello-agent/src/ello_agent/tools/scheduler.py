@@ -67,17 +67,27 @@ class ToolRound:
         return [self._results.get(call.call_id) or failed_result(call, RunCancelledError()) for call in self.calls]
 
 
+_MAX_CONCURRENT_READS = 8
+
+
 class ToolScheduler:
-    """执行一轮工具调用：相邻的只读并发安全调用并发执行，其余按顺序串行。"""
+    """执行一轮工具调用：相邻的只读并发安全调用受有界信号量并发执行，其余按顺序串行。"""
 
     def __init__(
-        self, tools: ToolRegistry, context: ToolContext, queue: SteerQueue, gate: ToolGate | None = None
+        self,
+        tools: ToolRegistry,
+        context: ToolContext,
+        queue: SteerQueue,
+        gate: ToolGate | None = None,
+        *,
+        max_concurrent_reads: int = _MAX_CONCURRENT_READS,
     ) -> None:
         self._gate = gate
         self._tools = tools
         self._context = context
         self._queue = queue
         self._cwd = context.environment.cwd if context.environment is not None else None
+        self._read_semaphore = asyncio.Semaphore(max(1, max_concurrent_reads))
 
     async def run(self, tool_round: ToolRound, emit: Emit) -> None:
         """执行本轮全部调用，结果写入 tool_round。
@@ -87,11 +97,18 @@ class ToolScheduler:
             CancelledError: 运行被取消；未完成的调用由 ToolRound 补齐为已取消。
         """
         for batch in self._batches(tool_round.calls):
+            if len(batch) == 1:
+                await self._settle(tool_round, batch[0], emit)
+                continue
             async with asyncio.TaskGroup() as group:
                 for call in batch:
-                    group.create_task(self._settle(tool_round, call, emit))
+                    group.create_task(self._settle_bounded(tool_round, call, emit))
         if tool_round.fault is not None:
             raise tool_round.fault
+
+    async def _settle_bounded(self, tool_round: ToolRound, call: FunctionCallItem, emit: Emit) -> None:
+        async with self._read_semaphore:
+            await self._settle(tool_round, call, emit)
 
     def _batches(self, calls: Iterable[FunctionCallItem]) -> Iterator[list[FunctionCallItem]]:
         parallel: list[FunctionCallItem] = []
@@ -127,15 +144,19 @@ class ToolScheduler:
             return retry_result(call, exc)
         try:
             if self._gate is not None:
+                original_args_json = args.model_dump_json(exclude_unset=True, by_alias=True)
                 normalized_call: JsonObject = {
                     **call.model_dump(mode="json"),
-                    "arguments": args.model_dump_json(exclude_unset=True, by_alias=True),
+                    "arguments": original_args_json,
                 }
                 if (result := await self._gate(normalized_call, ctx)) is not None:
                     return result
+                updated_args_json = normalized_call.get("arguments")
+                if isinstance(updated_args_json, str) and updated_args_json != original_args_json:
+                    args = tool.args_type.model_validate_json(updated_args_json)
             task_id = uuid4().hex
             if (executor := await tool.start(args, ctx, task_id)) is not None:
-                return self._submit(executor, task_id, call)
+                return self._submit(executor, task_id, call, kind=tool.task_kind)
             return await self._call(tool, args, call, ctx)
         except ToolError as exc:
             logger.debug("Tool {} failed with {}: {}", name, exc.code.value, exc.message)
@@ -157,9 +178,21 @@ class ToolScheduler:
             raise
         return Message.tool(call.call_id, tool.to_content(output), metadata=tool.metadata(output))
 
-    def _submit(self, executor: TaskExecutor, task_id: str, call: FunctionCallItem) -> Message:
+    def _submit(
+        self,
+        executor: TaskExecutor,
+        task_id: str,
+        call: FunctionCallItem,
+        *,
+        kind: str = "tool",
+    ) -> Message:
+        task_kind = "agent" if kind == "agent" else "tool"
         ref = self._context.task_registry.submit(
-            executor, owner_agent_id=self._context.agent_id, task_id=task_id, on_complete=self._task_finished
+            executor,
+            owner_agent_id=self._context.agent_id,
+            kind=task_kind,
+            task_id=task_id,
+            on_complete=self._task_finished,
         )
         logger.debug("Submitted background tool {} task_id={}", call.name, ref.task_id)
         accepted = TaskAccepted(task_id=ref.task_id)

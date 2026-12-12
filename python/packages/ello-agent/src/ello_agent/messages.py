@@ -261,6 +261,7 @@ class ResponseUsage(_Model):
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
+    cache_write_tokens: int = 0
     reasoning_tokens: int = 0
 
 
@@ -417,7 +418,19 @@ class UsageTotals(_Model):
             values["prompt_tokens"] += usage.input_tokens
             values["completion_tokens"] += usage.output_tokens
             values["cache_read_tokens"] += usage.cached_tokens
+            values["cache_write_tokens"] += usage.cache_write_tokens
         return type(self)(**values)
+
+    def merge(self, other: "UsageTotals") -> Self:
+        """合并另一份累计用量（如子智能体回传账单），返回新的累计对象。"""
+        return type(self)(
+            requests=self.requests + other.requests,
+            tool_calls=self.tool_calls + other.tool_calls,
+            prompt_tokens=self.prompt_tokens + other.prompt_tokens,
+            completion_tokens=self.completion_tokens + other.completion_tokens,
+            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+        )
 
     def __add__(self, other: Self) -> Self:
         return type(self)(**{key: value + getattr(other, key) for key, value in self.model_dump().items()})

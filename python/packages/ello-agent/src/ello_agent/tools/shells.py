@@ -4,6 +4,7 @@ import asyncio
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from loguru import logger
 
@@ -11,6 +12,39 @@ from ello_agent.environment import Process, ProcessOutput
 
 DEFAULT_MAX_SHELLS = 256
 DEFAULT_SHELL_TTL_SECONDS = 3600.0
+
+
+@dataclass
+class SessionShellState:
+    """会话级前台 bash 状态：跨轮保持最新工作目录 `cwd`、导出变量增量 `env_delta` 与已取消变量 `unset_keys`。"""
+
+    cwd: Path | None = None
+    env_delta: dict[str, str] = field(default_factory=dict[str, str])
+    unset_keys: set[str] = field(default_factory=set[str])
+
+
+_KILL_TASKS: set[asyncio.Task[None]] = set()
+
+
+def _on_kill_done(task: asyncio.Task[None], task_id: str) -> None:
+    _KILL_TASKS.discard(task)
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.warning("Failed to kill evicted background shell task_id={}: {}", task_id, exc)
+
+
+def _schedule_kill(process: Process, task_id: str) -> None:
+    """在驱逐后台 shell 条目时异步终止其进程组，防止孤儿进程泄漏并消费异常。"""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        logger.debug("No running event loop to kill evicted shell task_id={}", task_id)
+        return
+    task = loop.create_task(process.kill())
+    _KILL_TASKS.add(task)
+    task.add_done_callback(lambda done: _on_kill_done(done, task_id))
 
 
 @dataclass
@@ -39,7 +73,8 @@ class BackgroundShells:
         self._evict(now)
         if self._max_shells > 0:
             while len(self._shells) >= self._max_shells:
-                evicted_id, _ = self._shells.popitem(last=False)
+                evicted_id, evicted_shell = self._shells.popitem(last=False)
+                _schedule_kill(evicted_shell.process, evicted_id)
                 logger.debug("Evicted oldest background shell task_id={}", evicted_id)
         self._shells[task_id] = _Shell(process, last_accessed=now)
         self._shells.move_to_end(task_id)
@@ -77,10 +112,11 @@ class BackgroundShells:
         cutoff = now - self._ttl_seconds
         evicted = 0
         while self._shells:
-            _, oldest = next(iter(self._shells.items()))
+            oldest_id, oldest = next(iter(self._shells.items()))
             if oldest.last_accessed > cutoff:
                 break
             self._shells.popitem(last=False)
+            _schedule_kill(oldest.process, oldest_id)
             evicted += 1
         if evicted:
             logger.debug("Evicted {} expired background shells", evicted)
