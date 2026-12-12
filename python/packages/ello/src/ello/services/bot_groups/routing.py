@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 
 from ello.models import BotRow
+from ello.services.bots.naming import match_bot_mentions_longest
 
 from .models import (
     GroupReplyPolicy,
@@ -15,8 +15,6 @@ from .models import (
     GroupReplyPolicyMentionedOnly,
 )
 
-_HANDLE_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_.-])@([A-Za-z0-9_-]+)")
-
 
 def is_bot_active_responder(bot: BotRow) -> bool:
     """判断 Bot 当前是否处于可参与群聊回复的有效状态（已启用、未暂停且未归档）。"""
@@ -24,9 +22,8 @@ def is_bot_active_responder(bot: BotRow) -> bool:
 
 
 def bot_display_label(bot: BotRow) -> str:
-    """提取 Bot 对外展示名（优先 `display_name`，空白时回退 `handle`）。"""
-    cleaned = bot.display_name.strip()
-    return cleaned if cleaned else bot.handle
+    """提取 Bot 对外单一展示名 `name`。"""
+    return bot.name.strip()
 
 
 def resolve_default_reply_policy(members: Sequence[BotRow]) -> GroupReplyPolicy:
@@ -56,18 +53,6 @@ def resolve_effective_reply_policy(
     return resolve_default_reply_policy(members)
 
 
-def extract_mentioned_handles(content: str) -> tuple[str, ...]:
-    """从消息正文中提取去重保序的 `@handle`（全小写规范化）。"""
-    seen: set[str] = set()
-    handles: list[str] = []
-    for match in _HANDLE_MENTION_RE.finditer(content):
-        handle = match.group(1).lower()
-        if handle not in seen:
-            seen.add(handle)
-            handles.append(handle)
-    return tuple(handles)
-
-
 def resolve_group_responders(
     *,
     content: str,
@@ -77,16 +62,15 @@ def resolve_group_responders(
 ) -> tuple[tuple[BotRow, ...], tuple[str, ...]]:
     """按优先级解析本次应回复的有序 Bot 列表与规范化提及 ID 列表。
 
-    优先级：显式 `mentioned_bot_ids` + 正文 `@handle` 提及 > 有效 `reply_policy`。
+    优先级：显式 `mentioned_bot_ids` + 正文 `@<bot.name>` 最长前缀提及 > 有效 `reply_policy`。
     """
     active_members = [member for member in members if is_bot_active_responder(member)]
     if not active_members:
         return (), ()
 
     active_by_id = {member.id: member for member in active_members}
-    active_by_handle = {member.handle.lower(): member for member in active_members}
 
-    # 路由优先级不变量：显式提及（前端结构化 mentioned_bot_ids + 正文 @handle）永远高于群默认 reply_policy，
+    # 路由优先级不变量：显式提及（mentioned_bot_ids + 正文 @<bot.name>）永远高于群默认 reply_policy，
     # 且仅解析处于 active 状态的群成员，过滤跨群或已暂停/归档 Bot。
     mentioned: list[BotRow] = []
     seen_ids: set[str] = set()
@@ -97,9 +81,8 @@ def resolve_group_responders(
             seen_ids.add(bot.id)
             mentioned.append(bot)
 
-    for handle in extract_mentioned_handles(content):
-        bot = active_by_handle.get(handle)
-        if bot is not None and bot.id not in seen_ids:
+    for bot in match_bot_mentions_longest(content, active_members):
+        if bot.id not in seen_ids:
             seen_ids.add(bot.id)
             mentioned.append(bot)
 
@@ -120,7 +103,6 @@ def resolve_group_responders(
 
 __all__ = [
     "bot_display_label",
-    "extract_mentioned_handles",
     "is_bot_active_responder",
     "resolve_default_reply_policy",
     "resolve_effective_reply_policy",

@@ -39,18 +39,18 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
     });
 
     const picker = await screen.findByTestId('home-bot-picker');
-    expect(picker).toHaveTextContent('@dev-lead');
+    expect(picker).toHaveTextContent('Dev Lead');
     // Zero inbox waterfall on HomeView
     expect(screen.queryByText('推送分支并创建 PR')).toBeNull();
     expect(screen.getByTestId('composer-editor')).toBeInTheDocument();
 
     await user.click(picker);
     const researcher = await screen.findByRole('menuitem', {
-      name: /@researcher/,
+      name: /Researcher/,
     });
     await user.click(researcher);
     expect(screen.getByTestId('home-bot-picker')).toHaveTextContent(
-      '@researcher',
+      'Researcher',
     );
   });
 
@@ -142,7 +142,7 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('请填写名称');
 
     const handleInput = screen.getByLabelText('名称');
-    await user.type(handleInput, 'dev-lead');
+    await user.type(handleInput, 'Dev Lead');
     await user.click(createBtn);
     expect(await screen.findByRole('alert')).toHaveTextContent(
       '这个名称已被使用',
@@ -153,7 +153,7 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
     await user.click(createBtn);
 
     await waitFor(() => {
-      expect(backend.bots.some((b) => b.handle === 'coder')).toBe(true);
+      expect(backend.bots.some((b) => b.name === 'coder')).toBe(true);
     });
     expect(getOverlaysState().dialog).toBeNull();
     expect(getPrefsState().rightPanel.open).toBe(true);

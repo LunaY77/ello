@@ -11,7 +11,9 @@ import {
 } from './transcript-ref-actions';
 import { fileBaseName } from './user-message-tokens';
 
-import { ASSISTANT_MENTION_HANDLE_RE } from '@/utils/handle';
+/** Assistant Markdown 正文 `@<name>` 解析正则（小写或中文开头，排除 PascalCase 语言装饰器）。 */
+const ASSISTANT_MENTION_NAME_RE =
+  /^(?:[a-z][a-z0-9_-]{1,63}|[\u4e00-\u9fff][^\s()[\]{}「」『』（）【】，。；：！？、"'`<>@/\\]{0,63})$/;
 
 const KNOWN_EXTENSIONLESS_FILES = new Set([
   'Makefile',
@@ -325,10 +327,10 @@ export function parseMarkdownLinkToFileRef(
   };
 }
 
-/** 判定 prose 正文中的 `@handle` 是否为合法 Bot 引用（排除邮箱、PascalCase 注解及常见装饰器）。 */
-export function isAssistantBotHandle(handle: string): boolean {
-  if (!ASSISTANT_MENTION_HANDLE_RE.test(handle)) return false;
-  if (NON_BOT_AT_HANDLES.has(handle)) return false;
+/** 判定 prose 正文中的 `@<name>` 是否为合法 Bot 引用（排除邮箱、PascalCase 注解及常见装饰器）。 */
+export function isAssistantBotHandle(name: string): boolean {
+  if (!ASSISTANT_MENTION_NAME_RE.test(name)) return false;
+  if (NON_BOT_AT_HANDLES.has(name)) return false;
   return true;
 }
 

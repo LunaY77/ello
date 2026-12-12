@@ -62,8 +62,8 @@ export function WorkItemRow({
   const progress = computeProgressMetrics(item.progress);
   const blockedCount = item.blocked_by_item_ids.length;
   const firstBlocker = item.blocked_by_item_ids[0];
-  const ownerName = pureBotName(item.owner_bot_handle || item.owner_bot_id);
-  const originName = pureBotName(item.origin_bot_handle);
+  const ownerName = pureBotName(item.owner_bot_name || item.owner_bot_id);
+  const originName = pureBotName(item.origin_bot_name);
   const itemNum = formatWorkItemNum(item.id);
   const compactAge = formatCompactAge(item.updated_at);
 

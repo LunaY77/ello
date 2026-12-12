@@ -683,8 +683,8 @@ async def test_e2e_single_root_langfuse_v4_trace_tree_full_pipeline(tmp_path: Pa
         dispatch_repo = SwarmDispatchRepository(db)
         msg_repo = BotMessageRepository(db)
 
-        coord_bot = await bot_repo.create(handle="coordinator", display_name="Coordinator", default_harness_id="claude")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker", default_harness_id="claude")
+        coord_bot = await bot_repo.create(name="coordinator", default_harness_id="claude")
+        worker_bot = await bot_repo.create(name="worker", default_harness_id="claude")
         coord_session = await session_repo.create(session_kind="home", bot_id=coord_bot.id, harness_id="claude")
         worker_session = await session_repo.create(session_kind="home", bot_id=worker_bot.id, harness_id="claude")
         await journal.init_session(coord_session.id, cwd=str(workspace_dir), agent=coord_bot.id, model="claude")
@@ -1392,8 +1392,8 @@ async def test_mailbox_waiting_for_peer_prompt_cache_break_and_workflow_trace_tr
     bot_repo = BotRepository(db)
     session_repo = SessionRepository(db)
     run_repo = RunRepository(db)
-    bot_a = await bot_repo.create(handle="alpha", display_name="Alpha", default_harness_id="native")
-    bot_b = await bot_repo.create(handle="beta", display_name="Beta", default_harness_id="native")
+    bot_a = await bot_repo.create(name="alpha", default_harness_id="native")
+    bot_b = await bot_repo.create(name="beta", default_harness_id="native")
     ses_a = await session_repo.create(session_kind="home", bot_id=bot_a.id, harness_id="native")
     ses_b = await session_repo.create(session_kind="home", bot_id=bot_b.id, harness_id="native")
     await journal.init_session(ses_a.id, cwd=str(tmp_path), agent=bot_a.id, model="native")
@@ -1612,7 +1612,7 @@ async def test_langfuse_unreachable_never_blocks_main_pipeline(
 
     bot_repo = BotRepository(db)
     session_repo = SessionRepository(db)
-    bot = await bot_repo.create(handle=f"bot_{failure_mode}", display_name="Resilient Bot", default_harness_id="native")
+    bot = await bot_repo.create(name=f"bot_{failure_mode}", default_harness_id="native")
     session = await session_repo.create(session_kind="home", bot_id=bot.id, harness_id="native")
     await journal.init_session(session.id, cwd=str(tmp_path), agent=bot.id, model="native")
 

@@ -81,7 +81,7 @@ describe('UsageDialog (T3 Code layout + Contribution Activity Heatmap)', () => {
       within(dialog).getByRole('button', { name: '按 Bot 筛选' }),
     );
     await user.click(
-      await screen.findByRole('menuitem', { name: '@daily-brief' }),
+      await screen.findByRole('menuitem', { name: 'Daily Brief' }),
     );
 
     await user.click(

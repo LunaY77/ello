@@ -96,7 +96,14 @@ async def _memory_client(
 
 async def test_memory_api_soul_etag_and_topic_crud(tmp_path: Path) -> None:
     async with _memory_client(tmp_path) as (client, db, _hub, _coord):
-        bot = (await client.post("/v1/bots", json={"handle": "mem-bot", "display_name": "Mem Bot"})).json()
+        bot = (
+            await client.post(
+                "/v1/bots",
+                json={
+                    "name": "mem-bot",
+                },
+            )
+        ).json()
         bot_id = bot["id"]
 
         # GET / PUT SOUL.md + ETag 409
@@ -184,7 +191,14 @@ async def test_memory_api_soul_etag_and_topic_crud(tmp_path: Path) -> None:
 
 async def test_memory_api_tidy_202_and_undo_scopes(tmp_path: Path) -> None:
     async with _memory_client(tmp_path) as (client, _db, hub, coord):
-        bot = (await client.post("/v1/bots", json={"handle": "tidy-api", "display_name": "Tidy API"})).json()
+        bot = (
+            await client.post(
+                "/v1/bots",
+                json={
+                    "name": "tidy-api",
+                },
+            )
+        ).json()
         bot_id = bot["id"]
 
         await client.put(

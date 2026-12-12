@@ -142,12 +142,14 @@ export function HomeView({
                   className="inline-flex h-7 items-center gap-1.5 rounded-[6px] px-1.5 text-[13px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <BotAvatar
+                    botId={activeBot.id}
                     icon={activeBot.icon}
                     color={activeBot.color}
                     avatar={activeBot.avatar_ref}
+                    name={activeBot.name}
                     size="sm"
                   />
-                  <span>@{activeBot.handle}</span>
+                  <span>{activeBot.name}</span>
                   <ChevronDown
                     aria-hidden
                     className="size-3.5 text-muted-foreground"
@@ -163,12 +165,14 @@ export function HomeView({
                     }}
                   >
                     <BotAvatar
+                      botId={bot.id}
                       icon={bot.icon}
                       color={bot.color}
                       avatar={bot.avatar_ref}
+                      name={bot.name}
                       size="sm"
                     />
-                    <span className="truncate font-medium">@{bot.handle}</span>
+                    <span className="truncate font-medium">{bot.name}</span>
                     {bot.role && (
                       <span className="ml-auto truncate text-2xs text-muted-foreground">
                         {bot.role}
@@ -195,8 +199,8 @@ export function HomeView({
                   en: 'Create a Bot first to start chatting',
                 })
               : pick({
-                  zh: `向 @${activeBot.handle} 发送消息…`,
-                  en: `Message @${activeBot.handle}…`,
+                  zh: `向 ${activeBot.name} 发送消息…`,
+                  en: `Message ${activeBot.name}…`,
                 })
           }
           onSubmit={(text, attachments, meta) => {

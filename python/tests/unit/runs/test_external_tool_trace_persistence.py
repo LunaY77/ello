@@ -111,11 +111,9 @@ async def test_external_cli_interleaved_thinking_and_tools_persisted_in_journal(
     task_registry = RunTaskRegistry()
     try:
         journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "home" / "sessions"))
-        bot = await BotRepository(db).create(
-            handle="claude-bot", display_name="Claude Bot", default_harness_id="claude"
-        )
+        bot = await BotRepository(db).create(name="claude-bot", default_harness_id="claude")
         sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="claude")
-        await journal.init_session(sess.id, cwd=str(tmp_path), agent=bot.handle, model="zai/glm-5.4[1m]")
+        await journal.init_session(sess.id, cwd=str(tmp_path), agent=bot.name, model="zai/glm-5.4[1m]")
 
         def _script(ctx: RunExecutionContext) -> HarnessRunOutcome:
             ctx.emit(SessionEventType.THINKING_DELTA, {"delta": "Step 1: check files. "})
@@ -230,11 +228,9 @@ async def test_native_harness_zero_duplicate_persistence_and_dangling_call_closu
     task_registry = RunTaskRegistry()
     try:
         journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "home" / "sessions"))
-        bot = await BotRepository(db).create(
-            handle="native-bot", display_name="Native Bot", default_harness_id="native"
-        )
+        bot = await BotRepository(db).create(name="native-bot", default_harness_id="native")
         sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
-        await journal.init_session(sess.id, cwd=str(tmp_path), agent=bot.handle, model="dummy")
+        await journal.init_session(sess.id, cwd=str(tmp_path), agent=bot.name, model="dummy")
 
         def _native_script(ctx: RunExecutionContext) -> HarnessRunOutcome:
             ctx.emit(SessionEventType.TOOL_STARTED, {"call_id": "native_1", "name": "bash"})

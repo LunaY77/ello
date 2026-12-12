@@ -129,7 +129,9 @@ export const BotRow = memo(function BotRow({
   const isDimmed = !bot.enabled || bot.paused;
   const hasUnmutedUnread = !bot.muted && attention.unreadCount > 0;
   const displayName = botDisplayName(bot);
-  const botPath = `~/.ello/bots/${bot.handle}`;
+  const botPath = `~/.ello/bots/${bot.id}`;
+  const fallbackSubtitle =
+    bot.role.trim() && bot.role.trim() !== displayName.trim() ? bot.role : '';
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!manualSortable || !onMoveByKeyboard || !event.altKey) return;
@@ -250,7 +252,7 @@ export const BotRow = memo(function BotRow({
       <ContextMenuTrigger asChild>
         <div
           data-bot-id={bot.id}
-          data-bot-handle={bot.handle}
+          data-bot-name={bot.name}
           data-slot="bot-row"
           onPointerDown={manualSortable ? onDragPointerDown : undefined}
           onKeyDown={handleKeyDown}
@@ -315,6 +317,7 @@ export const BotRow = memo(function BotRow({
           >
             <span className={cn('shrink-0', isDimmed && 'opacity-60')}>
               <BotAvatar
+                botId={bot.id}
                 icon={bot.icon}
                 color={bot.color}
                 avatar={bot.avatar_ref}
@@ -371,22 +374,26 @@ export const BotRow = memo(function BotRow({
                 </span>
               </span>
 
-              {/* 第 2 行：Needs you 优先暖琥珀副文案，否则最新摘要或 role */}
-              <span
-                className={cn(
-                  'truncate leading-[1.3]',
-                  inFolder ? 'text-[11px]' : 'text-[11.5px]',
-                  attention.needsYouCount > 0
-                    ? 'font-medium text-[var(--warning)]'
-                    : 'text-muted-foreground',
-                )}
-              >
-                {attention.needsYouCount > 0
-                  ? t('bot.needsYouCount', {
-                      count: String(attention.needsYouCount),
-                    })
-                  : attention.latestPreview || bot.role}
-              </span>
+              {/* 第 2 行：Needs you 优先暖琥珀副文案，否则最新摘要或非重名 role */}
+              {(attention.needsYouCount > 0 ||
+                attention.latestPreview ||
+                fallbackSubtitle) && (
+                <span
+                  className={cn(
+                    'truncate leading-[1.3]',
+                    inFolder ? 'text-[11px]' : 'text-[11.5px]',
+                    attention.needsYouCount > 0
+                      ? 'font-medium text-[var(--warning)]'
+                      : 'text-muted-foreground',
+                  )}
+                >
+                  {attention.needsYouCount > 0
+                    ? t('bot.needsYouCount', {
+                        count: String(attention.needsYouCount),
+                      })
+                    : attention.latestPreview || fallbackSubtitle}
+                </span>
+              )}
             </span>
           </button>
 

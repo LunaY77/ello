@@ -186,7 +186,8 @@ function parseServerQueueSegments(
       apiSegments.push({
         type: 'bot',
         bot_id: readStringField(raw, 'bot_id') ?? null,
-        handle: readStringField(raw, 'handle') ?? null,
+        name:
+          readStringField(raw, 'name') ?? readStringField(raw, 'handle') ?? null,
       });
     } else if (type === 'file') {
       const path = readStringField(raw, 'path');
@@ -852,7 +853,7 @@ export function SessionComposer({
         botId: item.bot_id,
         title:
           item.session_kind === 'home'
-            ? t('composer.homeChatTitle', { bot: item.bot_handle })
+            ? t('composer.homeChatTitle', { bot: item.bot_name })
             : item.title || item.branch || item.id,
         branch: item.branch ?? undefined,
       });
@@ -1569,9 +1570,9 @@ export function SessionComposer({
         insertOrReplace({
           kind: 'bot_mention',
           id: item.bot.id,
-          label: item.bot.handle,
+          label: item.bot.name,
           botId: item.bot.id,
-          handle: item.bot.handle,
+          name: item.bot.name,
         });
         return;
       }
@@ -1588,13 +1589,13 @@ export function SessionComposer({
 
       if (item.kind === 'chat') {
         const targetBot = bots.find((b) => b.id === item.chat.botId);
-        const handle = targetBot?.handle ?? item.chat.botId;
+        const name = targetBot?.name ?? item.chat.botId;
         insertOrReplace({
           kind: 'bot_mention',
           id: `${item.chat.botId}:${item.chat.sessionId}`,
-          label: handle,
+          label: name,
           botId: item.chat.botId,
-          handle,
+          name,
           sessionId: item.chat.sessionId,
           title: item.chat.title,
         });

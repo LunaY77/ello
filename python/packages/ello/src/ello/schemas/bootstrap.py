@@ -19,8 +19,7 @@ class BootstrapBotSummary(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str
-    handle: str
-    display_name: str
+    name: str
     role: str
     icon: str
     color: str

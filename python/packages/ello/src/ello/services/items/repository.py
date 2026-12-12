@@ -1201,7 +1201,7 @@ class WorkItemRepository:
         wt_ids = {r.worktree_id for r in rows if r.worktree_id is not None}
         sess_ids = {r.session_id for r in rows if r.session_id is not None}
 
-        bot_handles = await self._load_bot_handles(session, bot_ids)
+        bot_names = await self._load_bot_names(session, bot_ids)
         wt_branches = await self._load_worktree_branches(session, wt_ids)
         pending_inbox_map = await self._load_pending_inbox_map(session, rows, item_ids, sess_ids)
         blocked_map = await self._load_blocked_by_map(session, item_ids)
@@ -1216,10 +1216,10 @@ class WorkItemRepository:
                     parent_item_id=row.parent_item_id,
                     depth=row.depth,
                     owner_bot_id=row.owner_bot_id,
-                    owner_bot_handle=bot_handles.get(row.owner_bot_id, row.owner_bot_id),
+                    owner_bot_name=bot_names.get(row.owner_bot_id, row.owner_bot_id),
                     origin_bot_id=row.origin_bot_id,
-                    origin_bot_handle=(
-                        bot_handles.get(row.origin_bot_id, row.origin_bot_id) if row.origin_bot_id is not None else None
+                    origin_bot_name=(
+                        bot_names.get(row.origin_bot_id, row.origin_bot_id) if row.origin_bot_id is not None else None
                     ),
                     project_id=row.project_id,
                     worktree_id=row.worktree_id,
@@ -1245,11 +1245,11 @@ class WorkItemRepository:
         return views
 
     @staticmethod
-    async def _load_bot_handles(session: AsyncSession, bot_ids: set[str]) -> dict[str, str]:
+    async def _load_bot_names(session: AsyncSession, bot_ids: set[str]) -> dict[str, str]:
         if not bot_ids:
             return {}
-        result = await session.execute(select(BotRow.id, BotRow.handle).where(BotRow.id.in_(bot_ids)))
-        return {bot_id: handle for bot_id, handle in result.all()}
+        result = await session.execute(select(BotRow.id, BotRow.name).where(BotRow.id.in_(bot_ids)))
+        return {bot_id: name for bot_id, name in result.all()}
 
     @staticmethod
     async def _load_worktree_branches(session: AsyncSession, wt_ids: set[str]) -> dict[str, str | None]:

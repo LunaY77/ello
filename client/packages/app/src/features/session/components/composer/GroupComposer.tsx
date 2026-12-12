@@ -213,9 +213,9 @@ export function GroupComposer({
     const attrs = {
       kind: 'bot_mention' as const,
       id: item.bot.id,
-      label: item.bot.handle,
+      label: item.bot.name,
       botId: item.bot.id,
-      handle: item.bot.handle,
+      name: item.bot.name,
     };
     if (activeTrigger) {
       editorRef.current?.replaceRangeWithToken(

@@ -348,8 +348,7 @@ class UsageService:
             items.append(
                 UsageByBotItem(
                     bot_id=bid,
-                    bot_handle=bot.handle if bot is not None else bid,
-                    bot_display_name=bot.display_name if bot is not None else bid,
+                    bot_name=bot.name if bot is not None else bid,
                     run_count=acc.run_count,
                     session_count=len(acc.sessions),
                     cost_usd_est=round(acc.cost_usd_est, _USD_ROUND_DIGITS),

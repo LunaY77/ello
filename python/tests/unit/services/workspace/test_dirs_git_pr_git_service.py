@@ -148,8 +148,8 @@ async def test_worktree_lifecycle_coordinated_multi_repo_dirty_guard_sleep_and_h
     try:
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        bot_a = await bot_repo.create(handle="dev-a", display_name="Dev A", default_harness_id="native")
-        bot_b = await bot_repo.create(handle="dev-b", display_name="Dev B", default_harness_id="claude")
+        bot_a = await bot_repo.create(name="dev-a", default_harness_id="native")
+        bot_b = await bot_repo.create(name="dev-b", default_harness_id="claude")
 
         workspace = tmp_path / "multi-proj"
         await _init_repo(workspace)
@@ -258,7 +258,7 @@ async def test_worktree_lifecycle_coordinated_multi_repo_dirty_guard_sleep_and_h
 async def test_five_dimension_diff_exclude_tests_binary_and_2mb_truncation(tmp_path: Path) -> None:
     db, browser, git_svc, hub = await _make_env(tmp_path)
     try:
-        bot = await BotRepository(db).create(handle="diff-bot", display_name="Diff Bot")
+        bot = await BotRepository(db).create(name="diff-bot")
         repo = tmp_path / "diff-repo"
         init_sha = await _init_repo(repo, branch="main")
         (repo / "src").mkdir()

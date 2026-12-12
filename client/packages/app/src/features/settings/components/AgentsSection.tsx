@@ -115,8 +115,7 @@ export function AgentsSection() {
     return bots.filter((bot) =>
       matchesSettingsQuery(
         query,
-        bot.handle,
-        bot.display_name,
+        bot.name,
         bot.role,
         bot.default_model,
         bot.allowed_skills.join(' '),
@@ -315,7 +314,7 @@ export function AgentsSection() {
               ariaLabel={pick({ zh: 'Bot 列表', en: 'Bot list' })}
               testIdPrefix="agents"
               getKey={(bot) => bot.id}
-              getItemAriaLabel={(bot) => bot.display_name.trim() || bot.handle}
+              getItemAriaLabel={(bot) => bot.name}
               expandLabel={(remaining) =>
                 pick({
                   zh: `展开其余 ${remaining} 项`,
@@ -352,10 +351,7 @@ function BotOverviewRow({ bot }: { bot: Bot }) {
       ? pick({ zh: '已暂停', en: 'Paused' })
       : pick({ zh: '启用中', en: 'Active' });
 
-  const primaryLabel = bot.display_name.trim() || bot.handle;
-  const showHandleSub =
-    bot.display_name.trim().length > 0 &&
-    bot.display_name.trim().toLowerCase() !== bot.handle.toLowerCase();
+  const primaryLabel = bot.name;
 
   return (
     <button
@@ -369,20 +365,17 @@ function BotOverviewRow({ bot }: { bot: Bot }) {
       <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2.5">
           <BotAvatar
+            botId={bot.id}
             icon={bot.icon}
             color={bot.color}
             avatar={bot.avatar_ref}
+            name={bot.name}
             size="sm"
           />
           <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-            <h3 className="truncate text-[13px] font-medium text-foreground">
+            <h3 className="truncate font-sans text-[13px] font-medium text-foreground">
               {primaryLabel}
             </h3>
-            {showHandleSub && (
-              <span className="truncate font-mono text-[11px] text-muted-foreground">
-                {bot.handle}
-              </span>
-            )}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">

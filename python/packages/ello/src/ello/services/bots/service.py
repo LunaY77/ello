@@ -1,5 +1,5 @@
 # pyright: strict
-"""`BotRegistry`：一等多 Bot 控制面服务门面（不可变 ULID id、可变唯一 handle、乐观锁、安全删除与 SSE 广播）。"""
+"""`BotRegistry`：一等多 Bot 控制面服务门面（不可变 ULID id、唯一 name、乐观锁、安全删除与 SSE 广播）。"""
 
 from __future__ import annotations
 
@@ -28,14 +28,14 @@ from .access import (
     build_update_values,
     decode_cursor,
     encode_cursor,
-    is_handle_unique_violation,
+    is_name_key_unique_violation,
     load_hydration_maps,
     reconcile_bot_projects_in_tx,
     row_to_view,
     validate_non_null_updates,
 )
 from .deletion import archive_bot_in_db, execute_hard_delete_in_db
-from .errors import BotArchivedError, BotHandleConflictError
+from .errors import BotArchivedError, BotNameConflictError
 from .models import (
     BotDeleteMode,
     BotDetailView,
@@ -45,8 +45,8 @@ from .models import (
     CreateBotInput,
     DeleteBotResult,
     UpdateBotInput,
-    validate_bot_handle,
 )
+from .naming import validate_bot_name
 from .repository import BotProjectRepository, BotRepository, update_bot_with_revision_in_tx
 
 
@@ -112,18 +112,16 @@ class BotRegistry:
 
     async def create(self, payload: CreateBotInput) -> BotView:
         """创建新 Bot：生成不可变 ULID `bot_...`、初始化磁盘目录与默认 `SOUL.md`、自动创建唯一 `Home Chat`。"""
-        handle = validate_bot_handle(payload.handle)
-        if await self._bots.get_by_handle(handle) is not None:
-            raise BotHandleConflictError(handle=handle)
+        name = validate_bot_name(payload.name)
+        if await self._bots.get_by_name(name) is not None:
+            raise BotNameConflictError(name=name)
 
         unique_project_ids = tuple(dict.fromkeys(payload.project_ids))
         await self._bot_projects.ensure_projects_exist(unique_project_ids)
 
         bot_id = generate_id(ID_PREFIX_BOT)
         initial_soul = (
-            payload.initial_soul
-            if payload.initial_soul is not None
-            else default_soul_content(payload.display_name, handle, payload.role)
+            payload.initial_soul if payload.initial_soul is not None else default_soul_content(name, payload.role)
         )
         paths, soul_etag = await self._layout.ensure_bot_layout(bot_id, initial_soul=initial_soul)
 
@@ -133,16 +131,19 @@ class BotRegistry:
             row = await self._bots.insert_with_home_session(
                 bot_id=bot_id,
                 home_session_id=home_session_id,
-                handle=handle,
+                name=name,
                 payload=payload,
                 soul_etag=soul_etag,
                 project_ids=unique_project_ids,
                 now=now,
             )
+        except BotNameConflictError:
+            await asyncio.to_thread(shutil.rmtree, paths.root, True)
+            raise
         except IntegrityError as exc:
             await asyncio.to_thread(shutil.rmtree, paths.root, True)
-            if is_handle_unique_violation(exc):
-                raise BotHandleConflictError(handle=handle) from exc
+            if is_name_key_unique_violation(exc):
+                raise BotNameConflictError(name=name) from exc
             raise
         except BaseException:
             await asyncio.to_thread(shutil.rmtree, paths.root, True)
@@ -152,7 +153,7 @@ class BotRegistry:
             await self._session_journal.init_session(
                 home_session_id,
                 cwd=str(paths.workspace_dir),
-                agent=handle,
+                agent=name,
                 model=payload.default_model or "default",
             )
         except BaseException:
@@ -170,7 +171,7 @@ class BotRegistry:
             "created",
             revision=row.revision,
             scope={"bot_id": bot_id},
-            payload={"handle": handle, "display_name": payload.display_name},
+            payload={"name": name},
         )
         self._emit_global(
             "session",
@@ -178,13 +179,13 @@ class BotRegistry:
             "created",
             revision=1,
             scope={"bot_id": bot_id, "session_id": home_session_id},
-            payload={"session_kind": "home", "title": payload.display_name},
+            payload={"session_kind": "home", "title": name},
         )
         log.info(
             "创建 Bot 成功",
             event_name="bot_created",
             bot_id=bot_id,
-            handle=handle,
+            bot_name=name,
             home_session_id=home_session_id,
         )
         return (await self._hydrate_bots([row]))[0]
@@ -196,10 +197,10 @@ class BotRegistry:
             raise ResourceNotFoundError(entity="bot", entity_id=bot_id)
         return (await self._hydrate_bots([row]))[0]
 
-    async def get_by_handle(self, handle: str) -> BotView:
-        """按唯一可变 `handle` 查询 Bot 视图。"""
-        normalized = validate_bot_handle(handle)
-        row = await self._bots.get_by_handle(normalized)
+    async def get_by_name(self, name: str) -> BotView:
+        """按全 Unicode 大小写不敏感唯一 `name` 查询 Bot 视图。"""
+        normalized = validate_bot_name(name)
+        row = await self._bots.get_by_name(normalized)
         if row is None:
             raise ResourceNotFoundError(entity="bot", entity_id=normalized)
         return (await self._hydrate_bots([row]))[0]
@@ -234,11 +235,11 @@ class BotRegistry:
         return BotPage(items=items, next_cursor=next_cursor, has_more=has_more)
 
     async def update(self, bot_id: str, payload: UpdateBotInput) -> BotView:
-        """按乐观锁 `expected_revision` 更新 Bot 配置（含 `handle` 重命名与项目授权同步，绝不修改 `id`）。"""
+        """按乐观锁 `expected_revision` 更新 Bot 配置（含 `name` 重命名与项目授权同步，绝不修改 `id`）。"""
         fields_set = payload.model_fields_set
         validate_non_null_updates(payload, fields_set)
 
-        values, patch, new_handle = build_update_values(payload, fields_set)
+        values, patch, new_name = build_update_values(payload, fields_set)
         project_ids_update = (
             tuple(dict.fromkeys(payload.project_ids))
             if "project_ids" in fields_set and payload.project_ids is not None
@@ -247,10 +248,10 @@ class BotRegistry:
         if project_ids_update is not None:
             await self._bot_projects.ensure_projects_exist(project_ids_update)
 
-        if new_handle is not None:
-            existing_owner = await self._bots.get_by_handle(new_handle)
+        if new_name is not None:
+            existing_owner = await self._bots.get_by_name(new_name)
             if existing_owner is not None and existing_owner.id != bot_id:
-                raise BotHandleConflictError(handle=new_handle)
+                raise BotNameConflictError(name=new_name)
 
         now = self._db.now()
         values["updated_at"] = now
@@ -275,8 +276,8 @@ class BotRegistry:
                     patch["project_ids"] = list(project_ids_update)
                 uow.track("bot", "updated", bot_id, scope={"bot_id": bot_id}, revision=row.revision, patch=patch)
         except IntegrityError as exc:
-            if is_handle_unique_violation(exc):
-                raise BotHandleConflictError(handle=new_handle or "") from exc
+            if is_name_key_unique_violation(exc):
+                raise BotNameConflictError(name=new_name or "") from exc
             raise
 
         self._emit_global(

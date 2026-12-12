@@ -94,7 +94,7 @@ export const WorstCaseNarrowOverflow: Story = {
   args: {
     bot: {
       ...devLeadBot,
-      handle: 'enterprise-principal-distributed-systems-architect-bot',
+      name: 'enterprise-principal-distributed-systems-architect-bot',
       role: '负责跨区域多仓架构演进、自动化代码审查与生产事故应急响应的常驻专家 Bot',
     },
     attention: {
@@ -116,7 +116,7 @@ export const ResetHomeBusy409Dialog: Story = {
       <BotRow {...args} />
       <ResetHomeChatDialog
         open
-        botHandle={args.bot.handle}
+        botHandle={args.bot.name}
         activeRunCount={1}
         pendingInboxCount={2}
         submitting={false}

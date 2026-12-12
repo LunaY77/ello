@@ -898,11 +898,8 @@ export function NotificationsSection() {
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline gap-2">
-                        <span className="truncate font-mono text-[13px] font-medium text-foreground">
-                          @{bot.handle}
-                        </span>
-                        <span className="truncate text-[12px] text-muted-foreground">
-                          {bot.display_name}
+                        <span className="truncate font-sans text-[13px] font-medium text-foreground">
+                          {bot.name}
                         </span>
                       </div>
                     </div>
@@ -915,8 +912,8 @@ export function NotificationsSection() {
                     </SettingsStatusBadge>
                     <Switch
                       aria-label={pick({
-                        zh: `静音 @${bot.handle}`,
-                        en: `Mute @${bot.handle}`,
+                        zh: `静音 ${bot.name}`,
+                        en: `Mute ${bot.name}`,
                       })}
                       checked={muted}
                       disabled={busy}

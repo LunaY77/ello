@@ -125,7 +125,7 @@ async def test_worktree_exclusive_lease_and_retired_name_avoidance(tmp_path: Pat
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        bot = await bot_repo.create(handle="be", display_name="BE")
+        bot = await bot_repo.create(name="be")
         s1 = await sess_repo.create(
             session_kind="delegation", bot_id=bot.id, harness_id="native", project_id=project.id
         )
@@ -178,9 +178,9 @@ async def test_verifier_gated_rework_circuit_breaker_dag_and_telemetry(tmp_path:
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        coord_bot = await bot_repo.create(handle="lead", display_name="Lead")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
-        reviewer_bot = await bot_repo.create(handle="reviewer", display_name="Reviewer")
+        coord_bot = await bot_repo.create(name="lead")
+        worker_bot = await bot_repo.create(name="worker")
+        reviewer_bot = await bot_repo.create(name="reviewer")
 
         coord_sess = await sess_repo.create(
             session_kind="project",
@@ -213,7 +213,7 @@ async def test_verifier_gated_rework_circuit_breaker_dag_and_telemetry(tmp_path:
         t1 = await swarm.spawn_task(
             coordinator_session_id=coord_sess.id,
             coordinator_bot_id=coord_bot.id,
-            to=f"@{worker_bot.handle}",
+            to=f"@{worker_bot.name}",
             title="Implement feature A",
             worktree_mode="new_child",
             verification_policy={
@@ -233,7 +233,7 @@ async def test_verifier_gated_rework_circuit_breaker_dag_and_telemetry(tmp_path:
             coordinator_session_id=coord_sess.id,
             coordinator_bot_id=coord_bot.id,
             swarm_id=t1.task.swarm_id,
-            to=f"@{worker_bot.handle}",
+            to=f"@{worker_bot.name}",
             title="Downstream task B",
             depends_on_task_ids=(t1.task.id,),
             worktree_mode="new_child",
@@ -324,7 +324,7 @@ async def test_work_item_done_closing_gates_and_force_override(tmp_path: Path) -
     db = Database(tmp_path / "home")
     await db.init()
     try:
-        bot = await BotRepository(db).create(handle="owner", display_name="Owner")
+        bot = await BotRepository(db).create(name="owner")
         item_svc = WorkItemService(db)
         dep = await item_svc.create_item(CreateWorkItemInput(owner_bot_id=bot.id, title="Prereq"))
         parent = await item_svc.create_item(
@@ -368,8 +368,8 @@ async def test_track_a_recovery_once_wait_fence_and_deadlock_breaker(tmp_path: P
     try:
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        bot_a = await bot_repo.create(handle="alpha", display_name="Alpha")
-        bot_b = await bot_repo.create(handle="beta", display_name="Beta")
+        bot_a = await bot_repo.create(name="alpha")
+        bot_b = await bot_repo.create(name="beta")
         sess_a = await sess_repo.create(session_kind="delegation", bot_id=bot_a.id, harness_id="native")
         sess_b = await sess_repo.create(session_kind="delegation", bot_id=bot_b.id, harness_id="native")
 
@@ -543,7 +543,7 @@ async def test_internal_worktree_and_items_routes_with_swarm_scope(tmp_path: Pat
         _init_git_repo(repo_dir)
         git_svc = GitService(db, worktrees_base_dir=tmp_path / "wts")
         project = await git_svc.register_project(root_path=str(repo_dir), name="demo")
-        bot = await BotRepository(db).create(handle="dev", display_name="Dev")
+        bot = await BotRepository(db).create(name="dev")
         sess = await SessionRepository(db).create(
             session_kind="project",
             bot_id=bot.id,

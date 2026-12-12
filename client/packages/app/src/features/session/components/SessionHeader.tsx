@@ -199,10 +199,7 @@ export function SessionHeader({ session }: { session: Session }) {
     setHandoffError(null);
     try {
       const targetBot = bots.find((item) => item.id === payload.targetBotId);
-      const targetName =
-        targetBot?.display_name.trim() ||
-        targetBot?.handle ||
-        payload.targetBotId;
+      const targetName = targetBot?.name || payload.targetBotId;
       const targetHarness =
         targetBot && isHarnessId(targetBot.default_harness_id)
           ? targetBot.default_harness_id
@@ -244,8 +241,7 @@ export function SessionHeader({ session }: { session: Session }) {
     }
   };
 
-  const botName =
-    ctx.bot?.display_name.trim() || ctx.bot?.handle || session.bot_handle;
+  const botName = ctx.bot?.name || session.bot_name;
   const sourceLabel = ctx.bot
     ? `${botName} · ${harnessText(ctx.engine)}`
     : title;

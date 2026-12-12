@@ -6,7 +6,11 @@ import type {
   ReasoningEffort,
 } from '@/lib/api';
 import type { LocalizedText, MessageKey } from '@/lib/i18n';
-import { normalizeBotHandle, validateBotHandleInput } from '@/utils/handle';
+import {
+  normalizeBotName,
+  normalizeBotNameKey,
+  validateBotNameInput,
+} from '@/utils/bot-name';
 
 export type BotTemplateKey = 'blank' | 'dev' | 'brief' | 'research' | 'qa';
 
@@ -15,7 +19,7 @@ export interface BotTemplateSpec {
   labelKey: MessageKey;
   icon: BotIconName;
   color: BotColorToken;
-  handle: string;
+  name: string;
   role: LocalizedText;
   soul: LocalizedText;
   engine: HarnessId;
@@ -50,7 +54,7 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     labelKey: 'bot.tplBlank',
     icon: 'spark',
     color: 'indigo',
-    handle: '',
+    name: '',
     role: { zh: '', en: '' },
     soul: { zh: '', en: '' },
     engine: 'native',
@@ -64,7 +68,7 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     labelKey: 'bot.tplDev',
     icon: 'code',
     color: 'indigo',
-    handle: 'coder',
+    name: 'coder',
     role: { zh: '代码开发与评审', en: 'Codes and reviews PRs' },
     soul: {
       zh: '你负责这个仓库的日常开发。改动前先说明计划，推送和删除文件前先征求同意，回复附上关键 diff。',
@@ -81,7 +85,7 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     labelKey: 'bot.tplBrief',
     icon: 'news',
     color: 'cerulean',
-    handle: 'morning-news',
+    name: 'morning-news',
     role: { zh: '整理每日简报', en: 'Writes a daily brief' },
     soul: {
       zh: '每天早上整理过去 24 小时的重要动态。每条一句话摘要加原文链接，不超过 8 条。',
@@ -98,7 +102,7 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     labelKey: 'bot.tplResearch',
     icon: 'telescope',
     color: 'iris',
-    handle: 'deep-dive',
+    name: 'deep-dive',
     role: { zh: '深度调研与资料整理', en: 'Deep research and notes' },
     soul: {
       zh: '负责深度调研。先列出信息来源，再给结论，明确区分事实和推测。',
@@ -115,7 +119,7 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
     labelKey: 'bot.tplQa',
     icon: 'shield',
     color: 'jade',
-    handle: 'test-guard',
+    name: 'test-guard',
     role: { zh: '测试与依赖巡检', en: 'Watches tests and deps' },
     soul: {
       zh: '盯住测试质量和依赖安全。发现高危问题立即通知，每周一出一份摘要。',
@@ -129,23 +133,26 @@ export const BOT_TEMPLATES: readonly BotTemplateSpec[] = [
   },
 ];
 
-export const normalizeHandle = normalizeBotHandle;
+export const normalizeTemplateBotName = normalizeBotName;
 
-export function validateBotHandle(
+export function validateNewBotName(
   raw: string,
-  existingHandles: readonly string[],
-): { handle: string; errorKey: MessageKey | null } {
-  return validateBotHandleInput(raw, existingHandles);
+  existingNames: readonly string[],
+): { name: string; errorKey: MessageKey | null } {
+  return validateBotNameInput(raw, existingNames);
 }
 
-export function uniqueTemplateHandle(
-  baseHandle: string,
-  existingHandles: readonly string[],
+export function uniqueTemplateBotName(
+  baseName: string,
+  existingNames: readonly string[],
 ): string {
-  if (!baseHandle || !existingHandles.includes(baseHandle)) return baseHandle;
+  const normalizedBase = normalizeBotName(baseName);
+  if (!normalizedBase) return '';
+  const takenKeys = new Set(existingNames.map((n) => normalizeBotNameKey(n)));
+  if (!takenKeys.has(normalizedBase.toLowerCase())) return normalizedBase;
   let suffix = 2;
-  while (existingHandles.includes(`${baseHandle}-${suffix}`)) {
+  while (takenKeys.has(`${normalizedBase} ${suffix}`.toLowerCase())) {
     suffix += 1;
   }
-  return `${baseHandle}-${suffix}`;
+  return `${normalizedBase} ${suffix}`;
 }

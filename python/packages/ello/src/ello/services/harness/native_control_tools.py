@@ -30,7 +30,7 @@ class NativeControlPlanePorts:
 class SwarmDispatchArgs(BaseModel):
     """swarm_dispatch 参数：派发跨 Worktree / 跨角色子任务。"""
 
-    target_bot: str = Field(min_length=1, description="Target bot id or handle to execute the dispatched work")
+    target_bot: str = Field(min_length=1, description="Target bot name or bot_id to execute the dispatched work")
     title: str = Field(min_length=1, description="Short imperative title for the dispatched task")
     prompt: str = Field(min_length=1, description="Complete self-contained specification and done criteria")
     worktree_mode: str = Field(default="new-child", description="Worktree isolation mode (e.g. new-child, inherit)")
@@ -61,7 +61,7 @@ class SwarmStatusOutput(BaseModel):
 class MailAskArgs(BaseModel):
     """mail_ask 参数：向其他 Bot 或负责人发送问题/交接消息。"""
 
-    to: str = Field(min_length=1, description="Recipient bot id or handle")
+    to: str = Field(min_length=1, description="Recipient bot name or bot_id")
     subject: str = Field(min_length=1, description="Message subject line")
     body: str = Field(min_length=1, description="Message body")
     kind: str = Field(default="question", description="Message kind: question or handoff")

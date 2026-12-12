@@ -9,7 +9,7 @@ import {
   Terminal,
 } from 'lucide-react';
 
-import { resolveBotAvatarSrc } from './avatar-presets';
+import { resolveBotAvatarWithFallback } from './avatar-presets';
 
 import {
   AvatarStatusOverlay,
@@ -52,16 +52,8 @@ export function BotIconGlyph({
   }
 }
 
-function extractInitial(name?: string | null): string | null {
-  if (!name) return null;
-  const trimmed = name.replace(/^@+/, '').trim();
-  if (!trimmed) return null;
-  const first = Array.from(trimmed)[0];
-  return first ? first.toUpperCase() : null;
-}
-
 export function BotAvatar({
-  icon,
+  botId,
   avatar,
   name,
   size = 'sm',
@@ -69,11 +61,12 @@ export function BotAvatar({
   dnd = false,
   className,
 }: {
+  botId?: string | null;
   icon?: string;
-  /** 兼容旧调用方字段；新体系全站采用 95% 中性单色降级，不再渲染彩底。 */
+  /** 兼容旧调用方字段；新体系全站统一落到 C04 插画头像。 */
   color?: string;
   avatar?: string | null;
-  /** 无图降级时优先取首字母显示；未提供时回退为线性 Lucide 图标。 */
+  /** 未显式配置头像且无 `botId` 时，作为 C04 插画确定性哈希种子。 */
   name?: string | null;
   size?: BotAvatarSize;
   /** 可选状态角标：md/lg 施加严格同心 2px 径向镂空，xs/sm 禁叠加改为同行 sibling。 */
@@ -81,10 +74,9 @@ export function BotAvatar({
   dnd?: boolean;
   className?: string;
 }) {
-  const imageSrc = resolveBotAvatarSrc(avatar);
-  const initial = extractInitial(name);
+  const imageSrc = resolveBotAvatarWithFallback(avatar, botId || name);
 
-  const avatarNode = imageSrc ? (
+  const avatarNode = (
     <span
       data-slot="bot-avatar"
       data-size={size}
@@ -104,25 +96,6 @@ export function BotAvatar({
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 rounded-[inherit] ring-1 ring-foreground/[0.08] ring-inset dark:ring-foreground/[0.10]"
       />
-    </span>
-  ) : (
-    <span
-      data-slot="bot-avatar"
-      data-size={size}
-      data-fallback={initial ? 'initial' : 'icon'}
-      className={cn(
-        'inline-grid shrink-0 place-items-center border border-border bg-secondary font-medium text-foreground/75 select-none',
-        SIZE_STYLES[size],
-        className,
-      )}
-    >
-      {initial ? (
-        <span aria-hidden="true" className="leading-none">
-          {initial}
-        </span>
-      ) : (
-        <BotIconGlyph name={icon} />
-      )}
     </span>
   );
 

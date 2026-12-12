@@ -57,8 +57,7 @@ def build_group_reply_prompt(request: BotGroupReplyRequest) -> str:
     """将群元信息、成员列表、近期上下文与触发消息组装为清晰的 Bot 回复提示词。"""
     target_name = bot_display_label(request.target_bot)
     member_lines = [
-        f"- {bot_display_label(m)} (@{m.handle})" + (" [you]" if m.id == request.target_bot.id else "")
-        for m in request.all_members
+        f"- {bot_display_label(m)}" + (" [you]" if m.id == request.target_bot.id else "") for m in request.all_members
     ]
     history_lines: list[str] = []
     for msg in request.recent_messages[-_GROUP_CONTEXT_MAX_MESSAGES:]:
@@ -69,7 +68,7 @@ def build_group_reply_prompt(request: BotGroupReplyRequest) -> str:
 
     history_block = "\n".join(history_lines) if history_lines else "(No prior messages)"
     return (
-        f"You are {target_name} (@{request.target_bot.handle}) participating in a multi-bot group chat.\n"
+        f"You are {target_name} participating in a multi-bot group chat.\n"
         f"Group name: {request.group_name}\n"
         f"Group members:\n"
         f"{'\n'.join(member_lines)}\n\n"
@@ -122,7 +121,7 @@ class SchedulerBotGroupReplyExecutor:
                 bot_id=bot.id,
                 harness_id=harness,
                 ephemeral=1,
-                title=f"Group {group_id} · {bot.handle}",
+                title=f"Group {group_id} · {bot.name}",
                 model_override=bot.default_model,
                 effort_override=bot.default_effort,
                 fast_override=int(bot.default_fast),
@@ -185,7 +184,7 @@ class SchedulerBotGroupReplyExecutor:
             event_name="bot_group_reply_dispatched",
             group_id=request.group_id,
             bot_id=request.target_bot.id,
-            bot_handle=request.target_bot.handle,
+            bot_name=request.target_bot.name,
             harness_id=session_row.harness_id,
             session_id=session_row.id,
             trigger_message_id=request.trigger_message.id,

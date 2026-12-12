@@ -183,7 +183,7 @@ def test_alembic_discovers_single_initial_revision() -> None:
     assert ALEMBIC_INI_PATH.is_file()
     cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0006_wave1_orchestration_verifier_telemetry"]
+    assert script.get_heads() == ["0007_unify_bot_single_name"]
     rev0 = script.get_revision("0001_initial")
     assert rev0 is not None
     assert rev0.down_revision is None
@@ -202,6 +202,9 @@ def test_alembic_discovers_single_initial_revision() -> None:
     rev5 = script.get_revision("0006_wave1_orchestration_verifier_telemetry")
     assert rev5 is not None
     assert rev5.down_revision == "0005_wave0_swarm_orchestration_bleeding"
+    rev6 = script.get_revision("0007_unify_bot_single_name")
+    assert rev6 is not None
+    assert rev6.down_revision == "0006_wave1_orchestration_verifier_telemetry"
 
 
 def test_0001_initial_matches_orm_metadata_completely(tmp_path: Path) -> None:
@@ -274,7 +277,7 @@ def test_0001_initial_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> None:
 
             command.upgrade(cfg, "head")
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev == "0006_wave1_orchestration_verifier_telemetry"
+            assert rev == "0007_unify_bot_single_name"
             tables_up = {
                 str(r[0])
                 for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()
@@ -353,8 +356,8 @@ def test_0001_initial_enforces_consolidated_constraints(tmp_path: Path) -> None:
 
             conn.execute(
                 text(
-                    "INSERT INTO bots (id, handle, display_name, created_at, updated_at) "
-                    "VALUES ('bot_1', 'coder', 'Coder', :ts, :ts)"
+                    "INSERT INTO bots (id, name, name_key, created_at, updated_at) "
+                    "VALUES ('bot_1', 'Coder', 'coder', :ts, :ts)"
                 ),
                 {"ts": ts},
             )

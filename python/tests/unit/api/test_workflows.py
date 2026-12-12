@@ -76,8 +76,7 @@ async def test_workflows_api_auth_401_draining_503_and_extra_forbid_422(tmp_path
     try:
         await db.init()
         bot = await BotRepository(db).create(
-            handle="api-native",
-            display_name="API Native",
+            name="api-native",
             default_harness_id="native",
         )
         engine = WorkflowEngine(db=db, executor=executor, lifespan=lifespan)
@@ -153,10 +152,10 @@ async def test_workflows_api_cli_compliance_rejects_sub_15m_and_parallel_but_all
     try:
         await db.init()
         bot_repo = BotRepository(db)
-        native_bot = await bot_repo.create(handle="native-ok", display_name="Native", default_harness_id="native")
-        agy_bot = await bot_repo.create(handle="agy-cli", display_name="AGY", default_harness_id="agy")
-        claude_bot = await bot_repo.create(handle="claude-cli", display_name="Claude", default_harness_id="claude")
-        codex_bot = await bot_repo.create(handle="codex-cli", display_name="Codex", default_harness_id="codex")
+        native_bot = await bot_repo.create(name="native-ok", default_harness_id="native")
+        agy_bot = await bot_repo.create(name="agy-cli", default_harness_id="agy")
+        claude_bot = await bot_repo.create(name="claude-cli", default_harness_id="claude")
+        codex_bot = await bot_repo.create(name="codex-cli", default_harness_id="codex")
 
         engine = WorkflowEngine(db=db, executor=executor)
         app = FastAPI()
@@ -251,7 +250,7 @@ async def test_workflows_api_crud_optimistic_lock_202_idempotency_runs_paginatio
     executor = _StubExecutor()
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="e2e-bot", display_name="E2E", default_harness_id="native")
+        bot = await BotRepository(db).create(name="e2e-bot", default_harness_id="native")
         engine = WorkflowEngine(db=db, executor=executor, realtime=hub)
         app = FastAPI()
         register_exception_handlers(app)

@@ -141,8 +141,8 @@ async def test_complete_task_bypass_blocked_and_work_item_fail_closed(tmp_path: 
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        coord_bot = await bot_repo.create(handle="lead", display_name="Lead")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
+        coord_bot = await bot_repo.create(name="lead")
+        worker_bot = await bot_repo.create(name="worker")
         coord_sess = await sess_repo.create(
             session_kind="project",
             bot_id=coord_bot.id,
@@ -154,7 +154,7 @@ async def test_complete_task_bypass_blocked_and_work_item_fail_closed(tmp_path: 
         t1 = await swarm.spawn_task(
             coordinator_session_id=coord_sess.id,
             coordinator_bot_id=coord_bot.id,
-            to=f"@{worker_bot.handle}",
+            to=f"@{worker_bot.name}",
             title="Guarded task",
             worktree_mode="new_child",
             verification_policy={"require_clean_git": True, "require_independent_review": True},
@@ -236,10 +236,10 @@ async def test_internal_routes_permissions_and_review_validation(tmp_path: Path)
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        lead_bot = await bot_repo.create(handle="lead", display_name="Lead")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
-        reviewer_bot = await bot_repo.create(handle="reviewer", display_name="Reviewer")
-        intruder_bot = await bot_repo.create(handle="intruder", display_name="Intruder")
+        lead_bot = await bot_repo.create(name="lead")
+        worker_bot = await bot_repo.create(name="worker")
+        reviewer_bot = await bot_repo.create(name="reviewer")
+        intruder_bot = await bot_repo.create(name="intruder")
 
         lead_sess = await sess_repo.create(
             session_kind="project", bot_id=lead_bot.id, harness_id="native", project_id=proj_a.id
@@ -319,7 +319,7 @@ async def test_internal_routes_permissions_and_review_validation(tmp_path: Path)
             t1 = await swarm.spawn_task(
                 coordinator_session_id=lead_sess.id,
                 coordinator_bot_id=lead_bot.id,
-                to=f"@{worker_bot.handle}",
+                to=f"@{worker_bot.name}",
                 title="Need designated reviewer",
                 worktree_mode="new_child",
                 verification_policy={
@@ -404,8 +404,8 @@ async def test_startup_recovery_no_silent_drop_and_dep_guard_and_resume_context(
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        lead_bot = await bot_repo.create(handle="lead", display_name="Lead")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
+        lead_bot = await bot_repo.create(name="lead")
+        worker_bot = await bot_repo.create(name="worker")
         lead_sess = await sess_repo.create(
             session_kind="project", bot_id=lead_bot.id, harness_id="native", project_id=project.id
         )
@@ -414,7 +414,7 @@ async def test_startup_recovery_no_silent_drop_and_dep_guard_and_resume_context(
         t1 = await swarm.spawn_task(
             coordinator_session_id=lead_sess.id,
             coordinator_bot_id=lead_bot.id,
-            to=f"@{worker_bot.handle}",
+            to=f"@{worker_bot.name}",
             title="Upstream T1",
             worktree_mode="new_child",
             dispatch_run=False,
@@ -423,7 +423,7 @@ async def test_startup_recovery_no_silent_drop_and_dep_guard_and_resume_context(
             coordinator_session_id=lead_sess.id,
             coordinator_bot_id=lead_bot.id,
             swarm_id=t1.task.swarm_id,
-            to=f"@{worker_bot.handle}",
+            to=f"@{worker_bot.name}",
             title="Downstream T2",
             depends_on_task_ids=(t1.task.id,),
             worktree_mode="new_child",
@@ -512,8 +512,8 @@ async def test_verifier_three_rejections_circuit_broken_and_fail_closed_errors(t
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        lead_bot = await bot_repo.create(handle="lead", display_name="Lead")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
+        lead_bot = await bot_repo.create(name="lead")
+        worker_bot = await bot_repo.create(name="worker")
         lead_sess = await sess_repo.create(
             session_kind="project", bot_id=lead_bot.id, harness_id="native", project_id=project.id
         )
@@ -522,7 +522,7 @@ async def test_verifier_three_rejections_circuit_broken_and_fail_closed_errors(t
         t1 = await swarm.spawn_task(
             coordinator_session_id=lead_sess.id,
             coordinator_bot_id=lead_bot.id,
-            to=f"@{worker_bot.handle}",
+            to=f"@{worker_bot.name}",
             title="Always fail task",
             worktree_mode="new_child",
             verification_policy={"command": "python3 -c 'import sys; sys.exit(1)'", "require_clean_git": True},
@@ -599,7 +599,7 @@ async def test_rate_limit_finite_backoff_and_work_item_recovery(tmp_path: Path) 
     """阻塞项 #5：429 退避计数跨 Run 继承并触发 3 次上限，到期续跑时 WorkItem 自动从 waiting 切回 in_progress。"""
     db, _git_svc, scheduler, _swarm, task_registry = await _make_swarm_stack(tmp_path)
     try:
-        bot = await BotRepository(db).create(handle="worker", display_name="Worker")
+        bot = await BotRepository(db).create(name="worker")
         sess = await SessionRepository(db).create(session_kind="delegation", bot_id=bot.id, harness_id="native")
         item_svc = WorkItemService(db)
         item = await item_svc.create_item(
@@ -708,8 +708,8 @@ async def test_telemetry_v1_harness_usage_keys_and_git_sha(tmp_path: Path) -> No
     try:
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        lead_bot = await bot_repo.create(handle="lead", display_name="Lead")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
+        lead_bot = await bot_repo.create(name="lead")
+        worker_bot = await bot_repo.create(name="worker")
         lead_sess = await sess_repo.create(session_kind="project", bot_id=lead_bot.id, harness_id="native")
         worker_sess = await sess_repo.create(session_kind="delegation", bot_id=worker_bot.id, harness_id="native")
 
@@ -798,8 +798,8 @@ async def test_four_parallel_new_child_worktrees_nested_depth_and_shared_readonl
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        lead_bot = await bot_repo.create(handle="lead", display_name="Lead")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
+        lead_bot = await bot_repo.create(name="lead")
+        worker_bot = await bot_repo.create(name="worker")
         lead_sess = await sess_repo.create(
             session_kind="project", bot_id=lead_bot.id, harness_id="native", project_id=project.id
         )
@@ -810,7 +810,7 @@ async def test_four_parallel_new_child_worktrees_nested_depth_and_shared_readonl
                 swarm.spawn_task(
                     coordinator_session_id=lead_sess.id,
                     coordinator_bot_id=lead_bot.id,
-                    to=f"@{worker_bot.handle}",
+                    to=f"@{worker_bot.name}",
                     title=f"Parallel task {idx}",
                     worktree_mode="new_child",
                     dispatch_run=False,
@@ -829,7 +829,7 @@ async def test_four_parallel_new_child_worktrees_nested_depth_and_shared_readonl
                 coordinator_session_id=curr_sess,
                 coordinator_bot_id=worker_bot.id,
                 swarm_id=results[0].task.swarm_id,
-                to=f"@{worker_bot.handle}",
+                to=f"@{worker_bot.name}",
                 title=f"Nested depth {expected_depth}",
                 worktree_mode="existing_shared_readonly",
                 worktree_id=ro_wt.id,
@@ -845,7 +845,7 @@ async def test_four_parallel_new_child_worktrees_nested_depth_and_shared_readonl
                 coordinator_session_id=curr_sess,
                 coordinator_bot_id=worker_bot.id,
                 swarm_id=results[0].task.swarm_id,
-                to=f"@{worker_bot.handle}",
+                to=f"@{worker_bot.name}",
                 title="Nested depth 5 forbidden",
                 worktree_mode="existing_shared_readonly",
                 worktree_id=ro_wt.id,
@@ -936,9 +936,9 @@ async def test_reverse_work_item_closing_gate_on_spawn_with_work_item_id(tmp_pat
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        lead_bot = await bot_repo.create(handle="lead", display_name="Lead")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
-        reviewer_bot = await bot_repo.create(handle="reviewer", display_name="Reviewer")
+        lead_bot = await bot_repo.create(name="lead")
+        worker_bot = await bot_repo.create(name="worker")
+        reviewer_bot = await bot_repo.create(name="reviewer")
         lead_sess = await sess_repo.create(
             session_kind="project", bot_id=lead_bot.id, harness_id="native", project_id=project.id
         )
@@ -970,7 +970,7 @@ async def test_reverse_work_item_closing_gate_on_spawn_with_work_item_id(tmp_pat
         t1 = await swarm.spawn_task(
             coordinator_session_id=lead_sess.id,
             coordinator_bot_id=lead_bot.id,
-            to=f"@{worker_bot.handle}",
+            to=f"@{worker_bot.name}",
             title="Subtask 1",
             worktree_mode="new_child",
             work_item_id=item.id,
@@ -986,7 +986,7 @@ async def test_reverse_work_item_closing_gate_on_spawn_with_work_item_id(tmp_pat
             coordinator_session_id=lead_sess.id,
             coordinator_bot_id=lead_bot.id,
             swarm_id=t1.task.swarm_id,
-            to=f"@{worker_bot.handle}",
+            to=f"@{worker_bot.name}",
             title="Subtask 2",
             worktree_mode="new_child",
             work_item_id=item.id,
@@ -1091,9 +1091,9 @@ async def test_block_worker_self_cancel_unbind_and_all_cancelled_done_poc(tmp_pa
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        lead_bot = await bot_repo.create(handle="lead", display_name="Lead")
-        worker_bot = await bot_repo.create(handle="worker", display_name="Worker")
-        reviewer_bot = await bot_repo.create(handle="reviewer", display_name="Reviewer")
+        lead_bot = await bot_repo.create(name="lead")
+        worker_bot = await bot_repo.create(name="worker")
+        reviewer_bot = await bot_repo.create(name="reviewer")
         lead_sess = await sess_repo.create(
             session_kind="project", bot_id=lead_bot.id, harness_id="native", project_id=project.id
         )
@@ -1105,7 +1105,7 @@ async def test_block_worker_self_cancel_unbind_and_all_cancelled_done_poc(tmp_pa
         t_poc1 = await swarm.spawn_task(
             coordinator_session_id=lead_sess.id,
             coordinator_bot_id=lead_bot.id,
-            to=f"@{worker_bot.handle}",
+            to=f"@{worker_bot.name}",
             title="PoC1 Task",
             worktree_mode="new_child",
             work_item_id=item1.id,
@@ -1190,7 +1190,7 @@ async def test_block_worker_self_cancel_unbind_and_all_cancelled_done_poc(tmp_pa
                 coordinator_session_id=lead_sess.id,
                 coordinator_bot_id=lead_bot.id,
                 swarm_id=t_poc1.task.swarm_id,
-                to=f"@{worker_bot.handle}",
+                to=f"@{worker_bot.name}",
                 title="PoC2 Ta",
                 worktree_mode="new_child",
                 work_item_id=item2.id,
@@ -1201,7 +1201,7 @@ async def test_block_worker_self_cancel_unbind_and_all_cancelled_done_poc(tmp_pa
                 coordinator_session_id=lead_sess.id,
                 coordinator_bot_id=lead_bot.id,
                 swarm_id=t_poc1.task.swarm_id,
-                to=f"@{worker_bot.handle}",
+                to=f"@{worker_bot.name}",
                 title="PoC2 Tb",
                 worktree_mode="new_child",
                 work_item_id=item2.id,

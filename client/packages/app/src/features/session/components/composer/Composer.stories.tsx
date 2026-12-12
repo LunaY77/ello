@@ -45,7 +45,7 @@ export const Default: Story = {
     initialSegments: [
       { type: 'slash_command', command: '/plan', source: 'builtin' },
       { type: 'text', text: ' Ask ' },
-      { type: 'bot_mention', bot_id: 'dev-lead', handle: 'dev-lead' },
+      { type: 'bot_mention', bot_id: 'dev-lead', name: 'dev-lead' },
       { type: 'text', text: ' to audit ' },
       {
         type: 'file_mention',
@@ -63,7 +63,7 @@ export const Default: Story = {
       {
         type: 'bot_mention',
         bot_id: 'qa-watch',
-        handle: 'qa-watch',
+        name: 'qa-watch',
         session_id: 's-auth',
         session_title: 'wt-auth',
       },
@@ -88,7 +88,7 @@ export const LoadingStreaming: Story = {
       {
         id: 'q-1',
         segments: [
-          { type: 'bot_mention', bot_id: 'qa-watch', handle: 'qa-watch' },
+          { type: 'bot_mention', bot_id: 'qa-watch', name: 'qa-watch' },
           { type: 'text', text: ' 顺便补齐边界单测并复核权限回退' },
         ],
         plainText: '@qa-watch 顺便补齐边界单测并复核权限回退',
@@ -138,9 +138,9 @@ export const OverflowEdge: Story = {
         source: 'provider',
       },
       { type: 'text', text: ' 请 ' },
-      { type: 'bot_mention', bot_id: 'dev-lead', handle: 'dev-lead' },
+      { type: 'bot_mention', bot_id: 'dev-lead', name: 'dev-lead' },
       { type: 'text', text: ' 与 ' },
-      { type: 'bot_mention', bot_id: 'researcher', handle: 'researcher' },
+      { type: 'bot_mention', bot_id: 'researcher', name: 'researcher' },
       { type: 'text', text: ' 协同检查超长标识符 ' },
       {
         type: 'file_mention',

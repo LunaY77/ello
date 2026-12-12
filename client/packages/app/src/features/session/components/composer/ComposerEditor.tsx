@@ -116,6 +116,7 @@ function nextCharIsWhitespace(doc: ProseMirrorNode, pos: number): boolean {
 
 function detectTriggerFromEditor(
   editor: ReturnType<typeof useEditor>,
+  activeBotNames: readonly string[],
 ): ComposerTriggerMatch | null {
   const { selection } = editor.state;
   if (!selection.empty) return null;
@@ -128,7 +129,12 @@ function detectTriggerFromEditor(
     '\uFFFC',
   );
   const hasPrecedingBlocks = $from.index(0) > 0;
-  return findComposerTriTrigger(textBefore, $from.start(), hasPrecedingBlocks);
+  return findComposerTriTrigger(
+    textBefore,
+    $from.start(),
+    hasPrecedingBlocks,
+    activeBotNames,
+  );
 }
 
 /**
@@ -316,7 +322,12 @@ export const ComposerEditor = forwardRef<
           queueMicrotask(() => {
             if (!view.isDestroyed && !editorRef.current.isDestroyed) {
               setIsEmpty(isComposerDocEmpty(editorRef.current.state.doc));
-              onTriggerRef.current(detectTriggerFromEditor(editorRef.current));
+              onTriggerRef.current(
+                detectTriggerFromEditor(
+                  editorRef.current,
+                  botsRef.current.map((b) => b.name),
+                ),
+              );
             }
           });
           return false;
@@ -339,12 +350,22 @@ export const ComposerEditor = forwardRef<
       const serialized = serializeComposerDoc(active.state.doc);
       onChangeRef.current(serialized, 'user');
       if (!composingRef.current && !active.view.composing) {
-        onTriggerRef.current(detectTriggerFromEditor(active));
+        onTriggerRef.current(
+          detectTriggerFromEditor(
+            active,
+            botsRef.current.map((b) => b.name),
+          ),
+        );
       }
     },
     onSelectionUpdate: ({ editor: active }) => {
       if (!composingRef.current && !active.view.composing) {
-        onTriggerRef.current(detectTriggerFromEditor(active));
+        onTriggerRef.current(
+          detectTriggerFromEditor(
+            active,
+            botsRef.current.map((b) => b.name),
+          ),
+        );
       }
     },
     onFocus: () => {
@@ -424,7 +445,12 @@ export const ComposerEditor = forwardRef<
           serializeComposerDoc(active.state.doc),
           'programmatic',
         );
-        onTriggerRef.current(detectTriggerFromEditor(active));
+        onTriggerRef.current(
+          detectTriggerFromEditor(
+            active,
+            botsRef.current.map((b) => b.name),
+          ),
+        );
       },
       setSegments: (segments: readonly ComposerSegment[]) => {
         const active = editorRef.current;

@@ -22,7 +22,7 @@ export interface WorkspaceRefContext {
   filePaths?: readonly string[];
   projects?: readonly Pick<Project, 'id' | 'name'>[];
   worktrees?: readonly Pick<Worktree, 'id' | 'path'>[];
-  bots?: readonly Pick<Bot, 'id' | 'handle'>[];
+  bots?: readonly Pick<Bot, 'id' | 'name'>[];
   sessions?: readonly Pick<Session, 'id'>[];
 }
 
@@ -343,18 +343,19 @@ export function openWorkspaceFileRef(
 
 /**
  * 点击对话流中的 `@bot` 引用芯片：
- * 按不可变 ULID `bot.id` 或 `bot.handle` 匹配并跳转到该 Bot 的 Home Chat。
+ * 按不可变 ULID `bot.id` 或唯一名称 `bot.name`（大小写无关）匹配并跳转到该 Bot 的 Home Chat。
  */
 export function openBotRef(
-  botIdOrHandle: string,
+  botIdOrName: string,
   ctx: WorkspaceRefContext | null | undefined,
   notFoundMessage: string,
 ): void {
-  const cleanId = botIdOrHandle.replace(/^@+/, '').trim();
+  const cleanId = botIdOrName.replace(/^@+/, '').trim();
   if (!cleanId) return;
+  const cleanKey = cleanId.toLowerCase();
 
   const matched = ctx?.bots?.find(
-    (item) => item.id === cleanId || item.handle === cleanId,
+    (item) => item.id === cleanId || item.name.toLowerCase() === cleanKey,
   );
   if (matched) {
     getWorkbenchActions().setActiveTab('info');

@@ -184,10 +184,11 @@ function SplitPaneHeader({
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-3 text-sm">
       {ctx.bot && (
         <BotAvatar
+          botId={ctx.bot.id}
           icon={ctx.bot.icon}
           color={ctx.bot.color}
           avatar={ctx.bot.avatar_ref}
-          name={ctx.bot.display_name.trim() || ctx.bot.handle}
+          name={ctx.bot.name}
           size="xs"
         />
       )}
@@ -196,7 +197,7 @@ function SplitPaneHeader({
       </span>
       {ctx.bot && (
         <span className="shrink-0 text-xs text-muted-foreground">
-          {ctx.bot.display_name.trim() || ctx.bot.handle}
+          {ctx.bot.name}
         </span>
       )}
       <span className="flex-1" />

@@ -103,7 +103,7 @@ class SessionResponse(_StrictModel):
     id: str
     session_kind: SessionKind
     bot_id: str
-    bot_handle: str
+    bot_name: str
     project_id: str | None = None
     worktree_id: str | None = None
     branch: str | None = None

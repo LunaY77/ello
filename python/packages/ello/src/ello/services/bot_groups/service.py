@@ -216,7 +216,7 @@ class BotGroupService:
                 event_name="bot_group_reply_completed",
                 group_id=request.group_id,
                 bot_id=request.target_bot.id,
-                bot_handle=request.target_bot.handle,
+                bot_name=request.target_bot.name,
                 trigger_message_id=request.trigger_message.id,
             )
         except asyncio.CancelledError:
@@ -236,7 +236,7 @@ class BotGroupService:
                 event_name="bot_group_reply_failed",
                 group_id=request.group_id,
                 bot_id=request.target_bot.id,
-                bot_handle=request.target_bot.handle,
+                bot_name=request.target_bot.name,
                 trigger_message_id=request.trigger_message.id,
                 error=summary,
             )

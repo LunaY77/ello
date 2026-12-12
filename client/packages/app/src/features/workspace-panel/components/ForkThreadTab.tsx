@@ -606,7 +606,7 @@ export function ForkThreadTab({
     }
   };
 
-  const botHandleLabel = bot ? pureBotName(bot.handle) : t('panel.tabFork');
+  const botNameLabel = bot ? pureBotName(bot.name) : t('panel.tabFork');
 
   return (
     <div
@@ -696,14 +696,15 @@ export function ForkThreadTab({
             <div className="mb-1 flex items-center gap-1.5 text-2xs font-medium text-foreground">
               {bot && (
                 <BotAvatar
+                  botId={bot.id}
                   icon={isBotIconName(bot.icon) ? bot.icon : undefined}
                   color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
                   avatar={bot.avatar_ref ?? undefined}
-                  name={bot.display_name || bot.handle}
+                  name={bot.name}
                   size="xs"
                 />
               )}
-              <span>{botHandleLabel}</span>
+              <span>{botNameLabel}</span>
             </div>
             <p className="line-clamp-4 leading-relaxed break-words whitespace-pre-wrap">
               {thread.excerpt}
@@ -739,16 +740,17 @@ export function ForkThreadTab({
                 <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
                   {bot && (
                     <BotAvatar
+                      botId={bot.id}
                       icon={isBotIconName(bot.icon) ? bot.icon : undefined}
                       color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
                       avatar={bot.avatar_ref ?? undefined}
-                      name={bot.display_name || bot.handle}
+                      name={bot.name}
                       size="xs"
                     />
                   )}
-                  <span className="font-mono">
+                  <span className="font-sans font-medium">
                     {bot
-                      ? pureBotName(bot.handle)
+                      ? pureBotName(bot.name)
                       : t('fork.assistantFallback')}
                   </span>
                   {turn.streaming && (

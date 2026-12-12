@@ -193,7 +193,7 @@ class SessionManager:
         await self._journal.init_session(
             session_row.id,
             cwd=cwd,
-            agent=bot.handle,
+            agent=bot.name,
             model=effective_model,
         )
         log.info(
@@ -409,13 +409,13 @@ class SessionManager:
                 old_home.id,
                 bot_id=bot.id,
                 harness_id=as_harness_id(bot.default_harness_id),
-                title=bot.display_name,
+                title=bot.name,
                 expected_revision=request.expected_revision,
             )
             await self._journal.init_session(
                 new_home.id,
                 cwd=str(self._db.home / "bots" / bot.id / "workspace"),
-                agent=bot.handle,
+                agent=bot.name,
                 model=bot.default_model or "default",
             )
 

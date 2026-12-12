@@ -10,16 +10,16 @@ from ello.services.bot_groups import (
     GroupReplyPolicyBot,
     GroupReplyPolicyMentionedOnly,
     build_group_reply_prompt,
-    extract_mentioned_handles,
     resolve_default_reply_policy,
     resolve_effective_reply_policy,
     resolve_group_responders,
 )
+from ello.services.bots import match_bot_mentions_longest
 
 
 def _bot(
     bot_id: str,
-    handle: str,
+    name: str,
     *,
     enabled: bool = True,
     paused: bool = False,
@@ -27,8 +27,8 @@ def _bot(
 ) -> BotRow:
     return BotRow(
         id=bot_id,
-        handle=handle,
-        display_name=handle.title(),
+        name=name,
+        name_key=name.casefold(),
         enabled=int(enabled),
         paused=int(paused),
         archived_at=archived_at,
@@ -68,9 +68,11 @@ def test_default_and_effective_reply_policy_fallbacks() -> None:
     )
 
 
-def test_extract_mentioned_handles_ignores_email_and_dedupes() -> None:
+def test_match_bot_mentions_longest_ignores_email_and_dedupes() -> None:
+    be = _bot("bot_be", "backend")
+    fe = _bot("bot_fe", "frontend-dev")
     text = "Hi @Backend, please sync with @frontend-dev and @backend; ignore user@backend.com"
-    assert extract_mentioned_handles(text) == ("backend", "frontend-dev")
+    assert [b.name for b in match_bot_mentions_longest(text, [be, fe])] == ["backend", "frontend-dev"]
 
 
 def test_resolve_group_responders_priority() -> None:

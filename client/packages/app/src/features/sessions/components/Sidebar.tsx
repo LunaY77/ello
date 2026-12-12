@@ -581,7 +581,7 @@ export function Sidebar({
         await refreshAfterMutation();
         toast(
           t(bot.paused ? 'bot.resumedToast' : 'bot.pausedToast', {
-            id: bot.handle,
+            id: bot.name,
           }),
         );
       } catch (error: unknown) {
@@ -993,8 +993,7 @@ export function Sidebar({
       if (targetBot) {
         toast(
           t('bot.handToBotDone', {
-            name: targetLabel,
-            bot: targetBot.handle,
+            name: targetBot.name,
           }),
         );
       }
@@ -1038,7 +1037,7 @@ export function Sidebar({
       teardownBotSpaceResources(botId);
       await refreshAfterMutation();
       if (target) {
-        toast(t('bot.archivedToast', { id: target.handle }));
+        toast(t('bot.archivedToast', { id: target.name }));
       }
       setDeleteBotTarget(null);
     },
@@ -1056,7 +1055,13 @@ export function Sidebar({
       teardownBotSpaceResources(botId);
       await refreshAfterMutation();
       if (target) {
-        toast(t('bot.hardDeletedToast', { id: target.handle }));
+        const reassignTarget = bots.find((b) => b.id === reassignToBotId);
+        toast(
+          t('bot.hardDeletedToast', {
+            id: target.name,
+            target: reassignTarget?.name ?? reassignToBotId,
+          }),
+        );
       }
       setDeleteBotTarget(null);
     },

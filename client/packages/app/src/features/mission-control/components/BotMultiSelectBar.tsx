@@ -153,7 +153,7 @@ export function BotMultiSelectBar({
     }
 
     return bots.map((bot) => {
-      const pureName = pureBotName(bot.handle || bot.id);
+      const pureName = pureBotName(bot.name || bot.id);
       const stat = counts.get(bot.id) ?? {
         needsYou: 0,
         running: 0,

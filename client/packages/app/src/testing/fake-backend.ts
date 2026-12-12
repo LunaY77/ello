@@ -378,8 +378,9 @@ export class FakeBackend {
     return `${prefix}_${Date.now().toString(36)}_${this.#seqGen}`;
   }
 
-  botIdByHandle(handle: string): string | undefined {
-    return this.bots.find((b) => b.handle === handle)?.id;
+  botIdByHandle(name: string): string | undefined {
+    const key = name.trim().toLowerCase();
+    return this.bots.find((b) => b.name.toLowerCase() === key)?.id;
   }
 
   firstSessionId(): string | null {
@@ -418,10 +419,14 @@ export class FakeBackend {
     } = {},
   ): Session {
     const bot =
-      this.bots.find((b) => b.id === init.bot_id || b.handle === init.bot_id) ??
-      this.bots[0];
+      this.bots.find(
+        (b) =>
+          b.id === init.bot_id ||
+          (typeof init.bot_id === 'string' &&
+            b.name.toLowerCase() === init.bot_id.toLowerCase()),
+      ) ?? this.bots[0];
     const botId = bot?.id ?? SEED_BOT_IDS.devLead;
-    const botHandle = bot?.handle ?? 'dev-lead';
+    const botName = bot?.name ?? 'dev-lead';
     const id = init.id ?? this.#nextId('sess');
     const stamp = this.stamp();
     const session = createSessionRecord(
@@ -429,7 +434,7 @@ export class FakeBackend {
         ...init,
         id,
         bot_id: botId,
-        bot_handle: init.bot_handle ?? botHandle,
+        bot_name: init.bot_name ?? botName,
         harness_id: init.harness_id ?? bot?.default_harness_id ?? 'claude',
         effective_config: init.effective_config ?? {
           model: bot?.default_model ?? 'Claude Opus 5.5',
@@ -456,7 +461,7 @@ export class FakeBackend {
             id,
             created_at: stamp,
             cwd: '~/code/ello',
-            agent: botHandle,
+            agent: botName,
             model: session.effective_config.model ?? null,
             harness: session.harness_id,
           },
@@ -1067,8 +1072,7 @@ export class FakeBackend {
         .filter((b) => !b.archived_at)
         .map((b) => ({
           id: b.id,
-          handle: b.handle,
-          display_name: b.display_name,
+          name: b.name,
           role: b.role,
           icon: b.icon,
           color: b.color,
@@ -1339,24 +1343,30 @@ export class FakeBackend {
       }
       if (req.method === 'POST') {
         const body = (req.body ?? {}) as Partial<CreateBotInput>;
-        const handle = (body.handle ?? '')
+        const name = (body.name ?? '')
+          .normalize('NFC')
           .trim()
-          .toLowerCase()
-          .replace(/^@/, '');
-        if (!/^[a-z0-9][a-z0-9-]{1,19}$/.test(handle)) {
-          return jsonErr(400, 'A0004', 'Invalid bot handle');
+          .replace(/^@+/, '')
+          .replace(/[ \t\u00a0]+/g, ' ')
+          .trim();
+        if (!name || name.length > 64 || /[@/\\`[\]<>]/.test(name)) {
+          return jsonErr(400, 'A0004', 'Invalid bot name');
         }
-        if (this.bots.some((b) => b.handle === handle && !b.archived_at)) {
-          return jsonErr(409, 'B2009', 'Bot handle already exists');
+        const nameKey = name.toLowerCase();
+        if (
+          this.bots.some(
+            (b) => b.name.toLowerCase() === nameKey && !b.archived_at,
+          )
+        ) {
+          return jsonErr(409, 'B2009', 'Bot name already exists');
         }
         const stamp = this.stamp();
         const id = this.#nextId('01JBOT');
-        const homeSessionId = `home-${handle}`;
+        const homeSessionId = `home-${id}`;
         const bot: Bot = {
           id,
-          handle,
-          display_name: body.display_name || handle,
-          role: body.role || handle,
+          name,
+          role: body.role || name,
           icon: body.icon ?? 'code',
           color: body.color ?? 'indigo',
           avatar_ref: body.avatar_ref ?? null,
@@ -1380,7 +1390,7 @@ export class FakeBackend {
             access_role: 'member' as const,
             created_at: stamp,
           })),
-          soul_revision: hashShort(body.initial_soul ?? `# @${handle}\n\n`),
+          soul_revision: hashShort(body.initial_soul ?? `# ${name}\n\n`),
           tools_config: body.tools_config ?? {
             web: true,
             browser: false,
@@ -1406,14 +1416,14 @@ export class FakeBackend {
           updated_at: stamp,
         };
         this.bots.push(bot);
-        this.souls[id] = body.initial_soul ?? `# @${handle}\n\n`;
+        this.souls[id] = body.initial_soul ?? `# ${name}\n\n`;
         this.memoryTopics[id] = [];
         this.addSession({
           id: homeSessionId,
           bot_id: id,
-          bot_handle: handle,
+          bot_name: name,
           session_kind: 'home',
-          title: `@${handle}`,
+          title: name,
         });
         this.#emitChange('bot', id, 'created', 1);
         return jsonOk(bot, 201);
@@ -1421,7 +1431,10 @@ export class FakeBackend {
     }
 
     if (!botId) return jsonErr(404, 'A0007', 'Bot not found');
-    const bot = this.bots.find((b) => b.id === botId || b.handle === botId);
+    const botIdKey = botId.toLowerCase();
+    const bot = this.bots.find(
+      (b) => b.id === botId || b.name.toLowerCase() === botIdKey,
+    );
     if (!bot) return jsonErr(404, 'A0007', 'Bot not found');
 
     if (!sub) {
@@ -1477,7 +1490,7 @@ export class FakeBackend {
             for (const s of this.#sessions.values()) {
               if (s.bot_id === bot.id) {
                 s.bot_id = reassignTo;
-                if (target) s.bot_handle = target.handle;
+                if (target) s.bot_name = target.name;
                 reassignedSessions += 1;
               }
             }
@@ -1564,9 +1577,9 @@ export class FakeBackend {
         oldHome = this.addSession({
           id: bot.home_session_id ?? this.#nextId('01JS'),
           bot_id: bot.id,
-          bot_handle: bot.handle,
+          bot_name: bot.name,
           session_kind: 'home',
-          title: `@${bot.handle}`,
+          title: bot.name,
         });
         bot.home_session_id = oldHome.id;
       }
@@ -1607,9 +1620,9 @@ export class FakeBackend {
       oldHome.updated_at = this.stamp();
       const newHome = this.addSession({
         bot_id: bot.id,
-        bot_handle: bot.handle,
+        bot_name: bot.name,
         session_kind: 'home',
-        title: `@${bot.handle}`,
+        title: bot.name,
       });
       bot.home_session_id = newHome.id;
       bot.revision += 1;
@@ -1642,7 +1655,7 @@ export class FakeBackend {
       }
     }
     if (sub === 'soul') {
-      const current = this.souls[bot.id] ?? `# @${bot.handle}\n\n`;
+      const current = this.souls[bot.id] ?? `# ${bot.name}\n\n`;
       const etag = hashShort(current);
       if (req.method === 'GET') {
         return jsonOk({
@@ -1755,7 +1768,7 @@ export class FakeBackend {
           const body = (req.body ?? {}) as Partial<MemoryTopicDetail>;
           const next: MemoryTopicDetail = {
             name: subId,
-            uri: `memory://${bot.handle}/${subId}`,
+            uri: `memory://${bot.id}/${subId}`,
             type: body.type ?? 'project',
             description: body.description ?? '',
             body: body.body ?? '',
@@ -2475,7 +2488,7 @@ export class FakeBackend {
           items = items.filter(
             (s) =>
               s.title.toLowerCase().includes(q) ||
-              s.bot_handle.toLowerCase().includes(q) ||
+              s.bot_name.toLowerCase().includes(q) ||
               (s.branch ?? '').toLowerCase().includes(q),
           );
         }
@@ -3042,7 +3055,7 @@ export class FakeBackend {
         : this.bots.find((b) => b.id === session.bot_id);
       const forked = this.addSession({
         bot_id: targetBot?.id ?? session.bot_id,
-        bot_handle: targetBot?.handle ?? session.bot_handle,
+        bot_name: targetBot?.name ?? session.bot_name,
         project_id: session.project_id,
         worktree_id: session.worktree_id,
         branch: session.branch,
@@ -3130,7 +3143,7 @@ export class FakeBackend {
       const target = this.bots.find((b) => b.id === body.target_bot_id);
       if (!target) return jsonErr(404, 'A0007', 'Target bot not found');
       session.bot_id = target.id;
-      session.bot_handle = target.handle;
+      session.bot_name = target.name;
       session.harness_id = target.default_harness_id;
       session.revision += 1;
       session.updated_at = this.stamp();
@@ -3654,11 +3667,11 @@ export class FakeBackend {
       this.bots.find((b) => b.id === SEED_BOT_IDS.researcher) ?? devLead;
 
     const ownerId = devLead?.id ?? SEED_BOT_IDS.devLead;
-    const ownerHandle = devLead?.handle ?? 'dev-lead';
+    const ownerName = devLead?.name ?? 'dev-lead';
     const opsId = opsBot?.id ?? SEED_BOT_IDS.qaWatch;
-    const opsHandle = opsBot?.handle ?? 'qa-watch';
+    const opsName = opsBot?.name ?? 'qa-watch';
     const designId = designBot?.id ?? SEED_BOT_IDS.researcher;
-    const designHandle = designBot?.handle ?? 'researcher';
+    const designName = designBot?.name ?? 'researcher';
 
     this.workItems = [
       {
@@ -3666,9 +3679,9 @@ export class FakeBackend {
         parent_item_id: null,
         depth: 1,
         owner_bot_id: ownerId,
-        owner_bot_handle: ownerHandle,
+        owner_bot_name: ownerName,
         origin_bot_id: opsId,
-        origin_bot_handle: opsHandle,
+        origin_bot_name: opsName,
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: SEED_WORKTREE_IDS.elloConnectors,
         worktree_branch: 'feat/95-mission-control',
@@ -3702,9 +3715,9 @@ export class FakeBackend {
         parent_item_id: null,
         depth: 1,
         owner_bot_id: ownerId,
-        owner_bot_handle: ownerHandle,
+        owner_bot_name: ownerName,
         origin_bot_id: designId,
-        origin_bot_handle: designHandle,
+        origin_bot_name: designName,
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: SEED_WORKTREE_IDS.elloConnectors,
         worktree_branch: 'feat/95-mission-control',
@@ -3738,9 +3751,9 @@ export class FakeBackend {
         parent_item_id: 'witem_parent_mc',
         depth: 2,
         owner_bot_id: ownerId,
-        owner_bot_handle: ownerHandle,
+        owner_bot_name: ownerName,
         origin_bot_id: ownerId,
-        origin_bot_handle: ownerHandle,
+        origin_bot_name: ownerName,
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: SEED_WORKTREE_IDS.elloConnectors,
         worktree_branch: 'feat/95-mission-control',
@@ -3774,9 +3787,9 @@ export class FakeBackend {
         parent_item_id: 'witem_parent_mc',
         depth: 2,
         owner_bot_id: ownerId,
-        owner_bot_handle: ownerHandle,
+        owner_bot_name: ownerName,
         origin_bot_id: designId,
-        origin_bot_handle: designHandle,
+        origin_bot_name: designName,
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: SEED_WORKTREE_IDS.elloConnectors,
         worktree_branch: 'feat/95-mission-control',
@@ -3809,9 +3822,9 @@ export class FakeBackend {
         parent_item_id: 'witem_parent_mc',
         depth: 2,
         owner_bot_id: designId,
-        owner_bot_handle: designHandle,
+        owner_bot_name: designName,
         origin_bot_id: null,
-        origin_bot_handle: null,
+        origin_bot_name: null,
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: null,
         worktree_branch: null,
@@ -3844,9 +3857,9 @@ export class FakeBackend {
         parent_item_id: null,
         depth: 1,
         owner_bot_id: designId,
-        owner_bot_handle: designHandle,
+        owner_bot_name: designName,
         origin_bot_id: ownerId,
-        origin_bot_handle: ownerHandle,
+        origin_bot_name: ownerName,
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: null,
         worktree_branch: null,
@@ -3879,9 +3892,9 @@ export class FakeBackend {
         parent_item_id: null,
         depth: 1,
         owner_bot_id: opsId,
-        owner_bot_handle: opsHandle,
+        owner_bot_name: opsName,
         origin_bot_id: null,
-        origin_bot_handle: null,
+        origin_bot_name: null,
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: null,
         worktree_branch: null,
@@ -3914,9 +3927,9 @@ export class FakeBackend {
         parent_item_id: null,
         depth: 1,
         owner_bot_id: ownerId,
-        owner_bot_handle: ownerHandle,
+        owner_bot_name: ownerName,
         origin_bot_id: null,
-        origin_bot_handle: null,
+        origin_bot_name: null,
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: null,
         worktree_branch: null,
@@ -4114,8 +4127,8 @@ export class FakeBackend {
             (w) =>
               w.title.toLowerCase().includes(q) ||
               w.description.toLowerCase().includes(q) ||
-              w.owner_bot_handle.toLowerCase().includes(q) ||
-              (w.origin_bot_handle?.toLowerCase().includes(q) ?? false) ||
+              w.owner_bot_name.toLowerCase().includes(q) ||
+              (w.origin_bot_name?.toLowerCase().includes(q) ?? false) ||
               w.id.toLowerCase().includes(q),
           );
         }
@@ -4231,9 +4244,9 @@ export class FakeBackend {
           parent_item_id: body.parent_item_id ?? null,
           depth,
           owner_bot_id: ownerBot.id,
-          owner_bot_handle: ownerBot.handle,
+          owner_bot_name: ownerBot.name,
           origin_bot_id: originBot?.id ?? null,
-          origin_bot_handle: originBot?.handle ?? null,
+          origin_bot_name: originBot?.name ?? null,
           project_id: body.project_id ?? null,
           worktree_id: body.worktree_id ?? null,
           worktree_branch: null,
@@ -4346,7 +4359,7 @@ export class FakeBackend {
           const bot = this.bots.find((b) => b.id === body.owner_bot_id);
           if (bot) {
             item.owner_bot_id = bot.id;
-            item.owner_bot_handle = bot.handle;
+            item.owner_bot_name = bot.name;
           }
         }
         item.revision += 1;
@@ -4658,11 +4671,14 @@ export class FakeBackend {
     }
 
     const lower = content.toLowerCase();
-    for (const member of activeMembers) {
-      const escaped = member.handle
+    const sortedMembers = [...activeMembers].sort(
+      (a, b) => b.name.length - a.name.length,
+    );
+    for (const member of sortedMembers) {
+      const escaped = member.name
         .toLowerCase()
         .replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const pattern = new RegExp(`(?:^|[^\\w-])@${escaped}(?![\\w-])`, 'i');
+      const pattern = new RegExp(`(?:^|[^\\w.-])@${escaped}(?![\\w-])`, 'i');
       if (pattern.test(lower) && !seen.has(member.id)) {
         seen.add(member.id);
         mentioned.push(member);
@@ -4973,8 +4989,7 @@ export class FakeBackend {
           const delay = Math.max(0, this.botGroupReplyDelayMs * (idx + 1));
           const emitReply = () => {
             if (!this.botGroups.some((g) => g.id === groupId)) return;
-            const responderName =
-              responder.display_name.trim() || responder.handle;
+            const responderName = responder.name;
             const shouldFail = this.botGroupFailBotIds.has(responder.id);
             const replyMessage: BotGroupMessageView = {
               id: this.#nextId('bgmsg'),

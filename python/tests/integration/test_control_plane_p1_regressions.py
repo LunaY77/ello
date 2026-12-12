@@ -151,7 +151,7 @@ async def test_inbox_approval_bridge_ask_allow_deny_and_malformed_resolution(tmp
     """回归缺陷 1：`_InboxApprovalBridge` 正确解析 `CmdResolution` 字典，覆盖 allow/deny/异常回退。"""
     cp, client, _ = await _make_control_plane(tmp_path)
     try:
-        bot = await cp.bot_registry.create(CreateBotInput(handle="approver", display_name="Approver"))
+        bot = await cp.bot_registry.create(CreateBotInput(name="approver"))
         sess = await cp.session_manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Approve Test"))
         policy = PermissionPolicy(
             cwd=tmp_path,
@@ -263,7 +263,7 @@ async def test_inbox_ask_port_and_internal_ask_hot_path_choice_note_timeout_and_
     """回归缺陷 2：`/internal/v1/ask` 与 `InboxServiceAskPort` 热路径回传 choice/note、零冷路径与停机取消。"""
     cp, client, _ = await _make_control_plane(tmp_path, start_internal_bridge=False)
     try:
-        bot = await cp.bot_registry.create(CreateBotInput(handle="asker", display_name="Asker"))
+        bot = await cp.bot_registry.create(CreateBotInput(name="asker"))
         sess = await cp.session_manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Ask Test"))
 
         # 核实死代码字段 `_pending_futures` 已被移除
@@ -505,7 +505,7 @@ async def test_events_stream_after_restart_aligns_with_bootstrap_without_cursor_
     # 首轮启动：写入多个实体，推进 SQLite change_events.seq > 0
     cp1, client1, _ = await _make_control_plane(tmp_path)
     try:
-        bot1 = await cp1.bot_registry.create(CreateBotInput(handle="seq-bot-1", display_name="Seq Bot 1"))
+        bot1 = await cp1.bot_registry.create(CreateBotInput(name="seq-bot-1"))
         await cp1.session_manager.create_session(SessionCreateRequest(bot_id=bot1.id, title="Round 1"))
         seq_after_round1 = await ChangeEventRepository(cp1.db).latest_seq()
         assert seq_after_round1 >= 2
@@ -544,7 +544,7 @@ async def test_events_stream_after_restart_aligns_with_bootstrap_without_cursor_
         # 再写入 1 个 Bot（既有 uow.track 又有 BotRegistry.publish_global），验证不双发且序号严格对齐 change_events
         sub = cp2.realtime_hub.subscribe_global(last_event_id=boot_seq + 1)
         try:
-            bot2 = await cp2.bot_registry.create(CreateBotInput(handle="seq-bot-2", display_name="Seq Bot 2"))
+            bot2 = await cp2.bot_registry.create(CreateBotInput(name="seq-bot-2"))
             await asyncio.sleep(0.05)
             received_bot_events: list[int] = []
             while True:

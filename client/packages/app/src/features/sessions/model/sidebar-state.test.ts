@@ -25,14 +25,13 @@ const DND_OFF: NotificationDnd = {
   schedule: { enabled: false, start: '22:00', end: '08:00' },
 };
 
-function makeBot(id: string, handle: string, overrides?: Partial<Bot>): Bot {
+function makeBot(id: string, name: string, overrides?: Partial<Bot>): Bot {
   const [seed] = createDefaultBots(BASE_TIME);
   if (!seed) throw new Error('missing seed');
   return {
     ...seed,
     id,
-    handle,
-    display_name: handle,
+    name,
     runtime_summary: {
       active_run_count: 0,
       pending_inbox_count: 0,

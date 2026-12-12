@@ -840,17 +840,9 @@
             "title": "Default Model",
             "type": "string"
           },
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
-          },
-          "handle": {
-            "title": "Handle",
-            "type": "string"
           },
           "icon": {
             "title": "Icon",
@@ -863,6 +855,10 @@
           "muted": {
             "title": "Muted",
             "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
           },
           "paused": {
             "title": "Paused",
@@ -890,8 +886,7 @@
         },
         "required": [
           "id",
-          "handle",
-          "display_name",
+          "name",
           "role",
           "icon",
           "color",
@@ -1386,10 +1381,6 @@
           "default_permission_mode": {
             "$ref": "#/components/schemas/BotPermissionMode"
           },
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -1404,10 +1395,6 @@
               }
             ],
             "title": "Fallback Model"
-          },
-          "handle": {
-            "title": "Handle",
-            "type": "string"
           },
           "home_session_id": {
             "anyOf": [
@@ -1437,6 +1424,10 @@
           "muted": {
             "title": "Muted",
             "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
           },
           "notify_prefs": {
             "$ref": "#/components/schemas/BotNotifyPrefs"
@@ -1490,8 +1481,7 @@
         },
         "required": [
           "id",
-          "handle",
-          "display_name",
+          "name",
           "role",
           "icon",
           "color",
@@ -1945,7 +1935,7 @@
             ],
             "title": "Bot Id"
           },
-          "handle": {
+          "name": {
             "anyOf": [
               {
                 "type": "string"
@@ -1954,7 +1944,7 @@
                 "type": "null"
               }
             ],
-            "title": "Handle"
+            "title": "Name"
           },
           "type": {
             "const": "bot",
@@ -2437,10 +2427,6 @@
           "default_permission_mode": {
             "$ref": "#/components/schemas/BotPermissionMode"
           },
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -2455,10 +2441,6 @@
               }
             ],
             "title": "Fallback Model"
-          },
-          "handle": {
-            "title": "Handle",
-            "type": "string"
           },
           "home_session_id": {
             "anyOf": [
@@ -2485,6 +2467,10 @@
           "muted": {
             "title": "Muted",
             "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
           },
           "notify_prefs": {
             "$ref": "#/components/schemas/BotNotifyPrefs"
@@ -2538,8 +2524,7 @@
         },
         "required": [
           "id",
-          "handle",
-          "display_name",
+          "name",
           "role",
           "icon",
           "color",
@@ -4624,7 +4609,7 @@
       },
       "CreateBotInput": {
         "additionalProperties": false,
-        "description": "创建一等 Bot 实体的强类型入参（禁止未知字段与只读状态字段）。",
+        "description": "创建一等 Bot 实体的强类型入参（单一 `name`，禁止未知字段与只读状态字段）。",
         "properties": {
           "allowed_skills": {
             "default": [],
@@ -4689,12 +4674,6 @@
             "$ref": "#/components/schemas/BotPermissionMode",
             "default": "inherit"
           },
-          "display_name": {
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Display Name",
-            "type": "string"
-          },
           "enabled": {
             "default": true,
             "title": "Enabled",
@@ -4711,12 +4690,6 @@
               }
             ],
             "title": "Fallback Model"
-          },
-          "handle": {
-            "maxLength": 24,
-            "minLength": 2,
-            "title": "Handle",
-            "type": "string"
           },
           "icon": {
             "default": "code",
@@ -4743,6 +4716,12 @@
             "default": false,
             "title": "Muted",
             "type": "boolean"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
           },
           "notify_prefs": {
             "$ref": "#/components/schemas/BotNotifyPrefs"
@@ -4778,8 +4757,7 @@
           }
         },
         "required": [
-          "handle",
-          "display_name"
+          "name"
         ],
         "title": "CreateBotInput",
         "type": "object"
@@ -10954,8 +10932,8 @@
             "title": "Bot Id",
             "type": "string"
           },
-          "handle": {
-            "title": "Handle",
+          "name": {
+            "title": "Name",
             "type": "string"
           },
           "position": {
@@ -10967,7 +10945,7 @@
         "required": [
           "position",
           "bot_id",
-          "handle"
+          "name"
         ],
         "title": "ResolvedBotMention",
         "type": "object"
@@ -12346,12 +12324,12 @@
             ],
             "title": "Archived At"
           },
-          "bot_handle": {
-            "title": "Bot Handle",
-            "type": "string"
-          },
           "bot_id": {
             "title": "Bot Id",
+            "type": "string"
+          },
+          "bot_name": {
+            "title": "Bot Name",
             "type": "string"
           },
           "branch": {
@@ -12539,7 +12517,7 @@
           "id",
           "session_kind",
           "bot_id",
-          "bot_handle",
+          "bot_name",
           "harness_id",
           "harness_ref_valid",
           "ephemeral",
@@ -13115,17 +13093,6 @@
             ],
             "title": "Active Dispatch Id"
           },
-          "assigned_bot_handle": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Assigned Bot Handle"
-          },
           "assigned_bot_id": {
             "anyOf": [
               {
@@ -13136,6 +13103,17 @@
               }
             ],
             "title": "Assigned Bot Id"
+          },
+          "assigned_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Bot Name"
           },
           "assigned_session_id": {
             "anyOf": [
@@ -13160,17 +13138,6 @@
             "title": "Id",
             "type": "string"
           },
-          "origin_bot_handle": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Origin Bot Handle"
-          },
           "origin_bot_id": {
             "anyOf": [
               {
@@ -13181,6 +13148,17 @@
               }
             ],
             "title": "Origin Bot Id"
+          },
+          "origin_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Name"
           },
           "result": {
             "anyOf": [
@@ -14405,19 +14383,6 @@
               }
             ]
           },
-          "display_name": {
-            "anyOf": [
-              {
-                "maxLength": 120,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Display Name"
-          },
           "enabled": {
             "anyOf": [
               {
@@ -14445,19 +14410,6 @@
               }
             ],
             "title": "Fallback Model"
-          },
-          "handle": {
-            "anyOf": [
-              {
-                "maxLength": 24,
-                "minLength": 2,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Handle"
           },
           "icon": {
             "anyOf": [
@@ -14492,6 +14444,19 @@
               }
             ],
             "title": "Muted"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
           },
           "notify_prefs": {
             "anyOf": [
@@ -15116,16 +15081,12 @@
         "additionalProperties": false,
         "description": "按 Bot 维度的 FinOps 聚合条目。",
         "properties": {
-          "bot_display_name": {
-            "title": "Bot Display Name",
-            "type": "string"
-          },
-          "bot_handle": {
-            "title": "Bot Handle",
-            "type": "string"
-          },
           "bot_id": {
             "title": "Bot Id",
+            "type": "string"
+          },
+          "bot_name": {
+            "title": "Bot Name",
             "type": "string"
           },
           "cache_read_tokens": {
@@ -15176,8 +15137,7 @@
         },
         "required": [
           "bot_id",
-          "bot_handle",
-          "bot_display_name",
+          "bot_name",
           "run_count",
           "session_count",
           "cost_usd_est",
@@ -15961,17 +15921,6 @@
             "title": "Links",
             "type": "array"
           },
-          "origin_bot_handle": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Origin Bot Handle"
-          },
           "origin_bot_id": {
             "anyOf": [
               {
@@ -15983,14 +15932,25 @@
             ],
             "title": "Origin Bot Id"
           },
-          "owner_bot_handle": {
-            "minLength": 1,
-            "title": "Owner Bot Handle",
-            "type": "string"
+          "origin_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Name"
           },
           "owner_bot_id": {
             "minLength": 1,
             "title": "Owner Bot Id",
+            "type": "string"
+          },
+          "owner_bot_name": {
+            "minLength": 1,
+            "title": "Owner Bot Name",
             "type": "string"
           },
           "parent_item_id": {
@@ -16114,7 +16074,7 @@
           "id",
           "depth",
           "owner_bot_id",
-          "owner_bot_handle",
+          "owner_bot_name",
           "title",
           "status",
           "priority",
@@ -16337,17 +16297,6 @@
             "title": "Id",
             "type": "string"
           },
-          "origin_bot_handle": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Origin Bot Handle"
-          },
           "origin_bot_id": {
             "anyOf": [
               {
@@ -16359,14 +16308,25 @@
             ],
             "title": "Origin Bot Id"
           },
-          "owner_bot_handle": {
-            "minLength": 1,
-            "title": "Owner Bot Handle",
-            "type": "string"
+          "origin_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Name"
           },
           "owner_bot_id": {
             "minLength": 1,
             "title": "Owner Bot Id",
+            "type": "string"
+          },
+          "owner_bot_name": {
+            "minLength": 1,
+            "title": "Owner Bot Name",
             "type": "string"
           },
           "parent_item_id": {
@@ -16490,7 +16450,7 @@
           "id",
           "depth",
           "owner_bot_id",
-          "owner_bot_handle",
+          "owner_bot_name",
           "title",
           "status",
           "priority",
@@ -18253,7 +18213,7 @@
         ]
       },
       "patch": {
-        "description": "按乐观锁 `expected_revision` 更新 Bot 配置态与可变唯一 `handle`。",
+        "description": "按乐观锁 `expected_revision` 更新 Bot 配置态与唯一 `name`。",
         "operationId": "update_bot_v1_bots__bot_id__patch",
         "parameters": [
           {

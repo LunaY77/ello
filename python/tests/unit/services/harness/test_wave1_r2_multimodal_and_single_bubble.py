@@ -61,7 +61,7 @@ async def test_compile_message_payload_keeps_single_input_text_with_browser_comm
         await db.init()
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        bot = await bot_repo.create(handle="mm-bot", display_name="MM Bot", default_harness_id="agy")
+        bot = await bot_repo.create(name="mm-bot", default_harness_id="agy")
         sess = await sess_repo.create(session_kind="home", bot_id=bot.id, harness_id="agy")
 
         annotation_text = (

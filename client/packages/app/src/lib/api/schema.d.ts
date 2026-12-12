@@ -187,7 +187,7 @@ export interface paths {
     head?: never;
     /**
      * Update Bot
-     * @description 按乐观锁 `expected_revision` 更新 Bot 配置态与可变唯一 `handle`。
+     * @description 按乐观锁 `expected_revision` 更新 Bot 配置态与唯一 `name`。
      */
     patch: operations['update_bot_v1_bots__bot_id__patch'];
     trace?: never;
@@ -3348,18 +3348,16 @@ export interface components {
       default_harness_id: string;
       /** Default Model */
       default_model: string;
-      /** Display Name */
-      display_name: string;
       /** Enabled */
       enabled: boolean;
-      /** Handle */
-      handle: string;
       /** Icon */
       icon: string;
       /** Id */
       id: string;
       /** Muted */
       muted: boolean;
+      /** Name */
+      name: string;
       /** Paused */
       paused: boolean;
       /** Pending Inbox Count */
@@ -3576,14 +3574,10 @@ export interface components {
       /** Default Model */
       default_model?: string | null;
       default_permission_mode: components['schemas']['BotPermissionMode'];
-      /** Display Name */
-      display_name: string;
       /** Enabled */
       enabled: boolean;
       /** Fallback Model */
       fallback_model?: string | null;
-      /** Handle */
-      handle: string;
       /** Home Session Id */
       home_session_id?: string | null;
       /** Icon */
@@ -3594,6 +3588,8 @@ export interface components {
       memory_stats: components['schemas']['BotMemoryStats'];
       /** Muted */
       muted: boolean;
+      /** Name */
+      name: string;
       notify_prefs: components['schemas']['BotNotifyPrefs'];
       patrol_config: components['schemas']['BotPatrolConfig'];
       /** Paused */
@@ -3796,8 +3792,8 @@ export interface components {
     BotMentionSegment: {
       /** Bot Id */
       bot_id?: string | null;
-      /** Handle */
-      handle?: string | null;
+      /** Name */
+      name?: string | null;
       /**
        * @description discriminator enum property added by openapi-typescript
        * @enum {string}
@@ -4011,14 +4007,10 @@ export interface components {
       /** Default Model */
       default_model?: string | null;
       default_permission_mode: components['schemas']['BotPermissionMode'];
-      /** Display Name */
-      display_name: string;
       /** Enabled */
       enabled: boolean;
       /** Fallback Model */
       fallback_model?: string | null;
-      /** Handle */
-      handle: string;
       /** Home Session Id */
       home_session_id?: string | null;
       /** Icon */
@@ -4028,6 +4020,8 @@ export interface components {
       mem_tidy_config: components['schemas']['BotMemoryTidyConfig'];
       /** Muted */
       muted: boolean;
+      /** Name */
+      name: string;
       notify_prefs: components['schemas']['BotNotifyPrefs'];
       patrol_config: components['schemas']['BotPatrolConfig'];
       /** Paused */
@@ -4922,7 +4916,7 @@ export interface components {
     };
     /**
      * CreateBotInput
-     * @description 创建一等 Bot 实体的强类型入参（禁止未知字段与只读状态字段）。
+     * @description 创建一等 Bot 实体的强类型入参（单一 `name`，禁止未知字段与只读状态字段）。
      */
     CreateBotInput: {
       /**
@@ -4955,8 +4949,6 @@ export interface components {
       default_model?: string | null;
       /** @default inherit */
       default_permission_mode: components['schemas']['BotPermissionMode'];
-      /** Display Name */
-      display_name: string;
       /**
        * Enabled
        * @default true
@@ -4964,8 +4956,6 @@ export interface components {
       enabled: boolean;
       /** Fallback Model */
       fallback_model?: string | null;
-      /** Handle */
-      handle: string;
       /**
        * Icon
        * @default code
@@ -4979,6 +4969,8 @@ export interface components {
        * @default false
        */
       muted: boolean;
+      /** Name */
+      name: string;
       notify_prefs?: components['schemas']['BotNotifyPrefs'];
       patrol_config?: components['schemas']['BotPatrolConfig'];
       /**
@@ -7607,8 +7599,8 @@ export interface components {
     ResolvedBotMention: {
       /** Bot Id */
       bot_id: string;
-      /** Handle */
-      handle: string;
+      /** Name */
+      name: string;
       /** Position */
       position: number;
     };
@@ -8112,10 +8104,10 @@ export interface components {
       active_run?: components['schemas']['ActiveRunSummary'] | null;
       /** Archived At */
       archived_at?: string | null;
-      /** Bot Handle */
-      bot_handle: string;
       /** Bot Id */
       bot_id: string;
+      /** Bot Name */
+      bot_name: string;
       /** Branch */
       branch?: string | null;
       /** Cli Resume Command */
@@ -8407,10 +8399,10 @@ export interface components {
     SwarmTaskView: {
       /** Active Dispatch Id */
       active_dispatch_id?: string | null;
-      /** Assigned Bot Handle */
-      assigned_bot_handle?: string | null;
       /** Assigned Bot Id */
       assigned_bot_id?: string | null;
+      /** Assigned Bot Name */
+      assigned_bot_name?: string | null;
       /** Assigned Session Id */
       assigned_session_id?: string | null;
       /** Coordinator Session Id */
@@ -8419,10 +8411,10 @@ export interface components {
       created_at: string;
       /** Id */
       id: string;
-      /** Origin Bot Handle */
-      origin_bot_handle?: string | null;
       /** Origin Bot Id */
       origin_bot_id?: string | null;
+      /** Origin Bot Name */
+      origin_bot_name?: string | null;
       /** Result */
       result?: {
         [key: string]: components['schemas']['JsonValue'];
@@ -8895,21 +8887,19 @@ export interface components {
       default_model?: string | null;
       default_permission_mode?:
         components['schemas']['BotPermissionMode'] | null;
-      /** Display Name */
-      display_name?: string | null;
       /** Enabled */
       enabled?: boolean | null;
       /** Expected Revision */
       expected_revision: number;
       /** Fallback Model */
       fallback_model?: string | null;
-      /** Handle */
-      handle?: string | null;
       /** Icon */
       icon?: string | null;
       mem_tidy_config?: components['schemas']['BotMemoryTidyConfig'] | null;
       /** Muted */
       muted?: boolean | null;
+      /** Name */
+      name?: string | null;
       notify_prefs?: components['schemas']['BotNotifyPrefs'] | null;
       patrol_config?: components['schemas']['BotPatrolConfig'] | null;
       /** Paused */
@@ -9043,12 +9033,10 @@ export interface components {
      * @description 按 Bot 维度的 FinOps 聚合条目。
      */
     UsageByBotItem: {
-      /** Bot Display Name */
-      bot_display_name: string;
-      /** Bot Handle */
-      bot_handle: string;
       /** Bot Id */
       bot_id: string;
+      /** Bot Name */
+      bot_name: string;
       /** Cache Read Tokens */
       cache_read_tokens: number;
       /** Cache Savings Usd Est */
@@ -9399,14 +9387,14 @@ export interface components {
        * @default []
        */
       links: components['schemas']['WorkItemLinkView'][];
-      /** Origin Bot Handle */
-      origin_bot_handle?: string | null;
       /** Origin Bot Id */
       origin_bot_id?: string | null;
-      /** Owner Bot Handle */
-      owner_bot_handle: string;
+      /** Origin Bot Name */
+      origin_bot_name?: string | null;
       /** Owner Bot Id */
       owner_bot_id: string;
+      /** Owner Bot Name */
+      owner_bot_name: string;
       /** Parent Item Id */
       parent_item_id?: string | null;
       /**
@@ -9565,14 +9553,14 @@ export interface components {
       done_means: string;
       /** Id */
       id: string;
-      /** Origin Bot Handle */
-      origin_bot_handle?: string | null;
       /** Origin Bot Id */
       origin_bot_id?: string | null;
-      /** Owner Bot Handle */
-      owner_bot_handle: string;
+      /** Origin Bot Name */
+      origin_bot_name?: string | null;
       /** Owner Bot Id */
       owner_bot_id: string;
+      /** Owner Bot Name */
+      owner_bot_name: string;
       /** Parent Item Id */
       parent_item_id?: string | null;
       /**

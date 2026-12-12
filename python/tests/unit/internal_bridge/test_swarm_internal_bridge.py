@@ -95,10 +95,10 @@ async def test_internal_bridge_swarm_mail_security_and_stale_dispatch(tmp_path: 
     sess_repo = SessionRepository(db)
 
     try:
-        coord = await bot_repo.create(handle="coord", display_name="Coord")
-        w1 = await bot_repo.create(handle="w1", display_name="Worker 1")
-        w2 = await bot_repo.create(handle="w2", display_name="Worker 2")
-        intruder = await bot_repo.create(handle="intruder", display_name="Intruder")
+        coord = await bot_repo.create(name="coord")
+        w1 = await bot_repo.create(name="w1")
+        w2 = await bot_repo.create(name="w2")
+        intruder = await bot_repo.create(name="intruder")
 
         coord_sess = await sess_repo.create(session_kind="project", bot_id=coord.id, harness_id="native")
         await journal.init_session(coord_sess.id, cwd=str(tmp_path), agent="coord", model="gpt-5")

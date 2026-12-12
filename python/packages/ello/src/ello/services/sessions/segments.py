@@ -12,6 +12,7 @@ from pydantic import JsonValue, ValidationError
 from ello.core.errors import InvalidUriError, ResourceNotFoundError
 from ello.core.uris import project_file_uri, session_uri
 from ello.models import SessionRow
+from ello.services.bots.naming import validate_bot_name
 from ello.services.bots.repository import BotRepository
 from ello.services.runs.errors import SessionOperationError
 from ello_agent.messages import coerce_part
@@ -56,20 +57,20 @@ async def _resolve_bot_segment(
         bot_row = await bot_repo.get(segment.bot_id)
         if bot_row is None:
             raise ResourceNotFoundError(entity="bot", entity_id=segment.bot_id)
-    elif segment.handle is not None:
-        normalized_handle = segment.handle.lstrip("@").strip()
-        bot_row = await bot_repo.get_by_handle(normalized_handle)
+    elif segment.name is not None:
+        normalized_name = validate_bot_name(segment.name)
+        bot_row = await bot_repo.get_by_name(normalized_name)
         if bot_row is None:
-            raise ResourceNotFoundError(entity="bot", entity_id=f"@{normalized_handle}")
+            raise ResourceNotFoundError(entity="bot", entity_id=f"@{normalized_name}")
     if bot_row is None:
         raise SessionOperationError("INVALID_MESSAGE_PAYLOAD", "Bot mention segment could not be resolved.")
-    resolved = ResolvedBotMention(position=position, bot_id=bot_row.id, handle=bot_row.handle)
+    resolved = ResolvedBotMention(position=position, bot_id=bot_row.id, name=bot_row.name)
     serialized: dict[str, JsonValue] = {
         "type": "bot",
         "bot_id": bot_row.id,
-        "handle": bot_row.handle,
+        "name": bot_row.name,
     }
-    return f"@{bot_row.handle}", resolved, serialized
+    return f"@{bot_row.name}", resolved, serialized
 
 
 def _compile_file_segment(

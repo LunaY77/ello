@@ -70,8 +70,8 @@ async def _seed_bot(db: Database, handle: str) -> str:
         uow.session.add(
             BotRow(
                 id=bot_id,
-                handle=handle,
-                display_name=handle.title(),
+                name=handle,
+                name_key=(handle).casefold(),
                 created_at=now,
                 updated_at=now,
             )

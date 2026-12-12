@@ -75,7 +75,7 @@ function createSeededShell(options?: {
   backend.addSession({
     id: 'home-dev-lead',
     bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_name: 'dev-lead',
     project_id: SEED_PROJECT_IDS.ello,
     session_kind: 'home',
     title: '',
@@ -85,7 +85,7 @@ function createSeededShell(options?: {
   backend.addSession({
     id: 'home-daily-brief',
     bot_id: SEED_BOT_IDS.dailyBrief,
-    bot_handle: 'daily-brief',
+    bot_name: 'daily-brief',
     project_id: SEED_PROJECT_IDS.ello,
     session_kind: 'home',
     title: '',
@@ -95,7 +95,7 @@ function createSeededShell(options?: {
   backend.addSession({
     id: 's-acl',
     bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_name: 'dev-lead',
     project_id: SEED_PROJECT_IDS.ello,
     worktree_id: SEED_WORKTREE_IDS.elloMain,
     branch: 'master',
@@ -107,7 +107,7 @@ function createSeededShell(options?: {
   backend.addSession({
     id: 's-wt5',
     bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_name: 'dev-lead',
     project_id: SEED_PROJECT_IDS.ello,
     worktree_id: SEED_WORKTREE_IDS.elloConnectors,
     branch: 'refactor/5-connectors',
@@ -124,7 +124,7 @@ function createSeededShell(options?: {
       backend.addSession({
         id: `s-overflow-${idx}`,
         bot_id: SEED_BOT_IDS.devLead,
-        bot_handle: 'dev-lead',
+        bot_name: 'dev-lead',
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: SEED_WORKTREE_IDS.elloMain,
         branch: `feat/long-branch-name-overflow-${idx}`,

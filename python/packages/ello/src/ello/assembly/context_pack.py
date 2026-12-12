@@ -6,7 +6,7 @@
 2. `MEMORY.md` 长期记忆索引；
 3. 当前 Bot 绑定的项目名称与所有关联 Worktree 的真实磁盘路径（单主 Worktree 时自动直达 `cwd`）；
 4. 当前 Bot 已启用的 `allowed_skills`（解析 `BUILTIN_SKILLS_ROOT` 等技能目录，提供路径与操作说明）；
-5. 同环境可协作的其他活跃 Bot `@handle` 与角色通讯录。
+5. 同环境可协作的其他活跃 Bot 名称与角色通讯录。
 """
 
 from __future__ import annotations
@@ -413,7 +413,7 @@ class BotContextPackBuilder:
         lines: list[str] = ["## Bot Identity"]
         if bot is not None:
             role_suffix = f" — {bot.role}" if bot.role else ""
-            lines.append(f"- Handle: `@{bot.handle}` (Name: {bot.display_name}{role_suffix})")
+            lines.append(f"- Name: {bot.name}{role_suffix} (id=`{bot.id}`)")
         else:
             lines.append(f"- Bot ID: `{bot_id}`")
         if soul_prompt:
@@ -465,11 +465,14 @@ class BotContextPackBuilder:
             return ""
         lines: list[str] = [
             "## Collaborating Bots (Team Directory)",
-            'You can delegate tasks via `ello swarm spawn --to "@<handle>"` or message teammates via `ello mail`:',
+            (
+                'You can delegate tasks via `ello swarm spawn --to "<Bot Name>"` '
+                'or message teammates via `ello mail send --to "<Bot Name>"`:'
+            ),
         ]
         for peer in peers:
             role_text = f" — {peer.role}" if peer.role else ""
-            lines.append(f"- `@{peer.handle}` ({peer.display_name}, harness=`{peer.default_harness_id}`){role_text}")
+            lines.append(f"- {peer.name} (id=`{peer.id}`, harness=`{peer.default_harness_id}`){role_text}")
         return "\n".join(lines)
 
 

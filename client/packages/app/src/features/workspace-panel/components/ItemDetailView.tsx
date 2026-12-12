@@ -288,7 +288,7 @@ export function ItemDetailView({
   const botNameById = useMemo(() => {
     const map = new Map<string, string>();
     for (const bot of bots) {
-      const display = pureBotName(bot.display_name || bot.handle);
+      const display = pureBotName(bot.name);
       if (display) map.set(bot.id, display);
     }
     return map;
@@ -302,6 +302,7 @@ export function ItemDetailView({
     const bot = botId ? botById.get(botId) : undefined;
     return (
       <BotAvatar
+        botId={bot?.id ?? botId ?? undefined}
         avatar={bot?.avatar_ref ?? undefined}
         icon={bot?.icon && isBotIconName(bot.icon) ? bot.icon : undefined}
         color={bot?.color && isBotColorToken(bot.color) ? bot.color : undefined}
@@ -797,7 +798,7 @@ export function ItemDetailView({
     MVP_STATUS_MENU_ITEMS[1];
 
   const ownerName =
-    pureBotName(item.owner_bot_handle) ||
+    pureBotName(item.owner_bot_name) ||
     botNameById.get(item.owner_bot_id) ||
     pureBotName(item.owner_bot_id);
   const itemNum = formatWorkItemNum(item.id);
@@ -1186,7 +1187,7 @@ export function ItemDetailView({
                   </span>
                   {children.map((child) => {
                     const childOwner = pureBotName(
-                      child.owner_bot_handle || child.owner_bot_id,
+                      child.owner_bot_name || child.owner_bot_id,
                     );
                     return (
                       <button
@@ -1268,7 +1269,7 @@ export function ItemDetailView({
               {children.map((child) => {
                 const isDone = child.status === 'done';
                 const childOwner = pureBotName(
-                  child.owner_bot_handle || child.owner_bot_id,
+                  child.owner_bot_name || child.owner_bot_id,
                 );
                 if (isDrawer) {
                   return (
@@ -1729,7 +1730,7 @@ export function ItemDetailView({
                 const ownerFallback =
                   comment.author_bot_id &&
                   comment.author_bot_id === item.owner_bot_id
-                    ? pureBotName(item.owner_bot_handle)
+                    ? pureBotName(item.owner_bot_name)
                     : '';
                 const authorName =
                   comment.author_kind === 'bot'

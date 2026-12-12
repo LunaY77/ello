@@ -80,8 +80,7 @@ export function BotGroupMembersDialog({
     const q = filter.trim().toLowerCase();
     if (!q) return allBots;
     return allBots.filter((bot) => {
-      const hay =
-        `${botDisplayName(bot)} ${bot.handle} ${bot.role}`.toLowerCase();
+      const hay = `${botDisplayName(bot)} ${bot.role}`.toLowerCase();
       return hay.includes(q);
     });
   }, [allBots, filter]);

@@ -31,9 +31,9 @@ function makeWorkItem(overrides: Partial<WorkItemView> = {}): WorkItemView {
     parent_title: null,
     depth: 0,
     owner_bot_id: SEED_BOT_IDS.devLead,
-    owner_bot_handle: 'designer',
+    owner_bot_name: 'designer',
     origin_bot_id: 'bot_lead',
-    origin_bot_handle: 'lead',
+    origin_bot_name: 'lead',
     project_id: null,
     worktree_id: 'wt_ello',
     worktree_branch: 'feat/89-ui-ux-batch7b',
@@ -141,7 +141,7 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
         makeWorkItem({
           id: `wi_closed_${String(i)}`,
           owner_bot_id: botId,
-          owner_bot_handle: 'dev-lead',
+          owner_bot_name: 'dev-lead',
           title: `归档任务 ${String(i)}`,
           status: 'done',
         }),
@@ -153,8 +153,8 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     });
 
     const header = await screen.findByTestId('bot-home-header');
-    expect(header.textContent).toContain('dev-lead');
-    expect(header.textContent).not.toContain('@dev-lead');
+    expect(header.textContent).toContain('Dev Lead');
+    expect(header.textContent).not.toContain('@Dev Lead');
 
     // Closed group shows 5 by default + localized expand/collapse button
     const showMoreBtn = await screen.findByRole('button', {
@@ -253,9 +253,9 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     const parentItem = makeWorkItem({
       id: 'wi_300',
       owner_bot_id: botId,
-      owner_bot_handle: 'designer',
+      owner_bot_name: 'designer',
       origin_bot_id: 'bot_lead',
-      origin_bot_handle: 'lead',
+      origin_bot_name: 'lead',
       title: '方案 A+ 主事项',
       status: 'in_progress',
     });
@@ -263,9 +263,9 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
       id: 'wi_301',
       parent_item_id: 'wi_300',
       owner_bot_id: botId,
-      owner_bot_handle: 'designer',
+      owner_bot_name: 'designer',
       origin_bot_id: null,
-      origin_bot_handle: null,
+      origin_bot_name: null,
       title: '完成原型定稿',
       status: 'done',
     });
@@ -273,9 +273,9 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
       id: 'wi_302',
       parent_item_id: 'wi_300',
       owner_bot_id: 'bot_acceptance',
-      owner_bot_handle: 'acceptance',
+      owner_bot_name: 'acceptance',
       origin_bot_id: null,
-      origin_bot_handle: null,
+      origin_bot_name: null,
       title: '人工验收签收',
       status: 'planned',
     });
@@ -335,7 +335,7 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     const item = makeWorkItem({
       id: 'wi_400',
       origin_bot_id: null,
-      origin_bot_handle: null,
+      origin_bot_name: null,
     });
     const askComment: WorkItemComment = {
       id: 'cmt_ask_1',
@@ -400,14 +400,13 @@ describe('C25 legacy diff tab hydration & C26 Scheme A+ Bot Home / Bot Settings 
     backend.bots.push({
       ...baseBot,
       id: rawUlidBotId,
-      handle: 'qa-specialist',
-      display_name: 'QA Specialist Ultra Long Name',
+      name: 'QA Specialist Ultra Long Name',
     });
 
     const item = makeWorkItem({
       id: 'wi_401',
       owner_bot_id: baseBot.id,
-      owner_bot_handle: baseBot.handle,
+      owner_bot_name: baseBot.name,
     });
     const ulidComment: WorkItemComment = {
       id: 'cmt_ulid_1',

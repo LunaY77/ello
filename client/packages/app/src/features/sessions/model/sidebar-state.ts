@@ -109,7 +109,7 @@ export function sortBots(
       if (ra !== undefined && rb !== undefined) return ra - rb;
       if (ra !== undefined) return -1;
       if (rb !== undefined) return 1;
-      return a.handle.localeCompare(b.handle);
+      return a.name.localeCompare(b.name);
     });
   }
 
@@ -129,7 +129,7 @@ export function sortBots(
       const la = attentionByBot.get(a.id)?.lastActiveAt ?? a.updated_at;
       const lb = attentionByBot.get(b.id)?.lastActiveAt ?? b.updated_at;
       if (la !== lb) return la < lb ? 1 : -1;
-      return a.handle.localeCompare(b.handle);
+      return a.name.localeCompare(b.name);
     });
   }
 
@@ -138,7 +138,7 @@ export function sortBots(
     const la = attentionByBot.get(a.id)?.lastActiveAt ?? a.updated_at;
     const lb = attentionByBot.get(b.id)?.lastActiveAt ?? b.updated_at;
     if (la !== lb) return la < lb ? 1 : -1;
-    return a.handle.localeCompare(b.handle);
+    return a.name.localeCompare(b.name);
   });
 }
 
@@ -272,8 +272,7 @@ export function filterSidebarByQuery(
   const forceExpandedOlderBotIds = new Set<string>();
 
   for (const bot of bots) {
-    const botHay =
-      `@${bot.handle} ${bot.display_name} ${bot.role}`.toLowerCase();
+    const botHay = `${bot.name} ${bot.role}`.toLowerCase();
     const botHit = botHay.includes(q);
     const botSessions = sessionsByBot.get(bot.id) ?? [];
     const { older } = partitionBotSessions(botSessions, activeSessionId);

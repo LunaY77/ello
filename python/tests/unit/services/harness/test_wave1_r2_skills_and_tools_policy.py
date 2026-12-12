@@ -83,8 +83,7 @@ async def test_context_pack_reconciles_skill_mount_excludes_global_builtin_and_f
         mem = MemoryCoordinator(db, home)
 
         bot = await bot_repo.create(
-            handle="skill-tester",
-            display_name="Skill Tester",
+            name="skill-tester",
             default_harness_id="native",
             tools_config=BotToolsConfig(web=True, browser=False, terminal=True).model_dump(mode="json"),
             allowed_skills=("builtin:ello-swarm", "ello-items", "builtin:ello-browser"),

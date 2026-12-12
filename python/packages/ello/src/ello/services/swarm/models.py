@@ -47,13 +47,13 @@ class SwarmTaskView(BaseModel):
     swarm_id: str
     coordinator_session_id: str
     origin_bot_id: str | None = None
-    origin_bot_handle: str | None = None
+    origin_bot_name: str | None = None
     title: str
     spec: dict[str, JsonValue] = Field(default_factory=dict)
     status: SwarmTaskStatus
     active_dispatch_id: str | None = None
     assigned_bot_id: str | None = None
-    assigned_bot_handle: str | None = None
+    assigned_bot_name: str | None = None
     assigned_session_id: str | None = None
     worktree_id: str | None = None
     worktree_branch: str | None = None
@@ -111,7 +111,7 @@ class ResolvedPeerTarget(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     bot_id: str
-    bot_handle: str
+    bot_name: str
     session_id: str
     swarm_id: str
     created_session: bool
@@ -184,8 +184,8 @@ def row_to_task_view(
     *,
     redactor: SecretRedactor | None = None,
     origin_bot_id: str | None = None,
-    origin_bot_handle: str | None = None,
-    assigned_bot_handle: str | None = None,
+    origin_bot_name: str | None = None,
+    assigned_bot_name: str | None = None,
     worktree_branch: str | None = None,
 ) -> SwarmTaskView:
     """将 `SwarmTaskRow` 转换为脱敏且已水合归属与分支字段的不可变 `SwarmTaskView`。"""
@@ -208,13 +208,13 @@ def row_to_task_view(
         swarm_id=row.swarm_id,
         coordinator_session_id=row.coordinator_session_id,
         origin_bot_id=resolved_origin_bot_id,
-        origin_bot_handle=origin_bot_handle,
+        origin_bot_name=origin_bot_name,
         title=row.title,
         spec=spec,
         status=public_status,
         active_dispatch_id=row.active_dispatch_id,
         assigned_bot_id=row.assigned_bot_id,
-        assigned_bot_handle=assigned_bot_handle,
+        assigned_bot_name=assigned_bot_name,
         assigned_session_id=row.assigned_session_id,
         worktree_id=row.worktree_id,
         worktree_branch=worktree_branch,

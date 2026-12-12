@@ -145,15 +145,16 @@ export function HandoffDialog({
                   )}
                 >
                   <BotAvatar
+                    botId={bot.id}
                     icon={bot.icon}
                     color={bot.color}
                     avatar={bot.avatar_ref}
-                    name={bot.display_name || bot.handle}
+                    name={bot.name}
                     size="sm"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-xs font-medium text-foreground">
-                      @{bot.handle}
+                      {bot.name}
                     </div>
                     <div className="truncate text-2xs text-muted-foreground">
                       {harnessText(bot.default_harness_id)}

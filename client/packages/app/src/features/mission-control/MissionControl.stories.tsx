@@ -33,13 +33,13 @@ function seedNineRosterBots(backend: FakeBackend): Record<string, Bot> {
   const base = backend.bots[0];
   if (!base) return {};
   const map: Record<string, Bot> = {};
-  const list: Bot[] = NINE_ROSTER_HANDLES.map((handle, idx) => {
+  const list: Bot[] = NINE_ROSTER_HANDLES.map((name, idx) => {
     const bot: Bot = {
       ...base,
       id: `bot_story_${String(idx + 1)}`,
-      handle,
+      name,
     };
-    map[handle] = bot;
+    map[name] = bot;
     return bot;
   });
   backend.bots = list;
@@ -53,9 +53,9 @@ function makeItem(
     parent_item_id: null,
     depth: 1,
     owner_bot_id: 'bot_story_1',
-    owner_bot_handle: 'lead',
+    owner_bot_name: 'lead',
     origin_bot_id: null,
-    origin_bot_handle: null,
+    origin_bot_name: null,
     project_id: 'proj_ello',
     worktree_id: null,
     worktree_branch: null,
@@ -99,7 +99,7 @@ function seedStandardNineBotWorkspace(backend: FakeBackend): void {
     makeItem({
       id: 'witem_180',
       owner_bot_id: lead.id,
-      owner_bot_handle: lead.handle,
+      owner_bot_name: lead.name,
       session_id: 'sess_story_lead_mc',
       title: 'Ello Mission Control v3 Phase 1 全量落地',
       description: '统筹 9+ Bot 多选筛选条、共享方案 A+ 抽屉与跨界面轻联动。',
@@ -129,9 +129,9 @@ function seedStandardNineBotWorkspace(backend: FakeBackend): void {
       parent_item_id: 'witem_180',
       depth: 2,
       owner_bot_id: designer.id,
-      owner_bot_handle: designer.handle,
+      owner_bot_name: designer.name,
       origin_bot_id: lead.id,
-      origin_bot_handle: lead.handle,
+      origin_bot_name: lead.name,
       session_id: 'sess_story_designer_183',
       title: '方案 A+ 是否按终版冻结施工？',
       description:
@@ -156,9 +156,9 @@ function seedStandardNineBotWorkspace(backend: FakeBackend): void {
       parent_item_id: 'witem_180',
       depth: 2,
       owner_bot_id: fe.id,
-      owner_bot_handle: fe.handle,
+      owner_bot_name: fe.name,
       origin_bot_id: lead.id,
-      origin_bot_handle: lead.handle,
+      origin_bot_name: lead.name,
       title: '实现 9+ Bot 零横滑多选筛选与只读 Checklist',
       description:
         '复用 Batch 7B ItemDetailView 内核（无绑定会话态，验证 Chat 行自动隐藏）。\n- [x] 删除 CreateWorkItemDialog 表单\n- [x] 落地 BotMultiSelectBar\n- [ ] 跑通 Storybook 巡检与 E2E',
@@ -169,18 +169,18 @@ function seedStandardNineBotWorkspace(backend: FakeBackend): void {
       parent_item_id: 'witem_180',
       depth: 2,
       owner_bot_id: acceptance.id,
-      owner_bot_handle: acceptance.handle,
+      owner_bot_name: acceptance.name,
       origin_bot_id: lead.id,
-      origin_bot_handle: lead.handle,
+      origin_bot_name: lead.name,
       title: '双主题实机验收与键盘 Triage 核验',
       status: 'done',
     }),
     makeItem({
       id: 'witem_188',
       owner_bot_id: be.id,
-      owner_bot_handle: be.handle,
+      owner_bot_name: be.name,
       origin_bot_id: lead.id,
-      origin_bot_handle: lead.handle,
+      origin_bot_name: lead.name,
       title: '同步 OpenAPI 键集游标与审批投影字段',
       status: 'waiting',
       waiting_note: '等待 PR #93 合并后回归联调',
@@ -188,7 +188,7 @@ function seedStandardNineBotWorkspace(backend: FakeBackend): void {
     makeItem({
       id: 'witem_189',
       owner_bot_id: acceptance.id,
-      owner_bot_handle: acceptance.handle,
+      owner_bot_name: acceptance.name,
       title: 'Wave A 三层正交拓扑画布预研',
       status: 'planned',
     }),
@@ -297,14 +297,14 @@ export const InboxZeroAllClear: Story = {
         makeItem({
           id: 'witem_201',
           owner_bot_id: fe.id,
-          owner_bot_handle: 'frontend-dev',
+          owner_bot_name: 'frontend-dev',
           title: 'Storybook 双主题巡检运行中',
           status: 'in_progress',
         }),
         makeItem({
           id: 'witem_202',
           owner_bot_id: be.id,
-          owner_bot_handle: 'backend-dev',
+          owner_bot_name: 'backend-dev',
           title: '等待 GitHub Actions 绿色门禁',
           status: 'waiting',
           waiting_note: '等待 CI 队列完成',
@@ -349,7 +349,7 @@ export const Pagination50PlusItems: Story = {
         makeItem({
           id: `witem_${String(300 + idx)}`,
           owner_bot_id: lead.id,
-          owner_bot_handle: lead.handle,
+          owner_bot_name: lead.name,
           title: `批处理工作项 #${String(300 + idx)} · 键集游标分页验证`,
           status: idx % 3 === 0 ? 'waiting' : 'in_progress',
           updated_at: new Date(
@@ -375,7 +375,7 @@ export const WorstCase: Story = {
         makeItem({
           id: 'witem_worst_cancelled',
           owner_bot_id: fe.id,
-          owner_bot_handle: fe.handle,
+          owner_bot_name: fe.name,
           title: '全 cancelled 子项 0/0 进度环边界验证与超长标题截断检查',
           status: 'in_progress',
           progress: {
@@ -390,9 +390,9 @@ export const WorstCase: Story = {
         makeItem({
           id: 'witem_worst_blocked',
           owner_bot_id: be.id,
-          owner_bot_handle: be.handle,
+          owner_bot_name: be.name,
           origin_bot_id: fe.id,
-          origin_bot_handle: fe.handle,
+          origin_bot_name: fe.name,
           title: '被 5 项前置依赖阻塞且含超额钳制进度环的极值测试工作项',
           status: 'waiting',
           waiting_note:

@@ -137,7 +137,7 @@ async def test_steer_queue_crud_promote_and_fallback(tmp_path: Path) -> None:
         task_registry=registry,
     )
     try:
-        bot = await BotRepository(db).create(handle="coder", display_name="Coder", default_harness_id="native")
+        bot = await BotRepository(db).create(name="coder", default_harness_id="native")
         sess = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
         await journal.init_session(sess.id, cwd="/workspace/demo", agent="coder", model="default")
 
@@ -242,8 +242,7 @@ async def test_startup_recovery_d12_and_model_unavailable_fallback_resume(tmp_pa
     setting_repo = AppSettingRepository(db)
     try:
         bot = await BotRepository(db).create(
-            handle="ops",
-            display_name="Ops",
+            name="ops",
             default_harness_id="claude",
             default_model="claude-opus-deprecated",
             fallback_model="claude-sonnet-4-6",
@@ -354,7 +353,7 @@ async def test_resume_session_consuming_queue_persists_user_node_and_publishes_q
     queue_repo = RunQueueRepository(db)
     node_repo = SessionNodeRepository(db)
     try:
-        bot = await BotRepository(db).create(handle="resumer", display_name="Resumer", default_harness_id="native")
+        bot = await BotRepository(db).create(name="resumer", default_harness_id="native")
         sess = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
         await journal.init_session(sess.id, cwd="/workspace/demo", agent="resumer", model="default")
 
@@ -454,7 +453,7 @@ async def _recovery_dedup_context(tmp_path: Path) -> AsyncGenerator[_RecoveryDed
     run_repo = RunRepository(db)
     setting_repo = AppSettingRepository(db)
     try:
-        bot = await BotRepository(db).create(handle="dedup", display_name="Dedup", default_harness_id="native")
+        bot = await BotRepository(db).create(name="dedup", default_harness_id="native")
         s1 = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
         s2 = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
         s_wait = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")

@@ -123,7 +123,7 @@ class _SwarmStub:
             ),
             target=ResolvedPeerTarget(
                 bot_id="bot_worker",
-                bot_handle=to.lstrip("@"),
+                bot_name=to.lstrip("@"),
                 session_id=f"sess_w_{idx}",
                 swarm_id=sid,
                 created_session=True,
@@ -219,7 +219,7 @@ class _SwarmStub:
             ),
             target=ResolvedPeerTarget(
                 bot_id="bot_new",
-                bot_handle=to.lstrip("@"),
+                bot_name=to.lstrip("@"),
                 session_id="sess_new",
                 swarm_id=expected_swarm_id or "swarm_cli_1",
                 created_session=False,
@@ -706,8 +706,8 @@ async def test_swarm_cli_over_real_loopback_and_uds_transport(tmp_path: Path) ->
     sess_repo = SessionRepository(db)
 
     try:
-        coord = await bot_repo.create(handle="coord-net", display_name="Coord Net")
-        await bot_repo.create(handle="peer-net", display_name="Peer Net")
+        coord = await bot_repo.create(name="coord-net")
+        await bot_repo.create(name="peer-net")
         coord_sess = await sess_repo.create(session_kind="project", bot_id=coord.id, harness_id="native")
         issued = tokens.issue(run_id="run_net_cli", session_id=coord_sess.id, bot_id=coord.id)
 

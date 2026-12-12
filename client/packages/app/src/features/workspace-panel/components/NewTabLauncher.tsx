@@ -305,7 +305,7 @@ export function NewTabLauncher({
             id: `soul:${bot.id}`,
             icon: <BookOpen aria-hidden className="size-4" />,
             label: 'SOUL.md',
-            sub: pureBotName(bot.handle),
+            sub: pureBotName(bot.name),
             monoLabel: true,
             badge: openBadge(`soul:${bot.id}`),
             onSelect: () => {
@@ -350,7 +350,7 @@ export function NewTabLauncher({
         icon: <Workflow aria-hidden className="size-4" />,
         label: wf.name,
         sub: wf.schedule_expr ?? wf.trigger_kind,
-        badge: pureBotName(wfBot?.handle ?? wf.bot_id),
+        badge: pureBotName(wfBot?.name ?? wf.bot_id),
         onSelect: () => {
           void navigate(paths.workflows.getHref());
         },

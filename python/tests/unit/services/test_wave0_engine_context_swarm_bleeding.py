@@ -144,15 +144,13 @@ async def test_unified_context_pack_and_home_cwd_and_four_harnesses(tmp_path: Pa
         mem = MemoryCoordinator(db, home)
 
         lead = await bot_repo.create(
-            handle="docs-lead",
-            display_name="Docs Lead",
+            name="docs-lead",
             role="Coordinator for documentation wave",
             default_harness_id="claude",
             allowed_skills=("ello-swarm",),
         )
         await bot_repo.create(
-            handle="backend-writer",
-            display_name="Backend Writer",
+            name="backend-writer",
             role="Writes backend architecture docs",
             default_harness_id="claude",
         )
@@ -192,7 +190,8 @@ async def test_unified_context_pack_and_home_cwd_and_four_harnesses(tmp_path: Pa
         assert "ello-swarm" in pack.system_prompt
         assert "ello swarm spawn" in pack.system_prompt
         assert str(repo_dir.resolve()) in pack.system_prompt
-        assert "@backend-writer" in pack.system_prompt
+        assert "backend-writer" in pack.system_prompt
+        assert "@backend-writer" not in pack.system_prompt
 
         # 四引擎消费验证：Claude 走 --append-system-prompt；Codex/Agy 首轮注入 <bot-context>
         boundary = ExecutionBoundary(cwd=pack.effective_cwd, roots=pack.roots)
@@ -201,7 +200,7 @@ async def test_unified_context_pack_and_home_cwd_and_four_harnesses(tmp_path: Pa
             session_id="sess_1",
             bot_id=lead.id,
             boundary=boundary,
-            agent_spec=AgentSpec(name=lead.handle, prompt=pack.system_prompt, allowed_skills=pack.allowed_skills),
+            agent_spec=AgentSpec(name=lead.name, prompt=pack.system_prompt, allowed_skills=pack.allowed_skills),
             inputs=(RunInput(input_id="in_1", content="Start work"),),
         )
         claude = ClaudeHarness()
@@ -220,7 +219,7 @@ async def test_unified_context_pack_and_home_cwd_and_four_harnesses(tmp_path: Pa
         codex = CodexHarness()
         codex_prompt = codex.compose_initial_prompt(req)
         assert "<bot-context>" in codex_prompt
-        assert "@backend-writer" in codex_prompt
+        assert "backend-writer" in codex_prompt
     finally:
         await db.close()
 
@@ -236,9 +235,9 @@ async def test_native_harness_default_15_builtin_tools_and_single_writer_journal
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
 
-        bot = await bot_repo.create(handle="native-bot", display_name="Native Bot", default_harness_id="native")
+        bot = await bot_repo.create(name="native-bot", default_harness_id="native")
         sess = await sess_repo.create(session_kind="home", bot_id=bot.id, harness_id="native")
-        await journal.init_session(sess.id, cwd=str(tmp_path), agent=bot.handle, model="dummy")
+        await journal.init_session(sess.id, cwd=str(tmp_path), agent=bot.name, model="dummy")
 
         # 1) 验证 spec.tools=None 时默认装配全部 15 个 BUILTIN_TOOLS
         profile = ModelProfile(
@@ -254,7 +253,7 @@ async def test_native_harness_default_15_builtin_tools_and_single_writer_journal
             session_id=sess.id,
             bot_id=bot.id,
             boundary=ExecutionBoundary(cwd=tmp_path, roots=(tmp_path,)),
-            agent_spec=AgentSpec(name=bot.handle, prompt="Be helpful", tools=None),
+            agent_spec=AgentSpec(name=bot.name, prompt="Be helpful", tools=None),
         )
         handle = NativeRunHandle(harness, req, effective_model="dummy", resolved_model=resolved)
         await handle.cancel()
@@ -310,10 +309,10 @@ async def test_swarm_dedicated_sessions_queue_restore_wakeup_and_mailbox_guards(
 
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
-        lead = await bot_repo.create(handle="lead", display_name="Lead")
-        worker = await bot_repo.create(handle="worker", display_name="Worker")
+        lead = await bot_repo.create(name="lead")
+        worker = await bot_repo.create(name="worker")
         lead_sess = await sess_repo.create(session_kind="home", bot_id=lead.id, harness_id="native")
-        await journal.init_session(lead_sess.id, cwd=str(tmp_path), agent=lead.handle, model="dummy")
+        await journal.init_session(lead_sess.id, cwd=str(tmp_path), agent=lead.name, model="dummy")
 
         # 1) 同 Bot 并发派发 2 任务 -> 必须分配 2 个独立 delegation 会话，零串台
         s1 = await swarm.spawn_task(
@@ -543,9 +542,9 @@ async def test_native_single_writer_no_duplicate_user_and_cancel_guard(tmp_path:
         sess_repo = SessionRepository(db)
         run_repo = RunRepository(db)
 
-        bot = await bot_repo.create(handle="native-e2e", display_name="Native E2E", default_harness_id="native")
+        bot = await bot_repo.create(name="native-e2e", default_harness_id="native")
         sess = await sess_repo.create(session_kind="home", bot_id=bot.id, harness_id="native")
-        await journal.init_session(sess.id, cwd=str(tmp_path), agent=bot.handle, model="gpt-5.4")
+        await journal.init_session(sess.id, cwd=str(tmp_path), agent=bot.name, model="gpt-5.4")
 
         run_row = await run_repo.create(
             session_id=sess.id,
@@ -609,7 +608,7 @@ async def test_native_single_writer_no_duplicate_user_and_cancel_guard(tmp_path:
             session_id=sess.id,
             bot_id=bot.id,
             boundary=ExecutionBoundary(cwd=tmp_path, roots=(tmp_path,)),
-            agent_spec=AgentSpec(name=bot.handle, prompt="Be concise"),
+            agent_spec=AgentSpec(name=bot.name, prompt="Be concise"),
             inputs=(RunInput(input_id="in_native_1", content="Hello native single writer"),),
             model="gpt-5.4",
         )
@@ -750,12 +749,12 @@ async def test_mailbox_cross_turn_dedupe_delivery_idempotency_and_repeat_reply_h
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
 
-        bot_a = await bot_repo.create(handle="bot-a", display_name="Bot A")
-        bot_b = await bot_repo.create(handle="bot-b", display_name="Bot B")
+        bot_a = await bot_repo.create(name="bot-a")
+        bot_b = await bot_repo.create(name="bot-b")
         sess_a = await sess_repo.create(session_kind="home", bot_id=bot_a.id, harness_id="native")
         sess_b = await sess_repo.create(session_kind="home", bot_id=bot_b.id, harness_id="native")
-        await journal.init_session(sess_a.id, cwd=str(tmp_path), agent=bot_a.handle, model="dummy")
-        await journal.init_session(sess_b.id, cwd=str(tmp_path), agent=bot_b.handle, model="dummy")
+        await journal.init_session(sess_a.id, cwd=str(tmp_path), agent=bot_a.name, model="dummy")
+        await journal.init_session(sess_b.id, cwd=str(tmp_path), agent=bot_b.name, model="dummy")
 
         # 1) 同 caller_run_id 内重复发送被去重；换新 caller_run_id（下一轮）或原消息被消费后可正常再发
         r1 = await mailbox.send_message(
@@ -892,11 +891,11 @@ async def test_reassign_isolation_cross_dispatch_queue_restore_and_full_access_e
         bot_repo = BotRepository(db)
         sess_repo = SessionRepository(db)
 
-        lead = await bot_repo.create(handle="lead-r5", display_name="Lead R5")
-        worker_a = await bot_repo.create(handle="worker-a", display_name="Worker A")
-        await bot_repo.create(handle="worker-b", display_name="Worker B")
+        lead = await bot_repo.create(name="lead-r5")
+        worker_a = await bot_repo.create(name="worker-a")
+        await bot_repo.create(name="worker-b")
         lead_sess = await sess_repo.create(session_kind="home", bot_id=lead.id, harness_id="native")
-        await journal.init_session(lead_sess.id, cwd=str(tmp_path), agent=lead.handle, model="dummy")
+        await journal.init_session(lead_sess.id, cwd=str(tmp_path), agent=lead.name, model="dummy")
 
         # 1) reassign_task 给同 Swarm 已有任务的 @worker-b 必须分配全新独立 delegation 会话
         t1 = await swarm.spawn_task(
@@ -926,7 +925,7 @@ async def test_reassign_isolation_cross_dispatch_queue_restore_and_full_access_e
 
         # 2) 活跃 Run (dsp_1) 期间以 delivery_mode="steer" 投递 dsp_2 必须禁 steer 转 queued，出队完整恢复上下文
         shared_sess = await sess_repo.create(session_kind="delegation", bot_id=worker_a.id, harness_id="native")
-        await journal.init_session(shared_sess.id, cwd=str(tmp_path), agent=worker_a.handle, model="dummy")
+        await journal.init_session(shared_sess.id, cwd=str(tmp_path), agent=worker_a.name, model="dummy")
         sub1 = await scheduler.submit_message(
             shared_sess.id,
             RunInputItem(input_id="in_dsp_1", text="run 1"),
@@ -986,13 +985,12 @@ async def test_reassign_isolation_cross_dispatch_queue_restore_and_full_access_e
             task_registry=task_registry,
         )
         fa_bot = await bot_repo.create(
-            handle="fa-bot",
-            display_name="FA Bot",
+            name="fa-bot",
             default_harness_id="claude",
             default_permission_mode="full_access",
         )
         fa_sess = await sess_repo.create(session_kind="home", bot_id=fa_bot.id, harness_id="claude")
-        await journal.init_session(fa_sess.id, cwd=str(tmp_path), agent=fa_bot.handle, model="dummy")
+        await journal.init_session(fa_sess.id, cwd=str(tmp_path), agent=fa_bot.name, model="dummy")
         fa_sub = await denied_scheduler.submit_message(
             fa_sess.id,
             RunInputItem(input_id="in_fa_denied", text="try full access"),

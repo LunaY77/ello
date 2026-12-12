@@ -3,8 +3,7 @@ import { memo } from 'react';
 
 import { botDisplayName } from '../model/workbench-sessions';
 
-import { BotIconGlyph } from '@/components/bot-avatar';
-import { resolveBotAvatarSrc } from '@/components/bot-avatar/avatar-presets';
+import { resolveBotAvatarWithFallback } from '@/components/bot-avatar/avatar-presets';
 import type { Bot } from '@/lib/api';
 import { cn } from '@/utils/cn';
 
@@ -70,8 +69,7 @@ function FaceCircle({
   zIndex: number;
 }) {
   const name = botDisplayName(bot);
-  const src = resolveBotAvatarSrc(bot.avatar_ref);
-  const initial = Array.from(name.trim())[0]?.toUpperCase() ?? null;
+  const src = resolveBotAvatarWithFallback(bot.avatar_ref, bot.id || name);
   const px = slot.size * scale;
 
   return (
@@ -86,33 +84,15 @@ function FaceCircle({
         boxShadow: ringStyle,
       }}
       className={cn(
-        'absolute flex items-center justify-center overflow-hidden rounded-full select-none',
-        src
-          ? 'bg-muted'
-          : 'border border-border bg-secondary font-semibold text-foreground/80',
+        'absolute flex items-center justify-center overflow-hidden rounded-full bg-muted select-none',
       )}
     >
-      {src ? (
-        <img
-          src={src}
-          alt=""
-          draggable={false}
-          className="size-full object-cover"
-        />
-      ) : initial ? (
-        <span
-          aria-hidden="true"
-          style={{ fontSize: `${Math.max(8, Math.round(px * 0.44))}px` }}
-          className="leading-none"
-        >
-          {initial}
-        </span>
-      ) : (
-        <BotIconGlyph
-          name={bot.icon}
-          className="size-[55%] text-muted-foreground"
-        />
-      )}
+      <img
+        src={src}
+        alt=""
+        draggable={false}
+        className="size-full object-cover"
+      />
     </span>
   );
 }

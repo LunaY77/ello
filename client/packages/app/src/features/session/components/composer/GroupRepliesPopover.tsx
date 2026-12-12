@@ -30,7 +30,7 @@ export interface GroupRepliesPopoverProps {
 }
 
 function pureBotName(bot: Bot): string {
-  return bot.display_name.trim() || bot.handle;
+  return bot.name.trim();
 }
 
 function isSamePolicy(a: GroupReplyPolicy, b: GroupReplyPolicy): boolean {

@@ -199,43 +199,47 @@ export const AssistantBotRefChip = memo(function AssistantBotRefChip({
   const { t } = useI18n();
   const { bots } = useBots({ include_paused: true });
 
-  const cleanHandle = handle.replace(/^@+/, '');
+  const cleanName = handle.replace(/^@+/, '');
+  const cleanKey = cleanName.toLowerCase();
   const bot = bots.find(
-    (item) => item.handle === cleanHandle || item.id === cleanHandle,
+    (item) =>
+      item.id === cleanName || item.name.toLowerCase() === cleanKey,
   );
-  const displayHandle = bot?.handle ?? cleanHandle;
+  const displayName = bot?.name ?? cleanName;
   const title = bot
-    ? `@${bot.handle} · ${harnessText(bot.default_harness_id)}`
-    : `@${cleanHandle}`;
+    ? `${bot.name} · ${harnessText(bot.default_harness_id)}`
+    : cleanName;
 
   return (
     <button
       type="button"
       data-assistant-ref="bot"
-      data-ref-bot={displayHandle}
+      data-ref-bot={displayName}
       title={title}
-      aria-label={t('ref.openBot', { bot: displayHandle })}
+      aria-label={t('ref.openBot', { bot: displayName })}
       onClick={() => {
         openBotRef(
-          cleanHandle,
+          bot?.id ?? cleanName,
           { bots },
-          t('ref.botNotFound', { bot: displayHandle }),
+          t('ref.botNotFound', { bot: displayName }),
         );
       }}
-      className="ello-transcript-token--bot mx-0.5 inline-flex h-[21px] max-w-[220px] cursor-pointer items-center gap-1 rounded-md border px-1.5 align-[-3px] font-mono text-xs leading-none font-medium text-foreground transition-colors duration-[150ms] hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-ring"
+      className="ello-transcript-token--bot mx-0.5 inline-flex h-[21px] max-w-[220px] cursor-pointer items-center gap-1 rounded-[5px] border px-1.5 align-[-3px] font-sans text-xs leading-none font-medium text-foreground transition-colors duration-[150ms] hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-ring"
     >
       {bot ? (
         <BotAvatar
+          botId={bot.id}
           icon={bot.icon}
           color={bot.color}
           avatar={bot.avatar_ref}
+          name={bot.name}
           size="xs"
           className="size-3.5 shrink-0 [&>svg]:size-2.5"
         />
       ) : (
         <Bot aria-hidden className="size-3 shrink-0 text-primary" />
       )}
-      <span className="truncate">{displayHandle}</span>
+      <span className="truncate">{displayName}</span>
     </button>
   );
 });

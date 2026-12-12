@@ -53,7 +53,7 @@ async def _seed_entities(tmp_path: Path) -> tuple[Database, Path, str, str, str]
     db = Database(tmp_path / "home", _FixedClock())
     await db.init()
 
-    bot = await BotRepository(db).create(handle="reviewer", display_name="Reviewer")
+    bot = await BotRepository(db).create(name="reviewer")
     project = await ProjectRepository(db).create(name="ello-demo", root_path=str(repo), default_bot_id=bot.id)
     worktree = await WorktreeRepository(db).create(
         project_id=project.id,

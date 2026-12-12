@@ -91,10 +91,10 @@ async def test_persist_outcome_writes_reasoning_before_assistant_and_records_mat
     persister = _make_persister(db, journal, hub, active_map)
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="think-bot", display_name="Think Bot", default_harness_id="claude")
+        bot = await BotRepository(db).create(name="think-bot", default_harness_id="claude")
         sess_repo = SessionRepository(db)
         session_row = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="claude")
-        await journal.init_session(session_row.id, cwd=str(tmp_path), agent=bot.handle, model="zai/glm-5.4[1m]")
+        await journal.init_session(session_row.id, cwd=str(tmp_path), agent=bot.name, model="zai/glm-5.4[1m]")
         run_row = await RunRepository(db).create(
             session_id=session_row.id,
             bot_id=bot.id,
@@ -178,10 +178,10 @@ async def test_persist_outcome_skips_blank_thinking_and_cancelled_runs(tmp_path:
     persister = _make_persister(db, journal, hub, active_map)
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="blank-bot", display_name="Blank Bot", default_harness_id="claude")
+        bot = await BotRepository(db).create(name="blank-bot", default_harness_id="claude")
         sess_repo = SessionRepository(db)
         session_row = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="claude")
-        await journal.init_session(session_row.id, cwd=str(tmp_path), agent=bot.handle, model="zai/glm-5.4[1m]")
+        await journal.init_session(session_row.id, cwd=str(tmp_path), agent=bot.name, model="zai/glm-5.4[1m]")
         run_row = await RunRepository(db).create(
             session_id=session_row.id,
             bot_id=bot.id,

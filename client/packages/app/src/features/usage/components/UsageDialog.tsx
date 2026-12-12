@@ -154,7 +154,7 @@ export function UsageDialog({
   const activeBotLabel =
     botFilter === 'all'
       ? t('usage.allBots')
-      : `@${selectedBot?.handle ?? botFilter}`;
+      : (selectedBot?.name ?? botFilter);
   const activeHarnessLabel =
     harnessFilter === 'all'
       ? t('usage.allHarnesses')
@@ -214,9 +214,9 @@ export function UsageDialog({
                     onSelect={() => {
                       setBotFilter(bot.id);
                     }}
-                    className="justify-between font-mono text-xs"
+                    className="justify-between font-sans text-xs"
                   >
-                    <span>@{bot.handle}</span>
+                    <span>{bot.name}</span>
                     {botFilter === bot.id ? (
                       <Check aria-hidden className="size-3.5 text-primary" />
                     ) : null}

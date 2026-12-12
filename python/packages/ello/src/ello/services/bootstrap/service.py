@@ -93,8 +93,7 @@ def _build_bot_summaries(
     return tuple(
         BootstrapBotSummary(
             id=bot.id,
-            handle=bot.handle,
-            display_name=bot.display_name,
+            name=bot.name,
             role=bot.role,
             icon=bot.icon,
             color=bot.color,
@@ -208,7 +207,9 @@ class BootstrapService:
             bots = list(
                 (
                     await session.execute(
-                        select(BotRow).where(BotRow.archived_at.is_(None)).order_by(BotRow.handle.asc())
+                        select(BotRow)
+                        .where(BotRow.archived_at.is_(None))
+                        .order_by(BotRow.name_key.asc(), BotRow.id.asc())
                     )
                 )
                 .scalars()

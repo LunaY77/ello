@@ -60,7 +60,7 @@ describe('CommandPaletteDialog (C28 0ms ⌘K)', () => {
     backend.addSession({
       id: 's-arch-home',
       bot_id: SEED_BOT_IDS.devLead,
-      bot_handle: 'dev-lead',
+      bot_name: 'dev-lead',
       session_kind: 'home',
       title: '旧主会话归档样本',
       archived_at: '2026-11-20T08:00:00.000Z',

@@ -172,16 +172,17 @@ export function HandToBotDialog({
                   )}
                 >
                   <BotAvatar
+                    botId={bot.id}
                     icon={bot.icon}
                     color={bot.color}
                     avatar={bot.avatar_ref}
-                    name={bot.display_name || bot.handle}
+                    name={bot.name}
                     size="sm"
                   />
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="flex items-center gap-1.5">
-                      <span className="truncate font-mono text-sm font-medium text-foreground">
-                        @{bot.handle}
+                      <span className="truncate font-sans text-sm font-medium text-foreground">
+                        {bot.name}
                       </span>
                       <span className="shrink-0 text-2xs text-muted-foreground">
                         {harnessShort}

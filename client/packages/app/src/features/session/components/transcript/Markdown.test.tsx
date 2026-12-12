@@ -146,7 +146,7 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
     const user = userEvent.setup();
 
     const md = [
-      '基于 `Makefile`、`python/ello/agents/permissions.py:18-24`、`python/ello/agents/` 与 [App.tsx](src/App.tsx#L10-L20) 以及 [permissions.py](file:///Users/dev/ello/python/ello/agents/permissions.py#L22) 和 @src/styles/tokens.css 的排查结果，请 @dev-lead 与 @coder 复核。',
+      '基于 `Makefile`、`python/ello/agents/permissions.py:18-24`、`python/ello/agents/` 与 [App.tsx](src/App.tsx#L10-L20) 以及 [permissions.py](file:///Users/dev/ello/python/ello/agents/permissions.py#L22) 和 @src/styles/tokens.css 的排查结果，请 @researcher 与 @coder 复核。',
       '',
       '常用命令 `make check`、`uv run pytest`、`--json`、`project.name`、`>=3.12`、`foo/bar` 不应被误判；邮箱 alice@example.com、链接 https://example.com/a/b、装饰器 @dataclass / @override 与金额 $100 均保留原文。',
       '',
@@ -217,10 +217,12 @@ describe('Markdown interactive file, directory, and Bot reference chips', () => 
       '[data-assistant-ref="bot"]',
     );
     expect(botButtons).toHaveLength(2);
-    expect(Array.from(botButtons).map((b) => b.textContent)).toEqual([
-      'dev-lead',
-      'coder',
-    ]);
+    await waitFor(() => {
+      expect(Array.from(botButtons).map((b) => b.textContent)).toEqual([
+        'Researcher',
+        'coder',
+      ]);
+    });
 
     // Fenced code block and counterexamples MUST NOT become chips
     const pre = container.querySelector('pre');

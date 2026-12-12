@@ -50,7 +50,7 @@ export interface ComposerTokenAttrs {
   kind: ComposerTokenKind;
   id: string;
   label: string;
-  handle?: string;
+  name?: string;
   botId?: string;
   path?: string;
   sessionId?: string;
@@ -70,7 +70,7 @@ export type ComposerSegment =
   | {
       type: 'bot_mention';
       bot_id: string;
-      handle: string;
+      name: string;
       /** 可选精确路由目标会话 ID（仅用户通过 `Chats ▸` 显式选定某具体会话时填充）。 */
       session_id?: string;
       /** 可选目标会话展示名（用于芯片内克制的次级标签与 tooltip）。 */

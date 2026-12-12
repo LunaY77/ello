@@ -64,7 +64,7 @@ function patchSessionRecord(
   if (typeof patch.queued_count === 'number')
     next.queued_count = patch.queued_count;
   if (typeof patch.bot_id === 'string') next.bot_id = patch.bot_id;
-  if (typeof patch.bot_handle === 'string') next.bot_handle = patch.bot_handle;
+  if (typeof patch.bot_name === 'string') next.bot_name = patch.bot_name;
   if (typeof patch.harness_id === 'string') next.harness_id = patch.harness_id;
   if (typeof patch.ephemeral === 'boolean') next.ephemeral = patch.ephemeral;
   if (typeof patch.archived_at === 'string' || patch.archived_at === null) {
@@ -81,9 +81,7 @@ function patchBotRecord(
   revision: number | null | undefined,
 ): Bot {
   const next: Bot = { ...bot };
-  if (typeof patch.handle === 'string') next.handle = patch.handle;
-  if (typeof patch.display_name === 'string')
-    next.display_name = patch.display_name;
+  if (typeof patch.name === 'string') next.name = patch.name;
   if (typeof patch.role === 'string') next.role = patch.role;
   if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
   if (typeof patch.paused === 'boolean') next.paused = patch.paused;

@@ -45,11 +45,11 @@ from ello.services.swarm.mailbox import DEFAULT_HOT_WAIT_TIMEOUT_SECONDS
 SWARM_USAGE_HINTS: Mapping[str, str] = {
     "swarm": "ello swarm spawn|status|reassign|complete --json",
     "swarm spawn": (
-        "ello swarm spawn --to '@reviewer' --title '<task>' [--spec-json '{...}'] [--swarm-id '<id>'] --json  "
+        "ello swarm spawn --to '<Bot Name>' --title '<task>' [--spec-json '{...}'] [--swarm-id '<id>'] --json  "
         "| or pipe: ... | ello swarm spawn --stdin-jsonl [--swarm-id '<id>'] --json"
     ),
     "swarm status": "ello swarm status [--swarm-id '<id>'] [--status pending|running|completed|failed] --json",
-    "swarm reassign": "ello swarm reassign --task '<task_id>' --to '@bot' [--reason '<why>'] --json",
+    "swarm reassign": "ello swarm reassign --task '<task_id>' --to '<Bot Name>' [--reason '<why>'] --json",
     "swarm complete": (
         "ello swarm complete --task '<task_id>' --dispatch '<dispatch_id>' "
         "[--status completed|failed|blocked|running] [--result-json '{...}'] --json"
@@ -62,8 +62,8 @@ SWARM_USAGE_HINTS: Mapping[str, str] = {
         "--verdict approved|changes_requested [--notes '<why>'] --json"
     ),
     "mail": "ello mail send|ask|inbox|reply --json",
-    "mail send": "ello mail send --to '@bot' --body '<message>' [--kind status|broadcast|handoff] --json",
-    "mail ask": "ello mail ask --to '@bot' --question '<question>' [--wait] [--timeout 120] --json",
+    "mail send": "ello mail send --to '<Bot Name>' --body '<message>' [--kind status|broadcast|handoff] --json",
+    "mail ask": "ello mail ask --to '<Bot Name>' --question '<question>' [--wait] [--timeout 120] --json",
     "mail inbox": "ello mail inbox [--swarm-id '<id>'] [--consume/--no-consume] [--limit 50] --json",
     "mail reply": "ello mail reply --to-msg '<msg_id>' --body '<answer>' --json",
 }
@@ -346,7 +346,7 @@ mail_app = typer.Typer(
 
 @swarm_app.command("spawn", cls=_SwarmCommand)
 def swarm_spawn_cmd(
-    to: Annotated[str | None, typer.Option("--to", help="目标 `@handle`、`bot_id` 或 `session_id`。")] = None,
+    to: Annotated[str | None, typer.Option("--to", help="目标 Bot `name`、`bot_id` 或 `session_id`。")] = None,
     title: Annotated[str | None, typer.Option("--title", help="任务标题（单次派发必填）。")] = None,
     swarm_id: Annotated[str | None, typer.Option("--swarm-id", help="可选 Swarm ID（默认沿用当前或新建）。")] = None,
     spec_json: Annotated[str | None, typer.Option("--spec-json", help="可选 JSON 对象格式的任务规格说明。")] = None,
@@ -447,7 +447,7 @@ def swarm_status_cmd(
 @swarm_app.command("reassign", cls=_SwarmCommand)
 def swarm_reassign_cmd(
     task: Annotated[str, typer.Option("--task", help="要改派的任务 ID（`stask_...`）。")],
-    to: Annotated[str, typer.Option("--to", help="新接手的目标 `@handle`、`bot_id` 或 `session_id`。")],
+    to: Annotated[str, typer.Option("--to", help="新接手的目标 Bot `name`、`bot_id` 或 `session_id`。")],
     swarm_id: Annotated[str | None, typer.Option("--swarm-id", help="可选 Swarm ID 校验。")] = None,
     worktree_id: Annotated[str | None, typer.Option("--worktree-id", help="可选覆盖关联 Worktree ID。")] = None,
     reason: Annotated[str | None, typer.Option("--reason", help="改派原因说明。")] = None,
@@ -608,7 +608,7 @@ def swarm_complete_cmd(
 
 @mail_app.command("send", cls=_SwarmCommand)
 def mail_send_cmd(
-    to: Annotated[str, typer.Option("--to", help="目标 `@handle`、`bot_id` 或 `session_id`。")],
+    to: Annotated[str, typer.Option("--to", help="目标 Bot `name`、`bot_id` 或 `session_id`。")],
     body: Annotated[str, typer.Option("--body", help="消息正文。")] = "",
     kind: Annotated[
         str,
@@ -650,7 +650,7 @@ def mail_send_cmd(
 
 @mail_app.command("ask", cls=_SwarmCommand)
 def mail_ask_cmd(
-    to: Annotated[str, typer.Option("--to", help="目标 `@handle`、`bot_id` 或 `session_id`。")],
+    to: Annotated[str, typer.Option("--to", help="目标 Bot `name`、`bot_id` 或 `session_id`。")],
     question: Annotated[str, typer.Option("--question", help="向对等 Bot 提出的问题。")],
     wait: Annotated[
         bool,

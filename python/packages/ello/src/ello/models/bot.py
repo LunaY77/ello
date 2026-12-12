@@ -3,17 +3,18 @@
 
 from __future__ import annotations
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, Text, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Integer, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .base import Base, RevisionMixin, TimestampMixin
 
 
 class BotRow(RevisionMixin, TimestampMixin, Base):
-    """一等数字同事主体表（不可变 ULID id + 可变唯一 handle）。"""
+    """一等数字同事主体表（不可变 ULID `id` + 唯一 `name` / Unicode casefold `name_key`）。"""
 
     __tablename__ = "bots"
     __table_args__ = (
+        UniqueConstraint("name_key", name="uq_bots_name_key"),
         CheckConstraint(
             "default_permission_mode IN ('inherit', 'ask', 'accept_edits', 'smart_auto', 'full_access')",
             name="ck_bots_default_permission_mode",
@@ -26,8 +27,8 @@ class BotRow(RevisionMixin, TimestampMixin, Base):
     )
 
     id: Mapped[str] = mapped_column(Text, primary_key=True)
-    handle: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
-    display_name: Mapped[str] = mapped_column(Text, nullable=False)
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    name_key: Mapped[str] = mapped_column(Text, nullable=False)
     role: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
     icon: Mapped[str] = mapped_column(Text, nullable=False, default="code", server_default="code")
     color: Mapped[str] = mapped_column(Text, nullable=False, default="indigo", server_default="indigo")

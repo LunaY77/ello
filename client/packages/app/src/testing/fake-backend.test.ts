@@ -157,8 +157,7 @@ describe('FakeBackend OpenAPI contract', () => {
     const api = clientFor(backend);
 
     const created = await api.createBot({
-      handle: 'temp-bot',
-      display_name: 'Temp Bot',
+      name: 'temp-bot',
       role: 'Tester',
       icon: 'bot',
       color: 'indigo',
@@ -181,7 +180,7 @@ describe('FakeBackend OpenAPI contract', () => {
       },
       who_can_ask: 'owner_only',
     });
-    expect(created.handle).toBe('temp-bot');
+    expect(created.name).toBe('temp-bot');
 
     // Archive (soft delete)
     const archived = await api.deleteBot(created.id, { mode: 'archive' });

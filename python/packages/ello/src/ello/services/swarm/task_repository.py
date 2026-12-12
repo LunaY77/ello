@@ -61,19 +61,19 @@ def _dumps_json(value: Any) -> str:
 
 @dataclass(frozen=True, slots=True)
 class TaskHydrationMaps:
-    """批量水合 Swarm 任务归属 Bot handle 与 Worktree 分支的只读映射表（零 N+1）。"""
+    """批量水合 Swarm 任务归属 Bot `name` 与 Worktree 分支的只读映射表（零 N+1）。"""
 
     session_bot_ids: dict[str, str]
-    bot_handles: dict[str, str]
+    bot_names: dict[str, str]
     worktree_branches: dict[str, str | None]
 
     def resolve(self, row: SwarmTaskRow) -> tuple[str | None, str | None, str | None, str | None]:
-        """解析单条任务的 `(origin_bot_id, origin_bot_handle, assigned_bot_handle, worktree_branch)`。"""
+        """解析单条任务的 `(origin_bot_id, origin_bot_name, assigned_bot_name, worktree_branch)`。"""
         origin_bot_id = row.origin_bot_id or self.session_bot_ids.get(row.coordinator_session_id)
-        origin_bot_handle = self.bot_handles.get(origin_bot_id) if origin_bot_id is not None else None
-        assigned_bot_handle = self.bot_handles.get(row.assigned_bot_id) if row.assigned_bot_id is not None else None
+        origin_bot_name = self.bot_names.get(origin_bot_id) if origin_bot_id is not None else None
+        assigned_bot_name = self.bot_names.get(row.assigned_bot_id) if row.assigned_bot_id is not None else None
         worktree_branch = self.worktree_branches.get(row.worktree_id) if row.worktree_id is not None else None
-        return origin_bot_id, origin_bot_handle, assigned_bot_handle, worktree_branch
+        return origin_bot_id, origin_bot_name, assigned_bot_name, worktree_branch
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,9 +104,9 @@ class SwarmTaskRepository:
         self.db = db
 
     async def load_hydration_maps(self, rows: Sequence[SwarmTaskRow]) -> TaskHydrationMaps:
-        """批量查询任务关联的 `origin_bot_id`、Bot `handle` 与 Worktree `branch`（零 N+1）。"""
+        """批量查询任务关联的 `origin_bot_id`、Bot `name` 与 Worktree `branch`（零 N+1）。"""
         if not rows:
-            return TaskHydrationMaps(session_bot_ids={}, bot_handles={}, worktree_branches={})
+            return TaskHydrationMaps(session_bot_ids={}, bot_names={}, worktree_branches={})
 
         missing_origin_sids = {r.coordinator_session_id for r in rows if r.origin_bot_id is None}
         bot_ids: set[str] = set()
@@ -120,7 +120,7 @@ class SwarmTaskRepository:
                 worktree_ids.add(row.worktree_id)
 
         session_bot_ids: dict[str, str] = {}
-        bot_handles: dict[str, str] = {}
+        bot_names: dict[str, str] = {}
         worktree_branches: dict[str, str | None] = {}
         async with self.db.read_session() as session:
             if missing_origin_sids:
@@ -131,8 +131,8 @@ class SwarmTaskRepository:
                     session_bot_ids[str(sid)] = str(bid)
                     bot_ids.add(str(bid))
             if bot_ids:
-                bot_res = await session.execute(select(BotRow.id, BotRow.handle).where(BotRow.id.in_(bot_ids)))
-                bot_handles = {str(bid): str(handle) for bid, handle in bot_res.all()}
+                bot_res = await session.execute(select(BotRow.id, BotRow.name).where(BotRow.id.in_(bot_ids)))
+                bot_names = {str(bid): str(name) for bid, name in bot_res.all()}
             if worktree_ids:
                 wt_res = await session.execute(
                     select(WorktreeRow.id, WorktreeRow.branch).where(WorktreeRow.id.in_(worktree_ids))
@@ -140,7 +140,7 @@ class SwarmTaskRepository:
                 worktree_branches = {str(wid): str(br) for wid, br in wt_res.all()}
         return TaskHydrationMaps(
             session_bot_ids=session_bot_ids,
-            bot_handles=bot_handles,
+            bot_names=bot_names,
             worktree_branches=worktree_branches,
         )
 

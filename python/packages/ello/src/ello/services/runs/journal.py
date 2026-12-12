@@ -131,7 +131,7 @@ class SessionJournal:
             if worktree_row is not None
             else str(self._db.home / "bots" / session_row.bot_id / "workspace")
         )
-        agent = bot_row.handle if bot_row is not None else session_row.bot_id
+        agent = bot_row.name if bot_row is not None else session_row.bot_id
         model = session_row.model_override or (bot_row.default_model if bot_row is not None else None) or "default"
         return SessionHeaderV4(
             id=session_id,

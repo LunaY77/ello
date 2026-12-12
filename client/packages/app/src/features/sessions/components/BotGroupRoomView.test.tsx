@@ -121,13 +121,13 @@ describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
     await user.type(box, '@');
     const botListbox = await screen.findByRole('listbox', { name: '选择 Bot' });
     expect(
-      within(botListbox).getByRole('option', { name: /@dev-lead/ }),
+      within(botListbox).getByRole('option', { name: /Dev Lead/ }),
     ).toBeInTheDocument();
     expect(
-      within(botListbox).getByRole('option', { name: /@researcher/ }),
+      within(botListbox).getByRole('option', { name: /Researcher/ }),
     ).toBeInTheDocument();
     expect(
-      within(botListbox).queryByRole('option', { name: /@daily-brief/ }),
+      within(botListbox).queryByRole('option', { name: /Daily Brief/ }),
     ).toBeNull();
   });
 
@@ -205,11 +205,11 @@ describe('BotGroupRoomView (live /v1/bot-groups API + SSE + Composer)', () => {
       expect(msgs[msgs.length - 1]?.sender_kind).toBe('user');
     });
 
-    // Mentioning @researcher in Only when mentioned mode -> only Researcher replies
+    // Mentioning @Researcher in Only when mentioned mode -> only Researcher replies
     await user.type(box, '@res');
     const botListbox = await screen.findByRole('listbox', { name: '选择 Bot' });
     expect(
-      within(botListbox).getByRole('option', { name: /@researcher/ }),
+      within(botListbox).getByRole('option', { name: /Researcher/ }),
     ).toBeInTheDocument();
     await user.keyboard('{Enter}');
     await user.keyboard('帮我查一下{Enter}');

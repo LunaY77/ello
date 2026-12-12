@@ -374,8 +374,7 @@ export function createDefaultBots(stamp: string): Bot[] {
   return [
     {
       id: SEED_BOT_IDS.devLead,
-      handle: 'dev-lead',
-      display_name: 'Dev Lead',
+      name: 'Dev Lead',
       role: '代码开发与评审',
       icon: 'code',
       color: 'indigo',
@@ -431,8 +430,7 @@ export function createDefaultBots(stamp: string): Bot[] {
     },
     {
       id: SEED_BOT_IDS.dailyBrief,
-      handle: 'daily-brief',
-      display_name: 'Daily Brief',
+      name: 'Daily Brief',
       role: '整理每日技术早报',
       icon: 'news',
       color: 'cerulean',
@@ -475,8 +473,7 @@ export function createDefaultBots(stamp: string): Bot[] {
     },
     {
       id: SEED_BOT_IDS.researcher,
-      handle: 'researcher',
-      display_name: 'Researcher',
+      name: 'Researcher',
       role: '深度调研与资料整理',
       icon: 'telescope',
       color: 'iris',
@@ -526,8 +523,7 @@ export function createDefaultBots(stamp: string): Bot[] {
     },
     {
       id: SEED_BOT_IDS.qaWatch,
-      handle: 'qa-watch',
-      display_name: 'QA Watch',
+      name: 'QA Watch',
       role: '依赖与质量巡检',
       icon: 'shield',
       color: 'jade',
@@ -1568,8 +1564,7 @@ export function createDefaultUsageReport(
     by_bot: [
       {
         bot_id: SEED_BOT_IDS.devLead,
-        bot_handle: 'dev-lead',
-        bot_display_name: 'Dev Lead',
+        bot_name: 'Dev Lead',
         input_tokens: Math.round(inputTokens * 0.7),
         output_tokens: Math.round(outputTokens * 0.7),
         cache_read_tokens: Math.round(cacheReadTokens * 0.7),
@@ -1582,8 +1577,7 @@ export function createDefaultUsageReport(
       },
       {
         bot_id: SEED_BOT_IDS.researcher,
-        bot_handle: 'researcher',
-        bot_display_name: 'Researcher',
+        bot_name: 'Researcher',
         input_tokens: Math.round(inputTokens * 0.2),
         output_tokens: Math.round(outputTokens * 0.2),
         cache_read_tokens: Math.round(cacheReadTokens * 0.2),
@@ -1596,8 +1590,7 @@ export function createDefaultUsageReport(
       },
       {
         bot_id: SEED_BOT_IDS.qaWatch,
-        bot_handle: 'qa-watch',
-        bot_display_name: 'QA Watch',
+        bot_name: 'QA Watch',
         input_tokens: Math.round(inputTokens * 0.1),
         output_tokens: Math.round(outputTokens * 0.1),
         cache_read_tokens: Math.round(cacheReadTokens * 0.1),
@@ -1640,7 +1633,7 @@ export function createSessionRecord(
   partial: Partial<Session> & {
     id: string;
     bot_id: string;
-    bot_handle: string;
+    bot_name: string;
   },
   stamp: string,
 ): Session {
@@ -1652,7 +1645,7 @@ export function createSessionRecord(
   return {
     id: partial.id,
     bot_id: partial.bot_id,
-    bot_handle: partial.bot_handle,
+    bot_name: partial.bot_name,
     project_id: partial.project_id ?? null,
     worktree_id: partial.worktree_id ?? null,
     branch: partial.branch ?? null,

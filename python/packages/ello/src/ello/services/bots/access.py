@@ -11,7 +11,6 @@ from typing import Any, cast
 
 from pydantic import JsonValue
 from sqlalchemy import delete, func, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ello.core.database import Database
@@ -28,14 +27,13 @@ from .models import (
     BotToolsConfig,
     BotView,
     UpdateBotInput,
-    validate_bot_handle,
 )
-from .repository import dumps_json
+from .naming import normalize_bot_name_key, validate_bot_name
+from .repository import dumps_json, is_name_key_unique_violation
 
 _NON_NULLABLE_UPDATE_FIELDS: frozenset[str] = frozenset(
     {
-        "handle",
-        "display_name",
+        "name",
         "role",
         "icon",
         "color",
@@ -69,12 +67,6 @@ class BotHydrationMaps:
     unread_sessions_by_bot: dict[str, int]
     last_active_by_bot: dict[str, str]
     next_sched_by_bot: dict[str, str]
-
-
-def is_handle_unique_violation(exc: IntegrityError) -> bool:
-    """判断数据库唯一约束异常是否源于 `bots.handle` 冲突。"""
-    detail = str(getattr(exc, "orig", exc))
-    return "bots.handle" in detail or "UNIQUE constraint failed: bots.handle" in detail
 
 
 def encode_cursor(created_at: str, bot_id: str) -> str:
@@ -132,14 +124,13 @@ def build_update_values(
     payload: UpdateBotInput,
     fields_set: set[str],
 ) -> tuple[dict[str, Any], dict[str, JsonValue], str | None]:
-    """将 `UpdateBotInput` 转为 SQLite 列更新字典、事件 patch 与可能变更的新 handle。"""
+    """将 `UpdateBotInput` 转为 SQLite 列更新字典、事件 patch 与可能变更的新 `name`。"""
     values: dict[str, Any] = {}
     patch: dict[str, JsonValue] = {}
-    new_handle: str | None = None
+    new_name: str | None = None
 
     scalar_fields = (
-        "handle",
-        "display_name",
+        "name",
         "role",
         "icon",
         "color",
@@ -156,9 +147,10 @@ def build_update_values(
         if field not in fields_set:
             continue
         val = getattr(payload, field)
-        if field == "handle" and isinstance(val, str):
-            val = validate_bot_handle(val)
-            new_handle = val
+        if field == "name" and isinstance(val, str):
+            val = validate_bot_name(val)
+            new_name = val
+            values["name_key"] = normalize_bot_name_key(val)
         values[field] = val
         patch[field] = val
 
@@ -188,7 +180,7 @@ def build_update_values(
             values[col] = dumps_json(dumped)
             patch[attr] = dumped
 
-    return values, patch, new_handle
+    return values, patch, new_name
 
 
 async def reconcile_bot_projects_in_tx(
@@ -344,8 +336,7 @@ def row_to_view(row: BotRow, maps: BotHydrationMaps) -> BotView:
     )
     return BotView(
         id=row.id,
-        handle=row.handle,
-        display_name=row.display_name,
+        name=row.name,
         role=row.role,
         icon=row.icon,
         color=row.color,
@@ -383,7 +374,7 @@ __all__ = [
     "build_update_values",
     "decode_cursor",
     "encode_cursor",
-    "is_handle_unique_violation",
+    "is_name_key_unique_violation",
     "load_hydration_maps",
     "reconcile_bot_projects_in_tx",
     "row_to_view",

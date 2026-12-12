@@ -5,7 +5,8 @@
  * - 支持直接透传外层结构化 `segments`，同时保留原始文本供无损复制回填。
  */
 
-import { MENTION_HANDLE_PARSE_RE } from '@/utils/handle';
+/** 用户消息内 `@<name>` 提及宽容解析正则（当未传入活跃 Bot 名册时作为兜底）。 */
+const MENTION_FALLBACK_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
 export type UserMessageTokenKind =
   | 'bot_mention'
@@ -17,7 +18,7 @@ export type UserMessageTokenKind =
 
 export type UserMessageSegment =
   | { type: 'text'; text: string }
-  | { type: 'bot_mention'; bot_id: string; handle: string; raw?: string }
+  | { type: 'bot_mention'; bot_id: string; name: string; raw?: string }
   | { type: 'file_mention'; path: string; label: string; raw?: string }
   | { type: 'chat_mention'; session_id: string; title: string; raw?: string }
   | { type: 'slash_command'; command: string; raw?: string }
@@ -75,7 +76,7 @@ export function formatUserTokenDisplayLabel(
 ): string {
   switch (segment.type) {
     case 'bot_mention':
-      return stripTokenTriggerPrefix(segment.handle || segment.bot_id);
+      return stripTokenTriggerPrefix(segment.name || segment.bot_id);
     case 'file_mention':
       return (
         stripTokenTriggerPrefix(segment.label) ||
@@ -121,7 +122,7 @@ function matchAtToken(
 
   if (knownBotIds?.has(body)) {
     return {
-      segment: { type: 'bot_mention', bot_id: body, handle: body, raw },
+      segment: { type: 'bot_mention', bot_id: body, name: body, raw },
       length,
     };
   }
@@ -140,9 +141,9 @@ function matchAtToken(
     };
   }
 
-  if (MENTION_HANDLE_PARSE_RE.test(body)) {
+  if (MENTION_FALLBACK_RE.test(body)) {
     return {
-      segment: { type: 'bot_mention', bot_id: body, handle: body, raw },
+      segment: { type: 'bot_mention', bot_id: body, name: body, raw },
       length,
     };
   }

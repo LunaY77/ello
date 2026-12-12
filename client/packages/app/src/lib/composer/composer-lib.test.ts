@@ -32,7 +32,7 @@ describe('composer library', () => {
   it('serializes ordered multi-@bot interleaved segments and round-trips losslessly', () => {
     const segments: ComposerSegment[] = [
       { type: 'text', text: 'Ask ' },
-      { type: 'bot_mention', bot_id: 'reviewer', handle: 'reviewer' },
+      { type: 'bot_mention', bot_id: 'reviewer', name: 'reviewer' },
       { type: 'text', text: ' to check ' },
       {
         type: 'file_mention',
@@ -40,7 +40,7 @@ describe('composer library', () => {
         label: 'permissions.py',
       },
       { type: 'text', text: ' then ' },
-      { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+      { type: 'bot_mention', bot_id: 'coder', name: 'coder' },
       { type: 'text', text: ' apply ' },
       {
         type: 'skill_ref',
@@ -77,7 +77,7 @@ describe('composer library', () => {
       formatSegmentDisplayLabel({
         type: 'bot_mention',
         bot_id: 'dev-lead',
-        handle: 'dev-lead',
+        name: 'dev-lead',
       }),
     ).toBe('dev-lead');
     expect(
@@ -335,7 +335,7 @@ describe('composer library', () => {
       .filter((seg) => seg.type !== 'text')
       .map((seg) =>
         seg.type === 'bot_mention'
-          ? `bot:${seg.handle}`
+          ? `bot:${seg.name}`
           : seg.type === 'file_mention'
             ? `file:${seg.path}`
             : seg.type === 'skill_ref'
@@ -380,14 +380,14 @@ describe('composer library', () => {
   it('prevents token-text gluing in segmentsToPlainText and round-trips optional scoped bot_mention session fields', () => {
     expect(
       segmentsToPlainText([
-        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'bot_mention', bot_id: 'coder', name: 'coder' },
         { type: 'text', text: '你好' },
       ]),
     ).toBe('@coder 你好');
 
     expect(
       segmentsToPlainText([
-        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'bot_mention', bot_id: 'coder', name: 'coder' },
         { type: 'slash_command', command: '/compact', source: 'builtin' },
       ]),
     ).toBe('@coder /compact');
@@ -395,13 +395,13 @@ describe('composer library', () => {
     // 已有空格或紧跟标点时不产生双空格
     expect(
       segmentsToPlainText([
-        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'bot_mention', bot_id: 'coder', name: 'coder' },
         { type: 'text', text: ' 你好' },
       ]),
     ).toBe('@coder 你好');
     expect(
       segmentsToPlainText([
-        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'bot_mention', bot_id: 'coder', name: 'coder' },
         { type: 'text', text: ', please' },
       ]),
     ).toBe('@coder, please');
@@ -409,13 +409,13 @@ describe('composer library', () => {
     // 粘贴间距规整：相邻芯片与末尾芯片自动补单空格，无双空格
     const spaced = normalizePastedSegmentSpacing(
       [
-        { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+        { type: 'bot_mention', bot_id: 'coder', name: 'coder' },
         { type: 'slash_command', command: '/plan', source: 'builtin' },
       ],
       true,
     );
     expect(spaced).toEqual([
-      { type: 'bot_mention', bot_id: 'coder', handle: 'coder' },
+      { type: 'bot_mention', bot_id: 'coder', name: 'coder' },
       { type: 'text', text: ' ' },
       { type: 'slash_command', command: '/plan', source: 'builtin' },
       { type: 'text', text: ' ' },
@@ -426,7 +426,7 @@ describe('composer library', () => {
       {
         type: 'bot_mention',
         bot_id: 'coder',
-        handle: 'coder',
+        name: 'coder',
         session_id: 's-auth',
         session_title: 'wt-auth',
       },
@@ -437,5 +437,28 @@ describe('composer library', () => {
     expect(roundTripped.segments).toEqual(scoped);
     expect(roundTripped.mentionedBotIds).toEqual(['coder']);
     expect(roundTripped.plainText).toBe('@coder 检查鉴权');
+  });
+
+  it('triggers @ mention for Unicode Chinese names and multi-word active bot names', () => {
+    expect(findComposerTriTrigger('请 @架构师', 1, false, ['代码架构师'])).toEqual({
+      kind: 'mention',
+      from: 3,
+      to: 7,
+      query: '架构师',
+    });
+
+    expect(
+      findComposerTriTrigger('请 @Code Rev', 1, false, ['Code Reviewer']),
+    ).toEqual({
+      kind: 'mention',
+      from: 3,
+      to: 12,
+      query: 'Code Rev',
+    });
+
+    // 普通句内空格不匹配任何带空格 Bot 名称时自动收起弹窗
+    expect(
+      findComposerTriTrigger('请 @coder 继续', 1, false, ['coder']),
+    ).toBeNull();
   });
 });

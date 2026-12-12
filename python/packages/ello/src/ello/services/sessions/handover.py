@@ -179,7 +179,7 @@ class SessionHandoverService:
                 fork_point=fork_point,
                 strategy=request.handoff_strategy,
                 cwd=cwd,
-                agent=target_bot.handle,
+                agent=target_bot.name,
                 model=effective_model,
             )
             refreshed = await self._require_session(new_sid)
@@ -197,7 +197,7 @@ class SessionHandoverService:
             new_session_id=new_sid,
             up_to_node_id=fork_point,
             cwd=cwd,
-            agent=target_bot.handle,
+            agent=target_bot.name,
             model=effective_model,
         )
         await self._node_repo.bulk_index_forked_nodes(new_sid, entries, active_ids, fork_res.active_head_node_id)
@@ -387,7 +387,7 @@ class SessionHandoverService:
             expected_revision=request.expected_revision,
         )
 
-        notice_text = f"Handed session ownership to @{target_bot.handle}."
+        notice_text = f"Handed session ownership to {target_bot.name}."
         if request.instruction and request.instruction.strip():
             notice_text = f"{notice_text} Instruction: {request.instruction.strip()}"
         await self._journal.append_notice(
@@ -398,7 +398,7 @@ class SessionHandoverService:
                 metadata={
                     "from_bot_id": previous_bot_id,
                     "to_bot_id": target_bot.id,
-                    "to_bot_handle": target_bot.handle,
+                    "to_bot_name": target_bot.name,
                     "harness_policy": request.harness_policy,
                     "pending_harness_switch": pending_switch,
                 },

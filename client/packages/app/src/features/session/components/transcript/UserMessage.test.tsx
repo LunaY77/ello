@@ -21,11 +21,11 @@ describe('parseUserMessageTokens', () => {
     const tokens = segments.filter((seg) => seg.type !== 'text');
 
     expect(tokens).toEqual([
-      { type: 'bot_mention', bot_id: 'coder', handle: 'coder', raw: '@coder' },
+      { type: 'bot_mention', bot_id: 'coder', name: 'coder', raw: '@coder' },
       {
         type: 'bot_mention',
         bot_id: 'dev-lead',
-        handle: 'dev-lead',
+        name: 'dev-lead',
         raw: '@dev-lead',
       },
       {
@@ -102,7 +102,7 @@ describe('UserMessage inline atomic chips', () => {
       title: el.getAttribute('title'),
     }));
     expect(chipSummary).toEqual([
-      { kind: 'bot_mention', text: 'coder', title: '@coder' },
+      { kind: 'bot_mention', text: 'coder', title: 'coder' },
       { kind: 'skill_ref', text: 'code-review', title: '$code-review' },
       { kind: 'skill_ref', text: 'tdd-guide', title: '/skill:tdd-guide' },
       {
@@ -149,7 +149,7 @@ describe('UserMessage inline atomic chips', () => {
     const user = userEvent.setup();
     const structured: UserMessageSegment[] = [
       { type: 'text', text: '交接给 ' },
-      { type: 'bot_mention', bot_id: 'dev-lead', handle: '@dev-lead' },
+      { type: 'bot_mention', bot_id: 'dev-lead', name: '@dev-lead' },
       { type: 'text', text: ' 处理 ' },
       {
         type: 'file_mention',

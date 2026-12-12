@@ -418,7 +418,7 @@ class HarnessRegistryRunner:
         )
 
         agent_spec = AgentSpec(
-            name=bot.handle if bot is not None else request.bot_id,
+            name=bot.name if bot is not None else request.bot_id,
             prompt=context_pack.system_prompt,
             model=request.model or (bot.default_model if bot is not None else None),
             allowed_skills=context_pack.allowed_skills if bot is not None else None,

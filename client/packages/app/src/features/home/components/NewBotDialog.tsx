@@ -5,8 +5,8 @@ import { toast } from 'sonner';
 
 import {
   BOT_TEMPLATES,
-  uniqueTemplateHandle,
-  validateBotHandle,
+  uniqueTemplateBotName,
+  validateNewBotName,
   type BotTemplateKey,
 } from '../model/bot-templates';
 
@@ -96,7 +96,7 @@ interface DraftBotForm {
   icon: BotIconName;
   color: BotColorToken;
   avatar?: string;
-  handle: string;
+  name: string;
   role: string;
   soul: string;
   engine: HarnessId;
@@ -124,7 +124,7 @@ function initialForm(defaultModel = ''): DraftBotForm {
     icon: blank?.icon ?? 'spark',
     color: blank?.color ?? 'indigo',
     avatar: TEMPLATE_AVATARS.blank,
-    handle: '',
+    name: '',
     role: '',
     soul: '',
     engine: blank?.engine ?? 'native',
@@ -138,7 +138,7 @@ function initialForm(defaultModel = ''): DraftBotForm {
   };
 }
 
-/** 新建 Bot 对话框：模板预设、头像与色盘、@handle 校验、动态 `/v1/harnesses` 引擎/模型、五级权限、范围与人设说明。 */
+/** 新建 Bot 对话框：模板预设、头像与色盘、唯一名称校验、动态 `/v1/harnesses` 引擎/模型、五级权限、范围与人设说明。 */
 export function NewBotDialog() {
   const open = useDialog() === 'new-bot';
   const openDialog = useOverlaysActions().openDialog;
@@ -164,9 +164,9 @@ export function NewBotDialog() {
   );
 
   const [form, setForm] = useState<DraftBotForm>(() => initialForm());
-  const [handleError, setHandleError] = useState<string | null>(null);
+  const [nameError, setNameError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const handleInputRef = useRef<HTMLInputElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -176,14 +176,14 @@ export function NewBotDialog() {
     };
   }, []);
 
-  const existingHandles = useMemo(() => bots.map((b) => b.handle), [bots]);
+  const existingNames = useMemo(() => bots.map((b) => b.name), [bots]);
 
   const effectiveModel = form.model || pickDefaultModel(form.engine);
 
   const close = useCallback(() => {
     openDialog(null);
     setForm(initialForm());
-    setHandleError(null);
+    setNameError(null);
   }, [openDialog]);
 
   const applyTemplate = useCallback(
@@ -195,7 +195,7 @@ export function NewBotDialog() {
         icon: tpl.icon,
         color: tpl.color,
         avatar: TEMPLATE_AVATARS[key],
-        handle: uniqueTemplateHandle(tpl.handle, existingHandles),
+        name: uniqueTemplateBotName(tpl.name, existingNames),
         role: pick(tpl.role),
         soul: pick(tpl.soul),
         engine: tpl.engine,
@@ -207,25 +207,24 @@ export function NewBotDialog() {
         tools: { ...tpl.tools },
         connectorIds: [],
       });
-      setHandleError(null);
+      setNameError(null);
     },
-    [existingHandles, pick, pickDefaultModel],
+    [existingNames, pick, pickDefaultModel],
   );
 
   const handleSubmit = useCallback(async () => {
-    const check = validateBotHandle(form.handle, existingHandles);
+    const check = validateNewBotName(form.name, existingNames);
     if (check.errorKey) {
-      setHandleError(t(check.errorKey));
-      handleInputRef.current?.focus();
+      setNameError(t(check.errorKey));
+      nameInputRef.current?.focus();
       return;
     }
     if (!shell || submitting) return;
     setSubmitting(true);
     try {
       const created = await shell.api.createBot({
-        handle: check.handle,
-        display_name: check.handle,
-        role: form.role.trim() || check.handle,
+        name: check.name,
+        role: form.role.trim() || check.name,
         icon: form.icon,
         color: form.color,
         avatar_ref: form.avatar ?? null,
@@ -248,8 +247,8 @@ export function NewBotDialog() {
           computer_use: false,
         },
         initial_soul: form.soul.trim()
-          ? `# @${check.handle}\n\n${form.soul.trim()}\n`
-          : `# @${check.handle}\n\n`,
+          ? `# ${check.name}\n\n${form.soul.trim()}\n`
+          : `# ${check.name}\n\n`,
       });
       if (form.connectorIds.length > 0) {
         await Promise.allSettled(
@@ -265,7 +264,7 @@ export function NewBotDialog() {
       getPrefsActions().setRightPanelOpen(true);
       getWorkbenchActions().setActiveTab('info');
       navigateBot(created.id);
-      toast(`${t('bot.created')} @${created.handle}`);
+      toast(`${t('bot.created')} ${created.name}`);
     } catch (error: unknown) {
       if (mountedRef.current) {
         toast.error(describeError(error).text);
@@ -278,7 +277,7 @@ export function NewBotDialog() {
   }, [
     close,
     effectiveModel,
-    existingHandles,
+    existingNames,
     form,
     queryClient,
     shell,
@@ -386,40 +385,32 @@ export function NewBotDialog() {
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor="nb-handle">{t('bot.handle')}</Label>
-              <div className="relative flex items-center">
-                <span
-                  aria-hidden
-                  className="pointer-events-none absolute left-2.5 font-mono text-sm text-muted-foreground"
-                >
-                  @
-                </span>
-                <Input
-                  ref={handleInputRef}
-                  id="nb-handle"
-                  value={form.handle}
-                  placeholder="my-bot"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={Boolean(handleError)}
-                  aria-describedby={handleError ? 'nb-handle-error' : undefined}
-                  onChange={(event) => {
-                    setForm((prev) => ({
-                      ...prev,
-                      handle: event.target.value,
-                    }));
-                    if (handleError) setHandleError(null);
-                  }}
-                  className="pl-6 font-mono text-sm"
-                />
-              </div>
-              {handleError && (
+              <Label htmlFor="nb-name">{t('bot.name')}</Label>
+              <Input
+                ref={nameInputRef}
+                id="nb-name"
+                value={form.name}
+                placeholder={t('bot.namePlaceholder')}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={Boolean(nameError)}
+                aria-describedby={nameError ? 'nb-name-error' : undefined}
+                onChange={(event) => {
+                  setForm((prev) => ({
+                    ...prev,
+                    name: event.target.value,
+                  }));
+                  if (nameError) setNameError(null);
+                }}
+                className="font-sans text-sm"
+              />
+              {nameError && (
                 <p
-                  id="nb-handle-error"
+                  id="nb-name-error"
                   role="alert"
                   className="text-2xs text-destructive"
                 >
-                  {handleError}
+                  {nameError}
                 </p>
               )}
             </div>

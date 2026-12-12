@@ -229,7 +229,7 @@ describe('bot-groups API client, SSE delta sync, and legacy prefs compatibility'
       id: 'm2',
       sender_kind: 'bot' as const,
       sender_bot_id: first.id,
-      sender_name: first.display_name,
+      sender_name: first.name,
       created_at: '2026-12-09T10:00:01.000Z',
     };
     const now = Date.parse('2026-12-09T10:00:05.000Z');
@@ -268,7 +268,7 @@ describe('bot-groups API client, SSE delta sync, and legacy prefs compatibility'
         id: 'm_newer',
         sender_kind: 'bot',
         sender_bot_id: first.id,
-        sender_name: first.display_name,
+        sender_name: first.name,
         content: 'newer sse reply',
         status: 'completed',
         created_at: '2026-12-09T10:05:00.000Z',

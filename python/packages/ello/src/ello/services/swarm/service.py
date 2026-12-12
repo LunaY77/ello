@@ -92,20 +92,20 @@ class SwarmService:
         scheduler.set_run_terminal_hook(self.handle_run_terminal)
 
     async def _hydrate_tasks(self, rows: Sequence[SwarmTaskRow]) -> list[SwarmTaskView]:
-        """批量水合任务的 `origin_bot_id/handle`、`assigned_bot_handle` 与 `worktree_branch`。"""
+        """批量水合任务的 `origin_bot_id/name`、`assigned_bot_name` 与 `worktree_branch`。"""
         if not rows:
             return []
         maps = await self._task_repo.load_hydration_maps(rows)
         views: list[SwarmTaskView] = []
         for row in rows:
-            origin_bot_id, origin_handle, assigned_handle, wt_branch = maps.resolve(row)
+            origin_bot_id, origin_name, assigned_name, wt_branch = maps.resolve(row)
             views.append(
                 row_to_task_view(
                     row,
                     redactor=self._realtime.redactor,
                     origin_bot_id=origin_bot_id,
-                    origin_bot_handle=origin_handle,
-                    assigned_bot_handle=assigned_handle,
+                    origin_bot_name=origin_name,
+                    assigned_bot_name=assigned_name,
                     worktree_branch=wt_branch,
                 )
             )
@@ -119,8 +119,8 @@ class SwarmService:
             row,
             op="created" if op == "created" else "updated",
             origin_bot_id=view.origin_bot_id,
-            origin_bot_handle=view.origin_bot_handle,
-            assigned_bot_handle=view.assigned_bot_handle,
+            origin_bot_name=view.origin_bot_name,
+            assigned_bot_name=view.assigned_bot_name,
             worktree_branch=view.worktree_branch,
         )
         return view

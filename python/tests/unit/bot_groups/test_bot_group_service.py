@@ -34,10 +34,10 @@ class _FakeReplyExecutor:
     def __init__(
         self,
         *,
-        fail_handles: set[str] | None = None,
+        fail_names: set[str] | None = None,
         delay_sec: float = 0.01,
     ) -> None:
-        self._fail_handles = fail_handles or set()
+        self._fail_names = fail_names or set()
         self._delay_sec = delay_sec
         self.calls: list[BotGroupReplyRequest] = []
         self.active = 0
@@ -49,9 +49,9 @@ class _FakeReplyExecutor:
         self.max_active = max(self.max_active, self.active)
         try:
             await asyncio.sleep(self._delay_sec)
-            if request.target_bot.handle in self._fail_handles:
-                raise RuntimeError(f"simulated failure for {request.target_bot.handle}")
-            return f"Reply from @{request.target_bot.handle}: ack '{request.trigger_message.content}'"
+            if request.target_bot.name in self._fail_names:
+                raise RuntimeError(f"simulated failure for {request.target_bot.name}")
+            return f"Reply from @{request.target_bot.name}: ack '{request.trigger_message.content}'"
         finally:
             self.active -= 1
 
@@ -61,9 +61,9 @@ async def test_bot_group_crud_policy_fallback_and_cascade_delete(tmp_path: Path)
     await db.init()
     try:
         bot_repo = BotRepository(db)
-        lead = await bot_repo.create(handle="lead", display_name="Lead Bot")
-        backend = await bot_repo.create(handle="backend", display_name="Backend Bot")
-        frontend = await bot_repo.create(handle="frontend", display_name="Frontend Bot")
+        lead = await bot_repo.create(name="lead")
+        backend = await bot_repo.create(name="backend")
+        frontend = await bot_repo.create(name="frontend")
 
         service = BotGroupService(db)
 
@@ -112,10 +112,10 @@ async def test_bounded_concurrency_and_failure_isolation(tmp_path: Path) -> None
     await db.init()
     try:
         bot_repo = BotRepository(db)
-        bots = [await bot_repo.create(handle=f"bot{i}", display_name=f"Bot {i}") for i in range(4)]
+        bots = [await bot_repo.create(name=f"bot{i}") for i in range(4)]
 
         registry = RunTaskRegistry()
-        executor = _FakeReplyExecutor(fail_handles={"bot1"}, delay_sec=0.02)
+        executor = _FakeReplyExecutor(fail_names={"bot1"}, delay_sec=0.02)
         service = BotGroupService(
             db,
             executor=executor,
@@ -187,8 +187,8 @@ async def test_bot_groups_http_api_and_sse_events(tmp_path: Path) -> None:
         app.dependency_overrides[get_bot_group_service] = lambda: group_service
 
         bot_repo = BotRepository(runtime.db)
-        alpha = await bot_repo.create(handle="alpha", display_name="Alpha")
-        beta = await bot_repo.create(handle="beta", display_name="Beta")
+        alpha = await bot_repo.create(name="alpha")
+        beta = await bot_repo.create(name="beta")
 
         headers = {"Authorization": f"Bearer {api_key}"}
         transport = httpx.ASGITransport(app=app)
@@ -292,8 +292,8 @@ async def test_bot_group_invalid_inputs_rejected(tmp_path: Path) -> None:
     await db.init()
     try:
         bot_repo = BotRepository(db)
-        alpha = await bot_repo.create(handle="alpha", display_name="Alpha")
-        beta = await bot_repo.create(handle="beta", display_name="Beta")
+        alpha = await bot_repo.create(name="alpha")
+        beta = await bot_repo.create(name="beta")
         service = BotGroupService(db)
 
         # 不存在的 bot_id -> 404 ResourceNotFoundError
@@ -320,8 +320,8 @@ async def test_hard_delete_policy_target_bot_falls_back_to_next_active_member(tm
     await db.init()
     try:
         bot_repo = BotRepository(db)
-        lead = await bot_repo.create(handle="lead", display_name="Lead")
-        backend = await bot_repo.create(handle="backend", display_name="Backend")
+        lead = await bot_repo.create(name="lead")
+        backend = await bot_repo.create(name="backend")
         service = BotGroupService(db)
 
         group = await service.create_group(
@@ -350,10 +350,10 @@ async def test_patch_incremental_members_max_limit_and_existing_archived_member(
     await db.init()
     try:
         bot_repo = BotRepository(db)
-        archived_member = await bot_repo.create(handle="old-member", display_name="Old Member")
-        active_member = await bot_repo.create(handle="active-member", display_name="Active Member")
-        new_member = await bot_repo.create(handle="new-member", display_name="New Member")
-        other_archived = await bot_repo.create(handle="other-archived", display_name="Other Archived")
+        archived_member = await bot_repo.create(name="old-member")
+        active_member = await bot_repo.create(name="active-member")
+        new_member = await bot_repo.create(name="new-member")
+        other_archived = await bot_repo.create(name="other-archived")
         service = BotGroupService(db)
 
         group = await service.create_group(
@@ -380,9 +380,7 @@ async def test_patch_incremental_members_max_limit_and_existing_archived_member(
         assert getattr(exc_archived.value, "http_status", None) == 404
 
         # 增量添加导致总数超过 MAX_GROUP_MEMBERS -> 400 InvalidRequestError
-        extra_bots = [
-            await bot_repo.create(handle=f"bulk-{idx}", display_name=f"Bulk {idx}") for idx in range(MAX_GROUP_MEMBERS)
-        ]
+        extra_bots = [await bot_repo.create(name=f"bulk-{idx}") for idx in range(MAX_GROUP_MEMBERS)]
         with pytest.raises(Exception) as exc_limit:
             await service.update_group(
                 group.id,

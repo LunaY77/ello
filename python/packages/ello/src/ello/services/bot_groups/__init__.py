@@ -33,7 +33,6 @@ from .models import (
 from .repository import BotGroupRepository
 from .routing import (
     bot_display_label,
-    extract_mentioned_handles,
     is_bot_active_responder,
     resolve_default_reply_policy,
     resolve_effective_reply_policy,
@@ -69,7 +68,6 @@ __all__ = [
     "UpdateBotGroupInput",
     "bot_display_label",
     "build_group_reply_prompt",
-    "extract_mentioned_handles",
     "is_bot_active_responder",
     "resolve_default_reply_policy",
     "resolve_effective_reply_policy",

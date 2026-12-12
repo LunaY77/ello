@@ -208,7 +208,7 @@ describe('Notifications page (C32)', () => {
     expect(screen.queryByText(/跨设备同步/)).toBeNull();
 
     const botSwitch = await screen.findByRole('switch', {
-      name: `静音 @${firstBot.handle}`,
+      name: `静音 ${firstBot.name}`,
     });
     expect(botSwitch).toHaveAttribute('aria-checked', 'false');
 

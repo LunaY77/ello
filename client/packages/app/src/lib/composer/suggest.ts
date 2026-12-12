@@ -82,9 +82,15 @@ export function fileBaseName(path: string): string {
   return idx >= 0 ? path.slice(idx + 1) : path;
 }
 
+import { isValidMentionLeftBoundary } from '@/utils/bot-name';
+
 /**
  * 在当前段落光标前的文本中识别 `@`、`/` 两类触发器（C15 彻底移除 `$`）。
  * 文本中的行内原子节点以 `'\uFFFC'` 占位（长度 1，与 ProseMirror nodeSize=1 对齐）。
+ * - `@` 触发器支持中文、Unicode 与带空格的多词 Bot 名：
+ *   - query 不含空白时放行任意非控制/非 `@` 字符（支持 `@架构师`、`@src/foo.ts`）；
+ *   - query 含空格时仅当至少一个活跃 Bot 名称（`activeBotNames`）包含该 query 才保持弹窗打开，
+ *     否则普通句内空格后立即收起，避免误打扰；
  * - `/` 禁止 query 包含 `/`，输入 `/Users/foo/bar` 或 `https://...` 时立即返回 `null`；
  * - 仅当整篇文档 `/` 之前不存在任何非空白文本或行内原子芯片时，`isDocumentStart` 为 `true`。
  */
@@ -92,20 +98,40 @@ export function findComposerTriTrigger(
   textBeforeCursor: string,
   blockStartPos: number,
   hasPrecedingBlocks = false,
+  activeBotNames: readonly string[] = [],
 ): ComposerTriggerMatch | null {
-  const mentionMatch = /(?:^|[\s\uFFFC])@([a-zA-Z0-9._:/-]*)$/.exec(
-    textBeforeCursor,
-  );
-  if (mentionMatch) {
-    const query = mentionMatch[1] ?? '';
-    const triggerLen = query.length + 1;
-    const cursorOffset = textBeforeCursor.length;
-    return {
-      kind: 'mention',
-      from: blockStartPos + cursorOffset - triggerLen,
-      to: blockStartPos + cursorOffset,
-      query,
-    };
+  const cursorOffset = textBeforeCursor.length;
+
+  // 向前扫描最近的合法 `@` 边界，兼容中文、Unicode 与带空格的 Bot 名称。
+  const atIdx = textBeforeCursor.lastIndexOf('@');
+  if (atIdx >= 0 && isValidMentionLeftBoundary(textBeforeCursor, atIdx)) {
+    const query = textBeforeCursor.slice(atIdx + 1);
+    const hasLineBreakOrAtom = /[\r\n\t\uFFFC]/.test(query);
+    if (!hasLineBreakOrAtom) {
+      const hasSpace = query.includes(' ');
+      if (!hasSpace) {
+        return {
+          kind: 'mention',
+          from: blockStartPos + atIdx,
+          to: blockStartPos + cursorOffset,
+          query,
+        };
+      }
+      const lowerQuery = query.toLowerCase();
+      const matchesMultiWordBot =
+        activeBotNames.length > 0 &&
+        activeBotNames.some((botName) =>
+          botName.toLowerCase().includes(lowerQuery),
+        );
+      if (matchesMultiWordBot) {
+        return {
+          kind: 'mention',
+          from: blockStartPos + atIdx,
+          to: blockStartPos + cursorOffset,
+          query,
+        };
+      }
+    }
   }
 
   const slashMatch = /(?:^|[\s\uFFFC])\/([a-zA-Z0-9._:-]*)$/.exec(
@@ -114,7 +140,6 @@ export function findComposerTriTrigger(
   if (slashMatch) {
     const query = slashMatch[1] ?? '';
     const triggerLen = query.length + 1;
-    const cursorOffset = textBeforeCursor.length;
     const prefixBeforeSlash = textBeforeCursor.slice(
       0,
       cursorOffset - triggerLen,
@@ -259,7 +284,7 @@ export function buildTriSuggestItems({
     const matchesPrefix =
       Boolean(q) &&
       (drillBotId.toLowerCase().startsWith(q) ||
-        (targetBot?.handle.toLowerCase().startsWith(q) ?? false));
+        (targetBot?.name.toLowerCase().startsWith(q) ?? false));
     const effectiveQ = matchesPrefix ? '' : q;
     return chats
       .filter(
@@ -279,8 +304,7 @@ export function buildTriSuggestItems({
     .filter(
       (bot) =>
         !q ||
-        bot.handle.toLowerCase().includes(q) ||
-        bot.display_name.toLowerCase().includes(q) ||
+        bot.name.toLowerCase().includes(q) ||
         bot.role.toLowerCase().includes(q) ||
         bot.id.toLowerCase().includes(q),
     )

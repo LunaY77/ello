@@ -189,7 +189,7 @@ describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute
 
     fireEvent.contextMenu(sessionNode);
     expect(
-      await screen.findByRole('menuitem', { name: '移交给 Bot…' }),
+      await screen.findByRole('menuitem', { name: '移交会话…' }),
     ).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: '在…中打开' })).toBeNull();
   });

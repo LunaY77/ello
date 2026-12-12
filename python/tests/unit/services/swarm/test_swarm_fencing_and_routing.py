@@ -164,9 +164,9 @@ async def test_atomic_dispatch_fencing_rejects_stale_worker_and_preserves_fresh_
     dispatch_repo = SwarmDispatchRepository(db)
 
     try:
-        coord = await bot_repo.create(handle="coord", display_name="Coordinator")
-        worker_a = await bot_repo.create(handle="worker-a", display_name="Worker A")
-        worker_b = await bot_repo.create(handle="worker-b", display_name="Worker B")
+        coord = await bot_repo.create(name="coord")
+        worker_a = await bot_repo.create(name="worker-a")
+        worker_b = await bot_repo.create(name="worker-b")
         coord_sess = await sess_repo.create(session_kind="project", bot_id=coord.id, harness_id="native")
 
         async with hub.subscribe_global() as sub:
@@ -274,8 +274,8 @@ async def test_scoped_bot_routing_isolates_identical_swarms_on_same_worktree(tmp
     router = ScopedBotRouter(db)
 
     try:
-        coord = await bot_repo.create(handle="lead", display_name="Lead")
-        reviewer = await bot_repo.create(handle="reviewer", display_name="Reviewer")
+        coord = await bot_repo.create(name="lead")
+        reviewer = await bot_repo.create(name="reviewer")
         proj = await proj_repo.create(name="repo", root_path=str(tmp_path / "repo"))
         wt = await wt_repo.create(
             project_id=proj.id,
@@ -369,14 +369,11 @@ async def test_swarm_batch_fanout_enforces_per_harness_limit_and_stagger(tmp_pat
     sess_repo = SessionRepository(db)
 
     try:
-        coord = await bot_repo.create(handle="coord-agy", display_name="Coord", default_harness_id="native")
-        workers = [
-            await bot_repo.create(handle=f"agy-w{i}", display_name=f"AGY {i}", default_harness_id="agy")
-            for i in range(4)
-        ]
+        coord = await bot_repo.create(name="coord-agy", default_harness_id="native")
+        workers = [await bot_repo.create(name=f"agy-w{i}", default_harness_id="agy") for i in range(4)]
         coord_sess = await sess_repo.create(session_kind="project", bot_id=coord.id, harness_id="native")
 
-        specs = [SwarmSpawnSpec(to=f"@{w.handle}", title=f"Task {idx}") for idx, w in enumerate(workers)]
+        specs = [SwarmSpawnSpec(to=f"@{w.name}", title=f"Task {idx}") for idx, w in enumerate(workers)]
         results = await swarm_svc.spawn_batch(
             coordinator_session_id=coord_sess.id,
             coordinator_bot_id=coord.id,

@@ -197,10 +197,13 @@ const StreamRowInner = memo(function StreamRowInner({
   const botKey = isIncoming
     ? step.originBotHandle || step.agent
     : step.assignedBotHandle || step.agent;
+  const botKeyLower = botKey?.toLowerCase();
   const bot = botKey
-    ? bots.find((item) => item.id === botKey || item.handle === botKey)
+    ? bots.find(
+        (item) => item.id === botKey || item.name.toLowerCase() === botKeyLower,
+      )
     : undefined;
-  const botName = botKey || bot?.handle || 'agent';
+  const botName = bot?.name || botKey || 'agent';
 
   // 点击路由：Incoming 跳发起方原对话（originSessionId），Outgoing 跳目标会话或该 Bot Chats/Home
   const botHref = isIncoming
@@ -283,10 +286,11 @@ const StreamRowInner = memo(function StreamRowInner({
               >
                 {bot ? (
                   <BotAvatar
+                    botId={bot.id}
                     icon={bot.icon}
                     color={bot.color}
                     avatar={bot.avatar_ref}
-                    name={bot.display_name || bot.handle}
+                    name={bot.name}
                     size="xs"
                     className="rounded-full"
                   />

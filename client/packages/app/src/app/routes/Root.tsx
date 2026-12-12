@@ -398,17 +398,14 @@ export default function RootRoute() {
     if (!matched) {
       return {
         id: parsedSpace.id,
-        name:
-          fallbackSummary?.display_name.trim() ||
-          fallbackSummary?.handle ||
-          parsedSpace.id,
+        name: fallbackSummary?.name || parsedSpace.id,
         icon: fallbackSummary?.icon,
         color: fallbackSummary?.color,
       };
     }
     return {
       id: matched.id,
-      name: matched.display_name.trim() || matched.handle,
+      name: matched.name,
       icon: matched.icon,
       color: matched.color,
       avatarRef: matched.avatar_ref,

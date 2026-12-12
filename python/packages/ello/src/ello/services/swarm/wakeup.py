@@ -33,7 +33,7 @@ class PeerWaiter:
     created_mono: float
 
 
-def format_mailbox_input(row: BotMessageRow, *, from_handle: str) -> RunInputItem:
+def format_mailbox_input(row: BotMessageRow, *, from_name: str) -> RunInputItem:
     """将持久化邮箱消息格式化为调度器可投递的 `RunInputItem`。"""
     payload = parse_json_object(row.payload_json)
     body_text = payload.get("body") or payload.get("question") or payload.get("text")
@@ -44,7 +44,7 @@ def format_mailbox_input(row: BotMessageRow, *, from_handle: str) -> RunInputIte
 
     header_parts = [
         f"[mail:{row.kind}]",
-        f"from=@{from_handle}",
+        f"from={from_name}",
         f"msg_id={row.id}",
         f"swarm_id={row.swarm_id}",
     ]
@@ -123,8 +123,8 @@ async def deliver_mailbox_via_scheduler(
         return target_session_id, None, "already_delivered", row
 
     from_bot = await peers.get_bot(row.from_bot_id)
-    from_handle = from_bot.handle if from_bot is not None else row.from_bot_id
-    input_item = format_mailbox_input(row, from_handle=from_handle)
+    from_name = from_bot.name if from_bot is not None else row.from_bot_id
+    input_item = format_mailbox_input(row, from_name=from_name)
 
     try:
         submission = await scheduler.submit_message(

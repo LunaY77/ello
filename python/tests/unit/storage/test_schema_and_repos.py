@@ -196,7 +196,7 @@ async def test_0002_session_harness_threads_migration_step_and_repository_crud(t
             await conn.run_sync(_upgrade_head)
             await conn.run_sync(_upgrade_head)  # 幂等
             rev_after_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_after_up == "0006_wave1_orchestration_verifier_telemetry"
+            assert rev_after_up == "0007_unify_bot_single_name"
             tables_after_up = {
                 row[0]
                 for row in (await conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))).all()
@@ -205,7 +205,7 @@ async def test_0002_session_harness_threads_migration_step_and_repository_crud(t
             assert tables_after_up - {"alembic_version"} == set(TABLE_NAMES)
 
         # 2) 验证 SessionHarnessThreadRepository CRUD、非法空入参校验与会话删除 ON DELETE CASCADE
-        bot = await bot_repo.create(handle="thread-bot", display_name="Thread Bot", default_harness_id="codex")
+        bot = await bot_repo.create(name="thread-bot", default_harness_id="codex")
         sess = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="codex")
 
         assert await thread_repo.get(sess.id, "codex") is None
@@ -269,16 +269,15 @@ async def test_constraints_permissions_home_uniqueness_and_active_run_mutex(tmp_
 
         # Bot 支持 4 档权限 + inherit，拒绝旧 3 档值 (default/turbo)。
         for idx, mode in enumerate(BOT_PERMISSION_MODES):
-            await bots.create(handle=f"bot-{idx}", display_name=f"Bot {idx}", default_permission_mode=mode)
+            await bots.create(name=f"bot-{idx}", default_permission_mode=mode)
 
         with pytest.raises(IntegrityError):
             await bots.create(
-                handle="bad-bot",
-                display_name="Bad",
+                name="bad-bot",
                 default_permission_mode="turbo",  # type: ignore[arg-type]
             )
 
-        bot = await bots.get_by_handle("bot-0")
+        bot = await bots.get_by_name("bot-0")
         assert bot is not None
 
         # Session 仅接受 4 档权限或 NULL，拒绝 inherit 与 default/turbo。
@@ -369,23 +368,22 @@ async def test_all_26_repositories_crud_optimistic_lock_and_idempotency(tmp_path
 
         # 1-4: bots, projects, bot_projects, worktrees
         bot = await bot_repo.create(
-            handle="dev-lead",
-            display_name="Dev Lead",
+            name="dev-lead",
             default_permission_mode="accept_edits",
             allowed_skills=["code-walkthrough"],
         )
         assert bot.id.startswith("bot_")
-        bot_updated = await bot_repo.update(bot.id, expected_revision=1, display_name="Lead Architect")
+        bot_updated = await bot_repo.update(bot.id, expected_revision=1, name="Lead Architect")
         assert bot_updated.revision == 2
         with pytest.raises(RevisionConflictError) as exc_info:
-            await bot_repo.update(bot.id, expected_revision=1, display_name="Stale Write")
+            await bot_repo.update(bot.id, expected_revision=1, name="Stale Write")
         assert exc_info.value.http_status == 409
         assert exc_info.value.code == DomainErrorCode.REVISION_CONFLICT
         assert exc_info.value.details["expected_revision"] == 1
         assert exc_info.value.details["current_revision"] == 2
 
         with pytest.raises(ResourceNotFoundError):
-            await bot_repo.update("bot_missing", expected_revision=1, display_name="Nope")
+            await bot_repo.update("bot_missing", expected_revision=1, name="Nope")
 
         proj = await proj_repo.create(
             name="ello",
