@@ -19,6 +19,7 @@ from ello.api.internal import (
 )
 from ello.cli import app
 from ello.core.database import Database
+from ello.core.errors import InvalidRequestError
 from ello.models import BotRow, ProjectRow, SessionRow
 from ello.services.permissions import PermissionAction, PermissionEngine, PermissionPolicy
 from ello.services.permissions.shell_host_rules import is_safe_ello_host_primitive
@@ -88,6 +89,35 @@ def test_bot_create_requires_offer_flag() -> None:
     payload = json.loads(result.output)
     assert payload["ok"] is False
     assert payload["error_code"] == "OFFER_REQUIRED"
+
+
+@pytest.mark.parametrize("bad_name", ["foo/bar", "foo@bar", "foo\nbar", "@"])
+def test_bot_create_offer_invalid_name_returns_structured_json_error(bad_name: str) -> None:
+    """传入含禁用字符、换行符或剥离 `@` 后为空的名称时，应输出结构化 JSON 错误并以退出码 2 退出。"""
+    result = runner.invoke(
+        app,
+        ["bot", "create", "--offer", "--name", bad_name, "--role", "test", "--json"],
+    )
+    assert result.exit_code == 2
+    payload = json.loads(result.output)
+    assert payload["ok"] is False
+    assert payload["error_code"] == "INVALID_BOT_NAME"
+    assert payload["message"]
+    assert payload["usage_hint"]
+
+
+async def test_resolve_offer_blank_offer_id_raises_invalid_request(tmp_path: Path) -> None:
+    """空白 `offer_id` 应抛出 `InvalidRequestError`（HTTP 400），而非未映射的 `ValueError`。"""
+    db, _journal, _hub, service = await _seed_session(tmp_path)
+    try:
+        with pytest.raises(InvalidRequestError, match="offer_id must not be empty"):
+            await service.resolve_offer(
+                session_id="sess_lead_home",
+                offer_id="   ",
+                request=ResolveBotOfferRequest(status="dismissed"),
+            )
+    finally:
+        await db.close()
 
 
 async def test_bot_create_offer_persists_notice_without_creating_bot_row(

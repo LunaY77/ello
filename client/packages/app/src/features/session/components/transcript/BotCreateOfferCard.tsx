@@ -61,7 +61,7 @@ export function BotCreateOfferCard({
   const { pick } = useI18n();
   const shell = useShell();
   const queryClient = useQueryClient();
-  const { bots, isLoading: botsLoading } = useBots();
+  const { bots, isLoading: botsLoading, isFetching: botsFetching } = useBots();
   const { projects } = useProjects();
 
   const [soulOpen, setSoulOpen] = useState(defaultSoulOpen);
@@ -118,6 +118,7 @@ export function BotCreateOfferCard({
     (status === 'created' &&
       Boolean(createdBotId) &&
       !botsLoading &&
+      !botsFetching &&
       bots.length > 0 &&
       liveCreatedBot === null &&
       optimistic === null);

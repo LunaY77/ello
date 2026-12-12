@@ -11,7 +11,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 
 import {
   NEW_BOT_COPY,
@@ -111,6 +111,11 @@ export function NewBotPropertyGrid({
   const { pick } = useI18n();
   const [engineTab, setEngineTab] = useState<HarnessId>(engine);
   const [modelSearch, setModelSearch] = useState('');
+
+  // 当模板或外部草稿切换默认引擎时，同步模型浮层的当前引擎分页。
+  useEffect(() => {
+    setEngineTab(engine);
+  }, [engine]);
 
   const isAgy = engine === 'agy';
   const effectiveWeb = isAgy ? true : tools.web;

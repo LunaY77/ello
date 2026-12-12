@@ -18,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 from sqlalchemy import select
 
 from ello.core.database import Database
-from ello.core.errors import ResourceNotFoundError
+from ello.core.errors import InvalidRequestError, ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import BotRow, ProjectRow, SessionRow
 from ello.models.enums import BotPermissionMode
@@ -291,7 +291,7 @@ class BotOfferService:
         """将提议卡的最新状态（`created` / `dismissed` / `pending`）追加持久化至会话日志并广播。"""
         clean_offer_id = offer_id.strip()
         if not clean_offer_id:
-            raise ValueError("offer_id must not be empty")
+            raise InvalidRequestError("offer_id must not be empty")
         async with self._db.read_session() as session:
             session_row = await session.get(SessionRow, session_id)
             if session_row is None:

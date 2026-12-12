@@ -16,6 +16,7 @@ import typer
 from pydantic import ValidationError
 
 from ello.cli.agent_cli import AgentCliError, InternalBridgeClient, emit_cli_error
+from ello.core.errors import DomainError
 from ello.models.enums import BotPermissionMode
 from ello.services.bots.models import ReasoningEffortLevel
 from ello.services.realtime.session_models import HarnessId
@@ -150,6 +151,13 @@ def bot_create_cmd(
         )
         client = InternalBridgeClient.from_env()
         data = client.post_json("/internal/v1/bots/offer", req.model_dump(mode="json"))
+    except DomainError as exc:
+        emit_cli_error(
+            error_code=exc.public_code,
+            message=exc.message,
+            usage_hint=_USAGE_HINT,
+            exit_code=2,
+        )
     except (ValidationError, ValueError) as exc:
         emit_cli_error(
             error_code="VALIDATION_ERROR",
