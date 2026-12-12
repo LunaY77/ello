@@ -88,6 +88,309 @@
         "title": "AdapterProbeResult",
         "type": "object"
       },
+      "AgyAuthCancelRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/harnesses/agy/auth/cancel` 请求体。",
+        "properties": {
+          "flow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Flow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow_id"
+        ],
+        "title": "AgyAuthCancelRequest",
+        "type": "object"
+      },
+      "AgyAuthCompleteRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/harnesses/agy/auth/complete` 请求体。",
+        "properties": {
+          "code_or_url": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Code Or Url",
+            "type": "string"
+          },
+          "flow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Flow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow_id",
+          "code_or_url"
+        ],
+        "title": "AgyAuthCompleteRequest",
+        "type": "object"
+      },
+      "AgyAuthFlowStatus": {
+        "additionalProperties": false,
+        "description": "客户端内 `agy acp --login` 登录流实时状态快照。",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "flow_id": {
+            "title": "Flow Id",
+            "type": "string"
+          },
+          "intent": {
+            "$ref": "#/components/schemas/AgySignInIntent",
+            "default": "sign_in"
+          },
+          "opens_host_browser": {
+            "default": false,
+            "title": "Opens Host Browser",
+            "type": "boolean"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/AgySignInPhase"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "flow_id",
+          "phase"
+        ],
+        "title": "AgyAuthFlowStatus",
+        "type": "object"
+      },
+      "AgyAuthLoginRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/harnesses/agy/auth/login` 请求体。",
+        "properties": {
+          "intent": {
+            "$ref": "#/components/schemas/AgySignInIntent",
+            "default": "sign_in"
+          }
+        },
+        "title": "AgyAuthLoginRequest",
+        "type": "object"
+      },
+      "AgyAuthStatusResponse": {
+        "additionalProperties": false,
+        "description": "`GET /v1/harnesses/agy/auth/status` 响应模型。",
+        "properties": {
+          "auth_mode": {
+            "default": "unknown",
+            "title": "Auth Mode",
+            "type": "string"
+          },
+          "authenticated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authenticated"
+          },
+          "flow": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgyAuthFlowStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "AgyAuthStatusResponse",
+        "type": "object"
+      },
+      "AgyQuotaBucket": {
+        "additionalProperties": false,
+        "description": "单个 Antigravity 模型池的剩余额度与重置窗口。",
+        "properties": {
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "remaining_fraction": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Remaining Fraction",
+            "type": "number"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resets At"
+          },
+          "used_percent": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Used Percent",
+            "type": "integer"
+          },
+          "window": {
+            "$ref": "#/components/schemas/AgyQuotaWindow"
+          },
+          "window_minutes": {
+            "minimum": 0.0,
+            "title": "Window Minutes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "group",
+          "label",
+          "window",
+          "window_minutes",
+          "remaining_fraction",
+          "used_percent"
+        ],
+        "title": "AgyQuotaBucket",
+        "type": "object"
+      },
+      "AgyQuotaSnapshot": {
+        "additionalProperties": false,
+        "description": "Antigravity 全局额度快照（供 `/v1/harnesses/agy/quota` 与 `GET /v1/usage` 共用）。",
+        "properties": {
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/AgyQuotaBucket"
+            },
+            "title": "Buckets",
+            "type": "array"
+          },
+          "error_message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Message"
+          },
+          "fetched_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetched At"
+          },
+          "most_constrained_percent": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Most Constrained Percent"
+          },
+          "stale": {
+            "default": false,
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/AgyQuotaStatus",
+            "default": "unavailable"
+          }
+        },
+        "title": "AgyQuotaSnapshot",
+        "type": "object"
+      },
+      "AgyQuotaStatus": {
+        "enum": [
+          "ok",
+          "missing_credentials",
+          "no_subscription",
+          "rate_limited",
+          "unavailable",
+          "error"
+        ],
+        "type": "string"
+      },
+      "AgyQuotaWindow": {
+        "enum": [
+          "5h",
+          "weekly",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "AgySignInIntent": {
+        "enum": [
+          "sign_in",
+          "change_account"
+        ],
+        "type": "string"
+      },
+      "AgySignInPhase": {
+        "enum": [
+          "starting",
+          "waiting",
+          "verifying",
+          "signedIn",
+          "failed",
+          "cancelled",
+          "expired"
+        ],
+        "type": "string"
+      },
       "AnnotationAnchor": {
         "additionalProperties": false,
         "description": "统一的批注定位锚点子结构（对应 `page_annotations.payload_json[\"anchor\"]`）。",
@@ -537,17 +840,26 @@
             "title": "Default Model",
             "type": "string"
           },
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
           },
-          "handle": {
-            "title": "Handle",
-            "type": "string"
+          "folder_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Id"
+          },
+          "folder_position": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Folder Position",
+            "type": "integer"
           },
           "icon": {
             "title": "Icon",
@@ -560,6 +872,10 @@
           "muted": {
             "title": "Muted",
             "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
           },
           "paused": {
             "title": "Paused",
@@ -587,8 +903,7 @@
         },
         "required": [
           "id",
-          "handle",
-          "display_name",
+          "name",
           "role",
           "icon",
           "color",
@@ -788,6 +1103,14 @@
             "default": 2,
             "title": "Api Schema Version",
             "type": "integer"
+          },
+          "bot_folders": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BotFolderView"
+            },
+            "title": "Bot Folders",
+            "type": "array"
           },
           "bots": {
             "default": [],
@@ -1083,10 +1406,6 @@
           "default_permission_mode": {
             "$ref": "#/components/schemas/BotPermissionMode"
           },
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -1102,9 +1421,21 @@
             ],
             "title": "Fallback Model"
           },
-          "handle": {
-            "title": "Handle",
-            "type": "string"
+          "folder_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Id"
+          },
+          "folder_position": {
+            "default": 0,
+            "title": "Folder Position",
+            "type": "integer"
           },
           "home_session_id": {
             "anyOf": [
@@ -1134,6 +1465,10 @@
           "muted": {
             "title": "Muted",
             "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
           },
           "notify_prefs": {
             "$ref": "#/components/schemas/BotNotifyPrefs"
@@ -1187,8 +1522,7 @@
         },
         "required": [
           "id",
-          "handle",
-          "display_name",
+          "name",
           "role",
           "icon",
           "color",
@@ -1218,209 +1552,25 @@
         "title": "BotDetailView",
         "type": "object"
       },
-      "BotGroupLastMessagePreview": {
+      "BotFolderListResponse": {
         "additionalProperties": false,
-        "description": "群列表卡片使用的最新一条消息摘要。",
-        "properties": {
-          "content": {
-            "title": "Content",
-            "type": "string"
-          },
-          "created_at": {
-            "title": "Created At",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "sender_bot_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sender Bot Id"
-          },
-          "sender_kind": {
-            "$ref": "#/components/schemas/BotGroupMessageSenderKind"
-          },
-          "sender_name": {
-            "title": "Sender Name",
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/BotGroupMessageStatus"
-          }
-        },
-        "required": [
-          "id",
-          "sender_kind",
-          "sender_name",
-          "content",
-          "status",
-          "created_at"
-        ],
-        "title": "BotGroupLastMessagePreview",
-        "type": "object"
-      },
-      "BotGroupListResponse": {
-        "additionalProperties": false,
-        "description": "群聊列表响应。",
+        "description": "按 `position ASC` 排序的 Bot 文件夹列表响应。",
         "properties": {
           "items": {
-            "items": {
-              "$ref": "#/components/schemas/BotGroupView"
-            },
-            "title": "Items",
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "title": "BotGroupListResponse",
-        "type": "object"
-      },
-      "BotGroupMessageListResponse": {
-        "additionalProperties": false,
-        "description": "群消息游标分页响应。",
-        "properties": {
-          "has_more": {
-            "default": false,
-            "title": "Has More",
-            "type": "boolean"
-          },
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/BotGroupMessageView"
-            },
-            "title": "Items",
-            "type": "array"
-          },
-          "next_cursor": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Next Cursor"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "title": "BotGroupMessageListResponse",
-        "type": "object"
-      },
-      "BotGroupMessageSenderKind": {
-        "enum": [
-          "user",
-          "bot"
-        ],
-        "type": "string"
-      },
-      "BotGroupMessageStatus": {
-        "enum": [
-          "pending",
-          "streaming",
-          "completed",
-          "failed"
-        ],
-        "type": "string"
-      },
-      "BotGroupMessageView": {
-        "additionalProperties": false,
-        "description": "单条群消息对外展示视图。",
-        "properties": {
-          "content": {
-            "title": "Content",
-            "type": "string"
-          },
-          "created_at": {
-            "title": "Created At",
-            "type": "string"
-          },
-          "error_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error Message"
-          },
-          "group_id": {
-            "title": "Group Id",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "mentioned_bot_ids": {
             "default": [],
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/BotFolderView"
             },
-            "title": "Mentioned Bot Ids",
+            "title": "Items",
             "type": "array"
-          },
-          "reply_policy": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/GroupReplyPolicy"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sender_bot_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sender Bot Id"
-          },
-          "sender_kind": {
-            "$ref": "#/components/schemas/BotGroupMessageSenderKind"
-          },
-          "sender_name": {
-            "title": "Sender Name",
-            "type": "string"
-          },
-          "status": {
-            "$ref": "#/components/schemas/BotGroupMessageStatus"
           }
         },
-        "required": [
-          "id",
-          "group_id",
-          "sender_kind",
-          "sender_name",
-          "content",
-          "status",
-          "created_at"
-        ],
-        "title": "BotGroupMessageView",
+        "title": "BotFolderListResponse",
         "type": "object"
       },
-      "BotGroupView": {
+      "BotFolderView": {
         "additionalProperties": false,
-        "description": "多 Bot 群聊对外展示视图。",
+        "description": "Bot 文件夹只读视图。",
         "properties": {
           "created_at": {
             "title": "Created At",
@@ -1429,54 +1579,20 @@
           "id": {
             "title": "Id",
             "type": "string"
-          },
-          "last_message": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/BotGroupLastMessagePreview"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "last_message_at": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Last Message At"
-          },
-          "member_bot_ids": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Member Bot Ids",
-            "type": "array"
-          },
-          "muted": {
-            "title": "Muted",
-            "type": "boolean"
           },
           "name": {
             "title": "Name",
             "type": "string"
           },
-          "reply_policy": {
-            "$ref": "#/components/schemas/GroupReplyPolicy"
+          "position": {
+            "minimum": 0.0,
+            "title": "Position",
+            "type": "integer"
           },
           "revision": {
             "minimum": 1.0,
             "title": "Revision",
             "type": "integer"
-          },
-          "unread": {
-            "title": "Unread",
-            "type": "boolean"
           },
           "updated_at": {
             "title": "Updated At",
@@ -1486,15 +1602,12 @@
         "required": [
           "id",
           "name",
-          "member_bot_ids",
-          "reply_policy",
-          "muted",
-          "unread",
+          "position",
           "revision",
           "created_at",
           "updated_at"
         ],
-        "title": "BotGroupView",
+        "title": "BotFolderView",
         "type": "object"
       },
       "BotMemoryListView": {
@@ -1642,7 +1755,7 @@
             ],
             "title": "Bot Id"
           },
-          "handle": {
+          "name": {
             "anyOf": [
               {
                 "type": "string"
@@ -1651,7 +1764,7 @@
                 "type": "null"
               }
             ],
-            "title": "Handle"
+            "title": "Name"
           },
           "type": {
             "const": "bot",
@@ -1854,6 +1967,14 @@
         },
         "title": "BotNotifyPrefs",
         "type": "object"
+      },
+      "BotOfferStatus": {
+        "enum": [
+          "pending",
+          "created",
+          "dismissed"
+        ],
+        "type": "string"
       },
       "BotPage": {
         "additionalProperties": false,
@@ -2134,10 +2255,6 @@
           "default_permission_mode": {
             "$ref": "#/components/schemas/BotPermissionMode"
           },
-          "display_name": {
-            "title": "Display Name",
-            "type": "string"
-          },
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
@@ -2153,9 +2270,21 @@
             ],
             "title": "Fallback Model"
           },
-          "handle": {
-            "title": "Handle",
-            "type": "string"
+          "folder_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Id"
+          },
+          "folder_position": {
+            "default": 0,
+            "title": "Folder Position",
+            "type": "integer"
           },
           "home_session_id": {
             "anyOf": [
@@ -2182,6 +2311,10 @@
           "muted": {
             "title": "Muted",
             "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
           },
           "notify_prefs": {
             "$ref": "#/components/schemas/BotNotifyPrefs"
@@ -2235,8 +2368,7 @@
         },
         "required": [
           "id",
-          "handle",
-          "display_name",
+          "name",
           "role",
           "icon",
           "color",
@@ -4277,51 +4409,46 @@
         "title": "ContextBreakdown",
         "type": "object"
       },
-      "CreateBotGroupInput": {
+      "CreateBotFolderInput": {
         "additionalProperties": false,
-        "description": "创建多 Bot 群聊请求体。",
+        "description": "创建 Bot 文件夹入参；可选指定位序与原子归入的 `bot_ids`。",
         "properties": {
-          "member_bot_ids": {
+          "bot_ids": {
+            "default": [],
             "items": {
               "type": "string"
             },
-            "maxItems": 64,
-            "minItems": 1,
-            "title": "Member Bot Ids",
+            "title": "Bot Ids",
             "type": "array"
           },
-          "muted": {
-            "default": false,
-            "title": "Muted",
-            "type": "boolean"
-          },
           "name": {
-            "maxLength": 120,
+            "maxLength": 64,
             "minLength": 1,
             "title": "Name",
             "type": "string"
           },
-          "reply_policy": {
+          "position": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/GroupReplyPolicy"
+                "minimum": 0.0,
+                "type": "integer"
               },
               {
                 "type": "null"
               }
-            ]
+            ],
+            "title": "Position"
           }
         },
         "required": [
-          "name",
-          "member_bot_ids"
+          "name"
         ],
-        "title": "CreateBotGroupInput",
+        "title": "CreateBotFolderInput",
         "type": "object"
       },
       "CreateBotInput": {
         "additionalProperties": false,
-        "description": "创建一等 Bot 实体的强类型入参（禁止未知字段与只读状态字段）。",
+        "description": "创建一等 Bot 实体的强类型入参（单一 `name`，禁止未知字段与只读状态字段）。",
         "properties": {
           "allowed_skills": {
             "default": [],
@@ -4386,12 +4513,6 @@
             "$ref": "#/components/schemas/BotPermissionMode",
             "default": "inherit"
           },
-          "display_name": {
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Display Name",
-            "type": "string"
-          },
           "enabled": {
             "default": true,
             "title": "Enabled",
@@ -4409,11 +4530,22 @@
             ],
             "title": "Fallback Model"
           },
-          "handle": {
-            "maxLength": 24,
-            "minLength": 2,
-            "title": "Handle",
-            "type": "string"
+          "folder_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Id"
+          },
+          "folder_position": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Folder Position",
+            "type": "integer"
           },
           "icon": {
             "default": "code",
@@ -4440,6 +4572,12 @@
             "default": false,
             "title": "Muted",
             "type": "boolean"
+          },
+          "name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
           },
           "notify_prefs": {
             "$ref": "#/components/schemas/BotNotifyPrefs"
@@ -4475,8 +4613,7 @@
           }
         },
         "required": [
-          "handle",
-          "display_name"
+          "name"
         ],
         "title": "CreateBotInput",
         "type": "object"
@@ -7213,78 +7350,6 @@
         "title": "GitWorktreeListResponse",
         "type": "object"
       },
-      "GroupReplyPolicy": {
-        "discriminator": {
-          "mapping": {
-            "all": "#/components/schemas/GroupReplyPolicyAll",
-            "bot": "#/components/schemas/GroupReplyPolicyBot",
-            "mentioned_only": "#/components/schemas/GroupReplyPolicyMentionedOnly"
-          },
-          "propertyName": "kind"
-        },
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/GroupReplyPolicyBot"
-          },
-          {
-            "$ref": "#/components/schemas/GroupReplyPolicyAll"
-          },
-          {
-            "$ref": "#/components/schemas/GroupReplyPolicyMentionedOnly"
-          }
-        ]
-      },
-      "GroupReplyPolicyAll": {
-        "additionalProperties": false,
-        "description": "群内全部有效 Bot 共同回复策略。",
-        "properties": {
-          "kind": {
-            "const": "all",
-            "default": "all",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "title": "GroupReplyPolicyAll",
-        "type": "object"
-      },
-      "GroupReplyPolicyBot": {
-        "additionalProperties": false,
-        "description": "指定单一 Bot 回复策略。",
-        "properties": {
-          "bot_id": {
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Bot Id",
-            "type": "string"
-          },
-          "kind": {
-            "const": "bot",
-            "default": "bot",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "required": [
-          "bot_id"
-        ],
-        "title": "GroupReplyPolicyBot",
-        "type": "object"
-      },
-      "GroupReplyPolicyMentionedOnly": {
-        "additionalProperties": false,
-        "description": "仅当显式 `@` 提及时才回复的静默策略。",
-        "properties": {
-          "kind": {
-            "const": "mentioned_only",
-            "default": "mentioned_only",
-            "title": "Kind",
-            "type": "string"
-          }
-        },
-        "title": "GroupReplyPolicyMentionedOnly",
-        "type": "object"
-      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -7496,8 +7561,13 @@
       },
       "HandoverRequest": {
         "additionalProperties": false,
-        "description": "零中断 `Hand to bot` 移交请求。",
+        "description": "统一会话交接请求（默认按目标 Bot 默认引擎创建接力新会话，双向落盘回执并自动启动首轮 Run）。",
         "properties": {
+          "auto_start_run": {
+            "default": true,
+            "title": "Auto Start Run",
+            "type": "boolean"
+          },
           "expected_revision": {
             "anyOf": [
               {
@@ -7516,7 +7586,7 @@
           },
           "harness_policy": {
             "$ref": "#/components/schemas/HandoverHarnessPolicy",
-            "default": "keep_current"
+            "default": "fork_new_session"
           },
           "instruction": {
             "anyOf": [
@@ -7533,6 +7603,11 @@
             "minLength": 1,
             "title": "Target Bot Id",
             "type": "string"
+          },
+          "transfer_worktree": {
+            "default": true,
+            "title": "Transfer Worktree",
+            "type": "boolean"
           }
         },
         "required": [
@@ -7543,12 +7618,23 @@
       },
       "HandoverResponse": {
         "additionalProperties": false,
-        "description": "零中断 `Hand to bot` 移交响应。",
+        "description": "统一会话交接响应。",
         "properties": {
           "active_run_interrupted": {
             "default": false,
             "title": "Active Run Interrupted",
             "type": "boolean"
+          },
+          "handoff_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Summary"
           },
           "instruction_queue_item_id": {
             "anyOf": [
@@ -7746,6 +7832,17 @@
           "auth_mode": {
             "$ref": "#/components/schemas/AuthMode",
             "default": "unknown"
+          },
+          "authenticated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authenticated"
           },
           "capabilities": {
             "$ref": "#/components/schemas/HarnessCapabilities"
@@ -8515,17 +8612,25 @@
         "title": "ListeningPortListResponse",
         "type": "object"
       },
-      "MarkBotGroupReadInput": {
+      "MarkBotFolderReadResponse": {
         "additionalProperties": false,
-        "description": "标记群聊已读或未读请求体。",
+        "description": "批量将文件夹内全部 Bot 未读会话标为已读的结果。",
         "properties": {
-          "unread": {
-            "default": false,
-            "title": "Unread",
-            "type": "boolean"
+          "folder_id": {
+            "title": "Folder Id",
+            "type": "string"
+          },
+          "marked_session_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Marked Session Count",
+            "type": "integer"
           }
         },
-        "title": "MarkBotGroupReadInput",
+        "required": [
+          "folder_id"
+        ],
+        "title": "MarkBotFolderReadResponse",
         "type": "object"
       },
       "MemoryCandidateResolveRequest": {
@@ -10317,6 +10422,11 @@
             "title": "Session Id",
             "type": "string"
           },
+          "source_kind": {
+            "default": "app",
+            "title": "Source Kind",
+            "type": "string"
+          },
           "status": {
             "$ref": "#/components/schemas/QueueItemStatus"
           },
@@ -10608,6 +10718,22 @@
         "title": "RenamePathResponse",
         "type": "object"
       },
+      "ReorderBotFoldersInput": {
+        "additionalProperties": false,
+        "description": "批量重排左侧栏文件夹顺序入参。",
+        "properties": {
+          "ordered_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Ordered Ids",
+            "type": "array"
+          }
+        },
+        "title": "ReorderBotFoldersInput",
+        "type": "object"
+      },
       "ResizeTerminalRequest": {
         "additionalProperties": false,
         "description": "调整 PTY 终端行列尺寸的严格请求体。",
@@ -10632,6 +10758,133 @@
         "title": "ResizeTerminalRequest",
         "type": "object"
       },
+      "ResolveBotOfferRequest": {
+        "additionalProperties": false,
+        "description": "前端持久化更新提议卡状态的请求体（`POST /v1/sessions/{sid}/bot-offers/{offer_id}`）。",
+        "properties": {
+          "created_bot_avatar_ref": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Avatar Ref"
+          },
+          "created_bot_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Id"
+          },
+          "created_bot_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Name"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BotOfferStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ResolveBotOfferRequest",
+        "type": "object"
+      },
+      "ResolveBotOfferResponse": {
+        "additionalProperties": false,
+        "description": "更新 Bot 创建提议状态后的回执。",
+        "properties": {
+          "created_bot_avatar_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Avatar Ref"
+          },
+          "created_bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Id"
+          },
+          "created_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Name"
+          },
+          "node_id": {
+            "minLength": 1,
+            "title": "Node Id",
+            "type": "string"
+          },
+          "offer_id": {
+            "minLength": 1,
+            "title": "Offer Id",
+            "type": "string"
+          },
+          "resolved_at": {
+            "minLength": 1,
+            "title": "Resolved At",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "session_id": {
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BotOfferStatus"
+          }
+        },
+        "required": [
+          "offer_id",
+          "session_id",
+          "node_id",
+          "seq",
+          "status",
+          "resolved_at"
+        ],
+        "title": "ResolveBotOfferResponse",
+        "type": "object"
+      },
       "ResolvedBotMention": {
         "additionalProperties": false,
         "description": "按出现顺序解析后的 `@bot` 提及。",
@@ -10640,8 +10893,8 @@
             "title": "Bot Id",
             "type": "string"
           },
-          "handle": {
-            "title": "Handle",
+          "name": {
+            "title": "Name",
             "type": "string"
           },
           "position": {
@@ -10653,7 +10906,7 @@
         "required": [
           "position",
           "bot_id",
-          "handle"
+          "name"
         ],
         "title": "ResolvedBotMention",
         "type": "object"
@@ -11328,75 +11581,6 @@
         ],
         "type": "string"
       },
-      "SendBotGroupMessageInput": {
-        "additionalProperties": false,
-        "description": "发送群聊用户消息请求体。",
-        "properties": {
-          "content": {
-            "maxLength": 32000,
-            "minLength": 1,
-            "title": "Content",
-            "type": "string"
-          },
-          "mentioned_bot_ids": {
-            "default": [],
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 64,
-            "title": "Mentioned Bot Ids",
-            "type": "array"
-          },
-          "reply_policy": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/GroupReplyPolicy"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sender_name": {
-            "default": "You",
-            "maxLength": 120,
-            "minLength": 1,
-            "title": "Sender Name",
-            "type": "string"
-          }
-        },
-        "required": [
-          "content"
-        ],
-        "title": "SendBotGroupMessageInput",
-        "type": "object"
-      },
-      "SendBotGroupMessageResponse": {
-        "additionalProperties": false,
-        "description": "发送群消息后的即时回执（含已落盘用户消息与本次实际调度的目标 Bot IDs）。",
-        "properties": {
-          "dispatched_bot_ids": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Dispatched Bot Ids",
-            "type": "array"
-          },
-          "effective_reply_policy": {
-            "$ref": "#/components/schemas/GroupReplyPolicy"
-          },
-          "message": {
-            "$ref": "#/components/schemas/BotGroupMessageView"
-          }
-        },
-        "required": [
-          "message",
-          "effective_reply_policy",
-          "dispatched_bot_ids"
-        ],
-        "title": "SendBotGroupMessageResponse",
-        "type": "object"
-      },
       "SessionBranchGroup": {
         "additionalProperties": false,
         "description": "按 `forked_at_node_id` 聚合的同源分支组。",
@@ -11945,6 +12129,17 @@
             ],
             "title": "Pinned"
           },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
           "title": {
             "anyOf": [
               {
@@ -11956,6 +12151,17 @@
               }
             ],
             "title": "Title"
+          },
+          "worktree_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Id"
           }
         },
         "required": [
@@ -12032,12 +12238,12 @@
             ],
             "title": "Archived At"
           },
-          "bot_handle": {
-            "title": "Bot Handle",
-            "type": "string"
-          },
           "bot_id": {
             "title": "Bot Id",
+            "type": "string"
+          },
+          "bot_name": {
+            "title": "Bot Name",
             "type": "string"
           },
           "branch": {
@@ -12225,7 +12431,7 @@
           "id",
           "session_kind",
           "bot_id",
-          "bot_handle",
+          "bot_name",
           "harness_id",
           "harness_ref_valid",
           "ephemeral",
@@ -12801,17 +13007,6 @@
             ],
             "title": "Active Dispatch Id"
           },
-          "assigned_bot_handle": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Assigned Bot Handle"
-          },
           "assigned_bot_id": {
             "anyOf": [
               {
@@ -12822,6 +13017,17 @@
               }
             ],
             "title": "Assigned Bot Id"
+          },
+          "assigned_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assigned Bot Name"
           },
           "assigned_session_id": {
             "anyOf": [
@@ -12846,17 +13052,6 @@
             "title": "Id",
             "type": "string"
           },
-          "origin_bot_handle": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Origin Bot Handle"
-          },
           "origin_bot_id": {
             "anyOf": [
               {
@@ -12867,6 +13062,17 @@
               }
             ],
             "title": "Origin Bot Id"
+          },
+          "origin_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Name"
           },
           "result": {
             "anyOf": [
@@ -13894,56 +14100,26 @@
         "title": "UndoTidyResult",
         "type": "object"
       },
-      "UpdateBotGroupInput": {
+      "UpdateBotFolderInput": {
         "additionalProperties": false,
-        "description": "更新多 Bot 群聊请求体（改名、成员增删/替换、改策略、改静音）。",
+        "description": "重命名或调整文件夹位序的 PATCH 入参。",
         "properties": {
-          "add_bot_ids": {
+          "expected_revision": {
             "anyOf": [
               {
-                "items": {
-                  "type": "string"
-                },
-                "maxItems": 64,
-                "type": "array"
+                "minimum": 1.0,
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Add Bot Ids"
-          },
-          "member_bot_ids": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "maxItems": 64,
-                "minItems": 1,
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Member Bot Ids"
-          },
-          "muted": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Muted"
+            "title": "Expected Revision"
           },
           "name": {
             "anyOf": [
               {
-                "maxLength": 120,
+                "maxLength": 64,
                 "minLength": 1,
                 "type": "string"
               },
@@ -13953,33 +14129,20 @@
             ],
             "title": "Name"
           },
-          "remove_bot_ids": {
+          "position": {
             "anyOf": [
               {
-                "items": {
-                  "type": "string"
-                },
-                "maxItems": 64,
-                "type": "array"
+                "minimum": 0.0,
+                "type": "integer"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Remove Bot Ids"
-          },
-          "reply_policy": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/GroupReplyPolicy"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "title": "Position"
           }
         },
-        "title": "UpdateBotGroupInput",
+        "title": "UpdateBotFolderInput",
         "type": "object"
       },
       "UpdateBotInput": {
@@ -14091,19 +14254,6 @@
               }
             ]
           },
-          "display_name": {
-            "anyOf": [
-              {
-                "maxLength": 120,
-                "minLength": 1,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Display Name"
-          },
           "enabled": {
             "anyOf": [
               {
@@ -14132,18 +14282,28 @@
             ],
             "title": "Fallback Model"
           },
-          "handle": {
+          "folder_id": {
             "anyOf": [
               {
-                "maxLength": 24,
-                "minLength": 2,
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Handle"
+            "title": "Folder Id"
+          },
+          "folder_position": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Folder Position"
           },
           "icon": {
             "anyOf": [
@@ -14178,6 +14338,19 @@
               }
             ],
             "title": "Muted"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
           },
           "notify_prefs": {
             "anyOf": [
@@ -14802,16 +14975,12 @@
         "additionalProperties": false,
         "description": "按 Bot 维度的 FinOps 聚合条目。",
         "properties": {
-          "bot_display_name": {
-            "title": "Bot Display Name",
-            "type": "string"
-          },
-          "bot_handle": {
-            "title": "Bot Handle",
-            "type": "string"
-          },
           "bot_id": {
             "title": "Bot Id",
+            "type": "string"
+          },
+          "bot_name": {
+            "title": "Bot Name",
             "type": "string"
           },
           "cache_read_tokens": {
@@ -14862,8 +15031,7 @@
         },
         "required": [
           "bot_id",
-          "bot_handle",
-          "bot_display_name",
+          "bot_name",
           "run_count",
           "session_count",
           "cost_usd_est",
@@ -15647,17 +15815,6 @@
             "title": "Links",
             "type": "array"
           },
-          "origin_bot_handle": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Origin Bot Handle"
-          },
           "origin_bot_id": {
             "anyOf": [
               {
@@ -15669,14 +15826,25 @@
             ],
             "title": "Origin Bot Id"
           },
-          "owner_bot_handle": {
-            "minLength": 1,
-            "title": "Owner Bot Handle",
-            "type": "string"
+          "origin_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Name"
           },
           "owner_bot_id": {
             "minLength": 1,
             "title": "Owner Bot Id",
+            "type": "string"
+          },
+          "owner_bot_name": {
+            "minLength": 1,
+            "title": "Owner Bot Name",
             "type": "string"
           },
           "parent_item_id": {
@@ -15800,7 +15968,7 @@
           "id",
           "depth",
           "owner_bot_id",
-          "owner_bot_handle",
+          "owner_bot_name",
           "title",
           "status",
           "priority",
@@ -16023,17 +16191,6 @@
             "title": "Id",
             "type": "string"
           },
-          "origin_bot_handle": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Origin Bot Handle"
-          },
           "origin_bot_id": {
             "anyOf": [
               {
@@ -16045,14 +16202,25 @@
             ],
             "title": "Origin Bot Id"
           },
-          "owner_bot_handle": {
-            "minLength": 1,
-            "title": "Owner Bot Handle",
-            "type": "string"
+          "origin_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Bot Name"
           },
           "owner_bot_id": {
             "minLength": 1,
             "title": "Owner Bot Id",
+            "type": "string"
+          },
+          "owner_bot_name": {
+            "minLength": 1,
+            "title": "Owner Bot Name",
             "type": "string"
           },
           "parent_item_id": {
@@ -16176,7 +16344,7 @@
           "id",
           "depth",
           "owner_bot_id",
-          "owner_bot_handle",
+          "owner_bot_name",
           "title",
           "status",
           "priority",
@@ -17249,16 +17417,16 @@
         ]
       }
     },
-    "/v1/bot-groups": {
+    "/v1/bot-folders": {
       "get": {
-        "description": "列出所有多 Bot 群聊（含成员有序 ID、有效回复策略、最新消息预览、静音与未读态）。",
-        "operationId": "list_bot_groups_v1_bot_groups_get",
+        "description": "列出全部 Bot 文件夹（按 `position ASC` 稳定排序）。",
+        "operationId": "list_bot_folders_v1_bot_folders_get",
         "responses": {
           "200": {
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
-                  "$ref": "#/components/schemas/BotGroupListResponse"
+                  "$ref": "#/components/schemas/BotFolderListResponse"
                 }
               }
             },
@@ -17270,19 +17438,19 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "List Bot Groups",
+        "summary": "List Bot Folders",
         "tags": [
-          "bot-groups"
+          "bot-folders"
         ]
       },
       "post": {
-        "description": "创建多 Bot 群聊，校验至少 1 个有效未归档成员，默认回复策略取首位有效成员。",
-        "operationId": "create_bot_group_v1_bot_groups_post",
+        "description": "创建 Bot 文件夹，支持可选位序与原子归入 `bot_ids`。",
+        "operationId": "create_bot_folder_v1_bot_folders_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateBotGroupInput"
+                "$ref": "#/components/schemas/CreateBotFolderInput"
               }
             }
           },
@@ -17293,7 +17461,7 @@
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
-                  "$ref": "#/components/schemas/BotGroupView"
+                  "$ref": "#/components/schemas/BotFolderView"
                 }
               }
             },
@@ -17315,23 +17483,70 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Create Bot Group",
+        "summary": "Create Bot Folder",
         "tags": [
-          "bot-groups"
+          "bot-folders"
         ]
       }
     },
-    "/v1/bot-groups/{group_id}": {
+    "/v1/bot-folders/reorder": {
+      "post": {
+        "description": "按给定 `ordered_ids` 批量重排文件夹顺序。",
+        "operationId": "reorder_bot_folders_v1_bot_folders_reorder_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReorderBotFoldersInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/BotFolderListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reorder Bot Folders",
+        "tags": [
+          "bot-folders"
+        ]
+      }
+    },
+    "/v1/bot-folders/{folder_id}": {
       "delete": {
-        "description": "删除群聊（级联清理群成员与群消息，绝不删除 Bot 本身）。",
-        "operationId": "delete_bot_group_v1_bot_groups__group_id__delete",
+        "description": "解散文件夹并将组内 Bot 释放回未分组（绝不删除任何 Bot 或会话）。",
+        "operationId": "delete_bot_folder_v1_bot_folders__folder_id__delete",
         "parameters": [
           {
             "in": "path",
-            "name": "group_id",
+            "name": "folder_id",
             "required": true,
             "schema": {
-              "title": "Group Id",
+              "title": "Folder Id",
               "type": "string"
             }
           }
@@ -17356,67 +17571,21 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Delete Bot Group",
+        "summary": "Delete Bot Folder",
         "tags": [
-          "bot-groups"
-        ]
-      },
-      "get": {
-        "description": "读取指定多 Bot 群聊详情。",
-        "operationId": "get_bot_group_v1_bot_groups__group_id__get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "group_id",
-            "required": true,
-            "schema": {
-              "title": "Group Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "$ref": "#/components/schemas/BotGroupView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Get Bot Group",
-        "tags": [
-          "bot-groups"
+          "bot-folders"
         ]
       },
       "patch": {
-        "description": "更新群名、成员列表、回复策略或静音态；策略目标成员被移出或禁用时自动安全回退。",
-        "operationId": "update_bot_group_v1_bot_groups__group_id__patch",
+        "description": "重命名文件夹或调整其位序（支持可选 `expected_revision` 乐观锁）。",
+        "operationId": "update_bot_folder_v1_bot_folders__folder_id__patch",
         "parameters": [
           {
             "in": "path",
-            "name": "group_id",
+            "name": "folder_id",
             "required": true,
             "schema": {
-              "title": "Group Id",
+              "title": "Folder Id",
               "type": "string"
             }
           }
@@ -17425,7 +17594,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UpdateBotGroupInput"
+                "$ref": "#/components/schemas/UpdateBotFolderInput"
               }
             }
           },
@@ -17436,7 +17605,7 @@
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
-                  "$ref": "#/components/schemas/BotGroupView"
+                  "$ref": "#/components/schemas/BotFolderView"
                 }
               }
             },
@@ -17458,52 +17627,24 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "Update Bot Group",
+        "summary": "Update Bot Folder",
         "tags": [
-          "bot-groups"
+          "bot-folders"
         ]
       }
     },
-    "/v1/bot-groups/{group_id}/messages": {
-      "get": {
-        "description": "按 `(created_at ASC, id ASC)` 稳定顺序键集分页读取群聊消息。",
-        "operationId": "list_bot_group_messages_v1_bot_groups__group_id__messages_get",
+    "/v1/bot-folders/{folder_id}/mark-read": {
+      "post": {
+        "description": "将指定文件夹下全部 Bot 的未读会话批量标记为已读。",
+        "operationId": "mark_bot_folder_read_v1_bot_folders__folder_id__mark_read_post",
         "parameters": [
           {
             "in": "path",
-            "name": "group_id",
+            "name": "folder_id",
             "required": true,
             "schema": {
-              "title": "Group Id",
+              "title": "Folder Id",
               "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "cursor",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Cursor"
-            }
-          },
-          {
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "schema": {
-              "default": 50,
-              "maximum": 200,
-              "minimum": 1,
-              "title": "Limit",
-              "type": "integer"
             }
           }
         ],
@@ -17512,7 +17653,7 @@
             "content": {
               "application/json; charset=utf-8": {
                 "schema": {
-                  "$ref": "#/components/schemas/BotGroupMessageListResponse"
+                  "$ref": "#/components/schemas/MarkBotFolderReadResponse"
                 }
               }
             },
@@ -17534,130 +17675,9 @@
             "HTTPBearer": []
           }
         ],
-        "summary": "List Bot Group Messages",
+        "summary": "Mark Bot Folder Read",
         "tags": [
-          "bot-groups"
-        ]
-      },
-      "post": {
-        "description": "写入用户群消息，按 `@` 提及优先于 `reply_policy` 路由并异步调度真实 Bot 回复。",
-        "operationId": "send_bot_group_message_v1_bot_groups__group_id__messages_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "group_id",
-            "required": true,
-            "schema": {
-              "title": "Group Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SendBotGroupMessageInput"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "$ref": "#/components/schemas/SendBotGroupMessageResponse"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Send Bot Group Message",
-        "tags": [
-          "bot-groups"
-        ]
-      }
-    },
-    "/v1/bot-groups/{group_id}/read": {
-      "post": {
-        "description": "标记群聊已读或未读（缺省请求体默认标记已读 `unread=false`）。",
-        "operationId": "mark_bot_group_read_v1_bot_groups__group_id__read_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "group_id",
-            "required": true,
-            "schema": {
-              "title": "Group Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "anyOf": [
-                  {
-                    "$ref": "#/components/schemas/MarkBotGroupReadInput"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "title": "Payload"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json; charset=utf-8": {
-                "schema": {
-                  "$ref": "#/components/schemas/BotGroupView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            },
-            "description": "Validation Error"
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Mark Bot Group Read",
-        "tags": [
-          "bot-groups"
+          "bot-folders"
         ]
       }
     },
@@ -17939,7 +17959,7 @@
         ]
       },
       "patch": {
-        "description": "按乐观锁 `expected_revision` 更新 Bot 配置态与可变唯一 `handle`。",
+        "description": "按乐观锁 `expected_revision` 更新 Bot 配置态与唯一 `name`。",
         "operationId": "update_bot_v1_bots__bot_id__patch",
         "parameters": [
           {
@@ -21559,6 +21579,360 @@
         ]
       }
     },
+    "/v1/harnesses/agy/auth/cancel": {
+      "post": {
+        "description": "取消当前 `agy acp --login` 登录流并终止子进程。",
+        "operationId": "cancel_agy_auth_login_v1_harnesses_agy_auth_cancel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgyAuthCancelRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AgyAuthFlowStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Cancel Agy Auth Login V1 Harnesses Agy Auth Cancel Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Agy Auth Login",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/complete": {
+      "post": {
+        "description": "校验并回填浏览器 Google OAuth 授权码或回调链接至 `agy acp --login` 子进程 stdin。",
+        "operationId": "complete_agy_auth_login_v1_harnesses_agy_auth_complete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgyAuthCompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthFlowStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Complete Agy Auth Login",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/login": {
+      "post": {
+        "description": "启动官方 `agy acp --login` 客户端内 Google 登录流并返回当前状态与授权链接。",
+        "operationId": "start_agy_auth_login_v1_harnesses_agy_auth_login_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AgyAuthLoginRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Payload"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthFlowStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Start Agy Auth Login",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/auth/status": {
+      "get": {
+        "description": "查询 Antigravity 当前登录态、认证模式及进行中的登录流状态。",
+        "operationId": "get_agy_auth_status_v1_harnesses_agy_auth_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyAuthStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Agy Auth Status",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/circuit-breaker/reset": {
+      "post": {
+        "description": "显式复位 `AgyCircuitBreaker` 并立即执行一次强制重新探测。",
+        "operationId": "reset_agy_circuit_breaker_v1_harnesses_agy_circuit_breaker_reset_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/HarnessProbeResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reset Agy Circuit Breaker",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/quota": {
+      "get": {
+        "description": "返回 Antigravity 实时额度快照（首次调用时懒启动后台轮询并在无缓存时执行一次抓取）。",
+        "operationId": "get_agy_quota_v1_harnesses_agy_quota_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyQuotaSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Agy Quota",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
+    "/v1/harnesses/agy/quota/refresh": {
+      "post": {
+        "description": "手动触发一次 Antigravity 额度强制刷新（受 30 秒最小间隔保护）。",
+        "operationId": "refresh_agy_quota_v1_harnesses_agy_quota_refresh_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgyQuotaSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Refresh Agy Quota",
+        "tags": [
+          "harnesses"
+        ]
+      }
+    },
     "/v1/harnesses/probe": {
       "post": {
         "description": "强制刷新指定（或全部）Harness 的本地 CLI 版本、模型能力与熔断健康态探测缓存。",
@@ -24293,6 +24667,73 @@
           }
         ],
         "summary": "Patch Session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/bot-offers/{offer_id}": {
+      "post": {
+        "description": "持久化更新对话流中某条 Bot 创建提议卡片的状态（`created` / `dismissed` / `pending`）。",
+        "operationId": "resolve_bot_offer_v1_sessions__sid__bot_offers__offer_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "title": "Sid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "title": "Offer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveBotOfferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveBotOfferResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resolve Bot Offer",
         "tags": [
           "sessions"
         ]

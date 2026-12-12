@@ -23,7 +23,7 @@ async def _setup_memory_port(
 ) -> tuple[Database, MemoryCoordinator, MemoryCoordinatorInternalPort, str, str]:
     db = Database(tmp_path, clock=lambda: datetime(2026, 12, 10, 12, 0, tzinfo=UTC))
     await db.init()
-    bot = await BotRepository(db).create(handle="mem-bot", display_name="Mem Bot", default_harness_id="native")
+    bot = await BotRepository(db).create(name="mem-bot", default_harness_id="native")
     proj = await ProjectRepository(db).create(
         name="mem-proj",
         root_path=str(tmp_path / "repo"),

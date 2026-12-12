@@ -11,7 +11,6 @@ from typing import Any, cast
 
 from pydantic import JsonValue
 from sqlalchemy import delete, func, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ello.core.database import Database
@@ -28,14 +27,13 @@ from .models import (
     BotToolsConfig,
     BotView,
     UpdateBotInput,
-    validate_bot_handle,
 )
-from .repository import dumps_json
+from .naming import normalize_bot_name_key, validate_bot_name
+from .repository import dumps_json, is_name_key_unique_violation
 
 _NON_NULLABLE_UPDATE_FIELDS: frozenset[str] = frozenset(
     {
-        "handle",
-        "display_name",
+        "name",
         "role",
         "icon",
         "color",
@@ -54,6 +52,7 @@ _NON_NULLABLE_UPDATE_FIELDS: frozenset[str] = frozenset(
         "mem_tidy_config",
         "notify_prefs",
         "project_ids",
+        "folder_position",
     }
 )
 
@@ -69,12 +68,6 @@ class BotHydrationMaps:
     unread_sessions_by_bot: dict[str, int]
     last_active_by_bot: dict[str, str]
     next_sched_by_bot: dict[str, str]
-
-
-def is_handle_unique_violation(exc: IntegrityError) -> bool:
-    """判断数据库唯一约束异常是否源于 `bots.handle` 冲突。"""
-    detail = str(getattr(exc, "orig", exc))
-    return "bots.handle" in detail or "UNIQUE constraint failed: bots.handle" in detail
 
 
 def encode_cursor(created_at: str, bot_id: str) -> str:
@@ -128,46 +121,12 @@ def validate_non_null_updates(payload: UpdateBotInput, fields_set: set[str]) -> 
             )
 
 
-def build_update_values(
+def _apply_json_updates(
     payload: UpdateBotInput,
     fields_set: set[str],
-) -> tuple[dict[str, Any], dict[str, JsonValue], str | None]:
-    """将 `UpdateBotInput` 转为 SQLite 列更新字典、事件 patch 与可能变更的新 handle。"""
-    values: dict[str, Any] = {}
-    patch: dict[str, JsonValue] = {}
-    new_handle: str | None = None
-
-    scalar_fields = (
-        "handle",
-        "display_name",
-        "role",
-        "icon",
-        "color",
-        "avatar_ref",
-        "default_harness_id",
-        "default_model",
-        "fallback_model",
-        "default_effort",
-        "default_permission_mode",
-        "computer_target",
-        "who_can_ask",
-    )
-    for field in scalar_fields:
-        if field not in fields_set:
-            continue
-        val = getattr(payload, field)
-        if field == "handle" and isinstance(val, str):
-            val = validate_bot_handle(val)
-            new_handle = val
-        values[field] = val
-        patch[field] = val
-
-    for bool_field in ("enabled", "paused", "muted", "default_fast"):
-        if bool_field in fields_set:
-            bval = bool(getattr(payload, bool_field))
-            values[bool_field] = int(bval)
-            patch[bool_field] = bval
-
+    values: dict[str, Any],
+    patch: dict[str, JsonValue],
+) -> None:
     if "allowed_skills" in fields_set and payload.allowed_skills is not None:
         skills_list = list(payload.allowed_skills)
         values["allowed_skills_json"] = dumps_json(skills_list)
@@ -188,7 +147,55 @@ def build_update_values(
             values[col] = dumps_json(dumped)
             patch[attr] = dumped
 
-    return values, patch, new_handle
+
+def build_update_values(
+    payload: UpdateBotInput,
+    fields_set: set[str],
+) -> tuple[dict[str, Any], dict[str, JsonValue], str | None]:
+    """将 `UpdateBotInput` 转为 SQLite 列更新字典、事件 patch 与可能变更的新 `name`。"""
+    values: dict[str, Any] = {}
+    patch: dict[str, JsonValue] = {}
+    new_name: str | None = None
+
+    scalar_fields = (
+        "name",
+        "role",
+        "icon",
+        "color",
+        "avatar_ref",
+        "default_harness_id",
+        "default_model",
+        "fallback_model",
+        "default_effort",
+        "default_permission_mode",
+        "computer_target",
+        "who_can_ask",
+        "folder_id",
+        "folder_position",
+    )
+    for field in scalar_fields:
+        if field not in fields_set:
+            continue
+        val = getattr(payload, field)
+        if field == "name" and isinstance(val, str):
+            val = validate_bot_name(val)
+            new_name = val
+            values["name_key"] = normalize_bot_name_key(val)
+        values[field] = val
+        patch[field] = val
+
+    if "folder_id" in fields_set and payload.folder_id is None and "folder_position" not in fields_set:
+        values["folder_position"] = 0
+        patch["folder_position"] = 0
+
+    for bool_field in ("enabled", "paused", "muted", "default_fast"):
+        if bool_field in fields_set:
+            bval = bool(getattr(payload, bool_field))
+            values[bool_field] = int(bval)
+            patch[bool_field] = bval
+
+    _apply_json_updates(payload, fields_set, values, patch)
+    return values, patch, new_name
 
 
 async def reconcile_bot_projects_in_tx(
@@ -344,8 +351,7 @@ def row_to_view(row: BotRow, maps: BotHydrationMaps) -> BotView:
     )
     return BotView(
         id=row.id,
-        handle=row.handle,
-        display_name=row.display_name,
+        name=row.name,
         role=row.role,
         icon=row.icon,
         color=row.color,
@@ -369,6 +375,8 @@ def row_to_view(row: BotRow, maps: BotHydrationMaps) -> BotView:
         notify_prefs=BotNotifyPrefs.model_validate(_parse_json_dict(row.notify_prefs_json)),
         project_ids=tuple(g.project_id for g in grants),
         projects=grants,
+        folder_id=row.folder_id,
+        folder_position=row.folder_position,
         home_session_id=maps.home_by_bot.get(row.id),
         soul_revision=row.soul_revision,
         revision=row.revision,
@@ -383,7 +391,7 @@ __all__ = [
     "build_update_values",
     "decode_cursor",
     "encode_cursor",
-    "is_handle_unique_violation",
+    "is_name_key_unique_violation",
     "load_hydration_maps",
     "reconcile_bot_projects_in_tx",
     "row_to_view",

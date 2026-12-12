@@ -61,8 +61,9 @@ _SAFE_GIT_BRANCH_FLAGS: frozenset[str] = frozenset(
     }
 )
 
-_SAFE_ELLO_HOST_SUBCOMMANDS: frozenset[str] = frozenset({"memory", "ask", "mail", "swarm"})
+_SAFE_ELLO_HOST_SUBCOMMANDS: frozenset[str] = frozenset({"memory", "ask", "mail", "swarm", "items", "worktree", "bot"})
 _SAFE_ELLO_MEMORY_ACTIONS: frozenset[str] = frozenset({"search", "read", "write", "--help", "-h"})
+_SAFE_ELLO_BOT_ACTIONS: frozenset[str] = frozenset({"create", "--help", "-h"})
 _DANGEROUS_ELLO_FLAGS: frozenset[str] = frozenset(
     {
         "-o",
@@ -210,6 +211,8 @@ def is_safe_ello_host_primitive(
         return False
     rest = cmd.argv[2:]
     if subcommand == "memory" and (not rest or rest[0] not in _SAFE_ELLO_MEMORY_ACTIONS):
+        return False
+    if subcommand == "bot" and (not rest or rest[0] not in _SAFE_ELLO_BOT_ACTIONS):
         return False
     return not _has_dangerous_ello_flag(rest)
 

@@ -56,7 +56,7 @@ export const RunErrorCard = memo(function RunErrorCard({
       role="alert"
       data-testid="run-error-card"
       className={cn(
-        'relative max-w-[min(72ch,100%)] overflow-hidden rounded-lg border border-border bg-card py-2.5 pr-3.5 pl-4 text-sm text-foreground',
+        'relative w-full max-w-full min-w-0 overflow-hidden rounded-lg border border-border bg-card py-2.5 pr-3.5 pl-4 text-sm text-foreground',
         className,
       )}
     >

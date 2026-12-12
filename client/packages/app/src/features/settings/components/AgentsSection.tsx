@@ -16,7 +16,7 @@ import {
   type SettingsStatusTone,
 } from './SettingsParts';
 
-import { BotAvatar } from '@/components/bot-avatar';
+import { BotAvatar, HarnessIcon } from '@/components/bot-avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useBots, useSkills } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
@@ -115,8 +115,7 @@ export function AgentsSection() {
     return bots.filter((bot) =>
       matchesSettingsQuery(
         query,
-        bot.handle,
-        bot.display_name,
+        bot.name,
         bot.role,
         bot.default_model,
         bot.allowed_skills.join(' '),
@@ -315,7 +314,7 @@ export function AgentsSection() {
               ariaLabel={pick({ zh: 'Bot 列表', en: 'Bot list' })}
               testIdPrefix="agents"
               getKey={(bot) => bot.id}
-              getItemAriaLabel={(bot) => bot.display_name.trim() || bot.handle}
+              getItemAriaLabel={(bot) => bot.name}
               expandLabel={(remaining) =>
                 pick({
                   zh: `展开其余 ${remaining} 项`,
@@ -352,10 +351,7 @@ function BotOverviewRow({ bot }: { bot: Bot }) {
       ? pick({ zh: '已暂停', en: 'Paused' })
       : pick({ zh: '启用中', en: 'Active' });
 
-  const primaryLabel = bot.display_name.trim() || bot.handle;
-  const showHandleSub =
-    bot.display_name.trim().length > 0 &&
-    bot.display_name.trim().toLowerCase() !== bot.handle.toLowerCase();
+  const primaryLabel = bot.name;
 
   return (
     <button
@@ -369,20 +365,17 @@ function BotOverviewRow({ bot }: { bot: Bot }) {
       <div className="flex w-full flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2.5">
           <BotAvatar
+            botId={bot.id}
             icon={bot.icon}
             color={bot.color}
             avatar={bot.avatar_ref}
+            name={bot.name}
             size="sm"
           />
           <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-            <h3 className="truncate text-[13px] font-medium text-foreground">
+            <h3 className="truncate font-sans text-[13px] font-medium text-foreground">
               {primaryLabel}
             </h3>
-            {showHandleSub && (
-              <span className="truncate font-mono text-[11px] text-muted-foreground">
-                {bot.handle}
-              </span>
-            )}
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -406,9 +399,13 @@ function BotOverviewRow({ bot }: { bot: Bot }) {
         <dt className="text-muted-foreground">
           {pick({ zh: '默认引擎', en: 'Default engine' })}
         </dt>
-        <dd className="min-w-0 text-foreground">
-          {harnessText(bot.default_harness_id)} ·{' '}
-          <span className="font-mono text-muted-foreground">
+        <dd className="flex min-w-0 items-center gap-1.5 text-foreground">
+          <HarnessIcon engine={bot.default_harness_id} size={13} />
+          <span>{harnessText(bot.default_harness_id)}</span>
+          <span aria-hidden="true" className="text-muted-foreground">
+            ·
+          </span>
+          <span className="truncate font-mono text-muted-foreground">
             {bot.default_model ??
               pick({ zh: '跟随引擎默认', en: 'Engine default' })}
           </span>
@@ -480,9 +477,10 @@ function SkillOverviewRow({ skill }: { skill: SkillDescriptor }) {
           {skill.harness_ids.map((hid) => (
             <span
               key={hid}
-              className="rounded-[4px] border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-foreground"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-foreground"
             >
-              {harnessText(hid)}
+              <HarnessIcon engine={hid} size={11} />
+              <span>{harnessText(hid)}</span>
             </span>
           ))}
         </div>

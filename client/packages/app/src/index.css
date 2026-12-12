@@ -8,9 +8,12 @@
 @source '../node_modules/@streamdown/cjk/dist/*.js';
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant pointer-hover (@media (hover: hover) and (pointer: fine));
 
 :root {
   --radius: 8px;
+  --chat-column-max-w: calc(720rem / 14);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --background: #ffffff;
   --foreground: #0f1012;
   --card: #fafafa;
@@ -48,12 +51,22 @@
   --sidebar-primary-foreground: #fafafa;
   --sidebar-border: #e4e4e7;
   --sidebar-ring: #52545c;
-  --diff-add-bg: #ecf7ef;
+  --diff-add-bg: #e8f8ed;
+  --diff-add-gutter: #d6f1df;
   --diff-add-fg: #146c35;
-  --diff-del-bg: #fdeeef;
+  --diff-del-bg: #fdebec;
+  --diff-del-gutter: #fad8db;
   --diff-del-fg: #b42323;
-  --diff-add-word: #c8ecd3;
-  --diff-del-word: #f6c9cc;
+  --diff-add-word: #b5e5c5;
+  --diff-del-word: #f6bcc1;
+  --brand-claude: #d97757;
+  --brand-ag-yellow-1: #ffe432;
+  --brand-ag-yellow-2: #ffee48;
+  --brand-ag-amber: #fbbc04;
+  --brand-ag-red: #fc413d;
+  --brand-ag-green: #00b95c;
+  --brand-ag-blue: #3186ff;
+  --brand-ag-blue-light: #749bff;
   --bot-indigo: #4f5bd5;
   --bot-cerulean: #2f5fe0;
   --bot-jade: #1a7d5b;
@@ -138,12 +151,14 @@
   --sidebar-primary-foreground: #141416;
   --sidebar-border: #27272c;
   --sidebar-ring: #8b8d96;
-  --diff-add-bg: #102618;
+  --diff-add-bg: #143320;
+  --diff-add-gutter: #193d27;
   --diff-add-fg: #6ee7a0;
-  --diff-del-bg: #301316;
+  --diff-del-bg: #3d181c;
+  --diff-del-gutter: #491b20;
   --diff-del-fg: #fca5a5;
-  --diff-add-word: #1c472d;
-  --diff-del-word: #5c2026;
+  --diff-add-word: #215736;
+  --diff-del-word: #6e242b;
   --bot-indigo: #7c89ff;
   --bot-cerulean: #6690ff;
   --bot-jade: #38b98c;
@@ -304,8 +319,10 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   --color-diff-add-bg: var(--diff-add-bg);
+  --color-diff-add-gutter: var(--diff-add-gutter);
   --color-diff-add-fg: var(--diff-add-fg);
   --color-diff-del-bg: var(--diff-del-bg);
+  --color-diff-del-gutter: var(--diff-del-gutter);
   --color-diff-del-fg: var(--diff-del-fg);
   --color-diff-add-word: var(--diff-add-word);
   --color-diff-del-word: var(--diff-del-word);
@@ -339,6 +356,7 @@
   --text-xl--line-height: calc(26 / 18);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --animate-breathe: breathe 2.2s ease-in-out infinite;
   --animate-shimmer: shimmer 1.2s ease-in-out infinite alternate;
   --animate-progress-spin: progress-spin 1.6s linear infinite;
@@ -447,13 +465,64 @@
   }
 }
 
+.ello-markdown :not(pre) > code {
+  border-radius: 5px;
+  background-color: var(--muted);
+  padding: 1px 6px;
+  font-size: 0.9em;
+}
+
 .ello-markdown pre {
   overflow-x: auto;
   white-space: pre;
 }
 
-.ello-markdown pre code {
+/* 消除 Streamdown 代码块外层 p-2（8px）内缩，使代码块与单轮文件卡及 Composer 右缘 0px 对齐 */
+.ello-markdown [data-streamdown='code-block'] {
+  padding: 0;
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: var(--card);
+}
+
+.ello-markdown pre,
+.ello-markdown pre code,
+.ello-markdown pre code span,
+.ello-markdown pre .line,
+.ello-markdown [data-streamdown='code-block'] code {
+  background: transparent !important;
+  background-color: transparent !important;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   white-space: pre;
   word-break: normal;
   overflow-wrap: normal;
+}
+
+/* 恢复 Markdown 围栏 diff 代码块的整行红/绿高对比底色，横向滚动不截断背景 */
+.ello-markdown [data-language='diff'] pre code {
+  display: inline-block;
+  min-width: 100%;
+}
+
+.ello-markdown [data-language='diff'] .line.diff.add,
+.ello-markdown [data-language='diff'] .line[data-diff='add'],
+.ello-markdown
+  [data-language='diff']
+  .line:has(> span:first-child[data-token='inserted']) {
+  display: block;
+  background-color: var(--diff-add-bg) !important;
+  box-shadow: inset 2px 0 0 var(--diff-add-fg);
+}
+
+.ello-markdown [data-language='diff'] .line.diff.remove,
+.ello-markdown [data-language='diff'] .line[data-diff='del'],
+.ello-markdown
+  [data-language='diff']
+  .line:has(> span:first-child[data-token='deleted']) {
+  display: block;
+  background-color: var(--diff-del-bg) !important;
+  box-shadow: inset 2px 0 0 var(--diff-del-fg);
 }

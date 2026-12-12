@@ -49,7 +49,7 @@ async def test_bootstrap_service_aggregates_entities_and_redacts_observability(t
     db = Database(tmp_path, clock=lambda: datetime(2026, 12, 10, 12, 0, tzinfo=UTC))
     await db.init()
     try:
-        bot = await BotRepository(db).create(handle="arch-bot", display_name="Arch Bot", default_harness_id="native")
+        bot = await BotRepository(db).create(name="Arch Bot", default_harness_id="native")
         sess = await SessionRepository(db).create(session_kind="project", bot_id=bot.id, harness_id="native")
         async with db.uow() as uow:
             sess_row = await uow.session.get(SessionRow, sess.id)
@@ -114,7 +114,7 @@ async def test_bootstrap_service_aggregates_entities_and_redacts_observability(t
         assert boot.api_schema_version == 2
         assert boot.inbox_pending_count == 1
         assert len(boot.bots) == 1
-        assert boot.bots[0].handle == "arch-bot"
+        assert boot.bots[0].name == "Arch Bot"
         assert boot.bots[0].active_run_count == 1
         assert boot.bots[0].pending_inbox_count == 1
         assert boot.bots[0].unread_session_count == 1

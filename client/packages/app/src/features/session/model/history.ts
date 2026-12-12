@@ -16,7 +16,7 @@ export function ownerHistory(records: readonly RecordLine[]): string[] {
         : item.content
             .map((part) => (part.type === 'input_text' ? part.text : ''))
             .join('\n');
-    const input = eventInput(text, meta.event);
+    const input = eventInput(text, meta.event, line.source_kind);
     if (input.kind !== null && input.kind !== 'owner.message') continue;
     if (input.body.trim()) out.push(input.body);
   }

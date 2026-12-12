@@ -116,14 +116,12 @@ async def test_connectors_api_auth_crud_lifecycle_whitelist_acl_and_errors(tmp_p
         await db.init()
         bots = BotRepository(db)
         native_bot = await bots.create(
-            handle="api-native",
-            display_name="API Native",
+            name="api-native",
             default_harness_id="native",
             who_can_ask="whitelist",
         )
         agy_shared_bot = await bots.create(
-            handle="api-agy-shared",
-            display_name="AGY Shared",
+            name="api-agy-shared",
             default_harness_id="agy",
             who_can_ask="whitelist",
         )

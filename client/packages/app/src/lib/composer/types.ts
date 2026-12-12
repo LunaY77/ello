@@ -29,19 +29,6 @@ export type ComposerPermissionMode = SessionPermissionMode;
 /** 运行中追问投递模式：插队转向或排队等候。 */
 export type FollowUpDeliveryMode = 'steer' | 'queue';
 
-/** 群聊消息默认回复路由策略（预留 BE-Wave 3 真后端群聊路由契约）。 */
-export type GroupReplyPolicy =
-  { kind: 'bot'; botId: string } | { kind: 'all' } | { kind: 'mentioned_only' };
-
-/** 群聊模式 Composer Replies 选择器配置。 */
-export interface ComposerGroupRepliesConfig {
-  members: readonly Bot[];
-  value: GroupReplyPolicy;
-  onChange: (next: GroupReplyPolicy) => void;
-  /** 仅用于 Storybook/测试默认展开选单。 */
-  defaultOpen?: boolean;
-}
-
 /** 能力驱动思考强度枚举（含 Claude Ultracode）。 */
 export type CapabilityEffortLevel = ReasoningEffort | 'ultracode';
 
@@ -50,7 +37,7 @@ export interface ComposerTokenAttrs {
   kind: ComposerTokenKind;
   id: string;
   label: string;
-  handle?: string;
+  name?: string;
   botId?: string;
   path?: string;
   sessionId?: string;
@@ -70,7 +57,7 @@ export type ComposerSegment =
   | {
       type: 'bot_mention';
       bot_id: string;
-      handle: string;
+      name: string;
       /** 可选精确路由目标会话 ID（仅用户通过 `Chats ▸` 显式选定某具体会话时填充）。 */
       session_id?: string;
       /** 可选目标会话展示名（用于芯片内克制的次级标签与 tooltip）。 */

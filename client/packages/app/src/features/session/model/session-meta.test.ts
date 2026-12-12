@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest';
+
+import { resolveSessionContext } from './session-meta';
+
+import type { Bot } from '@/lib/api';
+import { FakeBackend } from '@/testing/fake-backend';
+
+function makeBot(
+  backend: FakeBackend,
+  overrides: Partial<Bot> & Pick<Bot, 'id' | 'name'>,
+): Bot {
+  const seed = backend.bots[0];
+  if (!seed) throw new Error('expected seed bot');
+  return {
+    ...seed,
+    ...overrides,
+  };
+}
+
+describe('resolveSessionContext (P1-2 non-first bot draft sub-session)', () => {
+  it('resolves target bot engine, model, and effort instead of falling back to bots[0]', () => {
+    const backend = new FakeBackend();
+    const agyHarness = backend.harnesses.find((h) => h.harness_id === 'agy');
+    const claudeHarness = backend.harnesses.find(
+      (h) => h.harness_id === 'claude',
+    );
+    const agyModelId = agyHarness?.models[0]?.model_id ?? 'gemini-4-neon';
+    const claudeModelId =
+      claudeHarness?.models[0]?.model_id ?? 'kimi-code-cn/k3[1m]';
+
+    const bots = [
+      makeBot(backend, {
+        id: 'bot_agy_first',
+        name: 'Agy First',
+        default_harness_id: 'agy',
+        default_model: agyModelId,
+        default_effort: 'high',
+      }),
+      makeBot(backend, {
+        id: 'bot_claude_second',
+        name: 'Claude Second',
+        default_harness_id: 'claude',
+        default_model: claudeModelId,
+        default_effort: 'low',
+      }),
+    ];
+
+    const ctx = resolveSessionContext({
+      session: null,
+      sessionId: null,
+      botId: 'bot_claude_second',
+      bots,
+      projects: [],
+      harnesses: backend.harnesses,
+    });
+
+    expect(ctx.bot?.id).toBe('bot_claude_second');
+    expect(ctx.engine).toBe('claude');
+    expect(ctx.model).toBe(claudeModelId);
+    expect(ctx.effort).toBe('low');
+    expect(ctx.isHome).toBe(false);
+  });
+});

@@ -35,8 +35,20 @@ from .grep import (
 from .memory_delete import MemoryDeleteArgs, MemoryDeleteTool
 from .memory_read import MemoryReadArgs, MemoryReadOutput, MemoryReadTool
 from .memory_write import MemoryWriteArgs, MemoryWriteOutput, MemoryWriteTool
+from .plan_update import PlanStepInput, PlanUpdateArgs, PlanUpdateOutput, PlanUpdateTool
 from .read import ReadArgs, ReadOutput, ReadTool
 from .skill import SkillArgs, SkillOutput, SkillTool
+from .spawn_subagent import (
+    MAX_SUBAGENT_CONCURRENCY,
+    MAX_SUBAGENT_DEPTH,
+    SUBAGENT_ROLE_PROMPTS,
+    SUBAGENT_ROLE_TOOLS,
+    SpawnSubagentArgs,
+    SpawnSubagentOutput,
+    SpawnSubagentTool,
+    SubagentModelTier,
+    SubagentRole,
+)
 from .task_cancel import TaskCancelTool
 from .task_status import TaskStatusTool
 from .task_wait import TaskWaitOutput, TaskWaitTool
@@ -59,10 +71,16 @@ BUILTIN_TOOLS: tuple[AnyTool, ...] = (
     TaskWaitTool(),
     TaskCancelTool(),
     WebSearchTool(),
+    PlanUpdateTool(),
+    SpawnSubagentTool(),
 )
 
 __all__ = [
     "BUILTIN_TOOLS",
+    "MAX_SUBAGENT_CONCURRENCY",
+    "MAX_SUBAGENT_DEPTH",
+    "SUBAGENT_ROLE_PROMPTS",
+    "SUBAGENT_ROLE_TOOLS",
     "BashArgs",
     "BashOutput",
     "BashOutputArgs",
@@ -95,6 +113,10 @@ __all__ = [
     "MemoryWriteArgs",
     "MemoryWriteOutput",
     "MemoryWriteTool",
+    "PlanStepInput",
+    "PlanUpdateArgs",
+    "PlanUpdateOutput",
+    "PlanUpdateTool",
     "ProviderUnavailableError",
     "ReadArgs",
     "ReadOutput",
@@ -108,6 +130,11 @@ __all__ = [
     "SkillArgs",
     "SkillOutput",
     "SkillTool",
+    "SpawnSubagentArgs",
+    "SpawnSubagentOutput",
+    "SpawnSubagentTool",
+    "SubagentModelTier",
+    "SubagentRole",
     "TaskCancelTool",
     "TaskIdArgs",
     "TaskState",

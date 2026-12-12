@@ -88,8 +88,7 @@ export function ConnectorCard({
   const isError = connector.connection_state === 'error';
   const allowedBotIds = connector.allowed_bot_ids;
   const defaultBotObj = bots.find((b) => b.id === connector.default_bot_id);
-  const defaultBotHandle =
-    defaultBotObj?.handle ?? connector.default_bot_id ?? '—';
+  const defaultBotName = defaultBotObj?.name ?? connector.default_bot_id ?? '—';
 
   const subtitle =
     connector.kind === 'qq'
@@ -602,13 +601,13 @@ export function ConnectorCard({
                   onToggleBotAcl(bot.id, active);
                 }}
                 className={cn(
-                  'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-mono text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'inline-flex h-7 items-center gap-1 rounded-full border px-2.5 font-sans text-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
                   active
                     ? 'border-primary/40 bg-primary/10 font-medium text-foreground'
                     : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
                 )}
               >
-                <span>@{bot.handle}</span>
+                <span>{bot.name}</span>
                 {active && <Check className="size-3 text-primary" />}
               </button>
             );
@@ -626,10 +625,10 @@ export function ConnectorCard({
                 type="button"
                 variant="outline"
                 size="xs"
-                aria-label={`${connector.name} ${t('conn.defaultBot')} @${defaultBotHandle}`}
-                className="h-7 gap-2 font-mono text-xs"
+                aria-label={`${connector.name} ${t('conn.defaultBot')} ${defaultBotName}`}
+                className="h-7 gap-2 font-sans text-xs"
               >
-                <span>@{defaultBotHandle}</span>
+                <span>{defaultBotName}</span>
                 <ChevronDown className="size-3.5 text-muted-foreground" />
               </Button>
             </DropdownMenuTrigger>
@@ -640,12 +639,12 @@ export function ConnectorCard({
                   onSelect={() => {
                     onUpdate(
                       { default_bot_id: bot.id },
-                      `${t('conn.defaultSet')} @${bot.handle}`,
+                      `${t('conn.defaultSet')} ${bot.name}`,
                     );
                   }}
-                  className="justify-between font-mono text-xs"
+                  className="justify-between font-sans text-xs"
                 >
-                  <span>@{bot.handle}</span>
+                  <span>{bot.name}</span>
                   {connector.default_bot_id === bot.id && (
                     <Check className="size-3.5 text-primary" />
                   )}

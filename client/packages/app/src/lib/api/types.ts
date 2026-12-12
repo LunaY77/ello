@@ -282,7 +282,12 @@ export type BotPatrolConfig = components['schemas']['BotPatrolConfig'];
 export type BotMemoryTidyConfig = components['schemas']['BotMemoryTidyConfig'];
 export type BotNotifyPrefs = components['schemas']['BotNotifyPrefs'];
 export type BotProjectGrant = components['schemas']['BotProjectGrant'];
-export type CreateBotInput = components['schemas']['CreateBotInput'];
+export type CreateBotInput = Omit<
+  components['schemas']['CreateBotInput'],
+  'folder_position'
+> & {
+  folder_position?: number;
+};
 export type UpdateBotInput = components['schemas']['UpdateBotInput'];
 export type DeleteBotResult = components['schemas']['DeleteBotResult'];
 
@@ -683,6 +688,8 @@ export type SessionEventType =
   | 'browser.agent_cursor'
   | 'browser.handoff_required'
   | 'suggestion.generated'
+  | 'system.notice'
+  | 'workbench.command'
   | 'error';
 
 export interface SessionStreamEvent {
@@ -708,6 +715,35 @@ export interface SessionResyncEvent {
 export type SessionStreamFrame =
   | { kind: 'event'; data: SessionStreamEvent }
   | { kind: 'resync'; data: SessionResyncEvent };
+
+export type BotOfferStatus = 'pending' | 'created' | 'dismissed';
+
+export interface BotCreateOfferToolsConfig {
+  web: boolean;
+  browser: boolean;
+  terminal: boolean;
+}
+
+/** `ello bot create --offer` 提案数据结构（与 `CreateBotInput` 1:1 对齐）。 */
+export interface BotCreateOfferProposal {
+  name: string;
+  role?: string;
+  avatar_ref?: string | null;
+  initial_soul?: string;
+  default_harness_id?: HarnessId;
+  default_model?: string | null;
+  default_effort?: ReasoningEffort;
+  default_fast?: boolean;
+  default_permission_mode?: BotPermissionMode;
+  project_ids?: string[];
+  tools_config?: BotCreateOfferToolsConfig;
+  connector_ids?: string[];
+}
+
+export type ResolveBotOfferRequest =
+  components['schemas']['ResolveBotOfferRequest'];
+export type ResolveBotOfferResponse =
+  components['schemas']['ResolveBotOfferResponse'];
 
 // ---- H. 会话记录 DAG v4 数据载体（供 Transcript 解析与测试复用） ----
 
@@ -798,6 +834,7 @@ export interface RecordLineBase<K extends string, D> {
   has_file_changes?: boolean;
   has_file_changes_after?: boolean;
   reply_to_node_id?: string | null;
+  source_kind?: string | null;
   uri?: string;
   kind: K;
   data: D;
@@ -851,6 +888,9 @@ export type RecordLine =
   | RecordLineBase<
       'system.notice',
       {
+        code?: string;
+        text?: string;
+        metadata?: Record<string, unknown>;
         notice_kind?: string;
         title?: string;
         body?: string;
@@ -883,41 +923,20 @@ export interface StreamItem {
 export const CLAUDE_CODE_FORMAT = 'claude-code/stream-json';
 export const ANTIGRAVITY_FORMAT = 'antigravity/stream-json';
 
-// ---- Bot Groups（BE-Wave 3 真实多 Bot 群聊控制面） ----
+// ---- Bot Folders（左侧栏轻量单层文件夹分类） ----
 
-export type BotGroupReplyPolicy = components['schemas']['GroupReplyPolicy'];
-export type BotGroupMessageSenderKind =
-  components['schemas']['BotGroupMessageSenderKind'];
-export type BotGroupMessageStatus =
-  components['schemas']['BotGroupMessageStatus'];
-export type BotGroupLastMessagePreview =
-  components['schemas']['BotGroupLastMessagePreview'];
-export type BotGroupView = components['schemas']['BotGroupView'];
-export type BotGroupListResponse =
-  components['schemas']['BotGroupListResponse'];
-export type BotGroupMessageView = components['schemas']['BotGroupMessageView'];
-export type BotGroupMessageListResponse =
-  components['schemas']['BotGroupMessageListResponse'];
-export type CreateBotGroupInput = Omit<
-  components['schemas']['CreateBotGroupInput'],
-  'muted'
+export type BotFolderView = components['schemas']['BotFolderView'];
+export type BotFolderListResponse =
+  components['schemas']['BotFolderListResponse'];
+export type CreateBotFolderInput = Omit<
+  components['schemas']['CreateBotFolderInput'],
+  'bot_ids'
 > & {
-  muted?: boolean;
+  bot_ids?: string[];
 };
-export type UpdateBotGroupInput = components['schemas']['UpdateBotGroupInput'];
-export type SendBotGroupMessageInput = Omit<
-  components['schemas']['SendBotGroupMessageInput'],
-  'mentioned_bot_ids' | 'sender_name'
-> & {
-  mentioned_bot_ids?: string[];
-  sender_name?: string;
-};
-export type SendBotGroupMessageResponse =
-  components['schemas']['SendBotGroupMessageResponse'];
-export type MarkBotGroupReadInput =
-  components['schemas']['MarkBotGroupReadInput'];
-
-export interface BotGroupMessagesQuery {
-  cursor?: string;
-  limit?: number;
-}
+export type UpdateBotFolderInput =
+  components['schemas']['UpdateBotFolderInput'];
+export type ReorderBotFoldersInput =
+  components['schemas']['ReorderBotFoldersInput'];
+export type MarkBotFolderReadResponse =
+  components['schemas']['MarkBotFolderReadResponse'];

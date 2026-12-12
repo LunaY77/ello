@@ -1,3 +1,15 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { pathToFileURL } from 'node:url';
+
 import { describe, expect, it } from 'vitest';
 
 import { CdpWsProxy } from './cdp-proxy.js';
@@ -6,6 +18,7 @@ import {
   KeepAwakeController,
   QuitHoldGuard,
   executeOpenIn,
+  readSafeLocalTextFile,
   registerDesktopIpcHandlers,
   validateCustomApp,
   validateOpenInPath,
@@ -216,5 +229,193 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
     unregister();
     expect(mock.ipcHandlers.size).toBe(0);
     await cdpProxy.close();
+  });
+
+  it('opens workspace-scoped file:// HTML directly via WebContentsView IPC and blocks symlink escape & sensitive roots', async () => {
+    const rootDir = mkdtempSync(path.join(tmpdir(), 'ello-ipc-file-root-'));
+    const outsideDir = mkdtempSync(path.join(tmpdir(), 'ello-ipc-file-out-'));
+    try {
+      mkdirSync(path.join(rootDir, 'docs'), { recursive: true });
+      const htmlPath = path.join(rootDir, 'docs', 'demo.html');
+      const envPath = path.join(rootDir, '.env');
+      const sneakyLink = path.join(rootDir, 'sneaky.html');
+      const outsideHtml = path.join(outsideDir, 'escape.html');
+      writeFileSync(
+        htmlPath,
+        '<!doctype html><h1>Direct Local HTML</h1>',
+        'utf8',
+      );
+      writeFileSync(envPath, 'SECRET=1', 'utf8');
+      writeFileSync(outsideHtml, '<h1>Escape</h1>', 'utf8');
+      symlinkSync(envPath, sneakyLink);
+
+      const mock = createMockElectronRuntime();
+      const windowManager = new WindowManager(mock.runtime);
+      const cdpProxy = new CdpWsProxy(windowManager);
+      const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
+      const quitHold = new QuitHoldGuard();
+
+      const unregister = registerDesktopIpcHandlers({
+        ipcMain: mock.runtime.ipcMain,
+        app: mock.runtime.app,
+        shell: mock.runtime.shell,
+        windowManager,
+        cdpProxy,
+        keepAwake,
+        quitHold,
+      });
+
+      const createTab = mock.ipcHandlers.get(
+        DESKTOP_IPC_CHANNELS.browserCreateTab,
+      );
+      const navigateTab = mock.ipcHandlers.get(
+        DESKTOP_IPC_CHANNELS.browserNavigate,
+      );
+      expect(createTab).toBeDefined();
+      expect(navigateTab).toBeDefined();
+
+      // 1. 允许工作区内合法 file:// HTML 在受控 WebContentsView 中直开
+      const htmlUrl = pathToFileURL(htmlPath).toString();
+      const snap = (await createTab?.(
+        {},
+        {
+          browserTabId: 'btab_local1',
+          url: htmlUrl,
+          allowedLocalRoot: rootDir,
+        },
+      )) as { browser_tab_id: string; url: string };
+      expect(snap.browser_tab_id).toBe('btab_local1');
+      expect(snap.url).toBe(htmlUrl);
+
+      // 2. 拒绝敏感文件、符号链接绕过（sneaky.html -> .env）与目录越界
+      await expect(
+        navigateTab?.({}, 'btab_local1', pathToFileURL(envPath).toString()),
+      ).rejects.toThrow(/outside authorized workspace root/i);
+      await expect(
+        navigateTab?.({}, 'btab_local1', pathToFileURL(sneakyLink).toString()),
+      ).rejects.toThrow(/outside authorized workspace root/i);
+      await expect(
+        navigateTab?.({}, 'btab_local1', pathToFileURL(outsideHtml).toString()),
+      ).rejects.toThrow(/outside authorized workspace root/i);
+
+      unregister();
+      windowManager.disposeAllTabs();
+      await cdpProxy.close();
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('readSafeLocalTextFile reads plain text files and blocks sensitive, symlink-escaped, binary, and oversized files', () => {
+    const baseDir = mkdtempSync(path.join(tmpdir(), 'ello-local-read-'));
+    try {
+      const skillFile = path.join(baseDir, 'SKILL.md');
+      writeFileSync(skillFile, '# Demo Skill\nline 2\n', 'utf8');
+
+      const envFile = path.join(baseDir, '.env');
+      writeFileSync(envFile, 'SECRET=123\n', 'utf8');
+
+      const sshDir = path.join(baseDir, '.ssh');
+      mkdirSync(sshDir, { recursive: true });
+      const sshKey = path.join(sshDir, 'id_rsa');
+      writeFileSync(sshKey, 'PRIVATE KEY', 'utf8');
+
+      const symlinkToEnv = path.join(baseDir, 'innocent.md');
+      symlinkSync(envFile, symlinkToEnv);
+
+      const binaryFile = path.join(baseDir, 'binary.dat');
+      writeFileSync(
+        binaryFile,
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]),
+      );
+
+      const okRes = readSafeLocalTextFile(skillFile, baseDir);
+      expect(okRes.content).toContain('# Demo Skill');
+      expect(okRes.sizeBytes).toBeGreaterThan(0);
+
+      const tildeRes = readSafeLocalTextFile('~/SKILL.md', baseDir);
+      expect(tildeRes.content).toContain('# Demo Skill');
+
+      expect(() => readSafeLocalTextFile(envFile, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(sshKey, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(symlinkToEnv, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(binaryFile, baseDir)).toThrow(
+        /Binary files/i,
+      );
+      expect(() => readSafeLocalTextFile('relative/SKILL.md', baseDir)).toThrow(
+        /absolute/i,
+      );
+      expect(() =>
+        readSafeLocalTextFile(path.join(baseDir, 'missing.md'), baseDir),
+      ).toThrow();
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('windowTitlebarDoubleClick respects macOS AppleActionOnDoubleClick preferences and toggles maximize/unmaximize', async () => {
+    const mock = createMockElectronRuntime();
+    let maximized = false;
+    let minimizeCount = 0;
+    let maximizeCount = 0;
+    let unmaximizeCount = 0;
+    let doubleClickPref = 'Maximize';
+
+    const windowManager = new WindowManager(mock.runtime);
+    const hostWindow = await windowManager.createMainWindow({
+      appUrl: 'http://127.0.0.1:4198',
+    });
+    hostWindow.minimize = () => {
+      minimizeCount += 1;
+    };
+    hostWindow.isMaximized = () => maximized;
+    hostWindow.maximize = () => {
+      maximized = true;
+      maximizeCount += 1;
+    };
+    hostWindow.unmaximize = () => {
+      maximized = false;
+      unmaximizeCount += 1;
+    };
+
+    const cdpProxy = new CdpWsProxy(windowManager);
+    const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
+    const quitHold = new QuitHoldGuard();
+    const unregister = registerDesktopIpcHandlers({
+      ipcMain: mock.runtime.ipcMain,
+      app: mock.runtime.app,
+      shell: mock.runtime.shell,
+      systemPreferences: {
+        getUserDefault: () => doubleClickPref,
+      },
+      windowManager,
+      cdpProxy,
+      keepAwake,
+      quitHold,
+      platform: 'darwin',
+    });
+
+    const handler = mock.ipcHandlers.get(
+      DESKTOP_IPC_CHANNELS.windowTitlebarDoubleClick,
+    );
+    expect(handler).toBeDefined();
+
+    // Default / Maximize -> toggles maximize then unmaximize
+    expect(handler?.({})).toEqual({ action: 'maximize' });
+    expect(maximizeCount).toBe(1);
+    expect(handler?.({})).toEqual({ action: 'unmaximize' });
+    expect(unmaximizeCount).toBe(1);
+
+    // macOS 'Minimize' preference -> minimizes window
+    doubleClickPref = 'Minimize';
+    expect(handler?.({})).toEqual({ action: 'minimize' });
+    expect(minimizeCount).toBe(1);
+
+    // macOS 'None' preference -> noop
+    doubleClickPref = 'None';
+    expect(handler?.({})).toEqual({ action: 'none' });
+
+    unregister();
   });
 });

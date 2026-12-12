@@ -40,7 +40,7 @@ describe('WorkspacePanel (Bot Spaces v2 Orca 3-tab inspector)', () => {
     );
 
     await screen.findByTestId('bot-home-header');
-    expect(screen.getByText('dev-lead')).toBeInTheDocument();
+    expect(screen.getByText('Dev Lead')).toBeInTheDocument();
 
     const header = screen.getByTestId('inspector-tab-bar');
     expect(within(header).getByTestId('inspector-tab-home')).toHaveAttribute(

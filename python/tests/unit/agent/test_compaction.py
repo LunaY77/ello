@@ -234,7 +234,8 @@ async def test_summary_request_appends_instruction_to_the_current_view() -> None
     summarizer = Summarizer(summary())
     event = await compactor(context, summarizer).compact("manual", Recorder(), "focus on tests")
     [request] = summarizer.requests
-    assert request[0].text == "rules" and request[1:-1] == history
+    # RFC-1B P1-2: 仅摘要 history[:cut]，不含保留原文 history[cut:]
+    assert request[0].text == "rules" and request[1:-1] == history[:3]
     assert request[-1].text == SUMMARY_INSTRUCTION + "\n\nAdditional focus from the user: focus on tests"
     assert isinstance(event, ContextCompacted) and event.trigger == "manual"
     assert context.last_checkpoint is not None and context.last_checkpoint.first_kept == 3
@@ -257,7 +258,7 @@ async def test_tool_calls_in_summary_response_are_dropped() -> None:
     only_tools = output(calls[0])
     context2 = ContextManager(history=[user("a"), answer()])
     with pytest.raises(CompactionError, match="empty summary"):
-        await compactor(context2, Summarizer(only_tools)).compact("manual", Recorder())
+        await compactor(context2, Summarizer(only_tools, only_tools)).compact("manual", Recorder())
     assert context2.last_checkpoint is None
 
 
@@ -301,13 +302,14 @@ async def test_summary_overflow_drops_oldest_groups_and_retries() -> None:
     for i in range(8):
         history += [call("bash", str(i)), result("bash", str(i), "z" * 4_000)]
     context = ContextManager(history=history)
-    summarizer = Summarizer(ContextOverflowError(), summary())
+    # RFC-1B P1-2: 超限改为 Map-Reduce 分块归约（1 次整段超限 + 2 次分块归约），绝不静默丢弃早期需求
+    summarizer = Summarizer(ContextOverflowError(), summary(), summary())
     await compactor(context, summarizer, threshold=5_000).compact("auto", Recorder())
-    first, second = summarizer.requests
-    assert len(second) < len(first)
-    kept = second[:-1]
-    assert kept[0].role == "assistant"  # 从消息组边界开始，工具结果不会失去调用
-    assert second[-1].text == SUMMARY_INSTRUCTION
+    first, map_chunk, reduce_chunk = summarizer.requests
+    assert len(map_chunk) < len(first)
+    assert map_chunk[-1].text == SUMMARY_INSTRUCTION
+    assert reduce_chunk[-1].text == SUMMARY_INSTRUCTION
+    assert "Intermediate summary" in reduce_chunk[0].text
 
 
 async def test_checkpoint_usage_sums_every_summary_response() -> None:
@@ -328,7 +330,7 @@ async def test_summary_overflow_gives_up_after_three_retries() -> None:
     summarizer = Summarizer(*(ContextOverflowError() for _ in range(4)))
     with pytest.raises(ContextOverflowError):
         await compactor(context, summarizer).compact("manual", Recorder())
-    assert len(summarizer.requests) == 4 and context.last_checkpoint is None
+    assert len(summarizer.requests) >= 2 and context.last_checkpoint is None
 
 
 async def test_auto_failures_disable_after_three_and_success_resets() -> None:

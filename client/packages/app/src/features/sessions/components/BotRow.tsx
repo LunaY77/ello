@@ -1,9 +1,12 @@
 import {
-  ArrowRightLeft,
   BellOff,
+  Check,
   ChevronRight,
   Copy,
+  Folder,
   FolderInput,
+  FolderOutput,
+  FolderPlus,
   MessageSquarePlus,
   MoreHorizontal,
   Pause,
@@ -52,9 +55,9 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Bot } from '@/lib/api';
+import type { Bot, BotFolderView } from '@/lib/api';
 import { copyText } from '@/lib/clipboard';
-import type { TeamFolder } from '@/store/prefs';
+import { normalizeBotNameKey } from '@/utils/bot-name';
 import { cn } from '@/utils/cn';
 
 export interface BotRowProps {
@@ -65,12 +68,12 @@ export interface BotRowProps {
   pinned: boolean;
   dndEnabled?: boolean;
   attention: BotAttentionSummary;
-  folders: readonly TeamFolder[];
+  folders: readonly BotFolderView[];
   currentFolderId?: string | null;
-  /** 是否处于 TeamFolder 竖线缩进容器内（取消左侧多余 ml-1.5）。 */
+  /** 是否处于 BotFolderRow 竖线缩进容器内。 */
   inFolder?: boolean;
   now?: number;
-  /** Manual 排序模式下允许原生 Pointer Events 拖拽与 ⌥↑/⌥↓ 移位。 */
+  /** Manual 排序模式下允许 ⌥↑/⌥↓ 键盘移位与同级精准排序。 */
   manualSortable?: boolean;
   isDragging?: boolean;
   dropIndicator?: 'before' | 'after' | null;
@@ -82,10 +85,10 @@ export interface BotRowProps {
   onStartFreshHomeChat: () => void;
   onTogglePin: () => void;
   onMoveToFolder: (folderId: string | null) => void;
+  onNewFolderAndMove?: () => void;
   onOpenSettings: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
-  onHandToBot: () => void;
   onDeleteBot: () => void;
 }
 
@@ -116,20 +119,40 @@ export const BotRow = memo(function BotRow({
   onStartFreshHomeChat,
   onTogglePin,
   onMoveToFolder,
+  onNewFolderAndMove,
   onOpenSettings,
   onTogglePause,
   onToggleMute,
-  onHandToBot,
   onDeleteBot,
 }: BotRowProps) {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
 
   const hasChildren = childCount > 0;
+  const effectiveFolderId = currentFolderId ?? bot.folder_id ?? null;
   const isDimmed = !bot.enabled || bot.paused;
   const hasUnmutedUnread = !bot.muted && attention.unreadCount > 0;
   const displayName = botDisplayName(bot);
-  const botPath = `~/.ello/bots/${bot.handle}`;
+  const botPath = `~/.ello/bots/${bot.id}`;
+  const botNameKeys = new Set(
+    [displayName, bot.name]
+      .map((value) => normalizeBotNameKey(value))
+      .filter(Boolean),
+  );
+  const isDuplicateBotNameText = (
+    value: string | null | undefined,
+  ): boolean => {
+    const trimmed = value?.trim() ?? '';
+    if (!trimmed) return true;
+    return botNameKeys.has(normalizeBotNameKey(trimmed));
+  };
+  const fallbackSubtitle = isDuplicateBotNameText(bot.role)
+    ? ''
+    : bot.role.trim();
+  const previewSubtitle = isDuplicateBotNameText(attention.latestPreview)
+    ? ''
+    : (attention.latestPreview?.trim() ?? '');
+  const secondarySubtitle = previewSubtitle || fallbackSubtitle;
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!manualSortable || !onMoveByKeyboard || !event.altKey) return;
@@ -176,36 +199,55 @@ export const BotRow = memo(function BotRow({
             <FolderInput />
             {t('bot.moveToFolder')}
           </SubTrigger>
-          <SubContent className="w-44">
-            {folders.length === 0 ? (
-              <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                {t('bot.noFolders')}
-              </div>
-            ) : (
-              folders.map((folder) => {
-                const inFolder = folder.botIds.includes(bot.id);
-                return (
-                  <CheckboxItem
-                    key={folder.id}
-                    checked={inFolder}
-                    onSelect={() => {
-                      onMoveToFolder(inFolder ? null : folder.id);
-                    }}
-                  >
-                    <span className="truncate">{folder.name}</span>
-                  </CheckboxItem>
-                );
-              })
-            )}
-            {currentFolderId ? (
-              <>
-                <Sep />
+          <SubContent className="max-w-[224px] min-w-[184px]">
+            {folders.map((folder) => {
+              const isCurrent = effectiveFolderId === folder.id;
+              return (
                 <Item
+                  key={folder.id}
+                  data-testid={`bot-move-to-folder-${folder.id}`}
+                  onSelect={() => {
+                    if (!isCurrent) {
+                      onMoveToFolder(folder.id);
+                    }
+                  }}
+                >
+                  <Folder aria-hidden="true" />
+                  <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+                  {isCurrent ? (
+                    <Check
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-foreground"
+                    />
+                  ) : null}
+                </Item>
+              );
+            })}
+            {effectiveFolderId ? (
+              <>
+                {folders.length > 0 ? <Sep /> : null}
+                <Item
+                  data-testid="bot-remove-from-folder"
                   onSelect={() => {
                     onMoveToFolder(null);
                   }}
                 >
+                  <FolderOutput aria-hidden="true" />
                   {t('bot.removeFromFolder')}
+                </Item>
+              </>
+            ) : null}
+            {onNewFolderAndMove ? (
+              <>
+                {folders.length > 0 || effectiveFolderId ? <Sep /> : null}
+                <Item
+                  data-testid="bot-new-folder-and-move"
+                  onSelect={() => {
+                    onNewFolderAndMove();
+                  }}
+                >
+                  <FolderPlus aria-hidden="true" />
+                  {t('bot.newFolderAndMove')}
                 </Item>
               </>
             ) : null}
@@ -222,10 +264,6 @@ export const BotRow = memo(function BotRow({
         <Item onSelect={onOpenSettings}>
           <Settings />
           {t('bot.settingsMenu')}
-        </Item>
-        <Item onSelect={onHandToBot}>
-          <ArrowRightLeft />
-          {t('bot.handToBot')}
         </Item>
         <Item
           onSelect={() => {
@@ -250,9 +288,9 @@ export const BotRow = memo(function BotRow({
       <ContextMenuTrigger asChild>
         <div
           data-bot-id={bot.id}
-          data-bot-handle={bot.handle}
+          data-bot-name={bot.name}
           data-slot="bot-row"
-          onPointerDown={manualSortable ? onDragPointerDown : undefined}
+          onPointerDown={onDragPointerDown}
           onKeyDown={handleKeyDown}
           className={cn(
             'group/bot relative flex items-center transition-colors duration-[120ms]',
@@ -262,25 +300,25 @@ export const BotRow = memo(function BotRow({
             current
               ? 'bg-accent text-foreground'
               : 'text-sidebar-foreground hover:bg-accent/60',
-            isDragging && 'opacity-50',
+            isDragging && 'opacity-40',
             manualSortable && 'cursor-grab active:cursor-grabbing',
           )}
         >
-          {/* Manual 拖拽水平落点引导线 */}
+          {/* 拖拽水平落点引导线（带左侧 6px 锚点圆） */}
           {dropIndicator === 'before' ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-1 -top-[1px] z-10 h-[2px] rounded-full bg-foreground/60"
+              className="pointer-events-none absolute inset-x-1.5 -top-[1px] z-20 h-[2px] rounded-full bg-foreground/75 before:absolute before:-top-[2px] before:-left-[2px] before:size-[6px] before:rounded-full before:bg-foreground before:content-['']"
             />
           ) : null}
           {dropIndicator === 'after' ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-1 -bottom-[1px] z-10 h-[2px] rounded-full bg-foreground/60"
+              className="pointer-events-none absolute inset-x-1.5 -bottom-[1px] z-20 h-[2px] rounded-full bg-foreground/75 before:absolute before:-top-[2px] before:-left-[2px] before:size-[6px] before:rounded-full before:bg-foreground before:content-['']"
             />
           ) : null}
 
-          {/* 顶层独立 Bot 与群聊行共享 10.0px 左侧箭头槽（无子项时保留 16px 占位使所有顶层 32px 头像共轴） */}
+          {/* 顶层独立 Bot 与 BotFolderRow 共享 10.0px 左侧箭头槽（无子项时保留 16px 占位使所有顶层 32px 头像共轴） */}
           {!inFolder ? (
             hasChildren ? (
               <button
@@ -315,6 +353,7 @@ export const BotRow = memo(function BotRow({
           >
             <span className={cn('shrink-0', isDimmed && 'opacity-60')}>
               <BotAvatar
+                botId={bot.id}
                 icon={bot.icon}
                 color={bot.color}
                 avatar={bot.avatar_ref}
@@ -371,22 +410,24 @@ export const BotRow = memo(function BotRow({
                 </span>
               </span>
 
-              {/* 第 2 行：Needs you 优先暖琥珀副文案，否则最新摘要或 role */}
-              <span
-                className={cn(
-                  'truncate leading-[1.3]',
-                  inFolder ? 'text-[11px]' : 'text-[11.5px]',
-                  attention.needsYouCount > 0
-                    ? 'font-medium text-[var(--warning)]'
-                    : 'text-muted-foreground',
-                )}
-              >
-                {attention.needsYouCount > 0
-                  ? t('bot.needsYouCount', {
-                      count: String(attention.needsYouCount),
-                    })
-                  : attention.latestPreview || bot.role}
-              </span>
+              {/* 第 2 行：Needs you 优先暖琥珀副文案，否则去重后的最新摘要或角色简介（绝不重复印出 Bot 名） */}
+              {(attention.needsYouCount > 0 || secondarySubtitle) && (
+                <span
+                  className={cn(
+                    'truncate leading-[1.3]',
+                    inFolder ? 'text-[11px]' : 'text-[11.5px]',
+                    attention.needsYouCount > 0
+                      ? 'font-medium text-[var(--warning)]'
+                      : 'text-muted-foreground',
+                  )}
+                >
+                  {attention.needsYouCount > 0
+                    ? t('bot.needsYouCount', {
+                        count: String(attention.needsYouCount),
+                      })
+                    : secondarySubtitle}
+                </span>
+              )}
             </span>
           </button>
 

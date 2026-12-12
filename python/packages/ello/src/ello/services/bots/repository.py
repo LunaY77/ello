@@ -9,11 +9,12 @@ from enum import Enum
 from typing import Any
 
 from sqlalchemy import and_, delete, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError
-from ello.models import BotProjectRow, BotRow, ProjectRow, SessionRow
+from ello.models import BotFolderRow, BotProjectRow, BotRow, ProjectRow, SessionRow
 from ello.models.enums import (
     ID_PREFIX_BOT,
     BotPermissionMode,
@@ -23,7 +24,9 @@ from ello.models.enums import (
     generate_id,
 )
 
+from .errors import BotNameConflictError
 from .models import CreateBotInput
+from .naming import normalize_bot_name_key, validate_bot_name
 
 
 class UnsetType(Enum):
@@ -34,6 +37,18 @@ class UnsetType(Enum):
 
 UNSET = UnsetType.UNSET
 type Unset = UnsetType
+
+
+def is_name_key_unique_violation(exc: IntegrityError) -> bool:
+    """判断数据库唯一约束异常是否源于 `bots.name_key`（`uq_bots_name_key`）冲突。"""
+    detail = str(getattr(exc, "orig", exc))
+    return "bots.name_key" in detail or "uq_bots_name_key" in detail
+
+
+def is_foreign_key_violation(exc: IntegrityError) -> bool:
+    """判断数据库完整性异常是否源于外键约束冲突（例如并发删文件夹后 `bots.folder_id` 失效）。"""
+    detail = str(getattr(exc, "orig", exc))
+    return "FOREIGN KEY constraint failed" in detail or "fk_bots_folder_id_bot_folders" in detail
 
 
 def dumps_json(value: Any) -> str:
@@ -77,6 +92,42 @@ async def update_bot_with_revision_in_tx(
     return row
 
 
+def _collect_repo_update_payload(
+    *,
+    now: str,
+    name: str | Unset,
+    scalar_updates: dict[str, Any],
+    bool_updates: dict[str, bool | Unset],
+    json_updates: tuple[tuple[str, str, Any], ...],
+    allowed_skills: Sequence[str] | Unset,
+) -> tuple[dict[str, Any], dict[str, Any], str]:
+    values: dict[str, Any] = {"updated_at": now}
+    patch: dict[str, Any] = {}
+    cleaned_name = ""
+    if not isinstance(name, UnsetType):
+        cleaned_name = validate_bot_name(name)
+        values["name"] = cleaned_name
+        values["name_key"] = cleaned_name.casefold()
+        patch["name"] = cleaned_name
+    for key, val in scalar_updates.items():
+        if not isinstance(val, UnsetType):
+            values[key] = val
+            patch[key] = val
+    for key, val in bool_updates.items():
+        if not isinstance(val, UnsetType):
+            values[key] = int(val)
+            patch[key] = val
+    for patch_key, col_key, val in json_updates:
+        if not isinstance(val, UnsetType):
+            values[col_key] = dumps_json(val)
+            patch[patch_key] = val
+    if not isinstance(allowed_skills, UnsetType):
+        skills_list = list(allowed_skills)
+        values["allowed_skills_json"] = dumps_json(skills_list)
+        patch["allowed_skills"] = skills_list
+    return values, patch, cleaned_name
+
+
 class BotRepository:
     """封装 `bots` 表的强类型异步读写、游标分页、乐观锁更新与原子初始化。"""
 
@@ -88,10 +139,11 @@ class BotRepository:
         async with self.db.read_session() as session:
             return await session.get(BotRow, bot_id)
 
-    async def get_by_handle(self, handle: str) -> BotRow | None:
-        """按唯一可变 handle 查询 Bot。"""
+    async def get_by_name(self, name: str) -> BotRow | None:
+        """按全 Unicode 大小写不敏感唯一 `name` 查询 Bot。"""
+        name_key = normalize_bot_name_key(name)
         async with self.db.read_session() as session:
-            stmt = select(BotRow).where(BotRow.handle == handle)
+            stmt = select(BotRow).where(BotRow.name_key == name_key)
             return (await session.execute(stmt)).scalar_one_or_none()
 
     async def list(
@@ -140,8 +192,7 @@ class BotRepository:
     async def create(
         self,
         *,
-        handle: str,
-        display_name: str,
+        name: str,
         bot_id: str | None = None,
         role: str = "",
         icon: str = "code",
@@ -164,123 +215,150 @@ class BotRepository:
         mem_tidy_config: dict[str, Any] | None = None,
         notify_prefs: dict[str, Any] | None = None,
         soul_revision: str = "",
+        folder_id: str | None = None,
+        folder_position: int = 0,
     ) -> BotRow:
         """创建 Bot 记录并登记 `bot.created` 增量变更。"""
+        cleaned_name = validate_bot_name(name)
+        name_key = cleaned_name.casefold()
         now = self.db.now()
         bid = bot_id or generate_id(ID_PREFIX_BOT)
-        async with self.db.uow() as uow:
-            row = BotRow(
-                id=bid,
-                handle=handle,
-                display_name=display_name,
-                role=role,
-                icon=icon,
-                color=color,
-                avatar_ref=avatar_ref,
-                enabled=int(enabled),
-                paused=int(paused),
-                muted=int(muted),
-                default_harness_id=default_harness_id,
-                default_model=default_model,
-                fallback_model=fallback_model,
-                default_effort=default_effort,
-                default_fast=int(default_fast),
-                default_permission_mode=default_permission_mode,
-                computer_target=computer_target,
-                who_can_ask=who_can_ask,
-                tools_config_json=dumps_json(tools_config or {}),
-                allowed_skills_json=dumps_json(list(allowed_skills)),
-                patrol_config_json=dumps_json(patrol_config or {}),
-                mem_tidy_config_json=dumps_json(mem_tidy_config or {}),
-                notify_prefs_json=dumps_json(notify_prefs or {}),
-                soul_revision=soul_revision,
-                revision=1,
-                created_at=now,
-                updated_at=now,
-            )
-            uow.session.add(row)
-            await uow.session.flush()
-            uow.track("bot", "created", bid, scope={"bot_id": bid}, revision=1, patch={"handle": handle})
-            return row
+        try:
+            async with self.db.uow() as uow:
+                if folder_id is not None and await uow.session.get(BotFolderRow, folder_id) is None:
+                    raise ResourceNotFoundError(entity="bot_folder", entity_id=folder_id)
+                row = BotRow(
+                    id=bid,
+                    name=cleaned_name,
+                    name_key=name_key,
+                    role=role,
+                    icon=icon,
+                    color=color,
+                    avatar_ref=avatar_ref,
+                    enabled=int(enabled),
+                    paused=int(paused),
+                    muted=int(muted),
+                    default_harness_id=default_harness_id,
+                    default_model=default_model,
+                    fallback_model=fallback_model,
+                    default_effort=default_effort,
+                    default_fast=int(default_fast),
+                    default_permission_mode=default_permission_mode,
+                    computer_target=computer_target,
+                    who_can_ask=who_can_ask,
+                    tools_config_json=dumps_json(tools_config or {}),
+                    allowed_skills_json=dumps_json(list(allowed_skills)),
+                    patrol_config_json=dumps_json(patrol_config or {}),
+                    mem_tidy_config_json=dumps_json(mem_tidy_config or {}),
+                    notify_prefs_json=dumps_json(notify_prefs or {}),
+                    soul_revision=soul_revision,
+                    folder_id=folder_id,
+                    folder_position=folder_position,
+                    revision=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+                uow.session.add(row)
+                await uow.session.flush()
+                uow.track("bot", "created", bid, scope={"bot_id": bid}, revision=1, patch={"name": cleaned_name})
+                return row
+        except IntegrityError as exc:
+            if is_name_key_unique_violation(exc):
+                raise BotNameConflictError(name=cleaned_name) from exc
+            if folder_id is not None and is_foreign_key_violation(exc):
+                raise ResourceNotFoundError(entity="bot_folder", entity_id=folder_id) from exc
+            raise
 
     async def insert_with_home_session(
         self,
         *,
         bot_id: str,
         home_session_id: str,
-        handle: str,
+        name: str,
         payload: CreateBotInput,
         soul_etag: str,
         project_ids: Sequence[str],
         now: str,
     ) -> BotRow:
         """在单一事务内插入 Bot 主行、初始项目授权与唯一 Home Chat 会话。"""
-        async with self.db.uow() as uow:
-            row = BotRow(
-                id=bot_id,
-                handle=handle,
-                display_name=payload.display_name,
-                role=payload.role,
-                icon=payload.icon,
-                color=payload.color,
-                avatar_ref=payload.avatar_ref,
-                enabled=int(payload.enabled),
-                paused=int(payload.paused),
-                muted=int(payload.muted),
-                default_harness_id=payload.default_harness_id,
-                default_model=payload.default_model,
-                fallback_model=payload.fallback_model,
-                default_effort=payload.default_effort,
-                default_fast=int(payload.default_fast),
-                default_permission_mode=payload.default_permission_mode,
-                computer_target=payload.computer_target,
-                who_can_ask=payload.who_can_ask,
-                tools_config_json=dumps_json(payload.tools_config.model_dump(mode="json")),
-                allowed_skills_json=dumps_json(list(payload.allowed_skills)),
-                patrol_config_json=dumps_json(payload.patrol_config.model_dump(mode="json")),
-                mem_tidy_config_json=dumps_json(payload.mem_tidy_config.model_dump(mode="json")),
-                notify_prefs_json=dumps_json(payload.notify_prefs.model_dump(mode="json")),
-                soul_revision=soul_etag,
-                revision=1,
-                created_at=now,
-                updated_at=now,
-            )
-            uow.session.add(row)
-            # 先刷盘 bots 主行，确保 PRAGMA foreign_keys=ON 下子表外键插入顺序确定
-            await uow.session.flush()
-            for pid in project_ids:
-                uow.session.add(BotProjectRow(bot_id=bot_id, project_id=pid, access_role="member", created_at=now))
-            home_session = SessionRow(
-                id=home_session_id,
-                session_kind="home",
-                bot_id=bot_id,
-                harness_id=payload.default_harness_id,
-                ephemeral=0,
-                title=payload.display_name,
-                revision=1,
-                created_at=now,
-                updated_at=now,
-            )
-            uow.session.add(home_session)
-            await uow.session.flush()
-            uow.track("bot", "created", bot_id, scope={"bot_id": bot_id}, revision=1, patch={"handle": handle})
-            uow.track(
-                "session",
-                "created",
-                home_session_id,
-                scope={"bot_id": bot_id, "session_id": home_session_id},
-                revision=1,
-                patch={"session_kind": "home", "title": payload.display_name},
-            )
-            return row
+        cleaned_name = validate_bot_name(name)
+        name_key = cleaned_name.casefold()
+        try:
+            async with self.db.uow() as uow:
+                if payload.folder_id is not None and await uow.session.get(BotFolderRow, payload.folder_id) is None:
+                    raise ResourceNotFoundError(entity="bot_folder", entity_id=payload.folder_id)
+                row = BotRow(
+                    id=bot_id,
+                    name=cleaned_name,
+                    name_key=name_key,
+                    role=payload.role,
+                    icon=payload.icon,
+                    color=payload.color,
+                    avatar_ref=payload.avatar_ref,
+                    enabled=int(payload.enabled),
+                    paused=int(payload.paused),
+                    muted=int(payload.muted),
+                    default_harness_id=payload.default_harness_id,
+                    default_model=payload.default_model,
+                    fallback_model=payload.fallback_model,
+                    default_effort=payload.default_effort,
+                    default_fast=int(payload.default_fast),
+                    default_permission_mode=payload.default_permission_mode,
+                    computer_target=payload.computer_target,
+                    who_can_ask=payload.who_can_ask,
+                    tools_config_json=dumps_json(payload.tools_config.model_dump(mode="json")),
+                    allowed_skills_json=dumps_json(list(payload.allowed_skills)),
+                    patrol_config_json=dumps_json(payload.patrol_config.model_dump(mode="json")),
+                    mem_tidy_config_json=dumps_json(payload.mem_tidy_config.model_dump(mode="json")),
+                    notify_prefs_json=dumps_json(payload.notify_prefs.model_dump(mode="json")),
+                    soul_revision=soul_etag,
+                    folder_id=payload.folder_id,
+                    folder_position=payload.folder_position if payload.folder_id is not None else 0,
+                    revision=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+                uow.session.add(row)
+                # 先刷盘 bots 主行，确保 PRAGMA foreign_keys=ON 下子表外键插入顺序确定
+                await uow.session.flush()
+                for pid in project_ids:
+                    uow.session.add(BotProjectRow(bot_id=bot_id, project_id=pid, access_role="member", created_at=now))
+                home_session = SessionRow(
+                    id=home_session_id,
+                    session_kind="home",
+                    bot_id=bot_id,
+                    harness_id=payload.default_harness_id,
+                    ephemeral=0,
+                    title=cleaned_name,
+                    revision=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+                uow.session.add(home_session)
+                await uow.session.flush()
+                uow.track("bot", "created", bot_id, scope={"bot_id": bot_id}, revision=1, patch={"name": cleaned_name})
+                uow.track(
+                    "session",
+                    "created",
+                    home_session_id,
+                    scope={"bot_id": bot_id, "session_id": home_session_id},
+                    revision=1,
+                    patch={"session_kind": "home", "title": cleaned_name},
+                )
+                return row
+        except IntegrityError as exc:
+            if is_name_key_unique_violation(exc):
+                raise BotNameConflictError(name=cleaned_name) from exc
+            if payload.folder_id is not None and is_foreign_key_violation(exc):
+                raise ResourceNotFoundError(entity="bot_folder", entity_id=payload.folder_id) from exc
+            raise
 
     async def update(
         self,
         bot_id: str,
         *,
         expected_revision: int,
-        handle: str | Unset = UNSET,
-        display_name: str | Unset = UNSET,
+        name: str | Unset = UNSET,
         role: str | Unset = UNSET,
         icon: str | Unset = UNSET,
         color: str | Unset = UNSET,
@@ -302,64 +380,58 @@ class BotRepository:
         mem_tidy_config: dict[str, Any] | Unset = UNSET,
         notify_prefs: dict[str, Any] | Unset = UNSET,
         soul_revision: str | Unset = UNSET,
+        folder_id: str | Unset | None = UNSET,
+        folder_position: int | Unset = UNSET,
     ) -> BotRow:
         """按乐观锁 `expected_revision` 更新 Bot 配置字段。"""
-        values: dict[str, Any] = {"updated_at": self.db.now()}
-        patch: dict[str, Any] = {}
-        scalar_updates: dict[str, Any] = {
-            "handle": handle,
-            "display_name": display_name,
-            "role": role,
-            "icon": icon,
-            "color": color,
-            "avatar_ref": avatar_ref,
-            "default_harness_id": default_harness_id,
-            "default_model": default_model,
-            "fallback_model": fallback_model,
-            "default_effort": default_effort,
-            "default_permission_mode": default_permission_mode,
-            "computer_target": computer_target,
-            "who_can_ask": who_can_ask,
-            "soul_revision": soul_revision,
-        }
-        for key, val in scalar_updates.items():
-            if not isinstance(val, UnsetType):
-                values[key] = val
-                patch[key] = val
-        bool_updates: dict[str, bool | Unset] = {
-            "enabled": enabled,
-            "paused": paused,
-            "muted": muted,
-            "default_fast": default_fast,
-        }
-        for key, val in bool_updates.items():
-            if not isinstance(val, UnsetType):
-                values[key] = int(val)
-                patch[key] = val
-        json_updates: tuple[tuple[str, str, Any], ...] = (
-            ("tools_config", "tools_config_json", tools_config),
-            ("patrol_config", "patrol_config_json", patrol_config),
-            ("mem_tidy_config", "mem_tidy_config_json", mem_tidy_config),
-            ("notify_prefs", "notify_prefs_json", notify_prefs),
+        values, patch, cleaned_name_for_err = _collect_repo_update_payload(
+            now=self.db.now(),
+            name=name,
+            scalar_updates={
+                "role": role,
+                "icon": icon,
+                "color": color,
+                "avatar_ref": avatar_ref,
+                "default_harness_id": default_harness_id,
+                "default_model": default_model,
+                "fallback_model": fallback_model,
+                "default_effort": default_effort,
+                "default_permission_mode": default_permission_mode,
+                "computer_target": computer_target,
+                "who_can_ask": who_can_ask,
+                "soul_revision": soul_revision,
+                "folder_id": folder_id,
+                "folder_position": folder_position,
+            },
+            bool_updates={
+                "enabled": enabled,
+                "paused": paused,
+                "muted": muted,
+                "default_fast": default_fast,
+            },
+            json_updates=(
+                ("tools_config", "tools_config_json", tools_config),
+                ("patrol_config", "patrol_config_json", patrol_config),
+                ("mem_tidy_config", "mem_tidy_config_json", mem_tidy_config),
+                ("notify_prefs", "notify_prefs_json", notify_prefs),
+            ),
+            allowed_skills=allowed_skills,
         )
-        for patch_key, col_key, val in json_updates:
-            if not isinstance(val, UnsetType):
-                values[col_key] = dumps_json(val)
-                patch[patch_key] = val
-        if not isinstance(allowed_skills, UnsetType):
-            skills_list = list(allowed_skills)
-            values["allowed_skills_json"] = dumps_json(skills_list)
-            patch["allowed_skills"] = skills_list
 
-        async with self.db.uow() as uow:
-            row = await update_bot_with_revision_in_tx(
-                uow.session,
-                bot_id=bot_id,
-                expected_revision=expected_revision,
-                values=values,
-            )
-            uow.track("bot", "updated", bot_id, scope={"bot_id": bot_id}, revision=row.revision, patch=patch)
-            return row
+        try:
+            async with self.db.uow() as uow:
+                row = await update_bot_with_revision_in_tx(
+                    uow.session,
+                    bot_id=bot_id,
+                    expected_revision=expected_revision,
+                    values=values,
+                )
+                uow.track("bot", "updated", bot_id, scope={"bot_id": bot_id}, revision=row.revision, patch=patch)
+                return row
+        except IntegrityError as exc:
+            if is_name_key_unique_violation(exc):
+                raise BotNameConflictError(name=cleaned_name_for_err) from exc
+            raise
 
     async def archive(self, bot_id: str, *, expected_revision: int) -> BotRow:
         """软停用归档 Bot（默认安全删除模式）。"""
@@ -482,6 +554,7 @@ __all__ = [
     "Unset",
     "UnsetType",
     "dumps_json",
+    "is_name_key_unique_violation",
     "rowcount_of",
     "update_bot_with_revision_in_tx",
 ]

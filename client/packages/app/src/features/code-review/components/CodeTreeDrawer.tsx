@@ -9,7 +9,13 @@ import {
   Search,
   WholeWord,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 
 import { groupSearchMatches } from '../model/rg-search';
 import { baseName } from '../model/syntax-highlight';
@@ -24,6 +30,42 @@ import { cn } from '@/utils/cn';
 export type CodeDrawerMode = 'files' | 'contents';
 export type FileGitBadge = 'M' | 'A' | 'D';
 
+const CODE_TREE_WIDTH_STORAGE_KEY = 'ello.workbench.codeTreeWidth';
+const DEFAULT_CODE_TREE_WIDTH = 228;
+const MIN_CODE_TREE_WIDTH = 200;
+const MAX_CODE_TREE_WIDTH = 340;
+
+function readInitialCodeTreeWidth(): number {
+  if (typeof window === 'undefined') return DEFAULT_CODE_TREE_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(CODE_TREE_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_CODE_TREE_WIDTH;
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed)) {
+      return Math.max(
+        MIN_CODE_TREE_WIDTH,
+        Math.min(MAX_CODE_TREE_WIDTH, parsed),
+      );
+    }
+  } catch {
+    // Ignore storage failures
+  }
+  return DEFAULT_CODE_TREE_WIDTH;
+}
+
+function persistCodeTreeWidth(width: number): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CODE_TREE_WIDTH_STORAGE_KEY, String(width));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export interface CodeTreeSelectOptions {
+  openInNewTab?: boolean;
+}
+
 export interface CodeTreeDrawerProps {
   worktreeId: string | null;
   tree: readonly TreeNode[];
@@ -33,8 +75,12 @@ export interface CodeTreeDrawerProps {
   mode?: CodeDrawerMode;
   overlay?: boolean;
   onModeChange?: (mode: CodeDrawerMode) => void;
-  onSelectFile: (filePath: string) => void;
-  onSelectMatch?: (filePath: string, line: number) => void;
+  onSelectFile: (filePath: string, options?: CodeTreeSelectOptions) => void;
+  onSelectMatch?: (
+    filePath: string,
+    line: number,
+    options?: CodeTreeSelectOptions,
+  ) => void;
 }
 
 interface FlatTreeRow {
@@ -70,11 +116,11 @@ const BADGE_CLASS: Record<FileGitBadge, string> = {
 };
 
 /**
- * C22 · 高密度 24px 可折叠目录树与全文搜索抽屉（严格只读 MVP）：
- * - 默认 220px 侧栏；窄右栏（< 460px）自动切换为顶部覆盖层避免挤扁代码区
- * - 支持任意深层缩进（上限 10 级视觉夹紧）+ 完整路径 Tooltip
- * - 行尾仅克制单字母状态微标（M / A / D），绝不染整行底色
- * - 复用既有后端 `GET /v1/worktrees/{wid}/search` 全文检索
+ * C22 · 左置高密度 24px 可拖拽调宽目录树与全文搜索抽屉：
+ * - 位于代码查看器左侧（`border-r`），与顶栏最左 `FolderTree` 按钮垂直对齐；
+ * - 默认 `228px`，可拖拽范围 `200px–340px`（受限于容器 `45%`），`0ms` 跟手并持久化至 `ello.workbench.codeTreeWidth`，双击复位；
+ * - 窄分屏（`< 480px`）自动切换为贴左边缘浮层抽屉，点击文件后自动收起；
+ * - 复用后端 `GET /v1/worktrees/{wid}/search` 全文检索。
  */
 export function CodeTreeDrawer({
   worktreeId,
@@ -101,7 +147,80 @@ export function CodeTreeDrawer({
   const [query, setQuery] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [wholeWord, setWholeWord] = useState(false);
+  const [drawerWidth, setDrawerWidth] = useState<number>(
+    readInitialCodeTreeWidth,
+  );
+  const [resizing, setResizing] = useState(false);
+  const navRef = useRef<HTMLElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const handleResizePointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>,
+  ) => {
+    if (event.button !== 0 || overlay) return;
+    event.preventDefault();
+    const handleEl = event.currentTarget;
+    const navEl = navRef.current;
+    const parentWidth =
+      navEl?.parentElement?.getBoundingClientRect().width ?? 0;
+    const maxAllowed =
+      parentWidth > 0
+        ? Math.max(
+            MIN_CODE_TREE_WIDTH,
+            Math.min(MAX_CODE_TREE_WIDTH, Math.floor(parentWidth * 0.45)),
+          )
+        : MAX_CODE_TREE_WIDTH;
+    const startX = event.clientX;
+    const startWidth = drawerWidth;
+    const pointerId = event.pointerId;
+    let latestWidth = startWidth;
+
+    if (typeof handleEl.setPointerCapture === 'function') {
+      try {
+        handleEl.setPointerCapture(pointerId);
+      } catch {
+        // Ignore in synthetic test environments
+      }
+    }
+
+    setResizing(true);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      const next = Math.max(
+        MIN_CODE_TREE_WIDTH,
+        Math.min(
+          maxAllowed,
+          Math.round(startWidth + (moveEvent.clientX - startX)),
+        ),
+      );
+      latestWidth = next;
+      if (navEl) {
+        navEl.style.width = `${String(next)}px`;
+      }
+    };
+
+    const onEnd = (endEvent: PointerEvent) => {
+      if (endEvent.pointerId !== pointerId) return;
+      if (typeof handleEl.releasePointerCapture === 'function') {
+        try {
+          handleEl.releasePointerCapture(pointerId);
+        } catch {
+          // Ignore if already released
+        }
+      }
+      setResizing(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      setDrawerWidth(latestWidth);
+      persistCodeTreeWidth(latestWidth);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  };
 
   const activeMode = onModeChange ? mode : internalMode;
   const setMode = (next: CodeDrawerMode) => {
@@ -170,22 +289,29 @@ export function CodeTreeDrawer({
 
   return (
     <nav
+      ref={navRef}
       aria-label={t('code.workspace')}
       data-testid="code-tree-drawer"
       data-drawer-layout={overlay ? 'overlay' : 'side'}
-      className={cn(
-        'flex shrink-0 flex-col text-[12px]',
+      data-drawer-side="left"
+      style={
         overlay
-          ? 'absolute inset-x-0 top-0 z-30 max-h-[65%] border-b border-border bg-card shadow-md'
-          : 'w-[220px] border-l border-border bg-sidebar/60',
+          ? undefined
+          : { width: `${String(drawerWidth)}px`, maxWidth: '45%' }
+      }
+      className={cn(
+        'relative flex shrink-0 flex-col text-[12px] transition-none',
+        overlay
+          ? 'absolute inset-y-0 left-0 z-20 w-[228px] border-r border-border bg-popover shadow-md'
+          : 'border-r border-border bg-sidebar/60',
       )}
     >
       {/* Compact segmented mode switch: Files | Search */}
-      <div className="flex shrink-0 items-center gap-1 border-b border-border p-1.5">
+      <div className="flex h-8 shrink-0 items-center border-b border-border px-1.5">
         <div
           role="tablist"
           aria-label={t('code.workspace')}
-          className="grid w-full grid-cols-2 rounded-[6px] bg-muted/70 p-0.5"
+          className="grid h-6 w-full grid-cols-2 gap-0.5 rounded-[6px] bg-muted/80 p-0.5"
         >
           <button
             type="button"
@@ -195,7 +321,7 @@ export function CodeTreeDrawer({
               setMode('files');
             }}
             className={cn(
-              'rounded-[5px] py-1 text-2xs font-medium transition-colors',
+              'rounded-[4px] text-2xs font-medium transition-none',
               activeMode === 'files'
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -211,7 +337,7 @@ export function CodeTreeDrawer({
               setMode('contents');
             }}
             className={cn(
-              'rounded-[5px] py-1 text-2xs font-medium transition-colors',
+              'rounded-[4px] text-2xs font-medium transition-none',
               activeMode === 'contents'
                 ? 'bg-background text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground',
@@ -285,8 +411,16 @@ export function CodeTreeDrawer({
                 title={filePath}
                 aria-current={active ? 'true' : undefined}
                 style={indentStyle}
-                onClick={() => {
-                  onSelectFile(filePath);
+                onClick={(event) => {
+                  onSelectFile(filePath, {
+                    openInNewTab: event.metaKey || event.ctrlKey,
+                  });
+                }}
+                onAuxClick={(event) => {
+                  if (event.button === 1) {
+                    event.preventDefault();
+                    onSelectFile(filePath, { openInNewTab: true });
+                  }
                 }}
                 className={cn(
                   'flex h-6 w-full shrink-0 items-center gap-1.5 rounded-[5px] pr-2 text-left text-[12px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
@@ -417,11 +551,14 @@ export function CodeTreeDrawer({
                         <button
                           key={`${match.file}:${match.line}:${match.column}`}
                           type="button"
-                          onClick={() => {
+                          onClick={(event) => {
+                            const opts = {
+                              openInNewTab: event.metaKey || event.ctrlKey,
+                            };
                             if (onSelectMatch) {
-                              onSelectMatch(match.file, match.line);
+                              onSelectMatch(match.file, match.line, opts);
                             } else {
-                              onSelectFile(match.file);
+                              onSelectFile(match.file, opts);
                             }
                           }}
                           className="flex h-6 w-full items-center gap-1.5 rounded-[5px] px-1.5 text-left font-mono text-2xs text-foreground/85 transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
@@ -448,6 +585,28 @@ export function CodeTreeDrawer({
           </div>
         </div>
       )}
+
+      {/* 右边缘 1px + 左右各 5px 隐形可拖拽调宽热区（双击恢复 228px） */}
+      {!overlay ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t('code.toggleTree')}
+          data-testid="code-tree-resize-handle"
+          onPointerDown={handleResizePointerDown}
+          onDoubleClick={() => {
+            setDrawerWidth(DEFAULT_CODE_TREE_WIDTH);
+            persistCodeTreeWidth(DEFAULT_CODE_TREE_WIDTH);
+            if (navRef.current) {
+              navRef.current.style.width = `${String(DEFAULT_CODE_TREE_WIDTH)}px`;
+            }
+          }}
+          className={cn(
+            'absolute inset-y-0 -right-[5px] z-20 w-[10px] cursor-col-resize select-none',
+            resizing && 'bg-ring/15',
+          )}
+        />
+      ) : null}
     </nav>
   );
 }

@@ -181,6 +181,12 @@ async def handle_browser(
     body: Annotated[dict[str, Any] | None, Body()] = None,
 ) -> InternalBrowserResponse:
     """分派单 Run 作用域内的受控浏览器操作并返回脱敏结果。"""
+    if not scope.tools_config.browser:
+        raise InternalBridgeHttpError(
+            status.HTTP_403_FORBIDDEN,
+            "TOOL_DISABLED_BY_BOT_CONFIG",
+            "Built-in browser tool is disabled for this bot.",
+        )
     if deps.browser_port is None:
         raise InternalBridgeHttpError(
             status.HTTP_503_SERVICE_UNAVAILABLE,

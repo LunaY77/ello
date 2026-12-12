@@ -22,6 +22,7 @@ from .profile import ModelProfile, ReasoningEffort
 from .resolver import CatalogResolver
 from .retry import (
     IncompleteResponseError,
+    ResponseFailedError,
     RetryPolicy,
     classify_model_error,
     is_context_overflow,
@@ -46,6 +47,7 @@ __all__ = [
     "ReasoningEffort",
     "ResolvedModel",
     "ResponseCompletedEvent",
+    "ResponseFailedError",
     "ResponseFailedEvent",
     "ResponseInProgressEvent",
     "ResponseIncompleteEvent",

@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, GitFork } from 'lucide-react';
 import {
@@ -28,14 +29,22 @@ import {
 } from '../../model/use-sticky-scroll';
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
+import { ChangedFilesCard, type ChangedFileItem } from './ChangedFilesCard';
 import { DelegationStreamGroup } from './Delegation';
+import { extractDeliverables } from './deliverables';
 import { DraftView } from './DraftView';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { OutboxItem } from './OutboxItem';
 import { PendingMessage } from './PendingMessage';
 import { ProcessTrace, type ProcessStep } from './ProcessTrace';
 import { RunErrorCard } from './RunErrorCard';
-import type { MergedSideChatReceipt, SideChatTurn } from './side-chat-store';
+import { type TranscriptSelectionPayload } from './selection-toolbar-position';
+import { SelectionActionToolbar } from './SelectionActionToolbar';
+import {
+  getSideChatState,
+  type MergedSideChatReceipt,
+  type SideChatTurn,
+} from './side-chat-store';
 import { ActivityLine, StepView } from './StepView';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { TurnRail, type TurnRailItem } from './TurnRail';
@@ -47,15 +56,19 @@ import {
   approvalToolOf,
   useWatchApprovals,
 } from '@/features/approvals';
+import { queryKeys, useBootstrapWorktrees } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
-import type { SessionBranchGroup } from '@/lib/api';
+import type { Session, SessionBranchGroup, Worktree } from '@/lib/api';
+import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
 import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
+import { getPrefsActions } from '@/store/prefs';
 import {
   EMPTY_STREAM_RUN_ERRORS,
   type StreamBuffer as Draft,
   type StreamRunError,
 } from '@/store/stream-buffer';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NO_DRAFTS: readonly Draft[] = [];
@@ -110,6 +123,8 @@ interface Props {
   onReply?: (quote: ReplyQuote) => void;
   /** 暴露回跳句柄，供 ReplyQuoteBar 一键平滑定位并高亮目标消息。 */
   jumpHandleRef?: React.RefObject<TranscriptJumpHandle | null>;
+  /** 可选：当前会话绑定的 Worktree ID，用于在会话底部展示 `ChangedFilesCard`。 */
+  worktreeId?: string | null;
   /** 可选自定义空态内容（例如新建项目对话的负责 Bot 切换器）。 */
   emptyState?: ReactNode;
 }
@@ -231,6 +246,77 @@ function segmentTurnSteps(steps: readonly Step[]): TurnSegment[] {
   return segments;
 }
 
+/** 剥离 Markdown 围栏代码块、图表语法与行内格式符号，生成单行纯文本摘要。 */
+function stripMarkdownForRail(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/::ello-visual\{[^}]*\}/g, ' ')
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/^>\s?/gm, '')
+    .replace(/^\s*(?:[-*+]|\d+\.)\s+/gm, '')
+    .replace(/[`*_~]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * 收集单轮对话实际修改的文件快照：
+ * - 优先消费该轮 `run.ended` 落盘的 `changedFiles`（按路径保序合并多次编辑）；
+ * - 仅当历史旧日志缺乏 `changedFiles` 时，回退聚合该轮自身已成功的写/改文件工具调用，
+ *   绝不查询全局工作区 `git/diff?scope=uncommitted`，根除跨会话脏文件串台。
+ */
+function collectTurnChangedFiles(turn: Turn): ChangedFileItem[] {
+  const merged = new Map<string, ChangedFileItem>();
+  for (const step of turn.steps) {
+    if (step.kind !== 'run.ended') continue;
+    for (const file of step.changedFiles) {
+      const prev = merged.get(file.path);
+      if (!prev) {
+        merged.set(file.path, {
+          path: file.path,
+          changeType: file.changeType,
+          added: file.added,
+          deleted: file.deleted,
+          patch: file.patch,
+        });
+      } else {
+        const nextType =
+          file.changeType === 'deleted'
+            ? 'deleted'
+            : prev.changeType === 'added' && file.changeType === 'modified'
+              ? 'added'
+              : file.changeType;
+        merged.set(file.path, {
+          path: file.path,
+          changeType: nextType,
+          added: (prev.added ?? 0) + file.added,
+          deleted: (prev.deleted ?? 0) + file.deleted,
+          patch:
+            prev.patch && file.patch
+              ? `${prev.patch}\n${file.patch}`
+              : (file.patch ?? prev.patch ?? null),
+        });
+      }
+    }
+  }
+  if (merged.size > 0) {
+    return Array.from(merged.values());
+  }
+
+  // 兼容旧会话记录：仅在本轮已有 run.ended 且缺少新字段时，从本轮成功写/改工具兜底提取
+  const hasEnded = turn.steps.some((step) => step.kind === 'run.ended');
+  if (!hasEnded) return [];
+  const turnToolCalls = turn.steps.flatMap((step) =>
+    step.kind === 'tools' ? step.calls : [],
+  );
+  if (turnToolCalls.length === 0) return [];
+  return extractDeliverables({ toolCalls: turnToolCalls }).map((item) => ({
+    path: item.path,
+  }));
+}
+
 /** 计算单个 Turn 的耗时（毫秒）：取首条 `run.started` 至末条 `run.ended`。 */
 function turnDurationMs(turn: Turn): number | null {
   let started: number | null = null;
@@ -284,9 +370,11 @@ export function Transcript({
   onSelectBranch,
   onReply,
   jumpHandleRef,
+  worktreeId,
   emptyState,
 }: Props) {
   const { t, pick } = useI18n();
+  const queryClient = useQueryClient();
   const computedSteps = useMemo(
     () => stepsResult ?? buildSteps(transcript.records),
     [stepsResult, transcript.records],
@@ -350,7 +438,37 @@ export function Transcript({
     return ids;
   }, [transcript.records]);
 
+  const bootstrapWorktrees = useBootstrapWorktrees();
   const turns = useMemo(() => groupTurns(steps), [steps]);
+
+  // 预计算每轮专属的已修改文件快照及最后一轮含变更的 Turn Key（仅最新变更轮且 <=6 文件默认展开）
+  const { turnChangedFilesByKey, latestChangedTurnKey } = useMemo(() => {
+    const byKey = new Map<string, ChangedFileItem[]>();
+    let latestKey: string | null = null;
+    for (const turn of turns) {
+      const files = collectTurnChangedFiles(turn);
+      if (files.length > 0) {
+        byKey.set(turn.key, files);
+        latestKey = turn.key;
+      }
+    }
+    return { turnChangedFilesByKey: byKey, latestChangedTurnKey: latestKey };
+  }, [turns]);
+
+  // 单轮 run.ended 时主动失效当前绑定 Worktree 的目录树缓存，避免文件芯片命中陈旧路径
+  const completedRunsCount = useMemo(
+    () => steps.filter((step) => step.kind === 'run.ended').length,
+    [steps],
+  );
+  const prevCompletedRunsRef = useRef(completedRunsCount);
+  useEffect(() => {
+    if (completedRunsCount > prevCompletedRunsRef.current && worktreeId) {
+      void queryClient.invalidateQueries({
+        queryKey: ['worktree', worktreeId, 'tree'],
+      });
+    }
+    prevCompletedRunsRef.current = completedRunsCount;
+  }, [completedRunsCount, queryClient, worktreeId]);
   const entries = useMemo<VirtualEntry[]>(() => {
     const list: VirtualEntry[] = [];
     for (const row of placement.leading) {
@@ -413,21 +531,66 @@ export function Transcript({
 
   const turnRailItems = useMemo<TurnRailItem[]>(() => {
     const items: TurnRailItem[] = [];
+    const liveDraft = shownDrafts.find((d) => !d.ended) ?? shownDrafts.at(-1);
+
     entries.forEach((entry, entryIndex) => {
       if (entry.kind !== 'turn') return;
       const ownerStep = entry.turn.steps.find((step) => step.kind === 'owner');
       if (!ownerStep) return;
+
+      const rawUserPreview = stripMarkdownForRail(ownerStep.input.body);
       const preview =
-        ownerStep.input.body.replace(/\s+/g, ' ').trim().slice(0, 80) || '…';
+        rawUserPreview.slice(0, 120) ||
+        (ownerStep.images.length > 0
+          ? pick({ zh: '[图片]', en: '[Image]' })
+          : '…');
+
+      // 倒序提取本轮最后一段非空助手正文（跳过围栏代码块并剥离 Markdown 符号，截断 200 字）
+      let assistantSummary: string | undefined;
+      for (let i = entry.turn.steps.length - 1; i >= 0; i -= 1) {
+        const step = entry.turn.steps[i];
+        if (step?.kind === 'text' && step.text.trim().length > 0) {
+          const cleaned = stripMarkdownForRail(step.text);
+          if (cleaned) {
+            assistantSummary = cleaned.slice(0, 200);
+            break;
+          }
+        }
+      }
+
+      const turnRunId = entry.turn.steps.find(
+        (step): step is Extract<Step, { kind: 'run.started' }> =>
+          step.kind === 'run.started',
+      )?.runId;
+      const isLiveTurn =
+        running &&
+        ((turnRunId !== undefined && turnRunId === runningRunId) ||
+          entryIndex === entries.length - 1);
+
+      if (!assistantSummary && liveDraft && isLiveTurn) {
+        for (let i = liveDraft.items.length - 1; i >= 0; i -= 1) {
+          const item = liveDraft.items[i];
+          if (item?.kind === 'text' && item.text.trim().length > 0) {
+            const cleaned = stripMarkdownForRail(item.text);
+            if (cleaned) {
+              assistantSummary = cleaned.slice(0, 200);
+              break;
+            }
+          }
+        }
+      }
+
       items.push({
         key: entry.key,
         entryIndex,
         turnNumber: items.length + 1,
         preview,
+        assistantSummary,
+        running: isLiveTurn && !assistantSummary,
       });
     });
     return items;
-  }, [entries]);
+  }, [entries, pick, running, runningRunId, shownDrafts]);
 
   const loadOlder = useCallback(() => {
     void transcript.loadOlder();
@@ -435,6 +598,9 @@ export function Transcript({
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clickedTurnLockRef = useRef<{ index: number; until: number } | null>(
+    null,
+  );
   const [activeTurnIdx, setActiveTurnIdx] = useState(0);
   const [highlightedStepKey, setHighlightedStepKey] = useState<string | null>(
     null,
@@ -471,7 +637,14 @@ export function Transcript({
       const targetIdx = turnRailItems.findIndex(
         (tItem) => tItem.key === item.key,
       );
-      if (targetIdx >= 0) setActiveTurnIdx(targetIdx);
+      if (targetIdx >= 0) {
+        // 平滑滚动期间短暂锁定点击刻度，防止底部夹逼或中间帧触发高亮回跳
+        clickedTurnLockRef.current = {
+          index: targetIdx,
+          until: Date.now() + 650,
+        };
+        setActiveTurnIdx(targetIdx);
+      }
       try {
         virtualizer.scrollToIndex(item.entryIndex, {
           align: 'start',
@@ -537,23 +710,160 @@ export function Transcript({
     };
   }, [jumpHandleRef, jumpToStep]);
 
-  const handleScroll = useCallback(() => {
-    onScroll();
-    if (turnRailItems.length === 0) return;
+  /**
+   * 计算当前视口激活的 TurnRail 刻度索引：
+   * 1. 触底优先短路（距底 `<= 16px` 时无条件点亮最末刻度，解决末轮短高度卡在上一轮的问题）；
+   * 2. 非触底时过滤上方 `overscan` 屏外缓冲项，按视口阅读线 `scrollTop + min(80, 22% height)` 精确映射。
+   */
+  const computeActiveTurnIndex = useCallback((): number => {
+    if (turnRailItems.length === 0) return 0;
+    const el = scrollerRef.current;
+    if (el && el.scrollHeight - el.clientHeight - el.scrollTop <= 16) {
+      return turnRailItems.length - 1;
+    }
+
     const visible = virtualizer.getVirtualItems();
-    const firstVisibleIndex = visible[0]?.index ?? 0;
+    const scrollTop = el?.scrollTop ?? 0;
+    const clientHeight = el?.clientHeight ?? INITIAL_RECT.height;
+    const foldY = scrollTop + Math.min(80, clientHeight * 0.22);
+
+    // 过滤掉位于视口顶边之上的 overscan 项
+    const onScreen = visible.filter((item) => item.end > scrollTop);
+    let anchorEntryIndex = onScreen[0]?.index ?? visible[0]?.index ?? 0;
+    for (const item of onScreen) {
+      if (item.start <= foldY) {
+        anchorEntryIndex = item.index;
+      } else {
+        break;
+      }
+    }
+
     let active = 0;
     for (let i = 0; i < turnRailItems.length; i += 1) {
       const railItem = turnRailItems[i];
-      if (railItem && railItem.entryIndex <= firstVisibleIndex) {
+      if (railItem && railItem.entryIndex <= anchorEntryIndex) {
         active = i;
       }
     }
-    setActiveTurnIdx(active);
-  }, [onScroll, turnRailItems, virtualizer]);
+    return active;
+  }, [turnRailItems, virtualizer]);
+
+  const handleScroll = useCallback(() => {
+    onScroll();
+    if (turnRailItems.length === 0) return;
+    const lock = clickedTurnLockRef.current;
+    if (lock && Date.now() < lock.until) {
+      setActiveTurnIdx(Math.min(lock.index, turnRailItems.length - 1));
+      return;
+    }
+    clickedTurnLockRef.current = null;
+    setActiveTurnIdx(computeActiveTurnIndex());
+  }, [computeActiveTurnIndex, onScroll, turnRailItems.length]);
+
+  useEffect(() => {
+    if (turnRailItems.length === 0) {
+      setActiveTurnIdx(0);
+      return;
+    }
+    const el = scrollerRef.current;
+    if (el && el.scrollHeight - el.clientHeight - el.scrollTop <= 16) {
+      setActiveTurnIdx(turnRailItems.length - 1);
+      return;
+    }
+    setActiveTurnIdx((prev) => Math.min(prev, turnRailItems.length - 1));
+  }, [turnRailItems.length]);
+
+  const handleSelectionQuote = useCallback(
+    (payload: TranscriptSelectionPayload) => {
+      const id = `q:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
+      getComposerDraftsActions().addQuote(draftKey(sessionId), {
+        id,
+        text: payload.text,
+        sourceStepKey: payload.stepKey,
+      });
+      requestAnimationFrame(() => {
+        const composer =
+          document.getElementById('composer') ??
+          document.querySelector<HTMLElement>(
+            '[data-testid="composer-editor"]',
+          );
+        composer?.focus();
+      });
+    },
+    [sessionId],
+  );
+
+  const handleSelectionSideQuestion = useCallback(
+    (payload: TranscriptSelectionPayload) => {
+      const matchedStep = payload.stepKey
+        ? steps.find((step) => step.key === payload.stepKey)
+        : undefined;
+      const anchorTextStep =
+        matchedStep?.kind === 'text'
+          ? matchedStep
+          : [...steps]
+              .reverse()
+              .find(
+                (step): step is Extract<Step, { kind: 'text' }> =>
+                  step.kind === 'text',
+              );
+      const resolvedSeq = anchorTextStep?.seq ?? Math.max(1, steps.length);
+      const resolvedNodeId = anchorTextStep?.nodeId ?? `nd_seq_${resolvedSeq}`;
+      const currentSession = queryClient.getQueryData<Session>(
+        queryKeys.session(sessionId),
+      );
+      const forkTabId = `fork:${sessionId}:${resolvedSeq}`;
+      const resolvedTitle = currentSession?.title.trim() || t('panel.tabFork');
+      const resolvedBotId = currentSession?.bot_id ?? null;
+      const excerpt = payload.text.slice(0, 320);
+
+      getSideChatState().ensureThread({
+        id: forkTabId,
+        sourceSessionId: sessionId,
+        sourceSeq: resolvedSeq,
+        sourceNodeId: resolvedNodeId,
+        botId: resolvedBotId,
+        title: resolvedTitle,
+        excerpt,
+      });
+
+      const quoteId = `q:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
+      getComposerDraftsActions().addQuote(`fork:${forkTabId}`, {
+        id: quoteId,
+        text: payload.text,
+        sourceStepKey: payload.stepKey,
+      });
+
+      getPrefsActions().setRightPanelOpen(true);
+      getWorkbenchActions().openPanelTab({
+        id: forkTabId,
+        kind: 'fork',
+        sourceSessionId: sessionId,
+        sourceSeq: resolvedSeq,
+        sourceNodeId: resolvedNodeId,
+        botId: resolvedBotId ?? undefined,
+        title: resolvedTitle,
+        excerpt,
+      });
+    },
+    [queryClient, sessionId, steps, t],
+  );
 
   const empty = entries.length === 0 && liveApprovals.length === 0;
-  const showTurnRail = !empty && turnRailItems.length > 0;
+  const showTurnRail = !empty && turnRailItems.length >= 2;
+  // 流式单状态行不变量：当实时草稿或活跃轮次已展示过程轨迹/思考/正文时，隐藏底部 ActivityLine，严禁双行计时
+  const hasActiveTraceOrDraftContent =
+    shownDrafts.some((d) => !d.ended && d.items.length > 0) ||
+    turns.some(
+      (turn) =>
+        turn.steps.some(
+          (step) =>
+            step.kind === 'run.started' && step.runId === effectiveOpenRun,
+        ) &&
+        turn.steps.some(
+          (step) => step.kind === 'tools' || step.kind === 'reasoning',
+        ),
+    );
   return (
     <div className="@container relative min-h-0 flex-1">
       <div
@@ -562,14 +872,11 @@ export function Transcript({
         role="log"
         aria-live="off"
         aria-label={pick({ zh: '对话', en: 'Transcript' })}
-        className="h-full overflow-y-auto"
+        className="h-full [scrollbar-width:none] overflow-y-auto [&::-webkit-scrollbar]:hidden"
       >
         <div
           data-testid="transcript-content-column"
-          className={cn(
-            'mx-auto flex max-w-[calc(720rem/14+48rem/14)] flex-col px-6 pt-6 pb-8',
-            showTurnRail && '@[440px]:pr-11',
-          )}
+          className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] flex-col px-9 pt-6 pb-8 @max-[440px]:px-3 @max-[401px]:px-2"
         >
           {transcript.hasMoreBefore && (
             <div className="pb-4 text-center text-2xs text-muted-foreground">
@@ -672,6 +979,13 @@ export function Transcript({
                         onJumpToStep={jumpToStep}
                         openCommentsTarget={openCommentsTarget}
                         deliveredClientByInputId={deliveredClientByInputId}
+                        turnChangedFiles={
+                          turnChangedFilesByKey.get(entry.turn.key) ?? []
+                        }
+                        isLatestChangedTurn={
+                          latestChangedTurnKey === entry.turn.key
+                        }
+                        worktrees={bootstrapWorktrees}
                         onOwnerCommentsOpenChange={(step, nextOpen) => {
                           setOpenCommentsTarget((prev) => {
                             if (nextOpen) {
@@ -792,7 +1106,7 @@ export function Transcript({
               ))}
             </div>
           )}
-          {running && (
+          {running && !hasActiveTraceOrDraftContent && (
             <ActivityLine
               startedAt={runStartedAt(steps, runningRunId)}
               waiting={effectiveOpenRun !== runningRunId}
@@ -801,6 +1115,12 @@ export function Transcript({
           )}
         </div>
       </div>
+
+      <SelectionActionToolbar
+        containerRef={scrollerRef}
+        onQuote={handleSelectionQuote}
+        onSideQuestion={handleSelectionSideQuestion}
+      />
 
       {showTurnRail && (
         <TurnRail
@@ -850,6 +1170,9 @@ function TurnView({
   onJumpToStep,
   openCommentsTarget,
   deliveredClientByInputId,
+  turnChangedFiles,
+  isLatestChangedTurn,
+  worktrees,
   onOwnerCommentsOpenChange,
 }: {
   sessionId: string;
@@ -871,6 +1194,9 @@ function TurnView({
   onJumpToStep: (stepKey: string) => void;
   openCommentsTarget: OpenBrowserCommentsTarget | null;
   deliveredClientByInputId: Record<string, string>;
+  turnChangedFiles: readonly ChangedFileItem[];
+  isLatestChangedTurn: boolean;
+  worktrees: readonly Pick<Worktree, 'id' | 'path'>[];
   onOwnerCommentsOpenChange: (
     step: Extract<Step, { kind: 'owner' }>,
     open: boolean,
@@ -983,13 +1309,22 @@ function TurnView({
           </div>
         );
       })}
+      {turnChangedFiles.length > 0 && (
+        <ChangedFilesCard
+          files={turnChangedFiles}
+          defaultExpanded={isLatestChangedTurn && turnChangedFiles.length <= 6}
+          worktrees={worktrees}
+        />
+      )}
     </div>
   );
 }
 
 /**
- * 把步骤切成段：任务开始，以及你的话、别的事件、续跑这类输入，各开始一段；紧跟在任务开始后面的输入
- * 留在那一段里，让“运行 · 开始”一行出现在它触发的输入上方。
+ * 把步骤归并为完整对话轮次（`Turn`）：
+ * - 真实调度链路先写用户 `owner`，随后写入 `run.started` 与助手正文/工具/`run.ended`；
+ * - 通过 `afterOwner` 将紧跟在单条 `owner` 后的 `run.started` 并入同一 Turn，
+ *   同时兼容历史 `run.started -> owner`（`afterStart`）顺序，确保 TurnRail 灰色摘要与单轮文件快照归属同一轮。
  */
 function groupTurns(steps: readonly Step[]): Turn[] {
   const turns: Turn[] = [];
@@ -997,10 +1332,20 @@ function groupTurns(steps: readonly Step[]): Turn[] {
     const last = turns[turns.length - 1];
     const afterStart =
       last?.steps.length === 1 && last.steps[0]?.kind === 'run.started';
-    if (step.kind === 'run.started' || (step.turn && !afterStart))
+    const afterOwner =
+      last !== undefined &&
+      step.kind === 'run.started' &&
+      last.steps.length === 1 &&
+      last.steps[0]?.kind === 'owner';
+    if (afterOwner) {
+      last.steps.push(step);
+    } else if (step.kind === 'run.started' || (step.turn && !afterStart)) {
       turns.push({ key: step.key, steps: [step] });
-    else if (!last) turns.push({ key: 'lead', steps: [step] });
-    else last.steps.push(step);
+    } else if (!last) {
+      turns.push({ key: 'lead', steps: [step] });
+    } else {
+      last.steps.push(step);
+    }
   }
   return turns;
 }

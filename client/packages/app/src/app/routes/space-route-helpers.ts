@@ -1,4 +1,152 @@
 import type { Bot, Session, Worktree } from '@/lib/api';
+import { draftKey } from '@/store/composer-drafts';
+import type {
+  BotSpaceLayout,
+  SpacePaneKey,
+  SpaceTab,
+  SpaceTabKind,
+} from '@/store/workbench';
+
+const TOOL_TAB_KINDS: ReadonlySet<SpaceTabKind> = new Set([
+  'launcher',
+  'file',
+  'terminal',
+  'browser',
+  'fork',
+]);
+
+function hasBoundWorkspace(
+  session: Pick<Session, 'worktree_id' | 'project_id'> | undefined,
+): boolean {
+  return Boolean(session?.worktree_id || session?.project_id);
+}
+
+/**
+ * 解析当前 Bot Space 工作区的有效上下文会话 ID（供 `NewTabLauncher` / `CodeBrowserPanel` /
+ * `TerminalTab` / `BrowserTab` 继承已绑定的子会话工作区，避免主栏切到启动器或工具标签后误回退至未绑定 Home）。
+ *
+ * 优先级：
+ * 1. 当前聚焦标签为 `session` → 直接返回 `focused.sessionId`；
+ * 2. 当前聚焦标签为工具标签（`launcher` / `file` / `terminal` / `browser` / `fork`）：
+ *    a. 工具标签自身携带的 `sessionId`；
+ *    b. 沿 `returnTabId` 链（最多 4 跳）追溯源标签（命中 `session` 立即返回；命中已绑定工作区的 `home` 返回 `homeSessionId`）；
+ *    c. 对侧分屏当前激活标签（`session` 或携带 `sessionId` 的工具标签）；
+ *    d. 当前 Space 最近一次激活且仍打开着的 `session` 标签（`lastActiveSessionId`）；
+ *    e. 从右到左回溯当前分屏与对侧分屏已打开的 `session` 标签，优先命中已绑定工作区的子会话，其次取最近打开的子会话；
+ * 3. 非工具标签但主栏激活为 `session` → 返回 `primaryActiveTab.sessionId`；
+ * 4. 最终回退 `homeSessionId`。
+ */
+export function resolveWorkspaceContextSessionId(params: {
+  layout: BotSpaceLayout;
+  primaryActiveTab: SpaceTab | null;
+  secondaryActiveTab: SpaceTab | null;
+  lastActiveSessionId: string | null;
+  homeSessionId: string | null;
+  cachedSessions?: readonly Pick<
+    Session,
+    'id' | 'worktree_id' | 'project_id'
+  >[];
+}): string | null {
+  const {
+    layout,
+    primaryActiveTab,
+    secondaryActiveTab,
+    lastActiveSessionId,
+    homeSessionId,
+    cachedSessions = [],
+  } = params;
+
+  const isSecondaryFocused =
+    layout.focusedPane === 'secondary' && secondaryActiveTab !== null;
+  const focused = isSecondaryFocused ? secondaryActiveTab : primaryActiveTab;
+  const otherActive = isSecondaryFocused
+    ? primaryActiveTab
+    : secondaryActiveTab;
+
+  if (focused?.kind === 'session' && focused.sessionId) {
+    return focused.sessionId;
+  }
+
+  if (focused && TOOL_TAB_KINDS.has(focused.kind)) {
+    if (focused.sessionId) {
+      return focused.sessionId;
+    }
+
+    const sessionById = new Map(cachedSessions.map((s) => [s.id, s]));
+    const primaryTabs = layout.primary.tabs;
+    const secondaryTabs = layout.secondary?.tabs ?? [];
+    const allTabs = [...primaryTabs, ...secondaryTabs];
+    const tabById = new Map(allTabs.map((tab) => [tab.id, tab]));
+
+    // Follow returnTabId chain (up to 4 hops) back to the originating session tab
+    let cursorReturnId = focused.returnTabId;
+    const visited = new Set<string>([focused.id]);
+    for (let hop = 0; hop < 4 && cursorReturnId; hop += 1) {
+      if (visited.has(cursorReturnId)) break;
+      visited.add(cursorReturnId);
+      const origin = tabById.get(cursorReturnId);
+      if (!origin) break;
+      if (origin.kind === 'session' && origin.sessionId) {
+        return origin.sessionId;
+      }
+      if (origin.sessionId) {
+        return origin.sessionId;
+      }
+      if (origin.kind === 'home') {
+        if (
+          homeSessionId &&
+          hasBoundWorkspace(sessionById.get(homeSessionId))
+        ) {
+          return homeSessionId;
+        }
+        break;
+      }
+      cursorReturnId = origin.returnTabId;
+    }
+
+    // Opposite pane active tab (classic split-pane companion chat)
+    if (otherActive?.kind === 'session' && otherActive.sessionId) {
+      return otherActive.sessionId;
+    }
+    if (otherActive?.sessionId) {
+      return otherActive.sessionId;
+    }
+
+    // Most recently active open session tab in this space
+    const openSessionTabsCurrentFirst = isSecondaryFocused
+      ? [...[...secondaryTabs].reverse(), ...[...primaryTabs].reverse()]
+      : [...[...primaryTabs].reverse(), ...[...secondaryTabs].reverse()];
+    const openSessionIds = openSessionTabsCurrentFirst
+      .filter((tab): tab is SpaceTab & { sessionId: string } =>
+        Boolean(tab.kind === 'session' && tab.sessionId),
+      )
+      .map((tab) => tab.sessionId);
+
+    if (lastActiveSessionId && openSessionIds.includes(lastActiveSessionId)) {
+      return lastActiveSessionId;
+    }
+
+    // Prefer an open child session with an explicitly bound worktree/project
+    const boundOpenSessionId = openSessionIds.find((sid) =>
+      hasBoundWorkspace(sessionById.get(sid)),
+    );
+    if (boundOpenSessionId) {
+      return boundOpenSessionId;
+    }
+
+    // Fall back to the most recently opened session tab before Home
+    if (openSessionIds[0]) {
+      return openSessionIds[0];
+    }
+
+    return homeSessionId;
+  }
+
+  if (primaryActiveTab?.kind === 'session' && primaryActiveTab.sessionId) {
+    return primaryActiveTab.sessionId;
+  }
+  return homeSessionId;
+}
 
 export interface SessionRouteOwnership {
   botId: string | null;
@@ -79,4 +227,62 @@ export function resolveCodeWorktreeId(params: {
 
   const targetBot = botId ? bots.find((b) => b.id === botId) : undefined;
   return findPrimaryForProject(targetBot?.project_ids[0]) ?? null;
+}
+
+function resolveChatTabDraftKey(
+  tab: SpaceTab | null,
+  botId: string | null,
+  homeSessionId: string | null,
+): string | null {
+  if (!tab) return null;
+  if (tab.kind === 'draft') {
+    return `draft:${tab.id}`;
+  }
+  if (tab.kind === 'session' && tab.sessionId) {
+    return draftKey(tab.sessionId);
+  }
+  if (tab.kind === 'home') {
+    if (homeSessionId) return draftKey(homeSessionId);
+    const targetBotId = tab.botId ?? botId;
+    return targetBotId ? `new:bot:${targetBotId}` : draftKey(null);
+  }
+  return null;
+}
+
+/**
+ * 解析与工具标签页（如分屏 `BrowserTab`）配对的聊天输入框草稿存储键。
+ * 优先绑定对侧分屏的活跃聊天标签（支持 `draft:${tab.id}`、已建库 `session` 及未建库 `home`），
+ * 防止草稿子会话下分屏浏览器的批注与截图静默串台到 `Home` 标签页。
+ */
+export function resolveCompanionChatDraftKey(params: {
+  pane: SpacePaneKey;
+  primaryActiveTab: SpaceTab | null;
+  secondaryActiveTab: SpaceTab | null;
+  botId: string | null;
+  homeSessionId: string | null;
+  contextSessionId: string | null;
+}): string {
+  const {
+    pane,
+    primaryActiveTab,
+    secondaryActiveTab,
+    botId,
+    homeSessionId,
+    contextSessionId,
+  } = params;
+  const partnerTab =
+    pane === 'secondary' ? primaryActiveTab : secondaryActiveTab;
+  const partnerKey = resolveChatTabDraftKey(partnerTab, botId, homeSessionId);
+  if (partnerKey) return partnerKey;
+
+  const primaryKey = resolveChatTabDraftKey(
+    primaryActiveTab,
+    botId,
+    homeSessionId,
+  );
+  if (primaryKey) return primaryKey;
+
+  if (contextSessionId) return draftKey(contextSessionId);
+  if (homeSessionId) return draftKey(homeSessionId);
+  return botId ? `new:bot:${botId}` : draftKey(null);
 }

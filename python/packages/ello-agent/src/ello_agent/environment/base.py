@@ -37,6 +37,7 @@ class EntryInfo:
     mode: int
     modified_time: datetime
     symlink_target: Path | None = None
+    real_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -46,6 +47,15 @@ class CommandResult:
     stdout: str
     stderr: str
     exit_code: int
+
+
+class CommandTimeoutError(TimeoutError):
+    """命令超时异常，携带超时前已截获的头尾 stdout 与 stderr。"""
+
+    def __init__(self, message: str, *, stdout: str = "", stderr: str = "") -> None:
+        super().__init__(message)
+        self.stdout = stdout
+        self.stderr = stderr
 
 
 @dataclass(frozen=True)

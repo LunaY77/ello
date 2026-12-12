@@ -211,7 +211,7 @@ async def test_asgi_end_to_end_fs_projects_worktrees_git_and_prs(tmp_path: Path)
     hdr = {"Authorization": f"Bearer {_AUTH_BEARER}"}
 
     try:
-        bot = await BotRepository(db).create(handle="api-bot", display_name="API Bot")
+        bot = await BotRepository(db).create(name="api-bot")
         outside = tmp_path.parent / "outside-probe"
         escape_link = tmp_path / "symlink-escape"
         escape_link.symlink_to(outside)

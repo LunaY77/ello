@@ -1,45 +1,31 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { Check, ChevronDown, Shield } from 'lucide-react';
+import { X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
   BOT_TEMPLATES,
-  uniqueTemplateHandle,
-  validateBotHandle,
+  uniqueTemplateBotName,
+  validateNewBotName,
   type BotTemplateKey,
 } from '../model/bot-templates';
 
 import {
-  BotAvatar,
-  BotAvatarPicker,
-  HarnessIcon,
-} from '@/components/bot-avatar';
-import { Button } from '@/components/ui/button';
+  formatOfferOrigin,
+  NEW_BOT_COPY,
+  NEW_BOT_TEMPLATE_AVATARS,
+  type NewBotPopoverId,
+} from './new-bot-copy';
+import { NewBotIdentityStage } from './NewBotIdentityStage';
+import { NewBotPropertyGrid } from './NewBotPropertyGrid';
+import { NewBotTemplateMenu } from './NewBotTemplateMenu';
+
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
-  DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover';
-import { Textarea } from '@/components/ui/textarea';
 import {
   queryKeys,
   useBots,
@@ -50,9 +36,8 @@ import {
 } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
-  EFFORT_SHORT,
   HARNESS_ORDER,
-  REASONING_EFFORTS,
+  type Bot,
   type BotColorToken,
   type BotIconName,
   type BotPermissionMode,
@@ -61,42 +46,22 @@ import {
 } from '@/lib/api';
 import { buildHarnessCapabilityCatalog } from '@/lib/composer';
 import { describeError } from '@/lib/errors';
-import type { MessageKey } from '@/lib/i18n';
 import { navigateBot } from '@/lib/navigation';
-import { useDialog, useOverlaysActions } from '@/store/overlays';
+import {
+  useDialog,
+  useNewBotOfferDraft,
+  useOverlaysActions,
+  type NewBotOfferDraft,
+} from '@/store/overlays';
 import { getPrefsActions } from '@/store/prefs';
 import { getWorkbenchActions } from '@/store/workbench';
-import { cn } from '@/utils/cn';
-
-const PERM_LABEL_KEYS: Record<BotPermissionMode, MessageKey> = {
-  inherit: 'bot.permInherit',
-  ask: 'composer.permAskLabel',
-  accept_edits: 'composer.permAcceptEditsLabel',
-  smart_auto: 'composer.permSmartAutoLabel',
-  full_access: 'composer.permFullAccessLabel',
-};
-
-const PERM_ORDER: readonly BotPermissionMode[] = [
-  'inherit',
-  'ask',
-  'accept_edits',
-  'smart_auto',
-  'full_access',
-];
-
-const HARNESS_DISPLAY_NAMES: Record<HarnessId, string> = {
-  native: 'Ello Native',
-  claude: 'Claude Code',
-  codex: 'Codex',
-  agy: 'Antigravity',
-};
 
 interface DraftBotForm {
   template: BotTemplateKey;
   icon: BotIconName;
   color: BotColorToken;
   avatar?: string;
-  handle: string;
+  name: string;
   role: string;
   soul: string;
   engine: HarnessId;
@@ -106,25 +71,36 @@ interface DraftBotForm {
   perm: BotPermissionMode;
   projects: string[];
   tools: { web: boolean; browser: boolean; terminal: boolean };
+  savedWebBeforeAgy: boolean;
   connectorIds: string[];
 }
 
-const TEMPLATE_AVATARS: Record<BotTemplateKey, string> = {
-  blank: 'preset:robot',
-  dev: 'preset:turtle',
-  brief: 'preset:owl',
-  research: 'preset:fox',
-  qa: 'preset:shiba',
-};
+export interface NewBotDialogProps {
+  /** 可选受控提议草稿（未传时自动读取 `overlays.newBotOfferDraft`）。 */
+  proposal?: NewBotOfferDraft | null;
+  /** 当由提议草稿创建成功时的可选回调。 */
+  onAcceptedOffer?: (created: Bot) => void;
+  /** Storybook / 受控场景可选：覆盖默认展开状态。 */
+  openOverride?: boolean;
+  /** Storybook / 测试场景可选：初始打开指定浮层。 */
+  initialPopover?: NewBotPopoverId | null;
+  /** Storybook / 测试场景可选：初始套用指定模板。 */
+  initialTemplate?: BotTemplateKey;
+  /** Storybook / 测试场景可选：初始展示名称校验错误。 */
+  initialNameError?: string | null;
+}
 
-function initialForm(defaultModel = ''): DraftBotForm {
+function createBlankForm(defaultModel = ''): DraftBotForm {
   const blank = BOT_TEMPLATES[0];
+  const defaultTools = blank
+    ? { ...blank.tools }
+    : { web: true, browser: true, terminal: true };
   return {
     template: 'blank',
     icon: blank?.icon ?? 'spark',
     color: blank?.color ?? 'indigo',
-    avatar: TEMPLATE_AVATARS.blank,
-    handle: '',
+    avatar: NEW_BOT_TEMPLATE_AVATARS.blank,
+    name: '',
     role: '',
     soul: '',
     engine: blank?.engine ?? 'native',
@@ -133,15 +109,66 @@ function initialForm(defaultModel = ''): DraftBotForm {
     fast: false,
     perm: blank?.perm ?? 'accept_edits',
     projects: [],
-    tools: { web: false, browser: false, terminal: false },
+    tools: defaultTools,
+    savedWebBeforeAgy: defaultTools.web,
     connectorIds: [],
   };
 }
 
-/** 新建 Bot 对话框：模板预设、头像与色盘、@handle 校验、动态 `/v1/harnesses` 引擎/模型、五级权限、范围与人设说明。 */
-export function NewBotDialog() {
-  const open = useDialog() === 'new-bot';
-  const openDialog = useOverlaysActions().openDialog;
+function createFormFromOffer(
+  draft: NewBotOfferDraft,
+  fallbackModel: (engine: HarnessId) => string,
+): DraftBotForm {
+  const p = draft.proposal;
+  const engine: HarnessId = p.default_harness_id ?? 'native';
+  const rawTools = p.tools_config ?? {
+    web: true,
+    browser: true,
+    terminal: true,
+  };
+  return {
+    template: 'blank',
+    icon: 'spark',
+    color: 'indigo',
+    avatar: p.avatar_ref ?? undefined,
+    name: p.name,
+    role: p.role ?? '',
+    soul: p.initial_soul ?? '',
+    engine,
+    model: p.default_model ?? fallbackModel(engine),
+    effort: p.default_effort ?? 'medium',
+    fast: p.default_fast ?? false,
+    perm: p.default_permission_mode ?? 'accept_edits',
+    projects: [...(p.project_ids ?? [])],
+    tools: {
+      web: engine === 'agy' ? true : rawTools.web,
+      browser: rawTools.browser,
+      terminal: rawTools.terminal,
+    },
+    savedWebBeforeAgy: rawTools.web,
+    connectorIds: [...(p.connector_ids ?? [])],
+  };
+}
+
+/**
+ * `NewBotDialog v2.1`（`620 × 462px` 一屏零滚动、顶栏原地模板切换、56px 头像 3×3 选择器、
+ * 三行自解释键值属性表、零灰色解释小字），同时服务顶栏/侧栏「+ 新建 Bot」与对话内 `BotCreateOfferCard`「编辑…」入口。
+ */
+export function NewBotDialog({
+  proposal: controlledProposal,
+  onAcceptedOffer,
+  openOverride,
+  initialPopover = null,
+  initialTemplate,
+  initialNameError = null,
+}: NewBotDialogProps = {}) {
+  const storeOpen = useDialog() === 'new-bot';
+  const storeOfferDraft = useNewBotOfferDraft();
+  const { openDialog, clearNewBotOfferDraft } = useOverlaysActions();
+  const open = openOverride ?? storeOpen;
+  const activeOffer =
+    controlledProposal !== undefined ? controlledProposal : storeOfferDraft;
+
   const shell = useShell();
   const queryClient = useQueryClient();
   const { bots } = useBots();
@@ -156,17 +183,18 @@ export function NewBotDialog() {
   );
 
   const pickDefaultModel = useCallback(
-    (engineId: HarnessId): string => {
-      const cap = harnessCatalog[engineId];
-      return cap.models[0]?.id ?? '';
-    },
+    (engineId: HarnessId): string =>
+      harnessCatalog[engineId].models[0]?.id ?? '',
     [harnessCatalog],
   );
 
-  const [form, setForm] = useState<DraftBotForm>(() => initialForm());
-  const [handleError, setHandleError] = useState<string | null>(null);
+  const [form, setForm] = useState<DraftBotForm>(() => createBlankForm());
+  const [nameError, setNameError] = useState<string | null>(initialNameError);
   const [submitting, setSubmitting] = useState(false);
-  const handleInputRef = useRef<HTMLInputElement>(null);
+  const [openPopover, setOpenPopover] = useState<NewBotPopoverId | null>(
+    initialPopover,
+  );
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -176,26 +204,21 @@ export function NewBotDialog() {
     };
   }, []);
 
-  const existingHandles = useMemo(() => bots.map((b) => b.handle), [bots]);
-
+  const existingNames = useMemo(() => bots.map((b) => b.name), [bots]);
   const effectiveModel = form.model || pickDefaultModel(form.engine);
 
-  const close = useCallback(() => {
-    openDialog(null);
-    setForm(initialForm());
-    setHandleError(null);
-  }, [openDialog]);
-
-  const applyTemplate = useCallback(
-    (key: BotTemplateKey) => {
-      const tpl = BOT_TEMPLATES.find((item) => item.key === key);
-      if (!tpl) return;
-      setForm({
+  const buildTemplateForm = useCallback(
+    (key: BotTemplateKey): DraftBotForm => {
+      const tpl =
+        BOT_TEMPLATES.find((item) => item.key === key) ?? BOT_TEMPLATES[0];
+      if (!tpl) return createBlankForm(pickDefaultModel('native'));
+      return {
         template: key,
         icon: tpl.icon,
         color: tpl.color,
-        avatar: TEMPLATE_AVATARS[key],
-        handle: uniqueTemplateHandle(tpl.handle, existingHandles),
+        avatar: NEW_BOT_TEMPLATE_AVATARS[key],
+        name:
+          key === 'blank' ? '' : uniqueTemplateBotName(tpl.name, existingNames),
         role: pick(tpl.role),
         soul: pick(tpl.soul),
         engine: tpl.engine,
@@ -204,28 +227,131 @@ export function NewBotDialog() {
         fast: tpl.fast,
         perm: tpl.perm,
         projects: [],
-        tools: { ...tpl.tools },
+        tools: {
+          ...tpl.tools,
+          web: tpl.engine === 'agy' ? true : tpl.tools.web,
+        },
+        savedWebBeforeAgy: tpl.tools.web,
         connectorIds: [],
-      });
-      setHandleError(null);
+      };
     },
-    [existingHandles, pick, pickDefaultModel],
+    [existingNames, pick, pickDefaultModel],
+  );
+
+  // 弹窗打开或预填提议变化时同步草稿状态（支持 Storybook 初始态与重名冲突自动聚焦）。
+  useEffect(() => {
+    if (!open) return;
+    setOpenPopover(initialPopover);
+    if (activeOffer) {
+      setForm(createFormFromOffer(activeOffer, pickDefaultModel));
+      if (activeOffer.focusNameOnConflict) {
+        setNameError(pick(NEW_BOT_COPY.errTaken));
+        requestAnimationFrame(() => {
+          nameInputRef.current?.focus();
+          nameInputRef.current?.select();
+        });
+      } else {
+        setNameError(initialNameError);
+      }
+      return;
+    }
+    if (initialTemplate && initialTemplate !== 'blank') {
+      setForm(buildTemplateForm(initialTemplate));
+    } else {
+      setForm(createBlankForm(pickDefaultModel('native')));
+    }
+    setNameError(initialNameError);
+    // 仅在 open / activeOffer / 初始夹具切换时初始化，不随用户键入重置。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    open,
+    activeOffer?.offerId,
+    activeOffer?.focusNameOnConflict,
+    initialTemplate,
+    initialPopover,
+    initialNameError,
+  ]);
+
+  const close = useCallback(() => {
+    openDialog(null);
+    clearNewBotOfferDraft();
+    setOpenPopover(null);
+    setForm(createBlankForm());
+    setNameError(null);
+  }, [clearNewBotOfferDraft, openDialog]);
+
+  const applyTemplate = useCallback(
+    (key: BotTemplateKey) => {
+      if (activeOffer && controlledProposal === undefined) {
+        clearNewBotOfferDraft();
+      }
+      setForm(buildTemplateForm(key));
+      setNameError(null);
+    },
+    [activeOffer, buildTemplateForm, clearNewBotOfferDraft, controlledProposal],
+  );
+
+  const handleSelectEngineModel = useCallback(
+    (nextEngine: HarnessId, nextModel: string) => {
+      setForm((prev) => {
+        let nextWeb = prev.tools.web;
+        let nextSavedWeb = prev.savedWebBeforeAgy;
+        if (prev.engine !== 'agy' && nextEngine === 'agy') {
+          nextSavedWeb = prev.tools.web;
+          nextWeb = true;
+        } else if (prev.engine === 'agy' && nextEngine !== 'agy') {
+          nextWeb = prev.savedWebBeforeAgy;
+        }
+        return {
+          ...prev,
+          engine: nextEngine,
+          model: nextModel,
+          tools: { ...prev.tools, web: nextWeb },
+          savedWebBeforeAgy: nextSavedWeb,
+        };
+      });
+    },
+    [],
+  );
+
+  const handlePopoverOpenChange = useCallback(
+    (id: NewBotPopoverId, next: boolean) => {
+      setOpenPopover((prev) => (next ? id : prev === id ? null : prev));
+    },
+    [],
+  );
+
+  const handleToggleTool = useCallback(
+    (tool: 'web' | 'browser' | 'terminal') => {
+      setForm((prev) => {
+        if (tool === 'web' && prev.engine === 'agy') return prev;
+        const nextValue = !prev.tools[tool];
+        return {
+          ...prev,
+          tools: { ...prev.tools, [tool]: nextValue },
+          savedWebBeforeAgy:
+            tool === 'web' ? nextValue : prev.savedWebBeforeAgy,
+        };
+      });
+    },
+    [],
   );
 
   const handleSubmit = useCallback(async () => {
-    const check = validateBotHandle(form.handle, existingHandles);
+    const check = validateNewBotName(form.name, existingNames);
     if (check.errorKey) {
-      setHandleError(t(check.errorKey));
-      handleInputRef.current?.focus();
+      setNameError(t(check.errorKey));
+      setOpenPopover(null);
+      nameInputRef.current?.focus();
       return;
     }
     if (!shell || submitting) return;
+    setOpenPopover(null);
     setSubmitting(true);
     try {
       const created = await shell.api.createBot({
-        handle: check.handle,
-        display_name: check.handle,
-        role: form.role.trim() || check.handle,
+        name: check.name,
+        role: form.role.trim() || check.name,
         icon: form.icon,
         color: form.color,
         avatar_ref: form.avatar ?? null,
@@ -242,14 +368,14 @@ export function NewBotDialog() {
         paused: false,
         project_ids: form.projects,
         tools_config: {
-          web: form.tools.web,
+          web: form.engine === 'agy' ? true : form.tools.web,
           browser: form.tools.browser,
           terminal: form.tools.terminal,
           computer_use: false,
         },
         initial_soul: form.soul.trim()
-          ? `# @${check.handle}\n\n${form.soul.trim()}\n`
-          : `# @${check.handle}\n\n`,
+          ? `# ${check.name}\n\n${form.soul.trim()}\n`
+          : `# ${check.name}\n\n`,
       });
       if (form.connectorIds.length > 0) {
         await Promise.allSettled(
@@ -258,14 +384,37 @@ export function NewBotDialog() {
           ),
         );
       }
+      if (activeOffer) {
+        try {
+          await shell.api.resolveBotOffer(
+            activeOffer.sessionId,
+            activeOffer.offerId,
+            {
+              status: 'created',
+              created_bot_id: created.id,
+              created_bot_name: created.name,
+              created_bot_avatar_ref: created.avatar_ref ?? null,
+            },
+          );
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.transcript(activeOffer.sessionId),
+          });
+        } catch (resolveErr: unknown) {
+          toast.error(describeError(resolveErr).text);
+        }
+      }
       void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+      onAcceptedOffer?.(created);
       if (!mountedRef.current) return;
+      const cameFromOffer = Boolean(activeOffer);
       close();
-      getPrefsActions().setRightPanelOpen(true);
-      getWorkbenchActions().setActiveTab('info');
-      navigateBot(created.id);
-      toast(`${t('bot.created')} @${created.handle}`);
+      if (!cameFromOffer) {
+        getPrefsActions().setRightPanelOpen(true);
+        getWorkbenchActions().setActiveTab('info');
+        navigateBot(created.id);
+      }
+      toast(`${pick(NEW_BOT_COPY.createdPrefix)} ${created.name}`);
     } catch (error: unknown) {
       if (mountedRef.current) {
         toast.error(describeError(error).text);
@@ -276,18 +425,18 @@ export function NewBotDialog() {
       }
     }
   }, [
+    activeOffer,
     close,
     effectiveModel,
-    existingHandles,
+    existingNames,
     form,
+    onAcceptedOffer,
+    pick,
     queryClient,
     shell,
     submitting,
     t,
   ]);
-
-  const activeHarnessName = HARNESS_DISPLAY_NAMES[form.engine];
-  const activePermLabelKey = PERM_LABEL_KEYS[form.perm];
 
   const orderedHarnessIds = useMemo(() => {
     const present = new Set(harnesses.map((h) => h.harness_id));
@@ -302,447 +451,182 @@ export function NewBotDialog() {
         if (!next) close();
       }}
     >
-      <DialogContent className="flex max-h-[85dvh] flex-col gap-0 p-0 sm:max-w-xl">
-        <DialogHeader className="border-b border-border px-6 py-4">
-          <DialogTitle>{t('nav.newBot')}</DialogTitle>
+      <DialogContent
+        showCloseButton={false}
+        data-testid="new-bot-dialog"
+        onKeyDown={(event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+            event.preventDefault();
+            void handleSubmit();
+          }
+        }}
+        className="flex w-[620px] max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-visible rounded-[14px] border-border bg-popover p-0 text-popover-foreground shadow-lg data-[state=closed]:duration-120 data-[state=closed]:ease-[var(--ease-out)] data-[state=open]:duration-160 data-[state=open]:ease-[var(--ease-out)] sm:max-w-[620px]"
+      >
+        {/* Zone 1: Header + Inline Template Switcher */}
+        <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border/75 pr-3.5 pl-5">
+          <DialogTitle className="m-0 text-[14px] font-semibold tracking-[-0.012em] text-foreground">
+            {pick(NEW_BOT_COPY.title)}
+          </DialogTitle>
           <DialogDescription className="sr-only">
-            {t('bot.createTitle')}
+            {pick(NEW_BOT_COPY.title)}
           </DialogDescription>
-        </DialogHeader>
-
-        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 py-5">
-          {/* Templates */}
-          <div className="flex flex-col gap-2">
-            <span className="text-xs font-semibold text-muted-foreground">
-              {t('bot.templates')}
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {BOT_TEMPLATES.map((tpl) => {
-                const pressed = form.template === tpl.key;
-                return (
-                  <button
-                    key={tpl.key}
-                    type="button"
-                    aria-pressed={pressed}
-                    onClick={() => {
-                      applyTemplate(tpl.key);
-                    }}
-                    className={cn(
-                      'inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors',
-                      pressed
-                        ? 'border-primary/50 bg-primary/10 text-foreground'
-                        : 'border-border bg-background text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                    )}
-                  >
-                    <BotAvatar
-                      icon={tpl.icon}
-                      color={tpl.color}
-                      avatar={TEMPLATE_AVATARS[tpl.key]}
-                      size="xs"
-                    />
-                    <span>{t(tpl.labelKey)}</span>
-                  </button>
-                );
-              })}
-            </div>
+          <div className="flex items-center gap-1.5">
+            <NewBotTemplateMenu
+              template={form.template}
+              open={openPopover === 'templates'}
+              onOpenChange={(next) => {
+                handlePopoverOpenChange('templates', next);
+              }}
+              onSelectTemplate={applyTemplate}
+            />
+            <div aria-hidden="true" className="mx-0.5 h-4 w-px bg-border/75" />
+            <button
+              type="button"
+              onClick={close}
+              aria-label={pick(NEW_BOT_COPY.close)}
+              className="grid size-7 place-items-center rounded-[7px] text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.95] pointer-hover:bg-accent pointer-hover:text-foreground"
+            >
+              <X aria-hidden="true" className="size-[15px]" />
+            </button>
           </div>
+        </header>
 
-          {/* Identity row */}
-          <div className="grid grid-cols-[auto_1fr_1fr] items-start gap-3">
-            <div className="pt-5">
-              <Popover>
-                <PopoverTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label={t('bot.changeAvatar')}
-                    className="rounded-[12px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-                  >
-                    <BotAvatar
-                      icon={form.icon}
-                      color={form.color}
-                      avatar={form.avatar}
-                      size="lg"
-                    />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent align="start" className="w-64 p-3">
-                  <BotAvatarPicker
-                    avatar={form.avatar}
-                    icon={form.icon}
-                    color={form.color}
-                    onChange={(patch) => {
-                      setForm((prev) => ({
-                        ...prev,
-                        ...(patch.avatar !== undefined
-                          ? { avatar: patch.avatar || undefined }
-                          : {}),
-                        ...(patch.icon ? { icon: patch.icon } : {}),
-                        ...(patch.color ? { color: patch.color } : {}),
-                      }));
-                    }}
-                  />
-                </PopoverContent>
-              </Popover>
-            </div>
+        {/* Body (620 × 462px 一屏零滚动；仅超矮视口允许内部滚动) */}
+        <div className="flex max-h-[calc(100dvh-116px)] flex-col gap-[14px] overflow-y-auto px-5 pt-[18px] pb-[14px]">
+          {/* Zone 2: Identity Stage */}
+          <NewBotIdentityStage
+            avatar={form.avatar}
+            name={form.name}
+            role={form.role}
+            nameError={nameError}
+            nameInputRef={nameInputRef}
+            avatarOpen={openPopover === 'avatar'}
+            onAvatarOpenChange={(next) => {
+              handlePopoverOpenChange('avatar', next);
+            }}
+            onAvatarChange={(nextAvatar) => {
+              setForm((prev) => ({ ...prev, avatar: nextAvatar }));
+            }}
+            onNameChange={(nextName) => {
+              setForm((prev) => ({ ...prev, name: nextName }));
+              if (nameError) setNameError(null);
+            }}
+            onRoleChange={(nextRole) => {
+              setForm((prev) => ({ ...prev, role: nextRole }));
+            }}
+          />
 
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="nb-handle">{t('bot.handle')}</Label>
-              <div className="relative flex items-center">
-                <span
-                  aria-hidden
-                  className="pointer-events-none absolute left-2.5 font-mono text-sm text-muted-foreground"
-                >
-                  @
+          {/* Zone 3: Unified Prompt Canvas (强制 resize-none，消除斜纹拉手) */}
+          <div className="rounded-[10px] border border-border bg-muted/55 transition-[background-color,border-color,box-shadow] duration-[140ms] focus-within:border-foreground/30 focus-within:bg-background focus-within:ring-[3px] focus-within:ring-foreground/[0.06] dark:bg-background/60">
+            <div className="flex items-center justify-between px-3.5 pt-2 pb-0.5">
+              <label
+                htmlFor="nb-soul"
+                className="text-[11.5px] font-medium text-muted-foreground/85 select-none"
+              >
+                {pick(NEW_BOT_COPY.soulLabel)}
+              </label>
+              {form.soul.length >= 240 && (
+                <span className="text-[11px] text-muted-foreground tabular-nums">
+                  {form.soul.length} / 2000
                 </span>
-                <Input
-                  ref={handleInputRef}
-                  id="nb-handle"
-                  value={form.handle}
-                  placeholder="my-bot"
-                  autoComplete="off"
-                  spellCheck={false}
-                  aria-invalid={Boolean(handleError)}
-                  aria-describedby={handleError ? 'nb-handle-error' : undefined}
-                  onChange={(event) => {
-                    setForm((prev) => ({
-                      ...prev,
-                      handle: event.target.value,
-                    }));
-                    if (handleError) setHandleError(null);
-                  }}
-                  className="pl-6 font-mono text-sm"
-                />
-              </div>
-              {handleError && (
-                <p
-                  id="nb-handle-error"
-                  role="alert"
-                  className="text-2xs text-destructive"
-                >
-                  {handleError}
-                </p>
               )}
             </div>
-
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="nb-role">{t('bot.roleLine')}</Label>
-              <Input
-                id="nb-role"
-                value={form.role}
-                placeholder={t('bot.rolePh')}
-                onChange={(event) => {
-                  setForm((prev) => ({ ...prev, role: event.target.value }));
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Soul */}
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="nb-soul">{t('bot.personaDuty')}</Label>
-            <Textarea
+            <textarea
               id="nb-soul"
               rows={3}
               value={form.soul}
-              placeholder={t('bot.personaPh')}
+              placeholder={pick(NEW_BOT_COPY.soulPlaceholder)}
               onChange={(event) => {
                 setForm((prev) => ({ ...prev, soul: event.target.value }));
               }}
+              className="block max-h-[136px] min-h-[84px] w-full resize-none border-0 bg-transparent px-3.5 pt-0.5 pb-2.5 text-[13px] leading-[1.6] text-foreground outline-none placeholder:text-muted-foreground/70"
             />
           </div>
 
-          {/* Harness + Model + Effort + Permission */}
-          <div className="flex flex-col gap-2">
-            <span className="text-xs font-semibold text-muted-foreground">
-              {t('bot.agentAndModel')}
-            </span>
-            <div className="flex flex-wrap items-center gap-2">
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label={t('bot.agentAndModel')}
-                    className="flex-1 justify-between"
-                  >
-                    <span className="inline-flex items-center gap-1.5 truncate">
-                      <HarnessIcon engine={form.engine} />
-                      <span>{activeHarnessName}</span>
-                      {effectiveModel && (
-                        <>
-                          <span aria-hidden className="text-muted-foreground">
-                            ·
-                          </span>
-                          <span className="truncate font-normal text-muted-foreground">
-                            {effectiveModel}
-                          </span>
-                        </>
-                      )}
-                    </span>
-                    <ChevronDown className="size-3.5 text-muted-foreground" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  className="max-h-72 w-64 overflow-y-auto"
-                >
-                  {orderedHarnessIds.map((engineId, idx) => {
-                    const cap = harnessCatalog[engineId];
-                    const models = cap.models;
-                    return (
-                      <div key={engineId}>
-                        {idx > 0 && <DropdownMenuSeparator />}
-                        <DropdownMenuLabel className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-                          <HarnessIcon engine={engineId} />
-                          {HARNESS_DISPLAY_NAMES[engineId]}
-                        </DropdownMenuLabel>
-                        {models.length > 0 ? (
-                          models.map((model) => (
-                            <DropdownMenuItem
-                              key={`${engineId}:${model.id}`}
-                              onSelect={() => {
-                                setForm((prev) => ({
-                                  ...prev,
-                                  engine: engineId,
-                                  model: model.id,
-                                }));
-                              }}
-                            >
-                              <span className="flex-1">{model.name}</span>
-                              {form.engine === engineId &&
-                                effectiveModel === model.id && (
-                                  <Check className="size-3.5 text-primary" />
-                                )}
-                            </DropdownMenuItem>
-                          ))
-                        ) : (
-                          <DropdownMenuItem
-                            onSelect={() => {
-                              setForm((prev) => ({
-                                ...prev,
-                                engine: engineId,
-                                model: '',
-                              }));
-                            }}
-                          >
-                            <span className="flex-1">
-                              {HARNESS_DISPLAY_NAMES[engineId]}
-                            </span>
-                            {form.engine === engineId && (
-                              <Check className="size-3.5 text-primary" />
-                            )}
-                          </DropdownMenuItem>
-                        )}
-                      </div>
-                    );
-                  })}
-                </DropdownMenuContent>
-              </DropdownMenu>
-
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label={t('composer.effort')}
-                  >
-                    <span>{EFFORT_SHORT[form.effort]}</span>
-                    <ChevronDown className="size-3.5 text-muted-foreground" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-36">
-                  {REASONING_EFFORTS.map((effort) => (
-                    <DropdownMenuItem
-                      key={effort}
-                      onSelect={() => {
-                        setForm((prev) => ({ ...prev, effort }));
-                      }}
-                    >
-                      <span className="flex-1">{EFFORT_SHORT[effort]}</span>
-                      {form.effort === effort && (
-                        <Check className="size-3.5 text-primary" />
-                      )}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    aria-label={t('bot.permissions')}
-                  >
-                    <Shield className="size-3.5 text-muted-foreground" />
-                    <span>{t(activePermLabelKey)}</span>
-                    <ChevronDown className="size-3.5 text-muted-foreground" />
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-52">
-                  {PERM_ORDER.map((choice) => (
-                    <DropdownMenuItem
-                      key={choice}
-                      onSelect={() => {
-                        setForm((prev) => ({ ...prev, perm: choice }));
-                      }}
-                    >
-                      <span className="flex-1">
-                        {t(PERM_LABEL_KEYS[choice])}
-                      </span>
-                      {form.perm === choice && (
-                        <Check className="size-3.5 text-primary" />
-                      )}
-                    </DropdownMenuItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
-            </div>
-          </div>
-
-          {/* Scope: projects, tools, connectors */}
-          <div className="flex flex-col gap-3 rounded-xl border border-border bg-muted/30 p-3.5">
-            <ScopeRow label={t('bot.linkedProj')}>
-              {projects.map((project) => {
-                const on = form.projects.includes(project.id);
-                return (
-                  <ToggleChip
-                    key={project.id}
-                    pressed={on}
-                    mono
-                    onClick={() => {
-                      setForm((prev) => ({
-                        ...prev,
-                        projects: on
-                          ? prev.projects.filter((id) => id !== project.id)
-                          : [...prev.projects, project.id],
-                      }));
-                    }}
-                  >
-                    {project.name}
-                  </ToggleChip>
-                );
-              })}
-            </ScopeRow>
-
-            <ScopeRow label={t('bot.tools')}>
-              {(
-                [
-                  ['web', 'bot.tWeb'],
-                  ['browser', 'bot.tBrowser'],
-                  ['terminal', 'bot.tTerm'],
-                ] as const
-              ).map(([toolKey, labelKey]) => {
-                const on = form.tools[toolKey];
-                return (
-                  <ToggleChip
-                    key={toolKey}
-                    pressed={on}
-                    onClick={() => {
-                      setForm((prev) => ({
-                        ...prev,
-                        tools: { ...prev.tools, [toolKey]: !on },
-                      }));
-                    }}
-                  >
-                    {t(labelKey)}
-                  </ToggleChip>
-                );
-              })}
-            </ScopeRow>
-
-            <ScopeRow label={t('nav.connectors')}>
-              {connectors.map((connector) => {
-                const on = form.connectorIds.includes(connector.id);
-                return (
-                  <ToggleChip
-                    key={connector.id}
-                    pressed={on}
-                    onClick={() => {
-                      setForm((prev) => ({
-                        ...prev,
-                        connectorIds: on
-                          ? prev.connectorIds.filter(
-                              (id) => id !== connector.id,
-                            )
-                          : [...prev.connectorIds, connector.id],
-                      }));
-                    }}
-                  >
-                    {connector.name}
-                  </ToggleChip>
-                );
-              })}
-            </ScopeRow>
-          </div>
+          {/* Zone 4: Self-Explanatory Property Grid */}
+          <NewBotPropertyGrid
+            engine={form.engine}
+            model={effectiveModel}
+            effort={form.effort}
+            fast={form.fast}
+            perm={form.perm}
+            projectIds={form.projects}
+            tools={form.tools}
+            connectorIds={form.connectorIds}
+            orderedHarnessIds={orderedHarnessIds}
+            harnessCatalog={harnessCatalog}
+            projects={projects}
+            connectors={connectors}
+            openPopover={openPopover}
+            onPopoverOpenChange={handlePopoverOpenChange}
+            onSelectEngineModel={handleSelectEngineModel}
+            onToggleFast={(nextFast) => {
+              setForm((prev) => ({ ...prev, fast: nextFast }));
+            }}
+            onSelectEffort={(nextEffort) => {
+              setForm((prev) => ({ ...prev, effort: nextEffort }));
+            }}
+            onSelectPerm={(nextPerm) => {
+              setForm((prev) => ({ ...prev, perm: nextPerm }));
+            }}
+            onToggleProject={(projectId) => {
+              setForm((prev) => ({
+                ...prev,
+                projects: prev.projects.includes(projectId)
+                  ? prev.projects.filter((id) => id !== projectId)
+                  : [...prev.projects, projectId],
+              }));
+            }}
+            onToggleTool={handleToggleTool}
+            onToggleConnector={(connectorId) => {
+              setForm((prev) => ({
+                ...prev,
+                connectorIds: prev.connectorIds.includes(connectorId)
+                  ? prev.connectorIds.filter((id) => id !== connectorId)
+                  : [...prev.connectorIds, connectorId],
+              }));
+            }}
+          />
         </div>
 
-        <DialogFooter className="border-t border-border px-6 py-3.5">
-          <Button type="button" variant="ghost" onClick={close}>
-            {t('common.cancel')}
-          </Button>
-          <Button
-            type="button"
-            variant="default"
-            disabled={submitting}
-            onClick={() => {
-              void handleSubmit();
-            }}
-          >
-            {t('bot.createTitle')}
-          </Button>
-        </DialogFooter>
+        {/* Zone 5: Footer */}
+        <footer className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-t border-border/75 px-5">
+          <div className="min-w-0 truncate text-xs text-muted-foreground">
+            {activeOffer
+              ? pick(formatOfferOrigin(activeOffer.proposerBotName))
+              : ''}
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={close}
+              className="h-8 rounded-[7px] px-3 text-[13px] font-medium text-muted-foreground transition-[background-color,color,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.97] pointer-hover:bg-accent pointer-hover:text-foreground"
+            >
+              {pick(NEW_BOT_COPY.cancel)}
+            </button>
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => {
+                void handleSubmit();
+              }}
+              className="inline-flex h-8 items-center gap-2 rounded-[7px] bg-primary px-3.5 text-[13px] font-medium text-primary-foreground transition-[opacity,transform] duration-[110ms] ease-[var(--ease-out)] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.97] disabled:cursor-default disabled:opacity-55 pointer-hover:not-disabled:opacity-90"
+            >
+              <span>
+                {submitting
+                  ? pick(NEW_BOT_COPY.creating)
+                  : pick(NEW_BOT_COPY.create)}
+              </span>
+              <span
+                aria-hidden="true"
+                className="text-[11px] font-medium opacity-60"
+              >
+                ⌘↵
+              </span>
+            </button>
+          </div>
+        </footer>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function ScopeRow({
-  label,
-  children,
-}: {
-  label: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <div className="flex items-center gap-3">
-      <span className="w-20 shrink-0 text-xs text-muted-foreground">
-        {label}
-      </span>
-      <div className="flex flex-wrap gap-1.5">{children}</div>
-    </div>
-  );
-}
-
-function ToggleChip({
-  pressed,
-  mono = false,
-  onClick,
-  children,
-}: {
-  pressed: boolean;
-  mono?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={pressed}
-      onClick={onClick}
-      className={cn(
-        'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors',
-        mono && 'font-mono',
-        pressed
-          ? 'border-primary/50 bg-primary/10 font-medium text-foreground'
-          : 'border-border bg-background text-muted-foreground hover:text-foreground',
-      )}
-    >
-      {pressed && <Check aria-hidden className="size-3 text-primary" />}
-      {children}
-    </button>
   );
 }

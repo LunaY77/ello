@@ -8,12 +8,13 @@ import { AssistantActions } from './AssistantActions';
 import {
   CompactionPill,
   EventCard,
+  HandoffReceiptCard,
   PrunePill,
   ResumeNote,
   RunEnd,
-  RunStart,
   TitlePill,
 } from './Blocks';
+import { BotCreateOfferCard } from './BotCreateOfferCard';
 import {
   DelegationCancel,
   DelegationCard,
@@ -36,7 +37,7 @@ import { clock } from '@/utils/format';
 export const StepView = memo(function StepView({
   step,
   sessionId,
-  open,
+  open: _open,
   noiseLevel = 'show_all',
   highlighted = false,
   replyQuote,
@@ -71,40 +72,42 @@ export const StepView = memo(function StepView({
   switch (step.kind) {
     case 'owner':
       return (
-        <UserMessage
-          text={step.input.body}
-          images={step.images.map((image) => ({
-            kind: 'record',
-            sessionId,
-            image,
-          }))}
-          files={step.input.files.map((file) => file.name)}
-          channel={step.input.attrs.channel}
-          carried={step.input.carried}
-          replyQuote={replyQuote}
-          onJumpToQuote={onJumpToStep}
-          at={step.at}
-          browserCommentsOpen={browserCommentsOpen}
-          onBrowserCommentsOpenChange={onBrowserCommentsOpenChange}
-          nativeRewindSupported={nativeRewindSupported}
-          running={running}
-          branchGroup={branchGroup}
-          onSelectBranch={onSelectBranch}
-          onRewind={
-            onRequestRewind
-              ? () => {
-                  onRequestRewind(step);
-                }
-              : undefined
-          }
-          onEditAndFork={
-            onEditAndFork
-              ? () => {
-                  onEditAndFork(step);
-                }
-              : undefined
-          }
-        />
+        <div data-step-key={step.key}>
+          <UserMessage
+            text={step.input.body}
+            images={step.images.map((image) => ({
+              kind: 'record',
+              sessionId,
+              image,
+            }))}
+            files={step.input.files.map((file) => file.name)}
+            channel={step.input.attrs.channel}
+            carried={step.input.carried}
+            replyQuote={replyQuote}
+            onJumpToQuote={onJumpToStep}
+            at={step.at}
+            browserCommentsOpen={browserCommentsOpen}
+            onBrowserCommentsOpenChange={onBrowserCommentsOpenChange}
+            nativeRewindSupported={nativeRewindSupported}
+            running={running}
+            branchGroup={branchGroup}
+            onSelectBranch={onSelectBranch}
+            onRewind={
+              onRequestRewind
+                ? () => {
+                    onRequestRewind(step);
+                  }
+                : undefined
+            }
+            onEditAndFork={
+              onEditAndFork
+                ? () => {
+                    onEditAndFork(step);
+                  }
+                : undefined
+            }
+          />
+        </div>
       );
     case 'event':
       if (step.input.kind === 'approval.answered')
@@ -143,16 +146,18 @@ export const StepView = memo(function StepView({
           turn: false,
           direction: 'incoming',
           agent: originBotHandle,
+          originBotId: inc?.fromBotId ?? null,
           originBotHandle,
           originSessionId,
           childSessionId: null,
           at: step.at,
+          drawerTitle: inc?.subject ?? null,
           detailBody: step.input.body,
           error: null,
           rounds: [
             {
               callId: step.key,
-              task: inc?.subject ?? step.input.body,
+              task: inc?.summary ?? inc?.subject ?? step.input.body,
               queuedBehind: null,
               done: null,
               error: null,
@@ -177,7 +182,7 @@ export const StepView = memo(function StepView({
       return (
         <Thinking sessionId={sessionId} stepKey={step.key} text={step.text} />
       );
-    case 'text':
+    case 'text': {
       return (
         <div
           data-step-key={step.key}
@@ -188,11 +193,15 @@ export const StepView = memo(function StepView({
         >
           <div
             className={cn(
-              'max-w-[min(72ch,100%)] text-[14px] leading-[1.65]',
+              'w-full max-w-full min-w-0 text-[14px] leading-[1.65]',
               step.refusal && 'text-muted-foreground italic',
             )}
           >
-            <Markdown text={step.text} streaming={false} />
+            <Markdown
+              text={step.text}
+              streaming={false}
+              sessionId={sessionId}
+            />
           </div>
           <AssistantActions
             sessionId={sessionId}
@@ -205,6 +214,7 @@ export const StepView = memo(function StepView({
           />
         </div>
       );
+    }
     case 'tools':
       return (
         <ToolRound
@@ -214,8 +224,7 @@ export const StepView = memo(function StepView({
         />
       );
     case 'run.started':
-      if (noiseLevel === 'zen' && !open) return null;
-      return <RunStart at={step.at} open={open} />;
+      return null;
     case 'run.ended':
       if (noiseLevel === 'zen' && step.status === 'completed') return null;
       return <RunEnd step={step} />;
@@ -230,6 +239,10 @@ export const StepView = memo(function StepView({
       return <PrunePill />;
     case 'title':
       return <TitlePill title={step.title} />;
+    case 'handoff.notice':
+      return <HandoffReceiptCard step={step} />;
+    case 'bot.create_offer':
+      return <BotCreateOfferCard step={step} sessionId={sessionId} />;
     case 'delegation':
       return <DelegationCard step={step} />;
     case 'delegation.more':

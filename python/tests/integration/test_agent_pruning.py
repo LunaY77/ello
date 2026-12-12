@@ -25,7 +25,7 @@ WINDOW = 82_000
 POLICY = CompactionPolicy(
     compact_buffer_tokens=0, keep_recent_tokens=0, prune_keep_recent_tokens=15_000, prune_min_tokens=5_000
 )
-MARKER = "[Earlier tool output pruned"
+MARKER = "[Pruned tool output:"
 DEFINITION = AgentDefinition(name="t", prompt="rules", tools=("big",))
 
 

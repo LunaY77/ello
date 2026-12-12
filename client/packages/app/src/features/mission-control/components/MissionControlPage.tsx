@@ -770,8 +770,8 @@ export function MissionControlPage({
                   <>
                     <p className="text-[13px] text-muted-foreground">
                       {pick({
-                        zh: `${pureBotName(singleSelectedBot.handle)} 当前无活跃工作项`,
-                        en: `${pureBotName(singleSelectedBot.handle)} has no active work items`,
+                        zh: `${pureBotName(singleSelectedBot.name)} 当前无活跃工作项`,
+                        en: `${pureBotName(singleSelectedBot.name)} has no active work items`,
                       })}
                     </p>
                     <div className="flex items-center gap-2">
@@ -795,8 +795,8 @@ export function MissionControlPage({
                       >
                         <span>
                           {pick({
-                            zh: `去和 ${pureBotName(singleSelectedBot.handle)} 对话`,
-                            en: `Chat with ${pureBotName(singleSelectedBot.handle)}`,
+                            zh: `去和 ${pureBotName(singleSelectedBot.name)} 对话`,
+                            en: `Chat with ${pureBotName(singleSelectedBot.name)}`,
                           })}
                         </span>
                         <ArrowUpRight aria-hidden="true" className="size-3.5" />

@@ -258,14 +258,14 @@ export function ComposerSuggestPopover({
     kind === 'slash'
       ? t('composer.slashCommands')
       : drillBot
-        ? `${drillBot.handle} ${t('composer.mentionChats')}`
+        ? `${drillBot.name} ${t('composer.mentionChats')}`
         : t('composer.pickBot');
 
   const rowClass = (highlighted: boolean) =>
     cn(
-      'flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[12px] transition-colors duration-[120ms] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
+      'flex h-[34px] w-full items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[12px] transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
       highlighted
-        ? 'bg-[color-mix(in_srgb,var(--foreground)_11%,var(--popover))] text-foreground dark:bg-accent dark:text-accent-foreground'
+        ? 'bg-accent text-foreground'
         : 'text-foreground hover:bg-accent/60',
     );
 
@@ -295,14 +295,15 @@ export function ComposerSuggestPopover({
               <ArrowLeft aria-hidden className="size-3.5" />
             </button>
             <BotAvatar
+              botId={drillBot.id}
               icon={drillBot.icon}
               color={drillBot.color}
               avatar={drillBot.avatar_ref}
-              name={drillBot.display_name || drillBot.handle}
+              name={drillBot.name}
               size="xs"
             />
-            <span className="font-mono text-xs font-medium text-foreground">
-              @{drillBot.handle}
+            <span className="font-sans text-sm font-medium text-foreground">
+              {drillBot.name}
             </span>
             <span className="text-2xs text-muted-foreground">
               / {t('composer.mentionChats')}
@@ -520,16 +521,17 @@ export function ComposerSuggestPopover({
                         className={rowClass(highlighted)}
                       >
                         <BotAvatar
+                          botId={item.bot.id}
                           icon={item.bot.icon}
                           color={item.bot.color}
                           avatar={item.bot.avatar_ref}
-                          name={item.bot.display_name || item.bot.handle}
+                          name={item.bot.name}
                           size="xs"
                         />
-                        <span className="shrink-0 font-mono text-[12px] font-medium">
-                          @{item.bot.handle}
+                        <span className="shrink-0 font-sans text-sm font-medium text-foreground">
+                          {item.bot.name}
                         </span>
-                        <span className="min-w-0 flex-1 truncate text-[12px] text-muted-foreground">
+                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                           {item.bot.role}
                         </span>
                         <span

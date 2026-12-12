@@ -1,0 +1,126 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+
+import { dispatchWorkbenchCommand } from './workbench-command-dispatcher';
+
+import {
+  botSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  resetWorkbenchState,
+} from '@/store/workbench';
+
+describe('dispatchWorkbenchCommand (Focus Etiquette & Stage-Setting)', () => {
+  beforeEach(() => {
+    resetWorkbenchState();
+  });
+
+  it('opens right split and focuses immediately when user is in target Bot Space', () => {
+    getWorkbenchActions().activateBotSpace('bot_alpha', 'Home');
+
+    const res = dispatchWorkbenchCommand(
+      {
+        command_id: 'cmd_1',
+        action: 'open_tab',
+        bot_id: 'bot_alpha',
+        tab_kind: 'browser',
+        pane: 'secondary',
+        url: 'http://localhost:5173/usage',
+        title: 'Usage',
+        lease_id: 'lease_acc_1',
+        reuse_origin: true,
+        focus: true,
+      },
+      { currentPathname: '/b/bot_alpha' },
+    );
+
+    expect(res.applied).toBe(true);
+    expect(res.backgroundStaged).toBe(false);
+
+    const state = getWorkbenchState();
+    expect(state.activeSpaceKey).toBe(botSpaceKey('bot_alpha'));
+    expect(state.stageReadyNotice).toBeNull();
+    const layout = state.spacesByKey[botSpaceKey('bot_alpha')];
+    expect(layout?.secondary?.tabs).toHaveLength(1);
+    expect(layout?.secondary?.tabs[0]?.url).toBe('http://localhost:5173/usage');
+    expect(layout?.secondary?.tabs[0]?.leaseId).toBe('lease_acc_1');
+    expect(layout?.focusedPane).toBe('secondary');
+  });
+
+  it('stages in background without stealing activeSpaceKey when user is in another Bot Space or Mission Control', () => {
+    getWorkbenchActions().activateBotSpace('bot_lead', 'Lead');
+    getWorkbenchActions().activateBotSpace('bot_acceptance', 'Acceptance');
+    // 用户当前停留在 bot_lead
+    getWorkbenchActions().activateBotSpace('bot_lead', 'Lead');
+
+    const res = dispatchWorkbenchCommand(
+      {
+        command_id: 'cmd_2',
+        action: 'open_tab',
+        bot_id: 'bot_acceptance',
+        bot_name: '@acceptance',
+        tab_kind: 'preview',
+        pane: 'secondary',
+        file_path: 'prototypes/usage.html',
+        title: 'Usage 看板',
+        focus: true,
+      },
+      { currentPathname: '/b/bot_lead' },
+    );
+
+    expect(res.applied).toBe(true);
+    expect(res.backgroundStaged).toBe(true);
+
+    const state = getWorkbenchState();
+    // 绝不强切抢屏：用户仍然停留在 bot_lead
+    expect(state.activeSpaceKey).toBe(botSpaceKey('bot_lead'));
+    // 后台已在 bot_acceptance 铺好右分屏（旧 tab_kind: 'preview' 统一收敛为内置浏览器 'browser'）
+    const accLayout = state.spacesByKey[botSpaceKey('bot_acceptance')];
+    expect(accLayout?.secondary?.tabs[0]?.kind).toBe('browser');
+    expect(accLayout?.secondary?.tabs[0]?.filePath).toBe(
+      'prototypes/usage.html',
+    );
+    // 顶部轻提示条已就绪且去除 @ 前缀
+    expect(state.stageReadyNotice).not.toBeNull();
+    expect(state.stageReadyNotice?.botName).toBe('acceptance');
+
+    // 点击「切过去查看 ↗」原子切换并聚焦目标右分屏
+    const jumped = getWorkbenchActions().jumpToStageReadyNotice();
+    expect(jumped?.botId).toBe('bot_acceptance');
+    expect(getWorkbenchState().activeSpaceKey).toBe(
+      botSpaceKey('bot_acceptance'),
+    );
+    expect(getWorkbenchState().stageReadyNotice).toBeNull();
+  });
+
+  it('closes temporary tabs matching leaseId on cleanup_lease command', () => {
+    getWorkbenchActions().activateBotSpace('bot_dev', 'Dev');
+    dispatchWorkbenchCommand(
+      {
+        action: 'open_tab',
+        bot_id: 'bot_dev',
+        tab_kind: 'terminal',
+        pane: 'secondary',
+        terminal_id: 'term_stage_1',
+        lease_id: 'lease_run_42',
+      },
+      { currentPathname: '/b/bot_dev' },
+    );
+
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')]?.secondary?.tabs,
+    ).toHaveLength(1);
+
+    dispatchWorkbenchCommand(
+      {
+        action: 'cleanup_lease',
+        bot_id: 'bot_dev',
+        lease_id: 'lease_run_42',
+      },
+      { currentPathname: '/b/bot_dev' },
+    );
+
+    expect(
+      getWorkbenchState().spacesByKey[botSpaceKey('bot_dev')]?.secondary,
+    ).toBeNull();
+  });
+});

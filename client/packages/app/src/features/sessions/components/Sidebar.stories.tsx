@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { fn } from 'storybook/test';
 
-import { useBotGroupsStore } from '../model/bot-groups';
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
 import { Sidebar } from './Sidebar';
@@ -26,7 +25,7 @@ import {
 function createSeededShell(options?: {
   empty?: boolean;
   overflow?: boolean;
-  withGroups?: boolean;
+  withFolders?: boolean;
 }): TestShell {
   const backend = new FakeBackend({
     now: () => new Date('2026-11-23T10:00:00.000Z'),
@@ -40,42 +39,31 @@ function createSeededShell(options?: {
     return createTestShell(backend);
   }
 
-  if (options?.withGroups) {
-    backend.seedBotGroup({
-      id: 'group-eng',
-      name: 'Engineering Core',
-      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.dailyBrief],
+  if (options?.withFolders) {
+    backend.seedBotFolder({
+      id: 'bfld_core',
+      name: '研发主力',
+      position: 0,
+      bot_ids: [SEED_BOT_IDS.devLead],
     });
-    backend.seedBotGroupMessages('group-eng', [
-      {
-        id: 'gm-seed-1',
-        group_id: 'group-eng',
-        sender_kind: 'bot',
-        sender_bot_id: SEED_BOT_IDS.devLead,
-        sender_name: 'Dev Lead',
-        content: 'PR #86 左侧栏三层对齐已就绪',
-        reply_policy: null,
-        mentioned_bot_ids: [],
-        status: 'completed',
-        error_message: null,
-        created_at: '2026-11-23T09:56:00.000Z',
-      },
-    ]);
-    backend.seedBotGroup({
-      id: 'group-release',
-      name: 'Release Squad',
-      member_bot_ids: [
-        SEED_BOT_IDS.devLead,
-        SEED_BOT_IDS.dailyBrief,
-        SEED_BOT_IDS.qaWatch,
-      ],
+    backend.seedBotFolder({
+      id: 'bfld_course',
+      name: '课程助教与学术评审组',
+      position: 1,
+      bot_ids: [SEED_BOT_IDS.dailyBrief, SEED_BOT_IDS.researcher],
+    });
+    backend.seedBotFolder({
+      id: 'bfld_ops',
+      name: '运维巡检',
+      position: 2,
+      bot_ids: [SEED_BOT_IDS.qaWatch],
     });
   }
 
   backend.addSession({
     id: 'home-dev-lead',
     bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_name: 'Dev Lead',
     project_id: SEED_PROJECT_IDS.ello,
     session_kind: 'home',
     title: '',
@@ -85,17 +73,17 @@ function createSeededShell(options?: {
   backend.addSession({
     id: 'home-daily-brief',
     bot_id: SEED_BOT_IDS.dailyBrief,
-    bot_handle: 'daily-brief',
+    bot_name: 'Daily Brief',
     project_id: SEED_PROJECT_IDS.ello,
     session_kind: 'home',
     title: '',
-    unread_count: 0,
+    unread_count: 2,
   });
 
   backend.addSession({
     id: 's-acl',
     bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_name: 'Dev Lead',
     project_id: SEED_PROJECT_IDS.ello,
     worktree_id: SEED_WORKTREE_IDS.elloMain,
     branch: 'master',
@@ -106,12 +94,12 @@ function createSeededShell(options?: {
 
   backend.addSession({
     id: 's-wt5',
-    bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_id: SEED_BOT_IDS.dailyBrief,
+    bot_name: 'Daily Brief',
     project_id: SEED_PROJECT_IDS.ello,
     worktree_id: SEED_WORKTREE_IDS.elloConnectors,
     branch: 'refactor/5-connectors',
-    title: 'wt-5-connectors',
+    title: '等待审批确认',
     active_run: {
       id: 'w'.repeat(32),
       status: 'waiting_for_user',
@@ -124,7 +112,7 @@ function createSeededShell(options?: {
       backend.addSession({
         id: `s-overflow-${idx}`,
         bot_id: SEED_BOT_IDS.devLead,
-        bot_handle: 'dev-lead',
+        bot_name: 'Dev Lead',
         project_id: SEED_PROJECT_IDS.ello,
         worktree_id: SEED_WORKTREE_IDS.elloMain,
         branch: `feat/long-branch-name-overflow-${idx}`,
@@ -141,46 +129,49 @@ function SidebarHarness({
   route = '/',
   empty = false,
   overflow = false,
-  withFoldersAndPins = true,
+  withFolders = true,
+  pinnedIds = [],
   loadingOverride = false,
   errorOverride = null,
   width = 252,
   locale = 'zh-CN',
   defaultAddMenuOpen = false,
+  defaultCreatingFolder = false,
 }: {
   route?: string;
   empty?: boolean;
   overflow?: boolean;
-  withFoldersAndPins?: boolean;
+  withFolders?: boolean;
+  pinnedIds?: string[];
   loadingOverride?: boolean;
   errorOverride?: string | null;
   width?: number;
   locale?: 'zh-CN' | 'en';
   defaultAddMenuOpen?: boolean;
+  defaultCreatingFolder?: boolean;
 }) {
   const [shell] = useState(() =>
     createSeededShell({
       empty,
       overflow,
-      withGroups: withFoldersAndPins && !empty,
+      withFolders: withFolders && !empty,
     }),
   );
   const navigate = useNavigate();
 
   useEffect(() => {
-    useBotGroupsStore.getState().reset();
     useWorkbenchWorktreesStore.getState().reset();
     const prefs = getPrefsActions();
     prefs.saveConnection({ source: 'local', baseUrl: TEST_BASE_URL });
     prefs.setLocale(locale);
     prefs.setSidebarSort('recent');
-    prefs.setPinnedBotIds([]);
-    if (withFoldersAndPins && !empty) {
-      prefs.setCollapsedGroupIds(['group-release']);
+    prefs.setPinnedBotIds(pinnedIds);
+    if (withFolders && !empty) {
+      prefs.setCollapsedFolderIds(['bfld_course', 'bfld_ops']);
     } else {
-      prefs.setCollapsedGroupIds([]);
+      prefs.setCollapsedFolderIds([]);
     }
-  }, [empty, locale, withFoldersAndPins]);
+  }, [empty, locale, pinnedIds, withFolders]);
 
   useEffect(() => {
     void navigate(route, { replace: true });
@@ -198,6 +189,7 @@ function SidebarHarness({
             loadingOverride={loadingOverride}
             errorOverride={errorOverride}
             defaultAddMenuOpen={defaultAddMenuOpen}
+            defaultCreatingFolder={defaultCreatingFolder}
           />
         </div>
       </ConnectionProvider>
@@ -215,10 +207,6 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {
-  args: { route: '/s/s-wt5' },
-};
-
-export const HomeSelectedExpanded: Story = {
   args: { route: '/s/home-dev-lead' },
 };
 
@@ -226,8 +214,19 @@ export const Narrow216pxWithFolders: Story = {
   args: { route: '/s/home-dev-lead', width: 216 },
 };
 
-export const GroupRoomActive: Story = {
-  args: { route: '/g/group-eng', width: 262 },
+export const InlineCreateNarrow216px: Story = {
+  args: {
+    route: '/s/home-dev-lead',
+    width: 216,
+    defaultCreatingFolder: true,
+  },
+};
+
+export const AllPinnedInFolderHint: Story = {
+  args: {
+    route: '/s/home-dev-lead',
+    pinnedIds: [SEED_BOT_IDS.devLead],
+  },
 };
 
 export const AddMenuOpen: Story = {
@@ -242,14 +241,14 @@ export const WorstCaseNarrow200pxOverflow: Story = {
   args: { route: '/s/s-acl', overflow: true, width: 200 },
 };
 
+export const Empty: Story = {
+  args: { empty: true },
+};
+
 export const Loading: Story = {
   args: { loadingOverride: true },
 };
 
 export const Error: Story = {
   args: { errorOverride: '无法连接到本地控制面服务（127.0.0.1:8765）' },
-};
-
-export const Empty: Story = {
-  args: { empty: true, withFoldersAndPins: false },
 };

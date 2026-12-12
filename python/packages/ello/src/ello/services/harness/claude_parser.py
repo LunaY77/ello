@@ -24,6 +24,7 @@ from .base import (
     PermissionMode,
     SlashCommandSpec,
 )
+from .changed_files import is_claude_mutating_tool, record_claude_tool_change
 from .subprocess_exec import SubprocessStreamState
 
 MIN_CLAUDE_VERSION = "1.0.0"
@@ -407,6 +408,8 @@ def _translate_assistant_block(
     block: Mapping[str, Any],
     request: HarnessRunRequest,
     state: SubprocessStreamState,
+    *,
+    redact_output: OutputRedactorFn,
 ) -> HarnessEvent | None:
     btype = str(block.get("type") or "")
     if btype == "thinking" and not state.extra.get("streamed_thinking"):
@@ -437,13 +440,17 @@ def _translate_assistant_block(
         state.tool_calls += 1
         tool_name = str(block.get("name") or "tool")
         call_id = str(block.get("id") or f"call_{state.tool_calls}")
-        state.record_tool_arguments(call_id, block.get("input"))
+        raw_input = block.get("input")
+        state.record_tool_call(call_id, tool_name, raw_input)
+        payload: dict[str, JsonValue] = {"call_id": call_id, "name": tool_name, "display_title": tool_name}
+        if raw_input is not None:
+            payload["arguments"] = redact_output(tool_name, cast(JsonValue, raw_input))
         return HarnessEvent(
             event=SessionEventType.TOOL_STARTED,
             session_id=request.session_id,
             harness="claude",
             run_id=request.run_id,
-            payload={"call_id": call_id, "name": tool_name, "display_title": tool_name},
+            payload=payload,
         )
     return None
 
@@ -454,6 +461,7 @@ def _translate_assistant_blocks(
     state: SubprocessStreamState,
     *,
     default_context_window: int,
+    redact_output: OutputRedactorFn,
 ) -> list[HarnessEvent]:
     events: list[HarnessEvent] = []
     message = frame.get("message")
@@ -465,7 +473,12 @@ def _translate_assistant_blocks(
         for raw_block in cast(list[object], content):
             if not isinstance(raw_block, Mapping):
                 continue
-            ev = _translate_assistant_block(cast(Mapping[str, Any], raw_block), request, state)
+            ev = _translate_assistant_block(
+                cast(Mapping[str, Any], raw_block),
+                request,
+                state,
+                redact_output=redact_output,
+            )
             if ev is not None:
                 events.append(ev)
     raw_usage = msg_map.get("usage")
@@ -484,17 +497,45 @@ def _translate_assistant_blocks(
     return events
 
 
+def _stringify_claude_result_content(raw_content: object) -> str:
+    if isinstance(raw_content, str):
+        return raw_content
+    if isinstance(raw_content, list):
+        parts: list[str] = []
+        for item in cast(list[object], raw_content):
+            if isinstance(item, Mapping):
+                text = cast(Mapping[str, Any], item).get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(parts)
+    return ""
+
+
 def _translate_tool_result(
     frame: dict[str, Any],
     request: HarnessRunRequest,
+    state: SubprocessStreamState,
     *,
     redact_output: OutputRedactorFn,
 ) -> list[HarnessEvent]:
     if frame.get("type") == "tool_result":
-        tool_name = str(frame.get("name") or "tool")
         call_id = str(frame.get("tool_use_id") or frame.get("call_id") or "")
-        safe_out = redact_output(tool_name, cast(JsonValue, frame.get("content", "")))
-        outcome = "failed" if frame.get("is_error") else "ok"
+        tool_name = str(frame.get("name") or state.peek_tool_name(call_id) or "tool")
+        raw_content = frame.get("content", "")
+        safe_out = redact_output(tool_name, cast(JsonValue, raw_content))
+        is_error = bool(frame.get("is_error"))
+        outcome = "failed" if is_error else "ok"
+        if not is_error and is_claude_mutating_tool(tool_name):
+            record_claude_tool_change(
+                state.changed_files,
+                tool_name=tool_name,
+                arguments=state.peek_tool_arguments(call_id),
+                frame=frame,
+                result_text=_stringify_claude_result_content(raw_content),
+                cwd=request.boundary.cwd,
+            )
         return [
             HarnessEvent(
                 event=SessionEventType.TOOL_FINISHED,
@@ -519,8 +560,20 @@ def _translate_tool_result(
         if block.get("type") != "tool_result":
             continue
         call_id = str(block.get("tool_use_id") or "")
-        safe_out = redact_output("tool_result", cast(JsonValue, block.get("content", "")))
-        outcome = "failed" if block.get("is_error") else "ok"
+        tool_name = state.peek_tool_name(call_id) or "tool_result"
+        raw_content = block.get("content", "")
+        safe_out = redact_output(tool_name, cast(JsonValue, raw_content))
+        is_error = bool(block.get("is_error"))
+        outcome = "failed" if is_error else "ok"
+        if not is_error and is_claude_mutating_tool(tool_name):
+            record_claude_tool_change(
+                state.changed_files,
+                tool_name=tool_name,
+                arguments=state.peek_tool_arguments(call_id),
+                frame=frame,
+                result_text=_stringify_claude_result_content(raw_content),
+                cwd=request.boundary.cwd,
+            )
         events.append(
             HarnessEvent(
                 event=SessionEventType.TOOL_FINISHED,
@@ -601,9 +654,15 @@ def translate_claude_ndjson_event(
     if frame_type in {"stream_event", "content_block_delta"}:
         return _translate_stream_delta(frame, request, state)
     if frame_type == "assistant":
-        return _translate_assistant_blocks(frame, request, state, default_context_window=default_context_window)
+        return _translate_assistant_blocks(
+            frame,
+            request,
+            state,
+            default_context_window=default_context_window,
+            redact_output=redact_output,
+        )
     if frame_type in {"tool_result", "user"}:
-        return _translate_tool_result(frame, request, redact_output=redact_output)
+        return _translate_tool_result(frame, request, state, redact_output=redact_output)
     if frame_type in {"prompt_suggestion", "suggestion"}:
         suggestion_text = str(frame.get("suggestion") or frame.get("text") or "").strip()
         if not suggestion_text:

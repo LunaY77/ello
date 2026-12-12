@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
-from typing import cast
+from typing import Any, Protocol, cast
 from uuid import uuid4
 
 from pydantic import JsonValue
@@ -13,9 +14,16 @@ from pydantic import JsonValue
 from ello.services.realtime import SecretRedactor, SessionEventType, redact_tool_output
 from ello_agent import Agent, AgentEvent, Message
 from ello_agent.events import (
+    CompactionFailed,
+    CompactionStarted,
+    ContextCompacted,
+    ContextPruned,
     ModelCompleted,
     ModelRetrying,
     ModelStream,
+    SubagentCompleted,
+    SubagentProgress,
+    SubagentStarted,
     ToolCalled,
     ToolFinished,
 )
@@ -35,6 +43,63 @@ from .native_context import compute_exact_context, parse_tool_arguments
 type EmitEventFn = Callable[[HarnessEvent], None]
 
 
+class _PermissionEngineLike(Protocol):
+    async def decide(
+        self,
+        policy: object,
+        mode: str,
+        tool_name: str,
+        arguments: dict[str, JsonValue],
+        risk_meta: object,
+        *,
+        raise_on_l3: bool = True,
+    ) -> object: ...
+
+
+async def _precheck_permission(
+    bridge: ApprovalBridge,
+    *,
+    request: HarnessRunRequest,
+    tool_name: str,
+    args_dict: dict[str, JsonValue],
+) -> tuple[str | None, str]:
+    """若审批桥挂载了权限引擎，以协议鸭子类型做纯内存预检（零反向 import permissions），确保仅 ASK 时发审批事件。"""
+    engine: object = getattr(bridge, "_engine", None)
+    policy: object = getattr(bridge, "_policy", None)
+    if engine is None or policy is None or not callable(getattr(engine, "decide", None)):
+        return None, ""
+    raw_target = args_dict.get("file_path") or args_dict.get("path")
+    target_paths = (raw_target,) if isinstance(raw_target, str) and raw_target else ()
+    risk_meta = type(
+        "_RiskMeta",
+        (),
+        {
+            "url_origin": None,
+            "app_bundle_id": None,
+            "app_name": None,
+            "requires_foreground": False,
+            "target_paths": target_paths,
+            "harness_supports_smart_auto": True,
+            "is_write_action": None,
+            "handoff_reason": None,
+        },
+    )()
+    typed_engine = cast(_PermissionEngineLike, engine)
+    decision: object = await typed_engine.decide(
+        policy,
+        request.permission_mode,
+        tool_name,
+        args_dict,
+        risk_meta,
+        raise_on_l3=False,
+    )
+    action_raw: object = getattr(decision, "action", None)
+    action_str = str(getattr(action_raw, "value", action_raw)).lower() if action_raw is not None else None
+    reason_raw: object = getattr(decision, "reason", "")
+    reason_str = str(reason_raw) if reason_raw else ""
+    return action_str, reason_str
+
+
 def build_native_tool_gate(
     bridge: ApprovalBridge | None,
     *,
@@ -43,7 +108,12 @@ def build_native_tool_gate(
     redactor: SecretRedactor,
     span_bridge: HarnessSpanBridge,
 ) -> ToolGate | None:
-    """将控制面注入的 `ApprovalBridge` 适配为 `ello_agent.tools.ToolGate`。"""
+    """将控制面注入的 `ApprovalBridge` 适配为 `ello_agent.tools.ToolGate`。
+
+    - 仅在 `PermissionEngine` 判定为 `ASK`（或自定义无引擎桥接器）时才发 `APPROVAL_REQUESTED`；
+    - 补传 `risk_meta={"cwd": ...}`；
+    - 审批通过且携带 `modified_arguments` 时，写回规范化调用参数供 `ToolScheduler` 生效。
+    """
     if bridge is None:
         return None
 
@@ -51,6 +121,28 @@ def build_native_tool_gate(
         call_id = str(call.get("call_id") or ctx.call_id or uuid4().hex)
         tool_name = str(call.get("name") or "unknown")
         args_dict = parse_tool_arguments(call.get("arguments"))
+        cwd_str = str(request.boundary.cwd)
+
+        pre_action, pre_reason = await _precheck_permission(
+            bridge,
+            request=request,
+            tool_name=tool_name,
+            args_dict=args_dict,
+        )
+        if pre_action == "allow":
+            return None
+        if pre_action is not None and pre_action != "ask":
+            deny_reason = pre_reason or "Tool execution denied by permission policy."
+            return Message.tool(
+                call_id,
+                f"Approval denied: {deny_reason}",
+                outcome="failed",
+                metadata={"code": "APPROVAL_DENIED", "approved": False, "reason": deny_reason},
+            )
+
+        risk_meta: dict[str, JsonValue] = {"cwd": cwd_str}
+        if isinstance(target := args_dict.get("file_path") or args_dict.get("path"), str) and target:
+            risk_meta["target_path"] = target
         approval_req = ApprovalRequest(
             request_id=f"apr_{uuid4().hex[:12]}",
             run_id=request.run_id,
@@ -61,6 +153,7 @@ def build_native_tool_gate(
             arguments=args_dict,
             summary=f"Execute tool {tool_name}",
             permission_mode=request.permission_mode,
+            risk_meta=risk_meta,
         )
         emit(
             HarnessEvent(
@@ -101,6 +194,8 @@ def build_native_tool_gate(
             )
         )
         if decision.approved:
+            if decision.modified_arguments is not None:
+                call["arguments"] = json.dumps(decision.modified_arguments, ensure_ascii=False)
             return None
         deny_reason = decision.reason or "Tool execution denied by approval policy."
         return Message.tool(
@@ -114,7 +209,7 @@ def build_native_tool_gate(
 
 
 class NativeEventForwarder:
-    """将 `ello_agent` 内部事件翻译为统一 `HarnessEvent` 并同步更新 Tracing 与上下文水位。"""
+    """将 `ello_agent` 内部事件（含压缩与 Subagent 事件）翻译为统一 `HarnessEvent` 并同步更新 Tracing 与上下文水位。"""
 
     def __init__(
         self,
@@ -193,6 +288,128 @@ class NativeEventForwarder:
                         "attempt": event.attempt,
                         "delay": event.delay,
                         "error_code": event.error.code.value,
+                    },
+                )
+            )
+            return
+        if self._forward_compaction_event(event):
+            return
+        self._forward_subagent_event(event)
+
+    def _forward_compaction_event(self, event: AgentEvent) -> bool:
+        sid = self._request.session_id
+        rid = self._request.run_id
+        if isinstance(event, ContextPruned):
+            self._emit(
+                HarnessEvent(
+                    event=SessionEventType.CONTEXT_UPDATED,
+                    session_id=sid,
+                    harness="native",
+                    run_id=rid,
+                    payload={
+                        "kind": "context_pruned",
+                        "tokens_before": event.tokens_before,
+                        "tokens_after": event.tokens_after,
+                        "pruned": event.pruned,
+                    },
+                )
+            )
+            return True
+        if isinstance(event, CompactionStarted):
+            self._emit(
+                HarnessEvent(
+                    event=SessionEventType.RUN_STATE,
+                    session_id=sid,
+                    harness="native",
+                    run_id=rid,
+                    payload={"state": "compacting", "trigger": event.trigger},
+                )
+            )
+            return True
+        if isinstance(event, ContextCompacted):
+            self._emit(
+                HarnessEvent(
+                    event=SessionEventType.CONTEXT_UPDATED,
+                    session_id=sid,
+                    harness="native",
+                    run_id=rid,
+                    payload={
+                        "kind": "context_compacted",
+                        "trigger": event.trigger,
+                        "tokens_before": event.tokens_before,
+                        "tokens_after": event.tokens_after,
+                    },
+                )
+            )
+            return True
+        if isinstance(event, CompactionFailed):
+            self._emit(
+                HarnessEvent(
+                    event=SessionEventType.RUN_STATE,
+                    session_id=sid,
+                    harness="native",
+                    run_id=rid,
+                    payload={
+                        "state": "compaction_failed",
+                        "trigger": event.trigger,
+                        "error_code": event.error.code.value,
+                        "disabled": event.disabled,
+                    },
+                )
+            )
+            return True
+        return False
+
+    def _forward_subagent_event(self, event: AgentEvent) -> None:
+        sid = self._request.session_id
+        rid = self._request.run_id
+        if isinstance(event, SubagentStarted):
+            self._emit(
+                HarnessEvent(
+                    event=SessionEventType.SUBAGENT_STARTED,
+                    session_id=sid,
+                    harness="native",
+                    run_id=rid,
+                    payload={
+                        "subagent_id": event.subagent_id,
+                        "role": event.role,
+                        "prompt_preview": self._redactor.redact_text(event.prompt_preview),
+                    },
+                )
+            )
+            return
+        if isinstance(event, SubagentProgress):
+            self._emit(
+                HarnessEvent(
+                    event=SessionEventType.SUBAGENT_PROGRESS,
+                    session_id=sid,
+                    harness="native",
+                    run_id=rid,
+                    payload={
+                        "subagent_id": event.subagent_id,
+                        "role": event.role,
+                        "turns": event.turns,
+                        "tool_name": event.tool_name,
+                        "message": self._redactor.redact_text(event.message),
+                    },
+                )
+            )
+            return
+        if isinstance(event, SubagentCompleted):
+            usage_payload: dict[str, Any] = event.usage.model_dump(mode="json")
+            self._emit(
+                HarnessEvent(
+                    event=SessionEventType.SUBAGENT_COMPLETED,
+                    session_id=sid,
+                    harness="native",
+                    run_id=rid,
+                    payload={
+                        "subagent_id": event.subagent_id,
+                        "role": event.role,
+                        "status": event.status,
+                        "turns": event.turns,
+                        "summary": self._redactor.redact_text(event.summary),
+                        "usage": cast(JsonValue, usage_payload),
                     },
                 )
             )

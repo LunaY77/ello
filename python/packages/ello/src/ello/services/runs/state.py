@@ -17,6 +17,7 @@ from ello_agent.messages import Message, UsageTotals
 
 from .gate import SlotPermit
 from .ports import HarnessRunHandle, HarnessRunOutcome, RunInputItem, RunLifecycleState, WaitSlotStatus
+from .trace_collector import ExternalRunTraceCollector
 
 if TYPE_CHECKING:
     from ello.tracing.harness import HarnessRunSpan
@@ -54,6 +55,7 @@ class ActiveRun:
     wait_started_mono: float | None = None
     wait_event_id: str | None = None
     cache_break_reason: str | None = None
+    external_trace: ExternalRunTraceCollector = field(default_factory=ExternalRunTraceCollector)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -115,9 +117,14 @@ def build_user_message(item: RunInputItem, *, run_id: str) -> Message:
             "mentioned_bot_ids": list(item.mentioned_bot_ids),
         }
     message = Message.user(parts, input_id=item.input_id, run_id=run_id)
-    if metadata is None:
+    meta_updates: dict[str, Any] = {}
+    if metadata is not None:
+        meta_updates["metadata"] = metadata
+    if item.event is not None:
+        meta_updates["event"] = dict(item.event)
+    if not meta_updates:
         return message
-    return message.model_copy(update={"meta": message.meta.model_copy(update={"metadata": metadata})})
+    return message.model_copy(update={"meta": message.meta.model_copy(update=meta_updates)})
 
 
 def to_usage_totals(outcome: HarnessRunOutcome) -> UsageTotals | None:

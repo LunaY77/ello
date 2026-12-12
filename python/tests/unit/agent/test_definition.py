@@ -11,8 +11,10 @@ from ello_agent import AgentDefaults, AgentDefinition, AgentSpec, load_agent_def
 
 def test_limits_default_to_unlimited() -> None:
     definition = AgentDefinition(name="a")
-    assert definition.max_turns == -1
+    assert definition.max_turns == 60
     assert definition.max_runtime == -1
+    unlimited = AgentDefinition(name="u", max_turns=-1)
+    assert unlimited.max_turns == -1
 
 
 @pytest.mark.parametrize("field", ["max_turns", "max_runtime"])

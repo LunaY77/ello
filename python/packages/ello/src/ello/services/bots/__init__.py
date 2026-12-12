@@ -4,14 +4,14 @@
 from .errors import (
     BotArchivedError,
     BotDeletePolicyError,
-    BotHandleConflictError,
+    BotNameConflictError,
     BotProjectForbiddenError,
     BotServiceError,
     InvalidBotCursorError,
-    InvalidBotHandleError,
+    InvalidBotNameError,
 )
 from .models import (
-    BOT_HANDLE_PATTERN,
+    BOT_NAME_MAX_LENGTH,
     BotDeleteMode,
     BotDetailView,
     BotMemoryTidyConfig,
@@ -26,19 +26,27 @@ from .models import (
     DeleteBotResult,
     ReasoningEffortLevel,
     UpdateBotInput,
-    validate_bot_handle,
+)
+from .naming import (
+    FORBIDDEN_BOT_NAME_CHARS,
+    mask_non_mention_spans,
+    match_bot_mentions_longest,
+    match_leading_bot_mention,
+    normalize_bot_name_key,
+    validate_bot_name,
 )
 from .repository import BotProjectRepository, BotRepository
 from .service import BotRegistry
 
 __all__ = [
-    "BOT_HANDLE_PATTERN",
+    "BOT_NAME_MAX_LENGTH",
+    "FORBIDDEN_BOT_NAME_CHARS",
     "BotArchivedError",
     "BotDeleteMode",
     "BotDeletePolicyError",
     "BotDetailView",
-    "BotHandleConflictError",
     "BotMemoryTidyConfig",
+    "BotNameConflictError",
     "BotNotifyPrefs",
     "BotPage",
     "BotPatrolConfig",
@@ -54,8 +62,12 @@ __all__ = [
     "CreateBotInput",
     "DeleteBotResult",
     "InvalidBotCursorError",
-    "InvalidBotHandleError",
+    "InvalidBotNameError",
     "ReasoningEffortLevel",
     "UpdateBotInput",
-    "validate_bot_handle",
+    "mask_non_mention_spans",
+    "match_bot_mentions_longest",
+    "match_leading_bot_mention",
+    "normalize_bot_name_key",
+    "validate_bot_name",
 ]

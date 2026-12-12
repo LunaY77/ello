@@ -37,7 +37,10 @@ async def test_reasoning_and_call_round_trip() -> None:
 
     agent = create_agent(
         AgentDefinition(name="test", tools=("echo",)),
-        AgentRuntime(model_resolver=StaticResolver(ScriptedCompletion(model).resolved()), tools=(EchoTool(),)),
+        AgentRuntime(
+            model_resolver=StaticResolver(ScriptedCompletion(model).resolved(reasoning_effort="medium")),
+            tools=(EchoTool(),),
+        ),
     )
     result = await agent.run("go")
     history = agent.context.history
@@ -91,17 +94,25 @@ async def test_none_keeps_prior_reasoning_but_not_a_trailing_reasoning_item() ->
 
 
 async def test_gateway_reasoning_text_events_are_visible() -> None:
+    turn = 0
+
     async def stream(**kwargs: object) -> AsyncGenerator[StreamEvent | JsonObject]:
-        for delta in ("思", "考"):
-            yield {"type": "response.reasoning_text.delta", "delta": delta, "output_index": 0}
-        yield {
-            "type": "response.completed",
-            "response": {
-                "id": "r",
-                "model": "test",
-                "output": [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "思考"}]}],
-            },
-        }
+        nonlocal turn
+        turn += 1
+        if turn == 1:
+            for delta in ("思", "考"):
+                yield {"type": "response.reasoning_text.delta", "delta": delta, "output_index": 0}
+            yield {
+                "type": "response.completed",
+                "response": {
+                    "id": "r",
+                    "model": "test",
+                    "output": [
+                        {"type": "reasoning", "summary": [{"type": "summary_text", "text": "思考"}]},
+                        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "答"}]},
+                    ],
+                },
+            }
 
     agent = create_agent(
         AgentDefinition(name="test"),

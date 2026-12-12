@@ -1,7 +1,21 @@
 import type { EventInput } from './event-input';
 import type { ToolCall } from './tool-view';
 
-import type { RunEndStatus, Timestamp } from '@/lib/api';
+import type {
+  BotCreateOfferProposal,
+  BotOfferStatus,
+  RunEndStatus,
+  Timestamp,
+} from '@/lib/api';
+
+/** 单轮 `run.ended` 落盘的已修改文件快照条目（与后端 `ChangedFileEntry` 一一对应）。 */
+export interface TurnChangedFile {
+  path: string;
+  changeType: 'added' | 'modified' | 'deleted' | 'renamed';
+  added: number;
+  deleted: number;
+  patch: string | null;
+}
 
 /** 交付的一条输入里的图片：`image_ref` 是 `<seq>:<下标>`，从图片接口取。 */
 export interface InputImage {
@@ -77,6 +91,8 @@ export type Step =
       errorMessage: string | null;
       /** 这次运行里 Agent 说的全部文字，供“复制回答”。 */
       text: string;
+      /** 本轮实际成功修改的文件快照列表（由四引擎在 Run 终态落盘）。 */
+      changedFiles: readonly TurnChangedFile[];
     }
   | {
       kind: 'compaction';
@@ -87,6 +103,8 @@ export type Step =
     }
   | { kind: 'prune'; key: string; turn: false }
   | { kind: 'title'; key: string; turn: false; title: string }
+  | HandoffNoticeStep
+  | BotCreateOfferStep
   | DelegationStep
   | {
       /** 追加指令：同一个子会话再追加一件事。卡片在第一次分派那里，这里只留一行指向它。 */
@@ -130,6 +148,37 @@ export type Step =
       args: string;
     };
 
+/** 持久化在 `.v4.jsonl` 里的双向会话交接回执（刷新不丢失）。 */
+export interface HandoffNoticeStep {
+  kind: 'handoff.notice';
+  key: string;
+  turn: false;
+  direction: 'sent' | 'received';
+  peerSessionId: string | null;
+  peerSessionTitle: string | null;
+  peerBotId: string | null;
+  peerBotName: string | null;
+  strategy: string | null;
+  note: string | null;
+  summary: string;
+}
+
+/** 持久化在 `.v4.jsonl` 中的对话内 Bot 创建提议卡片步骤（聚合同一 `offer_id` 的最新状态）。 */
+export interface BotCreateOfferStep {
+  kind: 'bot.create_offer';
+  key: string;
+  turn: false;
+  offerId: string;
+  proposerBotId: string;
+  proposerBotName: string;
+  proposal: BotCreateOfferProposal;
+  status: BotOfferStatus;
+  createdBotId: string | null;
+  createdBotName: string | null;
+  createdBotAvatarRef: string | null;
+  offeredAt: string;
+}
+
 /** `delegate(action="cancel")` 结果里的 `was` 字段。 */
 export type CancelWas = 'running' | 'queued' | 'already_ended';
 
@@ -158,10 +207,14 @@ export interface DelegationStep {
   purpose?: 'handoff' | 'task' | 'question';
   /** Incoming 发起方原对话 ID（点击发起者名直跳）。 */
   originSessionId?: string | null;
+  /** Incoming 发起方 Bot ID（用于统一头像回退哈希与精准 Bot 跳转）。 */
+  originBotId?: string | null;
   /** 发送时间（ISO 字符串或已格式化的时间文本）。 */
   at?: string | null;
   /** 展开后的完整详情正文（缺省回退至 rounds[0].task）。 */
   detailBody?: string | null;
+  /** 展开卡顶部独立短标题（为 null 时省略粗体标题行，避免与下方正文重复）。 */
+  drawerTitle?: string | null;
   /** BE-Wave 1 水合字段：发起派发的 Coordinator handle（如 `lead`）。 */
   originBotHandle?: string | null;
   /** BE-Wave 1 水合字段：承接执行的 Executor handle（如 `backend-dev`）。 */

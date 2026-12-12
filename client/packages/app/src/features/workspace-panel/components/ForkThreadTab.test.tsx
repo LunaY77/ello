@@ -43,7 +43,7 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
     const addBtn = screen.getByRole('button', { name: '回并主对话' });
     expect(addBtn).toBeDisabled();
 
-    const input = screen.getByPlaceholderText('就此处顺便追问，不影响主对话…');
+    const input = screen.getByTestId('composer-editor');
     await user.type(input, '为什么 WAL 模式下读连接不需要加进程锁？{Enter}');
 
     expect(
@@ -56,7 +56,9 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
     const merged = getSideChatState().mergedBySession['s-local'] ?? [];
     expect(merged).toHaveLength(1);
     expect(merged[0]?.kvCachePreserved).toBe(true);
-    expect(screen.getByText(/结论已回并主对话尾部/)).toBeInTheDocument();
+    expect(screen.getAllByText(/结论已回并主对话尾部/).length).toBeGreaterThan(
+      0,
+    );
 
     const result = await axe.run(container, {
       rules: { 'color-contrast': { enabled: false } },
@@ -74,7 +76,7 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
       />,
     );
 
-    const input = screen.getByPlaceholderText('就此处顺便追问，不影响主对话…');
+    const input = screen.getByTestId('composer-editor');
     await user.type(input, '帮我运行测试 pytest 验证权限边界{Enter}');
 
     const approvalCard = await screen.findByTestId('side-chat-approval');
@@ -118,7 +120,7 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
       { shell: createTestShell(backend) },
     );
 
-    const input = screen.getByPlaceholderText('就此处顺便追问，不影响主对话…');
+    const input = screen.getByTestId('composer-editor');
     await user.type(input, '保留这条重要结论用于转正{Enter}');
     expect(
       await screen.findByText(/这是实时旁路流式分析结论/),
@@ -192,7 +194,7 @@ describe('ForkThreadTab (FE-P0-7: Streaming, Approval, Add to chat & Lossless Pr
       { shell: createTestShell(backend) },
     );
 
-    const input = screen.getByPlaceholderText('就此处顺便追问，不影响主对话…');
+    const input = screen.getByTestId('composer-editor');
     await user.type(input, '执行清理脚本{Enter}');
 
     const approvalCard = await screen.findByTestId('side-chat-approval');

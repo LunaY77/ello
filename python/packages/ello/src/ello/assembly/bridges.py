@@ -36,11 +36,13 @@ from ello.services.harness import (
     HarnessRunHandle,
     HarnessRunRequest,
     HarnessRunResult,
+    HarnessToolsPolicy,
     PermissionMode,
     RunInput,
     SkillProbeService,
     TraceContext,
 )
+from ello.services.harness.multimodal import stage_run_inputs_sync
 from ello.services.inbox import (
     ChoiceInboxPayload,
     ChoiceOption,
@@ -52,6 +54,7 @@ from ello.services.inbox import (
 )
 from ello.services.memory import MemoryCoordinator
 from ello.services.permissions import PermissionAction, PermissionEngine, PermissionPolicy, RiskMetadata
+from ello.services.permissions.classifier import BROWSER_ALL_TOOLS, SHELL_TOOLS
 from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.runs import (
     HarnessCapabilitiesView,
@@ -230,10 +233,14 @@ class _WrappedHarnessRunHandle:
         *,
         inner: HarnessRunHandle,
         run_id: str,
+        session_id: str,
+        ello_home: Path,
         token_registry: RunTokenRegistry,
     ) -> None:
         self._inner = inner
         self._run_id = run_id
+        self._session_id = session_id
+        self._ello_home = ello_home
         self._token_registry = token_registry
         self._revoked = False
 
@@ -255,7 +262,17 @@ class _WrappedHarnessRunHandle:
             self._revoke_once()
 
     async def steer(self, item: RunInputItem) -> bool:
-        return await self._inner.steer(RunInput(input_id=item.input_id, content=item.text))
+        raw_input = RunInput(
+            input_id=item.input_id,
+            content=list(item.parts) if item.parts else item.text,
+        )
+        staged = await asyncio.to_thread(
+            stage_run_inputs_sync,
+            (raw_input,),
+            session_id=self._session_id,
+            ello_home=self._ello_home,
+        )
+        return await self._inner.steer(staged[0])
 
     async def cancel(self) -> None:
         try:
@@ -316,6 +333,8 @@ def _result_to_outcome(result: HarnessRunResult) -> HarnessRunOutcome:
         context_tokens=context_tokens,
         context_window=context_window,
         context_breakdown=breakdown,
+        has_file_changes=bool(result.changed_files),
+        changed_files=result.changed_files,
         last_suggestion=result.suggestion,
         error_code=result.error_code,
         error_message=result.error_message,
@@ -401,11 +420,20 @@ class HarnessRegistryRunner:
         )
 
         agent_spec = AgentSpec(
-            name=bot.handle if bot is not None else request.bot_id,
+            name=bot.name if bot is not None else request.bot_id,
             prompt=context_pack.system_prompt,
             model=request.model or (bot.default_model if bot is not None else None),
-            allowed_skills=context_pack.allowed_skills or None,
+            allowed_skills=context_pack.allowed_skills if bot is not None else None,
         )
+
+        tools_cfg = context_pack.tools_config
+        denied_tools: set[str] = set()
+        if not tools_cfg.web:
+            denied_tools.update({"web_search", "web_fetch", "WebSearch", "WebFetch", "search_web"})
+        if not tools_cfg.browser:
+            denied_tools.update(BROWSER_ALL_TOOLS)
+        if not tools_cfg.terminal:
+            denied_tools.update(SHELL_TOOLS | {"Bash", "PowerShell", "bash_output"})
 
         boundary = ExecutionBoundary(
             cwd=context_pack.effective_cwd,
@@ -417,14 +445,19 @@ class HarnessRegistryRunner:
             allowed_roots=boundary.roots,
             ello_home=self._home,
             allow_full_access=self._allow_full_access,
+            deny_tools=frozenset(denied_tools),
         )
         issued = self._tokens.issue(
             run_id=request.run_id,
             session_id=request.session_id,
             bot_id=request.bot_id,
             project_id=context_pack.project_id,
+            swarm_id=request.swarm_id,
             dispatch_id=request.dispatch_id,
+            harness=request.harness_id,
+            permission_mode=effective_perm,
             allow_full_access=self._allow_full_access,
+            tools_config=tools_cfg,
         )
         bridge_url = self._bridge_url_provider()
         handoff_pack = (
@@ -446,13 +479,26 @@ class HarnessRegistryRunner:
             if (request.traceparent or request.trace_id)
             else None
         )
+        raw_inputs = tuple(
+            RunInput(
+                input_id=item.input_id,
+                content=list(item.parts) if item.parts else item.text,
+            )
+            for item in request.inputs
+        )
+        staged_inputs = await asyncio.to_thread(
+            stage_run_inputs_sync,
+            raw_inputs,
+            session_id=request.session_id,
+            ello_home=self._home,
+        )
         harness_req = HarnessRunRequest(
             run_id=request.run_id,
             session_id=request.session_id,
             bot_id=request.bot_id,
             boundary=boundary,
             agent_spec=agent_spec,
-            inputs=tuple(RunInput(input_id=item.input_id, content=item.text) for item in request.inputs),
+            inputs=staged_inputs,
             harness_ref=request.harness_ref,
             model=request.model,
             fallback_model=request.fallback_model,
@@ -469,6 +515,14 @@ class HarnessRegistryRunner:
             trace_context=trace_ctx,
             bridge_url=bridge_url,
             run_token=issued.token,
+            ello_home=self._home,
+            tools_policy=HarnessToolsPolicy(
+                web=tools_cfg.web,
+                browser=tools_cfg.browser,
+                terminal=tools_cfg.terminal,
+                computer_use=tools_cfg.computer_use,
+                skill_mount_root=context_pack.skill_mount_root,
+            ),
             swarm_id=request.swarm_id,
             dispatch_id=request.dispatch_id,
             worktree_id=request.worktree_id,
@@ -482,6 +536,8 @@ class HarnessRegistryRunner:
         return _WrappedHarnessRunHandle(
             inner=inner,
             run_id=request.run_id,
+            session_id=request.session_id,
+            ello_home=self._home,
             token_registry=self._tokens,
         )
 

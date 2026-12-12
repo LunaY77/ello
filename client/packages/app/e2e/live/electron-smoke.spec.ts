@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -100,6 +101,7 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
   const pageErrors: string[] = [];
   const fileNotFoundErrors: string[] = [];
   const corsErrors: string[] = [];
+  const unknownSchemeErrors: string[] = [];
 
   const electronApp = await electron.launch({
     executablePath: resolveElectronBinary(),
@@ -133,6 +135,9 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
       if (text.includes('ERR_FILE_NOT_FOUND')) {
         fileNotFoundErrors.push(text);
       }
+      if (text.includes('ERR_UNKNOWN_URL_SCHEME')) {
+        unknownSchemeErrors.push(text);
+      }
       if (/cors|access-control-allow-origin/i.test(text)) {
         corsErrors.push(text);
       }
@@ -144,6 +149,9 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
       const failure = req.failure()?.errorText ?? '';
       if (failure.includes('ERR_FILE_NOT_FOUND')) {
         fileNotFoundErrors.push(`${req.url()} -> ${failure}`);
+      }
+      if (failure.includes('ERR_UNKNOWN_URL_SCHEME')) {
+        unknownSchemeErrors.push(`${req.url()} -> ${failure}`);
       }
       if (/cors/i.test(failure)) {
         corsErrors.push(`${req.url()} -> ${failure}`);
@@ -223,8 +231,62 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
     }, realLocalToken);
     expect(tokenLeaked).toBe(false);
 
+    // 4.6 真机 Electron 40 验证 WebContentsView 受控 file:// 直开本地 HTML + 敏感目录拦截
+    const localWorkspaceDir = mkdtempSync(join(tmpdir(), 'ello-smoke-ws-'));
+    const smokeHtmlPath = join(localWorkspaceDir, 'preview-smoke.html');
+    writeFileSync(
+      smokeHtmlPath,
+      '<!doctype html><html><head><meta charset="utf-8"><title>Local HTML Smoke</title></head><body><h1>Ello Local HTML Live OK</h1></body></html>',
+      'utf8',
+    );
+    try {
+      const localBrowserCheck = await page.evaluate(
+        async ({ htmlPath, workspaceRoot, sensitiveHome }) => {
+          const desktop = window.elloDesktop;
+          if (!desktop) {
+            throw new Error('window.elloDesktop is unavailable');
+          }
+          const htmlUrl = `file://${htmlPath}`;
+          let rejectedSensitiveRoot = false;
+          try {
+            await desktop.createBrowserTab({
+              browserTabId: 'btab_smoke_bad',
+              profileId: 'default',
+              url: htmlUrl,
+              allowedLocalRoot: sensitiveHome,
+            });
+          } catch {
+            rejectedSensitiveRoot = true;
+          }
+
+          const snap = await desktop.createBrowserTab({
+            browserTabId: 'btab_smoke_local',
+            profileId: 'default',
+            url: htmlUrl,
+            allowedLocalRoot: workspaceRoot,
+          });
+          await desktop.closeBrowserTab('btab_smoke_local');
+          return {
+            rejectedSensitiveRoot,
+            openedUrl: snap.url,
+          };
+        },
+        {
+          htmlPath: smokeHtmlPath,
+          workspaceRoot: localWorkspaceDir,
+          sensitiveHome: elloHome,
+        },
+      );
+
+      expect(localBrowserCheck.rejectedSensitiveRoot).toBe(true);
+      expect(localBrowserCheck.openedUrl).toContain('preview-smoke.html');
+    } finally {
+      rmSync(localWorkspaceDir, { recursive: true, force: true });
+    }
+
     // 5. 严格零错误断言
     expect(fileNotFoundErrors).toEqual([]);
+    expect(unknownSchemeErrors).toEqual([]);
     expect(corsErrors).toEqual([]);
     expect(mainProcessErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

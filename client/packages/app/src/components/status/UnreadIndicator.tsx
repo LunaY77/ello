@@ -5,7 +5,7 @@ import { formatUnreadCount } from './status-text';
 import { cn } from '@/utils/cn';
 
 /**
- * Tier 1 (P0) 折叠态聚合淡底细签（`TeamFolder` 折叠态 / `BotRow` 无副行退化态）。
+ * Tier 1 (P0) 折叠态聚合淡底细签（`BotRow` 无副行退化态）。
  * DND 开启时 P0 默认穿透保持暖琥珀可见。
  */
 export function NeedsYouBadge({

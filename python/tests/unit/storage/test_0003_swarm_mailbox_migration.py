@@ -51,7 +51,7 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
         await db.init()
 
         # 写入已有 bot/session/run/inbox_item 验证 runs 重建不破坏外键与现有数据
-        bot = await bot_repo.create(handle="mig-bot", display_name="Mig Bot")
+        bot = await bot_repo.create(name="Mig Bot")
         sess = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="native")
         run = await run_repo.create(
             session_id=sess.id,
@@ -69,8 +69,8 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
             payload={"question": "Proceed?"},
         )
 
-        # 验证 29 表及新增列（含 traceparent/tracestate）
-        assert len(TABLE_NAMES) == 37
+        # 验证全表集合及新增列（含 traceparent/tracestate）
+        assert len(TABLE_NAMES) == 40
         async with db.read_session() as session:
             tables = {
                 row[0]
@@ -103,7 +103,7 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
             await conn.run_sync(_run_alembic, "upgrade", "head")
             await conn.run_sync(_run_alembic, "upgrade", "head")
             rev_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_up == "0005_wave0_swarm_orchestration_bleeding"
+            assert rev_up == "0008_bot_folders_replace_bot_groups"
     finally:
         await db.close()
 
@@ -117,7 +117,7 @@ async def test_runs_unique_active_index_enforces_waiting_for_peer_mutex(tmp_path
 
     try:
         await db.init()
-        bot = await bot_repo.create(handle="mutex-bot", display_name="Mutex Bot")
+        bot = await bot_repo.create(name="Mutex Bot")
         sess = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="native")
 
         r1 = await run_repo.create(
@@ -168,8 +168,8 @@ async def test_swarm_and_mailbox_repositories_crud_and_trace_fields(tmp_path: Pa
 
     try:
         await db.init()
-        coord_bot = await bot_repo.create(handle="coord", display_name="Coordinator")
-        worker_bot = await bot_repo.create(handle="worker-a", display_name="Worker A")
+        coord_bot = await bot_repo.create(name="coord")
+        worker_bot = await bot_repo.create(name="worker-a")
         coord_sess = await sess_repo.create(session_kind="project", bot_id=coord_bot.id, harness_id="native")
         worker_sess = await sess_repo.create(session_kind="delegation", bot_id=worker_bot.id, harness_id="native")
 

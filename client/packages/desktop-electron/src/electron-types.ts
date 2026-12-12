@@ -109,6 +109,10 @@ export interface ElectronBrowserWindow {
   hide?(): void;
   focus?(): void;
   isMinimized?(): boolean;
+  minimize?(): void;
+  isMaximized?(): boolean;
+  maximize?(): void;
+  unmaximize?(): void;
   restore?(): void;
   isVisible?(): boolean;
   isDestroyed(): boolean;
@@ -116,9 +120,46 @@ export interface ElectronBrowserWindow {
   on(event: string, listener: (...args: unknown[]) => void): void;
 }
 
+/** Electron `protocol` 最小受控接口。 */
+export interface ElectronProtocol {
+  handle(
+    scheme: string,
+    handler: (request: Request) => Promise<Response> | Response,
+  ): void;
+  unhandle?(scheme: string): void;
+  registerSchemesAsPrivileged?(
+    schemes: Array<{
+      scheme: string;
+      privileges?: Record<string, boolean>;
+    }>,
+  ): void;
+}
+
+/** Electron `session.webRequest.onBeforeRequest` 请求详情子集。 */
+export interface ElectronBeforeRequestDetails {
+  readonly url: string;
+  readonly resourceType?: string;
+  readonly webContentsId?: number;
+}
+
+/** Electron `session.webRequest` 最小受控接口（用于拦截非法 `file://` 请求与本地 XHR）。 */
+export interface ElectronWebRequest {
+  onBeforeRequest(
+    filter: { urls: string[] },
+    listener:
+      | ((
+          details: ElectronBeforeRequestDetails,
+          callback: (response: { cancel?: boolean }) => void,
+        ) => void)
+      | null,
+  ): void;
+}
+
 /** Electron `Session` 最小受控接口。 */
 export interface ElectronSession {
   readonly partition?: string;
+  readonly protocol?: ElectronProtocol;
+  readonly webRequest?: ElectronWebRequest;
 }
 
 /** Electron `ipcMain` 最小受控接口。 */
@@ -208,6 +249,11 @@ export interface ElectronApp {
   ): void;
 }
 
+/** Electron `systemPreferences` 最小受控接口（用于读取 macOS 标题栏双击偏好）。 */
+export interface ElectronSystemPreferences {
+  getUserDefault?(key: string, type: 'string'): string;
+}
+
 /** Electron 30+ 主进程运行时依赖集合（支持单测完整注入）。 */
 export interface ElectronRuntime {
   app: ElectronApp;
@@ -215,6 +261,8 @@ export interface ElectronRuntime {
   powerSaveBlocker: ElectronPowerSaveBlocker;
   shell: ElectronShell;
   safeStorage?: ElectronSafeStorage;
+  systemPreferences?: ElectronSystemPreferences;
+  protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
   };
@@ -247,6 +295,8 @@ interface RawElectronModule {
   powerSaveBlocker: ElectronPowerSaveBlocker;
   shell: ElectronShell;
   safeStorage?: ElectronSafeStorage;
+  systemPreferences?: ElectronSystemPreferences;
+  protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
   };
@@ -300,6 +350,8 @@ export function loadElectronRuntime(): ElectronRuntime {
     powerSaveBlocker: mod.powerSaveBlocker,
     shell: mod.shell,
     safeStorage: mod.safeStorage,
+    systemPreferences: mod.systemPreferences,
+    protocol: mod.protocol,
     session: mod.session,
     createBrowserWindow: ({
       width,

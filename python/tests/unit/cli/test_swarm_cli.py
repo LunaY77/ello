@@ -71,10 +71,25 @@ class _SwarmStub:
         swarm_id: str | None = None,
         spec: Mapping[str, JsonValue] | None = None,
         worktree_id: str | None = None,
+        worktree_mode: Any = "new_child",
+        work_item_id: str | None = None,
+        depends_on_task_ids: Sequence[str] = (),
+        verification_policy: Mapping[str, JsonValue] | None = None,
+        max_attempts: int = 3,
+        depth: int = 1,
         traceparent: str | None = None,
         tracestate: str | None = None,
         dispatch_run: bool = True,
     ) -> SwarmSpawnResult:
+        _ = (
+            worktree_mode,
+            work_item_id,
+            depends_on_task_ids,
+            verification_policy,
+            max_attempts,
+            depth,
+            dispatch_run,
+        )
         _ = (coordinator_bot_id, traceparent, tracestate, dispatch_run)
         item = SwarmSpawnSpec(to=to, title=title, spec=dict(spec or {}), worktree_id=worktree_id)
         self.spawned.append(item)
@@ -108,7 +123,7 @@ class _SwarmStub:
             ),
             target=ResolvedPeerTarget(
                 bot_id="bot_worker",
-                bot_handle=to.lstrip("@"),
+                bot_name=to.lstrip("@"),
                 session_id=f"sess_w_{idx}",
                 swarm_id=sid,
                 created_session=True,
@@ -204,7 +219,7 @@ class _SwarmStub:
             ),
             target=ResolvedPeerTarget(
                 bot_id="bot_new",
-                bot_handle=to.lstrip("@"),
+                bot_name=to.lstrip("@"),
                 session_id="sess_new",
                 swarm_id=expected_swarm_id or "swarm_cli_1",
                 created_session=False,
@@ -260,6 +275,34 @@ class _SwarmStub:
                 ended_at="2026-12-02T00:00:02.000Z",
             ),
         )
+
+    async def submit_task(
+        self,
+        *,
+        task_id: str,
+        dispatch_id: str,
+        handoff_payload: Mapping[str, JsonValue],
+        caller_session_id: str,
+        caller_bot_id: str,
+        caller_dispatch_id: str | None = None,
+        expected_swarm_id: str | None = None,
+    ) -> dict[str, JsonValue]:
+        _ = (handoff_payload, caller_session_id, caller_bot_id, caller_dispatch_id, expected_swarm_id)
+        return {"task_id": task_id, "dispatch_id": dispatch_id, "verdict": "verified_completed"}
+
+    async def review_task(
+        self,
+        *,
+        task_id: str,
+        receipt_id: str,
+        reviewer_bot_id: str,
+        verdict: Any,
+        notes: str | None = None,
+        caller_session_id: str | None = None,
+        expected_swarm_id: str | None = None,
+    ) -> dict[str, JsonValue]:
+        _ = (reviewer_bot_id, notes, caller_session_id, expected_swarm_id)
+        return {"task_id": task_id, "receipt_id": receipt_id, "verdict": str(verdict)}
 
 
 class _MailboxStub:
@@ -663,8 +706,8 @@ async def test_swarm_cli_over_real_loopback_and_uds_transport(tmp_path: Path) ->
     sess_repo = SessionRepository(db)
 
     try:
-        coord = await bot_repo.create(handle="coord-net", display_name="Coord Net")
-        await bot_repo.create(handle="peer-net", display_name="Peer Net")
+        coord = await bot_repo.create(name="coord-net")
+        await bot_repo.create(name="peer-net")
         coord_sess = await sess_repo.create(session_kind="project", bot_id=coord.id, harness_id="native")
         issued = tokens.issue(run_id="run_net_cli", session_id=coord_sess.id, bot_id=coord.id)
 

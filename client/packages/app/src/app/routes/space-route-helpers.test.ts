@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 
 import {
   resolveCodeWorktreeId,
+  resolveCompanionChatDraftKey,
   resolveSessionRouteOwnership,
+  resolveWorkspaceContextSessionId,
 } from './space-route-helpers';
 
 import type { Worktree } from '@/lib/api';
+import type { BotSpaceLayout } from '@/store/workbench';
 
 describe('space-route-helpers', () => {
   it('never falls back to bots[0] when /s/:sessionId is still loading on first frame', () => {
@@ -91,5 +94,212 @@ describe('space-route-helpers', () => {
         bootstrapWorktrees: worktrees,
       }),
     ).toBe('wt_repo_1');
+  });
+
+  it('routes split BrowserTab comments to companion draft sub-session draftKey instead of Home', () => {
+    const draftTab = {
+      id: 'tab_draft_99',
+      kind: 'draft' as const,
+      title: '新对话',
+      botId: 'bot_claude',
+    };
+    const browserTab = {
+      id: 'tab_browser_1',
+      kind: 'browser' as const,
+      title: 'Preview',
+      url: 'http://localhost:5173',
+    };
+
+    // Primary draft + secondary browser -> secondary browser binds draft:tab_draft_99
+    expect(
+      resolveCompanionChatDraftKey({
+        pane: 'secondary',
+        primaryActiveTab: draftTab,
+        secondaryActiveTab: browserTab,
+        botId: 'bot_claude',
+        homeSessionId: 'sess_home_claude',
+        contextSessionId: 'sess_home_claude',
+      }),
+    ).toBe('draft:tab_draft_99');
+
+    // Symmetric: primary browser + secondary draft -> primary browser also binds draft:tab_draft_99
+    expect(
+      resolveCompanionChatDraftKey({
+        pane: 'primary',
+        primaryActiveTab: browserTab,
+        secondaryActiveTab: draftTab,
+        botId: 'bot_claude',
+        homeSessionId: 'sess_home_claude',
+        contextSessionId: 'sess_home_claude',
+      }),
+    ).toBe('draft:tab_draft_99');
+
+    // Unmaterialized home tab binds new:bot:${botId}
+    expect(
+      resolveCompanionChatDraftKey({
+        pane: 'secondary',
+        primaryActiveTab: {
+          id: 'tab_home',
+          kind: 'home',
+          title: 'Home',
+          botId: 'bot_claude',
+        },
+        secondaryActiveTab: browserTab,
+        botId: 'bot_claude',
+        homeSessionId: null,
+        contextSessionId: null,
+      }),
+    ).toBe('new:bot:bot_claude');
+  });
+
+  it('preserves bound child session context when primary pane opens NewTabLauncher or promotes to File/Terminal', () => {
+    const homeTab = {
+      id: 'home:bot_unbound',
+      kind: 'home' as const,
+      pinned: true,
+      title: 'Home',
+      botId: 'bot_unbound',
+    };
+    const childSessionTab = {
+      id: 'session:sess_child_wt',
+      kind: 'session' as const,
+      title: 'Sub-session',
+      botId: 'bot_unbound',
+      sessionId: 'sess_child_wt',
+    };
+    const launcherTab = {
+      id: 'launcher:primary',
+      kind: 'launcher' as const,
+      title: '新标签页',
+      botId: 'bot_unbound',
+      returnTabId: childSessionTab.id,
+    };
+
+    // 1) Primary `+` opened from bound child session -> follows returnTabId to sess_child_wt
+    const launcherLayout: BotSpaceLayout = {
+      primary: {
+        tabs: [homeTab, childSessionTab, launcherTab],
+        activeTabId: launcherTab.id,
+      },
+      secondary: null,
+      splitRatio: 0.52,
+      focusedPane: 'primary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: launcherLayout,
+        primaryActiveTab: launcherTab,
+        secondaryActiveTab: null,
+        lastActiveSessionId: null,
+        homeSessionId: 'sess_home_unbound',
+        cachedSessions: [
+          { id: 'sess_home_unbound', worktree_id: null, project_id: null },
+          { id: 'sess_child_wt', worktree_id: 'wt_repo_1', project_id: 'p1' },
+        ],
+      }),
+    ).toBe('sess_child_wt');
+
+    // 2) Promoted File tab in primary pane without sessionId/returnTabId (e.g. legacy reload)
+    //    still resolves bound child session via lastActiveSessionId or open session scan
+    const fileTab = {
+      id: 'file:README.md',
+      kind: 'file' as const,
+      title: 'README.md',
+      filePath: 'README.md',
+    };
+    const fileLayout: BotSpaceLayout = {
+      primary: {
+        tabs: [homeTab, childSessionTab, fileTab],
+        activeTabId: fileTab.id,
+      },
+      secondary: null,
+      splitRatio: 0.52,
+      focusedPane: 'primary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: fileLayout,
+        primaryActiveTab: fileTab,
+        secondaryActiveTab: null,
+        lastActiveSessionId: 'sess_child_wt',
+        homeSessionId: 'sess_home_unbound',
+      }),
+    ).toBe('sess_child_wt');
+
+    // 3) Multiple open child sessions without lastActiveSessionId -> prefers bound worktree session
+    const unboundChildTab = {
+      id: 'session:sess_child_empty',
+      kind: 'session' as const,
+      title: 'Empty chat',
+      botId: 'bot_unbound',
+      sessionId: 'sess_child_empty',
+    };
+    const multiSessionLayout: BotSpaceLayout = {
+      primary: {
+        tabs: [homeTab, childSessionTab, unboundChildTab, fileTab],
+        activeTabId: fileTab.id,
+      },
+      secondary: null,
+      splitRatio: 0.52,
+      focusedPane: 'primary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: multiSessionLayout,
+        primaryActiveTab: fileTab,
+        secondaryActiveTab: null,
+        lastActiveSessionId: null,
+        homeSessionId: 'sess_home_unbound',
+        cachedSessions: [
+          { id: 'sess_home_unbound', worktree_id: null, project_id: null },
+          { id: 'sess_child_empty', worktree_id: null, project_id: null },
+          { id: 'sess_child_wt', worktree_id: 'wt_repo_1', project_id: 'p1' },
+        ],
+      }),
+    ).toBe('sess_child_wt');
+
+    // 4) Unbound bot with NO child sessions -> still falls back to homeSessionId (keeps F2 empty state)
+    const homeOnlyLauncher = {
+      ...launcherTab,
+      returnTabId: homeTab.id,
+    };
+    const homeOnlyLayout: BotSpaceLayout = {
+      primary: {
+        tabs: [homeTab, homeOnlyLauncher],
+        activeTabId: homeOnlyLauncher.id,
+      },
+      secondary: null,
+      splitRatio: 0.52,
+      focusedPane: 'primary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: homeOnlyLayout,
+        primaryActiveTab: homeOnlyLauncher,
+        secondaryActiveTab: null,
+        lastActiveSessionId: null,
+        homeSessionId: 'sess_home_unbound',
+      }),
+    ).toBe('sess_home_unbound');
+
+    // 5) Explicitly switching to Home tab stays on homeSessionId
+    const homeActiveLayout: BotSpaceLayout = {
+      primary: {
+        tabs: [homeTab, childSessionTab],
+        activeTabId: homeTab.id,
+      },
+      secondary: null,
+      splitRatio: 0.52,
+      focusedPane: 'primary',
+    };
+    expect(
+      resolveWorkspaceContextSessionId({
+        layout: homeActiveLayout,
+        primaryActiveTab: homeTab,
+        secondaryActiveTab: null,
+        lastActiveSessionId: 'sess_child_wt',
+        homeSessionId: 'sess_home_unbound',
+      }),
+    ).toBe('sess_home_unbound');
   });
 });

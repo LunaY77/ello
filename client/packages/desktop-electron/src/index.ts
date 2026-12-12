@@ -49,15 +49,18 @@ export {
   type ElectronIpcMain,
   type ElectronIpcRenderer,
   type ElectronPowerSaveBlocker,
+  type ElectronProtocol,
   type ElectronRectangle,
   type ElectronRuntime,
   type ElectronSafeStorage,
   type ElectronSession,
   type ElectronShell,
   type ElectronTrayHandle,
+  type ElectronBeforeRequestDetails,
   type ElectronWebContents,
   type ElectronWebContentsView,
   type ElectronWebFrame,
+  type ElectronWebRequest,
   type ElectronWindowCloseEvent,
 } from './electron-types.js';
 export {
@@ -89,6 +92,10 @@ export {
   type DesktopHandoffPayload,
   type ElloDesktopPreloadApi,
 } from './preload.js';
+export {
+  ELLO_VISUAL_FRAME_NAME_PREFIX,
+  attachElloVisualFrameGuard,
+} from './visual-frame-guard.js';
 export {
   DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
@@ -126,6 +133,9 @@ export {
   extractBrowserLoadErrorCode,
   generateBrowserTabId,
   isErrAborted,
+  isForbiddenLocalRoot,
+  isLocalFileUrlAllowed,
+  normalizeAllowedLocalRoot,
   sanitizeBounds,
   sanitizeBrowserUserAgent,
   validateBrowserNavigationUrl,

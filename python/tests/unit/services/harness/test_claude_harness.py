@@ -164,7 +164,9 @@ def test_claude_build_env_strips_host_secrets_and_preserves_home_and_run_scope(t
     assert "ELLO_API_TOKEN" not in env
     assert "OPENAI_API_KEY" not in env
     assert env["HOME"] == str(tmp_path)
-    assert env["PATH"] == "/usr/local/bin:/usr/bin:/bin"
+    expected_python_bin = str(Path(sys.executable).resolve().parent)
+    assert env["PATH"].split(os.pathsep)[0] == expected_python_bin
+    assert env["PATH"].endswith("/usr/local/bin:/usr/bin:/bin")
     assert env["ELLO_RUN_ID"] == "r_env_1"
     assert env["ELLO_SESSION_ID"] == "s_env_1"
     assert env["ELLO_BOT_ID"] == "b_env_1"

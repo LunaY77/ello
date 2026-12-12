@@ -1,6 +1,8 @@
 """类型化工具：参数和输出由 pydantic 模型声明，schema、校验和展示都从工具定义派生。"""
 
+import asyncio
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Literal
@@ -14,9 +16,10 @@ from ello_agent.messages import Content, JsonObject
 from ello_agent.tasks import TaskExecutor, TaskRegistry
 
 from .file_state import FileReadState
-from .shells import BackgroundShells
+from .shells import BackgroundShells, SessionShellState
 
 if TYPE_CHECKING:
+    from ello_agent.context.ledger import WorkingLedger
     from ello_agent.library import UserLibrary
     from ello_agent.secrets import SecretResolver
 
@@ -62,12 +65,21 @@ class ToolContext:
     library: "UserLibrary | None" = field(default=None, kw_only=True)
     web_search: "WebSearchConfig | None" = field(default=None, kw_only=True)
     shells: BackgroundShells = field(default_factory=BackgroundShells)
+    shell_state: SessionShellState = field(default_factory=SessionShellState)
     call_id: str | None = field(default=None, kw_only=True)
     """本次调用的 tool_call_id；ToolScheduler 为每个调用设置，Agent 级的上下文中为 None。"""
     allowed_skills: tuple[str, ...] | None = field(default=None, kw_only=True)
     """允许加载的 skill 白名单；None 表示不限制。"""
     secret_resolver: "SecretResolver | None" = field(default=None, kw_only=True)
     """供需要解引用 SecretRef 的工具在最终执行点使用的凭据解析器。"""
+    ledger: "WorkingLedger | None" = field(default=None, kw_only=True)
+    """当前会话的确定性工作区账本（供 plan_update 等工具更新计划）。"""
+    subagent_depth: int = field(default=0, kw_only=True)
+    """当前所处的 Subagent 嵌套深度；顶层 Agent 为 0，默认最大深度为 1。"""
+    subagent_semaphore: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(3), kw_only=True)
+    """单个父 Run 内并发 Subagent 数量上限信号量（默认 3）。"""
+    subagent_runner: Callable[..., Awaitable[Any]] | None = field(default=None, kw_only=True)
+    """由顶层 Agent 注入的进程内 Subagent 执行回调。"""
 
     @property
     def env(self) -> Environment:
@@ -107,6 +119,7 @@ class Tool(ABC, Generic[ArgsT, OutputT]):
     read_only: ClassVar[bool] = False
     concurrent_safe: ClassVar[bool] = False
     execution_mode: ClassVar[Literal["blocking", "background"]] = "blocking"
+    task_kind: ClassVar[Literal["tool", "agent"]] = "tool"
     timeout: ClassVar[float | None] = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:

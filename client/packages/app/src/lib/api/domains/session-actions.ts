@@ -10,6 +10,8 @@ import type {
   MergeSideChatRequest,
   MergeSideChatResponse,
   PromoteSessionRequest,
+  ResolveBotOfferRequest,
+  ResolveBotOfferResponse,
   RestoreRequest,
   RestoreResponse,
   ResumeSessionRequest,
@@ -194,6 +196,21 @@ export function createSessionActionsApi(transport: ApiTransport) {
           params: { path: { sid } },
           body,
           headers: { 'Idempotency-Key': idempotencyKey },
+          signal,
+        }),
+      );
+    },
+
+    resolveBotOffer: (
+      sid: string,
+      offerId: string,
+      body: ResolveBotOfferRequest,
+      signal?: AbortSignal,
+    ): Promise<ResolveBotOfferResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/sessions/{sid}/bot-offers/{offer_id}', {
+          params: { path: { sid, offer_id: offerId } },
+          body,
           signal,
         }),
       );

@@ -1,5 +1,6 @@
 """消息的 token 估算：compaction 与请求级工具输出裁剪共用。"""
 
+import json
 from collections.abc import Sequence
 from functools import lru_cache
 
@@ -13,6 +14,7 @@ from ello_agent.messages import (
     FunctionCallOutputItem,
     InputImagePart,
     InputTextPart,
+    JsonObject,
     Message,
     OutputTextPart,
     ReasoningItem,
@@ -24,6 +26,8 @@ from ello_agent.messages import (
 
 IMAGE_TOKENS = 2_000
 """每张图片固定计入的 token 数；按 base64 字符数估算会把一张截图算成数十万 token。"""
+ENCRYPTED_REASONING_PLACEHOLDER_TOKENS = 64
+"""加密推理密文不走 BPE 估算，改用固定占位避免高估。"""
 
 
 @lru_cache(maxsize=1)
@@ -64,9 +68,21 @@ def _count_content(content: Content) -> int:
     return tokens
 
 
-def estimate_tokens(messages: Sequence[Message]) -> int:
-    """使用 tiktoken 估算消息的 token 数，每张图片另计 IMAGE_TOKENS。"""
-    tokens = 0
+def estimate_tool_schemas_tokens(tool_specs: Sequence[JsonObject]) -> int:
+    """估算请求中携带的工具 schema 定义占用的固定 token 数。"""
+    if not tool_specs:
+        return 0
+    return _count_text(json.dumps(list(tool_specs), separators=(",", ":"), ensure_ascii=False))
+
+
+def estimate_tokens(
+    messages: Sequence[Message],
+    *,
+    tool_specs: Sequence[JsonObject] = (),
+    safety_factor: float = 1.0,
+) -> int:
+    """使用 tiktoken 估算消息与工具 schema 的 token 数，跳过密文 BPE 并按需应用安全系数。"""
+    tokens = estimate_tool_schemas_tokens(tool_specs)
     for message in messages:
         match message.item:
             case UserMessageItem(content=content) | AssistantMessageItem(content=content):
@@ -78,6 +94,9 @@ def estimate_tokens(messages: Sequence[Message]) -> int:
             case FunctionCallItem(name=name, arguments=arguments):
                 tokens += _count_text(name) + _count_text(arguments)
             case ReasoningItem(summary=summary, encrypted_content=encrypted):
-                tokens += _count_text(encrypted or "")
+                if encrypted:
+                    tokens += ENCRYPTED_REASONING_PLACEHOLDER_TOKENS
                 tokens += sum(_count_text(part.text) for part in summary)
+    if safety_factor > 1.0:
+        return int(tokens * safety_factor)
     return tokens

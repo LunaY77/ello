@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import JsonValue
 
@@ -20,13 +21,14 @@ from ello_agent import (
     Message,
     MessageSource,
 )
-from ello_agent.context import ContextBuildRequest, MessageLog, estimate_tokens
+from ello_agent.context import Checkpoint, ContextBuildRequest, MessageLog, estimate_tokens
 from ello_agent.environment import Environment, LocalEnvironment
 from ello_agent.errors import ElloError, SessionNotFoundError
 from ello_agent.events import RunCancelled, RunCompleted, RunFailed
-from ello_agent.messages import ReasoningItem
+from ello_agent.library import DirectoryLibrary, UserLibrary
+from ello_agent.messages import FunctionCallItem, FunctionCallOutputItem, ReasoningItem
 from ello_agent.models import ResolvedModel
-from ello_agent.session import DagSessionWriter, RunEndedData, RunStartedData, SessionHeaderV4
+from ello_agent.session import ChangedFileEntry, DagSessionWriter, RunEndedData, RunStartedData, SessionHeaderV4
 from ello_agent.skills import SkillLoader
 from ello_agent.tools import BUILTIN_TOOLS
 
@@ -43,10 +45,13 @@ from .base import (
     render_run_inputs,
     resolve_w3c_trace_context,
 )
+from .changed_files import ChangedFilesTracker, record_native_tool_change
+from .multimodal import stage_run_inputs_sync
 from .native_context import (
     compute_exact_context,
     count_text_tokens,
     merge_inputs_for_agent,
+    parse_tool_arguments,
     usage_from_totals,
 )
 from .native_events import NativeEventForwarder, build_native_tool_gate
@@ -151,7 +156,13 @@ class NativeRunHandle:
         mark_fn = getattr(self._journal_log, "mark_input_persisted", None)
         if callable(mark_fn) and item.input_id:
             mark_fn(item.input_id)
-        await self._agent.steer(item.content, idempotency_id=item.input_id)
+        staged = await asyncio.to_thread(
+            stage_run_inputs_sync,
+            (item,),
+            session_id=self._request.session_id,
+            ello_home=self._request.ello_home,
+        )
+        await self._agent.steer(staged[0].content, idempotency_id=item.input_id)
         return True
 
     async def cancel(self) -> None:
@@ -173,8 +184,9 @@ class NativeRunHandle:
         self,
         env: Environment,
         memory_sources: Sequence[MessageSource],
+        library: UserLibrary | None = None,
     ) -> tuple[int, int]:
-        skill_loader = SkillLoader(env, None, allowed_skills=self._request.agent_spec.allowed_skills)
+        skill_loader = SkillLoader(env, library, allowed_skills=self._request.agent_spec.allowed_skills)
         skill_list = await skill_loader.list()
         skills_text = "\n".join(f"{item.name}: {item.description}" for item in skill_list.skills)
         skills_tokens = count_text_tokens(skills_text) if skills_text else 0
@@ -182,15 +194,19 @@ class NativeRunHandle:
         return skills_tokens, memory_tokens
 
     def resolve_effective_spec(self) -> tuple[AgentSpec, dict[str, Any]]:
-        """解析最终生效的 `AgentSpec`（含默认 15 个内置工具与额外宿主工具）及模型覆盖参数。"""
+        """解析最终生效的 `AgentSpec`（按 Bot `tools_policy` 裁剪内置工具与宿主工具）及模型覆盖参数。"""
         return self._build_spec_and_settings()
 
     def _build_spec_and_settings(self) -> tuple[AgentSpec, dict[str, Any]]:
         spec = self._request.agent_spec
         extra_names = tuple(tool.name for tool in self._harness.extra_tools)
-        # spec.tools 未显式限定时，默认装配全部 15 个 BUILTIN_TOOLS 并叠加宿主 extra_tools
         base_tools = spec.tools if spec.tools is not None else tuple(tool.name for tool in BUILTIN_TOOLS)
-        merged_tools = tuple(dict.fromkeys((*base_tools, *extra_names)))
+        blocked_tools: set[str] = set()
+        if not self._request.tools_policy.web:
+            blocked_tools.update({"web_search", "web_fetch"})
+        if not self._request.tools_policy.terminal:
+            blocked_tools.update({"bash", "bash_output"})
+        merged_tools = tuple(name for name in dict.fromkeys((*base_tools, *extra_names)) if name not in blocked_tools)
         effective_spec = spec.model_copy(
             update={
                 "model": self._effective_model,
@@ -205,23 +221,29 @@ class NativeRunHandle:
             overrides["fast"] = True
         return effective_spec, overrides
 
-    async def _load_readonly_history(self) -> tuple[Sequence[Message], int]:
-        """在单写者 `SessionJournal` 模式下只读加载既有上下文历史，不直接持有文件写句柄。
+    async def _load_readonly_history(self) -> tuple[Sequence[Message], Checkpoint | None, int, Sequence[str]]:
+        """在单写者 `SessionJournal` 模式下只读加载既有上下文历史、Checkpoint、裁剪水位与节点 ID 对齐表。
 
         若当轮 `request.inputs` 对应的 `user` 消息已由外层调度器入站落盘在历史尾部，
-        从内存中剔除这些尾项（绝不前移 `pruned_before`），避免向 LLM 发送两条连续相同 `user` 消息。
+        从内存中剔除这些尾项（下界受 `max(pruned_before, checkpoint.first_kept)` 保护，绝不剪穿锚点），
+        避免向 LLM 发送两条连续相同 `user` 消息。
         """
         try:
             ctx_state = await self._harness.session_store.build_context_state(self._request.session_id)
         except SessionNotFoundError:
-            return (), 0
+            return (), None, 0, ()
         messages = list(ctx_state.messages)
+        node_ids = list(ctx_state.message_node_ids)
+        checkpoint = ctx_state.checkpoint
         pruned_before = ctx_state.pruned_before
+        min_keep = max(pruned_before, checkpoint.first_kept if checkpoint is not None else 0)
         current_input_ids = {item.input_id for item in self._request.inputs if item.input_id}
         if current_input_ids:
-            while len(messages) > pruned_before and messages[-1].input_id in current_input_ids:
+            while len(messages) > min_keep and messages[-1].input_id in current_input_ids:
                 messages.pop()
-        return tuple(messages), pruned_before
+                if node_ids:
+                    node_ids.pop()
+        return tuple(messages), checkpoint, pruned_before, tuple(node_ids)
 
     def _extract_run_thinking(self, agent: Agent) -> str:
         """提取本次 Run 产生的推理摘要文本用于结果回填。"""
@@ -233,7 +255,30 @@ class NativeRunHandle:
                 chunks.extend(part.text for part in msg.item.summary if part.text)
         return "\n".join(chunks).strip()
 
-    async def _open_or_create_writer(self, spec: AgentSpec) -> tuple[DagSessionWriter, Sequence[Message], int]:
+    def _extract_run_changed_files(self, agent: Agent) -> tuple[ChangedFileEntry, ...]:
+        """从本轮 Native `edit`/`write` 成功工具结果提取单轮文件变更快照（过滤失败或被拒调用）。"""
+        tracker = ChangedFilesTracker()
+        calls_by_id: dict[str, tuple[str, dict[str, JsonValue]]] = {}
+        cwd = self._request.boundary.cwd
+        for msg in agent.context.history:
+            if msg.meta.run_id != self._request.run_id:
+                continue
+            if isinstance(msg.item, FunctionCallItem):
+                calls_by_id[msg.item.call_id] = (msg.item.name, parse_tool_arguments(msg.item.arguments))
+                continue
+            if not isinstance(msg.item, FunctionCallOutputItem) or msg.meta.outcome in {"failed", "retry"}:
+                continue
+            meta_raw = msg.meta.metadata
+            meta: Mapping[str, Any] = cast(Mapping[str, Any], meta_raw) if isinstance(meta_raw, Mapping) else {}
+            if meta.get("approved") is False:
+                continue
+            tool_name, args = calls_by_id.get(msg.item.call_id, ("", {}))
+            record_native_tool_change(tracker, tool_name=tool_name, args=args, meta=meta, cwd=cwd)
+        return tracker.snapshot()
+
+    async def _open_or_create_writer(
+        self, spec: AgentSpec
+    ) -> tuple[DagSessionWriter, Sequence[Message], Checkpoint | None, int, Sequence[str]]:
         store = self._harness.session_store
         sid = self._request.session_id
         try:
@@ -248,9 +293,9 @@ class NativeRunHandle:
                     model=self._effective_model,
                 )
             )
-            return writer, (), 0
+            return writer, (), None, 0, ()
         ctx_state = await store.build_context_state(sid)
-        return writer, ctx_state.messages, ctx_state.pruned_before
+        return writer, ctx_state.messages, ctx_state.checkpoint, ctx_state.pruned_before, ctx_state.message_node_ids
 
     def _build_result(
         self,
@@ -263,6 +308,7 @@ class NativeRunHandle:
         error_message: str | None = None,
         journal_messages_persisted: bool = False,
         last_journal_node_id: str | None = None,
+        changed_files: tuple[ChangedFileEntry, ...] = (),
     ) -> HarnessRunResult:
         safe_output = self._run_redactor.redact_text(output) if output else ""
         safe_thinking = self._run_redactor.redact_text(thinking) if thinking else ""
@@ -283,6 +329,7 @@ class NativeRunHandle:
             transport_mode="in_process",
             journal_messages_persisted=journal_messages_persisted,
             last_journal_node_id=last_journal_node_id,
+            changed_files=changed_files,
         )
 
     async def _finalize_terminal_event(
@@ -301,6 +348,7 @@ class NativeRunHandle:
         last_node_raw = getattr(journal_log, "last_node_id", None) if journal_log is not None else None
         last_node_id = last_node_raw if isinstance(last_node_raw, str) else None
         thinking_text = self._extract_run_thinking(agent)
+        changed_files = self._extract_run_changed_files(agent)
 
         if isinstance(terminal, RunCompleted):
             if self._forwarder.latest_context is None:
@@ -317,7 +365,9 @@ class NativeRunHandle:
                         at=datetime.now(UTC),
                         status="completed",
                         usage=terminal.result.usage,
-                    )
+                        changed_files=changed_files,
+                    ),
+                    has_file_changes=bool(changed_files),
                 )
                 await writer.sync()
             reasoning_sum = sum(
@@ -332,6 +382,7 @@ class NativeRunHandle:
                 usage=usage_from_totals(terminal.result.usage, reasoning_tokens=reasoning_sum),
                 journal_messages_persisted=used_journal,
                 last_journal_node_id=last_node_id,
+                changed_files=changed_files,
             )
 
         if isinstance(terminal, RunCancelled):
@@ -342,7 +393,9 @@ class NativeRunHandle:
                         at=datetime.now(UTC),
                         status="cancelled",
                         aborted_usage=terminal.aborted_usage,
-                    )
+                        changed_files=changed_files,
+                    ),
+                    has_file_changes=bool(changed_files),
                 )
                 await writer.sync()
             return self._build_result(
@@ -350,6 +403,7 @@ class NativeRunHandle:
                 thinking=thinking_text,
                 journal_messages_persisted=used_journal,
                 last_journal_node_id=last_node_id,
+                changed_files=changed_files,
             )
 
         err = terminal.error if isinstance(terminal, RunFailed) else ElloError("Native run ended unexpectedly")
@@ -363,7 +417,9 @@ class NativeRunHandle:
                     error_code=err.code,
                     error_message=safe_err_msg,
                     aborted_usage=terminal.aborted_usage if isinstance(terminal, RunFailed) else None,
-                )
+                    changed_files=changed_files,
+                ),
+                has_file_changes=bool(changed_files),
             )
             await writer.sync()
         self._emit(
@@ -382,6 +438,7 @@ class NativeRunHandle:
             error_message=safe_err_msg,
             journal_messages_persisted=used_journal,
             last_journal_node_id=last_node_id,
+            changed_files=changed_files,
         )
 
     async def _run_agent(self) -> HarnessRunResult:
@@ -397,16 +454,18 @@ class NativeRunHandle:
                 set_guard = getattr(journal_log, "set_write_guard", None)
                 if callable(set_guard):
                     set_guard(lambda: not self._cancelled)
-                history, pruned_before = await self._load_readonly_history()
+                history, checkpoint, pruned_before, message_node_ids = await self._load_readonly_history()
                 active_log: MessageLog = journal_log
             else:
-                writer, history, pruned_before = await self._open_or_create_writer(spec)
+                writer, history, checkpoint, pruned_before, message_node_ids = await self._open_or_create_writer(spec)
                 writer.append_run_started(RunStartedData(run_id=self._request.run_id, at=datetime.now(UTC)))
                 await writer.sync()
                 active_log = writer
 
             memory_sources = self._harness.build_memory_sources(self._request)
-            skills_tokens, memory_tokens = await self._estimate_aux_tokens(env, memory_sources)
+            mount_root = self._request.tools_policy.skill_mount_root
+            skill_library: UserLibrary | None = DirectoryLibrary(mount_root) if mount_root is not None else None
+            skills_tokens, memory_tokens = await self._estimate_aux_tokens(env, memory_sources, skill_library)
             tool_gate = build_native_tool_gate(
                 self._request.approval_bridge,
                 request=self._request,
@@ -419,6 +478,7 @@ class NativeRunHandle:
                 client_pool=self._harness.client_pool,
                 tools=self._harness.extra_tools,
                 compaction=self._harness.compaction_policy,
+                library=skill_library,
                 tool_gate=tool_gate,
             )
             agent = Agent(
@@ -428,7 +488,9 @@ class NativeRunHandle:
                     environment=env,
                     log=active_log,
                     history=history,
+                    checkpoint=checkpoint,
                     pruned_before=pruned_before,
+                    message_node_ids=message_node_ids,
                     sources=memory_sources,
                     model_settings=model_overrides or None,
                     agent_id=self._request.bot_id,
@@ -437,6 +499,13 @@ class NativeRunHandle:
             )
             self._agent = agent
             self._transition("streaming")
+            staged_inputs = await asyncio.to_thread(
+                stage_run_inputs_sync,
+                self._request.inputs,
+                session_id=self._request.session_id,
+                ello_home=self._request.ello_home,
+            )
+            self._request = replace(self._request, inputs=staged_inputs)
             user_input = merge_inputs_for_agent(self._request)
             self._span_bridge.start_turn_llm(
                 model=self._effective_model,
@@ -477,26 +546,26 @@ class NativeRunHandle:
                     await env.aclose()
 
     async def _run_inside_gate(self) -> HarnessRunResult:
-        async with self._harness.concurrency_gate.acquire():
-            if self._cancelled:
-                self._transition("closing", reason="cancelled")
-                self._span_bridge.finish_run(status="cancelled")
-                return self._build_result("cancelled")
-            self._transition("starting")
-            timeout = self._request.timeout_seconds
-            if timeout is not None and timeout > 0:
-                async with asyncio.timeout(timeout):
-                    result = await self._run_agent()
-            else:
+        # 并发槽位由外层 RunScheduler 统一托管，不再在 NativeRunHandle 内层重复持锁导致审批挂起死占槽位。
+        if self._cancelled:
+            self._transition("closing", reason="cancelled")
+            self._span_bridge.finish_run(status="cancelled")
+            return self._build_result("cancelled")
+        self._transition("starting")
+        timeout = self._request.timeout_seconds
+        if timeout is not None and timeout > 0:
+            async with asyncio.timeout(timeout):
                 result = await self._run_agent()
-            self._span_bridge.finish_run(
-                status=to_bridge_run_status(result.status),
-                output=result.output or None,
-                error_type=result.error_code,
-                error_message=result.error_message,
-            )
-            self._transition("closing", reason=result.status)
-            return result
+        else:
+            result = await self._run_agent()
+        self._span_bridge.finish_run(
+            status=to_bridge_run_status(result.status),
+            output=result.output or None,
+            error_type=result.error_code,
+            error_message=result.error_message,
+        )
+        self._transition("closing", reason=result.status)
+        return result
 
     async def _drive(self) -> HarnessRunResult:
         try:

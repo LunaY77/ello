@@ -22,6 +22,8 @@ from .deps import (
 from .jsonl_store import JsonlSessionStore
 from .memory_store import MemorySessionStore
 from .records import (
+    ChangedFileEntry,
+    ChangedFileType,
     CompactionRecord,
     HeaderRecord,
     MessageRecord,
@@ -70,6 +72,8 @@ from .ulid import new_node_id, new_rewind_id, new_ulid, new_v4_session_id, valid
 __all__ = [
     "FORMAT_VERSION_V4",
     "INTERRUPTED_TOOL_CALL",
+    "ChangedFileEntry",
+    "ChangedFileType",
     "CheckpointV4",
     "CompactionRecord",
     "CompactionRecordV4",

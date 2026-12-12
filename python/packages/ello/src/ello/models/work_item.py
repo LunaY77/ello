@@ -77,6 +77,8 @@ class WorkItemRow(Base):
     created_at: Mapped[str] = mapped_column(Text, nullable=False)
     updated_at: Mapped[str] = mapped_column(Text, nullable=False)
     closed_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    verification_policy_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    latest_receipt_id: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class WorkItemCommentRow(Base):

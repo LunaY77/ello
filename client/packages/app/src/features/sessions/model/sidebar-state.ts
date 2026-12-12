@@ -1,12 +1,8 @@
 import type { SidebarWorktree } from './workbench-worktrees';
 
 import type { AvatarBadgeStatus } from '@/components/status';
-import type { Bot, InboxItem, Session } from '@/lib/api';
-import type {
-  NotificationDnd,
-  SidebarSortMode,
-  TeamFolder,
-} from '@/store/prefs';
+import type { Bot, BotFolderView, InboxItem, Session } from '@/lib/api';
+import type { NotificationDnd, SidebarSortMode } from '@/store/prefs';
 
 export interface BotAttentionSummary {
   needsYouCount: number;
@@ -17,11 +13,15 @@ export interface BotAttentionSummary {
   avatarStatus: AvatarBadgeStatus;
 }
 
-export type FolderRollup =
-  | { kind: 'needs_you'; count: number }
-  | { kind: 'unread'; count: number; quiet: boolean }
-  | { kind: 'muted'; count: number }
-  | { kind: 'idle'; count: number };
+/** 文件夹折叠态聚合指标（仅统计组内当前未置顶 Bot，确保收起态与展开态 100% 一致）。 */
+export interface BotFolderRollup {
+  memberCount: number;
+  runningCount: number;
+  needsYouTotal: number;
+  unmutedUnreadTotal: number;
+  mutedUnreadTotal: number;
+  hasActive: boolean;
+}
 
 const DEFAULT_VISIBLE_SESSIONS = 5;
 
@@ -109,7 +109,7 @@ export function sortBots(
       if (ra !== undefined && rb !== undefined) return ra - rb;
       if (ra !== undefined) return -1;
       if (rb !== undefined) return 1;
-      return a.handle.localeCompare(b.handle);
+      return a.name.localeCompare(b.name);
     });
   }
 
@@ -129,7 +129,7 @@ export function sortBots(
       const la = attentionByBot.get(a.id)?.lastActiveAt ?? a.updated_at;
       const lb = attentionByBot.get(b.id)?.lastActiveAt ?? b.updated_at;
       if (la !== lb) return la < lb ? 1 : -1;
-      return a.handle.localeCompare(b.handle);
+      return a.name.localeCompare(b.name);
     });
   }
 
@@ -138,7 +138,7 @@ export function sortBots(
     const la = attentionByBot.get(a.id)?.lastActiveAt ?? a.updated_at;
     const lb = attentionByBot.get(b.id)?.lastActiveAt ?? b.updated_at;
     if (la !== lb) return la < lb ? 1 : -1;
-    return a.handle.localeCompare(b.handle);
+    return a.name.localeCompare(b.name);
   });
 }
 
@@ -196,47 +196,52 @@ export function partitionBotWorktrees<T extends SidebarWorktree>(
   return { active, finished };
 }
 
-/** TeamFolder 折叠态优先级冒泡聚合：Needs you > 未静音未读 > 静音 > 静默。 */
+/** BotFolder 折叠态聚合指标（仅统计当前未置顶成员，支持运行呼吸点、Needs you 琥珀计数、未读与静音降噪）。 */
 export function computeFolderRollup(
-  folder: TeamFolder,
-  botsById: ReadonlyMap<string, Bot>,
+  unpinnedFolderBots: readonly Bot[],
   attentionByBot: ReadonlyMap<string, BotAttentionSummary>,
-  isFolderMuted: boolean,
   dnd: NotificationDnd,
-): FolderRollup {
-  const folderBots = folder.botIds
-    .map((id) => botsById.get(id))
-    .filter((b): b is Bot => b !== undefined);
+  activeBotId: string | null = null,
+): BotFolderRollup {
+  let runningCount = 0;
+  let needsYouTotal = 0;
+  let unmutedUnreadTotal = 0;
+  let mutedUnreadTotal = 0;
+  let hasActive = false;
 
-  let totalNeedsYou = 0;
-  let totalUnread = 0;
-  let unmutedUnread = 0;
-
-  for (const bot of folderBots) {
+  for (const bot of unpinnedFolderBots) {
+    if (activeBotId && bot.id === activeBotId) {
+      hasActive = true;
+    }
     const attn = attentionByBot.get(bot.id);
     if (!attn) continue;
-    totalNeedsYou += attn.needsYouCount;
-    totalUnread += attn.unreadCount;
-    if (!bot.muted) {
-      unmutedUnread += attn.unreadCount;
+    if (attn.isRunning) {
+      runningCount += 1;
+    }
+    needsYouTotal += attn.needsYouCount;
+    if (attn.unreadCount > 0) {
+      if (dnd.enabled || bot.muted) {
+        mutedUnreadTotal += attn.unreadCount;
+      } else {
+        unmutedUnreadTotal += attn.unreadCount;
+      }
     }
   }
 
-  if (totalNeedsYou > 0) {
-    return { kind: 'needs_you', count: totalNeedsYou };
-  }
-  if (isFolderMuted) {
-    return { kind: 'muted', count: totalUnread };
-  }
-  if (unmutedUnread > 0) {
-    return { kind: 'unread', count: unmutedUnread, quiet: dnd.enabled };
-  }
-  return { kind: 'idle', count: folderBots.length };
+  return {
+    memberCount: unpinnedFolderBots.length,
+    runningCount,
+    needsYouTotal,
+    unmutedUnreadTotal,
+    mutedUnreadTotal,
+    hasActive,
+  };
 }
 
 export interface SidebarSearchMatch {
   active: boolean;
   matchedBotIds: Set<string>;
+  matchedFolderIds: Set<string>;
   matchedSessionIdsByBot: Map<string, Set<string>>;
   forceExpandedFolderIds: Set<string>;
   forceExpandedBotIds: Set<string>;
@@ -244,13 +249,13 @@ export interface SidebarSearchMatch {
 }
 
 /**
- * 行内轻搜：同时模糊匹配 Bot 名称/@handle/role 与旗下全部会话标题（含旧会话）。
- * 返回需临时展开的文件夹/Bot/旧会话集合，清空后不覆写持久态。
+ * 行内轻搜：同时模糊匹配 Bot 名称 / role、文件夹名称与旗下全部会话标题（含旧会话）。
+ * 返回需临时展开的文件夹 / Bot / 旧会话集合，清空后不覆写持久态。
  */
 export function filterSidebarByQuery(
   bots: readonly Bot[],
   sessionsByBot: ReadonlyMap<string, readonly Session[]>,
-  folders: readonly TeamFolder[],
+  folders: readonly BotFolderView[],
   rawQuery: string,
   activeSessionId: string | null,
 ): SidebarSearchMatch {
@@ -259,6 +264,7 @@ export function filterSidebarByQuery(
     return {
       active: false,
       matchedBotIds: new Set(bots.map((b) => b.id)),
+      matchedFolderIds: new Set(folders.map((f) => f.id)),
       matchedSessionIdsByBot: new Map(),
       forceExpandedFolderIds: new Set(),
       forceExpandedBotIds: new Set(),
@@ -267,13 +273,13 @@ export function filterSidebarByQuery(
   }
 
   const matchedBotIds = new Set<string>();
+  const matchedFolderIds = new Set<string>();
   const matchedSessionIdsByBot = new Map<string, Set<string>>();
   const forceExpandedBotIds = new Set<string>();
   const forceExpandedOlderBotIds = new Set<string>();
 
   for (const bot of bots) {
-    const botHay =
-      `@${bot.handle} ${bot.display_name} ${bot.role}`.toLowerCase();
+    const botHay = `${bot.name} ${bot.role}`.toLowerCase();
     const botHit = botHay.includes(q);
     const botSessions = sessionsByBot.get(bot.id) ?? [];
     const { older } = partitionBotSessions(botSessions, activeSessionId);
@@ -305,17 +311,24 @@ export function filterSidebarByQuery(
 
   const forceExpandedFolderIds = new Set<string>();
   for (const folder of folders) {
-    if (
-      folder.name.toLowerCase().includes(q) ||
-      folder.botIds.some((id) => matchedBotIds.has(id))
-    ) {
+    const nameHit = folder.name.toLowerCase().includes(q);
+    const memberBots = bots.filter((b) => b.folder_id === folder.id);
+    const memberHit = memberBots.some((b) => matchedBotIds.has(b.id));
+    if (nameHit || memberHit) {
+      matchedFolderIds.add(folder.id);
       forceExpandedFolderIds.add(folder.id);
+      if (nameHit) {
+        for (const bot of memberBots) {
+          matchedBotIds.add(bot.id);
+        }
+      }
     }
   }
 
   return {
     active: true,
     matchedBotIds,
+    matchedFolderIds,
     matchedSessionIdsByBot,
     forceExpandedFolderIds,
     forceExpandedBotIds,

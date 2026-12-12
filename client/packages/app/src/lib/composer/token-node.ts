@@ -71,11 +71,15 @@ export const ComposerTokenNode = Node.create({
             typeof attrs.label === 'string' ? attrs.label : '',
         }),
       },
-      handle: {
-        ...attrSpec('data-token-handle', ''),
+      name: {
+        ...attrSpec('data-token-name', ''),
+        parseHTML: (element: HTMLElement) =>
+          element.getAttribute('data-token-name') ??
+          element.getAttribute('data-token-label') ??
+          '',
         renderHTML: (attrs: Record<string, unknown>) =>
-          typeof attrs.handle === 'string' && attrs.handle
-            ? { 'data-token-handle': attrs.handle }
+          typeof attrs.name === 'string' && attrs.name
+            ? { 'data-token-name': attrs.name }
             : {},
       },
       botId: {

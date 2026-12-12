@@ -40,7 +40,7 @@ const meta = {
       id: 's-child',
       parent_session_id: 's-parent',
       title: '归档 2026 年 11 月财务发票',
-      bot_handle: 'dev-lead',
+      bot_name: 'dev-lead',
       harness_id: 'claude',
       session_kind: 'delegation',
     }),
@@ -69,7 +69,7 @@ export const Empty: Story = {
       id: 's-child-empty',
       parent_session_id: 's-parent',
       title: '',
-      bot_handle: 'dev-lead',
+      bot_name: 'dev-lead',
       harness_id: 'native',
       session_kind: 'delegation',
     }),
@@ -85,7 +85,7 @@ export const Loading: Story = {
       id: 's-child-running',
       parent_session_id: 's-parent',
       title: '批量重命名并生成索引',
-      bot_handle: 'dev-lead',
+      bot_name: 'dev-lead',
       harness_id: 'claude',
       session_kind: 'delegation',
       active_run: {
@@ -106,7 +106,7 @@ export const Error: Story = {
       id: 's-child-failed',
       parent_session_id: 's-parent',
       title: '拉取远端构建日志',
-      bot_handle: 'dev-lead',
+      bot_name: 'dev-lead',
       harness_id: 'claude',
       session_kind: 'delegation',
       active_run: {
@@ -128,7 +128,7 @@ export const Overflow: Story = {
       parent_session_id: 's-parent-long',
       title:
         '超长子任务标题：遍历所有历史归档目录并校验每一份 PDF 文件的摘要与命名规范',
-      bot_handle: 'long-specialist-agent',
+      bot_name: 'long-specialist-agent',
       harness_id: 'claude',
       session_kind: 'delegation',
       active_run: {

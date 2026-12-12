@@ -12,6 +12,7 @@ from typing import cast
 from ello.core.database import Database, utc
 from ello.core.logging import log
 from ello.models import BotRow, RunRow
+from ello.services.harness.agy_quota import AgyQuotaSnapshot
 from ello.services.realtime.session_bus import HARNESS_IDS, HarnessId
 from ello.services.runs.gate import ConcurrencySnapshot
 from ello.services.runs.policy import HarnessConcurrencyPolicy
@@ -176,6 +177,8 @@ def _compute_streak(days_ordered: Sequence[UsageHeatmapDay]) -> int:
 def _build_limit_items(
     policy: HarnessConcurrencyPolicy,
     snapshot: ConcurrencySnapshot | None,
+    *,
+    agy_quota: AgyQuotaSnapshot | None = None,
 ) -> tuple[UsageLimitItem, ...]:
     global_used = snapshot.active_global if snapshot is not None else 0
     global_pct = round(min(100.0, (global_used / policy.max_global_runs) * 100.0), 2)
@@ -208,6 +211,20 @@ def _build_limit_items(
                 resets_at=None,
             )
         )
+    if agy_quota is not None and agy_quota.buckets:
+        items.extend(
+            UsageLimitItem(
+                id=f"agy:{bucket.id}",
+                harness="agy",
+                label=f"{bucket.group} · {bucket.label}",
+                used=bucket.used_percent,
+                limit=100,
+                used_percent=float(bucket.used_percent),
+                unit="quota_percent",
+                resets_at=bucket.resets_at,
+            )
+            for bucket in agy_quota.buckets
+        )
     return tuple(items)
 
 
@@ -221,12 +238,14 @@ class UsageService:
         repository: UsageRepository | None = None,
         policy_provider: Callable[[], HarnessConcurrencyPolicy] | None = None,
         concurrency_provider: Callable[[], ConcurrencySnapshot] | None = None,
+        agy_quota_provider: Callable[[], AgyQuotaSnapshot | None] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._db = db
         self._repo = repository or UsageRepository(db)
         self._policy_provider = policy_provider
         self._concurrency_provider = concurrency_provider
+        self._agy_quota_provider = agy_quota_provider
         self._clock = clock or db.clock
 
     async def get_usage(
@@ -281,7 +300,8 @@ class UsageService:
 
         policy = self._policy_provider() if self._policy_provider is not None else HarnessConcurrencyPolicy()
         snapshot = self._concurrency_provider() if self._concurrency_provider is not None else None
-        limits = _build_limit_items(policy, snapshot)
+        agy_quota = self._agy_quota_provider() if self._agy_quota_provider is not None else None
+        limits = _build_limit_items(policy, snapshot, agy_quota=agy_quota)
 
         log.debug(
             "完成全局用量聚合",
@@ -328,8 +348,7 @@ class UsageService:
             items.append(
                 UsageByBotItem(
                     bot_id=bid,
-                    bot_handle=bot.handle if bot is not None else bid,
-                    bot_display_name=bot.display_name if bot is not None else bid,
+                    bot_name=bot.name if bot is not None else bid,
                     run_count=acc.run_count,
                     session_count=len(acc.sessions),
                     cost_usd_est=round(acc.cost_usd_est, _USD_ROUND_DIGITS),

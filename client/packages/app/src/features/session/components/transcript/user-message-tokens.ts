@@ -5,7 +5,10 @@
  * - 支持直接透传外层结构化 `segments`，同时保留原始文本供无损复制回填。
  */
 
-import { MENTION_HANDLE_PARSE_RE } from '@/utils/handle';
+import { isValidMentionRightBoundary } from '@/utils/bot-name';
+
+/** 用户消息内 `@<name>` 提及宽容解析正则（当未传入活跃 Bot 名册时作为兜底）。 */
+const MENTION_FALLBACK_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 
 export type UserMessageTokenKind =
   | 'bot_mention'
@@ -17,7 +20,7 @@ export type UserMessageTokenKind =
 
 export type UserMessageSegment =
   | { type: 'text'; text: string }
-  | { type: 'bot_mention'; bot_id: string; handle: string; raw?: string }
+  | { type: 'bot_mention'; bot_id: string; name: string; raw?: string }
   | { type: 'file_mention'; path: string; label: string; raw?: string }
   | { type: 'chat_mention'; session_id: string; title: string; raw?: string }
   | { type: 'slash_command'; command: string; raw?: string }
@@ -34,6 +37,8 @@ export type UserMessageSegment =
 export interface ParseUserMessageTokensOptions {
   /** 已知 Bot ID 集合（优先判定为 `bot_mention`，避免带点号的特殊 Bot 名被误判为文件）。 */
   knownBotIds?: ReadonlySet<string>;
+  /** 活跃 Bot 名册（按名称长度降序做最长前缀匹配，支持含空格与中文的 Bot 唯一名称）。 */
+  knownBots?: readonly { id: string; name: string }[];
 }
 
 const VALID_PREFIX_BOUNDARY_RE = /[\s([{（「『【，。；、]/;
@@ -75,7 +80,7 @@ export function formatUserTokenDisplayLabel(
 ): string {
   switch (segment.type) {
     case 'bot_mention':
-      return stripTokenTriggerPrefix(segment.handle || segment.bot_id);
+      return stripTokenTriggerPrefix(segment.name || segment.bot_id);
     case 'file_mention':
       return (
         stripTokenTriggerPrefix(segment.label) ||
@@ -104,10 +109,33 @@ function isValidBoundary(text: string, index: number): boolean {
 function matchAtToken(
   slice: string,
   knownBotIds?: ReadonlySet<string>,
+  sortedKnownBots?: readonly { id: string; name: string; lower: string }[],
 ): {
   segment: Exclude<UserMessageSegment, { type: 'text' }>;
   length: number;
 } | null {
+  if (sortedKnownBots && sortedKnownBots.length > 0 && slice.startsWith('@')) {
+    const rest = slice.slice(1);
+    const restLower = rest.toLowerCase();
+    for (const candidate of sortedKnownBots) {
+      if (
+        restLower.startsWith(candidate.lower) &&
+        isValidMentionRightBoundary(candidate.name, rest, candidate.name.length)
+      ) {
+        const matchedRaw = rest.slice(0, candidate.name.length);
+        return {
+          segment: {
+            type: 'bot_mention',
+            bot_id: candidate.id,
+            name: candidate.name,
+            raw: `@${matchedRaw}`,
+          },
+          length: 1 + candidate.name.length,
+        };
+      }
+    }
+  }
+
   const match = AT_TOKEN_SCAN_RE.exec(slice);
   if (!match) return null;
   const rawToken = match[1];
@@ -121,7 +149,7 @@ function matchAtToken(
 
   if (knownBotIds?.has(body)) {
     return {
-      segment: { type: 'bot_mention', bot_id: body, handle: body, raw },
+      segment: { type: 'bot_mention', bot_id: body, name: body, raw },
       length,
     };
   }
@@ -140,9 +168,9 @@ function matchAtToken(
     };
   }
 
-  if (MENTION_HANDLE_PARSE_RE.test(body)) {
+  if (MENTION_FALLBACK_RE.test(body)) {
     return {
-      segment: { type: 'bot_mention', bot_id: body, handle: body, raw },
+      segment: { type: 'bot_mention', bot_id: body, name: body, raw },
       length,
     };
   }
@@ -229,6 +257,16 @@ export function parseUserMessageTokens(
   options?: ParseUserMessageTokensOptions,
 ): UserMessageSegment[] {
   if (!text) return [];
+  const sortedKnownBots = options?.knownBots?.length
+    ? [...options.knownBots]
+        .filter((bot) => bot.name.trim().length > 0)
+        .map((bot) => ({
+          id: bot.id,
+          name: bot.name.trim(),
+          lower: bot.name.trim().toLowerCase(),
+        }))
+        .sort((a, b) => b.name.length - a.name.length)
+    : undefined;
   const segments: UserMessageSegment[] = [];
   let cursor = 0;
   let plainStart = 0;
@@ -242,7 +280,7 @@ export function parseUserMessageTokens(
       const slice = text.slice(cursor);
       const matched =
         ch === '@'
-          ? matchAtToken(slice, options?.knownBotIds)
+          ? matchAtToken(slice, options?.knownBotIds, sortedKnownBots)
           : ch === '/'
             ? matchSlashToken(slice)
             : ch === '$'

@@ -31,6 +31,7 @@ function recordItemToLine(item: RecordItem): RecordLine {
     has_file_changes: item.has_file_changes,
     has_file_changes_after: item.has_file_changes_after,
     reply_to_node_id: item.reply_to_node_id ?? null,
+    source_kind: item.source_kind ?? null,
     uri: item.uri,
     kind: item.kind,
     data: item.data,

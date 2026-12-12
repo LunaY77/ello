@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError, RunActiveError
 from ello.core.logging import log
-from ello.models import BotRow, SessionRow, WorktreeRow
+from ello.models import BotRow, ProjectRow, SessionRow, WorktreeRow
 from ello.models.enums import SessionKind
 from ello.services.bots.errors import BotArchivedError
 from ello.services.bots.repository import BotRepository
@@ -16,6 +16,7 @@ from ello.services.inbox.repository import InboxRepository
 from ello.services.runs.errors import SessionOperationError
 from ello.services.runs.repository import RunRepository
 
+from .bot_offers import BotOfferService, ResolveBotOfferRequest, ResolveBotOfferResponse
 from .handover import SessionHandoverService
 from .idempotency import IdempotencyGuard
 from .ingress import SessionIngressService, as_harness_id
@@ -60,11 +61,12 @@ from .presenter import (
     encode_session_cursor,
     hydrate_sessions,
 )
-from .repository import UNSET, SessionRepository, SessionRewindRepository
+from .repository import UNSET, SessionRepository, SessionRewindRepository, Unset
 from .rewind import SessionRewindService
 
 if TYPE_CHECKING:
     from ello.services.inbox.service import InboxService
+    from ello.services.realtime.hub import RealtimeHub
     from ello.services.runs.journal import SessionJournal
     from ello.services.runs.ports import GitCheckpointPort, HarnessRunnerPort
     from ello.services.runs.scheduler import RunScheduler
@@ -96,10 +98,12 @@ class SessionManager:
         runner: HarnessRunnerPort,
         git_checkpoint: GitCheckpointPort | None = None,
         inbox_service: InboxService | None = None,
+        realtime: RealtimeHub | None = None,
     ) -> None:
         self._db = db
         self._journal = journal
         self._scheduler = scheduler
+        self._bot_offers = BotOfferService(db=db, journal=journal, realtime=realtime)
         self._session_repo = SessionRepository(db)
         self._node_repo = SessionNodeRepository(db)
         self._rewind_repo = SessionRewindRepository(db)
@@ -193,7 +197,7 @@ class SessionManager:
         await self._journal.init_session(
             session_row.id,
             cwd=cwd,
-            agent=bot.handle,
+            agent=bot.name,
             model=effective_model,
         )
         log.info(
@@ -252,8 +256,39 @@ class SessionManager:
         hydrated = await hydrate_sessions(self._db, page_rows)
         return SessionListResponse(items=tuple(hydrated), next_cursor=next_cursor, has_more=has_more)
 
+    async def _resolve_workspace_patch(
+        self,
+        request: SessionPatchRequest,
+        fields: set[str],
+    ) -> tuple[str | Unset | None, str | Unset | None]:
+        """校验 `PATCH /v1/sessions/{sid}` 传入的 `project_id` / `worktree_id` 一致性并反查所属项目。"""
+        next_project: str | Unset | None = request.project_id if "project_id" in fields else UNSET
+        next_worktree: str | Unset | None = request.worktree_id if "worktree_id" in fields else UNSET
+
+        if "worktree_id" in fields and request.worktree_id is not None:
+            worktree = await self._session_repo.get_worktree(request.worktree_id)
+            if worktree is None:
+                raise ResourceNotFoundError(entity="worktree", entity_id=request.worktree_id)
+            if "project_id" not in fields or request.project_id is None:
+                next_project = worktree.project_id
+            elif request.project_id != worktree.project_id:
+                raise SessionOperationError(
+                    "WORKTREE_PROJECT_MISMATCH",
+                    f"Worktree '{request.worktree_id}' does not belong to project '{request.project_id}'.",
+                    http_status=400,
+                )
+        elif "project_id" in fields and request.project_id is None and "worktree_id" not in fields:
+            next_worktree = None
+
+        if isinstance(next_project, str):
+            async with self._db.read_session() as db_session:
+                project = await db_session.get(ProjectRow, next_project)
+            if project is None:
+                raise ResourceNotFoundError(entity="project", entity_id=next_project)
+        return next_project, next_worktree
+
     async def patch_session(self, session_id: str, request: SessionPatchRequest) -> SessionResponse:
-        """单一统一 `PATCH /v1/sessions/{sid}`，强制乐观锁 `expected_revision`（冲突返回 409）。"""
+        """单一统一 `PATCH /v1/sessions/{sid}`，支持绑定/切换工作区并强制乐观锁 `expected_revision`（冲突返回 409）。"""
         existing = await self._require_session(session_id)
         fields = request.model_fields_set
         archived_at = UNSET
@@ -266,10 +301,14 @@ class SessionManager:
                 )
             archived_at = self._db.now() if request.archived else None
 
+        next_project_id, next_worktree_id = await self._resolve_workspace_patch(request, fields)
+
         updated = await self._session_repo.update(
             session_id,
             expected_revision=request.expected_revision,
             title=request.title if ("title" in fields and request.title is not None) else UNSET,
+            project_id=next_project_id,
+            worktree_id=next_worktree_id,
             pinned=request.pinned if ("pinned" in fields and request.pinned is not None) else UNSET,
             muted=request.muted if ("muted" in fields and request.muted is not None) else UNSET,
             archived_at=archived_at,
@@ -368,6 +407,19 @@ class SessionManager:
         """按 `forked_at_node_id` 聚合返回同源分支摘要列表。"""
         return await self._handover.list_branches(session_id)
 
+    async def resolve_bot_offer(
+        self,
+        session_id: str,
+        offer_id: str,
+        request: ResolveBotOfferRequest,
+    ) -> ResolveBotOfferResponse:
+        """持久化更新对话内 Bot 创建提议状态（`created` / `dismissed` / `pending`）。"""
+        return await self._bot_offers.resolve_offer(
+            session_id=session_id,
+            offer_id=offer_id,
+            request=request,
+        )
+
     async def reset_home_session(
         self,
         bot_id: str,
@@ -409,13 +461,13 @@ class SessionManager:
                 old_home.id,
                 bot_id=bot.id,
                 harness_id=as_harness_id(bot.default_harness_id),
-                title=bot.display_name,
+                title=bot.name,
                 expected_revision=request.expected_revision,
             )
             await self._journal.init_session(
                 new_home.id,
                 cwd=str(self._db.home / "bots" / bot.id / "workspace"),
-                agent=bot.handle,
+                agent=bot.name,
                 model=bot.default_model or "default",
             )
 

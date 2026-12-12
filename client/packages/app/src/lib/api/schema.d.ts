@@ -44,7 +44,7 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
-  '/v1/bot-groups': {
+  '/v1/bot-folders': {
     parameters: {
       query?: never;
       header?: never;
@@ -52,75 +52,23 @@ export interface paths {
       cookie?: never;
     };
     /**
-     * List Bot Groups
-     * @description 列出所有多 Bot 群聊（含成员有序 ID、有效回复策略、最新消息预览、静音与未读态）。
+     * List Bot Folders
+     * @description 列出全部 Bot 文件夹（按 `position ASC` 稳定排序）。
      */
-    get: operations['list_bot_groups_v1_bot_groups_get'];
+    get: operations['list_bot_folders_v1_bot_folders_get'];
     put?: never;
     /**
-     * Create Bot Group
-     * @description 创建多 Bot 群聊，校验至少 1 个有效未归档成员，默认回复策略取首位有效成员。
+     * Create Bot Folder
+     * @description 创建 Bot 文件夹，支持可选位序与原子归入 `bot_ids`。
      */
-    post: operations['create_bot_group_v1_bot_groups_post'];
+    post: operations['create_bot_folder_v1_bot_folders_post'];
     delete?: never;
     options?: never;
     head?: never;
     patch?: never;
     trace?: never;
   };
-  '/v1/bot-groups/{group_id}': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * Get Bot Group
-     * @description 读取指定多 Bot 群聊详情。
-     */
-    get: operations['get_bot_group_v1_bot_groups__group_id__get'];
-    put?: never;
-    post?: never;
-    /**
-     * Delete Bot Group
-     * @description 删除群聊（级联清理群成员与群消息，绝不删除 Bot 本身）。
-     */
-    delete: operations['delete_bot_group_v1_bot_groups__group_id__delete'];
-    options?: never;
-    head?: never;
-    /**
-     * Update Bot Group
-     * @description 更新群名、成员列表、回复策略或静音态；策略目标成员被移出或禁用时自动安全回退。
-     */
-    patch: operations['update_bot_group_v1_bot_groups__group_id__patch'];
-    trace?: never;
-  };
-  '/v1/bot-groups/{group_id}/messages': {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    /**
-     * List Bot Group Messages
-     * @description 按 `(created_at ASC, id ASC)` 稳定顺序键集分页读取群聊消息。
-     */
-    get: operations['list_bot_group_messages_v1_bot_groups__group_id__messages_get'];
-    put?: never;
-    /**
-     * Send Bot Group Message
-     * @description 写入用户群消息，按 `@` 提及优先于 `reply_policy` 路由并异步调度真实 Bot 回复。
-     */
-    post: operations['send_bot_group_message_v1_bot_groups__group_id__messages_post'];
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  '/v1/bot-groups/{group_id}/read': {
+  '/v1/bot-folders/reorder': {
     parameters: {
       query?: never;
       header?: never;
@@ -130,10 +78,54 @@ export interface paths {
     get?: never;
     put?: never;
     /**
-     * Mark Bot Group Read
-     * @description 标记群聊已读或未读（缺省请求体默认标记已读 `unread=false`）。
+     * Reorder Bot Folders
+     * @description 按给定 `ordered_ids` 批量重排文件夹顺序。
      */
-    post: operations['mark_bot_group_read_v1_bot_groups__group_id__read_post'];
+    post: operations['reorder_bot_folders_v1_bot_folders_reorder_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/bot-folders/{folder_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Delete Bot Folder
+     * @description 解散文件夹并将组内 Bot 释放回未分组（绝不删除任何 Bot 或会话）。
+     */
+    delete: operations['delete_bot_folder_v1_bot_folders__folder_id__delete'];
+    options?: never;
+    head?: never;
+    /**
+     * Update Bot Folder
+     * @description 重命名文件夹或调整其位序（支持可选 `expected_revision` 乐观锁）。
+     */
+    patch: operations['update_bot_folder_v1_bot_folders__folder_id__patch'];
+    trace?: never;
+  };
+  '/v1/bot-folders/{folder_id}/mark-read': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Mark Bot Folder Read
+     * @description 将指定文件夹下全部 Bot 的未读会话批量标记为已读。
+     */
+    post: operations['mark_bot_folder_read_v1_bot_folders__folder_id__mark_read_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -187,7 +179,7 @@ export interface paths {
     head?: never;
     /**
      * Update Bot
-     * @description 按乐观锁 `expected_revision` 更新 Bot 配置态与可变唯一 `handle`。
+     * @description 按乐观锁 `expected_revision` 更新 Bot 配置态与唯一 `name`。
      */
     patch: operations['update_bot_v1_bots__bot_id__patch'];
     trace?: never;
@@ -1064,6 +1056,146 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/harnesses/agy/auth/cancel': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Cancel Agy Auth Login
+     * @description 取消当前 `agy acp --login` 登录流并终止子进程。
+     */
+    post: operations['cancel_agy_auth_login_v1_harnesses_agy_auth_cancel_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/auth/complete': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Complete Agy Auth Login
+     * @description 校验并回填浏览器 Google OAuth 授权码或回调链接至 `agy acp --login` 子进程 stdin。
+     */
+    post: operations['complete_agy_auth_login_v1_harnesses_agy_auth_complete_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/auth/login': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Start Agy Auth Login
+     * @description 启动官方 `agy acp --login` 客户端内 Google 登录流并返回当前状态与授权链接。
+     */
+    post: operations['start_agy_auth_login_v1_harnesses_agy_auth_login_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/auth/status': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Agy Auth Status
+     * @description 查询 Antigravity 当前登录态、认证模式及进行中的登录流状态。
+     */
+    get: operations['get_agy_auth_status_v1_harnesses_agy_auth_status_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/circuit-breaker/reset': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Reset Agy Circuit Breaker
+     * @description 显式复位 `AgyCircuitBreaker` 并立即执行一次强制重新探测。
+     */
+    post: operations['reset_agy_circuit_breaker_v1_harnesses_agy_circuit_breaker_reset_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/quota': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Agy Quota
+     * @description 返回 Antigravity 实时额度快照（首次调用时懒启动后台轮询并在无缓存时执行一次抓取）。
+     */
+    get: operations['get_agy_quota_v1_harnesses_agy_quota_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/harnesses/agy/quota/refresh': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Refresh Agy Quota
+     * @description 手动触发一次 Antigravity 额度强制刷新（受 30 秒最小间隔保护）。
+     */
+    post: operations['refresh_agy_quota_v1_harnesses_agy_quota_refresh_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/harnesses/probe': {
     parameters: {
       query?: never;
@@ -1694,6 +1826,26 @@ export interface paths {
      * @description 按乐观锁更新会话元数据。
      */
     patch: operations['patch_session_v1_sessions__sid__patch'];
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/bot-offers/{offer_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Resolve Bot Offer
+     * @description 持久化更新对话流中某条 Bot 创建提议卡片的状态（`created` / `dismissed` / `pending`）。
+     */
+    post: operations['resolve_bot_offer_v1_sessions__sid__bot_offers__offer_id__post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   '/v1/sessions/{sid}/branches': {
@@ -2916,6 +3068,131 @@ export interface components {
       ok: boolean;
     };
     /**
+     * AgyAuthCancelRequest
+     * @description `POST /v1/harnesses/agy/auth/cancel` 请求体。
+     */
+    AgyAuthCancelRequest: {
+      /** Flow Id */
+      flow_id: string;
+    };
+    /**
+     * AgyAuthCompleteRequest
+     * @description `POST /v1/harnesses/agy/auth/complete` 请求体。
+     */
+    AgyAuthCompleteRequest: {
+      /** Code Or Url */
+      code_or_url: string;
+      /** Flow Id */
+      flow_id: string;
+    };
+    /**
+     * AgyAuthFlowStatus
+     * @description 客户端内 `agy acp --login` 登录流实时状态快照。
+     */
+    AgyAuthFlowStatus: {
+      /** Error */
+      error?: string | null;
+      /** Expires At */
+      expires_at?: string | null;
+      /** Flow Id */
+      flow_id: string;
+      /** @default sign_in */
+      intent: components['schemas']['AgySignInIntent'];
+      /**
+       * Opens Host Browser
+       * @default false
+       */
+      opens_host_browser: boolean;
+      phase: components['schemas']['AgySignInPhase'];
+      /** Url */
+      url?: string | null;
+    };
+    /**
+     * AgyAuthLoginRequest
+     * @description `POST /v1/harnesses/agy/auth/login` 请求体。
+     */
+    AgyAuthLoginRequest: {
+      /** @default sign_in */
+      intent: components['schemas']['AgySignInIntent'];
+    };
+    /**
+     * AgyAuthStatusResponse
+     * @description `GET /v1/harnesses/agy/auth/status` 响应模型。
+     */
+    AgyAuthStatusResponse: {
+      /**
+       * Auth Mode
+       * @default unknown
+       */
+      auth_mode: string;
+      /** Authenticated */
+      authenticated?: boolean | null;
+      flow?: components['schemas']['AgyAuthFlowStatus'] | null;
+    };
+    /**
+     * AgyQuotaBucket
+     * @description 单个 Antigravity 模型池的剩余额度与重置窗口。
+     */
+    AgyQuotaBucket: {
+      /** Group */
+      group: string;
+      /** Id */
+      id: string;
+      /** Label */
+      label: string;
+      /** Remaining Fraction */
+      remaining_fraction: number;
+      /** Resets At */
+      resets_at?: string | null;
+      /** Used Percent */
+      used_percent: number;
+      window: components['schemas']['AgyQuotaWindow'];
+      /** Window Minutes */
+      window_minutes: number;
+    };
+    /**
+     * AgyQuotaSnapshot
+     * @description Antigravity 全局额度快照（供 `/v1/harnesses/agy/quota` 与 `GET /v1/usage` 共用）。
+     */
+    AgyQuotaSnapshot: {
+      /** Buckets */
+      buckets?: components['schemas']['AgyQuotaBucket'][];
+      /** Error Message */
+      error_message?: string | null;
+      /** Fetched At */
+      fetched_at?: string | null;
+      /** Most Constrained Percent */
+      most_constrained_percent?: number | null;
+      /**
+       * Stale
+       * @default false
+       */
+      stale: boolean;
+      /** @default unavailable */
+      status: components['schemas']['AgyQuotaStatus'];
+    };
+    /** @enum {string} */
+    AgyQuotaStatus:
+      | 'ok'
+      | 'missing_credentials'
+      | 'no_subscription'
+      | 'rate_limited'
+      | 'unavailable'
+      | 'error';
+    /** @enum {string} */
+    AgyQuotaWindow: '5h' | 'weekly' | 'unknown';
+    /** @enum {string} */
+    AgySignInIntent: 'sign_in' | 'change_account';
+    /** @enum {string} */
+    AgySignInPhase:
+      | 'starting'
+      | 'waiting'
+      | 'verifying'
+      | 'signedIn'
+      | 'failed'
+      | 'cancelled'
+      | 'expired';
+    /**
      * AnnotationAnchor
      * @description 统一的批注定位锚点子结构（对应 `page_annotations.payload_json["anchor"]`）。
      */
@@ -3083,18 +3360,23 @@ export interface components {
       default_harness_id: string;
       /** Default Model */
       default_model: string;
-      /** Display Name */
-      display_name: string;
       /** Enabled */
       enabled: boolean;
-      /** Handle */
-      handle: string;
+      /** Folder Id */
+      folder_id?: string | null;
+      /**
+       * Folder Position
+       * @default 0
+       */
+      folder_position: number;
       /** Icon */
       icon: string;
       /** Id */
       id: string;
       /** Muted */
       muted: boolean;
+      /** Name */
+      name: string;
       /** Paused */
       paused: boolean;
       /** Pending Inbox Count */
@@ -3195,6 +3477,11 @@ export interface components {
        * @constant
        */
       api_schema_version: 2;
+      /**
+       * Bot Folders
+       * @default []
+       */
+      bot_folders: components['schemas']['BotFolderView'][];
       /**
        * Bots
        * @default []
@@ -3311,14 +3598,17 @@ export interface components {
       /** Default Model */
       default_model?: string | null;
       default_permission_mode: components['schemas']['BotPermissionMode'];
-      /** Display Name */
-      display_name: string;
       /** Enabled */
       enabled: boolean;
       /** Fallback Model */
       fallback_model?: string | null;
-      /** Handle */
-      handle: string;
+      /** Folder Id */
+      folder_id?: string | null;
+      /**
+       * Folder Position
+       * @default 0
+       */
+      folder_position: number;
       /** Home Session Id */
       home_session_id?: string | null;
       /** Icon */
@@ -3329,6 +3619,8 @@ export interface components {
       memory_stats: components['schemas']['BotMemoryStats'];
       /** Muted */
       muted: boolean;
+      /** Name */
+      name: string;
       notify_prefs: components['schemas']['BotNotifyPrefs'];
       patrol_config: components['schemas']['BotPatrolConfig'];
       /** Paused */
@@ -3350,101 +3642,31 @@ export interface components {
       who_can_ask: components['schemas']['WhoCanAskMode'];
     };
     /**
-     * BotGroupLastMessagePreview
-     * @description 群列表卡片使用的最新一条消息摘要。
+     * BotFolderListResponse
+     * @description 按 `position ASC` 排序的 Bot 文件夹列表响应。
      */
-    BotGroupLastMessagePreview: {
-      /** Content */
-      content: string;
-      /** Created At */
-      created_at: string;
-      /** Id */
-      id: string;
-      /** Sender Bot Id */
-      sender_bot_id?: string | null;
-      sender_kind: components['schemas']['BotGroupMessageSenderKind'];
-      /** Sender Name */
-      sender_name: string;
-      status: components['schemas']['BotGroupMessageStatus'];
-    };
-    /**
-     * BotGroupListResponse
-     * @description 群聊列表响应。
-     */
-    BotGroupListResponse: {
-      /** Items */
-      items: components['schemas']['BotGroupView'][];
-    };
-    /**
-     * BotGroupMessageListResponse
-     * @description 群消息游标分页响应。
-     */
-    BotGroupMessageListResponse: {
+    BotFolderListResponse: {
       /**
-       * Has More
-       * @default false
-       */
-      has_more: boolean;
-      /** Items */
-      items: components['schemas']['BotGroupMessageView'][];
-      /** Next Cursor */
-      next_cursor?: string | null;
-    };
-    /** @enum {string} */
-    BotGroupMessageSenderKind: 'user' | 'bot';
-    /** @enum {string} */
-    BotGroupMessageStatus: 'pending' | 'streaming' | 'completed' | 'failed';
-    /**
-     * BotGroupMessageView
-     * @description 单条群消息对外展示视图。
-     */
-    BotGroupMessageView: {
-      /** Content */
-      content: string;
-      /** Created At */
-      created_at: string;
-      /** Error Message */
-      error_message?: string | null;
-      /** Group Id */
-      group_id: string;
-      /** Id */
-      id: string;
-      /**
-       * Mentioned Bot Ids
+       * Items
        * @default []
        */
-      mentioned_bot_ids: string[];
-      reply_policy?: components['schemas']['GroupReplyPolicy'] | null;
-      /** Sender Bot Id */
-      sender_bot_id?: string | null;
-      sender_kind: components['schemas']['BotGroupMessageSenderKind'];
-      /** Sender Name */
-      sender_name: string;
-      status: components['schemas']['BotGroupMessageStatus'];
+      items: components['schemas']['BotFolderView'][];
     };
     /**
-     * BotGroupView
-     * @description 多 Bot 群聊对外展示视图。
+     * BotFolderView
+     * @description Bot 文件夹只读视图。
      */
-    BotGroupView: {
+    BotFolderView: {
       /** Created At */
       created_at: string;
       /** Id */
       id: string;
-      last_message?: components['schemas']['BotGroupLastMessagePreview'] | null;
-      /** Last Message At */
-      last_message_at?: string | null;
-      /** Member Bot Ids */
-      member_bot_ids: string[];
-      /** Muted */
-      muted: boolean;
       /** Name */
       name: string;
-      reply_policy: components['schemas']['GroupReplyPolicy'];
+      /** Position */
+      position: number;
       /** Revision */
       revision: number;
-      /** Unread */
-      unread: boolean;
       /** Updated At */
       updated_at: string;
     };
@@ -3531,8 +3753,8 @@ export interface components {
     BotMentionSegment: {
       /** Bot Id */
       bot_id?: string | null;
-      /** Handle */
-      handle?: string | null;
+      /** Name */
+      name?: string | null;
       /**
        * @description discriminator enum property added by openapi-typescript
        * @enum {string}
@@ -3605,6 +3827,8 @@ export interface components {
        */
       fail: boolean;
     };
+    /** @enum {string} */
+    BotOfferStatus: 'pending' | 'created' | 'dismissed';
     /**
      * BotPage
      * @description 游标分页的 Bot 列表结果。
@@ -3746,14 +3970,17 @@ export interface components {
       /** Default Model */
       default_model?: string | null;
       default_permission_mode: components['schemas']['BotPermissionMode'];
-      /** Display Name */
-      display_name: string;
       /** Enabled */
       enabled: boolean;
       /** Fallback Model */
       fallback_model?: string | null;
-      /** Handle */
-      handle: string;
+      /** Folder Id */
+      folder_id?: string | null;
+      /**
+       * Folder Position
+       * @default 0
+       */
+      folder_position: number;
       /** Home Session Id */
       home_session_id?: string | null;
       /** Icon */
@@ -3763,6 +3990,8 @@ export interface components {
       mem_tidy_config: components['schemas']['BotMemoryTidyConfig'];
       /** Muted */
       muted: boolean;
+      /** Name */
+      name: string;
       notify_prefs: components['schemas']['BotNotifyPrefs'];
       patrol_config: components['schemas']['BotPatrolConfig'];
       /** Paused */
@@ -4640,24 +4869,23 @@ export interface components {
       system_tools: number;
     };
     /**
-     * CreateBotGroupInput
-     * @description 创建多 Bot 群聊请求体。
+     * CreateBotFolderInput
+     * @description 创建 Bot 文件夹入参；可选指定位序与原子归入的 `bot_ids`。
      */
-    CreateBotGroupInput: {
-      /** Member Bot Ids */
-      member_bot_ids: string[];
+    CreateBotFolderInput: {
       /**
-       * Muted
-       * @default false
+       * Bot Ids
+       * @default []
        */
-      muted: boolean;
+      bot_ids: string[];
       /** Name */
       name: string;
-      reply_policy?: components['schemas']['GroupReplyPolicy'] | null;
+      /** Position */
+      position?: number | null;
     };
     /**
      * CreateBotInput
-     * @description 创建一等 Bot 实体的强类型入参（禁止未知字段与只读状态字段）。
+     * @description 创建一等 Bot 实体的强类型入参（单一 `name`，禁止未知字段与只读状态字段）。
      */
     CreateBotInput: {
       /**
@@ -4690,8 +4918,6 @@ export interface components {
       default_model?: string | null;
       /** @default inherit */
       default_permission_mode: components['schemas']['BotPermissionMode'];
-      /** Display Name */
-      display_name: string;
       /**
        * Enabled
        * @default true
@@ -4699,8 +4925,13 @@ export interface components {
       enabled: boolean;
       /** Fallback Model */
       fallback_model?: string | null;
-      /** Handle */
-      handle: string;
+      /** Folder Id */
+      folder_id?: string | null;
+      /**
+       * Folder Position
+       * @default 0
+       */
+      folder_position: number;
       /**
        * Icon
        * @default code
@@ -4714,6 +4945,8 @@ export interface components {
        * @default false
        */
       muted: boolean;
+      /** Name */
+      name: string;
       notify_prefs?: components['schemas']['BotNotifyPrefs'];
       patrol_config?: components['schemas']['BotPatrolConfig'];
       /**
@@ -5920,45 +6153,6 @@ export interface components {
       /** Repo Rel Path */
       repo_rel_path: string;
     };
-    GroupReplyPolicy:
-      | components['schemas']['GroupReplyPolicyBot']
-      | components['schemas']['GroupReplyPolicyAll']
-      | components['schemas']['GroupReplyPolicyMentionedOnly'];
-    /**
-     * GroupReplyPolicyAll
-     * @description 群内全部有效 Bot 共同回复策略。
-     */
-    GroupReplyPolicyAll: {
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'all';
-    };
-    /**
-     * GroupReplyPolicyBot
-     * @description 指定单一 Bot 回复策略。
-     */
-    GroupReplyPolicyBot: {
-      /** Bot Id */
-      bot_id: string;
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'bot';
-    };
-    /**
-     * GroupReplyPolicyMentionedOnly
-     * @description 仅当显式 `@` 提及时才回复的静默策略。
-     */
-    GroupReplyPolicyMentionedOnly: {
-      /**
-       * @description discriminator enum property added by openapi-typescript
-       * @enum {string}
-       */
-      kind: 'mentioned_only';
-    };
     /** HTTPValidationError */
     HTTPValidationError: {
       /** Detail */
@@ -6054,23 +6248,33 @@ export interface components {
       'keep_current' | 'switch_on_next_turn' | 'fork_new_session';
     /**
      * HandoverRequest
-     * @description 零中断 `Hand to bot` 移交请求。
+     * @description 统一会话交接请求（默认按目标 Bot 默认引擎创建接力新会话，双向落盘回执并自动启动首轮 Run）。
      */
     HandoverRequest: {
+      /**
+       * Auto Start Run
+       * @default true
+       */
+      auto_start_run: boolean;
       /** Expected Revision */
       expected_revision?: number | null;
       /** @default latest_status */
       handoff_strategy: components['schemas']['HandoffStrategy'];
-      /** @default keep_current */
+      /** @default fork_new_session */
       harness_policy: components['schemas']['HandoverHarnessPolicy'];
       /** Instruction */
       instruction?: string | null;
       /** Target Bot Id */
       target_bot_id: string;
+      /**
+       * Transfer Worktree
+       * @default true
+       */
+      transfer_worktree: boolean;
     };
     /**
      * HandoverResponse
-     * @description 零中断 `Hand to bot` 移交响应。
+     * @description 统一会话交接响应。
      */
     HandoverResponse: {
       /**
@@ -6078,6 +6282,8 @@ export interface components {
        * @default false
        */
       active_run_interrupted: boolean;
+      /** Handoff Summary */
+      handoff_summary?: string | null;
       /** Instruction Queue Item Id */
       instruction_queue_item_id?: string | null;
       /** Instruction Run Id */
@@ -6191,6 +6397,8 @@ export interface components {
     HarnessProbeResult: {
       /** @default unknown */
       auth_mode: components['schemas']['AuthMode'];
+      /** Authenticated */
+      authenticated?: boolean | null;
       capabilities: components['schemas']['HarnessCapabilities'];
       circuit_breaker?: components['schemas']['CircuitBreakerSnapshot'];
       /** Cli Version */
@@ -6487,15 +6695,17 @@ export interface components {
       worktree_id: string;
     };
     /**
-     * MarkBotGroupReadInput
-     * @description 标记群聊已读或未读请求体。
+     * MarkBotFolderReadResponse
+     * @description 批量将文件夹内全部 Bot 未读会话标为已读的结果。
      */
-    MarkBotGroupReadInput: {
+    MarkBotFolderReadResponse: {
+      /** Folder Id */
+      folder_id: string;
       /**
-       * Unread
-       * @default false
+       * Marked Session Count
+       * @default 0
        */
-      unread: boolean;
+      marked_session_count: number;
     };
     /**
      * MemoryCandidateResolveRequest
@@ -7202,6 +7412,11 @@ export interface components {
       }[];
       /** Session Id */
       session_id: string;
+      /**
+       * Source Kind
+       * @default app
+       */
+      source_kind: string;
       status: components['schemas']['QueueItemStatus'];
       /** Text */
       text: string;
@@ -7324,6 +7539,17 @@ export interface components {
       src_path: string;
     };
     /**
+     * ReorderBotFoldersInput
+     * @description 批量重排左侧栏文件夹顺序入参。
+     */
+    ReorderBotFoldersInput: {
+      /**
+       * Ordered Ids
+       * @default []
+       */
+      ordered_ids: string[];
+    };
+    /**
      * ResizeTerminalRequest
      * @description 调整 PTY 终端行列尺寸的严格请求体。
      */
@@ -7334,14 +7560,50 @@ export interface components {
       rows: number;
     };
     /**
+     * ResolveBotOfferRequest
+     * @description 前端持久化更新提议卡状态的请求体（`POST /v1/sessions/{sid}/bot-offers/{offer_id}`）。
+     */
+    ResolveBotOfferRequest: {
+      /** Created Bot Avatar Ref */
+      created_bot_avatar_ref?: string | null;
+      /** Created Bot Id */
+      created_bot_id?: string | null;
+      /** Created Bot Name */
+      created_bot_name?: string | null;
+      status: components['schemas']['BotOfferStatus'];
+    };
+    /**
+     * ResolveBotOfferResponse
+     * @description 更新 Bot 创建提议状态后的回执。
+     */
+    ResolveBotOfferResponse: {
+      /** Created Bot Avatar Ref */
+      created_bot_avatar_ref?: string | null;
+      /** Created Bot Id */
+      created_bot_id?: string | null;
+      /** Created Bot Name */
+      created_bot_name?: string | null;
+      /** Node Id */
+      node_id: string;
+      /** Offer Id */
+      offer_id: string;
+      /** Resolved At */
+      resolved_at: string;
+      /** Seq */
+      seq: number;
+      /** Session Id */
+      session_id: string;
+      status: components['schemas']['BotOfferStatus'];
+    };
+    /**
      * ResolvedBotMention
      * @description 按出现顺序解析后的 `@bot` 提及。
      */
     ResolvedBotMention: {
       /** Bot Id */
       bot_id: string;
-      /** Handle */
-      handle: string;
+      /** Name */
+      name: string;
       /** Position */
       position: number;
     };
@@ -7613,35 +7875,6 @@ export interface components {
     /** @enum {string} */
     SecretSource: 'keyring' | 'env' | 'none';
     /**
-     * SendBotGroupMessageInput
-     * @description 发送群聊用户消息请求体。
-     */
-    SendBotGroupMessageInput: {
-      /** Content */
-      content: string;
-      /**
-       * Mentioned Bot Ids
-       * @default []
-       */
-      mentioned_bot_ids: string[];
-      reply_policy?: components['schemas']['GroupReplyPolicy'] | null;
-      /**
-       * Sender Name
-       * @default You
-       */
-      sender_name: string;
-    };
-    /**
-     * SendBotGroupMessageResponse
-     * @description 发送群消息后的即时回执（含已落盘用户消息与本次实际调度的目标 Bot IDs）。
-     */
-    SendBotGroupMessageResponse: {
-      /** Dispatched Bot Ids */
-      dispatched_bot_ids: string[];
-      effective_reply_policy: components['schemas']['GroupReplyPolicy'];
-      message: components['schemas']['BotGroupMessageView'];
-    };
-    /**
      * SessionBranchGroup
      * @description 按 `forked_at_node_id` 聚合的同源分支组。
      */
@@ -7816,8 +8049,12 @@ export interface components {
         components['schemas']['SessionPermissionMode'] | null;
       /** Pinned */
       pinned?: boolean | null;
+      /** Project Id */
+      project_id?: string | null;
       /** Title */
       title?: string | null;
+      /** Worktree Id */
+      worktree_id?: string | null;
     };
     /** @enum {string} */
     SessionPermissionMode:
@@ -7845,10 +8082,10 @@ export interface components {
       active_run?: components['schemas']['ActiveRunSummary'] | null;
       /** Archived At */
       archived_at?: string | null;
-      /** Bot Handle */
-      bot_handle: string;
       /** Bot Id */
       bot_id: string;
+      /** Bot Name */
+      bot_name: string;
       /** Branch */
       branch?: string | null;
       /** Cli Resume Command */
@@ -8140,10 +8377,10 @@ export interface components {
     SwarmTaskView: {
       /** Active Dispatch Id */
       active_dispatch_id?: string | null;
-      /** Assigned Bot Handle */
-      assigned_bot_handle?: string | null;
       /** Assigned Bot Id */
       assigned_bot_id?: string | null;
+      /** Assigned Bot Name */
+      assigned_bot_name?: string | null;
       /** Assigned Session Id */
       assigned_session_id?: string | null;
       /** Coordinator Session Id */
@@ -8152,10 +8389,10 @@ export interface components {
       created_at: string;
       /** Id */
       id: string;
-      /** Origin Bot Handle */
-      origin_bot_handle?: string | null;
       /** Origin Bot Id */
       origin_bot_id?: string | null;
+      /** Origin Bot Name */
+      origin_bot_name?: string | null;
       /** Result */
       result?: {
         [key: string]: components['schemas']['JsonValue'];
@@ -8591,21 +8828,16 @@ export interface components {
       undone_at: string;
     };
     /**
-     * UpdateBotGroupInput
-     * @description 更新多 Bot 群聊请求体（改名、成员增删/替换、改策略、改静音）。
+     * UpdateBotFolderInput
+     * @description 重命名或调整文件夹位序的 PATCH 入参。
      */
-    UpdateBotGroupInput: {
-      /** Add Bot Ids */
-      add_bot_ids?: string[] | null;
-      /** Member Bot Ids */
-      member_bot_ids?: string[] | null;
-      /** Muted */
-      muted?: boolean | null;
+    UpdateBotFolderInput: {
+      /** Expected Revision */
+      expected_revision?: number | null;
       /** Name */
       name?: string | null;
-      /** Remove Bot Ids */
-      remove_bot_ids?: string[] | null;
-      reply_policy?: components['schemas']['GroupReplyPolicy'] | null;
+      /** Position */
+      position?: number | null;
     };
     /**
      * UpdateBotInput
@@ -8628,21 +8860,23 @@ export interface components {
       default_model?: string | null;
       default_permission_mode?:
         components['schemas']['BotPermissionMode'] | null;
-      /** Display Name */
-      display_name?: string | null;
       /** Enabled */
       enabled?: boolean | null;
       /** Expected Revision */
       expected_revision: number;
       /** Fallback Model */
       fallback_model?: string | null;
-      /** Handle */
-      handle?: string | null;
+      /** Folder Id */
+      folder_id?: string | null;
+      /** Folder Position */
+      folder_position?: number | null;
       /** Icon */
       icon?: string | null;
       mem_tidy_config?: components['schemas']['BotMemoryTidyConfig'] | null;
       /** Muted */
       muted?: boolean | null;
+      /** Name */
+      name?: string | null;
       notify_prefs?: components['schemas']['BotNotifyPrefs'] | null;
       patrol_config?: components['schemas']['BotPatrolConfig'] | null;
       /** Paused */
@@ -8776,12 +9010,10 @@ export interface components {
      * @description 按 Bot 维度的 FinOps 聚合条目。
      */
     UsageByBotItem: {
-      /** Bot Display Name */
-      bot_display_name: string;
-      /** Bot Handle */
-      bot_handle: string;
       /** Bot Id */
       bot_id: string;
+      /** Bot Name */
+      bot_name: string;
       /** Cache Read Tokens */
       cache_read_tokens: number;
       /** Cache Savings Usd Est */
@@ -9132,14 +9364,14 @@ export interface components {
        * @default []
        */
       links: components['schemas']['WorkItemLinkView'][];
-      /** Origin Bot Handle */
-      origin_bot_handle?: string | null;
       /** Origin Bot Id */
       origin_bot_id?: string | null;
-      /** Owner Bot Handle */
-      owner_bot_handle: string;
+      /** Origin Bot Name */
+      origin_bot_name?: string | null;
       /** Owner Bot Id */
       owner_bot_id: string;
+      /** Owner Bot Name */
+      owner_bot_name: string;
       /** Parent Item Id */
       parent_item_id?: string | null;
       /**
@@ -9298,14 +9530,14 @@ export interface components {
       done_means: string;
       /** Id */
       id: string;
-      /** Origin Bot Handle */
-      origin_bot_handle?: string | null;
       /** Origin Bot Id */
       origin_bot_id?: string | null;
-      /** Owner Bot Handle */
-      owner_bot_handle: string;
+      /** Origin Bot Name */
+      origin_bot_name?: string | null;
       /** Owner Bot Id */
       owner_bot_id: string;
+      /** Owner Bot Name */
+      owner_bot_name: string;
       /** Parent Item Id */
       parent_item_id?: string | null;
       /**
@@ -9715,7 +9947,7 @@ export interface operations {
       };
     };
   };
-  list_bot_groups_v1_bot_groups_get: {
+  list_bot_folders_v1_bot_folders_get: {
     parameters: {
       query?: never;
       header?: never;
@@ -9730,12 +9962,12 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotGroupListResponse'];
+          'application/json; charset=utf-8': components['schemas']['BotFolderListResponse'];
         };
       };
     };
   };
-  create_bot_group_v1_bot_groups_post: {
+  create_bot_folder_v1_bot_folders_post: {
     parameters: {
       query?: never;
       header?: never;
@@ -9744,7 +9976,7 @@ export interface operations {
     };
     requestBody: {
       content: {
-        'application/json': components['schemas']['CreateBotGroupInput'];
+        'application/json': components['schemas']['CreateBotFolderInput'];
       };
     };
     responses: {
@@ -9754,7 +9986,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotGroupView'];
+          'application/json; charset=utf-8': components['schemas']['BotFolderView'];
         };
       };
       /** @description Validation Error */
@@ -9768,16 +10000,18 @@ export interface operations {
       };
     };
   };
-  get_bot_group_v1_bot_groups__group_id__get: {
+  reorder_bot_folders_v1_bot_folders_reorder_post: {
     parameters: {
       query?: never;
       header?: never;
-      path: {
-        group_id: string;
-      };
+      path?: never;
       cookie?: never;
     };
-    requestBody?: never;
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ReorderBotFoldersInput'];
+      };
+    };
     responses: {
       /** @description Successful Response */
       200: {
@@ -9785,7 +10019,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotGroupView'];
+          'application/json; charset=utf-8': components['schemas']['BotFolderListResponse'];
         };
       };
       /** @description Validation Error */
@@ -9799,12 +10033,12 @@ export interface operations {
       };
     };
   };
-  delete_bot_group_v1_bot_groups__group_id__delete: {
+  delete_bot_folder_v1_bot_folders__folder_id__delete: {
     parameters: {
       query?: never;
       header?: never;
       path: {
-        group_id: string;
+        folder_id: string;
       };
       cookie?: never;
     };
@@ -9828,18 +10062,18 @@ export interface operations {
       };
     };
   };
-  update_bot_group_v1_bot_groups__group_id__patch: {
+  update_bot_folder_v1_bot_folders__folder_id__patch: {
     parameters: {
       query?: never;
       header?: never;
       path: {
-        group_id: string;
+        folder_id: string;
       };
       cookie?: never;
     };
     requestBody: {
       content: {
-        'application/json': components['schemas']['UpdateBotGroupInput'];
+        'application/json': components['schemas']['UpdateBotFolderInput'];
       };
     };
     responses: {
@@ -9849,7 +10083,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotGroupView'];
+          'application/json; charset=utf-8': components['schemas']['BotFolderView'];
         };
       };
       /** @description Validation Error */
@@ -9863,15 +10097,12 @@ export interface operations {
       };
     };
   };
-  list_bot_group_messages_v1_bot_groups__group_id__messages_get: {
+  mark_bot_folder_read_v1_bot_folders__folder_id__mark_read_post: {
     parameters: {
-      query?: {
-        cursor?: string | null;
-        limit?: number;
-      };
+      query?: never;
       header?: never;
       path: {
-        group_id: string;
+        folder_id: string;
       };
       cookie?: never;
     };
@@ -9883,78 +10114,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          'application/json; charset=utf-8': components['schemas']['BotGroupMessageListResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  send_bot_group_message_v1_bot_groups__group_id__messages_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        group_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody: {
-      content: {
-        'application/json': components['schemas']['SendBotGroupMessageInput'];
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      201: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['SendBotGroupMessageResponse'];
-        };
-      };
-      /** @description Validation Error */
-      422: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json': components['schemas']['HTTPValidationError'];
-        };
-      };
-    };
-  };
-  mark_bot_group_read_v1_bot_groups__group_id__read_post: {
-    parameters: {
-      query?: never;
-      header?: never;
-      path: {
-        group_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: {
-      content: {
-        'application/json':
-          components['schemas']['MarkBotGroupReadInput'] | null;
-      };
-    };
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          'application/json; charset=utf-8': components['schemas']['BotGroupView'];
+          'application/json; charset=utf-8': components['schemas']['MarkBotFolderReadResponse'];
         };
       };
       /** @description Validation Error */
@@ -12080,6 +12240,267 @@ export interface operations {
       };
     };
   };
+  cancel_agy_auth_login_v1_harnesses_agy_auth_cancel_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AgyAuthCancelRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8':
+            components['schemas']['AgyAuthFlowStatus'] | null;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  complete_agy_auth_login_v1_harnesses_agy_auth_complete_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AgyAuthCompleteRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyAuthFlowStatus'];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  start_agy_auth_login_v1_harnesses_agy_auth_login_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: {
+      content: {
+        'application/json': components['schemas']['AgyAuthLoginRequest'] | null;
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyAuthFlowStatus'];
+        };
+      };
+      /** @description Bad Request */
+      400: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  get_agy_auth_status_v1_harnesses_agy_auth_status_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyAuthStatusResponse'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  reset_agy_circuit_breaker_v1_harnesses_agy_circuit_breaker_reset_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['HarnessProbeResult'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  get_agy_quota_v1_harnesses_agy_quota_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyQuotaSnapshot'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
+  refresh_agy_quota_v1_harnesses_agy_quota_refresh_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['AgyQuotaSnapshot'];
+        };
+      };
+      /** @description Service Unavailable */
+      503: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ErrorResponse'];
+        };
+      };
+    };
+  };
   probe_harnesses_v1_harnesses_probe_post: {
     parameters: {
       query?: never;
@@ -13467,6 +13888,42 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['SessionResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  resolve_bot_offer_v1_sessions__sid__bot_offers__offer_id__post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+        offer_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ResolveBotOfferRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ResolveBotOfferResponse'];
         };
       };
       /** @description Validation Error */

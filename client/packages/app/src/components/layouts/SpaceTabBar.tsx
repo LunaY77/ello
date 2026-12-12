@@ -9,7 +9,6 @@ import {
   Plus,
   Search,
   Terminal,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -18,10 +17,11 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type WheelEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import {
@@ -37,16 +37,25 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { isBotColorToken, isBotIconName } from '@/lib/api';
+import { handleTitlebarDoubleClick } from '@/lib/desktop';
 import { isMac } from '@/lib/platform';
-import type {
-  BotSpaceLayout,
-  SpacePaneKey,
-  SpacePaneState,
-  SpaceTab,
+import {
+  cancelActiveTabPointerDrag,
+  startTabPointerDrag,
+  useActiveTabDrag,
+  type TabDropTarget,
+} from '@/lib/workbench/tab-drag-sensor';
+import {
+  extractBotIdFromSpaceKey,
+  getWorkbenchActions,
+  getWorkbenchState,
+  type BotSpaceLayout,
+  type SpacePaneKey,
+  type SpacePaneState,
+  type SpaceTab,
+  type SpaceTabKind,
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
-
-const TAB_DRAG_MIME = 'application/x-ello-space-tab';
 
 export type NewSpaceTabAction = 'draft' | 'terminal' | 'browser' | 'file';
 
@@ -64,16 +73,16 @@ export interface SpaceBotMeta {
 }
 
 export interface SpaceTabBarProps {
-  spaceKind: 'bot' | 'group';
+  spaceKind: 'bot';
   layout: BotSpaceLayout;
   botMeta?: SpaceBotMeta | null;
-  groupTitle?: string;
-  /** 仅单聊 Bot Space 展示右侧栏展开钮（当右栏收起时）。 */
+  /** 单聊 Bot Space 展示右侧栏展开钮（当右栏收起时）。 */
   showExpandRightPanel?: boolean;
   onExpandRightPanel?: () => void;
   onSelectTab: (pane: SpacePaneKey, tabId: string) => void;
   onCloseTab: (pane: SpacePaneKey, tabId: string) => void;
-  onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
+  /** Retained for backward compatibility with Root/Storybook; `+` now opens full-page NewTabLauncher directly. */
+  onCreateTab?: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
   onReorderTab: (
     pane: SpacePaneKey,
     fromIndex: number,
@@ -90,16 +99,18 @@ export interface SpaceTabBarProps {
   onTabDragStateChange?: (payload: SpaceTabDragPayload | null) => void;
 }
 
-function renderTabKindIcon(tab: SpaceTab) {
-  switch (tab.kind) {
+function renderTabKindIcon(kind: SpaceTabKind) {
+  switch (kind) {
+    case 'launcher':
+      return (
+        <Plus aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      );
     case 'terminal':
       return <Terminal aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'browser':
       return <Globe aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'file':
       return <FileCode2 aria-hidden className="size-3.5 shrink-0 opacity-80" />;
-    case 'group':
-      return <Users aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'session':
     case 'draft':
     default:
@@ -120,7 +131,7 @@ interface PaneTabStripProps {
   widthStyle?: string;
   onSelectTab: (pane: SpacePaneKey, tabId: string) => void;
   onCloseTab: (pane: SpacePaneKey, tabId: string) => void;
-  onCreateTab: (action: NewSpaceTabAction, targetPane: SpacePaneKey) => void;
+  onOpenLauncher: (targetPane: SpacePaneKey) => void;
   onReorderTab: (
     pane: SpacePaneKey,
     fromIndex: number,
@@ -149,7 +160,7 @@ function PaneTabStrip({
   widthStyle,
   onSelectTab,
   onCloseTab,
-  onCreateTab,
+  onOpenLauncher,
   onReorderTab,
   onMoveTabAcrossPanes,
   onToggleSplit,
@@ -161,17 +172,17 @@ function PaneTabStrip({
   const scrollRef = useRef<HTMLDivElement>(null);
   const tabElsRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const suppressClickTabIdRef = useRef<string | null>(null);
 
   const [scrolledLeft, setScrolledLeft] = useState(false);
   const [isOverflowing, setIsOverflowing] = useState(false);
   const [allTabsOpen, setAllTabsOpen] = useState(false);
   const [allTabsQuery, setAllTabsQuery] = useState('');
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
-  const [stripDragOver, setStripDragOver] = useState(false);
 
-  // 弹出菜单打开期间对称隐藏 Electron 原生浏览器视图，避免遮挡
-  useNativeBrowserOcclusion(allTabsOpen || addMenuOpen);
+  const activeDrag = useActiveTabDrag();
+
+  // 弹出菜单或标签拖拽期间对称隐藏 Electron 原生浏览器视图，避免遮挡或吞事件
+  useNativeBrowserOcclusion(allTabsOpen || activeDrag !== null);
 
   const pinnedTab = useMemo(
     () =>
@@ -258,105 +269,67 @@ function PaneTabStrip({
   const showAllTabsTrigger = paneState.tabs.length > 5 || isOverflowing;
   const modKey = isMac() ? '⌘' : 'Ctrl+';
 
-  const newTabActions: {
-    id: NewSpaceTabAction;
-    label: string;
-    hint?: string;
-    icon: React.ReactNode;
-  }[] = [
-    {
-      id: 'draft',
-      label: pick({ zh: '新建子会话', en: 'New sub-session' }),
-      hint: `${modKey}T`,
-      icon: <MessageSquare aria-hidden className="size-3.5" />,
-    },
-    {
-      id: 'terminal',
-      label: pick({ zh: '新建终端', en: 'New terminal' }),
-      icon: <Terminal aria-hidden className="size-3.5" />,
-    },
-    {
-      id: 'browser',
-      label: pick({ zh: '打开内置浏览器', en: 'Open browser' }),
-      icon: <Globe aria-hidden className="size-3.5" />,
-    },
-    {
-      id: 'file',
-      label: pick({ zh: '打开文件与代码', en: 'Open file' }),
-      icon: <FileCode2 aria-hidden className="size-3.5" />,
-    },
-  ];
-
-  const parseDragPayload = (event: DragEvent): SpaceTabDragPayload | null => {
-    const raw = event.dataTransfer.getData(TAB_DRAG_MIME);
-    if (!raw) return null;
-    try {
-      const parsed = JSON.parse(raw) as Partial<SpaceTabDragPayload>;
-      if (
-        typeof parsed.tabId === 'string' &&
-        (parsed.fromPane === 'primary' || parsed.fromPane === 'secondary')
-      ) {
-        return { tabId: parsed.tabId, fromPane: parsed.fromPane };
-      }
-    } catch {
-      // Ignore malformed payloads
-    }
-    return null;
-  };
-
-  const handleTabDragStart = (
-    event: DragEvent<HTMLDivElement>,
+  const handleTabPointerDown = (
+    event: ReactPointerEvent<HTMLDivElement>,
     tab: SpaceTab,
+    fullIndex: number,
   ) => {
-    if (tab.pinned) {
-      event.preventDefault();
+    if (tab.pinned || event.button !== 0) return;
+    // Ignore pointerdown originating from the close button
+    if (
+      event.target instanceof HTMLElement &&
+      event.target.closest('[data-tab-close-btn="true"]')
+    ) {
       return;
     }
-    const payload: SpaceTabDragPayload = { tabId: tab.id, fromPane: pane };
-    event.dataTransfer.setData(TAB_DRAG_MIME, JSON.stringify(payload));
-    event.dataTransfer.effectAllowed = 'move';
-    onTabDragStateChange?.(payload);
-  };
 
-  const handleTabDragEnd = () => {
-    setDragOverTabId(null);
-    setStripDragOver(false);
-    onTabDragStateChange?.(null);
-  };
-
-  const handleDropOnTab = (
-    event: DragEvent<HTMLDivElement>,
-    targetTab: SpaceTab,
-  ) => {
-    event.preventDefault();
-    event.stopPropagation();
-    setDragOverTabId(null);
-    setStripDragOver(false);
-    const payload = parseDragPayload(event);
-    if (!payload || payload.tabId === targetTab.id || targetTab.pinned) return;
-
-    const toIndex = paneState.tabs.findIndex((t) => t.id === targetTab.id);
-    if (toIndex < 0) return;
-
-    if (payload.fromPane === pane) {
-      const fromIndex = paneState.tabs.findIndex((t) => t.id === payload.tabId);
-      if (fromIndex >= 0 && fromIndex !== toIndex) {
-        onReorderTab(pane, fromIndex, toIndex);
-      }
-    } else {
-      onMoveTabAcrossPanes(payload.fromPane, payload.tabId, pane, toIndex);
-    }
-  };
-
-  const handleDropOnStrip = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setDragOverTabId(null);
-    setStripDragOver(false);
-    const payload = parseDragPayload(event);
-    if (!payload) return;
-    if (payload.fromPane !== pane) {
-      onMoveTabAcrossPanes(payload.fromPane, payload.tabId, pane);
-    }
+    const session = startTabPointerDrag({
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      tabId: tab.id,
+      tabTitle: tab.title,
+      tabKind: tab.kind,
+      fromPane: pane,
+      fromIndex: fullIndex,
+      onDragActiveChange: onTabDragStateChange,
+      onCommitDrop: (target: TabDropTarget, fromIdx: number) => {
+        if (session.wasDragged()) {
+          suppressClickTabIdRef.current = tab.id;
+          window.setTimeout(() => {
+            if (suppressClickTabIdRef.current === tab.id) {
+              suppressClickTabIdRef.current = null;
+            }
+          }, 0);
+        }
+        if (target.kind === 'strip') {
+          if (target.pane === pane) {
+            const adjustedToIndex =
+              target.insertIndex > fromIdx
+                ? target.insertIndex - 1
+                : target.insertIndex;
+            const minIdx = pane === 'primary' ? 1 : 0;
+            const boundedToIndex = Math.max(
+              minIdx,
+              Math.min(paneState.tabs.length - 1, adjustedToIndex),
+            );
+            if (boundedToIndex !== fromIdx) {
+              onReorderTab(pane, fromIdx, boundedToIndex);
+            }
+          } else {
+            onMoveTabAcrossPanes(pane, tab.id, target.pane, target.insertIndex);
+          }
+          return;
+        }
+        if (target.kind === 'split-right') {
+          onMoveTabAcrossPanes('primary', tab.id, 'secondary');
+          return;
+        }
+        if (target.pane !== pane) {
+          onMoveTabAcrossPanes(pane, tab.id, target.pane);
+        }
+      },
+    });
   };
 
   const handleMiddleClick = (
@@ -370,6 +343,12 @@ function PaneTabStrip({
     }
   };
 
+  const stripDropIndicatorX =
+    activeDrag?.dropTarget?.kind === 'strip' &&
+    activeDrag.dropTarget.pane === pane
+      ? activeDrag.dropTarget.indicatorX
+      : null;
+
   return (
     <div
       data-testid={`space-tab-strip-${pane}`}
@@ -378,30 +357,30 @@ function PaneTabStrip({
       onMouseDown={() => {
         if (!isFocused) onFocusPane(pane);
       }}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes(TAB_DRAG_MIME)) {
-          event.preventDefault();
-          event.dataTransfer.dropEffect = 'move';
-          setStripDragOver(true);
-        }
-      }}
-      onDragLeave={() => {
-        setStripDragOver(false);
-      }}
-      onDrop={handleDropOnStrip}
+      onDoubleClick={handleTitlebarDoubleClick}
       className={cn(
-        'flex h-full min-w-0 items-center bg-background transition-colors',
+        'app-drag-region relative flex h-full min-w-0 items-center bg-background transition-none',
         widthStyle ? 'shrink-0 border-r border-border' : 'flex-1',
-        stripDragOver && 'bg-accent/35',
+        stripDropIndicatorX !== null && 'bg-accent/25',
       )}
     >
+      {/* 2px 实心垂直插入线（0ms 切槽位，无过渡抖动） */}
+      {stripDropIndicatorX !== null ? (
+        <div
+          aria-hidden
+          data-testid={`space-tab-insert-indicator-${pane}`}
+          style={{ left: `${String(Math.round(stripDropIndicatorX))}px` }}
+          className="pointer-events-none absolute top-1.5 bottom-1.5 z-30 w-0.5 rounded-full bg-foreground"
+        />
+      ) : null}
+
       {/* Zone 1: 最左钉死区（仅主分屏固定 Home，永不滚走、不可关闭、不可被越位） */}
       {pinnedTab ? (
         <div
           className={cn(
             'relative z-10 flex h-full shrink-0 items-center pr-1 pl-1.5',
             'border-r border-border/80 bg-background',
-            scrolledLeft && 'shadow-[4px_0_10px_-4px_rgba(0,0,0,0.18)]',
+            scrolledLeft && 'shadow-xs',
           )}
         >
           <button
@@ -419,7 +398,7 @@ function PaneTabStrip({
               }
             }}
             className={cn(
-              'app-no-drag flex h-7 max-w-[132px] items-center gap-1.5 rounded-[6px] px-2 text-[12px] transition-colors',
+              'app-no-drag flex h-7 max-w-[132px] items-center gap-1.5 rounded-[6px] px-2 text-[12px] transition-none',
               'focus-visible:outline-2 focus-visible:outline-ring',
               paneState.activeTabId === pinnedTab.id
                 ? isFocused
@@ -430,6 +409,7 @@ function PaneTabStrip({
           >
             {botMeta ? (
               <BotAvatar
+                botId={botMeta.id}
                 icon={
                   botMeta.icon && isBotIconName(botMeta.icon)
                     ? botMeta.icon
@@ -477,8 +457,11 @@ function PaneTabStrip({
           className="flex h-full min-w-0 flex-1 [scrollbar-width:none] items-center gap-1 overflow-x-auto px-1.5 [&::-webkit-scrollbar]:hidden"
         >
           {scrollableTabs.map((tab) => {
+            const fullIndex = paneState.tabs.findIndex((t) => t.id === tab.id);
             const active = paneState.activeTabId === tab.id;
             const isDraft = tab.kind === 'draft';
+            const isDraggingSelf =
+              activeDrag?.tabId === tab.id && activeDrag.fromPane === pane;
             const showDot = Boolean(tab.hasActiveProcess || tab.hasUnread);
             return (
               <div
@@ -492,23 +475,10 @@ function PaneTabStrip({
                 }}
                 data-testid={`space-tab-${tab.id}`}
                 data-tab-kind={tab.kind}
-                draggable={!tab.pinned}
-                onDragStart={(event) => {
-                  handleTabDragStart(event, tab);
-                }}
-                onDragEnd={handleTabDragEnd}
-                onDragOver={(event) => {
-                  if (event.dataTransfer.types.includes(TAB_DRAG_MIME)) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setDragOverTabId(tab.id);
-                  }
-                }}
-                onDragLeave={() => {
-                  if (dragOverTabId === tab.id) setDragOverTabId(null);
-                }}
-                onDrop={(event) => {
-                  handleDropOnTab(event, tab);
+                data-tab-slot-pane={pane}
+                data-tab-slot-index={String(fullIndex)}
+                onPointerDown={(event) => {
+                  handleTabPointerDown(event, tab, fullIndex);
                 }}
                 onMouseDown={(event) => {
                   if (event.button === 1) {
@@ -520,24 +490,29 @@ function PaneTabStrip({
                 }}
                 title={tab.title}
                 className={cn(
-                  'app-no-drag group relative flex h-7 max-w-[188px] min-w-[108px] shrink-0 items-center rounded-[6px] pr-1 text-[12px] transition-colors select-none',
-                  active
-                    ? isFocused
-                      ? 'bg-card font-medium text-foreground shadow-xs ring-1 ring-border/75'
-                      : 'bg-card/70 font-medium text-muted-foreground ring-1 ring-border/50'
-                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
-                  dragOverTabId === tab.id && 'ring-2 ring-primary/60',
+                  'app-no-drag group relative flex h-7 max-w-[188px] min-w-[108px] shrink-0 items-center rounded-[6px] pr-1 text-[12px] transition-none select-none',
+                  isDraggingSelf
+                    ? 'bg-muted/40 opacity-45 ring-1 ring-border/50'
+                    : active
+                      ? isFocused
+                        ? 'bg-card font-medium text-foreground shadow-xs ring-1 ring-border/75'
+                        : 'bg-card/70 font-medium text-muted-foreground ring-1 ring-border/50'
+                      : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                 )}
               >
                 <button
                   type="button"
                   aria-current={active ? 'page' : undefined}
                   onClick={() => {
+                    if (suppressClickTabIdRef.current === tab.id) {
+                      suppressClickTabIdRef.current = null;
+                      return;
+                    }
                     onSelectTab(pane, tab.id);
                   }}
                   className="app-no-drag flex h-full min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-l-[6px] pr-1 pl-2 text-left outline-none focus-visible:outline-2 focus-visible:outline-ring"
                 >
-                  {renderTabKindIcon(tab)}
+                  {renderTabKindIcon(tab.kind)}
                   <span
                     className={cn(
                       'min-w-0 flex-1 truncate',
@@ -559,6 +534,7 @@ function PaneTabStrip({
                 </button>
                 <button
                   type="button"
+                  data-tab-close-btn="true"
                   aria-label={pick({
                     zh: `关闭 ${tab.title}`,
                     en: `Close ${tab.title}`,
@@ -569,7 +545,7 @@ function PaneTabStrip({
                     onCloseTab(pane, tab.id);
                   }}
                   className={cn(
-                    'inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground transition-opacity hover:bg-accent hover:text-foreground',
+                    'inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] text-muted-foreground hover:bg-accent hover:text-foreground',
                     active
                       ? 'opacity-70 hover:opacity-100'
                       : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-80 focus-visible:opacity-100',
@@ -588,7 +564,7 @@ function PaneTabStrip({
         </div>
       </div>
 
-      {/* Zone 3: 最右钉死操作区（永不挤压：N ▾ 全量搜索 + 四项新建 + ⌘\ 分屏开关） */}
+      {/* Zone 3: 最右钉死操作区（永不挤压：N ▾ 全量搜索 + `+` 全页新标签启动器 + ⌘\ 分屏开关） */}
       <div className="flex h-full shrink-0 items-center gap-0.5 border-l border-border/60 bg-background px-1">
         {showAllTabsTrigger ? (
           <Popover open={allTabsOpen} onOpenChange={setAllTabsOpen}>
@@ -658,6 +634,7 @@ function PaneTabStrip({
                         >
                           {tab.pinned && botMeta ? (
                             <BotAvatar
+                              botId={botMeta.id}
                               icon={
                                 botMeta.icon && isBotIconName(botMeta.icon)
                                   ? botMeta.icon
@@ -673,7 +650,7 @@ function PaneTabStrip({
                               size="xs"
                             />
                           ) : (
-                            renderTabKindIcon(tab)
+                            renderTabKindIcon(tab.kind)
                           )}
                           <span className="min-w-0 flex-1 truncate">
                             {tab.title}
@@ -710,68 +687,25 @@ function PaneTabStrip({
           </Popover>
         ) : null}
 
-        {/* `+` 四项新建菜单（每项带右侧“在右侧分屏打开”小图标） */}
-        <Popover open={addMenuOpen} onOpenChange={setAddMenuOpen}>
-          <PopoverTrigger asChild>
+        {/* `+` 按钮：直开/聚焦当前分屏全页新标签启动器（零小下拉菜单） */}
+        <Tooltip>
+          <TooltipTrigger asChild>
             <button
               type="button"
               data-testid={`space-tab-add-${pane}`}
               aria-label={pick({ zh: '新建标签页', en: 'New tab' })}
-              className="app-no-drag inline-flex size-6 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              onClick={() => {
+                onOpenLauncher(pane);
+              }}
+              className="app-no-drag inline-flex size-6 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <Plus aria-hidden className="size-3.5" />
             </button>
-          </PopoverTrigger>
-          <PopoverContent align="end" sideOffset={6} className="w-60 p-1">
-            {newTabActions.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center gap-1 rounded-[6px] hover:bg-accent/70"
-              >
-                <button
-                  type="button"
-                  data-testid={`space-add-${item.id}-${pane}`}
-                  onClick={() => {
-                    onCreateTab(item.id, pane);
-                    setAddMenuOpen(false);
-                  }}
-                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-xs text-foreground"
-                >
-                  <span className="text-muted-foreground">{item.icon}</span>
-                  <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                  {item.hint ? (
-                    <span className="text-[10px] text-muted-foreground">
-                      {item.hint}
-                    </span>
-                  ) : null}
-                </button>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      data-testid={`space-add-split-${item.id}-${pane}`}
-                      aria-label={pick({
-                        zh: `在右侧分屏${item.label}`,
-                        en: `${item.label} in right split`,
-                      })}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        onCreateTab(item.id, 'secondary');
-                        setAddMenuOpen(false);
-                      }}
-                      className="mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
-                    >
-                      <Columns2 aria-hidden className="size-3" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent side="right">
-                    {pick({ zh: '在右侧分屏打开', en: 'Open in right split' })}
-                  </TooltipContent>
-                </Tooltip>
-              </div>
-            ))}
-          </PopoverContent>
-        </Popover>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            {pick({ zh: '新建标签页', en: 'New tab' })}
+          </TooltipContent>
+        </Tooltip>
 
         {showSplitToggle ? (
           <Tooltip>
@@ -823,14 +757,13 @@ function PaneTabStrip({
 
 /**
  * Bot Spaces v2 三段式物理隔离顶栏标签栏：
- * - 单聊 Bot Space：最左固定 Home + 中间横滚区 + 最右固定 `N ▾` / `+` / `⌘\`，支持单栏与 2-Pane Split 双头联动。
- * - 群聊 Space：仅展示单个固定群聊标签，隐藏 `+` 与分屏开关。
+ * - 单聊 Bot Space：最左固定 Home + 中间横滚区 + 最右固定 `N ▾` / `+`（直开全页启动器）/ `⌘\`，支持单栏与 2-Pane Split 双头联动；
+ * - 全面使用 Pointer Events 跟手分屏拖拽（0ms 浮动胶囊 + 2px 垂直插入线，零 HTML5 DnD 残影）。
  */
 export function SpaceTabBar({
-  spaceKind,
+  spaceKind: _spaceKind,
   layout,
   botMeta,
-  groupTitle,
   showExpandRightPanel = false,
   onExpandRightPanel,
   onSelectTab,
@@ -843,31 +776,33 @@ export function SpaceTabBar({
   onTabDragStateChange,
 }: SpaceTabBarProps) {
   const { pick } = useI18n();
+  const activeDrag = useActiveTabDrag();
 
-  if (spaceKind === 'group') {
-    const pinnedGroupTab = layout.primary.tabs[0];
-    const label =
-      groupTitle ?? pinnedGroupTab?.title ?? pick({ zh: '群聊', en: 'Group' });
-    return (
-      <div
-        data-testid="space-tab-bar-group"
-        className="flex h-full min-w-0 flex-1 items-center gap-1 bg-background px-1.5"
-      >
-        <div
-          aria-current="page"
-          data-testid="space-tab-pinned-group"
-          className="app-no-drag flex h-7 max-w-[240px] items-center gap-1.5 rounded-[6px] bg-card px-2.5 text-[12px] font-medium text-foreground shadow-xs ring-1 ring-border/75"
-        >
-          <Users aria-hidden className="size-3.5 shrink-0 opacity-80" />
-          <span className="truncate">{label}</span>
-        </div>
-        <div
-          aria-hidden
-          className="app-drag-region h-full min-w-[24px] flex-1"
-        />
-      </div>
-    );
-  }
+  useEffect(() => {
+    return () => {
+      cancelActiveTabPointerDrag();
+    };
+  }, []);
+
+  const handleOpenLauncher = useCallback(
+    (targetPane: SpacePaneKey) => {
+      const wbState = getWorkbenchState();
+      const targetBotId =
+        botMeta?.id ??
+        extractBotIdFromSpaceKey(wbState.activeSpaceKey) ??
+        extractBotIdFromSpaceKey(wbState.lastBotSpaceKey);
+      if (targetBotId) {
+        getWorkbenchActions().openLauncherTab(
+          targetBotId,
+          targetPane,
+          pick({ zh: '新标签页', en: 'New Tab' }),
+        );
+        return;
+      }
+      onCreateTab?.('draft', targetPane);
+    },
+    [botMeta?.id, onCreateTab, pick],
+  );
 
   const isSplit = layout.secondary !== null;
 
@@ -875,7 +810,8 @@ export function SpaceTabBar({
     <div
       data-testid="space-tab-bar"
       data-split={isSplit ? 'true' : 'false'}
-      className="flex h-full min-w-0 flex-1 items-center bg-background"
+      onDoubleClick={handleTitlebarDoubleClick}
+      className="app-drag-region flex h-full min-w-0 flex-1 items-center bg-background"
     >
       <PaneTabStrip
         pane="primary"
@@ -888,7 +824,7 @@ export function SpaceTabBar({
         widthStyle={isSplit ? `${String(layout.splitRatio * 100)}%` : undefined}
         onSelectTab={onSelectTab}
         onCloseTab={onCloseTab}
-        onCreateTab={onCreateTab}
+        onOpenLauncher={handleOpenLauncher}
         onReorderTab={onReorderTab}
         onMoveTabAcrossPanes={onMoveTabAcrossPanes}
         onToggleSplit={onToggleSplit}
@@ -908,7 +844,7 @@ export function SpaceTabBar({
           botMeta={botMeta}
           onSelectTab={onSelectTab}
           onCloseTab={onCloseTab}
-          onCreateTab={onCreateTab}
+          onOpenLauncher={handleOpenLauncher}
           onReorderTab={onReorderTab}
           onMoveTabAcrossPanes={onMoveTabAcrossPanes}
           onToggleSplit={onToggleSplit}
@@ -917,6 +853,24 @@ export function SpaceTabBar({
           onTabDragStateChange={onTabDragStateChange}
         />
       ) : null}
+
+      {/* 0ms 跟手浮动拖拽胶囊（Portal 至 document.body 顶层，零 transition 延迟） */}
+      {activeDrag && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              aria-hidden
+              data-testid="space-tab-drag-ghost"
+              style={{
+                transform: `translate3d(${String(Math.round(activeDrag.pointerX + 12))}px, ${String(Math.round(activeDrag.pointerY - 14))}px, 0)`,
+              }}
+              className="pointer-events-none fixed top-0 left-0 z-50 flex h-7 max-w-[188px] items-center gap-1.5 rounded-[6px] border border-border bg-popover px-2.5 text-xs font-medium text-foreground opacity-95 shadow-md will-change-transform"
+            >
+              {renderTabKindIcon(activeDrag.tabKind)}
+              <span className="truncate">{activeDrag.tabTitle}</span>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

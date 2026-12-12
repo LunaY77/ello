@@ -458,10 +458,17 @@ class SwarmPeerDirectory:
         async with self.db.read_session() as session:
             return await session.get(BotRow, bot_id)
 
-    async def get_bot_by_handle(self, handle: str) -> BotRow | None:
-        """按唯一 handle 查询未归档或已存在的 Bot。"""
+    async def get_bot_by_name(self, name: str) -> BotRow | None:
+        """按全 Unicode 大小写不敏感唯一 `name` 查询 Bot。"""
+        from ello.services.bots.errors import InvalidBotNameError
+        from ello.services.bots.naming import normalize_bot_name_key
+
+        try:
+            name_key = normalize_bot_name_key(name)
+        except InvalidBotNameError:
+            return None
         async with self.db.read_session() as session:
-            stmt = select(BotRow).where(BotRow.handle == handle)
+            stmt = select(BotRow).where(BotRow.name_key == name_key)
             return (await session.execute(stmt)).scalar_one_or_none()
 
     async def get_session(self, session_id: str) -> SessionRow | None:

@@ -14,12 +14,12 @@ from ello.models import ProjectRow
 from ello.services.bots import (
     BotArchivedError,
     BotDeletePolicyError,
-    BotHandleConflictError,
+    BotNameConflictError,
     BotProjectRepository,
     BotRepository,
     BotServiceError,
     InvalidBotCursorError,
-    InvalidBotHandleError,
+    InvalidBotNameError,
 )
 from ello.services.memory import (
     InvalidMemoryCursorError,
@@ -59,8 +59,8 @@ def test_all_domain_errors_inherit_domain_error_and_produce_envelopes() -> None:
     """所有四个领域的自定义异常均继承 `DomainError` 并序列化稳定错误信封。"""
     instances: list[DomainError] = [
         BotServiceError("bot err"),
-        InvalidBotHandleError("bad handle"),
-        BotHandleConflictError(handle="dup-bot"),
+        InvalidBotNameError("bad name"),
+        BotNameConflictError(name="dup-bot"),
         BotDeletePolicyError("policy err"),
         BotArchivedError("archived"),
         InvalidBotCursorError("bad cursor"),
@@ -98,11 +98,11 @@ async def test_domain_repositories_roundtrip(tmp_path: Path) -> None:
         run_repo = RunRepository(db)
         queue_repo = RunQueueRepository(db)
 
-        bot = await bot_repo.create(handle="alpha-bot", display_name="Alpha")
-        updated_bot = await bot_repo.update(bot.id, expected_revision=1, display_name="Alpha 2")
+        bot = await bot_repo.create(name="alpha-bot")
+        updated_bot = await bot_repo.update(bot.id, expected_revision=1, name="Alpha 2")
         assert updated_bot.revision == 2
         with pytest.raises(RevisionConflictError):
-            await bot_repo.update(bot.id, expected_revision=1, display_name="Stale")
+            await bot_repo.update(bot.id, expected_revision=1, name="Stale")
 
         async with db.uow() as uow:
             uow.session.add(

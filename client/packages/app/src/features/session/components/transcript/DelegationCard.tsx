@@ -179,7 +179,7 @@ const StreamRowInner = memo(function StreamRowInner({
   step: DelegationStep;
   defaultExpanded: boolean;
 }) {
-  const { locale } = useI18n();
+  const { locale, pick } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [showFullBody, setShowFullBody] = useState(false);
   const drawerId = useId();
@@ -193,21 +193,33 @@ const StreamRowInner = memo(function StreamRowInner({
   const refused = Boolean(step.error && first.approval);
   const verb = step.purpose === 'question' ? 'Asked' : 'Handed to';
 
-  // Bot 名称解析：纯名称展示，绝不强制拼接 '@' 前缀
-  const botKey = isIncoming
-    ? step.originBotHandle || step.agent
-    : step.assignedBotHandle || step.agent;
-  const bot = botKey
-    ? bots.find((item) => item.id === botKey || item.handle === botKey)
-    : undefined;
-  const botName = botKey || bot?.handle || 'agent';
+  // Bot 名称解析：优先按 originBotId 精确命中，纯名称展示，绝不强制拼接 '@' 前缀
+  const botKey = (
+    isIncoming
+      ? step.originBotHandle || step.agent
+      : step.assignedBotHandle || step.agent
+  ).replace(/^@+/, '');
+  const botKeyLower = botKey.toLowerCase();
+  const explicitBotId = isIncoming ? (step.originBotId ?? null) : null;
+  const bot =
+    (explicitBotId
+      ? bots.find((item) => item.id === explicitBotId)
+      : undefined) ??
+    (botKey
+      ? bots.find(
+          (item) =>
+            item.id === botKey || item.name.toLowerCase() === botKeyLower,
+        )
+      : undefined);
+  const botName = (bot?.name || botKey || 'agent').replace(/^@+/, '');
+  const resolvedAvatarBotId = bot?.id ?? explicitBotId ?? undefined;
 
-  // 点击路由：Incoming 跳发起方原对话（originSessionId），Outgoing 跳目标会话或该 Bot Chats/Home
+  // 点击路由：Incoming 跳发起方原对话（originSessionId）或源 Bot，Outgoing 跳目标会话或该 Bot Chats/Home
   const botHref = isIncoming
     ? step.originSessionId
       ? routeHref(step.originSessionId)
-      : bot
-        ? paths.bot.getHref(bot.id)
+      : resolvedAvatarBotId
+        ? paths.bot.getHref(resolvedAvatarBotId)
         : null
     : step.childSessionId
       ? routeHref(step.childSessionId)
@@ -217,6 +229,19 @@ const StreamRowInner = memo(function StreamRowInner({
 
   const summaryText = taskSummary(first.task);
   const fullBody = step.detailBody ?? first.task;
+  const rawDrawerTitle = isIncoming
+    ? step.drawerTitle !== undefined
+      ? step.drawerTitle?.trim() || null
+      : summaryText
+    : `${verb} ${botName}`;
+  // 展开态若短标题为空，或与正文相同 / 仅为正文首句截断前缀，则省略粗体标题行避免重复展示两遍
+  const normalizedBody = fullBody.trim();
+  const normalizedTitle = rawDrawerTitle?.trim() ?? '';
+  const showDrawerTitle =
+    normalizedTitle.length > 0 &&
+    (!isIncoming ||
+      (normalizedTitle !== normalizedBody &&
+        !normalizedBody.startsWith(normalizedTitle)));
   const clampable = needsClamp(fullBody);
   const isClamped = clampable && !showFullBody;
   const timeLabel = formatRowTime(step.at);
@@ -281,12 +306,13 @@ const StreamRowInner = memo(function StreamRowInner({
                 aria-hidden
                 className="inline-flex size-[18px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-muted-foreground ring-1 ring-foreground/[0.08] ring-inset dark:ring-foreground/[0.12]"
               >
-                {bot ? (
+                {bot || resolvedAvatarBotId ? (
                   <BotAvatar
-                    icon={bot.icon}
-                    color={bot.color}
-                    avatar={bot.avatar_ref}
-                    name={bot.display_name || bot.handle}
+                    botId={resolvedAvatarBotId}
+                    icon={bot?.icon}
+                    color={bot?.color}
+                    avatar={bot?.avatar_ref}
+                    name={botName}
                     size="xs"
                     className="rounded-full"
                   />
@@ -387,11 +413,25 @@ const StreamRowInner = memo(function StreamRowInner({
                   'max-h-[92px] overflow-hidden [mask-image:linear-gradient(to_bottom,#000_calc(100%-38px),transparent)] [-webkit-mask-image:linear-gradient(to_bottom,#000_calc(100%-38px),transparent)]',
               )}
             >
-              <div className="font-medium [overflow-wrap:anywhere] break-words text-foreground">
-                {isIncoming ? summaryText : `${verb} ${botName}`}
-              </div>
-              {(!isIncoming || fullBody !== summaryText) && (
-                <div className="[overflow-wrap:anywhere] break-words whitespace-pre-wrap text-muted-foreground">
+              {showDrawerTitle && (
+                <div
+                  data-testid="delegation-drawer-title"
+                  className="font-medium [overflow-wrap:anywhere] break-words text-foreground"
+                >
+                  {normalizedTitle}
+                </div>
+              )}
+              {(!isIncoming ||
+                !showDrawerTitle ||
+                normalizedBody !== normalizedTitle) && (
+                <div
+                  className={cn(
+                    '[overflow-wrap:anywhere] break-words whitespace-pre-wrap',
+                    showDrawerTitle
+                      ? 'text-muted-foreground'
+                      : 'text-foreground/90',
+                  )}
+                >
                   {fullBody}
                 </div>
               )}
@@ -406,7 +446,9 @@ const StreamRowInner = memo(function StreamRowInner({
                 }}
                 className="self-start rounded-[4px] text-[12px] font-medium text-foreground underline-offset-[3px] hover:underline focus-visible:outline-2 focus-visible:outline-ring"
               >
-                {showFullBody ? 'Show less' : 'Show more'}
+                {showFullBody
+                  ? pick({ zh: '收起', en: 'Show less' })
+                  : pick({ zh: '展开全部', en: 'Show more' })}
               </button>
             )}
 

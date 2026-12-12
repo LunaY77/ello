@@ -40,34 +40,46 @@ export const SPLIT_RATIO_DEFAULT = 0.52;
 export const SPLIT_RATIO_RESET = 0.5;
 export const SPACES_PERSIST_DEBOUNCE_MS = 200;
 
-export type SpaceKey = `bot:${string}` | `group:${string}`;
+export type SpaceKey = `bot:${string}`;
 export type BotSpaceKey = `bot:${string}`;
-export type GroupSpaceKey = `group:${string}`;
 
 export type SpaceTabKind =
   | 'home'
   | 'session'
   | 'draft'
+  | 'launcher'
   | 'terminal'
   | 'browser'
   | 'file'
-  | 'fork'
-  | 'group';
+  | 'fork';
+
+export type SpaceFileViewMode = 'preview' | 'source' | 'diff';
+
+export interface StageReadyNotice {
+  id: string;
+  botId: string;
+  botName: string;
+  spaceKey: BotSpaceKey;
+  tabId: string;
+  pane: SpacePaneKey;
+  summary: string;
+  targetLabel: string;
+  createdAt: number;
+}
 
 export type SpacePaneKey = 'primary' | 'secondary';
 
-export type InspectorTab = 'home' | 'memory' | 'settings';
+export type InspectorTab = 'home' | 'chats' | 'memory' | 'settings';
 
 export interface SpaceTab {
-  /** home:${botId} | session:${sid} | draft:${botId}:${n} | term:${tid} | browser:${btabId} | file:${path} | group:${gid} */
+  /** home:${botId} | session:${sid} | draft:${botId}:${n} | term:${tid} | browser:${btabId} | file:${path} */
   id: string;
   kind: SpaceTabKind;
-  /** 仅 `home` 与 `group` 为 true：不可关闭、不可拖拽越位。 */
+  /** 仅 `home` 为 true：不可关闭、不可拖拽越位。 */
   pinned?: boolean;
   title: string;
   botId?: string;
   sessionId?: string;
-  groupId?: string;
   /** 关联常驻 PTY 连接池 ID（不随组件卸载销毁）。 */
   terminalId?: string;
   /** 关联 Electron `WebContentsView` 原生视图 ID（`btab_*`）。 */
@@ -76,12 +88,24 @@ export interface SpaceTab {
   url?: string;
   /** File/Code 相对路径。 */
   filePath?: string;
+  /** File 标签页视图模式（`.md`/`.mdx` 支持 `preview | source | diff`）。 */
+  viewMode?: SpaceFileViewMode;
+  /** 跳转定位行号（配合 `setCodeFlash` 高亮）。 */
+  revealLine?: number;
+  /** 自动铺场租约 ID（`run` / `session` / `acceptance` / `manual`），用于标签状态点与自动清场。 */
+  leaseId?: string;
+  /** 本地 `file://` 浏览器标签页授权的工作区根目录绝对路径。 */
+  allowedLocalRoot?: string;
+  /** 工具标签（`file` / `terminal` / `browser`）显式绑定的工作区 worktree ID，避免切换或关闭子会话后丢失上下文。 */
+  worktreeId?: string;
   /** 终端前台有活跃命令运行时为 true，在标签上显示轻状态点。 */
   hasActiveProcess?: boolean;
   /** 会话存在未读提醒时为 true。 */
   hasUnread?: boolean;
   /** 旁路 `btw` 分支对话元数据（由 Fork 入口打开于右侧分屏）。 */
   forkTab?: PanelTab;
+  /** 瞬态 `launcher` 标签关闭或向对侧分屏提升时，恢复打开启动器前所在标签 ID（绝不持久化）。 */
+  returnTabId?: string;
 }
 
 export interface SpacePaneState {
@@ -108,14 +132,13 @@ export interface PersistedWorkbenchSpaces {
   inspectorTab: InspectorTab;
 }
 
-export type MainTabKind = 'session' | 'bot' | 'group' | 'new';
+export type MainTabKind = 'session' | 'bot' | 'new';
 
 export interface MainTab {
   id: string;
   kind: MainTabKind;
   sessionId?: string;
   botId?: string;
-  groupId?: string;
   title: string;
 }
 
@@ -157,10 +180,25 @@ export interface OpenToolTabInput {
   kind: 'terminal' | 'browser' | 'file' | 'fork';
   id?: string;
   title?: string;
+  /** 关联来源会话 ID（用于工具标签保留上下文会话）。 */
+  sessionId?: string;
+  /** 显式绑定的工作区 worktree ID（优先透传给代码树、终端与本地浏览器）。 */
+  worktreeId?: string;
   terminalId?: string;
   browserTabId?: string;
   url?: string;
   filePath?: string;
+  viewMode?: SpaceFileViewMode;
+  revealLine?: number;
+  leaseId?: string;
+  /** 本地 `file://` 浏览器标签页授权的工作区根目录绝对路径。 */
+  allowedLocalRoot?: string;
+  /** 浏览器标签同源复用（`--reuse-origin`）：若目标分屏已有同 origin 浏览器标签则原地导航。 */
+  reuseOrigin?: boolean;
+  /** 是否聚焦目标标签与分屏（默认 true；false 时后台挂载不抢焦点）。 */
+  focus?: boolean;
+  /** 焦点礼仪：后台为非当前激活 Bot Space 铺场时不切换 `activeSpaceKey`。 */
+  preserveActiveSpace?: boolean;
   forkTab?: PanelTab;
 }
 
@@ -169,7 +207,7 @@ export interface WorkbenchState {
   activeSpaceKey: SpaceKey | null;
   lastBotSpaceKey: BotSpaceKey | null;
   spacesByKey: Record<SpaceKey, BotSpaceLayout>;
-  /** 右侧精简三切页（`Home` / `Memory` / `Settings`）。 */
+  /** 右侧四切页（`Home` / `Chats` / `Memory` / `Settings`）。 */
   inspectorTab: InspectorTab;
 
   // ---- 兼容过渡与界面辅助态 ----
@@ -191,6 +229,8 @@ export interface WorkbenchState {
   mcUrgentJumpSeq: number;
   /** 从 Mission Control 跳转单会话时，待右栏自动定位打开的 WorkItem ID。 */
   pendingItemDetailId: string | null;
+  /** 跨 Space 后台铺场完成顶部非打断轻提示条（焦点礼仪）。 */
+  stageReadyNotice: StageReadyNotice | null;
   /** 视图展开记忆（有界 LRU，上限 500）。 */
   expanded: Record<string, boolean>;
   /** 会话滚动位置记忆（有界 LRU，上限 200）。 */
@@ -200,13 +240,23 @@ export interface WorkbenchState {
 export interface WorkbenchActions {
   // ---- Bot Spaces v2 核心操作 ----
   activateBotSpace: (botId: string, homeTitle?: string) => BotSpaceLayout;
-  activateGroupSpace: (groupId: string, groupTitle: string) => BotSpaceLayout;
   openHomeTab: (botId: string, homeTitle?: string) => SpaceTab;
   openSessionTab: (input: OpenSessionTabInput) => SpaceTab;
   openDraftTab: (
     botId: string,
     title?: string,
     pane?: SpacePaneKey,
+  ) => SpaceTab;
+  openLauncherTab: (
+    botId: string,
+    pane?: SpacePaneKey,
+    title?: string,
+  ) => SpaceTab;
+  promoteLauncherTab: (
+    botId: string,
+    launcherTabId: string,
+    nextTab: SpaceTab,
+    options?: { targetPane?: SpacePaneKey },
   ) => SpaceTab;
   promoteDraftTab: (
     botId: string,
@@ -229,6 +279,10 @@ export interface WorkbenchActions {
     pane: SpacePaneKey,
     tabId: string,
   ) => SpaceTab | null;
+  closeTabsByLease: (spaceKey: SpaceKey, leaseId: string) => number;
+  setStageReadyNotice: (notice: StageReadyNotice | null) => void;
+  dismissStageReadyNotice: (id?: string) => void;
+  jumpToStageReadyNotice: () => StageReadyNotice | null;
   reorderSpaceTab: (
     spaceKey: SpaceKey,
     pane: SpacePaneKey,
@@ -253,10 +307,8 @@ export interface WorkbenchActions {
   pruneDeletedEntities: (valid: {
     validBotIds: ReadonlySet<string>;
     validSessionIds?: ReadonlySet<string>;
-    validGroupIds?: ReadonlySet<string>;
   }) => void;
   removeBotSpace: (botId: string) => SpaceTab[];
-  removeGroupSpace: (groupId: string) => void;
   setInspectorTab: (tab: InspectorTab) => void;
 
   // ---- 兼容现有调用方的适配操作 ----
@@ -296,12 +348,27 @@ const VALID_SPACE_TAB_KINDS = new Set<SpaceTabKind>([
   'home',
   'session',
   'draft',
+  'launcher',
   'terminal',
   'browser',
   'file',
   'fork',
-  'group',
 ]);
+
+const VALID_FILE_VIEW_MODES = new Set<SpaceFileViewMode>([
+  'preview',
+  'source',
+  'diff',
+]);
+
+function extractUrlOrigin(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null;
+  try {
+    return new URL(rawUrl).origin;
+  } catch {
+    return null;
+  }
+}
 
 let tabSeqCounter = 1;
 
@@ -314,35 +381,16 @@ export function botSpaceKey(botId: string): BotSpaceKey {
   return `bot:${botId}`;
 }
 
-export function groupSpaceKey(groupId: string): GroupSpaceKey {
-  return `group:${groupId}`;
-}
-
 export function isBotSpaceKey(key: SpaceKey | null): key is BotSpaceKey {
   return typeof key === 'string' && key.startsWith('bot:');
-}
-
-export function isGroupSpaceKey(key: SpaceKey | null): key is GroupSpaceKey {
-  return typeof key === 'string' && key.startsWith('group:');
 }
 
 export function extractBotIdFromSpaceKey(key: SpaceKey | null): string | null {
   return isBotSpaceKey(key) ? key.slice(4) : null;
 }
 
-export function parseSpaceKey(
-  key: SpaceKey,
-): { kind: 'bot'; id: string } | { kind: 'group'; id: string } {
-  if (key.startsWith('bot:')) {
-    return { kind: 'bot', id: key.slice(4) };
-  }
-  return { kind: 'group', id: key.slice(6) };
-}
-
-export function extractGroupIdFromSpaceKey(
-  key: SpaceKey | null,
-): string | null {
-  return isGroupSpaceKey(key) ? key.slice(6) : null;
+export function parseSpaceKey(key: SpaceKey): { kind: 'bot'; id: string } {
+  return { kind: 'bot', id: key.slice(4) };
 }
 
 export function homeTabId(botId: string): string {
@@ -368,28 +416,6 @@ export function createBotSpaceLayout(
     primary: {
       tabs: [home],
       activeTabId: home.id,
-    },
-    secondary: null,
-    splitRatio: SPLIT_RATIO_DEFAULT,
-    focusedPane: 'primary',
-  };
-}
-
-export function createGroupSpaceLayout(
-  groupId: string,
-  title: string,
-): BotSpaceLayout {
-  const tab: SpaceTab = {
-    id: `group:${groupId}`,
-    kind: 'group',
-    pinned: true,
-    title,
-    groupId,
-  };
-  return {
-    primary: {
-      tabs: [tab],
-      activeTabId: tab.id,
     },
     secondary: null,
     splitRatio: SPLIT_RATIO_DEFAULT,
@@ -486,12 +512,12 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
     return null;
   }
   const kind = raw.kind as SpaceTabKind;
-  // 持久化快照不恢复未发送的草稿标签
-  if (kind === 'draft') return null;
+  // 持久化快照不恢复瞬态草稿与新标签启动器
+  if (kind === 'draft' || kind === 'launcher') return null;
   return {
     id: raw.id,
     kind,
-    ...(kind === 'home' || kind === 'group' ? { pinned: true } : {}),
+    ...(kind === 'home' ? { pinned: true } : {}),
     title:
       typeof raw.title === 'string' && raw.title.trim()
         ? raw.title.trim()
@@ -500,7 +526,6 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
           : kind,
     ...(typeof raw.botId === 'string' ? { botId: raw.botId } : {}),
     ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
-    ...(typeof raw.groupId === 'string' ? { groupId: raw.groupId } : {}),
     ...(typeof raw.terminalId === 'string'
       ? { terminalId: raw.terminalId }
       : {}),
@@ -509,6 +534,19 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
       : {}),
     ...(typeof raw.url === 'string' ? { url: raw.url } : {}),
     ...(typeof raw.filePath === 'string' ? { filePath: raw.filePath } : {}),
+    ...(typeof raw.allowedLocalRoot === 'string' && raw.allowedLocalRoot.trim()
+      ? { allowedLocalRoot: raw.allowedLocalRoot.trim() }
+      : {}),
+    ...(typeof raw.worktreeId === 'string' && raw.worktreeId.trim()
+      ? { worktreeId: raw.worktreeId.trim() }
+      : {}),
+    ...(typeof raw.viewMode === 'string' &&
+    VALID_FILE_VIEW_MODES.has(raw.viewMode as SpaceFileViewMode)
+      ? { viewMode: raw.viewMode as SpaceFileViewMode }
+      : {}),
+    ...(typeof raw.leaseId === 'string' && raw.leaseId.trim()
+      ? { leaseId: raw.leaseId.trim() }
+      : {}),
   };
 }
 
@@ -518,7 +556,7 @@ function sanitizeSecondaryPane(raw: unknown): SpacePaneState | null {
   const tabs: SpaceTab[] = [];
   for (const item of raw.tabs) {
     const clean = sanitizeSpaceTab(item);
-    if (!clean || clean.kind === 'home' || clean.kind === 'group') continue;
+    if (!clean || clean.kind === 'home') continue;
     if (seen.has(clean.id)) continue;
     seen.add(clean.id);
     tabs.push({ ...clean, pinned: undefined });
@@ -600,24 +638,13 @@ export function sanitizeWorkbenchSpacesSnapshot(
           splitRatio,
           focusedPane,
         };
-      } else if (key.startsWith('group:')) {
-        const groupId = key.slice(6).trim();
-        if (!groupId) continue;
-        const firstTab = Array.isArray(layoutRaw.primary.tabs)
-          ? sanitizeSpaceTab(layoutRaw.primary.tabs[0])
-          : null;
-        spacesByKey[groupSpaceKey(groupId)] = createGroupSpaceLayout(
-          groupId,
-          firstTab?.title || groupId,
-        );
       }
     }
   }
 
   const rawActiveKey =
     typeof raw.activeSpaceKey === 'string' &&
-    (raw.activeSpaceKey.startsWith('bot:') ||
-      raw.activeSpaceKey.startsWith('group:'))
+    raw.activeSpaceKey.startsWith('bot:')
       ? (raw.activeSpaceKey as SpaceKey)
       : null;
   const activeSpaceKey =
@@ -632,7 +659,9 @@ export function sanitizeWorkbenchSpacesSnapshot(
     rawLastBot && rawLastBot in spacesByKey ? rawLastBot : null;
 
   const inspectorTab: InspectorTab =
-    raw.inspectorTab === 'memory' || raw.inspectorTab === 'settings'
+    raw.inspectorTab === 'chats' ||
+    raw.inspectorTab === 'memory' ||
+    raw.inspectorTab === 'settings'
       ? raw.inspectorTab
       : 'home';
 
@@ -657,7 +686,7 @@ export function buildPersistedWorkbenchSpaces(
     const stripPane = (pane: SpacePaneState): SpaceTab[] =>
       enforcePaneCap(
         pane.tabs
-          .filter((tab) => tab.kind !== 'draft')
+          .filter((tab) => tab.kind !== 'draft' && tab.kind !== 'launcher')
           .map(({ hasActiveProcess: _ignored, ...rest }) => rest),
         pane.activeTabId,
       );
@@ -692,13 +721,6 @@ export function buildPersistedWorkbenchSpaces(
             ? 'secondary'
             : 'primary',
       };
-    } else {
-      const groupId = spaceKey.slice(6);
-      const first = layout.primary.tabs[0];
-      cleanSpaces[spaceKey] = createGroupSpaceLayout(
-        groupId,
-        first?.title || groupId,
-      );
     }
   }
 
@@ -771,6 +793,7 @@ function createInitialWorkbenchState(hydrate = true): WorkbenchState {
     addProjectMode: 'browse',
     mcUrgentJumpSeq: 0,
     pendingItemDetailId: null,
+    stageReadyNotice: null,
     expanded: {},
     scroll: {},
   };
@@ -838,25 +861,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             activeSpaceKey: key,
             lastBotSpaceKey: key,
             spacesByKey: { ...state.spacesByKey, [key]: layout },
-          };
-        });
-        return resolved;
-      },
-
-      activateGroupSpace: (groupId, groupTitle) => {
-        const key = groupSpaceKey(groupId);
-        let resolved = createGroupSpaceLayout(groupId, groupTitle);
-        commitSpaces((state) => {
-          const existing = state.spacesByKey[key];
-          if (existing && existing.primary.tabs[0]?.title === groupTitle) {
-            resolved = existing;
-            if (state.activeSpaceKey === key) return null;
-            return { activeSpaceKey: key };
-          }
-          resolved = createGroupSpaceLayout(groupId, groupTitle);
-          return {
-            activeSpaceKey: key,
-            spacesByKey: { ...state.spacesByKey, [key]: resolved },
           };
         });
         return resolved;
@@ -1099,6 +1103,305 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         return draftTab;
       },
 
+      openLauncherTab: (botId, pane, title = 'New Tab') => {
+        let resolvedTab: SpaceTab = {
+          id: `launcher:${pane ?? 'primary'}`,
+          kind: 'launcher',
+          title,
+          botId,
+        };
+        commitSpaces((state) => {
+          const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
+          const targetPane: SpacePaneKey =
+            pane ??
+            (layout.secondary && layout.focusedPane === 'secondary'
+              ? 'secondary'
+              : 'primary');
+          const launcherId = `launcher:${targetPane}`;
+          resolvedTab = {
+            id: launcherId,
+            kind: 'launcher',
+            title,
+            botId,
+          };
+
+          if (targetPane === 'secondary') {
+            const prevSecTabs = layout.secondary?.tabs ?? [];
+            const existing = prevSecTabs.find((tab) => tab.id === launcherId);
+            const returnTabId =
+              layout.secondary?.activeTabId &&
+              layout.secondary.activeTabId !== launcherId
+                ? layout.secondary.activeTabId
+                : existing?.returnTabId;
+            const nextLauncher: SpaceTab = {
+              ...resolvedTab,
+              ...(returnTabId ? { returnTabId } : {}),
+            };
+            resolvedTab = nextLauncher;
+            const nextSecTabs = existing
+              ? prevSecTabs.map((tab) =>
+                  tab.id === launcherId ? nextLauncher : tab,
+                )
+              : enforcePaneCap([...prevSecTabs, nextLauncher], launcherId);
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  secondary: { tabs: nextSecTabs, activeTabId: launcherId },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+
+          const existing = layout.primary.tabs.find(
+            (tab) => tab.id === launcherId,
+          );
+          const returnTabId =
+            layout.primary.activeTabId &&
+            layout.primary.activeTabId !== launcherId
+              ? layout.primary.activeTabId
+              : existing?.returnTabId;
+          const nextLauncher: SpaceTab = {
+            ...resolvedTab,
+            ...(returnTabId ? { returnTabId } : {}),
+          };
+          resolvedTab = nextLauncher;
+          const nextPrimary = normalizeBotPrimaryPane(botId, {
+            tabs: existing
+              ? layout.primary.tabs.map((tab) =>
+                  tab.id === launcherId ? nextLauncher : tab,
+                )
+              : [...layout.primary.tabs, nextLauncher],
+            activeTabId: launcherId,
+          });
+          return {
+            activeSpaceKey: key,
+            lastBotSpaceKey: key,
+            spacesByKey: {
+              ...state.spacesByKey,
+              [key]: {
+                ...layout,
+                primary: nextPrimary,
+                focusedPane: 'primary',
+              },
+            },
+          };
+        });
+        set({ launcherQuery: '' });
+        return resolvedTab;
+      },
+
+      promoteLauncherTab: (botId, launcherTabId, nextTab, options) => {
+        let promoted: SpaceTab = { ...nextTab, botId };
+        commitSpaces((state) => {
+          const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
+          const primaryIdx = layout.primary.tabs.findIndex(
+            (tab) => tab.id === launcherTabId,
+          );
+          const secIdx =
+            layout.secondary?.tabs.findIndex(
+              (tab) => tab.id === launcherTabId,
+            ) ?? -1;
+          const launcherTab =
+            primaryIdx >= 0
+              ? layout.primary.tabs[primaryIdx]
+              : secIdx >= 0 && layout.secondary
+                ? layout.secondary.tabs[secIdx]
+                : undefined;
+          const isToolPromotion =
+            nextTab.kind === 'file' ||
+            nextTab.kind === 'terminal' ||
+            nextTab.kind === 'browser' ||
+            nextTab.kind === 'fork';
+          const inheritedSessionId = (() => {
+            if (
+              !isToolPromotion ||
+              nextTab.sessionId ||
+              !launcherTab?.returnTabId
+            ) {
+              return undefined;
+            }
+            const allTabs = [
+              ...layout.primary.tabs,
+              ...(layout.secondary?.tabs ?? []),
+            ];
+            const origin = allTabs.find(
+              (tab) => tab.id === launcherTab.returnTabId,
+            );
+            return origin?.sessionId;
+          })();
+          promoted = {
+            ...nextTab,
+            botId,
+            ...(inheritedSessionId ? { sessionId: inheritedSessionId } : {}),
+          };
+
+          // 按住 ⌘ 或点击行尾分屏小图标：在右分屏打开目标标签，同时关闭左栏尚未使用的启动器标签并还原打开启动器前的活动标签
+          if (options?.targetPane === 'secondary' && primaryIdx >= 0) {
+            const filteredPrimary = layout.primary.tabs.filter(
+              (tab) => tab.id !== launcherTabId && tab.id !== promoted.id,
+            );
+            const restoredPrimaryActive =
+              (launcherTab?.returnTabId &&
+              filteredPrimary.some((tab) => tab.id === launcherTab.returnTabId)
+                ? launcherTab.returnTabId
+                : undefined) ??
+              filteredPrimary[Math.max(0, primaryIdx - 1)]?.id ??
+              filteredPrimary[0]?.id ??
+              homeTabId(botId);
+            const nextPrimary = normalizeBotPrimaryPane(botId, {
+              tabs: filteredPrimary,
+              activeTabId:
+                layout.primary.activeTabId === launcherTabId ||
+                layout.primary.activeTabId === promoted.id
+                  ? restoredPrimaryActive
+                  : layout.primary.activeTabId,
+            });
+            const prevSecTabs = (layout.secondary?.tabs ?? []).filter(
+              (tab) => tab.id !== promoted.id,
+            );
+            const nextSecTabs = enforcePaneCap(
+              [...prevSecTabs, promoted],
+              promoted.id,
+            );
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  primary: nextPrimary,
+                  secondary: { tabs: nextSecTabs, activeTabId: promoted.id },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+
+          if (primaryIdx >= 0 && options?.targetPane !== 'secondary') {
+            const replaced = layout.primary.tabs
+              .filter(
+                (tab, idx) => idx === primaryIdx || tab.id !== promoted.id,
+              )
+              .map((tab) => (tab.id === launcherTabId ? promoted : tab));
+            const nextPrimary = normalizeBotPrimaryPane(botId, {
+              tabs: replaced,
+              activeTabId: promoted.id,
+            });
+            const nextSecondary = layout.secondary
+              ? (() => {
+                  const secFiltered = layout.secondary.tabs.filter(
+                    (tab) => tab.id !== promoted.id,
+                  );
+                  if (secFiltered.length === 0) return null;
+                  return {
+                    tabs: secFiltered,
+                    activeTabId: secFiltered.some(
+                      (tab) => tab.id === layout.secondary?.activeTabId,
+                    )
+                      ? layout.secondary.activeTabId
+                      : (secFiltered[0]?.id ?? ''),
+                  };
+                })()
+              : null;
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  primary: nextPrimary,
+                  secondary: nextSecondary,
+                  focusedPane: 'primary',
+                },
+              },
+            };
+          }
+
+          if (secIdx >= 0 && layout.secondary) {
+            const replaced = layout.secondary.tabs
+              .filter((tab, idx) => idx === secIdx || tab.id !== promoted.id)
+              .map((tab) => (tab.id === launcherTabId ? promoted : tab));
+            const nextPrimaryTabs = layout.primary.tabs.filter(
+              (tab) => tab.id !== promoted.id,
+            );
+            const nextPrimary = normalizeBotPrimaryPane(botId, {
+              tabs: nextPrimaryTabs,
+              activeTabId:
+                layout.primary.activeTabId === promoted.id
+                  ? homeTabId(botId)
+                  : layout.primary.activeTabId,
+            });
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  primary: nextPrimary,
+                  secondary: { tabs: replaced, activeTabId: promoted.id },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+
+          // 回退：启动器已不存在时直接在目标分屏打开
+          const targetPane = options?.targetPane ?? 'primary';
+          if (targetPane === 'secondary') {
+            const prevSecTabs = (layout.secondary?.tabs ?? []).filter(
+              (tab) => tab.id !== promoted.id,
+            );
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  secondary: {
+                    tabs: enforcePaneCap(
+                      [...prevSecTabs, promoted],
+                      promoted.id,
+                    ),
+                    activeTabId: promoted.id,
+                  },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+          const nextPrimary = normalizeBotPrimaryPane(botId, {
+            tabs: [
+              ...layout.primary.tabs.filter((tab) => tab.id !== promoted.id),
+              promoted,
+            ],
+            activeTabId: promoted.id,
+          });
+          return {
+            activeSpaceKey: key,
+            lastBotSpaceKey: key,
+            spacesByKey: {
+              ...state.spacesByKey,
+              [key]: {
+                ...layout,
+                primary: nextPrimary,
+                focusedPane: 'primary',
+              },
+            },
+          };
+        });
+        set({ launcherQuery: '' });
+        return promoted;
+      },
+
       promoteDraftTab: (botId, draftTabId, session) => {
         let promoted: SpaceTab | null = null;
         commitSpaces((state) => {
@@ -1170,6 +1473,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
 
       openToolTab: (botId, input, pane) => {
         const seq = nextTabSeq();
+        const shouldFocus = input.focus !== false;
+        const preserveSpace = input.preserveActiveSpace === true;
         const terminalId =
           input.kind === 'terminal'
             ? (input.terminalId ?? `term_${botId}_${String(seq)}`)
@@ -1179,13 +1484,19 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             ? (input.browserTabId ?? `btab_${botId}_${String(seq)}`)
             : undefined;
         const filePath =
-          input.kind === 'file' ? (input.filePath ?? 'README.md') : undefined;
+          input.kind === 'file'
+            ? (input.filePath ?? 'README.md')
+            : input.kind === 'browser'
+              ? input.filePath
+              : undefined;
         const computedId =
           input.id ??
           (input.kind === 'terminal'
             ? `term:${terminalId ?? String(seq)}`
             : input.kind === 'browser'
-              ? `browser:${browserTabId ?? String(seq)}`
+              ? filePath
+                ? `browser:file:${filePath}`
+                : `browser:${browserTabId ?? String(seq)}`
               : input.kind === 'fork'
                 ? `fork:${String(seq)}`
                 : `file:${filePath ?? 'README.md'}`);
@@ -1194,7 +1505,9 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           (input.kind === 'terminal'
             ? 'Terminal'
             : input.kind === 'browser'
-              ? 'Browser'
+              ? filePath
+                ? basenameOfPath(filePath)
+                : 'Browser'
               : input.kind === 'fork'
                 ? 'btw'
                 : basenameOfPath(filePath ?? 'Files'));
@@ -1204,28 +1517,101 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           kind: input.kind,
           title: computedTitle,
           botId,
+          ...(input.sessionId !== undefined
+            ? { sessionId: input.sessionId }
+            : {}),
+          ...(input.worktreeId !== undefined
+            ? { worktreeId: input.worktreeId }
+            : {}),
           ...(terminalId ? { terminalId } : {}),
           ...(browserTabId ? { browserTabId } : {}),
           ...(input.url !== undefined ? { url: input.url } : {}),
           ...(filePath !== undefined ? { filePath } : {}),
+          ...(input.viewMode !== undefined ? { viewMode: input.viewMode } : {}),
+          ...(input.revealLine !== undefined
+            ? { revealLine: input.revealLine }
+            : {}),
+          ...(input.leaseId !== undefined ? { leaseId: input.leaseId } : {}),
+          ...(input.allowedLocalRoot !== undefined
+            ? { allowedLocalRoot: input.allowedLocalRoot }
+            : {}),
           ...(input.forkTab ? { forkTab: input.forkTab } : {}),
         };
 
+        const mergeExistingTab = (existing: SpaceTab): SpaceTab => ({
+          ...existing,
+          ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+          ...(input.sessionId !== undefined
+            ? { sessionId: input.sessionId }
+            : {}),
+          ...(input.worktreeId !== undefined
+            ? { worktreeId: input.worktreeId }
+            : {}),
+          ...(input.url !== undefined ? { url: input.url } : {}),
+          ...(filePath !== undefined ? { filePath } : {}),
+          ...(input.viewMode !== undefined ? { viewMode: input.viewMode } : {}),
+          ...(input.revealLine !== undefined
+            ? { revealLine: input.revealLine }
+            : {}),
+          ...(input.leaseId !== undefined ? { leaseId: input.leaseId } : {}),
+          ...(input.allowedLocalRoot !== undefined
+            ? { allowedLocalRoot: input.allowedLocalRoot }
+            : {}),
+        });
+
         commitSpaces((state) => {
           const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
+          const nextActiveSpaceKey = preserveSpace ? state.activeSpaceKey : key;
+          const nextLastBotSpaceKey = preserveSpace
+            ? state.lastBotSpaceKey
+            : key;
 
-          // 若同 ID（如指定文件 `file:README.md`）已存在于左栏或右栏，直接聚焦复用
+          // 同源复用（browser --reuse-origin）
+          const targetOrigin =
+            input.kind === 'browser' && input.reuseOrigin
+              ? extractUrlOrigin(input.url)
+              : null;
+          if (targetOrigin) {
+            const existingSecondaryOrigin = layout.secondary?.tabs.find(
+              (tab) =>
+                tab.kind === 'browser' &&
+                extractUrlOrigin(tab.url) === targetOrigin,
+            );
+            if (existingSecondaryOrigin && layout.secondary) {
+              resolvedTab = mergeExistingTab(existingSecondaryOrigin);
+              return {
+                activeSpaceKey: nextActiveSpaceKey,
+                lastBotSpaceKey: nextLastBotSpaceKey,
+                spacesByKey: {
+                  ...state.spacesByKey,
+                  [key]: {
+                    ...layout,
+                    secondary: {
+                      tabs: layout.secondary.tabs.map((tab) =>
+                        tab.id === existingSecondaryOrigin.id
+                          ? resolvedTab
+                          : tab,
+                      ),
+                      activeTabId: shouldFocus
+                        ? resolvedTab.id
+                        : layout.secondary.activeTabId,
+                    },
+                    focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
+                  },
+                },
+              };
+            }
+          }
+
+          // 若同 ID（如指定文件 `file:README.md` 或 `preview:...`）已存在于左栏或右栏，直接聚焦复用
           const matchPrimary = layout.primary.tabs.find(
             (tab) => tab.id === computedId,
           );
           if (matchPrimary && pane !== 'secondary') {
-            resolvedTab =
-              input.url !== undefined
-                ? { ...matchPrimary, url: input.url }
-                : matchPrimary;
+            resolvedTab = mergeExistingTab(matchPrimary);
             return {
-              activeSpaceKey: key,
-              lastBotSpaceKey: key,
+              activeSpaceKey: nextActiveSpaceKey,
+              lastBotSpaceKey: nextLastBotSpaceKey,
               spacesByKey: {
                 ...state.spacesByKey,
                 [key]: {
@@ -1234,9 +1620,11 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                     tabs: layout.primary.tabs.map((tab) =>
                       tab.id === computedId ? resolvedTab : tab,
                     ),
-                    activeTabId: computedId,
+                    activeTabId: shouldFocus
+                      ? computedId
+                      : layout.primary.activeTabId,
                   },
-                  focusedPane: 'primary',
+                  focusedPane: shouldFocus ? 'primary' : layout.focusedPane,
                 },
               },
             };
@@ -1245,13 +1633,10 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             (tab) => tab.id === computedId,
           );
           if (matchSecondary && layout.secondary && pane !== 'primary') {
-            resolvedTab =
-              input.url !== undefined
-                ? { ...matchSecondary, url: input.url }
-                : matchSecondary;
+            resolvedTab = mergeExistingTab(matchSecondary);
             return {
-              activeSpaceKey: key,
-              lastBotSpaceKey: key,
+              activeSpaceKey: nextActiveSpaceKey,
+              lastBotSpaceKey: nextLastBotSpaceKey,
               spacesByKey: {
                 ...state.spacesByKey,
                 [key]: {
@@ -1260,9 +1645,11 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                     tabs: layout.secondary.tabs.map((tab) =>
                       tab.id === computedId ? resolvedTab : tab,
                     ),
-                    activeTabId: computedId,
+                    activeTabId: shouldFocus
+                      ? computedId
+                      : layout.secondary.activeTabId,
                   },
-                  focusedPane: 'secondary',
+                  focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
                 },
               },
             };
@@ -1289,13 +1676,17 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             const prevSecTabs = (layout.secondary?.tabs ?? []).filter(
               (tab) => tab.id !== computedId,
             );
+            const nextSecActiveId =
+              shouldFocus || !layout.secondary
+                ? resolvedTab.id
+                : layout.secondary.activeTabId;
             const nextSecTabs = enforcePaneCap(
               [...prevSecTabs, resolvedTab],
-              resolvedTab.id,
+              nextSecActiveId,
             );
             return {
-              activeSpaceKey: key,
-              lastBotSpaceKey: key,
+              activeSpaceKey: nextActiveSpaceKey,
+              lastBotSpaceKey: nextLastBotSpaceKey,
               spacesByKey: {
                 ...state.spacesByKey,
                 [key]: {
@@ -1303,27 +1694,30 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                   primary: nextPrimary,
                   secondary: {
                     tabs: nextSecTabs,
-                    activeTabId: resolvedTab.id,
+                    activeTabId: nextSecActiveId,
                   },
-                  focusedPane: 'secondary',
+                  focusedPane: shouldFocus ? 'secondary' : layout.focusedPane,
                 },
               },
             };
           }
 
+          const nextPrimaryActiveId = shouldFocus
+            ? resolvedTab.id
+            : layout.primary.activeTabId;
           const nextPrimary = normalizeBotPrimaryPane(botId, {
             tabs: [...layout.primary.tabs, resolvedTab],
-            activeTabId: resolvedTab.id,
+            activeTabId: nextPrimaryActiveId,
           });
           return {
-            activeSpaceKey: key,
-            lastBotSpaceKey: key,
+            activeSpaceKey: nextActiveSpaceKey,
+            lastBotSpaceKey: nextLastBotSpaceKey,
             spacesByKey: {
               ...state.spacesByKey,
               [key]: {
                 ...layout,
                 primary: nextPrimary,
-                focusedPane: 'primary',
+                focusedPane: shouldFocus ? 'primary' : layout.focusedPane,
               },
             },
           };
@@ -1433,7 +1827,11 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             }
             const nextActive =
               layout.secondary.activeTabId === tabId
-                ? (nextTabs[idx]?.id ??
+                ? ((target.returnTabId &&
+                  nextTabs.some((tab) => tab.id === target.returnTabId)
+                    ? target.returnTabId
+                    : undefined) ??
+                  nextTabs[idx]?.id ??
                   nextTabs[idx - 1]?.id ??
                   nextTabs[0]?.id ??
                   '')
@@ -1452,13 +1850,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           const idx = layout.primary.tabs.findIndex((tab) => tab.id === tabId);
           if (idx < 0) return null;
           const target = layout.primary.tabs[idx];
-          // 铁律：固定 Home / Group 标签不可关闭
-          if (
-            !target ||
-            target.pinned ||
-            target.kind === 'home' ||
-            target.kind === 'group'
-          ) {
+          // 铁律：固定 Home 标签不可关闭
+          if (!target || target.pinned || target.kind === 'home') {
             return null;
           }
           closedTab = target;
@@ -1467,7 +1860,11 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           );
           const nextActive =
             layout.primary.activeTabId === tabId
-              ? (nextTabs[idx]?.id ??
+              ? ((target.returnTabId &&
+                nextTabs.some((tab) => tab.id === target.returnTabId)
+                  ? target.returnTabId
+                  : undefined) ??
+                nextTabs[idx]?.id ??
                 nextTabs[idx - 1]?.id ??
                 nextTabs[0]?.id ??
                 '')
@@ -1483,6 +1880,130 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           };
         });
         return closedTab;
+      },
+
+      closeTabsByLease: (spaceKey, leaseId) => {
+        const targetLease = leaseId.trim();
+        if (!targetLease) return 0;
+        let closedCount = 0;
+        commitSpaces((state) => {
+          const layout = state.spacesByKey[spaceKey];
+          if (!layout) return null;
+          const nextPrimaryTabs = layout.primary.tabs.filter((tab) => {
+            if (!tab.pinned && tab.leaseId === targetLease) {
+              closedCount += 1;
+              return false;
+            }
+            return true;
+          });
+          const nextSecondaryTabs = layout.secondary
+            ? layout.secondary.tabs.filter((tab) => {
+                if (tab.leaseId === targetLease) {
+                  closedCount += 1;
+                  return false;
+                }
+                return true;
+              })
+            : null;
+          if (closedCount === 0) return null;
+
+          const nextPrimaryActive = nextPrimaryTabs.some(
+            (t) => t.id === layout.primary.activeTabId,
+          )
+            ? layout.primary.activeTabId
+            : (nextPrimaryTabs[0]?.id ?? layout.primary.activeTabId);
+
+          const firstSecId = nextSecondaryTabs?.[0]?.id ?? '';
+          const nextSecondary: SpacePaneState | null =
+            nextSecondaryTabs && nextSecondaryTabs.length > 0
+              ? {
+                  tabs: nextSecondaryTabs,
+                  activeTabId: nextSecondaryTabs.some(
+                    (t) => t.id === layout.secondary?.activeTabId,
+                  )
+                    ? (layout.secondary?.activeTabId ?? firstSecId)
+                    : firstSecId,
+                }
+              : null;
+
+          return {
+            spacesByKey: {
+              ...state.spacesByKey,
+              [spaceKey]: {
+                ...layout,
+                primary: {
+                  tabs: nextPrimaryTabs,
+                  activeTabId: nextPrimaryActive,
+                },
+                secondary: nextSecondary,
+                focusedPane: nextSecondary ? layout.focusedPane : 'primary',
+              },
+            },
+          };
+        });
+        return closedCount;
+      },
+
+      setStageReadyNotice: (notice) => {
+        set({ stageReadyNotice: notice });
+      },
+
+      dismissStageReadyNotice: (id) => {
+        set((state) => {
+          if (!state.stageReadyNotice) return state;
+          if (id && state.stageReadyNotice.id !== id) return state;
+          return { stageReadyNotice: null };
+        });
+      },
+
+      jumpToStageReadyNotice: () => {
+        const notice = get().stageReadyNotice;
+        if (!notice) return null;
+        commitSpaces((state) => {
+          const layout = state.spacesByKey[notice.spaceKey];
+          if (!layout) {
+            return {
+              activeSpaceKey: notice.spaceKey,
+              lastBotSpaceKey: notice.spaceKey,
+            };
+          }
+          if (
+            notice.pane === 'secondary' &&
+            layout.secondary?.tabs.some((t) => t.id === notice.tabId)
+          ) {
+            return {
+              activeSpaceKey: notice.spaceKey,
+              lastBotSpaceKey: notice.spaceKey,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [notice.spaceKey]: {
+                  ...layout,
+                  secondary: {
+                    ...layout.secondary,
+                    activeTabId: notice.tabId,
+                  },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+          return {
+            activeSpaceKey: notice.spaceKey,
+            lastBotSpaceKey: notice.spaceKey,
+            spacesByKey: {
+              ...state.spacesByKey,
+              [notice.spaceKey]: {
+                ...layout,
+                primary: layout.primary.tabs.some((t) => t.id === notice.tabId)
+                  ? { ...layout.primary, activeTabId: notice.tabId }
+                  : layout.primary,
+                focusedPane: 'primary',
+              },
+            },
+          };
+        });
+        set({ stageReadyNotice: null });
+        return notice;
       },
 
       reorderSpaceTab: (spaceKey, pane, fromIndex, toIndex) => {
@@ -1786,11 +2307,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         });
       },
 
-      pruneDeletedEntities: ({
-        validBotIds,
-        validSessionIds,
-        validGroupIds,
-      }) => {
+      pruneDeletedEntities: ({ validBotIds, validSessionIds }) => {
         commitSpaces((state) => {
           let mutated = false;
           const nextSpaces: Record<SpaceKey, BotSpaceLayout> = {};
@@ -1850,13 +2367,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
                 }
               }
               nextSpaces[spaceKey] = layout;
-            } else if (isGroupSpaceKey(spaceKey)) {
-              const groupId = spaceKey.slice(6);
-              if (validGroupIds && !validGroupIds.has(groupId)) {
-                mutated = true;
-                continue;
-              }
-              nextSpaces[spaceKey] = layout;
+            } else {
+              mutated = true;
             }
           }
 
@@ -1902,26 +2414,6 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           };
         });
         return removedTabs;
-      },
-
-      removeGroupSpace: (groupId) => {
-        const key = groupSpaceKey(groupId);
-        commitSpaces((state) => {
-          if (!(key in state.spacesByKey)) return null;
-          const nextSpaces: Record<SpaceKey, BotSpaceLayout> = {};
-          for (const [k, v] of Object.entries(state.spacesByKey)) {
-            if (k !== key) {
-              nextSpaces[k as SpaceKey] = v;
-            }
-          }
-          return {
-            activeSpaceKey:
-              state.activeSpaceKey === key
-                ? state.lastBotSpaceKey
-                : state.activeSpaceKey,
-            spacesByKey: nextSpaces,
-          };
-        });
       },
 
       setInspectorTab: (inspectorTab) => {
@@ -2025,15 +2517,28 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             getPrefsActions().setRightPanelOpen(false);
           }
           if (tab.kind === 'code') {
-            state.actions.openToolTab(
-              activeBotId,
-              {
-                kind: 'file',
-                filePath: tab.file ?? 'README.md',
-                title: tab.title ?? basenameOfPath(tab.file ?? 'README.md'),
-              },
-              targetPane,
-            );
+            const targetFile = tab.file ?? 'README.md';
+            if (/\.(html|htm)$/i.test(targetFile)) {
+              state.actions.openToolTab(
+                activeBotId,
+                {
+                  kind: 'browser',
+                  filePath: targetFile,
+                  title: tab.title ?? basenameOfPath(targetFile),
+                },
+                targetPane,
+              );
+            } else {
+              state.actions.openToolTab(
+                activeBotId,
+                {
+                  kind: 'file',
+                  filePath: targetFile,
+                  title: tab.title ?? basenameOfPath(targetFile),
+                },
+                targetPane,
+              );
+            }
           } else if (tab.kind === 'browser') {
             const existingBrowser = [
               ...(layout?.primary.tabs ?? []),
@@ -2247,13 +2752,6 @@ export function createDefaultBotSpaceLayout(
   return createBotSpaceLayout(botId, homeTitle);
 }
 
-export function createDefaultGroupSpaceLayout(
-  groupId: string,
-  groupTitle: string,
-): BotSpaceLayout {
-  return createGroupSpaceLayout(groupId, groupTitle);
-}
-
 export const useActiveSpaceKey = () =>
   useWorkbenchStore((s) => s.activeSpaceKey);
 export const useLastBotSpaceKey = () =>
@@ -2288,6 +2786,8 @@ export const useMcUrgentJumpSeq = () =>
   useWorkbenchStore((s) => s.mcUrgentJumpSeq);
 export const usePendingItemDetailId = () =>
   useWorkbenchStore((s) => s.pendingItemDetailId);
+export const useStageReadyNotice = () =>
+  useWorkbenchStore((s) => s.stageReadyNotice);
 export const useExpanded = (key: string) =>
   useWorkbenchStore((s) => s.expanded[key]);
 export const useScrollPosition = (key: string) =>

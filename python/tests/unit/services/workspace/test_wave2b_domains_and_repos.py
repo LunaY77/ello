@@ -90,8 +90,8 @@ async def _seed_bot_and_session(
         uow.session.add(
             BotRow(
                 id=bot_id,
-                handle="review-bot",
-                display_name="Review Bot",
+                name="review-bot",
+                name_key=("review-bot").casefold(),
                 default_harness_id="native",
                 revision=1,
                 created_at=now,

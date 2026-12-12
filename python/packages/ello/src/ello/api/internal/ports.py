@@ -8,7 +8,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from ello.models.enums import BotMessageKind, BotMessageStatus, SwarmTaskStatus
+from ello.models.enums import BotMessageKind, BotMessageStatus, SwarmTaskStatus, VerificationVerdict
 from ello.services.browser.models import (
     BrowserActionRequest,
     BrowserActionResult,
@@ -18,6 +18,7 @@ from ello.services.browser.models import (
     BrowserSnapshotResult,
     BrowserTabView,
 )
+from ello.services.sessions.bot_offers import BotCreateOfferRequest, BotCreateOfferResponse
 from ello.services.swarm.models import (
     BotMessageView,
     MailAskResult,
@@ -27,6 +28,7 @@ from ello.services.swarm.models import (
     SwarmSpawnSpec,
     SwarmStatusSnapshot,
     SwarmTaskView,
+    SwarmWorktreeMode,
 )
 
 type MemoryScope = Literal["bot", "project", "personal"]
@@ -250,6 +252,12 @@ class InternalSwarmPort(Protocol):
         swarm_id: str | None = None,
         spec: Mapping[str, JsonValue] | None = None,
         worktree_id: str | None = None,
+        worktree_mode: SwarmWorktreeMode = "new_child",
+        work_item_id: str | None = None,
+        depends_on_task_ids: Sequence[str] = (),
+        verification_policy: Mapping[str, JsonValue] | None = None,
+        max_attempts: int = 3,
+        depth: int = 1,
         traceparent: str | None = None,
         tracestate: str | None = None,
         dispatch_run: bool = True,
@@ -312,6 +320,34 @@ class InternalSwarmPort(Protocol):
         expected_swarm_id: str | None = None,
     ) -> tuple[SwarmTaskView, SwarmDispatchView]:
         """原子 Fencing 校验并更新/完成任务状态。"""
+        ...
+
+    async def submit_task(
+        self,
+        *,
+        task_id: str,
+        dispatch_id: str,
+        handoff_payload: Mapping[str, JsonValue],
+        caller_session_id: str,
+        caller_bot_id: str,
+        caller_dispatch_id: str | None = None,
+        expected_swarm_id: str | None = None,
+    ) -> dict[str, JsonValue]:
+        """提交 4 KB 结构化 `HandoffPayload` 进入 `awaiting_verification` 并触发控制面验证门禁。"""
+        ...
+
+    async def review_task(
+        self,
+        *,
+        task_id: str,
+        receipt_id: str,
+        reviewer_bot_id: str,
+        verdict: VerificationVerdict,
+        notes: str | None = None,
+        caller_session_id: str | None = None,
+        expected_swarm_id: str | None = None,
+    ) -> dict[str, JsonValue]:
+        """独立只读 Reviewer 签发审查结论。"""
         ...
 
 
@@ -388,11 +424,27 @@ class InternalMailboxPort(Protocol):
         ...
 
 
+class InternalBotOfferPort(Protocol):
+    """`/internal/v1/bots/offer` 依赖的对话内 Bot 提议创建协议。"""
+
+    async def create_offer(
+        self,
+        *,
+        session_id: str,
+        proposer_bot_id: str,
+        run_id: str | None,
+        request: BotCreateOfferRequest,
+    ) -> BotCreateOfferResponse:
+        """向当前会话流写入一条待确认 Bot 创建提议（绝不静默建 Bot）。"""
+        ...
+
+
 __all__ = [
     "AskCreatedItem",
     "AskInboxPort",
     "AskResolution",
     "AskResolutionStatus",
+    "InternalBotOfferPort",
     "InternalBrowserPort",
     "InternalMailboxPort",
     "InternalMemoryPort",

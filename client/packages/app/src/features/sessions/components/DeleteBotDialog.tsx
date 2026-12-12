@@ -112,7 +112,7 @@ export function DeleteBotDialog({
     }
   };
 
-  const titleText = t('bot.deleteTitle', { id: bot.handle });
+  const titleText = t('bot.deleteTitle', { id: bot.name });
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -139,11 +139,11 @@ export function DeleteBotDialog({
             {step === 1
               ? t('bot.deleteStep1Desc')
               : mode === 'archive'
-                ? t('bot.deleteStep2ArchiveDesc', { id: bot.handle })
+                ? t('bot.deleteStep2ArchiveDesc', { id: bot.name })
                 : t('bot.deleteStep2HardDesc', {
-                    id: bot.handle,
+                    id: bot.name,
                     worktrees: ownedWorktreeCount,
-                    target: reassignTarget?.handle ?? reassignToBotId,
+                    target: reassignTarget?.name ?? reassignToBotId,
                   })}
           </DialogDescription>
         </DialogHeader>
@@ -238,7 +238,7 @@ export function DeleteBotDialog({
                     </option>
                     {candidates.map((item) => (
                       <option key={item.id} value={item.id}>
-                        @{item.handle} ({item.role})
+                        {item.name} ({item.role})
                       </option>
                     ))}
                   </select>
@@ -254,23 +254,24 @@ export function DeleteBotDialog({
         ) : (
           <div className="flex min-w-0 items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-3">
             <BotAvatar
+              botId={bot.id}
               icon={bot.icon}
               color={bot.color}
               avatar={bot.avatar_ref}
-              name={bot.display_name || bot.handle}
+              name={bot.name}
               size="md"
             />
             <div className="min-w-0 flex-1">
-              <div className="font-mono text-sm font-medium text-foreground">
-                @{bot.handle}
+              <div className="font-sans text-sm font-medium text-foreground">
+                {bot.name}
               </div>
               <div className="truncate text-xs text-muted-foreground">
                 {bot.role}
               </div>
             </div>
             {mode === 'hard' && reassignTarget ? (
-              <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                → @{reassignTarget.handle}
+              <span className="shrink-0 font-sans text-xs text-muted-foreground">
+                → {reassignTarget.name}
               </span>
             ) : null}
           </div>

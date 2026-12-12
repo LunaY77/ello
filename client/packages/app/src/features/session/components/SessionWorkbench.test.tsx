@@ -261,7 +261,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
     const splitContainer = await screen.findByTestId('split-view');
     expect(splitContainer).toHaveClass('flex-row');
     expect(await screen.findByText('右侧对照会话')).toBeInTheDocument();
-    expect(screen.getAllByText('@qa-watch').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('QA Watch').length).toBeGreaterThan(0);
     // 只有一个 #composer，无重复 ID
     expect(document.querySelectorAll('#composer')).toHaveLength(1);
 
@@ -288,12 +288,10 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
 
     const log = await screen.findByRole('log', { name: '对话' });
     const ownerTrigger = await within(log).findByRole('button', {
-      name: /负责 Bot @dev-lead/,
+      name: /负责 Bot Dev Lead/,
     });
     await user.click(ownerTrigger);
-    await user.click(
-      await screen.findByRole('menuitem', { name: /@qa-watch/ }),
-    );
+    await user.click(await screen.findByRole('menuitem', { name: /QA Watch/ }));
 
     await waitFor(() => {
       const updated = backend.session(session.id);

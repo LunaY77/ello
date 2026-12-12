@@ -16,8 +16,7 @@ type ResyncReason = Literal["cursor_evicted", "cursor_ahead", "invalid_cursor", 
 KNOWN_GLOBAL_ENTITIES: frozenset[str] = frozenset(
     {
         "bot",
-        "bot_group",
-        "bot_group_message",
+        "bot_folder",
         "project",
         "worktree",
         "session",
@@ -87,12 +86,12 @@ class SwarmTaskUpdatedPayload(BaseModel):
     swarm_id: str = Field(min_length=1)
     coordinator_session_id: str = Field(min_length=1)
     origin_bot_id: str | None = None
-    origin_bot_handle: str | None = None
+    origin_bot_name: str | None = None
     title: str = Field(min_length=1)
     status: str = Field(min_length=1)
     active_dispatch_id: str | None = None
     assigned_bot_id: str | None = None
-    assigned_bot_handle: str | None = None
+    assigned_bot_name: str | None = None
     assigned_session_id: str | None = None
     worktree_id: str | None = None
     worktree_branch: str | None = None

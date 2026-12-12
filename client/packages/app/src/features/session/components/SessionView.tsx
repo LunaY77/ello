@@ -54,6 +54,7 @@ import {
   useBotMemoryTidyRuns,
   useBots,
   useHarnesses,
+  usePrimaryWorktreeId,
   useProjects,
   useSession,
   useShell,
@@ -182,10 +183,11 @@ function SplitPaneHeader({
     <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-muted/30 px-3 text-sm">
       {ctx.bot && (
         <BotAvatar
+          botId={ctx.bot.id}
           icon={ctx.bot.icon}
           color={ctx.bot.color}
           avatar={ctx.bot.avatar_ref}
-          name={ctx.bot.display_name.trim() || ctx.bot.handle}
+          name={ctx.bot.name}
           size="xs"
         />
       )}
@@ -194,7 +196,7 @@ function SplitPaneHeader({
       </span>
       {ctx.bot && (
         <span className="shrink-0 text-xs text-muted-foreground">
-          {ctx.bot.display_name.trim() || ctx.bot.handle}
+          {ctx.bot.name}
         </span>
       )}
       <span className="flex-1" />
@@ -277,6 +279,11 @@ function SessionPane({
       }),
     [session, bots, projects, harnesses, sessionId],
   );
+
+  const primaryWorktreeId = usePrimaryWorktreeId(ctx.project?.id ?? null);
+  // 严格仅解析当前会话或所属项目绑定的 Worktree，绝不向未绑项目会话回退 bootstrapWorktrees[0] 造成错仓串台。
+  const effectiveWorktreeId =
+    session?.worktree_id ?? ctx.worktreeId ?? primaryWorktreeId ?? null;
 
   // Transcript interactive state
   const noiseLevel = useTranscriptStore((state) => state.noiseLevel);
@@ -863,10 +870,16 @@ function SessionPane({
         (latestServerTidyRun ? mapServerTidyRun(latestServerTidyRun) : null))
       : null;
 
+  const hasPersistedHandoffReceipt = stepsResult.steps.some(
+    (step) => step.kind === 'handoff.notice' && step.direction === 'received',
+  );
+  const showEphemeralHandoffOrigin =
+    Boolean(handoffOrigin) && !hasPersistedHandoffReceipt;
+
   const topNotice =
-    handoffOrigin || memoryTidyRun ? (
+    showEphemeralHandoffOrigin || memoryTidyRun ? (
       <>
-        {handoffOrigin && (
+        {showEphemeralHandoffOrigin && handoffOrigin && (
           <div
             data-testid="handoff-origin-receipt"
             className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
@@ -982,6 +995,7 @@ function SessionPane({
         branchGroupsByNodeId={branchGroupsByNodeId}
         onSelectBranch={handleSelectBranch}
         jumpHandleRef={jumpHandleRef}
+        worktreeId={effectiveWorktreeId}
         emptyState={
           showOwnerPicker && ctx.bot ? (
             <EmptySessionOwnerPicker

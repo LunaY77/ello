@@ -1,25 +1,22 @@
 import type { components } from '../schema';
 import { createIdempotencyKey, type ApiTransport } from '../transport';
 import type {
-  BotGroupListResponse,
-  BotGroupMessageListResponse,
-  BotGroupMessagesQuery,
-  BotGroupView,
-  CreateBotGroupInput,
+  BotFolderListResponse,
+  BotFolderView,
+  CreateBotFolderInput,
   CreateWorkflowInput,
   InboxItem,
   InboxListResponse,
   InboxQuery,
   InboxResolveRequest,
   InboxResolveResponse,
-  MarkBotGroupReadInput,
-  SendBotGroupMessageInput,
-  SendBotGroupMessageResponse,
+  MarkBotFolderReadResponse,
+  ReorderBotFoldersInput,
   SwarmMessageListResponse,
   SwarmTaskListResponse,
   TriggerWorkflowRequest,
   TriggerWorkflowResponse,
-  UpdateBotGroupInput,
+  UpdateBotFolderInput,
   UpdateWorkflowInput,
   Workflow,
   WorkflowPage,
@@ -28,7 +25,7 @@ import type {
 
 /**
  * 协同控制面接口：统一审批收件箱（Inbox）、定时/触发工作流（Workflows）、
- * 多 Agent Swarm 与多 Bot 群聊（Bot Groups）。
+ * 多 Agent Swarm 与左侧栏 Bot 文件夹分类（Bot Folders）。
  */
 export function createCoordinationApi(transport: ApiTransport) {
   return {
@@ -184,22 +181,22 @@ export function createCoordinationApi(transport: ApiTransport) {
       );
     },
 
-    // ---- Bot Groups ----
+    // ---- Bot Folders ----
 
-    listBotGroups: (signal?: AbortSignal): Promise<BotGroupListResponse> => {
+    listBotFolders: (signal?: AbortSignal): Promise<BotFolderListResponse> => {
       return transport.unwrap(
-        transport.client.GET('/v1/bot-groups', { signal }),
+        transport.client.GET('/v1/bot-folders', { signal }),
       );
     },
 
-    createBotGroup: (
-      body: CreateBotGroupInput,
+    createBotFolder: (
+      body: CreateBotFolderInput,
       signal?: AbortSignal,
-    ): Promise<BotGroupView> => {
+    ): Promise<BotFolderView> => {
       return transport.unwrap(
-        transport.client.POST('/v1/bot-groups', {
+        transport.client.POST('/v1/bot-folders', {
           body: {
-            muted: false,
+            bot_ids: [],
             ...body,
           },
           signal,
@@ -207,81 +204,51 @@ export function createCoordinationApi(transport: ApiTransport) {
       );
     },
 
-    getBotGroup: (
-      groupId: string,
+    updateBotFolder: (
+      folderId: string,
+      body: UpdateBotFolderInput,
       signal?: AbortSignal,
-    ): Promise<BotGroupView> => {
+    ): Promise<BotFolderView> => {
       return transport.unwrap(
-        transport.client.GET('/v1/bot-groups/{group_id}', {
-          params: { path: { group_id: groupId } },
-          signal,
-        }),
-      );
-    },
-
-    updateBotGroup: (
-      groupId: string,
-      body: UpdateBotGroupInput,
-      signal?: AbortSignal,
-    ): Promise<BotGroupView> => {
-      return transport.unwrap(
-        transport.client.PATCH('/v1/bot-groups/{group_id}', {
-          params: { path: { group_id: groupId } },
+        transport.client.PATCH('/v1/bot-folders/{folder_id}', {
+          params: { path: { folder_id: folderId } },
           body,
           signal,
         }),
       );
     },
 
-    deleteBotGroup: (groupId: string, signal?: AbortSignal): Promise<void> => {
+    reorderBotFolders: (
+      body: ReorderBotFoldersInput,
+      signal?: AbortSignal,
+    ): Promise<BotFolderListResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/bot-folders/reorder', {
+          body,
+          signal,
+        }),
+      );
+    },
+
+    deleteBotFolder: (
+      folderId: string,
+      signal?: AbortSignal,
+    ): Promise<void> => {
       return transport.unwrapVoid(
-        transport.client.DELETE('/v1/bot-groups/{group_id}', {
-          params: { path: { group_id: groupId } },
+        transport.client.DELETE('/v1/bot-folders/{folder_id}', {
+          params: { path: { folder_id: folderId } },
           signal,
         }),
       );
     },
 
-    listBotGroupMessages: (
-      groupId: string,
-      query: BotGroupMessagesQuery = {},
+    markBotFolderRead: (
+      folderId: string,
       signal?: AbortSignal,
-    ): Promise<BotGroupMessageListResponse> => {
+    ): Promise<MarkBotFolderReadResponse> => {
       return transport.unwrap(
-        transport.client.GET('/v1/bot-groups/{group_id}/messages', {
-          params: { path: { group_id: groupId }, query },
-          signal,
-        }),
-      );
-    },
-
-    sendBotGroupMessage: (
-      groupId: string,
-      body: SendBotGroupMessageInput,
-      signal?: AbortSignal,
-    ): Promise<SendBotGroupMessageResponse> => {
-      return transport.unwrap(
-        transport.client.POST('/v1/bot-groups/{group_id}/messages', {
-          params: { path: { group_id: groupId } },
-          body: {
-            mentioned_bot_ids: [],
-            sender_name: 'You',
-            ...body,
-          },
-          signal,
-        }),
-      );
-    },
-
-    markBotGroupRead: (
-      groupId: string,
-      body: Partial<MarkBotGroupReadInput> = {},
-      signal?: AbortSignal,
-    ): Promise<BotGroupView> => {
-      return transport.unwrap(
-        transport.client.POST('/v1/bot-groups/{group_id}/read', {
-          params: { path: { group_id: groupId } },
-          body: { unread: body.unread ?? false },
+        transport.client.POST('/v1/bot-folders/{folder_id}/mark-read', {
+          params: { path: { folder_id: folderId } },
           signal,
         }),
       );

@@ -59,6 +59,8 @@ class HostRegisterParams(BaseModel):
     capabilities: tuple[HostCapability, ...] = Field(min_length=1)
     cdp_ws_url: str | None = Field(default=None, min_length=1)
     lease: HostLeaseMetadata = Field(default_factory=HostLeaseMetadata)
+    platform: str | None = Field(default=None, max_length=64)
+    shell_version: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def _deduplicate_and_sync_cdp(self) -> Self:
@@ -83,6 +85,8 @@ class HostHeartbeatParams(BaseModel):
     capabilities: tuple[HostCapability, ...] | None = None
     cdp_ws_url: str | None = Field(default=None, min_length=1)
     lease: HostLeaseMetadata | None = None
+    active_tab_count: int | None = Field(default=None, ge=0)
+    at: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def _validate_cdp(self) -> Self:

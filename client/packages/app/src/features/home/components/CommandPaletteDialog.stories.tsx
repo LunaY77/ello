@@ -25,7 +25,7 @@ function createPaletteShell(options?: { manySessions?: boolean }): TestShell {
   backend.addSession({
     id: 's-needs-you',
     bot_id: SEED_BOT_IDS.devLead,
-    bot_handle: 'dev-lead',
+    bot_name: 'dev-lead',
     project_id: SEED_PROJECT_IDS.ello,
     title: '确认生产集群灰度发布窗口',
     active_run: {
@@ -40,7 +40,7 @@ function createPaletteShell(options?: { manySessions?: boolean }): TestShell {
       backend.addSession({
         id: `s-hist-${i}`,
         bot_id: SEED_BOT_IDS.devLead,
-        bot_handle: 'dev-lead',
+        bot_name: 'dev-lead',
         project_id: SEED_PROJECT_IDS.ello,
         title: `历史会话归档检索样本 #${i} — enterprise-multi-repo-orchestration`,
         archived_at: i % 3 === 0 ? '2026-11-20T08:00:00.000Z' : null,

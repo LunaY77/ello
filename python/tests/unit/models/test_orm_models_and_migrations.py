@@ -29,7 +29,7 @@ from ello.models import (
     Base,
 )
 from ello.models import bot as bot_models
-from ello.models import bot_group as bot_group_models
+from ello.models import bot_folder as bot_folder_models
 from ello.models import browser as browser_models
 from ello.models import connector as connector_models
 from ello.models import enums as enums_mod
@@ -113,11 +113,11 @@ def _inspect_sqlite_schema(conn: sa.Connection) -> dict[str, dict[str, Any]]:
 
 
 def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
-    """导入 `ello.models` 即自动注册全部 37 张表，且无任何 `v2` 命名残留。"""
-    assert len(CORE_BUSINESS_TABLES) == 31
+    """导入 `ello.models` 即自动注册全部 40 张表，且无任何 `v2` 命名残留。"""
+    assert len(CORE_BUSINESS_TABLES) == 34
     assert len(BROWSER_RESERVED_TABLES) == 3
     assert len(SYSTEM_TABLES) == 3
-    assert len(TABLE_NAMES) == 37
+    assert len(TABLE_NAMES) == 40
     assert set(Base.metadata.tables.keys()) == set(TABLE_NAMES)
 
     for table_name in TABLE_NAMES:
@@ -125,7 +125,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
 
     domain_expected: dict[Any, set[str]] = {
         bot_models: {"BotRow", "BotProjectRow", "MemoryTidyRunRow"},
-        bot_group_models: {"BotGroupRow", "BotGroupMemberRow", "BotGroupMessageRow"},
+        bot_folder_models: {"BotFolderRow"},
         session_models: {
             "SessionRow",
             "SessionNodeRow",
@@ -134,7 +134,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
             "RunRow",
             "RunQueueItemRow",
         },
-        workspace_models: {"ProjectRow", "WorktreeRow", "CodeCommentRow"},
+        workspace_models: {"ProjectRow", "WorktreeRow", "WorktreeLeaseRow", "RetiredWorktreeNameRow", "CodeCommentRow"},
         inbox_models: {"InboxItemRow"},
         connector_models: {
             "ConnectorRow",
@@ -143,8 +143,15 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
             "ConnectorRouteRow",
             "OutboxItemRow",
         },
-        workflow_models: {"WorkflowRow", "WorkflowRunRow"},
-        swarm_models: {"SwarmTaskRow", "SwarmDispatchRow", "BotMessageRow", "MailboxDeliveryRow"},
+        workflow_models: {"WorkflowRow", "WorkflowRunRow", "OnceWaitRow"},
+        swarm_models: {
+            "SwarmTaskRow",
+            "SwarmDispatchRow",
+            "VerificationReceiptRow",
+            "SwarmTelemetrySummaryRow",
+            "BotMessageRow",
+            "MailboxDeliveryRow",
+        },
         work_item_models: {"WorkItemRow", "WorkItemCommentRow", "WorkItemLinkRow", "ItemDependencyRow"},
         browser_models: {"BrowserProfileRow", "BrowserTabRow", "PageAnnotationRow"},
         system_models: {"ChangeEventRow", "IdempotencyKeyRow", "AppSettingRow"},
@@ -157,7 +164,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
             assert issubclass(cls, Base)
             assert getattr(models_pkg, name) is cls
         all_rows |= expected_names
-    assert len(all_rows) == 37
+    assert len(all_rows) == 40
 
     for symbol in (*models_pkg.__all__, *enums_mod.__all__):
         assert "v2" not in symbol.lower(), f"Unexpected v2 symbol in ello.models: {symbol}"
@@ -176,7 +183,7 @@ def test_alembic_discovers_single_initial_revision() -> None:
     assert ALEMBIC_INI_PATH.is_file()
     cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0005_wave0_swarm_orchestration_bleeding"]
+    assert script.get_heads() == ["0008_bot_folders_replace_bot_groups"]
     rev0 = script.get_revision("0001_initial")
     assert rev0 is not None
     assert rev0.down_revision is None
@@ -192,6 +199,15 @@ def test_alembic_discovers_single_initial_revision() -> None:
     rev4 = script.get_revision("0005_wave0_swarm_orchestration_bleeding")
     assert rev4 is not None
     assert rev4.down_revision == "0004_be_wave3_bot_groups"
+    rev5 = script.get_revision("0006_wave1_orchestration_verifier_telemetry")
+    assert rev5 is not None
+    assert rev5.down_revision == "0005_wave0_swarm_orchestration_bleeding"
+    rev6 = script.get_revision("0007_unify_bot_single_name")
+    assert rev6 is not None
+    assert rev6.down_revision == "0006_wave1_orchestration_verifier_telemetry"
+    rev7 = script.get_revision("0008_bot_folders_replace_bot_groups")
+    assert rev7 is not None
+    assert rev7.down_revision == "0007_unify_bot_single_name"
 
 
 def test_0001_initial_matches_orm_metadata_completely(tmp_path: Path) -> None:
@@ -264,7 +280,7 @@ def test_0001_initial_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> None:
 
             command.upgrade(cfg, "head")
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev == "0005_wave0_swarm_orchestration_bleeding"
+            assert rev == "0008_bot_folders_replace_bot_groups"
             tables_up = {
                 str(r[0])
                 for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()
@@ -343,8 +359,8 @@ def test_0001_initial_enforces_consolidated_constraints(tmp_path: Path) -> None:
 
             conn.execute(
                 text(
-                    "INSERT INTO bots (id, handle, display_name, created_at, updated_at) "
-                    "VALUES ('bot_1', 'coder', 'Coder', :ts, :ts)"
+                    "INSERT INTO bots (id, name, name_key, created_at, updated_at) "
+                    "VALUES ('bot_1', 'Coder', 'coder', :ts, :ts)"
                 ),
                 {"ts": ts},
             )
@@ -391,5 +407,80 @@ def test_0001_initial_enforces_consolidated_constraints(tmp_path: Path) -> None:
             conn.execute(text("DELETE FROM sessions WHERE id = 'sess_1'"))
             remaining_threads = conn.execute(text("SELECT COUNT(*) FROM session_harness_threads")).scalar_one()
             assert remaining_threads == 0
+    finally:
+        engine.dispose()
+
+
+def test_0008_upgrade_downgrade_and_on_delete_set_null(tmp_path: Path) -> None:
+    """验证 0008 迁移删除旧群聊表、保留既有 Bot，并由 SQLite `ON DELETE SET NULL` 保障删文件夹零删 Bot。"""
+    db_path = tmp_path / "m0008.sqlite3"
+    engine = _make_sqlite_engine(db_path)
+    ts = "2026-12-12T00:00:00Z"
+    try:
+        with engine.begin() as conn:
+            cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
+            cfg.attributes["connection"] = conn
+
+            command.upgrade(cfg, "0007_unify_bot_single_name")
+            conn.execute(
+                text(
+                    "INSERT INTO bots (id, name, name_key, created_at, updated_at) "
+                    "VALUES ('bot_keep', 'Lead', 'lead', :ts, :ts)"
+                ),
+                {"ts": ts},
+            )
+            conn.execute(
+                text("INSERT INTO bot_groups (id, name, created_at, updated_at) VALUES ('bgrp_1', 'Old', :ts, :ts)"),
+                {"ts": ts},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO bot_group_members (group_id, bot_id, position, joined_at) "
+                    "VALUES ('bgrp_1', 'bot_keep', 0, :ts)"
+                ),
+                {"ts": ts},
+            )
+
+            command.upgrade(cfg, "0008_bot_folders_replace_bot_groups")
+            tables_after = {
+                str(r[0])
+                for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()
+                if not str(r[0]).startswith("sqlite_")
+            }
+            assert "bot_groups" not in tables_after
+            assert "bot_group_members" not in tables_after
+            assert "bot_group_messages" not in tables_after
+            assert "bot_folders" in tables_after
+
+            bot_row = conn.execute(text("SELECT id, folder_id, folder_position FROM bots WHERE id = 'bot_keep'")).one()
+            assert bot_row == ("bot_keep", None, 0)
+
+            conn.execute(
+                text(
+                    "INSERT INTO bot_folders (id, name, position, created_at, updated_at) "
+                    "VALUES ('bfld_1', 'Core', 0, :ts, :ts)"
+                ),
+                {"ts": ts},
+            )
+            conn.execute(text("UPDATE bots SET folder_id = 'bfld_1', folder_position = 2 WHERE id = 'bot_keep'"))
+
+            # 数据库约束级验证：直接 DELETE bot_folders 只将 bots.folder_id 置空，绝不删除 Bot
+            conn.execute(text("DELETE FROM bot_folders WHERE id = 'bfld_1'"))
+            after_delete = conn.execute(text("SELECT id, folder_id FROM bots WHERE id = 'bot_keep'")).one()
+            assert after_delete == ("bot_keep", None)
+
+            # 可逆降级与再升级验证
+            command.downgrade(cfg, "0007_unify_bot_single_name")
+            tables_down = {
+                str(r[0])
+                for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()
+                if not str(r[0]).startswith("sqlite_")
+            }
+            assert "bot_folders" not in tables_down
+            assert {"bot_groups", "bot_group_members", "bot_group_messages"} <= tables_down
+            assert conn.execute(text("SELECT COUNT(*) FROM bots WHERE id = 'bot_keep'")).scalar_one() == 1
+
+            command.upgrade(cfg, "head")
+            assert conn.execute(text("SELECT COUNT(*) FROM bots WHERE id = 'bot_keep'")).scalar_one() == 1
     finally:
         engine.dispose()

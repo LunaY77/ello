@@ -49,10 +49,10 @@ class WriteTool(Tool[WriteArgs, WriteOutput]):
             if current is not None:
                 if current.type == FileType.DIR:
                     raise ToolError(f"{display} is a directory")
-                ctx.file_state.check(current, display)
                 old = await env.files.read(args.file_path)
+                ctx.file_state.check(current, display, content=old)
             info = await env.files.write(args.file_path, args.content)
-        ctx.file_state.record(info)
+        ctx.file_state.record(info, content=args.content)
         return WriteOutput(
             path=display,
             created=current is None,

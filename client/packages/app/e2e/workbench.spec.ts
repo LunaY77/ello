@@ -86,7 +86,8 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await expect(page.getByText('btw', { exact: true }).first()).toBeVisible();
 
   // Typing '/' in session Composer opens slash command menu
-  const composer = page.getByRole('textbox', { name: '消息' });
+  const primaryPane = page.getByTestId('space-pane-primary');
+  const composer = primaryPane.getByRole('textbox', { name: '消息' });
   await composer.fill('/');
   await expect(page.getByRole('listbox', { name: '指令' })).toBeVisible();
   await expect(page.getByRole('option', { name: /\/compact/ })).toBeVisible();
@@ -94,13 +95,14 @@ test('conversation actions, Composer model/context popovers, and hybrid right pa
   await composer.fill('');
 
   // Harness-scoped Model Picker on @dev-lead (Claude Code)
-  await page.getByRole('button', { name: /Claude Opus 5\.5/ }).click();
+  await primaryPane.getByRole('button', { name: /Claude Opus 5\.5/ }).click();
   await expect(page.getByText('Claude Sonnet 5.5')).toBeVisible();
   await page.keyboard.press('Escape');
 
-  // Bot Spaces v2 top tab bar '+': open Terminal tab in right split pane
+  // Bot Spaces v2 top tab bar '+': open Terminal tab in right split pane via full-page launcher
   await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('space-add-split-terminal-primary').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-split-terminal').click();
   const xtermCanvas = page.locator('.xterm').first();
   await expect(xtermCanvas).toBeVisible();
   await xtermCanvas.click();

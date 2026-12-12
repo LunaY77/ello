@@ -148,6 +148,8 @@ describe('FakeBackend OpenAPI contract', () => {
       target_bot_id: SEED_BOT_IDS.researcher,
       harness_policy: 'switch_on_next_turn',
       handoff_strategy: 'latest_status',
+      transfer_worktree: true,
+      auto_start_run: false,
     });
     expect(handed.session.bot_id).toBe(SEED_BOT_IDS.researcher);
   });
@@ -157,8 +159,7 @@ describe('FakeBackend OpenAPI contract', () => {
     const api = clientFor(backend);
 
     const created = await api.createBot({
-      handle: 'temp-bot',
-      display_name: 'Temp Bot',
+      name: 'temp-bot',
       role: 'Tester',
       icon: 'bot',
       color: 'indigo',
@@ -181,7 +182,7 @@ describe('FakeBackend OpenAPI contract', () => {
       },
       who_can_ask: 'owner_only',
     });
-    expect(created.handle).toBe('temp-bot');
+    expect(created.name).toBe('temp-bot');
 
     // Archive (soft delete)
     const archived = await api.deleteBot(created.id, { mode: 'archive' });

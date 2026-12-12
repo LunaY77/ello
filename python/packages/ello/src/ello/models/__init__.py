@@ -1,14 +1,14 @@
 # pyright: strict
 """Ello 控制面 SQLAlchemy 2.0 ORM 模型、领域枚举与 Schema 常量统一出口。
 
-导入本包即自动向 `Base.metadata` 注册全部 29 张规范表（23 张核心业务表 + 3 张浏览器表 + 3 张系统表）。
+导入本包即自动向 `Base.metadata` 注册全部 40 张规范表（34 张核心业务表 + 3 张浏览器表 + 3 张系统表）。
 """
 
 from __future__ import annotations
 
 from .base import Base, RevisionMixin, TimestampMixin
 from .bot import BotProjectRow, BotRow, MemoryTidyRunRow
-from .bot_group import BotGroupMemberRow, BotGroupMessageRow, BotGroupRow
+from .bot_folder import BotFolderRow
 from .browser import BrowserProfileRow, BrowserTabRow, PageAnnotationRow
 from .connector import (
     ConnectorBotAclRow,
@@ -22,8 +22,7 @@ from .enums import (
     BROWSER_RESERVED_TABLES,
     CORE_BUSINESS_TABLES,
     ID_PREFIX_BOT,
-    ID_PREFIX_BOT_GROUP,
-    ID_PREFIX_BOT_GROUP_MESSAGE,
+    ID_PREFIX_BOT_FOLDER,
     ID_PREFIX_BOT_MESSAGE,
     ID_PREFIX_BROWSER_PROFILE,
     ID_PREFIX_BROWSER_TAB,
@@ -32,6 +31,7 @@ from .enums import (
     ID_PREFIX_INBOX,
     ID_PREFIX_MAIL_THREAD,
     ID_PREFIX_MEMORY_TIDY,
+    ID_PREFIX_ONCE_WAIT,
     ID_PREFIX_OUTBOX,
     ID_PREFIX_PAGE_ANNOTATION,
     ID_PREFIX_PROJECT,
@@ -43,6 +43,7 @@ from .enums import (
     ID_PREFIX_SWARM,
     ID_PREFIX_SWARM_DISPATCH,
     ID_PREFIX_SWARM_TASK,
+    ID_PREFIX_VERIFICATION_RECEIPT,
     ID_PREFIX_WORK_ITEM,
     ID_PREFIX_WORK_ITEM_COMMENT,
     ID_PREFIX_WORK_ITEM_LINK,
@@ -55,9 +56,6 @@ from .enums import (
     TABLE_NAMES,
     AnnotationAnchor,
     AnnotationRect,
-    BotGroupMessageSenderKind,
-    BotGroupMessageStatus,
-    BotGroupReplyPolicyKind,
     BotMessageKind,
     BotMessageStatus,
     BotPermissionMode,
@@ -74,6 +72,7 @@ from .enums import (
     InboxState,
     KanbanStatus,
     MemoryTidyStatus,
+    OnceWaitState,
     OutboxKind,
     OutboxStatus,
     PageAnnotationIntent,
@@ -88,7 +87,9 @@ from .enums import (
     SessionPermissionMode,
     SleepState,
     SwarmDispatchStatus,
+    SwarmTaskLifecycleStatus,
     SwarmTaskStatus,
+    VerificationVerdict,
     WhoCanAskMode,
     WorkflowDeliveryPolicy,
     WorkflowDeliveryStatus,
@@ -101,6 +102,7 @@ from .enums import (
     WorkItemLinkKind,
     WorkItemPriority,
     WorkItemStatus,
+    WorktreeLeaseMode,
     generate_id,
     validate_page_annotation_payload,
 )
@@ -113,19 +115,25 @@ from .session import (
     SessionRewindRow,
     SessionRow,
 )
-from .swarm import BotMessageRow, MailboxDeliveryRow, SwarmDispatchRow, SwarmTaskRow
+from .swarm import (
+    BotMessageRow,
+    MailboxDeliveryRow,
+    SwarmDispatchRow,
+    SwarmTaskRow,
+    SwarmTelemetrySummaryRow,
+    VerificationReceiptRow,
+)
 from .system import AppSettingRow, ChangeEventRow, IdempotencyKeyRow
 from .work_item import ItemDependencyRow, WorkItemCommentRow, WorkItemLinkRow, WorkItemRow
-from .workflow import WorkflowRow, WorkflowRunRow
-from .workspace import CodeCommentRow, ProjectRow, WorktreeRow
+from .workflow import OnceWaitRow, WorkflowRow, WorkflowRunRow
+from .workspace import CodeCommentRow, ProjectRow, RetiredWorktreeNameRow, WorktreeLeaseRow, WorktreeRow
 
 __all__ = [
     "BOT_PERMISSION_MODES",
     "BROWSER_RESERVED_TABLES",
     "CORE_BUSINESS_TABLES",
     "ID_PREFIX_BOT",
-    "ID_PREFIX_BOT_GROUP",
-    "ID_PREFIX_BOT_GROUP_MESSAGE",
+    "ID_PREFIX_BOT_FOLDER",
     "ID_PREFIX_BOT_MESSAGE",
     "ID_PREFIX_BROWSER_PROFILE",
     "ID_PREFIX_BROWSER_TAB",
@@ -134,6 +142,7 @@ __all__ = [
     "ID_PREFIX_INBOX",
     "ID_PREFIX_MAIL_THREAD",
     "ID_PREFIX_MEMORY_TIDY",
+    "ID_PREFIX_ONCE_WAIT",
     "ID_PREFIX_OUTBOX",
     "ID_PREFIX_PAGE_ANNOTATION",
     "ID_PREFIX_PROJECT",
@@ -145,6 +154,7 @@ __all__ = [
     "ID_PREFIX_SWARM",
     "ID_PREFIX_SWARM_DISPATCH",
     "ID_PREFIX_SWARM_TASK",
+    "ID_PREFIX_VERIFICATION_RECEIPT",
     "ID_PREFIX_WORKFLOW",
     "ID_PREFIX_WORKFLOW_RUN",
     "ID_PREFIX_WORKTREE",
@@ -159,12 +169,7 @@ __all__ = [
     "AnnotationRect",
     "AppSettingRow",
     "Base",
-    "BotGroupMemberRow",
-    "BotGroupMessageRow",
-    "BotGroupMessageSenderKind",
-    "BotGroupMessageStatus",
-    "BotGroupReplyPolicyKind",
-    "BotGroupRow",
+    "BotFolderRow",
     "BotMessageKind",
     "BotMessageRow",
     "BotMessageStatus",
@@ -197,6 +202,8 @@ __all__ = [
     "MailboxDeliveryRow",
     "MemoryTidyRunRow",
     "MemoryTidyStatus",
+    "OnceWaitRow",
+    "OnceWaitState",
     "OutboxItemRow",
     "OutboxKind",
     "OutboxStatus",
@@ -208,6 +215,7 @@ __all__ = [
     "ProjectRow",
     "QueueDeliveryMode",
     "QueueItemStatus",
+    "RetiredWorktreeNameRow",
     "RevisionMixin",
     "RunQueueItemRow",
     "RunRow",
@@ -222,9 +230,13 @@ __all__ = [
     "SleepState",
     "SwarmDispatchRow",
     "SwarmDispatchStatus",
+    "SwarmTaskLifecycleStatus",
     "SwarmTaskRow",
     "SwarmTaskStatus",
+    "SwarmTelemetrySummaryRow",
     "TimestampMixin",
+    "VerificationReceiptRow",
+    "VerificationVerdict",
     "WhoCanAskMode",
     "WorkItemCommentAuthorKind",
     "WorkItemCommentRow",
@@ -242,6 +254,8 @@ __all__ = [
     "WorkflowRunSource",
     "WorkflowRunStatus",
     "WorkflowTriggerKind",
+    "WorktreeLeaseMode",
+    "WorktreeLeaseRow",
     "WorktreeRow",
     "generate_id",
     "validate_page_annotation_payload",

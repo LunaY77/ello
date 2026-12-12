@@ -211,16 +211,16 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     expect(botLinks[1]).toHaveTextContent('frontend-reviewer');
     expect(botLinks[1]).toHaveAttribute('href', '/s/sess-reviewer-1');
 
-    // Expand Incoming row -> reveals silent drawer with Show more toggle
+    // Expand Incoming row -> reveals silent drawer with localized Show more/less toggle
     const [firstToggle] = screen.getAllByTestId('delegation-row-toggle');
     expect(firstToggle).toBeDefined();
     if (firstToggle) {
       await user.click(firstToggle);
     }
     const showMore = screen.getByTestId('delegation-show-more');
-    expect(showMore).toHaveTextContent('Show more');
+    expect(showMore).toHaveTextContent('展开全部');
     await user.click(showMore);
-    expect(showMore).toHaveTextContent('Show less');
+    expect(showMore).toHaveTextContent('收起');
 
     // Outgoing handoff uses "Handed to" verb
     unmount();
@@ -233,6 +233,46 @@ describe('Batch 5 (C17–C20) unit tests', () => {
     expect(screen.getByTestId('delegation-verb')).toHaveTextContent(
       'Handed to',
     );
+
+    // Incoming mail without separate title omits duplicate bold title header in expanded drawer
+    const mailBody = '我已接管子项并更新为 in_progress，正在检索阅读清单。';
+    const mailView = renderWithProviders(
+      <DelegationCard
+        defaultExpanded
+        step={{
+          kind: 'delegation',
+          key: 'del-mail-no-dup',
+          turn: false,
+          direction: 'incoming',
+          agent: 'lead',
+          originBotHandle: 'lead',
+          originSessionId: 'sess-lead-origin',
+          childSessionId: null,
+          drawerTitle: null,
+          detailBody: mailBody,
+          error: null,
+          rounds: [
+            {
+              callId: 'c-mail-1',
+              task: mailBody,
+              queuedBehind: null,
+              done: null,
+              error: null,
+              approval: null,
+              args: '{}',
+            },
+          ],
+        }}
+      />,
+      { shell: createTestShell(backend) },
+    );
+    expect(
+      mailView.container.querySelector(
+        '[data-testid="delegation-drawer-title"]',
+      ),
+    ).toBeNull();
+    expect(mailView.getAllByText(mailBody)).toHaveLength(1);
+    mailView.unmount();
   });
 
   it('C20 R5.6: NeedsYouInlinePrompt renders single-line [Needs you] [Open], opens right panel items tab, and converges when resolved', async () => {

@@ -154,7 +154,7 @@ async def test_control_plane_full_lifecycle_recovery_and_five_step_shutdown(tmp_
         assert body["db_ok"] is True
 
         # 造一个 Bot + Session + 未终态 queued Run，模拟重启崩溃恢复
-        bot = await cp1.bot_registry.create(CreateBotInput(handle="alpha", display_name="Alpha"))
+        bot = await cp1.bot_registry.create(CreateBotInput(name="alpha"))
         sess = await cp1.session_manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Crash test"))
         await cp1.run_repo.create(
             session_id=sess.id,
@@ -203,7 +203,7 @@ async def test_bootstrap_is_lightweight_and_includes_sanitized_observability(tmp
     )
     cp, client, _ = await _make_control_plane(tmp_path, tracing=tracing_cfg, start_internal_bridge=False)
     try:
-        bot = await cp.bot_registry.create(CreateBotInput(handle="dev-lead", display_name="Dev Lead"))
+        bot = await cp.bot_registry.create(CreateBotInput(name="dev-lead"))
         repo_dir = tmp_path / "sample-repo"
         repo_dir.mkdir()
         await cp.git_service.register_project(root_path=str(repo_dir), name="sample-repo", default_bot_id=bot.id)
@@ -213,7 +213,7 @@ async def test_bootstrap_is_lightweight_and_includes_sanitized_observability(tmp
         data = resp.json()
         assert data["api_schema_version"] == 2
         assert len(data["bots"]) == 1
-        assert data["bots"][0]["handle"] == "dev-lead"
+        assert data["bots"][0]["name"] == "dev-lead"
         assert len(data["projects"]) == 1
         assert data["projects"][0]["name"] == "sample-repo"
         assert len(data["projects"][0]["worktrees"]) == 1
@@ -245,8 +245,8 @@ async def test_usage_finops_aggregation_filters_tokens_savings_daily_and_heatmap
     """验证 `GET /v1/usage` 的窗口/Bot/Harness 过滤、4 类精确整型 Token、缓存节省 USD、日趋势与 44 周热力图。"""
     cp, client, _ = await _make_control_plane(tmp_path, start_internal_bridge=False)
     try:
-        bot_a = await cp.bot_registry.create(CreateBotInput(handle="bot-a", display_name="Bot A"))
-        bot_b = await cp.bot_registry.create(CreateBotInput(handle="bot-b", display_name="Bot B"))
+        bot_a = await cp.bot_registry.create(CreateBotInput(name="bot-a"))
+        bot_b = await cp.bot_registry.create(CreateBotInput(name="bot-b"))
         sess_a = await cp.session_manager.create_session(SessionCreateRequest(bot_id=bot_a.id, title="S-A"))
         sess_b = await cp.session_manager.create_session(SessionCreateRequest(bot_id=bot_b.id, title="S-B"))
 
@@ -426,7 +426,7 @@ async def test_session_compact_and_sse_global_and_session_streams(tmp_path: Path
     """验证 `/sessions/{sid}/compact`、`/events/stream`（Last-Event-ID）与 `/sessions/{sid}/stream`。"""
     cp, client, app = await _make_control_plane(tmp_path, start_internal_bridge=False)
     try:
-        bot = await cp.bot_registry.create(CreateBotInput(handle="compactor", display_name="Compactor"))
+        bot = await cp.bot_registry.create(CreateBotInput(name="compactor"))
         sess = await cp.session_manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Compact Me"))
 
         # 写入两条 DAG 消息节点并手动触发压缩
@@ -607,7 +607,7 @@ async def test_inbox_approval_bridge_hard_blocks_l3_without_touching_inbox(tmp_p
     """验证 `_InboxApprovalBridge` 严格拦截 A1 L3 不可绕过红线，绝不穿透创建 Inbox 审批项。"""
     cp, client, _ = await _make_control_plane(tmp_path, start_internal_bridge=False)
     try:
-        bot = await cp.bot_registry.create(CreateBotInput(handle="l3-guard", display_name="L3 Guard"))
+        bot = await cp.bot_registry.create(CreateBotInput(name="l3-guard"))
         sess = await cp.session_manager.create_session(SessionCreateRequest(bot_id=bot.id, title="L3 Test"))
         policy = PermissionPolicy(
             cwd=tmp_path,
@@ -646,7 +646,7 @@ async def test_run_score_resolves_db_trace_id_and_writes_cp_audit_store(tmp_path
     """验证 `POST /v1/runs/{run_id}/score` 命中 SQLite 真实 `runs.trace_id` 并写入 `cp.score_audit_store`。"""
     cp, client, _ = await _make_control_plane(tmp_path, start_internal_bridge=False)
     try:
-        bot = await cp.bot_registry.create(CreateBotInput(handle="scorer", display_name="Scorer"))
+        bot = await cp.bot_registry.create(CreateBotInput(name="scorer"))
         sess = await cp.session_manager.create_session(SessionCreateRequest(bot_id=bot.id, title="Score Run"))
         real_trace_id = "a" * 32
         run_id = "run_score_real_trace"
@@ -720,8 +720,7 @@ async def test_create_bot_and_send_message_to_home_session_succeeds(tmp_path: Pa
         create_resp = await client.post(
             "/v1/bots",
             json={
-                "handle": "home-chat-bot",
-                "display_name": "Home Chat Bot",
+                "name": "home-chat-bot",
                 "default_harness_id": "native",
             },
         )

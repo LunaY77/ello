@@ -59,7 +59,7 @@ async def get_bot(bot_id: str, registry: BotRegistryDep) -> BotDetailView:
 
 @router.patch("/bots/{bot_id}", response_model=BotView)
 async def update_bot(bot_id: str, payload: UpdateBotInput, registry: BotRegistryDep) -> BotView:
-    """按乐观锁 `expected_revision` 更新 Bot 配置态与可变唯一 `handle`。"""
+    """按乐观锁 `expected_revision` 更新 Bot 配置态与唯一 `name`。"""
     return await registry.update(bot_id, payload)
 
 

@@ -45,13 +45,15 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
   await nav.getByText('Dev Lead').first().click();
   await expect(page.getByTestId('space-tab-pinned-home')).toHaveCount(1);
 
-  // 2. Open Terminal & Browser via '+' menu, then verify cross-Bot Space isolation
+  // 2. Open Terminal & Browser via '+' full-page NewTabLauncher, then verify cross-Bot Space isolation
   await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('space-add-terminal-primary').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-row-terminal').click();
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
 
   await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('space-add-browser-primary').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-row-browser').click();
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 
   // Switch to another Bot (Researcher) -> isolated space has 0 terminal/browser tabs from Dev Lead
@@ -65,11 +67,16 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
   await expect(page.locator('[data-tab-kind="terminal"]')).toHaveCount(1);
   await expect(page.locator('[data-tab-kind="browser"]')).toHaveCount(1);
 
-  // 3. 2-Pane Split: open a File tab directly into secondary pane, verify divider double-click reset and auto-collapse
+  // 3. 2-Pane Split: open a File tab directly into secondary pane via launcher trailing split button, verify left code tree, divider double-click reset and auto-collapse
   await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('space-add-split-file-primary').click();
+  await expect(page.getByTestId('new-tab-launcher')).toBeVisible();
+  await page.getByTestId('launcher-split-open-file').click();
   await expect(page.getByTestId('space-pane-secondary')).toBeVisible();
   await expect(page.getByTestId('space-split-divider')).toBeVisible();
+  await expect(page.getByTestId('code-tree-drawer')).toHaveAttribute(
+    'data-drawer-side',
+    'left',
+  );
 
   await page.getByTestId('space-split-divider').dblclick();
   const secTab = page
@@ -86,7 +93,7 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
   // 4. Open >5 tabs to trigger N▾ searchable all-tabs popover & close a tab from popover
   for (let i = 0; i < 4; i += 1) {
     await page.getByTestId('space-tab-add-primary').click();
-    await page.getByTestId('space-add-draft-primary').click();
+    await page.getByTestId('launcher-row-new-chat').click();
   }
   const overflowBtn = page.getByTestId('space-tabs-overflow-primary');
   await expect(overflowBtn).toBeVisible();
@@ -96,13 +103,18 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
   await searchInput.fill('新子会话');
   await page.keyboard.press('Escape');
 
-  // 5. Slimmed right inspector fixed 3 tabs (Home / Memory / Settings)
+  // 5. Right inspector fixed 4 tabs (Home / Chats / Memory / Settings)
   const inspectorBar = page.getByTestId('inspector-tab-bar');
   await expect(inspectorBar.getByTestId('inspector-tab-home')).toBeVisible();
+  await expect(inspectorBar.getByTestId('inspector-tab-chats')).toBeVisible();
   await expect(inspectorBar.getByTestId('inspector-tab-memory')).toBeVisible();
   await expect(
     inspectorBar.getByTestId('inspector-tab-settings'),
   ).toBeVisible();
+
+  await inspectorBar.getByTestId('inspector-tab-chats').click();
+  await expect(page.getByTestId('bot-chats-panel')).toBeVisible();
+  await expect(page.getByTestId('bot-chat-row-home')).toBeVisible();
 
   await inspectorBar.getByTestId('inspector-tab-memory').click();
   await expect(page.getByTestId('bot-memory-inspector')).toBeVisible();
@@ -129,7 +141,7 @@ test('Bot Spaces v2 regression: switching bots with secondary terminal focused n
   await nav.getByText('Dev Lead').first().click();
   await expect(page.getByTestId('space-tab-pinned-home')).toBeVisible();
   await page.getByTestId('space-tab-add-primary').click();
-  await page.getByTestId('space-add-split-terminal-primary').click();
+  await page.getByTestId('launcher-split-terminal').click();
 
   const secStrip = page.getByTestId('space-tab-strip-secondary');
   await expect(secStrip).toHaveAttribute('data-pane-focused', 'true');

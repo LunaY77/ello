@@ -31,6 +31,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
+import { handleTitlebarDoubleClick } from '@/lib/desktop';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { useDrawerOpen, useOverlaysActions } from '@/store/overlays';
 import {
@@ -345,6 +346,7 @@ export function AppShell({
               showExpandedLeftZone ? (
                 <div
                   data-testid="top-chrome-left"
+                  onDoubleClick={handleTitlebarDoubleClick}
                   style={{
                     width: `calc(${APP_RAIL_WIDTH}px + ${layout.effectiveSidebarWidth}px + 1px)`,
                   }}
@@ -422,6 +424,7 @@ export function AppShell({
             ) : showTrafficLightInset ? (
               <div
                 data-testid="top-chrome-left"
+                onDoubleClick={handleTitlebarDoubleClick}
                 className="app-drag-region h-full w-[76px] shrink-0 bg-background"
               />
             ) : null}
@@ -429,8 +432,9 @@ export function AppShell({
             {/* Main Zone */}
             <div
               data-testid="top-chrome-main"
+              onDoubleClick={handleTitlebarDoubleClick}
               className={cn(
-                'flex h-full min-w-0 flex-1 items-center bg-background',
+                'app-drag-region flex h-full min-w-0 flex-1 items-center bg-background',
                 isBotsRoute && layout.effectiveRpMax && 'hidden',
               )}
             >
@@ -478,6 +482,7 @@ export function AppShell({
             {showRightZone && (
               <div
                 data-testid="top-chrome-right"
+                onDoubleClick={handleTitlebarDoubleClick}
                 style={
                   layout.effectiveRpMax
                     ? undefined
@@ -486,7 +491,7 @@ export function AppShell({
                       }
                 }
                 className={cn(
-                  'flex h-full items-center bg-card',
+                  'app-drag-region flex h-full items-center bg-card',
                   layout.effectiveRpMax
                     ? 'min-w-0 flex-1'
                     : 'shrink-0 border-l border-border',
@@ -498,7 +503,7 @@ export function AppShell({
                 <div
                   id="right-header-slot"
                   ref={setRightHeaderSlot}
-                  className="flex h-full min-w-0 flex-1 items-center"
+                  className="app-drag-region flex h-full min-w-0 flex-1 items-center"
                 />
               </div>
             )}

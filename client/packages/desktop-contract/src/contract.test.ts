@@ -25,12 +25,16 @@ describe('@ello/desktop-contract', () => {
       expect(channel.startsWith('ello:desktop:')).toBe(true);
     }
 
-    // 安全红线：明文 Token 读取通道已永久下线，永不重现
+    // 安全红线：明文 Token 读取通道与已下线的 ello-preview:// 沙箱通道均不得重现
     const keys = new Set(Object.keys(DESKTOP_IPC_CHANNELS));
     expect(keys.has('localToken')).toBe(false);
     expect(keys.has('remoteTokenLoad')).toBe(false);
+    expect(keys.has('previewAuthorizeHtml')).toBe(false);
+    expect(keys.has('previewRevoke')).toBe(false);
     expect(uniqueValues.has('ello:desktop:token:local')).toBe(false);
     expect(uniqueValues.has('ello:desktop:token:remote-load')).toBe(false);
+    expect(uniqueValues.has('ello:desktop:preview:authorize-html')).toBe(false);
+    expect(uniqueValues.has('ello:desktop:preview:revoke')).toBe(false);
   });
 
   it('clamps zoom factor safely to [0.75, 1.5]', () => {
@@ -86,12 +90,31 @@ describe('@ello/desktop-contract', () => {
     await bridge.proxyHasToken('local');
     await bridge.saveRemoteToken('secret');
     await bridge.clearRemoteToken();
+    await bridge.navigateBrowserTab(
+      'btab_1',
+      'file:///tmp/wt/index.html',
+      '/tmp/wt',
+    );
+    await bridge.readLocalTextFile({ filePath: '/tmp/SKILL.md' });
+    await bridge.windowTitlebarDoubleClick();
 
     expect(invoked).toEqual([
       { channel: DESKTOP_IPC_CHANNELS.localApiPort, args: [] },
       { channel: DESKTOP_IPC_CHANNELS.proxyHasToken, args: ['local'] },
       { channel: DESKTOP_IPC_CHANNELS.remoteTokenSave, args: ['secret'] },
       { channel: DESKTOP_IPC_CHANNELS.remoteTokenClear, args: [] },
+      {
+        channel: DESKTOP_IPC_CHANNELS.browserNavigate,
+        args: ['btab_1', 'file:///tmp/wt/index.html', '/tmp/wt'],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.readLocalTextFile,
+        args: [{ filePath: '/tmp/SKILL.md' }],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.windowTitlebarDoubleClick,
+        args: [],
+      },
     ]);
 
     const received: number[] = [];

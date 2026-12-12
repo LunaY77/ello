@@ -12,8 +12,8 @@ import {
 } from './sidebar-state';
 import type { SidebarWorktree } from './workbench-worktrees';
 
-import type { Bot, InboxItem, Session } from '@/lib/api';
-import type { NotificationDnd, TeamFolder } from '@/store/prefs';
+import type { Bot, BotFolderView, InboxItem, Session } from '@/lib/api';
+import type { NotificationDnd } from '@/store/prefs';
 import { createDefaultBots } from '@/testing/fake-seed';
 import { sessionOf } from '@/testing/record-builder';
 
@@ -25,14 +25,13 @@ const DND_OFF: NotificationDnd = {
   schedule: { enabled: false, start: '22:00', end: '08:00' },
 };
 
-function makeBot(id: string, handle: string, overrides?: Partial<Bot>): Bot {
+function makeBot(id: string, name: string, overrides?: Partial<Bot>): Bot {
   const [seed] = createDefaultBots(BASE_TIME);
   if (!seed) throw new Error('missing seed');
   return {
     ...seed,
     id,
-    handle,
-    display_name: handle,
+    name,
     runtime_summary: {
       active_run_count: 0,
       pending_inbox_count: 0,
@@ -195,10 +194,11 @@ describe('sidebar-state pure model', () => {
     expect(finished.map((w) => w.id)).toEqual(['wt-2', 'wt-3']);
   });
 
-  it('computes TeamFolder rollup with strict Needs you > unmuted unread > muted priority', () => {
+  it('computes BotFolder rollup with running, needsYou, unreadCount, and hasActive flags', () => {
     const b1 = makeBot('b1', 'one', {
+      folder_id: 'f1',
       runtime_summary: {
-        active_run_count: 0,
+        active_run_count: 1,
         pending_inbox_count: 2,
         unread_session_count: 5,
         last_active_at: BASE_TIME,
@@ -206,6 +206,7 @@ describe('sidebar-state pure model', () => {
       },
     });
     const b2 = makeBot('b2', 'two', {
+      folder_id: 'f1',
       runtime_summary: {
         active_run_count: 0,
         pending_inbox_count: 0,
@@ -214,48 +215,45 @@ describe('sidebar-state pure model', () => {
         next_scheduled_at: null,
       },
     });
-    const folder: TeamFolder = {
-      id: 'f1',
-      name: 'Core',
-      botIds: ['b1', 'b2'],
-      collapsed: true,
-    };
-    const botsMap = new Map([
-      [b1.id, b1],
-      [b2.id, b2],
-    ]);
     const attnMap = new Map([
       [b1.id, computeBotAttention(b1, [], [] as InboxItem[], DND_OFF)],
       [b2.id, computeBotAttention(b2, [], [] as InboxItem[], DND_OFF)],
     ]);
 
-    expect(
-      computeFolderRollup(folder, botsMap, attnMap, false, DND_OFF),
-    ).toEqual({ kind: 'needs_you', count: 2 });
+    expect(computeFolderRollup([b1, b2], attnMap, DND_OFF, 'b2')).toEqual({
+      memberCount: 2,
+      runningCount: 1,
+      needsYouTotal: 2,
+      unmutedUnreadTotal: 9,
+      mutedUnreadTotal: 0,
+      hasActive: true,
+    });
 
-    const b1NoNeeds = makeBot('b1', 'one', {
+    const b1Quiet = makeBot('b1', 'one', {
+      folder_id: 'f1',
+      muted: true,
       runtime_summary: {
         active_run_count: 0,
         pending_inbox_count: 0,
-        unread_session_count: 5,
+        unread_session_count: 3,
         last_active_at: BASE_TIME,
         next_scheduled_at: null,
       },
     });
-    botsMap.set(b1.id, b1NoNeeds);
-    attnMap.set(b1.id, computeBotAttention(b1NoNeeds, [], [], DND_OFF));
+    attnMap.set(b1.id, computeBotAttention(b1Quiet, [], [], DND_OFF));
 
-    expect(
-      computeFolderRollup(folder, botsMap, attnMap, false, DND_OFF),
-    ).toEqual({ kind: 'unread', count: 9, quiet: false });
-
-    expect(
-      computeFolderRollup(folder, botsMap, attnMap, true, DND_OFF),
-    ).toEqual({ kind: 'muted', count: 9 });
+    expect(computeFolderRollup([b1Quiet, b2], attnMap, DND_OFF, null)).toEqual({
+      memberCount: 2,
+      runningCount: 0,
+      needsYouTotal: 0,
+      unmutedUnreadTotal: 4,
+      mutedUnreadTotal: 3,
+      hasActive: false,
+    });
   });
 
-  it('matches older collapsed sessions in inline search and marks temporary expansions', () => {
-    const b1 = makeBot('b1', 'alpha');
+  it('matches older collapsed sessions and folder names in inline search and marks temporary expansions', () => {
+    const b1 = makeBot('b1', 'alpha', { folder_id: 'f1' });
     const sessions = Array.from({ length: 7 }, (_, idx) =>
       sessionOf({
         id: `s-${idx + 1}`,
@@ -263,11 +261,13 @@ describe('sidebar-state pure model', () => {
         title: idx === 6 ? 'Deep Archive Needle' : `Regular Chat ${idx + 1}`,
       }),
     );
-    const folder: TeamFolder = {
+    const folder: BotFolderView = {
       id: 'f1',
-      name: 'Team',
-      botIds: ['b1'],
-      collapsed: true,
+      name: 'Engineering Core',
+      position: 0,
+      revision: 1,
+      created_at: BASE_TIME,
+      updated_at: BASE_TIME,
     };
     const match = filterSidebarByQuery(
       [b1],
@@ -281,6 +281,18 @@ describe('sidebar-state pure model', () => {
     expect(match.forceExpandedFolderIds.has('f1')).toBe(true);
     expect(match.forceExpandedBotIds.has('b1')).toBe(true);
     expect(match.forceExpandedOlderBotIds.has('b1')).toBe(true);
+
+    // Matching folder name reveals the folder and all its member bots
+    const folderMatch = filterSidebarByQuery(
+      [b1],
+      new Map([['b1', sessions]]),
+      [folder],
+      'engineering',
+      null,
+    );
+    expect(folderMatch.matchedFolderIds.has('f1')).toBe(true);
+    expect(folderMatch.matchedBotIds.has('b1')).toBe(true);
+    expect(folderMatch.forceExpandedFolderIds.has('f1')).toBe(true);
   });
 
   it('reorders ids for manual drag and keyboard Alt+Arrow moves', () => {

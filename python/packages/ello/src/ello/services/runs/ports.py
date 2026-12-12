@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from ello.models.enums import ContextBreakdown, RunTriggerKind
 from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello.tracing.context import W3CTraceContext
+from ello_agent.session import ChangedFileEntry
 
 if TYPE_CHECKING:
     from ello.tracing.harness import HarnessRunSpan
@@ -91,6 +92,7 @@ class RunInputItem(BaseModel):
     reply_to_node_id: str | None = None
     source_kind: str = "app"
     source_connector_id: str | None = None
+    event: dict[str, JsonValue] | None = None
 
 
 class HarnessUsage(BaseModel):
@@ -123,6 +125,7 @@ class HarnessRunOutcome(BaseModel):
     context_window: int | None = Field(default=None, ge=0)
     context_breakdown: ContextBreakdown | None = None
     has_file_changes: bool = False
+    changed_files: tuple[ChangedFileEntry, ...] = ()
     last_suggestion: str | None = None
     error_code: str | None = None
     error_message: str | None = None
@@ -173,7 +176,7 @@ class RunSubmissionResult(BaseModel):
 
 
 class StartupRecoveryReport(BaseModel):
-    """服务重启恢复审计报告（中断清理与按需自动续跑统计）。"""
+    """服务重启恢复审计报告（中断清理、Swarm 轨道 A 续跑、Pending 邮件去重补投与队列排水统计）。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -181,6 +184,9 @@ class StartupRecoveryReport(BaseModel):
     interrupted_session_ids: tuple[str, ...]
     auto_resumed_session_ids: tuple[str, ...]
     continue_threads_after_restart: bool
+    recovered_dispatch_ids: tuple[str, ...] = ()
+    redelivered_message_ids: tuple[str, ...] = ()
+    drained_queue_session_ids: tuple[str, ...] = ()
 
 
 class RunExecutionContext:

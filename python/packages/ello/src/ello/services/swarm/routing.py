@@ -18,7 +18,7 @@ from .task_repository import SwarmTaskRepository
 
 
 class ScopedBotRouter:
-    """将 `@handle`/`bot_id`/`session_id` 解析为严格限定在当前 Swarm 作用域内的目标会话。"""
+    """将 Bot `name`/`bot_id`/`bot:<bot_id>`/`session_id` 解析为严格限定在当前 Swarm 作用域内的目标会话。"""
 
     def __init__(self, db: Database, *, journal: SessionJournal | None = None) -> None:
         self._db = db
@@ -46,8 +46,9 @@ class ScopedBotRouter:
         project_id: str | None = None,
         dedicated_session: bool = False,
         task_title: str | None = None,
+        inherit_caller_worktree: bool = True,
     ) -> ResolvedPeerTarget:
-        """按上下文作用域解析目标 `@handle`、`bot_id` 或 `session_id`。
+        """按上下文作用域解析目标 Bot `name`（含可选 `@` 或 `bot:` 前缀）、`bot_id` 或 `session_id`。
 
         当 `dedicated_session=True` 时（Swarm 任务派发），严格保证 `1 SwarmTask = 1 独立 delegation 会话`，
         杜绝同 Bot 并发接多单时共享会话导致 Fencing Token 串台。
@@ -68,6 +69,7 @@ class ScopedBotRouter:
             project_id=project_id,
             dedicated_session=dedicated_session,
             task_title=task_title,
+            inherit_caller_worktree=inherit_caller_worktree,
         )
 
     async def _resolve_explicit_session(self, *, swarm_id: str, session_id: str) -> ResolvedPeerTarget:
@@ -100,7 +102,7 @@ class ScopedBotRouter:
 
         return ResolvedPeerTarget(
             bot_id=bot.id,
-            bot_handle=bot.handle,
+            bot_name=bot.name,
             session_id=session_row.id,
             swarm_id=swarm_id,
             created_session=False,
@@ -108,13 +110,19 @@ class ScopedBotRouter:
         )
 
     async def _resolve_bot(self, raw_target: str) -> BotRow:
-        """按 `bot_id` 或 `@handle` 查找活跃 Bot。"""
-        normalized = raw_target.lstrip("@").strip()
+        """按 `bot_id`、`bot:<bot_id>` 或唯一 `name`（大小写不敏感，剥离可选 `@` 或 `bot:` 前缀）查找活跃 Bot。"""
+        cleaned = raw_target.strip()
+        if cleaned.casefold().startswith("bot:"):
+            cleaned = cleaned[4:].strip()
+        normalized = cleaned.lstrip("@").strip()
+        if not normalized:
+            raise SwarmTargetNotFoundError(entity="bot", target=raw_target)
+
         bot: BotRow | None = None
         if normalized.startswith(ID_PREFIX_BOT):
             bot = await self._peers.get_bot(normalized)
         if bot is None:
-            bot = await self._peers.get_bot_by_handle(normalized)
+            bot = await self._peers.get_bot_by_name(normalized)
         if bot is None and not normalized.startswith(ID_PREFIX_BOT):
             bot = await self._peers.get_bot(normalized)
         if bot is None or bot.archived_at is not None:
@@ -127,15 +135,21 @@ class ScopedBotRouter:
         caller_session_id: str | None,
         worktree_id: str | None,
         project_id: str | None,
+        inherit_caller_worktree: bool = True,
     ) -> tuple[str | None, str | None]:
-        """缺省时从调用者会话继承 `worktree_id` 与 `project_id`。"""
+        """按策略解析目标会话的 `worktree_id` 与 `project_id`；禁用隐式继承时仅继承 `project_id`。"""
         if caller_session_id is None or (worktree_id is not None and project_id is not None):
             return worktree_id, project_id
         caller_session = await self._peers.get_session(caller_session_id)
         if caller_session is None:
             return worktree_id, project_id
+        resolved_wt = (
+            worktree_id
+            if worktree_id is not None
+            else (caller_session.worktree_id if inherit_caller_worktree else None)
+        )
         return (
-            worktree_id if worktree_id is not None else caller_session.worktree_id,
+            resolved_wt,
             project_id if project_id is not None else caller_session.project_id,
         )
 
@@ -149,6 +163,7 @@ class ScopedBotRouter:
         project_id: str | None,
         dedicated_session: bool = False,
         task_title: str | None = None,
+        inherit_caller_worktree: bool = True,
     ) -> ResolvedPeerTarget:
         """在 `(swarm_id, bot_id)` 互斥保护下复用或创建目标 Bot 的专属子会话。"""
         async with self._lock_for(swarm_id, bot.id):
@@ -157,7 +172,7 @@ class ScopedBotRouter:
                 if existing_in_swarm is not None:
                     return ResolvedPeerTarget(
                         bot_id=bot.id,
-                        bot_handle=bot.handle,
+                        bot_name=bot.name,
                         session_id=existing_in_swarm,
                         swarm_id=swarm_id,
                         created_session=False,
@@ -168,6 +183,7 @@ class ScopedBotRouter:
                 caller_session_id=caller_session_id,
                 worktree_id=worktree_id,
                 project_id=project_id,
+                inherit_caller_worktree=inherit_caller_worktree,
             )
 
             if not dedicated_session and effective_worktree_id is not None:
@@ -179,14 +195,14 @@ class ScopedBotRouter:
                 if unbound_wt_session is not None:
                     return ResolvedPeerTarget(
                         bot_id=bot.id,
-                        bot_handle=bot.handle,
+                        bot_name=bot.name,
                         session_id=unbound_wt_session,
                         swarm_id=swarm_id,
                         created_session=False,
                         resolution_scope="worktree_existing",
                     )
 
-            session_title = f"Swarm @{bot.handle}: {task_title[:48]}" if task_title else f"Swarm @{bot.handle}"
+            session_title = f"Swarm {bot.name}: {task_title[:48]}" if task_title else f"Swarm {bot.name}"
             created = await self._peers.create_delegation_session(
                 bot_id=bot.id,
                 harness_id=bot.default_harness_id,
@@ -207,13 +223,13 @@ class ScopedBotRouter:
                 event_name="swarm_bot_session_created",
                 swarm_id=swarm_id,
                 bot_id=bot.id,
-                bot_handle=bot.handle,
+                bot_name=bot.name,
                 session_id=created.id,
                 worktree_id=effective_worktree_id,
             )
             return ResolvedPeerTarget(
                 bot_id=bot.id,
-                bot_handle=bot.handle,
+                bot_name=bot.name,
                 session_id=created.id,
                 swarm_id=swarm_id,
                 created_session=True,
@@ -236,7 +252,7 @@ class ScopedBotRouter:
         await self._journal.init_session(
             session_id,
             cwd=cwd,
-            agent=bot.handle,
+            agent=bot.name,
             model=bot.default_model or "default",
             parent_session_id=caller_session_id,
         )

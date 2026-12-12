@@ -6,6 +6,7 @@ import { usePtyStore, type PtyPaneState } from '../model/pty-store';
 import type { PtyExitInfo, PtyLogEntry } from '../model/pty-transport';
 
 import { PtyTerminalPane } from './PtyTerminalPane';
+import { TerminalPortPill, type ActiveLocalPort } from './TerminalPortPill';
 
 import { Button } from '@/components/ui/button';
 import {
@@ -51,6 +52,8 @@ export interface TerminalTabProps {
   initialSearchQuery?: string;
   exitStateOverride?: PtyExitInfo | null;
   initialLogs?: PtyLogEntry[];
+  /** 测试 / Storybook 注入活跃端口列表。 */
+  activePortsOverride?: readonly ActiveLocalPort[];
 }
 
 /**
@@ -74,6 +77,7 @@ export function TerminalTab({
   initialSearchQuery = '',
   exitStateOverride = null,
   initialLogs,
+  activePortsOverride,
 }: TerminalTabProps) {
   const { t } = useI18n();
   const shell = useShell();
@@ -260,6 +264,11 @@ export function TerminalTab({
       }}
       className="flex h-full min-h-0 flex-col bg-card"
     >
+      <TerminalPortPill
+        worktreeId={effectiveWorktreeId}
+        onOpenPreview={handleOpenUrl}
+        portsOverride={activePortsOverride}
+      />
       {/* Body: loading / empty / single or split PTY panes (no inner nested tab bar) */}
       <div className="min-h-0 flex-1 overflow-hidden">
         {loadingOverride ? (

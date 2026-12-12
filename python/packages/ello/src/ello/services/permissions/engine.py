@@ -85,6 +85,7 @@ class PermissionEngine:
         """异步评估工具调用风险分级与执行动作（所有路径 realpath 检查均在线程中异步执行）。"""
         args = arguments or {}
         meta = risk_meta or RiskMetadata()
+        normalized_tool = tool.strip().lower()
         requested_mode = self.resolve_mode(
             policy,
             session_permission_mode=session_perm,
@@ -105,7 +106,7 @@ class PermissionEngine:
             return self._finalize_l3(decision, should_raise=should_raise, tool=tool)
 
         target_paths = collect_paths(args, meta)
-        is_write = infer_is_write(tool, meta)
+        is_write = infer_is_write(normalized_tool, meta)
         path_checks = (
             await asyncio.to_thread(_inspect_paths_batch, target_paths, policy, is_write=is_write)
             if target_paths
@@ -124,7 +125,7 @@ class PermissionEngine:
             return self._finalize_l3(decision, should_raise=should_raise, tool=tool)
 
         shell_analysis: ShellAnalysisResult | None = None
-        if tool in SHELL_TOOLS:
+        if normalized_tool in SHELL_TOOLS:
             command_text = extract_command_text(args)
             shell_analysis = await self._shell_analyzer.analyze_async(command_text, policy=policy)
             if shell_analysis.risk_level == RiskLevel.L3:
@@ -140,7 +141,7 @@ class PermissionEngine:
                 )
                 return self._finalize_l3(decision, should_raise=should_raise, tool=tool)
 
-        if tool in policy.deny_tools:
+        if tool in policy.deny_tools or normalized_tool in policy.deny_tools:
             return PermissionDecision(
                 action=PermissionAction.DENY,
                 risk_level=RiskLevel.L2,
@@ -155,14 +156,14 @@ class PermissionEngine:
             )
 
         category, risk_level, detail_code, detail_reason = classify_action(
-            tool=tool,
+            tool=normalized_tool,
             policy=policy,
             risk_meta=meta,
             path_checks=path_checks,
             shell_analysis=shell_analysis,
         )
 
-        if tool in policy.ask_tools and risk_level != RiskLevel.L3:
+        if (tool in policy.ask_tools or normalized_tool in policy.ask_tools) and risk_level != RiskLevel.L3:
             return PermissionDecision(
                 action=PermissionAction.ASK,
                 risk_level=max_risk(risk_level, RiskLevel.L1),

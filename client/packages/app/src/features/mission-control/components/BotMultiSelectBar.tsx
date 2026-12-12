@@ -94,6 +94,7 @@ function BotMiniAvatar({
 }) {
   return (
     <BotAvatar
+      botId={bot.id}
       avatar={bot.avatar_ref}
       icon={bot.icon}
       color={bot.color}
@@ -153,7 +154,7 @@ export function BotMultiSelectBar({
     }
 
     return bots.map((bot) => {
-      const pureName = pureBotName(bot.handle || bot.id);
+      const pureName = pureBotName(bot.name || bot.id);
       const stat = counts.get(bot.id) ?? {
         needsYou: 0,
         running: 0,

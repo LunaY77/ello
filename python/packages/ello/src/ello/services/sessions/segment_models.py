@@ -29,15 +29,15 @@ class BotMentionSegment(_StrictModel):
 
     type: Literal["bot"] = "bot"
     bot_id: str | None = None
-    handle: str | None = None
+    name: str | None = None
 
     @model_validator(mode="after")
     def _require_identifier(self) -> Self:
-        """确保 `@bot` 段至少提供非空 `bot_id` 或 `handle`。"""
+        """确保 `@bot` 段至少提供非空 `bot_id` 或 `name`。"""
         has_id = isinstance(self.bot_id, str) and bool(self.bot_id.strip())
-        has_handle = isinstance(self.handle, str) and bool(self.handle.strip())
-        if not has_id and not has_handle:
-            raise ValueError("Bot mention segment requires 'bot_id' or 'handle'")
+        has_name = isinstance(self.name, str) and bool(self.name.strip())
+        if not has_id and not has_name:
+            raise ValueError("Bot mention segment requires 'bot_id' or 'name'")
         return self
 
 
@@ -110,7 +110,7 @@ class ResolvedBotMention(_StrictModel):
 
     position: int = Field(ge=0)
     bot_id: str
-    handle: str
+    name: str
 
 
 class ResolvedFileMention(_StrictModel):
@@ -176,6 +176,7 @@ class QueueItemResponse(_StrictModel):
     delivery_mode: QueueDeliveryMode
     status: QueueItemStatus
     input_id: str
+    source_kind: str = "app"
     text: str
     parts: tuple[dict[str, JsonValue], ...] = ()
     segments: tuple[dict[str, JsonValue], ...] = ()

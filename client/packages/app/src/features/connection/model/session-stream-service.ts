@@ -1,6 +1,7 @@
 import type { QueryClient } from '@tanstack/react-query';
 
 import { queryKeys } from './query-keys';
+import { dispatchWorkbenchCommand } from './workbench-command-dispatcher';
 
 import {
   ApiError,
@@ -181,7 +182,8 @@ export class SessionStreamService {
         }
         break;
       }
-      case 'tool.finished': {
+      case 'tool.finished':
+      case 'system.notice': {
         void qc.invalidateQueries({
           queryKey: queryKeys.transcript(sessionId),
         });
@@ -244,6 +246,29 @@ export class SessionStreamService {
       case 'approval.resolved': {
         void qc.invalidateQueries({ queryKey: ['inbox'] });
         void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+        break;
+      }
+      case 'workbench.command': {
+        const cachedSession = qc.getQueryData<Session>(
+          queryKeys.session(sessionId),
+        );
+        const result = dispatchWorkbenchCommand(event.payload, {
+          fallbackBotId: cachedSession?.bot_id ?? null,
+        });
+        const commandId =
+          typeof event.payload.command_id === 'string'
+            ? event.payload.command_id.trim()
+            : '';
+        if (commandId) {
+          void this.#opts.api
+            .ackWorkbenchCommand({
+              command_id: commandId,
+              status: result.applied ? 'layout_applied' : 'ignored',
+            })
+            .catch(() => {
+              // 后端未开启或已超时的回执静默降级，不阻塞会话流。
+            });
+        }
         break;
       }
       case 'error': {

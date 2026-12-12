@@ -12,6 +12,8 @@ import {
   X,
 } from 'lucide-react';
 
+import { isHumanComposerQueueItem } from './queue-filter';
+
 import { BotAvatar } from '@/components/bot-avatar';
 import {
   Tooltip,
@@ -50,9 +52,10 @@ export function ComposerQueueBar({
   onRemoveItem,
 }: ComposerQueueBarProps) {
   const { t } = useI18n();
-  if (items.length === 0) return null;
+  const visibleItems = items.filter((item) => isHumanComposerQueueItem(item));
+  if (visibleItems.length === 0) return null;
 
-  const lastItem = items[items.length - 1];
+  const lastItem = visibleItems[visibleItems.length - 1];
   const recallHint = t('composer.queueRecallHint');
   const recallLabel = recallHint.replace(/^⌥↑\s*/, '');
 
@@ -63,7 +66,7 @@ export function ComposerQueueBar({
     >
       <div className="flex items-center justify-between gap-2 text-2xs">
         <span className="font-medium text-muted-foreground tabular-nums">
-          {t('composer.queueCount', { n: items.length })}
+          {t('composer.queueCount', { n: visibleItems.length })}
         </span>
         <div className="flex items-center gap-2">
           <button
@@ -91,7 +94,7 @@ export function ComposerQueueBar({
       </div>
 
       <div className="flex flex-col gap-1">
-        {items.map((item, idx) => (
+        {visibleItems.map((item, idx) => (
           <div
             key={item.id}
             data-testid="composer-queue-item"
@@ -145,9 +148,11 @@ export function ComposerQueueBar({
                       {segment.type === 'bot_mention' ? (
                         bot ? (
                           <BotAvatar
+                            botId={bot.id}
                             icon={bot.icon}
                             color={bot.color}
                             avatar={bot.avatar_ref}
+                            name={bot.name}
                             size="xs"
                             className="size-3 shrink-0 [&>svg]:size-2"
                           />

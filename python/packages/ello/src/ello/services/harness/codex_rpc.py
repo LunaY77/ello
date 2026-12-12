@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import JsonValue
@@ -22,8 +25,16 @@ from .base import (
     HarnessEvent,
     HarnessProcessError,
     HarnessRunRequest,
+    prepend_ello_bin_to_path,
 )
-from .codex_protocol import AppServerHandshakeError, classify_codex_error
+from .changed_files import record_codex_file_change
+from .codex_protocol import (
+    AppServerHandshakeError,
+    classify_codex_error,
+    codex_thread_permission_params,
+)
+from .multimodal import build_codex_user_inputs
+from .run_auth import ELLO_RUN_AUTH_FILE_ENV
 from .subprocess_exec import SubprocessStreamState
 
 if TYPE_CHECKING:
@@ -80,6 +91,56 @@ async def rpc_call_handshake(
         raise AppServerHandshakeError(f"app-server {method} timed out", harness="codex") from exc
 
 
+def build_codex_thread_config(
+    request: HarnessRunRequest,
+    *,
+    auth_file_path: Path | None = None,
+) -> dict[str, Any]:
+    """构造 `codex app-server` `thread/start|resume` 的扁平点分 `config` 覆盖项。"""
+    config: dict[str, Any] = {}
+    if request.effort:
+        config["model_reasoning_effort"] = request.effort
+    if request.fast:
+        config["service_tier"] = "fast"
+
+    raw_path = request.boundary.env.get("PATH") if request.boundary.env else os.environ.get("PATH")
+    config["shell_environment_policy.set.PATH"] = prepend_ello_bin_to_path(raw_path)
+    config["shell_environment_policy.set.ELLO_RUN_ID"] = request.run_id
+    config["shell_environment_policy.set.ELLO_SESSION_ID"] = request.session_id
+    config["shell_environment_policy.set.ELLO_BOT_ID"] = request.bot_id
+    if request.dispatch_id:
+        config["shell_environment_policy.set.ELLO_DISPATCH_ID"] = request.dispatch_id
+    if request.bridge_url:
+        config["shell_environment_policy.set.ELLO_BRIDGE_URL"] = request.bridge_url
+    effective_auth = (
+        str(auth_file_path)
+        if auth_file_path is not None
+        else (request.boundary.env.get(ELLO_RUN_AUTH_FILE_ENV, "") if request.boundary.env else "")
+    )
+    if effective_auth:
+        config[f"shell_environment_policy.set.{ELLO_RUN_AUTH_FILE_ENV}"] = effective_auth
+
+    extra_writable = [str(root) for root in request.boundary.roots if root != request.boundary.cwd]
+    if extra_writable:
+        config["sandbox_workspace_write.writable_roots"] = [str(request.boundary.cwd), *extra_writable]
+    _apply_codex_tools_policy_config(config, request)
+    return config
+
+
+def _apply_codex_tools_policy_config(config: dict[str, Any], request: HarnessRunRequest) -> None:
+    if not request.tools_policy.web:
+        config["web_search"] = "disabled"
+    if not request.tools_policy.browser:
+        config["features.browser_use"] = False
+        config["features.browser_use_external"] = False
+        config["features.browser_use_full_cdp_access"] = False
+        config["features.in_app_browser"] = False
+    if not request.tools_policy.terminal:
+        config["features.shell_tool"] = False
+        config["features.unified_exec"] = False
+        config["features.unified_exec_tty"] = False
+
+
 async def handshake_and_start_codex_turn(
     proc: asyncio.subprocess.Process,
     *,
@@ -91,6 +152,7 @@ async def handshake_and_start_codex_turn(
     next_rpc_id: NextRpcIdFn,
     span_bridge: HarnessSpanBridge,
     stream_state: SubprocessStreamState,
+    auth_file_path: Path | None = None,
 ) -> tuple[asyncio.StreamReader, str | None]:
     """执行 `initialize -> initialized -> thread/start|resume -> turn/start` 完整握手流程。"""
     if proc.stdout is None or proc.stdin is None:
@@ -101,15 +163,37 @@ async def handshake_and_start_codex_turn(
         next_rpc_id=next_rpc_id,
         timeout_seconds=timeout_seconds,
         method="initialize",
-        params={"protocolVersion": 1, "clientInfo": {"name": "ello", "version": __version__}},
+        params={
+            "protocolVersion": 1,
+            "clientInfo": {"name": "ello", "title": "Ello", "version": __version__},
+            "capabilities": {"experimentalApi": True},
+        },
     )
     await send_jsonrpc({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+    if request.tools_policy.skill_mount_root is not None:
+        skills_dir = request.tools_policy.skill_mount_root / ".agents" / "skills"
+        with contextlib.suppress(AppServerHandshakeError):
+            await rpc_call_handshake(
+                proc.stdout,
+                send_jsonrpc=send_jsonrpc,
+                next_rpc_id=next_rpc_id,
+                timeout_seconds=timeout_seconds,
+                method="skills/extraRoots/set",
+                params={"extraRoots": [str(skills_dir)]},
+            )
 
     thread_method = "thread/resume" if request.harness_ref else "thread/start"
-    thread_params: dict[str, Any] = {"cwd": str(request.boundary.cwd)}
+    thread_config = build_codex_thread_config(request, auth_file_path=auth_file_path)
+    thread_params: dict[str, Any] = {
+        "cwd": str(request.boundary.cwd),
+        **codex_thread_permission_params(request.permission_mode),
+        "config": thread_config,
+    }
     if request.harness_ref:
         thread_params["threadId"] = request.harness_ref
-    if request.model:
+    else:
+        thread_params["threadSource"] = "user"
+    if request.model and not request.harness_ref:
         thread_params["model"] = request.model
     thread_resp = await rpc_call_handshake(
         proc.stdout,
@@ -123,11 +207,27 @@ async def handshake_and_start_codex_turn(
     result_obj = thread_resp.get("result")
     if isinstance(result_obj, Mapping):
         res_map = cast(Mapping[str, Any], result_obj)
-        tid = res_map.get("threadId") or res_map.get("thread_id")
+        nested_thread = res_map.get("thread")
+        nested_tid = cast(Mapping[str, Any], nested_thread).get("id") if isinstance(nested_thread, Mapping) else None
+        tid = res_map.get("threadId") or res_map.get("thread_id") or nested_tid
         if isinstance(tid, str) and tid.strip():
             thread_id = tid.strip()
             stream_state.harness_ref = thread_id
 
+    prefix_sections: list[str] = []
+    system_prompt = request.agent_spec.prompt.strip()
+    if system_prompt and not request.harness_ref:
+        prefix_sections.append(f"<bot-context>\n{system_prompt}\n</bot-context>")
+    if request.handoff_pack is not None and request.handoff_pack.summary_markdown:
+        prefix_sections.append(request.handoff_pack.summary_markdown)
+    input_blocks = await asyncio.to_thread(
+        build_codex_user_inputs,
+        request.inputs,
+        prefix_sections=prefix_sections,
+        fallback_prompt_text=prompt_text,
+        session_id=request.session_id,
+        ello_home=request.ello_home,
+    )
     span_bridge.start_turn_llm(model=request.model, input_payload=prompt_text)
     await send_jsonrpc(
         {
@@ -136,8 +236,7 @@ async def handshake_and_start_codex_turn(
             "method": "turn/start",
             "params": {
                 "threadId": thread_id or request.session_id,
-                "input": prompt_text,
-                "permissionMode": request.permission_mode,
+                "input": input_blocks,
             },
         }
     )
@@ -242,6 +341,11 @@ class CodexAppServerEventRouter:
         tool_name: str,
         args: dict[str, JsonValue],
     ) -> ApprovalDecision:
+        lowered_tool = tool_name.lower()
+        if not self._request.tools_policy.terminal and (
+            "command" in lowered_tool or lowered_tool in {"bash", "shell", "run_command", "exec_command"}
+        ):
+            return ApprovalDecision(approved=False, reason="Terminal tool is disabled for this bot.")
         if self._request.approval_bridge is not None:
             return await self._request.approval_bridge.request_approval(
                 ApprovalRequest(
@@ -284,7 +388,9 @@ class CodexAppServerEventRouter:
             self._stream_state.tool_calls += 1
             call_id = str(params.get("callId") or params.get("id") or f"codex_call_{self._stream_state.tool_calls}")
             name = str(params.get("name") or params.get("tool") or "tool")
-            self._span_bridge.on_tool_started(call_id, name, arguments=params.get("arguments") or params.get("input"))
+            raw_args = params.get("arguments") or params.get("input")
+            self._stream_state.record_tool_call(call_id, name, raw_args)
+            self._span_bridge.on_tool_started(call_id, name, arguments=raw_args)
             self._emit(
                 HarnessEvent(
                     event=SessionEventType.TOOL_STARTED,
@@ -296,9 +402,17 @@ class CodexAppServerEventRouter:
             )
             return
         call_id = str(params.get("callId") or params.get("id") or "")
-        name = str(params.get("name") or params.get("tool") or "tool")
+        cached_name, cached_args = self._stream_state.pop_tool_call(call_id)
+        name = str(params.get("name") or params.get("tool") or cached_name or "tool")
         safe_out = redact_tool_output(name, cast(JsonValue, params.get("output", "")), redactor=self._run_redactor)
-        outcome = "failed" if params.get("isError") or params.get("status") == "failed" else "ok"
+        status_str = str(params.get("status") or "").strip().lower()
+        failed = bool(params.get("isError")) or status_str in {"failed", "declined", "cancelled"}
+        outcome = "failed" if failed else "ok"
+        if not failed and name.lower() in {"file_change", "filechange", "apply_patch"}:
+            merged_item = dict(params)
+            if "arguments" not in merged_item and cached_args is not None:
+                merged_item["arguments"] = cached_args
+            record_codex_file_change(self._stream_state.changed_files, merged_item, cwd=self._request.boundary.cwd)
         self._span_bridge.on_tool_finished(call_id, outcome=outcome, result=safe_out)
         self._emit(
             HarnessEvent(
@@ -309,6 +423,18 @@ class CodexAppServerEventRouter:
                 payload={"call_id": call_id, "name": name, "outcome": outcome, "output": safe_out},
             )
         )
+
+    def _handle_item_completed(self, params: Mapping[str, Any]) -> None:
+        """捕获 Codex `app-server` 终态 `item/completed` 中的成功 `fileChange` 记录。"""
+        raw_item = params.get("item")
+        item_map = cast(Mapping[str, Any], raw_item) if isinstance(raw_item, Mapping) else params
+        itype = str(item_map.get("type") or "").strip()
+        if itype not in {"fileChange", "file_change"}:
+            return
+        status_str = str(item_map.get("status") or "").strip().lower()
+        if status_str in {"failed", "declined", "cancelled", "error"}:
+            return
+        record_codex_file_change(self._stream_state.changed_files, item_map, cwd=self._request.boundary.cwd)
 
     def _record_usage(self, usage_map: Mapping[str, Any]) -> None:
         self._emit(self._harness.record_codex_usage(usage_map, self._request, self._stream_state))
@@ -329,6 +455,9 @@ class CodexAppServerEventRouter:
             return False
         if method in {"item/toolCall/started", "item/toolCall/completed"}:
             self._emit_tool(method, params)
+            return False
+        if method in {"item/completed", "item/fileChange/completed"}:
+            self._handle_item_completed(params)
             return False
         if method == "turn/usage":
             self._record_usage(params)
@@ -375,6 +504,7 @@ class CodexAppServerEventRouter:
 __all__ = [
     "CodexAppServerEventRouter",
     "await_rpc_response",
+    "build_codex_thread_config",
     "decode_json_dict",
     "handshake_and_start_codex_turn",
     "read_json_line",

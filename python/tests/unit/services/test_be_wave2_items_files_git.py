@@ -70,8 +70,8 @@ async def _seed_bot(db: Database, handle: str) -> str:
         uow.session.add(
             BotRow(
                 id=bot_id,
-                handle=handle,
-                display_name=handle.title(),
+                name=handle,
+                name_key=(handle).casefold(),
                 created_at=now,
                 updated_at=now,
             )
@@ -625,11 +625,11 @@ async def test_p0_1_internal_items_blocks_cross_swarm_and_mutation_escalation(tm
                 token_swarm_id=None,
             )
 
-        # 4. 更新自身工作项越权改派 owner_bot_id 到无共同 Swarm 的他人 Bot -> 403
+        # 4. 越权抢夺他人工作项（非本人负责/发起且无共同 Swarm）的 owner_bot_id -> 403
         with pytest.raises(WorkItemScopeForbiddenError):
             await svc.internal_update_item(
-                own_item.id,
-                UpdateWorkItemInput(expected_revision=own_item.revision, owner_bot_id=bot_b),
+                foreign_item.id,
+                UpdateWorkItemInput(expected_revision=foreign_item.revision, owner_bot_id=bot_a),
                 caller_bot_id=bot_a,
                 caller_session_id=sess_a,
                 token_swarm_id=None,

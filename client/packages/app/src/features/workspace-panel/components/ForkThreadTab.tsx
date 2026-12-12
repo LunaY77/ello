@@ -1,14 +1,12 @@
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertCircle,
-  ArrowUp,
   ArrowUpRight,
   Check,
   CornerDownLeft,
   GitFork,
   RotateCcw,
   ShieldAlert,
-  Square,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -30,6 +28,7 @@ import {
   buildSideChatReply,
   detectSideChatApprovalCommand,
   getSideChatState,
+  SessionComposer,
   streamTextIntoSideChat,
   useSideChatStore,
   type MergedSideChatReceipt,
@@ -95,10 +94,12 @@ export function ForkThreadTab({
   );
 
   const storeThread = useSideChatStore((state) => state.threads[tab.id]);
-  const [input, setInput] = useState('');
   const [merging, setMerging] = useState(false);
   const [promoting, setPromoting] = useState(false);
   const [lastPrompt, setLastPrompt] = useState('');
+  const [liveSideSessionId, setLiveSideSessionId] = useState<string | null>(
+    tab.sideSessionId ?? null,
+  );
   const sideSessionIdRef = useRef<string | null>(tab.sideSessionId ?? null);
   const abortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
@@ -107,6 +108,9 @@ export function ForkThreadTab({
   useEffect(() => {
     mountedRef.current = true;
     sideSessionIdRef.current = tab.sideSessionId ?? sideSessionIdRef.current;
+    if (tab.sideSessionId) {
+      setLiveSideSessionId(tab.sideSessionId);
+    }
     if (initialThread) {
       getSideChatState().upsertThread(initialThread);
     } else {
@@ -183,6 +187,7 @@ export function ForkThreadTab({
       title: tab.title ? `${tab.title} (btw)` : null,
     });
     sideSessionIdRef.current = forked.session.id;
+    setLiveSideSessionId(forked.session.id);
     await queryClient.invalidateQueries({
       queryKey: queryKeys.session(tab.sourceSessionId),
     });
@@ -370,8 +375,8 @@ export function ForkThreadTab({
     }
   };
 
-  const handleSend = (overrideText?: string) => {
-    const trimmed = (overrideText ?? input).trim();
+  const handleSend = (overrideText: string) => {
+    const trimmed = overrideText.trim();
     if (!trimmed || isStreaming || isAwaitingApproval || isMerged) return;
 
     const nowId = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -382,7 +387,6 @@ export function ForkThreadTab({
       createdAt: new Date().toISOString(),
     };
     setLastPrompt(trimmed);
-    if (overrideText === undefined) setInput('');
     getSideChatState().appendTurn(thread.id, userTurn);
 
     const assistantTurnId = `a-${nowId}`;
@@ -602,7 +606,7 @@ export function ForkThreadTab({
     }
   };
 
-  const botHandleLabel = bot ? pureBotName(bot.handle) : t('panel.tabFork');
+  const botNameLabel = bot ? pureBotName(bot.name) : t('panel.tabFork');
 
   return (
     <div
@@ -692,14 +696,15 @@ export function ForkThreadTab({
             <div className="mb-1 flex items-center gap-1.5 text-2xs font-medium text-foreground">
               {bot && (
                 <BotAvatar
+                  botId={bot.id}
                   icon={isBotIconName(bot.icon) ? bot.icon : undefined}
                   color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
                   avatar={bot.avatar_ref ?? undefined}
-                  name={bot.display_name || bot.handle}
+                  name={bot.name}
                   size="xs"
                 />
               )}
-              <span>{botHandleLabel}</span>
+              <span>{botNameLabel}</span>
             </div>
             <p className="line-clamp-4 leading-relaxed break-words whitespace-pre-wrap">
               {thread.excerpt}
@@ -735,17 +740,16 @@ export function ForkThreadTab({
                 <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
                   {bot && (
                     <BotAvatar
+                      botId={bot.id}
                       icon={isBotIconName(bot.icon) ? bot.icon : undefined}
                       color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
                       avatar={bot.avatar_ref ?? undefined}
-                      name={bot.display_name || bot.handle}
+                      name={bot.name}
                       size="xs"
                     />
                   )}
-                  <span className="font-mono">
-                    {bot
-                      ? pureBotName(bot.handle)
-                      : t('fork.assistantFallback')}
+                  <span className="font-sans font-medium">
+                    {bot ? pureBotName(bot.name) : t('fork.assistantFallback')}
                   </span>
                   {turn.streaming && (
                     <span className="inline-flex items-center gap-1">
@@ -870,52 +874,28 @@ export function ForkThreadTab({
         )}
       </div>
 
-      {/* Compact side-thread composer */}
-      <div className="shrink-0 border-t border-border p-2.5">
-        <div className="flex items-end gap-1.5 rounded-lg border border-input bg-card px-2.5 py-1.5 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/30">
-          <textarea
-            rows={2}
-            value={input}
-            disabled={isMerged || isAwaitingApproval}
-            aria-label={t('panel.tabFork')}
-            placeholder={
-              isMerged ? t('fork.mergedNotice') : t('fork.placeholder')
-            }
-            onChange={(event) => {
-              setInput(event.target.value);
-            }}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault();
-                handleSend();
-              }
-            }}
-            className="min-h-10 flex-1 resize-none bg-transparent text-xs leading-relaxed text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-60"
-          />
-          {isStreaming ? (
-            <button
-              type="button"
-              aria-label={t('fork.stop')}
-              onClick={handleStop}
-              className="flex size-7 shrink-0 items-center justify-center rounded-md bg-foreground text-background transition-colors duration-[150ms] hover:bg-foreground/90 focus-visible:outline-2 focus-visible:outline-ring"
-            >
-              <Square aria-hidden className="size-3 fill-current" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              aria-label={t('composer.send')}
-              disabled={!input.trim() || isMerged || isAwaitingApproval}
-              onClick={() => {
-                handleSend();
-              }}
-              className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground transition-colors duration-[150ms] hover:bg-primary/90 focus-visible:outline-2 focus-visible:outline-ring disabled:bg-muted disabled:text-muted-foreground"
-            >
-              <ArrowUp aria-hidden className="size-3.5" />
-            </button>
-          )}
-        </div>
+      {/* 统一复用主会话完整 Composer（保留附件、模型/思考强度、上下文环、权限模式与引用胶囊） */}
+      <div className="shrink-0 border-t border-border">
+        <SessionComposer
+          sessionId={
+            liveSideSessionId ?? (isLiveBackend ? sourceSessionId : null)
+          }
+          draftKeyOverride={`fork:${tab.id}`}
+          history={thread.turns
+            .filter((turn) => turn.role === 'user')
+            .map((turn) => turn.text)}
+          running={isStreaming}
+          disabled={isMerged || isAwaitingApproval}
+          flush
+          isSplitPane
+          placeholder={
+            isMerged ? t('fork.mergedNotice') : t('fork.placeholder')
+          }
+          onStop={handleStop}
+          onSubmit={(text) => {
+            handleSend(text);
+          }}
+        />
       </div>
     </div>
   );

@@ -26,7 +26,7 @@ import {
 } from 'react';
 import { toast } from 'sonner';
 
-import { permLabelKey, validateBotHandle } from '../model/panel-helpers';
+import { permLabelKey, validateBotName } from '../model/panel-helpers';
 
 import { BotAgentPicker } from './BotAgentPicker';
 import { BotInfoDrills } from './BotInfoDrills';
@@ -211,14 +211,14 @@ export function BotSettingsView({
 }: BotSettingsViewProps) {
   const { t, pick } = useI18n();
   const rootRef = useRef<HTMLDivElement>(null);
-  const displayName = pureBotName(bot.handle);
+  const displayName = pureBotName(bot.name);
 
   const [avatarOpen, setAvatarOpen] = useState(false);
   const [nameDraft, setNameDraft] = useState(displayName);
 
   useEffect(() => {
-    setNameDraft(pureBotName(bot.handle));
-  }, [bot.handle]);
+    setNameDraft(pureBotName(bot.name));
+  }, [bot.name]);
 
   useEffect(() => {
     rootRef.current?.focus();
@@ -260,21 +260,21 @@ export function BotSettingsView({
 
   const commitName = async () => {
     const cleaned = pureBotName(nameDraft);
-    const result = validateBotHandle(
+    const result = validateBotName(
       cleaned,
-      bot.handle,
-      allBots.map((b) => b.handle),
+      bot.name,
+      allBots.map((b) => b.name),
     );
     if ('errorKey' in result) {
       toast.error(t(result.errorKey));
       setNameDraft(displayName);
       return;
     }
-    if (result.handle === bot.handle) {
+    if (result.name === bot.name) {
       setNameDraft(displayName);
       return;
     }
-    await onUpdateBot({ handle: result.handle });
+    await onUpdateBot({ name: result.name });
     toast.success(t('bot.updated'));
   };
 
@@ -348,7 +348,7 @@ export function BotSettingsView({
     c.allowed_bot_ids.includes(bot.id),
   ).length;
   const toolCount = [
-    bot.tools_config.web,
+    harnessId === 'agy' ? true : bot.tools_config.web,
     bot.tools_config.browser,
     bot.tools_config.terminal,
     bot.tools_config.computer_use,
@@ -460,10 +460,11 @@ export function BotSettingsView({
                   className="shrink-0 rounded-[8px] ring-1 ring-foreground/[0.10] transition-transform ring-inset hover:scale-[1.03]"
                 >
                   <BotAvatar
+                    botId={bot.id}
                     icon={isBotIconName(bot.icon) ? bot.icon : undefined}
                     color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
                     avatar={bot.avatar_ref ?? undefined}
-                    name={bot.display_name || bot.handle}
+                    name={bot.name}
                     size="md"
                   />
                 </button>
@@ -490,7 +491,7 @@ export function BotSettingsView({
                 className="sr-only"
                 htmlFor={`bot-settings-name-${bot.id}`}
               >
-                {t('bot.handle')}
+                {t('bot.name')}
               </label>
               <input
                 id={`bot-settings-name-${bot.id}`}

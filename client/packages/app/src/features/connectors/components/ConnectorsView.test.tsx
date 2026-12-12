@@ -63,8 +63,8 @@ describe('ConnectorsView', () => {
 
     const qqCard = await screen.findByRole('article', { name: 'QQ' });
 
-    // Toggle @qa-watch chip on QQ
-    const qaChip = within(qqCard).getByRole('button', { name: '@qa-watch' });
+    // Toggle QA Watch chip on QQ
+    const qaChip = within(qqCard).getByRole('button', { name: 'QA Watch' });
     expect(qaChip).toHaveAttribute('aria-pressed', 'false');
     await user.click(qaChip);
     await waitFor(() => {
@@ -76,11 +76,11 @@ describe('ConnectorsView', () => {
       within(qqCard).getByRole('button', { name: /QQ 默认回复的 Bot/ }),
     );
     await user.click(
-      await screen.findByRole('menuitem', { name: '@researcher' }),
+      await screen.findByRole('menuitem', { name: 'Researcher' }),
     );
     await waitFor(() => {
       expect(backend.connectors[0]?.default_bot_id).toBe(
-        backend.botIdByHandle('researcher'),
+        backend.botIdByHandle('Researcher'),
       );
     });
 
