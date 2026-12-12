@@ -6311,23 +6311,33 @@ export interface components {
       'keep_current' | 'switch_on_next_turn' | 'fork_new_session';
     /**
      * HandoverRequest
-     * @description 零中断 `Hand to bot` 移交请求。
+     * @description 统一会话交接请求（默认按目标 Bot 默认引擎创建接力新会话，双向落盘回执并自动启动首轮 Run）。
      */
     HandoverRequest: {
+      /**
+       * Auto Start Run
+       * @default true
+       */
+      auto_start_run: boolean;
       /** Expected Revision */
       expected_revision?: number | null;
       /** @default latest_status */
       handoff_strategy: components['schemas']['HandoffStrategy'];
-      /** @default keep_current */
+      /** @default fork_new_session */
       harness_policy: components['schemas']['HandoverHarnessPolicy'];
       /** Instruction */
       instruction?: string | null;
       /** Target Bot Id */
       target_bot_id: string;
+      /**
+       * Transfer Worktree
+       * @default true
+       */
+      transfer_worktree: boolean;
     };
     /**
      * HandoverResponse
-     * @description 零中断 `Hand to bot` 移交响应。
+     * @description 统一会话交接响应。
      */
     HandoverResponse: {
       /**
@@ -6335,6 +6345,8 @@ export interface components {
        * @default false
        */
       active_run_interrupted: boolean;
+      /** Handoff Summary */
+      handoff_summary?: string | null;
       /** Instruction Queue Item Id */
       instruction_queue_item_id?: string | null;
       /** Instruction Run Id */
@@ -8075,8 +8087,12 @@ export interface components {
         components['schemas']['SessionPermissionMode'] | null;
       /** Pinned */
       pinned?: boolean | null;
+      /** Project Id */
+      project_id?: string | null;
       /** Title */
       title?: string | null;
+      /** Worktree Id */
+      worktree_id?: string | null;
     };
     /** @enum {string} */
     SessionPermissionMode:

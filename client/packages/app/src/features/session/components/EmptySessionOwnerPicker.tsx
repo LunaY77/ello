@@ -45,6 +45,8 @@ export function EmptySessionOwnerPicker({
         target_bot_id: nextBot.id,
         handoff_strategy: 'latest_status',
         harness_policy: 'switch_on_next_turn',
+        transfer_worktree: true,
+        auto_start_run: false,
         expected_revision: sessionRevision,
       });
       await onUpdated();

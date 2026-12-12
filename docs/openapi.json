@@ -7777,8 +7777,13 @@
       },
       "HandoverRequest": {
         "additionalProperties": false,
-        "description": "零中断 `Hand to bot` 移交请求。",
+        "description": "统一会话交接请求（默认按目标 Bot 默认引擎创建接力新会话，双向落盘回执并自动启动首轮 Run）。",
         "properties": {
+          "auto_start_run": {
+            "default": true,
+            "title": "Auto Start Run",
+            "type": "boolean"
+          },
           "expected_revision": {
             "anyOf": [
               {
@@ -7797,7 +7802,7 @@
           },
           "harness_policy": {
             "$ref": "#/components/schemas/HandoverHarnessPolicy",
-            "default": "keep_current"
+            "default": "fork_new_session"
           },
           "instruction": {
             "anyOf": [
@@ -7814,6 +7819,11 @@
             "minLength": 1,
             "title": "Target Bot Id",
             "type": "string"
+          },
+          "transfer_worktree": {
+            "default": true,
+            "title": "Transfer Worktree",
+            "type": "boolean"
           }
         },
         "required": [
@@ -7824,12 +7834,23 @@
       },
       "HandoverResponse": {
         "additionalProperties": false,
-        "description": "零中断 `Hand to bot` 移交响应。",
+        "description": "统一会话交接响应。",
         "properties": {
           "active_run_interrupted": {
             "default": false,
             "title": "Active Run Interrupted",
             "type": "boolean"
+          },
+          "handoff_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Handoff Summary"
           },
           "instruction_queue_item_id": {
             "anyOf": [
@@ -12237,6 +12258,17 @@
             ],
             "title": "Pinned"
           },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
           "title": {
             "anyOf": [
               {
@@ -12248,6 +12280,17 @@
               }
             ],
             "title": "Title"
+          },
+          "worktree_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worktree Id"
           }
         },
         "required": [

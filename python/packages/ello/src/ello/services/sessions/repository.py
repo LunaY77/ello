@@ -382,6 +382,8 @@ class SessionRepository:
         *,
         expected_revision: int,
         bot_id: str | Unset = UNSET,
+        project_id: str | Unset | None = UNSET,
+        worktree_id: str | Unset | None = UNSET,
         session_kind: SessionKind | Unset = UNSET,
         ephemeral: bool | Unset = UNSET,
         title: str | Unset = UNSET,
@@ -400,11 +402,13 @@ class SessionRepository:
         computer_target_override: ComputerTarget | Unset | None = UNSET,
         last_suggestion: str | Unset | None = UNSET,
     ) -> SessionRow:
-        """按乐观锁 `expected_revision` 更新会话属性、覆写配置或执行移交/转正。"""
+        """按乐观锁 `expected_revision` 更新会话属性、绑定工作区、覆写配置或执行移交/转正。"""
         values: dict[str, Any] = {"updated_at": self.db.now()}
         patch: dict[str, Any] = {}
         for key, val in (
             ("bot_id", bot_id),
+            ("project_id", project_id),
+            ("worktree_id", worktree_id),
             ("session_kind", session_kind),
             ("title", title),
             ("archived_at", archived_at),

@@ -48,7 +48,10 @@ import {
 import { BotGroupRow } from './BotGroupRow';
 import { BotRow } from './BotRow';
 import { DeleteBotDialog } from './DeleteBotDialog';
-import { HandToBotDialog } from './HandToBotDialog';
+import {
+  SessionHandoverDialog,
+  type SessionHandoverPayload,
+} from './SessionHandoverDialog';
 import { ResetHomeChatDialog } from './ResetHomeChatDialog';
 import { SessionRow, type SessionRowPatch } from './SessionRow';
 
@@ -122,9 +125,6 @@ import {
   useWorkbenchActions,
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
-
-type HandoffTarget =
-  { kind: 'session'; session: Session } | { kind: 'bot'; bot: Bot };
 
 interface BusyResetState {
   bot: Bot;
@@ -257,9 +257,7 @@ export function Sidebar({
   const inlineInputRef = useRef<HTMLInputElement>(null);
 
   // Modal states
-  const [handoffTarget, setHandoffTarget] = useState<HandoffTarget | null>(
-    null,
-  );
+  const [handoffTarget, setHandoffTarget] = useState<Session | null>(null);
   const [deleteBotTarget, setDeleteBotTarget] = useState<Bot | null>(null);
   const [busyReset, setBusyReset] = useState<BusyResetState | null>(null);
   const [groupModal, setGroupModal] = useState<GroupModalState | null>(null);
@@ -973,33 +971,46 @@ export function Sidebar({
   );
 
   const handleConfirmHandoff = useCallback(
-    async (targetBotId: string, instruction: string) => {
+    async (payload: SessionHandoverPayload) => {
       if (!shell || !handoffTarget) return;
-      const targetBot = bots.find((b) => b.id === targetBotId);
-      const targetLabel =
-        handoffTarget.kind === 'session'
-          ? handoffTarget.session.title || t('nav.newChat')
-          : botDisplayName(handoffTarget.bot);
-      if (handoffTarget.kind === 'session') {
-        await shell.api.handoverSession(handoffTarget.session.id, {
-          target_bot_id: targetBotId,
-          handoff_strategy: 'recent_turns',
-          harness_policy: 'keep_current',
-          instruction: instruction.trim() || null,
-          expected_revision: handoffTarget.session.revision,
-        });
-      }
+      const targetBot = bots.find((b) => b.id === payload.targetBotId);
+      const res = await shell.api.handoverSession(handoffTarget.id, {
+        target_bot_id: payload.targetBotId,
+        handoff_strategy: payload.strategy,
+        harness_policy: 'fork_new_session',
+        transfer_worktree: true,
+        auto_start_run: true,
+        instruction: payload.note.trim() || null,
+        expected_revision: handoffTarget.revision,
+      });
+      // 先写缓存、再在目标 Bot Space 打开标签页、最后跳路由，保证零闪烁进入目标接力会话
+      queryClient.setQueryData(queryKeys.session(res.session.id), res.session);
+      getWorkbenchActions().openSessionTab({
+        botId: res.target_bot_id,
+        sessionId: res.session.id,
+        title: res.session.title || t('nav.newChat'),
+      });
+      navigate(res.session.id);
+      onNavigate?.();
+      setHandoffTarget(null);
       await refreshAfterMutation();
       if (targetBot) {
-        toast(
+        toast.success(
           t('bot.handToBotDone', {
             name: targetBot.name,
           }),
         );
       }
-      setHandoffTarget(null);
     },
-    [bots, handoffTarget, refreshAfterMutation, shell, t],
+    [
+      bots,
+      handoffTarget,
+      onNavigate,
+      queryClient,
+      refreshAfterMutation,
+      shell,
+      t,
+    ],
   );
 
   const teardownBotSpaceResources = useCallback(
@@ -1196,9 +1207,6 @@ export function Sidebar({
           onToggleMute={() => {
             void handleToggleMuteBot(bot);
           }}
-          onHandToBot={() => {
-            setHandoffTarget({ kind: 'bot', bot });
-          }}
           onDeleteBot={() => {
             setDeleteBotTarget(bot);
           }}
@@ -1226,6 +1234,9 @@ export function Sidebar({
                 onStartFreshHomeChat={() => {
                   void handleStartFreshHomeChat(bot);
                 }}
+                onHandToBot={(targetSession) => {
+                  setHandoffTarget(targetSession);
+                }}
                 onNavigate={onNavigate}
               />
             ) : null}
@@ -1242,7 +1253,7 @@ export function Sidebar({
                 onPatchSession={handlePatchSession}
                 onDelete={handleDeleteSession}
                 onHandToBot={(targetSession) => {
-                  setHandoffTarget({ kind: 'session', session: targetSession });
+                  setHandoffTarget(targetSession);
                 }}
                 onNavigate={onNavigate}
               />
@@ -1703,27 +1714,18 @@ export function Sidebar({
       </div>
 
       {/* 弹窗组 */}
-      <HandToBotDialog
+      <SessionHandoverDialog
         open={handoffTarget !== null}
         onOpenChange={(open) => {
           if (!open) setHandoffTarget(null);
         }}
-        targetName={
-          handoffTarget?.kind === 'session'
-            ? handoffTarget.session.title || t('nav.newChat')
-            : handoffTarget?.kind === 'bot'
-              ? botDisplayName(handoffTarget.bot)
-              : ''
-        }
-        currentBotId={
-          handoffTarget?.kind === 'session'
-            ? handoffTarget.session.bot_id
-            : handoffTarget?.kind === 'bot'
-              ? handoffTarget.bot.id
-              : null
-        }
+        sessionTitle={handoffTarget?.title || t('nav.newChat')}
+        hasProject={Boolean(
+          handoffTarget?.project_id || handoffTarget?.worktree_id,
+        )}
+        currentBotId={handoffTarget?.bot_id ?? null}
         bots={bots}
-        onHandOver={handleConfirmHandoff}
+        onConfirm={handleConfirmHandoff}
       />
 
       <DeleteBotDialog

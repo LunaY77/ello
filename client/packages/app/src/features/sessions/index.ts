@@ -23,9 +23,11 @@ export {
   type DeleteBotDialogProps,
 } from './components/DeleteBotDialog';
 export {
-  HandToBotDialog,
-  type HandToBotDialogProps,
-} from './components/HandToBotDialog';
+  SessionHandoverDialog,
+  type SessionHandoverDialogProps,
+  type SessionHandoverPayload,
+  type SessionHandoverStrategy,
+} from './components/SessionHandoverDialog';
 export {
   ResetHomeChatDialog,
   type ResetHomeChatDialogProps,

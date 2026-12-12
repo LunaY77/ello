@@ -34,7 +34,7 @@ from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello.services.sessions.repository import SessionRepository
 from ello.tracing.context import is_valid_trace_id, new_trace_context, trace_context_scope
 from ello_agent.errors import ElloError
-from ello_agent.session import RunStartedData
+from ello_agent.session import RunStartedData, SystemNoticeRecordV4
 
 from .gate import ConcurrencyGate, SlotPermit
 from .journal import SessionJournal
@@ -599,6 +599,18 @@ class RunExecutor:
                 )
         return await handle.wait()
 
+    async def _load_persisted_handoff_context(self, session_id: str) -> str | None:
+        """首轮运行无 `harness_ref` 时从目标会话 DAG 回读持久化 `handoff.received` / `handoff.pack` 交接上下文。"""
+        records = await self._journal.read_active_records(session_id)
+        for record in reversed(records):
+            if (
+                isinstance(record, SystemNoticeRecordV4)
+                and record.data.code in {"handoff.received", "handoff.pack"}
+                and record.data.text.strip()
+            ):
+                return record.data.text.strip()
+        return None
+
     async def _build_execution_request(
         self,
         active: ActiveRun,
@@ -608,7 +620,7 @@ class RunExecutor:
         handoff_context: str | None,
         resume_from_interrupted: bool,
     ) -> HarnessExecutionRequest:
-        """组装下发给 `HarnessRunnerPort.start` 的完整执行上下文。"""
+        """组装下发给 `HarnessRunnerPort.start` 的完整执行上下文（首轮自动装载持久化交接摘要）。"""
         bot = await self._bot_repo.get(session_row.bot_id)
         worktree = await self._session_repo.get_worktree(session_row.worktree_id) if session_row.worktree_id else None
         cwd = worktree.path if worktree is not None else str(self._db.home / "bots" / session_row.bot_id / "workspace")
@@ -622,6 +634,9 @@ class RunExecutor:
         )
         effective_perm = resolve_permission_mode(session_row, bot)
         valid_ref = session_row.harness_ref if (session_row.harness_ref and not session_row.harness_ref_stale) else None
+        resolved_handoff = handoff_context
+        if valid_ref is None and resolved_handoff is None:
+            resolved_handoff = await self._load_persisted_handoff_context(session_row.id)
         trace_ctx = active.trace_context
         return HarnessExecutionRequest(
             run_id=active.run_id,
@@ -636,7 +651,7 @@ class RunExecutor:
             permission_mode=effective_perm,
             cwd=cwd,
             inputs=inputs,
-            handoff_context=handoff_context,
+            handoff_context=resolved_handoff,
             resume_from_interrupted=resume_from_interrupted,
             traceparent=trace_ctx.traceparent if trace_ctx is not None else None,
             tracestate=trace_ctx.tracestate if trace_ctx is not None else None,

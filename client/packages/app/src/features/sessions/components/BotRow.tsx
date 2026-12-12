@@ -1,5 +1,4 @@
 import {
-  ArrowRightLeft,
   BellOff,
   ChevronRight,
   Copy,
@@ -85,7 +84,6 @@ export interface BotRowProps {
   onOpenSettings: () => void;
   onTogglePause: () => void;
   onToggleMute: () => void;
-  onHandToBot: () => void;
   onDeleteBot: () => void;
 }
 
@@ -119,7 +117,6 @@ export const BotRow = memo(function BotRow({
   onOpenSettings,
   onTogglePause,
   onToggleMute,
-  onHandToBot,
   onDeleteBot,
 }: BotRowProps) {
   const { t } = useI18n();
@@ -224,10 +221,6 @@ export const BotRow = memo(function BotRow({
         <Item onSelect={onOpenSettings}>
           <Settings />
           {t('bot.settingsMenu')}
-        </Item>
-        <Item onSelect={onHandToBot}>
-          <ArrowRightLeft />
-          {t('bot.handToBot')}
         </Item>
         <Item
           onSelect={() => {

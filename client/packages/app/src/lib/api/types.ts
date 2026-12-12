@@ -852,6 +852,9 @@ export type RecordLine =
   | RecordLineBase<
       'system.notice',
       {
+        code?: string;
+        text?: string;
+        metadata?: Record<string, unknown>;
         notice_kind?: string;
         title?: string;
         body?: string;

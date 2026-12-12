@@ -1,5 +1,6 @@
 import {
   Archive,
+  ArrowRightLeft,
   BellRing,
   ChevronRight,
   CircleAlert,
@@ -18,13 +19,18 @@ import {
   eventLabel,
   type EventInput,
 } from '../../model/event-input';
-import type { Step } from '../../model/steps';
+import type { HandoffNoticeStep, Step } from '../../model/steps';
 
 import { RunErrorCard } from './RunErrorCard';
 
 import { Breathing } from '@/components/status';
 import { useI18n } from '@/hooks/use-i18n';
-import { useExpanded, useWorkbenchActions } from '@/store/workbench';
+import { navigate } from '@/lib/navigation';
+import {
+  getWorkbenchActions,
+  useExpanded,
+  useWorkbenchActions,
+} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 import { clock, timeOfDay } from '@/utils/format';
 
@@ -319,3 +325,110 @@ export function TitlePill({ title }: { title: string }) {
     </Pill>
   );
 }
+
+/** 持久化双向会话交接回执卡（源自 `.v4.jsonl` `handoff.sent` / `handoff.received`，刷新后完整保留并支持双向直跳）。 */
+export const HandoffReceiptCard = memo(function HandoffReceiptCard({
+  step,
+}: {
+  step: HandoffNoticeStep;
+}) {
+  const { pick } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const detailsId = useId();
+  const peerName =
+    step.peerBotName ??
+    step.peerSessionTitle ??
+    pick({ zh: '另一位 Bot', en: 'another bot' });
+  const peerLinkLabel =
+    step.peerSessionTitle ??
+    step.peerBotName ??
+    pick({ zh: '查看会话', en: 'Open session' });
+  const isReceived = step.direction === 'received';
+  const showSummary = isReceived && step.summary.trim().length > 0;
+
+  const handleJumpPeer = () => {
+    if (!step.peerSessionId) return;
+    if (step.peerBotId) {
+      getWorkbenchActions().openSessionTab({
+        botId: step.peerBotId,
+        sessionId: step.peerSessionId,
+        title: peerLinkLabel,
+      });
+    }
+    navigate(step.peerSessionId);
+  };
+
+  return (
+    <div
+      data-testid={
+        isReceived ? 'handoff-receipt-received' : 'handoff-receipt-sent'
+      }
+      className="flex flex-col gap-1.5 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs text-muted-foreground"
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        <ArrowRightLeft
+          aria-hidden
+          className="size-3.5 shrink-0 text-foreground"
+        />
+        <span className="font-medium text-foreground">
+          {isReceived
+            ? pick({
+                zh: `承接自 ${peerName} 的移交会话`,
+                en: `Handed over from ${peerName}`,
+              })
+            : pick({
+                zh: `已移交给 ${peerName} 接力处理`,
+                en: `Handed over to ${peerName}`,
+              })}
+        </span>
+        {step.peerSessionId ? (
+          <button
+            type="button"
+            onClick={handleJumpPeer}
+            className="text-link underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {peerLinkLabel}
+          </button>
+        ) : null}
+        {showSummary ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            aria-controls={detailsId}
+            onClick={() => {
+              setExpanded((prev) => !prev);
+            }}
+            className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            <span>
+              {pick({
+                zh: expanded ? '收起交接摘要' : '查看交接摘要',
+                en: expanded ? 'Hide summary' : 'View summary',
+              })}
+            </span>
+            <ChevronRight
+              aria-hidden
+              className={cn(
+                'size-3 transition-transform duration-[120ms]',
+                expanded && 'rotate-90',
+              )}
+            />
+          </button>
+        ) : null}
+      </div>
+      {step.note ? (
+        <p className="text-xs leading-relaxed text-foreground/85">
+          {step.note}
+        </p>
+      ) : null}
+      {showSummary && expanded ? (
+        <pre
+          id={detailsId}
+          className="max-h-60 overflow-auto rounded-[8px] border border-border bg-muted/35 p-2.5 font-mono text-2xs leading-relaxed whitespace-pre-wrap text-foreground/85"
+        >
+          {step.summary}
+        </pre>
+      ) : null}
+    </div>
+  );
+});

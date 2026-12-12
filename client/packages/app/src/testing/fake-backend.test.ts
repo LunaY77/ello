@@ -148,6 +148,8 @@ describe('FakeBackend OpenAPI contract', () => {
       target_bot_id: SEED_BOT_IDS.researcher,
       harness_policy: 'switch_on_next_turn',
       handoff_strategy: 'latest_status',
+      transfer_worktree: true,
+      auto_start_run: false,
     });
     expect(handed.session.bot_id).toBe(SEED_BOT_IDS.researcher);
   });

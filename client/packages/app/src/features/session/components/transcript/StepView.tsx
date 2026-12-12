@@ -8,6 +8,7 @@ import { AssistantActions } from './AssistantActions';
 import {
   CompactionPill,
   EventCard,
+  HandoffReceiptCard,
   PrunePill,
   ResumeNote,
   RunEnd,
@@ -237,6 +238,8 @@ export const StepView = memo(function StepView({
       return <PrunePill />;
     case 'title':
       return <TitlePill title={step.title} />;
+    case 'handoff.notice':
+      return <HandoffReceiptCard step={step} />;
     case 'delegation':
       return <DelegationCard step={step} />;
     case 'delegation.more':

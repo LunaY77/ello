@@ -7,10 +7,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, cast
 
+from sqlalchemy import or_, select
+
 from ello.core.database import Database
-from ello.core.errors import ResourceNotFoundError
+from ello.core.errors import ResourceNotFoundError, RevisionConflictError
 from ello.core.logging import log
-from ello.models import BotRow, SessionRow, WorktreeRow
+from ello.models import BotRow, ProjectRow, SessionRow, WorkItemRow, WorktreeRow
 from ello.models.enums import (
     ID_PREFIX_SESSION,
     ComputerTarget,
@@ -46,11 +48,37 @@ from .repository import UNSET, SessionRepository
 
 
 def _is_handoff_pack_from(record: SessionRecordV4, main_session_id: str) -> bool:
-    """判断记录是否为来自指定主会话的交接摘要节点。"""
-    if not isinstance(record, SystemNoticeRecordV4) or record.data.code != "handoff.pack":
+    """判断记录是否为来自指定主会话的交接摘要节点（兼容旧 `handoff.pack` 与新 `handoff.received`）。"""
+    if not isinstance(record, SystemNoticeRecordV4) or record.data.code not in {"handoff.pack", "handoff.received"}:
         return False
     meta = record.data.metadata
     return isinstance(meta, dict) and meta.get("source_session_id") == main_session_id
+
+
+_ACTIVE_HANDOFF_ITEM_STATUSES = ("needs_you", "in_progress", "waiting", "planned")
+_MAX_HANDOFF_ACTIVE_ITEMS = 5
+
+
+def _build_handover_title(source: SessionRow, source_bot: BotRow, target_bot: BotRow) -> str:
+    """生成目标接力会话标题，保留源会话上下文并标明接手 Bot。"""
+    base = source.title.strip() or source_bot.name
+    return f"{base} → {target_bot.name}"[:200]
+
+
+def _build_handover_kickoff_text(source_bot_name: str, note: str | None) -> str:
+    """构造交接后自动触发目标 Bot 首轮接力 Run 的首条指令。
+
+    - 若用户填写了交接备注，直接以用户备注驱动接力；
+    - 若用户留空备注，使用明确的中性接力引导语，促使目标引擎读取 `handoff_context`
+      并向用户总结上一会话成果及下一步行动，避免落入空会话。
+    """
+    cleaned = note.strip() if note else ""
+    if cleaned:
+        return cleaned
+    return (
+        f"已接手来自「{source_bot_name}」的移交会话。"
+        "请基于交接上下文简明总结上一会话已完成的工作与当前状态，并说明下一步如何继续。"
+    )
 
 
 def _default_fork_title(source: SessionRow, mode: str) -> str:
@@ -435,29 +463,240 @@ class SessionHandoverService:
         previous_bot_id: str,
         request: HandoverRequest,
     ) -> HandoverResponse:
-        """通过 `handoff` 分叉创建新会话并可选投递首条交接指令。"""
-        forked = await self.fork_session(
-            source.id,
-            ForkRequest(
-                mode="handoff",
-                target_bot_id=target_bot.id,
-                target_harness=as_harness_id(target_bot.default_harness_id),
-                handoff_strategy=request.handoff_strategy,
-            ),
+        """统一会话交接主路径：新建目标 Bot 接力会话、转移 Worktree 归属、落盘双向持久化回执并自动启动首轮接力 Run。"""
+        if request.expected_revision is not None and source.revision != request.expected_revision:
+            raise RevisionConflictError(
+                entity="session",
+                entity_id=source.id,
+                expected_revision=request.expected_revision,
+                current_revision=source.revision,
+            )
+
+        async with self._scheduler.session_lock(source.id):
+            live_source = await self._require_session(source.id)
+            source_bot = await self._require_bot(live_source.bot_id)
+            project, worktree, active_items = await self._load_handover_context_metadata(live_source)
+            fork_point = live_source.active_head_node_id
+            target_harness = as_harness_id(target_bot.default_harness_id)
+            new_sid = generate_id(ID_PREFIX_SESSION)
+            new_title = _build_handover_title(live_source, source_bot, target_bot)
+            cwd = worktree.path if worktree is not None else str(self._db.home / "bots" / target_bot.id / "workspace")
+            effective_model = target_bot.default_model or "default"
+            cleaned_note = request.instruction.strip() if request.instruction and request.instruction.strip() else None
+
+            # 目标会话始终使用目标 Bot 自己的默认引擎与默认模型（model_override=None 避免把源引擎模型串给目标引擎）
+            new_row = await self._session_repo.create(
+                session_id=new_sid,
+                session_kind="project",
+                bot_id=target_bot.id,
+                harness_id=target_harness,
+                project_id=live_source.project_id,
+                worktree_id=live_source.worktree_id,
+                forked_from_session_id=live_source.id,
+                forked_at_node_id=fork_point,
+                ephemeral=False,
+                title=new_title,
+                model_override=None,
+                effort_override=live_source.effort_override,
+                fast_override=bool(live_source.fast_override) if live_source.fast_override is not None else None,
+                permission_mode_override=cast("SessionPermissionMode | None", live_source.permission_mode_override),
+                computer_target_override=cast("ComputerTarget | None", live_source.computer_target_override),
+                context_window=live_source.context_window,
+            )
+
+            worktree_owner_updated = False
+            if request.transfer_worktree and live_source.worktree_id is not None:
+                worktree_owner_updated = await self._transfer_worktree_owner(live_source.worktree_id, target_bot.id)
+
+            handoff_summary = await self._write_bidirectional_handover_notices(
+                source=live_source,
+                source_bot=source_bot,
+                target=new_row,
+                target_bot=target_bot,
+                fork_point=fork_point,
+                strategy=request.handoff_strategy,
+                cwd=cwd,
+                model=effective_model,
+                project=project,
+                worktree=worktree,
+                active_items=active_items,
+                note=cleaned_note,
+            )
+
+        inst_run_id: str | None = None
+        inst_qid: str | None = None
+        if request.auto_start_run:
+            # 无论是否填写备注，均自动触发目标会话首轮接力 Run（不阻断源会话既有运行）
+            kickoff_text = _build_handover_kickoff_text(source_bot.name, cleaned_note)
+            submitted = await self._scheduler.submit_message(
+                new_sid,
+                RunInputItem(input_id=generate_id("inp_"), text=kickoff_text),
+                delivery_mode="auto",
+            )
+            inst_run_id = submitted.run_id
+            inst_qid = submitted.queue_item_id
+
+        log.info(
+            "统一会话交接完成（新建目标 Bot 接力会话 + 双向回执）",
+            event_name="session_handover_fork_completed",
+            source_session_id=live_source.id,
+            target_session_id=new_sid,
+            from_bot_id=previous_bot_id,
+            to_bot_id=target_bot.id,
+            strategy=request.handoff_strategy,
+            worktree_owner_updated=worktree_owner_updated,
+            auto_start_run=request.auto_start_run,
+            instruction_run_id=inst_run_id,
         )
-        inst_run_id, inst_qid = await self._submit_handover_instruction(forked.session.id, request.instruction)
         return HandoverResponse(
             mode="fork_new_session",
-            session=await self._get_session(forked.session.id),
-            source_session_id=source.id,
+            session=await self._get_session(new_sid),
+            source_session_id=live_source.id,
             previous_bot_id=previous_bot_id,
             target_bot_id=target_bot.id,
-            worktree_owner_updated=False,
+            worktree_owner_updated=worktree_owner_updated,
             pending_harness_switch=None,
             instruction_run_id=inst_run_id,
             instruction_queue_item_id=inst_qid,
+            handoff_summary=handoff_summary,
             active_run_interrupted=False,
         )
+
+    async def _load_handover_context_metadata(
+        self,
+        source: SessionRow,
+    ) -> tuple[ProjectRow | None, WorktreeRow | None, list[tuple[str, str, str]]]:
+        """读取交接包所需的项目、Worktree 与关联活跃工作项摘要（最多 5 条）。"""
+        async with self._db.read_session() as db_session:
+            project = await db_session.get(ProjectRow, source.project_id) if source.project_id else None
+            worktree = await db_session.get(WorktreeRow, source.worktree_id) if source.worktree_id else None
+            conditions = [WorkItemRow.session_id == source.id, WorkItemRow.owner_bot_id == source.bot_id]
+            if source.worktree_id is not None:
+                conditions.append(WorkItemRow.worktree_id == source.worktree_id)
+            stmt = (
+                select(WorkItemRow)
+                .where(WorkItemRow.status.in_(_ACTIVE_HANDOFF_ITEM_STATUSES), or_(*conditions))
+                .order_by(WorkItemRow.updated_at.desc(), WorkItemRow.id.desc())
+                .limit(_MAX_HANDOFF_ACTIVE_ITEMS)
+            )
+            rows = (await db_session.execute(stmt)).scalars().all()
+            items = [(row.id, row.status, row.title) for row in rows]
+        return project, worktree, items
+
+    async def _transfer_worktree_owner(self, worktree_id: str, target_bot_id: str) -> bool:
+        """在独立写事务内同步转移 Worktree 的 `owner_bot_id` 并广播变更事件。"""
+        async with self._db.uow() as uow:
+            worktree = await uow.session.get(WorktreeRow, worktree_id)
+            if worktree is None:
+                return False
+            if worktree.owner_bot_id == target_bot_id:
+                return False
+            await self._session_repo.update_worktree_owner_in_tx(
+                uow.session,
+                worktree.id,
+                expected_revision=worktree.revision,
+                owner_bot_id=target_bot_id,
+            )
+            uow.track(
+                "worktree",
+                "updated",
+                worktree.id,
+                scope={"project_id": worktree.project_id, "worktree_id": worktree.id},
+                revision=worktree.revision + 1,
+                patch={"owner_bot_id": target_bot_id},
+            )
+        return True
+
+    async def _write_bidirectional_handover_notices(
+        self,
+        *,
+        source: SessionRow,
+        source_bot: BotRow,
+        target: SessionRow,
+        target_bot: BotRow,
+        fork_point: str | None,
+        strategy: Literal["latest_status", "recent_turns", "full_transcript"],
+        cwd: str,
+        model: str,
+        project: ProjectRow | None,
+        worktree: WorktreeRow | None,
+        active_items: Sequence[tuple[str, str, str]],
+        note: str | None,
+    ) -> str:
+        """初始化目标会话账本并向目标/源会话双向落盘 `handoff.received` 与 `handoff.sent` 持久化回执。"""
+        await self._journal.init_session(
+            target.id,
+            cwd=cwd,
+            agent=target_bot.name,
+            model=model,
+            parent_session_id=source.id,
+            forked_from_node_id=fork_point,
+        )
+        source_index = await self._journal.store.get_index(source.id)
+        chain_entries = source_index.chain_to(fork_point)
+        source_records = await self._journal.store.read_nodes(
+            source.id,
+            [entry.node_id for entry in chain_entries],
+        )
+        summary = compile_handoff_pack(
+            source_records,
+            strategy=strategy,
+            source_session_id=source.id,
+            forked_at_node_id=fork_point,
+            source_bot_name=source_bot.name,
+            source_session_title=source.title.strip() or None,
+            project_name=project.name if project is not None else None,
+            project_root=project.root_path if project is not None else None,
+            worktree_branch=worktree.branch if worktree is not None else None,
+            worktree_path=worktree.path if worktree is not None else None,
+            active_items=active_items,
+            note=note,
+        )
+        source_title = source.title.strip() or source_bot.name
+        await self._journal.append_notice(
+            target.id,
+            SystemNoticeData(
+                code="handoff.received",
+                text=summary,
+                metadata={
+                    "source_session_id": source.id,
+                    "source_session_title": source_title,
+                    "source_bot_id": source_bot.id,
+                    "source_bot_name": source_bot.name,
+                    "target_session_id": target.id,
+                    "target_session_title": target.title,
+                    "target_bot_id": target_bot.id,
+                    "target_bot_name": target_bot.name,
+                    "forked_at_node_id": fork_point,
+                    "strategy": strategy,
+                    "note": note,
+                },
+            ),
+        )
+        sent_text = (
+            f"Handed over to {target_bot.name}." if note is None else f"Handed over to {target_bot.name}: {note}"
+        )
+        await self._journal.append_notice(
+            source.id,
+            SystemNoticeData(
+                code="handoff.sent",
+                text=sent_text,
+                metadata={
+                    "source_session_id": source.id,
+                    "source_session_title": source_title,
+                    "source_bot_id": source_bot.id,
+                    "source_bot_name": source_bot.name,
+                    "target_session_id": target.id,
+                    "target_session_title": target.title,
+                    "target_bot_id": target_bot.id,
+                    "target_bot_name": target_bot.name,
+                    "forked_at_node_id": fork_point,
+                    "strategy": strategy,
+                    "note": note,
+                },
+            ),
+        )
+        return summary
 
     async def _apply_handover_in_db(
         self,

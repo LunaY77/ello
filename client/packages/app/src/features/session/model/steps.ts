@@ -147,8 +147,54 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
     case 'prune':
       state.steps.push({ kind: 'prune', key, turn: false });
       break;
-    case 'system.notice':
+    case 'system.notice': {
+      const code = typeof line.data.code === 'string' ? line.data.code : '';
+      if (
+        code === 'handoff.sent' ||
+        code === 'handoff.received' ||
+        code === 'handoff.pack'
+      ) {
+        const meta =
+          line.data.metadata && typeof line.data.metadata === 'object'
+            ? line.data.metadata
+            : {};
+        const direction = code === 'handoff.sent' ? 'sent' : 'received';
+        const str = (field: string): string | null => {
+          const val = meta[field];
+          return typeof val === 'string' && val.trim().length > 0 ? val : null;
+        };
+        const peerSessionId =
+          direction === 'sent'
+            ? str('target_session_id')
+            : str('source_session_id');
+        const peerSessionTitle =
+          direction === 'sent'
+            ? str('target_session_title')
+            : str('source_session_title');
+        const peerBotId =
+          direction === 'sent' ? str('target_bot_id') : str('source_bot_id');
+        const peerBotName =
+          direction === 'sent'
+            ? str('target_bot_name')
+            : str('source_bot_name');
+        const summary =
+          typeof line.data.text === 'string' ? line.data.text : '';
+        state.steps.push({
+          kind: 'handoff.notice',
+          key,
+          turn: false,
+          direction,
+          peerSessionId,
+          peerSessionTitle,
+          peerBotId,
+          peerBotName,
+          strategy: str('strategy'),
+          note: str('note'),
+          summary,
+        });
+      }
       break;
+    }
     case 'session.updated': {
       const title = line.data.title;
       // 第一次得到标题（自动标题）不是改名，不显示。

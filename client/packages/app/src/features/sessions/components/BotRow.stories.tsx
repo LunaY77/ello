@@ -51,7 +51,6 @@ const meta = {
     onOpenSettings: fn(),
     onTogglePause: fn(),
     onToggleMute: fn(),
-    onHandToBot: fn(),
     onDeleteBot: fn(),
   },
   decorators: [

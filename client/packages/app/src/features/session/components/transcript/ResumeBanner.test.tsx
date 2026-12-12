@@ -3,10 +3,13 @@ import userEvent from '@testing-library/user-event';
 import axe from 'axe-core';
 import { describe, expect, it, vi } from 'vitest';
 
-import { HandoffDialog } from './HandoffDialog';
+import { buildSteps } from '../../model/steps';
+
+import { HandoffReceiptCard } from './Blocks';
 import { ResumeBanner } from './ResumeBanner';
 
-import type { Bot } from '@/lib/api';
+import { SessionHandoverDialog } from '@/features/sessions';
+import type { Bot, RecordLine } from '@/lib/api';
 import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-seed';
 import { renderWithProviders } from '@/testing/RenderWithProviders';
 
@@ -15,7 +18,7 @@ const SAMPLE_BOTS: Bot[] = createDefaultBots('2026-12-02T08:00:00.000Z').slice(
   2,
 );
 
-describe('ResumeBanner & HandoffDialog (FE-P1-6 / D3 / D12)', () => {
+describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
   it('renders interrupted banner with one-click Resume CTA', async () => {
     const onResume = vi.fn();
     const user = userEvent.setup();
@@ -67,14 +70,15 @@ describe('ResumeBanner & HandoffDialog (FE-P1-6 / D3 / D12)', () => {
     });
   });
 
-  it('submits HandoffDialog with target bot, chosen strategy (3 options), and optional note', async () => {
-    const onConfirm = vi.fn();
+  it('submits unified SessionHandoverDialog with target bot (no @ prefix), strategy, and optional note', async () => {
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
     const user = userEvent.setup();
     renderWithProviders(
-      <HandoffDialog
+      <SessionHandoverDialog
         open
         onOpenChange={vi.fn()}
-        sourceLabel="@dev-lead · Claude Code"
+        sessionTitle="排查认证链路"
+        hasProject
         currentBotId={SEED_BOT_IDS.devLead}
         bots={SAMPLE_BOTS}
         onConfirm={onConfirm}
@@ -82,28 +86,90 @@ describe('ResumeBanner & HandoffDialog (FE-P1-6 / D3 / D12)', () => {
     );
 
     const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('移交当前会话')).toBeInTheDocument();
     expect(
-      within(dialog).getByText(/原会话保持原样不修改/),
+      within(dialog).getByText(/原会话记录完整保留/),
     ).toBeInTheDocument();
-    expect(
-      within(dialog).getByText('最新状态摘要（推荐）'),
-    ).toBeInTheDocument();
-    expect(within(dialog).getByText('摘要 + 最近轮次原文')).toBeInTheDocument();
-    expect(within(dialog).getByText('完整对话投影')).toBeInTheDocument();
+    // 严禁出现 @ 前缀，且当前 Bot 标记为“当前负责”
+    expect(within(dialog).getByText('Dev Lead')).toBeInTheDocument();
+    expect(within(dialog).queryByText('@Dev Lead')).toBeNull();
+    expect(within(dialog).getByText('当前负责')).toBeInTheDocument();
 
-    await user.click(within(dialog).getByText('摘要 + 最近轮次原文'));
+    await user.click(within(dialog).getByText('最新状态摘要（推荐）'));
     await user.type(
-      within(dialog).getByLabelText('交接说明（可选）'),
+      within(dialog).getByLabelText(/交接说明/),
       '请继续排查 SQLite 事务边界',
     );
-    await user.click(
-      within(dialog).getByRole('button', { name: '开启关联会话' }),
-    );
+    await user.click(within(dialog).getByTestId('handover-confirm-btn'));
 
     expect(onConfirm).toHaveBeenCalledWith({
       targetBotId: SAMPLE_BOTS[1]?.id,
-      strategy: 'recent_turns',
+      strategy: 'latest_status',
       note: '请继续排查 SQLite 事务边界',
     });
+  });
+
+  it('parses and renders persistent handoff.received and handoff.sent receipts from .v4.jsonl records', async () => {
+    const records: RecordLine[] = [
+      {
+        seq: 1,
+        node_id: 'nod_h1',
+        kind: 'system.notice',
+        data: {
+          code: 'handoff.received',
+          text: '## Handoff Pack (recent_turns)\n- Source bot: 全栈开发',
+          metadata: {
+            source_session_id: 'ses_src_1',
+            source_session_title: '排查认证链路',
+            source_bot_id: 'bot_src',
+            source_bot_name: '全栈开发',
+            strategy: 'recent_turns',
+            note: '重点看凭据回退',
+          },
+        },
+      },
+      {
+        seq: 2,
+        node_id: 'nod_h2',
+        kind: 'system.notice',
+        data: {
+          code: 'handoff.sent',
+          text: 'Handed over to 代码审查员.',
+          metadata: {
+            target_session_id: 'ses_dst_1',
+            target_session_title: '排查认证链路 → 代码审查员',
+            target_bot_id: 'bot_dst',
+            target_bot_name: '代码审查员',
+            strategy: 'recent_turns',
+          },
+        },
+      },
+    ];
+
+    const { steps } = buildSteps(records);
+    expect(steps).toHaveLength(2);
+    const [recvStep, sentStep] = steps;
+    expect(recvStep?.kind).toBe('handoff.notice');
+    expect(sentStep?.kind).toBe('handoff.notice');
+    if (recvStep?.kind !== 'handoff.notice' || sentStep?.kind !== 'handoff.notice') {
+      throw new Error('Expected handoff.notice steps');
+    }
+
+    const user = userEvent.setup();
+    renderWithProviders(
+      <>
+        <HandoffReceiptCard step={recvStep} />
+        <HandoffReceiptCard step={sentStep} />
+      </>,
+    );
+
+    const recvCard = screen.getByTestId('handoff-receipt-received');
+    expect(recvCard).toHaveTextContent('承接自 全栈开发 的移交会话');
+    expect(recvCard).toHaveTextContent('重点看凭据回退');
+    await user.click(within(recvCard).getByRole('button', { name: '查看交接摘要' }));
+    expect(recvCard).toHaveTextContent('## Handoff Pack (recent_turns)');
+
+    const sentCard = screen.getByTestId('handoff-receipt-sent');
+    expect(sentCard).toHaveTextContent('已移交给 代码审查员 接力处理');
   });
 });

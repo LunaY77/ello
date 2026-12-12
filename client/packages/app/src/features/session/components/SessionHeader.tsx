@@ -13,7 +13,6 @@ import { toast } from 'sonner';
 
 import { resolveSessionContext } from '../model/session-meta';
 
-import { HandoffDialog } from './transcript/HandoffDialog';
 import {
   getSideChatState,
   useSideChatStore,
@@ -23,7 +22,6 @@ import { SideChatsPopover } from './transcript/SideChatsPopover';
 import {
   getTranscriptState,
   useTranscriptStore,
-  type HandoffStrategy,
   type ProcessNoiseLevel,
 } from './transcript/transcript-state';
 
@@ -47,14 +45,18 @@ import {
   useProjects,
   useShell,
 } from '@/features/connection';
+import {
+  SessionHandoverDialog,
+  type SessionHandoverPayload,
+} from '@/features/sessions';
 import { useI18n } from '@/hooks/use-i18n';
-import { isHarnessId, type Session } from '@/lib/api';
+import type { Session } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
 import { describeError } from '@/lib/errors';
 import { ariaShortcut, shortcutText } from '@/lib/keymap';
 import { navigate, navigateBot } from '@/lib/navigation';
 import { usePrefsActions, useRightPanelPrefs } from '@/store/prefs';
-import { useWorkbenchActions } from '@/store/workbench';
+import { getWorkbenchActions, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NOISE_OPTIONS: readonly {
@@ -189,62 +191,62 @@ export function SessionHeader({ session }: { session: Session }) {
     toast.success(t('handoff.terminalReady', { cmd: cliResumeCommand }));
   };
 
-  const handleConfirmHandoff = async (payload: {
-    targetBotId: string;
-    strategy: HandoffStrategy;
-    note: string;
-  }) => {
+  const handleConfirmHandoff = async (payload: SessionHandoverPayload) => {
     if (!shell || handingOff) return;
     setHandingOff(true);
     setHandoffError(null);
     try {
       const targetBot = bots.find((item) => item.id === payload.targetBotId);
-      const targetName = targetBot?.name || payload.targetBotId;
-      const targetHarness =
-        targetBot && isHarnessId(targetBot.default_harness_id)
-          ? targetBot.default_harness_id
-          : undefined;
-      const forked = await shell.api.forkSession(session.id, {
-        mode: 'handoff',
-        handoff_strategy: payload.strategy,
+      const res = await shell.api.handoverSession(session.id, {
         target_bot_id: payload.targetBotId,
-        target_harness: targetHarness,
-        title: `${title} → ${targetName}`,
+        handoff_strategy: payload.strategy,
+        harness_policy: 'fork_new_session',
+        transfer_worktree: true,
+        auto_start_run: true,
+        instruction: payload.note.trim() || null,
+        expected_revision: session.revision,
       });
-      const nextSession = forked.session;
+      const nextSession = res.session;
       getTranscriptState().setHandoffOrigin(nextSession.id, {
         sourceSessionId: session.id,
         sourceTitle: title,
         sourceBotId: ctx.bot?.id ?? null,
         targetBotId: payload.targetBotId,
         targetHarness: harnessText(
-          targetBot?.default_harness_id ?? session.harness_id,
+          targetBot?.default_harness_id ?? nextSession.harness_id,
         ),
         strategy: payload.strategy,
         note: payload.note || undefined,
         handedOffAt: new Date().toISOString(),
       });
-      if (payload.note.trim()) {
-        void shell.send(nextSession.id, payload.note.trim(), []);
-      }
+      // 先预填查询缓存并切入目标 Bot Space 标签页，再切换路由，避免首帧闪烁与白屏
+      queryClient.setQueryData(queryKeys.session(nextSession.id), nextSession);
+      getWorkbenchActions().openSessionTab({
+        botId: res.target_bot_id,
+        sessionId: nextSession.id,
+        title: nextSession.title || t('nav.newChat'),
+      });
+      setHandoffOpen(false);
+      navigate(nextSession.id);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['sessions'] }),
         queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
       ]);
-      setHandoffOpen(false);
-      navigate(nextSession.id);
-      toast.success(t('handoff.done'));
+      toast.success(
+        targetBot
+          ? t('bot.handToBotDone', { name: targetBot.name })
+          : t('handoff.done'),
+      );
     } catch (error: unknown) {
-      setHandoffError(describeError(error).text);
+      const msg = describeError(error).text;
+      setHandoffError(msg);
+      throw new Error(msg);
     } finally {
       setHandingOff(false);
     }
   };
 
   const botName = ctx.bot?.name || session.bot_name;
-  const sourceLabel = ctx.bot
-    ? `${botName} · ${harnessText(ctx.engine)}`
-    : title;
 
   const hasRunStatus =
     waitingForUser ||
@@ -258,6 +260,7 @@ export function SessionHeader({ session }: { session: Session }) {
         {ctx.isHome && ctx.bot ? (
           <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
             <BotAvatar
+              botId={ctx.bot.id}
               icon={ctx.bot.icon}
               color={ctx.bot.color}
               avatar={ctx.bot.avatar_ref}
@@ -502,7 +505,7 @@ export function SessionHeader({ session }: { session: Session }) {
             </Tooltip>
           )}
 
-          {/* Hand off to agent (opens linked new session via POST /v1/sessions/{sid}/fork) */}
+          {/* Hand off to agent (opens linked new session via POST /v1/sessions/{sid}/handover) */}
           {bots.length > 0 && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -549,14 +552,15 @@ export function SessionHeader({ session }: { session: Session }) {
       </div>
 
       {bots.length > 0 && (
-        <HandoffDialog
+        <SessionHandoverDialog
           open={handoffOpen}
           onOpenChange={setHandoffOpen}
-          sourceLabel={sourceLabel}
+          sessionTitle={title}
+          hasProject={Boolean(session.project_id || session.worktree_id)}
           currentBotId={ctx.bot?.id ?? null}
           bots={bots}
-          submitting={handingOff}
-          error={handoffError}
+          loadingOverride={handingOff}
+          errorOverride={handoffError}
           onConfirm={handleConfirmHandoff}
         />
       )}

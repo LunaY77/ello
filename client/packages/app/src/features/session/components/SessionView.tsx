@@ -875,10 +875,17 @@ function SessionPane({
         (latestServerTidyRun ? mapServerTidyRun(latestServerTidyRun) : null))
       : null;
 
+  const hasPersistedHandoffReceipt = stepsResult.steps.some(
+    (step) =>
+      step.kind === 'handoff.notice' && step.direction === 'received',
+  );
+  const showEphemeralHandoffOrigin =
+    Boolean(handoffOrigin) && !hasPersistedHandoffReceipt;
+
   const topNotice =
-    handoffOrigin || memoryTidyRun ? (
+    showEphemeralHandoffOrigin || memoryTidyRun ? (
       <>
-        {handoffOrigin && (
+        {showEphemeralHandoffOrigin && handoffOrigin && (
           <div
             data-testid="handoff-origin-receipt"
             className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"

@@ -87,6 +87,7 @@ export type Step =
     }
   | { kind: 'prune'; key: string; turn: false }
   | { kind: 'title'; key: string; turn: false; title: string }
+  | HandoffNoticeStep
   | DelegationStep
   | {
       /** 追加指令：同一个子会话再追加一件事。卡片在第一次分派那里，这里只留一行指向它。 */
@@ -129,6 +130,21 @@ export type Step =
       /** 调用的原始参数（审批卡片显示用）。 */
       args: string;
     };
+
+/** 持久化在 `.v4.jsonl` 里的双向会话交接回执（刷新不丢失）。 */
+export interface HandoffNoticeStep {
+  kind: 'handoff.notice';
+  key: string;
+  turn: false;
+  direction: 'sent' | 'received';
+  peerSessionId: string | null;
+  peerSessionTitle: string | null;
+  peerBotId: string | null;
+  peerBotName: string | null;
+  strategy: string | null;
+  note: string | null;
+  summary: string;
+}
 
 /** `delegate(action="cancel")` 结果里的 `was` 字段。 */
 export type CancelWas = 'running' | 'queued' | 'already_ended';

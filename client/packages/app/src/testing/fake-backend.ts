@@ -3132,6 +3132,11 @@ export class FakeBackend {
     if (sub === 'handover' && req.method === 'POST') {
       const body = (req.body ?? {}) as {
         target_bot_id: string;
+        harness_policy?: 'keep_current' | 'switch_on_next_turn' | 'fork_new_session';
+        handoff_strategy?: 'latest_status' | 'recent_turns' | 'full_transcript';
+        transfer_worktree?: boolean;
+        auto_start_run?: boolean;
+        instruction?: string | null;
         expected_revision?: number | null;
       };
       if (
@@ -3142,6 +3147,111 @@ export class FakeBackend {
       }
       const target = this.bots.find((b) => b.id === body.target_bot_id);
       if (!target) return jsonErr(404, 'A0007', 'Target bot not found');
+      const previousBotId = session.bot_id;
+      const sourceBot = this.bots.find((b) => b.id === previousBotId);
+      const policy = body.harness_policy ?? 'fork_new_session';
+      const strategy = body.handoff_strategy ?? 'recent_turns';
+      const cleanedNote =
+        typeof body.instruction === 'string' && body.instruction.trim()
+          ? body.instruction.trim()
+          : null;
+
+      let worktreeOwnerUpdated = false;
+      if (body.transfer_worktree !== false && session.worktree_id) {
+        const wt = this.worktrees.find((w) => w.id === session.worktree_id);
+        if (wt && wt.owner_bot_id !== target.id) {
+          wt.owner_bot_id = target.id;
+          wt.revision += 1;
+          this.#emitChange('worktree', wt.id, 'updated', wt.revision);
+          worktreeOwnerUpdated = true;
+        }
+      }
+
+      if (policy === 'fork_new_session') {
+        const now = this.stamp();
+        const newSid = this.#nextId('ses');
+        const nextTitle = `${session.title || sourceBot?.name || '会话'} → ${target.name}`;
+        const summary = `## Handoff Pack (${strategy})\n- Source bot: ${sourceBot?.name ?? previousBotId}`;
+        const forked: Session = {
+          ...structuredClone(session),
+          id: newSid,
+          session_kind: 'project',
+          bot_id: target.id,
+          bot_name: target.name,
+          harness_id: target.default_harness_id,
+          title: nextTitle,
+          forked_from_session_id: session.id,
+          forked_at_node_id: this.#records.get(sid)?.at(-1)?.node_id ?? null,
+          latest_seq: 1,
+          revision: 1,
+          created_at: now,
+          updated_at: now,
+          active_run: null,
+        };
+        this.#sessions.set(newSid, forked);
+        this.#records.set(newSid, [
+          {
+            seq: 1,
+            node_id: this.#nextId('nod'),
+            kind: 'system.notice',
+            data: {
+              code: 'handoff.received',
+              text: summary,
+              metadata: {
+                source_session_id: session.id,
+                source_session_title: session.title || sourceBot?.name || '',
+                source_bot_id: previousBotId,
+                source_bot_name: sourceBot?.name ?? previousBotId,
+                target_session_id: newSid,
+                target_session_title: nextTitle,
+                target_bot_id: target.id,
+                target_bot_name: target.name,
+                strategy,
+                note: cleanedNote,
+              },
+            },
+          },
+        ]);
+        const srcRecs = this.#records.get(sid) ?? [];
+        srcRecs.push({
+          seq: (srcRecs.at(-1)?.seq ?? 0) + 1,
+          node_id: this.#nextId('nod'),
+          kind: 'system.notice',
+          data: {
+            code: 'handoff.sent',
+            text: `Handed over to ${target.name}.`,
+            metadata: {
+              source_session_id: session.id,
+              source_session_title: session.title || sourceBot?.name || '',
+              source_bot_id: previousBotId,
+              source_bot_name: sourceBot?.name ?? previousBotId,
+              target_session_id: newSid,
+              target_session_title: nextTitle,
+              target_bot_id: target.id,
+              target_bot_name: target.name,
+              strategy,
+              note: cleanedNote,
+            },
+          },
+        });
+        this.#records.set(sid, srcRecs);
+        this.#emitChange('session', newSid, 'created', forked.revision);
+        return jsonOk({
+          mode: 'fork_new_session',
+          session: forked,
+          source_session_id: session.id,
+          previous_bot_id: previousBotId,
+          target_bot_id: target.id,
+          worktree_owner_updated: worktreeOwnerUpdated,
+          pending_harness_switch: null,
+          instruction_run_id:
+            body.auto_start_run !== false ? this.#nextId('run') : null,
+          instruction_queue_item_id: null,
+          handoff_summary: summary,
+          active_run_interrupted: false,
+        });
+      }
+
       session.bot_id = target.id;
       session.bot_name = target.name;
       session.harness_id = target.default_harness_id;
@@ -3149,9 +3259,18 @@ export class FakeBackend {
       session.updated_at = this.stamp();
       this.#emitChange('session', sid, 'updated', session.revision);
       return jsonOk({
+        mode: policy,
         session,
-        forked_session: null,
-        summary_injected: false,
+        source_session_id: session.id,
+        previous_bot_id: previousBotId,
+        target_bot_id: target.id,
+        worktree_owner_updated: worktreeOwnerUpdated,
+        pending_harness_switch:
+          policy === 'switch_on_next_turn' ? target.default_harness_id : null,
+        instruction_run_id: null,
+        instruction_queue_item_id: null,
+        handoff_summary: null,
+        active_run_interrupted: false,
       });
     }
 
