@@ -37,7 +37,7 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   await expect(log.getByText(/AgentCatalog\.resolve/).first()).toBeVisible();
 
   // 1. Frameless L1 -> L2 -> L3 progressive disclosure
-  const l1Trigger = log.getByRole('button', { name: /处理了/ }).first();
+  const l1Trigger = log.getByRole('button', { name: /工作了/ }).first();
   await expect(l1Trigger).toHaveAttribute('aria-expanded', 'false');
   await l1Trigger.click();
   await expect(l1Trigger).toHaveAttribute('aria-expanded', 'true');

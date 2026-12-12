@@ -12,7 +12,7 @@ const meta = {
   },
   decorators: [
     (Story) => (
-      <div className="relative h-[420px] w-full bg-background p-8">
+      <div className="@container relative h-[420px] w-full bg-background p-8">
         <div className="max-w-[540px] space-y-3 text-sm text-muted-foreground">
           <p>悬停右侧居中刻度轨可预览对应轮次的用户提问与助手摘要。</p>
         </div>

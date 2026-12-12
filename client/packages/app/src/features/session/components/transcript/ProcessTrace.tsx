@@ -34,7 +34,21 @@ import { ApprovalCallCard, approvalIdOf } from '@/features/approvals';
 import { useI18n } from '@/hooks/use-i18n';
 import { useExpanded, useWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
-import { clock } from '@/utils/format';
+
+/** 将毫秒耗时格式化为可读秒/分格式（`<1s`、`18s`、`1m 12s`），对齐冻结微规范 §4.2。 */
+function formatTraceDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 1000) return '<1s';
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) {
+    return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  }
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`;
+}
 
 export type ProcessStep = Extract<Step, { kind: 'reasoning' | 'tools' }>;
 
@@ -248,7 +262,7 @@ export const ProcessTrace = memo(function ProcessTrace({
 
   const durationText =
     durationMs !== null && Number.isFinite(durationMs) && durationMs >= 0
-      ? clock(durationMs)
+      ? formatTraceDuration(durationMs)
       : null;
   const l1Label = isLive
     ? durationText

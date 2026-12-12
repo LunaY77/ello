@@ -254,7 +254,7 @@ describe('Transcript', () => {
     );
 
     // L1 collapsed by default on completed read/command-only turns
-    const l1Btn = screen.getByRole('button', { name: /处理了/ });
+    const l1Btn = screen.getByRole('button', { name: /工作了/ });
     expect(l1Btn).toHaveAttribute('aria-expanded', 'false');
     expect(
       screen.queryByRole('button', { name: /运行了 3 条命令/ }),

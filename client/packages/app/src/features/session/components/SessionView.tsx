@@ -51,9 +51,11 @@ import {
 import {
   ConnectionBanner,
   queryKeys,
+  useBootstrapWorktrees,
   useBotMemoryTidyRuns,
   useBots,
   useHarnesses,
+  usePrimaryWorktreeId,
   useProjects,
   useSession,
   useShell,
@@ -277,6 +279,15 @@ function SessionPane({
       }),
     [session, bots, projects, harnesses, sessionId],
   );
+
+  const bootstrapWorktrees = useBootstrapWorktrees();
+  const primaryWorktreeId = usePrimaryWorktreeId(ctx.project?.id ?? null);
+  const effectiveWorktreeId =
+    session?.worktree_id ??
+    ctx.worktreeId ??
+    primaryWorktreeId ??
+    bootstrapWorktrees[0]?.id ??
+    null;
 
   // Transcript interactive state
   const noiseLevel = useTranscriptStore((state) => state.noiseLevel);
@@ -982,7 +993,7 @@ function SessionPane({
         branchGroupsByNodeId={branchGroupsByNodeId}
         onSelectBranch={handleSelectBranch}
         jumpHandleRef={jumpHandleRef}
-        worktreeId={session?.worktree_id ?? null}
+        worktreeId={effectiveWorktreeId}
         emptyState={
           showOwnerPicker && ctx.bot ? (
             <EmptySessionOwnerPicker

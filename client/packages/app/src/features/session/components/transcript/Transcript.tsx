@@ -375,13 +375,22 @@ export function Transcript({
     { scope: 'uncommitted', include_hunks: false },
     Boolean(worktreeId && !running && turns.length > 0),
   );
+  const completedRunsCount = useMemo(
+    () => steps.filter((step) => step.kind === 'run.ended').length,
+    [steps],
+  );
   const prevRunningRef = useRef(running);
+  const prevCompletedRunsRef = useRef(completedRunsCount);
   useEffect(() => {
-    if (prevRunningRef.current && !running && worktreeId) {
+    const runJustFinished = prevRunningRef.current && !running;
+    const newRunEnded =
+      completedRunsCount > prevCompletedRunsRef.current && !running;
+    if ((runJustFinished || newRunEnded) && worktreeId) {
       void gitDiffQuery.refetch();
     }
     prevRunningRef.current = running;
-  }, [gitDiffQuery, running, worktreeId]);
+    prevCompletedRunsRef.current = completedRunsCount;
+  }, [completedRunsCount, gitDiffQuery, running, worktreeId]);
 
   const changedFiles = useMemo<ChangedFileItem[]>(() => {
     if (turns.length === 0) return [];

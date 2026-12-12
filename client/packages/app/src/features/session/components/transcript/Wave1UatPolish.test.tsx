@@ -374,4 +374,112 @@ describe('Wave 1 UAT Polish (13-item regression suite)', () => {
     await user.click(screen.getByTestId('composer-quote-chip-remove'));
     expect(onRemove).toHaveBeenCalledWith('q-pop');
   });
+
+  it('UAT #3 regression: HTML code block survives DraftView(streaming=true) -> StepView(streaming=false) remount via process-level MODULE_RENDER_NONCE', () => {
+    const fullHtmlFence = [
+      '```html',
+      '<!doctype html><html><body><section>Remounted HTML Card</section></body></html>',
+      '```',
+    ].join('\n');
+
+    // 1. 模拟 DraftView 挂载第 1 个 <Markdown streaming={true} /> 填充 Streamdown 块级缓存
+    const first = renderWithProviders(
+      <Markdown text={fullHtmlFence} streaming={true} />,
+    );
+    expect(screen.getByTestId('html-code-block-wrapper')).toBeInTheDocument();
+    first.unmount();
+
+    // 2. 模拟 run.ended 后 StepView 挂载全新 <Markdown streaming={false} /> 实例
+    renderWithProviders(<Markdown text={fullHtmlFence} streaming={false} />);
+    const wrapper = screen.getByTestId('html-code-block-wrapper');
+    expect(wrapper).toHaveAttribute('data-mode', 'preview');
+    expect(
+      screen.getByTestId('html-code-block-preview-iframe'),
+    ).toBeInTheDocument();
+  });
+
+  it('UAT #7 regression: parses unquoted prose paths (/private/tmp/...:1, (skills.py :26), src/app.ts:10-20) without false positives on URLs or domains', () => {
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+    const md =
+      '位置：/private/tmp/repo/SKILL.md:1，详见 (skills.py :26) 与 src/app.ts:10-20；忽略 Node.js、github.com、https://example.com/a/b.ts 与 alice@example.com。';
+    const { container } = renderWithProviders(
+      <Markdown text={md} streaming={false} />,
+      { shell },
+    );
+
+    const fileButtons = container.querySelectorAll<HTMLButtonElement>(
+      '[data-assistant-ref="file"]',
+    );
+    const summary = Array.from(fileButtons).map((btn) => ({
+      path: btn.dataset.refPath,
+      lines: btn.dataset.refLines,
+    }));
+    expect(summary).toEqual([
+      { path: '/private/tmp/repo/SKILL.md', lines: '1' },
+      { path: 'skills.py', lines: '26' },
+      { path: 'src/app.ts', lines: '10-20' },
+    ]);
+  });
+
+  it('UAT #8 regression: formats ProcessTrace duration in human-readable seconds/minutes with 工作了 copy', () => {
+    const bashCall: ToolCall = {
+      callId: 'c-dur',
+      name: 'Bash',
+      arguments: JSON.stringify({ command: 'echo ok' }),
+      output: 'ok',
+      outcome: 'success',
+      metadata: {},
+    };
+
+    const first = renderWithProviders(
+      <ProcessTrace
+        sessionId="s-dur"
+        traceKey="trace-dur-1"
+        noiseLevel="show_all"
+        durationMs={18_000}
+        live={false}
+        steps={[
+          { kind: 'tools', key: 't-dur-1', turn: false, calls: [bashCall] },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: '工作了 18s' }),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    const second = renderWithProviders(
+      <ProcessTrace
+        sessionId="s-dur"
+        traceKey="trace-dur-2"
+        noiseLevel="show_all"
+        durationMs={72_000}
+        live={false}
+        steps={[
+          { kind: 'tools', key: 't-dur-2', turn: false, calls: [bashCall] },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: '工作了 1m 12s' }),
+    ).toBeInTheDocument();
+    second.unmount();
+
+    renderWithProviders(
+      <ProcessTrace
+        sessionId="s-dur"
+        traceKey="trace-dur-3"
+        noiseLevel="show_all"
+        durationMs={420}
+        live={false}
+        steps={[
+          { kind: 'tools', key: 't-dur-3', turn: false, calls: [bashCall] },
+        ]}
+      />,
+    );
+    expect(
+      screen.getByRole('button', { name: '工作了 <1s' }),
+    ).toBeInTheDocument();
+  });
 });

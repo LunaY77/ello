@@ -43,15 +43,18 @@ import {
 } from '@/components/ui/dialog';
 import { openLink } from '@/lib/links';
 
-// 模块顶层：引用稳定，streamdown 的按块 memo 才有效。
+// 模块顶层：单一进程级 128-bit 随机 nonce 与稳定插件列表，避免 DraftView → StepView 跨实例挂载命中 Streamdown 块缓存时 nonce 失配。
+const MODULE_RENDER_NONCE = generateRandomHex(16);
 const PLUGINS = { code, cjk };
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
   remarkWorkspaceFileLinks,
+  createRemarkElloVisual(MODULE_RENDER_NONCE),
 ];
 const REHYPE_PLUGINS = [
   ...Object.values(defaultRehypePlugins),
   rehypeTranscriptRefs,
+  createRehypeHtmlPreview(MODULE_RENDER_NONCE),
 ];
 
 function parseOptionalLine(value: unknown): number | undefined {
@@ -209,18 +212,9 @@ export const Markdown = memo(function Markdown({
   draft = false,
   sessionId,
 }: Props) {
-  const renderNonce = useMemo(() => generateRandomHex(16), []);
   const displayText = useMemo(
     () => holdIncompleteVisualDirective(text, streaming),
     [streaming, text],
-  );
-  const remarkPlugins = useMemo(
-    () => [...REMARK_PLUGINS, createRemarkElloVisual(renderNonce)],
-    [renderNonce],
-  );
-  const rehypePlugins = useMemo(
-    () => [...REHYPE_PLUGINS, createRehypeHtmlPreview(renderNonce)],
-    [renderNonce],
   );
   const components = useMemo<Components & Record<string, unknown>>(
     () => ({
@@ -230,7 +224,7 @@ export const Markdown = memo(function Markdown({
           typeof props['data-ello-html-nonce'] === 'string'
             ? props['data-ello-html-nonce']
             : '';
-        if (!nodeNonce || nodeNonce !== renderNonce) {
+        if (!nodeNonce || nodeNonce !== MODULE_RENDER_NONCE) {
           return null;
         }
         const codeText =
@@ -253,8 +247,8 @@ export const Markdown = memo(function Markdown({
           typeof props['data-ello-visual-nonce'] === 'string'
             ? props['data-ello-visual-nonce']
             : '';
-        // 严格校验本次渲染随机 16-byte renderNonce，防手写 HTML 伪造视觉卡
-        if (!nodeNonce || nodeNonce !== renderNonce) {
+        // 严格校验进程级 16-byte MODULE_RENDER_NONCE，防手写 HTML 伪造视觉卡
+        if (!nodeNonce || nodeNonce !== MODULE_RENDER_NONCE) {
           return null;
         }
         const file =
@@ -271,7 +265,7 @@ export const Markdown = memo(function Markdown({
         );
       },
     }),
-    [renderNonce, sessionId],
+    [sessionId],
   );
 
   return (
@@ -284,8 +278,8 @@ export const Markdown = memo(function Markdown({
         isAnimating={streaming}
         animated={streaming && !reducedMotion()}
         plugins={PLUGINS}
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
         components={components}
         shikiTheme={SHIKI_THEMES}
         controls={streaming || draft ? NO_CONTROLS : CONTROLS}
