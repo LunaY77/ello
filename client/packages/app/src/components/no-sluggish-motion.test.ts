@@ -111,6 +111,13 @@ describe('motion hygiene & Owner override gates (Issue #130)', () => {
 
     // .ello-press / .ello-press-subtle must animate standalone CSS `scale` and be actively consumed
     expect(indexCss).toMatch(/\.ello-press\s*\{[\s\S]*?scale/);
+    // Guard against LightningCSS dropping `scale: 1 !important` when paired with `transform: none` under reduced-motion
+    expect(indexCss).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*--scale-press:\s*1;[\s\S]*--scale-press-subtle:\s*1;/,
+    );
+    expect(indexCss).toMatch(
+      /\.ello-press:active:not\(:disabled\),\s*\.ello-press-subtle:active:not\(:disabled\)\s*\{\s*scale:\s*1\s*!important;\s*\}/,
+    );
     expect(sources['/src/components/ui/button/Button.tsx']).toContain(
       'ello-press',
     );

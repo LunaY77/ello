@@ -563,10 +563,15 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
+    /* 双保险：同时归零按压缩放变量与规则（且不与 transform: none 同块，防止 LightningCSS 压缩剔除 scale: 1 !important） */
+    :root {
+      --scale-press: 1;
+      --scale-press-subtle: 1;
+    }
+
     .ello-press:active:not(:disabled),
     .ello-press-subtle:active:not(:disabled) {
       scale: 1 !important;
-      transform: none !important;
     }
 
     .ello-enter-chip,
