@@ -10,12 +10,17 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
 from ello_agent.session import ChangedFileEntry, ChangedFileType
+
+# 匹配 Ello 会话临时视觉卡隔离目录 `<ELLO_HOME>/chat-scratch/<sha256[:32]>/...`
+_CHAT_SCRATCH_PATH_RE = re.compile(r"(?:^|/)chat-scratch/[0-9a-f]{16,64}(?:/|$)", re.IGNORECASE)
 
 # 单个文件 Patch 与单轮文件列表上限，防止超大生成文件撑爆 .v4.jsonl 日志。
 MAX_PATCH_BYTES = 64 * 1024
@@ -214,14 +219,56 @@ def is_claude_mutating_tool(tool_name: str) -> bool:
     return lowered in _CLAUDE_EDIT_TOOLS or lowered in _CLAUDE_WRITE_TOOLS
 
 
+def _path_is_within(candidate: Path, root: Path) -> bool:
+    """判断路径 `candidate` 是否位于 `root` 之下（先尝试 resolve 消除符号链接别名，再回退字面相对路径）。"""
+    try:
+        candidate.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        pass
+    else:
+        return True
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def is_chat_scratch_path(raw_path: str, *, exclude_roots: Sequence[Path] = ()) -> bool:
+    """判断路径是否属于 `$ELLO_CHAT_SCRATCH_DIR` 或 `<ELLO_HOME>/chat-scratch/` 临时视觉卡目录。
+
+    此类临时视觉文件仍由 `RunArtifactCollector` 与 `::ello-visual` 消费，但严禁污染工作区 `ChangedFilesCard`。
+    """
+    cleaned = raw_path.strip().replace("\\", "/")
+    if not cleaned:
+        return False
+    if _CHAT_SCRATCH_PATH_RE.search(cleaned):
+        return True
+
+    candidate = Path(cleaned)
+    roots: list[Path] = list(exclude_roots)
+    env_scratch = os.environ.get("ELLO_CHAT_SCRATCH_DIR", "").strip()
+    if env_scratch:
+        roots.append(Path(env_scratch))
+    env_ello_home = os.environ.get("ELLO_HOME", "").strip()
+    if env_ello_home:
+        roots.append(Path(env_ello_home) / "chat-scratch")
+
+    if candidate.is_absolute():
+        return any(_path_is_within(candidate, root) for root in roots)
+    return False
+
+
 class ChangedFilesTracker:
     """单轮运行期文件变更聚合器。
 
-    按首次出现顺序保序去重，同一轮对同一路径的多次编辑自动累加增删行数并串联补丁。
+    按首次出现顺序保序去重，同一轮对同一路径的多次编辑自动累加增删行数并串联补丁；
+    自动过滤 `$ELLO_CHAT_SCRATCH_DIR` / `<ELLO_HOME>/chat-scratch/` 临时视觉文件噪音。
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, exclude_roots: Sequence[Path] = ()) -> None:
         self._entries: dict[str, _MutableChangedFile] = {}
+        self._exclude_roots: tuple[Path, ...] = tuple(exclude_roots)
 
     def record(
         self,
@@ -233,9 +280,11 @@ class ChangedFilesTracker:
         deletions: int = 0,
         patch: str | None = None,
     ) -> None:
-        """登记一次成功的文件变更；空路径或超出条目上限时安全忽略。"""
+        """登记一次成功的文件变更；空路径、chat-scratch 临时路径或超出条目上限时安全忽略。"""
+        if is_chat_scratch_path(raw_path, exclude_roots=self._exclude_roots):
+            return
         path = normalize_changed_path(raw_path, cwd=cwd)
-        if not path:
+        if not path or is_chat_scratch_path(path, exclude_roots=self._exclude_roots):
             return
         safe_patch = _truncate_patch(patch)
         safe_add = max(0, additions)

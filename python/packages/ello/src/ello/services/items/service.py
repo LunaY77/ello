@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
@@ -39,10 +41,16 @@ class WorkItemService:
         db: Database,
         *,
         swarm_task_repo: SwarmTaskRepository | None = None,
+        on_item_closed: Callable[[str, str], Awaitable[object]] | None = None,
     ) -> None:
         self._repo = WorkItemRepository(db)
         self._idempotency = IdempotencyGuard(db)
         self._swarm_task_repo = swarm_task_repo or SwarmTaskRepository(db)
+        self._on_item_closed = on_item_closed
+
+    async def _notify_if_closed(self, item_id: str, status_val: str) -> None:
+        if status_val in ("done", "cancelled") and self._on_item_closed is not None:
+            await self._on_item_closed(item_id, f"item_{status_val}")
 
     async def list_items(
         self,
@@ -101,11 +109,15 @@ class WorkItemService:
         force_reason: str | None = None,
     ) -> WorkItemView:
         """按乐观锁更新工作项。"""
-        return await self._repo.update_item(item_id, payload, force=force, force_reason=force_reason)
+        updated = await self._repo.update_item(item_id, payload, force=force, force_reason=force_reason)
+        await self._notify_if_closed(item_id, updated.status)
+        return updated
 
     async def delete_item(self, item_id: str, *, force: bool = False) -> None:
         """删除工作项。"""
         await self._repo.delete_item(item_id, force=force)
+        if self._on_item_closed is not None:
+            await self._on_item_closed(item_id, "item_deleted")
 
     async def list_comments(
         self,
@@ -426,7 +438,9 @@ class WorkItemService:
                 token_swarm_id=token_swarm_id,
             )
 
-        return await self._repo.update_item(item_id, payload, force=force, force_reason=force_reason)
+        updated = await self._repo.update_item(item_id, payload, force=force, force_reason=force_reason)
+        await self._notify_if_closed(item_id, updated.status)
+        return updated
 
     async def internal_add_comment(
         self,

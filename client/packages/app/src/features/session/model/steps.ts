@@ -11,8 +11,11 @@ import {
 import { eventInput } from './event-input';
 import type {
   BotCreateOfferStep,
+  CleanupProcessVerdict,
+  CleanupReceiptStep,
   InputImage,
   Step,
+  StepDeliverableItem,
   StepsResult,
   TurnChangedFile,
 } from './step-types';
@@ -189,6 +192,165 @@ function parseBotOfferProposal(raw: unknown): BotCreateOfferProposal | null {
         typeof rawTools?.terminal === 'boolean' ? rawTools.terminal : true,
     },
     connector_ids: parseStringList(obj.connector_ids),
+  };
+}
+
+const CHAT_SCRATCH_PATH_RE = /(?:^|\/)chat-scratch\/[0-9a-f]{16,64}(?:\/|$)/i;
+
+function isScratchPath(rawPath: string): boolean {
+  return CHAT_SCRATCH_PATH_RE.test(rawPath.replaceAll('\\', '/'));
+}
+
+function parseDeliverableCategory(
+  raw: unknown,
+  path: string,
+): StepDeliverableItem['category'] {
+  if (
+    raw === 'html' ||
+    raw === 'markdown' ||
+    raw === 'image' ||
+    raw === 'data' ||
+    raw === 'code'
+  ) {
+    return raw;
+  }
+  const lower = path.toLowerCase();
+  if (/\.(html|htm)$/.test(lower)) return 'html';
+  if (/\.(md|mdx)$/.test(lower)) return 'markdown';
+  if (/\.(png|jpe?g|webp|gif|svg)$/.test(lower)) return 'image';
+  if (/\.(pdf|csv|json|yaml|yml)$/.test(lower)) return 'data';
+  return 'code';
+}
+
+/** 运行时安全解析助手消息 `meta.metadata.deliverables` 列表，并剔除不可直开的未内嵌 `chat-scratch` 文件。 */
+function parseDeliverables(rawMetadata: unknown): StepDeliverableItem[] {
+  if (!rawMetadata || typeof rawMetadata !== 'object') return [];
+  const rawList = (rawMetadata as Record<string, unknown>).deliverables;
+  if (!Array.isArray(rawList)) return [];
+  const items: StepDeliverableItem[] = [];
+  const seen = new Set<string>();
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const path = typeof obj.path === 'string' ? obj.path.trim() : '';
+    if (!path || seen.has(path)) continue;
+    const label =
+      typeof obj.label === 'string' && obj.label.trim().length > 0
+        ? obj.label.trim()
+        : undefined;
+    const rawEmbedded = obj.embedded_visual ?? obj.embeddedVisual;
+    const embeddedVisual = rawEmbedded === true ? true : undefined;
+    const rawSource = obj.source;
+    const source: StepDeliverableItem['source'] =
+      rawSource === 'tool' || rawSource === 'scratch' || rawSource === 'text'
+        ? rawSource
+        : undefined;
+    // Electron 桌面安全策略禁止从 ELLO_HOME / chat-scratch 直接 file:// 导航：
+    // 未内嵌为 ::ello-visual 的 scratch 临时文件不渲染为直开胶囊，避免误点触发 ERR_NAVIGATION_FAILED。
+    if ((source === 'scratch' || isScratchPath(path)) && !embeddedVisual) {
+      continue;
+    }
+    seen.add(path);
+    items.push({
+      path,
+      label,
+      category: parseDeliverableCategory(obj.category, path),
+      embeddedVisual,
+      source,
+    });
+  }
+  return items;
+}
+
+function parsePortNumbers(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is number =>
+      typeof item === 'number' && Number.isInteger(item) && item > 0,
+  );
+}
+
+/** 将 `system.notice (code="workbench.lease_reclaimed")` 载荷安全解析为结构化清场回执步骤。 */
+function parseCleanupReceiptStep(
+  key: string,
+  rawText: unknown,
+  rawMeta: unknown,
+): CleanupReceiptStep | null {
+  const meta =
+    rawMeta && typeof rawMeta === 'object'
+      ? (rawMeta as Record<string, unknown>)
+      : {};
+  const reason =
+    typeof meta.reason === 'string' && meta.reason.trim().length > 0
+      ? meta.reason.trim()
+      : 'lease_reclaimed';
+  const summary = typeof rawText === 'string' ? rawText.trim() : '';
+  const processes: CleanupProcessVerdict[] = [];
+
+  if (Array.isArray(meta.verdicts)) {
+    for (const entry of meta.verdicts) {
+      if (!entry || typeof entry !== 'object') continue;
+      const obj = entry as Record<string, unknown>;
+      const terminalId =
+        typeof obj.terminal_id === 'string' && obj.terminal_id.trim().length > 0
+          ? obj.terminal_id.trim()
+          : undefined;
+      const label =
+        typeof obj.name === 'string' && obj.name.trim().length > 0
+          ? obj.name.trim()
+          : (terminalId ?? 'service');
+      const ports = parsePortNumbers(obj.released_ports);
+      const stopped = obj.stopped !== false;
+      const signalUsed =
+        typeof obj.signal_used === 'string' && obj.signal_used.trim().length > 0
+          ? obj.signal_used.trim()
+          : null;
+      const pgid =
+        typeof obj.pgid === 'number' && Number.isInteger(obj.pgid)
+          ? obj.pgid
+          : null;
+      const errorText =
+        typeof obj.error === 'string' && obj.error.trim().length > 0
+          ? obj.error.trim()
+          : null;
+      const detail =
+        errorText ??
+        (signalUsed && pgid !== null
+          ? `${signalUsed} · PGID ${pgid}`
+          : (signalUsed ?? (pgid !== null ? `PGID ${pgid}` : undefined)));
+      processes.push({
+        label,
+        terminalId,
+        ports: ports.length > 0 ? ports : undefined,
+        stopped,
+        detail,
+      });
+    }
+  }
+
+  if (processes.length === 0) {
+    const releasedPorts = parsePortNumbers(meta.released_ports);
+    const stoppedCount =
+      typeof meta.stopped_count === 'number' ? meta.stopped_count : 0;
+    const failedCount =
+      typeof meta.failed_count === 'number' ? meta.failed_count : 0;
+    if (stoppedCount <= 0 && failedCount <= 0 && !summary) {
+      return null;
+    }
+    processes.push({
+      label: summary || 'staged-process',
+      ports: releasedPorts.length > 0 ? releasedPorts : undefined,
+      stopped: failedCount === 0,
+    });
+  }
+
+  return {
+    kind: 'cleanup.receipt',
+    key,
+    turn: false,
+    reason,
+    summary,
+    processes,
   };
 }
 
@@ -441,6 +603,15 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             createdBotAvatarRef: nextCreatedBotAvatar,
           };
         }
+      } else if (code === 'workbench.lease_reclaimed') {
+        const receiptStep = parseCleanupReceiptStep(
+          key,
+          line.data.text,
+          line.data.metadata,
+        );
+        if (receiptStep) {
+          state.steps.push(receiptStep);
+        }
       }
       break;
     }
@@ -504,6 +675,18 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
           });
         }
       } else if (item.type === 'message') {
+        const deliverables = parseDeliverables(meta.metadata);
+        let lastTextIndex = -1;
+        for (let idx = item.content.length - 1; idx >= 0; idx -= 1) {
+          const part = item.content[idx];
+          if (!part) continue;
+          const partText =
+            part.type === 'output_text' ? part.text : part.refusal;
+          if (partText) {
+            lastTextIndex = idx;
+            break;
+          }
+        }
         for (const [index, part] of item.content.entries()) {
           const text = part.type === 'output_text' ? part.text : part.refusal;
           if (!text) continue;
@@ -517,6 +700,10 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
             at: meta.at,
             text,
             refusal: part.type === 'refusal',
+            deliverables:
+              index === lastTextIndex && deliverables.length > 0
+                ? deliverables
+                : undefined,
           });
         }
       } else if (item.type === 'reasoning') {

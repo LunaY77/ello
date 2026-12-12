@@ -49,6 +49,7 @@ async def test_session_bus_all_four_harnesses_and_all_fourteen_events() -> None:
         "queue.updated",
         "browser.agent_cursor",
         "browser.handoff_required",
+        "workbench.command",
         "suggestion.generated",
         "system.notice",
         "error",

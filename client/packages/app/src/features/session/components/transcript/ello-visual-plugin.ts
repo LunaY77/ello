@@ -62,6 +62,72 @@ export function extractEmbeddedVisualFiles(text: string): Set<string> {
   return result;
 }
 
+function wrapInlineCode(content: string): string {
+  const backtickRuns = content.match(/`+/g);
+  const maxRun = backtickRuns
+    ? Math.max(...backtickRuns.map((run) => run.length))
+    : 0;
+  const fence = '`'.repeat(maxRun + 1);
+  const pad = content.startsWith('`') || content.endsWith('`') ? ' ' : '';
+  return `${fence}${pad}${content}${pad}${fence}`;
+}
+
+/**
+ * 消息级 `::ello-visual` 数量硬上限裁剪器（位于 Streamdown 分块解析之前）：
+ * - Streamdown 会按空行将整条消息拆分为独立块分别运行 rehype 插件，单块内的局部计数无法跨块生效；
+ * - 本函数作为纯函数在消息级识别顶层独立段落中的合法 `::ello-visual{...}` 指令（跳过围栏代码块与非独立段落），
+ *   仅保留前 `maxCards`（默认 8）张，超出上限的指令降级为行内代码文本展示，既防刷屏又保证 React StrictMode 与分块重渲染完全幂等。
+ */
+export function capElloVisualDirectives(
+  text: string,
+  maxCards: number = ELLO_VISUAL_MAX_CARDS_PER_MESSAGE,
+): string {
+  if (!text.includes('::ello-visual{')) return text;
+  const lines = text.split('\n');
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+  let seen = 0;
+  let modified = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i] ?? '';
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(rawLine);
+    if (fenceMatch?.[1]) {
+      const marker = fenceMatch[1];
+      const ch = marker[0] as '`' | '~';
+      if (fenceChar === null) {
+        fenceChar = ch;
+        fenceLen = marker.length;
+      } else if (
+        fenceChar === ch &&
+        marker.length >= fenceLen &&
+        rawLine.trim().length === marker.length
+      ) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (fenceChar !== null) continue;
+    // 缩进代码块（4 空格或 Tab 开头）不是顶层段落
+    if (/^(?: {4}|\t)/.test(rawLine)) continue;
+
+    const prevBlank = i === 0 || (lines[i - 1] ?? '').trim() === '';
+    const nextBlank =
+      i === lines.length - 1 || (lines[i + 1] ?? '').trim() === '';
+    if (!prevBlank || !nextBlank) continue;
+
+    if (!parseElloVisualDirectiveLine(rawLine)) continue;
+    seen += 1;
+    if (seen > maxCards) {
+      lines[i] = wrapInlineCode(rawLine.trim());
+      modified = true;
+    }
+  }
+
+  return modified ? lines.join('\n') : text;
+}
+
 /**
  * Remark 顶层块解析插件：
  * - 仅转换文档根层独立段落中的 `::ello-visual{...}`（绝不匹配代码块、引用块、列表内）；
@@ -131,6 +197,49 @@ function extractHastCodeLanguage(codeNode: HastNodeLike): string | undefined {
     if (match?.[1]) return match[1];
   }
   return undefined;
+}
+
+/**
+ * Rehype 顶层 `::ello-visual{...}` 视觉卡转换插件（置于 `defaultRehypePlugins` 之后）：
+ * - 仅转换文档根层独立 `<p>` 中的纯文本 `::ello-visual{file="..." title="..."}`（绝不匹配代码块、引用块、列表内）；
+ * - 置于 `rehype-sanitize` 之后避免 `<ello-visual-card>` 被清洗剥离，同时通过 16-byte `renderNonce` 杜绝手写原始 HTML 伪造；
+ * - 单条消息上限 8 张。
+ */
+export function createRehypeElloVisual(renderNonce: string) {
+  return function rehypeElloVisual() {
+    return (tree: HastNodeLike) => {
+      if (!Array.isArray(tree.children)) return;
+      let count = 0;
+      for (let i = 0; i < tree.children.length; i += 1) {
+        const child = tree.children[i];
+        if (!child || child.type !== 'element' || child.tagName !== 'p') {
+          continue;
+        }
+        if (count >= ELLO_VISUAL_MAX_CARDS_PER_MESSAGE) break;
+        if (!Array.isArray(child.children) || child.children.length !== 1) {
+          continue;
+        }
+        const onlyChild = child.children[0];
+        if (!onlyChild || onlyChild.type !== 'text' || !onlyChild.value) {
+          continue;
+        }
+        const parsed = parseElloVisualDirectiveLine(onlyChild.value);
+        if (!parsed) continue;
+
+        count += 1;
+        tree.children[i] = {
+          type: 'element',
+          tagName: 'ello-visual-card',
+          properties: {
+            'data-ello-visual-file': parsed.file,
+            'data-ello-visual-title': parsed.title,
+            'data-ello-visual-nonce': renderNonce,
+          },
+          children: [],
+        };
+      }
+    };
+  };
 }
 
 /**

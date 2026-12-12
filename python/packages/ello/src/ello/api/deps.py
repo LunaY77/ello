@@ -79,6 +79,7 @@ from ello.services.sessions import IdempotencyKeyRepository, SessionManager
 from ello.services.settings import AppSettingsService
 from ello.services.swarm import MailboxService, SwarmService
 from ello.services.usage import UsageService
+from ello.services.workbench import WorkbenchStageService
 from ello.services.workflows import WorkflowEngine
 from ello.services.workspace.comments import CodeCommentService
 from ello.services.workspace.dirs import DirectoryBrowser
@@ -132,6 +133,7 @@ get_usage_service = from_runtime(lambda rt: rt.modules.usage_service)
 get_settings_service = from_runtime(lambda rt: rt.modules.settings_service)
 get_work_item_service = from_runtime(lambda rt: rt.modules.work_item_service)
 get_bootstrap_service = from_runtime(lambda rt: rt.modules.bootstrap_service)
+get_workbench_stage_service = from_runtime(lambda rt: rt.modules.workbench_stage_service)
 
 RuntimeDep = Annotated[RuntimeProtocol, Depends(get_runtime)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -168,6 +170,7 @@ SettingsServiceDep = Annotated[AppSettingsService, Depends(get_settings_service)
 WorkItemServiceDep = Annotated[WorkItemService, Depends(get_work_item_service)]
 BootstrapServiceDep = Annotated[BootstrapService, Depends(get_bootstrap_service)]
 BotFolderServiceDep = Annotated[BotFolderService, Depends(get_bot_folder_service)]
+WorkbenchStageServiceDep = Annotated[WorkbenchStageService, Depends(get_workbench_stage_service)]
 
 __all__ = [
     "DEFAULT_MAX_STREAM_TICKETS",
@@ -226,6 +229,7 @@ __all__ = [
     "TracingExportHealthDep",
     "UsageServiceDep",
     "WorkItemServiceDep",
+    "WorkbenchStageServiceDep",
     "WorkflowEngineDep",
     "WriteNotDrainingDep",
     "bearer_scheme",
