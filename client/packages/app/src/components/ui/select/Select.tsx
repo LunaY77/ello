@@ -35,7 +35,7 @@ function SelectTrigger({
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        'inline-flex w-fit items-center justify-between gap-2 border border-border bg-background whitespace-nowrap text-foreground transition-[transform,border-color,background-color,color,box-shadow] duration-[120ms] ease-[var(--ease-out)] outline-none hover:border-[var(--input)] focus-visible:border-[var(--ring)] focus-visible:ring-1 focus-visible:ring-ring enabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive data-[placeholder]:text-muted-foreground *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0',
+        'ello-press-subtle inline-flex w-fit items-center justify-between gap-2 border border-border bg-background whitespace-nowrap text-foreground outline-none hover:border-[var(--input)] focus-visible:border-[var(--ring)] focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive data-[placeholder]:text-muted-foreground *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0',
         size === 'sm'
           ? 'h-7 rounded-[6px] px-2.5 text-[12px]'
           : 'h-8 rounded-md px-2.5 text-sm',

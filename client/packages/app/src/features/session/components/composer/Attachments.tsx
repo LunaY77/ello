@@ -62,7 +62,7 @@ export function Attachments({
                       onClick={() => {
                         setLightbox({ src: item.url, name: item.name });
                       }}
-                      className="relative block size-14 overflow-hidden rounded-[8px] border border-border bg-background transition-[transform,opacity] duration-[120ms] ease-[var(--ease-out)] hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+                      className="ello-press relative block size-14 overflow-hidden rounded-[8px] border border-border bg-background hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <img
                         src={item.url}
@@ -96,7 +96,7 @@ export function Attachments({
                     onClick={() => {
                       onRemove(item.id);
                     }}
-                    className="absolute -top-1.5 -right-1.5 flex size-4 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground transition-[transform,color] duration-[120ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+                    className="ello-press absolute -top-1.5 -right-1.5 flex size-4 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                   >
                     <X aria-hidden className="size-2.5" />
                   </button>
@@ -145,7 +145,7 @@ export function AddAttachmentButton({ onClick }: { onClick: () => void }) {
       aria-label={t('composer.attachFiles')}
       title={t('composer.attachFiles')}
       onClick={onClick}
-      className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+      className="ello-press flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
     >
       <Paperclip className="size-3.5" />
     </button>

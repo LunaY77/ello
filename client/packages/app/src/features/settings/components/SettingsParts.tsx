@@ -9,6 +9,7 @@ import {
 } from '../model/settings-search';
 
 import { AsyncState } from '@/components/async-state';
+import { CollapsibleRegion } from '@/components/motion';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/utils/cn';
 
@@ -363,7 +364,9 @@ export function CollapsibleSettingsList<T>({
   const contentRef = useRef<HTMLDivElement | null>(null);
 
   const hasOverflow = items.length > limit;
-  const remaining = items.length - limit;
+  const visibleItems = hasOverflow ? items.slice(0, limit) : items;
+  const overflowItems = hasOverflow ? items.slice(limit) : [];
+  const remaining = overflowItems.length;
 
   useEffect(() => {
     const node = contentRef.current;
@@ -393,45 +396,40 @@ export function CollapsibleSettingsList<T>({
           className="divide-y divide-border/70"
           data-testid={testIdPrefix ? `${testIdPrefix}-list` : undefined}
         >
-          {items.map((item, index) => {
-            const isOverflowItem = hasOverflow && index >= limit;
-            if (!isOverflowItem) {
-              return (
-                <li
-                  key={getKey(item, index)}
-                  aria-label={getItemAriaLabel?.(item, index)}
-                >
-                  {renderItem(item, index)}
-                </li>
-              );
-            }
-            return (
-              <li
-                key={getKey(item, index)}
-                aria-label={getItemAriaLabel?.(item, index)}
-                aria-hidden={!expanded || undefined}
-                inert={!expanded}
-                className={cn(
-                  'grid transition-[grid-template-rows] ease-[var(--ease-out)] motion-reduce:transition-none',
-                  expanded
-                    ? 'grid-rows-[1fr] duration-[200ms]'
-                    : 'grid-rows-[0fr] border-t-0 duration-[150ms]',
-                )}
-              >
-                <div
-                  className={cn(
-                    'min-h-0 overflow-hidden transition-[opacity,visibility] duration-[150ms] ease-[var(--ease-out)] motion-reduce:transition-none',
-                    expanded
-                      ? 'visible opacity-100'
-                      : 'pointer-events-none invisible opacity-0',
-                  )}
-                >
-                  {renderItem(item, index)}
-                </div>
-              </li>
-            );
-          })}
+          {visibleItems.map((item, index) => (
+            <li
+              key={getKey(item, index)}
+              aria-label={getItemAriaLabel?.(item, index)}
+            >
+              {renderItem(item, index)}
+            </li>
+          ))}
         </ul>
+        {hasOverflow && (
+          /* 溢出项独立置入单个 CollapsibleRegion（收起态 0fr 且卸载子节点，彻底杜绝 divide-y border-bottom 堆叠灰块） */
+          <CollapsibleRegion
+            open={expanded}
+            slot="settings-overflow-region"
+            testId={testIdPrefix ? `${testIdPrefix}-overflow` : undefined}
+          >
+            <ul
+              aria-label={`${ariaLabel} (more)`}
+              className="divide-y divide-border/70 border-t border-border/70"
+            >
+              {overflowItems.map((item, overflowIndex) => {
+                const index = limit + overflowIndex;
+                return (
+                  <li
+                    key={getKey(item, index)}
+                    aria-label={getItemAriaLabel?.(item, index)}
+                  >
+                    {renderItem(item, index)}
+                  </li>
+                );
+              })}
+            </ul>
+          </CollapsibleRegion>
+        )}
       </div>
       {hasOverflow && (
         <div className="flex items-center justify-center border-t border-border/70 px-4 py-1.5">

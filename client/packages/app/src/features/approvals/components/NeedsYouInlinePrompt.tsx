@@ -55,7 +55,7 @@ export function NeedsYouInlinePrompt({
           type="button"
           data-testid="needs-you-inline-view-btn"
           onClick={handleOpen}
-          className="ml-auto inline-flex h-[22px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+          className="ello-press ml-auto inline-flex h-[22px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         >
           View
         </button>
@@ -88,7 +88,7 @@ export function NeedsYouInlinePrompt({
         type="button"
         data-testid="needs-you-inline-open-btn"
         onClick={handleOpen}
-        className="inline-flex h-[24px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2.5 text-[12px] font-medium text-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+        className="ello-press inline-flex h-[24px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2.5 text-[12px] font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
       >
         Open
       </button>

@@ -224,7 +224,7 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
             },
           );
         }}
-        className="mx-[1px] inline-flex max-w-[300px] cursor-pointer items-baseline rounded-[5px] border border-link/20 bg-link/10 px-1.5 py-[1px] align-baseline font-mono text-[12.5px] leading-[18px] font-normal text-link transition-[transform,background-color,border-color,color] duration-[120ms] ease-[var(--ease-out)] select-none hover:border-link/35 hover:bg-link/18 focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.98]"
+        className="ello-press-subtle mx-[1px] inline-flex max-w-[300px] cursor-pointer items-baseline rounded-[5px] border border-link/20 bg-link/10 px-1.5 py-[1px] align-baseline font-mono text-[12.5px] leading-[18px] font-normal text-link select-none hover:border-link/35 hover:bg-link/18 focus-visible:outline-2 focus-visible:outline-ring"
       >
         <span className="truncate">{displayName}</span>
         {lineBadge && (
@@ -290,7 +290,7 @@ export const AssistantBotRefChip = memo(function AssistantBotRefChip({
           t('ref.botNotFound', { bot: displayName }),
         );
       }}
-      className="ello-transcript-token--bot mx-0.5 inline-flex h-[21px] max-w-[220px] cursor-pointer items-center gap-1 rounded-[5px] border px-1.5 align-[-3px] font-sans text-xs leading-none font-medium text-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.98]"
+      className="ello-press-subtle ello-transcript-token--bot mx-0.5 inline-flex h-[21px] max-w-[220px] cursor-pointer items-center gap-1 rounded-[5px] border px-1.5 align-[-3px] font-sans text-xs leading-none font-medium text-foreground hover:bg-accent/80 focus-visible:outline-2 focus-visible:outline-ring"
     >
       {bot ? (
         <BotAvatar
@@ -346,7 +346,7 @@ export const AssistantItemRefChip = memo(function AssistantItemRefChip({
         getWorkbenchActions().selectItem(itemId);
         onSelect?.(itemId);
       }}
-      className="ello-enter-chip mx-0.5 inline-flex h-[20px] max-w-[240px] cursor-pointer items-center gap-1.5 rounded-[5px] border border-border bg-secondary/70 px-1.5 align-baseline text-[11px] font-medium text-foreground hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none active:scale-[0.98]"
+      className="ello-enter-chip ello-press-subtle mx-0.5 inline-flex h-[20px] max-w-[240px] cursor-pointer items-center gap-1.5 rounded-[5px] border border-border bg-secondary/70 px-1.5 align-baseline text-[11px] font-medium text-foreground hover:bg-accent focus-visible:ring-1 focus-visible:ring-ring focus-visible:outline-none"
     >
       <BotItemStatusIcon status={status} />
       <span className="shrink-0 font-mono text-muted-foreground tabular-nums">

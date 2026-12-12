@@ -456,28 +456,32 @@
   }
 }
 
-/* 统一动效复用原语：触觉按压阻尼、产物/附件微缩放落位、审批双胶囊 blur 桥接形变与触发器原点浮层 */
+/* 统一动效复用原语：触觉按压阻尼（显式过渡独立 CSS scale 属性以兼容 Tailwind v4）、产物/附件微缩放落位、审批双胶囊 blur 桥接形变与触发器原点浮层 */
 @layer components {
   .ello-press {
+    scale: 1;
     transition-property:
-      transform, background-color, border-color, color, opacity;
+      transform, scale, background-color, border-color, color, opacity,
+      box-shadow;
     transition-duration: var(--duration-press);
     transition-timing-function: var(--ease-out);
   }
 
   .ello-press:active:not(:disabled) {
-    transform: scale(var(--scale-press));
+    scale: var(--scale-press);
   }
 
   .ello-press-subtle {
+    scale: 1;
     transition-property:
-      transform, background-color, border-color, color, opacity;
+      transform, scale, background-color, border-color, color, opacity,
+      box-shadow;
     transition-duration: var(--duration-press);
     transition-timing-function: var(--ease-out);
   }
 
   .ello-press-subtle:active:not(:disabled) {
-    transform: scale(var(--scale-press-subtle));
+    scale: var(--scale-press-subtle);
   }
 
   /* 产物胶囊、附件缩略图与排队消息项落位（从 scale(0.96) 起步，严禁 scale(0)） */
@@ -487,6 +491,7 @@
     transition:
       opacity var(--duration-morph) var(--ease-out),
       transform var(--duration-morph) var(--ease-out),
+      scale var(--duration-press) var(--ease-out),
       background-color var(--duration-press) var(--ease-out),
       border-color var(--duration-press) var(--ease-out),
       color var(--duration-press) var(--ease-out);
@@ -560,7 +565,8 @@
   @media (prefers-reduced-motion: reduce) {
     .ello-press:active:not(:disabled),
     .ello-press-subtle:active:not(:disabled) {
-      transform: none;
+      scale: 1 !important;
+      transform: none !important;
     }
 
     .ello-enter-chip,

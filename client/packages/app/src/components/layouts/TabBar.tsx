@@ -176,7 +176,7 @@ export function TabBar({
             aria-label={pick({ zh: '新建标签页', en: 'New tab' })}
             onClick={onNewTab}
             className={cn(
-              'app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]',
+              'ello-press app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
               tabs.length === 0 && 'ml-1.5',
             )}
           >

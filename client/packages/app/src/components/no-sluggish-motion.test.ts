@@ -101,10 +101,22 @@ describe('motion hygiene & Owner override gates (Issue #130)', () => {
       ] ?? '';
     expect(mcPage).toContain('duration-500 ease-[var(--ease-drawer-smooth)]');
     expect(mcPage).toContain('mc-drawer-fixed-inner');
+    expect(mcPage).toContain('renderedDetailItemId');
 
     const appShell = sources['/src/components/layouts/AppShell.tsx'] ?? '';
     expect(appShell).toContain('duration-500 ease-[var(--ease-drawer-smooth)]');
     expect(appShell).toContain('transition-none');
+    expect(appShell).toContain('sidebar-fixed-inner');
+    expect(appShell).toContain('right-panel-fixed-inner');
+
+    // .ello-press / .ello-press-subtle must animate standalone CSS `scale` and be actively consumed
+    expect(indexCss).toMatch(/\.ello-press\s*\{[\s\S]*?scale/);
+    expect(sources['/src/components/ui/button/Button.tsx']).toContain(
+      'ello-press',
+    );
+    expect(sources['/src/components/layouts/SpaceTabBar.tsx']).toContain(
+      'ello-press',
+    );
 
     const splitWs = sources['/src/app/routes/BotSpaceWorkspace.tsx'] ?? '';
     expect(splitWs).toContain('transition-none');

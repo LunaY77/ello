@@ -175,13 +175,61 @@ describe('C31 technical sections unification', () => {
 
     render(<ModelsSection />, backend);
     const list = await screen.findByRole('list', { name: '可用模型' });
+    const container = list.closest('[data-slot="collapsible-settings-list"]');
+    if (!container) throw new Error('missing collapsible-settings-list');
     expect(within(list).getAllByRole('listitem')).toHaveLength(5);
+    expect(
+      within(container as HTMLElement).getAllByRole('listitem'),
+    ).toHaveLength(5);
+
+    const overflowRegion = screen.getByTestId('models-overflow');
+    expect(overflowRegion).toHaveAttribute('data-open', 'false');
+    expect(overflowRegion.className).toContain('grid-rows-[0fr]');
+    expect(overflowRegion.hasAttribute('inert')).toBe(true);
+    // 折叠态溢出项不挂在主 divide-y <ul> 内，彻底杜绝 Tailwind v4 border-bottom 堆叠出百像素实体灰块
+    expect(overflowRegion.querySelectorAll('li')).toHaveLength(0);
 
     const toggle = screen.getByTestId('models-toggle');
     expect(toggle).toHaveTextContent('展开其余 3 项');
     await user.click(toggle);
-    expect(within(list).getAllByRole('listitem')).toHaveLength(8);
+    expect(overflowRegion).toHaveAttribute('data-open', 'true');
+    expect(
+      within(container as HTMLElement).getAllByRole('listitem'),
+    ).toHaveLength(8);
     expect(toggle).toHaveTextContent('收起');
+  });
+
+  it('keeps zero collapsed border stack when 138 models overflow', async () => {
+    const backend = new FakeBackend();
+    const firstHarness = backend.harnesses[0];
+    if (!firstHarness) throw new Error('expected at least one harness');
+    backend.harnesses = [
+      {
+        ...firstHarness,
+        models: Array.from({ length: 138 }, (_, idx) => ({
+          model_id: `claude-bulk-${idx + 1}`,
+          display_name: `Claude Bulk ${idx + 1}`,
+          available: true,
+          context_window: 200_000,
+          effort_levels: ['medium'],
+          fast: false,
+          ultracode: false,
+          supports_vision: true,
+          provider_commands: [],
+        })),
+      },
+    ];
+
+    render(<ModelsSection />, backend);
+    const list = await screen.findByRole('list', { name: '可用模型' });
+    // 主 divide-y 列表仅保留前 5 项，绝不渲染 133 个折叠态 <li> 堆叠 1px border-bottom
+    expect(list.querySelectorAll('li')).toHaveLength(5);
+    const overflowRegion = screen.getByTestId('models-overflow');
+    expect(overflowRegion).toHaveAttribute('data-open', 'false');
+    expect(overflowRegion.querySelectorAll('li')).toHaveLength(0);
+    expect(screen.getByTestId('models-toggle')).toHaveTextContent(
+      '展开其余 133 项',
+    );
   });
 
   it('validates connection URL and token with aria-invalid', async () => {

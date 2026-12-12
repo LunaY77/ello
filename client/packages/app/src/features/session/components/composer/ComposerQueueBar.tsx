@@ -76,7 +76,7 @@ export function ComposerQueueBar({
             onClick={() => {
               if (lastItem) onRecallItem(lastItem.id);
             }}
-            className="inline-flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-2xs font-medium text-muted-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+            className="ello-press inline-flex h-5 items-center gap-1 rounded-[5px] px-1.5 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             <span className="font-mono">⌥↑</span>
             <span>{recallLabel}</span>
@@ -84,7 +84,7 @@ export function ComposerQueueBar({
           <button
             type="button"
             onClick={onPromoteHead}
-            className="inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card px-1.5 text-2xs font-medium text-foreground transition-[transform,background-color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+            className="ello-press inline-flex h-5 items-center gap-1 rounded-[5px] border border-border bg-card px-1.5 text-2xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
           >
             <Send aria-hidden className="size-2.5" />
             <span>{t('composer.queuePromoteNow')}</span>
@@ -213,7 +213,7 @@ export function ComposerQueueBar({
                   onClick={() => {
                     onRecallItem(item.id);
                   }}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+                  className="ello-press inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <Pencil aria-hidden className="size-3" />
                 </button>
@@ -229,7 +229,7 @@ export function ComposerQueueBar({
                   onClick={() => {
                     onRemoveItem(item.id);
                   }}
-                  className="inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+                  className="ello-press inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                 >
                   <X aria-hidden className="size-3" />
                 </button>

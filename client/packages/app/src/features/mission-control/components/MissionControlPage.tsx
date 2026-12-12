@@ -637,8 +637,38 @@ export function MissionControlPage({
     }
   };
 
-  const openDetailCachedItem = openDetailItemId
-    ? (itemLookup.get(openDetailItemId) ?? null)
+  // Owner 覆盖裁决 ①：关闭抽屉期间保留最后渲染的详情内容直到 500ms 宽滑结束（或 prefers-reduced-motion 下即时卸载），避免空盒白屏滑出
+  const [renderedDetailItemId, setRenderedDetailItemId] = useState<
+    string | null
+  >(openDetailItemId);
+
+  useEffect(() => {
+    if (openDetailItemId !== null) {
+      setRenderedDetailItemId(openDetailItemId);
+      return;
+    }
+    if (renderedDetailItemId === null) return;
+    const reduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setRenderedDetailItemId(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setRenderedDetailItemId(null);
+    }, 520);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [openDetailItemId, renderedDetailItemId]);
+
+  const effectiveRenderedDetailItemId =
+    openDetailItemId ?? renderedDetailItemId;
+
+  const openDetailCachedItem = effectiveRenderedDetailItemId
+    ? (itemLookup.get(effectiveRenderedDetailItemId) ?? null)
     : null;
 
   const openDetailParentItem = useMemo(() => {
@@ -985,6 +1015,16 @@ export function MissionControlPage({
           aria-hidden={!drawerOpen}
           inert={!drawerOpen}
           data-testid="mc-drawer-shell"
+          data-open={drawerOpen ? 'true' : 'false'}
+          onTransitionEnd={(event) => {
+            if (
+              !drawerOpen &&
+              event.target === event.currentTarget &&
+              event.propertyName === 'width'
+            ) {
+              setRenderedDetailItemId(null);
+            }
+          }}
           style={{
             width: drawerOpen ? `${String(effectiveDrawerWidth)}px` : '0px',
           }}
@@ -1001,9 +1041,9 @@ export function MissionControlPage({
             className="h-full shrink-0"
             style={{ width: `${String(effectiveDrawerWidth)}px` }}
           >
-            {openDetailItemId ? (
+            {effectiveRenderedDetailItemId ? (
               <MissionControlDetailPanel
-                itemId={openDetailItemId}
+                itemId={effectiveRenderedDetailItemId}
                 cachedItem={openDetailCachedItem}
                 parentItem={openDetailParentItem}
                 canStepPrev={selectedIndex > 0}

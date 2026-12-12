@@ -241,7 +241,7 @@ function Card({
         onClick={() => {
           setOpen(!open);
         }}
-        className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-xs text-muted-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] outline-none hover:bg-foreground/[0.032] focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.98]"
+        className="ello-press-subtle flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-xs text-muted-foreground outline-none hover:bg-foreground/[0.032] focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight
           aria-hidden

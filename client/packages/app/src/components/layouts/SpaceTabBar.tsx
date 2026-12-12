@@ -584,7 +584,7 @@ function PaneTabStrip({
                   zh: `全部 ${String(paneState.tabs.length)} 个标签`,
                   en: `All ${String(paneState.tabs.length)} tabs`,
                 })}
-                className="app-no-drag inline-flex h-6 items-center gap-0.5 rounded-[5px] px-1.5 text-[11px] font-medium text-muted-foreground tabular-nums transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+                className="ello-press app-no-drag inline-flex h-6 items-center gap-0.5 rounded-[5px] px-1.5 text-[11px] font-medium text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <span>{paneState.tabs.length}</span>
                 <ChevronDown aria-hidden className="size-3" />
@@ -705,7 +705,7 @@ function PaneTabStrip({
               onClick={() => {
                 onOpenLauncher(pane);
               }}
-              className="app-no-drag inline-flex size-6 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+              className="ello-press app-no-drag inline-flex size-6 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <Plus aria-hidden className="size-3.5" />
             </button>
@@ -725,7 +725,7 @@ function PaneTabStrip({
                 aria-pressed={isSplit}
                 onClick={onToggleSplit}
                 className={cn(
-                  'app-no-drag inline-flex size-6 items-center justify-center rounded-[5px] transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]',
+                  'ello-press app-no-drag inline-flex size-6 items-center justify-center rounded-[5px] focus-visible:outline-2 focus-visible:outline-ring',
                   isSplit
                     ? 'bg-accent text-foreground'
                     : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -748,7 +748,7 @@ function PaneTabStrip({
                 data-testid="space-expand-right-panel"
                 aria-label={pick({ zh: '展开右侧栏', en: 'Show right panel' })}
                 onClick={onExpandRightPanel}
-                className="app-no-drag inline-flex size-6 items-center justify-center rounded-[5px] text-muted-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+                className="ello-press app-no-drag inline-flex size-6 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <PanelRightOpen aria-hidden className="size-3.5" />
               </button>
