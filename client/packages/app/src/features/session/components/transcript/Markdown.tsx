@@ -11,7 +11,7 @@ import {
 } from 'streamdown';
 
 import {
-  rehypeTranscriptRefs,
+  createRehypeTranscriptRefs,
   remarkWorkspaceFileLinks,
 } from './assistant-refs';
 import {
@@ -41,6 +41,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { useBots } from '@/features/connection';
 import { openLink } from '@/lib/links';
 
 // 模块顶层：单一进程级 128-bit 随机 nonce 与稳定插件列表，避免 DraftView → StepView 跨实例挂载命中 Streamdown 块缓存时 nonce 失配。
@@ -51,11 +52,8 @@ const REMARK_PLUGINS = [
   remarkWorkspaceFileLinks,
   createRemarkElloVisual(MODULE_RENDER_NONCE),
 ];
-const REHYPE_PLUGINS = [
-  ...Object.values(defaultRehypePlugins),
-  rehypeTranscriptRefs,
-  createRehypeHtmlPreview(MODULE_RENDER_NONCE),
-];
+const BASE_REHYPE_PLUGINS = Object.values(defaultRehypePlugins);
+const HTML_PREVIEW_PLUGIN = createRehypeHtmlPreview(MODULE_RENDER_NONCE);
 
 function parseOptionalLine(value: unknown): number | undefined {
   if (typeof value !== 'string' || !value) return undefined;
@@ -268,6 +266,17 @@ export const Markdown = memo(function Markdown({
     [sessionId],
   );
 
+  const { bots } = useBots();
+  const botNamesKey = bots.map((b) => b.name).join('\0');
+  const rehypePlugins = useMemo(() => {
+    const names = botNamesKey ? botNamesKey.split('\0') : [];
+    return [
+      ...BASE_REHYPE_PLUGINS,
+      createRehypeTranscriptRefs(names),
+      HTML_PREVIEW_PLUGIN,
+    ];
+  }, [botNamesKey]);
+
   return (
     <MarkdownBoundary text={displayText}>
       <Streamdown
@@ -279,7 +288,7 @@ export const Markdown = memo(function Markdown({
         animated={streaming && !reducedMotion()}
         plugins={PLUGINS}
         remarkPlugins={REMARK_PLUGINS}
-        rehypePlugins={REHYPE_PLUGINS}
+        rehypePlugins={rehypePlugins}
         components={components}
         shikiTheme={SHIKI_THEMES}
         controls={streaming || draft ? NO_CONTROLS : CONTROLS}

@@ -440,7 +440,9 @@ describe('composer library', () => {
   });
 
   it('triggers @ mention for Unicode Chinese names and multi-word active bot names', () => {
-    expect(findComposerTriTrigger('请 @架构师', 1, false, ['代码架构师'])).toEqual({
+    expect(
+      findComposerTriTrigger('请 @架构师', 1, false, ['代码架构师']),
+    ).toEqual({
       kind: 'mention',
       from: 3,
       to: 7,

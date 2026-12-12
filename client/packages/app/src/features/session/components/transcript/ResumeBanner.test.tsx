@@ -87,9 +87,7 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText('移交当前会话')).toBeInTheDocument();
-    expect(
-      within(dialog).getByText(/原会话记录完整保留/),
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/原会话记录完整保留/)).toBeInTheDocument();
     // 严禁出现 @ 前缀，且当前 Bot 标记为“当前负责”
     expect(within(dialog).getByText('Dev Lead')).toBeInTheDocument();
     expect(within(dialog).queryByText('@Dev Lead')).toBeNull();
@@ -151,7 +149,10 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
     const [recvStep, sentStep] = steps;
     expect(recvStep?.kind).toBe('handoff.notice');
     expect(sentStep?.kind).toBe('handoff.notice');
-    if (recvStep?.kind !== 'handoff.notice' || sentStep?.kind !== 'handoff.notice') {
+    if (
+      recvStep?.kind !== 'handoff.notice' ||
+      sentStep?.kind !== 'handoff.notice'
+    ) {
       throw new Error('Expected handoff.notice steps');
     }
 
@@ -166,7 +167,9 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
     const recvCard = screen.getByTestId('handoff-receipt-received');
     expect(recvCard).toHaveTextContent('承接自 全栈开发 的移交会话');
     expect(recvCard).toHaveTextContent('重点看凭据回退');
-    await user.click(within(recvCard).getByRole('button', { name: '查看交接摘要' }));
+    await user.click(
+      within(recvCard).getByRole('button', { name: '查看交接摘要' }),
+    );
     expect(recvCard).toHaveTextContent('## Handoff Pack (recent_turns)');
 
     const sentCard = screen.getByTestId('handoff-receipt-sent');

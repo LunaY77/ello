@@ -48,11 +48,11 @@ import {
 import { BotGroupRow } from './BotGroupRow';
 import { BotRow } from './BotRow';
 import { DeleteBotDialog } from './DeleteBotDialog';
+import { ResetHomeChatDialog } from './ResetHomeChatDialog';
 import {
   SessionHandoverDialog,
   type SessionHandoverPayload,
 } from './SessionHandoverDialog';
-import { ResetHomeChatDialog } from './ResetHomeChatDialog';
 import { SessionRow, type SessionRowPatch } from './SessionRow';
 
 import {

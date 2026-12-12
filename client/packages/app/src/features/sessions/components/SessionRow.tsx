@@ -287,7 +287,7 @@ export const SessionRow = memo(function SessionRow({
         <CheckboxItem checked={muted} onSelect={handleToggleMute}>
           {t('session.mute')}
         </CheckboxItem>
-        {onHandToBot && (!isHome || (session.latest_seq ?? 0) > 0) ? (
+        {onHandToBot && (!isHome || session.latest_seq > 0) ? (
           <Item
             onSelect={() => {
               onHandToBot(session);

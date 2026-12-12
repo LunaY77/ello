@@ -869,7 +869,10 @@ export const MESSAGES = {
   'bot.tplQa': ['质量巡检', 'QA watch'],
   'bot.handle': ['名称', 'Name'],
   'bot.name': ['名称', 'Name'],
-  'bot.namePlaceholder': ['例如：代码架构师 或 Code Reviewer', 'e.g. Code Reviewer'],
+  'bot.namePlaceholder': [
+    '例如：代码架构师 或 Code Reviewer',
+    'e.g. Code Reviewer',
+  ],
   'bot.roleLine': ['一句话角色', 'One-line role'],
   'bot.rolePh': ['例如：代码开发与评审', 'e.g. Codes and reviews PRs'],
   'bot.personaDuty': ['人设与职责', 'Persona & duties'],

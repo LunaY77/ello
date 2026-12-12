@@ -411,7 +411,30 @@ function createBotRefElement(handle: string): HastNode {
   };
 }
 
-function splitTextForAtRefs(text: string): HastNode[] | null {
+function matchKnownBotPrefix(
+  rest: string,
+  sortedBotNames?: readonly { name: string; lower: string }[],
+): string | null {
+  if (!sortedBotNames || sortedBotNames.length === 0) return null;
+  const restLower = rest.toLowerCase();
+  for (const item of sortedBotNames) {
+    if (!restLower.startsWith(item.lower)) continue;
+    const next = rest[item.name.length];
+    const last = item.name[item.name.length - 1] ?? '';
+    const validRight =
+      next === undefined ||
+      /[\s()[\]{}「」『』（）【】，。；：！？、.,;:!?"'`<>]/.test(next) ||
+      /[\u4e00-\u9fff]/.test(last) ||
+      !/[A-Za-z0-9_-]/.test(next);
+    if (validRight) return item.name;
+  }
+  return null;
+}
+
+function splitTextForAtRefs(
+  text: string,
+  sortedBotNames?: readonly { name: string; lower: string }[],
+): HastNode[] | null {
   if (!text.includes('@') && !text.includes('/') && !text.includes('.')) {
     return null;
   }
@@ -438,6 +461,17 @@ function splitTextForAtRefs(text: string): HastNode[] | null {
       }
 
       if (ch === '@') {
+        const knownName = matchKnownBotPrefix(slice.slice(1), sortedBotNames);
+        if (knownName) {
+          if (cursor > plainStart) {
+            out.push({ type: 'text', value: text.slice(plainStart, cursor) });
+          }
+          out.push(createBotRefElement(knownName));
+          cursor += 1 + knownName.length;
+          plainStart = cursor;
+          changed = true;
+          continue;
+        }
         const match = PROSE_AT_SCAN_RE.exec(slice);
         const rawBody = match?.[1]?.replace(TRAILING_PUNCT_RE, '') ?? '';
         if (rawBody && !rawBody.includes('@')) {
@@ -555,6 +589,7 @@ function transformHastChildren(
   parent: HastNode,
   insidePre: boolean,
   insideLinkOrCode: boolean,
+  sortedBotNames?: readonly { name: string; lower: string }[],
 ): void {
   if (!Array.isArray(parent.children)) return;
   const nextChildren: HastNode[] = [];
@@ -625,7 +660,10 @@ function transformHastChildren(
             if (absorbed.consumed) {
               i += 1;
               if (absorbed.remainingText) {
-                const replaced = splitTextForAtRefs(absorbed.remainingText);
+                const replaced = splitTextForAtRefs(
+                  absorbed.remainingText,
+                  sortedBotNames,
+                );
                 if (replaced) {
                   nextChildren.push(...replaced);
                 } else {
@@ -640,13 +678,14 @@ function transformHastChildren(
           }
           // UAT #12a：行内反引号 `@bot`（如 `@claude-uat`、`@agy-uat`）同样转为统一带头像无 `@` 前缀的 Bot 芯片
           const trimmedCode = singleText.trim();
-          if (
-            trimmedCode.startsWith('@') &&
-            !trimmedCode.includes('/') &&
-            !/\s/.test(trimmedCode)
-          ) {
+          if (trimmedCode.startsWith('@') && !trimmedCode.includes('/')) {
             const handle = trimmedCode.slice(1);
-            if (isAssistantBotHandle(handle)) {
+            const knownInline = matchKnownBotPrefix(handle, sortedBotNames);
+            if (knownInline && knownInline.length === handle.length) {
+              nextChildren.push(createBotRefElement(knownInline));
+              continue;
+            }
+            if (!/\s/.test(trimmedCode) && isAssistantBotHandle(handle)) {
               nextChildren.push(createBotRefElement(handle));
               continue;
             }
@@ -661,6 +700,7 @@ function transformHastChildren(
           child,
           insidePre,
           insideLinkOrCode || tag === 'a' || tag === 'code',
+          sortedBotNames,
         );
       }
       nextChildren.push(child);
@@ -673,7 +713,7 @@ function transformHastChildren(
       !insideLinkOrCode &&
       typeof child.value === 'string'
     ) {
-      const replaced = splitTextForAtRefs(child.value);
+      const replaced = splitTextForAtRefs(child.value, sortedBotNames);
       if (replaced) {
         nextChildren.push(...replaced);
         continue;
@@ -684,6 +724,22 @@ function transformHastChildren(
   }
 
   parent.children = nextChildren;
+}
+
+/** 创建带活跃 Bot 名册最长前缀匹配能力的 Rehype 插件（支持含空格、大写与中文 Bot 唯一名称）。 */
+export function createRehypeTranscriptRefs(
+  knownBotNames: readonly string[] = [],
+) {
+  const sortedBotNames = knownBotNames
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0)
+    .map((name) => ({ name, lower: name.toLowerCase() }))
+    .sort((a, b) => b.name.length - a.name.length);
+  return function rehypeTranscriptRefsWithRoster() {
+    return (tree: HastNode): void => {
+      transformHastChildren(tree, false, false, sortedBotNames);
+    };
+  };
 }
 
 /** Rehype 插件：将已消毒 Markdown AST 中的文件/目录引用与 `@bot` 提及转为交互芯片元素。 */

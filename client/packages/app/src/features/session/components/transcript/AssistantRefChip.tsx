@@ -202,8 +202,7 @@ export const AssistantBotRefChip = memo(function AssistantBotRefChip({
   const cleanName = handle.replace(/^@+/, '');
   const cleanKey = cleanName.toLowerCase();
   const bot = bots.find(
-    (item) =>
-      item.id === cleanName || item.name.toLowerCase() === cleanKey,
+    (item) => item.id === cleanName || item.name.toLowerCase() === cleanKey,
   );
   const displayName = bot?.name ?? cleanName;
   const title = bot

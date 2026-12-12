@@ -44,10 +44,7 @@ const VALID_LEFT_OPENING_PUNCT = new Set([
 ]);
 
 export type BotNameErrorKey =
-  | 'bot.nameRequired'
-  | 'bot.nameTooLong'
-  | 'bot.nameBad'
-  | 'bot.nameTaken';
+  'bot.nameRequired' | 'bot.nameTooLong' | 'bot.nameBad' | 'bot.nameTaken';
 
 export interface BotNameValidationResult {
   name: string;
@@ -81,7 +78,8 @@ export function normalizeBotNameKey(raw: string): string {
 
 /** 界面统一展示 Bot 唯一名称（永不拼接 `@` 前缀）。 */
 export function botDisplayName(
-  bot: { readonly name?: string | null; readonly id?: string } | null | undefined,
+  bot:
+    { readonly name?: string | null; readonly id?: string } | null | undefined,
 ): string {
   if (!bot) return '';
   const trimmed = bot.name?.trim();
@@ -112,7 +110,10 @@ export function validateBotNameInput(
   if (name.length > BOT_NAME_MAX_LENGTH) {
     return { name, errorKey: 'bot.nameTooLong' };
   }
-  if (FORBIDDEN_BOT_NAME_CHAR_RE.test(name) || CONTROL_OR_NEWLINE_RE.test(name)) {
+  if (
+    FORBIDDEN_BOT_NAME_CHAR_RE.test(name) ||
+    CONTROL_OR_NEWLINE_RE.test(name)
+  ) {
     return { name, errorKey: 'bot.nameBad' };
   }
   const key = name.toLowerCase();

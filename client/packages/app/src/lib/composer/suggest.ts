@@ -1,3 +1,5 @@
+import type { Bot, HarnessId, SkillDescriptor, SlashCommandSpec } from '../api';
+
 import type {
   ComposerChatRef,
   ComposerSkill,
@@ -7,13 +9,6 @@ import type {
   ComposerTriggerMatch,
   SkillSource,
 } from './types';
-
-import type {
-  Bot,
-  HarnessId,
-  SkillDescriptor,
-  SlashCommandSpec,
-} from '@/lib/api';
 
 /** 工作台内置通用斜杠命令（不含 Provider 专属命令；Provider 命令全部由 `/v1/harnesses` 动态水合）。 */
 const BUILTIN_SLASH_COMMANDS: readonly ComposerSlashCommand[] = [

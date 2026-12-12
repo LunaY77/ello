@@ -35,6 +35,8 @@ export type UserMessageSegment =
 export interface ParseUserMessageTokensOptions {
   /** 已知 Bot ID 集合（优先判定为 `bot_mention`，避免带点号的特殊 Bot 名被误判为文件）。 */
   knownBotIds?: ReadonlySet<string>;
+  /** 活跃 Bot 名册（按名称长度降序做最长前缀匹配，支持含空格与中文的 Bot 唯一名称）。 */
+  knownBots?: readonly { id: string; name: string }[];
 }
 
 const VALID_PREFIX_BOUNDARY_RE = /[\s([{（「『【，。；、]/;
@@ -102,13 +104,51 @@ function isValidBoundary(text: string, index: number): boolean {
   return prev !== undefined && VALID_PREFIX_BOUNDARY_RE.test(prev);
 }
 
+function isMentionRightBoundary(
+  matchedName: string,
+  rest: string,
+  endIdx: number,
+): boolean {
+  const next = rest[endIdx];
+  if (next === undefined) return true;
+  if (/[\s()[\]{}「」『』（）【】，。；：！？、.,;:!?"'`<>]/.test(next)) {
+    return true;
+  }
+  const last = matchedName[matchedName.length - 1] ?? '';
+  if (/[\u4e00-\u9fff]/.test(last)) return true;
+  return !/[A-Za-z0-9_-]/.test(next);
+}
+
 function matchAtToken(
   slice: string,
   knownBotIds?: ReadonlySet<string>,
+  sortedKnownBots?: readonly { id: string; name: string; lower: string }[],
 ): {
   segment: Exclude<UserMessageSegment, { type: 'text' }>;
   length: number;
 } | null {
+  if (sortedKnownBots && sortedKnownBots.length > 0 && slice.startsWith('@')) {
+    const rest = slice.slice(1);
+    const restLower = rest.toLowerCase();
+    for (const candidate of sortedKnownBots) {
+      if (
+        restLower.startsWith(candidate.lower) &&
+        isMentionRightBoundary(candidate.name, rest, candidate.name.length)
+      ) {
+        const matchedRaw = rest.slice(0, candidate.name.length);
+        return {
+          segment: {
+            type: 'bot_mention',
+            bot_id: candidate.id,
+            name: candidate.name,
+            raw: `@${matchedRaw}`,
+          },
+          length: 1 + candidate.name.length,
+        };
+      }
+    }
+  }
+
   const match = AT_TOKEN_SCAN_RE.exec(slice);
   if (!match) return null;
   const rawToken = match[1];
@@ -230,6 +270,16 @@ export function parseUserMessageTokens(
   options?: ParseUserMessageTokensOptions,
 ): UserMessageSegment[] {
   if (!text) return [];
+  const sortedKnownBots = options?.knownBots?.length
+    ? [...options.knownBots]
+        .filter((bot) => bot.name.trim().length > 0)
+        .map((bot) => ({
+          id: bot.id,
+          name: bot.name.trim(),
+          lower: bot.name.trim().toLowerCase(),
+        }))
+        .sort((a, b) => b.name.length - a.name.length)
+    : undefined;
   const segments: UserMessageSegment[] = [];
   let cursor = 0;
   let plainStart = 0;
@@ -243,7 +293,7 @@ export function parseUserMessageTokens(
       const slice = text.slice(cursor);
       const matched =
         ch === '@'
-          ? matchAtToken(slice, options?.knownBotIds)
+          ? matchAtToken(slice, options?.knownBotIds, sortedKnownBots)
           : ch === '/'
             ? matchSlashToken(slice)
             : ch === '$'

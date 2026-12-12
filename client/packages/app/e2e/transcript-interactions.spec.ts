@@ -109,7 +109,11 @@ test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, 
   await mainComposer.click();
   await mainComposer.fill('继续核查第 2 轮权限边界');
   await mainComposer.press('Enter');
-  await expect(log.getByText('继续核查第 2 轮权限边界')).toBeVisible();
+  await expect(
+    log.getByTestId('user-message-body').filter({
+      hasText: '继续核查第 2 轮权限边界',
+    }),
+  ).toBeVisible();
   const rail = page.getByTestId('turn-rail');
   await expect(rail).toBeVisible();
   await expect(rail).not.toContainText(/第 \d+ \/ \d+ 轮/);
@@ -229,8 +233,8 @@ test('Bot Home Chat Tidied memory audit & Undo, Hand off dialog (3 strategies), 
   await expect(handoffModal.getByText('摘要 + 最近轮次原文')).toBeVisible();
   await expect(handoffModal.getByText('完整对话投影')).toBeVisible();
 
-  await handoffModal.getByRole('button', { name: '开启关联会话' }).click();
-  await expect(page.getByTestId('handoff-origin-receipt')).toBeVisible();
+  await handoffModal.getByTestId('handover-confirm-btn').click();
+  await expect(page.getByTestId('handoff-receipt-received')).toBeVisible();
 });
 
 test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, modal overflow guard, and EN locale parity', async ({
@@ -375,7 +379,7 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
   });
 
   const payload =
-    '请 @dev-lead 用 $code-review 和 /skill:frontend-design 检查 @src/app.tsx，再运行 /compact 并关联 #design-review；保持 alice@example.com https://example.com/a/b $100 #ffffff 原样。';
+    '请 @Dev Lead 用 $code-review 和 /skill:frontend-design 检查 @src/app.tsx，再运行 /compact 并关联 #design-review；保持 alice@example.com https://example.com/a/b $100 #ffffff 原样。';
   const composer = page.getByRole('textbox', { name: '消息' });
   await composer.fill(payload);
   await page.getByRole('button', { name: '发送' }).click();
@@ -394,8 +398,8 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
   expect(rendered).toEqual([
     {
       kind: 'bot_mention',
-      text: 'dev-lead',
-      title: '@dev-lead · Claude Code',
+      text: 'Dev Lead',
+      title: 'Dev Lead · Claude Code',
     },
     { kind: 'skill_ref', text: 'code-review', title: '$code-review' },
     {
@@ -442,7 +446,7 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   // Send a prompt whose fake-backend assistant reply echoes file, dir, and @bot references
   const composer = page.getByRole('textbox', { name: '消息' });
   await composer.fill(
-    '请查看 `python/ello/agents/permissions.py:18-24` 和 `python/ello/agents/` 并通知 @qa-watch',
+    '请查看 `python/ello/agents/permissions.py:18-24` 和 `python/ello/agents/` 并通知 @Researcher',
   );
   await page.getByRole('button', { name: '发送' }).click();
 
@@ -463,19 +467,19 @@ test('clicking interactive file and Bot chips in Assistant Markdown opens CodeBr
   await expect(assistantDirChip).toBeVisible();
 
   const assistantBotChip = log
-    .locator('[data-assistant-ref="bot"][data-ref-bot="qa-watch"]')
+    .locator('[data-assistant-ref="bot"][data-ref-bot="Researcher"]')
     .first();
   await expect(assistantBotChip).toBeVisible();
-  await expect(assistantBotChip).toHaveText('qa-watch');
+  await expect(assistantBotChip).toHaveText('Researcher');
 
   // Click the file chip in the AI reply -> Bot Spaces v2 right split opens permissions.py in CodeBrowserPanel!
   await assistantFileChip.click();
   await expect(page.getByText('SAFE_READ_TOOLS').first()).toBeVisible();
   await expect(page.getByText('PermissionMode').first()).toBeVisible();
 
-  // Click the @qa-watch Bot chip in the AI reply -> navigates to QA Watch Home Chat & shows Bot info
+  // Click the Researcher Bot chip in the AI reply -> navigates to Researcher Home Chat & shows Bot info
   await assistantBotChip.click();
   await expect(
-    page.getByRole('main').getByRole('heading', { name: 'QA Watch' }),
+    page.getByRole('main').getByRole('heading', { name: 'Researcher' }),
   ).toBeVisible();
 });

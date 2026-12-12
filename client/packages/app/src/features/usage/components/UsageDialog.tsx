@@ -152,9 +152,7 @@ export function UsageDialog({
 
   const selectedBot = bots.find((b) => b.id === botFilter);
   const activeBotLabel =
-    botFilter === 'all'
-      ? t('usage.allBots')
-      : (selectedBot?.name ?? botFilter);
+    botFilter === 'all' ? t('usage.allBots') : (selectedBot?.name ?? botFilter);
   const activeHarnessLabel =
     harnessFilter === 'all'
       ? t('usage.allHarnesses')

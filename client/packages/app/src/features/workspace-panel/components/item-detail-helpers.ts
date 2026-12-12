@@ -121,9 +121,7 @@ export function buildHonestRelayChain(
   const seenDownstream = new Set<string>();
   for (const child of children) {
     if (child.status !== 'planned') continue;
-    const childOwner = pureBotName(
-      child.owner_bot_name || child.owner_bot_id,
-    );
+    const childOwner = pureBotName(child.owner_bot_name || child.owner_bot_id);
     if (!childOwner || childOwner === currentName) continue;
     if (seenDownstream.has(child.owner_bot_id)) continue;
     seenDownstream.add(child.owner_bot_id);

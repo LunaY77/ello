@@ -3132,7 +3132,8 @@ export class FakeBackend {
     if (sub === 'handover' && req.method === 'POST') {
       const body = (req.body ?? {}) as {
         target_bot_id: string;
-        harness_policy?: 'keep_current' | 'switch_on_next_turn' | 'fork_new_session';
+        harness_policy?:
+          'keep_current' | 'switch_on_next_turn' | 'fork_new_session';
         handoff_strategy?: 'latest_status' | 'recent_turns' | 'full_transcript';
         transfer_worktree?: boolean;
         auto_start_run?: boolean;

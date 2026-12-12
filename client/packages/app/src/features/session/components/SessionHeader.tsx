@@ -240,7 +240,7 @@ export function SessionHeader({ session }: { session: Session }) {
     } catch (error: unknown) {
       const msg = describeError(error).text;
       setHandoffError(msg);
-      throw new Error(msg);
+      throw new Error(msg, { cause: error });
     } finally {
       setHandingOff(false);
     }

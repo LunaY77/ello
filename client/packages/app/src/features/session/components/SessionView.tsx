@@ -876,8 +876,7 @@ function SessionPane({
       : null;
 
   const hasPersistedHandoffReceipt = stepsResult.steps.some(
-    (step) =>
-      step.kind === 'handoff.notice' && step.direction === 'received',
+    (step) => step.kind === 'handoff.notice' && step.direction === 'received',
   );
   const showEphemeralHandoffOrigin =
     Boolean(handoffOrigin) && !hasPersistedHandoffReceipt;

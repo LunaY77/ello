@@ -351,11 +351,7 @@ export function BotInfoDrills({
                     data-testid="bot-tool-web-agy-locked"
                     className="inline-flex cursor-not-allowed"
                   >
-                    <Switch
-                      checked
-                      disabled
-                      aria-label={t('bot.tWeb')}
-                    />
+                    <Switch checked disabled aria-label={t('bot.tWeb')} />
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="left" className="max-w-[260px]">

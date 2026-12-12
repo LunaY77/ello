@@ -291,9 +291,7 @@ describe('Session Workbench (Actions, Header, Split View, Owner Switcher)', () =
       name: /负责 Bot Dev Lead/,
     });
     await user.click(ownerTrigger);
-    await user.click(
-      await screen.findByRole('menuitem', { name: /QA Watch/ }),
-    );
+    await user.click(await screen.findByRole('menuitem', { name: /QA Watch/ }));
 
     await waitFor(() => {
       const updated = backend.session(session.id);

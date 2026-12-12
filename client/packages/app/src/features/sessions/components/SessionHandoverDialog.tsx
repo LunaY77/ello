@@ -35,9 +35,7 @@ import { cn } from '@/utils/cn';
 
 /** 会话交接上下文打包策略（与后端 `HandoffStrategy` 一一对应）。 */
 export type SessionHandoverStrategy =
-  | 'latest_status'
-  | 'recent_turns'
-  | 'full_transcript';
+  'latest_status' | 'recent_turns' | 'full_transcript';
 
 export interface SessionHandoverPayload {
   targetBotId: string;
@@ -356,7 +354,7 @@ export function SessionHandoverDialog({
                     'truncate rounded-[6px] px-2 py-1 text-center text-2xs font-medium transition-none focus-visible:outline-2 focus-visible:outline-ring',
                     active
                       ? 'bg-accent text-foreground'
-                      : 'text-muted-foreground pointer-hover:hover:bg-accent/45 pointer-hover:hover:text-foreground',
+                      : 'pointer-hover:hover:bg-accent/45 pointer-hover:hover:text-foreground text-muted-foreground',
                   )}
                 >
                   {t(option.labelKey)}

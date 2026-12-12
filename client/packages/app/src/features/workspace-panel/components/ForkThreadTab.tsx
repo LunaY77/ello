@@ -749,9 +749,7 @@ export function ForkThreadTab({
                     />
                   )}
                   <span className="font-sans font-medium">
-                    {bot
-                      ? pureBotName(bot.name)
-                      : t('fork.assistantFallback')}
+                    {bot ? pureBotName(bot.name) : t('fork.assistantFallback')}
                   </span>
                   {turn.streaming && (
                     <span className="inline-flex items-center gap-1">

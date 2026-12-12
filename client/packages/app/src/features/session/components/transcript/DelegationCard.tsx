@@ -197,7 +197,7 @@ const StreamRowInner = memo(function StreamRowInner({
   const botKey = isIncoming
     ? step.originBotHandle || step.agent
     : step.assignedBotHandle || step.agent;
-  const botKeyLower = botKey?.toLowerCase();
+  const botKeyLower = botKey.toLowerCase();
   const bot = botKey
     ? bots.find(
         (item) => item.id === botKey || item.name.toLowerCase() === botKeyLower,

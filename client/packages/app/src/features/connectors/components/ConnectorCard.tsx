@@ -88,8 +88,7 @@ export function ConnectorCard({
   const isError = connector.connection_state === 'error';
   const allowedBotIds = connector.allowed_bot_ids;
   const defaultBotObj = bots.find((b) => b.id === connector.default_bot_id);
-  const defaultBotName =
-    defaultBotObj?.name ?? connector.default_bot_id ?? '—';
+  const defaultBotName = defaultBotObj?.name ?? connector.default_bot_id ?? '—';
 
   const subtitle =
     connector.kind === 'qq'

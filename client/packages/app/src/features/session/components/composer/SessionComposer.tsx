@@ -187,7 +187,9 @@ function parseServerQueueSegments(
         type: 'bot',
         bot_id: readStringField(raw, 'bot_id') ?? null,
         name:
-          readStringField(raw, 'name') ?? readStringField(raw, 'handle') ?? null,
+          readStringField(raw, 'name') ??
+          readStringField(raw, 'handle') ??
+          null,
       });
     } else if (type === 'file') {
       const path = readStringField(raw, 'path');

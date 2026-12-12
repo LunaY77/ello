@@ -13,7 +13,9 @@ import {
 describe('bot-name utilities (single Unicode name)', () => {
   it('normalizes NFC, strips leading @, and collapses horizontal spaces', () => {
     expect(normalizeBotName('  @@Code\t  Reviewer  ')).toBe('Code Reviewer');
-    expect(normalizeBotName('  @代码架构师\u00a0核心  ')).toBe('代码架构师 核心');
+    expect(normalizeBotName('  @代码架构师\u00a0核心  ')).toBe(
+      '代码架构师 核心',
+    );
     expect(normalizeBotNameKey('  Code  Reviewer ')).toBe('code reviewer');
   });
 
@@ -22,14 +24,16 @@ describe('bot-name utilities (single Unicode name)', () => {
       validateBotNameInput('代码架构师', ['dev-lead', 'Code Reviewer']),
     ).toEqual({ name: '代码架构师', errorKey: null });
 
-    expect(
-      validateBotNameInput('Code Reviewer', ['dev-lead']),
-    ).toEqual({ name: 'Code Reviewer', errorKey: null });
+    expect(validateBotNameInput('Code Reviewer', ['dev-lead'])).toEqual({
+      name: 'Code Reviewer',
+      errorKey: null,
+    });
 
     // 大小写无关唯一冲突，但编辑自身同名豁免
-    expect(
-      validateBotNameInput('code reviewer', ['Code Reviewer']),
-    ).toEqual({ name: 'code reviewer', errorKey: 'bot.nameTaken' });
+    expect(validateBotNameInput('code reviewer', ['Code Reviewer'])).toEqual({
+      name: 'code reviewer',
+      errorKey: 'bot.nameTaken',
+    });
     expect(
       validateBotNameInput('code reviewer', ['Code Reviewer'], 'Code Reviewer'),
     ).toEqual({ name: 'code reviewer', errorKey: null });

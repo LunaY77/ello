@@ -43,7 +43,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useShell } from '@/features/connection';
+import { useBots, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { SessionBranchGroup } from '@/lib/api';
 import { parseAntigravityBrowserComments } from '@/lib/desktop';
@@ -120,6 +120,7 @@ export const UserMessage = memo(function UserMessage({
   onBrowserCommentsOpenChange,
 }: Props) {
   const { locale, pick, t } = useI18n();
+  const { bots } = useBots();
   const [expanded, setExpanded] = useState(false);
   const [quoteExpanded, setQuoteExpanded] = useState(false);
   const [quoteOverflows, setQuoteOverflows] = useState(false);
@@ -220,8 +221,10 @@ export const UserMessage = memo(function UserMessage({
         return segments;
       }
     }
-    return displayText ? parseUserMessageTokens(displayText) : [];
-  }, [displayText, segments, splitQuote.quotedMarkdown]);
+    return displayText
+      ? parseUserMessageTokens(displayText, { knownBots: bots })
+      : [];
+  }, [bots, displayText, segments, splitQuote.quotedMarkdown]);
 
   const commentCountLabel =
     parsedBrowser.comments.length === 1
