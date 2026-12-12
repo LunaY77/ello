@@ -134,6 +134,49 @@ function extractHastCodeLanguage(codeNode: HastNodeLike): string | undefined {
 }
 
 /**
+ * Rehype 顶层 `::ello-visual{...}` 视觉卡转换插件（置于 `defaultRehypePlugins` 之后）：
+ * - 仅转换文档根层独立 `<p>` 中的纯文本 `::ello-visual{file="..." title="..."}`（绝不匹配代码块、引用块、列表内）；
+ * - 置于 `rehype-sanitize` 之后避免 `<ello-visual-card>` 被清洗剥离，同时通过 16-byte `renderNonce` 杜绝手写原始 HTML 伪造；
+ * - 单条消息上限 8 张。
+ */
+export function createRehypeElloVisual(renderNonce: string) {
+  return function rehypeElloVisual() {
+    return (tree: HastNodeLike) => {
+      if (!Array.isArray(tree.children)) return;
+      let count = 0;
+      for (let i = 0; i < tree.children.length; i += 1) {
+        const child = tree.children[i];
+        if (!child || child.type !== 'element' || child.tagName !== 'p') {
+          continue;
+        }
+        if (count >= ELLO_VISUAL_MAX_CARDS_PER_MESSAGE) break;
+        if (!Array.isArray(child.children) || child.children.length !== 1) {
+          continue;
+        }
+        const onlyChild = child.children[0];
+        if (!onlyChild || onlyChild.type !== 'text' || !onlyChild.value) {
+          continue;
+        }
+        const parsed = parseElloVisualDirectiveLine(onlyChild.value);
+        if (!parsed) continue;
+
+        count += 1;
+        tree.children[i] = {
+          type: 'element',
+          tagName: 'ello-visual-card',
+          properties: {
+            'data-ello-visual-file': parsed.file,
+            'data-ello-visual-title': parsed.title,
+            'data-ello-visual-nonce': renderNonce,
+          },
+          children: [],
+        };
+      }
+    };
+  };
+}
+
+/**
  * Rehype 完整 HTML 代码块转换插件（置于 `defaultRehypePlugins` 之后）：
  * - 仅将满足 `isCompleteHtmlDocument(lang, value)` 的 `<pre><code class="language-html">` 转为 `<ello-html-preview>`；
  * - 置于 `rehype-sanitize` 之后避免自定义节点被剥离，同时通过 `renderNonce` 杜绝手写原始 HTML 伪造；

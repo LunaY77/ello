@@ -21,8 +21,8 @@ import {
   type ItemChipStatus,
 } from './AssistantRefChip';
 import {
+  createRehypeElloVisual,
   createRehypeHtmlPreview,
-  createRemarkElloVisual,
 } from './ello-visual-plugin';
 import {
   generateRandomHex,
@@ -50,9 +50,9 @@ const PLUGINS = { code, cjk };
 const REMARK_PLUGINS = [
   ...Object.values(defaultRemarkPlugins),
   remarkWorkspaceFileLinks,
-  createRemarkElloVisual(MODULE_RENDER_NONCE),
 ];
 const BASE_REHYPE_PLUGINS = Object.values(defaultRehypePlugins);
+const ELLO_VISUAL_PLUGIN = createRehypeElloVisual(MODULE_RENDER_NONCE);
 const HTML_PREVIEW_PLUGIN = createRehypeHtmlPreview(MODULE_RENDER_NONCE);
 
 function parseOptionalLine(value: unknown): number | undefined {
@@ -273,6 +273,7 @@ export const Markdown = memo(function Markdown({
     return [
       ...BASE_REHYPE_PLUGINS,
       createRehypeTranscriptRefs(names),
+      ELLO_VISUAL_PLUGIN,
       HTML_PREVIEW_PLUGIN,
     ];
   }, [botNamesKey]);

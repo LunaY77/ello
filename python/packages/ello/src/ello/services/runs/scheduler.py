@@ -26,7 +26,7 @@ from ello.tracing.context import W3CTraceContext
 
 from .consistency import WritebackConsistencyGuard
 from .errors import SessionOperationError
-from .executor import DEFAULT_RUN_TIMEOUT_SECONDS, RunExecutor, RunTerminalCallback
+from .executor import DEFAULT_RUN_TIMEOUT_SECONDS, RunExecutor, RunLeaseReclaimCallback, RunTerminalCallback
 from .gate import ConcurrencyGate, ConcurrencySnapshot
 from .journal import SessionJournal
 from .outcome import RunOutcomePersister
@@ -76,6 +76,7 @@ class RunScheduler:
         git_checkpoint: GitCheckpointPort | None = None,
         tracing: Tracing | None = None,
         default_run_timeout_seconds: float | None = DEFAULT_RUN_TIMEOUT_SECONDS,
+        on_run_lease_reclaim: RunLeaseReclaimCallback | None = None,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
@@ -138,6 +139,7 @@ class RunScheduler:
             schedule_queue_drain=self._schedule_queue_drain,
             tracing=tracing,
             default_timeout_seconds=default_run_timeout_seconds,
+            on_run_lease_reclaim=on_run_lease_reclaim,
         )
         self._queue_ops = RunQueueCoordinator(
             journal=journal,
@@ -178,6 +180,10 @@ class RunScheduler:
     def set_run_terminal_hook(self, callback: RunTerminalCallback | None) -> None:
         """注册 Run 终态/异常回调（供 `SwarmService` 在 Worker 崩溃或超时时收敛任务并唤醒主控）。"""
         self._executor.set_on_run_terminal(callback)
+
+    def set_run_lease_reclaim_hook(self, callback: RunLeaseReclaimCallback | None) -> None:
+        """注册 Run 终态 PGID 租约自动回收回调（供 `WorkbenchLeaseManager` 回收 `run` 级临时进程）。"""
+        self._executor.set_on_run_lease_reclaim(callback)
 
     def concurrency_snapshot(self) -> ConcurrencySnapshot:
         """返回当前多维并发槽与等待数快照。"""

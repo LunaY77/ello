@@ -25,6 +25,10 @@ if TYPE_CHECKING:
 type HarnessSyncMode = Literal["delta", "delta_lca", "full_new", "full_rewind_fallback"]
 
 
+def _empty_mtime_map() -> dict[str, int]:
+    return {}
+
+
 @dataclass(slots=True)
 class ActiveRun:
     """运行中单次 Run 的进程内状态机、并发槽凭证与追踪上下文。"""
@@ -55,6 +59,8 @@ class ActiveRun:
     wait_started_mono: float | None = None
     wait_event_id: str | None = None
     cache_break_reason: str | None = None
+    effective_cwd: str | None = None
+    scratch_baseline_mtimes: dict[str, int] = field(default_factory=_empty_mtime_map)
     external_trace: ExternalRunTraceCollector = field(default_factory=ExternalRunTraceCollector)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 

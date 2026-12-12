@@ -1,0 +1,531 @@
+# pyright: strict
+"""会话隔离临时目录（`ELLO_CHAT_SCRATCH_DIR`）与 `::ello-visual` 零逃逸读取服务。
+
+核心安全不变量（RFC-1D §2.2 & §4.1）：
+1. 每个会话独享 `0700` 目录 `<ELLO_HOME>/chat-scratch/<sha256(session_id)[:32]>/`；
+2. 裸 HTML 文件名严格校验 Unicode 字母数字起始 + `*.html`、长度 <= 180，拒绝 `..`、路径分隔符与 Windows 保留名；
+3. 磁盘读取逐级使用 `O_RDONLY | O_NOFOLLOW` + `(dev, ino)` 核对与 `realpath` 边界校验，严防 Symlink 逃逸与 TOCTOU 替换；
+4. HTML 体积硬上限 512 KiB；单张本地图片硬上限 8 MiB、单页内联图片总预算 16 MiB（最多 32 张），按真实魔法字节嗅探 MIME。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import errno
+import hashlib
+import os
+import re
+import stat
+import unicodedata
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+from urllib.parse import unquote, urlparse
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from ello.core.errors import ResourceNotFoundError
+from ello.core.logging import log
+
+from .errors import (
+    VisualPayloadTooLargeError,
+    VisualUnsupportedMediaError,
+    VisualValidationError,
+    WorkbenchPathForbiddenError,
+)
+
+ELLO_CHAT_SCRATCH_DIR_ENV: Final[str] = "ELLO_CHAT_SCRATCH_DIR"
+VISUAL_MAX_HTML_BYTES: Final[int] = 512 * 1024
+VISUAL_MAX_IMAGE_BYTES: Final[int] = 8 * 1024 * 1024
+VISUAL_MAX_PAGE_IMAGES_BYTES: Final[int] = 16 * 1024 * 1024
+VISUAL_MAX_PAGE_IMAGES_COUNT: Final[int] = 32
+VISUAL_MAX_FILENAME_LEN: Final[int] = 180
+
+_WINDOWS_RESERVED_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)",
+    re.IGNORECASE,
+)
+_IMG_SRC_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(<img\b[^>]*?\bsrc\s*=\s*)(?:"([^"]+)"|'([^']+)')""",
+    re.IGNORECASE,
+)
+
+
+class SessionVisualResponse(BaseModel):
+    """`GET /v1/sessions/{sid}/visuals/{filename}` 返回契约，与前端 `SessionVisualPayload` 严格对齐。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    filename: str = Field(min_length=1)
+    html: str
+    revision: str = Field(min_length=1)
+    has_local_images: bool = False
+    local_images: dict[str, str] = Field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class SafeImageReadResult:
+    """经魔法字节嗅探与防逃逸校验后的本地图片字节与真实 MIME 类型。"""
+
+    content: bytes
+    media_type: str
+    revision: str
+    resolved_path: Path
+
+
+def session_scratch_dir(ello_home: Path, session_id: str) -> Path:
+    """计算指定会话对应的隔离临时目录路径 `<ELLO_HOME>/chat-scratch/<sha256(sid)[:32]>`。"""
+    cleaned = session_id.strip()
+    if not cleaned:
+        raise VisualValidationError("Session ID must not be empty.")
+    digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:32]
+    return ello_home.expanduser().resolve() / "chat-scratch" / digest
+
+
+def ensure_session_scratch_dir_sync(ello_home: Path, session_id: str) -> Path:
+    """幂等创建并加固（`0700`）指定会话的 `ELLO_CHAT_SCRATCH_DIR`。"""
+    chat_root = ello_home.expanduser().resolve() / "chat-scratch"
+    chat_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(chat_root, 0o700)
+    target = session_scratch_dir(ello_home, session_id)
+    target.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(target, 0o700)
+    return target
+
+
+async def ensure_session_scratch_dir(ello_home: Path, session_id: str) -> Path:
+    """异步幂等创建并加固（`0700`）会话隔离临时目录。"""
+    return await asyncio.to_thread(ensure_session_scratch_dir_sync, ello_home, session_id)
+
+
+def _is_unicode_letter_or_number(ch: str) -> bool:
+    cat = unicodedata.category(ch)
+    return bool(cat) and cat[0] in ("L", "N")
+
+
+def _is_allowed_filename_body_char(ch: str) -> bool:
+    if ch in (".", "_", "-"):
+        return True
+    cat = unicodedata.category(ch)
+    return bool(cat) and cat[0] in ("L", "M", "N")
+
+
+def validate_visual_filename(raw_filename: str) -> str:
+    """严格校验 `::ello-visual` 裸 `.html` 文件名，与前端 `validateElloVisualFilename` 100% 一致。"""
+    trimmed = raw_filename.strip()
+    if not trimmed or len(trimmed) > VISUAL_MAX_FILENAME_LEN:
+        raise VisualValidationError(f"Invalid visual filename length: {raw_filename!r}")
+    if "\x00" in trimmed or ".." in trimmed or "/" in trimmed or "\\" in trimmed or not trimmed.endswith(".html"):
+        raise VisualValidationError(f"Visual filename must be a bare .html filename: {raw_filename!r}")
+    if _WINDOWS_RESERVED_RE.match(trimmed):
+        raise VisualValidationError(f"Visual filename uses a reserved name: {raw_filename!r}")
+    stem = trimmed[: -len(".html")]
+    if not stem or not _is_unicode_letter_or_number(stem[0]):
+        raise VisualValidationError(f"Visual filename must start with a letter or digit: {raw_filename!r}")
+    if not all(_is_allowed_filename_body_char(ch) for ch in stem[1:]):
+        raise VisualValidationError(f"Visual filename contains disallowed characters: {raw_filename!r}")
+    return trimmed
+
+
+def sniff_image_mime(data: bytes) -> str | None:
+    """依据文件头魔法字节嗅探真实图片 MIME 类型（绝不信任文件扩展名）。"""
+    if len(data) < 4:
+        return None
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    if data.startswith(b"\x00\x00\x01\x00"):
+        return "image/x-icon"
+    if len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis", b"mif1"):
+        return "image/avif"
+    return None
+
+
+def _open_directory_nofollow(root: Path, segments: Sequence[str]) -> int:
+    """从受信任根目录逐段以 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` 打开目标父目录，阻断任意中间符号链接。"""
+    dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+    cur_fd = os.open(root, dir_flags)
+    try:
+        for seg in segments:
+            next_fd = os.open(seg, dir_flags | nofollow_flag, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+    except BaseException:
+        os.close(cur_fd)
+        raise
+    return cur_fd
+
+
+def _read_bounded_fd_sync(file_fd: int, *, max_bytes: int) -> bytes:
+    """从已打开文件描述符有界读取字节，超过 `max_bytes` 立即抛 413。"""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = os.read(file_fd, min(65536, max_bytes - total + 1))
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > max_bytes:
+            raise VisualPayloadTooLargeError(
+                f"File exceeds {max_bytes} byte safety limit.",
+                details={"max_bytes": max_bytes},
+            )
+        chunks.append(chunk)
+
+
+def _validate_relative_segments(relative_parts: Sequence[str]) -> None:
+    if not relative_parts:
+        raise VisualValidationError("Relative path must not be empty.")
+    for seg in relative_parts:
+        if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
+            raise WorkbenchPathForbiddenError(f"Unsafe path segment rejected: {seg!r}")
+
+
+def _verify_fd_and_lstat_inode(file_fd: int, target_path: Path, root_real: Path, *, max_bytes: int) -> Path:
+    """校验已打开 fd 为常规文件、与 `lstat` 同 `(dev, ino)`、未逃逸根目录且体积未超上限。"""
+    fd_stat = os.fstat(file_fd)
+    if not stat.S_ISREG(fd_stat.st_mode):
+        raise WorkbenchPathForbiddenError("Target path is not a regular file.")
+
+    path_stat = os.lstat(target_path)
+    if not stat.S_ISREG(path_stat.st_mode):
+        raise WorkbenchPathForbiddenError("Target path is a symbolic link or non-regular file.")
+    if (fd_stat.st_dev, fd_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
+        raise WorkbenchPathForbiddenError("TOCTOU inode mismatch detected while reading file.")
+
+    target_real = Path(os.path.realpath(target_path))
+    if os.path.commonpath([str(root_real), str(target_real)]) != str(root_real):
+        raise WorkbenchPathForbiddenError("Resolved file path escapes allowed root directory.")
+
+    if fd_stat.st_size > max_bytes:
+        raise VisualPayloadTooLargeError(
+            f"File exceeds {max_bytes} byte safety limit ({fd_stat.st_size} bytes).",
+            details={"max_bytes": max_bytes, "size_bytes": fd_stat.st_size},
+        )
+    return target_real
+
+
+def read_confined_regular_file_sync(
+    root: Path,
+    relative_parts: Sequence[str],
+    *,
+    max_bytes: int,
+    entity_label: str = "visual",
+) -> tuple[bytes, str, Path]:
+    """在 `root` 边界内经 `O_RDONLY | O_NOFOLLOW` + `(dev, ino)` 核对安全读取常规文件。
+
+    防线设计：
+    1. 拒绝任意空段、`.`、`..` 或空字节；
+    2. 逐目录段使用 `dir_fd` + `O_NOFOLLOW` 打开，符号链接直接抛 `ELOOP` 并映射为 403；
+    3. 对已打开 `fd` 执行 `os.fstat(fd)` 与目标路径 `os.lstat` 的 `(st_dev, st_ino)` 双重比对，阻断 TOCTOU 替换；
+    4. `os.path.realpath` 二次确认落于 `realpath(root)` 之内；
+    5. 读取最多 `max_bytes + 1` 字节，超限即抛 413 `VisualPayloadTooLargeError`。
+    """
+    _validate_relative_segments(relative_parts)
+    root_real = Path(os.path.realpath(root))
+    if not root_real.is_dir():
+        raise ResourceNotFoundError(entity=entity_label, entity_id="/".join(relative_parts))
+
+    target_path = root_real.joinpath(*relative_parts)
+    parent_fd: int | None = None
+    file_fd: int | None = None
+    nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        parent_fd = _open_directory_nofollow(root_real, relative_parts[:-1])
+        file_fd = os.open(relative_parts[-1], os.O_RDONLY | nofollow_flag, dir_fd=parent_fd)
+        target_real = _verify_fd_and_lstat_inode(file_fd, target_path, root_real, max_bytes=max_bytes)
+        raw_bytes = _read_bounded_fd_sync(file_fd, max_bytes=max_bytes)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EACCES, errno.EPERM):
+            raise WorkbenchPathForbiddenError(
+                "Refused to follow symbolic link or unauthorized path.",
+                details={"path": "/".join(relative_parts)},
+            ) from exc
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            raise ResourceNotFoundError(entity=entity_label, entity_id="/".join(relative_parts)) from exc
+        raise
+    else:
+        return raw_bytes, hashlib.sha256(raw_bytes).hexdigest(), target_real
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        if parent_fd is not None:
+            os.close(parent_fd)
+
+
+def _match_absolute_path_under_roots(
+    candidate: Path, real_roots: Sequence[Path], raw_ref: str
+) -> tuple[Path, tuple[str, ...]]:
+    """先按词法前缀匹配根目录，避免在 `O_NOFOLLOW` 前解析符号链接；仅兼容 `/var -> /private/var` 父目录别名。"""
+    raw_abs = Path(os.path.normpath(str(candidate)))
+    for root_real in real_roots:
+        try:
+            rel = raw_abs.relative_to(root_real)
+        except ValueError:
+            continue
+        parts = tuple(p for p in rel.parts if p not in ("", "."))
+        if any(p == ".." for p in parts):
+            raise WorkbenchPathForbiddenError("Path traversal detected in image path.")
+        if parts:
+            return root_real, parts
+
+    parent_real = Path(os.path.realpath(raw_abs.parent))
+    for root_real in real_roots:
+        try:
+            rel_parent = parent_real.relative_to(root_real)
+        except ValueError:
+            continue
+        parts = tuple(p for p in (*rel_parent.parts, raw_abs.name) if p not in ("", "."))
+        if parts and not any(p == ".." for p in parts):
+            return root_real, parts
+
+    raise WorkbenchPathForbiddenError(
+        "Image path escapes authorized session scratch and workspace boundaries.",
+        details={"path": raw_ref},
+    )
+
+
+def _normalize_image_ref_to_root_and_parts(
+    raw_ref: str,
+    allowed_roots: Sequence[Path],
+) -> tuple[Path, tuple[str, ...]]:
+    """将本地图片引用（相对路径、绝对路径或 `file://` URL）解析并收敛到首个合法根目录下。"""
+    cleaned = raw_ref.strip()
+    if not cleaned or "\x00" in cleaned:
+        raise VisualValidationError("Image path must not be empty.")
+    if cleaned.startswith("file://"):
+        parsed = urlparse(cleaned)
+        if parsed.scheme != "file":
+            raise VisualValidationError("Unsupported image URL scheme.")
+        cleaned = unquote(parsed.path)
+
+    real_roots = [Path(os.path.realpath(r)) for r in allowed_roots if r.exists()]
+    if not real_roots:
+        raise ResourceNotFoundError(entity="visual_image", entity_id=raw_ref)
+
+    candidate = Path(cleaned)
+    if candidate.is_absolute():
+        return _match_absolute_path_under_roots(candidate, real_roots, raw_ref)
+
+    norm_rel = Path(cleaned.replace("\\", "/"))
+    raw_parts = tuple(p for p in norm_rel.parts if p not in ("", "."))
+    if not raw_parts or any(p == ".." for p in raw_parts):
+        raise WorkbenchPathForbiddenError(
+            "Relative image path must stay within authorized root.",
+            details={"path": raw_ref},
+        )
+    for root_real in real_roots:
+        probe = root_real.joinpath(*raw_parts)
+        if probe.exists() or probe.is_symlink():
+            return root_real, raw_parts
+    return real_roots[0], raw_parts
+
+
+def _is_local_img_src(src: str) -> bool:
+    lower = src.strip().lower()
+    return bool(lower) and not lower.startswith(("http://", "https://", "data:", "blob:", "//", "#"))
+
+
+def read_visual_image_sync(
+    raw_path: str,
+    allowed_roots: Sequence[Path],
+    *,
+    max_bytes: int = VISUAL_MAX_IMAGE_BYTES,
+) -> SafeImageReadResult:
+    """安全读取单张本地图片并按魔法字节嗅探真实 MIME（单图 <= 8 MiB）。"""
+    root_real, parts = _normalize_image_ref_to_root_and_parts(raw_path, allowed_roots)
+    data, revision, resolved = read_confined_regular_file_sync(
+        root_real,
+        parts,
+        max_bytes=max_bytes,
+        entity_label="visual_image",
+    )
+    mime = sniff_image_mime(data)
+    if mime is None:
+        raise VisualUnsupportedMediaError(
+            f"Unsupported or unrecognized image magic bytes for '{raw_path}'.",
+            details={"path": raw_path},
+        )
+    return SafeImageReadResult(content=data, media_type=mime, revision=revision, resolved_path=resolved)
+
+
+def _hydrate_local_images_sync(
+    html: str,
+    allowed_roots: Sequence[Path],
+) -> tuple[str, dict[str, str], str]:
+    """扫描 `<img src="...">` 中的本地图片，按预算内联为 `data:` URI 并返回附加哈希。"""
+    hydrated_map: dict[str, str] = {}
+    total_bytes = 0
+    digest = hashlib.sha256()
+
+    def _replace(match: re.Match[str]) -> str:
+        nonlocal total_bytes
+        prefix = match.group(1)
+        double_quoted = match.group(2)
+        single_quoted = match.group(3)
+        raw_src = double_quoted if double_quoted is not None else (single_quoted or "")
+        quote = '"' if double_quoted is not None else "'"
+        if not _is_local_img_src(raw_src):
+            return match.group(0)
+        if raw_src in hydrated_map:
+            return f"{prefix}{quote}{hydrated_map[raw_src]}{quote}"
+        if len(hydrated_map) >= VISUAL_MAX_PAGE_IMAGES_COUNT:
+            raise VisualPayloadTooLargeError(
+                f"Visual card exceeds maximum {VISUAL_MAX_PAGE_IMAGES_COUNT} embedded local images.",
+                details={"max_images": VISUAL_MAX_PAGE_IMAGES_COUNT},
+            )
+        img = read_visual_image_sync(raw_src, allowed_roots, max_bytes=VISUAL_MAX_IMAGE_BYTES)
+        total_bytes += len(img.content)
+        if total_bytes > VISUAL_MAX_PAGE_IMAGES_BYTES:
+            raise VisualPayloadTooLargeError(
+                f"Visual card local images exceed {VISUAL_MAX_PAGE_IMAGES_BYTES} byte page budget.",
+                details={"max_page_bytes": VISUAL_MAX_PAGE_IMAGES_BYTES, "total_bytes": total_bytes},
+            )
+        b64 = base64.b64encode(img.content).decode("ascii")
+        data_uri = f"data:{img.media_type};base64,{b64}"
+        hydrated_map[raw_src] = data_uri
+        digest.update(raw_src.encode("utf-8"))
+        digest.update(img.revision.encode("ascii"))
+        return f"{prefix}{quote}{data_uri}{quote}"
+
+    hydrated_html = _IMG_SRC_RE.sub(_replace, html)
+    return hydrated_html, hydrated_map, digest.hexdigest()
+
+
+class VisualScratchService:
+    """会话隔离视觉卡（`::ello-visual`）安全读写与本地图片内联水合服务。"""
+
+    def __init__(self, ello_home: Path) -> None:
+        self._ello_home = ello_home.expanduser().resolve()
+
+    @property
+    def ello_home(self) -> Path:
+        """当前运行时 `ELLO_HOME` 根目录。"""
+        return self._ello_home
+
+    def scratch_dir_for(self, session_id: str) -> Path:
+        """返回指定会话的隔离临时目录路径（不主动落盘创建）。"""
+        return session_scratch_dir(self._ello_home, session_id)
+
+    async def ensure_scratch_dir(self, session_id: str) -> Path:
+        """异步确保会话隔离目录存在且权限为 `0700`。"""
+        return await ensure_session_scratch_dir(self._ello_home, session_id)
+
+    async def snapshot_scratch_mtimes(self, session_id: str) -> dict[str, int]:
+        """采集会话隔离目录当前文件 `{rel_path: mtime_ns}` 快照，供 Run 结束采集新增产物。"""
+        scratch = self.scratch_dir_for(session_id)
+        return await asyncio.to_thread(snapshot_dir_mtimes_sync, scratch)
+
+    async def read_visual_html(
+        self,
+        session_id: str,
+        filename: str,
+        *,
+        workspace_roots: Sequence[Path] = (),
+    ) -> SessionVisualResponse:
+        """读取并校验会话隔离目录内的 `.html` 视觉卡，按需内联本地图片并返回稳定 `sha256 revision`。"""
+        clean_name = validate_visual_filename(filename)
+        scratch = self.scratch_dir_for(session_id)
+        allowed_roots = (scratch, *workspace_roots)
+
+        def _load() -> SessionVisualResponse:
+            raw_bytes, html_rev, _resolved = read_confined_regular_file_sync(
+                scratch,
+                (clean_name,),
+                max_bytes=VISUAL_MAX_HTML_BYTES,
+                entity_label="session_visual",
+            )
+            try:
+                html_text = raw_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise VisualValidationError("Visual HTML file must be valid UTF-8 text.") from exc
+
+            hydrated_html, local_images, img_digest = _hydrate_local_images_sync(html_text, allowed_roots)
+            combined_rev = (
+                hashlib.sha256(f"{html_rev}:{img_digest}".encode("ascii")).hexdigest() if local_images else html_rev
+            )
+            return SessionVisualResponse(
+                filename=clean_name,
+                html=hydrated_html,
+                revision=combined_rev,
+                has_local_images=bool(local_images),
+                local_images=local_images,
+            )
+
+        result = await asyncio.to_thread(_load)
+        log.debug(
+            "已安全读取会话视觉卡",
+            event_name="workbench_visual_read",
+            session_id=session_id,
+            filename=clean_name,
+            has_local_images=result.has_local_images,
+            local_image_count=len(result.local_images),
+        )
+        return result
+
+    async def read_visual_image(
+        self,
+        session_id: str,
+        raw_path: str,
+        *,
+        workspace_roots: Sequence[Path] = (),
+    ) -> SafeImageReadResult:
+        """安全读取会话隔离目录或工作区内的单张本地图片（魔数嗅探 MIME，上限 8 MiB）。"""
+        scratch = self.scratch_dir_for(session_id)
+        allowed_roots = (scratch, *workspace_roots)
+        return await asyncio.to_thread(read_visual_image_sync, raw_path, allowed_roots)
+
+
+def snapshot_dir_mtimes_sync(root: Path) -> dict[str, int]:
+    """扫描目录常规文件（跳过符号链接），返回相对路径到 `st_mtime_ns` 的映射。"""
+    if not root.is_dir():
+        return {}
+    result: dict[str, int] = {}
+    root_real = Path(os.path.realpath(root))
+    for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):
+        # 严禁递归进入符号链接目录或隐藏目录
+        dirnames[:] = [d for d in dirnames if not d.startswith(".") and not (Path(dirpath) / d).is_symlink()]
+        for fname in filenames:
+            if fname.startswith("."):
+                continue
+            full = Path(dirpath) / fname
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            rel = str(full.relative_to(root_real)).replace(os.sep, "/")
+            result[rel] = st.st_mtime_ns
+    return result
+
+
+__all__ = [
+    "ELLO_CHAT_SCRATCH_DIR_ENV",
+    "VISUAL_MAX_FILENAME_LEN",
+    "VISUAL_MAX_HTML_BYTES",
+    "VISUAL_MAX_IMAGE_BYTES",
+    "VISUAL_MAX_PAGE_IMAGES_BYTES",
+    "VISUAL_MAX_PAGE_IMAGES_COUNT",
+    "SafeImageReadResult",
+    "SessionVisualResponse",
+    "VisualScratchService",
+    "ensure_session_scratch_dir",
+    "ensure_session_scratch_dir_sync",
+    "read_confined_regular_file_sync",
+    "read_visual_image_sync",
+    "session_scratch_dir",
+    "snapshot_dir_mtimes_sync",
+    "sniff_image_mime",
+    "validate_visual_filename",
+]

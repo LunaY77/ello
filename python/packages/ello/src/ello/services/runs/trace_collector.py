@@ -110,6 +110,12 @@ class ExternalRunTraceCollector:
         """返回本轮是否采集到至少一次外部工具调用。"""
         return bool(self._tools_by_id)
 
+    def iter_tool_calls(self) -> tuple[tuple[str, str, bool], ...]:
+        """返回按发生顺序排列的 `(name, arguments_json, failed)` 元组，供产物采集器消费。"""
+        return tuple(
+            (step[1].name, step[1].arguments_json, step[1].failed) for step in self._steps if step[0] == "tool"
+        )
+
     def record_event(self, event: SessionEventType, payload: Mapping[str, JsonValue] | None) -> None:
         """消费 `THINKING_DELTA` / `TOOL_STARTED` / `TOOL_DELTA` / `TOOL_FINISHED` 事件并保持真实时序。"""
         if payload is None:

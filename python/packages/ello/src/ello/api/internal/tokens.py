@@ -40,6 +40,7 @@ class RunTokenScope(BaseModel):
     session_id: str = Field(min_length=1)
     bot_id: str = Field(min_length=1)
     project_id: str | None = None
+    worktree_id: str | None = None
     swarm_id: str | None = None
     dispatch_id: str | None = None
     harness: HarnessId = "native"
@@ -120,6 +121,7 @@ class RunTokenRegistry:
         session_id: str,
         bot_id: str,
         project_id: str | None = None,
+        worktree_id: str | None = None,
         swarm_id: str | None = None,
         dispatch_id: str | None = None,
         harness: HarnessId = "native",
@@ -137,6 +139,7 @@ class RunTokenRegistry:
             session_id=session_id,
             bot_id=bot_id,
             project_id=project_id,
+            worktree_id=worktree_id,
             swarm_id=swarm_id,
             dispatch_id=dispatch_id,
             harness=harness,
@@ -236,6 +239,7 @@ class RunTokenRegistry:
         session_id: str,
         bot_id: str,
         project_id: str | None = None,
+        worktree_id: str | None = None,
         swarm_id: str | None = None,
         dispatch_id: str | None = None,
         harness: HarnessId = "native",
@@ -249,6 +253,7 @@ class RunTokenRegistry:
             session_id=session_id,
             bot_id=bot_id,
             project_id=project_id,
+            worktree_id=worktree_id,
             swarm_id=swarm_id,
             dispatch_id=dispatch_id,
             harness=harness,
@@ -269,6 +274,7 @@ class RunTokenRegistry:
         session_id: str,
         bot_id: str,
         project_id: str | None = None,
+        worktree_id: str | None = None,
         swarm_id: str | None = None,
         dispatch_id: str | None = None,
         harness: HarnessId = "native",
@@ -282,6 +288,7 @@ class RunTokenRegistry:
             session_id=session_id,
             bot_id=bot_id,
             project_id=project_id,
+            worktree_id=worktree_id,
             swarm_id=swarm_id,
             dispatch_id=dispatch_id,
             harness=harness,

@@ -32,6 +32,7 @@ from ello.services.bots.repository import BotRepository
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.session_bus import HarnessId, SessionEventType
 from ello.services.sessions.repository import SessionRepository
+from ello.services.workbench.visual_scratch import session_scratch_dir, snapshot_dir_mtimes_sync
 from ello.tracing.context import is_valid_trace_id, new_trace_context, trace_context_scope
 from ello_agent.errors import ElloError
 from ello_agent.session import RunStartedData, SystemNoticeRecordV4
@@ -73,6 +74,7 @@ def is_rate_limit_error(error_code: str | None, error_message: str | None) -> bo
 
 
 type RunTerminalCallback = Callable[[ActiveRun, str, str | None, str | None], Awaitable[None]]
+type RunLeaseReclaimCallback = Callable[[str], Awaitable[object]]
 _UNEXPECTED_EXEC_ERRORS = (
     ElloError,
     RuntimeError,
@@ -110,6 +112,7 @@ class RunExecutor:
         tracing: Tracing | None = None,
         default_timeout_seconds: float | None = DEFAULT_RUN_TIMEOUT_SECONDS,
         on_run_terminal: RunTerminalCallback | None = None,
+        on_run_lease_reclaim: RunLeaseReclaimCallback | None = None,
     ) -> None:
         self._db = db
         self._journal = journal
@@ -130,6 +133,7 @@ class RunExecutor:
         self._tracing = tracing
         self._default_timeout_seconds = default_timeout_seconds
         self._on_run_terminal = on_run_terminal
+        self._on_run_lease_reclaim = on_run_lease_reclaim
         self._session_cached_tokens: OrderedDict[str, int] = OrderedDict()
         self._pending_timers: set[asyncio.TimerHandle] = set()
 
@@ -147,6 +151,10 @@ class RunExecutor:
     def set_on_run_terminal(self, callback: RunTerminalCallback | None) -> None:
         """注册 Run 终态/异常退出回调（供 `SwarmService` 在 Worker 崩溃或超时时兜底收敛任务）。"""
         self._on_run_terminal = callback
+
+    def set_on_run_lease_reclaim(self, callback: RunLeaseReclaimCallback | None) -> None:
+        """注册 Run 终态 PGID 租约自动回收回调（所有 Run 无条件触发）。"""
+        self._on_run_lease_reclaim = callback
 
     async def execute_run(
         self,
@@ -254,6 +262,16 @@ class RunExecutor:
                 error_message=final_error_message,
             )
         await self._cleanup_active_run(active, final_status=final_status)
+        if self._on_run_lease_reclaim is not None:
+            try:
+                await asyncio.shield(self._on_run_lease_reclaim(active.run_id))
+            except _UNEXPECTED_EXEC_ERRORS:
+                log.exception(
+                    "Run 终态 PGID 租约自动清场回调执行失败",
+                    event_name="run_terminal_lease_reclaim_failed",
+                    run_id=active.run_id,
+                    session_id=active.session_id,
+                )
         if self._on_run_terminal is not None and active.dispatch_id is not None:
             try:
                 await asyncio.shield(self._on_run_terminal(active, final_status, final_error_type, final_error_message))
@@ -557,6 +575,9 @@ class RunExecutor:
             handoff_context=handoff_context,
             resume_from_interrupted=resume_from_interrupted,
         )
+        active.effective_cwd = request.cwd
+        scratch_dir = session_scratch_dir(self._db.home, active.session_id)
+        active.scratch_baseline_mtimes = await asyncio.to_thread(snapshot_dir_mtimes_sync, scratch_dir)
         ctx = self._build_execution_context(active)
         handle = await self._runner.start(request, ctx)
         active.handle = handle

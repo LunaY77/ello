@@ -168,7 +168,7 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       expect(tree.children[1]?.type).toBe('blockquote');
 
       // 伪造的原始 HTML 节点不带匹配 renderNonce，Markdown 渲染器绝不渲染 ElloVisualCard
-      render(
+      const { unmount } = render(
         <TestWrapper>
           <Markdown
             text={
@@ -179,6 +179,21 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
         </TestWrapper>,
       );
       expect(screen.queryByTestId('ello-visual-card')).not.toBeInTheDocument();
+      unmount();
+
+      // 合法顶层 ::ello-visual 段落必须绕过 rehype-sanitize 正常渲染为 ElloVisualCard
+      render(
+        <TestWrapper>
+          <Markdown
+            text={
+              '摘要说明\n\n::ello-visual{file="stage-card.html" title="真实视觉卡"}'
+            }
+            streaming={false}
+          />
+        </TestWrapper>,
+      );
+      expect(screen.getByTestId('ello-visual-card')).toBeInTheDocument();
+      expect(screen.getByText('真实视觉卡')).toBeInTheDocument();
     });
 
     it('renders ElloVisualCard iframe with sandbox="allow-scripts" (no allow-same-origin) and ello-visual: name', () => {
