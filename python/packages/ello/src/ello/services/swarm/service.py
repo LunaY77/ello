@@ -179,6 +179,36 @@ class SwarmService:
             task_title=title,
             inherit_caller_worktree=worktree_mode != "new_child",
         )
+        resolved_work_item_id = work_item_id.strip() if isinstance(work_item_id, str) and work_item_id.strip() else None
+        extracted_from_spec = False
+        if resolved_work_item_id is None and isinstance(spec, Mapping):
+            raw_wi = spec.get("work_item_id")
+            if isinstance(raw_wi, str) and raw_wi.strip():
+                resolved_work_item_id = raw_wi.strip()
+                extracted_from_spec = True
+            else:
+                raw_item_id = spec.get("item_id")
+                if isinstance(raw_item_id, str) and raw_item_id.strip().startswith("witem_"):
+                    resolved_work_item_id = raw_item_id.strip()
+                    extracted_from_spec = True
+
+        can_mutate_work_item = False
+        if resolved_work_item_id is not None:
+            can_mutate_work_item = await self._task_repo.is_work_item_accessible_to_coordinator(
+                work_item_id=resolved_work_item_id,
+                coordinator_bot_id=coordinator_bot_id,
+                swarm_id=resolved_swarm,
+            )
+            if not can_mutate_work_item and extracted_from_spec:
+                log.warning(
+                    "spec 中的 work_item_id 不存在或协调方无权操作，已跳过自动关联",
+                    event_name="swarm_spawn_spec_work_item_ignored",
+                    work_item_id=resolved_work_item_id,
+                    coordinator_bot_id=coordinator_bot_id,
+                    swarm_id=resolved_swarm,
+                )
+                resolved_work_item_id = None
+
         resolved_tp, resolved_ts = resolve_outbound_trace(traceparent, tracestate)
         task_row, dispatch_row = await self._task_repo.create_task_with_dispatch(
             swarm_id=resolved_swarm,
@@ -189,7 +219,8 @@ class SwarmService:
             assigned_session_id=target.session_id,
             spec=spec,
             worktree_id=effective_worktree_id,
-            work_item_id=work_item_id,
+            work_item_id=resolved_work_item_id,
+            transfer_work_item_owner=can_mutate_work_item,
             depends_on_task_ids=depends_on_task_ids,
             verification_policy_json=policy_json,
             max_attempts=max_attempts,
@@ -236,6 +267,8 @@ class SwarmService:
             task_row,
             dispatch_row,
             dispatch_run=should_dispatch,
+            from_bot_name=task_view.origin_bot_name,
+            to_bot_name=task_view.assigned_bot_name,
         )
         if woke_run_id is not None:
             await self._msg_repo.mark_delivered([msg_row.id])
@@ -452,6 +485,8 @@ class SwarmService:
             task_row,
             new_dispatch,
             dispatch_run=dispatch_run,
+            from_bot_name=task_view.origin_bot_name,
+            to_bot_name=task_view.assigned_bot_name,
         )
         if woke_run_id is not None:
             await self._msg_repo.mark_delivered([msg_row.id])

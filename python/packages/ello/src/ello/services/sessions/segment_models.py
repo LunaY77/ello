@@ -176,6 +176,7 @@ class QueueItemResponse(_StrictModel):
     delivery_mode: QueueDeliveryMode
     status: QueueItemStatus
     input_id: str
+    source_kind: str = "app"
     text: str
     parts: tuple[dict[str, JsonValue], ...] = ()
     segments: tuple[dict[str, JsonValue], ...] = ()

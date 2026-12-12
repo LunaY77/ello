@@ -464,7 +464,9 @@ class BotContextPackBuilder:
         lines: list[str] = [
             "## Collaborating Bots (Team Directory)",
             (
-                'You can delegate tasks via `ello swarm spawn --to "<Bot Name>"`, '
+                'You can delegate tasks via `ello swarm spawn --to "<Bot Name>" --work-item "<item_id>"`, '
+                "create delegated child items via "
+                '`ello items create --parent "<parent_id>" --owner "<Bot Name>" --title "<title>" --json`, '
                 'message teammates via `ello mail send --to "<Bot Name>"`, '
                 "or propose a new specialist bot for user confirmation via "
                 '`ello bot create --offer --name "<Bot Name>" --role "<Role>" --json`.'

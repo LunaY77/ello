@@ -24,6 +24,8 @@ class NativeControlPlanePorts:
     swarm_status: AsyncControlCall | None = None
     mail_ask: AsyncControlCall | None = None
     item_read: AsyncControlCall | None = None
+    item_create: AsyncControlCall | None = None
+    item_update: AsyncControlCall | None = None
     item_comment: AsyncControlCall | None = None
 
 
@@ -86,6 +88,62 @@ class ItemReadOutput(BaseModel):
     item_id: str
     title: str
     status: str
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ItemCreateArgs(BaseModel):
+    """item_create 参数：创建新工作项（支持按 Bot ID 或名称显式指派 `owner`）。"""
+
+    title: str = Field(min_length=1, description="Short imperative work item title")
+    description: str = Field(default="", description="Detailed background or scope")
+    done_means: str = Field(default="", description="Clear acceptance criteria for completion")
+    owner: str | None = Field(default=None, description="Owner bot name or bot_id; defaults to caller bot")
+    parent_item_id: str | None = Field(default=None, description="Optional parent work item id")
+    status: str = Field(default="planned", description="Initial status: planned or in_progress")
+    priority: str = Field(default="p2", description="Priority: p0, p1, p2, or p3")
+    worktree_id: str | None = Field(default=None, description="Optional associated worktree id")
+    swarm_task_id: str | None = Field(default=None, description="Optional associated swarm task id")
+
+
+class ItemCreateOutput(BaseModel):
+    """item_create 回执。"""
+
+    item_id: str
+    title: str
+    status: str
+    owner_bot_id: str
+    revision: int
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class ItemUpdateArgs(BaseModel):
+    """item_update 参数：更新工作项状态、字段或负责人 `owner`。"""
+
+    item_id: str = Field(min_length=1, description="Work item identifier")
+    expected_revision: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optimistic-lock revision; omit to automatically use current revision",
+    )
+    status: str | None = Field(
+        default=None,
+        description="Target status: planned, in_progress, needs_you, waiting, done, cancelled",
+    )
+    owner: str | None = Field(default=None, description="New owner bot name or bot_id")
+    title: str | None = Field(default=None, description="Updated title")
+    description: str | None = Field(default=None, description="Updated description")
+    waiting_note: str | None = Field(default=None, description="Reason when status is waiting")
+    priority: str | None = Field(default=None, description="Updated priority: p0, p1, p2, or p3")
+
+
+class ItemUpdateOutput(BaseModel):
+    """item_update 回执。"""
+
+    item_id: str
+    title: str
+    status: str
+    owner_bot_id: str
+    revision: int
     details: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -207,6 +265,75 @@ class ItemReadTool(Tool[ItemReadArgs, ItemReadOutput]):
         return ToolDisplay(title="Item Read", summary=args.item_id)
 
 
+class ItemCreateTool(Tool[ItemCreateArgs, ItemCreateOutput]):
+    """进程内直调 WorkItemService 创建工作项并支持指定 `owner`。"""
+
+    name = "item_create"
+    description = (
+        "Create a work item in Ello WorkItemService in-process. Pass `owner` (bot name or bot_id) "
+        "and optional `parent_item_id` when delegating child work items to another bot."
+    )
+    args_type = ItemCreateArgs
+    output_type = ItemCreateOutput
+
+    def __init__(self, handler: AsyncControlCall) -> None:
+        self._handler = handler
+
+    async def call(self, args: ItemCreateArgs, ctx: ToolContext) -> ItemCreateOutput:
+        """创建工作项并返回结构化回执。"""
+        payload = args.model_dump(mode="json", exclude_none=True)
+        result = await _invoke_port(self._handler, payload, ctx, label=self.name)
+        return ItemCreateOutput(
+            item_id=str(result.get("item_id", "")),
+            title=str(result.get("title", args.title)),
+            status=str(result.get("status", args.status)),
+            owner_bot_id=str(result.get("owner_bot_id", "")),
+            revision=int(result.get("revision", 1)),
+            details=dict(result),
+        )
+
+    def display(self, args: ItemCreateArgs, cwd: Path | None) -> ToolDisplay:
+        """工作项标题与负责人。"""
+        summary = f"{args.title} -> {args.owner}" if args.owner else args.title
+        return ToolDisplay(title="Item Create", summary=summary)
+
+
+class ItemUpdateTool(Tool[ItemUpdateArgs, ItemUpdateOutput]):
+    """进程内直调 WorkItemService 更新工作项状态、字段或负责人。"""
+
+    name = "item_update"
+    description = (
+        "Update a work item's status, fields, or owner (bot name or bot_id) in Ello WorkItemService in-process."
+    )
+    args_type = ItemUpdateArgs
+    output_type = ItemUpdateOutput
+
+    def __init__(self, handler: AsyncControlCall) -> None:
+        self._handler = handler
+
+    async def call(self, args: ItemUpdateArgs, ctx: ToolContext) -> ItemUpdateOutput:
+        """更新工作项并返回最新版本号与归属。"""
+        payload = args.model_dump(mode="json", exclude_none=True)
+        result = await _invoke_port(self._handler, payload, ctx, label=self.name)
+        return ItemUpdateOutput(
+            item_id=str(result.get("item_id", args.item_id)),
+            title=str(result.get("title", "")),
+            status=str(result.get("status", "")),
+            owner_bot_id=str(result.get("owner_bot_id", "")),
+            revision=int(result.get("revision", 1)),
+            details=dict(result),
+        )
+
+    def display(self, args: ItemUpdateArgs, cwd: Path | None) -> ToolDisplay:
+        """目标工作项 ID 与状态。"""
+        parts = [args.item_id]
+        if args.status:
+            parts.append(args.status)
+        if args.owner:
+            parts.append(f"owner={args.owner}")
+        return ToolDisplay(title="Item Update", summary=" ".join(parts))
+
+
 class ItemCommentTool(Tool[ItemCommentArgs, ItemCommentOutput]):
     """进程内直调 WorkItemService 追加工作项评论。"""
 
@@ -243,6 +370,10 @@ def build_native_control_tools(ports: NativeControlPlanePorts) -> tuple[AnyTool,
         tools.append(MailAskTool(ports.mail_ask))
     if ports.item_read is not None:
         tools.append(ItemReadTool(ports.item_read))
+    if ports.item_create is not None:
+        tools.append(ItemCreateTool(ports.item_create))
+    if ports.item_update is not None:
+        tools.append(ItemUpdateTool(ports.item_update))
     if ports.item_comment is not None:
         tools.append(ItemCommentTool(ports.item_comment))
     return tuple(tools)
@@ -268,9 +399,15 @@ __all__ = [
     "ItemCommentArgs",
     "ItemCommentOutput",
     "ItemCommentTool",
+    "ItemCreateArgs",
+    "ItemCreateOutput",
+    "ItemCreateTool",
     "ItemReadArgs",
     "ItemReadOutput",
     "ItemReadTool",
+    "ItemUpdateArgs",
+    "ItemUpdateOutput",
+    "ItemUpdateTool",
     "MailAskArgs",
     "MailAskOutput",
     "MailAskTool",

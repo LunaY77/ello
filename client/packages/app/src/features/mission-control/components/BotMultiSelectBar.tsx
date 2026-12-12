@@ -94,6 +94,7 @@ function BotMiniAvatar({
 }) {
   return (
     <BotAvatar
+      botId={bot.id}
       avatar={bot.avatar_ref}
       icon={bot.icon}
       color={bot.color}

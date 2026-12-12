@@ -272,6 +272,7 @@ class ItemMeta(_Model):
     at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     run_id: str
     input_id: str | None = None
+    event: JsonObject | None = None
     response_id: str | None = None
     model: str | None = None
     usage: ResponseUsage | None = None

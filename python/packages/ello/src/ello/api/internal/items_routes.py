@@ -30,10 +30,11 @@ router = APIRouter(prefix="/items", tags=["internal-items"])
 
 
 class InternalCreateWorkItemRequest(BaseModel):
-    """内部 Bot 创建工作项请求体（`owner_bot_id` 默认取 `caller_bot_id`）。"""
+    """内部 Bot 创建工作项请求体（支持 `owner` 传 Bot ID 或名称，缺省取 `caller_bot_id`）。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    owner: str | None = Field(default=None, min_length=1)
     owner_bot_id: str | None = Field(default=None, min_length=1)
     parent_item_id: str | None = None
     project_id: str | None = None
@@ -47,6 +48,27 @@ class InternalCreateWorkItemRequest(BaseModel):
     waiting_note: str | None = Field(default=None, max_length=2000)
     priority: WorkItemPriority = "p2"
     depends_on_item_ids: tuple[str, ...] = ()
+
+
+class InternalUpdateWorkItemRequest(BaseModel):
+    """内部 Bot 乐观锁更新工作项请求体（兼容 `owner` / `owner_bot_id` 传 Bot ID 或名称）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+    title: str | None = Field(default=None, min_length=1, max_length=240)
+    description: str | None = Field(default=None, max_length=32000)
+    done_means: str | None = Field(default=None, max_length=4000)
+    status: WorkItemStatus | None = None
+    waiting_note: str | None = Field(default=None, max_length=2000)
+    priority: WorkItemPriority | None = None
+    owner: str | None = Field(default=None, min_length=1)
+    owner_bot_id: str | None = Field(default=None, min_length=1)
+    parent_item_id: str | None = None
+    project_id: str | None = None
+    worktree_id: str | None = None
+    session_id: str | None = None
+    swarm_task_id: str | None = None
 
 
 class InternalAddWorkItemCommentRequest(BaseModel):
@@ -103,10 +125,12 @@ async def internal_create_work_item(
     deps: InternalDepsDep,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> WorkItemView:
-    """由运行中 Bot 创建工作项（`owner_bot_id` 缺省取 `caller_bot_id`）。"""
+    """由运行中 Bot 创建工作项（支持 `owner`/`owner_bot_id` 传 Bot ID 或精确名称，缺省取 `caller_bot_id`）。"""
     service = _require_work_items_service(deps)
+    raw_owner = body.owner or body.owner_bot_id
+    resolved_owner_id = await service.resolve_owner_bot_id(raw_owner) if raw_owner is not None else scope.bot_id
     payload = CreateWorkItemInput(
-        owner_bot_id=body.owner_bot_id or scope.bot_id,
+        owner_bot_id=resolved_owner_id,
         origin_bot_id=scope.bot_id,
         parent_item_id=body.parent_item_id,
         project_id=body.project_id,
@@ -149,15 +173,22 @@ async def internal_get_work_item(
 @router.patch("/{item_id}", response_model=WorkItemView)
 async def internal_update_work_item(
     item_id: str,
-    body: UpdateWorkItemInput,
+    body: InternalUpdateWorkItemRequest,
     scope: RunScopeDep,
     deps: InternalDepsDep,
 ) -> WorkItemView:
-    """内部 Bot 更新自身或同 Swarm 工作项（严禁 Bot 侧 force 跳过关单门禁）。"""
+    """内部 Bot 更新自身或协作作用域内工作项（支持 `owner` 按 Bot ID 或名称移交，严禁 force 跳过关单门禁）。"""
     service = _require_work_items_service(deps)
+    raw_fields = body.model_dump(mode="python", exclude_unset=True)
+    raw_owner = raw_fields.pop("owner", None)
+    if raw_owner is not None:
+        raw_fields["owner_bot_id"] = await service.resolve_owner_bot_id(str(raw_owner))
+    elif "owner_bot_id" in raw_fields and raw_fields["owner_bot_id"] is not None:
+        raw_fields["owner_bot_id"] = await service.resolve_owner_bot_id(str(raw_fields["owner_bot_id"]))
+    update_input = UpdateWorkItemInput.model_validate(raw_fields)
     return await service.internal_update_item(
         item_id,
-        body,
+        update_input,
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
         token_swarm_id=scope.swarm_id,
@@ -212,5 +243,6 @@ async def internal_add_work_item_link(
 __all__ = [
     "InternalAddWorkItemCommentRequest",
     "InternalCreateWorkItemRequest",
+    "InternalUpdateWorkItemRequest",
     "router",
 ]

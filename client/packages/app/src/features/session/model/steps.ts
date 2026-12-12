@@ -469,7 +469,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
           });
           break;
         }
-        const input = eventInput(text, meta.event);
+        const input = eventInput(text, meta.event, line.source_kind);
         const eventId = inputId.startsWith('event:')
           ? Number(inputId.slice('event:'.length))
           : null;

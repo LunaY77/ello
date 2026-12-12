@@ -146,6 +146,7 @@ export const StepView = memo(function StepView({
           turn: false,
           direction: 'incoming',
           agent: originBotHandle,
+          originBotId: inc?.fromBotId ?? null,
           originBotHandle,
           originSessionId,
           childSessionId: null,
@@ -155,7 +156,7 @@ export const StepView = memo(function StepView({
           rounds: [
             {
               callId: step.key,
-              task: inc?.subject ?? step.input.body,
+              task: inc?.subject ?? inc?.summary ?? step.input.body,
               queuedBehind: null,
               done: null,
               error: null,

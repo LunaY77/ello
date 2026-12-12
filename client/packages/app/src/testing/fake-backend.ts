@@ -2716,6 +2716,7 @@ export class FakeBackend {
           id: qid,
           session_id: sid,
           input_id: qid,
+          source_kind: 'app',
           text: plainText,
           parts: body.parts ?? [],
           segments: body.segments ?? [],

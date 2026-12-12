@@ -206,6 +206,7 @@ export function WorkItemRow({
               </>
             ) : null}
             <BotAvatar
+              botId={ownerBot?.id ?? item.owner_bot_id}
               avatar={ownerBot?.avatar_ref}
               icon={ownerBot?.icon}
               color={ownerBot?.color}
@@ -327,6 +328,7 @@ export function WorkItemRow({
         {/* Owner unified BotAvatar + pure name (ZERO @ prefix!) */}
         <span className="inline-flex max-w-[126px] shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground">
           <BotAvatar
+            botId={ownerBot?.id ?? item.owner_bot_id}
             avatar={ownerBot?.avatar_ref}
             icon={ownerBot?.icon}
             color={ownerBot?.color}

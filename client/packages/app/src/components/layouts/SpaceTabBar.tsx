@@ -409,6 +409,7 @@ function PaneTabStrip({
           >
             {botMeta ? (
               <BotAvatar
+                botId={botMeta.id}
                 icon={
                   botMeta.icon && isBotIconName(botMeta.icon)
                     ? botMeta.icon
@@ -633,6 +634,7 @@ function PaneTabStrip({
                         >
                           {tab.pinned && botMeta ? (
                             <BotAvatar
+                              botId={botMeta.id}
                               icon={
                                 botMeta.icon && isBotIconName(botMeta.icon)
                                   ? botMeta.icon

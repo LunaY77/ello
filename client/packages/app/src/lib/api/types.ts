@@ -834,6 +834,7 @@ export interface RecordLineBase<K extends string, D> {
   has_file_changes?: boolean;
   has_file_changes_after?: boolean;
   reply_to_node_id?: string | null;
+  source_kind?: string | null;
   uri?: string;
   kind: K;
   data: D;

@@ -11,10 +11,9 @@ from urllib.parse import quote, urlencode
 import typer
 from pydantic import JsonValue, ValidationError
 
-from ello.api.internal.items_routes import InternalCreateWorkItemRequest
+from ello.api.internal.items_routes import InternalCreateWorkItemRequest, InternalUpdateWorkItemRequest
 from ello.cli.agent_cli import AgentCliError, InternalBridgeClient, emit_cli_error
 from ello.models.enums import WorkItemPriority, WorkItemStatus
-from ello.services.items.models import UpdateWorkItemInput
 
 items_app = typer.Typer(name="items", help="跨 Bot 工作项管理（list/show/create/update/done）。", no_args_is_help=True)
 
@@ -81,6 +80,7 @@ def items_create_cmd(
     title: Annotated[str, typer.Option("--title", help="工作项标题。")],
     description: Annotated[str, typer.Option("--description", help="详细说明。")] = "",
     done_means: Annotated[str, typer.Option("--done-means", help="完成标准。")] = "",
+    owner: Annotated[str | None, typer.Option("--owner", help="负责人 Bot ID 或名称（缺省为当前 Bot）。")] = None,
     parent_item_id: Annotated[str | None, typer.Option("--parent", help="父工作项 ID。")] = None,
     project_id: Annotated[str | None, typer.Option("--project", help="关联项目 ID。")] = None,
     worktree_id: Annotated[str | None, typer.Option("--worktree", help="关联 Worktree ID。")] = None,
@@ -90,12 +90,13 @@ def items_create_cmd(
     depends_on: Annotated[list[str] | None, typer.Option("--depends-on", help="前置依赖工作项 ID，可重复。")] = None,
     json_output: Annotated[bool, typer.Option("--json/--no-json")] = True,
 ) -> None:
-    """创建新工作项。"""
+    """创建新工作项（可通过 `--owner` 显式委派给其他 Bot）。"""
     try:
         req = InternalCreateWorkItemRequest(
             title=title,
             description=description,
             done_means=done_means,
+            owner=owner,
             parent_item_id=parent_item_id,
             project_id=project_id,
             worktree_id=worktree_id,
@@ -110,14 +111,14 @@ def items_create_cmd(
         emit_cli_error(
             error_code="VALIDATION_ERROR",
             message=str(exc),
-            usage_hint="ello items create --title '<title>' --json",
+            usage_hint="ello items create --title '<title>' [--owner '<Bot Name>'] --json",
             exit_code=2,
         )
     except AgentCliError as exc:
         emit_cli_error(
             error_code=exc.error_code,
             message=exc.message,
-            usage_hint="ello items create --title '<title>' --json",
+            usage_hint="ello items create --title '<title>' [--owner '<Bot Name>'] --json",
         )
     _emit_json(data, as_json=json_output)
 
@@ -127,16 +128,19 @@ def items_update_cmd(
     item_id: Annotated[str, typer.Argument(help="工作项 ID。")],
     expected_revision: Annotated[int, typer.Option("--expected-revision", help="乐观锁版本号。", min=1)],
     status: Annotated[str | None, typer.Option("--status", help="目标状态。")] = None,
+    owner: Annotated[str | None, typer.Option("--owner", help="新负责人 Bot ID 或名称。")] = None,
     title: Annotated[str | None, typer.Option("--title", help="新标题。")] = None,
     description: Annotated[str | None, typer.Option("--description", help="新描述。")] = None,
     waiting_note: Annotated[str | None, typer.Option("--waiting-note", help="等待原因备注。")] = None,
     priority: Annotated[str | None, typer.Option("--priority", help="新优先级。")] = None,
     json_output: Annotated[bool, typer.Option("--json/--no-json")] = True,
 ) -> None:
-    """按乐观锁更新工作项字段或状态。"""
+    """按乐观锁更新工作项字段、负责人或状态。"""
     payload: dict[str, JsonValue] = {"expected_revision": expected_revision}
     if status is not None:
         payload["status"] = status
+    if owner is not None:
+        payload["owner"] = owner
     if title is not None:
         payload["title"] = title
     if description is not None:
@@ -146,7 +150,7 @@ def items_update_cmd(
     if priority is not None:
         payload["priority"] = priority
     try:
-        validated = UpdateWorkItemInput.model_validate(payload)
+        validated = InternalUpdateWorkItemRequest.model_validate(payload)
         client = InternalBridgeClient.from_env()
         data = client.request(
             "PATCH",
@@ -157,14 +161,20 @@ def items_update_cmd(
         emit_cli_error(
             error_code="VALIDATION_ERROR",
             message=str(exc),
-            usage_hint="ello items update <item_id> --expected-revision <n> [--status in_progress] --json",
+            usage_hint=(
+                "ello items update <item_id> --expected-revision <n> "
+                "[--status in_progress] [--owner '<Bot Name>'] --json"
+            ),
             exit_code=2,
         )
     except AgentCliError as exc:
         emit_cli_error(
             error_code=exc.error_code,
             message=exc.message,
-            usage_hint="ello items update <item_id> --expected-revision <n> [--status in_progress] --json",
+            usage_hint=(
+                "ello items update <item_id> --expected-revision <n> "
+                "[--status in_progress] [--owner '<Bot Name>'] --json"
+            ),
         )
     _emit_json(data, as_json=json_output)
 

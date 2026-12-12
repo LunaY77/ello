@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 from pydantic import JsonValue
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from ello.core.database import Database, UnitOfWork
 from ello.core.errors import (
@@ -24,6 +25,7 @@ from ello.core.errors import (
 from ello.core.logging import log
 from ello.core.pagination import decode_pair_cursor, encode_cursor
 from ello.models import (
+    ID_PREFIX_BOT,
     ID_PREFIX_WORK_ITEM,
     ID_PREFIX_WORK_ITEM_COMMENT,
     ID_PREFIX_WORK_ITEM_LINK,
@@ -117,13 +119,169 @@ class WorkItemRepository:
         async with self._db.read_session() as session:
             return await session.get(WorkItemRow, item_id)
 
-    async def get_swarm_id_for_item(self, row: WorkItemRow) -> str | None:
-        """查询工作项关联的 `swarm_task` 所属 `swarm_id`（未关联返回 None）。"""
-        if row.swarm_task_id is None:
-            return None
+    async def resolve_owner_bot_id(self, owner_ref: str) -> str:
+        """将 Bot ID、`bot:<id>` 或精确 Bot 名称（大小写不敏感，允许可选 `@` 前缀）解析为活跃 Bot ID。"""
+        cleaned = owner_ref.strip()
+        if cleaned.casefold().startswith("bot:"):
+            cleaned = cleaned[4:].strip()
+        normalized = cleaned.lstrip("@").strip()
+        if not normalized:
+            raise ResourceNotFoundError(entity="bot", entity_id=owner_ref)
+
         async with self._db.read_session() as session:
-            task = await session.get(SwarmTaskRow, row.swarm_task_id)
-            return task.swarm_id if task is not None else None
+            bot: BotRow | None = None
+            if normalized.startswith(ID_PREFIX_BOT):
+                bot = await session.get(BotRow, normalized)
+            if bot is None:
+                bot = (
+                    await session.execute(
+                        select(BotRow)
+                        .where(BotRow.name_key == normalized.casefold(), BotRow.archived_at.is_(None))
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+            if bot is None and not normalized.startswith(ID_PREFIX_BOT):
+                bot = await session.get(BotRow, normalized)
+            if bot is None or bot.archived_at is not None:
+                raise ResourceNotFoundError(entity="bot", entity_id=owner_ref)
+            return bot.id
+
+    async def get_parent_owner_and_origin(self, parent_item_id: str) -> tuple[str | None, str | None]:
+        """读取父工作项的 `(owner_bot_id, origin_bot_id)` 以便校验父项协调方权限。"""
+        async with self._db.read_session() as session:
+            parent = await session.get(WorkItemRow, parent_item_id)
+            if parent is None:
+                return None, None
+            return parent.owner_bot_id, parent.origin_bot_id
+
+    async def get_swarm_id_for_item(self, row: WorkItemRow) -> str | None:
+        """查询工作项关联的首个 `swarm_id`（优先正向 `swarm_task_id`，其次反向与父项关联）。"""
+        swarm_ids = await self.get_swarm_ids_for_item(row)
+        return next(iter(swarm_ids), None)
+
+    async def get_swarm_ids_for_item(self, row: WorkItemRow) -> set[str]:
+        """收集与工作项关联的全部 `swarm_id`（含自身 `swarm_task_id`、反向 `swarm_tasks.work_item_id` 与父项关联）。"""
+        swarm_ids: set[str] = set()
+        async with self._db.read_session() as session:
+            direct_task_ids: list[str] = []
+            target_item_ids: list[str] = [row.id]
+            if row.swarm_task_id is not None:
+                direct_task_ids.append(row.swarm_task_id)
+            if row.parent_item_id is not None:
+                target_item_ids.append(row.parent_item_id)
+                parent_row = await session.get(WorkItemRow, row.parent_item_id)
+                if parent_row is not None and parent_row.swarm_task_id is not None:
+                    direct_task_ids.append(parent_row.swarm_task_id)
+
+            if direct_task_ids:
+                rows = (
+                    (await session.execute(select(SwarmTaskRow.swarm_id).where(SwarmTaskRow.id.in_(direct_task_ids))))
+                    .scalars()
+                    .all()
+                )
+                swarm_ids.update(sid for sid in rows if sid)
+
+            reverse_rows = (
+                (
+                    await session.execute(
+                        select(SwarmTaskRow.swarm_id).where(SwarmTaskRow.work_item_id.in_(target_item_ids))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            swarm_ids.update(sid for sid in reverse_rows if sid)
+        return swarm_ids
+
+    async def is_bot_linked_to_item_tasks(self, row: WorkItemRow, actor_bot_id: str) -> bool:
+        """判断 `actor_bot_id` 是否是直接绑定到该工作项的 `SwarmTask` 承接者或发起协调方。"""
+        async with self._db.read_session() as session:
+            task_clauses: list[Any] = [SwarmTaskRow.work_item_id == row.id]
+            if row.swarm_task_id is not None:
+                task_clauses.append(SwarmTaskRow.id == row.swarm_task_id)
+            stmt = (
+                select(SwarmTaskRow.id)
+                .where(
+                    or_(*task_clauses),
+                    or_(
+                        SwarmTaskRow.assigned_bot_id == actor_bot_id,
+                        SwarmTaskRow.origin_bot_id == actor_bot_id,
+                    ),
+                )
+                .limit(1)
+            )
+            return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def is_bot_member_of_swarms(self, swarm_ids: set[str], actor_bot_id: str) -> bool:
+        """判断 `actor_bot_id` 是否参与了目标 `swarm_ids` 中的任意 Swarm 任务。"""
+        if not swarm_ids:
+            return False
+        async with self._db.read_session() as session:
+            stmt = (
+                select(SwarmTaskRow.id)
+                .where(
+                    SwarmTaskRow.swarm_id.in_(list(swarm_ids)),
+                    or_(
+                        SwarmTaskRow.assigned_bot_id == actor_bot_id,
+                        SwarmTaskRow.origin_bot_id == actor_bot_id,
+                    ),
+                )
+                .limit(1)
+            )
+            return (await session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def is_child_worker_of_parent(
+        self,
+        *,
+        parent_item_id: str,
+        actor_bot_id: str,
+        actor_swarm_id: str | None,
+    ) -> bool:
+        """判断 `actor_bot_id` 是否是 `parent_item_id` 任一子工作项的负责人或承接 SwarmTask 执行者。"""
+        async with self._db.read_session() as session:
+            direct_child = (
+                await session.execute(
+                    select(WorkItemRow.id)
+                    .where(
+                        WorkItemRow.parent_item_id == parent_item_id,
+                        or_(
+                            WorkItemRow.owner_bot_id == actor_bot_id,
+                            WorkItemRow.origin_bot_id == actor_bot_id,
+                        ),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if direct_child is not None:
+                return True
+
+            child_rows = (
+                await session.execute(
+                    select(WorkItemRow.id, WorkItemRow.swarm_task_id).where(
+                        WorkItemRow.parent_item_id == parent_item_id
+                    )
+                )
+            ).all()
+            if not child_rows:
+                return False
+            child_ids = [cid for cid, _ in child_rows]
+            child_task_ids = [tid for _, tid in child_rows if tid is not None]
+
+            task_match_clauses: list[Any] = [SwarmTaskRow.work_item_id.in_(child_ids)]
+            if child_task_ids:
+                task_match_clauses.append(SwarmTaskRow.id.in_(child_task_ids))
+            actor_clauses: list[Any] = [
+                SwarmTaskRow.assigned_bot_id == actor_bot_id,
+                SwarmTaskRow.origin_bot_id == actor_bot_id,
+            ]
+            if actor_swarm_id is not None:
+                actor_clauses.append(SwarmTaskRow.swarm_id == actor_swarm_id)
+            matched = (
+                await session.execute(
+                    select(SwarmTaskRow.id).where(or_(*task_match_clauses), or_(*actor_clauses)).limit(1)
+                )
+            ).scalar_one_or_none()
+            return matched is not None
 
     @staticmethod
     def _build_list_conditions(
@@ -162,13 +320,41 @@ class WorkItemRepository:
                 )
             )
         if scoped_bot_id is not None:
+            parent_alias = aliased(WorkItemRow)
+            owned_parent_subq = select(parent_alias.id).where(
+                or_(
+                    parent_alias.owner_bot_id == scoped_bot_id,
+                    parent_alias.origin_bot_id == scoped_bot_id,
+                )
+            )
+            bot_task_ids_subq = select(SwarmTaskRow.id).where(
+                or_(
+                    SwarmTaskRow.assigned_bot_id == scoped_bot_id,
+                    SwarmTaskRow.origin_bot_id == scoped_bot_id,
+                )
+            )
+            bot_reverse_items_subq = select(SwarmTaskRow.work_item_id).where(
+                SwarmTaskRow.work_item_id.is_not(None),
+                or_(
+                    SwarmTaskRow.assigned_bot_id == scoped_bot_id,
+                    SwarmTaskRow.origin_bot_id == scoped_bot_id,
+                ),
+            )
             scope_clauses: list[Any] = [
                 WorkItemRow.owner_bot_id == scoped_bot_id,
                 WorkItemRow.origin_bot_id == scoped_bot_id,
+                WorkItemRow.parent_item_id.in_(owned_parent_subq),
+                WorkItemRow.swarm_task_id.in_(bot_task_ids_subq),
+                WorkItemRow.id.in_(bot_reverse_items_subq),
             ]
             if scoped_swarm_id is not None:
                 swarm_task_subq = select(SwarmTaskRow.id).where(SwarmTaskRow.swarm_id == scoped_swarm_id)
+                swarm_reverse_items_subq = select(SwarmTaskRow.work_item_id).where(
+                    SwarmTaskRow.work_item_id.is_not(None),
+                    SwarmTaskRow.swarm_id == scoped_swarm_id,
+                )
                 scope_clauses.append(WorkItemRow.swarm_task_id.in_(swarm_task_subq))
+                scope_clauses.append(WorkItemRow.id.in_(swarm_reverse_items_subq))
             conditions.append(or_(*scope_clauses))
         if decoded is not None:
             cursor_updated_at, cursor_id = decoded
@@ -437,7 +623,11 @@ class WorkItemRepository:
                 entity_id=row.id,
                 scope=_item_scope(row),
                 revision=row.revision,
-                patch={"status": row.status, "title": row.title},
+                patch={
+                    "status": row.status,
+                    "title": row.title,
+                    "owner_bot_id": row.owner_bot_id,
+                },
             )
             view = (await self._hydrate_views(uow.session, [row]))[0]
 

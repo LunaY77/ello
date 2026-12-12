@@ -8,6 +8,7 @@ export {
   NewSessionView,
   type NewSessionViewProps,
 } from './components/NewSessionView';
+export { SessionHeader } from './components/SessionHeader';
 export { SessionView } from './components/SessionView';
 export { Markdown } from './components/transcript/Markdown';
 export {

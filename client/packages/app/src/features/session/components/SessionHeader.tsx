@@ -332,6 +332,7 @@ export function SessionHeader({ session }: { session: Session }) {
                     className="inline-flex h-6 shrink-0 items-center gap-1 rounded-full border border-border bg-secondary/70 px-1 text-xs text-foreground transition-colors duration-[150ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring @[420px]:ml-0.5 @[420px]:px-1.5 @[420px]:pr-2"
                   >
                     <BotAvatar
+                      botId={ctx.bot.id}
                       icon={ctx.bot.icon}
                       color={ctx.bot.color}
                       avatar={ctx.bot.avatar_ref}

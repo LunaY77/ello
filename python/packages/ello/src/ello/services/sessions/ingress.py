@@ -49,14 +49,16 @@ def as_harness_id(raw: str) -> HarnessId:
 
 
 def format_queue_item(row: RunQueueItemRow) -> QueueItemResponse:
-    """将 `RunQueueItemRow` 解析为对外只读队列项模型。"""
+    """将 `RunQueueItemRow` 解析为对外只读队列项模型（含 `source_kind` 来源标记）。"""
     raw = json.loads(row.payload_json)
     text = ""
+    source_kind = "app"
     parts: tuple[dict[str, JsonValue], ...] = ()
     segments: tuple[dict[str, JsonValue], ...] = ()
     if isinstance(raw, dict):
         parsed = RunInputItem.model_validate(raw)
         text = parsed.text
+        source_kind = parsed.source_kind or "app"
         parts = parsed.parts
         segments = parsed.segments
     else:
@@ -67,6 +69,7 @@ def format_queue_item(row: RunQueueItemRow) -> QueueItemResponse:
         delivery_mode=cast("Literal['auto', 'steer', 'queue']", row.delivery_mode),
         status=cast("Literal['queued', 'steering', 'injected', 'consumed', 'cancelled']", row.status),
         input_id=row.input_id,
+        source_kind=source_kind,
         text=text,
         parts=parts,
         segments=segments,

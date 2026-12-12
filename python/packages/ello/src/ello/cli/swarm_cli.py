@@ -45,7 +45,8 @@ from ello.services.swarm.mailbox import DEFAULT_HOT_WAIT_TIMEOUT_SECONDS
 SWARM_USAGE_HINTS: Mapping[str, str] = {
     "swarm": "ello swarm spawn|status|reassign|complete --json",
     "swarm spawn": (
-        "ello swarm spawn --to '<Bot Name>' --title '<task>' [--spec-json '{...}'] [--swarm-id '<id>'] --json  "
+        "ello swarm spawn --to '<Bot Name>' --title '<task>' "
+        "[--work-item '<item_id>'] [--spec-json '{...}'] [--swarm-id '<id>'] --json  "
         "| or pipe: ... | ello swarm spawn --stdin-jsonl [--swarm-id '<id>'] --json"
     ),
     "swarm status": "ello swarm status [--swarm-id '<id>'] [--status pending|running|completed|failed] --json",
@@ -350,6 +351,10 @@ def swarm_spawn_cmd(
     title: Annotated[str | None, typer.Option("--title", help="任务标题（单次派发必填）。")] = None,
     swarm_id: Annotated[str | None, typer.Option("--swarm-id", help="可选 Swarm ID（默认沿用当前或新建）。")] = None,
     spec_json: Annotated[str | None, typer.Option("--spec-json", help="可选 JSON 对象格式的任务规格说明。")] = None,
+    work_item_id: Annotated[
+        str | None,
+        typer.Option("--work-item", "--work-item-id", help="可选关联 WorkItem ID（自动绑定任务并移交子项归属）。"),
+    ] = None,
     worktree_id: Annotated[str | None, typer.Option("--worktree-id", help="可选关联 Worktree ID。")] = None,
     stdin_jsonl: Annotated[
         bool,
@@ -404,6 +409,8 @@ def swarm_spawn_cmd(
             payload["title"] = title
         if parsed_spec is not None:
             payload["spec"] = parsed_spec
+        if work_item_id is not None:
+            payload["work_item_id"] = work_item_id
         if worktree_id is not None:
             payload["worktree_id"] = worktree_id
 

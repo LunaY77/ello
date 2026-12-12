@@ -31,6 +31,7 @@ import { ComposerSuggestPopover } from './ComposerSuggestPopover';
 import { ContextPopover } from './ContextPopover';
 import { suggestOptionDomId } from './flyout-position';
 import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
+import { isHumanComposerQueueItem } from './queue-filter';
 
 import { usePaneActive } from '@/components/layouts';
 import {
@@ -647,13 +648,15 @@ export function SessionComposer({
     if (shell && sessionId && !initialQueuedItems) {
       return serverQueueItems
         .filter(
-          (item) => item.status === 'queued' || item.status === 'steering',
+          (item) =>
+            (item.status === 'queued' || item.status === 'steering') &&
+            isHumanComposerQueueItem(item),
         )
         .map((item) =>
           mapQueueItemToComposer(item, queuedAttachmentCacheRef.current),
         );
     }
-    return localQueue;
+    return localQueue.filter((item) => isHumanComposerQueueItem(item));
   }, [initialQueuedItems, localQueue, serverQueueItems, sessionId, shell]);
 
   const queueRef = useRef<QueuedComposerItem[]>(queue);

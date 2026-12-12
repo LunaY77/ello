@@ -10422,6 +10422,11 @@
             "title": "Session Id",
             "type": "string"
           },
+          "source_kind": {
+            "default": "app",
+            "title": "Source Kind",
+            "type": "string"
+          },
           "status": {
             "$ref": "#/components/schemas/QueueItemStatus"
           },

@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Mapping
+
+from pydantic import JsonValue
 
 from ello.core.errors import ServerDrainingError
 from ello.core.logging import log
@@ -15,20 +19,117 @@ from .message_repository import SwarmDispatchRepository
 from .models import parse_json_object
 from .task_repository import SwarmTaskRepository
 
+_SPEC_TEXT_KEYS: tuple[str, ...] = (
+    "instruction",
+    "instructions",
+    "description",
+    "prompt",
+    "task",
+    "objective",
+    "goal",
+    "body",
+    "message",
+    "details",
+    "notes",
+)
+_SPEC_META_KEYS: frozenset[str] = frozenset(
+    {"work_item_id", "item_id", "parent_item_id", "task_id", "dispatch_id", "swarm_id"}
+)
+_MACHINE_TAIL_RE = re.compile(
+    r"(?:^|\n)\s*(?:Complete with:\s*ello swarm complete\b.*|Reply using:\s*ello mail reply\b.*)\s*$",
+    re.IGNORECASE,
+)
 
-def format_task_dispatch_input(task: SwarmTaskRow, dispatch: SwarmDispatchRow) -> RunInputItem:
-    """将 Swarm 任务与派发记录渲染为 Worker 会话的调度输入。"""
-    spec_text = json.dumps(parse_json_object(task.spec_json), ensure_ascii=False)
+
+def _strip_machine_tail(text: str) -> str:
+    cleaned = text.strip()
+    while True:
+        updated = _MACHINE_TAIL_RE.sub("", cleaned).strip()
+        if updated == cleaned:
+            return cleaned
+        cleaned = updated
+
+
+def _format_spec_kv_line(key: str, val: JsonValue) -> str | None:
+    if key in _SPEC_META_KEYS or val is None:
+        return None
+    if isinstance(val, str):
+        trimmed = _strip_machine_tail(val)
+        return f"{key}: {trimmed}" if trimmed else None
+    if isinstance(val, (int, float, bool)):
+        return f"{key}: {val}"
+    if val:
+        return f"{key}: {json.dumps(val, ensure_ascii=False)}"
+    return None
+
+
+def _extract_human_spec_body(spec_obj: Mapping[str, JsonValue], fallback_title: str) -> str:
+    """从 Swarm 任务 `spec` 对象中提取人类可读说明正文，剥离机器命令尾巴。"""
+    text_parts = [
+        _strip_machine_tail(val)
+        for key in _SPEC_TEXT_KEYS
+        if isinstance((val := spec_obj.get(key)), str) and val.strip()
+    ]
+    if text_parts:
+        return "\n\n".join(dict.fromkeys(text_parts))
+
+    kv_lines = [line for key, val in spec_obj.items() if (line := _format_spec_kv_line(key, val)) is not None]
+    if kv_lines:
+        return "\n".join(kv_lines)
+    return fallback_title.strip()
+
+
+def format_task_dispatch_input(
+    task: SwarmTaskRow,
+    dispatch: SwarmDispatchRow,
+    *,
+    from_bot_name: str | None = None,
+    to_bot_name: str | None = None,
+) -> RunInputItem:
+    """将 Swarm 任务与派发记录渲染为 Worker 会话的调度输入（正文保完整 CLI 指引，meta.event 存干净结构化委派）。"""
+    spec_obj = parse_json_object(task.spec_json)
+    spec_text = json.dumps(spec_obj, ensure_ascii=False)
     lines = [
         f"[swarm:task] task_id={task.id} dispatch_id={dispatch.id} attempt={dispatch.attempt} swarm_id={task.swarm_id}",
         f"Title: {task.title}",
         f"Spec: {spec_text}",
         f"Complete with: ello swarm complete --task {task.id} --dispatch {dispatch.id} --result-json '<json>' --json",
     ]
+    human_body = _extract_human_spec_body(spec_obj, task.title)
+    summary_line = task.title.strip() or human_body.splitlines()[0][:140]
+    from_bot_id = task.origin_bot_id
+    sender_label = from_bot_name or from_bot_id or "Coordinator"
+    event_payload: dict[str, JsonValue] = {
+        "event_type": "task",
+        "from_bot_id": from_bot_id,
+        "from_bot_name": sender_label,
+        "from_session_id": task.coordinator_session_id,
+        "origin_bot_handle": sender_label,
+        "origin_session_id": task.coordinator_session_id,
+        "to_bot_id": dispatch.bot_id,
+        "to_bot_name": to_bot_name or dispatch.bot_id,
+        "title": task.title,
+        "subject": summary_line,
+        "summary": summary_line,
+        "task": human_body,
+        "body": human_body,
+        "task_id": task.id,
+        "dispatch_id": dispatch.id,
+        "work_item_id": task.work_item_id,
+        "swarm_id": task.swarm_id,
+        "continuation": dispatch.attempt > 1,
+    }
     return RunInputItem(
         input_id=f"sdsp:{dispatch.id}",
         text="\n".join(lines),
         source_kind="swarm",
+        event={
+            "id": dispatch.id,
+            "kind": "delegation.task",
+            "source": "swarm",
+            "external_id": f"sdsp:{dispatch.id}",
+            "payload": event_payload,
+        },
     )
 
 
@@ -100,11 +201,18 @@ async def dispatch_task_to_scheduler(
     dispatch_row: SwarmDispatchRow,
     *,
     dispatch_run: bool,
+    from_bot_name: str | None = None,
+    to_bot_name: str | None = None,
 ) -> tuple[str | None, str | None, SwarmDispatchRow]:
     """向调度器提交 Worker 执行请求并回填 `run_id`。"""
     if not dispatch_run:
         return None, "skipped", dispatch_row
-    input_item = format_task_dispatch_input(task_row, dispatch_row)
+    input_item = format_task_dispatch_input(
+        task_row,
+        dispatch_row,
+        from_bot_name=from_bot_name,
+        to_bot_name=to_bot_name,
+    )
     try:
         submission = await scheduler.submit_message(
             dispatch_row.session_id,

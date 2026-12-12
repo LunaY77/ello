@@ -193,24 +193,33 @@ const StreamRowInner = memo(function StreamRowInner({
   const refused = Boolean(step.error && first.approval);
   const verb = step.purpose === 'question' ? 'Asked' : 'Handed to';
 
-  // Bot 名称解析：纯名称展示，绝不强制拼接 '@' 前缀
-  const botKey = isIncoming
-    ? step.originBotHandle || step.agent
-    : step.assignedBotHandle || step.agent;
+  // Bot 名称解析：优先按 originBotId 精确命中，纯名称展示，绝不强制拼接 '@' 前缀
+  const botKey = (
+    isIncoming
+      ? step.originBotHandle || step.agent
+      : step.assignedBotHandle || step.agent
+  ).replace(/^@+/, '');
   const botKeyLower = botKey.toLowerCase();
-  const bot = botKey
-    ? bots.find(
-        (item) => item.id === botKey || item.name.toLowerCase() === botKeyLower,
-      )
-    : undefined;
-  const botName = bot?.name || botKey || 'agent';
+  const explicitBotId = isIncoming ? (step.originBotId ?? null) : null;
+  const bot =
+    (explicitBotId
+      ? bots.find((item) => item.id === explicitBotId)
+      : undefined) ??
+    (botKey
+      ? bots.find(
+          (item) =>
+            item.id === botKey || item.name.toLowerCase() === botKeyLower,
+        )
+      : undefined);
+  const botName = (bot?.name || botKey || 'agent').replace(/^@+/, '');
+  const resolvedAvatarBotId = bot?.id ?? explicitBotId ?? undefined;
 
-  // 点击路由：Incoming 跳发起方原对话（originSessionId），Outgoing 跳目标会话或该 Bot Chats/Home
+  // 点击路由：Incoming 跳发起方原对话（originSessionId）或源 Bot，Outgoing 跳目标会话或该 Bot Chats/Home
   const botHref = isIncoming
     ? step.originSessionId
       ? routeHref(step.originSessionId)
-      : bot
-        ? paths.bot.getHref(bot.id)
+      : resolvedAvatarBotId
+        ? paths.bot.getHref(resolvedAvatarBotId)
         : null
     : step.childSessionId
       ? routeHref(step.childSessionId)
@@ -284,13 +293,13 @@ const StreamRowInner = memo(function StreamRowInner({
                 aria-hidden
                 className="inline-flex size-[18px] shrink-0 items-center justify-center overflow-hidden rounded-full bg-muted text-muted-foreground ring-1 ring-foreground/[0.08] ring-inset dark:ring-foreground/[0.12]"
               >
-                {bot ? (
+                {bot || resolvedAvatarBotId ? (
                   <BotAvatar
-                    botId={bot.id}
-                    icon={bot.icon}
-                    color={bot.color}
-                    avatar={bot.avatar_ref}
-                    name={bot.name}
+                    botId={resolvedAvatarBotId}
+                    icon={bot?.icon}
+                    color={bot?.color}
+                    avatar={bot?.avatar_ref}
+                    name={botName}
                     size="xs"
                     className="rounded-full"
                   />

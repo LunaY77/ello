@@ -7412,6 +7412,11 @@ export interface components {
       }[];
       /** Session Id */
       session_id: string;
+      /**
+       * Source Kind
+       * @default app
+       */
+      source_kind: string;
       status: components['schemas']['QueueItemStatus'];
       /** Text */
       text: string;

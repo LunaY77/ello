@@ -207,6 +207,8 @@ export interface DelegationStep {
   purpose?: 'handoff' | 'task' | 'question';
   /** Incoming 发起方原对话 ID（点击发起者名直跳）。 */
   originSessionId?: string | null;
+  /** Incoming 发起方 Bot ID（用于统一头像回退哈希与精准 Bot 跳转）。 */
+  originBotId?: string | null;
   /** 发送时间（ISO 字符串或已格式化的时间文本）。 */
   at?: string | null;
   /** 展开后的完整详情正文（缺省回退至 rounds[0].task）。 */

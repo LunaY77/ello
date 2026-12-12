@@ -35,9 +35,17 @@ export interface EventInput {
   continuation: boolean;
   /** `delegation.task` 的 Incoming 发起方信息（用于 R5.5 Incoming 流式行与点击跳转原对话）。 */
   incomingDelegation?: {
+    eventType?: string | null;
+    fromBotId?: string | null;
     originBotHandle: string | null;
     originSessionId: string | null;
+    toBotId?: string | null;
+    toBotName?: string | null;
     subject: string | null;
+    summary?: string | null;
+    taskId?: string | null;
+    dispatchId?: string | null;
+    workItemId?: string | null;
   } | null;
   /** `approval.answered` 的 `[approval <call_id> <status>]`。 */
   approval: {
@@ -58,9 +66,299 @@ const SCHEDULE = /^\[schedule\] (.+)$/;
 const SENT_BEFORE = /^\[sent before, ([^\]]+)\] ?(.*)$/;
 const DELEGATION = /^\[delegation (\S+) (\S+) (\S+)\]$/;
 const APPROVAL = /^\[approval (\S+) (\S+)\]$/;
+const SWARM_HEADER_RE = /^\[swarm:([a-z0-9_-]+)\]\s*(.*)$/i;
+const MAIL_HEADER_RE = /^\[mail:([a-z0-9_-]+)\]\s*(.*)$/i;
+const MACHINE_TAIL_RE =
+  /(?:^|\n)\s*(?:Complete with:\s*ello swarm complete\b.*|Reply using:\s*ello mail reply\b.*)\s*$/i;
+const SETTLED_HEADER_RE =
+  /^Swarm task '([^']+)' \(task_id=[^,]+, dispatch_id=[^)]+\) settled with status=(\S+)\.?\s*/;
 
-/** 解析一条输入的文字；没有事件头时整段都是正文。 */
-export function parseEventInput(text: string): EventInput {
+const SPEC_TEXT_KEYS = [
+  'summary',
+  'instruction',
+  'instructions',
+  'description',
+  'prompt',
+  'task',
+  'objective',
+  'goal',
+  'body',
+  'message',
+  'output',
+  'text',
+  'details',
+  'notes',
+] as const;
+
+const SPEC_META_KEYS = new Set([
+  'work_item_id',
+  'item_id',
+  'parent_item_id',
+  'task_id',
+  'dispatch_id',
+  'swarm_id',
+]);
+
+function stripMachineTails(raw: string): string {
+  let cleaned = raw.trim();
+  let next = cleaned.replace(MACHINE_TAIL_RE, '').trim();
+  while (next !== cleaned) {
+    cleaned = next;
+    next = cleaned.replace(MACHINE_TAIL_RE, '').trim();
+  }
+  return cleaned;
+}
+
+function extractHumanSpecBody(
+  specObj: Record<string, unknown>,
+  fallbackTitle: string,
+): string {
+  const parts: string[] = [];
+  for (const key of SPEC_TEXT_KEYS) {
+    const val = specObj[key];
+    if (typeof val === 'string' && val.trim()) {
+      const cleaned = stripMachineTails(val);
+      if (cleaned && !parts.includes(cleaned)) parts.push(cleaned);
+    }
+  }
+  if (parts.length > 0) return parts.join('\n\n');
+
+  const kvLines: string[] = [];
+  for (const [key, val] of Object.entries(specObj)) {
+    if (SPEC_META_KEYS.has(key) || val == null) continue;
+    if (typeof val === 'string') {
+      const cleaned = stripMachineTails(val);
+      if (cleaned) kvLines.push(`${key}: ${cleaned}`);
+    } else if (typeof val === 'number' || typeof val === 'boolean') {
+      kvLines.push(`${key}: ${String(val)}`);
+    } else if (typeof val === 'object') {
+      const json = JSON.stringify(val);
+      if (json !== '{}' && json !== '[]') {
+        kvLines.push(`${key}: ${json}`);
+      }
+    }
+  }
+  return kvLines.length > 0 ? kvLines.join('\n') : fallbackTitle.trim();
+}
+
+function parseKvToken(headerRest: string, key: string): string | null {
+  const re = new RegExp(`(?:^|\\s)${key}=([^\\s]+)`, 'i');
+  const match = re.exec(headerRest);
+  return match?.[1] ?? null;
+}
+
+/**
+ * 历史/兜底解析：将无 `meta.event` 的 `[swarm:*]` / `[mail:*]` 跨 Bot 协议文本
+ * 转换为干净的 `delegation.task` 事件，绝不裸露机器协议气泡。
+ */
+function parseProtocolWakeupFallback(
+  text: string,
+  sourceKind?: string | null,
+): EventInput | null {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const lines = trimmed.split('\n');
+  const firstLine = lines[0]?.trim() ?? '';
+
+  const swarmMatch = SWARM_HEADER_RE.exec(firstLine);
+  if (swarmMatch) {
+    const subtype = swarmMatch[1] ?? 'task';
+    const rest = swarmMatch[2] ?? '';
+    const taskId = parseKvToken(rest, 'task_id');
+    const dispatchId = parseKvToken(rest, 'dispatch_id');
+    const fromHandle = parseKvToken(rest, 'from');
+
+    let title = '';
+    let specRaw = '';
+    const bodyLines: string[] = [];
+    for (const line of lines.slice(1)) {
+      if (line.startsWith('Title:')) {
+        title = line.slice('Title:'.length).trim();
+      } else if (line.startsWith('Spec:')) {
+        specRaw = line.slice('Spec:'.length).trim();
+      } else if (
+        /^\s*(?:Complete with:\s*ello swarm complete\b|Reply using:\s*ello mail reply\b)/i.test(
+          line,
+        )
+      ) {
+        continue;
+      } else {
+        bodyLines.push(line);
+      }
+    }
+
+    let workItemId: string | null = null;
+    let body = stripMachineTails(bodyLines.join('\n'));
+    if (specRaw) {
+      try {
+        const parsedSpec: unknown = JSON.parse(specRaw);
+        if (
+          parsedSpec &&
+          typeof parsedSpec === 'object' &&
+          !Array.isArray(parsedSpec)
+        ) {
+          const specRecord = parsedSpec as Record<string, unknown>;
+          workItemId =
+            str(specRecord.work_item_id) ?? str(specRecord.item_id) ?? null;
+          body = extractHumanSpecBody(specRecord, title || body);
+        } else if (!body) {
+          body = stripMachineTails(specRaw);
+        }
+      } catch {
+        if (!body) body = stripMachineTails(specRaw);
+      }
+    }
+
+    const summary =
+      title ||
+      body
+        .split('\n')
+        .find((l) => l.trim())
+        ?.trim()
+        .slice(0, 140) ||
+      `Swarm ${subtype}`;
+    const finalBody = body || summary;
+    return {
+      kind: 'delegation.task',
+      attrs: { channel: 'swarm' },
+      body: finalBody,
+      files: [],
+      carried: [],
+      schedule: null,
+      sentBefore: [],
+      delegation: null,
+      continuation: false,
+      incomingDelegation: {
+        eventType: subtype,
+        fromBotId: null,
+        originBotHandle: fromHandle || 'Swarm',
+        originSessionId: null,
+        subject: summary,
+        summary,
+        taskId,
+        dispatchId,
+        workItemId,
+      },
+      approval: null,
+    };
+  }
+
+  const mailMatch = MAIL_HEADER_RE.exec(firstLine);
+  if (mailMatch) {
+    const subtype = mailMatch[1] ?? 'reply';
+    const rest = mailMatch[2] ?? '';
+    const fromMatch =
+      /(?:^|\s)from=(.+?)(?=\s+(?:msg_id|swarm_id|thread_id|reply_to|dispatch_id)=|$)/i.exec(
+        rest,
+      );
+    const fromName = fromMatch?.[1]?.trim() || 'Bot';
+    const dispatchId = parseKvToken(rest, 'dispatch_id');
+
+    const rawBody = stripMachineTails(lines.slice(1).join('\n'));
+    let cleanBody = rawBody;
+    let subject: string | null = null;
+    const settledMatch = SETTLED_HEADER_RE.exec(rawBody);
+    if (settledMatch) {
+      const settledTitle = settledMatch[1]?.trim() ?? '';
+      const settledStatus = settledMatch[2]?.trim() ?? '';
+      const remainder = rawBody.slice(settledMatch[0].length).trim();
+      subject = settledTitle || null;
+      if (remainder.startsWith('Result:')) {
+        const resultJson = remainder.slice('Result:'.length).trim();
+        try {
+          const parsedRes: unknown = JSON.parse(resultJson);
+          if (
+            parsedRes &&
+            typeof parsedRes === 'object' &&
+            !Array.isArray(parsedRes)
+          ) {
+            cleanBody = extractHumanSpecBody(
+              parsedRes as Record<string, unknown>,
+              settledTitle ? `${settledTitle} (${settledStatus})` : rawBody,
+            );
+          } else {
+            cleanBody = remainder;
+          }
+        } catch {
+          cleanBody = remainder;
+        }
+      } else {
+        cleanBody = remainder || `${settledTitle} (${settledStatus})`;
+      }
+    }
+
+    const firstBodyLine =
+      cleanBody
+        .split('\n')
+        .find((l) => l.trim())
+        ?.trim() ?? '';
+    const summary =
+      subject && firstBodyLine && firstBodyLine !== subject
+        ? `${subject} · ${firstBodyLine}`.slice(0, 160)
+        : subject ||
+          firstBodyLine.slice(0, 140) ||
+          `${subtype} from ${fromName}`;
+
+    return {
+      kind: 'delegation.task',
+      attrs: { channel: 'mailbox' },
+      body: cleanBody || summary,
+      files: [],
+      carried: [],
+      schedule: null,
+      sentBefore: [],
+      delegation: null,
+      continuation: false,
+      incomingDelegation: {
+        eventType: subtype,
+        fromBotId: null,
+        originBotHandle: fromName,
+        originSessionId: null,
+        subject: summary,
+        summary,
+        dispatchId,
+      },
+      approval: null,
+    };
+  }
+
+  if (sourceKind === 'swarm' || sourceKind === 'mailbox') {
+    const cleanBody = stripMachineTails(trimmed);
+    const firstBodyLine =
+      cleanBody
+        .split('\n')
+        .find((l) => l.trim())
+        ?.trim() ?? cleanBody;
+    return {
+      kind: 'delegation.task',
+      attrs: { channel: sourceKind },
+      body: cleanBody,
+      files: [],
+      carried: [],
+      schedule: null,
+      sentBefore: [],
+      delegation: null,
+      continuation: false,
+      incomingDelegation: {
+        eventType: sourceKind === 'swarm' ? 'task' : 'reply',
+        fromBotId: null,
+        originBotHandle: sourceKind === 'swarm' ? 'Swarm' : 'Bot',
+        originSessionId: null,
+        subject: firstBodyLine.slice(0, 140),
+        summary: firstBodyLine.slice(0, 140),
+      },
+      approval: null,
+    };
+  }
+
+  return null;
+}
+
+/** 解析一条输入的文字；没有事件头时按需兜底识别 `[swarm:*]` / `[mail:*]` 跨 Bot 通信。 */
+export function parseEventInput(
+  text: string,
+  sourceKind?: string | null,
+): EventInput {
   const result: EventInput = {
     kind: null,
     attrs: {},
@@ -75,7 +373,9 @@ export function parseEventInput(text: string): EventInput {
   };
   const lines = text.split('\n');
   const open = OPEN.exec(lines[0] ?? '');
-  if (!open) return result;
+  if (!open) {
+    return parseProtocolWakeupFallback(text, sourceKind) ?? result;
+  }
   for (const match of (open[1] ?? '').matchAll(ATTR)) {
     const key = match[1];
     const value = match[2];
@@ -154,11 +454,15 @@ function parseExtra(line: string, result: EventInput): boolean {
 }
 
 /**
- * 一条交付的输入要显示的样子：有 `meta.event` 时按它的种类和 payload，否则解析文字。
+ * 一条交付的输入要显示的样子：有 `meta.event` 时按它的种类和 payload，否则解析文字（含 `[swarm:*]` / `[mail:*]` 兜底）。
  * `approval.answered` 的执行结果不在 payload 里（契约 §3.2），正文仍取自文字。
  */
-export function eventInput(text: string, origin?: EventOrigin): EventInput {
-  const parsed = parseEventInput(text);
+export function eventInput(
+  text: string,
+  origin?: EventOrigin,
+  sourceKind?: string | null,
+): EventInput {
+  const parsed = parseEventInput(text, sourceKind);
   return origin ? fromEvent(origin, parsed) : parsed;
 }
 
@@ -197,22 +501,44 @@ function fromEvent(origin: EventOrigin, parsed: EventInput): EventInput {
       result.sentBefore = sent(payload.previous);
       break;
     case 'delegation.task':
-      result.body = str(payload.task) ?? '';
+    case 'delegation.mail':
+    case 'swarm.task':
+    case 'mailbox.message': {
+      result.kind = 'delegation.task';
+      const rawBody =
+        str(payload.body) ?? str(payload.task) ?? str(payload.summary) ?? '';
+      result.body = stripMachineTails(rawBody);
       result.continuation = payload.continuation === true;
+      const cleanSubject =
+        str(payload.subject) ??
+        str(payload.title) ??
+        str(payload.summary) ??
+        null;
       result.incomingDelegation = {
+        eventType: str(payload.event_type) ?? str(payload.mail_kind) ?? null,
+        fromBotId: str(payload.from_bot_id) ?? null,
         originBotHandle:
+          str(payload.from_bot_name) ??
           str(payload.origin_bot_handle) ??
           str(payload.from_bot) ??
           str(payload.from) ??
           str(payload.sender) ??
           null,
         originSessionId:
+          str(payload.from_session_id) ??
           str(payload.origin_session_id) ??
           str(payload.parent_session_id) ??
           null,
-        subject: str(payload.subject) ?? null,
+        toBotId: str(payload.to_bot_id) ?? null,
+        toBotName: str(payload.to_bot_name) ?? null,
+        subject: cleanSubject,
+        summary: str(payload.summary) ?? cleanSubject,
+        taskId: str(payload.task_id) ?? null,
+        dispatchId: str(payload.dispatch_id) ?? null,
+        workItemId: str(payload.work_item_id) ?? null,
       };
       break;
+    }
     case 'delegation.done':
       result.delegation = {
         callId: str(payload.call_id) ?? '',

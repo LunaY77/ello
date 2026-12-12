@@ -301,6 +301,123 @@ class SwarmTaskRepository:
                     return found
             return None
 
+    async def is_work_item_accessible_to_coordinator(
+        self,
+        *,
+        work_item_id: str,
+        coordinator_bot_id: str,
+        swarm_id: str,
+    ) -> bool:
+        """校验目标 `WorkItem` 存在且协调方具备写作用域（本人负责/发起、父项负责/发起或同 Swarm）。"""
+        async with self.db.read_session() as session:
+            item = await session.get(WorkItemRow, work_item_id)
+            if item is None:
+                return False
+            if item.owner_bot_id == coordinator_bot_id or item.origin_bot_id == coordinator_bot_id:
+                return True
+            if item.parent_item_id is not None:
+                parent = await session.get(WorkItemRow, item.parent_item_id)
+                if parent is not None and (
+                    parent.owner_bot_id == coordinator_bot_id or parent.origin_bot_id == coordinator_bot_id
+                ):
+                    return True
+            if item.swarm_task_id is not None:
+                linked_task = await session.get(SwarmTaskRow, item.swarm_task_id)
+                if linked_task is not None and linked_task.swarm_id == swarm_id:
+                    return True
+            reverse_match = (
+                await session.execute(
+                    select(SwarmTaskRow.id)
+                    .where(SwarmTaskRow.work_item_id == work_item_id, SwarmTaskRow.swarm_id == swarm_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return reverse_match is not None
+
+    async def _sync_linked_work_item_in_uow(
+        self,
+        uow: UnitOfWork,
+        *,
+        work_item_id: str,
+        task_id: str,
+        assigned_bot_id: str,
+        origin_bot_id: str | None,
+        transfer_work_item_owner: bool,
+        now: str,
+    ) -> None:
+        """在任务派发事务内绑定 `swarm_task_id` 并对无子项的独立/子工作项自动移交 `owner_bot_id`。"""
+        linked_item = await uow.session.get(WorkItemRow, work_item_id)
+        if linked_item is None:
+            return
+        item_patch: dict[str, Any] = {}
+        if linked_item.swarm_task_id is None:
+            linked_item.swarm_task_id = task_id
+            item_patch["swarm_task_id"] = task_id
+        if (
+            transfer_work_item_owner
+            and assigned_bot_id != linked_item.owner_bot_id
+            and await self._can_auto_transfer_work_item(
+                uow,
+                linked_item=linked_item,
+                task_id=task_id,
+                assigned_bot_id=assigned_bot_id,
+            )
+        ):
+            if linked_item.origin_bot_id is None:
+                linked_item.origin_bot_id = origin_bot_id or linked_item.owner_bot_id
+            linked_item.owner_bot_id = assigned_bot_id
+            item_patch["owner_bot_id"] = assigned_bot_id
+        if not item_patch:
+            return
+        linked_item.updated_at = now
+        item_scope: dict[str, Any] = {"bot_id": linked_item.owner_bot_id, "item_id": linked_item.id}
+        if linked_item.project_id is not None:
+            item_scope["project_id"] = linked_item.project_id
+        if linked_item.session_id is not None:
+            item_scope["session_id"] = linked_item.session_id
+        uow.track(
+            "work_item",
+            "updated",
+            linked_item.id,
+            scope=item_scope,
+            revision=linked_item.revision,
+            patch={"status": linked_item.status, "title": linked_item.title, **item_patch},
+        )
+
+    async def _can_auto_transfer_work_item(
+        self,
+        uow: UnitOfWork,
+        *,
+        linked_item: WorkItemRow,
+        task_id: str,
+        assigned_bot_id: str,
+    ) -> bool:
+        """仅当工作项无下挂子项且未被其他 Bot 的 SwarmTask 独占绑定时允许自动移交归属。"""
+        child_count = (
+            await uow.session.execute(
+                select(func.count()).select_from(WorkItemRow).where(WorkItemRow.parent_item_id == linked_item.id)
+            )
+        ).scalar_one()
+        if int(child_count) > 0:
+            return False
+        other_bot_clauses: list[Any] = [SwarmTaskRow.work_item_id == linked_item.id]
+        if linked_item.swarm_task_id is not None and linked_item.swarm_task_id != task_id:
+            other_bot_clauses.append(SwarmTaskRow.id == linked_item.swarm_task_id)
+        other_bot_task = (
+            await uow.session.execute(
+                select(SwarmTaskRow.id)
+                .where(
+                    or_(*other_bot_clauses),
+                    SwarmTaskRow.id != task_id,
+                    SwarmTaskRow.assigned_bot_id.is_not(None),
+                    SwarmTaskRow.assigned_bot_id != assigned_bot_id,
+                    SwarmTaskRow.status != "cancelled",
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        return other_bot_task is None
+
     async def create_task_with_dispatch(
         self,
         *,
@@ -313,6 +430,7 @@ class SwarmTaskRepository:
         spec: Mapping[str, Any] | None = None,
         worktree_id: str | None = None,
         work_item_id: str | None = None,
+        transfer_work_item_owner: bool = True,
         depends_on_task_ids: Sequence[str] = (),
         verification_policy_json: str | None = None,
         max_attempts: int = 3,
@@ -364,10 +482,15 @@ class SwarmTaskRepository:
             )
             uow.session.add(task)
             if work_item_id is not None:
-                linked_item = await uow.session.get(WorkItemRow, work_item_id)
-                if linked_item is not None and linked_item.swarm_task_id is None:
-                    linked_item.swarm_task_id = tid
-                    linked_item.updated_at = now
+                await self._sync_linked_work_item_in_uow(
+                    uow,
+                    work_item_id=work_item_id,
+                    task_id=tid,
+                    assigned_bot_id=assigned_bot_id,
+                    origin_bot_id=origin_bot_id,
+                    transfer_work_item_owner=transfer_work_item_owner,
+                    now=now,
+                )
             await uow.session.flush()
 
             dispatch = SwarmDispatchRow(

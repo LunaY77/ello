@@ -9,8 +9,8 @@ All commands return JSON (`--json` default). On `ok: false`, inspect `error_code
 
 ## Swarm Commands
 
-- Spawn one task:
-  `ello swarm spawn --to "<Bot Name>" --title "<task>" [--spec-json '{"scope":"..."}'] [--swarm-id "<id>"] --json`
+- Spawn one task (pass `--work-item "<item_id>"` to bind the task and hand ownership of a child item to the assignee):
+  `ello swarm spawn --to "<Bot Name>" --title "<task>" [--work-item "<item_id>"] [--spec-json '{"scope":"..."}'] [--swarm-id "<id>"] --json`
 - Unix pipe fan-out (JSONL or plain lines; **note**: commands containing a shell pipe `|` escalate to L2 human approval outside `full_access` mode — for approval-free fan-out, prefer single-command `ello swarm spawn` calls without `|` or confirm the session is in `full_access`):
   `git diff --name-only | ello swarm spawn --stdin-lines --to "Code Reviewer" --title-template "Review {item}" --json`
   `printf '{"to":"Bot A","title":"Part 1"}\n{"to":"Bot B","title":"Part 2"}\n' | ello swarm spawn --stdin-jsonl --json`

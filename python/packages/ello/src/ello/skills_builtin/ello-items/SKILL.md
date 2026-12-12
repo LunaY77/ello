@@ -13,10 +13,10 @@ All commands emit JSON (`--json` by default). On `ok: false`, inspect `error_cod
   `ello items list [--status planned|in_progress|needs_you|waiting|done|cancelled] [--parent <item_id>] [--root-only] [--q "<keyword>"] --json`
 - Inspect a single item (including current `revision`, comments, and links):
   `ello items show <item_id> --json`
-- Create a deliverable item:
-  `ello items create --title "<title>" [--description "<details>"] [--done-means "<acceptance criteria>"] [--status planned|in_progress] [--priority p0|p1|p2|p3] [--parent <item_id>] [--worktree <worktree_id>] --json`
-- Update status or fields with optimistic locking (`revision` from `create`/`show`):
-  `ello items update <item_id> --expected-revision <n> [--status in_progress|needs_you|waiting] [--waiting-note "<what it waits on>"] [--title "<new title>"] --json`
+- Create a deliverable item (pass `--owner "<Bot Name>"` when delegating a child item to another Bot):
+  `ello items create --title "<title>" [--owner "<bot_id_or_name>"] [--description "<details>"] [--done-means "<acceptance criteria>"] [--status planned|in_progress] [--priority p0|p1|p2|p3] [--parent <item_id>] [--worktree <worktree_id>] --json`
+- Update status, owner, or fields with optimistic locking (`revision` from `create`/`show`):
+  `ello items update <item_id> --expected-revision <n> [--status in_progress|needs_you|waiting] [--owner "<bot_id_or_name>"] [--waiting-note "<what it waits on>"] [--title "<new title>"] --json`
 - Close a completed item (automatically fetches `revision` if `--expected-revision` is omitted and enforces close gates):
   `ello items done <item_id> [--expected-revision <n>] --json`
 

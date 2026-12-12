@@ -33,7 +33,12 @@ from ello.services.connectors import ChannelRouter, ConnectorManager, ConnectorO
 from ello.services.harness import AgyHarness, AgyQuotaSnapshot, NativeHarness
 from ello.services.harness.native_control_tools import NativeControlPlanePorts
 from ello.services.inbox import InboxService
-from ello.services.items import CreateWorkItemCommentInput, WorkItemService
+from ello.services.items import (
+    CreateWorkItemCommentInput,
+    CreateWorkItemInput,
+    UpdateWorkItemInput,
+    WorkItemService,
+)
 from ello.services.memory import MemoryCoordinator, MemoryHotReloader, MemoryLayout
 from ello.services.runs import HarnessConcurrencyPolicy, RunScheduler
 from ello.services.sessions import BotOfferService, SessionManager
@@ -339,6 +344,118 @@ def build_modules(
     return resources, registries, modules
 
 
+def _make_item_control_handlers(
+    work_item_service: WorkItemService,
+) -> tuple[
+    Callable[[dict[str, Any], Any], Any],
+    Callable[[dict[str, Any], Any], Any],
+    Callable[[dict[str, Any], Any], Any],
+    Callable[[dict[str, Any], Any], Any],
+]:
+    """构建 NativeHarness 进程内 WorkItem 控制面直调回调（read/create/update/comment）。"""
+
+    async def _item_read(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        detail = await work_item_service.internal_get_item(
+            str(payload["item_id"]),
+            caller_bot_id=str(getattr(ctx, "agent_id", "") or ""),
+            caller_session_id=str(getattr(ctx, "session_id", "") or ""),
+            token_swarm_id=None,
+        )
+        dumped = detail.model_dump(mode="json")
+        return {"item_id": detail.id, "title": detail.title, "status": detail.status, **dumped}
+
+    async def _item_create(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        caller_bot_id = str(getattr(ctx, "agent_id", "") or "")
+        caller_session_id = str(getattr(ctx, "session_id", "") or "")
+        raw_owner = payload.get("owner")
+        resolved_owner_id = (
+            await work_item_service.resolve_owner_bot_id(str(raw_owner))
+            if isinstance(raw_owner, str) and raw_owner.strip()
+            else caller_bot_id
+        )
+        create_input = CreateWorkItemInput.model_validate(
+            {
+                "owner_bot_id": resolved_owner_id,
+                "origin_bot_id": caller_bot_id,
+                "parent_item_id": payload.get("parent_item_id"),
+                "worktree_id": payload.get("worktree_id"),
+                "session_id": caller_session_id or None,
+                "swarm_task_id": payload.get("swarm_task_id"),
+                "title": str(payload["title"]),
+                "description": str(payload.get("description") or ""),
+                "done_means": str(payload.get("done_means") or ""),
+                "status": str(payload.get("status") or "planned"),
+                "priority": str(payload.get("priority") or "p2"),
+            }
+        )
+        created = await work_item_service.internal_create_item(
+            create_input,
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            token_swarm_id=None,
+        )
+        dumped = created.model_dump(mode="json")
+        return {
+            "item_id": created.id,
+            "title": created.title,
+            "status": created.status,
+            "owner_bot_id": created.owner_bot_id,
+            "revision": created.revision,
+            **dumped,
+        }
+
+    async def _item_update(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        caller_bot_id = str(getattr(ctx, "agent_id", "") or "")
+        caller_session_id = str(getattr(ctx, "session_id", "") or "")
+        item_id = str(payload["item_id"])
+        expected_revision = payload.get("expected_revision")
+        if expected_revision is None:
+            current = await work_item_service.internal_get_item(
+                item_id,
+                caller_bot_id=caller_bot_id,
+                caller_session_id=caller_session_id,
+                token_swarm_id=None,
+            )
+            expected_revision = current.revision
+        update_fields: dict[str, Any] = {"expected_revision": int(expected_revision)}
+        for key in ("status", "title", "description", "waiting_note", "priority"):
+            if key in payload and payload[key] is not None:
+                update_fields[key] = payload[key]
+        raw_owner = payload.get("owner")
+        if isinstance(raw_owner, str) and raw_owner.strip():
+            update_fields["owner_bot_id"] = await work_item_service.resolve_owner_bot_id(raw_owner)
+        updated = await work_item_service.internal_update_item(
+            item_id,
+            UpdateWorkItemInput.model_validate(update_fields),
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            token_swarm_id=None,
+            force=False,
+            force_reason=None,
+        )
+        dumped = updated.model_dump(mode="json")
+        return {
+            "item_id": updated.id,
+            "title": updated.title,
+            "status": updated.status,
+            "owner_bot_id": updated.owner_bot_id,
+            "revision": updated.revision,
+            **dumped,
+        }
+
+    async def _item_comment(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        comment = await work_item_service.internal_add_comment(
+            str(payload["item_id"]),
+            CreateWorkItemCommentInput(body=str(payload["text"])),
+            caller_bot_id=str(getattr(ctx, "agent_id", "") or ""),
+            caller_session_id=str(getattr(ctx, "session_id", "") or ""),
+            token_swarm_id=None,
+        )
+        return {"item_id": comment.item_id, "comment_id": comment.id, "status": "commented"}
+
+    return _item_read, _item_create, _item_update, _item_comment
+
+
 def _bind_native_control_ports(
     base_registries: BaseRegistries,
     *,
@@ -397,38 +514,16 @@ def _bind_native_control_ports(
         )
         return {"message_id": sent.message.id, "status": sent.delivery_disposition}
 
-    async def _item_read(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
-        detail = await work_item_service.internal_get_item(
-            str(payload["item_id"]),
-            caller_bot_id=str(getattr(ctx, "agent_id", "") or ""),
-            caller_session_id=str(getattr(ctx, "session_id", "") or ""),
-            token_swarm_id=None,
-        )
-        dumped = detail.model_dump(mode="json")
-        return {
-            "item_id": detail.id,
-            "title": detail.title,
-            "status": detail.status,
-            **dumped,
-        }
-
-    async def _item_comment(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
-        comment = await work_item_service.internal_add_comment(
-            str(payload["item_id"]),
-            CreateWorkItemCommentInput(body=str(payload["text"])),
-            caller_bot_id=str(getattr(ctx, "agent_id", "") or ""),
-            caller_session_id=str(getattr(ctx, "session_id", "") or ""),
-            token_swarm_id=None,
-        )
-        return {"item_id": comment.item_id, "comment_id": comment.id, "status": "commented"}
-
+    item_read, item_create, item_update, item_comment = _make_item_control_handlers(work_item_service)
     adapter.bind_control_ports(
         NativeControlPlanePorts(
             swarm_dispatch=_swarm_dispatch,
             swarm_status=_swarm_status,
             mail_ask=_mail_ask,
-            item_read=_item_read,
-            item_comment=_item_comment,
+            item_read=item_read,
+            item_create=item_create,
+            item_update=item_update,
+            item_comment=item_comment,
         )
     )
 

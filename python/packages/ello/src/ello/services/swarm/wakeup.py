@@ -6,8 +6,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import time
 from dataclasses import dataclass
+
+from pydantic import JsonValue
 
 from ello.core.errors import ServerDrainingError
 from ello.core.logging import log
@@ -33,8 +36,99 @@ class PeerWaiter:
     created_mono: float
 
 
-def format_mailbox_input(row: BotMessageRow, *, from_name: str) -> RunInputItem:
-    """将持久化邮箱消息格式化为调度器可投递的 `RunInputItem`。"""
+_SETTLED_HEADER_RE = re.compile(
+    r"^Swarm task '(?P<title>[^']+)' \(task_id=[^,]+, dispatch_id=[^)]+\) settled with status=(?P<status>\S+)\.?\s*"
+)
+
+
+def _format_human_mailbox_event(
+    row: BotMessageRow,
+    *,
+    payload: dict[str, JsonValue],
+    rendered_body: str,
+    from_name: str,
+    to_name: str | None,
+) -> dict[str, JsonValue]:
+    """构造写入 `.v4.jsonl` `meta.event` 的干净跨 Bot 通信事件，剥离机器命令与冗余 ID。"""
+    raw_subject = payload.get("subject") or payload.get("title")
+    clean_title = raw_subject.strip() if isinstance(raw_subject, str) and raw_subject.strip() else None
+
+    clean_body = rendered_body.strip()
+    settled_match = _SETTLED_HEADER_RE.match(clean_body)
+    if settled_match is not None:
+        matched_title = settled_match.group("title").strip()
+        matched_status = settled_match.group("status").strip()
+        if clean_title is None and matched_title:
+            clean_title = matched_title
+        result_obj = payload.get("result")
+        extracted_result = ""
+        if isinstance(result_obj, dict):
+            for key in ("summary", "message", "note", "notes", "output", "details", "text"):
+                val = result_obj.get(key)
+                if isinstance(val, str) and val.strip():
+                    extracted_result = val.strip()
+                    break
+            if not extracted_result and result_obj:
+                kv = [
+                    f"{k}: {v}"
+                    for k, v in result_obj.items()
+                    if isinstance(v, (str, int, float, bool)) and str(v).strip()
+                ]
+                extracted_result = "\n".join(kv)
+        clean_body = extracted_result or f"{matched_title} ({matched_status})"
+
+    first_line = next((line.strip() for line in clean_body.splitlines() if line.strip()), "")
+    summary = clean_title or first_line[:140] or f"{row.kind} from {from_name}"
+    if clean_title and first_line and first_line != clean_title and row.kind in {"reply", "status"}:
+        summary = f"{clean_title} · {first_line}"[:160]
+
+    event_type: str = row.kind
+    if row.kind == "reply" and isinstance(payload.get("task_id"), str):
+        event_type = "result"
+
+    task_id = payload.get("task_id") if isinstance(payload.get("task_id"), str) else None
+    dispatch_id = row.dispatch_id or (
+        payload.get("dispatch_id") if isinstance(payload.get("dispatch_id"), str) else None
+    )
+    work_item_id = payload.get("work_item_id") if isinstance(payload.get("work_item_id"), str) else None
+
+    event_payload: dict[str, JsonValue] = {
+        "event_type": event_type,
+        "mail_kind": row.kind,
+        "from_bot_id": row.from_bot_id,
+        "from_bot_name": from_name,
+        "from_session_id": row.from_session_id,
+        "origin_bot_handle": from_name,
+        "origin_session_id": row.from_session_id,
+        "to_bot_id": row.to_bot_id,
+        "to_bot_name": to_name or row.to_bot_id,
+        "title": clean_title,
+        "subject": summary,
+        "summary": summary,
+        "task": clean_body,
+        "body": clean_body,
+        "task_id": task_id,
+        "dispatch_id": dispatch_id,
+        "work_item_id": work_item_id,
+        "swarm_id": row.swarm_id,
+        "message_id": row.id,
+    }
+    return {
+        "id": row.id,
+        "kind": "delegation.task",
+        "source": "mailbox",
+        "external_id": f"bmsg:{row.id}",
+        "payload": event_payload,
+    }
+
+
+def format_mailbox_input(
+    row: BotMessageRow,
+    *,
+    from_name: str,
+    to_name: str | None = None,
+) -> RunInputItem:
+    """将持久化邮箱消息格式化为调度器可投递的 `RunInputItem`（同步写入干净 `meta.event`）。"""
     payload = parse_json_object(row.payload_json)
     body_text = payload.get("body") or payload.get("question") or payload.get("text")
     if isinstance(body_text, str) and body_text.strip():
@@ -63,6 +157,13 @@ def format_mailbox_input(row: BotMessageRow, *, from_name: str) -> RunInputItem:
         input_id=f"bmsg:{row.id}",
         text="\n".join(prompt_lines),
         source_kind="mailbox",
+        event=_format_human_mailbox_event(
+            row,
+            payload=payload,
+            rendered_body=rendered_body,
+            from_name=from_name,
+            to_name=to_name,
+        ),
     )
 
 
@@ -124,7 +225,9 @@ async def deliver_mailbox_via_scheduler(
 
     from_bot = await peers.get_bot(row.from_bot_id)
     from_name = from_bot.name if from_bot is not None else row.from_bot_id
-    input_item = format_mailbox_input(row, from_name=from_name)
+    to_bot = await peers.get_bot(row.to_bot_id)
+    to_name = to_bot.name if to_bot is not None else row.to_bot_id
+    input_item = format_mailbox_input(row, from_name=from_name, to_name=to_name)
 
     try:
         submission = await scheduler.submit_message(

@@ -92,6 +92,7 @@ class RunInputItem(BaseModel):
     reply_to_node_id: str | None = None
     source_kind: str = "app"
     source_connector_id: str | None = None
+    event: dict[str, JsonValue] | None = None
 
 
 class HarnessUsage(BaseModel):
