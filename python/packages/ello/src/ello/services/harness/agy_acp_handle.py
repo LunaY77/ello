@@ -40,6 +40,7 @@ from .base import (
     render_run_inputs,
     resolve_w3c_trace_context,
 )
+from .changed_files import ChangedFilesTracker
 from .multimodal import build_agy_acp_prompt_blocks
 from .run_auth import (
     ELLO_AGY_SESSIONS_DIR_ENV,
@@ -113,7 +114,18 @@ class AgyDualTrackHandle:
         self._fallback_handle: HarnessRunHandle | None = None
         self._active_prompt_task: asyncio.Task[dict[str, Any]] | None = None
         self._steer_tasks: set[asyncio.Task[dict[str, Any]]] = set()
-        self._stream_state = SubprocessStreamState(harness_ref=request.harness_ref)
+        exclude_roots = tuple(
+            root
+            for root in (
+                request.chat_scratch_dir,
+                request.ello_home / "chat-scratch" if request.ello_home is not None else None,
+            )
+            if root is not None
+        )
+        self._stream_state = SubprocessStreamState(
+            harness_ref=request.harness_ref,
+            changed_files=ChangedFilesTracker(exclude_roots=exclude_roots),
+        )
         self._run_redactor = harness.redactor_for_request(request)
         self._span_bridge = HarnessSpanBridge(
             harness="agy",

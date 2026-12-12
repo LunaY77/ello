@@ -2192,6 +2192,46 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/sessions/{sid}/visuals/image': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Session Visual Image
+     * @description 安全读取视觉卡引用的单张本地图片（`O_NOFOLLOW` 防逃逸、魔法字节嗅探真实 MIME、单图 <= 8 MiB）。
+     */
+    get: operations['get_session_visual_image_v1_sessions__sid__visuals_image_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/sessions/{sid}/visuals/{filename}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Session Visual
+     * @description 安全读取会话隔离目录内的 `::ello-visual` HTML 视觉卡（<= 512 KiB，防 symlink/TOCTOU）。
+     */
+    get: operations['get_session_visual_v1_sessions__sid__visuals__filename__get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/settings': {
     parameters: {
       query?: never;
@@ -2350,6 +2390,26 @@ export interface paths {
     get: operations['get_usage_v1_usage_get'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/workbench/ack': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Ack Workbench Command
+     * @description 确认前端已处理指定 `command_id` 的 `workbench.command` SSE 指令。
+     */
+    post: operations['ack_workbench_command_v1_workbench_ack_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -8142,6 +8202,27 @@ export interface components {
       /** Worktree Id */
       worktree_id?: string | null;
     };
+    /**
+     * SessionVisualResponse
+     * @description `GET /v1/sessions/{sid}/visuals/{filename}` 返回契约，与前端 `SessionVisualPayload` 严格对齐。
+     */
+    SessionVisualResponse: {
+      /** Filename */
+      filename: string;
+      /**
+       * Has Local Images
+       * @default false
+       */
+      has_local_images: boolean;
+      /** Html */
+      html: string;
+      /** Local Images */
+      local_images?: {
+        [key: string]: string;
+      };
+      /** Revision */
+      revision: string;
+    };
     /** @enum {string} */
     SideChatMergeMode: 'summary' | 'verbatim_tail';
     /**
@@ -9572,6 +9653,30 @@ export interface components {
       /** Worktree Id */
       worktree_id?: string | null;
     };
+    /**
+     * WorkbenchAckRequest
+     * @description 前端工作台铺场指令生效确认请求体（与 `WorkbenchCommandAckRequest` 严格对齐）。
+     */
+    WorkbenchAckRequest: {
+      /** Command Id */
+      command_id: string;
+      /** Detail */
+      detail?: string | null;
+      status: components['schemas']['WorkbenchAckStatus'];
+    };
+    /**
+     * WorkbenchAckResponse
+     * @description 前端工作台铺场指令生效确认响应体（与 `WorkbenchCommandAckResponse` 严格对齐）。
+     */
+    WorkbenchAckResponse: {
+      /**
+       * Ok
+       * @default true
+       */
+      ok: boolean;
+    };
+    /** @enum {string} */
+    WorkbenchAckStatus: 'layout_applied' | 'ignored' | 'failed';
     /** @enum {string} */
     WorkflowDeliveryPolicy: 'always' | 'on_non_empty' | 'on_alert' | 'never';
     /** @enum {string} */
@@ -14554,6 +14659,72 @@ export interface operations {
       };
     };
   };
+  get_session_visual_image_v1_sessions__sid__visuals_image_get: {
+    parameters: {
+      query: {
+        /** @description 会话隔离目录或工作区内的本地图片路径 */
+        path: string;
+      };
+      header?: never;
+      path: {
+        sid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': unknown;
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  get_session_visual_v1_sessions__sid__visuals__filename__get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+        filename: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['SessionVisualResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   get_settings_v1_settings_get: {
     parameters: {
       query?: never;
@@ -14844,6 +15015,39 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['UsageReportResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  ack_workbench_command_v1_workbench_ack_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['WorkbenchAckRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['WorkbenchAckResponse'];
         };
       };
       /** @description Validation Error */

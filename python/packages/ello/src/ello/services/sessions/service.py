@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from ello.core.database import Database
@@ -99,10 +100,12 @@ class SessionManager:
         git_checkpoint: GitCheckpointPort | None = None,
         inbox_service: InboxService | None = None,
         realtime: RealtimeHub | None = None,
+        on_session_closed: Callable[[str, str], Awaitable[object]] | None = None,
     ) -> None:
         self._db = db
         self._journal = journal
         self._scheduler = scheduler
+        self._on_session_closed = on_session_closed
         self._bot_offers = BotOfferService(db=db, journal=journal, realtime=realtime)
         self._session_repo = SessionRepository(db)
         self._node_repo = SessionNodeRepository(db)
@@ -325,6 +328,8 @@ class SessionManager:
             if "computer_target_override" in fields
             else UNSET,
         )
+        if "archived" in fields and request.archived is True and self._on_session_closed is not None:
+            await self._on_session_closed(session_id, "session_archived")
         return await self._hydrate_one(updated)
 
     async def delete_session(self, session_id: str) -> None:
@@ -339,6 +344,8 @@ class SessionManager:
                 )
             await self._assert_no_active_run(session_id)
             await self._session_repo.delete(session_id)
+        if self._on_session_closed is not None:
+            await self._on_session_closed(session_id, "session_deleted")
 
     # ==================== 2. DAG Records (O(k) pread) ====================
 

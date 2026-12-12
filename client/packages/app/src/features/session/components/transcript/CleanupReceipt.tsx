@@ -1,17 +1,13 @@
 import { ChevronRight, Sparkles, TriangleAlert } from 'lucide-react';
 import { memo, useId, useState } from 'react';
 
+import type { CleanupProcessVerdict } from '../../model/step-types';
+
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/hooks/use-i18n';
 import { cn } from '@/utils/cn';
 
-export interface CleanupProcessVerdict {
-  label: string;
-  terminalId?: string;
-  ports?: number[];
-  stopped: boolean;
-  detail?: string;
-}
+export type { CleanupProcessVerdict };
 
 export interface CleanupReceiptProps {
   processes: readonly CleanupProcessVerdict[];

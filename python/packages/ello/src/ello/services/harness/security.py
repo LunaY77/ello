@@ -232,6 +232,8 @@ def build_run_scoped_env(request: HarnessRunRequest) -> dict[str, str]:
         env["ELLO_RUN_TOKEN"] = request.run_token
     if request.dispatch_id:
         env["ELLO_DISPATCH_ID"] = request.dispatch_id
+    if request.chat_scratch_dir is not None:
+        env["ELLO_CHAT_SCRATCH_DIR"] = str(request.chat_scratch_dir)
     return env
 
 

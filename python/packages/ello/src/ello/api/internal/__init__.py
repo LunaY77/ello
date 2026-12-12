@@ -11,6 +11,7 @@ from .app import (
     mount_internal_subrouter,
     mount_swarm_internal_routers,
     swarm_router,
+    workbench_router,
 )
 from .deps import (
     INTERNAL_API_PREFIX,
@@ -148,4 +149,5 @@ __all__ = [
     "require_run_scope",
     "swarm_router",
     "validate_bridge_bind_target",
+    "workbench_router",
 ]

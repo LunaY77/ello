@@ -112,6 +112,8 @@ def build_codex_thread_config(
         config["shell_environment_policy.set.ELLO_DISPATCH_ID"] = request.dispatch_id
     if request.bridge_url:
         config["shell_environment_policy.set.ELLO_BRIDGE_URL"] = request.bridge_url
+    if request.chat_scratch_dir is not None:
+        config["shell_environment_policy.set.ELLO_CHAT_SCRATCH_DIR"] = str(request.chat_scratch_dir)
     effective_auth = (
         str(auth_file_path)
         if auth_file_path is not None

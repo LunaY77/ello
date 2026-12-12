@@ -8,6 +8,26 @@ import type {
   Timestamp,
 } from '@/lib/api';
 
+/** 助手消息底部自动采集的交付产物胶囊条目（与后端 `RunArtifactCollector` 契约对齐）。 */
+export interface StepDeliverableItem {
+  path: string;
+  label?: string;
+  category: 'html' | 'markdown' | 'image' | 'data' | 'code';
+  /** 若已被正文 `::ello-visual` 内嵌渲染，点击胶囊时直接聚焦内嵌视觉卡而非走 `file://`。 */
+  embeddedVisual?: boolean;
+  /** 产物采集来源（`tool` / `scratch` / `text`）。 */
+  source?: 'tool' | 'scratch' | 'text';
+}
+
+/** 自动清场回执中的单进程停止裁决条目（与后端 `ProcessStopVerdict` 对齐）。 */
+export interface CleanupProcessVerdict {
+  label: string;
+  terminalId?: string;
+  ports?: number[];
+  stopped: boolean;
+  detail?: string;
+}
+
 /** 单轮 `run.ended` 落盘的已修改文件快照条目（与后端 `ChangedFileEntry` 一一对应）。 */
 export interface TurnChangedFile {
   path: string;
@@ -70,6 +90,8 @@ export type Step =
       at: Timestamp;
       text: string;
       refusal: boolean;
+      /** 助手本轮自动采集的交付产物列表（来自 `meta.metadata.deliverables`）。 */
+      deliverables?: readonly StepDeliverableItem[];
     }
   | { kind: 'tools'; key: string; turn: false; calls: ToolCall[] }
   | {
@@ -105,6 +127,7 @@ export type Step =
   | { kind: 'title'; key: string; turn: false; title: string }
   | HandoffNoticeStep
   | BotCreateOfferStep
+  | CleanupReceiptStep
   | DelegationStep
   | {
       /** 追加指令：同一个子会话再追加一件事。卡片在第一次分派那里，这里只留一行指向它。 */
@@ -177,6 +200,16 @@ export interface BotCreateOfferStep {
   createdBotName: string | null;
   createdBotAvatarRef: string | null;
   offeredAt: string;
+}
+
+/** 持久化在 `.v4.jsonl` 中的工作台 PGID 租约自动清场回执步骤（`workbench.lease_reclaimed`）。 */
+export interface CleanupReceiptStep {
+  kind: 'cleanup.receipt';
+  key: string;
+  turn: false;
+  reason: string;
+  summary: string;
+  processes: CleanupProcessVerdict[];
 }
 
 /** `delegate(action="cancel")` 结果里的 `was` 字段。 */

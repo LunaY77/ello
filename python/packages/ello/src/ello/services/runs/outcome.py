@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 
 from pydantic import JsonValue
 from sqlalchemy import select
@@ -16,6 +17,8 @@ from ello.core.logging import log
 from ello.models import RunRow, SessionNodeRow, SessionRow
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.session_bus import HarnessId, SessionEventType
+from ello.services.workbench.artifact_collector import CollectedToolEvent, RunArtifactCollector
+from ello.services.workbench.visual_scratch import session_scratch_dir
 from ello_agent.errors import ErrorCode
 from ello_agent.messages import (
     AssistantMessageItem,
@@ -52,6 +55,42 @@ class RunOutcomePersister:
         self._realtime = realtime
         self._consistency = consistency
         self._publish_run_state = publish_run_state
+        self._artifact_collector = RunArtifactCollector()
+
+    async def _collect_assistant_metadata(
+        self,
+        active: ActiveRun,
+        outcome: HarnessRunOutcome,
+    ) -> dict[str, JsonValue] | None:
+        """在 Run 成功完成时聚合跨全引擎产物并生成 `metadata.deliverables`。"""
+        if outcome.status != "completed":
+            return None
+        tool_events = tuple(
+            CollectedToolEvent(name=name, arguments_json=args_json, failed=failed)
+            for name, args_json, failed in active.external_trace.iter_tool_calls()
+        )
+        try:
+            deliverables = await self._artifact_collector.collect(
+                tool_events=tool_events,
+                changed_files=outcome.changed_files,
+                scratch_dir=session_scratch_dir(self._db.home, active.session_id),
+                scratch_baseline_mtimes=active.scratch_baseline_mtimes,
+                assistant_text=outcome.assistant_text,
+                workspace_root=Path(active.effective_cwd) if active.effective_cwd else None,
+            )
+        except Exception as exc:  # noqa: BLE001 — 旁路产物采集失败必须降级跳过，绝不破坏主 Run 完成态
+            # 产物采集属于增强型旁路能力，任何 I/O 或扫描异常必须降级跳过，绝不能破坏主 Run 完成态落盘。
+            log.warning(
+                "Run 产物采集失败，已降级跳过 metadata.deliverables",
+                event_name="run_artifact_collect_failed",
+                run_id=active.run_id,
+                session_id=active.session_id,
+                error=str(exc),
+            )
+            return None
+        if not deliverables:
+            return None
+        return {"deliverables": [item.to_metadata_dict() for item in deliverables]}
 
     async def persist_outcome(
         self,
@@ -109,9 +148,10 @@ class RunOutcomePersister:
                 active.expected_head_node_id = reasoning_entry.node_id
 
             if outcome.assistant_text:
+                assistant_metadata = await self._collect_assistant_metadata(active, outcome)
                 assistant_msg = Message(
                     item=AssistantMessageItem(content=[OutputTextPart(text=outcome.assistant_text)]),
-                    meta=ItemMeta(run_id=active.run_id),
+                    meta=ItemMeta(run_id=active.run_id, metadata=assistant_metadata),
                 )
                 msg_entry = await self._journal.append_message(
                     active.session_id,

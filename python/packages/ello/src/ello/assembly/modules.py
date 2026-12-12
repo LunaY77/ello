@@ -45,6 +45,7 @@ from ello.services.sessions import BotOfferService, SessionManager
 from ello.services.settings import AppSettingsService
 from ello.services.swarm import MailboxService, SwarmService
 from ello.services.usage import UsageService
+from ello.services.workbench import VisualScratchService, WorkbenchLeaseManager, WorkbenchStageService
 from ello.services.workflows import OutboxDeliveryAdapter, SchedulerWorkflowExecutor, WorkflowEngine
 from ello.services.workspace.comments import CodeCommentService
 from ello.services.workspace.dirs import DirectoryBrowser
@@ -90,6 +91,8 @@ class RuntimeModules:
     settings_service: AppSettingsService
     work_item_service: WorkItemService
     bootstrap_service: BootstrapService
+    workbench_lease_manager: WorkbenchLeaseManager
+    workbench_stage_service: WorkbenchStageService
 
 
 def build_modules(
@@ -165,6 +168,21 @@ def build_modules(
     search_service = SearchService(database, worktree_repo=worktree_repo)
     code_comment_service = CodeCommentService(database, realtime_hub=realtime_hub)
     port_scanner = PortScanner(pid_providers=(pty_manager,), worktree_repo=worktree_repo)
+    visual_scratch = VisualScratchService(paths.home)
+    workbench_lease_manager = WorkbenchLeaseManager(
+        pty_manager=pty_manager,
+        realtime_hub=realtime_hub,
+        session_journal=core.session_journal,
+    )
+    workbench_stage_service = WorkbenchStageService(
+        db=database,
+        ello_home=paths.home,
+        pty_manager=pty_manager,
+        realtime_hub=realtime_hub,
+        lease_manager=workbench_lease_manager,
+        visual_scratch=visual_scratch,
+        redactor=redactor,
+    )
 
     git_checkpoint_adapter = GitServiceCheckpointAdapter(database, git_service)
     harness_runner = HarnessRegistryRunner(
@@ -188,8 +206,12 @@ def build_modules(
         policy=HarnessConcurrencyPolicy(),
         git_checkpoint=git_checkpoint_adapter,
         tracing=core.tracing,
+        on_run_lease_reclaim=workbench_lease_manager.reclaim_for_run,
     )
     scheduler_ref = scheduler
+
+    async def _on_session_closed(session_id: str, reason: str) -> None:
+        await workbench_lease_manager.reclaim_for_session(session_id, reason=reason)
 
     session_manager = SessionManager(
         db=database,
@@ -199,6 +221,7 @@ def build_modules(
         git_checkpoint=git_checkpoint_adapter,
         inbox_service=inbox_service,
         realtime=realtime_hub,
+        on_session_closed=_on_session_closed,
     )
     bot_offer_service = BotOfferService(
         db=database,
@@ -267,8 +290,12 @@ def build_modules(
         concurrency_provider=scheduler.concurrency_snapshot,
         agy_quota_provider=_agy_quota_snapshot,
     )
+
+    async def _on_item_closed(item_id: str, reason: str) -> None:
+        await workbench_lease_manager.reclaim_for_item(item_id, reason=reason)
+
     settings_service = AppSettingsService(database)
-    work_item_service = WorkItemService(database)
+    work_item_service = WorkItemService(database, on_item_closed=_on_item_closed)
     _bind_native_control_ports(
         base_registries,
         swarm_service=swarm_service,
@@ -289,6 +316,7 @@ def build_modules(
         work_item_service=work_item_service,
         git_service=git_service,
         bot_offer_port=bot_offer_service,
+        workbench_stage_service=workbench_stage_service,
         redactor=redactor,
     )
     internal_bridge_app = create_internal_bridge_app(internal_bridge_deps)
@@ -340,6 +368,8 @@ def build_modules(
         settings_service=settings_service,
         work_item_service=work_item_service,
         bootstrap_service=bootstrap_service,
+        workbench_lease_manager=workbench_lease_manager,
+        workbench_stage_service=workbench_stage_service,
     )
     return resources, registries, modules
 

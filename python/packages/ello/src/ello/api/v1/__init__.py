@@ -25,6 +25,7 @@ from .skills import router as skills_router
 from .swarm import router as swarm_router
 from .terminals import router as terminals_router
 from .usage import router as usage_router
+from .workbench import router as workbench_router
 from .workflows import router as workflows_router
 from .workspace_files import router as workspace_files_router
 from .worktrees import router as worktrees_router
@@ -51,6 +52,7 @@ v1_router.include_router(skills_router)
 v1_router.include_router(connectors_router)
 v1_router.include_router(workflows_router)
 v1_router.include_router(browser_router)
+v1_router.include_router(workbench_router)
 v1_router.include_router(swarm_router)
 v1_router.include_router(observability_router)
 

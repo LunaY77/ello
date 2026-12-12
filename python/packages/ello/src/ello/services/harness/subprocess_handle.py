@@ -29,6 +29,7 @@ from .base import (
     render_run_inputs,
     resolve_w3c_trace_context,
 )
+from .changed_files import ChangedFilesTracker
 from .subprocess_exec import (
     STDOUT_STREAM_LIMIT_BYTES,
     BoundedStderrBuffer,
@@ -57,7 +58,18 @@ class SubprocessRunHandle:
         self._stdin_lock = asyncio.Lock()
         self._stdin_closed = False
         self._stop_task: asyncio.Task[None] | None = None
-        self._stream_state = SubprocessStreamState(harness_ref=request.harness_ref)
+        exclude_roots = tuple(
+            root
+            for root in (
+                request.chat_scratch_dir,
+                request.ello_home / "chat-scratch" if request.ello_home is not None else None,
+            )
+            if root is not None
+        )
+        self._stream_state = SubprocessStreamState(
+            harness_ref=request.harness_ref,
+            changed_files=ChangedFilesTracker(exclude_roots=exclude_roots),
+        )
         self._stderr_buf = BoundedStderrBuffer()
         self._run_redactor = harness.redactor_for_request(request)
         self._span_bridge = HarnessSpanBridge(
