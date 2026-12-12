@@ -652,6 +652,7 @@ class RunExecutor:
         """构造注入给运行中 Harness 的事件与槽位回调桥接。"""
 
         def _emit(event: SessionEventType, payload: Mapping[str, JsonValue] | None) -> None:
+            active.external_trace.record_event(event, payload)
             if not self._realtime.is_closed:
                 self._realtime.publish_session(
                     active.session_id,
