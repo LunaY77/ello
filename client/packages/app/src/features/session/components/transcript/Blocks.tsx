@@ -211,28 +211,12 @@ export const ResumeNote = memo(function ResumeNote({ text }: { text: string }) {
   );
 });
 
-/** 任务开始：仅运行中显示呼吸点与开始时间；已完成轮次不渲染多余任务开始行。 */
-export const RunStart = memo(function RunStart({
-  at,
-  open,
-}: {
+/** 任务开始：按 Wave 1 R2 §8.2 彻底消除冗余 `运行中 · HH:MM 开始` 行，统一由单行实时计时器承担。 */
+export const RunStart = memo(function RunStart(_props: {
   at: string;
   open: boolean;
 }) {
-  const { pick } = useI18n();
-  if (!open) return null;
-  const startedClock = timeOfDay(at);
-  return (
-    <div className="flex h-5 items-center gap-1.5 text-2xs text-muted-foreground">
-      <Breathing label={pick({ zh: '运行中', en: 'Running' })} />
-      <span className="tabular-nums">
-        {pick({
-          zh: `运行中 · ${startedClock} 开始`,
-          en: `Running · started ${startedClock}`,
-        })}
-      </span>
-    </div>
-  );
+  return null;
 });
 
 /** 任务结束：失败显示错误卡；取消和中断用提示；完成时一行悬停才出现的耗时。 */

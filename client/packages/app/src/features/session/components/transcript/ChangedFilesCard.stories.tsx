@@ -78,3 +78,40 @@ export const OverflowFolded: Story = {
     defaultExpanded: true,
   },
 };
+
+export const WithInlinePatches: Story = {
+  args: {
+    files: [
+      {
+        path: 'index.html',
+        changeType: 'modified',
+        added: 2,
+        deleted: 1,
+        patch: [
+          '--- a/index.html',
+          '+++ b/index.html',
+          '@@ -1,3 +1,4 @@',
+          ' <html>',
+          '-  <title>Old</title>',
+          '+  <title>New Wave 1 R2</title>',
+          '+  <meta charset="utf-8" />',
+          ' </html>',
+        ].join('\n'),
+      },
+      {
+        path: 'src/deprecated.ts',
+        changeType: 'deleted',
+        added: 0,
+        deleted: 2,
+        patch: [
+          '--- a/src/deprecated.ts',
+          '+++ /dev/null',
+          '@@ -1,2 +0,0 @@',
+          '-export const legacy = true;',
+          '-export const unused = 42;',
+        ].join('\n'),
+      },
+    ],
+    defaultExpanded: true,
+  },
+};

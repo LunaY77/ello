@@ -31,7 +31,7 @@ export function ComposerFrame({
           'ello-composer-inner mx-auto w-full',
           flush
             ? 'px-0'
-            : 'ello-composer-inner--dock max-w-[calc(720rem/14+48rem/14)] px-5 pb-4',
+            : 'ello-composer-inner--dock max-w-[calc(720rem/14+72rem/14)] px-9 pb-4',
         )}
       >
         {children}

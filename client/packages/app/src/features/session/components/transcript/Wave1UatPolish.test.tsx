@@ -2,6 +2,8 @@ import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { parseUnifiedDiffPatch } from '../../model/diff';
+import { buildSteps } from '../../model/steps';
 import {
   normalizeToolName,
   toolView,
@@ -9,16 +11,21 @@ import {
 } from '../../model/tool-view';
 import { Composer } from '../composer/Composer';
 import { ComposerQuoteChipsBar } from '../composer/ComposerQuoteChip';
+import { DiffView } from '../tools/DiffView';
 
 import { parseWorkspaceFileRef } from './assistant-refs';
+import { RunStart } from './Blocks';
 import { ChangedFilesCard } from './ChangedFilesCard';
 import { Markdown } from './Markdown';
 import { ProcessTrace } from './ProcessTrace';
 import { computeSelectionToolbarPosition } from './selection-toolbar-position';
 import { SelectionActionToolbarPill } from './SelectionActionToolbar';
+import { Transcript } from './Transcript';
 import { TurnRail } from './TurnRail';
 import { UserMessage } from './UserMessage';
 
+import { HarnessIcon } from '@/components/bot-avatar';
+import type { RecordLine } from '@/lib/api';
 import {
   composeTextWithQuotes,
   draftKey,
@@ -481,5 +488,208 @@ describe('Wave 1 UAT Polish (13-item regression suite)', () => {
     expect(
       screen.getByRole('button', { name: '工作了 <1s' }),
     ).toBeInTheDocument();
+  });
+
+  it('Wave 1 R2 UAT #7/#8/#9/#10/#11/#13: turn-scoped ChangedFilesCard with inline DiffView, zero RunStart row, TurnRail gray AI summary after owner->run.started, and official brand HarnessIcon SVGs', async () => {
+    const user = userEvent.setup();
+
+    // 1. UAT #9: RunStart always returns null (even when open=true)
+    const runStartView = renderWithProviders(
+      <RunStart at="2026-12-12T10:00:00.000Z" open={true} />,
+    );
+    expect(runStartView.container.firstChild).toBeNull();
+    runStartView.unmount();
+
+    // 2. UAT #13: Brand SVG icons render cleanly with unique mask/filter IDs for multi-instance Antigravity
+    const iconsView = renderWithProviders(
+      <div>
+        <HarnessIcon engine="claude" size={16} />
+        <HarnessIcon engine="codex" size={16} />
+        <HarnessIcon engine="agy" size={16} />
+        <HarnessIcon engine="agy" size={16} />
+      </div>,
+    );
+    expect(
+      iconsView.container.querySelector('[data-harness-icon="claude"]'),
+    ).not.toBeNull();
+    expect(
+      iconsView.container.querySelector('[data-harness-icon="codex"]'),
+    ).not.toBeNull();
+    const agyMasks = iconsView.container.querySelectorAll(
+      '[data-harness-icon="agy"] mask',
+    );
+    expect(agyMasks).toHaveLength(2);
+    expect(agyMasks[0]?.id).not.toBe(agyMasks[1]?.id);
+    iconsView.unmount();
+
+    // 3. UAT #11: DiffView uses min-w-full w-max table + full-row semantic tokens + sticky gutters
+    const parsed = parseUnifiedDiffPatch(
+      '--- a/app.ts\n+++ b/app.ts\n@@ -1,2 +1,2 @@\n-const oldVal = 1;\n+const newVal = 2;\n export {};',
+    );
+    expect(parsed).toHaveLength(1);
+    const diffView = renderWithProviders(
+      <DiffView path="app.ts" hunks={parsed} />,
+    );
+    const table = diffView.container.querySelector('table');
+    expect(table?.className).toContain('min-w-full');
+    expect(table?.className).toContain('w-max');
+    const addRow = diffView.container.querySelector('[data-diff-line="add"]');
+    const delRow = diffView.container.querySelector('[data-diff-line="del"]');
+    expect(addRow?.className).toContain('bg-diff-add-bg');
+    expect(delRow?.className).toContain('bg-diff-del-bg');
+    diffView.unmount();
+
+    // 4. UAT #7 & #10: owner -> run.started -> text -> run.ended(changed_files) merges into one Turn,
+    // produces gray assistantSummary on TurnRail hover, and mounts turn-scoped ChangedFilesCard with inline patch toggle
+    const records: RecordLine[] = [
+      {
+        seq: 1,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '第一轮请创建 hello.ts' }],
+          },
+          meta: { at: '2026-12-12T10:00:00.000Z', run_id: 'r1' },
+        },
+      },
+      {
+        seq: 2,
+        kind: 'run.started',
+        data: { run_id: 'r1', at: '2026-12-12T10:00:01.000Z' },
+      },
+      {
+        seq: 3,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: '已完成创建 `hello.ts`，并补齐导出函数。\n\n```ts\nexport const hi = () => "hello";\n```',
+              },
+            ],
+          },
+          meta: { at: '2026-12-12T10:00:03.000Z', run_id: 'r1' },
+        },
+      },
+      {
+        seq: 4,
+        kind: 'run.ended',
+        data: {
+          run_id: 'r1',
+          at: '2026-12-12T10:00:04.000Z',
+          status: 'completed',
+          changed_files: [
+            {
+              path: 'src/hello.ts',
+              change_type: 'added',
+              additions: 1,
+              deletions: 0,
+              patch:
+                '--- a/src/hello.ts\n+++ b/src/hello.ts\n@@ -0,0 +1,1 @@\n+export const hi = () => "hello";',
+            },
+          ],
+        } as Extract<RecordLine, { kind: 'run.ended' }>['data'],
+      },
+      {
+        seq: 5,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'user',
+            content: [{ type: 'input_text', text: '第二轮仅问答不改文件' }],
+          },
+          meta: { at: '2026-12-12T10:01:00.000Z', run_id: 'r2' },
+        },
+      },
+      {
+        seq: 6,
+        kind: 'run.started',
+        data: { run_id: 'r2', at: '2026-12-12T10:01:01.000Z' },
+      },
+      {
+        seq: 7,
+        kind: 'item',
+        data: {
+          item: {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              {
+                type: 'output_text',
+                text: '第二轮纯文本回复摘要，不涉及任何文件修改。',
+              },
+            ],
+          },
+          meta: { at: '2026-12-12T10:01:02.000Z', run_id: 'r2' },
+        },
+      },
+      {
+        seq: 8,
+        kind: 'run.ended',
+        data: {
+          run_id: 'r2',
+          at: '2026-12-12T10:01:03.000Z',
+          status: 'completed',
+        },
+      },
+    ];
+
+    const built = buildSteps(records);
+    const runEnded1 = built.steps.find(
+      (s): s is Extract<(typeof built.steps)[number], { kind: 'run.ended' }> =>
+        s.kind === 'run.ended' && s.runId === 'r1',
+    );
+    expect(runEnded1?.changedFiles).toHaveLength(1);
+    expect(runEnded1?.changedFiles[0]?.path).toBe('src/hello.ts');
+
+    const transcriptView = renderWithProviders(
+      <Transcript
+        sessionId="s-wave1-r2-b2"
+        transcript={{
+          records,
+          firstSeq: 1,
+          lastSeq: 8,
+          status: 'ready',
+          error: null,
+          hasMoreBefore: false,
+          loadingOlder: false,
+          olderError: null,
+          loadOlder: () => Promise.resolve(),
+          reload: () => undefined,
+        }}
+        outgoing={[]}
+        runningRunId={null}
+      />,
+    );
+
+    // Only Turn 1 renders a ChangedFilesCard (Turn 2 has zero file changes)
+    expect(screen.getAllByTestId('changed-files-card')).toHaveLength(1);
+    const patchToggle = screen.getByTestId('changed-file-patch-toggle');
+    await user.click(patchToggle);
+    expect(screen.getByTestId('changed-file-patch-panel')).toBeInTheDocument();
+
+    // Hover TurnRail tick 0 -> shows user prompt AND gray AI reply summary (with fenced code stripped)
+    await user.hover(screen.getByTestId('turn-rail-tick-0'));
+    const railCard = screen.getByTestId('turn-rail-preview-card');
+    expect(railCard).toHaveTextContent('第一轮请创建 hello.ts');
+    expect(screen.getByTestId('turn-rail-assistant-summary')).toHaveTextContent(
+      '已完成创建 hello.ts，并补齐导出函数。',
+    );
+    expect(
+      screen.getByTestId('turn-rail-assistant-summary'),
+    ).not.toHaveTextContent('export const hi');
+
+    // Hover TurnRail tick 1 -> shows Turn 2 gray AI summary
+    await user.hover(screen.getByTestId('turn-rail-tick-1'));
+    expect(screen.getByTestId('turn-rail-assistant-summary')).toHaveTextContent(
+      '第二轮纯文本回复摘要，不涉及任何文件修改。',
+    );
+    transcriptView.unmount();
   });
 });

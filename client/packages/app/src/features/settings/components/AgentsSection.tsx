@@ -16,7 +16,7 @@ import {
   type SettingsStatusTone,
 } from './SettingsParts';
 
-import { BotAvatar } from '@/components/bot-avatar';
+import { BotAvatar, HarnessIcon } from '@/components/bot-avatar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useBots, useSkills } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
@@ -399,9 +399,13 @@ function BotOverviewRow({ bot }: { bot: Bot }) {
         <dt className="text-muted-foreground">
           {pick({ zh: '默认引擎', en: 'Default engine' })}
         </dt>
-        <dd className="min-w-0 text-foreground">
-          {harnessText(bot.default_harness_id)} ·{' '}
-          <span className="font-mono text-muted-foreground">
+        <dd className="flex min-w-0 items-center gap-1.5 text-foreground">
+          <HarnessIcon engine={bot.default_harness_id} size={13} />
+          <span>{harnessText(bot.default_harness_id)}</span>
+          <span aria-hidden="true" className="text-muted-foreground">
+            ·
+          </span>
+          <span className="truncate font-mono text-muted-foreground">
             {bot.default_model ??
               pick({ zh: '跟随引擎默认', en: 'Engine default' })}
           </span>
@@ -473,9 +477,10 @@ function SkillOverviewRow({ skill }: { skill: SkillDescriptor }) {
           {skill.harness_ids.map((hid) => (
             <span
               key={hid}
-              className="rounded-[4px] border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-foreground"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-border bg-muted/40 px-1.5 py-0.5 text-[10px] text-foreground"
             >
-              {harnessText(hid)}
+              <HarnessIcon engine={hid} size={11} />
+              <span>{harnessText(hid)}</span>
             </span>
           ))}
         </div>

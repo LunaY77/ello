@@ -9,7 +9,12 @@ import {
   type Delegations,
 } from './delegation-steps';
 import { eventInput } from './event-input';
-import type { InputImage, Step, StepsResult } from './step-types';
+import type {
+  InputImage,
+  Step,
+  StepsResult,
+  TurnChangedFile,
+} from './step-types';
 import type { ToolCall } from './tool-view';
 
 import type { InputContent, RecordLine, Timestamp } from '@/lib/api';
@@ -81,6 +86,40 @@ function cloneState(prev: BuilderState): BuilderState {
   };
 }
 
+/** 运行时安全解析 `run.ended` 载荷中的 `changed_files` 列表，兼容历史缺省记录。 */
+function parseChangedFiles(rawData: unknown): TurnChangedFile[] {
+  if (!rawData || typeof rawData !== 'object') return [];
+  const rawList = (rawData as Record<string, unknown>).changed_files;
+  if (!Array.isArray(rawList)) return [];
+  const result: TurnChangedFile[] = [];
+  for (const entry of rawList) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const path = typeof obj.path === 'string' ? obj.path.trim() : '';
+    if (!path) continue;
+    const rawType = obj.change_type;
+    const changeType: TurnChangedFile['changeType'] =
+      rawType === 'added' ||
+      rawType === 'modified' ||
+      rawType === 'deleted' ||
+      rawType === 'renamed'
+        ? rawType
+        : 'modified';
+    const added =
+      typeof obj.additions === 'number' && Number.isFinite(obj.additions)
+        ? Math.max(0, Math.trunc(obj.additions))
+        : 0;
+    const deleted =
+      typeof obj.deletions === 'number' && Number.isFinite(obj.deletions)
+        ? Math.max(0, Math.trunc(obj.deletions))
+        : 0;
+    const patch =
+      typeof obj.patch === 'string' && obj.patch.length > 0 ? obj.patch : null;
+    result.push({ path, changeType, added, deleted, patch });
+  }
+  return result;
+}
+
 function contentParts(content: string | InputContent[]): {
   text: string;
   images: InputImage[];
@@ -132,6 +171,7 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
         errorCode: line.data.error_code ?? null,
         errorMessage: line.data.error_message ?? null,
         text: state.runTexts.join('\n\n'),
+        changedFiles: parseChangedFiles(line.data),
       });
       state.runTexts = [];
       break;

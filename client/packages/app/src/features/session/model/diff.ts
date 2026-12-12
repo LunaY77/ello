@@ -112,3 +112,90 @@ export function diffStats(hunks: readonly Hunk[]): {
   }
   return { added, removed };
 }
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/**
+ * 将后端 `RunEndedData.changed_files[].patch` 落盘的 unified diff 文本解析为结构化 `Hunk[]`，
+ * 供 `ChangedFilesCard` 原地展开并复用 `<DiffView />` 渲染整行红/绿对比视图。
+ */
+export function parseUnifiedDiffPatch(patch: string): Hunk[] {
+  const rawLines = patch.split(/\r?\n/);
+  const hunks: Hunk[] = [];
+  let current: {
+    old_start: number;
+    old_lines: number;
+    new_start: number;
+    new_lines: number;
+    lines: string[];
+  } | null = null;
+
+  for (const line of rawLines) {
+    const match = HUNK_HEADER_RE.exec(line);
+    if (match) {
+      if (current) hunks.push(current);
+      const oldStart = Number(match[1] ?? 1);
+      const oldLines = match[2] !== undefined ? Number(match[2]) : 1;
+      const newStart = Number(match[3] ?? 1);
+      const newLines = match[4] !== undefined ? Number(match[4]) : 1;
+      current = {
+        old_start: oldStart,
+        old_lines: oldLines,
+        new_start: newStart,
+        new_lines: newLines,
+        lines: [],
+      };
+      continue;
+    }
+    if (!current) {
+      if (
+        line.startsWith('--- ') ||
+        line.startsWith('+++ ') ||
+        line.startsWith('diff --git ') ||
+        line.startsWith('index ')
+      ) {
+        continue;
+      }
+      // 无 @@ 头的简版 +/- 补丁兜底归入单个 hunk
+      if (
+        line.startsWith('+') ||
+        line.startsWith('-') ||
+        line.startsWith(' ')
+      ) {
+        current = {
+          old_start: 1,
+          old_lines: 0,
+          new_start: 1,
+          new_lines: 0,
+          lines: [line],
+        };
+      }
+      continue;
+    }
+    if (
+      line.startsWith('+') ||
+      line.startsWith('-') ||
+      line.startsWith(' ') ||
+      line.startsWith('\\')
+    ) {
+      current.lines.push(line);
+    }
+  }
+  if (current) hunks.push(current);
+
+  return hunks.map((hunk) => {
+    const oldCount = hunk.lines.filter(
+      (l) => l.startsWith('-') || l.startsWith(' '),
+    ).length;
+    const newCount = hunk.lines.filter(
+      (l) => l.startsWith('+') || l.startsWith(' '),
+    ).length;
+    return {
+      old_start: hunk.old_start,
+      old_lines: hunk.old_lines || oldCount,
+      new_start: hunk.new_start,
+      new_lines: hunk.new_lines || newCount,
+      lines: hunk.lines,
+    };
+  });
+}

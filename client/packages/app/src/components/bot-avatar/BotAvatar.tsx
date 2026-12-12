@@ -1,15 +1,21 @@
 import {
   Box,
   Code2,
-  Cpu,
   Newspaper,
   ShieldCheck,
   Sparkles,
   Telescope,
-  Terminal,
 } from 'lucide-react';
 
 import { resolveBotAvatarWithFallback } from './avatar-presets';
+
+export {
+  AntigravityBrandIcon,
+  ClaudeBrandIcon,
+  CodexBrandIcon,
+  HarnessIcon,
+  type BrandIconProps,
+} from './HarnessIcon';
 
 import {
   AvatarStatusOverlay,
@@ -108,27 +114,4 @@ export function BotAvatar({
       {avatarNode}
     </AvatarStatusOverlay>
   );
-}
-
-export function HarnessIcon({
-  engine,
-  className,
-}: {
-  engine: string;
-  className?: string;
-}) {
-  switch (engine) {
-    case 'claude':
-      return (
-        <Sparkles aria-hidden="true" className={cn('size-3.5', className)} />
-      );
-    case 'agy':
-      return <Cpu aria-hidden="true" className={cn('size-3.5', className)} />;
-    case 'codex':
-      return (
-        <Terminal aria-hidden="true" className={cn('size-3.5', className)} />
-      );
-    default:
-      return <Box aria-hidden="true" className={cn('size-3.5', className)} />;
-  }
 }

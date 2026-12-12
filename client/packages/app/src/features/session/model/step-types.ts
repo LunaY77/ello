@@ -3,6 +3,15 @@ import type { ToolCall } from './tool-view';
 
 import type { RunEndStatus, Timestamp } from '@/lib/api';
 
+/** 单轮 `run.ended` 落盘的已修改文件快照条目（与后端 `ChangedFileEntry` 一一对应）。 */
+export interface TurnChangedFile {
+  path: string;
+  changeType: 'added' | 'modified' | 'deleted' | 'renamed';
+  added: number;
+  deleted: number;
+  patch: string | null;
+}
+
 /** 交付的一条输入里的图片：`image_ref` 是 `<seq>:<下标>`，从图片接口取。 */
 export interface InputImage {
   ref: string | null;
@@ -77,6 +86,8 @@ export type Step =
       errorMessage: string | null;
       /** 这次运行里 Agent 说的全部文字，供“复制回答”。 */
       text: string;
+      /** 本轮实际成功修改的文件快照列表（由四引擎在 Run 终态落盘）。 */
+      changedFiles: readonly TurnChangedFile[];
     }
   | {
       kind: 'compaction';

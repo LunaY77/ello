@@ -16,8 +16,10 @@ export interface TurnRailItem {
   turnNumber: number;
   /** 首行单行加粗展示的用户提问纯文本。 */
   preview: string;
-  /** 下方最多 3 行展示的助手回答纯文本摘要（剥离 Markdown 符号，尚无回复时为空）。 */
+  /** 下方最多 2 行展示的助手回答纯文本摘要（剥离 Markdown 符号，尚无回复时为空）。 */
   assistantSummary?: string;
+  /** 本轮正在流式运行且尚无正文输出时为 true（悬停卡片显示运行态副文案）。 */
+  running?: boolean;
 }
 
 export interface TurnRailProps {
@@ -38,7 +40,7 @@ export const TurnRail = memo(function TurnRail({
   activeIndex,
   onJump,
 }: TurnRailProps) {
-  const { t } = useI18n();
+  const { t, pick } = useI18n();
   const navRef = useRef<HTMLElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const tickRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
@@ -94,7 +96,7 @@ export const TurnRail = memo(function TurnRail({
       onMouseLeave={() => {
         setHoveredIdx(null);
       }}
-      className="pointer-events-auto absolute top-1/2 right-[10px] z-20 hidden -translate-y-1/2 flex-col items-center py-1 @[440px]:flex"
+      className="pointer-events-auto absolute top-1/2 right-2 z-20 hidden -translate-y-1/2 flex-col items-center py-1 @[440px]:flex"
     >
       <div className="flex max-h-[60vh] [scrollbar-width:none] flex-col items-center overflow-y-auto [&::-webkit-scrollbar]:hidden">
         {items.map((item, idx) => {
@@ -128,7 +130,7 @@ export const TurnRail = memo(function TurnRail({
                 onJump(item);
               }}
               className={cn(
-                'group/tick flex w-7 cursor-pointer items-center justify-center rounded-[4px] bg-transparent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                'group/tick flex w-6 cursor-pointer items-center justify-center rounded-[4px] bg-transparent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
                 compactTicks ? 'h-2' : 'h-3',
               )}
             >
@@ -155,14 +157,24 @@ export const TurnRail = memo(function TurnRail({
           data-testid="turn-rail-preview-card"
           data-reduced-motion="fade"
           style={{ top: `${cardTop}px` }}
-          className="pointer-events-none absolute right-[calc(100%+10px)] w-[280px] max-w-[calc(100vw-64px)] origin-right animate-in rounded-[10px] border border-border bg-popover px-3.5 py-3 shadow-md duration-[125ms] ease-[var(--ease-out)] fade-in-0 slide-in-from-right-1 zoom-in-98"
+          className="pointer-events-none absolute right-[calc(100%+10px)] w-[288px] max-w-[calc(100vw-64px)] origin-right animate-in rounded-[10px] border border-border bg-popover px-3.5 py-2.5 shadow-md duration-[125ms] ease-[var(--ease-out)] fade-in-0 slide-in-from-right-1 zoom-in-98"
         >
-          <div className="truncate text-sm leading-[18px] font-medium text-foreground">
+          <div className="truncate text-xs leading-[18px] font-medium text-foreground">
             {hoveredItem.preview}
           </div>
           {hoveredItem.assistantSummary ? (
-            <div className="mt-1.5 line-clamp-3 text-xs leading-[18px] font-normal text-muted-foreground">
+            <div
+              data-testid="turn-rail-assistant-summary"
+              className="mt-1 line-clamp-2 text-xs leading-[17px] font-normal text-muted-foreground"
+            >
               {hoveredItem.assistantSummary}
+            </div>
+          ) : hoveredItem.running ? (
+            <div
+              data-testid="turn-rail-assistant-summary"
+              className="mt-1 text-xs leading-[17px] font-normal text-running"
+            >
+              {pick({ zh: '正在回复…', en: 'Replying…' })}
             </div>
           ) : null}
         </div>
