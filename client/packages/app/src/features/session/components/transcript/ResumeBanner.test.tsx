@@ -7,11 +7,16 @@ import { buildSteps } from '../../model/steps';
 
 import { HandoffReceiptCard } from './Blocks';
 import { ResumeBanner } from './ResumeBanner';
+import { resolveAuthRequiredFailure } from './transcript-state';
 
 import { SessionHandoverDialog } from '@/features/sessions';
 import type { Bot, RecordLine } from '@/lib/api';
+import { FakeBackend } from '@/testing/fake-backend';
 import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-seed';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 const SAMPLE_BOTS: Bot[] = createDefaultBots('2026-12-02T08:00:00.000Z').slice(
   0,
@@ -174,5 +179,103 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
 
     const sentCard = screen.getByTestId('handoff-receipt-sent');
     expect(sentCard).toHaveTextContent('已移交给 代码审查员 接力处理');
+  });
+
+  it('intercepts HARNESS_AUTH_REQUIRED with inline AgySignInCard and offers one-click retry after Google sign-in', async () => {
+    const user = userEvent.setup();
+    const onResume = vi.fn();
+    const backend = new FakeBackend();
+    backend.agyAuthStatus = {
+      authenticated: false,
+      auth_mode: 'unknown',
+      flow: null,
+    };
+
+    const { container } = renderWithProviders(
+      <ResumeBanner
+        kind="auth_required"
+        reason="Antigravity 返回 -32000：未登录 Google 账号"
+        currentHarness="Antigravity"
+        onResume={onResume}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const banner = screen.getByTestId('resume-banner');
+    expect(banner).toHaveAttribute('data-resume-kind', 'auth_required');
+    expect(banner).toHaveTextContent('HARNESS_AUTH_REQUIRED');
+
+    await user.click(screen.getByTestId('resume-auth-signin-btn'));
+    const codeInput = await screen.findByTestId('agy-signin-code-input');
+    await user.type(codeInput, '4/0AeanS0_banner_retry_ok');
+    await user.click(screen.getByTestId('agy-signin-submit-code'));
+
+    const retryBtn = await screen.findByTestId('resume-auth-retry-btn');
+    expect(retryBtn).toHaveTextContent('重试上一条消息');
+    await user.click(retryBtn);
+    expect(onResume).toHaveBeenCalledWith(undefined);
+
+    const a11y = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(a11y.violations).toEqual([]);
+  });
+
+  it('does not re-trigger auth_required banner from historical runErrors after a newer run completes (P1-2)', () => {
+    const staleErrors = [
+      {
+        runId: 'run_auth_fail_1',
+        code: 'HARNESS_AUTH_REQUIRED',
+        message: 'Antigravity -32000',
+      },
+    ];
+
+    // Before persisted run.ended arrives, live stream error activates banner
+    expect(resolveAuthRequiredFailure(null, staleErrors)).toEqual({
+      runKey: 'run_auth_fail_1',
+      reason: 'Antigravity -32000',
+    });
+
+    // Matching failed run.ended activates banner
+    expect(
+      resolveAuthRequiredFailure(
+        {
+          status: 'failed',
+          runId: 'run_auth_fail_1',
+          errorCode: 'HARNESS_AUTH_REQUIRED',
+          errorMessage: 'Authentication required',
+        },
+        staleErrors,
+      ),
+    ).toEqual({
+      runKey: 'run_auth_fail_1',
+      reason: 'Authentication required',
+    });
+
+    // Once a subsequent run completes, historical HARNESS_AUTH_REQUIRED MUST NOT reopen banner
+    expect(
+      resolveAuthRequiredFailure(
+        {
+          status: 'completed',
+          runId: 'run_success_2',
+          errorCode: null,
+          errorMessage: null,
+        },
+        staleErrors,
+      ),
+    ).toBeNull();
+
+    // A newer run failing with a different error code also suppresses stale auth banner
+    expect(
+      resolveAuthRequiredFailure(
+        {
+          status: 'failed',
+          runId: 'run_other_fail_3',
+          errorCode: 'MODEL_UNAVAILABLE',
+          errorMessage: 'Model offline',
+        },
+        staleErrors,
+      ),
+    ).toBeNull();
   });
 });

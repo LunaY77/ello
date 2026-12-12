@@ -17,6 +17,12 @@ const MESSAGES: Record<string, string> = {
   CONFLICT_REVISION: '数据已被其他端修改，请刷新后重试',
   RUN_ACTIVE: '当前会话有任务正在运行，请先停止或等待完成',
   MODEL_UNAVAILABLE: '所选模型当前不可用，可切换备选模型或原地交接',
+  HARNESS_AUTH_REQUIRED: 'Antigravity 需要登录 Google 账号后才能继续',
+  HARNESS_QUOTA_EXCEEDED:
+    '当前引擎额度已达上限或触发限流，请稍后重试或切换模型',
+  HARNESS_TOS_SUSPENDED:
+    'Antigravity 触发服务条款保护熔断，请检查账号状态或在引擎设置中复位熔断器',
+  HARNESS_PROCESS_ERROR: '本地执行引擎进程异常退出，请重试或检查 CLI 状态',
   HARNESS_FULL_ACCESS_FORBIDDEN: '当前引擎策略禁止完全访问模式（full_access）',
   RUN_TIMEOUT: '本次执行已超时终止',
   SERVICE_UNAVAILABLE: '服务正在停止或暂不可用',
@@ -41,6 +47,14 @@ const MESSAGES_EN: Record<string, string> = {
   RUN_ACTIVE: 'A run is already active in this session; stop or wait for it',
   MODEL_UNAVAILABLE:
     'Selected model is currently unavailable; switch to a fallback model or hand off',
+  HARNESS_AUTH_REQUIRED:
+    'Sign in to your Google account to continue using Antigravity',
+  HARNESS_QUOTA_EXCEEDED:
+    'Engine quota exceeded or rate limited; retry later or switch models',
+  HARNESS_TOS_SUSPENDED:
+    'Antigravity tripped the ToS safety circuit breaker; check your account or reset it in Settings',
+  HARNESS_PROCESS_ERROR:
+    'Local execution engine exited unexpectedly; retry or inspect CLI status',
   HARNESS_FULL_ACCESS_FORBIDDEN:
     'Full access mode is forbidden by the current engine policy',
   RUN_TIMEOUT: 'The run timed out and was terminated',

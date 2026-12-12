@@ -35,6 +35,7 @@ import {
 } from './transcript/transcript-rewind';
 import {
   getTranscriptState,
+  resolveAuthRequiredFailure,
   useTranscriptStore,
   type HandoffStrategy,
   type MemoryTidyRun as TranscriptMemoryTidyRun,
@@ -671,15 +672,32 @@ function SessionPane({
       };
     }
     if (activeRunId !== null) return null;
+    const authFailure = resolveAuthRequiredFailure(lastEndedStep, runErrors);
+    const isAuthRequired = authFailure !== null;
     const isModelUnavailable =
       lastEndedStep?.status === 'failed' &&
       lastEndedStep.errorCode === 'MODEL_UNAVAILABLE';
     const isInterrupted =
       session?.active_run?.status === 'interrupted' ||
       lastEndedStep?.status === 'interrupted';
-    if (!isModelUnavailable && !isInterrupted) return null;
-    const runKey = lastEndedStep?.runId ?? session?.updated_at ?? 'interrupted';
+    if (!isAuthRequired && !isModelUnavailable && !isInterrupted) return null;
+    const runKey =
+      authFailure?.runKey ??
+      lastEndedStep?.runId ??
+      session?.updated_at ??
+      'interrupted';
     if (dismissedResumeRun === runKey) return null;
+
+    if (authFailure) {
+      return {
+        runKey,
+        kind: 'auth_required' as const,
+        reason: authFailure.reason,
+        unavailableModel: ctx.model,
+        currentHarness: harnessText(ctx.engine),
+        fallbackModels: [] as FallbackModelOption[],
+      };
+    }
 
     const fallbackModels: FallbackModelOption[] = [];
     const seen = new Set<string>([ctx.model]);
@@ -726,6 +744,7 @@ function SessionPane({
     harnesses,
     lastEndedStep,
     resumeOverride,
+    runErrors,
     activeRunId,
     session?.active_run?.status,
     session?.updated_at,

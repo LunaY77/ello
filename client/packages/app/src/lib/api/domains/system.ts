@@ -1,10 +1,17 @@
 import type { ApiTransport } from '../transport';
 import type {
+  AgyAuthCancelRequest,
+  AgyAuthCompleteRequest,
+  AgyAuthFlowStatus,
+  AgyAuthLoginRequest,
+  AgyAuthStatusResponse,
+  AgyQuotaSnapshot,
   AppSettings,
   AppSettingsPatch,
   Bootstrap,
   ChangeEventsResponse,
   HarnessId,
+  HarnessInfo,
   HarnessListResponse,
   Health,
   HostListResponse,
@@ -69,6 +76,77 @@ export function createSystemApi(transport: ApiTransport) {
           body: { harness_ids: harnessIds ?? null },
           signal,
         }),
+      );
+    },
+
+    /** 启动官方 `agy acp --login` 客户端内 Google 登录流（`POST /v1/harnesses/agy/auth/login`）。 */
+    startAgyAuthLogin: (
+      body: AgyAuthLoginRequest = { intent: 'sign_in' },
+      signal?: AbortSignal,
+    ): Promise<AgyAuthFlowStatus> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/harnesses/agy/auth/login', {
+          body,
+          signal,
+        }),
+      );
+    },
+
+    /** 查询 Antigravity 当前登录态与进行中登录流（`GET /v1/harnesses/agy/auth/status`）。 */
+    getAgyAuthStatus: (
+      signal?: AbortSignal,
+    ): Promise<AgyAuthStatusResponse> => {
+      return transport.unwrap(
+        transport.client.GET('/v1/harnesses/agy/auth/status', { signal }),
+      );
+    },
+
+    /** 校验并回填浏览器 Google OAuth 授权码或回调链接（`POST /v1/harnesses/agy/auth/complete`）。 */
+    completeAgyAuthLogin: (
+      body: AgyAuthCompleteRequest,
+      signal?: AbortSignal,
+    ): Promise<AgyAuthFlowStatus> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/harnesses/agy/auth/complete', {
+          body,
+          signal,
+        }),
+      );
+    },
+
+    /** 取消当前 `agy acp --login` 登录流并终止子进程（`POST /v1/harnesses/agy/auth/cancel`）。 */
+    cancelAgyAuthLogin: (
+      body: AgyAuthCancelRequest,
+      signal?: AbortSignal,
+    ): Promise<AgyAuthFlowStatus | null> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/harnesses/agy/auth/cancel', {
+          body,
+          signal,
+        }),
+      );
+    },
+
+    /** 显式复位 `AgyCircuitBreaker` 并立即强制重新探测（`POST /v1/harnesses/agy/circuit-breaker/reset`）。 */
+    resetAgyCircuitBreaker: (signal?: AbortSignal): Promise<HarnessInfo> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/harnesses/agy/circuit-breaker/reset', {
+          signal,
+        }),
+      );
+    },
+
+    /** 获取 Antigravity 实时分组额度快照（`GET /v1/harnesses/agy/quota`）。 */
+    getAgyQuota: (signal?: AbortSignal): Promise<AgyQuotaSnapshot> => {
+      return transport.unwrap(
+        transport.client.GET('/v1/harnesses/agy/quota', { signal }),
+      );
+    },
+
+    /** 手动触发一次 Antigravity 额度强制刷新（`POST /v1/harnesses/agy/quota/refresh`）。 */
+    refreshAgyQuota: (signal?: AbortSignal): Promise<AgyQuotaSnapshot> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/harnesses/agy/quota/refresh', { signal }),
       );
     },
 

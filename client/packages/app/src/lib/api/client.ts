@@ -71,6 +71,13 @@ export class ApiClient {
   readonly patchSettings: SystemApi['patchSettings'];
   readonly listHarnesses: SystemApi['listHarnesses'];
   readonly probeHarnesses: SystemApi['probeHarnesses'];
+  readonly startAgyAuthLogin: SystemApi['startAgyAuthLogin'];
+  readonly getAgyAuthStatus: SystemApi['getAgyAuthStatus'];
+  readonly completeAgyAuthLogin: SystemApi['completeAgyAuthLogin'];
+  readonly cancelAgyAuthLogin: SystemApi['cancelAgyAuthLogin'];
+  readonly resetAgyCircuitBreaker: SystemApi['resetAgyCircuitBreaker'];
+  readonly getAgyQuota: SystemApi['getAgyQuota'];
+  readonly refreshAgyQuota: SystemApi['refreshAgyQuota'];
   readonly listSkills: SystemApi['listSkills'];
   readonly getUsage: SystemApi['getUsage'];
   readonly getObservabilityStatus: SystemApi['getObservabilityStatus'];
@@ -250,6 +257,13 @@ export class ApiClient {
     this.patchSettings = system.patchSettings;
     this.listHarnesses = system.listHarnesses;
     this.probeHarnesses = system.probeHarnesses;
+    this.startAgyAuthLogin = system.startAgyAuthLogin;
+    this.getAgyAuthStatus = system.getAgyAuthStatus;
+    this.completeAgyAuthLogin = system.completeAgyAuthLogin;
+    this.cancelAgyAuthLogin = system.cancelAgyAuthLogin;
+    this.resetAgyCircuitBreaker = system.resetAgyCircuitBreaker;
+    this.getAgyQuota = system.getAgyQuota;
+    this.refreshAgyQuota = system.refreshAgyQuota;
     this.listSkills = system.listSkills;
     this.getUsage = system.getUsage;
     this.getObservabilityStatus = system.getObservabilityStatus;

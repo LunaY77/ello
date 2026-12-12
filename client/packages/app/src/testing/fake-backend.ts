@@ -7,6 +7,12 @@
  * - 仅使用 `import type`（外加仅类型/纯 JS 的 `fake-seed.ts`），Node 可直接剥离类型执行
  */
 import type {
+  AgyAuthCancelRequest,
+  AgyAuthCompleteRequest,
+  AgyAuthFlowStatus,
+  AgyAuthLoginRequest,
+  AgyAuthStatusResponse,
+  AgyQuotaSnapshot,
   AppSettings,
   AppSettingsPatch,
   Bootstrap,
@@ -250,6 +256,8 @@ export class FakeBackend {
   // Core domain state
   settings: AppSettings;
   harnesses: HarnessInfo[];
+  agyAuthStatus: AgyAuthStatusResponse;
+  agyQuota: AgyQuotaSnapshot;
   skills: SkillDescriptor[];
   bots: Bot[];
   souls: Record<string, string>;
@@ -344,6 +352,44 @@ export class FakeBackend {
     const stamp = this.stamp();
     this.settings = createDefaultSettings();
     this.harnesses = createDefaultHarnesses(stamp);
+    this.agyAuthStatus = {
+      authenticated: true,
+      auth_mode: 'personal_subscription',
+      flow: null,
+    };
+    this.agyQuota = {
+      status: 'ok',
+      fetched_at: stamp,
+      stale: false,
+      error_message: null,
+      most_constrained_percent: 22,
+      buckets: [
+        {
+          id: 'gemini-weekly',
+          group: 'Gemini models',
+          label: 'Weekly',
+          window: 'weekly',
+          window_minutes: 10080,
+          remaining_fraction: 0.78,
+          used_percent: 22,
+          resets_at: new Date(
+            Date.parse(stamp) + 4 * 24 * 3600 * 1000,
+          ).toISOString(),
+        },
+        {
+          id: 'claude-5h',
+          group: 'Claude models',
+          label: '5h',
+          window: '5h',
+          window_minutes: 300,
+          remaining_fraction: 0.92,
+          used_percent: 8,
+          resets_at: new Date(
+            Date.parse(stamp) + 3 * 3600 * 1000,
+          ).toISOString(),
+        },
+      ],
+    };
     this.skills = createDefaultSkills();
     this.bots = createDefaultBots(stamp);
     this.souls = createDefaultSouls();
@@ -892,6 +938,9 @@ export class FakeBackend {
         this.harnesses = this.harnesses.map((h) => ({ ...h, probed_at: at }));
         return jsonOk({ items: this.harnesses });
       }
+      if (r2 === 'agy') {
+        return this.#handleAgyHarness(req, r3, r4);
+      }
     }
     if (r1 === 'skills' && req.method === 'GET') {
       return this.#listSkills(req.query);
@@ -1135,6 +1184,182 @@ export class FakeBackend {
     };
     this.#emitChange('settings', 'app', 'updated', this.settings.revision);
     return jsonOk(this.settings);
+  }
+
+  /** 广播 `harness/agy/updated` 全局增量事件（供单测验证 SSE 自动失效 AGY 认证与额度查询）。 */
+  emitAgyUpdated(payload: Record<string, unknown> = {}): void {
+    this.#emitChange('harness', 'agy', 'updated', null, payload);
+  }
+
+  #handleAgyHarness(
+    req: FakeRequest,
+    r3: string | undefined,
+    r4: string | undefined,
+  ): Response {
+    if (r3 === 'auth') {
+      if (r4 === 'status' && req.method === 'GET') {
+        return jsonOk(this.agyAuthStatus);
+      }
+      if (r4 === 'login' && req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<AgyAuthLoginRequest>;
+        const intent = body.intent ?? 'sign_in';
+        const flowId = this.#nextId('agy_login');
+        const expiresAt = new Date(
+          Date.parse(this.stamp()) + 300_000,
+        ).toISOString();
+        const flow: AgyAuthFlowStatus = {
+          flow_id: flowId,
+          intent,
+          phase: 'waiting',
+          url: `https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=${flowId}`,
+          opens_host_browser: true,
+          expires_at: expiresAt,
+          error: null,
+        };
+        this.agyAuthStatus = { ...this.agyAuthStatus, flow };
+        this.#emitChange('harness', 'agy', 'updated', 1, {
+          auth_changed: false,
+          quota_updated: false,
+          flow_phase: flow.phase,
+        });
+        return jsonOk(flow);
+      }
+      if (r4 === 'complete' && req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<AgyAuthCompleteRequest>;
+        const codeOrUrl = (body.code_or_url ?? '').trim();
+        const current = this.agyAuthStatus.flow;
+        if (!current || (body.flow_id && current.flow_id !== body.flow_id)) {
+          return jsonErr(
+            400,
+            'INVALID_PARAMETER',
+            '登录流程不存在或已失效，请重新发起登录。',
+          );
+        }
+        if (!codeOrUrl) {
+          return jsonErr(
+            400,
+            'INVALID_PARAMETER',
+            '授权码或回调链接不能为空。',
+          );
+        }
+        if (codeOrUrl.includes('SUBSCRIPTION_REQUIRED')) {
+          const failedFlow: AgyAuthFlowStatus = {
+            ...current,
+            phase: 'failed',
+            error:
+              '当前 Google 账号没有有效的 Antigravity 订阅，请确认订阅状态后重试。',
+          };
+          this.agyAuthStatus = { ...this.agyAuthStatus, flow: failedFlow };
+          return jsonOk(failedFlow);
+        }
+        if (codeOrUrl.includes('invalid_grant')) {
+          const failedFlow: AgyAuthFlowStatus = {
+            ...current,
+            phase: 'failed',
+            error: '授权码无效或已过期，请重新发起 Google 登录。',
+          };
+          this.agyAuthStatus = { ...this.agyAuthStatus, flow: failedFlow };
+          return jsonOk(failedFlow);
+        }
+        const signedInFlow: AgyAuthFlowStatus = {
+          ...current,
+          phase: 'signedIn',
+          error: null,
+        };
+        this.agyAuthStatus = {
+          authenticated: true,
+          auth_mode: 'personal_subscription',
+          flow: signedInFlow,
+        };
+        this.harnesses = this.harnesses.map((h) =>
+          h.harness_id === 'agy'
+            ? {
+                ...h,
+                healthy: true,
+                authenticated: true,
+                circuit_breaker: h.circuit_breaker
+                  ? { ...h.circuit_breaker, state: 'closed', reason: null }
+                  : undefined,
+              }
+            : h,
+        );
+        this.#emitChange('harness', 'agy', 'updated', 1, {
+          auth_changed: true,
+          quota_updated: true,
+          flow_phase: 'signedIn',
+        });
+        return jsonOk(signedInFlow);
+      }
+      if (r4 === 'cancel' && req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<AgyAuthCancelRequest>;
+        const current = this.agyAuthStatus.flow;
+        if (!current || (body.flow_id && current.flow_id !== body.flow_id)) {
+          return jsonOk(current ?? null);
+        }
+        const cancelledFlow: AgyAuthFlowStatus = {
+          ...current,
+          phase: 'cancelled',
+          error: null,
+        };
+        this.agyAuthStatus = { ...this.agyAuthStatus, flow: cancelledFlow };
+        this.#emitChange('harness', 'agy', 'updated', 1, {
+          auth_changed: false,
+          quota_updated: false,
+          flow_phase: 'cancelled',
+        });
+        return jsonOk(cancelledFlow);
+      }
+    }
+    if (r3 === 'circuit-breaker' && r4 === 'reset' && req.method === 'POST') {
+      const at = this.stamp();
+      let updated: HarnessInfo | undefined;
+      this.harnesses = this.harnesses.map((h) => {
+        if (h.harness_id !== 'agy') return h;
+        updated = {
+          ...h,
+          healthy: true,
+          probed_at: at,
+          circuit_breaker: {
+            state: 'closed',
+            blocked_attempts: 0,
+            error_code: null,
+            reason: null,
+            tripped_at: null,
+            appeal_url: null,
+          },
+        };
+        return updated;
+      });
+      if (!updated) {
+        return jsonErr(503, 'SERVICE_UNAVAILABLE', 'agy harness unavailable');
+      }
+      this.#emitChange('harness', 'agy', 'updated', 1, {
+        auth_changed: false,
+        quota_updated: false,
+        flow_phase: null,
+      });
+      return jsonOk(updated);
+    }
+    if (r3 === 'quota') {
+      if (!r4 && req.method === 'GET') {
+        return jsonOk(this.agyQuota);
+      }
+      if (r4 === 'refresh' && req.method === 'POST') {
+        const at = this.stamp();
+        this.agyQuota = {
+          ...this.agyQuota,
+          fetched_at: at,
+          stale: false,
+        };
+        this.#emitChange('harness', 'agy', 'updated', 1, {
+          auth_changed: false,
+          quota_updated: true,
+          flow_phase: null,
+        });
+        return jsonOk(this.agyQuota);
+      }
+    }
+    return jsonErr(404, 'A0007', `Route not found: ${req.path}`);
   }
 
   #listSkills(query: URLSearchParams): Response {

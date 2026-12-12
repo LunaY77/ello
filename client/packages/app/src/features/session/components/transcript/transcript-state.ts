@@ -89,9 +89,9 @@ export interface MemoryTidyRun {
   diffSummary: MemoryTidyDiffSummary;
 }
 
-/** 中断 / 模型不可用恢复条的状态覆盖（供实时回放、测试与 Storybook 使用）。 */
+/** 中断 / 模型不可用 / 未登录恢复条的状态覆盖（供实时回放、测试与 Storybook 使用）。 */
 export interface ResumeBannerOverride {
-  kind: 'interrupted' | 'model_unavailable';
+  kind: 'interrupted' | 'model_unavailable' | 'auth_required';
   reason?: string;
   unavailableModel?: string;
   currentHarness?: string;
@@ -330,4 +330,52 @@ export const useTranscriptStore = create<TranscriptState>((set, get) => ({
 
 export function getTranscriptState(): TranscriptState {
   return useTranscriptStore.getState();
+}
+
+export interface AuthFailureBannerMatch {
+  runKey: string;
+  reason: string | null;
+}
+
+/**
+ * 判断当前会话的最新一轮 Run 是否因 `HARNESS_AUTH_REQUIRED` 失败：
+ * - 优先采信最新落盘的 `lastEndedStep`；
+ * - 历史 `runErrors` 中的流式认证报错仅在尚无 `lastEndedStep` 或 `runId` 精确匹配最新失败 Run 时生效，
+ *   防止后续新 Run 正常完成后仍误弹旧的未登录拦截横幅。
+ */
+export function resolveAuthRequiredFailure(
+  lastEndedStep: {
+    status: string;
+    errorCode?: string | null;
+    errorMessage?: string | null;
+    runId?: string | null;
+  } | null,
+  runErrors: readonly {
+    runId: string;
+    code: string | null;
+    message: string;
+  }[],
+): AuthFailureBannerMatch | null {
+  if (
+    lastEndedStep?.status === 'failed' &&
+    lastEndedStep.errorCode === 'HARNESS_AUTH_REQUIRED'
+  ) {
+    return {
+      runKey: lastEndedStep.runId ?? 'auth_required',
+      reason: lastEndedStep.errorMessage ?? null,
+    };
+  }
+  const latestAuthStreamError = [...runErrors]
+    .reverse()
+    .find((err) => err.code === 'HARNESS_AUTH_REQUIRED');
+  if (!latestAuthStreamError) return null;
+  const belongsToLatestRun =
+    lastEndedStep === null ||
+    (lastEndedStep.status === 'failed' &&
+      lastEndedStep.runId === latestAuthStreamError.runId);
+  if (!belongsToLatestRun) return null;
+  return {
+    runKey: latestAuthStreamError.runId || 'auth_required',
+    reason: latestAuthStreamError.message || null,
+  };
 }
