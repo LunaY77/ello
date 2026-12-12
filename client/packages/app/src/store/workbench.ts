@@ -99,6 +99,8 @@ export interface SpaceTab {
   leaseId?: string;
   /** 本地 `file://` 浏览器标签页授权的工作区根目录绝对路径。 */
   allowedLocalRoot?: string;
+  /** 工具标签（`file` / `terminal` / `browser`）显式绑定的工作区 worktree ID，避免切换或关闭子会话后丢失上下文。 */
+  worktreeId?: string;
   /** 终端前台有活跃命令运行时为 true，在标签上显示轻状态点。 */
   hasActiveProcess?: boolean;
   /** 会话存在未读提醒时为 true。 */
@@ -182,6 +184,10 @@ export interface OpenToolTabInput {
   kind: 'terminal' | 'browser' | 'file' | 'fork';
   id?: string;
   title?: string;
+  /** 关联来源会话 ID（用于工具标签保留上下文会话）。 */
+  sessionId?: string;
+  /** 显式绑定的工作区 worktree ID（优先透传给代码树、终端与本地浏览器）。 */
+  worktreeId?: string;
   terminalId?: string;
   browserTabId?: string;
   url?: string;
@@ -580,6 +586,9 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
     ...(typeof raw.filePath === 'string' ? { filePath: raw.filePath } : {}),
     ...(typeof raw.allowedLocalRoot === 'string' && raw.allowedLocalRoot.trim()
       ? { allowedLocalRoot: raw.allowedLocalRoot.trim() }
+      : {}),
+    ...(typeof raw.worktreeId === 'string' && raw.worktreeId.trim()
+      ? { worktreeId: raw.worktreeId.trim() }
       : {}),
     ...(typeof raw.viewMode === 'string' &&
     VALID_FILE_VIEW_MODES.has(raw.viewMode as SpaceFileViewMode)
@@ -1274,7 +1283,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
       },
 
       promoteLauncherTab: (botId, launcherTabId, nextTab, options) => {
-        const promoted: SpaceTab = { ...nextTab, botId };
+        let promoted: SpaceTab = { ...nextTab, botId };
         commitSpaces((state) => {
           const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
           const primaryIdx = layout.primary.tabs.findIndex(
@@ -1284,10 +1293,42 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             layout.secondary?.tabs.findIndex(
               (tab) => tab.id === launcherTabId,
             ) ?? -1;
+          const launcherTab =
+            primaryIdx >= 0
+              ? layout.primary.tabs[primaryIdx]
+              : secIdx >= 0 && layout.secondary
+                ? layout.secondary.tabs[secIdx]
+                : undefined;
+          const isToolPromotion =
+            nextTab.kind === 'file' ||
+            nextTab.kind === 'terminal' ||
+            nextTab.kind === 'browser' ||
+            nextTab.kind === 'fork';
+          const inheritedSessionId = (() => {
+            if (
+              !isToolPromotion ||
+              nextTab.sessionId ||
+              !launcherTab?.returnTabId
+            ) {
+              return undefined;
+            }
+            const allTabs = [
+              ...layout.primary.tabs,
+              ...(layout.secondary?.tabs ?? []),
+            ];
+            const origin = allTabs.find(
+              (tab) => tab.id === launcherTab.returnTabId,
+            );
+            return origin?.sessionId;
+          })();
+          promoted = {
+            ...nextTab,
+            botId,
+            ...(inheritedSessionId ? { sessionId: inheritedSessionId } : {}),
+          };
 
           // 按住 ⌘ 或点击行尾分屏小图标：在右分屏打开目标标签，同时关闭左栏尚未使用的启动器标签并还原打开启动器前的活动标签
           if (options?.targetPane === 'secondary' && primaryIdx >= 0) {
-            const launcherTab = layout.primary.tabs[primaryIdx];
             const filteredPrimary = layout.primary.tabs.filter(
               (tab) => tab.id !== launcherTabId && tab.id !== promoted.id,
             );
@@ -1563,6 +1604,12 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           kind: input.kind,
           title: computedTitle,
           botId,
+          ...(input.sessionId !== undefined
+            ? { sessionId: input.sessionId }
+            : {}),
+          ...(input.worktreeId !== undefined
+            ? { worktreeId: input.worktreeId }
+            : {}),
           ...(terminalId ? { terminalId } : {}),
           ...(browserTabId ? { browserTabId } : {}),
           ...(input.url !== undefined ? { url: input.url } : {}),
@@ -1581,6 +1628,12 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         const mergeExistingTab = (existing: SpaceTab): SpaceTab => ({
           ...existing,
           ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+          ...(input.sessionId !== undefined
+            ? { sessionId: input.sessionId }
+            : {}),
+          ...(input.worktreeId !== undefined
+            ? { worktreeId: input.worktreeId }
+            : {}),
           ...(input.url !== undefined ? { url: input.url } : {}),
           ...(filePath !== undefined ? { filePath } : {}),
           ...(input.viewMode !== undefined ? { viewMode: input.viewMode } : {}),

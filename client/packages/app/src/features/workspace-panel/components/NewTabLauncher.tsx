@@ -73,6 +73,8 @@ export interface NewTabLauncherProps {
   launcherTabId?: string;
   /** Pane hosting this launcher (`primary` or `secondary`). */
   targetPane?: SpacePaneKey;
+  /** Context session ID inherited from the originating/active session tab. */
+  contextSessionId?: string | null;
   worktreeId?: string | null;
   worktreePath?: string | null;
   /** Optional legacy callback retained for Storybook compatibility. */
@@ -160,6 +162,7 @@ export function NewTabLauncher({
   botId,
   launcherTabId,
   targetPane = 'primary',
+  contextSessionId = null,
   worktreeId: worktreeIdProp,
   worktreePath: worktreePathProp,
   browserUrl = '',
@@ -244,6 +247,8 @@ export function NewTabLauncher({
             kind: nextTab.kind,
             id: nextTab.id,
             title: nextTab.title,
+            sessionId: nextTab.sessionId,
+            worktreeId: nextTab.worktreeId,
             url: nextTab.url,
             filePath: nextTab.filePath,
             viewMode: nextTab.viewMode,
@@ -287,6 +292,8 @@ export function NewTabLauncher({
               : url || pick({ zh: '内置浏览器', en: 'Browser' })),
           url,
           filePath: options?.filePath,
+          sessionId: contextSessionId ?? undefined,
+          worktreeId: effectiveWorktreeId ?? undefined,
           allowedLocalRoot:
             /^file:\/\//i.test(url.trim()) && effectiveWorktreePath
               ? effectiveWorktreePath
@@ -295,7 +302,15 @@ export function NewTabLauncher({
         options?.openInRightSplit,
       );
     },
-    [botId, effectiveWorktreePath, onOpenBrowserUrl, pick, promoteOrOpen],
+    [
+      botId,
+      contextSessionId,
+      effectiveWorktreeId,
+      effectiveWorktreePath,
+      onOpenBrowserUrl,
+      pick,
+      promoteOrOpen,
+    ],
   );
 
   const openWorkspaceFile = useCallback(
@@ -334,11 +349,20 @@ export function NewTabLauncher({
           title: baseName(filePath),
           filePath,
           viewMode,
+          sessionId: contextSessionId ?? undefined,
+          worktreeId: effectiveWorktreeId ?? undefined,
         },
         options?.openInRightSplit,
       );
     },
-    [effectiveWorktreePath, openBrowser, promoteOrOpen, wbActions],
+    [
+      contextSessionId,
+      effectiveWorktreeId,
+      effectiveWorktreePath,
+      openBrowser,
+      promoteOrOpen,
+      wbActions,
+    ],
   );
 
   const query = launcherQuery.trim();
@@ -444,6 +468,8 @@ export function NewTabLauncher({
               kind: 'terminal',
               terminalId: tid,
               title: pick({ zh: '终端', en: 'Terminal' }),
+              sessionId: contextSessionId ?? undefined,
+              worktreeId: effectiveWorktreeId ?? undefined,
             },
             split,
           );
@@ -468,6 +494,7 @@ export function NewTabLauncher({
     botSubtitle,
     boundWorktree?.branch,
     browserUrl,
+    contextSessionId,
     defaultProjectPath,
     effectiveWorktreeId,
     firstFilePath,

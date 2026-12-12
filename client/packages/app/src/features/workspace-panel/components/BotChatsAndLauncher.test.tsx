@@ -237,4 +237,77 @@ describe('Wave 1 R2 B1: BrowserTab external URL sync, file:// address parsing, N
       ),
     ).toBe(true);
   });
+
+  it('NewTabLauncher forwards contextSessionId and worktreeId to promoted File/Terminal tabs and preserves them across persistence', () => {
+    const actions = getWorkbenchActions();
+    actions.activateBotSpace('bot_wt', 'Home');
+    actions.openSessionTab({
+      botId: 'bot_wt',
+      sessionId: 'sess_child_wt',
+      title: 'Bound Child Session',
+      pane: 'primary',
+    });
+    const launcher = actions.openLauncherTab('bot_wt', 'primary', '新标签页');
+    expect(launcher.returnTabId).toBe('session:sess_child_wt');
+
+    const shell = createTestShell();
+    renderWithProviders(
+      <NewTabLauncher
+        botId="bot_wt"
+        launcherTabId={launcher.id}
+        targetPane="primary"
+        contextSessionId="sess_child_wt"
+        worktreeId="wt_demo_1"
+        worktreePath="/tmp/demo-repo"
+      />,
+      { shell },
+    );
+
+    fireEvent.click(screen.getByTestId('launcher-row-open-file'));
+    const promotedFile = getWorkbenchState().spacesByKey[
+      botSpaceKey('bot_wt')
+    ]?.primary.tabs.find((t) => t.kind === 'file');
+    expect(promotedFile).toMatchObject({
+      kind: 'file',
+      sessionId: 'sess_child_wt',
+      worktreeId: 'wt_demo_1',
+    });
+
+    // Persistence sanitize round-trip retains worktreeId & sessionId on tool tabs
+    const persisted = buildPersistedWorkbenchSpaces(getWorkbenchState());
+    const rehydrated = sanitizeWorkbenchSpacesSnapshot(persisted);
+    const hydratedFile = rehydrated.spacesByKey[
+      botSpaceKey('bot_wt')
+    ]?.primary.tabs.find((t) => t.kind === 'file');
+    expect(hydratedFile).toMatchObject({
+      kind: 'file',
+      sessionId: 'sess_child_wt',
+      worktreeId: 'wt_demo_1',
+    });
+
+    // Even when a caller promotes launcher -> terminal without explicit sessionId,
+    // promoteLauncherTab inherits sessionId from launcher.returnTabId automatically
+    actions.openSessionTab({
+      botId: 'bot_wt',
+      sessionId: 'sess_child_wt',
+      title: 'Bound Child Session',
+      pane: 'primary',
+    });
+    const launcher2 = actions.openLauncherTab('bot_wt', 'primary', '新标签页');
+    actions.promoteLauncherTab('bot_wt', launcher2.id, {
+      id: 'term:term_1',
+      kind: 'terminal',
+      terminalId: 'term_1',
+      title: 'Terminal',
+      worktreeId: 'wt_demo_1',
+    });
+    const promotedTerm = getWorkbenchState().spacesByKey[
+      botSpaceKey('bot_wt')
+    ]?.primary.tabs.find((t) => t.id === 'term:term_1');
+    expect(promotedTerm).toMatchObject({
+      kind: 'terminal',
+      sessionId: 'sess_child_wt',
+      worktreeId: 'wt_demo_1',
+    });
+  });
 });
