@@ -18,6 +18,7 @@ from ello.services.browser.models import (
     BrowserSnapshotResult,
     BrowserTabView,
 )
+from ello.services.sessions.bot_offers import BotCreateOfferRequest, BotCreateOfferResponse
 from ello.services.swarm.models import (
     BotMessageView,
     MailAskResult,
@@ -423,11 +424,27 @@ class InternalMailboxPort(Protocol):
         ...
 
 
+class InternalBotOfferPort(Protocol):
+    """`/internal/v1/bots/offer` 依赖的对话内 Bot 提议创建协议。"""
+
+    async def create_offer(
+        self,
+        *,
+        session_id: str,
+        proposer_bot_id: str,
+        run_id: str | None,
+        request: BotCreateOfferRequest,
+    ) -> BotCreateOfferResponse:
+        """向当前会话流写入一条待确认 Bot 创建提议（绝不静默建 Bot）。"""
+        ...
+
+
 __all__ = [
     "AskCreatedItem",
     "AskInboxPort",
     "AskResolution",
     "AskResolutionStatus",
+    "InternalBotOfferPort",
     "InternalBrowserPort",
     "InternalMailboxPort",
     "InternalMemoryPort",

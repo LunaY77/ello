@@ -23,6 +23,7 @@ import uvicorn
 from ello.assembly import Paths
 from ello.assembly.runtime import AppRuntime, build_runtime
 from ello.cli.agent_cli import register_agent_cli
+from ello.cli.bot_cli import register_bot_cli
 from ello.cli.items_cli import register_items_cli
 from ello.cli.swarm_cli import register_swarm_cli
 from ello.cli.worktree_cli import register_worktree_cli
@@ -41,6 +42,7 @@ app.add_typer(db_app, name="db")
 app.add_typer(config_app, name="config")
 app.add_typer(telemetry_app, name="telemetry")
 register_agent_cli(app)
+register_bot_cli(app)
 register_swarm_cli(app)
 register_items_cli(app)
 register_worktree_cli(app)

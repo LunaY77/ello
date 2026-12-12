@@ -683,6 +683,7 @@ export type SessionEventType =
   | 'browser.agent_cursor'
   | 'browser.handoff_required'
   | 'suggestion.generated'
+  | 'system.notice'
   | 'workbench.command'
   | 'error';
 
@@ -709,6 +710,35 @@ export interface SessionResyncEvent {
 export type SessionStreamFrame =
   | { kind: 'event'; data: SessionStreamEvent }
   | { kind: 'resync'; data: SessionResyncEvent };
+
+export type BotOfferStatus = 'pending' | 'created' | 'dismissed';
+
+export interface BotCreateOfferToolsConfig {
+  web: boolean;
+  browser: boolean;
+  terminal: boolean;
+}
+
+/** `ello bot create --offer` 提案数据结构（与 `CreateBotInput` 1:1 对齐）。 */
+export interface BotCreateOfferProposal {
+  name: string;
+  role?: string;
+  avatar_ref?: string | null;
+  initial_soul?: string;
+  default_harness_id?: HarnessId;
+  default_model?: string | null;
+  default_effort?: ReasoningEffort;
+  default_fast?: boolean;
+  default_permission_mode?: BotPermissionMode;
+  project_ids?: string[];
+  tools_config?: BotCreateOfferToolsConfig;
+  connector_ids?: string[];
+}
+
+export type ResolveBotOfferRequest =
+  components['schemas']['ResolveBotOfferRequest'];
+export type ResolveBotOfferResponse =
+  components['schemas']['ResolveBotOfferResponse'];
 
 // ---- H. 会话记录 DAG v4 数据载体（供 Transcript 解析与测试复用） ----
 

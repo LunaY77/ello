@@ -2148,6 +2148,14 @@
         "title": "BotNotifyPrefs",
         "type": "object"
       },
+      "BotOfferStatus": {
+        "enum": [
+          "pending",
+          "created",
+          "dismissed"
+        ],
+        "type": "string"
+      },
       "BotPage": {
         "additionalProperties": false,
         "description": "游标分页的 Bot 列表结果。",
@@ -10943,6 +10951,133 @@
           "rows"
         ],
         "title": "ResizeTerminalRequest",
+        "type": "object"
+      },
+      "ResolveBotOfferRequest": {
+        "additionalProperties": false,
+        "description": "前端持久化更新提议卡状态的请求体（`POST /v1/sessions/{sid}/bot-offers/{offer_id}`）。",
+        "properties": {
+          "created_bot_avatar_ref": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Avatar Ref"
+          },
+          "created_bot_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Id"
+          },
+          "created_bot_name": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Name"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BotOfferStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ResolveBotOfferRequest",
+        "type": "object"
+      },
+      "ResolveBotOfferResponse": {
+        "additionalProperties": false,
+        "description": "更新 Bot 创建提议状态后的回执。",
+        "properties": {
+          "created_bot_avatar_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Avatar Ref"
+          },
+          "created_bot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Id"
+          },
+          "created_bot_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created Bot Name"
+          },
+          "node_id": {
+            "minLength": 1,
+            "title": "Node Id",
+            "type": "string"
+          },
+          "offer_id": {
+            "minLength": 1,
+            "title": "Offer Id",
+            "type": "string"
+          },
+          "resolved_at": {
+            "minLength": 1,
+            "title": "Resolved At",
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "session_id": {
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/BotOfferStatus"
+          }
+        },
+        "required": [
+          "offer_id",
+          "session_id",
+          "node_id",
+          "seq",
+          "status",
+          "resolved_at"
+        ],
+        "title": "ResolveBotOfferResponse",
         "type": "object"
       },
       "ResolvedBotMention": {
@@ -24964,6 +25099,73 @@
           }
         ],
         "summary": "Patch Session",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/bot-offers/{offer_id}": {
+      "post": {
+        "description": "持久化更新对话流中某条 Bot 创建提议卡片的状态（`created` / `dismissed` / `pending`）。",
+        "operationId": "resolve_bot_offer_v1_sessions__sid__bot_offers__offer_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "title": "Sid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "offer_id",
+            "required": true,
+            "schema": {
+              "title": "Offer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveBotOfferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResolveBotOfferResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Resolve Bot Offer",
         "tags": [
           "sessions"
         ]

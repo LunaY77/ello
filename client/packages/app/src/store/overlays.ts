@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 
 import { paths } from '@/config/paths';
+import type { BotCreateOfferProposal } from '@/lib/api';
 import { navigateTo } from '@/lib/navigation';
 
 export type Dialog =
@@ -35,8 +36,21 @@ export type BrowserNavRequest =
   | { kind: 'navigate'; url: string; nonce: number }
   | { kind: 'focus-comment'; url: string; commentId: string; nonce: number };
 
+/** 从对话内 `BotCreateOfferCard` 点「编辑…」/「重命名并创建…」带入 `NewBotDialog v2.1` 的预填草稿。 */
+export interface NewBotOfferDraft {
+  sessionId: string;
+  offerId: string;
+  proposerBotId: string;
+  proposerBotName: string;
+  proposal: BotCreateOfferProposal;
+  /** 重名冲突时自动聚焦名称输入框并展示冲突提示。 */
+  focusNameOnConflict?: boolean;
+}
+
 export interface OverlaysState {
   dialog: Dialog;
+  /** 从对话提议卡拉起 `NewBotDialog` 时携带的预填草稿，关闭弹窗时自动清空。 */
+  newBotOfferDraft: NewBotOfferDraft | null;
   /** 窄屏下的会话抽屉（侧栏）是否打开。 */
   drawer: boolean;
   settingsTab: SettingsTab;
@@ -50,6 +64,9 @@ export interface OverlaysState {
 
 export interface OverlaysActions {
   openDialog: (dialog: Dialog) => void;
+  /** 从对话内 `BotCreateOfferCard` 拉起预填 `NewBotDialog v2.1`。 */
+  openNewBotDialogFromOffer: (draft: NewBotOfferDraft) => void;
+  clearNewBotOfferDraft: () => void;
   setDrawer: (drawer: boolean) => void;
   /** 收起所有会盖住主区的浮层（对话框、窄屏抽屉）。 */
   closeOverlays: () => void;
@@ -77,6 +94,7 @@ function readCurrentNonSettingsPath(): string | null {
 
 const initialOverlaysState: OverlaysState = {
   dialog: null,
+  newBotOfferDraft: null,
   drawer: false,
   settingsTab: 'general',
   previousWorkspaceRoute: null,
@@ -93,13 +111,19 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
         get().actions.openSettings();
         return;
       }
-      set({ dialog });
+      set({ dialog, newBotOfferDraft: null });
+    },
+    openNewBotDialogFromOffer: (draft) => {
+      set({ dialog: 'new-bot', newBotOfferDraft: draft });
+    },
+    clearNewBotOfferDraft: () => {
+      set({ newBotOfferDraft: null });
     },
     setDrawer: (drawer) => {
       set({ drawer });
     },
     closeOverlays: () => {
-      set({ dialog: null, drawer: false });
+      set({ dialog: null, newBotOfferDraft: null, drawer: false });
     },
     openSettings: (tab) => {
       const targetTab = tab ?? get().settingsTab;
@@ -161,6 +185,8 @@ const useOverlaysStore = create<OverlaysStore>()((set, get) => ({
 
 // ---- 原子 Selector Hooks（TkDodo 范式） ----
 export const useDialog = () => useOverlaysStore((s) => s.dialog);
+export const useNewBotOfferDraft = () =>
+  useOverlaysStore((s) => s.newBotOfferDraft);
 export const useDrawerOpen = () => useOverlaysStore((s) => s.drawer);
 export const useSettingsTab = () => useOverlaysStore((s) => s.settingsTab);
 export const usePreviousWorkspaceRoute = () =>

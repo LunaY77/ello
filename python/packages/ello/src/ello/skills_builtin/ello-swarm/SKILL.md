@@ -32,6 +32,20 @@ All commands return JSON (`--json` default). On `ok: false`, inspect `error_code
 - Reply to a peer message (hot-wakes waiting peer or cold-wakes via `mailbox_wake`):
   `ello mail reply --to-msg "<msg_id>" --body "<answer>" --json`
 
+## Propose a New Specialist Bot (`ello bot create --offer`)
+
+When the user asks to set up a dedicated specialist Bot (or work clearly calls for a new role not covered by existing peers), propose one via an interactive confirmation card in the chat stream (never silently create bots):
+
+```bash
+ello bot create --offer --name "<Name>" --role "<One-line role>" \
+  [--soul "<Instructions markdown>"] [--engine native|claude|codex|agy] \
+  [--model "<model_id>"] [--effort low|medium|high|xhigh] \
+  [--perm inherit|ask|accept_edits|smart_auto|full_access] \
+  [--project "<project_id>"] [--no-web|--no-browser|--no-terminal] --json
+```
+
+The command immediately posts a pending `BotCreateOfferCard` into the current session for the user to inspect, edit, or confirm.
+
 ## Rules
 
 - **Fencing Iron Rule**: Always pass your exact `--dispatch <dispatch_id>` (or `ELLO_DISPATCH_ID`) to `ello swarm complete`. If you receive `409 STALE_DISPATCH`, your task was reassigned—stop work on that task immediately and do not retry overwriting.

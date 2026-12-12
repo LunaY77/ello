@@ -137,7 +137,7 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
       shell: createTestShell(backend),
     });
 
-    const createBtn = await screen.findByRole('button', { name: '创建 Bot' });
+    const createBtn = await screen.findByRole('button', { name: /创建 Bot/ });
     await user.click(createBtn);
     expect(await screen.findByRole('alert')).toHaveTextContent('请填写名称');
 
@@ -148,7 +148,8 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
       '这个名称已被使用',
     );
 
-    await user.click(screen.getByRole('button', { name: '代码开发' }));
+    await user.click(screen.getByTestId('new-bot-template-trigger'));
+    await user.click(await screen.findByRole('option', { name: '代码开发' }));
     expect(handleInput).toHaveValue('coder');
     await user.click(createBtn);
 
