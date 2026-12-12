@@ -9,6 +9,8 @@ import { useShell } from './context';
 import { queryKeys } from './query-keys';
 
 import type {
+  AgyAuthStatusResponse,
+  AgyQuotaSnapshot,
   AppSettings,
   Bootstrap,
   Bot,
@@ -129,6 +131,48 @@ export function useHarnesses() {
     harnesses: query.data?.items ?? [],
     byId,
   };
+}
+
+/**
+ * Antigravity 当前 Google 登录态与进行中登录流（`GET /v1/harnesses/agy/auth/status`）。
+ * 当存在活跃登录流（`starting` / `waiting` / `verifying`）时自动每 2 秒轮询兜底，
+ * 确保浏览器本地回调自动完成后无需手动刷新即可切换到已登录状态。
+ */
+export function useAgyAuthStatus(enabled = true) {
+  const shell = useShell();
+  return useQuery<AgyAuthStatusResponse>({
+    queryKey: queryKeys.agyAuth(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.getAgyAuthStatus(signal);
+    },
+    enabled: shell !== null && enabled,
+    refetchInterval: (query) => {
+      const phase = query.state.data?.flow?.phase;
+      if (
+        phase === 'starting' ||
+        phase === 'waiting' ||
+        phase === 'verifying'
+      ) {
+        return 2_000;
+      }
+      return false;
+    },
+  });
+}
+
+/** Antigravity 实时分组额度池快照（`GET /v1/harnesses/agy/quota`）。 */
+export function useAgyQuota(enabled = true) {
+  const shell = useShell();
+  return useQuery<AgyQuotaSnapshot>({
+    queryKey: queryKeys.agyQuota(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.getAgyQuota(signal);
+    },
+    enabled: shell !== null && enabled,
+    staleTime: 60_000,
+  });
 }
 
 /** 本机动态扫描 Skills 列表（`GET /v1/skills`）。 */

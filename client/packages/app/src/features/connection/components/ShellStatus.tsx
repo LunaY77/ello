@@ -2,7 +2,15 @@ import { AlertTriangle, Bell, BellOff, Loader2, RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
 import { useShell } from '../model/context';
-import { useSession, useUsage } from '../model/use-queries';
+import { queryKeys } from '../model/query-keys';
+import {
+  useAgyQuota,
+  useHarnesses,
+  useSession,
+  useUsage,
+} from '../model/use-queries';
+
+import { AgyQuotaPopover } from './AgyQuotaPopover';
 
 import { Breathing } from '@/components/status';
 import {
@@ -17,7 +25,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
-import type { Health } from '@/lib/api';
+import type { AgyQuotaSnapshot, Health } from '@/lib/api';
 import { healthReasons, openReason } from '@/lib/health';
 import { shortcutText } from '@/lib/keymap';
 import { useConnectionView } from '@/store/connection';
@@ -34,6 +42,8 @@ export interface ShellStatusProps {
   sessionId?: string | null;
   /** 供 Storybook 覆盖占用率百分比（0–100，null 表示加载/未知）。 */
   quotaPercentOverride?: number | null;
+  /** 供 Storybook / 单测覆盖左下角 Antigravity 分组额度池快照（传 `null` 隐藏芯片）。 */
+  agyQuotaOverride?: AgyQuotaSnapshot | null;
   /** 供 Storybook 覆盖连接阶段。 */
   connectionPhaseOverride?:
     'live' | 'degraded' | 'reconnecting' | 'disconnected';
@@ -62,6 +72,7 @@ function untilTomorrowIso(): string {
 export function ShellStatus({
   sessionId = null,
   quotaPercentOverride,
+  agyQuotaOverride,
   connectionPhaseOverride,
   runningCountOverride,
   degradedReasonOverride,
@@ -70,11 +81,17 @@ export function ShellStatus({
   const connection = useConnectionView();
   const shell = useShell();
   const usageQuery = useUsage();
+  const harnessesQuery = useHarnesses();
+  const agyInstalled = harnessesQuery.byId.get('agy')?.installed ?? false;
+  const shouldFetchAgyQuota =
+    agyQuotaOverride === undefined && shell !== null && agyInstalled;
+  const agyQuotaQuery = useAgyQuota(shouldFetchAgyQuota);
   const sessionQuery = useSession(sessionId);
   const dnd = useDndPrefs();
   const setDnd = usePrefsActions().setDnd;
 
   const [refreshing, setRefreshing] = useState(false);
+  const [agyRefreshing, setAgyRefreshing] = useState(false);
   const [dndOpen, setDndOpen] = useState(false);
 
   const health: Health | null = connection.health;
@@ -165,10 +182,64 @@ export function ShellStatus({
   const isQuotaWarn =
     quotaPercent !== null && quotaPercent >= 90 && quotaPercent < 100;
 
+  const effectiveAgyQuota: AgyQuotaSnapshot | null =
+    agyQuotaOverride !== undefined
+      ? agyQuotaOverride
+      : (agyQuotaQuery.data ?? null);
+  const showAgyQuotaChip =
+    agyQuotaOverride !== undefined
+      ? agyQuotaOverride !== null
+      : (effectivePhase === 'live' || effectivePhase === 'degraded') &&
+        (agyInstalled ||
+          (effectiveAgyQuota !== null &&
+            effectiveAgyQuota.status !== 'unavailable'));
+
+  const handleRefreshAgyQuota = () => {
+    if (agyRefreshing) return;
+    setAgyRefreshing(true);
+    const task = shell
+      ? shell.api
+          .refreshAgyQuota()
+          .then((fresh) => {
+            shell.queryClient.setQueryData(queryKeys.agyQuota(), fresh);
+            void shell.queryClient.invalidateQueries({ queryKey: ['usage'] });
+          })
+          .catch(() => agyQuotaQuery.refetch())
+      : agyQuotaQuery.refetch();
+    void Promise.resolve(task).finally(() => {
+      setAgyRefreshing(false);
+    });
+  };
+
+  const handleAgySignIn = (intent: 'sign_in' | 'change_account') => {
+    if (shell) {
+      void shell.api
+        .startAgyAuthLogin({ intent })
+        .then(() =>
+          shell.queryClient.invalidateQueries({
+            queryKey: queryKeys.agyAuth(),
+          }),
+        )
+        .catch(() => undefined);
+    }
+    getOverlaysActions().openSettings('engines');
+  };
+
   const handleRefresh = () => {
     if (refreshing) return;
     setRefreshing(true);
-    void usageQuery.refetch().finally(() => {
+    const tasks: Promise<unknown>[] = [usageQuery.refetch()];
+    if (showAgyQuotaChip && shell) {
+      tasks.push(
+        shell.api
+          .refreshAgyQuota()
+          .then((fresh) => {
+            shell.queryClient.setQueryData(queryKeys.agyQuota(), fresh);
+          })
+          .catch(() => agyQuotaQuery.refetch()),
+      );
+    }
+    void Promise.allSettled(tasks).finally(() => {
       setRefreshing(false);
     });
   };
@@ -202,8 +273,26 @@ export function ShellStatus({
       aria-label={pick({ zh: '底部状态栏', en: 'Status bar' })}
       className="flex h-6 w-full shrink-0 [scrollbar-width:none] items-center justify-between gap-2 overflow-x-auto border-t border-border bg-sidebar px-2.5 text-[11px] whitespace-nowrap text-muted-foreground tabular-nums select-none [&::-webkit-scrollbar]:hidden"
     >
-      {/* Left: Quota microchip + Refresh */}
+      {/* Left: Antigravity grouped quota chip + session/usage microchip + Refresh */}
       <div className="flex shrink-0 items-center gap-1">
+        {showAgyQuotaChip && (
+          <>
+            <AgyQuotaPopover
+              snapshot={effectiveAgyQuota}
+              loading={shouldFetchAgyQuota && agyQuotaQuery.isLoading}
+              refreshing={agyRefreshing || refreshing}
+              onRefresh={handleRefreshAgyQuota}
+              onSignIn={() => {
+                handleAgySignIn('sign_in');
+              }}
+              onSwitchAccount={() => {
+                handleAgySignIn('change_account');
+              }}
+            />
+            <span aria-hidden="true" className="h-3 w-px bg-border" />
+          </>
+        )}
+
         <Tooltip>
           <TooltipTrigger asChild>
             <button

@@ -89,9 +89,9 @@ export interface MemoryTidyRun {
   diffSummary: MemoryTidyDiffSummary;
 }
 
-/** 中断 / 模型不可用恢复条的状态覆盖（供实时回放、测试与 Storybook 使用）。 */
+/** 中断 / 模型不可用 / 未登录恢复条的状态覆盖（供实时回放、测试与 Storybook 使用）。 */
 export interface ResumeBannerOverride {
-  kind: 'interrupted' | 'model_unavailable';
+  kind: 'interrupted' | 'model_unavailable' | 'auth_required';
   reason?: string;
   unavailableModel?: string;
   currentHarness?: string;

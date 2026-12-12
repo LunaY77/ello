@@ -671,15 +671,38 @@ function SessionPane({
       };
     }
     if (activeRunId !== null) return null;
+    const latestAuthStreamError = [...runErrors]
+      .reverse()
+      .find((err) => err.code === 'HARNESS_AUTH_REQUIRED');
+    const isAuthRequired =
+      (lastEndedStep?.status === 'failed' &&
+        lastEndedStep.errorCode === 'HARNESS_AUTH_REQUIRED') ||
+      Boolean(latestAuthStreamError);
     const isModelUnavailable =
       lastEndedStep?.status === 'failed' &&
       lastEndedStep.errorCode === 'MODEL_UNAVAILABLE';
     const isInterrupted =
       session?.active_run?.status === 'interrupted' ||
       lastEndedStep?.status === 'interrupted';
-    if (!isModelUnavailable && !isInterrupted) return null;
-    const runKey = lastEndedStep?.runId ?? session?.updated_at ?? 'interrupted';
+    if (!isAuthRequired && !isModelUnavailable && !isInterrupted) return null;
+    const runKey =
+      lastEndedStep?.runId ??
+      latestAuthStreamError?.runId ??
+      session?.updated_at ??
+      'interrupted';
     if (dismissedResumeRun === runKey) return null;
+
+    if (isAuthRequired) {
+      return {
+        runKey,
+        kind: 'auth_required' as const,
+        reason:
+          lastEndedStep?.errorMessage ?? latestAuthStreamError?.message ?? null,
+        unavailableModel: ctx.model,
+        currentHarness: harnessText(ctx.engine),
+        fallbackModels: [] as FallbackModelOption[],
+      };
+    }
 
     const fallbackModels: FallbackModelOption[] = [];
     const seen = new Set<string>([ctx.model]);
@@ -726,6 +749,7 @@ function SessionPane({
     harnesses,
     lastEndedStep,
     resumeOverride,
+    runErrors,
     activeRunId,
     session?.active_run?.status,
     session?.updated_at,

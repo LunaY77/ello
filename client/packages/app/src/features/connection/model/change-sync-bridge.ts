@@ -445,6 +445,11 @@ export class ChangeSyncBridge {
         case 'models': {
           needsBootstrap = true;
           void qc.invalidateQueries({ queryKey: queryKeys.harnesses() });
+          if (entity === 'harness' && (!id || id === 'agy')) {
+            void qc.invalidateQueries({ queryKey: queryKeys.agyAuth() });
+            void qc.invalidateQueries({ queryKey: queryKeys.agyQuota() });
+            void qc.invalidateQueries({ queryKey: ['usage'] });
+          }
           break;
         }
         case 'fs': {

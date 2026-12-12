@@ -215,4 +215,58 @@ describe('C31 technical sections unification', () => {
     expect(await screen.findByText('重新探测引擎失败')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
   });
+
+  it('displays Antigravity signed-out state with Google sign-in card and ToS breaker reset action', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.agyAuthStatus = {
+      authenticated: false,
+      auth_mode: 'unknown',
+      flow: null,
+    };
+    backend.harnesses = backend.harnesses.map((h) =>
+      h.harness_id === 'agy'
+        ? {
+            ...h,
+            healthy: false,
+            authenticated: false,
+            circuit_breaker: {
+              state: 'open',
+              blocked_attempts: 1,
+              error_code: 'HARNESS_TOS_SUSPENDED',
+              reason: '403 TOS_VIOLATION',
+              tripped_at: '2026-12-12T09:50:00.000Z',
+              appeal_url: null,
+            },
+          }
+        : h,
+    );
+
+    render(<EnginesSection />, backend);
+
+    const agyRow = await screen.findByTestId('engine-row-agy');
+    expect(await within(agyRow).findByText('ToS 熔断')).toBeInTheDocument();
+
+    // Reset ToS circuit breaker -> POST /v1/harnesses/agy/circuit-breaker/reset
+    await user.click(screen.getByTestId('agy-reset-breaker-btn'));
+    expect(
+      backend.requests.some(
+        (r) =>
+          r.method === 'POST' &&
+          r.path === '/v1/harnesses/agy/circuit-breaker/reset',
+      ),
+    ).toBe(true);
+    expect(await within(agyRow).findByText('未登录')).toBeInTheDocument();
+
+    // Start Google sign-in inline and verify code
+    await user.click(screen.getByTestId('agy-engines-signin-btn'));
+    const codeInput = await screen.findByTestId('agy-signin-code-input');
+    await user.type(codeInput, '4/0AeanS0_engines_ok');
+    await user.click(screen.getByTestId('agy-signin-submit-code'));
+
+    expect(await within(agyRow).findByText('已登录')).toBeInTheDocument();
+    expect(
+      within(agyRow).getByTestId('agy-engines-switch-btn'),
+    ).toBeInTheDocument();
+  });
 });

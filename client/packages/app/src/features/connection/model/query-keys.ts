@@ -10,6 +10,8 @@ export const queryKeys = {
   bootstrap: () => ['bootstrap'] as const,
   settings: () => ['settings'] as const,
   harnesses: () => ['harnesses'] as const,
+  agyAuth: () => ['harnesses', 'agy', 'auth'] as const,
+  agyQuota: () => ['harnesses', 'agy', 'quota'] as const,
   skills: (
     query: {
       harness_id?: HarnessId;

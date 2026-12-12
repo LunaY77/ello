@@ -35,6 +35,44 @@ export const ModelUnavailable: Story = {
   },
 };
 
+/** 未登录拦截态（折叠）：`-32000 / HARNESS_AUTH_REQUIRED` 展示一键展开 Google 登录按钮。 */
+export const AuthRequired: Story = {
+  args: {
+    kind: 'auth_required',
+    reason: 'Antigravity 返回 -32000：当前 Google 凭证未登录或已失效。',
+    currentHarness: 'Antigravity',
+  },
+};
+
+/** 未登录拦截态（展开登录卡）：就地渲染 `<AgySignInCard />` 等待浏览器授权或粘贴授权码。 */
+export const AuthRequiredExpanded: Story = {
+  args: {
+    kind: 'auth_required',
+    reason: null,
+    currentHarness: 'Antigravity',
+    authExpandedDefault: true,
+    authFlowOverride: {
+      flow_id: 'agy_login_banner_story',
+      intent: 'sign_in',
+      phase: 'waiting',
+      url: 'https://accounts.google.com/o/oauth2/v2/auth?response_type=code&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&state=story123',
+      opens_host_browser: true,
+      expires_at: '2026-12-12T10:05:00.000Z',
+      error: null,
+    },
+  },
+};
+
+/** 未登录拦截态（登录完成）：提供一键「重试上一条消息」。 */
+export const AuthRequiredReadyToRetry: Story = {
+  args: {
+    kind: 'auth_required',
+    reason: null,
+    currentHarness: 'Antigravity',
+    authSignedInDefault: true,
+  },
+};
+
 /** 空态 / 已恢复态：运行状态正常。 */
 export const Empty: Story = {
   args: {

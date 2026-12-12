@@ -10,8 +10,12 @@ import { ResumeBanner } from './ResumeBanner';
 
 import { SessionHandoverDialog } from '@/features/sessions';
 import type { Bot, RecordLine } from '@/lib/api';
+import { FakeBackend } from '@/testing/fake-backend';
 import { createDefaultBots, SEED_BOT_IDS } from '@/testing/fake-seed';
-import { renderWithProviders } from '@/testing/RenderWithProviders';
+import {
+  createTestShell,
+  renderWithProviders,
+} from '@/testing/RenderWithProviders';
 
 const SAMPLE_BOTS: Bot[] = createDefaultBots('2026-12-02T08:00:00.000Z').slice(
   0,
@@ -174,5 +178,45 @@ describe('ResumeBanner & SessionHandoverDialog (UAT #4)', () => {
 
     const sentCard = screen.getByTestId('handoff-receipt-sent');
     expect(sentCard).toHaveTextContent('已移交给 代码审查员 接力处理');
+  });
+
+  it('intercepts HARNESS_AUTH_REQUIRED with inline AgySignInCard and offers one-click retry after Google sign-in', async () => {
+    const user = userEvent.setup();
+    const onResume = vi.fn();
+    const backend = new FakeBackend();
+    backend.agyAuthStatus = {
+      authenticated: false,
+      auth_mode: 'unknown',
+      flow: null,
+    };
+
+    const { container } = renderWithProviders(
+      <ResumeBanner
+        kind="auth_required"
+        reason="Antigravity 返回 -32000：未登录 Google 账号"
+        currentHarness="Antigravity"
+        onResume={onResume}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const banner = screen.getByTestId('resume-banner');
+    expect(banner).toHaveAttribute('data-resume-kind', 'auth_required');
+    expect(banner).toHaveTextContent('HARNESS_AUTH_REQUIRED');
+
+    await user.click(screen.getByTestId('resume-auth-signin-btn'));
+    const codeInput = await screen.findByTestId('agy-signin-code-input');
+    await user.type(codeInput, '4/0AeanS0_banner_retry_ok');
+    await user.click(screen.getByTestId('agy-signin-submit-code'));
+
+    const retryBtn = await screen.findByTestId('resume-auth-retry-btn');
+    expect(retryBtn).toHaveTextContent('重试上一条消息');
+    await user.click(retryBtn);
+    expect(onResume).toHaveBeenCalledWith(undefined);
+
+    const a11y = await axe.run(container, {
+      rules: { 'color-contrast': { enabled: false } },
+    });
+    expect(a11y.violations).toEqual([]);
   });
 });

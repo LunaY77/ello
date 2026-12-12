@@ -110,4 +110,54 @@ describe('ShellStatus (C07 24px StatusBar)', () => {
       'Used 37%',
     );
   });
+
+  it('renders bottom-left Antigravity grouped quota chip, opens popover, refreshes, and syncs on harness/agy/updated SSE', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const shell = createTestShell(backend);
+
+    renderWithProviders(<ShellStatus />, { shell });
+
+    expect(await screen.findByText('Gemini')).toBeInTheDocument();
+    const agyChip = screen.getByTestId('agy-quota-chip');
+    expect(agyChip).toHaveTextContent('22%');
+
+    // Open upward popover and toggle Remaining
+    await user.click(agyChip);
+    const popover = await screen.findByTestId('agy-quota-popover');
+    expect(popover).toHaveTextContent('Antigravity 额度');
+    await user.click(screen.getByTestId('agy-quota-mode-remaining'));
+    expect(
+      screen.getByTestId('agy-bucket-pct-gemini-weekly'),
+    ).toHaveTextContent('78%');
+
+    // Trigger manual refresh -> POST /v1/harnesses/agy/quota/refresh
+    await user.click(screen.getByTestId('agy-quota-refresh-btn'));
+    expect(
+      backend.requests.some(
+        (r) =>
+          r.method === 'POST' && r.path === '/v1/harnesses/agy/quota/refresh',
+      ),
+    ).toBe(true);
+
+    // Emit Global Delta SSE harness/agy/updated with updated quota -> chip updates reactively
+    backend.agyQuota = {
+      ...backend.agyQuota,
+      most_constrained_percent: 64,
+      buckets: (backend.agyQuota.buckets ?? []).map((b) =>
+        b.id === 'gemini-weekly'
+          ? { ...b, used_percent: 64, remaining_fraction: 0.36 }
+          : b,
+      ),
+    };
+    act(() => {
+      backend.emitAgyUpdated({
+        auth_changed: false,
+        quota_updated: true,
+        flow_phase: null,
+      });
+    });
+
+    expect(await screen.findByText('64%')).toBeInTheDocument();
+  });
 });
