@@ -175,6 +175,7 @@ export function createElloDesktopApp(
       tokenStore,
       apiProxy,
       previewRegistry,
+      systemPreferences: runtime.systemPreferences,
       showNotification: runtime.showNotification
         ? (notifyOpts) => {
             runtime.showNotification?.(notifyOpts);

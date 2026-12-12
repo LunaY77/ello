@@ -16,6 +16,7 @@ import {
   KeepAwakeController,
   QuitHoldGuard,
   executeOpenIn,
+  readSafeLocalTextFile,
   registerDesktopIpcHandlers,
   validateCustomApp,
   validateOpenInPath,
@@ -323,5 +324,117 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       rmSync(rootDir, { recursive: true, force: true });
       rmSync(outsideDir, { recursive: true, force: true });
     }
+  });
+
+  it('readSafeLocalTextFile reads plain text files and blocks sensitive, symlink-escaped, binary, and oversized files', () => {
+    const baseDir = mkdtempSync(path.join(tmpdir(), 'ello-local-read-'));
+    try {
+      const skillFile = path.join(baseDir, 'SKILL.md');
+      writeFileSync(skillFile, '# Demo Skill\nline 2\n', 'utf8');
+
+      const envFile = path.join(baseDir, '.env');
+      writeFileSync(envFile, 'SECRET=123\n', 'utf8');
+
+      const sshDir = path.join(baseDir, '.ssh');
+      mkdirSync(sshDir, { recursive: true });
+      const sshKey = path.join(sshDir, 'id_rsa');
+      writeFileSync(sshKey, 'PRIVATE KEY', 'utf8');
+
+      const symlinkToEnv = path.join(baseDir, 'innocent.md');
+      symlinkSync(envFile, symlinkToEnv);
+
+      const binaryFile = path.join(baseDir, 'binary.dat');
+      writeFileSync(
+        binaryFile,
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]),
+      );
+
+      const okRes = readSafeLocalTextFile(skillFile, baseDir);
+      expect(okRes.content).toContain('# Demo Skill');
+      expect(okRes.sizeBytes).toBeGreaterThan(0);
+
+      const tildeRes = readSafeLocalTextFile('~/SKILL.md', baseDir);
+      expect(tildeRes.content).toContain('# Demo Skill');
+
+      expect(() => readSafeLocalTextFile(envFile, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(sshKey, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(symlinkToEnv, baseDir)).toThrow();
+      expect(() => readSafeLocalTextFile(binaryFile, baseDir)).toThrow(
+        /Binary files/i,
+      );
+      expect(() => readSafeLocalTextFile('relative/SKILL.md', baseDir)).toThrow(
+        /absolute/i,
+      );
+      expect(() =>
+        readSafeLocalTextFile(path.join(baseDir, 'missing.md'), baseDir),
+      ).toThrow();
+    } finally {
+      rmSync(baseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('windowTitlebarDoubleClick respects macOS AppleActionOnDoubleClick preferences and toggles maximize/unmaximize', async () => {
+    const mock = createMockElectronRuntime();
+    let maximized = false;
+    let minimizeCount = 0;
+    let maximizeCount = 0;
+    let unmaximizeCount = 0;
+    let doubleClickPref = 'Maximize';
+
+    const windowManager = new WindowManager(mock.runtime);
+    const hostWindow = await windowManager.createMainWindow({
+      appUrl: 'http://127.0.0.1:4198',
+    });
+    hostWindow.minimize = () => {
+      minimizeCount += 1;
+    };
+    hostWindow.isMaximized = () => maximized;
+    hostWindow.maximize = () => {
+      maximized = true;
+      maximizeCount += 1;
+    };
+    hostWindow.unmaximize = () => {
+      maximized = false;
+      unmaximizeCount += 1;
+    };
+
+    const cdpProxy = new CdpWsProxy(windowManager);
+    const keepAwake = new KeepAwakeController(mock.runtime.powerSaveBlocker);
+    const quitHold = new QuitHoldGuard();
+    const unregister = registerDesktopIpcHandlers({
+      ipcMain: mock.runtime.ipcMain,
+      app: mock.runtime.app,
+      shell: mock.runtime.shell,
+      systemPreferences: {
+        getUserDefault: () => doubleClickPref,
+      },
+      windowManager,
+      cdpProxy,
+      keepAwake,
+      quitHold,
+      platform: 'darwin',
+    });
+
+    const handler = mock.ipcHandlers.get(
+      DESKTOP_IPC_CHANNELS.windowTitlebarDoubleClick,
+    );
+    expect(handler).toBeDefined();
+
+    // Default / Maximize -> toggles maximize then unmaximize
+    expect(handler?.({})).toEqual({ action: 'maximize' });
+    expect(maximizeCount).toBe(1);
+    expect(handler?.({})).toEqual({ action: 'unmaximize' });
+    expect(unmaximizeCount).toBe(1);
+
+    // macOS 'Minimize' preference -> minimizes window
+    doubleClickPref = 'Minimize';
+    expect(handler?.({})).toEqual({ action: 'minimize' });
+    expect(minimizeCount).toBe(1);
+
+    // macOS 'None' preference -> noop
+    doubleClickPref = 'None';
+    expect(handler?.({})).toEqual({ action: 'none' });
+
+    unregister();
   });
 });

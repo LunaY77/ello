@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { ArrowDown, GitFork } from 'lucide-react';
 import {
@@ -28,14 +29,22 @@ import {
 } from '../../model/use-sticky-scroll';
 import type { TranscriptState as TranscriptData } from '../../model/use-transcript';
 
+import { ChangedFilesCard, type ChangedFileItem } from './ChangedFilesCard';
 import { DelegationStreamGroup } from './Delegation';
+import { extractDeliverables } from './deliverables';
 import { DraftView } from './DraftView';
 import { MergedSideChatNotice } from './MergedSideChatNotice';
 import { OutboxItem } from './OutboxItem';
 import { PendingMessage } from './PendingMessage';
 import { ProcessTrace, type ProcessStep } from './ProcessTrace';
 import { RunErrorCard } from './RunErrorCard';
-import type { MergedSideChatReceipt, SideChatTurn } from './side-chat-store';
+import { type TranscriptSelectionPayload } from './selection-toolbar-position';
+import { SelectionActionToolbar } from './SelectionActionToolbar';
+import {
+  getSideChatState,
+  type MergedSideChatReceipt,
+  type SideChatTurn,
+} from './side-chat-store';
 import { ActivityLine, StepView } from './StepView';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
 import { TurnRail, type TurnRailItem } from './TurnRail';
@@ -47,15 +56,19 @@ import {
   approvalToolOf,
   useWatchApprovals,
 } from '@/features/approvals';
+import { queryKeys, useWorktreeGitDiff } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { useNow } from '@/hooks/use-now';
-import type { SessionBranchGroup } from '@/lib/api';
+import type { Session, SessionBranchGroup } from '@/lib/api';
+import { draftKey, getComposerDraftsActions } from '@/store/composer-drafts';
 import { type Outgoing, useDeliveredClientMap } from '@/store/connection';
+import { getPrefsActions } from '@/store/prefs';
 import {
   EMPTY_STREAM_RUN_ERRORS,
   type StreamBuffer as Draft,
   type StreamRunError,
 } from '@/store/stream-buffer';
+import { getWorkbenchActions } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 const NO_DRAFTS: readonly Draft[] = [];
@@ -110,6 +123,8 @@ interface Props {
   onReply?: (quote: ReplyQuote) => void;
   /** 暴露回跳句柄，供 ReplyQuoteBar 一键平滑定位并高亮目标消息。 */
   jumpHandleRef?: React.RefObject<TranscriptJumpHandle | null>;
+  /** 可选：当前会话绑定的 Worktree ID，用于在会话底部展示 `ChangedFilesCard`。 */
+  worktreeId?: string | null;
   /** 可选自定义空态内容（例如新建项目对话的负责 Bot 切换器）。 */
   emptyState?: ReactNode;
 }
@@ -284,9 +299,11 @@ export function Transcript({
   onSelectBranch,
   onReply,
   jumpHandleRef,
+  worktreeId,
   emptyState,
 }: Props) {
   const { t, pick } = useI18n();
+  const queryClient = useQueryClient();
   const computedSteps = useMemo(
     () => stepsResult ?? buildSteps(transcript.records),
     [stepsResult, transcript.records],
@@ -351,6 +368,49 @@ export function Transcript({
   }, [transcript.records]);
 
   const turns = useMemo(() => groupTurns(steps), [steps]);
+
+  // 会话底部 ChangedFilesCard：优先读绑定 Worktree 的真实 git diff（uncommitted），无绑定时回退聚合写文件工具调用
+  const gitDiffQuery = useWorktreeGitDiff(
+    worktreeId ?? null,
+    { scope: 'uncommitted', include_hunks: false },
+    Boolean(worktreeId && !running && turns.length > 0),
+  );
+  const prevRunningRef = useRef(running);
+  useEffect(() => {
+    if (prevRunningRef.current && !running && worktreeId) {
+      void gitDiffQuery.refetch();
+    }
+    prevRunningRef.current = running;
+  }, [gitDiffQuery, running, worktreeId]);
+
+  const changedFiles = useMemo<ChangedFileItem[]>(() => {
+    if (turns.length === 0) return [];
+    const diffFiles = gitDiffQuery.data?.files;
+    if (worktreeId && diffFiles && diffFiles.length > 0) {
+      return diffFiles.map((entry) => ({
+        path: entry.path,
+        added: entry.added,
+        deleted: entry.deleted,
+      }));
+    }
+    if (worktreeId && gitDiffQuery.isSuccess) {
+      return [];
+    }
+    // 无绑定 Git Worktree 或离线场景：仅聚合已成功的写文件工具调用，绝不混入 read 或正文提及路径
+    const allToolCalls = steps.flatMap((step) =>
+      step.kind === 'tools' ? step.calls : [],
+    );
+    if (allToolCalls.length === 0) return [];
+    return extractDeliverables({ toolCalls: allToolCalls }).map((item) => ({
+      path: item.path,
+    }));
+  }, [
+    gitDiffQuery.data?.files,
+    gitDiffQuery.isSuccess,
+    steps,
+    turns.length,
+    worktreeId,
+  ]);
   const entries = useMemo<VirtualEntry[]>(() => {
     const list: VirtualEntry[] = [];
     for (const row of placement.leading) {
@@ -412,18 +472,40 @@ export function Transcript({
   ]);
 
   const turnRailItems = useMemo<TurnRailItem[]>(() => {
+    const stripMd = (raw: string): string =>
+      raw
+        .replace(/```[\s\S]*?```/g, ' ')
+        .replace(/::ello-visual\{[^}]*\}/g, ' ')
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/^#{1,6}\s+/gm, '')
+        .replace(/^>\s?/gm, '')
+        .replace(/[`*_~]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
     const items: TurnRailItem[] = [];
     entries.forEach((entry, entryIndex) => {
       if (entry.kind !== 'turn') return;
       const ownerStep = entry.turn.steps.find((step) => step.kind === 'owner');
       if (!ownerStep) return;
-      const preview =
-        ownerStep.input.body.replace(/\s+/g, ' ').trim().slice(0, 80) || '…';
+      const preview = stripMd(ownerStep.input.body).slice(0, 120) || '…';
+      const assistantTexts = entry.turn.steps
+        .filter(
+          (step): step is Extract<Step, { kind: 'text' }> =>
+            step.kind === 'text' && step.text.trim().length > 0,
+        )
+        .map((step) => stripMd(step.text))
+        .filter(Boolean);
+      const assistantSummary = assistantTexts.length
+        ? assistantTexts.join(' ').slice(0, 240)
+        : undefined;
       items.push({
         key: entry.key,
         entryIndex,
         turnNumber: items.length + 1,
         preview,
+        assistantSummary,
       });
     });
     return items;
@@ -551,6 +633,82 @@ export function Transcript({
     }
     setActiveTurnIdx(active);
   }, [onScroll, turnRailItems, virtualizer]);
+
+  const handleSelectionQuote = useCallback(
+    (payload: TranscriptSelectionPayload) => {
+      const id = `q:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
+      getComposerDraftsActions().addQuote(draftKey(sessionId), {
+        id,
+        text: payload.text,
+        sourceStepKey: payload.stepKey,
+      });
+      requestAnimationFrame(() => {
+        const composer =
+          document.getElementById('composer') ??
+          document.querySelector<HTMLElement>(
+            '[data-testid="composer-editor"]',
+          );
+        composer?.focus();
+      });
+    },
+    [sessionId],
+  );
+
+  const handleSelectionSideQuestion = useCallback(
+    (payload: TranscriptSelectionPayload) => {
+      const matchedStep = payload.stepKey
+        ? steps.find((step) => step.key === payload.stepKey)
+        : undefined;
+      const anchorTextStep =
+        matchedStep?.kind === 'text'
+          ? matchedStep
+          : [...steps]
+              .reverse()
+              .find(
+                (step): step is Extract<Step, { kind: 'text' }> =>
+                  step.kind === 'text',
+              );
+      const resolvedSeq = anchorTextStep?.seq ?? Math.max(1, steps.length);
+      const resolvedNodeId = anchorTextStep?.nodeId ?? `nd_seq_${resolvedSeq}`;
+      const currentSession = queryClient.getQueryData<Session>(
+        queryKeys.session(sessionId),
+      );
+      const forkTabId = `fork:${sessionId}:${resolvedSeq}`;
+      const resolvedTitle = currentSession?.title.trim() || t('panel.tabFork');
+      const resolvedBotId = currentSession?.bot_id ?? null;
+      const excerpt = payload.text.slice(0, 320);
+
+      getSideChatState().ensureThread({
+        id: forkTabId,
+        sourceSessionId: sessionId,
+        sourceSeq: resolvedSeq,
+        sourceNodeId: resolvedNodeId,
+        botId: resolvedBotId,
+        title: resolvedTitle,
+        excerpt,
+      });
+
+      const quoteId = `q:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
+      getComposerDraftsActions().addQuote(`fork:${forkTabId}`, {
+        id: quoteId,
+        text: payload.text,
+        sourceStepKey: payload.stepKey,
+      });
+
+      getPrefsActions().setRightPanelOpen(true);
+      getWorkbenchActions().openPanelTab({
+        id: forkTabId,
+        kind: 'fork',
+        sourceSessionId: sessionId,
+        sourceSeq: resolvedSeq,
+        sourceNodeId: resolvedNodeId,
+        botId: resolvedBotId ?? undefined,
+        title: resolvedTitle,
+        excerpt,
+      });
+    },
+    [queryClient, sessionId, steps, t],
+  );
 
   const empty = entries.length === 0 && liveApprovals.length === 0;
   const showTurnRail = !empty && turnRailItems.length > 0;
@@ -792,6 +950,9 @@ export function Transcript({
               ))}
             </div>
           )}
+          {!running && changedFiles.length > 0 && (
+            <ChangedFilesCard files={changedFiles} />
+          )}
           {running && (
             <ActivityLine
               startedAt={runStartedAt(steps, runningRunId)}
@@ -801,6 +962,12 @@ export function Transcript({
           )}
         </div>
       </div>
+
+      <SelectionActionToolbar
+        containerRef={scrollerRef}
+        onQuote={handleSelectionQuote}
+        onSideQuestion={handleSelectionSideQuestion}
+      />
 
       {showTurnRail && (
         <TurnRail

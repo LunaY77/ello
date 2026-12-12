@@ -38,6 +38,7 @@ export {
   usePrimaryWorktreeId,
   useProjects,
   useProjectWorktrees,
+  useResolvedWorkspaceFile,
   useSession,
   useSessionQueue,
   useSessions,

@@ -81,6 +81,20 @@ function installMockElectronBridge() {
     openExternalUrl: vi.fn<ElloDesktopBridge['openExternalUrl']>(() =>
       Promise.resolve({ ok: true as const }),
     ),
+    readLocalTextFile: vi.fn<ElloDesktopBridge['readLocalTextFile']>((req) =>
+      Promise.resolve({
+        ok: true as const,
+        path: req.filePath,
+        content: '# Local Preview',
+        sizeBytes: 15,
+        language: 'markdown',
+      }),
+    ),
+    windowTitlebarDoubleClick: vi.fn<
+      ElloDesktopBridge['windowTitlebarDoubleClick']
+    >(() =>
+      Promise.resolve({ ok: true as const, action: 'maximize' as const }),
+    ),
     setKeepAwake: vi.fn<ElloDesktopBridge['setKeepAwake']>((enabled) =>
       Promise.resolve({ enabled }),
     ),

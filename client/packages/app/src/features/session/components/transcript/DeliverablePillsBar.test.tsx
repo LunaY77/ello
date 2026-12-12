@@ -340,10 +340,11 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
         </TestWrapper>,
       );
 
-      expect(screen.getByText('code content')).toBeInTheDocument();
-      fireEvent.click(screen.getByTestId('html-block-tab-preview'));
+      // 默认直接展示渲染预览（UAT #3）
       const iframe = screen.getByTestId('html-code-block-preview-iframe');
       expect(iframe.getAttribute('sandbox')).toBe('');
+      fireEvent.click(screen.getByTestId('html-block-tab-code'));
+      expect(screen.getByText('code content')).toBeInTheDocument();
     });
 
     it('renders quiet CleanupReceipt and exposes force kill for stubborn processes', () => {

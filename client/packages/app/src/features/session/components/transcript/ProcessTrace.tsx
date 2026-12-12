@@ -17,6 +17,7 @@ import { memo, useId, type ReactNode } from 'react';
 import { diffStats } from '../../model/diff';
 import type { Step } from '../../model/steps';
 import {
+  normalizeToolName,
   toolView,
   type BuiltinView,
   type ToolCall,
@@ -70,20 +71,12 @@ function isErrorCall(call: ToolCall): boolean {
   );
 }
 
-function isFileMutationCall(call: ToolCall): boolean {
-  const view = toolView(call);
-  if (view.name === 'edit') return true;
-  if (view.name === 'write') {
-    return !(view.builtin?.name === 'write' && view.builtin.output?.created);
-  }
-  return false;
-}
-
 function categoryOf(name: string): CategoryKind {
-  if (name === 'bash' || name === 'bash_output') return 'command';
-  if (name === 'read') return 'read';
-  if (name === 'glob' || name === 'grep') return 'search';
-  if (name === 'edit' || name === 'write') return 'edit';
+  const normalized = normalizeToolName(name);
+  if (normalized === 'bash' || normalized === 'bash_output') return 'command';
+  if (normalized === 'read') return 'read';
+  if (normalized === 'glob' || normalized === 'grep') return 'search';
+  if (normalized === 'edit' || normalized === 'write') return 'edit';
   return 'other';
 }
 
@@ -166,7 +159,6 @@ export const ProcessTrace = memo(function ProcessTrace({
   const routineCalls = allCalls.filter(
     (call) => !isAskedCall(call) && !isErrorCall(call),
   );
-  const hasEditDiff = routineCalls.some(isFileMutationCall);
   const hasRunningCall = allCalls.some(
     (call) => toolView(call).status === 'running',
   );
@@ -249,9 +241,9 @@ export const ProcessTrace = memo(function ProcessTrace({
   const totalStepsCount =
     reasoningSteps.length + routineCalls.length + errorCalls.length;
   const isLive = live || hasRunningCall;
-  // 有编辑 Diff、错误、审批或正在运行时默认展开 L1；已完成纯读/检查历史轮次默认收起至无框 L1 行。
+  // 冻结规范 §4.1：已完成且无错误、无待处理审批的轮次，L1 一律默认收起为 1 行无框摘要
   const defaultOpenL1 =
-    isLive || errorCalls.length > 0 || hasEditDiff || askedCalls.length > 0;
+    isLive || errorCalls.length > 0 || askedCalls.length > 0;
   const l1Open = storedL1 ?? defaultOpenL1;
 
   const durationText =
@@ -481,9 +473,19 @@ const FramelessToolRow = memo(function FramelessToolRow({
     );
   const expandable = body !== null;
   const expanded = expandable && (stored ?? defaultToolExpanded(view));
-  const Icon = TOOL_ICONS[view.name] ?? Square;
+  const normalizedName = normalizeToolName(view.name);
+  const Icon = TOOL_ICONS[normalizedName] ?? Square;
   const pathLike =
-    view.name === 'read' || view.name === 'write' || view.name === 'edit';
+    normalizedName === 'read' ||
+    normalizedName === 'write' ||
+    normalizedName === 'edit' ||
+    normalizedName === 'bash';
+  const bashExitCode =
+    view.builtin?.name === 'bash' && view.builtin.output
+      ? view.builtin.output.exit_code
+      : view.builtin?.name === 'bash_output' && view.builtin.output
+        ? view.builtin.output.exit_code
+        : null;
   const stats = renderChangeStats(view.builtin, (n) =>
     t('trace.addedLines', { n }),
   );
@@ -512,10 +514,23 @@ const FramelessToolRow = memo(function FramelessToolRow({
       </span>
       {stats}
       <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
-        {view.summary && (
-          <span className="hidden max-w-60 truncate text-2xs text-muted-foreground @[560px]:inline">
-            {view.summary}
+        {bashExitCode !== null ? (
+          <span
+            className={cn(
+              'font-mono text-2xs tabular-nums',
+              bashExitCode === 0
+                ? 'text-muted-foreground/75'
+                : 'text-destructive',
+            )}
+          >
+            exit {bashExitCode}
           </span>
+        ) : (
+          view.summary && (
+            <span className="hidden max-w-60 truncate text-2xs text-muted-foreground @[560px]:inline">
+              {view.summary}
+            </span>
+          )
         )}
         <ToolStatusBadge view={view} />
       </span>

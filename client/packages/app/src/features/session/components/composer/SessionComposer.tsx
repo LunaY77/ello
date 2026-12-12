@@ -25,6 +25,7 @@ import {
   type SlashCommand,
 } from './ComposerMenus';
 import { ComposerQueueBar } from './ComposerQueueBar';
+import { ComposerQuoteChipsBar } from './ComposerQuoteChip';
 import { ComposerCard, ComposerFrame, ComposerToolbar } from './ComposerShell';
 import { ComposerSuggestPopover } from './ComposerSuggestPopover';
 import { ContextPopover } from './ContextPopover';
@@ -89,6 +90,7 @@ import {
   type Attachment,
   type ComposerChip,
   type ComposerDraft as Draft,
+  composeTextWithQuotes,
   draftKey,
   EMPTY_COMPOSER_DRAFT as EMPTY_DRAFT,
   getComposerDraftsState,
@@ -570,7 +572,10 @@ export function SessionComposer({
   const clearDraft = useComposerDraftsActions().clearDraft;
   const removeBrowserComment = useComposerDraftsActions().removeBrowserComment;
   const clearBrowserComments = useComposerDraftsActions().clearBrowserComments;
+  const removeQuote = useComposerDraftsActions().removeQuote;
+  const popLastQuote = useComposerDraftsActions().popLastQuote;
   const browserComments = draft.browserComments ?? [];
+  const quotes = draft.quotes ?? [];
   const rawChips = useComposerChips(key);
   const removeComposerChip = useComposerDraftsActions().removeComposerChip;
   const clearComposerChips = useComposerDraftsActions().clearComposerChips;
@@ -858,7 +863,8 @@ export function SessionComposer({
   const hasContent =
     serialized.hasContent ||
     draft.attachments.length > 0 ||
-    browserComments.length > 0;
+    browserComments.length > 0 ||
+    quotes.length > 0;
   const canSend = hasContent && !busy;
 
   const updateDraft = useCallback(
@@ -1045,10 +1051,12 @@ export function SessionComposer({
       const currentDoc = editorRef.current?.getSerialized() ?? serialized;
       const latestDraft = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
       const latestBrowserComments = latestDraft.browserComments ?? [];
+      const latestQuotes = latestDraft.quotes ?? [];
       const contentReady =
         currentDoc.hasContent ||
         latestDraft.attachments.length > 0 ||
-        latestBrowserComments.length > 0;
+        latestBrowserComments.length > 0 ||
+        latestQuotes.length > 0;
       if (!contentReady || busy) return;
 
       // C14 发送前门禁：若存在未重绑的失效 `image_ref`，阻断发送并聚焦首个失效芯片
@@ -1073,6 +1081,7 @@ export function SessionComposer({
         !running &&
         latestDraft.attachments.length === 0 &&
         latestBrowserComments.length === 0 &&
+        latestQuotes.length === 0 &&
         currentDoc.segments.length === 1 &&
         currentDoc.segments[0]?.type === 'slash_command'
       ) {
@@ -1092,8 +1101,12 @@ export function SessionComposer({
         currentDoc.segments,
         latestDraft.attachments,
       );
-      const composed = composeSubmissionWithBrowserComments(
+      const textWithQuotes = composeTextWithQuotes(
         currentDoc.plainText,
+        latestQuotes,
+      );
+      const composed = composeSubmissionWithBrowserComments(
+        textWithQuotes,
         latestDraft.attachments,
         latestBrowserComments,
       );
@@ -1775,6 +1788,22 @@ export function SessionComposer({
         }
       }
 
+      // 编辑器首位空文本按 Backspace：移除最后一个划词引用胶囊
+      if (
+        event.key === 'Backspace' &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !mod
+      ) {
+        const currentDoc = editorRef.current?.getSerialized();
+        const latestQuotes = getComposerDraftsState().drafts[key]?.quotes ?? [];
+        if (currentDoc && !currentDoc.hasContent && latestQuotes.length > 0) {
+          event.preventDefault();
+          popLastQuote(key);
+          return true;
+        }
+      }
+
       // 空输入态按 ↑/↓ 浏览历史消息
       if (
         (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
@@ -1814,6 +1843,8 @@ export function SessionComposer({
       drillBot,
       handleSelectSuggest,
       history,
+      key,
+      popLastQuote,
       promoteQueueHead,
       queue.length,
       recallQueuedItem,
@@ -1973,6 +2004,13 @@ export function SessionComposer({
           onRemoveAllMissingImages={
             hasMissingImageError ? handleRemoveAllMissingImages : undefined
           }
+        />
+
+        <ComposerQuoteChipsBar
+          quotes={quotes}
+          onRemove={(quoteId) => {
+            removeQuote(key, quoteId);
+          }}
         />
 
         <div className="px-3 pt-2.5 pb-1.5">

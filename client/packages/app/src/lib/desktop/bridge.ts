@@ -13,6 +13,8 @@ import type {
   DesktopAuthorizeHtmlPreviewRequest,
   DesktopAuthorizeHtmlPreviewResult,
   DesktopLogLevel,
+  DesktopReadLocalTextFileResult,
+  DesktopTitlebarDoubleClickResult,
   ElloDesktopBridge,
   OpenInOutcome,
   OpenInTarget,
@@ -731,6 +733,50 @@ export async function revokeDesktopHtmlPreview(
   } catch {
     return false;
   }
+}
+
+/** 受控只读读取本机绝对路径文本文件（如内置 SKILL.md 或跨仓源码）；纯 Web 环境返回 null。 */
+export async function readDesktopLocalTextFile(
+  filePath: string,
+): Promise<DesktopReadLocalTextFileResult | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.readLocalTextFile !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.readLocalTextFile({ filePath });
+  } catch (error) {
+    throw normalizeBridgeError(error);
+  }
+}
+
+/** 触发 Electron 窗口标题栏空白区双击缩放/最小化（遵循 macOS 系统偏好）；纯 Web 环境静默返回 null。 */
+export async function desktopTitlebarDoubleClick(): Promise<DesktopTitlebarDoubleClickResult | null> {
+  const bridge = getElectronDesktopBridge();
+  if (!bridge || typeof bridge.windowTitlebarDoubleClick !== 'function') {
+    return null;
+  }
+  try {
+    return await bridge.windowTitlebarDoubleClick();
+  } catch {
+    return null;
+  }
+}
+
+const TITLEBAR_INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, [role="button"], [role="tab"], [role="combobox"], .app-no-drag';
+
+/** 统一的顶栏空白区双击处理：自动忽略内部交互控件点击，仅在空白拖拽区触发系统双击缩放。 */
+export function handleTitlebarDoubleClick(event: {
+  target: EventTarget | null;
+}): void {
+  if (
+    event.target instanceof Element &&
+    event.target.closest(TITLEBAR_INTERACTIVE_SELECTOR)
+  ) {
+    return;
+  }
+  void desktopTitlebarDoubleClick();
 }
 
 /** 订阅来自桌面主进程的浏览器实时事件（虚拟光标 / 人工接力 / 标签更新 / 元素批注增删改），返回统一清理函数。 */

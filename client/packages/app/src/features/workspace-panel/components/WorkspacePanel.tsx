@@ -11,6 +11,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
+import { handleTitlebarDoubleClick } from '@/lib/desktop';
 import { shortcutText } from '@/lib/keymap';
 import { usePrefsActions } from '@/store/prefs';
 import {
@@ -70,8 +71,9 @@ export function WorkspacePanel({ botId }: WorkspacePanelProps) {
   const headerBar = (
     <div
       data-testid="inspector-tab-bar"
+      onDoubleClick={handleTitlebarDoubleClick}
       className={cn(
-        'flex h-9 w-full min-w-0 items-center justify-between gap-1 bg-card px-1.5 select-none',
+        'app-drag-region flex h-9 w-full min-w-0 items-center justify-between gap-1 bg-card px-1.5 select-none',
         !usePortalHeader && 'border-b border-border',
       )}
     >

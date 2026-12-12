@@ -197,4 +197,32 @@ flowchart LR
     expect(screen.getByText('沙箱预览')).toBeInTheDocument();
     expect(screen.queryByText('ello-preview://')).not.toBeInTheDocument();
   });
+
+  it('UAT #1: opens Mermaid fullscreen dialog at near-full viewport with zoom controls', async () => {
+    render(
+      <TestWrapper>
+        <MarkdownRichPreview
+          worktreeId={null}
+          filePath="docs/arch.md"
+          viewMode="preview"
+          onViewModeChange={() => undefined}
+          contentOverride={[
+            '# 架构图',
+            '',
+            '```mermaid',
+            'graph LR',
+            '  Agent[Agent CLI] --> Bridge[Internal Bridge]',
+            '  Bridge --> Kernel[Ello Kernel]',
+            '```',
+          ].join('\n')}
+        />
+      </TestWrapper>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '全屏查看图表' }));
+    const dialog = await screen.findByTestId('mermaid-fullscreen-dialog');
+    expect(dialog.className).toContain('w-[calc(100vw-32px)]');
+    expect(dialog.className).toContain('h-[calc(100vh-32px)]');
+    expect(dialog.textContent).toContain('100%');
+  });
 });

@@ -38,6 +38,7 @@ import {
 import { useI18n } from '@/hooks/use-i18n';
 import { useNativeBrowserOcclusion } from '@/hooks/use-native-browser-occlusion';
 import { isBotColorToken, isBotIconName } from '@/lib/api';
+import { handleTitlebarDoubleClick } from '@/lib/desktop';
 import { isMac } from '@/lib/platform';
 import type {
   BotSpaceLayout,
@@ -336,6 +337,7 @@ function PaneTabStrip({
     event.stopPropagation();
     setDragOverTabId(null);
     setStripDragOver(false);
+    onTabDragStateChange?.(null);
     const payload = parseDragPayload(event);
     if (!payload || payload.tabId === targetTab.id || targetTab.pinned) return;
 
@@ -356,6 +358,7 @@ function PaneTabStrip({
     event.preventDefault();
     setDragOverTabId(null);
     setStripDragOver(false);
+    onTabDragStateChange?.(null);
     const payload = parseDragPayload(event);
     if (!payload) return;
     if (payload.fromPane !== pane) {
@@ -393,8 +396,9 @@ function PaneTabStrip({
         setStripDragOver(false);
       }}
       onDrop={handleDropOnStrip}
+      onDoubleClick={handleTitlebarDoubleClick}
       className={cn(
-        'flex h-full min-w-0 items-center bg-background transition-colors',
+        'app-drag-region flex h-full min-w-0 items-center bg-background transition-colors',
         widthStyle ? 'shrink-0 border-r border-border' : 'flex-1',
         stripDragOver && 'bg-accent/35',
       )}
@@ -875,7 +879,8 @@ export function SpaceTabBar({
     return (
       <div
         data-testid="space-tab-bar-group"
-        className="flex h-full min-w-0 flex-1 items-center gap-1 bg-background px-1.5"
+        onDoubleClick={handleTitlebarDoubleClick}
+        className="app-drag-region flex h-full min-w-0 flex-1 items-center gap-1 bg-background px-1.5"
       >
         <div
           aria-current="page"
@@ -899,7 +904,8 @@ export function SpaceTabBar({
     <div
       data-testid="space-tab-bar"
       data-split={isSplit ? 'true' : 'false'}
-      className="flex h-full min-w-0 flex-1 items-center bg-background"
+      onDoubleClick={handleTitlebarDoubleClick}
+      className="app-drag-region flex h-full min-w-0 flex-1 items-center bg-background"
     >
       <PaneTabStrip
         pane="primary"

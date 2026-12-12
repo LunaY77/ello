@@ -55,6 +55,7 @@ export interface BotSpaceWorkspaceProps {
   groupId: string | null;
   layout: BotSpaceLayout;
   draggingTab: SpaceTabDragPayload | null;
+  onClearDraggingTab?: () => void;
   onFocusPane: (pane: SpacePaneKey) => void;
   onMoveTabAcrossPanes: (
     fromPane: SpacePaneKey,
@@ -319,6 +320,7 @@ export function BotSpaceWorkspace({
   groupId,
   layout,
   draggingTab,
+  onClearDraggingTab,
   onFocusPane,
   onMoveTabAcrossPanes,
   onCreateTab,
@@ -457,6 +459,7 @@ export function BotSpaceWorkspace({
   const handleRightEdgeDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     setRightDropHover(false);
+    onClearDraggingTab?.();
     const raw = event.dataTransfer.getData(TAB_DRAG_MIME);
     if (!raw) return;
     try {

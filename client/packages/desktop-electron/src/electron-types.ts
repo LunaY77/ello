@@ -109,6 +109,10 @@ export interface ElectronBrowserWindow {
   hide?(): void;
   focus?(): void;
   isMinimized?(): boolean;
+  minimize?(): void;
+  isMaximized?(): boolean;
+  maximize?(): void;
+  unmaximize?(): void;
   restore?(): void;
   isVisible?(): boolean;
   isDestroyed(): boolean;
@@ -224,6 +228,11 @@ export interface ElectronApp {
   ): void;
 }
 
+/** Electron `systemPreferences` 最小受控接口（用于读取 macOS 标题栏双击偏好）。 */
+export interface ElectronSystemPreferences {
+  getUserDefault?(key: string, type: 'string'): string;
+}
+
 /** Electron 30+ 主进程运行时依赖集合（支持单测完整注入）。 */
 export interface ElectronRuntime {
   app: ElectronApp;
@@ -231,6 +240,7 @@ export interface ElectronRuntime {
   powerSaveBlocker: ElectronPowerSaveBlocker;
   shell: ElectronShell;
   safeStorage?: ElectronSafeStorage;
+  systemPreferences?: ElectronSystemPreferences;
   protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
@@ -264,6 +274,7 @@ interface RawElectronModule {
   powerSaveBlocker: ElectronPowerSaveBlocker;
   shell: ElectronShell;
   safeStorage?: ElectronSafeStorage;
+  systemPreferences?: ElectronSystemPreferences;
   protocol?: ElectronProtocol;
   session: {
     fromPartition(partition: string): ElectronSession;
@@ -318,6 +329,7 @@ export function loadElectronRuntime(): ElectronRuntime {
     powerSaveBlocker: mod.powerSaveBlocker,
     shell: mod.shell,
     safeStorage: mod.safeStorage,
+    systemPreferences: mod.systemPreferences,
     protocol: mod.protocol,
     session: mod.session,
     createBrowserWindow: ({

@@ -447,12 +447,29 @@
   }
 }
 
+.ello-markdown :not(pre) > code {
+  border-radius: 5px;
+  background-color: var(--muted);
+  padding: 1px 6px;
+  font-size: 0.9em;
+}
+
 .ello-markdown pre {
   overflow-x: auto;
   white-space: pre;
 }
 
-.ello-markdown pre code {
+.ello-markdown pre,
+.ello-markdown pre code,
+.ello-markdown pre code span,
+.ello-markdown pre .line,
+.ello-markdown [data-streamdown='code-block'] code {
+  background: transparent !important;
+  background-color: transparent !important;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
   white-space: pre;
   word-break: normal;
   overflow-wrap: normal;

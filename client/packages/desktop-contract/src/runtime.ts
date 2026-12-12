@@ -85,6 +85,10 @@ export const DESKTOP_INVOKE_ROUTES: Readonly<DesktopInvokeMap> =
       'ello:desktop:preview:authorize-html',
     ),
     previewRevoke: defineInvokeRoute('ello:desktop:preview:revoke'),
+    readLocalTextFile: defineInvokeRoute('ello:desktop:fs:read-local-text'),
+    windowTitlebarDoubleClick: defineInvokeRoute(
+      'ello:desktop:window:titlebar-double-click',
+    ),
   });
 
 /** 全部受控主进程推送事件 IPC 路由注册表（与 `DesktopEventMap` 编译期双向锁死）。 */
@@ -147,6 +151,9 @@ export const DESKTOP_IPC_CHANNELS: DesktopIpcChannels = Object.freeze({
   browserFocusComment: DESKTOP_INVOKE_ROUTES.browserFocusComment.channel,
   previewAuthorizeHtml: DESKTOP_INVOKE_ROUTES.previewAuthorizeHtml.channel,
   previewRevoke: DESKTOP_INVOKE_ROUTES.previewRevoke.channel,
+  readLocalTextFile: DESKTOP_INVOKE_ROUTES.readLocalTextFile.channel,
+  windowTitlebarDoubleClick:
+    DESKTOP_INVOKE_ROUTES.windowTitlebarDoubleClick.channel,
   eventAgentCursor: DESKTOP_EVENT_ROUTES.eventAgentCursor.channel,
   eventHandoffRequired: DESKTOP_EVENT_ROUTES.eventHandoffRequired.channel,
   eventTabUpdated: DESKTOP_EVENT_ROUTES.eventTabUpdated.channel,
@@ -262,6 +269,8 @@ export function createElloDesktopBridge(
       invoke('browserFocusComment', browserTabId, commentId, labels),
     authorizeHtmlPreview: (request) => invoke('previewAuthorizeHtml', request),
     revokeHtmlPreview: (token) => invoke('previewRevoke', token),
+    readLocalTextFile: (request) => invoke('readLocalTextFile', request),
+    windowTitlebarDoubleClick: () => invoke('windowTitlebarDoubleClick'),
     onAgentCursor: (listener) => subscribe('eventAgentCursor', listener),
     onHandoffRequired: (listener) =>
       subscribe('eventHandoffRequired', listener),

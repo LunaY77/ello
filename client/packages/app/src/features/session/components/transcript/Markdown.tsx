@@ -1,13 +1,6 @@
 import { cjk } from '@streamdown/cjk';
 import { code } from '@streamdown/code';
-import {
-  Component,
-  isValidElement,
-  memo,
-  useMemo,
-  type ComponentPropsWithoutRef,
-  type ReactNode,
-} from 'react';
+import { Component, memo, useMemo, type ReactNode } from 'react';
 import {
   defaultRehypePlugins,
   defaultRemarkPlugins,
@@ -27,13 +20,15 @@ import {
   AssistantItemRefChip,
   type ItemChipStatus,
 } from './AssistantRefChip';
-import { createRemarkElloVisual } from './ello-visual-plugin';
+import {
+  createRehypeHtmlPreview,
+  createRemarkElloVisual,
+} from './ello-visual-plugin';
 import {
   generateRandomHex,
   holdIncompleteVisualDirective,
 } from './ello-visual-security';
 import { ElloVisualCard } from './ElloVisualCard';
-import { isCompleteHtmlDocument } from './html-preview-sanitize';
 import { HtmlCodeBlockPreview } from './HtmlCodeBlockPreview';
 import { sanitizeMarkdownUrl } from './markdown-url';
 
@@ -197,41 +192,6 @@ const LINK_SAFETY = {
   renderModal: (props: LinkSafetyModalProps) => <LinkConfirm {...props} />,
 };
 
-function extractCodeBlockMeta(children: ReactNode): {
-  language?: string;
-  codeText: string;
-} | null {
-  if (!isValidElement(children)) return null;
-  const props = children.props as {
-    className?: unknown;
-    children?: unknown;
-  };
-  const className = typeof props.className === 'string' ? props.className : '';
-  const langMatch = /\blanguage-([a-z0-9_-]+)/i.exec(className);
-  const rawCode =
-    typeof props.children === 'string'
-      ? props.children
-      : Array.isArray(props.children)
-        ? props.children.map((c) => (typeof c === 'string' ? c : '')).join('')
-        : '';
-  return {
-    language: langMatch?.[1],
-    codeText: rawCode,
-  };
-}
-
-function RenderPre(props: ComponentPropsWithoutRef<'pre'>) {
-  const meta = extractCodeBlockMeta(props.children);
-  if (meta && isCompleteHtmlDocument(meta.language, meta.codeText)) {
-    return (
-      <HtmlCodeBlockPreview codeText={meta.codeText}>
-        <pre {...props} />
-      </HtmlCodeBlockPreview>
-    );
-  }
-  return <pre {...props} />;
-}
-
 interface Props {
   text: string;
   /** 正在输出：补全未闭合的 Markdown，新文字淡入，末尾带“正在输出”的点。 */
@@ -258,10 +218,36 @@ export const Markdown = memo(function Markdown({
     () => [...REMARK_PLUGINS, createRemarkElloVisual(renderNonce)],
     [renderNonce],
   );
+  const rehypePlugins = useMemo(
+    () => [...REHYPE_PLUGINS, createRehypeHtmlPreview(renderNonce)],
+    [renderNonce],
+  );
   const components = useMemo<Components & Record<string, unknown>>(
     () => ({
       ...MARKDOWN_COMPONENTS,
-      pre: RenderPre,
+      'ello-html-preview': (props: Record<string, unknown>) => {
+        const nodeNonce =
+          typeof props['data-ello-html-nonce'] === 'string'
+            ? props['data-ello-html-nonce']
+            : '';
+        if (!nodeNonce || nodeNonce !== renderNonce) {
+          return null;
+        }
+        const codeText =
+          typeof props['data-ello-html-code'] === 'string'
+            ? props['data-ello-html-code']
+            : '';
+        if (!codeText) return null;
+        return (
+          <HtmlCodeBlockPreview codeText={codeText}>
+            <pre className="overflow-x-auto bg-card p-3 font-mono text-xs leading-relaxed text-foreground">
+              <code className="bg-transparent p-0 font-mono text-xs text-foreground">
+                {codeText}
+              </code>
+            </pre>
+          </HtmlCodeBlockPreview>
+        );
+      },
       'ello-visual-card': (props: Record<string, unknown>) => {
         const nodeNonce =
           typeof props['data-ello-visual-nonce'] === 'string'
@@ -299,7 +285,7 @@ export const Markdown = memo(function Markdown({
         animated={streaming && !reducedMotion()}
         plugins={PLUGINS}
         remarkPlugins={remarkPlugins}
-        rehypePlugins={REHYPE_PLUGINS}
+        rehypePlugins={rehypePlugins}
         components={components}
         shikiTheme={SHIKI_THEMES}
         controls={streaming || draft ? NO_CONTROLS : CONTROLS}

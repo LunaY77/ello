@@ -982,6 +982,7 @@ function SessionPane({
         branchGroupsByNodeId={branchGroupsByNodeId}
         onSelectBranch={handleSelectBranch}
         jumpHandleRef={jumpHandleRef}
+        worktreeId={session?.worktree_id ?? null}
         emptyState={
           showOwnerPicker && ctx.bot ? (
             <EmptySessionOwnerPicker

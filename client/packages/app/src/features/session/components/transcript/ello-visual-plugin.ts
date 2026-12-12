@@ -2,9 +2,11 @@ import {
   ELLO_VISUAL_MAX_CARDS_PER_MESSAGE,
   validateElloVisualFilename,
 } from './ello-visual-security';
+import { isCompleteHtmlDocument } from './html-preview-sanitize';
 
 interface MdastNode {
   type: string;
+  lang?: string | null;
   value?: string;
   children?: MdastNode[];
   data?: {
@@ -98,6 +100,78 @@ export function createRemarkElloVisual(renderNonce: string) {
           },
         };
       }
+    };
+  };
+}
+
+interface HastNodeLike {
+  type: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNodeLike[];
+}
+
+function readHastPlainText(node: HastNodeLike): string {
+  if (node.type === 'text')
+    return typeof node.value === 'string' ? node.value : '';
+  if (!Array.isArray(node.children)) return '';
+  return node.children.map(readHastPlainText).join('');
+}
+
+function extractHastCodeLanguage(codeNode: HastNodeLike): string | undefined {
+  const rawClass = codeNode.properties?.className;
+  const classes = Array.isArray(rawClass)
+    ? rawClass.filter((item): item is string => typeof item === 'string')
+    : typeof rawClass === 'string'
+      ? rawClass.split(/\s+/)
+      : [];
+  for (const cls of classes) {
+    const match = /^language-([a-z0-9_-]+)$/i.exec(cls);
+    if (match?.[1]) return match[1];
+  }
+  return undefined;
+}
+
+/**
+ * Rehype 完整 HTML 代码块转换插件（置于 `defaultRehypePlugins` 之后）：
+ * - 仅将满足 `isCompleteHtmlDocument(lang, value)` 的 `<pre><code class="language-html">` 转为 `<ello-html-preview>`；
+ * - 置于 `rehype-sanitize` 之后避免自定义节点被剥离，同时通过 `renderNonce` 杜绝手写原始 HTML 伪造；
+ * - 彻底避免覆盖 `<Streamdown components={{ pre }}>`，保证 Python / TS / Bash 等普通代码块 100% 走原生 `@streamdown/code` Shiki 卡片。
+ */
+export function createRehypeHtmlPreview(renderNonce: string) {
+  return function rehypeHtmlPreview() {
+    const walk = (node: HastNodeLike) => {
+      if (!Array.isArray(node.children)) return;
+      for (let i = 0; i < node.children.length; i += 1) {
+        const child = node.children[i];
+        if (!child || child.type !== 'element') continue;
+        if (child.tagName === 'pre' && Array.isArray(child.children)) {
+          const codeNode = child.children.find(
+            (sub) => sub.type === 'element' && sub.tagName === 'code',
+          );
+          if (codeNode) {
+            const lang = extractHastCodeLanguage(codeNode);
+            const codeText = readHastPlainText(codeNode);
+            if (isCompleteHtmlDocument(lang, codeText)) {
+              node.children[i] = {
+                type: 'element',
+                tagName: 'ello-html-preview',
+                properties: {
+                  'data-ello-html-code': codeText,
+                  'data-ello-html-nonce': renderNonce,
+                },
+                children: [],
+              };
+              continue;
+            }
+          }
+        }
+        walk(child);
+      }
+    };
+    return (tree: HastNodeLike) => {
+      walk(tree);
     };
   };
 }

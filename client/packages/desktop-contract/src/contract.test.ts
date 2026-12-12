@@ -91,6 +91,8 @@ describe('@ello/desktop-contract', () => {
       allowedRoot: '/tmp/wt',
     });
     await bridge.revokeHtmlPreview('tok_123');
+    await bridge.readLocalTextFile({ filePath: '/tmp/SKILL.md' });
+    await bridge.windowTitlebarDoubleClick();
 
     expect(invoked).toEqual([
       { channel: DESKTOP_IPC_CHANNELS.localApiPort, args: [] },
@@ -102,6 +104,14 @@ describe('@ello/desktop-contract', () => {
         args: [{ filePath: 'demo.html', allowedRoot: '/tmp/wt' }],
       },
       { channel: DESKTOP_IPC_CHANNELS.previewRevoke, args: ['tok_123'] },
+      {
+        channel: DESKTOP_IPC_CHANNELS.readLocalTextFile,
+        args: [{ filePath: '/tmp/SKILL.md' }],
+      },
+      {
+        channel: DESKTOP_IPC_CHANNELS.windowTitlebarDoubleClick,
+        args: [],
+      },
     ]);
 
     const received: number[] = [];

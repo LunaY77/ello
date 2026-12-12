@@ -239,7 +239,9 @@ describe('ElloVisualCard theme sync, source verification & security hardening', 
         </HtmlCodeBlockPreview>
       </TestWrapper>,
     );
-    expect(screen.getByTestId('html-block-tab-code')).toHaveTextContent('Code');
+    expect(screen.getByTestId('html-block-tab-code')).toHaveTextContent(
+      'Source',
+    );
     expect(screen.getByTestId('html-block-tab-preview')).toHaveTextContent(
       'Preview',
     );

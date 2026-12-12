@@ -1,6 +1,6 @@
 import { toast } from 'sonner';
 
-import type { Bot, Project, Session, TreeNode } from '@/lib/api';
+import type { Bot, Project, Session, TreeNode, Worktree } from '@/lib/api';
 import { openLink } from '@/lib/links';
 import { navigate, navigateBot } from '@/lib/navigation';
 import { getPrefsActions } from '@/store/prefs';
@@ -21,6 +21,7 @@ export interface WorkspaceFileRef {
 export interface WorkspaceRefContext {
   filePaths?: readonly string[];
   projects?: readonly Pick<Project, 'id' | 'name'>[];
+  worktrees?: readonly Pick<Worktree, 'id' | 'path'>[];
   bots?: readonly Pick<Bot, 'id' | 'handle'>[];
   sessions?: readonly Pick<Session, 'id'>[];
 }
@@ -95,10 +96,22 @@ export function resolveWorkspaceFilePath(
   isDir: boolean,
   ctx: WorkspaceRefContext | null | undefined,
 ): { file: string; isDir: boolean } {
-  const normalized = path
+  let normalized = path
     .replaceAll('\\', '/')
     .replace(/^\.\//, '')
     .replace(/\/+$/, '');
+
+  // 若绝对路径落于已加载的某个 Worktree 根目录下，先剥离根前缀还原为工作区相对路径
+  if (normalized.startsWith('/') && ctx?.worktrees?.length) {
+    for (const wt of ctx.worktrees) {
+      const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
+      if (wtRoot && normalized.startsWith(`${wtRoot}/`)) {
+        normalized = normalized.slice(wtRoot.length + 1);
+        break;
+      }
+    }
+  }
+
   const allFiles = ctx?.filePaths ?? [];
   if (allFiles.length === 0) {
     return { file: normalized, isDir };

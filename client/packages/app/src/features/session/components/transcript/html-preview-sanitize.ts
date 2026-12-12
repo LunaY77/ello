@@ -27,3 +27,25 @@ export function sanitizeStaticHtmlPreview(rawHtml: string): string {
       '',
     );
 }
+
+/** 为静态零脚本 HTML 预览注入当前宿主亮暗 `color-scheme` 与语义主题变量，避免暗黑模式首帧刺眼白底闪烁。 */
+export function wrapStaticHtmlPreviewWithTheme(
+  sanitizedHtml: string,
+  dark: boolean,
+  vars: Record<string, string>,
+): string {
+  const decls = Object.entries(vars)
+    .map(([k, v]) => `  ${k}: ${v};`)
+    .join('\n');
+  const styleTag = `<style data-ello-static-theme>:root {\n  color-scheme: ${dark ? 'dark' : 'light'};\n${decls}\n}\nhtml, body { background: var(--background, transparent); color: var(--foreground, inherit); font-family: var(--font-sans, system-ui, sans-serif); }</style>`;
+  if (/<head[\s>]/i.test(sanitizedHtml)) {
+    return sanitizedHtml.replace(/<head([^>]*)>/i, `<head$1>${styleTag}`);
+  }
+  if (/<html[\s>]/i.test(sanitizedHtml)) {
+    return sanitizedHtml.replace(
+      /<html([^>]*)>/i,
+      `<html$1><head>${styleTag}</head>`,
+    );
+  }
+  return `<!doctype html><html${dark ? ' class="dark"' : ''}><head>${styleTag}</head><body>${sanitizedHtml}</body></html>`;
+}

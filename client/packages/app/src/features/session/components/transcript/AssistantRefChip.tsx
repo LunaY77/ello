@@ -22,7 +22,11 @@ import { fileBaseName } from './user-message-tokens';
 
 import { BotAvatar } from '@/components/bot-avatar';
 import { BotItemStatusIcon, type BotItemStatus } from '@/components/status';
-import { useBots, useProjects } from '@/features/connection';
+import {
+  useBootstrapWorktrees,
+  useBots,
+  useProjects,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { TreeResponse } from '@/lib/api';
 import { harnessText } from '@/lib/delegation';
@@ -109,6 +113,7 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
   const { t } = useI18n();
   const queryClient = useQueryClient();
   const { projects } = useProjects();
+  const bootstrapWorktrees = useBootstrapWorktrees();
   const [lightboxPath, setLightboxPath] = useState<string | null>(null);
 
   const baseName = fileBaseName(path) || path;
@@ -141,6 +146,7 @@ export const AssistantFileRefChip = memo(function AssistantFileRefChip({
             {
               filePaths: readCachedFilePaths(queryClient),
               projects,
+              worktrees: bootstrapWorktrees,
             },
             {
               openExternal: event.metaKey || event.ctrlKey,

@@ -46,9 +46,9 @@ import {
   useBootstrapWorktrees,
   useBots,
   useCodeComments,
+  useResolvedWorkspaceFile,
   useSession,
   useShell,
-  useWorktreeFile,
   useWorktreeGitDiff,
   useWorktreeGitStatus,
   useWorktreeTree,
@@ -168,20 +168,22 @@ export function CodeBrowserPanel({
   const effectiveWorktreeId =
     worktreeIdProp !== undefined ? worktreeIdProp : resolvedFallbackWorktreeId;
 
-  const fileQuery = useWorktreeFile(effectiveWorktreeId, file);
-  const treeQuery = useWorktreeTree(effectiveWorktreeId);
-  const statusQuery = useWorktreeGitStatus(effectiveWorktreeId);
+  const fileQuery = useResolvedWorkspaceFile(effectiveWorktreeId, file);
+  const displayFilePath = fileQuery.resolvedPath || file;
+  const activeWorktreeId = fileQuery.resolvedWorktreeId ?? effectiveWorktreeId;
+  const treeQuery = useWorktreeTree(activeWorktreeId);
+  const statusQuery = useWorktreeGitStatus(activeWorktreeId);
   const fileDiffQuery = useWorktreeGitDiff(
-    effectiveWorktreeId,
-    { path: file, include_hunks: true },
-    Boolean(effectiveWorktreeId && file),
+    activeWorktreeId,
+    { path: displayFilePath, include_hunks: true },
+    Boolean(activeWorktreeId && displayFilePath && !fileQuery.isReadOnlyLocal),
   );
   const commentsQuery = useCodeComments(
     {
       session_id: sessionId ?? undefined,
-      worktree_id: effectiveWorktreeId ?? undefined,
+      worktree_id: activeWorktreeId ?? undefined,
     },
-    Boolean(effectiveWorktreeId || sessionId),
+    Boolean(activeWorktreeId || sessionId),
   );
 
   const codeTreeOpen = useCodeTreeOpen();
@@ -261,7 +263,12 @@ export function CodeBrowserPanel({
   // Scroll & flash target lines when jumped from Composer note chip, terminal link, or search.
   // Wait until file content is loaded so newly-opened tabs never consume codeFlash before DOM lines mount.
   useEffect(() => {
-    if (!codeFlash || codeFlash.file !== file) return;
+    if (
+      !codeFlash ||
+      (codeFlash.file !== file && codeFlash.file !== displayFilePath)
+    ) {
+      return;
+    }
     if (!workspaceFile || workspaceFile.is_binary || lines.length === 0) return;
     const range = {
       start: Math.min(codeFlash.start, codeFlash.end),
@@ -297,6 +304,7 @@ export function CodeBrowserPanel({
     };
   }, [
     codeFlash,
+    displayFilePath,
     file,
     lines.length,
     setCodeFlash,
@@ -539,7 +547,10 @@ export function CodeBrowserPanel({
     setSelection({ anchor: dragAnchorRef.current, focus: lineNum });
   };
 
-  const breadcrumbParts = useMemo(() => collapseBreadcrumb(file), [file]);
+  const breadcrumbParts = useMemo(
+    () => collapseBreadcrumb(displayFilePath),
+    [displayFilePath],
+  );
   const isNarrowPanel =
     panelWidth > 0 && panelWidth < NARROW_DRAWER_BREAKPOINT_PX;
   const showFloatingPill =
@@ -551,8 +562,8 @@ export function CodeBrowserPanel({
     : null;
   const pillPlacedBelow = selBounds !== null && selBounds.lo <= 2;
 
-  // Quiet empty state when session has no bound working directory (no cross-repo fallback).
-  if (!effectiveWorktreeId) {
+  // Quiet empty state when session has no bound working directory (allow read-only local absolute files on Electron).
+  if (!activeWorktreeId && !fileQuery.isReadOnlyLocal) {
     return (
       <div
         ref={rootRef}

@@ -40,7 +40,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { useWorktreeFile, useWorktreeGitDiff } from '@/features/connection';
+import {
+  useResolvedWorkspaceFile,
+  useWorktreeGitDiff,
+} from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { SpaceFileViewMode } from '@/store/workbench';
 import { cn } from '@/utils/cn';
@@ -61,6 +64,7 @@ function MermaidInteractiveCanvas({
   source,
   zoom,
   pan,
+  fullscreen = false,
   onWheel,
   onPointerDown,
   onPointerMove,
@@ -69,6 +73,7 @@ function MermaidInteractiveCanvas({
   source: string;
   zoom: number;
   pan: { x: number; y: number };
+  fullscreen?: boolean;
   onWheel: (e: ReactWheelEvent<HTMLDivElement>) => void;
   onPointerDown: (e: ReactPointerEvent<HTMLDivElement>) => void;
   onPointerMove: (e: ReactPointerEvent<HTMLDivElement>) => void;
@@ -89,26 +94,41 @@ function MermaidInteractiveCanvas({
   return (
     <div
       data-testid="mermaid-viewport"
+      data-fullscreen={fullscreen ? 'true' : 'false'}
       onWheel={onWheel}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
-      className="relative min-h-[180px] cursor-grab overflow-hidden rounded-b-lg bg-background/60 select-none active:cursor-grabbing"
+      className={cn(
+        'relative cursor-grab overflow-hidden bg-background/60 select-none active:cursor-grabbing',
+        fullscreen
+          ? 'min-h-0 w-full flex-1 rounded-lg border border-border'
+          : 'min-h-[180px] rounded-b-lg',
+      )}
     >
       <div
         style={{
           transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
           transformOrigin: 'center center',
         }}
-        className="flex min-h-[180px] items-center justify-center p-4 transition-transform duration-75"
+        className={cn(
+          'flex items-center justify-center transition-transform duration-75',
+          fullscreen ? 'h-full w-full p-6' : 'min-h-[180px] p-4',
+        )}
       >
         {parsed.nodes.length > 0 ? (
           <svg
             role="img"
             aria-label="Mermaid diagram"
             viewBox={`0 0 ${svgWidth} 140`}
-            className="h-auto max-w-full overflow-visible"
+            preserveAspectRatio="xMidYMid meet"
+            className={cn(
+              'overflow-visible',
+              fullscreen
+                ? 'h-full max-h-full w-full max-w-full'
+                : 'h-auto max-w-full',
+            )}
           >
             <defs>
               <marker
@@ -352,32 +372,75 @@ function MermaidDiagramCard({ source }: { source: string }) {
       </div>
 
       <Dialog open={fullscreen} onOpenChange={setFullscreen}>
-        <DialogContent className="max-w-4xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center justify-between pr-8 text-sm">
+        <DialogContent
+          data-testid="mermaid-fullscreen-dialog"
+          className="flex h-[calc(100vh-32px)] w-[calc(100vw-32px)] max-w-[calc(100vw-32px)] flex-col gap-3 p-4 sm:max-w-[calc(100vw-32px)]"
+        >
+          <DialogHeader className="shrink-0">
+            <DialogTitle className="flex items-center justify-between gap-2 pr-8 text-sm">
               <span>
                 {pick({
                   zh: 'Mermaid 图表全屏视图',
                   en: 'Mermaid Diagram Fullscreen',
                 })}
               </span>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                onClick={() => {
-                  setFullscreen(false);
-                }}
-              >
-                <Minimize2 className="mr-1 size-3.5" />
-                {pick({ zh: '退出全屏', en: 'Exit fullscreen' })}
-              </Button>
+              <div className="flex items-center gap-1">
+                <span className="px-1 font-mono text-xs text-muted-foreground tabular-nums">
+                  {Math.round(zoom * 100)}%
+                </span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={pick({ zh: '缩小图表', en: 'Zoom out diagram' })}
+                  onClick={() => {
+                    setZoom((z) => clampZoom(Number((z - 0.2).toFixed(2))));
+                  }}
+                >
+                  <ZoomOut className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={pick({ zh: '放大图表', en: 'Zoom in diagram' })}
+                  onClick={() => {
+                    setZoom((z) => clampZoom(Number((z + 0.2).toFixed(2))));
+                  }}
+                >
+                  <ZoomIn className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={pick({
+                    zh: '重置视图',
+                    en: 'Reset diagram view',
+                  })}
+                  onClick={resetView}
+                >
+                  <RotateCcw className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setFullscreen(false);
+                  }}
+                >
+                  <Minimize2 className="mr-1 size-3.5" />
+                  {pick({ zh: '退出全屏', en: 'Exit fullscreen' })}
+                </Button>
+              </div>
             </DialogTitle>
           </DialogHeader>
           <MermaidInteractiveCanvas
             source={source}
             zoom={zoom}
             pan={pan}
+            fullscreen
             onWheel={handleWheel}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
@@ -455,14 +518,21 @@ export function MarkdownRichPreview({
 
   const tocOpen = userTocOverride ?? !isNarrow;
 
-  const fileQuery = useWorktreeFile(
+  const fileQuery = useResolvedWorkspaceFile(
     contentOverride === undefined ? (worktreeId ?? null) : null,
     filePath,
+    contentOverride === undefined,
   );
+  const resolvedDiffWorktreeId =
+    fileQuery.resolvedWorktreeId ?? worktreeId ?? null;
+  const resolvedDiffPath = fileQuery.resolvedPath || filePath;
   const diffQuery = useWorktreeGitDiff(
-    diffOverride === undefined ? (worktreeId ?? null) : null,
-    { path: filePath, include_hunks: true },
-    diffOverride === undefined && viewMode === 'diff' && Boolean(worktreeId),
+    diffOverride === undefined ? resolvedDiffWorktreeId : null,
+    { path: resolvedDiffPath, include_hunks: true },
+    diffOverride === undefined &&
+      viewMode === 'diff' &&
+      Boolean(resolvedDiffWorktreeId) &&
+      !fileQuery.isReadOnlyLocal,
   );
 
   const markdownContent = contentOverride ?? fileQuery.data?.content ?? '';
