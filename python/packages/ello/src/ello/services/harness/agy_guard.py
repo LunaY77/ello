@@ -29,7 +29,11 @@ from .base import (
 from .subprocess_exec import resolve_executable
 
 MIN_AGY_VERSION: Final[str] = "1.5.5"
+OUTDATED_ACP_VERSION: Final[str] = "1.5.15"
+MIN_AGY_USAGE_VERSION: Final[str] = "1.1.11"
+ACP_AUTH_REQUIRED_CODE: Final[int] = -32000
 AGY_CLIENT_NAME: Final[str] = "ello"
+AGY_CLIENT_TITLE: Final[str] = "Ello"
 AGY_DISABLE_AUTO_UPDATE_ENV: Final[str] = "AGY_CLI_DISABLE_AUTO_UPDATE"
 AGY_TOS_APPEAL_URL: Final[str] = "https://forms.gle/hGzM9MEUv2azZsrb9"
 AGY_PERMISSIONS_REVOKE_URL: Final[str] = "https://myaccount.google.com/permissions"
@@ -101,7 +105,7 @@ def build_agy_client_info(name: str = AGY_CLIENT_NAME, version: str = __version_
         raise ValueError(
             f"AGY compliance redline violation: clientInfo.name must honestly be {AGY_CLIENT_NAME!r}, got {name!r}"
         )
-    return {"name": AGY_CLIENT_NAME, "version": version}
+    return {"name": AGY_CLIENT_NAME, "title": AGY_CLIENT_TITLE, "version": version}
 
 
 def assert_not_toolless_proxy_argv(argv: Sequence[str]) -> None:
@@ -174,7 +178,10 @@ def _auth_mode_from_settings_file(settings_path: Path) -> AuthMode | None:
 
 
 def read_only_agy_auth_mode(settings_path: Path | None, *, installed: bool) -> AuthMode:
-    """只读检查 `settings.json` 与环境变量存在性判定认证模式，绝不读取 Keychain 或 Token 内容。"""
+    """只读检查 `settings.json` 与环境变量存在性判定配置认证类型，绝不读取 Keychain 或 Token 内容。
+
+    注意：此函数仅辅助判定配置类型，真实登录态必须由隔离目录 `agy acp` 探测（`session/list`）判定。
+    """
     if settings_path is not None and settings_path.is_file():
         detected = _auth_mode_from_settings_file(settings_path)
         if detected is not None:
@@ -184,6 +191,171 @@ def read_only_agy_auth_mode(settings_path: Path | None, *, installed: bool) -> A
     if os.environ.get("GEMINI_API_KEY"):
         return "api_key"
     return "personal_subscription" if installed else "unknown"
+
+
+def has_agy_credentials_without_keychain_prompt(
+    gemini_dir: Path | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> bool:
+    """免钥匙串弹窗前置凭证存在性检查（仅看文件/目录/环境变量存在性，绝不读/解密 Keychain 或 Token 内容）。"""
+    effective_env = env if env is not None else os.environ
+    if effective_env.get("GEMINI_API_KEY") or effective_env.get("AGY_ADC_AUTH", "").lower() == "true":
+        return True
+    root = gemini_dir if gemini_dir is not None else (Path.home() / ".gemini")
+    candidates = (
+        root / "antigravity-cli" / "oauth_creds.json",
+        root / "antigravity-cli" / "credentials.json",
+        root / "antigravity-cli" / "settings.json",
+        root / "oauth_creds.json",
+        root / "settings.json",
+    )
+    if any(path.is_file() for path in candidates):
+        return True
+    for dir_name in ("antigravity-cli", "antigravity"):
+        sub = root / dir_name
+        if sub.is_dir():
+            try:
+                if any(sub.iterdir()):
+                    return True
+            except OSError:
+                continue
+    return False
+
+
+_EFFORT_ORDER: tuple[str, ...] = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_VALID_REASONING_EFFORTS: frozenset[str] = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+
+def _parse_model_variant(model_id: str) -> tuple[str, str | None]:
+    """拆分模型变体 ID 中的家族基名与思考档位后缀（支持 `-<level>` 与 `:<level>`）。"""
+    for sep in (":", "-"):
+        if sep not in model_id:
+            continue
+        base, suffix = model_id.rsplit(sep, 1)
+        if base and suffix.lower() in _EFFORT_ORDER:
+            return base, suffix.lower()
+    return model_id, None
+
+
+def _routing_group_for_model(model_id: str, display_name: str) -> str:
+    lowered = f"{model_id} {display_name}".lower()
+    if "claude" in lowered:
+        return "Claude"
+    if "orchestrator" in lowered:
+        return "Orchestrator"
+    if "flash" in lowered or "carbon" in lowered:
+        return "Gemini Flash"
+    return "Gemini Pro"
+
+
+def _collect_config_model_families(
+    config_options: Sequence[Mapping[str, Any]],
+    ordered_families: list[str],
+    family_names: dict[str, str],
+    family_efforts: dict[str, set[str]],
+) -> None:
+    for option in config_options:
+        if str(option.get("category") or option.get("id") or "") != "model":
+            continue
+        raw_opts = option.get("options")
+        if not isinstance(raw_opts, Sequence):
+            continue
+        for item in cast(Sequence[object], raw_opts):
+            if not isinstance(item, Mapping):
+                continue
+            item_map = cast(Mapping[str, Any], item)
+            val = str(item_map.get("value") or "").strip()
+            if not val:
+                continue
+            if val not in family_names:
+                ordered_families.append(val)
+            family_names[val] = str(item_map.get("name") or val).strip()
+            family_efforts.setdefault(val, set())
+
+
+def _collect_variant_models(
+    available_models: Sequence[Mapping[str, Any]],
+    ordered_families: list[str],
+    family_names: dict[str, str],
+    family_efforts: dict[str, set[str]],
+) -> None:
+    for entry in available_models:
+        raw_id = str(entry.get("modelId") or entry.get("id") or "").strip()
+        if not raw_id:
+            continue
+        raw_name = str(entry.get("name") or raw_id).strip()
+        base_id, level = _parse_model_variant(raw_id)
+        if base_id not in family_names:
+            ordered_families.append(base_id)
+            cleaned_name = re.sub(r"\s*\([^)]+\)\s*$", "", raw_name).strip() if level else raw_name
+            family_names[base_id] = cleaned_name or base_id
+        efforts = family_efforts.setdefault(base_id, set())
+        if level and level in _VALID_REASONING_EFFORTS:
+            efforts.add(level)
+
+
+def fold_agy_model_families(
+    available_models: Sequence[Mapping[str, Any]],
+    config_options: Sequence[Mapping[str, Any]] = (),
+    *,
+    cli_version: str | None = None,
+    upgrade_hint: str | None = None,
+) -> tuple[ModelCapabilitySchema, ...]:
+    """将 `agy acp` 返回的模型变体列表与 `configOptions` 折叠为模型家族 + 排序后的 `effort_levels`。"""
+    family_names: dict[str, str] = {}
+    family_efforts: dict[str, set[str]] = {}
+    ordered_families: list[str] = []
+
+    _collect_config_model_families(config_options, ordered_families, family_names, family_efforts)
+    _collect_variant_models(available_models, ordered_families, family_names, family_efforts)
+    if not ordered_families:
+        return ()
+
+    schemas: list[ModelCapabilitySchema] = []
+    for fam_id in ordered_families:
+        display_name = family_names[fam_id]
+        sorted_efforts = tuple(cast(Any, lvl) for lvl in _EFFORT_ORDER if lvl in family_efforts.get(fam_id, set()))
+        lowered = fam_id.lower()
+        schemas.append(
+            ModelCapabilitySchema(
+                model_id=fam_id,
+                display_name=display_name,
+                routing_group=_routing_group_for_model(fam_id, display_name),
+                context_window=1_000_000,
+                available=True,
+                effort_levels=sorted_efforts,
+                fast=("flash" in lowered or "carbon" in lowered),
+                ultracode=("pro" in lowered or "neon" in lowered or "opus" in lowered),
+                supports_vision=True,
+                cli_version=cli_version,
+                upgrade_hint=upgrade_hint,
+                provider_commands=DEFAULT_AGY_COMMANDS,
+            )
+        )
+    return tuple(schemas)
+
+
+_ISOLATED_STRIP_EXACT: frozenset[str] = frozenset({"AGY_ADC_AUTH", "AGY_ACCOUNT"})
+_ISOLATED_STRIP_PREFIXES: tuple[str, ...] = ("AGY_LLM_GATEWAY_", "GOOGLE_", "AGY_ACP_")
+_ISOLATED_ALLOW_ENV: frozenset[str] = frozenset({"GOOGLE_CLOUD_PROJECT"})
+
+
+def sanitize_agy_acp_env(
+    base_env: Mapping[str, str],
+    *,
+    isolated_auth: bool = False,
+) -> dict[str, str]:
+    """清洗 `agy acp` 进程环境变量：强制禁用后台自更新，独立认证模式下剥离冲突网关与 ADC 变量。"""
+    cleaned = dict(base_env)
+    cleaned[AGY_DISABLE_AUTO_UPDATE_ENV] = "true"
+    if isolated_auth:
+        for key in list(cleaned.keys()):
+            if key in _ISOLATED_ALLOW_ENV:
+                continue
+            if key in _ISOLATED_STRIP_EXACT or key.startswith(_ISOLATED_STRIP_PREFIXES):
+                cleaned.pop(key, None)
+    return cleaned
 
 
 def int_value(mapping: Mapping[str, Any], key: str) -> int:
@@ -245,12 +417,24 @@ def classify_agy_error(
             },
         )
     lowered = safe_text.lower()
-    if status_code == 401 or any(
-        token in lowered for token in ("unauthenticated", "-32000", "authentication required", "401 unauthorized")
+    if (
+        status_code == 401
+        or status_code == ACP_AUTH_REQUIRED_CODE
+        or any(
+            token in lowered
+            for token in (
+                "unauthenticated",
+                "-32000",
+                "authentication required",
+                "please visit the url",
+                "401 unauthorized",
+            )
+        )
     ):
         return HarnessAuthRequiredError(
-            "Antigravity authentication required; run 'agy' or 'agy acp --login' in terminal.",
+            "Antigravity 需要登录 Google 账号，请在 Ello 内点击「使用 Google 登录」完成授权。",
             harness="agy",
+            details={"harness": "agy", "harness_error_code": "HARNESS_AUTH_REQUIRED"},
         )
     if status_code == 429 or any(
         token in lowered for token in ("resource_exhausted", "429", "quota exceeded", "rate limit")
@@ -327,13 +511,17 @@ class AgyCircuitBreaker:
 
 
 __all__ = [
+    "ACP_AUTH_REQUIRED_CODE",
     "AGY_CLIENT_NAME",
+    "AGY_CLIENT_TITLE",
     "AGY_DISABLE_AUTO_UPDATE_ENV",
     "AGY_PERMISSIONS_REVOKE_URL",
     "AGY_TOS_APPEAL_URL",
     "DEFAULT_AGY_COMMANDS",
     "DEFAULT_AGY_MODELS",
+    "MIN_AGY_USAGE_VERSION",
     "MIN_AGY_VERSION",
+    "OUTDATED_ACP_VERSION",
     "TOS_REMEDIATION_STEPS",
     "AgyCircuitBreaker",
     "agy_permission_flags",
@@ -342,8 +530,11 @@ __all__ = [
     "classify_agy_error",
     "detect_tos_violation",
     "estimate_agy_context",
+    "fold_agy_model_families",
+    "has_agy_credentials_without_keychain_prompt",
     "int_value",
     "prepare_isolated_gemini_dir",
     "read_only_agy_auth_mode",
     "resolve_agy_binary",
+    "sanitize_agy_acp_env",
 ]

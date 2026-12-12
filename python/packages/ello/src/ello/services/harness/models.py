@@ -104,7 +104,7 @@ def _render_content_part(part: object) -> str:
     if isinstance(part, Mapping):
         part_map = cast(Mapping[str, Any], part)
         part_type = str(part_map.get("type", ""))
-        if part_type == "input_text":
+        if part_type in {"input_text", "text"}:
             return str(part_map.get("text", ""))
         if part_type == "input_image":
             path_val = part_map.get("path") or part_map.get("image_url") or ""
@@ -261,6 +261,7 @@ class HarnessProbeResult(BaseModel):
     harness_id: HarnessId
     installed: bool
     healthy: bool
+    authenticated: bool | None = None
     auth_mode: AuthMode = "unknown"
     cli_version: str | None = None
     latest_version: str | None = None

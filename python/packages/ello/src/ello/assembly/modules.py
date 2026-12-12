@@ -29,6 +29,7 @@ from ello.services.bot_groups import BotGroupService, SchedulerBotGroupReplyExec
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
 from ello.services.connectors import ChannelRouter, ConnectorManager, ConnectorOutbox
+from ello.services.harness import AgyHarness, AgyQuotaSnapshot
 from ello.services.inbox import InboxService
 from ello.services.items import WorkItemService
 from ello.services.memory import MemoryCoordinator, MemoryHotReloader, MemoryLayout
@@ -241,10 +242,17 @@ def build_modules(
         ledger_persist_path=paths.home / "browser" / "ledger.json",
     )
 
+    def _agy_quota_snapshot() -> AgyQuotaSnapshot | None:
+        if "agy" not in base_registries.harness_registry.registered_ids():
+            return None
+        adapter = base_registries.harness_registry.get("agy")
+        return adapter.quota_poller.snapshot() if isinstance(adapter, AgyHarness) else None
+
     usage_service = UsageService(
         database,
         policy_provider=lambda: scheduler.policy,
         concurrency_provider=scheduler.concurrency_snapshot,
+        agy_quota_provider=_agy_quota_snapshot,
     )
     settings_service = AppSettingsService(database)
     work_item_service = WorkItemService(database)

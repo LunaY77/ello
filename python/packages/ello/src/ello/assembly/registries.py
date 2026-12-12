@@ -135,6 +135,10 @@ def build_harness_registry(
         credential_filter=core.credential_filter,
         redactor=core.redactor,
         extra_env_pass=settings.harness.antigravity.env_pass,
+        prefer_acp=settings.harness.antigravity.prefer_acp,
+        handshake_timeout_seconds=settings.harness.antigravity.handshake_timeout_seconds,
+        shared_server_idle_seconds=settings.harness.antigravity.shared_server_idle_seconds,
+        realtime_hub=core.realtime_hub,
         tracing=core.tracing,
     )
     return HarnessRegistry((native, claude, codex, agy), realtime_hub=core.realtime_hub)
