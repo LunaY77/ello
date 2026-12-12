@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
+import { BotChatsPanel } from './BotChatsPanel';
 import { BotInfoDrills } from './BotInfoDrills';
 import { BotSettingsView } from './BotSettingsView';
 import { pureBotName } from './items-helpers';
@@ -256,7 +257,7 @@ export function BotInfoPanel({
     getWorkbenchActions().removeBotSpace(targetBotId);
     if (mountedRef.current) {
       toast.success(
-        t('bot.archivedToast', { id: pureBotName(bot?.handle ?? targetBotId) }),
+        t('bot.archivedToast', { id: pureBotName(bot?.name ?? targetBotId) }),
       );
       void navigate(paths.root.getHref());
     }
@@ -281,8 +282,8 @@ export function BotInfoPanel({
     if (mountedRef.current) {
       toast.success(
         t('bot.hardDeletedToast', {
-          id: pureBotName(bot?.handle ?? targetBotId),
-          target: pureBotName(targetBot?.handle ?? reassignToBotId),
+          id: pureBotName(bot?.name ?? targetBotId),
+          target: pureBotName(targetBot?.name ?? reassignToBotId),
         }),
       );
       void navigate(paths.root.getHref());
@@ -333,13 +334,13 @@ export function BotInfoPanel({
     );
   }
 
-  const displayName = pureBotName(bot.handle);
+  const displayName = pureBotName(bot.name);
   const memoryTopicCount = botDetailQuery.data?.memory_stats.topic_count ?? 0;
   const boundProject = projects.find((p) => bot.project_ids.includes(p.id));
   const workspacePath =
     worktrees.find((w) => w.project_id === boundProject?.id)?.path ??
     boundProject?.root_path ??
-    `~/.ello/bots/${displayName}`;
+    `~/.ello/bots/${bot.id}`;
 
   const statusSubtitle =
     needsYouCount > 0
@@ -359,6 +360,16 @@ export function BotInfoPanel({
   const showNeedsDot = needsYouCount > 0;
   const effectiveMode: InspectorTab =
     mode ?? (settingsOpen ? 'settings' : 'home');
+
+  if (effectiveMode === 'chats') {
+    return (
+      <BotChatsPanel
+        botId={bot.id}
+        botName={pureBotName(bot.name)}
+        homeSessionId={bot.home_session_id}
+      />
+    );
+  }
 
   if (effectiveMode === 'memory') {
     return (
@@ -482,6 +493,7 @@ export function BotInfoPanel({
       <div className="relative size-8 shrink-0">
         <div className="size-8 overflow-hidden rounded-[8px] ring-1 ring-foreground/[0.10] ring-inset">
           <BotAvatar
+            botId={bot.id}
             icon={isBotIconName(bot.icon) ? bot.icon : undefined}
             color={isBotColorToken(bot.color) ? bot.color : 'indigo'}
             avatar={bot.avatar_ref ?? undefined}

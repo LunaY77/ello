@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -6,6 +7,9 @@ import { promisify } from 'node:util';
 import {
   DESKTOP_IPC_CHANNELS,
   type DesktopLogLevel,
+  type DesktopReadLocalTextFileRequest,
+  type DesktopReadLocalTextFileResult,
+  type DesktopTitlebarDoubleClickResult,
   type OpenInTarget,
 } from '@ello/desktop-contract';
 
@@ -25,6 +29,7 @@ import type {
   ElectronPowerSaveBlocker,
   ElectronRectangle,
   ElectronShell,
+  ElectronSystemPreferences,
 } from './electron-types.js';
 import type {
   BrowserSyncedCommentPin,
@@ -109,6 +114,66 @@ export function validateOpenInPath(
   return isPosixAbs
     ? path.posix.normalize(expanded)
     : path.win32.normalize(expanded);
+}
+
+const MAX_LOCAL_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+const SENSITIVE_DIR_SEGMENT_RE =
+  /^(\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.secrets|keychains?)$/i;
+const SENSITIVE_BASENAME_PATTERNS = [
+  /^\.env(?:\.|$)/i,
+  /^\.(?:npmrc|pypirc|netrc|git-credentials|htpasswd)$/i,
+  /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|keychain(?:-db)?)$/i,
+  /(?:^|[._-])(?:id_rsa|id_ed25519|id_dsa|id_ecdsa|credentials?|secrets?|api\.token|master\.key|private[_-]?key)(?:[._-]|$)/i,
+  /^(?:shadow|passwd|sudoers)$/i,
+];
+
+function isSensitiveLocalPath(targetPath: string): boolean {
+  const normalized = targetPath.replaceAll('\\', '/');
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.some((seg) => SENSITIVE_DIR_SEGMENT_RE.test(seg))) {
+    return true;
+  }
+  const base = segments.at(-1) ?? '';
+  return SENSITIVE_BASENAME_PATTERNS.some((re) => re.test(base));
+}
+
+/**
+ * 安全只读读取本机绝对路径文本文件（如内置 `SKILL.md` 或跨仓源码）：
+ * - 拒绝非绝对路径、`..` 穿越与控制字符；
+ * - 对入参与 `realpathSync` 真实路径双向阻断敏感凭据路径（`.env*`/`.ssh`/`*credentials*`/`*secret*`/`Keychain` 等）；
+ * - 限制为普通文件、大小 `<= 2 MiB` 且非二进制（前 8KB 无 NUL 字节）。
+ */
+export function readSafeLocalTextFile(
+  rawFilePath: string,
+  homeDirectory: string = homedir(),
+): DesktopReadLocalTextFileResult {
+  const normalized = validateOpenInPath(rawFilePath, homeDirectory);
+  if (isSensitiveLocalPath(normalized)) {
+    throw new Error('Refused to read sensitive credential or key file');
+  }
+  const realPath = realpathSync(normalized);
+  if (isSensitiveLocalPath(realPath)) {
+    throw new Error('Refused to read sensitive credential or key file');
+  }
+  const stat = lstatSync(realPath);
+  if (!stat.isFile()) {
+    throw new Error('Target path must be a regular file');
+  }
+  if (stat.size > MAX_LOCAL_TEXT_FILE_BYTES) {
+    throw new Error('Target file exceeds 2 MiB read-only preview limit');
+  }
+  const buf = readFileSync(realPath);
+  const sampleLen = Math.min(buf.length, 8192);
+  for (let i = 0; i < sampleLen; i += 1) {
+    if (buf[i] === 0) {
+      throw new Error('Binary files cannot be opened in text preview');
+    }
+  }
+  return {
+    path: realPath,
+    content: buf.toString('utf8'),
+    sizeBytes: stat.size,
+  };
 }
 
 /** 校验自定义应用名称/路径，杜绝命令注入。 */
@@ -309,6 +374,7 @@ export interface DesktopIpcDependencies {
   quitHold: QuitHoldGuard;
   tokenStore?: DesktopTokenStore;
   apiProxy?: DesktopApiProxy;
+  systemPreferences?: ElectronSystemPreferences;
   showNotification?: (options: {
     id: number;
     title: string;
@@ -346,6 +412,7 @@ export function registerDesktopIpcHandlers(
     quitHold,
     tokenStore,
     apiProxy,
+    systemPreferences,
     showNotification,
     onLog,
     execRunner,
@@ -571,6 +638,7 @@ export function registerDesktopIpcHandlers(
               profileId?: string;
               url?: string;
               bounds?: BrowserTabBoundsInput;
+              allowedLocalRoot?: string;
             })
           : undefined;
       return await windowManager.createTab(opts);
@@ -599,11 +667,16 @@ export function registerDesktopIpcHandlers(
       _event,
       browserTabId: unknown,
       url: unknown,
+      allowedLocalRoot?: unknown,
     ): Promise<BrowserTabSnapshot> => {
       if (typeof browserTabId !== 'string' || typeof url !== 'string') {
         throw new Error('browserNavigate requires browserTabId and url');
       }
-      return await windowManager.navigate(browserTabId, url);
+      return await windowManager.navigate(
+        browserTabId,
+        url,
+        typeof allowedLocalRoot === 'string' ? allowedLocalRoot : undefined,
+      );
     },
   );
 
@@ -818,6 +891,52 @@ export function registerDesktopIpcHandlers(
         commentId,
         parseInspectLabels(labels),
       );
+    },
+  );
+
+  // 受控只读读取本机绝对路径文本文件（用于工作区外 SKILL.md / 跨仓源码跳转）
+  register(
+    DESKTOP_IPC_CHANNELS.readLocalTextFile,
+    (_event, rawRequest: unknown): DesktopReadLocalTextFileResult => {
+      if (!rawRequest || typeof rawRequest !== 'object') {
+        throw new Error('readLocalTextFile requires a request object');
+      }
+      const req = rawRequest as Partial<DesktopReadLocalTextFileRequest>;
+      if (typeof req.filePath !== 'string' || !req.filePath.trim()) {
+        throw new Error('readLocalTextFile requires a non-empty filePath');
+      }
+      return readSafeLocalTextFile(req.filePath, homeDirectory);
+    },
+  );
+
+  // 标题栏空白区双击缩放/最小化（遵循 macOS AppleActionOnDoubleClick 偏好）
+  register(
+    DESKTOP_IPC_CHANNELS.windowTitlebarDoubleClick,
+    (): DesktopTitlebarDoubleClickResult => {
+      const win = windowManager.getMainWindow();
+      if (!win) {
+        return { action: 'none' };
+      }
+      const currentPlatform = platform ?? process.platform;
+      if (currentPlatform === 'darwin') {
+        const pref = systemPreferences?.getUserDefault?.(
+          'AppleActionOnDoubleClick',
+          'string',
+        );
+        if (pref === 'None') {
+          return { action: 'none' };
+        }
+        if (pref === 'Minimize') {
+          win.minimize?.();
+          return { action: 'minimize' };
+        }
+      }
+      if (win.isMaximized?.()) {
+        win.unmaximize?.();
+        return { action: 'unmaximize' };
+      }
+      win.maximize?.();
+      return { action: 'maximize' };
     },
   );
 

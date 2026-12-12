@@ -112,3 +112,152 @@ export function diffStats(hunks: readonly Hunk[]): {
   }
   return { added, removed };
 }
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+/**
+ * 将后端 `RunEndedData.changed_files[].patch` 落盘的 unified diff 文本解析为结构化 `Hunk[]`，
+ * 供 `ChangedFilesCard` 原地展开并复用 `<DiffView />` 渲染整行红/绿对比视图。
+ *
+ * 兼容同一文件在单轮内多次编辑拼接而成的多段 unified diff（含重复的 `diff --git` /
+ * `index` / `--- ` / `+++ ` 文件头），通过追踪每个 hunk 的剩余旧/新行计数精准区分
+ * 新段文件头与 hunk 内部以 `--` 开头的真实删除代码行，避免渲染出假红绿文件头。
+ */
+export function parseUnifiedDiffPatch(patch: string): Hunk[] {
+  const rawLines = patch.split(/\r?\n/);
+  const hunks: Hunk[] = [];
+  let current: {
+    old_start: number;
+    old_lines: number;
+    new_start: number;
+    new_lines: number;
+    oldRemaining: number;
+    newRemaining: number;
+    hasExplicitCounts: boolean;
+    lines: string[];
+  } | null = null;
+
+  const isDiffMetaHeader = (line: string): boolean =>
+    line.startsWith('diff --git ') || line.startsWith('index ');
+
+  const isSubsequentFileHeader = (index: number): boolean => {
+    const line = rawLines[index] ?? '';
+    if (isDiffMetaHeader(line)) return true;
+    const nextLine = rawLines[index + 1];
+    const nextNextLine = rawLines[index + 2];
+    const hunkExhausted =
+      current !== null &&
+      current.hasExplicitCounts &&
+      current.oldRemaining <= 0 &&
+      current.newRemaining <= 0;
+
+    if (line.startsWith('--- ')) {
+      if (hunkExhausted) return true;
+      // 即使上一段无显式计数，紧跟 `+++ ` 且其后为 `@@ ` 亦明确为新段文件头
+      if (
+        nextLine !== undefined &&
+        nextLine.startsWith('+++ ') &&
+        (nextNextLine === undefined || HUNK_HEADER_RE.test(nextNextLine))
+      ) {
+        return true;
+      }
+    }
+    if (line.startsWith('+++ ')) {
+      if (hunkExhausted) return true;
+      if (nextLine !== undefined && HUNK_HEADER_RE.test(nextLine)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i] ?? '';
+    const match = HUNK_HEADER_RE.exec(line);
+    if (match) {
+      if (current) hunks.push(current);
+      const oldStart = Number(match[1] ?? 1);
+      const oldLines = match[2] !== undefined ? Number(match[2]) : 1;
+      const newStart = Number(match[3] ?? 1);
+      const newLines = match[4] !== undefined ? Number(match[4]) : 1;
+      current = {
+        old_start: oldStart,
+        old_lines: oldLines,
+        new_start: newStart,
+        new_lines: newLines,
+        oldRemaining: oldLines,
+        newRemaining: newLines,
+        hasExplicitCounts: true,
+        lines: [],
+      };
+      continue;
+    }
+    if (!current) {
+      if (
+        line.startsWith('--- ') ||
+        line.startsWith('+++ ') ||
+        isDiffMetaHeader(line)
+      ) {
+        continue;
+      }
+      // 无 @@ 头的简版 +/- 补丁兜底归入单个 hunk
+      if (
+        line.startsWith('+') ||
+        line.startsWith('-') ||
+        line.startsWith(' ')
+      ) {
+        current = {
+          old_start: 1,
+          old_lines: 0,
+          new_start: 1,
+          new_lines: 0,
+          oldRemaining: 0,
+          newRemaining: 0,
+          hasExplicitCounts: false,
+          lines: [line],
+        };
+      }
+      continue;
+    }
+    if (isSubsequentFileHeader(i)) {
+      hunks.push(current);
+      current = null;
+      continue;
+    }
+    if (
+      line.startsWith('+') ||
+      line.startsWith('-') ||
+      line.startsWith(' ') ||
+      line.startsWith('\\')
+    ) {
+      current.lines.push(line);
+      if (current.hasExplicitCounts) {
+        if (line.startsWith(' ')) {
+          current.oldRemaining -= 1;
+          current.newRemaining -= 1;
+        } else if (line.startsWith('-')) {
+          current.oldRemaining -= 1;
+        } else if (line.startsWith('+')) {
+          current.newRemaining -= 1;
+        }
+      }
+    }
+  }
+  if (current) hunks.push(current);
+
+  return hunks.map((hunk) => {
+    const oldCount = hunk.lines.filter(
+      (l) => l.startsWith('-') || l.startsWith(' '),
+    ).length;
+    const newCount = hunk.lines.filter(
+      (l) => l.startsWith('+') || l.startsWith(' '),
+    ).length;
+    return {
+      old_start: hunk.old_start,
+      old_lines: hunk.old_lines || oldCount,
+      new_start: hunk.new_start,
+      new_lines: hunk.new_lines || newCount,
+      lines: hunk.lines,
+    };
+  });
+}

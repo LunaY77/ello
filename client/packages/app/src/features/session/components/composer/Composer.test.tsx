@@ -72,7 +72,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
     await user.type(box, 'Ask @dev');
     const botListbox = await screen.findByRole('listbox', { name: '选择 Bot' });
     expect(
-      within(botListbox).getByRole('option', { name: /@dev-lead/ }),
+      within(botListbox).getByRole('option', { name: /Dev Lead/ }),
     ).toBeInTheDocument();
     await user.keyboard('{Enter}');
 
@@ -81,7 +81,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
       `[data-token-kind="bot_mention"][data-token-id="${SEED_BOT_IDS.devLead}"]`,
     );
     expect(firstBotToken).not.toBeNull();
-    expect(firstBotToken).toHaveTextContent('dev-lead');
+    expect(firstBotToken).toHaveTextContent('Dev Lead');
     expect(firstBotToken?.textContent).not.toMatch(/^[@/$#]/);
 
     // 原子块插入后自动补一个空格，紧接打字无需手动敲空格也绝不粘连或产双空格。
@@ -90,20 +90,20 @@ describe('Composer (Tiptap Rich Editor)', () => {
       name: '选择 Bot',
     });
     expect(
-      within(secondListbox).getByRole('option', { name: /@researcher/ }),
+      within(secondListbox).getByRole('option', { name: /Researcher/ }),
     ).toBeInTheDocument();
     await user.keyboard('{Enter}');
     const secondBotToken = box.querySelector(
       `[data-token-kind="bot_mention"][data-token-id="${SEED_BOT_IDS.researcher}"]`,
     );
-    expect(secondBotToken).toHaveTextContent('researcher');
+    expect(secondBotToken).toHaveTextContent('Researcher');
     expect(secondBotToken?.textContent).not.toMatch(/^[@/$#]/);
     await user.keyboard('fix tests{Enter}');
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
     const [plainText, _attachments, meta] = onSubmit.mock.calls[0] ?? [];
     expect(plainText).toBe(
-      'Ask @dev-lead to check this then @researcher fix tests',
+      'Ask @Dev Lead to check this then @Researcher fix tests',
     );
     expect(meta?.mentionedBotIds).toEqual([
       SEED_BOT_IDS.devLead,
@@ -114,13 +114,13 @@ describe('Composer (Tiptap Rich Editor)', () => {
       {
         type: 'bot_mention',
         bot_id: SEED_BOT_IDS.devLead,
-        handle: 'dev-lead',
+        name: 'Dev Lead',
       },
       { type: 'text', text: ' to check this then ' },
       {
         type: 'bot_mention',
         bot_id: SEED_BOT_IDS.researcher,
-        handle: 'researcher',
+        name: 'Researcher',
       },
       { type: 'text', text: ' fix tests' },
     ]);
@@ -251,7 +251,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
     );
 
     const chatsList = await screen.findByRole('listbox', {
-      name: /dev-lead 其他对话/,
+      name: /Dev Lead 其他对话/,
     });
     expect(
       within(chatsList).getByRole('option', { name: /AgentCatalog 权限审查/ }),
@@ -261,14 +261,14 @@ describe('Composer (Tiptap Rich Editor)', () => {
     await user.keyboard('{ArrowLeft}');
     await screen.findByRole('listbox', { name: '选择 Bot' });
     await user.keyboard('{ArrowRight}');
-    await screen.findByRole('listbox', { name: /dev-lead 其他对话/ });
+    await screen.findByRole('listbox', { name: /Dev Lead 其他对话/ });
 
     await user.keyboard('{Enter}');
     const scopedBotChip = box.querySelector(
       '[data-token-kind="bot_mention"][data-token-session-id="s-acl"]',
     );
     expect(scopedBotChip).not.toBeNull();
-    expect(scopedBotChip).toHaveTextContent('dev-lead');
+    expect(scopedBotChip).toHaveTextContent('Dev Lead');
     expect(
       within(scopedBotChip as HTMLElement).getByTestId('token-session-scope'),
     ).toHaveTextContent('· AgentCatalog 权限审查');
@@ -276,7 +276,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
     await user.keyboard('检查回归{Enter}');
     expect(onSubmit).toHaveBeenCalledTimes(1);
     expect(onSubmit.mock.calls[0]?.[0]).toBe(
-      '@dev-lead 然后 @dev-lead 检查回归',
+      '@Dev Lead 然后 @Dev Lead 检查回归',
     );
     expect(onSubmit.mock.calls[0]?.[2]?.mentionedBotIds).toEqual([
       SEED_BOT_IDS.devLead,
@@ -286,13 +286,13 @@ describe('Composer (Tiptap Rich Editor)', () => {
       {
         type: 'bot_mention',
         bot_id: SEED_BOT_IDS.devLead,
-        handle: 'dev-lead',
+        name: 'Dev Lead',
       },
       { type: 'text', text: ' 然后 ' },
       {
         type: 'bot_mention',
         bot_id: SEED_BOT_IDS.devLead,
-        handle: 'dev-lead',
+        name: 'Dev Lead',
         session_id: 's-acl',
         session_title: 'AgentCatalog 权限审查',
       },
@@ -312,7 +312,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
     await user.keyboard('{Enter}');
 
     expect(onSubmit).toHaveBeenCalledTimes(1);
-    expect(onSubmit.mock.calls[0]?.[0]).toBe('先看 @dev-lead hello');
+    expect(onSubmit.mock.calls[0]?.[0]).toBe('先看 @Dev Lead hello');
   });
 
   it('selects all text and atomic chips via Ctrl+A / Cmd+A and clears them deterministically on Backspace', async () => {
@@ -476,7 +476,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
       const queuedBotChip = queueBar.querySelector(
         '[data-composer-queue-token="true"][data-token-kind="bot_mention"]',
       );
-      expect(queuedBotChip).toHaveTextContent('dev-lead');
+      expect(queuedBotChip).toHaveTextContent('Dev Lead');
       expect(queuedBotChip?.textContent).not.toContain('@');
 
       await user.keyboard('{Alt>}{ArrowUp}{/Alt}');
@@ -497,7 +497,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
     await user.click(box);
 
     const pasted =
-      'Ask @dev-lead check @src/foo/bar.ts with /skill:review /compact #sprint-review\nEmail alice@example.com https://example.com/a/b $100 $PATH #fff # Title';
+      'Ask @Dev Lead check @src/foo/bar.ts with /skill:review /compact #sprint-review\nEmail alice@example.com https://example.com/a/b $100 $PATH #fff # Title';
     fireEvent.paste(box, {
       clipboardData: {
         files: [],
@@ -527,7 +527,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
       '[data-token-kind="chat_mention"][data-token-id="sprint-review"]',
     );
 
-    expect(botChip).toHaveTextContent('dev-lead');
+    expect(botChip).toHaveTextContent('Dev Lead');
     expect(fileChip).toHaveTextContent('bar.ts');
     expect(skillChip).toHaveTextContent('review');
     expect(cmdChip).toHaveTextContent('compact');
@@ -552,7 +552,7 @@ describe('Composer (Tiptap Rich Editor)', () => {
       {
         type: 'bot_mention',
         bot_id: SEED_BOT_IDS.devLead,
-        handle: 'dev-lead',
+        name: 'Dev Lead',
       },
       { type: 'file_mention', path: 'src/foo/bar.ts', label: 'bar.ts' },
       {

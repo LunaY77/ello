@@ -44,7 +44,7 @@ async def _build_service(
     clock = FakeClock()
     db = Database(tmp_path, clock)
     await db.init()
-    bot = await BotRepository(db).create(handle="dev-bot", display_name="Dev Bot")
+    bot = await BotRepository(db).create(name="dev-bot")
     sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
 
     hub = RealtimeHub(ws_token="tok")  # noqa: S106

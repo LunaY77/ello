@@ -143,13 +143,51 @@ export function toolView(call: ToolCall): ToolView {
   return view;
 }
 
+/** 跨四引擎（Native / Claude / Agy / Codex）工具名大小写与别名归一化。 */
+export function normalizeToolName(rawName: string): string {
+  const lower = rawName.trim().toLowerCase();
+  switch (lower) {
+    case 'bash':
+    case 'run_command':
+    case 'shell':
+    case 'exec':
+    case 'terminal':
+      return 'bash';
+    case 'read':
+    case 'read_file':
+    case 'view_file':
+      return 'read';
+    case 'edit':
+    case 'edit_file':
+    case 'replace_file_content':
+    case 'multi_replace_file_content':
+    case 'apply_patch':
+      return 'edit';
+    case 'write':
+    case 'write_file':
+    case 'create_file':
+    case 'write_to_file':
+      return 'write';
+    case 'grep':
+    case 'grep_search':
+      return 'grep';
+    case 'glob':
+    case 'find_by_name':
+    case 'list_dir':
+      return 'glob';
+    default:
+      return lower;
+  }
+}
+
 function build(call: ToolCall): ToolView {
   const input = parseArgs(call.arguments);
+  const normalizedName = normalizeToolName(call.name);
   const base = {
     id: call.callId,
     name: call.name,
     title: call.name || '工具结果',
-    subject: subjectOf(call.name, input),
+    subject: subjectOf(normalizedName, input),
     input,
   };
   if (call.outcome === null)
@@ -158,7 +196,7 @@ function build(call: ToolCall): ToolView {
       status: 'running',
       summary: null,
       error: null,
-      builtin: builtinView(call.name, input, undefined),
+      builtin: builtinView(normalizedName, input, undefined, null),
     };
   if (call.outcome === 'retry')
     return {
@@ -169,7 +207,12 @@ function build(call: ToolCall): ToolView {
       builtin: null,
     };
   if (call.outcome === 'success') {
-    const builtin = builtinView(call.name, input, call.metadata);
+    const builtin = builtinView(
+      normalizedName,
+      input,
+      call.metadata,
+      call.output,
+    );
     return {
       ...base,
       status: 'ok',
@@ -230,13 +273,13 @@ function str(value: unknown, key: string): string | null {
 }
 
 const SUBJECT_KEYS: Record<string, string[]> = {
-  read: ['file_path'],
-  write: ['file_path'],
-  edit: ['file_path'],
-  bash: ['command'],
+  read: ['file_path', 'path', 'Path', 'AbsolutePath'],
+  write: ['file_path', 'path', 'Path', 'TargetFile'],
+  edit: ['file_path', 'path', 'Path', 'TargetFile'],
+  bash: ['command', 'cmd', 'CommandLine'],
   bash_output: ['task_id'],
-  glob: ['pattern'],
-  grep: ['pattern'],
+  glob: ['pattern', 'path', 'Pattern'],
+  grep: ['pattern', 'query', 'Query'],
   skill: ['skill'],
   task_status: ['task_id'],
   task_wait: ['task_id'],
@@ -351,21 +394,62 @@ function parseBuiltin<I, O>(
   return { input: parsedIn.data, output: parsedOut.data };
 }
 
-/** 内置工具的参数与输出按 Zod 严格校验；对不上时退回通用显示。 */
+function extractBashCommand(input: unknown): string | null {
+  return (
+    str(input, 'command') ?? str(input, 'cmd') ?? str(input, 'CommandLine')
+  );
+}
+
+function extractFilePathArg(input: unknown): string | null {
+  return (
+    str(input, 'file_path') ??
+    str(input, 'path') ??
+    str(input, 'Path') ??
+    str(input, 'TargetFile') ??
+    str(input, 'AbsolutePath')
+  );
+}
+
+function extractNumericExitCode(metadata: unknown): number | null {
+  const parsed = RecordSchema.safeParse(metadata);
+  if (!parsed.success) return null;
+  const raw = parsed.data.exit_code ?? parsed.data.exitCode;
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+}
+
+/** 内置工具的参数与输出按 Zod 严格校验；兼容跨引擎大小写工具名与通用参数键。 */
 function builtinView(
   name: string,
   input: unknown,
   metadata: unknown,
+  rawOutput: ToolCall['output'],
 ): BuiltinView | null {
   switch (name) {
     case 'bash': {
+      const command = extractBashCommand(input);
+      if (!command) return null;
+      const normalizedInput = { command };
       const r = parseBuiltin(
         BashInputSchema,
         BashOutputSchema,
-        input,
+        normalizedInput,
         metadata,
       );
-      return r ? { name, input: r.input, output: r.output } : null;
+      if (r) {
+        return { name, input: r.input, output: r.output };
+      }
+      if (rawOutput !== null) {
+        return {
+          name,
+          input: normalizedInput,
+          output: {
+            stdout: outputText(rawOutput),
+            stderr: '',
+            exit_code: extractNumericExitCode(metadata) ?? 0,
+          },
+        };
+      }
+      return { name, input: normalizedInput, output: null };
     }
     case 'bash_output': {
       const r = parseBuiltin(
@@ -384,19 +468,24 @@ function builtinView(
       };
     }
     case 'edit': {
+      const filePath = extractFilePathArg(input);
+      if (!filePath) return null;
       const r = parseBuiltin(
         FilePathInputSchema,
         EditOutputSchema,
-        input,
+        { file_path: filePath },
         metadata,
       );
       return r ? { name, input: r.input, output: r.output } : null;
     }
     case 'write': {
+      const filePath = extractFilePathArg(input);
+      const content = str(input, 'content') ?? str(input, 'CodeContent');
+      if (!filePath || content === null) return null;
       const r = parseBuiltin(
         WriteInputSchema,
         WriteOutputSchema,
-        input,
+        { file_path: filePath, content },
         metadata,
       );
       if (!r) return null;
@@ -414,10 +503,12 @@ function builtinView(
       };
     }
     case 'read': {
+      const filePath = extractFilePathArg(input);
+      if (!filePath) return null;
       const r = parseBuiltin(
         FilePathInputSchema,
         ReadOutputSchema,
-        input,
+        { file_path: filePath },
         metadata,
       );
       return r ? { name, input: r.input, output: r.output } : null;

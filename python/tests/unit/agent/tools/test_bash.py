@@ -37,7 +37,8 @@ async def test_output_sections(ctx: ToolContext) -> None:
 async def test_each_call_is_a_fresh_shell_in_the_working_directory(ctx: ToolContext, tmp_path: Path) -> None:
     (tmp_path / "sub").mkdir()
     assert await invoke(bash, ctx, command="cd sub && export X=1 && pwd") == str(tmp_path / "sub")
-    assert await invoke(bash, ctx, command="pwd; echo ${X:-unset}") == f"{tmp_path}\nunset"
+    # RFC-1B P1-4: 会话级 SessionShellState 跨轮保持 cwd 与导出环境变量
+    assert await invoke(bash, ctx, command="pwd; echo ${X:-unset}") == f"{tmp_path / 'sub'}\n1"
 
 
 async def test_stdin_is_empty_and_pagers_disabled(ctx: ToolContext) -> None:

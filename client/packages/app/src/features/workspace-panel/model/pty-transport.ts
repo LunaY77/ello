@@ -68,12 +68,17 @@ function parseControlFrame(raw: string): PtyControlFrame | null {
  * 当处于 Storybook / 离线无 WS 地址时安全降级为字符级实时 Mock zsh 状态机。
  */
 export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
+  type PendingTransportOp =
+    { kind: 'input'; data: string } | { kind: 'interrupt' } | { kind: 'clear' };
+
   const state = { disposed: false };
   const isDisposed = () => state.disposed;
   let mode: PtyConnectionMode = 'mock';
   let socket: WebSocket | null = null;
   let mockZsh: MockZshSession | null = null;
   let exitReported = false;
+  const pendingOps: PendingTransportOp[] = [];
+  let pendingResize: { cols: number; rows: number } | null = null;
   const decoder = new TextDecoder('utf-8');
 
   const setMode = (next: PtyConnectionMode) => {
@@ -121,6 +126,50 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
     return session;
   };
 
+  const flushPendingOpsToSocket = (targetSocket: WebSocket) => {
+    if (pendingResize && targetSocket.readyState === WebSocket.OPEN) {
+      targetSocket.send(
+        JSON.stringify({
+          type: 'resize',
+          cols: pendingResize.cols,
+          rows: pendingResize.rows,
+        }),
+      );
+      pendingResize = null;
+    }
+    if (pendingOps.length === 0) return;
+    const queued = pendingOps.splice(0, pendingOps.length);
+    for (const op of queued) {
+      if (targetSocket.readyState !== WebSocket.OPEN) break;
+      if (op.kind === 'input') {
+        targetSocket.send(JSON.stringify({ type: 'input', data: op.data }));
+      } else if (op.kind === 'interrupt') {
+        targetSocket.send(JSON.stringify({ type: 'signal', signal: 'SIGINT' }));
+      } else {
+        options.onClear();
+        targetSocket.send(JSON.stringify({ type: 'input', data: '\x0c' }));
+      }
+    }
+  };
+
+  const fallbackToMock = () => {
+    socket = null;
+    pendingResize = null;
+    setMode('mock');
+    const session = ensureMockZsh(true);
+    if (pendingOps.length === 0) return;
+    const queued = pendingOps.splice(0, pendingOps.length);
+    for (const op of queued) {
+      if (op.kind === 'input') {
+        session.feed(op.data);
+      } else if (op.kind === 'interrupt') {
+        session.interrupt();
+      } else {
+        session.clear();
+      }
+    }
+  };
+
   const isJsdom =
     typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent);
 
@@ -136,6 +185,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
           return;
         }
         setMode('ws');
+        flushPendingOpsToSocket(ws);
       });
       ws.addEventListener('message', (event) => {
         if (isDisposed()) return;
@@ -200,9 +250,7 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
       });
       ws.addEventListener('error', () => {
         if (isDisposed()) return;
-        socket = null;
-        setMode('mock');
-        ensureMockZsh(true);
+        fallbackToMock();
       });
       ws.addEventListener('close', () => {
         if (isDisposed()) return;
@@ -213,12 +261,12 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
             exitReported = true;
             options.onExit?.({ code: null, reason: 'disconnect' });
           }
+        } else if (mode === 'connecting') {
+          fallbackToMock();
         }
       });
     } catch {
-      socket = null;
-      setMode('mock');
-      ensureMockZsh(true);
+      fallbackToMock();
     }
   } else {
     setMode('mock');
@@ -233,6 +281,10 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         socket.send(JSON.stringify({ type: 'input', data }));
         return;
       }
+      if (mode === 'connecting') {
+        pendingOps.push({ kind: 'input', data });
+        return;
+      }
       ensureMockZsh(false).feed(data);
     },
 
@@ -242,28 +294,47 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
         socket.send(JSON.stringify({ type: 'input', data: `${command}\r` }));
         return Promise.resolve();
       }
+      if (mode === 'connecting') {
+        pendingOps.push({ kind: 'input', data: `${command}\r` });
+        return Promise.resolve();
+      }
       ensureMockZsh(false).runCommand(command);
       return Promise.resolve();
     },
 
     resize: (cols, rows) => {
+      if (isDisposed()) return;
       if (socket && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'resize', cols, rows }));
+        return;
+      }
+      if (mode === 'connecting') {
+        pendingResize = { cols, rows };
       }
     },
 
     interrupt: () => {
+      if (isDisposed()) return;
       if (socket && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: 'signal', signal: 'SIGINT' }));
+        return;
+      }
+      if (mode === 'connecting') {
+        pendingOps.push({ kind: 'interrupt' });
         return;
       }
       ensureMockZsh(false).interrupt();
     },
 
     clear: () => {
+      if (isDisposed()) return;
       if (socket && socket.readyState === WebSocket.OPEN) {
         options.onClear();
         socket.send(JSON.stringify({ type: 'input', data: '\x0c' }));
+        return;
+      }
+      if (mode === 'connecting') {
+        pendingOps.push({ kind: 'clear' });
         return;
       }
       ensureMockZsh(false).clear();
@@ -271,6 +342,8 @@ export function createPtyTransport(options: PtyTransportOptions): PtyTransport {
 
     dispose: () => {
       state.disposed = true;
+      pendingOps.length = 0;
+      pendingResize = null;
       mockZsh?.dispose();
       mockZsh = null;
       if (socket) {

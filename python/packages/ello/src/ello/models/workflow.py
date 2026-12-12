@@ -63,6 +63,15 @@ class WorkflowRow(RevisionMixin, TimestampMixin, Base):
     next_fire_at: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_run_id: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_status: Mapped[str] = mapped_column(Text, nullable=False, default="idle", server_default="idle")
+    event_filter_json: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=102)
+    once: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0", sort_order=103)
+    deadline_at: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=104)
+    work_item_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("work_items.id", ondelete="SET NULL"),
+        nullable=True,
+        sort_order=105,
+    )
 
 
 class WorkflowRunRow(Base):
@@ -101,4 +110,36 @@ class WorkflowRunRow(Base):
     ended_at: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
-__all__ = ["WorkflowRow", "WorkflowRunRow"]
+class OnceWaitRow(Base):
+    """一次性异步事件挂起原语表（事件与截止时间单行事务竞争消费）。"""
+
+    __tablename__ = "once_waits"
+    __table_args__ = (
+        CheckConstraint("state IN ('armed', 'fired', 'expired', 'cancelled')", name="ck_once_waits_state"),
+        Index("idx_once_waits_state_event", "state", "event_type"),
+        Index("idx_once_waits_state_deadline", "state", "deadline_at"),
+    )
+
+    id: Mapped[str] = mapped_column(Text, primary_key=True)
+    owner_bot_id: Mapped[str] = mapped_column(Text, ForeignKey("bots.id", ondelete="CASCADE"), nullable=False)
+    owner_session_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("sessions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    work_item_id: Mapped[str | None] = mapped_column(
+        Text,
+        ForeignKey("work_items.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    event_type: Mapped[str] = mapped_column(Text, nullable=False)
+    event_filter_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}", server_default="{}")
+    prompt: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    deadline_at: Mapped[str] = mapped_column(Text, nullable=False)
+    state: Mapped[str] = mapped_column(Text, nullable=False, default="armed", server_default="armed")
+    outcome_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = mapped_column(Text, nullable=False)
+    consumed_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+__all__ = ["OnceWaitRow", "WorkflowRow", "WorkflowRunRow"]

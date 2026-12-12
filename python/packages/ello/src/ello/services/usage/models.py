@@ -19,8 +19,7 @@ class UsageByBotItem(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     bot_id: str
-    bot_handle: str
-    bot_display_name: str
+    bot_name: str
     run_count: int = Field(ge=0)
     session_count: int = Field(ge=0)
     cost_usd_est: float = Field(ge=0.0)

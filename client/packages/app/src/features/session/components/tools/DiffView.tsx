@@ -1,16 +1,23 @@
-import { memo, useMemo } from 'react';
+import { memo, useMemo, type CSSProperties } from 'react';
 
 import { diffStats, hunkLines, type Hunk } from '../../model/diff';
 
 import { cn } from '@/utils/cn';
 
-/** diff 数据直接来自工具 metadata 的 DiffHunk 列表；App 不重新计算。 */
+/**
+ * 统一 Diff 视图（三层语义 Token：行号栏 gutter + 整行底色 + 词级高亮）：
+ * - `<table>` 采用 `min-w-full w-max`，超长行向右横向滚动时整行红/绿底色贯通铺满不断层；
+ * - 左右双列行号栏 `sticky` 固定并铺设不透明 `bg-diff-*-gutter` / `bg-card`，避免代码滚动透底。
+ */
 export const DiffView = memo(function DiffView({
   path,
   hunks,
+  compact = false,
 }: {
   path: string;
   hunks: readonly Hunk[];
+  /** 内嵌在 ChangedFilesCard 行内展开时隐藏重复的顶部文件路径条。 */
+  compact?: boolean;
 }) {
   const stats = useMemo(() => diffStats(hunks), [hunks]);
   const parsedHunks = useMemo(
@@ -31,31 +38,46 @@ export const DiffView = memo(function DiffView({
     }
     return Math.max(3, String(maxLineNo).length);
   }, [parsedHunks]);
+  const gutterWidth = `${gutterCh + 1}ch`;
   const gutterStyle = useMemo(
-    () => ({ width: `${gutterCh + 1}ch`, minWidth: `${gutterCh + 1}ch` }),
-    [gutterCh],
+    () => ({ width: gutterWidth, minWidth: gutterWidth }),
+    [gutterWidth],
+  );
+  const tableStyle = useMemo(
+    () => ({ '--gutter-col-w': gutterWidth }) as CSSProperties,
+    [gutterWidth],
   );
   return (
     <div
       data-testid="diff-view"
       data-gutter-ch={gutterCh}
-      className="overflow-hidden rounded-md border border-border"
+      className={cn(
+        'overflow-hidden bg-card',
+        compact
+          ? 'rounded-[6px] border border-border/80'
+          : 'rounded-md border border-border',
+      )}
     >
-      <div className="flex items-center gap-2 bg-muted px-2 py-1 font-mono text-xs">
-        <span className="min-w-0 flex-1 truncate select-all">{path}</span>
-        <DiffStats added={stats.added} removed={stats.removed} />
-      </div>
+      {!compact && (
+        <div className="flex items-center gap-2 border-b border-border/70 bg-muted px-2.5 py-1 font-mono text-xs">
+          <span className="min-w-0 flex-1 truncate select-all">{path}</span>
+          <DiffStats added={stats.added} removed={stats.removed} />
+        </div>
+      )}
       <div
         tabIndex={0}
         className="max-h-[calc(320rem/14)] overflow-auto bg-card focus-visible:outline-2 focus-visible:outline-ring"
       >
-        <table className="w-full border-collapse font-mono text-xs leading-[1.6]">
+        <table
+          style={tableStyle}
+          className="w-max min-w-full border-collapse font-mono text-xs leading-[1.65]"
+        >
           {parsedHunks.map(({ hunk, lines }, hunkIndex) => (
             <tbody key={hunkIndex}>
               <tr>
                 <td
                   colSpan={3}
-                  className="px-2 py-0.5 text-muted-foreground select-none"
+                  className="border-y border-border/60 bg-muted/65 px-2.5 py-1 font-mono text-2xs text-muted-foreground select-none"
                 >
                   @@ -{hunk.old_start},{hunk.old_lines} +{hunk.new_start},
                   {hunk.new_lines} @@
@@ -64,16 +86,23 @@ export const DiffView = memo(function DiffView({
               {lines.map((line, index) => (
                 <tr
                   key={index}
+                  data-diff-line={line.kind}
                   className={cn(
-                    line.kind === 'add' && 'bg-[var(--diff-add-bg)]',
-                    line.kind === 'del' && 'bg-[var(--diff-del-bg)]',
+                    line.kind === 'add' && 'bg-diff-add-bg',
+                    line.kind === 'del' && 'bg-diff-del-bg',
+                    line.kind === 'context' && 'bg-card',
                   )}
                 >
                   <td
                     style={gutterStyle}
                     className={cn(
-                      'px-1 text-right align-top text-muted-foreground tabular-nums select-none',
-                      line.kind === 'del' && 'text-[var(--diff-del-fg)]',
+                      'sticky left-0 z-10 px-1.5 text-right align-top tabular-nums select-none',
+                      line.kind === 'add' &&
+                        'border-r border-diff-add-fg/20 bg-diff-add-gutter text-diff-add-fg shadow-[inset_2px_0_0_var(--diff-add-fg)]',
+                      line.kind === 'del' &&
+                        'border-r border-diff-del-fg/20 bg-diff-del-gutter text-diff-del-fg shadow-[inset_2px_0_0_var(--diff-del-fg)]',
+                      line.kind === 'context' &&
+                        'border-r border-border/60 bg-card text-muted-foreground',
                     )}
                   >
                     {line.oldNo ?? ''}
@@ -81,18 +110,30 @@ export const DiffView = memo(function DiffView({
                   <td
                     style={gutterStyle}
                     className={cn(
-                      'px-1 text-right align-top text-muted-foreground tabular-nums select-none',
-                      line.kind === 'add' && 'text-[var(--diff-add-fg)]',
+                      'sticky left-[var(--gutter-col-w)] z-10 px-1.5 text-right align-top tabular-nums select-none',
+                      line.kind === 'add' &&
+                        'border-r border-diff-add-fg/20 bg-diff-add-gutter text-diff-add-fg',
+                      line.kind === 'del' &&
+                        'border-r border-diff-del-fg/20 bg-diff-del-gutter text-diff-del-fg',
+                      line.kind === 'context' &&
+                        'border-r border-border/60 bg-card text-muted-foreground',
                     )}
                   >
                     {line.newNo ?? ''}
                   </td>
-                  <td className="pr-3 whitespace-pre">
+                  <td
+                    className={cn(
+                      'w-full pr-4 pl-1.5 whitespace-pre',
+                      line.kind === 'add' && 'bg-diff-add-bg text-foreground',
+                      line.kind === 'del' && 'bg-diff-del-bg text-foreground',
+                      line.kind === 'context' && 'bg-card text-foreground/90',
+                    )}
+                  >
                     <span
                       className={cn(
                         'inline-block w-[2ch] select-none',
-                        line.kind === 'add' && 'text-[var(--diff-add-fg)]',
-                        line.kind === 'del' && 'text-[var(--diff-del-fg)]',
+                        line.kind === 'add' && 'font-medium text-diff-add-fg',
+                        line.kind === 'del' && 'font-medium text-diff-del-fg',
                       )}
                     >
                       {line.kind === 'add'
@@ -107,10 +148,10 @@ export const DiffView = memo(function DiffView({
                         className={cn(
                           segment.changed &&
                             line.kind === 'add' &&
-                            'rounded-[2px] bg-[var(--diff-add-word)]',
+                            'rounded-[2px] bg-diff-add-word px-[1px]',
                           segment.changed &&
                             line.kind === 'del' &&
-                            'rounded-[2px] bg-[var(--diff-del-word)]',
+                            'rounded-[2px] bg-diff-del-word px-[1px]',
                         )}
                       >
                         {segment.text}

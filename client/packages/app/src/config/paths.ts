@@ -15,11 +15,6 @@ export const paths = {
     path: '/b/:botId',
     getHref: (botId: string) => `/b/${encodeURIComponent(botId)}`,
   },
-  /** Bot 群聊房间页（本地 Mock 群聊室，为 BE-Wave 3 /v1/bot-groups 预留路由）。 */
-  group: {
-    path: '/g/:groupId',
-    getHref: (groupId: string) => `/g/${encodeURIComponent(groupId)}`,
-  },
   /** 项目/Bot 对话页。 */
   session: {
     path: '/s/:sessionId',
@@ -52,7 +47,6 @@ export type RouteKind =
   | 'home'
   | 'new'
   | 'bot'
-  | 'group'
   | 'session'
   | 'mission-control'
   | 'workflows'
@@ -63,7 +57,6 @@ export type Route = {
   kind: RouteKind;
   sessionId: string | null;
   botId: string | null;
-  groupId?: string | null;
   settingsTab?: string | null;
 };
 
@@ -74,7 +67,6 @@ export function isBotsWorkspaceRoute(kind: RouteKind | undefined): boolean {
     kind === 'home' ||
     kind === 'new' ||
     kind === 'bot' ||
-    kind === 'group' ||
     kind === 'session'
   );
 }

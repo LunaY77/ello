@@ -27,7 +27,6 @@ from ello.services.harness import (
 from ello.services.host_bridge import ExecutionHostRouter, HostBridge
 from ello.services.permissions import PermissionEngine
 from ello.services.runs.journal import SessionJournalMessageLog
-from ello.skills_builtin import BUILTIN_SKILLS_ROOT
 from ello_agent import MessageSource
 from ello_agent.environment import LocalEnvironment
 from ello_agent.memory import MemoryIndexSource, MemoryStore
@@ -76,9 +75,7 @@ def build_harness_registry(
     paths: Paths | None = None,
 ) -> HarnessRegistry:
     """构造四大执行 Harness（native/claude/codex/agy）并注册至统一 ``HarnessRegistry``。"""
-    native_skill_roots: tuple[str, ...] = (
-        (str(BUILTIN_SKILLS_ROOT), str(paths.home / "skills")) if paths is not None else (str(BUILTIN_SKILLS_ROOT),)
-    )
+    native_skill_roots: tuple[str, ...] = (str(paths.home / "skills"),) if paths is not None else ()
 
     def _memory_sources_factory(request: HarnessRunRequest) -> tuple[MessageSource, ...]:
         if not settings.memory.enabled or paths is None:
@@ -135,6 +132,10 @@ def build_harness_registry(
         credential_filter=core.credential_filter,
         redactor=core.redactor,
         extra_env_pass=settings.harness.antigravity.env_pass,
+        prefer_acp=settings.harness.antigravity.prefer_acp,
+        handshake_timeout_seconds=settings.harness.antigravity.handshake_timeout_seconds,
+        shared_server_idle_seconds=settings.harness.antigravity.shared_server_idle_seconds,
+        realtime_hub=core.realtime_hub,
         tracing=core.tracing,
     )
     return HarnessRegistry((native, claude, codex, agy), realtime_hub=core.realtime_hub)

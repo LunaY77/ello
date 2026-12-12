@@ -135,7 +135,7 @@ export function adaptApiUsageReport(api: ApiUsageReport): UsageReport {
     byBot.length > 0
       ? byBot.map((b) => ({
           id: `bot:${b.bot_id}`,
-          model: `@${b.bot_handle} · ${b.bot_display_name}`,
+          model: b.bot_name,
           harness: api.harness ?? providers[0]?.harness ?? 'native',
           botId: b.bot_id,
           sessions: b.session_count,

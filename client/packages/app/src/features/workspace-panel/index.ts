@@ -3,6 +3,10 @@ export {
   type BotAgentPickerProps,
 } from './components/BotAgentPicker';
 export {
+  BotChatsPanel,
+  type BotChatsPanelProps,
+} from './components/BotChatsPanel';
+export {
   BotInfoPanel,
   type BotInfoPanelProps,
 } from './components/BotInfoPanel';
@@ -11,6 +15,24 @@ export {
   ForkThreadTab,
   type ForkThreadTabProps,
 } from './components/ForkThreadTab';
+export {
+  extractMarkdownToc,
+  splitMermaidBlocks,
+  type MarkdownTocItem,
+} from './components/markdown-preview-helpers';
+export {
+  MarkdownRichPreview,
+  type MarkdownRichPreviewProps,
+} from './components/MarkdownRichPreview';
+export {
+  StageReadyBanner,
+  type StageReadyBannerProps,
+} from './components/StageReadyBanner';
+export {
+  TerminalPortPill,
+  type ActiveLocalPort,
+  type TerminalPortPillProps,
+} from './components/TerminalPortPill';
 export {
   ItemDetailView,
   type ItemDetailViewProps,

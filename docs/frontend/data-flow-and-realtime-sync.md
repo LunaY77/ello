@@ -49,7 +49,7 @@ Python FastAPI 路由/Schema
 | --- | --- | --- |
 | **系统与全局（8）** | `health`、`bootstrap`、`settings`、`harnesses`、`skills`、`usage`、`observabilityStatus`、`hosts` | `settings`/`harness`/`models`/`host_bridge` Delta 按需失效 |
 | **Bot / Soul / 记忆（7）** | `botsRoot`、`bots`、`botDetail`、`botSoul`、`botMemory`、`botMemoryTopic`、`botMemoryTidyRuns` | `bot` 变更优先精准 patch；`memory`/`memory_tidy` 失效对应 Bot 记忆键 |
-| **多 Bot 群聊（3）** | `botGroups`、`botGroup`、`botGroupMessages` | `bot_group` / `bot_group_message` 优先原地 patch 列表与消息页 |
+| **Bot 文件夹（1）** | `botFolders` | `bot_folder` 变更失效 `botFolders` 与 `bootstrap`，`bot` 变更原地 patch `folder_id` / `folder_position` |
 | **项目与 Worktree（13）** | `projects`、`project`、`projectRepos`、`worktrees`、`worktree`、`worktreePorts`、`worktreeTree`、`worktreeFile`、`worktreeSearch`、`worktreeGitStatus`、`worktreeGitDiff`、`worktreePrs`、`worktreeTerminals` | `fs` 变更仅失效 `tree`/`file`（不失效 `search`）；`git` 变更仅失效 `gitStatus`/`gitDiff`（前缀 `['worktree', wid, 'git']`，不失效 `prs`） |
 | **会话与队列（5）** | `sessionsRoot`、`sessions`、`session`、`transcript`、`sessionQueue` | `session` 变更精准 patch 元数据；`run`/`run_queue` 联动刷新会话、记录与队列 |
 | **代码批注（2）** | `codeCommentsRoot`、`codeComments` | `code_comment` 变更失效 `codeCommentsRoot` |
@@ -98,8 +98,8 @@ stateDiagram-v2
 | `session` | 原地 patch + 按需失效列表 | 直接更新 `title`、`pinned`、`muted`、`unread_count`、`latest_seq`、`queued_count`、`archived_at` 等字段 |
 | `run` | 失效 `session` / `transcript` / `sessions` / `health` | 刷新运行态与最新落盘记录 |
 | `run_queue` | 失效 `sessionQueue` + `session` | 更新排队消息列表与 `queued_count` |
-| `bot` | 原地 patch + 失效关联键 | 直接更新 `handle`、`display_name`、`enabled`、`paused`、`muted`、`default_model` 等 |
-| `bot_group`、`bot_group_message` | 原地 patch 群列表与消息页 | 实时同步群聊元信息、最后一条预览与新消息 |
+| `bot` | 原地 patch + 失效关联键 | 直接更新 `name`、`folder_id`、`folder_position`、`enabled`、`paused`、`muted`、`default_model` 等 |
+| `bot_folder` | 失效 `botFolders` + `bootstrap`（删夹联动刷新 `bots`） | 实时同步文件夹创建、重命名、重排与安全解散后的 Bot 归属 |
 | `project`、`worktree` | 失效项目/Worktree 列表与详情 | 同步新建、归档、分支与端口信息 |
 | `inbox` | 失效 `inbox` 列表与 `inboxItem` + `bootstrap` | 刷新待办中心与未处理角标 |
 | `workflow`、`workflow_run` | 原地 patch `workflow` + 失效 `workflowRuns` | 更新启停开关与最近运行状态 |

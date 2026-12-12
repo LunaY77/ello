@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from ello.services.realtime import HarnessId
 from ello_agent.definition import AgentSpec
 from ello_agent.models.profile import ReasoningEffort
+from ello_agent.session import ChangedFileEntry
 
 from .models import (
     AlertEvent,
@@ -24,6 +25,7 @@ from .models import (
     HarnessCapabilities,
     HarnessEvent,
     HarnessProbeResult,
+    HarnessToolsPolicy,
     PermissionMode,
     RunInput,
     RunLifecycleState,
@@ -85,6 +87,8 @@ class HarnessRunRequest:
     trace_context: TraceContext | None = None
     bridge_url: str | None = None
     run_token: str | None = None
+    ello_home: Path | None = None
+    tools_policy: HarnessToolsPolicy = field(default_factory=HarnessToolsPolicy)
     swarm_id: str | None = None
     dispatch_id: str | None = None
     worktree_id: str | None = None
@@ -113,6 +117,7 @@ class HarnessRunResult:
     transport_mode: str | None = None
     journal_messages_persisted: bool = False
     last_journal_node_id: str | None = None
+    changed_files: tuple[ChangedFileEntry, ...] = ()
 
 
 class HarnessRunHandle(Protocol):

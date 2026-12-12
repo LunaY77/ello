@@ -103,7 +103,7 @@ class SessionResponse(_StrictModel):
     id: str
     session_kind: SessionKind
     bot_id: str
-    bot_handle: str
+    bot_name: str
     project_id: str | None = None
     worktree_id: str | None = None
     branch: str | None = None
@@ -164,6 +164,8 @@ class SessionPatchRequest(_StrictModel):
 
     expected_revision: int = Field(ge=1)
     title: str | None = Field(default=None, max_length=200)
+    project_id: str | None = None
+    worktree_id: str | None = None
     pinned: bool | None = None
     muted: bool | None = None
     archived: bool | None = None
@@ -301,17 +303,19 @@ class MergeSideChatResponse(_StrictModel):
 
 
 class HandoverRequest(_StrictModel):
-    """零中断 `Hand to bot` 移交请求。"""
+    """统一会话交接请求（默认按目标 Bot 默认引擎创建接力新会话，双向落盘回执并自动启动首轮 Run）。"""
 
     target_bot_id: str = Field(min_length=1)
     instruction: str | None = None
-    harness_policy: HandoverHarnessPolicy = "keep_current"
+    harness_policy: HandoverHarnessPolicy = "fork_new_session"
     handoff_strategy: HandoffStrategy = "latest_status"
+    transfer_worktree: bool = True
+    auto_start_run: bool = True
     expected_revision: int | None = Field(default=None, ge=1)
 
 
 class HandoverResponse(_StrictModel):
-    """零中断 `Hand to bot` 移交响应。"""
+    """统一会话交接响应。"""
 
     mode: HandoverHarnessPolicy
     session: SessionResponse
@@ -322,6 +326,7 @@ class HandoverResponse(_StrictModel):
     pending_harness_switch: str | None = None
     instruction_run_id: str | None = None
     instruction_queue_item_id: str | None = None
+    handoff_summary: str | None = None
     active_run_interrupted: bool = False
 
 

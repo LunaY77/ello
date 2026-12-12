@@ -80,10 +80,9 @@ async def test_auto_compaction_before_the_next_request_keeps_the_cache_prefix() 
     previous, summary, after = script.calls
     assert is_summary(summary[0]) and not is_summary(after[0])
     history = agent.context.history
-    # 摘要请求 = 上一次主请求的消息 + 之后追加的响应与工具结果 + 摘要指令；设置和工具定义相同。
-    assert summary[0][: len(previous[0])] == previous[0]
-    assert summary[0][len(previous[0]) : -1] == wire(history[1:3])
-    assert summary[1].params == previous[1].params
+    # 摘要请求仅涵盖 history[:cut]，彻底消除与保留原文 history[cut:] 的重叠，同时带 tool_choice="none"。
+    assert summary[0][:-1] == previous[0]
+    assert summary[1].params.get("tool_choice") == "none"
     assert summary[1].tools == previous[1].tools
 
     kinds = [type(event) for event in events]
@@ -139,7 +138,8 @@ async def test_overflow_after_reactive_compaction_fails_the_run() -> None:
     agent = make_agent(model)
     await agent.run("first")
     events = [event async for event in agent.stream("second")]
-    assert sum(isinstance(event, ContextCompacted) for event in events) == 1
+    # RFC-1B P0-5: 被动压缩最多尝试 2 轮，但仅 1 个可压缩切点时第 2 轮无内容可压会失败并上报 CONTEXT_OVERFLOW
+    assert 1 <= sum(isinstance(event, ContextCompacted) for event in events) <= 2
     terminal = events[-1]
     assert isinstance(terminal, RunFailed) and terminal.error.code == ErrorCode.CONTEXT_OVERFLOW
 

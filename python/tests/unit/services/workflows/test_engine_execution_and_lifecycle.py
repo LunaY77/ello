@@ -115,7 +115,7 @@ async def test_precheck_nonzero_short_circuits_with_zero_tokens_and_no_session(t
     executor = _RecordingExecutor()
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="patrol-bot", display_name="Patrol", default_harness_id="native")
+        bot = await BotRepository(db).create(name="patrol-bot", default_harness_id="native")
         proj = await ProjectRepository(db).create(name="Demo", root_path=str(tmp_path))
         wt = await WorktreeRepository(db).create(project_id=proj.id, path=str(tmp_path), is_primary=True)
 
@@ -187,7 +187,7 @@ async def test_precheck_zero_exit_injects_output_and_emits_session_sse(tmp_path:
     delivery = _RecordingDelivery()
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="ci-bot", display_name="CI", default_harness_id="native")
+        bot = await BotRepository(db).create(name="ci-bot", default_harness_id="native")
         conn = await ConnectorRepository(db).create(kind="feishu", name="Feishu")
         sess = await SessionRepository(db).create(session_kind="workflow", bot_id=bot.id, harness_id="native")
 
@@ -259,7 +259,7 @@ async def test_overlap_policies_skip_queue_and_parallel(tmp_path: Path) -> None:
     db = Database(tmp_path, clock=_StepClock())
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="multi-bot", display_name="Multi", default_harness_id="native")
+        bot = await BotRepository(db).create(name="multi-bot", default_harness_id="native")
 
         # 1) overlap_policy="skip"
         gate_skip = asyncio.Event()
@@ -366,7 +366,7 @@ async def test_delivery_policies_and_failure_creates_inbox_fail_items(tmp_path: 
     db = Database(tmp_path, clock=_StepClock())
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="ops-bot", display_name="Ops", default_harness_id="native")
+        bot = await BotRepository(db).create(name="ops-bot", default_harness_id="native")
         conn = await ConnectorRepository(db).create(kind="feishu", name="Ops Feishu")
         inbox = InboxService(db)
 
@@ -486,7 +486,7 @@ async def test_scheduler_tick_event_trigger_and_zero_leak_lifespan_shutdown(tmp_
     executor = _RecordingExecutor()
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="sched-bot", display_name="Sched", default_harness_id="native")
+        bot = await BotRepository(db).create(name="sched-bot", default_harness_id="native")
         engine = WorkflowEngine(
             db=db,
             executor=executor,
@@ -602,7 +602,7 @@ async def test_scheduler_workflow_executor_integrates_with_wave1_run_scheduler(t
     lifespan = LifespanCoordinator(shutdown_grace_sec=3.0)
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="wf-sched-bot", display_name="WF Bot", default_harness_id="native")
+        bot = await BotRepository(db).create(name="wf-sched-bot", default_harness_id="native")
         journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
         runner = _StubHarnessRunner()
         run_scheduler = RunScheduler(
@@ -674,7 +674,7 @@ async def test_workflow_session_title_uses_name_and_falls_back_without_leaking_i
     lifespan = LifespanCoordinator(shutdown_grace_sec=3.0)
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="title-bot", display_name="Title Bot", default_harness_id="native")
+        bot = await BotRepository(db).create(name="title-bot", default_harness_id="native")
         journal = SessionJournal(db, DagJsonlSessionStore(tmp_path / "sessions"))
         runner = _StubHarnessRunner()
         run_scheduler = RunScheduler(

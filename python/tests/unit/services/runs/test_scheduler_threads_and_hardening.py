@@ -247,7 +247,7 @@ async def test_same_session_codex_claude_codex_delta_sync_reuses_ref_and_strips_
     sess_repo = SessionRepository(db)
     thread_repo = SessionHarnessThreadRepository(db)
     try:
-        bot = await BotRepository(db).create(handle="switcher", display_name="Switcher", default_harness_id="codex")
+        bot = await BotRepository(db).create(name="switcher", default_harness_id="codex")
         sess = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="codex")
         await journal.init_session(sess.id, cwd="/workspace/demo", agent="switcher", model="default")
 
@@ -361,7 +361,7 @@ async def test_delta_sync_safe_fallback_after_rewind_truncates_anchor(tmp_path: 
     db, journal, scheduler, registry, realtime, runner = await _setup_env(tmp_path)
     sess_repo = SessionRepository(db)
     try:
-        bot = await BotRepository(db).create(handle="rewinder", display_name="Rewinder", default_harness_id="codex")
+        bot = await BotRepository(db).create(name="rewinder", default_harness_id="codex")
         sess = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="codex")
         await journal.init_session(sess.id, cwd="/workspace/demo", agent="rewinder", model="default")
 
@@ -487,7 +487,7 @@ async def test_recover_on_startup_interrupts_orphaned_queued_runs_and_unblocks_s
     sess_repo = SessionRepository(db)
     setting_repo = AppSettingRepository(db)
     try:
-        bot = await BotRepository(db).create(handle="recover-q", display_name="Recover Q", default_harness_id="native")
+        bot = await BotRepository(db).create(name="recover-q", default_harness_id="native")
         s_queued = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="native")
         s_running = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="native")
         s_waiting = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="native")
@@ -567,7 +567,7 @@ async def test_persist_outcome_and_update_session_reject_stale_writeback_on_canc
     run_repo = RunRepository(db)
     thread_repo = SessionHarnessThreadRepository(db)
     try:
-        bot = await BotRepository(db).create(handle="guard", display_name="Guard", default_harness_id="codex")
+        bot = await BotRepository(db).create(name="guard", default_harness_id="codex")
 
         # ---------- 场景 1：运行中被取消（外部落库 cancelled + 句柄忽略取消返回 stale completed）----------
         s1 = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id="codex")

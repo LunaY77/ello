@@ -685,13 +685,15 @@ export function AddProjectDialog() {
                   >
                     <span className="inline-flex min-w-0 items-center gap-2">
                       <BotAvatar
+                        botId={selectedBot.id}
                         icon={selectedBot.icon}
                         color={selectedBot.color}
                         avatar={selectedBot.avatar_ref}
+                        name={selectedBot.name}
                         size="xs"
                       />
-                      <span className="font-mono text-xs">
-                        @{selectedBot.handle}
+                      <span className="font-sans text-xs font-medium">
+                        {selectedBot.name}
                       </span>
                       <span className="truncate text-xs font-normal text-muted-foreground">
                         {selectedBot.role}
@@ -709,12 +711,16 @@ export function AddProjectDialog() {
                       }}
                     >
                       <BotAvatar
+                        botId={bot.id}
                         icon={bot.icon}
                         color={bot.color}
                         avatar={bot.avatar_ref}
+                        name={bot.name}
                         size="xs"
                       />
-                      <span className="font-mono text-xs">@{bot.handle}</span>
+                      <span className="font-sans text-xs font-medium">
+                        {bot.name}
+                      </span>
                       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                         {bot.role}
                       </span>

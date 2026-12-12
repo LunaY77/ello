@@ -6,30 +6,33 @@
 2. `MEMORY.md` 长期记忆索引；
 3. 当前 Bot 绑定的项目名称与所有关联 Worktree 的真实磁盘路径（单主 Worktree 时自动直达 `cwd`）；
 4. 当前 Bot 已启用的 `allowed_skills`（解析 `BUILTIN_SKILLS_ROOT` 等技能目录，提供路径与操作说明）；
-5. 同环境可协作的其他活跃 Bot `@handle` 与角色通讯录。
+5. 同环境可协作的其他活跃 Bot 名称与角色通讯录。
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import BotRow, ProjectRow, WorktreeRow
-from ello.services.bots import BotProjectRepository, BotRepository
+from ello.services.bots import BotProjectRepository, BotRepository, BotToolsConfig
 from ello.services.harness.skills import SkillDescriptor, SkillProbeService
 from ello.services.memory import MemoryCoordinator
 from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
-from ello.skills_builtin import BUILTIN_SKILLS_ROOT
 
 _MAX_MEMORY_INDEX_CHARS = 6_000
 _MAX_SINGLE_SKILL_INLINE_CHARS = 4_000
 _MAX_TOTAL_SKILLS_INLINE_CHARS = 12_000
+_KNOWN_SKILL_SOURCE_PREFIXES: frozenset[str] = frozenset({"builtin", "project", "personal", "bot", "plugin"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,10 +54,21 @@ class BotExecutionContextPack:
     roots: tuple[Path, ...]
     allowed_skills: tuple[str, ...]
     project_id: str | None
+    tools_config: BotToolsConfig = field(default_factory=BotToolsConfig)
+    skill_mount_root: Path | None = None
+
+
+def _normalize_skill_entry(raw: str) -> str:
+    trimmed = raw.strip()
+    if ":" in trimmed:
+        prefix, rest = trimmed.split(":", 1)
+        if prefix.strip().lower() in _KNOWN_SKILL_SOURCE_PREFIXES and rest.strip():
+            return rest.strip()
+    return trimmed
 
 
 def parse_allowed_skills(raw_json: str | None) -> tuple[str, ...]:
-    """安全解析 `bot.allowed_skills_json` 为去重有序的技能名元组。"""
+    """安全解析 `bot.allowed_skills_json` 为去重有序的纯技能名元组（兼容剥离 `builtin:` 等历史前缀）。"""
     if not raw_json:
         return ()
     try:
@@ -63,8 +77,65 @@ def parse_allowed_skills(raw_json: str | None) -> tuple[str, ...]:
         return ()
     if not isinstance(loaded, list):
         return ()
-    names = [item.strip() for item in cast(list[object], loaded) if isinstance(item, str) and item.strip()]
+    names = [
+        _normalize_skill_entry(item)
+        for item in cast(list[object], loaded)
+        if isinstance(item, str) and _normalize_skill_entry(item)
+    ]
     return tuple(dict.fromkeys(names))
+
+
+def parse_bot_tools_config(raw_json: str | None) -> BotToolsConfig:
+    """安全解析 `bot.tools_config_json` 为强类型 `BotToolsConfig`（缺省或损坏时回退安全默认值）。"""
+    if not raw_json:
+        return BotToolsConfig()
+    try:
+        loaded: object = json.loads(raw_json)
+        if isinstance(loaded, dict):
+            return BotToolsConfig.model_validate(loaded)
+    except Exception:  # noqa: BLE001
+        return BotToolsConfig()
+    return BotToolsConfig()
+
+
+def _sync_single_skill_mount_dir(mount_dir: Path, desired_targets: dict[str, Path]) -> None:
+    mount_dir.mkdir(parents=True, exist_ok=True)
+    for existing in list(mount_dir.iterdir()):
+        target_dir = desired_targets.get(existing.name)
+        if target_dir is not None and existing.is_symlink():
+            with contextlib.suppress(OSError):
+                if existing.resolve() == target_dir:
+                    continue
+        if existing.is_symlink() or existing.is_file():
+            existing.unlink(missing_ok=True)
+        elif existing.is_dir():
+            shutil.rmtree(existing, ignore_errors=True)
+    for skill_name, target_dir in desired_targets.items():
+        link_path = mount_dir / skill_name
+        if not link_path.exists() and not link_path.is_symlink():
+            os.symlink(target_dir, link_path, target_is_directory=True)
+
+
+def reconcile_bot_skill_mount_sync(
+    skill_mount_root: Path,
+    skills: Sequence[SkillDescriptor],
+) -> tuple[SkillDescriptor, ...]:
+    """幂等对账单 Bot 专属 `skill_mount/{skills,.agents/skills,.claude/skills}` 软链并清理取消勾选的残留项。"""
+    desired_targets = {
+        item.name: source_dir
+        for item in skills
+        if ((source_dir := Path(item.path).resolve().parent) / "SKILL.md").is_file()
+    }
+    for sub_rel in ("skills", ".agents/skills", ".claude/skills"):
+        _sync_single_skill_mount_dir(skill_mount_root / sub_rel, desired_targets)
+
+    agents_skills_dir = skill_mount_root / ".agents" / "skills"
+    return tuple(
+        item.model_copy(update={"path": str(mounted_file)})
+        if item.name in desired_targets and (mounted_file := agents_skills_dir / item.name / "SKILL.md").is_file()
+        else item
+        for item in skills
+    )
 
 
 def _read_text_file_sync(path: Path, *, max_chars: int) -> str:
@@ -143,6 +214,8 @@ class BotContextPackBuilder:
         cwd_path = await asyncio.to_thread(lambda: Path(requested_cwd).resolve())
         bot_root = await asyncio.to_thread(lambda: (self._home / "bots" / bot_id).resolve())
         default_workspace = await asyncio.to_thread(lambda: (bot_root / "workspace").resolve())
+        skill_mount_root = await asyncio.to_thread(lambda: (bot_root / "skill_mount").resolve())
+        tools_config = parse_bot_tools_config(bot.tools_config_json if bot is not None else None)
 
         bound_projects = await self._load_bound_projects(bot_id)
         effective_cwd, inferred_project_id = await asyncio.to_thread(
@@ -154,9 +227,27 @@ class BotContextPackBuilder:
         )
         await asyncio.to_thread(effective_cwd.mkdir, parents=True, exist_ok=True)
 
+        raw_allowed_skills = parse_allowed_skills(bot.allowed_skills_json if bot is not None else None)
+        allowed_skills = (
+            tuple(name for name in raw_allowed_skills if name != "ello-browser")
+            if not tools_config.browser
+            else raw_allowed_skills
+        )
+        discovered_skills = await self._resolve_enabled_skills(
+            bot_root=bot_root,
+            effective_cwd=effective_cwd,
+            allowed_skills=allowed_skills,
+        )
+        resolved_skills = await asyncio.to_thread(
+            reconcile_bot_skill_mount_sync,
+            skill_mount_root,
+            discovered_skills,
+        )
+
         roots, resolved_project_id = await self._collect_roots(
             effective_cwd=effective_cwd,
             bot_root=bot_root,
+            skill_mount_root=skill_mount_root,
             explicit_worktree_id=explicit_worktree_id,
             inferred_project_id=inferred_project_id,
             bound_projects=bound_projects,
@@ -164,12 +255,6 @@ class BotContextPackBuilder:
 
         soul_prompt = await self._read_soul(bot_id, run_id=run_id)
         memory_index = await self._read_memory_index(bot_id, bot_root=bot_root)
-        allowed_skills = parse_allowed_skills(bot.allowed_skills_json if bot is not None else None)
-        resolved_skills = await self._resolve_enabled_skills(
-            bot_root=bot_root,
-            effective_cwd=effective_cwd,
-            allowed_skills=allowed_skills,
-        )
         peers = await self._load_peer_bots(current_bot_id=bot_id)
 
         system_prompt = await self._render_system_prompt(
@@ -188,6 +273,8 @@ class BotContextPackBuilder:
             roots=roots,
             allowed_skills=allowed_skills,
             project_id=resolved_project_id,
+            tools_config=tools_config,
+            skill_mount_root=skill_mount_root,
         )
 
     async def _load_bound_projects(self, bot_id: str) -> list[BoundProjectSummary]:
@@ -213,11 +300,12 @@ class BotContextPackBuilder:
         *,
         effective_cwd: Path,
         bot_root: Path,
+        skill_mount_root: Path,
         explicit_worktree_id: str | None,
         inferred_project_id: str | None,
         bound_projects: Sequence[BoundProjectSummary],
     ) -> tuple[tuple[Path, ...], str | None]:
-        roots: list[Path] = [effective_cwd, bot_root]
+        roots: list[Path] = [effective_cwd, bot_root, skill_mount_root]
         project_id: str | None = inferred_project_id
 
         if explicit_worktree_id is not None:
@@ -235,10 +323,6 @@ class BotContextPackBuilder:
                     wt_path = await asyncio.to_thread(Path(wt.path).resolve)
                     if await asyncio.to_thread(wt_path.is_dir):
                         roots.append(wt_path)
-
-        builtin_root = await asyncio.to_thread(BUILTIN_SKILLS_ROOT.resolve)
-        if await asyncio.to_thread(builtin_root.is_dir):
-            roots.append(builtin_root)
 
         return tuple(dict.fromkeys(roots)), project_id
 
@@ -329,7 +413,7 @@ class BotContextPackBuilder:
         lines: list[str] = ["## Bot Identity"]
         if bot is not None:
             role_suffix = f" — {bot.role}" if bot.role else ""
-            lines.append(f"- Handle: `@{bot.handle}` (Name: {bot.display_name}{role_suffix})")
+            lines.append(f"- Name: {bot.name}{role_suffix} (id=`{bot.id}`)")
         else:
             lines.append(f"- Bot ID: `{bot_id}`")
         if soul_prompt:
@@ -377,15 +461,20 @@ class BotContextPackBuilder:
         return "\n".join(lines)
 
     def _render_peers_section(self, peers: Sequence[BotRow]) -> str:
-        if not peers:
-            return ""
         lines: list[str] = [
             "## Collaborating Bots (Team Directory)",
-            'You can delegate tasks via `ello swarm spawn --to "@<handle>"` or message teammates via `ello mail`:',
+            (
+                'You can delegate tasks via `ello swarm spawn --to "<Bot Name>" --work-item "<item_id>"`, '
+                "create delegated child items via "
+                '`ello items create --parent "<parent_id>" --owner "<Bot Name>" --title "<title>" --json`, '
+                'message teammates via `ello mail send --to "<Bot Name>"`, '
+                "or propose a new specialist bot for user confirmation via "
+                '`ello bot create --offer --name "<Bot Name>" --role "<Role>" --json`.'
+            ),
         ]
         for peer in peers:
             role_text = f" — {peer.role}" if peer.role else ""
-            lines.append(f"- `@{peer.handle}` ({peer.display_name}, harness=`{peer.default_harness_id}`){role_text}")
+            lines.append(f"- {peer.name} (id=`{peer.id}`, harness=`{peer.default_harness_id}`){role_text}")
         return "\n".join(lines)
 
 
@@ -394,4 +483,6 @@ __all__ = [
     "BotExecutionContextPack",
     "BoundProjectSummary",
     "parse_allowed_skills",
+    "parse_bot_tools_config",
+    "reconcile_bot_skill_mount_sync",
 ]

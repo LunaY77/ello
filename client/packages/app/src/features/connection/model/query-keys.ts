@@ -35,11 +35,8 @@ export const queryKeys = {
   botMemoryTidyRuns: (botId: string) =>
     ['bot', botId, 'memory', 'tidy-runs'] as const,
 
-  // Bot Groups（多 Bot 群聊）
-  botGroups: () => ['bot-groups'] as const,
-  botGroup: (groupId: string) => ['bot-group', groupId] as const,
-  botGroupMessages: (groupId: string) =>
-    ['bot-group', groupId, 'messages'] as const,
+  // Bot Folders（左侧栏轻量单层文件夹分类）
+  botFolders: () => ['bot-folders'] as const,
 
   // Projects & Worktrees
   projects: (query: { include_archived?: boolean } = {}) =>

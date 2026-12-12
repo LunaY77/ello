@@ -19,6 +19,9 @@ class AntigravityConfig(BaseModel):
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     timeout: float = Field(default=UNLIMITED, allow_inf_nan=False)
     env_pass: tuple[str, ...] = ()
+    prefer_acp: bool = True
+    handshake_timeout_seconds: float = Field(default=10.0, gt=0.0, allow_inf_nan=False)
+    shared_server_idle_seconds: float = Field(default=60.0, ge=0.0, allow_inf_nan=False)
 
     @field_validator("timeout")
     @classmethod

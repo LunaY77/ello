@@ -252,7 +252,7 @@ export function CreateWorktreeDialog({
                 .filter((b) => b.enabled && !b.archived_at)
                 .map((bot) => (
                   <option key={bot.id} value={bot.id}>
-                    @{bot.handle} · {bot.role}
+                    {bot.name} · {bot.role}
                   </option>
                 ))}
             </select>

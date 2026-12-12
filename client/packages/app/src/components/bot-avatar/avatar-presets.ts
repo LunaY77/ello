@@ -121,3 +121,27 @@ export function resolveBotAvatarSrc(avatar?: string | null): string | null {
   }
   return null;
 }
+
+function hashSeedUint32(seed: string): number {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/**
+ * 解析 Bot 头像图片地址；当 `avatar` 为空或未命中预设时，按 `seed`（`bot.id || bot.name || 'ello-bot'`）
+ * 做无符号 32-bit 确定性哈希，映射到 9 枚 C04 插画之一，杜绝灰底单字母回退。
+ */
+export function resolveBotAvatarWithFallback(
+  avatar?: string | null,
+  seed?: string | null,
+): string {
+  const explicit = resolveBotAvatarSrc(avatar);
+  if (explicit) return explicit;
+  const normalizedSeed = seed?.trim() || 'ello-bot';
+  const idx = hashSeedUint32(normalizedSeed) % BOT_AVATAR_PRESETS.length;
+  return BOT_AVATAR_PRESETS[idx]?.src ?? leadAvatar;
+}

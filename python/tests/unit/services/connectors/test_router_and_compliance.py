@@ -147,8 +147,7 @@ async def test_personal_subscription_cli_force_locks_owner_only_and_rejects_mult
 
         # 1) who_can_ask="whitelist" 或 "any_connector_peer" 的个人订阅 CLI Bot 绑定连接器 -> 硬拒绝
         shared_cli_bot = await bots.create(
-            handle=f"{cli_harness}-shared",
-            display_name="Shared CLI Bot",
+            name=f"{cli_harness}-shared",
             default_harness_id=cli_harness,
             who_can_ask="whitelist",
         )
@@ -167,8 +166,7 @@ async def test_personal_subscription_cli_force_locks_owner_only_and_rejects_mult
 
         # 2) who_can_ask="owner_only" 的个人订阅 CLI Bot 允许单人单聊绑定
         owner_cli_bot = await bots.create(
-            handle=f"{cli_harness}-owner",
-            display_name="Owner CLI Bot",
+            name=f"{cli_harness}-owner",
             default_harness_id=cli_harness,
             who_can_ask="owner_only",
         )
@@ -237,14 +235,12 @@ async def test_native_and_verified_api_key_bots_allow_multi_user_whitelist(tmp_p
         manager = ConnectorManager(db, registry, auth_resolver=auth_resolver)
 
         native_bot = await bots.create(
-            handle="team-native",
-            display_name="Team Native",
+            name="team-native",
             default_harness_id="native",
             who_can_ask="whitelist",
         )
         agy_api_bot = await bots.create(
-            handle="team-agy-api",
-            display_name="Team AGY API",
+            name="team-agy-api",
             default_harness_id="agy",
             who_can_ask="whitelist",
         )
@@ -275,20 +271,17 @@ async def test_multi_bot_mention_routing_commands_inbox_approval_and_permission_
         router = ChannelRouter(db, session_gateway=gateway, outbox=outbox, inbox=inbox)
 
         bot_alpha = await bots.create(
-            handle="alpha",
-            display_name="Alpha",
+            name="alpha",
             default_harness_id="native",
             who_can_ask="whitelist",
         )
         bot_beta = await bots.create(
-            handle="beta",
-            display_name="Beta",
+            name="beta",
             default_harness_id="native",
             who_can_ask="whitelist",
         )
         bot_blocked = await bots.create(
-            handle="gamma",
-            display_name="Gamma",
+            name="gamma",
             default_harness_id="native",
             who_can_ask="whitelist",
         )
@@ -406,14 +399,12 @@ async def test_patch_owner_peer_id_validates_acl_bound_personal_cli_bots(tmp_pat
         manager = ConnectorManager(db, registry)
 
         native_bot = await bots.create(
-            handle="patch-native",
-            display_name="Patch Native",
+            name="patch-native",
             default_harness_id="native",
             who_can_ask="whitelist",
         )
         agy_owner_bot = await bots.create(
-            handle="patch-agy-owner",
-            display_name="Patch AGY Owner",
+            name="patch-agy-owner",
             default_harness_id="agy",
             who_can_ask="owner_only",
         )

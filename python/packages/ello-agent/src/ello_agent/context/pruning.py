@@ -1,10 +1,11 @@
-"""请求级工具输出与快照裁剪的纯函数：截断规则、快照单行折叠、水位选择与节省量。
+"""请求级工具输出与快照裁剪的纯函数：结构化 Header + 头 300 + 尾 1,200 字符、取消失败免疫与护缓存批量策略。
 
-截断结果只取决于原始 content，与请求时刻、当前模型和水位位置无关；同一条消息一旦被裁剪，
+截断结果只取决于原始 content 与 metadata，与请求时刻、当前模型和水位位置无关；同一条消息一旦被裁剪，
 之后每次请求中的字节都相同。
 """
 
 from collections.abc import Sequence
+from typing import cast
 
 from ello_agent.messages import (
     BrowserPageRefPart,
@@ -20,7 +21,8 @@ from ello_agent.messages import (
 from .tokens import estimate_tokens
 
 PRUNE_RESULT_CHARS = 2_000
-PRUNE_HEAD_CHARS = 1_000
+PRUNE_HEAD_CHARS = 300
+PRUNE_TAIL_CHARS = 1_200
 PRUNED_IMAGE = "[Earlier image pruned. Read the file again if you need to see it.]"
 
 
@@ -49,14 +51,11 @@ def prune_snapshots(
 
 
 def prunable(message: Message) -> bool:
-    """`prune_message` 是否会改变这条消息：含可裁剪快照，或成功的工具结果含图片/超长文本。"""
+    """`prune_message` 是否会改变这条消息：含可裁剪快照，或任意工具结果（含失败输出）含图片/超长文本。"""
     content = message.content
-    if isinstance(content, list) and message.role in ("tool", "user"):
-        if message.role == "user" and any(map(is_snapshot_part, content)):
-            return True
-        if message.role == "tool" and message.outcome == "success" and any(map(is_snapshot_part, content)):
-            return True
-    if message.role != "tool" or message.outcome != "success":
+    if isinstance(content, list) and message.role in ("tool", "user") and any(map(is_snapshot_part, content)):
+        return True
+    if message.role != "tool":
         return False
     if isinstance(content, list) and any(map(is_image_part, content)):
         return True
@@ -64,15 +63,15 @@ def prunable(message: Message) -> bool:
 
 
 def prune_message(message: Message) -> Message:
-    """较早消息在视图中的样子：快照压缩为单行摘要；工具失败结果和短文本原样返回，长文本保留开头。"""
+    """较早消息在视图中的样子：快照压缩为单行摘要；超长工具结果保留结构化 Header + 头 300 + 尾 1,200 字符。"""
     if not prunable(message):
         return message
     folded = prune_snapshots(message)
-    if folded.role != "tool" or folded.outcome != "success":
+    if folded.role != "tool":
         return folded
     content = folded.content
     text = folded.text
-    pruned = _pruned_text(text)
+    pruned = _pruned_text(text, outcome=folded.outcome, metadata=folded.metadata)
     if not isinstance(content, list):
         return folded.with_content(pruned)
     images = sum(map(is_image_part, content))
@@ -103,10 +102,22 @@ def newly_pruned(history: Sequence[Message], *, start: int, old: int, new: int) 
     return sum(map(prunable, history[max(start, old) : new]))
 
 
-def _pruned_text(text: str) -> str:
+def _pruned_text(text: str, *, outcome: str | None, metadata: object) -> str:
     if len(text) <= PRUNE_RESULT_CHARS:
         return text
+    total_lines = text.count("\n") + 1
+    meta_parts = [f"outcome={outcome or 'unknown'}", f"lines={total_lines}", f"chars={len(text):,}"]
+    if isinstance(metadata, dict):
+        meta_dict = cast(dict[str, object], metadata)
+        if isinstance(path := meta_dict.get("path"), str):
+            meta_parts.append(f"path={path}")
+        if isinstance(exit_code := meta_dict.get("exit_code"), int):
+            meta_parts.append(f"exit_code={exit_code}")
+    header = f"[Pruned tool output: {', '.join(meta_parts)}]"
+    omitted = len(text) - PRUNE_HEAD_CHARS - PRUNE_TAIL_CHARS
     return (
-        f"{text[:PRUNE_HEAD_CHARS]}\n[Earlier tool output pruned: showing the first {PRUNE_HEAD_CHARS:,} of "
-        f"{len(text):,} characters. Run the tool again if you need the rest.]"
+        f"{header}\n"
+        f"{text[:PRUNE_HEAD_CHARS]}\n"
+        f"[... {omitted:,} middle chars omitted; kept first {PRUNE_HEAD_CHARS} and last {PRUNE_TAIL_CHARS} chars ...]\n"
+        f"{text[-PRUNE_TAIL_CHARS:]}"
     )

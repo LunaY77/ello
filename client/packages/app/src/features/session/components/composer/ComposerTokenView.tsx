@@ -109,7 +109,8 @@ export function ComposerTokenView({
         data-image-missing={isMissingImage ? 'true' : undefined}
         title={chipTitle}
         className={cn(
-          'ello-composer-token group/token inline-flex h-[22px] items-center gap-1 rounded-[6px] border px-1.5 font-mono text-[12px] leading-none font-medium select-none',
+          'ello-composer-token group/token inline-flex h-[22px] items-center gap-1 rounded-[6px] border px-1.5 text-[12px] leading-none font-medium select-none',
+          kind === 'bot_mention' ? 'font-sans' : 'font-mono',
           sessionTitle ? 'max-w-[260px]' : 'max-w-[240px]',
           isMissingImage
             ? 'border-dashed border-[var(--warning-dot)]/60 bg-transparent text-muted-foreground'
@@ -120,9 +121,11 @@ export function ComposerTokenView({
         {kind === 'bot_mention' ? (
           bot ? (
             <BotAvatar
+              botId={bot.id}
               icon={bot.icon}
               color={bot.color}
               avatar={bot.avatar_ref}
+              name={bot.name}
               size="xs"
               className="size-3.5 shrink-0 [&>svg]:size-2.5"
             />

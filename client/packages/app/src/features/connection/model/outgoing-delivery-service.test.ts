@@ -13,7 +13,7 @@ function makeHomeSession(botId: string, sessionId: string): Session {
     {
       id: sessionId,
       bot_id: botId,
-      bot_handle: 'bot',
+      bot_name: 'bot',
       session_kind: 'home',
       project_id: null,
       worktree_id: null,

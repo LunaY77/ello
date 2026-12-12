@@ -269,7 +269,7 @@ def _assemble_session_response(
         id=row.id,
         session_kind=cast("SessionKind", row.session_kind),
         bot_id=row.bot_id,
-        bot_handle=bot.handle if bot is not None else row.bot_id,
+        bot_name=bot.name if bot is not None else row.bot_id,
         project_id=row.project_id,
         worktree_id=row.worktree_id,
         branch=worktree.branch if worktree is not None else None,

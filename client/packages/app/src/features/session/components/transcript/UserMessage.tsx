@@ -11,7 +11,9 @@ import {
   Fragment,
   memo,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -25,6 +27,10 @@ import {
   parseUserMessageTokens,
   type UserMessageSegment,
 } from './user-message-tokens';
+import {
+  renderCompactUserMarkdown,
+  splitLeadingUserQuote,
+} from './UserMessageMarkdown';
 import { UserMessageTokenChip } from './UserMessageTokenChip';
 
 import {
@@ -37,7 +43,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { useShell } from '@/features/connection';
+import { useBots, useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import type { SessionBranchGroup } from '@/lib/api';
 import { parseAntigravityBrowserComments } from '@/lib/desktop';
@@ -113,8 +119,12 @@ export const UserMessage = memo(function UserMessage({
   browserCommentsOpen,
   onBrowserCommentsOpenChange,
 }: Props) {
-  const { locale, t } = useI18n();
+  const { locale, pick, t } = useI18n();
+  const { bots } = useBots();
   const [expanded, setExpanded] = useState(false);
+  const [quoteExpanded, setQuoteExpanded] = useState(false);
+  const [quoteOverflows, setQuoteOverflows] = useState(false);
+  const quoteBoxRef = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<{
     src: string;
     title?: string;
@@ -126,7 +136,28 @@ export const UserMessage = memo(function UserMessage({
     [text],
   );
   const hasBrowserComments = parsedBrowser.comments.length > 0;
-  const displayText = hasBrowserComments ? parsedBrowser.cleanUserText : text;
+  const rawDisplayText = hasBrowserComments
+    ? parsedBrowser.cleanUserText
+    : text;
+  const splitQuote = useMemo(
+    () => splitLeadingUserQuote(rawDisplayText),
+    [rawDisplayText],
+  );
+  const displayText = splitQuote.bodyText;
+  const inlineQuoteMarkdown =
+    splitQuote.quotedMarkdown ?? replyQuote?.excerpt ?? null;
+
+  useLayoutEffect(() => {
+    const el = quoteBoxRef.current;
+    if (!el || !inlineQuoteMarkdown) {
+      setQuoteOverflows(false);
+      return;
+    }
+    const textLong =
+      inlineQuoteMarkdown.length > 200 ||
+      inlineQuoteMarkdown.split('\n').length > 4;
+    setQuoteOverflows(el.scrollHeight > 78 || textLong);
+  }, [inlineQuoteMarkdown]);
 
   const consumedImageSet = useMemo(
     () => new Set(parsedBrowser.consumedImageIndices),
@@ -180,7 +211,7 @@ export const UserMessage = memo(function UserMessage({
       Boolean(onEditAndFork));
 
   const renderedSegments = useMemo<readonly UserMessageSegment[]>(() => {
-    if (segments && segments.length > 0) {
+    if (segments && segments.length > 0 && !splitQuote.quotedMarkdown) {
       // 若乐观消息的 segments 不含原始协议块，直接沿用（保留 @bot/@file/$skill 芯片）
       const hasRawProtocol = segments.some(
         (seg) =>
@@ -190,8 +221,10 @@ export const UserMessage = memo(function UserMessage({
         return segments;
       }
     }
-    return displayText ? parseUserMessageTokens(displayText) : [];
-  }, [displayText, segments]);
+    return displayText
+      ? parseUserMessageTokens(displayText, { knownBots: bots })
+      : [];
+  }, [bots, displayText, segments, splitQuote.quotedMarkdown]);
 
   const commentCountLabel =
     parsedBrowser.comments.length === 1
@@ -208,7 +241,7 @@ export const UserMessage = memo(function UserMessage({
     <div
       data-testid="user-message"
       data-pending={pending ? 'true' : 'false'}
-      className="group/msg group/user flex flex-col items-end gap-1.5"
+      className="group/msg group/user group/turn flex w-full flex-col items-end gap-1"
       tabIndex={-1}
     >
       {replyQuote && (
@@ -217,7 +250,7 @@ export const UserMessage = memo(function UserMessage({
           onClick={() => {
             onJumpToQuote?.(replyQuote.stepKey);
           }}
-          className="flex max-w-[80%] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-2xs text-muted-foreground transition-colors duration-[150ms] hover:bg-accent/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex max-w-[min(78%,42rem)] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-2xs text-muted-foreground transition-colors duration-[150ms] focus-visible:outline-2 focus-visible:outline-ring pointer-hover:hover:bg-accent/60 pointer-hover:hover:text-foreground"
         >
           <Reply aria-hidden className="size-3 shrink-0" />
           <span className="shrink-0 font-medium">
@@ -230,7 +263,7 @@ export const UserMessage = memo(function UserMessage({
       {carried.map((item, index) => (
         <div
           key={index}
-          className="flex max-w-[80%] items-start gap-1.5 text-2xs text-muted-foreground"
+          className="flex max-w-[min(78%,42rem)] items-start gap-1.5 text-2xs text-muted-foreground"
         >
           <Reply aria-hidden className="mt-0.5 size-3 shrink-0" />
           <span className="line-clamp-2">
@@ -243,7 +276,7 @@ export const UserMessage = memo(function UserMessage({
       {visibleImages.length > 0 && (
         <div
           data-testid="user-message-images"
-          className="flex max-w-[80%] flex-wrap justify-end gap-1.5"
+          className="flex max-w-[min(78%,42rem)] flex-wrap justify-end gap-1.5"
         >
           {stableImageEntries(visibleImages).map(({ key, image }, index) => (
             <Thumb
@@ -258,168 +291,208 @@ export const UserMessage = memo(function UserMessage({
         </div>
       )}
 
-      <div className="flex max-w-[min(82%,560px)] flex-col items-end">
-        {(hasBrowserComments ||
-          files.length > 0 ||
-          renderedSegments.length > 0) && (
-          <div
-            className={cn(
-              'w-full rounded-[12px] border border-border bg-muted px-3.5 py-2.5 text-[14px] leading-[1.6] text-foreground shadow-none',
-              pending && 'opacity-70',
-            )}
-          >
-            {hasBrowserComments && (
-              <div
-                className={cn(
-                  (renderedSegments.length > 0 || files.length > 0) &&
-                    'mb-2 border-b border-border pb-2',
-                )}
-              >
-                <BrowserCommentsPopover
-                  items={commentCardItems}
-                  readOnly
-                  open={browserCommentsOpen}
-                  onOpenChange={onBrowserCommentsOpenChange}
-                  align="end"
-                  onJumpToSite={handleJumpToSite}
-                  renderPreviewImage={(cardItem, openLightbox) => {
-                    const img = commentImageById.get(cardItem.id);
-                    if (!img) return null;
-                    const summary =
-                      cardItem.textSnippet.trim() || cardItem.cssSelector;
-                    return (
-                      <BubbleCommentImage
-                        image={img}
-                        summary={summary}
-                        onOpen={(src) => {
-                          openLightbox(src, summary);
-                        }}
-                      />
-                    );
-                  }}
-                  trigger={
-                    <button
-                      type="button"
-                      data-testid="user-message-browser-comments-trigger"
-                      className="inline-flex items-center gap-1.5 rounded-sm text-xs font-medium text-link transition-opacity duration-[120ms] hover:opacity-85 focus-visible:outline-2 focus-visible:outline-ring"
-                    >
-                      <MessageSquareText
-                        aria-hidden
-                        className="size-3.5 shrink-0"
-                      />
-                      <span className="tabular-nums">{commentCountLabel}</span>
-                    </button>
-                  }
-                />
-              </div>
-            )}
-
-            {files.length > 0 && (
-              <div className="mb-1.5 flex flex-col gap-1">
-                {files.map((name, index) => (
-                  <div
-                    key={index}
-                    className="flex items-center gap-1.5 text-xs text-muted-foreground"
-                  >
-                    <FileText aria-hidden className="size-3.5 shrink-0" />
-                    <span className="truncate">{name}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {renderedSegments.length > 0 && (
-              <div
-                data-testid="user-message-body"
-                className={cn(
-                  'leading-relaxed break-words whitespace-pre-wrap',
-                  long && !expanded && 'line-clamp-[12]',
-                )}
-              >
-                {renderedSegments.map((segment, index) =>
-                  segment.type === 'text' ? (
-                    <Fragment key={index}>{segment.text}</Fragment>
-                  ) : (
-                    <UserMessageTokenChip key={index} segment={segment} />
-                  ),
-                )}
-              </div>
-            )}
-
-            {long && (
-              <button
-                type="button"
-                onClick={() => {
-                  setExpanded(!expanded);
+      {/* 冻结规范 §5.1：气泡严格 w-fit 自适应收缩，与底部操作栏解耦，发送 hi 绝不被操作栏撑宽 */}
+      {(hasBrowserComments ||
+        files.length > 0 ||
+        Boolean(inlineQuoteMarkdown) ||
+        renderedSegments.length > 0) && (
+        <div
+          data-slot="user-message-bubble"
+          className={cn(
+            'w-fit max-w-[min(78%,42rem)] min-w-0 rounded-[12px] border border-border/70 bg-muted px-3.5 py-2 text-base leading-[22px] text-foreground shadow-none',
+            pending && 'opacity-70',
+          )}
+        >
+          {hasBrowserComments && (
+            <div
+              className={cn(
+                (renderedSegments.length > 0 ||
+                  files.length > 0 ||
+                  Boolean(inlineQuoteMarkdown)) &&
+                  'mb-2 border-b border-border pb-2',
+              )}
+            >
+              <BrowserCommentsPopover
+                items={commentCardItems}
+                readOnly
+                open={browserCommentsOpen}
+                onOpenChange={onBrowserCommentsOpenChange}
+                align="end"
+                onJumpToSite={handleJumpToSite}
+                renderPreviewImage={(cardItem, openLightbox) => {
+                  const img = commentImageById.get(cardItem.id);
+                  if (!img) return null;
+                  const summary =
+                    cardItem.textSnippet.trim() || cardItem.cssSelector;
+                  return (
+                    <BubbleCommentImage
+                      image={img}
+                      summary={summary}
+                      onOpen={(src) => {
+                        openLightbox(src, summary);
+                      }}
+                    />
+                  );
                 }}
-                className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
-              >
-                {expanded ? '收起' : '展开全部'}
-              </button>
-            )}
-          </div>
-        )}
-
-        {(showActions || showBranchCapsule) && (
-          <div
-            data-testid="user-message-footer-row"
-            className={cn(
-              'mt-1 flex w-full items-center gap-2',
-              showBranchCapsule ? 'justify-between' : 'justify-end',
-            )}
-          >
-            {showBranchCapsule && branchGroup && (
-              <BranchSwitcherCapsule
-                group={branchGroup}
-                onSelectBranch={onSelectBranch}
+                trigger={
+                  <button
+                    type="button"
+                    data-testid="user-message-browser-comments-trigger"
+                    className="inline-flex items-center gap-1.5 rounded-sm text-xs font-medium text-link transition-opacity duration-[120ms] hover:opacity-85 focus-visible:outline-2 focus-visible:outline-ring"
+                  >
+                    <MessageSquareText
+                      aria-hidden
+                      className="size-3.5 shrink-0"
+                    />
+                    <span className="tabular-nums">{commentCountLabel}</span>
+                  </button>
+                }
               />
-            )}
-            {showActions && (
+            </div>
+          )}
+
+          {/* 冻结规范 §5.2：气泡顶部引用预览块（紧凑 Markdown 渲染 + 76px 默认折叠与展开全部/收起） */}
+          {inlineQuoteMarkdown && (
+            <div
+              data-testid="user-message-quote-block"
+              className="mb-2 rounded-[8px] border border-l-2 border-border/60 border-l-muted-foreground/50 bg-background/60 px-2.5 py-2"
+            >
               <div
-                data-testid="user-message-actions"
-                className="flex h-6 items-center justify-end gap-0.5 text-muted-foreground opacity-0 transition-opacity duration-[120ms] group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 [@media(pointer:coarse)]:opacity-100"
+                ref={quoteBoxRef}
+                className={cn(
+                  'overflow-hidden text-xs leading-[18px] break-words text-muted-foreground',
+                  !quoteExpanded && 'max-h-[76px]',
+                )}
               >
-                {(displayText || text) && (
-                  <CopyActionButton
-                    text={displayText || text}
-                    label={t('msg.copy')}
-                  />
-                )}
-                {at && (
-                  <span className="px-1 text-xs text-muted-foreground tabular-nums">
-                    {formatMessageTime(locale, at)}
-                  </span>
-                )}
-                {showRewindAction && onRewind && (
-                  <IconAction
-                    label={t('msg.rewind')}
-                    tooltip={running ? t('msg.rewindRunning') : t('msg.rewind')}
-                    disabled={running}
-                    onClick={onRewind}
-                    testId="user-message-rewind-btn"
-                  >
-                    <Undo2 aria-hidden className="size-3.5" />
-                  </IconAction>
-                )}
-                {onEditAndFork && (
-                  <IconAction
-                    label={t('msg.editAndFork')}
-                    tooltip={
-                      nativeRewindSupported
-                        ? t('msg.editAndForkTooltip')
-                        : t('msg.editAndForkFallbackTooltip')
-                    }
-                    onClick={onEditAndFork}
-                    testId="user-message-edit-fork-btn"
-                  >
-                    <GitBranchPlus aria-hidden className="size-3.5" />
-                  </IconAction>
-                )}
+                {renderCompactUserMarkdown(inlineQuoteMarkdown, 'quote')}
               </div>
-            )}
-          </div>
-        )}
-      </div>
+              {quoteOverflows && (
+                <button
+                  type="button"
+                  data-testid="user-message-quote-toggle"
+                  onClick={() => {
+                    setQuoteExpanded((prev) => !prev);
+                  }}
+                  className="mt-1 cursor-pointer text-2xs font-medium text-link hover:underline focus-visible:outline-2 focus-visible:outline-ring"
+                >
+                  {quoteExpanded
+                    ? pick({ zh: '收起', en: 'Show less' })
+                    : pick({ zh: '展开全部', en: 'Show more' })}
+                </button>
+              )}
+            </div>
+          )}
+
+          {files.length > 0 && (
+            <div className="mb-1.5 flex flex-col gap-1">
+              {files.map((name, index) => (
+                <div
+                  key={index}
+                  className="flex items-center gap-1.5 text-xs text-muted-foreground"
+                >
+                  <FileText aria-hidden className="size-3.5 shrink-0" />
+                  <span className="truncate">{name}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {renderedSegments.length > 0 && (
+            <div
+              data-testid="user-message-body"
+              className={cn(
+                'min-w-0 break-words',
+                long && !expanded && 'line-clamp-[12]',
+              )}
+            >
+              {renderedSegments.map((segment, index) =>
+                segment.type === 'text' ? (
+                  <Fragment key={index}>
+                    {renderCompactUserMarkdown(segment.text, `seg-${index}`)}
+                  </Fragment>
+                ) : (
+                  <UserMessageTokenChip key={index} segment={segment} />
+                ),
+              )}
+            </div>
+          )}
+
+          {long && (
+            <button
+              type="button"
+              onClick={() => {
+                setExpanded(!expanded);
+              }}
+              className="mt-1 text-2xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+            >
+              {expanded
+                ? pick({ zh: '收起', en: 'Show less' })
+                : pick({ zh: '展开全部', en: 'Show more' })}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 独立兄弟行：操作栏与分支胶囊绝不反向撑宽极短用户气泡 */}
+      {(showActions || showBranchCapsule) && (
+        <div
+          data-testid="user-message-footer-row"
+          className={cn(
+            'flex items-center gap-2 self-end',
+            showBranchCapsule ? 'w-full justify-between' : 'justify-end',
+          )}
+        >
+          {showBranchCapsule && branchGroup && (
+            <BranchSwitcherCapsule
+              group={branchGroup}
+              onSelectBranch={onSelectBranch}
+            />
+          )}
+          {showActions && (
+            <div
+              data-testid="user-message-actions"
+              className="flex h-6 items-center justify-end gap-1 text-muted-foreground opacity-0 transition-opacity duration-[120ms] ease-[var(--ease-out)] group-focus-within/msg:opacity-100 group-hover/msg:opacity-100 [@media(pointer:coarse)]:opacity-100"
+            >
+              {(displayText || text) && (
+                <CopyActionButton
+                  text={rawDisplayText || text}
+                  label={t('msg.copy')}
+                />
+              )}
+              {at && (
+                <span className="px-1 font-mono text-2xs text-muted-foreground/80 tabular-nums">
+                  {formatMessageTime(locale, at)}
+                </span>
+              )}
+              {showRewindAction && onRewind && (
+                <IconAction
+                  label={t('msg.rewind')}
+                  tooltip={running ? t('msg.rewindRunning') : t('msg.rewind')}
+                  disabled={running}
+                  onClick={onRewind}
+                  testId="user-message-rewind-btn"
+                >
+                  <Undo2 aria-hidden className="size-3.5" />
+                </IconAction>
+              )}
+              {onEditAndFork && (
+                <IconAction
+                  label={t('msg.editAndFork')}
+                  tooltip={
+                    nativeRewindSupported
+                      ? t('msg.editAndForkTooltip')
+                      : t('msg.editAndForkFallbackTooltip')
+                  }
+                  onClick={onEditAndFork}
+                  testId="user-message-edit-fork-btn"
+                >
+                  <GitBranchPlus aria-hidden className="size-3.5" />
+                </IconAction>
+              )}
+            </div>
+          )}
+        </div>
+      )}
       {(source || footer) && (
         <div className="flex items-center gap-2 text-2xs text-muted-foreground">
           {source && <span>来自{source}</span>}

@@ -25,11 +25,13 @@ import {
   type SlashCommand,
 } from './ComposerMenus';
 import { ComposerQueueBar } from './ComposerQueueBar';
+import { ComposerQuoteChipsBar } from './ComposerQuoteChip';
 import { ComposerCard, ComposerFrame, ComposerToolbar } from './ComposerShell';
 import { ComposerSuggestPopover } from './ComposerSuggestPopover';
 import { ContextPopover } from './ContextPopover';
 import { suggestOptionDomId } from './flyout-position';
 import { ModelPickerPopover, type ModelSelection } from './ModelPickerPopover';
+import { isHumanComposerQueueItem } from './queue-filter';
 
 import { usePaneActive } from '@/components/layouts';
 import {
@@ -69,6 +71,7 @@ import {
   normalizePermissionMode,
   resolveImageRefSegments,
   resolveModelCapability,
+  segmentsToPlainText,
   skillDescriptorToComposerSkill,
   stripTokenTriggerPrefix,
   type ComposerChatRef,
@@ -89,6 +92,7 @@ import {
   type Attachment,
   type ComposerChip,
   type ComposerDraft as Draft,
+  composeTextWithQuotes,
   draftKey,
   EMPTY_COMPOSER_DRAFT as EMPTY_DRAFT,
   getComposerDraftsState,
@@ -183,7 +187,10 @@ function parseServerQueueSegments(
       apiSegments.push({
         type: 'bot',
         bot_id: readStringField(raw, 'bot_id') ?? null,
-        handle: readStringField(raw, 'handle') ?? null,
+        name:
+          readStringField(raw, 'name') ??
+          readStringField(raw, 'handle') ??
+          null,
       });
     } else if (type === 'file') {
       const path = readStringField(raw, 'path');
@@ -422,6 +429,8 @@ function mapQueueItemToComposer(
 export interface SessionComposerProps {
   /** 新会话为 null。 */
   sessionId: string | null;
+  /** 未物化草稿会话所属 Bot ID（确保非首 Bot 新建子会话时解析正确的引擎与模型列表）。 */
+  botId?: string | null;
   /** 可选草稿存储键覆盖（例如 `/bots/:botId` 独立草稿键）。 */
   draftKeyOverride?: string;
   /** 可选 `@` 提及候选 Bot 列表覆盖。 */
@@ -481,6 +490,7 @@ export interface SessionComposerProps {
  */
 export function SessionComposer({
   sessionId,
+  botId = null,
   draftKeyOverride,
   mentionBots,
   history = [],
@@ -513,7 +523,7 @@ export function SessionComposer({
   const suggestOptionPrefix = useId();
 
   const { data: session } = useSession(sessionId);
-  const { bots } = useBots();
+  const { bots } = useBots({ include_paused: true });
   const effectiveMentionBots = useMemo(
     () => mentionBots ?? bots,
     [bots, mentionBots],
@@ -542,8 +552,9 @@ export function SessionComposer({
         projects,
         harnesses,
         sessionId,
+        botId,
       }),
-    [session, bots, projects, harnesses, sessionId],
+    [session, bots, projects, harnesses, sessionId, botId],
   );
 
   const bootstrapWorktrees = useBootstrapWorktrees();
@@ -570,7 +581,10 @@ export function SessionComposer({
   const clearDraft = useComposerDraftsActions().clearDraft;
   const removeBrowserComment = useComposerDraftsActions().removeBrowserComment;
   const clearBrowserComments = useComposerDraftsActions().clearBrowserComments;
+  const removeQuote = useComposerDraftsActions().removeQuote;
+  const popLastQuote = useComposerDraftsActions().popLastQuote;
   const browserComments = draft.browserComments ?? [];
+  const quotes = draft.quotes ?? [];
   const rawChips = useComposerChips(key);
   const removeComposerChip = useComposerDraftsActions().removeComposerChip;
   const clearComposerChips = useComposerDraftsActions().clearComposerChips;
@@ -634,13 +648,15 @@ export function SessionComposer({
     if (shell && sessionId && !initialQueuedItems) {
       return serverQueueItems
         .filter(
-          (item) => item.status === 'queued' || item.status === 'steering',
+          (item) =>
+            (item.status === 'queued' || item.status === 'steering') &&
+            isHumanComposerQueueItem(item),
         )
         .map((item) =>
           mapQueueItemToComposer(item, queuedAttachmentCacheRef.current),
         );
     }
-    return localQueue;
+    return localQueue.filter((item) => isHumanComposerQueueItem(item));
   }, [initialQueuedItems, localQueue, serverQueueItems, sessionId, shell]);
 
   const queueRef = useRef<QueuedComposerItem[]>(queue);
@@ -846,7 +862,7 @@ export function SessionComposer({
         botId: item.bot_id,
         title:
           item.session_kind === 'home'
-            ? t('composer.homeChatTitle', { bot: item.bot_handle })
+            ? t('composer.homeChatTitle', { bot: item.bot_name })
             : item.title || item.branch || item.id,
         branch: item.branch ?? undefined,
       });
@@ -858,7 +874,8 @@ export function SessionComposer({
   const hasContent =
     serialized.hasContent ||
     draft.attachments.length > 0 ||
-    browserComments.length > 0;
+    browserComments.length > 0 ||
+    quotes.length > 0;
   const canSend = hasContent && !busy;
 
   const updateDraft = useCallback(
@@ -1045,10 +1062,12 @@ export function SessionComposer({
       const currentDoc = editorRef.current?.getSerialized() ?? serialized;
       const latestDraft = getComposerDraftsState().drafts[key] ?? EMPTY_DRAFT;
       const latestBrowserComments = latestDraft.browserComments ?? [];
+      const latestQuotes = latestDraft.quotes ?? [];
       const contentReady =
         currentDoc.hasContent ||
         latestDraft.attachments.length > 0 ||
-        latestBrowserComments.length > 0;
+        latestBrowserComments.length > 0 ||
+        latestQuotes.length > 0;
       if (!contentReady || busy) return;
 
       // C14 发送前门禁：若存在未重绑的失效 `image_ref`，阻断发送并聚焦首个失效芯片
@@ -1073,6 +1092,7 @@ export function SessionComposer({
         !running &&
         latestDraft.attachments.length === 0 &&
         latestBrowserComments.length === 0 &&
+        latestQuotes.length === 0 &&
         currentDoc.segments.length === 1 &&
         currentDoc.segments[0]?.type === 'slash_command'
       ) {
@@ -1088,14 +1108,21 @@ export function SessionComposer({
         }
       }
 
-      const resolvedSegments = resolveImageRefSegments(
-        currentDoc.segments,
-        latestDraft.attachments,
+      const submissionPlainText = segmentsToPlainText(
+        currentDoc.segments.filter((seg) => seg.type !== 'image_ref'),
+      );
+      const textWithQuotes = composeTextWithQuotes(
+        submissionPlainText,
+        latestQuotes,
       );
       const composed = composeSubmissionWithBrowserComments(
-        currentDoc.plainText,
+        textWithQuotes,
         latestDraft.attachments,
         latestBrowserComments,
+      );
+      const resolvedSegments = resolveImageRefSegments(
+        currentDoc.segments,
+        composed.attachments,
       );
 
       const effectiveDelivery: FollowUpDeliveryMode | undefined = running
@@ -1108,7 +1135,7 @@ export function SessionComposer({
 
       const apiSegments = composerSegmentsToApiSegments(
         resolvedSegments,
-        latestDraft.attachments,
+        composed.attachments,
       );
       const resolvedProjectId =
         localWorktreeOverride?.projectId ?? ctx.project?.id ?? null;
@@ -1552,9 +1579,9 @@ export function SessionComposer({
         insertOrReplace({
           kind: 'bot_mention',
           id: item.bot.id,
-          label: item.bot.handle,
+          label: item.bot.name,
           botId: item.bot.id,
-          handle: item.bot.handle,
+          name: item.bot.name,
         });
         return;
       }
@@ -1571,13 +1598,13 @@ export function SessionComposer({
 
       if (item.kind === 'chat') {
         const targetBot = bots.find((b) => b.id === item.chat.botId);
-        const handle = targetBot?.handle ?? item.chat.botId;
+        const name = targetBot?.name ?? item.chat.botId;
         insertOrReplace({
           kind: 'bot_mention',
           id: `${item.chat.botId}:${item.chat.sessionId}`,
-          label: handle,
+          label: name,
           botId: item.chat.botId,
-          handle,
+          name,
           sessionId: item.chat.sessionId,
           title: item.chat.title,
         });
@@ -1775,6 +1802,22 @@ export function SessionComposer({
         }
       }
 
+      // 编辑器首位空文本按 Backspace：移除最后一个划词引用胶囊
+      if (
+        event.key === 'Backspace' &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !mod
+      ) {
+        const currentDoc = editorRef.current?.getSerialized();
+        const latestQuotes = getComposerDraftsState().drafts[key]?.quotes ?? [];
+        if (currentDoc && !currentDoc.hasContent && latestQuotes.length > 0) {
+          event.preventDefault();
+          popLastQuote(key);
+          return true;
+        }
+      }
+
       // 空输入态按 ↑/↓ 浏览历史消息
       if (
         (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
@@ -1814,6 +1857,8 @@ export function SessionComposer({
       drillBot,
       handleSelectSuggest,
       history,
+      key,
+      popLastQuote,
       promoteQueueHead,
       queue.length,
       recallQueuedItem,
@@ -1973,6 +2018,13 @@ export function SessionComposer({
           onRemoveAllMissingImages={
             hasMissingImageError ? handleRemoveAllMissingImages : undefined
           }
+        />
+
+        <ComposerQuoteChipsBar
+          quotes={quotes}
+          onRemove={(quoteId) => {
+            removeQuote(key, quoteId);
+          }}
         />
 
         <div className="px-3 pt-2.5 pb-1.5">

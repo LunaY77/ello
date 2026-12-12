@@ -67,9 +67,9 @@ async def test_tool_loop_streams_events_and_run_matches_stream() -> None:
 async def test_max_turns_minus_one_is_unlimited() -> None:
     async def model(messages: list[JsonObject], info: ScriptInfo) -> AsyncIterator[Chunk]:
         count = len(tool_results(messages))
-        yield tool_call("echo", '{"value": "x"}', f"c{count}") if count < 30 else "done"
+        yield tool_call("echo", f'{{"value": "x{count}"}}', f"c{count}") if count < 30 else "done"
 
-    result = await make_agent(model, EchoTool()).run("loop")
+    result = await make_agent(model, EchoTool(), max_turns=-1).run("loop")
     assert result.turns == 31
 
 

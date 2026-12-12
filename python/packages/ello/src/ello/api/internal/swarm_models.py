@@ -7,8 +7,8 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
-from ello.models.enums import BotMessageKind, SwarmTaskStatus
-from ello.services.swarm.models import MailAskStatus, MailWakeMode
+from ello.models.enums import BotMessageKind, SwarmTaskStatus, VerificationVerdict
+from ello.services.swarm.models import MailAskStatus, MailWakeMode, SwarmWorktreeMode
 
 
 class InternalSwarmSpawnItem(BaseModel):
@@ -20,6 +20,11 @@ class InternalSwarmSpawnItem(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     spec: dict[str, JsonValue] = Field(default_factory=dict)
     worktree_id: str | None = None
+    worktree_mode: SwarmWorktreeMode = "new_child"
+    work_item_id: str | None = None
+    depends_on_task_ids: tuple[str, ...] = ()
+    verification_policy: dict[str, JsonValue] | None = None
+    max_attempts: int = Field(default=3, ge=1, le=10)
 
 
 class InternalSwarmSpawnRequest(BaseModel):
@@ -32,6 +37,11 @@ class InternalSwarmSpawnRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     spec: dict[str, JsonValue] = Field(default_factory=dict)
     worktree_id: str | None = None
+    worktree_mode: SwarmWorktreeMode = "new_child"
+    work_item_id: str | None = None
+    depends_on_task_ids: tuple[str, ...] = ()
+    verification_policy: dict[str, JsonValue] | None = None
+    max_attempts: int = Field(default=3, ge=1, le=10)
     items: tuple[InternalSwarmSpawnItem, ...] = Field(default=(), max_length=100)
     dispatch_run: bool = True
     traceparent: str | None = None
@@ -109,14 +119,17 @@ class InternalSwarmReassignResponse(BaseModel):
     delivery_disposition: str | None = None
 
 
+type WorkerReportTaskStatus = Literal["running", "blocked", "completed", "failed"]
+
+
 class InternalSwarmCompleteRequest(BaseModel):
-    """`POST /internal/v1/swarm/complete` 请求体（强 Fencing `task_id` + `dispatch_id`）。"""
+    """`POST /internal/v1/swarm/complete` 请求体（强 Fencing `task_id` + `dispatch_id`，禁止 Worker 自取消）。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     task_id: str = Field(min_length=1)
     dispatch_id: str = Field(min_length=1)
-    status: SwarmTaskStatus = "completed"
+    status: WorkerReportTaskStatus = "completed"
     result: dict[str, JsonValue] | None = None
     summary: str | None = None
     swarm_id: str | None = Field(default=None, min_length=1)
@@ -130,6 +143,46 @@ class InternalSwarmCompleteResponse(BaseModel):
     ok: Literal[True] = True
     task: dict[str, JsonValue]
     dispatch: dict[str, JsonValue]
+
+
+class InternalSwarmSubmitRequest(BaseModel):
+    """`POST /internal/v1/swarm/submit` 请求体（携带 4 KB 结构化 `HandoffPayload`）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task_id: str = Field(min_length=1)
+    dispatch_id: str = Field(min_length=1)
+    handoff_payload: dict[str, JsonValue]
+    swarm_id: str | None = Field(default=None, min_length=1)
+
+
+class InternalSwarmSubmitResponse(BaseModel):
+    """`POST /internal/v1/swarm/submit` 响应体。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    ok: Literal[True] = True
+    data: dict[str, JsonValue]
+
+
+class InternalSwarmReviewRequest(BaseModel):
+    """`POST /internal/v1/swarm/review` 请求体（独立只读 Reviewer 签发审查结论）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task_id: str = Field(min_length=1)
+    receipt_id: str = Field(min_length=1)
+    verdict: VerificationVerdict
+    notes: str | None = Field(default=None, max_length=4000)
+
+
+class InternalSwarmReviewResponse(BaseModel):
+    """`POST /internal/v1/swarm/review` 响应体。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    ok: Literal[True] = True
+    data: dict[str, JsonValue]
 
 
 class InternalMailSendRequest(BaseModel):
@@ -253,9 +306,13 @@ __all__ = [
     "InternalSwarmCompleteResponse",
     "InternalSwarmReassignRequest",
     "InternalSwarmReassignResponse",
+    "InternalSwarmReviewRequest",
+    "InternalSwarmReviewResponse",
     "InternalSwarmSpawnItem",
     "InternalSwarmSpawnRequest",
     "InternalSwarmSpawnResponse",
     "InternalSwarmStatusRequest",
     "InternalSwarmStatusResponse",
+    "InternalSwarmSubmitRequest",
+    "InternalSwarmSubmitResponse",
 ]

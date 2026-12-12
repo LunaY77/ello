@@ -1,10 +1,14 @@
-import { useQueryClient } from '@tanstack/react-query';
+import {
+  useQueryClient,
+  type InfiniteData,
+  type QueryClient,
+} from '@tanstack/react-query';
 import {
   Bot as BotIcon,
+  FolderPlus,
   Plus,
   Search,
   SlidersHorizontal,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -18,12 +22,6 @@ import {
 } from 'react';
 import { toast } from 'sonner';
 
-import {
-  removeBotGroupFromCache,
-  toGroupRoomPreview,
-  upsertBotGroupInCache,
-  useBotGroupsStore,
-} from '../model/bot-groups';
 import {
   computeBotAttention,
   computeFolderRollup,
@@ -41,16 +39,20 @@ import {
 } from '../model/workbench-sessions';
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
-import {
-  BotGroupMembersDialog,
-  DeleteGroupDialog,
-} from './BotGroupMembersDialog';
-import { BotGroupRow } from './BotGroupRow';
+import { BotFolderRow, InlineFolderCreateRow } from './BotFolderRow';
 import { BotRow } from './BotRow';
 import { DeleteBotDialog } from './DeleteBotDialog';
-import { HandToBotDialog } from './HandToBotDialog';
 import { ResetHomeChatDialog } from './ResetHomeChatDialog';
+import {
+  SessionHandoverDialog,
+  type SessionHandoverPayload,
+} from './SessionHandoverDialog';
 import { SessionRow, type SessionRowPatch } from './SessionRow';
+import {
+  PauseableUndoToast,
+  SidebarDragGhost,
+  type SidebarDragGhostData,
+} from './SidebarFolderOverlays';
 
 import {
   DropdownMenu,
@@ -74,7 +76,7 @@ import {
   queryKeys,
   useBootstrap,
   useBootstrapWorktrees,
-  useBotGroups,
+  useBotFolders,
   useBots,
   useInbox,
   useProjects,
@@ -90,23 +92,19 @@ import {
   ApiError,
   createIdempotencyKey,
   type Bot,
-  type BotGroupView,
+  type BotFolderListResponse,
+  type BotFolderView,
+  type BotPage,
   type HomeSessionBusyDetails,
   type Session,
 } from '@/lib/api';
 import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
-import {
-  navigate,
-  navigateBot,
-  navigateGroup,
-  useRoute,
-} from '@/lib/navigation';
-import { useOverlaysActions } from '@/store/overlays';
+import { navigate, navigateBot, useRoute } from '@/lib/navigation';
+import { useDialog, useOverlaysActions } from '@/store/overlays';
 import {
   getPrefsActions,
-  type TeamFolder,
-  useCollapsedGroupIds,
+  useCollapsedFolderIds,
   useDndPrefs,
   useManualBotOrder,
   usePinnedBotIds,
@@ -123,9 +121,6 @@ import {
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
-type HandoffTarget =
-  { kind: 'session'; session: Session } | { kind: 'bot'; bot: Bot };
-
 interface BusyResetState {
   bot: Bot;
   activeRunCount: number;
@@ -134,16 +129,42 @@ interface BusyResetState {
   error: string | null;
 }
 
-type GroupModalState = { mode: 'create' } | { mode: 'edit'; groupId: string };
-interface DragState {
-  containerKey: string;
+interface BotDragState {
+  kind: 'bot';
+  sourceContainerKey: string;
   draggedBotId: string;
   targetBotId: string | null;
-  position: 'before' | 'after';
+  targetPosition: 'before' | 'after';
+  hoverFolderId: string | null;
+  hoverUngrouped: boolean;
 }
 
+interface FolderDragState {
+  kind: 'folder';
+  draggedFolderId: string;
+  targetFolderId: string | null;
+  targetPosition: 'before' | 'after';
+}
+
+type ActiveDragState = BotDragState | FolderDragState;
+
+interface PendingNewBotFolder {
+  folderId: string;
+  knownBotIds: Set<string>;
+  createdAt: number;
+  /** 弹窗关闭时刻（进入短消费窗口；再次通过非文件夹入口打开或超时即自动清零，防止取消后劫持独立新建 Bot）。 */
+  dialogClosedAt: number | null;
+}
+
+const AUTO_EXPAND_HOVER_MS = 500;
+const BOT_DRAG_THRESHOLD_PX = 5;
+const FOLDER_DRAG_THRESHOLD_PX = 6;
+const CLICK_SUPPRESS_MS = 180;
+const PENDING_NEW_BOT_TTL_MS = 5 * 60 * 1000;
+const PENDING_NEW_BOT_CLOSE_GRACE_MS = 2500;
+
 export interface SidebarProps {
-  /** 可选底部槽（历史兼容保留，Batch 2 后状态栏已由 AppRail + StatusBar 接管）。 */
+  /** 可选底部槽（历史兼容保留，状态栏由 AppRail + StatusBar 接管）。 */
   footer?: ReactNode;
   /** 窄屏抽屉中：选择会话后关闭抽屉。 */
   onNavigate?: () => void;
@@ -154,6 +175,8 @@ export interface SidebarProps {
   errorOverride?: string | null;
   /** 仅用于 Storybook/测试默认展开 Bots 分区头 `+` 下拉菜单。 */
   defaultAddMenuOpen?: boolean;
+  /** 仅用于 Storybook/测试默认展示顶部原地新建文件夹输入框。 */
+  defaultCreatingFolder?: boolean;
 }
 
 function parseBusyDetails(details: unknown): HomeSessionBusyDetails | null {
@@ -188,11 +211,55 @@ function findBotHomeSession(
   );
 }
 
+function sortFoldersByPosition(
+  items: readonly BotFolderView[],
+): BotFolderView[] {
+  return [...items].sort(
+    (a, b) => a.position - b.position || a.id.localeCompare(b.id),
+  );
+}
+
+function upsertFolderInCache(
+  qc: QueryClient,
+  folder: BotFolderView,
+): BotFolderListResponse | undefined {
+  const prev = qc.getQueryData<BotFolderListResponse>(queryKeys.botFolders());
+  qc.setQueryData<BotFolderListResponse>(queryKeys.botFolders(), (cur) => {
+    const existing = cur?.items ?? [];
+    const found = existing.some((f) => f.id === folder.id);
+    const merged = found
+      ? existing.map((f) => (f.id === folder.id ? folder : f))
+      : [...existing, folder];
+    return { items: sortFoldersByPosition(merged) };
+  });
+  return prev;
+}
+
+function patchBotInAllCaches(
+  qc: QueryClient,
+  botId: string,
+  updater: (bot: Bot) => Bot,
+): void {
+  const queries = qc.getQueriesData<InfiniteData<BotPage>>({
+    queryKey: ['bots'],
+  });
+  for (const [key, data] of queries) {
+    if (!data) continue;
+    qc.setQueryData<InfiniteData<BotPage>>(key, {
+      ...data,
+      pages: data.pages.map((page) => ({
+        ...page,
+        items: page.items.map((bot) => (bot.id === botId ? updater(bot) : bot)),
+      })),
+    });
+  }
+}
+
 /**
- * C09：纯 Bot-First 左侧栏。
- * - 零 Projects 树、零顶部 Inbox 大卡片、零 SidebarDock、零 WorktreeRow、零 border-r；
- * - 顶部 Search 触发条（⌘K）+ Bots 分区头（行内轻搜 / 排序与视图菜单 / 新建 Bot）；
- * - 独立 Pinned 置顶区（去重防双行）+ TeamFolder 竖线缩进分组 + 未分组 Bot + 显式 Home 首行与 24px 紧凑会话行。
+ * 左侧栏：Bot-First 列表 + 单层轻量 `BotFolderRow` 分类。
+ * - 独立 Pinned 置顶区（置顶 Bot 仅在此单份渲染，原文件夹保留 `folder_id` 以便取消置顶自动归回）；
+ * - 30px 单层 `BotFolderRow`（`0.0px` 共轴 1px 引导线、CSS Grid 展收、折叠态运行/Needs you/未读聚合、原地新建/重命名）；
+ * - 全排序模式支持原生 Pointer Events 拖入/拖出文件夹、折叠悬停 `500ms` 自动展开、文件夹拖拽排序与安全解散撤销 Toast。
  */
 export function Sidebar({
   footer: _footer,
@@ -201,6 +268,7 @@ export function Sidebar({
   loadingOverride = false,
   errorOverride = null,
   defaultAddMenuOpen = false,
+  defaultCreatingFolder = false,
 }: SidebarProps) {
   const shell = useShell();
   const queryClient = useQueryClient();
@@ -211,17 +279,19 @@ export function Sidebar({
   const sidebarFilter = useSidebarFilter();
   const toggleUnreadFilter = useWorkbenchActions().toggleUnreadFilter;
   const toggleArchivedFilter = useWorkbenchActions().toggleArchivedFilter;
+  const activeDialog = useDialog();
   const openDialog = useOverlaysActions().openDialog;
 
   const sidebarSort = useSidebarSort();
   const setSidebarSort = usePrefsActions().setSidebarSort;
   const pinnedBotIds = usePinnedBotIds();
+  const setPinnedBotIds = usePrefsActions().setPinnedBotIds;
   const togglePinnedBot = usePrefsActions().togglePinnedBot;
   const manualBotOrder = useManualBotOrder();
   const setManualBotOrder = usePrefsActions().setManualBotOrder;
-  const collapsedGroupIds = useCollapsedGroupIds();
-  const toggleGroupCollapsed = usePrefsActions().toggleGroupCollapsed;
-  const setGroupCollapsed = usePrefsActions().setGroupCollapsed;
+  const collapsedFolderIds = useCollapsedFolderIds();
+  const toggleFolderCollapsed = usePrefsActions().toggleFolderCollapsed;
+  const setFolderCollapsed = usePrefsActions().setFolderCollapsed;
   const dnd = useDndPrefs();
 
   const wtPrefs = useWorkbenchWorktreesStore((s) => s.prefs);
@@ -229,15 +299,9 @@ export function Sidebar({
     (s) => s.toggleHidePausedBots,
   );
 
-  const manuallyUnreadByGroupId = useBotGroupsStore(
-    (s) => s.manuallyUnreadByGroupId,
-  );
-  const setManuallyUnread = useBotGroupsStore((s) => s.setManuallyUnread);
-  const clearGroup = useBotGroupsStore((s) => s.clearGroup);
-
   const bootstrapQuery = useBootstrap();
   const botsQuery = useBots({ include_paused: true });
-  const botGroupsQuery = useBotGroups();
+  const botFoldersQuery = useBotFolders();
   const projectsQuery = useProjects();
   const sessionsQuery = useSessions({
     include_archived: sidebarFilter.showArchived,
@@ -256,28 +320,55 @@ export function Sidebar({
   const [addMenuOpen, setAddMenuOpen] = useState(defaultAddMenuOpen);
   const inlineInputRef = useRef<HTMLInputElement>(null);
 
+  // 原地新建 / 重命名文件夹状态（零模态框）
+  const [creatingFolder, setCreatingFolder] = useState<{
+    pendingMoveBotId: string | null;
+  } | null>(defaultCreatingFolder ? { pendingMoveBotId: null } : null);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+
+  // 「在此新建 Bot」零耦合绑定（不改动 NewBotDialog.tsx，监听新 Bot 出现后自动 PATCH folder_id）
+  const pendingNewBotFolderRef = useRef<PendingNewBotFolder | null>(null);
+  const pendingNewBotClearTimerRef = useRef<number | null>(null);
+  const prevDialogRef = useRef(activeDialog);
+
+  const clearPendingNewBotFolder = useCallback(() => {
+    pendingNewBotFolderRef.current = null;
+    if (pendingNewBotClearTimerRef.current !== null) {
+      window.clearTimeout(pendingNewBotClearTimerRef.current);
+      pendingNewBotClearTimerRef.current = null;
+    }
+  }, []);
+
   // Modal states
-  const [handoffTarget, setHandoffTarget] = useState<HandoffTarget | null>(
-    null,
-  );
+  const [handoffTarget, setHandoffTarget] = useState<Session | null>(null);
   const [deleteBotTarget, setDeleteBotTarget] = useState<Bot | null>(null);
   const [busyReset, setBusyReset] = useState<BusyResetState | null>(null);
-  const [groupModal, setGroupModal] = useState<GroupModalState | null>(null);
-  const [deleteGroupTarget, setDeleteGroupTarget] =
-    useState<BotGroupView | null>(null);
 
-  // Manual pointer-drag state & unmount cleanup
-  const [dragState, setDragState] = useState<DragState | null>(null);
-  const dragStateRef = useRef<DragState | null>(null);
-  const dragOrderRef = useRef<string[]>([]);
+  // Pointer-drag state & refs
+  const [dragState, setDragState] = useState<ActiveDragState | null>(null);
+  const [ghostData, setGhostData] = useState<SidebarDragGhostData | null>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const dragStateRef = useRef<ActiveDragState | null>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  const autoExpandTimerRef = useRef<number | null>(null);
+  const autoExpandTargetRef = useRef<string | null>(null);
+
+  const clearAutoExpandTimer = useCallback(() => {
+    if (autoExpandTimerRef.current !== null) {
+      window.clearTimeout(autoExpandTimerRef.current);
+      autoExpandTimerRef.current = null;
+    }
+    autoExpandTargetRef.current = null;
+  }, []);
 
   useEffect(() => {
     return () => {
+      clearAutoExpandTimer();
+      clearPendingNewBotFolder();
       activeDragCleanupRef.current?.();
       activeDragCleanupRef.current = null;
     };
-  }, []);
+  }, [clearAutoExpandTimer, clearPendingNewBotFolder]);
 
   const sentinel = useRef<HTMLDivElement>(null);
 
@@ -310,25 +401,17 @@ export function Sidebar({
   }, [inlineSearchOpen]);
 
   const bots = botsQuery.bots;
-  const botGroups = botGroupsQuery.groups;
+  const botFolders = useMemo(
+    () => sortFoldersByPosition(botFoldersQuery.folders),
+    [botFoldersQuery.folders],
+  );
   const projects = projectsQuery.projects;
   const sessions = sessionsQuery.sessions;
   const pendingInbox = inboxQuery.items;
 
-  const collapsedGroupSet = useMemo(
-    () => new Set(collapsedGroupIds),
-    [collapsedGroupIds],
-  );
-
-  const groupFolders = useMemo<TeamFolder[]>(
-    () =>
-      botGroups.map((group) => ({
-        id: group.id,
-        name: group.name,
-        botIds: group.member_bot_ids,
-        collapsed: collapsedGroupSet.has(group.id),
-      })),
-    [botGroups, collapsedGroupSet],
+  const collapsedFolderSet = useMemo(
+    () => new Set(collapsedFolderIds),
+    [collapsedFolderIds],
   );
 
   // 首次加载时默认展开第一个可见 Bot
@@ -339,6 +422,73 @@ export function Sidebar({
       Object.keys(prev).length === 0 ? { [first.id]: true } : prev,
     );
   }, [bots]);
+
+  // 监听 NewBotDialog 关闭与重开：取消/Esc/遮罩关闭后超过短消费窗口或任意外部入口重开时立即清零，杜绝劫持独立新建 Bot
+  useEffect(() => {
+    const prevDialog = prevDialogRef.current;
+    prevDialogRef.current = activeDialog;
+
+    if (prevDialog === 'new-bot' && activeDialog !== 'new-bot') {
+      const pending = pendingNewBotFolderRef.current;
+      if (pending) {
+        pending.dialogClosedAt = Date.now();
+        if (pendingNewBotClearTimerRef.current !== null) {
+          window.clearTimeout(pendingNewBotClearTimerRef.current);
+        }
+        pendingNewBotClearTimerRef.current = window.setTimeout(() => {
+          pendingNewBotFolderRef.current = null;
+          pendingNewBotClearTimerRef.current = null;
+        }, PENDING_NEW_BOT_CLOSE_GRACE_MS);
+      }
+      return;
+    }
+
+    if (
+      prevDialog !== 'new-bot' &&
+      activeDialog === 'new-bot' &&
+      pendingNewBotFolderRef.current?.dialogClosedAt !== null
+    ) {
+      clearPendingNewBotFolder();
+    }
+  }, [activeDialog, clearPendingNewBotFolder]);
+
+  // 监听从文件夹触发「在此新建 Bot」后的新 Bot 出现，自动归入对应文件夹
+  useEffect(() => {
+    const pending = pendingNewBotFolderRef.current;
+    if (!pending || !shell) return;
+    if (Date.now() - pending.createdAt > PENDING_NEW_BOT_TTL_MS) {
+      clearPendingNewBotFolder();
+      return;
+    }
+    const newlyCreated = bots.find(
+      (b) => !b.archived_at && !pending.knownBotIds.has(b.id),
+    );
+    if (!newlyCreated) return;
+    clearPendingNewBotFolder();
+    if (newlyCreated.folder_id === pending.folderId) return;
+    setFolderCollapsed(pending.folderId, false);
+    patchBotInAllCaches(queryClient, newlyCreated.id, (prev) => ({
+      ...prev,
+      folder_id: pending.folderId,
+      folder_position: 0,
+    }));
+    void shell.api
+      .updateBot(newlyCreated.id, {
+        expected_revision: newlyCreated.revision,
+        folder_id: pending.folderId,
+        folder_position: 0,
+      })
+      .then(() =>
+        Promise.all([
+          queryClient.invalidateQueries({ queryKey: queryKeys.bots() }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
+        ]),
+      )
+      .catch((error: unknown) => {
+        toast.error(describeError(error).text);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
+      });
+  }, [bots, clearPendingNewBotFolder, queryClient, setFolderCollapsed, shell]);
 
   const visibleBots = useMemo(
     () =>
@@ -351,14 +501,6 @@ export function Sidebar({
       }),
     [bots, wtPrefs.hidePausedBots],
   );
-
-  const botsById = useMemo(() => {
-    const map = new Map<string, Bot>();
-    for (const bot of visibleBots) {
-      map.set(bot.id, bot);
-    }
-    return map;
-  }, [visibleBots]);
 
   const sessionsByBot = useMemo(() => {
     const map = new Map<string, Session[]>();
@@ -381,6 +523,19 @@ export function Sidebar({
   }, [dnd, pendingInbox, sessions, visibleBots]);
 
   const activeSessionId = route?.kind === 'session' ? route.sessionId : null;
+  const activeBotId = useMemo(() => {
+    if (route?.kind === 'bot') return route.botId;
+    if (activeSessionId) {
+      const hitSession = sessions.find((s) => s.id === activeSessionId);
+      if (hitSession?.bot_id) return hitSession.bot_id;
+      const hitBot = visibleBots.find(
+        (b) => b.home_session_id === activeSessionId,
+      );
+      if (hitBot) return hitBot.id;
+    }
+    return null;
+  }, [activeSessionId, route, sessions, visibleBots]);
+
   const isSessionCurrent = useCallback(
     (sid: string) =>
       (route?.kind === 'session' && route.sessionId === sid) ||
@@ -393,14 +548,19 @@ export function Sidebar({
       filterSidebarByQuery(
         visibleBots,
         sessionsByBot,
-        groupFolders,
+        botFolders,
         inlineQuery,
         activeSessionId,
       ),
-    [activeSessionId, groupFolders, inlineQuery, sessionsByBot, visibleBots],
+    [activeSessionId, botFolders, inlineQuery, sessionsByBot, visibleBots],
   );
 
-  // Pinned 去重集合（单一事实源）
+  const validFolderIds = useMemo(
+    () => new Set(botFolders.map((f) => f.id)),
+    [botFolders],
+  );
+
+  // 置顶去重集合（单一事实源：置顶 Bot 仅在顶部置顶区渲染 1 份，数据库保留原 folder_id）
   const pinnedSet = useMemo(() => new Set(pinnedBotIds), [pinnedBotIds]);
 
   const pinnedBots = useMemo(() => {
@@ -417,34 +577,21 @@ export function Sidebar({
     visibleBots,
   ]);
 
-  // 已归入群聊的 Bot（不含置顶）
-  const folderedBotIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const group of botGroups) {
-      for (const id of group.member_bot_ids) {
-        if (!pinnedSet.has(id) && botsById.has(id)) {
-          set.add(id);
-        }
-      }
-    }
-    return set;
-  }, [botGroups, botsById, pinnedSet]);
-
   const ungroupedBots = useMemo(() => {
     const matched = visibleBots.filter(
       (bot) =>
         !pinnedSet.has(bot.id) &&
-        !folderedBotIds.has(bot.id) &&
+        (!bot.folder_id || !validFolderIds.has(bot.folder_id)) &&
         searchMatch.matchedBotIds.has(bot.id),
     );
     return sortBots(matched, sidebarSort, manualBotOrder, attentionByBot);
   }, [
     attentionByBot,
-    folderedBotIds,
     manualBotOrder,
     pinnedSet,
     searchMatch.matchedBotIds,
     sidebarSort,
+    validFolderIds,
     visibleBots,
   ]);
 
@@ -452,6 +599,7 @@ export function Sidebar({
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() }),
       queryClient.invalidateQueries({ queryKey: queryKeys.bots() }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.botFolders() }),
       queryClient.invalidateQueries({ queryKey: queryKeys.sessions() }),
     ]);
   }, [queryClient]);
@@ -581,7 +729,7 @@ export function Sidebar({
         await refreshAfterMutation();
         toast(
           t(bot.paused ? 'bot.resumedToast' : 'bot.pausedToast', {
-            id: bot.handle,
+            id: bot.name,
           }),
         );
       } catch (error: unknown) {
@@ -609,280 +757,584 @@ export function Sidebar({
     [refreshAfterMutation, shell, t],
   );
 
-  // --- 可折叠群聊容器（方案 A，接入真实 /v1/bot-groups API） ---
+  // --- Bot 文件夹分类操作（/v1/bot-folders + PATCH /v1/bots/{id}） ---
 
-  const handleOpenCreateGroup = useCallback(() => {
-    setGroupModal({ mode: 'create' });
-  }, []);
-
-  const handleOpenGroupRoom = useCallback(
-    (group: BotGroupView) => {
-      setManuallyUnread(group.id, false);
-      if (shell && group.unread) {
-        upsertBotGroupInCache(queryClient, { ...group, unread: false });
-        void shell.api
-          .markBotGroupRead(group.id, { unread: false })
-          .then((updated) => {
-            upsertBotGroupInCache(queryClient, updated);
-          })
-          .catch(() => {
-            upsertBotGroupInCache(queryClient, group);
-          });
-      }
-      navigateGroup(group.id);
-      onNavigate?.();
+  const handleStartInlineCreateFolder = useCallback(
+    (pendingMoveBotId: string | null = null) => {
+      setRenamingFolderId(null);
+      setCreatingFolder({ pendingMoveBotId });
     },
-    [onNavigate, queryClient, setManuallyUnread, shell],
+    [],
   );
 
-  const handleToggleFolderCollapsed = useCallback(
-    (groupId: string) => {
-      toggleGroupCollapsed(groupId);
-    },
-    [toggleGroupCollapsed],
-  );
-
-  const handleRenameFolder = useCallback(
-    async (group: BotGroupView, name: string) => {
+  const handleCommitInlineCreateFolder = useCallback(
+    async (name: string) => {
+      const pendingMoveBotId = creatingFolder?.pendingMoveBotId ?? null;
+      setCreatingFolder(null);
       if (!shell) return;
-      const previous = group;
-      upsertBotGroupInCache(queryClient, { ...group, name });
+      const moveBotIds = pendingMoveBotId ? [pendingMoveBotId] : [];
       try {
-        const updated = await shell.api.updateBotGroup(group.id, { name });
-        upsertBotGroupInCache(queryClient, updated);
+        const created = await shell.api.createBotFolder({
+          name,
+          position: 0,
+          bot_ids: moveBotIds,
+        });
+        setFolderCollapsed(created.id, false);
+        if (pendingMoveBotId && pinnedSet.has(pendingMoveBotId)) {
+          setPinnedBotIds(pinnedBotIds.filter((id) => id !== pendingMoveBotId));
+        }
+        await refreshAfterMutation();
+        if (pendingMoveBotId) {
+          const movedBot = bots.find((b) => b.id === pendingMoveBotId);
+          if (movedBot) {
+            toast(
+              t('bot.movedToFolderToast', {
+                bot: botDisplayName(movedBot),
+                folder: created.name,
+              }),
+            );
+          }
+        }
       } catch (error: unknown) {
-        upsertBotGroupInCache(queryClient, previous);
+        toast.error(describeError(error).text);
+      }
+    },
+    [
+      bots,
+      creatingFolder?.pendingMoveBotId,
+      pinnedBotIds,
+      pinnedSet,
+      refreshAfterMutation,
+      setFolderCollapsed,
+      setPinnedBotIds,
+      shell,
+      t,
+    ],
+  );
+
+  const handleCommitRenameFolder = useCallback(
+    async (folder: BotFolderView, nextName: string) => {
+      setRenamingFolderId(null);
+      if (!shell || nextName === folder.name) return;
+      const prevCache = upsertFolderInCache(queryClient, {
+        ...folder,
+        name: nextName,
+      });
+      try {
+        const updated = await shell.api.updateBotFolder(folder.id, {
+          name: nextName,
+          expected_revision: folder.revision,
+        });
+        upsertFolderInCache(queryClient, updated);
+      } catch (error: unknown) {
+        if (prevCache) {
+          queryClient.setQueryData(queryKeys.botFolders(), prevCache);
+        } else {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.botFolders(),
+          });
+        }
         toast.error(describeError(error).text);
       }
     },
     [queryClient, shell],
   );
 
+  const handleNewBotInFolder = useCallback(
+    (folderId: string) => {
+      clearPendingNewBotFolder();
+      pendingNewBotFolderRef.current = {
+        folderId,
+        knownBotIds: new Set(bots.map((b) => b.id)),
+        createdAt: Date.now(),
+        dialogClosedAt: null,
+      };
+      openDialog('new-bot');
+    },
+    [bots, clearPendingNewBotFolder, openDialog],
+  );
+
   const handleMoveBotToFolder = useCallback(
-    async (botId: string, targetGroupId: string | null) => {
+    async (
+      bot: Bot,
+      targetFolderId: string | null,
+      options?: { unpinIfPinned?: boolean; silentIfSame?: boolean },
+    ) => {
       if (!shell) return;
+      const currentFolderId = bot.folder_id ?? null;
+      const wasPinned = pinnedSet.has(bot.id);
+
+      // Owner 拍板规则：拖入文件夹自动解除置顶
+      if (targetFolderId && options?.unpinIfPinned && wasPinned) {
+        setPinnedBotIds(pinnedBotIds.filter((id) => id !== bot.id));
+      }
+
+      if (currentFolderId === targetFolderId) {
+        if (options?.silentIfSame) return;
+        return;
+      }
+
+      const prevFolderId = currentFolderId;
+      const prevFolderPos = bot.folder_position;
+      const nextPos = targetFolderId
+        ? visibleBots.filter((b) => b.folder_id === targetFolderId).length
+        : 0;
+
+      patchBotInAllCaches(queryClient, bot.id, (prev) => ({
+        ...prev,
+        folder_id: targetFolderId,
+        folder_position: nextPos,
+      }));
+      if (targetFolderId) {
+        setFolderCollapsed(targetFolderId, false);
+      }
+
       try {
-        const updates: Promise<BotGroupView>[] = [];
-        for (const group of botGroups) {
-          const isMember = group.member_bot_ids.includes(botId);
-          if (group.id === targetGroupId) {
-            if (!isMember) {
-              updates.push(
-                shell.api.updateBotGroup(group.id, { add_bot_ids: [botId] }),
-              );
-            }
-          } else if (isMember && group.member_bot_ids.length > 1) {
-            updates.push(
-              shell.api.updateBotGroup(group.id, { remove_bot_ids: [botId] }),
+        const updated = await shell.api.updateBot(bot.id, {
+          expected_revision: bot.revision,
+          folder_id: targetFolderId,
+          folder_position: nextPos,
+        });
+        patchBotInAllCaches(queryClient, bot.id, () => updated);
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bootstrap() });
+        if (targetFolderId) {
+          const targetFolder = botFolders.find((f) => f.id === targetFolderId);
+          if (targetFolder) {
+            toast(
+              t('bot.movedToFolderToast', {
+                bot: botDisplayName(bot),
+                folder: targetFolder.name,
+              }),
             );
           }
-        }
-        const results = await Promise.all(updates);
-        for (const updated of results) {
-          upsertBotGroupInCache(queryClient, updated);
+        } else {
+          toast(
+            t('bot.removedFromFolderToast', {
+              bot: botDisplayName(bot),
+            }),
+          );
         }
       } catch (error: unknown) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.botGroups() });
+        patchBotInAllCaches(queryClient, bot.id, (prev) => ({
+          ...prev,
+          folder_id: prevFolderId,
+          folder_position: prevFolderPos,
+        }));
+        void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
         toast.error(describeError(error).text);
       }
     },
-    [botGroups, queryClient, shell],
+    [
+      botFolders,
+      pinnedBotIds,
+      pinnedSet,
+      queryClient,
+      setFolderCollapsed,
+      setPinnedBotIds,
+      shell,
+      t,
+      visibleBots,
+    ],
   );
 
-  const handleSaveGroupModal = useCallback(
-    async (payload: { name: string; botIds: string[] }) => {
-      if (!groupModal || !shell) return;
-      if (groupModal.mode === 'create') {
-        try {
-          const created = await shell.api.createBotGroup({
-            name: payload.name,
-            member_bot_ids: payload.botIds,
-          });
-          upsertBotGroupInCache(queryClient, created);
-          setGroupCollapsed(created.id, false);
-          setGroupModal(null);
-          navigateGroup(created.id);
-          onNavigate?.();
-        } catch (error: unknown) {
-          toast.error(describeError(error).text);
+  const handleMarkFolderRead = useCallback(
+    async (folder: BotFolderView) => {
+      if (!shell) return;
+      try {
+        await shell.api.markBotFolderRead(folder.id);
+        await refreshAfterMutation();
+        toast(t('folder.markedReadToast', { name: folder.name }));
+      } catch (error: unknown) {
+        toast.error(describeError(error).text);
+      }
+    },
+    [refreshAfterMutation, shell, t],
+  );
+
+  const handleUngroupFolder = useCallback(
+    async (folder: BotFolderView) => {
+      if (!shell) return;
+      const memberBotIds = bots
+        .filter((b) => !b.archived_at && b.folder_id === folder.id)
+        .sort((a, b) => a.folder_position - b.folder_position)
+        .map((b) => b.id);
+      const snapshot = {
+        name: folder.name,
+        position: folder.position,
+        memberBotIds,
+      };
+      const prevFoldersCache = queryClient.getQueryData<BotFolderListResponse>(
+        queryKeys.botFolders(),
+      );
+
+      // 乐观移除文件夹并释放全部成员 Bot 回未分组（0 Bot 删除）
+      queryClient.setQueryData<BotFolderListResponse>(
+        queryKeys.botFolders(),
+        (cur) =>
+          cur
+            ? { items: cur.items.filter((item) => item.id !== folder.id) }
+            : cur,
+      );
+      for (const bid of memberBotIds) {
+        patchBotInAllCaches(queryClient, bid, (prev) => ({
+          ...prev,
+          folder_id: null,
+          folder_position: 0,
+        }));
+      }
+      setFolderCollapsed(folder.id, false);
+
+      try {
+        await shell.api.deleteBotFolder(folder.id);
+        void refreshAfterMutation();
+        toast.custom(
+          (toastId) => (
+            <PauseableUndoToast
+              toastId={toastId}
+              message={t('folder.ungroupedToast', { name: snapshot.name })}
+              undoLabel={t('folder.undo')}
+              durationMs={4800}
+              onUndo={async () => {
+                try {
+                  const restored = await shell.api.createBotFolder({
+                    name: snapshot.name,
+                    position: snapshot.position,
+                    bot_ids: snapshot.memberBotIds,
+                  });
+                  setFolderCollapsed(restored.id, false);
+                  await refreshAfterMutation();
+                } catch (undoErr: unknown) {
+                  toast.error(describeError(undoErr).text);
+                }
+              }}
+            />
+          ),
+          { duration: Infinity },
+        );
+      } catch (error: unknown) {
+        if (prevFoldersCache) {
+          queryClient.setQueryData(queryKeys.botFolders(), prevFoldersCache);
         }
-        return;
+        await refreshAfterMutation();
+        toast.error(describeError(error).text);
       }
-      const existing = botGroups.find((g) => g.id === groupModal.groupId);
-      if (!existing) {
-        setGroupModal(null);
-        return;
-      }
-      upsertBotGroupInCache(queryClient, {
-        ...existing,
-        name: payload.name,
-        member_bot_ids: payload.botIds,
+    },
+    [bots, queryClient, refreshAfterMutation, setFolderCollapsed, shell, t],
+  );
+
+  const handleReorderFolders = useCallback(
+    async (orderedIds: string[]) => {
+      if (!shell) return;
+      const prevCache = queryClient.getQueryData<BotFolderListResponse>(
+        queryKeys.botFolders(),
+      );
+      const byId = new Map(botFolders.map((f) => [f.id, f]));
+      const nextItems = orderedIds
+        .map((id, idx) => {
+          const item = byId.get(id);
+          return item ? { ...item, position: idx } : null;
+        })
+        .filter((f): f is BotFolderView => f !== null);
+      queryClient.setQueryData<BotFolderListResponse>(queryKeys.botFolders(), {
+        items: nextItems,
       });
-      setGroupModal(null);
+
       try {
-        const updated = await shell.api.updateBotGroup(existing.id, {
-          name: payload.name,
-          member_bot_ids: payload.botIds,
+        const res = await shell.api.reorderBotFolders({
+          ordered_ids: orderedIds,
         });
-        upsertBotGroupInCache(queryClient, updated);
+        queryClient.setQueryData<BotFolderListResponse>(
+          queryKeys.botFolders(),
+          res,
+        );
       } catch (error: unknown) {
-        upsertBotGroupInCache(queryClient, existing);
-        toast.error(describeError(error).text);
-      }
-    },
-    [botGroups, groupModal, onNavigate, queryClient, setGroupCollapsed, shell],
-  );
-
-  const handleConfirmDeleteGroup = useCallback(async () => {
-    if (!deleteGroupTarget || !shell) return;
-    const previous = deleteGroupTarget;
-    const targetId = previous.id;
-    removeBotGroupFromCache(queryClient, targetId);
-    setGroupCollapsed(targetId, false);
-    clearGroup(targetId);
-    setDeleteGroupTarget(null);
-    try {
-      await shell.api.deleteBotGroup(targetId);
-      getWorkbenchActions().removeGroupSpace(targetId);
-      toast(t('group.deletedToast'));
-      if (route?.kind === 'group' && route.groupId === targetId) {
-        navigate(null);
-      }
-    } catch (error: unknown) {
-      upsertBotGroupInCache(queryClient, previous);
-      void queryClient.invalidateQueries({ queryKey: queryKeys.botGroups() });
-      toast.error(describeError(error).text);
-    }
-  }, [
-    clearGroup,
-    deleteGroupTarget,
-    queryClient,
-    route,
-    setGroupCollapsed,
-    shell,
-    t,
-  ]);
-
-  /** R3.5.4：群聊静音仅静音该群聊房间本身，绝不批量修改单个 Bot 的静音态。 */
-  const handleToggleMuteGroup = useCallback(
-    async (group: BotGroupView) => {
-      if (!shell) return;
-      const previous = group;
-      const nextMuted = !group.muted;
-      upsertBotGroupInCache(queryClient, { ...group, muted: nextMuted });
-      try {
-        const updated = await shell.api.updateBotGroup(group.id, {
-          muted: nextMuted,
-        });
-        upsertBotGroupInCache(queryClient, updated);
-        toast(t(nextMuted ? 'group.mutedToast' : 'group.unmutedToast'));
-      } catch (error: unknown) {
-        upsertBotGroupInCache(queryClient, previous);
-        toast.error(describeError(error).text);
-      }
-    },
-    [queryClient, shell, t],
-  );
-
-  const handleToggleUnreadGroup = useCallback(
-    async (group: BotGroupView) => {
-      if (!shell) return;
-      const previous = group;
-      const nextUnread = !group.unread;
-      setManuallyUnread(group.id, nextUnread);
-      upsertBotGroupInCache(queryClient, { ...group, unread: nextUnread });
-      try {
-        const updated = await shell.api.markBotGroupRead(group.id, {
-          unread: nextUnread,
-        });
-        upsertBotGroupInCache(queryClient, updated);
-      } catch (error: unknown) {
-        setManuallyUnread(group.id, previous.unread);
-        upsertBotGroupInCache(queryClient, previous);
-        toast.error(describeError(error).text);
-      }
-    },
-    [queryClient, setManuallyUnread, shell],
-  );
-
-  // --- Manual 排序（Pointer Events 拖拽 + ⌥↑/⌥↓） ---
-
-  const commitContainerOrder = useCallback(
-    (containerKey: string, nextIds: string[]) => {
-      if (containerKey.startsWith('folder:')) {
-        const groupId = containerKey.slice('folder:'.length);
-        const existing = botGroups.find((g) => g.id === groupId);
-        if (!existing || !shell) return;
-        upsertBotGroupInCache(queryClient, {
-          ...existing,
-          member_bot_ids: nextIds,
-        });
-        void shell.api
-          .updateBotGroup(groupId, { member_bot_ids: nextIds })
-          .then((updated) => {
-            upsertBotGroupInCache(queryClient, updated);
-          })
-          .catch((error: unknown) => {
-            upsertBotGroupInCache(queryClient, existing);
-            toast.error(describeError(error).text);
+        if (prevCache) {
+          queryClient.setQueryData(queryKeys.botFolders(), prevCache);
+        } else {
+          void queryClient.invalidateQueries({
+            queryKey: queryKeys.botFolders(),
           });
-        return;
+        }
+        toast.error(describeError(error).text);
       }
-      // 更新全局 manualBotOrder：保留其他未在当前容器的 id，替换同级顺序
+    },
+    [botFolders, queryClient, shell],
+  );
+
+  // --- Pointer Events 原生跟手拖拽（Bot 跨文件夹归类 + Manual 同级排序 + 文件夹重排） ---
+
+  const commitManualContainerOrder = useCallback(
+    (containerKey: string, nextIds: string[]) => {
       const inContainer = new Set(nextIds);
       const others = manualBotOrder.filter((id) => !inContainer.has(id));
       setManualBotOrder([...nextIds, ...others]);
+
+      // 文件夹内手动排序时同步落盘 folder_position
+      if (containerKey.startsWith('folder:') && shell) {
+        nextIds.forEach((bid, idx) => {
+          const bot = visibleBots.find((b) => b.id === bid);
+          if (!bot || bot.folder_position === idx) return;
+          patchBotInAllCaches(queryClient, bid, (prev) => ({
+            ...prev,
+            folder_position: idx,
+          }));
+          void shell.api
+            .updateBot(bid, {
+              expected_revision: bot.revision,
+              folder_position: idx,
+            })
+            .catch(() => {
+              void queryClient.invalidateQueries({
+                queryKey: queryKeys.bots(),
+              });
+            });
+        });
+      }
     },
-    [botGroups, manualBotOrder, queryClient, setManualBotOrder, shell],
+    [manualBotOrder, queryClient, setManualBotOrder, shell, visibleBots],
   );
+
+  const installTrailingClickSuppression = useCallback(() => {
+    const suppressClick = (clickEvent: MouseEvent) => {
+      clickEvent.preventDefault();
+      clickEvent.stopPropagation();
+    };
+    window.addEventListener('click', suppressClick, {
+      capture: true,
+      once: true,
+    });
+    const timer = window.setTimeout(() => {
+      window.removeEventListener('click', suppressClick, true);
+    }, CLICK_SUPPRESS_MS);
+    activeDragCleanupRef.current = () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('click', suppressClick, true);
+    };
+  }, []);
 
   const handleBotPointerDown = useCallback(
     (
       containerKey: string,
-      botId: string,
+      bot: Bot,
       siblingIds: string[],
       event: ReactPointerEvent<HTMLDivElement>,
     ) => {
-      if (sidebarSort !== 'manual') return;
       if (event.button !== 0) return;
       const target = event.target as HTMLElement;
       if (target.closest('a, input, [role="menuitem"], [data-no-drag]')) return;
 
       activeDragCleanupRef.current?.();
+      clearAutoExpandTimer();
 
+      const startX = event.clientX;
       const startY = event.clientY;
       let started = false;
-      dragOrderRef.current = siblingIds;
+      const allowManualReorder = sidebarSort === 'manual';
 
       const handleMove = (moveEvent: PointerEvent) => {
-        if (!started && Math.abs(moveEvent.clientY - startY) < 4) return;
-        started = true;
-        const hovered =
+        const dx = moveEvent.clientX - startX;
+        const dy = moveEvent.clientY - startY;
+        if (!started && Math.hypot(dx, dy) < BOT_DRAG_THRESHOLD_PX) return;
+        if (!started) {
+          started = true;
+          setGhostData({
+            kind: 'bot',
+            bot,
+            displayName: botDisplayName(bot),
+          });
+        }
+        if (ghostRef.current) {
+          ghostRef.current.style.transform = `translate3d(${String(moveEvent.clientX + 12)}px, ${String(moveEvent.clientY - 17)}px, 0)`;
+        }
+
+        const hitEl =
           typeof document.elementFromPoint === 'function'
-            ? document
-                .elementFromPoint(moveEvent.clientX, moveEvent.clientY)
-                ?.closest<HTMLElement>('[data-bot-id]')
+            ? document.elementFromPoint(moveEvent.clientX, moveEvent.clientY)
             : null;
-        const hoveredId = hovered?.dataset.botId ?? null;
-        const nextDrag: DragState =
-          hovered && hoveredId && siblingIds.includes(hoveredId)
-            ? {
-                containerKey,
-                draggedBotId: botId,
-                targetBotId: hoveredId,
-                position:
-                  moveEvent.clientY <
-                  hovered.getBoundingClientRect().top +
-                    hovered.getBoundingClientRect().height / 2
-                    ? 'before'
-                    : 'after',
-              }
-            : {
-                containerKey,
-                draggedBotId: botId,
-                targetBotId: null,
-                position: 'after',
-              };
+        const folderBlock = hitEl?.closest<HTMLElement>(
+          '[data-folder-block-id]',
+        );
+        const hoverFolderId = folderBlock?.dataset.folderBlockId ?? null;
+        const ungroupedZone = hitEl?.closest<HTMLElement>(
+          '[data-ungrouped-zone="true"]',
+        );
+        const hoverUngrouped = !hoverFolderId && Boolean(ungroupedZone);
+
+        // 悬停折叠态文件夹连续 500ms 自动展开
+        if (hoverFolderId && folderBlock?.dataset.folderExpanded === 'false') {
+          if (autoExpandTargetRef.current !== hoverFolderId) {
+            clearAutoExpandTimer();
+            autoExpandTargetRef.current = hoverFolderId;
+            autoExpandTimerRef.current = window.setTimeout(() => {
+              setFolderCollapsed(hoverFolderId, false);
+              autoExpandTimerRef.current = null;
+              autoExpandTargetRef.current = null;
+            }, AUTO_EXPAND_HOVER_MS);
+          }
+        } else {
+          clearAutoExpandTimer();
+        }
+
+        const hoveredBot = hitEl?.closest<HTMLElement>('[data-bot-id]');
+        const hoveredBotId = hoveredBot?.dataset.botId ?? null;
+        const isSiblingTarget =
+          allowManualReorder &&
+          Boolean(
+            hoveredBot && hoveredBotId && siblingIds.includes(hoveredBotId),
+          );
+        const targetPosition: 'before' | 'after' =
+          isSiblingTarget && hoveredBot
+            ? moveEvent.clientY <
+              hoveredBot.getBoundingClientRect().top +
+                hoveredBot.getBoundingClientRect().height / 2
+              ? 'before'
+              : 'after'
+            : 'after';
+
+        const nextDrag: BotDragState = {
+          kind: 'bot',
+          sourceContainerKey: containerKey,
+          draggedBotId: bot.id,
+          targetBotId: isSiblingTarget ? hoveredBotId : null,
+          targetPosition,
+          hoverFolderId,
+          hoverUngrouped,
+        };
+        dragStateRef.current = nextDrag;
+        setDragState(nextDrag);
+      };
+
+      const cleanupListeners = () => {
+        clearAutoExpandTimer();
+        window.removeEventListener('pointermove', handleMove);
+        window.removeEventListener('pointerup', handleUp);
+        window.removeEventListener('pointercancel', handleCancel);
+      };
+
+      const handleCancel = () => {
+        cleanupListeners();
+        activeDragCleanupRef.current = null;
+        dragStateRef.current = null;
+        setDragState(null);
+        setGhostData(null);
+      };
+
+      const handleUp = () => {
+        cleanupListeners();
+        activeDragCleanupRef.current = null;
+        const finalDrag = dragStateRef.current;
+        dragStateRef.current = null;
+        setDragState(null);
+        setGhostData(null);
+
+        if (started) {
+          installTrailingClickSuppression();
+        }
+
+        if (!finalDrag || finalDrag.kind !== 'bot') return;
+
+        // 1. 拖入任意文件夹（自动解除置顶）
+        if (finalDrag.hoverFolderId) {
+          const isSameFolder =
+            (bot.folder_id ?? null) === finalDrag.hoverFolderId &&
+            !pinnedSet.has(bot.id);
+          if (!isSameFolder) {
+            void handleMoveBotToFolder(bot, finalDrag.hoverFolderId, {
+              unpinIfPinned: true,
+              silentIfSame: true,
+            });
+            return;
+          }
+        }
+
+        // 2. 拖回底部未分组区
+        if (finalDrag.hoverUngrouped && (bot.folder_id ?? null) !== null) {
+          void handleMoveBotToFolder(bot, null);
+          return;
+        }
+
+        // 3. Manual 模式同级排序
+        if (
+          allowManualReorder &&
+          finalDrag.targetBotId &&
+          finalDrag.targetBotId !== finalDrag.draggedBotId
+        ) {
+          const reordered = reorderIds(
+            siblingIds,
+            finalDrag.draggedBotId,
+            finalDrag.targetBotId,
+            finalDrag.targetPosition,
+          );
+          commitManualContainerOrder(finalDrag.sourceContainerKey, reordered);
+        }
+      };
+
+      activeDragCleanupRef.current = cleanupListeners;
+      window.addEventListener('pointermove', handleMove);
+      window.addEventListener('pointerup', handleUp);
+      window.addEventListener('pointercancel', handleCancel);
+    },
+    [
+      clearAutoExpandTimer,
+      commitManualContainerOrder,
+      handleMoveBotToFolder,
+      installTrailingClickSuppression,
+      pinnedSet,
+      setFolderCollapsed,
+      sidebarSort,
+    ],
+  );
+
+  const handleFolderPointerDown = useCallback(
+    (folder: BotFolderView, event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.button !== 0) return;
+      const target = event.target as HTMLElement;
+      if (target.closest('a, input, [role="menuitem"], [data-no-drag]')) {
+        return;
+      }
+
+      activeDragCleanupRef.current?.();
+      clearAutoExpandTimer();
+
+      const startX = event.clientX;
+      const startY = event.clientY;
+      let started = false;
+      const orderedFolderIds = botFolders.map((f) => f.id);
+
+      const handleMove = (moveEvent: PointerEvent) => {
+        const dx = moveEvent.clientX - startX;
+        const dy = moveEvent.clientY - startY;
+        if (!started && Math.hypot(dx, dy) < FOLDER_DRAG_THRESHOLD_PX) return;
+        if (!started) {
+          started = true;
+          setGhostData({ kind: 'folder', name: folder.name });
+        }
+        if (ghostRef.current) {
+          ghostRef.current.style.transform = `translate3d(${String(moveEvent.clientX + 12)}px, ${String(moveEvent.clientY - 17)}px, 0)`;
+        }
+
+        const hitEl =
+          typeof document.elementFromPoint === 'function'
+            ? document.elementFromPoint(moveEvent.clientX, moveEvent.clientY)
+            : null;
+        const hoveredBlock = hitEl?.closest<HTMLElement>(
+          '[data-folder-block-id]',
+        );
+        const targetFolderId = hoveredBlock?.dataset.folderBlockId ?? null;
+        const targetPosition: 'before' | 'after' = hoveredBlock
+          ? moveEvent.clientY <
+            hoveredBlock.getBoundingClientRect().top +
+              hoveredBlock.getBoundingClientRect().height / 2
+            ? 'before'
+            : 'after'
+          : 'after';
+
+        const nextDrag: FolderDragState = {
+          kind: 'folder',
+          draggedFolderId: folder.id,
+          targetFolderId,
+          targetPosition,
+        };
         dragStateRef.current = nextDrag;
         setDragState(nextDrag);
       };
@@ -898,6 +1350,7 @@ export function Sidebar({
         activeDragCleanupRef.current = null;
         dragStateRef.current = null;
         setDragState(null);
+        setGhostData(null);
       };
 
       const handleUp = () => {
@@ -906,38 +1359,27 @@ export function Sidebar({
         const finalDrag = dragStateRef.current;
         dragStateRef.current = null;
         setDragState(null);
+        setGhostData(null);
 
         if (started) {
-          // 抑止松手后紧随的一次 click，防止拖拽误触发打开 Home Chat
-          const suppressClick = (clickEvent: MouseEvent) => {
-            clickEvent.preventDefault();
-            clickEvent.stopPropagation();
-          };
-          window.addEventListener('click', suppressClick, {
-            capture: true,
-            once: true,
-          });
-          const timer = window.setTimeout(() => {
-            window.removeEventListener('click', suppressClick, true);
-          }, 200);
-          activeDragCleanupRef.current = () => {
-            window.clearTimeout(timer);
-            window.removeEventListener('click', suppressClick, true);
-          };
+          installTrailingClickSuppression();
         }
 
         if (
           finalDrag &&
-          finalDrag.targetBotId &&
-          finalDrag.targetBotId !== finalDrag.draggedBotId
+          finalDrag.kind === 'folder' &&
+          finalDrag.targetFolderId &&
+          finalDrag.targetFolderId !== finalDrag.draggedFolderId
         ) {
           const reordered = reorderIds(
-            dragOrderRef.current,
-            finalDrag.draggedBotId,
-            finalDrag.targetBotId,
-            finalDrag.position,
+            orderedFolderIds,
+            finalDrag.draggedFolderId,
+            finalDrag.targetFolderId,
+            finalDrag.targetPosition,
           );
-          commitContainerOrder(finalDrag.containerKey, reordered);
+          if (reordered.some((id, idx) => id !== orderedFolderIds[idx])) {
+            void handleReorderFolders(reordered);
+          }
         }
       };
 
@@ -946,7 +1388,12 @@ export function Sidebar({
       window.addEventListener('pointerup', handleUp);
       window.addEventListener('pointercancel', handleCancel);
     },
-    [commitContainerOrder, sidebarSort],
+    [
+      botFolders,
+      clearAutoExpandTimer,
+      handleReorderFolders,
+      installTrailingClickSuppression,
+    ],
   );
 
   // --- 会话操作 ---
@@ -973,34 +1420,45 @@ export function Sidebar({
   );
 
   const handleConfirmHandoff = useCallback(
-    async (targetBotId: string, instruction: string) => {
+    async (payload: SessionHandoverPayload) => {
       if (!shell || !handoffTarget) return;
-      const targetBot = bots.find((b) => b.id === targetBotId);
-      const targetLabel =
-        handoffTarget.kind === 'session'
-          ? handoffTarget.session.title || t('nav.newChat')
-          : botDisplayName(handoffTarget.bot);
-      if (handoffTarget.kind === 'session') {
-        await shell.api.handoverSession(handoffTarget.session.id, {
-          target_bot_id: targetBotId,
-          handoff_strategy: 'recent_turns',
-          harness_policy: 'keep_current',
-          instruction: instruction.trim() || null,
-          expected_revision: handoffTarget.session.revision,
-        });
-      }
+      const targetBot = bots.find((b) => b.id === payload.targetBotId);
+      const res = await shell.api.handoverSession(handoffTarget.id, {
+        target_bot_id: payload.targetBotId,
+        handoff_strategy: payload.strategy,
+        harness_policy: 'fork_new_session',
+        transfer_worktree: true,
+        auto_start_run: true,
+        instruction: payload.note.trim() || null,
+        expected_revision: handoffTarget.revision,
+      });
+      queryClient.setQueryData(queryKeys.session(res.session.id), res.session);
+      getWorkbenchActions().openSessionTab({
+        botId: res.target_bot_id,
+        sessionId: res.session.id,
+        title: res.session.title || t('nav.newChat'),
+      });
+      navigate(res.session.id);
+      onNavigate?.();
+      setHandoffTarget(null);
       await refreshAfterMutation();
       if (targetBot) {
-        toast(
+        toast.success(
           t('bot.handToBotDone', {
-            name: targetLabel,
-            bot: targetBot.handle,
+            name: targetBot.name,
           }),
         );
       }
-      setHandoffTarget(null);
     },
-    [bots, handoffTarget, refreshAfterMutation, shell, t],
+    [
+      bots,
+      handoffTarget,
+      onNavigate,
+      queryClient,
+      refreshAfterMutation,
+      shell,
+      t,
+    ],
   );
 
   const teardownBotSpaceResources = useCallback(
@@ -1038,7 +1496,7 @@ export function Sidebar({
       teardownBotSpaceResources(botId);
       await refreshAfterMutation();
       if (target) {
-        toast(t('bot.archivedToast', { id: target.handle }));
+        toast(t('bot.archivedToast', { id: target.name }));
       }
       setDeleteBotTarget(null);
     },
@@ -1056,14 +1514,20 @@ export function Sidebar({
       teardownBotSpaceResources(botId);
       await refreshAfterMutation();
       if (target) {
-        toast(t('bot.hardDeletedToast', { id: target.handle }));
+        const reassignTarget = bots.find((b) => b.id === reassignToBotId);
+        toast(
+          t('bot.hardDeletedToast', {
+            id: target.name,
+            target: reassignTarget?.name ?? reassignToBotId,
+          }),
+        );
       }
       setDeleteBotTarget(null);
     },
     [bots, refreshAfterMutation, shell, t, teardownBotSpaceResources],
   );
 
-  // 渲染单个 Bot 及其显式 Home 首行与紧凑 Side Chat 列表（100% Bot-First，零 WorktreeRow）
+  // 渲染单个 Bot 及其显式 Home 首行与紧凑 Side Chat 列表
   const renderBotBlock = (
     bot: Bot,
     containerKey: string,
@@ -1111,7 +1575,6 @@ export function Sidebar({
       searchMatch.forceExpandedOlderBotIds.has(bot.id) ||
       Boolean(expandedOlderByBot[bot.id]);
 
-    // 选中态去重：展开且 Home 行可见时仅高亮首行 Home，父 BotRow 保持透明底面
     const visibleHomeSession = showHomeRow ? homeSession : undefined;
     const homeRowVisible = isExpanded && visibleHomeSession !== undefined;
     const botRowCurrent = isHomeRoute && !homeRowVisible;
@@ -1127,11 +1590,11 @@ export function Sidebar({
     };
 
     const dropIndicator =
-      dragState &&
-      dragState.containerKey === containerKey &&
+      dragState?.kind === 'bot' &&
+      dragState.sourceContainerKey === containerKey &&
       dragState.targetBotId === bot.id &&
       dragState.draggedBotId !== bot.id
-        ? dragState.position
+        ? dragState.targetPosition
         : null;
 
     const sessionsToRender = showOlder
@@ -1148,18 +1611,20 @@ export function Sidebar({
           pinned={pinnedSet.has(bot.id)}
           dndEnabled={dnd.enabled}
           attention={attention}
-          folders={groupFolders}
-          currentFolderId={currentFolderId}
+          folders={botFolders}
+          currentFolderId={bot.folder_id ?? null}
           inFolder={inFolder}
           manualSortable={sidebarSort === 'manual'}
-          isDragging={dragState?.draggedBotId === bot.id}
+          isDragging={
+            dragState?.kind === 'bot' && dragState.draggedBotId === bot.id
+          }
           dropIndicator={dropIndicator}
           onDragPointerDown={(event) => {
-            handleBotPointerDown(containerKey, bot.id, siblingIds, event);
+            handleBotPointerDown(containerKey, bot, siblingIds, event);
           }}
           onMoveByKeyboard={(delta) => {
             const next = moveIdByDelta(siblingIds, bot.id, delta);
-            commitContainerOrder(containerKey, next);
+            commitManualContainerOrder(containerKey, next);
           }}
           onToggle={() => {
             setExpandedBots((prev) => ({
@@ -1180,7 +1645,12 @@ export function Sidebar({
             togglePinnedBot(bot.id);
           }}
           onMoveToFolder={(folderId) => {
-            void handleMoveBotToFolder(bot.id, folderId);
+            void handleMoveBotToFolder(bot, folderId, {
+              unpinIfPinned: Boolean(folderId),
+            });
+          }}
+          onNewFolderAndMove={() => {
+            handleStartInlineCreateFolder(bot.id);
           }}
           onOpenSettings={() => {
             handleOpenBotSettings(bot);
@@ -1190,9 +1660,6 @@ export function Sidebar({
           }}
           onToggleMute={() => {
             void handleToggleMuteBot(bot);
-          }}
-          onHandToBot={() => {
-            setHandoffTarget({ kind: 'bot', bot });
           }}
           onDeleteBot={() => {
             setDeleteBotTarget(bot);
@@ -1221,6 +1688,9 @@ export function Sidebar({
                 onStartFreshHomeChat={() => {
                   void handleStartFreshHomeChat(bot);
                 }}
+                onHandToBot={(targetSession) => {
+                  setHandoffTarget(targetSession);
+                }}
                 onNavigate={onNavigate}
               />
             ) : null}
@@ -1237,7 +1707,7 @@ export function Sidebar({
                 onPatchSession={handlePatchSession}
                 onDelete={handleDeleteSession}
                 onHandToBot={(targetSession) => {
-                  setHandoffTarget({ kind: 'session', session: targetSession });
+                  setHandoffTarget(targetSession);
                 }}
                 onNavigate={onNavigate}
               />
@@ -1284,14 +1754,20 @@ export function Sidebar({
   const hasVisibleMatches =
     pinnedBots.length > 0 ||
     ungroupedBots.length > 0 ||
-    botGroups.some((group) =>
-      group.member_bot_ids.some(
-        (id) =>
-          !pinnedSet.has(id) &&
-          botsById.has(id) &&
-          searchMatch.matchedBotIds.has(id),
-      ),
+    botFolders.some(
+      (folder) =>
+        searchMatch.matchedFolderIds.has(folder.id) ||
+        visibleBots.some(
+          (b) =>
+            b.folder_id === folder.id &&
+            !pinnedSet.has(b.id) &&
+            searchMatch.matchedBotIds.has(b.id),
+        ),
     );
+
+  const isDraggingBotFromFolder =
+    dragState?.kind === 'bot' &&
+    dragState.sourceContainerKey.startsWith('folder:');
 
   return (
     <nav
@@ -1299,7 +1775,7 @@ export function Sidebar({
       data-slot="sidebar"
       className="flex h-full min-h-0 flex-col bg-sidebar text-sidebar-foreground select-none"
     >
-      {/* C09：顶部 Search 触发条（唤起 C28 0ms ⌘K） */}
+      {/* 顶部 Search 触发条（唤起 ⌘K） */}
       <div className="shrink-0 px-2 pt-2 pb-1.5">
         <button
           type="button"
@@ -1317,7 +1793,7 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* C09：Bots 分区头 + 3 枚 icon-xs 微钮 */}
+      {/* Bots 分区头 + 3 枚 icon-xs 微钮 */}
       <div className="flex h-7 shrink-0 items-center justify-between px-2.5">
         <span className="text-[11px] font-medium text-muted-foreground">
           {t('nav.bots')}
@@ -1422,11 +1898,11 @@ export function Sidebar({
           </DropdownMenu>
 
           <DropdownMenu
-            modal={false}
+            modal={!defaultAddMenuOpen}
             open={addMenuOpen}
             onOpenChange={setAddMenuOpen}
           >
-            <Tooltip open={addMenuOpen ? false : undefined}>
+            <Tooltip>
               <TooltipTrigger asChild>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -1444,10 +1920,19 @@ export function Sidebar({
               </TooltipTrigger>
               <TooltipContent>{t('sidebar.addMenu')}</TooltipContent>
             </Tooltip>
-            <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuContent
+              align="end"
+              className="min-w-[152px]"
+              onCloseAutoFocus={(event) => {
+                if (creatingFolder !== null) {
+                  event.preventDefault();
+                }
+              }}
+            >
               <DropdownMenuItem
                 data-testid="sidebar-menu-new-bot"
                 onSelect={() => {
+                  clearPendingNewBotFolder();
                   openDialog('new-bot');
                 }}
               >
@@ -1455,11 +1940,13 @@ export function Sidebar({
                 {t('nav.newBot')}
               </DropdownMenuItem>
               <DropdownMenuItem
-                data-testid="sidebar-menu-new-group"
-                onSelect={handleOpenCreateGroup}
+                data-testid="sidebar-menu-new-folder"
+                onSelect={() => {
+                  handleStartInlineCreateFolder(null);
+                }}
               >
-                <Users aria-hidden="true" className="size-4" />
-                {t('group.newGroup')}
+                <FolderPlus aria-hidden="true" className="size-4" />
+                {t('folder.new')}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -1509,7 +1996,7 @@ export function Sidebar({
         </div>
       ) : null}
 
-      {/* 主滚动列表区：统一 px-1.5，群聊区与底部未入群独立 Bot 区之间零割裂横线 */}
+      {/* 主滚动列表区 */}
       <div
         role="region"
         aria-label={t('nav.bots')}
@@ -1530,7 +2017,7 @@ export function Sidebar({
           </div>
         ) : (
           <div className="flex flex-col gap-0.5">
-            {/* 独立 Pinned 置顶区（去重防双行） */}
+            {/* 独立 Pinned 置顶区（单份去重显示） */}
             {pinnedBots.length > 0 ? (
               <section aria-label="Pinned Bots" data-slot="sidebar-pinned">
                 {pinnedBots.map((bot) =>
@@ -1543,29 +2030,47 @@ export function Sidebar({
                 )}
                 <div
                   role="separator"
-                  className="mx-1.5 my-1.5 h-px bg-border/70"
+                  className="mx-1.5 my-1.5 h-px bg-border/75"
                 />
               </section>
             ) : null}
 
-            {/* R3.5 方案 A：可折叠群聊容器（零割裂横线 + 双热区 + 0.0px 竖线引导线） */}
-            {botGroups.map((group) => {
-              const allGroupMembers = group.member_bot_ids
-                .map((id) => botsById.get(id))
-                .filter((b): b is Bot => b !== undefined);
+            {/* 原地新建文件夹输入行（置顶于文件夹区首位，零模态框） */}
+            {creatingFolder ? (
+              <InlineFolderCreateRow
+                defaultName={t('folder.untitled')}
+                onCommit={(name) => {
+                  void handleCommitInlineCreateFolder(name);
+                }}
+                onCancel={() => {
+                  setCreatingFolder(null);
+                }}
+              />
+            ) : null}
 
-              const folderBotsRaw = group.member_bot_ids
-                .filter((id) => !pinnedSet.has(id))
-                .map((id) => botsById.get(id))
-                .filter(
-                  (b): b is Bot =>
-                    b !== undefined && searchMatch.matchedBotIds.has(b.id),
-                );
-              const folderBots =
+            {/* 单层 Bot 文件夹分类列表（30px BotFolderRow） */}
+            {botFolders.map((folder) => {
+              const allFolderMembers = visibleBots.filter(
+                (b) => b.folder_id === folder.id,
+              );
+              const unpinnedFolderMembers = allFolderMembers.filter(
+                (b) => !pinnedSet.has(b.id),
+              );
+              const filteredFolderBots = unpinnedFolderMembers.filter((b) =>
+                searchMatch.matchedBotIds.has(b.id),
+              );
+
+              // Manual 模式下优先遵循 folder_position + manualBotOrder，其余按 sortBots 排序
+              const sortedFolderBots =
                 sidebarSort === 'manual'
-                  ? folderBotsRaw
+                  ? [...filteredFolderBots].sort((a, b) => {
+                      const pa = a.folder_position;
+                      const pb = b.folder_position;
+                      if (pa !== pb) return pa - pb;
+                      return a.name.localeCompare(b.name);
+                    })
                   : sortBots(
-                      folderBotsRaw,
+                      filteredFolderBots,
                       sidebarSort,
                       manualBotOrder,
                       attentionByBot,
@@ -1573,107 +2078,127 @@ export function Sidebar({
 
               if (
                 searchMatch.active &&
-                !searchMatch.forceExpandedFolderIds.has(group.id) &&
-                folderBots.length === 0
+                !searchMatch.forceExpandedFolderIds.has(folder.id) &&
+                sortedFolderBots.length === 0
               ) {
                 return null;
               }
 
-              const isCollapsed = collapsedGroupSet.has(group.id);
+              const isCollapsed = collapsedFolderSet.has(folder.id);
               const isExpanded = searchMatch.active
-                ? searchMatch.forceExpandedFolderIds.has(group.id) ||
+                ? searchMatch.forceExpandedFolderIds.has(folder.id) ||
                   !isCollapsed
                 : !isCollapsed;
 
-              const isFolderMuted = group.muted;
-              const isGroupCurrent =
-                route?.kind === 'group' && route.groupId === group.id;
-              // 当前已打开群收到后台 Bot 回复 SSE 时不闪现未读红点；仅用户主动标记未读时保留显示
-              const isGroupUnread = isGroupCurrent
-                ? group.unread && Boolean(manuallyUnreadByGroupId[group.id])
-                : group.unread;
-              const unpinnedFolder: TeamFolder = {
-                id: group.id,
-                name: group.name,
-                collapsed: isCollapsed,
-                botIds: group.member_bot_ids.filter((id) => !pinnedSet.has(id)),
-              };
               const rollup = computeFolderRollup(
-                unpinnedFolder,
-                botsById,
+                unpinnedFolderMembers,
                 attentionByBot,
-                isFolderMuted,
                 dnd,
+                activeBotId,
               );
-              const preview = toGroupRoomPreview(group.last_message);
+
+              const folderDropIndicator =
+                dragState?.kind === 'folder' &&
+                dragState.targetFolderId === folder.id &&
+                dragState.draggedFolderId !== folder.id
+                  ? dragState.targetPosition
+                  : null;
 
               return (
-                <div key={group.id}>
-                  <BotGroupRow
-                    group={group}
-                    members={allGroupMembers}
-                    expanded={isExpanded}
-                    current={isGroupCurrent}
-                    muted={isFolderMuted}
-                    unread={isGroupUnread}
-                    rollup={rollup}
-                    preview={preview}
-                    onOpenGroup={() => {
-                      handleOpenGroupRoom(group);
-                    }}
-                    onToggleExpand={() => {
-                      handleToggleFolderCollapsed(group.id);
-                    }}
-                    onRename={(name) => {
-                      void handleRenameFolder(group, name);
-                    }}
-                    onManageMembers={() => {
-                      setGroupModal({ mode: 'edit', groupId: group.id });
-                    }}
-                    onToggleUnread={() => {
-                      void handleToggleUnreadGroup(group);
-                    }}
-                    onToggleMute={() => {
-                      void handleToggleMuteGroup(group);
-                    }}
-                    onDeleteGroup={() => {
-                      setDeleteGroupTarget(group);
-                    }}
-                  />
-                  {isExpanded ? (
-                    <div
-                      data-slot="bot-group-children"
-                      className="mt-0.5 mb-1 ml-[9.5px] space-y-0.5 border-l border-border pl-[6px]"
-                    >
-                      {folderBots.map((bot) =>
-                        renderBotBlock(
-                          bot,
-                          `folder:${group.id}`,
-                          folderBots.map((b) => b.id),
-                          group.id,
-                        ),
-                      )}
-                    </div>
-                  ) : null}
-                </div>
+                <BotFolderRow
+                  key={folder.id}
+                  folder={folder}
+                  expanded={isExpanded}
+                  rollup={rollup}
+                  totalMemberCount={allFolderMembers.length}
+                  visibleMemberCount={sortedFolderBots.length}
+                  editing={renamingFolderId === folder.id}
+                  isDropTarget={
+                    dragState?.kind === 'bot' &&
+                    dragState.hoverFolderId === folder.id
+                  }
+                  isDragging={
+                    dragState?.kind === 'folder' &&
+                    dragState.draggedFolderId === folder.id
+                  }
+                  dropIndicator={folderDropIndicator}
+                  onToggleExpand={() => {
+                    toggleFolderCollapsed(folder.id);
+                  }}
+                  onStartRename={() => {
+                    setCreatingFolder(null);
+                    setRenamingFolderId(folder.id);
+                  }}
+                  onCommitRename={(nextName) => {
+                    void handleCommitRenameFolder(folder, nextName);
+                  }}
+                  onCancelRename={() => {
+                    setRenamingFolderId(null);
+                  }}
+                  onNewBotHere={() => {
+                    handleNewBotInFolder(folder.id);
+                  }}
+                  onMarkAllRead={() => {
+                    void handleMarkFolderRead(folder);
+                  }}
+                  onUngroup={() => {
+                    void handleUngroupFolder(folder);
+                  }}
+                  onDragPointerDown={(event) => {
+                    handleFolderPointerDown(folder, event);
+                  }}
+                >
+                  {sortedFolderBots.map((bot) =>
+                    renderBotBlock(
+                      bot,
+                      `folder:${folder.id}`,
+                      sortedFolderBots.map((b) => b.id),
+                      folder.id,
+                    ),
+                  )}
+                </BotFolderRow>
               );
             })}
 
-            {/* 未加入任何群聊的独立 Bot 列表（与群聊行共享 10.0px 垂直轴线，零横线割裂） */}
-            {ungroupedBots.map((bot) =>
-              renderBotBlock(
-                bot,
-                'ungrouped',
-                ungroupedBots.map((b) => b.id),
-                null,
-              ),
-            )}
+            {/* 未分组独立 Bot 区（拖离文件夹落点热区，与顶层文件夹 10.0px 共轴） */}
+            <div
+              data-slot="sidebar-ungrouped"
+              data-ungrouped-zone="true"
+              data-drop-target={
+                dragState?.kind === 'bot' &&
+                dragState.hoverUngrouped &&
+                isDraggingBotFromFolder
+                  ? 'true'
+                  : 'false'
+              }
+              className={cn(
+                'flex flex-col gap-0.5 rounded-[7px] transition-[background-color,box-shadow] duration-[180ms] ease-out motion-reduce:transition-none',
+                (ungroupedBots.length > 0 || isDraggingBotFromFolder) &&
+                  'min-h-[44px] py-0.5',
+                dragState?.kind === 'bot' &&
+                  dragState.hoverUngrouped &&
+                  isDraggingBotFromFolder &&
+                  'bg-[color-mix(in_srgb,var(--foreground)_6%,var(--sidebar))] shadow-[inset_0_0_0_1.5px_color-mix(in_srgb,var(--ring)_80%,transparent)]',
+              )}
+            >
+              {ungroupedBots.map((bot) =>
+                renderBotBlock(
+                  bot,
+                  'ungrouped',
+                  ungroupedBots.map((b) => b.id),
+                  null,
+                ),
+              )}
+            </div>
 
             {searchMatch.active && !hasVisibleMatches ? (
               <div className="px-3 py-6 text-center text-xs text-muted-foreground">
                 {t('sidebar.noFilterMatch')}
               </div>
-            ) : visibleBots.length === 0 && !searchMatch.active ? (
+            ) : visibleBots.length === 0 &&
+              botFolders.length === 0 &&
+              !creatingFolder &&
+              !searchMatch.active ? (
               <div
                 data-testid="sidebar-empty-bots"
                 className="flex items-center justify-between px-3 py-3 text-xs text-muted-foreground"
@@ -1682,6 +2207,7 @@ export function Sidebar({
                 <button
                   type="button"
                   onClick={() => {
+                    clearPendingNewBotFolder();
                     openDialog('new-bot');
                   }}
                   className="inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
@@ -1697,28 +2223,22 @@ export function Sidebar({
         )}
       </div>
 
+      {/* 跟手拖拽 Ghost 胶囊 */}
+      <SidebarDragGhost data={ghostData} ghostRef={ghostRef} />
+
       {/* 弹窗组 */}
-      <HandToBotDialog
+      <SessionHandoverDialog
         open={handoffTarget !== null}
         onOpenChange={(open) => {
           if (!open) setHandoffTarget(null);
         }}
-        targetName={
-          handoffTarget?.kind === 'session'
-            ? handoffTarget.session.title || t('nav.newChat')
-            : handoffTarget?.kind === 'bot'
-              ? botDisplayName(handoffTarget.bot)
-              : ''
-        }
-        currentBotId={
-          handoffTarget?.kind === 'session'
-            ? handoffTarget.session.bot_id
-            : handoffTarget?.kind === 'bot'
-              ? handoffTarget.bot.id
-              : null
-        }
+        sessionTitle={handoffTarget?.title || t('nav.newChat')}
+        hasProject={Boolean(
+          handoffTarget?.project_id || handoffTarget?.worktree_id,
+        )}
+        currentBotId={handoffTarget?.bot_id ?? null}
         bots={bots}
-        onHandOver={handleConfirmHandoff}
+        onConfirm={handleConfirmHandoff}
       />
 
       <DeleteBotDialog
@@ -1750,47 +2270,6 @@ export function Sidebar({
         }}
         onForceReset={() => {
           void handleForceResetHomeChat();
-        }}
-      />
-
-      {(() => {
-        const editingGroup =
-          groupModal?.mode === 'edit'
-            ? (botGroups.find((g) => g.id === groupModal.groupId) ?? null)
-            : null;
-        return (
-          <BotGroupMembersDialog
-            open={groupModal !== null}
-            mode={groupModal?.mode ?? 'create'}
-            initialName={editingGroup?.name ?? ''}
-            initialMemberIds={editingGroup?.member_bot_ids ?? []}
-            allBots={visibleBots}
-            onOpenChange={(open) => {
-              if (!open) setGroupModal(null);
-            }}
-            onSave={(payload) => {
-              void handleSaveGroupModal(payload);
-            }}
-            onRequestDelete={
-              editingGroup
-                ? () => {
-                    setGroupModal(null);
-                    setDeleteGroupTarget(editingGroup);
-                  }
-                : undefined
-            }
-          />
-        );
-      })()}
-
-      <DeleteGroupDialog
-        open={deleteGroupTarget !== null}
-        groupName={deleteGroupTarget?.name ?? ''}
-        onCancel={() => {
-          setDeleteGroupTarget(null);
-        }}
-        onConfirm={() => {
-          void handleConfirmDeleteGroup();
         }}
       />
     </nav>

@@ -16,27 +16,27 @@ class BotServiceError(DomainError):
     default_message: str = "Bot service error."
 
 
-class InvalidBotHandleError(BotServiceError):
-    """Bot 短名 `handle` 不符合规范正则 `^[a-z0-9][a-z0-9-]{1,23}$`。"""
+class InvalidBotNameError(BotServiceError):
+    """Bot 名称不符合规范（长度 1..64，禁止控制字符及 `@`、`/`、`\\`、反引号、括号尖括号）。"""
 
-    error_code = "INVALID_BOT_HANDLE"
+    error_code = "INVALID_BOT_NAME"
     http_status = 400
-    default_message = "Bot handle must match ^[a-z0-9][a-z0-9-]{1,23}$."
+    default_message = "Bot name must be 1..64 valid characters without forbidden symbols or control characters."
 
 
-class BotHandleConflictError(BotServiceError):
-    """目标 `handle` 已被其他 Bot 占用。"""
+class BotNameConflictError(BotServiceError):
+    """目标 `name`（Unicode casefold 不区分大小写）已被其他 Bot 占用。"""
 
     code = DomainErrorCode.CONFLICT
-    error_code = "BOT_HANDLE_CONFLICT"
+    error_code = "BOT_NAME_CONFLICT"
     http_status = 409
     retryable = False
-    default_message = "Bot handle is already in use."
+    default_message = "Bot name is already in use."
 
-    def __init__(self, *, handle: str, message: str | None = None) -> None:
+    def __init__(self, *, name: str, message: str | None = None) -> None:
         super().__init__(
-            message or f"Bot handle '{handle}' is already in use.",
-            details={"handle": handle},
+            message or f"Bot name '{name}' is already in use.",
+            details={"name": name},
         )
 
 
@@ -86,9 +86,9 @@ class InvalidBotCursorError(BotServiceError):
 __all__ = [
     "BotArchivedError",
     "BotDeletePolicyError",
-    "BotHandleConflictError",
+    "BotNameConflictError",
     "BotProjectForbiddenError",
     "BotServiceError",
     "InvalidBotCursorError",
-    "InvalidBotHandleError",
+    "InvalidBotNameError",
 ]

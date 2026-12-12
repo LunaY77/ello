@@ -81,6 +81,8 @@ interface InternalPtyPoolEntry {
   listener: PtyPoolListener | null;
   connectCancelled: boolean;
   resizeTimer: ReturnType<typeof setTimeout> | null;
+  pendingInputs: string[];
+  pendingResize: { cols: number; rows: number } | null;
   destroyed: boolean;
 }
 
@@ -129,7 +131,7 @@ function bootTransport(
 ): void {
   if (entry.destroyed) return;
   entry.transport?.dispose();
-  entry.transport = createPtyTransport({
+  const transport = createPtyTransport({
     cwd: entry.cwd,
     branch: entry.branch,
     wsUrl,
@@ -163,6 +165,17 @@ function bootTransport(
       notifyPoolSubscribers();
     },
   });
+  entry.transport = transport;
+  if (entry.pendingResize) {
+    transport.resize(entry.pendingResize.cols, entry.pendingResize.rows);
+    entry.pendingResize = null;
+  }
+  if (entry.pendingInputs.length > 0) {
+    const queued = entry.pendingInputs.splice(0, entry.pendingInputs.length);
+    for (const chunk of queued) {
+      transport.sendInput(chunk);
+    }
+  }
 }
 
 function createXtermForEntry(
@@ -217,7 +230,7 @@ function createXtermForEntry(
       }
     });
     const dataSub = term.onData((chunk) => {
-      entry.transport?.sendInput(chunk);
+      sendPtyPoolInput(entry.poolKey, chunk);
     });
 
     term.attachCustomKeyEventHandler((event) => {
@@ -308,7 +321,7 @@ export function acquirePtyEntry(
     backendTerminalId: null,
     onDisconnectPty: options.onDisconnectPty,
     logs: options.initialLogs ? [...options.initialLogs] : [],
-    mode: 'mock',
+    mode: options.connectPty && !options.wsUrl ? 'connecting' : 'mock',
     runningProcess: null,
     exitState: null,
     xtermMounted: false,
@@ -321,6 +334,8 @@ export function acquirePtyEntry(
     listener: null,
     connectCancelled: false,
     resizeTimer: null,
+    pendingInputs: [],
+    pendingResize: null,
     destroyed: false,
   };
   pool.set(poolKey, entry);
@@ -421,7 +436,11 @@ export function syncPtyEntrySizeNow(poolKey: string): void {
   try {
     entry.fitAddon?.fit();
     if (entry.term && entry.term.cols > 0 && entry.term.rows > 0) {
-      entry.transport?.resize(entry.term.cols, entry.term.rows);
+      if (entry.transport) {
+        entry.transport.resize(entry.term.cols, entry.term.rows);
+      } else {
+        entry.pendingResize = { cols: entry.term.cols, rows: entry.term.rows };
+      }
       entry.term.refresh(0, entry.term.rows - 1);
     }
   } catch {
@@ -513,6 +532,8 @@ export function destroyPtyEntry(
   if (!entry) return false;
   entry.destroyed = true;
   entry.connectCancelled = true;
+  entry.pendingInputs = [];
+  entry.pendingResize = null;
   if (entry.resizeTimer !== null) {
     clearTimeout(entry.resizeTimer);
     entry.resizeTimer = null;
@@ -599,6 +620,17 @@ export function hasPtyActiveProcess(poolKey: string): boolean {
 
 export function getPtyRunningProcessLabel(poolKey: string): string | null {
   return pool.get(poolKey)?.runningProcess ?? null;
+}
+
+export function sendPtyPoolInput(poolKey: string, data: string): boolean {
+  const entry = pool.get(poolKey);
+  if (!entry || entry.destroyed) return false;
+  if (entry.transport) {
+    entry.transport.sendInput(data);
+  } else {
+    entry.pendingInputs.push(data);
+  }
+  return true;
 }
 
 export function hasPtyPoolEntry(poolKey: string): boolean {

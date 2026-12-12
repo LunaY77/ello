@@ -6,13 +6,10 @@ export interface SidebarFilterState {
 }
 
 /**
- * R3.5.6 全局去强制 `@` 前缀：
- * 一律按用户实际所起名称展示（display_name 优先，回退 handle），绝不在代码层强拼 `'@' + handle`。
+ * 全端唯一 Bot 名称展示函数（无 `@` 前缀，无 `handle`/`display_name` 双轨）。
  */
-export function botDisplayName(
-  bot: Pick<Bot, 'display_name' | 'handle'>,
-): string {
-  return bot.display_name.trim() || bot.handle;
+export function botDisplayName(bot: Pick<Bot, 'name'>): string {
+  return bot.name.trim();
 }
 
 /** 获取会话展示标题；为空时回退到国际化缺省文案。 */

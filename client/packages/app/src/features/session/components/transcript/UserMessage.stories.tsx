@@ -197,3 +197,29 @@ export const WorstCase: Story = {
     ),
   ],
 };
+
+/** 极短消息（UAT #11）：气泡紧贴文本收缩至 w-fit，不被下方操作栏拉宽。 */
+export const ShortHi: Story = {
+  args: {
+    text: 'hi',
+    at: '2026-12-11T10:00:00.000Z',
+    onRewind: fn(),
+    onEditAndFork: fn(),
+  },
+};
+
+/** 气泡内 Markdown + 顶部引用预览块（UAT #12）：正文与引用块均支持粗体、行内代码、列表与链接。 */
+export const MarkdownWithQuotedExcerpt: Story = {
+  args: {
+    text: [
+      '> **Verifying** `MarkdownRichPreview.tsx` 与 `ProcessTrace.tsx` 的双主题对比度',
+      '> 确认折叠态零残留旧文案。',
+      '',
+      '请再核对一下 **以下 2 项**：',
+      '- `HtmlCodeBlockPreview` 默认处于预览态',
+      '- `ChangedFilesCard` 超过 5 行可平滑展开',
+    ].join('\n'),
+    at: '2026-12-11T10:05:00.000Z',
+    onRewind: fn(),
+  },
+};

@@ -18,9 +18,10 @@ from typing import TYPE_CHECKING
 from ello.core.errors import ModelUnavailableError
 from ello.services.realtime import SecretRedactor
 from ello.tracing.context import W3CTraceContext, inject_trace_env
-from ello_agent import CompactionPolicy, MessageSource
+from ello_agent import Agent, AgentConfig, AgentRuntime, AgentSpec, CompactionPolicy, MessageSource
 from ello_agent.context import MessageLog, estimate_tokens
-from ello_agent.errors import ModelConfigError
+from ello_agent.environment import LocalEnvironment
+from ello_agent.errors import CompactionError, ModelConfigError
 from ello_agent.models import ModelClientPool, ModelResolver, ResolvedModel
 from ello_agent.session import DagJsonlSessionStore
 from ello_agent.tools import AnyTool
@@ -41,9 +42,11 @@ from .base import (
     HarnessRunRequest,
     ModelCapabilitySchema,
     build_run_scoped_env,
+    prepend_ello_bin_to_path,
     resolve_w3c_trace_context,
 )
 from .native_context import DEFAULT_NATIVE_COMMANDS, JsonlSessionStoreV4, PooledResolver
+from .native_control_tools import NativeControlPlanePorts, build_native_control_tools
 from .native_handle import NativeRunHandle
 
 if TYPE_CHECKING:
@@ -71,6 +74,7 @@ class NativeHarness:
         concurrency_gate: HarnessConcurrencyGate | None = None,
         compaction_policy: CompactionPolicy | None = None,
         tracing: Tracing | None = None,
+        control_ports: NativeControlPlanePorts | None = None,
     ) -> None:
         self._client_pool = client_pool or ModelClientPool()
         self._owns_pool = client_pool is None
@@ -79,7 +83,9 @@ class NativeHarness:
         self._session_store = session_store
         self._explicit_models: tuple[ModelCapabilitySchema, ...] | None = tuple(models) if models else None
         self._models = self._explicit_models if self._explicit_models is not None else ()
-        self._extra_tools = tuple(extra_tools)
+        self._base_extra_tools: tuple[AnyTool, ...] = tuple(extra_tools)
+        control_tools = build_native_control_tools(control_ports) if control_ports is not None else ()
+        self._extra_tools = (*self._base_extra_tools, *control_tools)
         self._memory_sources_factory = memory_sources_factory
         self._message_log_factory = message_log_factory
         self._skill_roots = tuple(skill_roots)
@@ -114,6 +120,10 @@ class NativeHarness:
         """额外挂载的宿主工具列表。"""
         return self._extra_tools
 
+    def bind_control_ports(self, ports: NativeControlPlanePorts) -> None:
+        """在应用阶段 3 业务服务就绪后注入进程内控制面直连工具集。"""
+        self._extra_tools = (*self._base_extra_tools, *build_native_control_tools(ports))
+
     @property
     def compaction_policy(self) -> CompactionPolicy:
         """当前适配器绑定的压缩策略。"""
@@ -134,7 +144,9 @@ class NativeHarness:
         base_env = dict(request.boundary.env) if request.boundary.env else dict(os.environ)
         resolved_trace = resolve_w3c_trace_context(request, active_override=active_trace)
         overrides: dict[str, str] = inject_trace_env(build_run_scoped_env(request), resolved_trace)
-        return self._credential_filter.sanitize(base_env, explicit_overrides=overrides)
+        sanitized = self._credential_filter.sanitize(base_env, explicit_overrides=overrides)
+        sanitized["PATH"] = prepend_ello_bin_to_path(sanitized.get("PATH"))
+        return sanitized
 
     def redactor_for_request(self, request: HarnessRunRequest) -> SecretRedactor:
         """构造包含当前 Run 临时 `run_token` 的输出脱敏器。"""
@@ -257,17 +269,57 @@ class NativeHarness:
         )
 
     async def compact(self, request: HarnessCompactRequest) -> HarnessCompactResult:
-        """基于当前 v4 活跃链触发上下文压缩。"""
+        """基于当前 v4 活跃链真正执行底层 `Agent.compact()` 并持久化 Checkpoint 与 WorkingLedger。"""
         ctx_state = await self._session_store.build_context_state(request.session_id)
-        tokens_before = estimate_tokens(ctx_state.messages)
         if not ctx_state.messages:
             return HarnessCompactResult(compacted=False, tokens_before=0, tokens_after=0)
-        return HarnessCompactResult(
-            compacted=True,
-            tokens_before=tokens_before,
-            tokens_after=tokens_before,
-            summary=request.instructions or "Context compaction scheduled on active v4 branch.",
-        )
+        tokens_before_est = estimate_tokens(ctx_state.messages)
+        writer, _ = await self._session_store.open(request.session_id)
+        env = LocalEnvironment(request.boundary.cwd, roots=request.boundary.roots)
+        try:
+            model_ref = ctx_state.params.model or "primary"
+            runtime = AgentRuntime(
+                model_resolver=self._resolver,
+                client_pool=self._client_pool,
+                compaction=self._compaction_policy,
+            )
+            agent = Agent(
+                AgentSpec(name="compact", model=model_ref, tools=()),
+                runtime,
+                config=AgentConfig(
+                    environment=env,
+                    log=writer,
+                    history=ctx_state.messages,
+                    checkpoint=ctx_state.checkpoint,
+                    pruned_before=ctx_state.pruned_before,
+                    message_node_ids=ctx_state.message_node_ids,
+                    session_id=request.session_id,
+                ),
+            )
+            try:
+                compacted_event = await agent.compact(request.instructions)
+                await writer.sync()
+                checkpoint = agent.context.last_checkpoint
+                return HarnessCompactResult(
+                    compacted=True,
+                    tokens_before=compacted_event.tokens_before,
+                    tokens_after=compacted_event.tokens_after,
+                    summary=checkpoint.summary if checkpoint is not None else None,
+                )
+            except CompactionError as exc:
+                return HarnessCompactResult(
+                    compacted=False,
+                    tokens_before=tokens_before_est,
+                    tokens_after=tokens_before_est,
+                    summary=exc.message,
+                )
+            finally:
+                await agent.aclose()
+        finally:
+            try:
+                await writer.close()
+            finally:
+                await env.aclose()
 
     async def aclose(self) -> None:
         """释放共享模型连接池与解析器资源。"""

@@ -15,7 +15,7 @@ from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.lifespan import RunTaskRegistry
 from ello.core.logging import log
-from ello.models import RunQueueItemRow, RunRow, SessionRow
+from ello.models import BotMessageRow, RunQueueItemRow, RunRow, SessionRow
 from ello.models.enums import ID_PREFIX_RUN, QueueDeliveryMode, RunTriggerKind, generate_id
 from ello.services.bots.repository import BotRepository
 from ello.services.realtime.hub import RealtimeHub
@@ -337,9 +337,21 @@ class RunScheduler:
 
     # ==================== Lifecycle, Recovery & Queue ====================
 
-    async def recover_on_startup(self) -> StartupRecoveryReport:
-        """服务启动恢复：原子中断遗留的未终态 Run 并按配置决定是否自动续跑。"""
-        return await self._recovery.recover_on_startup(resume_session=self.resume_session)
+    async def recover_on_startup(
+        self,
+        *,
+        deliver_pending_message: Callable[[BotMessageRow], Awaitable[bool]] | None = None,
+    ) -> StartupRecoveryReport:
+        """服务启动恢复：原子中断遗留的未终态 Run、续跑可恢复 Dispatch、补投 pending 邮件并排空队列。"""
+        return await self._recovery.recover_on_startup(
+            resume_session=self.resume_session,
+            deliver_pending_message=deliver_pending_message,
+            drain_session_queue=self._spawner.schedule_queue_drain,
+        )
+
+    def cancel_pending_timers(self) -> None:
+        """取消所有挂起的延迟退避定时器（服务停机时调用）。"""
+        self._executor.cancel_pending_timers()
 
     async def submit_message(
         self,

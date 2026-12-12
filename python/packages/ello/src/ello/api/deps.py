@@ -63,7 +63,7 @@ from ello.core.tickets import (
     StreamTicketStore,
 )
 from ello.services.bootstrap import BootstrapService
-from ello.services.bot_groups import BotGroupService
+from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
 from ello.services.connectors import ConnectorManager
@@ -110,7 +110,7 @@ get_harness_registry = from_runtime(lambda rt: rt.registries.harness_registry)
 get_skill_probe_service = from_runtime(lambda rt: rt.registries.skill_probe_service)
 get_host_bridge = from_runtime(lambda rt: rt.registries.host_bridge)
 get_bot_registry = from_runtime(lambda rt: rt.modules.bot_registry)
-get_bot_group_service = from_runtime(lambda rt: rt.modules.bot_group_service)
+get_bot_folder_service = from_runtime(lambda rt: rt.modules.bot_folder_service)
 get_memory_coordinator = from_runtime(lambda rt: rt.modules.memory_coordinator)
 get_session_manager = from_runtime(lambda rt: rt.modules.session_manager)
 get_run_scheduler = from_runtime(lambda rt: rt.modules.scheduler)
@@ -167,14 +167,14 @@ UsageServiceDep = Annotated[UsageService, Depends(get_usage_service)]
 SettingsServiceDep = Annotated[AppSettingsService, Depends(get_settings_service)]
 WorkItemServiceDep = Annotated[WorkItemService, Depends(get_work_item_service)]
 BootstrapServiceDep = Annotated[BootstrapService, Depends(get_bootstrap_service)]
-BotGroupServiceDep = Annotated[BotGroupService, Depends(get_bot_group_service)]
+BotFolderServiceDep = Annotated[BotFolderService, Depends(get_bot_folder_service)]
 
 __all__ = [
     "DEFAULT_MAX_STREAM_TICKETS",
     "DEFAULT_STREAM_TICKET_TTL_SEC",
     "AuthDep",
     "BootstrapServiceDep",
-    "BotGroupServiceDep",
+    "BotFolderServiceDep",
     "BotRegistryDep",
     "BrowserServiceDep",
     "CodeCommentServiceDep",
@@ -232,7 +232,7 @@ __all__ = [
     "from_runtime",
     "from_runtime_optional",
     "get_bootstrap_service",
-    "get_bot_group_service",
+    "get_bot_folder_service",
     "get_bot_registry",
     "get_browser_service",
     "get_code_comment_service",

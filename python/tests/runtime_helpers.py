@@ -68,7 +68,7 @@ class TestModules:
     """轻量测试领域模块容器。"""
 
     bot_registry: Any = None
-    bot_group_service: Any = None
+    bot_folder_service: Any = None
     memory_coordinator: Any = None
     session_manager: Any = None
     scheduler: Any = None
@@ -176,7 +176,7 @@ def make_test_runtime(
     skill_probe_service: Any = None,
     host_bridge: Any = None,
     bot_registry: Any = None,
-    bot_group_service: Any = None,
+    bot_folder_service: Any = None,
     memory_coordinator: Any = None,
     session_manager: Any = None,
     scheduler: Any = None,
@@ -232,7 +232,7 @@ def make_test_runtime(
     )
     modules = TestModules(
         bot_registry=bot_registry,
-        bot_group_service=bot_group_service,
+        bot_folder_service=bot_folder_service,
         memory_coordinator=memory_coordinator,
         session_manager=session_manager,
         scheduler=scheduler,

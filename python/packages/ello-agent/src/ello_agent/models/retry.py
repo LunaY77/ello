@@ -22,14 +22,21 @@ _RETRYABLE_STATUS = frozenset({408, 409, 429})
 _AUTH_STATUS = frozenset({401, 403})
 _CONNECTION_ERRORS = frozenset({"APIConnectionError", "APITimeoutError"})
 _BASE_DELAY = 0.5
-_OVERFLOW_STATUS = frozenset({400, 413})
+_OVERFLOW_STATUS = frozenset({400, 413, 422})
 _OVERFLOW_PATTERNS = (
     "prompt is too long",
     "context_length_exceeded",
+    "context length",
     "maximum context length",
     "context window",
     "too many tokens",
     "input is too long",
+    "exceeds the context",
+    "token limit",
+    "reduce the length",
+    "request too large",
+    "exceeded model token limit",
+    "input tokens exceed",
 )
 _JITTER_RNG = secrets.SystemRandom()
 
@@ -38,14 +45,32 @@ class IncompleteResponseError(Exception):
     """流正常结束却没有给出可用的响应（没有任何增量）；按瞬时错误重试。"""
 
 
+class ResponseFailedError(Exception):
+    """SSE 流内上游返回 `response.failed` / `error` 事件，携带错误码与原始文案。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        error_type: str | None = None,
+        status_code: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.error_type = error_type
+        self.status_code = status_code
+        self.body = {"code": code, "type": error_type, "message": message}
+
+
 class RetryPolicy(BaseModel):
     """`config.toml` 的 `[model_retry]` 段；两类预算都是首次请求之外的额外重试次数。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    request_max_retries: int = Field(default=3, ge=0)
+    request_max_retries: int = Field(default=5, ge=0)
     stream_max_retries: int = Field(default=3, ge=0)
-    max_delay_ms: int = Field(default=30_000, gt=0)
+    max_delay_ms: int = Field(default=75_000, gt=0)
 
     def delay(self, error: BaseException, *, attempt: int, streamed: bool) -> float | None:
         """返回第 `attempt` 次重试前应等待的秒数；不应重试时返回 None。
@@ -69,7 +94,7 @@ class RetryPolicy(BaseModel):
 def is_model_error(error: BaseException) -> bool:
     """判断异常是否来自模型请求本身，而不是 Ello 自身的缺陷。"""
     return any(
-        isinstance(item, (OpenAIError, httpx.HTTPError, TimeoutError, IncompleteResponseError))
+        isinstance(item, (OpenAIError, httpx.HTTPError, TimeoutError, IncompleteResponseError, ResponseFailedError))
         or _status(item) is not None
         or _is_connection_error(item)
         for item in _chain(error)
@@ -77,18 +102,32 @@ def is_model_error(error: BaseException) -> bool:
 
 
 def is_context_overflow(error: BaseException) -> bool:
-    """按上游状态码与错误原因识别上下文超限。"""
-    return any(
-        _status(item) in _OVERFLOW_STATUS and any(pattern in _body(item) for pattern in _OVERFLOW_PATTERNS)
-        for item in _chain(error)
-    )
+    """按上游状态码（400/413/422）或 SSE `ResponseFailedError` 识别上下文超限。"""
+    for item in _chain(error):
+        body = _body(item)
+        if isinstance(item, ResponseFailedError) and any(pattern in body for pattern in _OVERFLOW_PATTERNS):
+            return True
+        if _status(item) in _OVERFLOW_STATUS and any(pattern in body for pattern in _OVERFLOW_PATTERNS):
+            return True
+    return False
 
 
 def is_retryable(error: BaseException) -> bool:
-    """瞬时错误可重试：408/409/429/5xx、网络错误、超时和未完成的流。"""
+    """瞬时错误可重试：408/409/429/5xx、网络错误、超时和未完成的流；上下文超限不可重试。"""
+    if is_context_overflow(error):
+        return False
     status = next((code for item in _chain(error) if (code := _status(item)) is not None), None)
     if status is not None:
         return status in _RETRYABLE_STATUS or status >= 500
+    for item in _chain(error):
+        if isinstance(item, ResponseFailedError):
+            code = (item.code or "").lower()
+            err_type = (item.error_type or "").lower()
+            if code in {"rate_limit_exceeded", "server_error", "overloaded", "timeout"} or "server_error" in err_type:
+                return True
+            if err_type in {"invalid_request_error", "authentication_error", "permission_error"}:
+                return False
+            return code not in {"invalid_request_error", "authentication_error", "invalid_api_key", "permission_error"}
     return any(
         # 没有状态码的 OpenAIError 是流中途的连接失败或无法解析的响应。
         isinstance(item, (OpenAIError, httpx.TransportError, TimeoutError, IncompleteResponseError))

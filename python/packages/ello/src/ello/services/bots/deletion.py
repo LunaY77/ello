@@ -24,14 +24,16 @@ from ello.models import (
 )
 
 from .errors import BotArchivedError, BotDeletePolicyError
-from .models import DeleteBotResult, validate_bot_handle
+from .models import DeleteBotResult
+from .naming import normalize_bot_name_key, validate_bot_name
 from .repository import rowcount_of, update_bot_with_revision_in_tx
 
 
-def tombstone_handle(bot_id: str) -> str:
-    """为孤儿归档墓碑 Bot 生成释放原 handle 后的唯一占位 handle。"""
+def tombstone_name(bot_id: str) -> tuple[str, str]:
+    """为孤儿归档墓碑 Bot 生成释放原 `name` 后的唯一占位 `(name, name_key)`。"""
     suffix = bot_id[-12:].lower()
-    return validate_bot_handle(f"deleted-{suffix}")
+    cleaned = validate_bot_name(f"deleted-{suffix}")
+    return cleaned, normalize_bot_name_key(cleaned)
 
 
 async def check_hard_delete_preconditions_in_tx(
@@ -303,7 +305,7 @@ async def hard_delete_orphan_archive_in_db(
             )
         )
         archived_ts = existing.archived_at or now
-        existing.handle = tombstone_handle(bot_id)
+        existing.name, existing.name_key = tombstone_name(bot_id)
         existing.archived_at = archived_ts
         existing.enabled = 0
         existing.paused = 1
@@ -369,5 +371,5 @@ __all__ = [
     "execute_hard_delete_in_db",
     "hard_delete_orphan_archive_in_db",
     "hard_delete_with_reassign_in_db",
-    "tombstone_handle",
+    "tombstone_name",
 ]

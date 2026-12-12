@@ -184,7 +184,7 @@ async def test_outbox_dead_and_uncertain_create_inbox_fail_items(tmp_path: Path)
     try:
         await db.init()
         bots = BotRepository(db)
-        bot = await bots.create(handle="ops-bot", display_name="Ops Bot", default_harness_id="native")
+        bot = await bots.create(name="ops-bot", default_harness_id="native")
         inbox = InboxService(db, hub=hub)
         manager = ConnectorManager(db, registry, realtime=hub)
         outbox = ConnectorOutbox(

@@ -21,6 +21,7 @@ const end = (runId: string, at: string, key: string): Step => ({
   errorCode: null,
   errorMessage: null,
   text: '',
+  changedFiles: [],
 });
 const row = (id: number, created_at: string, run_id: string | null = null) =>
   ({

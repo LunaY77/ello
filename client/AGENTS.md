@@ -50,7 +50,7 @@ app -> features -> components / hooks / lib / store / utils / config
 
 - 统一使用 `createHashRouter`；所有路径与链接构造集中在 `src/config/paths.ts`，禁止在业务代码中硬编码路由字符串。
 - `src/app/routes/*` 只负责读取路由参数、组装 feature 与跳转，可复用逻辑留在 feature 内部。
-- 在 React 组件树之外（如全局快捷键、发送后跳转）统一调用 `lib/navigation.ts`：`navigate()` 专用于跳转会话，通用路由使用 `navigateTo()`，Bot/群聊使用 `navigateBot()` / `navigateGroup()`。
+- 在 React 组件树之外（如全局快捷键、发送后跳转）统一调用 `lib/navigation.ts`：`navigate()` 专用于跳转会话，通用路由使用 `navigateTo()`，Bot 空间使用 `navigateBot()`。
 
 ## 5. UI、样式与多语言（i18n）
 

@@ -203,6 +203,62 @@ describe('eventInput', () => {
   it('parses the text when there is no meta.event', () => {
     expect(eventInput('你好')).toMatchObject({ kind: null, body: '你好' });
   });
+
+  it('maps structured swarm/mailbox meta.event and historical [swarm:*]/[mail:*] fallbacks into clean delegation.task events', () => {
+    const structuredSwarm = eventInput(
+      '[swarm:task] task_id=stsk_1 dispatch_id=sdsp_1 attempt=1 swarm_id=swm_1\nTitle: 整理清单\nSpec: {"instruction":"执行校对"}\nComplete with: ello swarm complete --task stsk_1 --dispatch sdsp_1 --result-json \'<json>\' --json',
+      {
+        id: 'sdsp_1',
+        kind: 'delegation.task',
+        source: 'swarm',
+        external_id: 'sdsp:sdsp_1',
+        payload: {
+          event_type: 'task',
+          from_bot_id: 'bot_lead',
+          from_bot_name: '克劳德 工程师',
+          from_session_id: 'sess_lead',
+          title: '整理清单',
+          subject: '整理清单',
+          body: '执行校对',
+          task_id: 'stsk_1',
+          dispatch_id: 'sdsp_1',
+        },
+      },
+      'swarm',
+    );
+    expect(structuredSwarm).toMatchObject({
+      kind: 'delegation.task',
+      body: '执行校对',
+      incomingDelegation: {
+        fromBotId: 'bot_lead',
+        originBotHandle: '克劳德 工程师',
+        originSessionId: 'sess_lead',
+        subject: '整理清单',
+      },
+    });
+
+    // 无 meta.event 的历史 [swarm:task] 文本兜底
+    const legacySwarm = eventInput(
+      '[swarm:task] task_id=stsk_2 dispatch_id=sdsp_2 attempt=1 swarm_id=swm_1\nTitle: 校对摘要\nSpec: {"work_item_id":"witem_2","instruction":"推进到 in_progress 并反馈"}\nComplete with: ello swarm complete --task stsk_2 --dispatch sdsp_2 --result-json \'<json>\' --json',
+      undefined,
+      'swarm',
+    );
+    expect(legacySwarm.kind).toBe('delegation.task');
+    expect(legacySwarm.body).toBe('推进到 in_progress 并反馈');
+    expect(legacySwarm.body).not.toContain('Complete with:');
+    expect(legacySwarm.incomingDelegation?.subject).toBe('校对摘要');
+
+    // 无 meta.event 的历史 [mail:reply]（含空格的 Bot 名称）兜底
+    const legacyMail = eventInput(
+      '[mail:reply] from=原生 质检员 msg_id=bmsg_9 swarm_id=swm_1 dispatch_id=sdsp_2\nSwarm task \'校对摘要\' (task_id=stsk_2, dispatch_id=sdsp_2) settled with status=completed.\nResult: {"summary":"已完成并切为 in_progress"}',
+      undefined,
+      'mailbox',
+    );
+    expect(legacyMail.kind).toBe('delegation.task');
+    expect(legacyMail.incomingDelegation?.originBotHandle).toBe('原生 质检员');
+    expect(legacyMail.body).toBe('已完成并切为 in_progress');
+    expect(legacyMail.body).not.toContain('task_id=');
+  });
 });
 
 describe('buildSteps', () => {

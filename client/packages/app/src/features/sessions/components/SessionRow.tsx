@@ -74,7 +74,7 @@ export interface SessionRowProps {
   project?: Project;
   /** 兼容历史调用；Bot-First 侧栏统一左缩进 pl-7。 */
   context?: 'bot' | 'project';
-  /** 是否处于 TeamFolder 竖线缩进容器内（取消左侧多余 ml-1.5）。 */
+  /** 是否处于 BotFolderRow 竖线缩进容器内（取消左侧多余 ml-1.5）。 */
   inFolder?: boolean;
   current: boolean;
   now?: number;
@@ -287,7 +287,7 @@ export const SessionRow = memo(function SessionRow({
         <CheckboxItem checked={muted} onSelect={handleToggleMute}>
           {t('session.mute')}
         </CheckboxItem>
-        {!isHome && onHandToBot ? (
+        {onHandToBot && (!isHome || session.latest_seq > 0) ? (
           <Item
             onSelect={() => {
               onHandToBot(session);

@@ -41,9 +41,9 @@ class WorkItemView(BaseModel):
     parent_item_id: str | None = None
     depth: int = Field(ge=1, le=MAX_ITEM_TREE_DEPTH)
     owner_bot_id: str = Field(min_length=1)
-    owner_bot_handle: str = Field(min_length=1)
+    owner_bot_name: str = Field(min_length=1)
     origin_bot_id: str | None = None
-    origin_bot_handle: str | None = None
+    origin_bot_name: str | None = None
     project_id: str | None = None
     worktree_id: str | None = None
     worktree_branch: str | None = None

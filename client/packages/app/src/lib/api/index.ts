@@ -20,6 +20,7 @@ export {
 } from './sse';
 export * from './types';
 export * from './work-items';
+export * from './workbench-contract';
 export {
   documentVisibility,
   realSleep,

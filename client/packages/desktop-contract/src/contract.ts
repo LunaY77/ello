@@ -14,7 +14,10 @@ import type {
   DesktopLogLevel,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,
+  DesktopReadLocalTextFileRequest,
+  DesktopReadLocalTextFileResult,
   DesktopShellState,
+  DesktopTitlebarDoubleClickResult,
   OpenInTarget,
   ProxyHttpRequest,
   ProxyHttpResponse,
@@ -129,7 +132,7 @@ export interface DesktopInvokeMap {
   >;
   browserNavigate: DesktopInvokeRoute<
     'ello:desktop:browser:navigate',
-    [browserTabId: string, url: string],
+    [browserTabId: string, url: string, allowedLocalRoot?: string],
     BrowserTabSnapshot
   >;
   browserHistory: DesktopInvokeRoute<
@@ -190,6 +193,16 @@ export interface DesktopInvokeMap {
     'ello:desktop:browser:focus-comment',
     [browserTabId: string, commentId: string, labels?: BrowserInspectLabels],
     { focused: boolean }
+  >;
+  readLocalTextFile: DesktopInvokeRoute<
+    'ello:desktop:fs:read-local-text',
+    [request: DesktopReadLocalTextFileRequest],
+    DesktopReadLocalTextFileResult
+  >;
+  windowTitlebarDoubleClick: DesktopInvokeRoute<
+    'ello:desktop:window:titlebar-double-click',
+    [],
+    DesktopTitlebarDoubleClickResult
   >;
 }
 
@@ -311,6 +324,7 @@ export interface ElloDesktopBridge {
   navigateBrowserTab(
     browserTabId: string,
     url: string,
+    allowedLocalRoot?: string,
   ): Promise<BrowserTabSnapshot>;
   goBrowserHistory(
     browserTabId: string,
@@ -349,6 +363,10 @@ export interface ElloDesktopBridge {
     commentId: string,
     labels?: BrowserInspectLabels,
   ): Promise<{ focused: boolean }>;
+  readLocalTextFile(
+    request: DesktopReadLocalTextFileRequest,
+  ): Promise<DesktopReadLocalTextFileResult>;
+  windowTitlebarDoubleClick(): Promise<DesktopTitlebarDoubleClickResult>;
   onAgentCursor(
     listener: (payload: BrowserAgentCursorEvent) => void,
   ): () => void;

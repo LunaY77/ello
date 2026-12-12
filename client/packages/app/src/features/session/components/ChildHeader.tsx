@@ -39,7 +39,7 @@ export function ChildHeader({ session, startedAt, endedAt }: Props) {
     session.title.trim() || pick({ zh: '分派的任务', en: 'Delegated task' });
   const parentTitle =
     parent?.title.trim() || pick({ zh: '新会话', en: 'New chat' });
-  const botLabel = botDetail?.display_name.trim() || session.bot_handle;
+  const botLabel = botDetail?.name.trim() || session.bot_name;
   const started = startedAt ? Date.parse(startedAt) : NaN;
   const ended = endedAt ? Date.parse(endedAt) : now;
   const elapsed =

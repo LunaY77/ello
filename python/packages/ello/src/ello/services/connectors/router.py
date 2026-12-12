@@ -1,5 +1,5 @@
 # pyright: strict
-"""泛化多联系人 × 多 Bot 入站路由管线（ChannelRouter）：白名单、@handle 提及、ACL、斜杠指令与收件箱审批回执。"""
+"""泛化多联系人 × 多 Bot 入站路由管线（ChannelRouter）：白名单、Bot 名称提及、ACL、斜杠指令与审批回执。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from ello.core.database import Database
 from ello.core.logging import log
 from ello.models import BotRow, ConnectorRow, ConnectorWhitelistRow
+from ello.services.bots.naming import match_leading_bot_mention
 from ello.services.inbox import InboxService
 
 from .approval_handler import InboundApprovalHandler
@@ -33,9 +34,8 @@ from .repository import (
 )
 from .session_gateway import ConnectorSessionGateway, RepositorySessionGateway
 
-_MENTION_RE = re.compile(r"^@([a-z0-9][a-z0-9-]{1,23})(?:\s+(.*))?$", re.DOTALL)
-_BOT_SWITCH_RE = re.compile(r"^/bot\s+@?([a-z0-9][a-z0-9-]{1,23})\s*$", re.IGNORECASE)
-_NEW_CMD_RE = re.compile(r"^/new(?:\s+@?([a-z0-9][a-z0-9-]{1,23}))?\s*$", re.IGNORECASE)
+_BOT_SWITCH_RE = re.compile(r"^/bot[ \t\u00a0]+([^\r\n]+?)[ \t\u00a0]*$", re.IGNORECASE)
+_NEW_CMD_RE = re.compile(r"^/new(?:[ \t\u00a0]+([^\r\n]+?))?[ \t\u00a0]*$", re.IGNORECASE)
 _MAX_PEER_PREFERENCES = 4096
 
 
@@ -143,18 +143,18 @@ class ChannelRouter:
     async def _handle_bot_switch(
         self,
         message: InboundMessage,
-        handle: str,
+        bot_name: str,
         connector: ConnectorRow,
         connector_config: Mapping[str, JsonValue],
         whitelist: list[ConnectorWhitelistRow],
     ) -> InboundDispatchResult:
-        bot = await self._peers.get_bot_by_handle(handle.lower())
+        bot = await self._peers.get_bot_by_name(bot_name)
         if bot is None:
             return InboundDispatchResult(
                 action="rejected_no_bot",
                 connector_id=connector.id,
                 peer_id=message.peer_id,
-                detail=f"unknown_handle:{handle}",
+                detail=f"unknown_bot:{bot_name}",
             )
         rejection = await self._authorize_bot_access(
             bot,
@@ -169,7 +169,7 @@ class ChannelRouter:
         self._set_peer_preferred_bot(connector.id, message.peer_id, bot.id)
         await self._reply_notice(
             message,
-            f"Default bot switched to @{bot.handle}.",
+            f"Default bot switched to {bot.name}.",
             suffix=f"bot-switch:{message.message_id}",
             bot_id=bot.id,
         )
@@ -179,7 +179,7 @@ class ChannelRouter:
             connector_id=connector.id,
             peer_id=message.peer_id,
             bot_id=bot.id,
-            bot_handle=bot.handle,
+            bot_name=bot.name,
         )
         return InboundDispatchResult(
             action="bot_switched",
@@ -191,12 +191,12 @@ class ChannelRouter:
     async def _handle_new_session_cmd(
         self,
         message: InboundMessage,
-        explicit_handle: str | None,
+        explicit_name: str | None,
         connector: ConnectorRow,
         connector_config: Mapping[str, JsonValue],
         whitelist: list[ConnectorWhitelistRow],
     ) -> InboundDispatchResult:
-        bot = await self._resolve_target_bot(connector, message.peer_id, explicit_handle)
+        bot = await self._resolve_target_bot(connector, message.peer_id, explicit_name)
         if bot is None:
             return InboundDispatchResult(
                 action="rejected_no_bot",
@@ -221,7 +221,7 @@ class ChannelRouter:
         await self._routes.upsert(connector.id, message.peer_id, bot.id, session_id)
         await self._reply_notice(
             message,
-            f"Started a new session with @{bot.handle}.",
+            f"Started a new session with {bot.name}.",
             suffix=f"new-session:{message.message_id}",
             bot_id=bot.id,
             session_id=session_id,
@@ -242,20 +242,30 @@ class ChannelRouter:
         connector_config: Mapping[str, JsonValue],
         whitelist: list[ConnectorWhitelistRow],
     ) -> InboundDispatchResult:
-        explicit_handle: str | None = None
+        bot: BotRow | None = None
         clean_text = message.text
-        mention_match = _MENTION_RE.fullmatch(stripped)
-        if mention_match is not None:
-            explicit_handle = mention_match.group(1).lower()
-            clean_text = (mention_match.group(2) or "").strip()
+        if stripped.startswith("@"):
+            candidates = await self._peers.list_bots(include_archived=False)
+            matched = match_leading_bot_mention(stripped, candidates)
+            if matched is not None:
+                bot, clean_text = matched
+            else:
+                unknown_token = stripped[1:].split(None, 1)[0] if len(stripped) > 1 else ""
+                return InboundDispatchResult(
+                    action="rejected_no_bot",
+                    connector_id=connector.id,
+                    peer_id=message.peer_id,
+                    detail=f"unknown_bot:{unknown_token}",
+                )
+        else:
+            bot = await self._resolve_target_bot(connector, message.peer_id, None)
 
-        bot = await self._resolve_target_bot(connector, message.peer_id, explicit_handle)
         if bot is None:
             return InboundDispatchResult(
                 action="rejected_no_bot",
                 connector_id=connector.id,
                 peer_id=message.peer_id,
-                detail=f"unknown_handle:{explicit_handle}" if explicit_handle else "no_default_bot",
+                detail="no_default_bot",
             )
 
         rejection = await self._authorize_bot_access(
@@ -308,10 +318,10 @@ class ChannelRouter:
         self,
         connector: ConnectorRow,
         peer_id: str,
-        explicit_handle: str | None,
+        explicit_name: str | None,
     ) -> BotRow | None:
-        if explicit_handle is not None:
-            return await self._peers.get_bot_by_handle(explicit_handle.lower())
+        if explicit_name is not None:
+            return await self._peers.get_bot_by_name(explicit_name)
         preferred_id = self._get_peer_preferred_bot(connector.id, peer_id)
         target_id = preferred_id or connector.default_bot_id
         if target_id is None:

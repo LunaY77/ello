@@ -65,8 +65,8 @@ async def test_inbox_api_list_filters_cursor_pagination_and_get(tmp_path: Path) 
     db = Database(tmp_path, clock)
     try:
         await db.init()
-        bot_a = await BotRepository(db).create(handle="bot-a", display_name="Bot A")
-        bot_b = await BotRepository(db).create(handle="bot-b", display_name="Bot B")
+        bot_a = await BotRepository(db).create(name="bot-a")
+        bot_b = await BotRepository(db).create(name="bot-b")
         sess_a = await SessionRepository(db).create(session_kind="home", bot_id=bot_a.id, harness_id="native")
         service = InboxService(db)
 
@@ -141,7 +141,7 @@ async def test_inbox_api_resolve_idempotency_forbid_extra_and_409_conflicts(tmp_
     resume_port = _RecordingResumePort()
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="dev-api", display_name="Dev API")
+        bot = await BotRepository(db).create(name="dev-api")
         sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
         service = InboxService(db, durable_resume=resume_port)
 
@@ -284,7 +284,7 @@ async def test_inbox_api_post_resolve_wakes_inline_suspended_coroutine(tmp_path:
     hub = RealtimeHub()
     try:
         await db.init()
-        bot = await BotRepository(db).create(handle="browser-bot", display_name="Browser Bot")
+        bot = await BotRepository(db).create(name="browser-bot")
         sess = await SessionRepository(db).create(session_kind="home", bot_id=bot.id, harness_id="native")
         service = InboxService(db, hub=hub)
         app = _build_asgi_app(service)

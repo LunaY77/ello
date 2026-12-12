@@ -121,6 +121,7 @@ async def test_native_harness_streaming_exact_context_approval_and_v4_fork(tmp_p
         [
             _tool_call_response("call_1", "echo_secret", '{"value":"hi"}'),
             _completed_text("all done"),
+            _completed_text("## Goal\nCompacted summary."),
         ]
     )
     resolved = ResolvedModel(

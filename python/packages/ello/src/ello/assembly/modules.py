@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Literal
 
 from ello.api.internal import (
     InternalBridgeDependencies,
@@ -25,15 +26,22 @@ from ello.assembly.registries import BaseRegistries, RuntimeRegistries, finalize
 from ello.assembly.resources import CoreResources, RuntimeResources, finalize_runtime_resources
 from ello.core.lifespan import LifespanCoordinator
 from ello.services.bootstrap import BootstrapService
-from ello.services.bot_groups import BotGroupService, SchedulerBotGroupReplyExecutor
+from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
 from ello.services.connectors import ChannelRouter, ConnectorManager, ConnectorOutbox
+from ello.services.harness import AgyHarness, AgyQuotaSnapshot, NativeHarness
+from ello.services.harness.native_control_tools import NativeControlPlanePorts
 from ello.services.inbox import InboxService
-from ello.services.items import WorkItemService
+from ello.services.items import (
+    CreateWorkItemCommentInput,
+    CreateWorkItemInput,
+    UpdateWorkItemInput,
+    WorkItemService,
+)
 from ello.services.memory import MemoryCoordinator, MemoryHotReloader, MemoryLayout
 from ello.services.runs import HarnessConcurrencyPolicy, RunScheduler
-from ello.services.sessions import SessionManager
+from ello.services.sessions import BotOfferService, SessionManager
 from ello.services.settings import AppSettingsService
 from ello.services.swarm import MailboxService, SwarmService
 from ello.services.usage import UsageService
@@ -58,7 +66,7 @@ class RuntimeModules:
     memory_hot_reloader: MemoryHotReloader
     memory_coordinator: MemoryCoordinator
     bot_registry: BotRegistry
-    bot_group_service: BotGroupService
+    bot_folder_service: BotFolderService
     inbox_service: InboxService
     directory_browser: DirectoryBrowser
     fs_watcher: FsWatcher
@@ -190,8 +198,14 @@ def build_modules(
         runner=harness_runner,
         git_checkpoint=git_checkpoint_adapter,
         inbox_service=inbox_service,
+        realtime=realtime_hub,
     )
-    swarm_service = SwarmService(db=database, scheduler=scheduler, realtime=realtime_hub)
+    bot_offer_service = BotOfferService(
+        db=database,
+        journal=core.session_journal,
+        realtime=realtime_hub,
+    )
+    swarm_service = SwarmService(db=database, scheduler=scheduler, realtime=realtime_hub, git_service=git_service)
     mailbox_service = MailboxService(db=database, scheduler=scheduler, realtime=realtime_hub)
 
     connector_manager = ConnectorManager(
@@ -241,22 +255,27 @@ def build_modules(
         ledger_persist_path=paths.home / "browser" / "ledger.json",
     )
 
+    def _agy_quota_snapshot() -> AgyQuotaSnapshot | None:
+        if "agy" not in base_registries.harness_registry.registered_ids():
+            return None
+        adapter = base_registries.harness_registry.get("agy")
+        return adapter.quota_poller.snapshot() if isinstance(adapter, AgyHarness) else None
+
     usage_service = UsageService(
         database,
         policy_provider=lambda: scheduler.policy,
         concurrency_provider=scheduler.concurrency_snapshot,
+        agy_quota_provider=_agy_quota_snapshot,
     )
     settings_service = AppSettingsService(database)
     work_item_service = WorkItemService(database)
-    bot_group_service = BotGroupService(
-        database,
-        executor=SchedulerBotGroupReplyExecutor(
-            db=database,
-            scheduler=scheduler,
-            journal=core.session_journal,
-        ),
-        task_registry=lifespan.registry,
+    _bind_native_control_ports(
+        base_registries,
+        swarm_service=swarm_service,
+        mailbox_service=mailbox_service,
+        work_item_service=work_item_service,
     )
+    bot_folder_service = BotFolderService(database)
     bootstrap_service = BootstrapService(database, environ=environ)
 
     internal_bridge_deps = InternalBridgeDependencies(
@@ -268,6 +287,8 @@ def build_modules(
         swarm_port=swarm_service,
         mailbox_port=mailbox_service,
         work_item_service=work_item_service,
+        git_service=git_service,
+        bot_offer_port=bot_offer_service,
         redactor=redactor,
     )
     internal_bridge_app = create_internal_bridge_app(internal_bridge_deps)
@@ -295,7 +316,7 @@ def build_modules(
         memory_hot_reloader=memory_hot_reloader,
         memory_coordinator=memory_coordinator,
         bot_registry=bot_registry,
-        bot_group_service=bot_group_service,
+        bot_folder_service=bot_folder_service,
         inbox_service=inbox_service,
         directory_browser=directory_browser,
         fs_watcher=fs_watcher,
@@ -321,6 +342,190 @@ def build_modules(
         bootstrap_service=bootstrap_service,
     )
     return resources, registries, modules
+
+
+def _make_item_control_handlers(
+    work_item_service: WorkItemService,
+) -> tuple[
+    Callable[[dict[str, Any], Any], Any],
+    Callable[[dict[str, Any], Any], Any],
+    Callable[[dict[str, Any], Any], Any],
+    Callable[[dict[str, Any], Any], Any],
+]:
+    """构建 NativeHarness 进程内 WorkItem 控制面直调回调（read/create/update/comment）。"""
+
+    async def _item_read(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        detail = await work_item_service.internal_get_item(
+            str(payload["item_id"]),
+            caller_bot_id=str(getattr(ctx, "agent_id", "") or ""),
+            caller_session_id=str(getattr(ctx, "session_id", "") or ""),
+            token_swarm_id=None,
+        )
+        dumped = detail.model_dump(mode="json")
+        return {"item_id": detail.id, "title": detail.title, "status": detail.status, **dumped}
+
+    async def _item_create(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        caller_bot_id = str(getattr(ctx, "agent_id", "") or "")
+        caller_session_id = str(getattr(ctx, "session_id", "") or "")
+        raw_owner = payload.get("owner")
+        resolved_owner_id = (
+            await work_item_service.resolve_owner_bot_id(str(raw_owner))
+            if isinstance(raw_owner, str) and raw_owner.strip()
+            else caller_bot_id
+        )
+        create_input = CreateWorkItemInput.model_validate(
+            {
+                "owner_bot_id": resolved_owner_id,
+                "origin_bot_id": caller_bot_id,
+                "parent_item_id": payload.get("parent_item_id"),
+                "worktree_id": payload.get("worktree_id"),
+                "session_id": caller_session_id or None,
+                "swarm_task_id": payload.get("swarm_task_id"),
+                "title": str(payload["title"]),
+                "description": str(payload.get("description") or ""),
+                "done_means": str(payload.get("done_means") or ""),
+                "status": str(payload.get("status") or "planned"),
+                "priority": str(payload.get("priority") or "p2"),
+            }
+        )
+        created = await work_item_service.internal_create_item(
+            create_input,
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            token_swarm_id=None,
+        )
+        dumped = created.model_dump(mode="json")
+        return {
+            "item_id": created.id,
+            "title": created.title,
+            "status": created.status,
+            "owner_bot_id": created.owner_bot_id,
+            "revision": created.revision,
+            **dumped,
+        }
+
+    async def _item_update(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        caller_bot_id = str(getattr(ctx, "agent_id", "") or "")
+        caller_session_id = str(getattr(ctx, "session_id", "") or "")
+        item_id = str(payload["item_id"])
+        expected_revision = payload.get("expected_revision")
+        if expected_revision is None:
+            current = await work_item_service.internal_get_item(
+                item_id,
+                caller_bot_id=caller_bot_id,
+                caller_session_id=caller_session_id,
+                token_swarm_id=None,
+            )
+            expected_revision = current.revision
+        update_fields: dict[str, Any] = {"expected_revision": int(expected_revision)}
+        for key in ("status", "title", "description", "waiting_note", "priority"):
+            if key in payload and payload[key] is not None:
+                update_fields[key] = payload[key]
+        raw_owner = payload.get("owner")
+        if isinstance(raw_owner, str) and raw_owner.strip():
+            update_fields["owner_bot_id"] = await work_item_service.resolve_owner_bot_id(raw_owner)
+        updated = await work_item_service.internal_update_item(
+            item_id,
+            UpdateWorkItemInput.model_validate(update_fields),
+            caller_bot_id=caller_bot_id,
+            caller_session_id=caller_session_id,
+            token_swarm_id=None,
+            force=False,
+            force_reason=None,
+        )
+        dumped = updated.model_dump(mode="json")
+        return {
+            "item_id": updated.id,
+            "title": updated.title,
+            "status": updated.status,
+            "owner_bot_id": updated.owner_bot_id,
+            "revision": updated.revision,
+            **dumped,
+        }
+
+    async def _item_comment(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        comment = await work_item_service.internal_add_comment(
+            str(payload["item_id"]),
+            CreateWorkItemCommentInput(body=str(payload["text"])),
+            caller_bot_id=str(getattr(ctx, "agent_id", "") or ""),
+            caller_session_id=str(getattr(ctx, "session_id", "") or ""),
+            token_swarm_id=None,
+        )
+        return {"item_id": comment.item_id, "comment_id": comment.id, "status": "commented"}
+
+    return _item_read, _item_create, _item_update, _item_comment
+
+
+def _bind_native_control_ports(
+    base_registries: BaseRegistries,
+    *,
+    swarm_service: SwarmService,
+    mailbox_service: MailboxService,
+    work_item_service: WorkItemService,
+) -> None:
+    """将 Swarm、Mailbox 与 WorkItem 进程内控制面回调绑定到 NativeHarness。"""
+    if "native" not in base_registries.harness_registry.registered_ids():
+        return
+    adapter = base_registries.harness_registry.get("native")
+    if not isinstance(adapter, NativeHarness):
+        return
+
+    async def _swarm_dispatch(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        mode_raw = str(payload.get("worktree_mode") or "new_child").replace("-", "_")
+        wt_mode: Literal["new_child", "existing_shared_readonly", "existing_exclusive"] = (
+            "existing_shared_readonly"
+            if mode_raw == "existing_shared_readonly"
+            else ("existing_exclusive" if mode_raw in {"inherit", "existing_exclusive"} else "new_child")
+        )
+        spawned = await swarm_service.spawn_task(
+            coordinator_session_id=str(getattr(ctx, "session_id", "") or ""),
+            coordinator_bot_id=str(getattr(ctx, "agent_id", "") or ""),
+            to=str(payload["target_bot"]),
+            title=str(payload["title"]),
+            spec={"prompt": str(payload["prompt"])},
+            worktree_mode=wt_mode,
+            work_item_id=str(payload["item_id"]) if payload.get("item_id") else None,
+        )
+        return {
+            "dispatch_id": spawned.dispatch.id,
+            "task_id": spawned.task.id,
+            "status": spawned.task.status,
+            "summary": spawned.task.title,
+        }
+
+    async def _swarm_status(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        snap = await swarm_service.get_status(
+            swarm_id=None,
+            caller_session_id=str(getattr(ctx, "session_id", "") or "") or None,
+        )
+        return snap.model_dump(mode="json")
+
+    async def _mail_ask(payload: dict[str, Any], ctx: Any) -> dict[str, Any]:
+        kind_raw = str(payload.get("kind") or "question").strip().lower()
+        kind: Literal["question", "handoff", "status"] = (
+            "handoff" if kind_raw == "handoff" else ("status" if kind_raw == "status" else "question")
+        )
+        sent = await mailbox_service.send_message(
+            from_bot_id=str(getattr(ctx, "agent_id", "") or ""),
+            from_session_id=str(getattr(ctx, "session_id", "") or ""),
+            to=str(payload["to"]),
+            kind=kind,
+            payload={"subject": str(payload["subject"]), "body": str(payload["body"])},
+        )
+        return {"message_id": sent.message.id, "status": sent.delivery_disposition}
+
+    item_read, item_create, item_update, item_comment = _make_item_control_handlers(work_item_service)
+    adapter.bind_control_ports(
+        NativeControlPlanePorts(
+            swarm_dispatch=_swarm_dispatch,
+            swarm_status=_swarm_status,
+            mail_ask=_mail_ask,
+            item_read=item_read,
+            item_create=item_create,
+            item_update=item_update,
+            item_comment=item_comment,
+        )
+    )
 
 
 __all__ = ["RuntimeModules", "build_modules"]

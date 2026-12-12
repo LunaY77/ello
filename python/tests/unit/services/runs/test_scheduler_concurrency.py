@@ -177,9 +177,9 @@ async def _create_bot_and_session(
 ) -> tuple[str, str]:
     bot_repo = BotRepository(db)
     sess_repo = SessionRepository(db)
-    bot = await bot_repo.create(handle=handle, display_name=handle.title(), default_harness_id=harness_id)
+    bot = await bot_repo.create(name=handle, default_harness_id=harness_id)
     sess = await sess_repo.create(session_kind="project", bot_id=bot.id, harness_id=harness_id, title=f"sess-{handle}")
-    await journal.init_session(sess.id, cwd="/workspace/demo", agent=bot.handle, model="default")
+    await journal.init_session(sess.id, cwd="/workspace/demo", agent=bot.name, model="default")
     return bot.id, sess.id
 
 

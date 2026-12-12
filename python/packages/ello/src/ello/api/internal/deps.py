@@ -19,12 +19,14 @@ from ello.observability.context import log_context_scope
 from ello.services.browser.errors import BrowserServiceError
 from ello.services.items import WorkItemService
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
+from ello.services.workspace.git.service import GitService
 from ello.tracing.context import get_current_trace_context, normalize_tracestate, parse_traceparent
 from ello_agent.errors import ElloError
 
 from .models import InternalErrorResponse
 from .ports import (
     AskInboxPort,
+    InternalBotOfferPort,
     InternalBrowserPort,
     InternalMailboxPort,
     InternalMemoryPort,
@@ -86,6 +88,8 @@ class InternalBridgeDependencies:
     swarm_port: InternalSwarmPort | None = None
     mailbox_port: InternalMailboxPort | None = None
     work_item_service: WorkItemService | None = None
+    git_service: GitService | None = None
+    bot_offer_port: InternalBotOfferPort | None = None
     redactor: SecretRedactor = field(default_factory=_default_redactor)
     extra_routers: tuple[APIRouter, ...] = ()
 

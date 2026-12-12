@@ -50,11 +50,11 @@ async def test_uow_issues_begin_immediate_and_read_session_is_lock_free(tmp_path
     event.listen(db.read_engine.sync_engine, "before_cursor_execute", _capture_read)
     try:
         await db.init()
-        bot = await bots.create(handle="alpha", display_name="Alpha")
+        bot = await bots.create(name="alpha")
         assert any(stmt == "BEGIN IMMEDIATE" for stmt in write_begins)
 
         fetched = await bots.get(bot.id)
-        assert fetched is not None and fetched.handle == "alpha"
+        assert fetched is not None and fetched.name == "alpha"
         assert read_begins and all(stmt == "BEGIN" for stmt in read_begins)
         assert not any("IMMEDIATE" in stmt for stmt in read_begins)
 
@@ -217,17 +217,17 @@ async def test_slow_tx_warning_and_strict_assertion_and_savepoint_rollback(tmp_p
         bots = BotRepository(db_warn)
         with db_warn.event_bus.subscribe() as queue:
             async with db_warn.uow():
-                await bots.create(handle="outer-bot", display_name="Outer")
+                await bots.create(name="outer-bot")
                 with pytest.raises(RuntimeError, match="inner boom"):
                     async with db_warn.uow():
-                        await bots.create(handle="inner-bot", display_name="Inner")
+                        await bots.create(name="inner-bot")
                         raise RuntimeError("inner boom")
                 assert queue.empty()
             published = queue.get_nowait()
             assert published.entity == "bot"
             assert queue.empty()
-        assert await bots.get_by_handle("outer-bot") is not None
-        assert await bots.get_by_handle("inner-bot") is None
+        assert await bots.get_by_name("outer-bot") is not None
+        assert await bots.get_by_name("inner-bot") is None
     finally:
         await db_warn.close()
 
@@ -264,18 +264,18 @@ async def test_multi_database_instances_isolate_nested_uow_and_read_session(tmp_
     try:
         await db_a.init()
         await db_b.init()
-        await bots_b.create(handle="only-in-b", display_name="B")
+        await bots_b.create(name="only-in-b")
 
         async with db_a.uow():
-            await bots_a.create(handle="only-in-a", display_name="A")
+            await bots_a.create(name="only-in-a")
             # 在 db_a 写事务内访问 db_b 读/写会话不得串库。
-            assert await bots_b.get_by_handle("only-in-b") is not None
-            assert await bots_b.get_by_handle("only-in-a") is None
-            await bots_b.create(handle="nested-in-b", display_name="Nested B")
+            assert await bots_b.get_by_name("only-in-b") is not None
+            assert await bots_b.get_by_name("only-in-a") is None
+            await bots_b.create(name="nested-in-b")
 
-        assert await bots_a.get_by_handle("only-in-a") is not None
-        assert await bots_a.get_by_handle("nested-in-b") is None
-        assert await bots_b.get_by_handle("nested-in-b") is not None
+        assert await bots_a.get_by_name("only-in-a") is not None
+        assert await bots_a.get_by_name("nested-in-b") is None
+        assert await bots_b.get_by_name("nested-in-b") is not None
     finally:
         await db_a.close()
         await db_b.close()

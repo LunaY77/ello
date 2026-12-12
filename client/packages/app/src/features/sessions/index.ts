@@ -1,18 +1,9 @@
 export {
-  BotGroupFaces,
-  type BotGroupFacesProps,
-} from './components/BotGroupFaces';
-export {
-  BotGroupMembersDialog,
-  DeleteGroupDialog,
-  type BotGroupMembersDialogProps,
-  type DeleteGroupDialogProps,
-} from './components/BotGroupMembersDialog';
-export {
-  BotGroupRoomView,
-  type BotGroupRoomViewProps,
-} from './components/BotGroupRoomView';
-export { BotGroupRow, type BotGroupRowProps } from './components/BotGroupRow';
+  BotFolderRow,
+  InlineFolderCreateRow,
+  type BotFolderRowProps,
+  type InlineFolderCreateRowProps,
+} from './components/BotFolderRow';
 export { BotRow, type BotRowProps } from './components/BotRow';
 export {
   CreateWorktreeDialog,
@@ -23,9 +14,11 @@ export {
   type DeleteBotDialogProps,
 } from './components/DeleteBotDialog';
 export {
-  HandToBotDialog,
-  type HandToBotDialogProps,
-} from './components/HandToBotDialog';
+  SessionHandoverDialog,
+  type SessionHandoverDialogProps,
+  type SessionHandoverPayload,
+  type SessionHandoverStrategy,
+} from './components/SessionHandoverDialog';
 export {
   ResetHomeChatDialog,
   type ResetHomeChatDialogProps,

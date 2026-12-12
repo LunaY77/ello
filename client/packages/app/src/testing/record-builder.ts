@@ -238,7 +238,7 @@ export function sessionOf(patch: Partial<Session> = {}): Session {
     {
       id: 's-demo',
       bot_id: SEED_BOT_IDS.devLead,
-      bot_handle: 'dev-lead',
+      bot_name: 'dev-lead',
       title: '明早提醒我回邮件',
       session_kind: 'project',
       harness_id: 'native',
