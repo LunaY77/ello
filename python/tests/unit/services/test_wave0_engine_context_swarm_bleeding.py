@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -112,6 +113,19 @@ class _RecordingRunner:
             self._outcomes.pop(0) if self._outcomes else HarnessRunOutcome(status="completed", assistant_text="ok")
         )
         return _StubRunHandle(outcome, delay=self._delay)
+
+
+async def _drain_registry_cleanly(task_registry: RunTaskRegistry, *, timeout: float = 5.0) -> None:
+    """等待托管任务与后台队列排空协程自然结束，仅在超时后才兜底强制取消，避免打断进行中的 aiosqlite 事务。"""
+
+    async def _drain() -> None:
+        while pending := task_registry.active_tasks():
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    try:
+        await asyncio.wait_for(_drain(), timeout=timeout)
+    except TimeoutError:
+        await task_registry.drain_with_deadline(time.monotonic() + 2.0)
 
 
 async def test_unified_context_pack_and_home_cwd_and_four_harnesses(tmp_path: Path) -> None:
@@ -475,7 +489,7 @@ async def test_swarm_dedicated_sessions_queue_restore_wakeup_and_mailbox_guards(
             )
         assert len(msgs) >= 1
     finally:
-        await task_registry.drain_with_deadline(2.0)
+        await _drain_registry_cleanly(task_registry)
         await realtime.close()
         await db.close()
 
@@ -844,10 +858,7 @@ async def test_mailbox_cross_turn_dedupe_delivery_idempotency_and_repeat_reply_h
             mailbox.close()
         if scheduler is not None:
             scheduler.cancel_pending_timers()
-        await task_registry.drain_with_deadline(5.0)
-        pending_tasks = list(task_registry.active_tasks())
-        if pending_tasks:
-            await asyncio.gather(*pending_tasks, return_exceptions=True)
+        await _drain_registry_cleanly(task_registry)
         await realtime.close()
         await db.close()
 
@@ -1019,7 +1030,7 @@ async def test_reassign_isolation_cross_dispatch_queue_restore_and_full_access_e
         assert ended_recs[0].data.error_message is not None
         assert "HARNESS_FULL_ACCESS_FORBIDDEN" in ended_recs[0].data.error_message
     finally:
-        await task_registry.drain_with_deadline(2.0)
+        await _drain_registry_cleanly(task_registry)
         await realtime.close()
         await db.close()
 

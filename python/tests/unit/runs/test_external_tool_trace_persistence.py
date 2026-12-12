@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -75,9 +76,28 @@ class _EventScriptRunner:
         return _EventScriptHandle(lambda: self._runner_fn(ctx))
 
 
-async def _wait_for_session_idle(scheduler: RunScheduler, session_id: str) -> None:
+async def _drain_registry_cleanly(task_registry: RunTaskRegistry, *, timeout: float = 5.0) -> None:
+    """等待托管任务与后台队列排空协程自然结束，仅在超时后才兜底强制取消，避免打断进行中的 aiosqlite 事务。"""
+
+    async def _drain() -> None:
+        while pending := task_registry.active_tasks():
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    try:
+        await asyncio.wait_for(_drain(), timeout=timeout)
+    except TimeoutError:
+        await task_registry.drain_with_deadline(time.monotonic() + 2.0)
+
+
+async def _wait_for_session_idle(
+    scheduler: RunScheduler,
+    session_id: str,
+    task_registry: RunTaskRegistry | None = None,
+) -> None:
     for _ in range(200):
         if scheduler.active_run_id(session_id) is None:
+            if task_registry is not None:
+                await _drain_registry_cleanly(task_registry)
             return
         await asyncio.sleep(0.01)
     raise AssertionError(f"Session {session_id} did not become idle in time")
@@ -134,7 +154,7 @@ async def test_external_cli_interleaved_thinking_and_tools_persisted_in_journal(
             task_registry=task_registry,
         )
         await scheduler.submit_message(sess.id, RunInputItem(input_id="inp_1", text="Inspect workspace"))
-        await _wait_for_session_idle(scheduler, sess.id)
+        await _wait_for_session_idle(scheduler, sess.id, task_registry)
 
         records = await journal.read_active_records(sess.id)
         messages = [rec.data for rec in records if isinstance(rec, ItemRecordV4)]
@@ -168,9 +188,10 @@ async def test_external_cli_interleaved_thinking_and_tools_persisted_in_journal(
         final_msg = messages[8].item
         assert isinstance(final_msg, AssistantMessageItem)
     finally:
-        await task_registry.drain_with_deadline(2.0)
+        await _drain_registry_cleanly(task_registry)
         await hub.close()
         await db.close()
+        assert task_registry.active_task_count == 0
 
 
 async def test_native_harness_zero_duplicate_persistence_and_dangling_call_closure(tmp_path: Path) -> None:
@@ -232,13 +253,116 @@ async def test_native_harness_zero_duplicate_persistence_and_dangling_call_closu
             task_registry=task_registry,
         )
         await scheduler.submit_message(sess.id, RunInputItem(input_id="inp_native", text="Hi"))
-        await _wait_for_session_idle(scheduler, sess.id)
+        await _wait_for_session_idle(scheduler, sess.id, task_registry)
 
         records = await journal.read_active_records(sess.id)
         messages = [rec.data for rec in records if isinstance(rec, ItemRecordV4)]
         # 仅包含 UserMessageItem，RunOutcomePersister 未重复写入任何工具调用或 Assistant 消息
         assert [type(m.item) for m in messages] == [UserMessageItem]
     finally:
-        await task_registry.drain_with_deadline(2.0)
+        await _drain_registry_cleanly(task_registry)
         await hub.close()
         await db.close()
+        assert task_registry.active_task_count == 0
+
+
+def test_claude_and_codex_parsers_forward_redacted_arguments_and_late_merge(tmp_path: Path) -> None:
+    """验证 Claude/Codex 解析器透传脱敏工具入参，且 trace_collector 支持 TOOL_FINISHED 晚到回填 arguments。"""
+    from collections.abc import Mapping
+
+    from pydantic import JsonValue
+
+    from ello.services.harness.claude_parser import translate_claude_ndjson_event
+    from ello.services.harness.codex_protocol import translate_codex_exec_event
+    from ello.services.harness.protocols import AgentSpec, ExecutionBoundary, HarnessRunRequest
+    from ello.services.harness.subprocess_handle import SubprocessStreamState
+
+    req = HarnessRunRequest(
+        run_id="run_p1",
+        session_id="sess_p1",
+        bot_id="bot_p1",
+        boundary=ExecutionBoundary(cwd=tmp_path),
+        agent_spec=AgentSpec(name="bot"),
+        model="zai/glm-5.4[1m]",
+    )
+    state = SubprocessStreamState()
+
+    def _redact_out(_name: str, val: JsonValue | Mapping[str, JsonValue]) -> JsonValue:
+        if isinstance(val, Mapping):
+            return {k: ("[REDACTED]" if k == "api_key" else v) for k, v in val.items()}
+        return val
+
+    # 1) --include-partial-messages 先收到空 content_block_start，再收到完整 assistant.message.content[tool_use]
+    partial_events = translate_claude_ndjson_event(
+        {
+            "type": "stream_event",
+            "event": {"type": "content_block_start", "content_block": {"type": "tool_use", "id": "tu_1", "input": {}}},
+        },
+        req,
+        state,
+        default_context_window=200_000,
+        redact_output=_redact_out,
+        redact_text=lambda s: s,
+    )
+    assert partial_events == []
+
+    secret_file = str(tmp_path / "secret_code.txt")
+    assistant_events = translate_claude_ndjson_event(
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tu_1",
+                        "name": "Read",
+                        "input": {"file_path": secret_file, "api_key": "sk-123"},
+                    }
+                ]
+            },
+        },
+        req,
+        state,
+        default_context_window=200_000,
+        redact_output=_redact_out,
+        redact_text=lambda s: s,
+    )
+    assert len(assistant_events) == 1
+    assert assistant_events[0].event == SessionEventType.TOOL_STARTED
+    assert assistant_events[0].payload["arguments"] == {"file_path": secret_file, "api_key": "[REDACTED]"}
+
+    # 2) Codex item.started 无参数 -> item.completed 晚到携带 command -> trace_collector 自动回填 arguments
+    codex_state = SubprocessStreamState()
+    started = translate_codex_exec_event(
+        {"type": "item.started", "item": {"id": "cx_1", "type": "command_execution"}},
+        req,
+        codex_state,
+        default_context_window=200_000,
+        redact_output=_redact_out,
+        redact_text=lambda s: s,
+    )
+    finished = translate_codex_exec_event(
+        {
+            "type": "item.completed",
+            "item": {
+                "id": "cx_1",
+                "type": "command_execution",
+                "command": "ls -la /tmp",
+                "aggregated_output": "ok",
+                "exit_code": 0,
+            },
+        },
+        req,
+        codex_state,
+        default_context_window=200_000,
+        redact_output=_redact_out,
+        redact_text=lambda s: s,
+    )
+    collector = ExternalRunTraceCollector()
+    for ev in (*started, *finished):
+        collector.record_event(ev.event, ev.payload)
+    msgs = collector.build_journal_messages(run_id="run_p1")
+    assert len(msgs) == 2
+    fc = msgs[0].item
+    assert isinstance(fc, FunctionCallItem)
+    assert json.loads(fc.arguments) == {"command": "ls -la /tmp"}

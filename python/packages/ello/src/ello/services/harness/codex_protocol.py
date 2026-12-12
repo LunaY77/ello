@@ -207,10 +207,22 @@ def _translate_exec_delta(
     ]
 
 
+def _extract_codex_tool_args(item_map: Mapping[str, Any]) -> object:
+    if item_map.get("arguments") is not None:
+        return item_map.get("arguments")
+    if item_map.get("input") is not None:
+        return item_map.get("input")
+    if item_map.get("command") is not None:
+        return {"command": item_map.get("command")}
+    return None
+
+
 def _translate_exec_item_started(
     frame: Mapping[str, Any],
     request: HarnessRunRequest,
     state: SubprocessStreamState,
+    *,
+    redact_output: OutputRedactorFn,
 ) -> list[HarnessEvent]:
     item = frame.get("item")
     if not isinstance(item, Mapping):
@@ -222,17 +234,18 @@ def _translate_exec_item_started(
     state.tool_calls += 1
     call_id = str(item_map.get("id") or f"codex_call_{state.tool_calls}")
     name = str(item_map.get("tool") or item_map.get("name") or itype)
-    state.record_tool_arguments(
-        call_id,
-        item_map.get("arguments") or item_map.get("input") or item_map.get("command"),
-    )
+    raw_args = _extract_codex_tool_args(item_map)
+    state.record_tool_arguments(call_id, raw_args)
+    payload: dict[str, JsonValue] = {"call_id": call_id, "name": name, "display_title": name}
+    if raw_args is not None:
+        payload["arguments"] = redact_output(name, cast(JsonValue, raw_args))
     return [
         HarnessEvent(
             event=SessionEventType.TOOL_STARTED,
             session_id=request.session_id,
             harness="codex",
             run_id=request.run_id,
-            payload={"call_id": call_id, "name": name, "display_title": name},
+            payload=payload,
         )
     ]
 
@@ -271,13 +284,22 @@ def _translate_exec_item_completed(
         exit_code = item_map.get("exit_code")
         failed = (isinstance(exit_code, int) and exit_code != 0) or item_map.get("status") == "failed"
         outcome = "failed" if failed else "ok"
+        finished_payload: dict[str, JsonValue] = {
+            "call_id": call_id,
+            "name": name,
+            "outcome": outcome,
+            "output": safe_output,
+        }
+        raw_args = _extract_codex_tool_args(item_map)
+        if raw_args is not None:
+            finished_payload["arguments"] = redact_output(name, cast(JsonValue, raw_args))
         return [
             HarnessEvent(
                 event=SessionEventType.TOOL_FINISHED,
                 session_id=request.session_id,
                 harness="codex",
                 run_id=request.run_id,
-                payload={"call_id": call_id, "name": name, "outcome": outcome, "output": safe_output},
+                payload=finished_payload,
             )
         ]
     return []
@@ -301,7 +323,7 @@ def translate_codex_exec_event(
     if etype in {"agent_message.delta", "item.delta", "reasoning.delta", "thinking.delta"}:
         return _translate_exec_delta(etype, frame, request, state)
     if etype == "item.started":
-        return _translate_exec_item_started(frame, request, state)
+        return _translate_exec_item_started(frame, request, state, redact_output=redact_output)
     if etype == "item.completed":
         return _translate_exec_item_completed(frame, request, state, redact_output=redact_output)
     if etype == "turn.completed":

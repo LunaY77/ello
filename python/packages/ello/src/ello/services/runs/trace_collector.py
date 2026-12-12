@@ -205,6 +205,14 @@ class ExternalRunTraceCollector:
             self._tools_by_id[call_id] = call
             self._steps.append(("tool", call))
 
+        raw_args = payload.get("arguments")
+        if raw_args is None:
+            raw_args = payload.get("input")
+        if raw_args is not None and call.arguments_json == "{}":
+            args_json = _serialize_tool_arguments(raw_args)
+            if args_json != "{}":
+                call.arguments_json = args_json
+
         raw_out = payload.get("output")
         if raw_out is None or raw_out == "":
             raw_out = payload.get("result")

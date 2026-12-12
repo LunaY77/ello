@@ -407,6 +407,8 @@ def _translate_assistant_block(
     block: Mapping[str, Any],
     request: HarnessRunRequest,
     state: SubprocessStreamState,
+    *,
+    redact_output: OutputRedactorFn,
 ) -> HarnessEvent | None:
     btype = str(block.get("type") or "")
     if btype == "thinking" and not state.extra.get("streamed_thinking"):
@@ -437,13 +439,17 @@ def _translate_assistant_block(
         state.tool_calls += 1
         tool_name = str(block.get("name") or "tool")
         call_id = str(block.get("id") or f"call_{state.tool_calls}")
-        state.record_tool_arguments(call_id, block.get("input"))
+        raw_input = block.get("input")
+        state.record_tool_arguments(call_id, raw_input)
+        payload: dict[str, JsonValue] = {"call_id": call_id, "name": tool_name, "display_title": tool_name}
+        if raw_input is not None:
+            payload["arguments"] = redact_output(tool_name, cast(JsonValue, raw_input))
         return HarnessEvent(
             event=SessionEventType.TOOL_STARTED,
             session_id=request.session_id,
             harness="claude",
             run_id=request.run_id,
-            payload={"call_id": call_id, "name": tool_name, "display_title": tool_name},
+            payload=payload,
         )
     return None
 
@@ -454,6 +460,7 @@ def _translate_assistant_blocks(
     state: SubprocessStreamState,
     *,
     default_context_window: int,
+    redact_output: OutputRedactorFn,
 ) -> list[HarnessEvent]:
     events: list[HarnessEvent] = []
     message = frame.get("message")
@@ -465,7 +472,12 @@ def _translate_assistant_blocks(
         for raw_block in cast(list[object], content):
             if not isinstance(raw_block, Mapping):
                 continue
-            ev = _translate_assistant_block(cast(Mapping[str, Any], raw_block), request, state)
+            ev = _translate_assistant_block(
+                cast(Mapping[str, Any], raw_block),
+                request,
+                state,
+                redact_output=redact_output,
+            )
             if ev is not None:
                 events.append(ev)
     raw_usage = msg_map.get("usage")
@@ -601,7 +613,13 @@ def translate_claude_ndjson_event(
     if frame_type in {"stream_event", "content_block_delta"}:
         return _translate_stream_delta(frame, request, state)
     if frame_type == "assistant":
-        return _translate_assistant_blocks(frame, request, state, default_context_window=default_context_window)
+        return _translate_assistant_blocks(
+            frame,
+            request,
+            state,
+            default_context_window=default_context_window,
+            redact_output=redact_output,
+        )
     if frame_type in {"tool_result", "user"}:
         return _translate_tool_result(frame, request, redact_output=redact_output)
     if frame_type in {"prompt_suggestion", "suggestion"}:
