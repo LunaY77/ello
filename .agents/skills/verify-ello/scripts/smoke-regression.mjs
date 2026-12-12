@@ -75,15 +75,18 @@ export async function run(ctx) {
   const claudeModel = await pickAvailableClaudeModel(apiFetch);
   results.selectedClaudeModel = claudeModel;
 
-  // 2. Register sample Git repo and create Claude bot via API for deterministic setup
+  // 2. Register sample Git repo (idempotent if already registered) and create Claude bot
   const projRes = await apiFetch('/v1/projects', {
     method: 'POST',
     body: { root_path: state.sampleRepoDir, name: 'smoke-repo' },
   });
-  if (!projRes.ok) {
+  let projectId = projRes.ok ? projRes.json.id : null;
+  if (!projectId && projRes.status === 409) {
+    projectId = projRes.json?.error?.details?.project_id ?? null;
+  }
+  if (!projectId) {
     throw new Error(`Failed to register sample repo: ${projRes.status} ${JSON.stringify(projRes.json)}`);
   }
-  const projectId = projRes.json.id;
   const worktreesRes = await apiFetch(`/v1/projects/${projectId}/worktrees`);
   const worktreeId = worktreesRes.json?.items?.[0]?.id ?? null;
   if (!worktreeId) {
@@ -135,11 +138,33 @@ export async function run(ctx) {
   if (engineIconCounts.claude < 1 || engineIconCounts.codex < 1 || engineIconCounts.agy < 1) {
     throw new Error(`Missing brand icons in Settings -> Engines: ${JSON.stringify(engineIconCounts)}`);
   }
+  const applyTheme = async (mode) => {
+    await page.emulateMedia({ colorScheme: mode });
+    await page.evaluate((nextTheme) => {
+      const root = document.documentElement;
+      if (nextTheme === 'dark') {
+        root.classList.add('dark');
+      } else {
+        root.classList.remove('dark');
+      }
+      root.style.colorScheme = nextTheme;
+      try {
+        const raw = window.localStorage.getItem('ello.prefs');
+        const parsed = raw ? JSON.parse(raw) : { version: 5, state: {} };
+        parsed.state = { ...(parsed.state ?? {}), theme: nextTheme };
+        window.localStorage.setItem('ello.prefs', JSON.stringify(parsed));
+      } catch {
+        // ignore storage parse failure
+      }
+    }, mode);
+    await page.waitForTimeout(180);
+  };
+
+  await applyTheme('light');
   await saveScreenshot('smoke-engines-light');
-  await page.evaluate(() => document.documentElement.classList.add('dark'));
-  await page.waitForTimeout(150);
+  await applyTheme('dark');
   await saveScreenshot('smoke-engines-dark');
-  await page.evaluate(() => document.documentElement.classList.remove('dark'));
+  await applyTheme('light');
   results.engineIconCounts = engineIconCounts;
 
   // 4. Open Session A and run 2 live turns (Turn 1 edits file + code fence; Turn 2 pure Q&A)

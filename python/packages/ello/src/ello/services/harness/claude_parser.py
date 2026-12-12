@@ -24,7 +24,7 @@ from .base import (
     PermissionMode,
     SlashCommandSpec,
 )
-from .changed_files import record_claude_tool_change
+from .changed_files import is_claude_mutating_tool, record_claude_tool_change
 from .subprocess_exec import SubprocessStreamState
 
 MIN_CLAUDE_VERSION = "1.0.0"
@@ -527,7 +527,7 @@ def _translate_tool_result(
         safe_out = redact_output(tool_name, cast(JsonValue, raw_content))
         is_error = bool(frame.get("is_error"))
         outcome = "failed" if is_error else "ok"
-        if not is_error:
+        if not is_error and is_claude_mutating_tool(tool_name):
             record_claude_tool_change(
                 state.changed_files,
                 tool_name=tool_name,
@@ -565,7 +565,7 @@ def _translate_tool_result(
         safe_out = redact_output(tool_name, cast(JsonValue, raw_content))
         is_error = bool(block.get("is_error"))
         outcome = "failed" if is_error else "ok"
-        if not is_error:
+        if not is_error and is_claude_mutating_tool(tool_name):
             record_claude_tool_change(
                 state.changed_files,
                 tool_name=tool_name,

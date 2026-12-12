@@ -81,10 +81,21 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
 }: ChangedFilesCardProps) {
   const { pick } = useI18n();
   const [expanded, setExpanded] = useState(defaultExpanded);
+  const [prevDefaultExpanded, setPrevDefaultExpanded] =
+    useState(defaultExpanded);
   const [showAll, setShowAll] = useState(false);
   const [expandedPatches, setExpandedPatches] = useState<
     Record<string, boolean>
   >({});
+
+  // 当新轮次产生修改使本卡片从“最新轮”退化为历史轮（defaultExpanded: true -> false）时同步自动折叠，
+  // 同时保留用户在任意轮次上手动点击展开/收起的控制权。
+  if (prevDefaultExpanded !== defaultExpanded) {
+    setPrevDefaultExpanded(defaultExpanded);
+    if (prevDefaultExpanded && !defaultExpanded) {
+      setExpanded(false);
+    }
+  }
 
   const totals = useMemo(() => {
     let added = 0;
@@ -127,7 +138,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
         onClick={() => {
           setExpanded((prev) => !prev);
         }}
-        className="pointer-hover:hover:bg-accent/45 flex h-9 w-full cursor-pointer items-center justify-between px-3.5 text-left transition-colors duration-[120ms] ease-[var(--ease-out)] select-none focus-visible:outline-2 focus-visible:outline-ring"
+        className="flex h-9 w-full cursor-pointer items-center justify-between px-3.5 text-left transition-colors duration-[120ms] ease-[var(--ease-out)] select-none focus-visible:outline-2 focus-visible:outline-ring pointer-hover:hover:bg-accent/45"
       >
         <span className="flex min-w-0 items-center gap-2">
           <span className="truncate text-xs font-medium text-muted-foreground">
@@ -192,7 +203,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
 
               return (
                 <div key={item.path} className="flex flex-col">
-                  <div className="group/file-row pointer-hover:hover:bg-accent/70 flex h-8 w-full items-center rounded-[6px] transition-colors duration-[100ms] ease-[var(--ease-out)]">
+                  <div className="group/file-row flex h-8 w-full items-center rounded-[6px] transition-colors duration-[100ms] ease-[var(--ease-out)] pointer-hover:hover:bg-accent/70">
                     <button
                       type="button"
                       data-testid="changed-file-row"
@@ -250,7 +261,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                       {!hasPatch && (
                         <ChevronRight
                           aria-hidden
-                          className="pointer-hover:group-hover/file-row:translate-x-[1px] pointer-hover:group-hover/file-row:text-foreground size-3.5 shrink-0 text-muted-foreground/60 transition-[color,transform] duration-[120ms] ease-[var(--ease-out)]"
+                          className="size-3.5 shrink-0 text-muted-foreground/60 transition-[color,transform] duration-[120ms] ease-[var(--ease-out)] pointer-hover:group-hover/file-row:translate-x-[1px] pointer-hover:group-hover/file-row:text-foreground"
                         />
                       )}
                     </button>
@@ -272,7 +283,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                         onClick={() => {
                           togglePatch(item.path);
                         }}
-                        className="pointer-hover:hover:bg-accent pointer-hover:hover:text-foreground mr-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground/70 transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring"
+                        className="mr-1 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground/70 transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring pointer-hover:hover:bg-accent pointer-hover:hover:text-foreground"
                       >
                         <ChevronRight
                           aria-hidden
@@ -305,7 +316,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard({
                 onClick={() => {
                   setShowAll(true);
                 }}
-                className="pointer-hover:hover:text-foreground flex h-7 w-full cursor-pointer items-center px-2.5 text-xs text-muted-foreground transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring"
+                className="flex h-7 w-full cursor-pointer items-center px-2.5 text-xs text-muted-foreground transition-colors duration-[120ms] focus-visible:outline-2 focus-visible:outline-ring pointer-hover:hover:text-foreground"
               >
                 {pick({
                   zh: `展开其余 ${hiddenCount} 个文件`,

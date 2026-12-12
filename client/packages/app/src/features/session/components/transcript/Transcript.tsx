@@ -872,11 +872,11 @@ export function Transcript({
         role="log"
         aria-live="off"
         aria-label={pick({ zh: '对话', en: 'Transcript' })}
-        className="h-full overflow-y-auto"
+        className="h-full [scrollbar-width:none] overflow-y-auto [&::-webkit-scrollbar]:hidden"
       >
         <div
           data-testid="transcript-content-column"
-          className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] flex-col px-9 pt-6 pb-8"
+          className="mx-auto flex w-full max-w-[calc(720rem/14+72rem/14)] flex-col px-9 pt-6 pb-8 @max-[440px]:px-3 @max-[401px]:px-2"
         >
           {transcript.hasMoreBefore && (
             <div className="pb-4 text-center text-2xs text-muted-foreground">

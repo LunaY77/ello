@@ -122,7 +122,7 @@ export const HtmlCodeBlockPreview = memo(function HtmlCodeBlockPreview({
                 'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[5px] px-2 font-medium focus-visible:outline-2 focus-visible:outline-ring',
                 mode === 'preview'
                   ? 'bg-background text-foreground shadow-sm dark:border dark:border-border/60 dark:bg-popover'
-                  : 'pointer-hover:hover:text-foreground text-muted-foreground',
+                  : 'text-muted-foreground pointer-hover:hover:text-foreground',
               )}
             >
               <Eye aria-hidden className="size-3" />
@@ -140,7 +140,7 @@ export const HtmlCodeBlockPreview = memo(function HtmlCodeBlockPreview({
                 'inline-flex h-5 cursor-pointer items-center gap-1 rounded-[5px] px-2 font-medium focus-visible:outline-2 focus-visible:outline-ring',
                 mode === 'code'
                   ? 'bg-background text-foreground shadow-sm dark:border dark:border-border/60 dark:bg-popover'
-                  : 'pointer-hover:hover:text-foreground text-muted-foreground',
+                  : 'text-muted-foreground pointer-hover:hover:text-foreground',
               )}
             >
               <Code2 aria-hidden className="size-3" />
@@ -166,7 +166,7 @@ export const HtmlCodeBlockPreview = memo(function HtmlCodeBlockPreview({
               'inline-flex size-6 cursor-pointer items-center justify-center rounded-[6px] transition-[transform,color,background-color] duration-[120ms] ease-[var(--ease-out)] focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]',
               copied
                 ? 'text-success'
-                : 'pointer-hover:hover:bg-accent pointer-hover:hover:text-foreground text-muted-foreground',
+                : 'text-muted-foreground pointer-hover:hover:bg-accent pointer-hover:hover:text-foreground',
             )}
           >
             {copied ? (

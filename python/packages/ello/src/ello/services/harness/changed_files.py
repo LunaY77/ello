@@ -190,6 +190,30 @@ class _MutableChangedFile:
     patch: str | None
 
 
+def _strip_redundant_diff_headers(patch: str) -> str:
+    """合并同一文件的后续补丁时，剥离重复的前置 unified diff 文件头（保留 `@@` hunk 与内容行）。"""
+    lines = patch.splitlines()
+    idx = 0
+    while idx < len(lines):
+        line = lines[idx]
+        if (
+            line.startswith("diff --git ")
+            or line.startswith("index ")
+            or line.startswith("--- ")
+            or line.startswith("+++ ")
+        ):
+            idx += 1
+            continue
+        break
+    return "\n".join(lines[idx:]) if idx > 0 and idx < len(lines) else patch
+
+
+def is_claude_mutating_tool(tool_name: str) -> bool:
+    """判定 Claude Code 工具名是否为写/改文件类工具，防止 `Read` 等只读工具误消费 `structuredPatch`。"""
+    lowered = tool_name.strip().lower()
+    return lowered in _CLAUDE_EDIT_TOOLS or lowered in _CLAUDE_WRITE_TOOLS
+
+
 class ChangedFilesTracker:
     """单轮运行期文件变更聚合器。
 
@@ -232,7 +256,11 @@ class ChangedFilesTracker:
         existing.additions += safe_add
         existing.deletions += safe_del
         if safe_patch:
-            combined = f"{existing.patch}\n{safe_patch}" if existing.patch else safe_patch
+            if existing.patch:
+                next_segment = _strip_redundant_diff_headers(safe_patch)
+                combined = f"{existing.patch}\n{next_segment}" if next_segment else existing.patch
+            else:
+                combined = safe_patch
             existing.patch = _truncate_patch(combined)
 
     def snapshot(self) -> tuple[ChangedFileEntry, ...]:
@@ -358,15 +386,20 @@ def record_claude_tool_change(
     则回退至缓存的 `tool_use.input` 参数计算行级 unified diff。
     """
     lowered = tool_name.strip().lower()
+    if not is_claude_mutating_tool(lowered):
+        return
     args_map = _as_mapping(arguments)
     tool_res = _as_mapping(frame.get("tool_use_result"))
-    has_patch = tool_res is not None and isinstance(tool_res.get("structuredPatch"), Sequence)
-    if lowered not in _CLAUDE_EDIT_TOOLS and lowered not in _CLAUDE_WRITE_TOOLS and not has_patch:
-        return
+    args_raw_path = _pick_str(args_map, "file_path", "path", "notebook_path")
+    res_raw_path = _pick_str(tool_res, "filePath", "file_path", "path")
+    # 单条 user 帧包含多个并发 tool_result 时，仅当顶层 tool_use_result 路径与本调用一致才消费其 structuredPatch
+    if args_raw_path and res_raw_path:
+        norm_args = normalize_changed_path(args_raw_path, cwd=cwd)
+        norm_res = normalize_changed_path(res_raw_path, cwd=cwd)
+        if norm_args and norm_res and norm_args != norm_res:
+            tool_res = None
 
-    raw_path = _pick_str(tool_res, "filePath", "file_path", "path") or _pick_str(
-        args_map, "file_path", "path", "notebook_path"
-    )
+    raw_path = _pick_str(tool_res, "filePath", "file_path", "path") or args_raw_path
     norm_path = normalize_changed_path(raw_path, cwd=cwd) if raw_path else ""
     if not norm_path:
         return

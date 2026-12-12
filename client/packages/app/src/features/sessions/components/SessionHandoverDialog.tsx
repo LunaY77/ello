@@ -354,7 +354,7 @@ export function SessionHandoverDialog({
                     'truncate rounded-[6px] px-2 py-1 text-center text-2xs font-medium transition-none focus-visible:outline-2 focus-visible:outline-ring',
                     active
                       ? 'bg-accent text-foreground'
-                      : 'pointer-hover:hover:bg-accent/45 pointer-hover:hover:text-foreground text-muted-foreground',
+                      : 'text-muted-foreground pointer-hover:hover:bg-accent/45 pointer-hover:hover:text-foreground',
                   )}
                 >
                   {t(option.labelKey)}

@@ -250,7 +250,7 @@ export const UserMessage = memo(function UserMessage({
           onClick={() => {
             onJumpToQuote?.(replyQuote.stepKey);
           }}
-          className="pointer-hover:hover:bg-accent/60 pointer-hover:hover:text-foreground flex max-w-[min(78%,42rem)] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-2xs text-muted-foreground transition-colors duration-[150ms] focus-visible:outline-2 focus-visible:outline-ring"
+          className="flex max-w-[min(78%,42rem)] items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left text-2xs text-muted-foreground transition-colors duration-[150ms] focus-visible:outline-2 focus-visible:outline-ring pointer-hover:hover:bg-accent/60 pointer-hover:hover:text-foreground"
         >
           <Reply aria-hidden className="size-3 shrink-0" />
           <span className="shrink-0 font-medium">

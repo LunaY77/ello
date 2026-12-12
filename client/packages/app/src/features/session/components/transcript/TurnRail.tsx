@@ -142,7 +142,7 @@ export const TurnRail = memo(function TurnRail({
                     ? 'w-5 bg-foreground'
                     : isActive
                       ? 'w-4 bg-foreground/70'
-                      : 'pointer-hover:group-hover/tick:w-5 pointer-hover:group-hover/tick:bg-foreground w-3 bg-muted-foreground/35 dark:bg-muted-foreground/45',
+                      : 'w-3 bg-muted-foreground/35 dark:bg-muted-foreground/45 pointer-hover:group-hover/tick:w-5 pointer-hover:group-hover/tick:bg-foreground',
                 )}
               />
             </button>

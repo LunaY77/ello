@@ -22,7 +22,7 @@ export function ComposerFrame({
 }: ComposerFrameProps) {
   return (
     <div
-      className="ello-composer-shell w-full"
+      className="ello-composer-shell @container w-full"
       aria-disabled={disabled || undefined}
       data-disabled={disabled ? 'true' : undefined}
     >
@@ -31,7 +31,7 @@ export function ComposerFrame({
           'ello-composer-inner mx-auto w-full',
           flush
             ? 'px-0'
-            : 'ello-composer-inner--dock max-w-[calc(720rem/14+72rem/14)] px-9 pb-4',
+            : 'ello-composer-inner--dock max-w-[calc(720rem/14+72rem/14)] px-9 pb-4 @max-[440px]:px-3 @max-[401px]:px-2',
         )}
       >
         {children}

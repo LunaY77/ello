@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { parseUnifiedDiffPatch } from '../../model/diff';
@@ -691,5 +692,98 @@ describe('Wave 1 UAT Polish (13-item regression suite)', () => {
       '第二轮纯文本回复摘要，不涉及任何文件修改。',
     );
     transcriptView.unmount();
+  });
+
+  it('Wave 1 R2 B2 P1-1: parseUnifiedDiffPatch skips subsequent ---/+++ headers while preserving genuine -- code deletions', () => {
+    const concatenatedPatch = [
+      '--- a/src/demo.sql',
+      '+++ b/src/demo.sql',
+      '@@ -1,3 +1,3 @@',
+      ' SELECT 1;',
+      '--- old comment',
+      '+-- new comment',
+      ' SELECT 2;',
+      'diff --git a/src/demo.sql b/src/demo.sql',
+      'index 1111111..2222222 100644',
+      '--- a/src/demo.sql',
+      '+++ b/src/demo.sql',
+      '@@ -10,2 +10,2 @@',
+      '-SELECT 3;',
+      '+SELECT 4;',
+      ' SELECT 5;',
+    ].join('\n');
+
+    const hunks = parseUnifiedDiffPatch(concatenatedPatch);
+    expect(hunks).toHaveLength(2);
+    expect(hunks[0]?.lines).toEqual([
+      ' SELECT 1;',
+      '--- old comment',
+      '+-- new comment',
+      ' SELECT 2;',
+    ]);
+    expect(hunks[1]?.lines).toEqual(['-SELECT 3;', '+SELECT 4;', ' SELECT 5;']);
+    const allLines = hunks.flatMap((h) => h.lines);
+    expect(allLines.some((l) => l.includes('--- a/'))).toBe(false);
+    expect(allLines.some((l) => l.includes('+++ b/'))).toBe(false);
+  });
+
+  it('Wave 1 R2 B2 P2-4: ChangedFilesCard auto-collapses when defaultExpanded transitions true -> false while keeping manual toggle', async () => {
+    const user = userEvent.setup();
+    const files = [
+      {
+        path: 'src/a.ts',
+        changeType: 'modified' as const,
+        added: 1,
+        deleted: 1,
+      },
+    ];
+    function Harness() {
+      const [isLatest, setIsLatest] = useState(true);
+      const [, setTick] = useState(0);
+      return (
+        <div>
+          <button
+            type="button"
+            data-testid="simulate-next-turn"
+            onClick={() => {
+              setIsLatest(false);
+            }}
+          >
+            next
+          </button>
+          <button
+            type="button"
+            data-testid="simulate-noop-rerender"
+            onClick={() => {
+              setTick((n) => n + 1);
+            }}
+          >
+            tick
+          </button>
+          <ChangedFilesCard files={files} defaultExpanded={isLatest} />
+        </div>
+      );
+    }
+
+    renderWithProviders(<Harness />);
+    const toggle = screen.getByTestId('changed-files-toggle');
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('changed-file-row')).toBeInTheDocument();
+
+    // New turn arrives: defaultExpanded flips true -> false -> auto-collapses
+    await user.click(screen.getByTestId('simulate-next-turn'));
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.getByTestId('changed-file-row').closest('.grid')?.className,
+    ).toContain('grid-rows-[0fr]');
+
+    // User can still manually re-open historical card and it stays open across re-renders
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      screen.getByTestId('changed-file-row').closest('.grid')?.className,
+    ).toContain('grid-rows-[1fr]');
+    await user.click(screen.getByTestId('simulate-noop-rerender'));
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
   });
 });

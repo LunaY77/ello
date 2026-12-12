@@ -118,6 +118,10 @@ const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 /**
  * 将后端 `RunEndedData.changed_files[].patch` 落盘的 unified diff 文本解析为结构化 `Hunk[]`，
  * 供 `ChangedFilesCard` 原地展开并复用 `<DiffView />` 渲染整行红/绿对比视图。
+ *
+ * 兼容同一文件在单轮内多次编辑拼接而成的多段 unified diff（含重复的 `diff --git` /
+ * `index` / `--- ` / `+++ ` 文件头），通过追踪每个 hunk 的剩余旧/新行计数精准区分
+ * 新段文件头与 hunk 内部以 `--` 开头的真实删除代码行，避免渲染出假红绿文件头。
  */
 export function parseUnifiedDiffPatch(patch: string): Hunk[] {
   const rawLines = patch.split(/\r?\n/);
@@ -127,10 +131,48 @@ export function parseUnifiedDiffPatch(patch: string): Hunk[] {
     old_lines: number;
     new_start: number;
     new_lines: number;
+    oldRemaining: number;
+    newRemaining: number;
+    hasExplicitCounts: boolean;
     lines: string[];
   } | null = null;
 
-  for (const line of rawLines) {
+  const isDiffMetaHeader = (line: string): boolean =>
+    line.startsWith('diff --git ') || line.startsWith('index ');
+
+  const isSubsequentFileHeader = (index: number): boolean => {
+    const line = rawLines[index] ?? '';
+    if (isDiffMetaHeader(line)) return true;
+    const nextLine = rawLines[index + 1];
+    const nextNextLine = rawLines[index + 2];
+    const hunkExhausted =
+      current !== null &&
+      current.hasExplicitCounts &&
+      current.oldRemaining <= 0 &&
+      current.newRemaining <= 0;
+
+    if (line.startsWith('--- ')) {
+      if (hunkExhausted) return true;
+      // 即使上一段无显式计数，紧跟 `+++ ` 且其后为 `@@ ` 亦明确为新段文件头
+      if (
+        nextLine !== undefined &&
+        nextLine.startsWith('+++ ') &&
+        (nextNextLine === undefined || HUNK_HEADER_RE.test(nextNextLine))
+      ) {
+        return true;
+      }
+    }
+    if (line.startsWith('+++ ')) {
+      if (hunkExhausted) return true;
+      if (nextLine !== undefined && HUNK_HEADER_RE.test(nextLine)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i] ?? '';
     const match = HUNK_HEADER_RE.exec(line);
     if (match) {
       if (current) hunks.push(current);
@@ -143,6 +185,9 @@ export function parseUnifiedDiffPatch(patch: string): Hunk[] {
         old_lines: oldLines,
         new_start: newStart,
         new_lines: newLines,
+        oldRemaining: oldLines,
+        newRemaining: newLines,
+        hasExplicitCounts: true,
         lines: [],
       };
       continue;
@@ -151,8 +196,7 @@ export function parseUnifiedDiffPatch(patch: string): Hunk[] {
       if (
         line.startsWith('--- ') ||
         line.startsWith('+++ ') ||
-        line.startsWith('diff --git ') ||
-        line.startsWith('index ')
+        isDiffMetaHeader(line)
       ) {
         continue;
       }
@@ -167,9 +211,17 @@ export function parseUnifiedDiffPatch(patch: string): Hunk[] {
           old_lines: 0,
           new_start: 1,
           new_lines: 0,
+          oldRemaining: 0,
+          newRemaining: 0,
+          hasExplicitCounts: false,
           lines: [line],
         };
       }
+      continue;
+    }
+    if (isSubsequentFileHeader(i)) {
+      hunks.push(current);
+      current = null;
       continue;
     }
     if (
@@ -179,6 +231,16 @@ export function parseUnifiedDiffPatch(patch: string): Hunk[] {
       line.startsWith('\\')
     ) {
       current.lines.push(line);
+      if (current.hasExplicitCounts) {
+        if (line.startsWith(' ')) {
+          current.oldRemaining -= 1;
+          current.newRemaining -= 1;
+        } else if (line.startsWith('-')) {
+          current.oldRemaining -= 1;
+        } else if (line.startsWith('+')) {
+          current.newRemaining -= 1;
+        }
+      }
     }
   }
   if (current) hunks.push(current);

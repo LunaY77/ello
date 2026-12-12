@@ -61,16 +61,8 @@
   container-type: inline-size;
 }
 
-@container (max-width: 520px) {
-  .ello-composer-inner--dock {
-    padding-inline: 12px;
-  }
-}
-
+/* 窄列水平内边距与 Transcript 主列共用同一套 @container 断点（>=440px 留出 TurnRail 槽位，<=439px / <=400px 同步收紧） */
 @container (max-width: 400px) {
-  .ello-composer-inner--dock {
-    padding-inline: 8px;
-  }
   .ello-composer-footer-project {
     display: none;
   }

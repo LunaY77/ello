@@ -493,3 +493,150 @@ def test_run_ended_data_changed_files_roundtrip_and_legacy_compat() -> None:
         {"seq": 8, "kind": "run.ended", "data": {"run_id": "r0", "at": now.isoformat(), "status": "completed"}}
     )
     assert legacy.data.changed_files == ()
+
+
+def test_tracker_multi_edit_same_file_strips_duplicate_diff_headers(tmp_path: Path) -> None:
+    """同一轮对同一文件多次编辑时，后续补丁的重复 ---/+++ 文件头应被剥离，保留干净的多 hunk diff。"""
+    tracker = ChangedFilesTracker()
+    first = "--- a/src/demo.ts\n+++ b/src/demo.ts\n@@ -1,2 +1,2 @@\n-const a = 1;\n+const a = 2;\n const b = 3;"
+    second = "--- a/src/demo.ts\n+++ b/src/demo.ts\n@@ -10,2 +10,2 @@\n-const c = 4;\n+const c = 5;\n const d = 6;"
+    tracker.record(str(tmp_path / "src/demo.ts"), cwd=tmp_path, additions=1, deletions=1, patch=first)
+    tracker.record(str(tmp_path / "src/demo.ts"), cwd=tmp_path, additions=1, deletions=1, patch=second)
+
+    snap = tracker.snapshot()
+    assert len(snap) == 1
+    patch = snap[0].patch or ""
+    assert patch.count("--- a/src/demo.ts") == 1
+    assert patch.count("+++ b/src/demo.ts") == 1
+    assert "@@ -1,2 +1,2 @@" in patch
+    assert "@@ -10,2 +10,2 @@" in patch
+    assert snap[0].additions == 2
+    assert snap[0].deletions == 2
+
+
+def test_claude_multi_tool_result_frame_ignores_read_block(tmp_path: Path) -> None:
+    """单条 user 帧同时包含 Read 与 Edit 两个 tool_result 时，仅 Edit 可消费顶层 structuredPatch。"""
+    req = _make_request(tmp_path)
+    state = SubprocessStreamState()
+    redactor = SecretRedactor()
+
+    def _redact_out(_name: str, payload: Any) -> Any:
+        return payload
+
+    translate_claude_ndjson_event(
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tu_read",
+                        "name": "Read",
+                        "input": {"file_path": str(tmp_path / "readme.md")},
+                    },
+                    {
+                        "type": "tool_use",
+                        "id": "tu_edit",
+                        "name": "Edit",
+                        "input": {
+                            "file_path": str(tmp_path / "app.py"),
+                            "old_string": "x",
+                            "new_string": "y",
+                        },
+                    },
+                ]
+            },
+        },
+        req,
+        state,
+        default_context_window=200_000,
+        redact_output=_redact_out,
+        redact_text=redactor.redact_text,
+    )
+    translate_claude_ndjson_event(
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "tu_read", "is_error": False, "content": "file content"},
+                    {"type": "tool_result", "tool_use_id": "tu_edit", "is_error": False, "content": "Updated"},
+                ]
+            },
+            "tool_use_result": {
+                "filePath": str(tmp_path / "app.py"),
+                "structuredPatch": [
+                    {"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": ["-x", "+y"]}
+                ],
+            },
+        },
+        req,
+        state,
+        default_context_window=200_000,
+        redact_output=_redact_out,
+        redact_text=redactor.redact_text,
+    )
+
+    snap = state.changed_files_snapshot()
+    assert len(snap) == 1
+    assert snap[0].path == "app.py"
+    assert snap[0].additions == 1
+    assert snap[0].deletions == 1
+
+
+def test_agy_duplicate_diff_across_in_progress_and_completed_is_idempotent(tmp_path: Path) -> None:
+    """AGY 同一 call_id 在 in_progress 与 completed 重复携带相同 diff 块时，增删行数不得翻倍。"""
+    req = _make_request(tmp_path)
+    state = SubprocessStreamState()
+    redactor = SecretRedactor()
+
+    async def _noop_respond(
+        _rpc_id: object,
+        _result: Any = None,
+        _error: Any = None,
+    ) -> bool:
+        return True
+
+    router = AgyAcpEventRouter(
+        request=req,
+        stream_state=state,
+        run_redactor=redactor,
+        span_bridge=cast(Any, _NoopSpanBridge()),
+        emit=lambda _ev: None,
+        respond=_noop_respond,
+    )
+
+    diff_block = {"type": "diff", "path": str(tmp_path / "dup.py"), "oldText": "a = 1\n", "newText": "a = 2\nb = 3\n"}
+    router.handle_notification(
+        "session/update",
+        {
+            "sessionId": "acp-s1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "agy_dup_1",
+                "title": "edit_file",
+                "kind": "edit",
+                "status": "in_progress",
+                "content": [diff_block],
+            },
+        },
+    )
+    router.handle_notification(
+        "session/update",
+        {
+            "sessionId": "acp-s1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "agy_dup_1",
+                "title": "edit_file",
+                "kind": "edit",
+                "status": "completed",
+                "content": [diff_block],
+            },
+        },
+    )
+
+    snap = state.changed_files_snapshot()
+    assert len(snap) == 1
+    assert snap[0].path == "dup.py"
+    assert snap[0].additions == 2
+    assert snap[0].deletions == 1
