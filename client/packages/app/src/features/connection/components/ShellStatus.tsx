@@ -1,5 +1,6 @@
 import { AlertTriangle, Bell, BellOff, Loader2, RefreshCw } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { toast } from 'sonner';
 
 import { useShell } from '../model/context';
 import { queryKeys } from '../model/query-keys';
@@ -26,8 +27,10 @@ import {
 } from '@/components/ui/tooltip';
 import { useI18n } from '@/hooks/use-i18n';
 import type { AgyQuotaSnapshot, Health } from '@/lib/api';
+import { describeError } from '@/lib/errors';
 import { healthReasons, openReason } from '@/lib/health';
 import { shortcutText } from '@/lib/keymap';
+import { logger } from '@/lib/logger';
 import { useConnectionView } from '@/store/connection';
 import { getOverlaysActions } from '@/store/overlays';
 import { useDndPrefs, usePrefsActions } from '@/store/prefs';
@@ -146,14 +149,30 @@ export function ShellStatus({
     );
   }, [sessionContext]);
 
+  const effectiveAgyQuota: AgyQuotaSnapshot | null =
+    agyQuotaOverride !== undefined
+      ? agyQuotaOverride
+      : (agyQuotaQuery.data ?? null);
+  const showAgyQuotaChip =
+    agyQuotaOverride !== undefined
+      ? agyQuotaOverride !== null
+      : (effectivePhase === 'live' || effectivePhase === 'degraded') &&
+        (agyInstalled ||
+          (effectiveAgyQuota !== null &&
+            effectiveAgyQuota.status !== 'unavailable'));
+
   // 计算左侧占用率：优先响应当前活跃会话实时上下文水位（消费 context.updated），无上下文或为 0 时回退账户配额。
+  // 当专属 `<AgyQuotaChip />` 已展示时过滤掉 `unit === 'quota_percent'`，避免在 24px 底栏重复展示 AGY 百分比或泄露亮琥珀告警色。
   const quotaPercent = useMemo<number | null>(() => {
     if (quotaPercentOverride !== undefined) return quotaPercentOverride;
     if (effectivePhase !== 'live' && effectivePhase !== 'degraded') return null;
     if (contextPercent !== null && contextPercent > 0) {
       return contextPercent;
     }
-    const limits = usageQuery.data?.limits;
+    const rawLimits = usageQuery.data?.limits;
+    const limits = showAgyQuotaChip
+      ? rawLimits?.filter((item) => item.unit !== 'quota_percent')
+      : rawLimits;
     if (!limits || limits.length === 0) {
       return contextPercent;
     }
@@ -175,24 +194,13 @@ export function ShellStatus({
     contextPercent,
     effectivePhase,
     quotaPercentOverride,
+    showAgyQuotaChip,
     usageQuery.data?.limits,
   ]);
 
   const isLimitReached = quotaPercent !== null && quotaPercent >= 100;
   const isQuotaWarn =
     quotaPercent !== null && quotaPercent >= 90 && quotaPercent < 100;
-
-  const effectiveAgyQuota: AgyQuotaSnapshot | null =
-    agyQuotaOverride !== undefined
-      ? agyQuotaOverride
-      : (agyQuotaQuery.data ?? null);
-  const showAgyQuotaChip =
-    agyQuotaOverride !== undefined
-      ? agyQuotaOverride !== null
-      : (effectivePhase === 'live' || effectivePhase === 'degraded') &&
-        (agyInstalled ||
-          (effectiveAgyQuota !== null &&
-            effectiveAgyQuota.status !== 'unavailable'));
 
   const handleRefreshAgyQuota = () => {
     if (agyRefreshing) return;
@@ -215,12 +223,22 @@ export function ShellStatus({
     if (shell) {
       void shell.api
         .startAgyAuthLogin({ intent })
-        .then(() =>
-          shell.queryClient.invalidateQueries({
+        .then((flow) => {
+          void shell.queryClient.invalidateQueries({
             queryKey: queryKeys.agyAuth(),
-          }),
-        )
-        .catch(() => undefined);
+          });
+          if (flow.phase === 'failed' && flow.error) {
+            toast.error(flow.error);
+          }
+        })
+        .catch((error: unknown) => {
+          const msg = describeError(error).text;
+          logger.warn('从底部额度浮层启动 Antigravity Google 登录失败', {
+            intent,
+            error: msg,
+          });
+          toast.error(msg);
+        });
     }
     getOverlaysActions().openSettings('engines');
   };

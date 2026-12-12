@@ -121,4 +121,67 @@ describe('AgySignInCard (RFC-1C §2.3)', () => {
       ),
     ).toBe(true);
   });
+
+  it('ignores stale cancelled remoteFlow and starts a fresh login flow when reopened (P1-1)', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+
+    const first = renderWithProviders(
+      <AgySignInCard intent="change_account" autoStart />,
+      { gate: true, shell: createTestShell(backend) },
+    );
+    await screen.findByTestId('agy-signin-open-browser');
+    await user.click(screen.getByTestId('agy-signin-cancel'));
+    expect(backend.agyAuthStatus.flow?.phase).toBe('cancelled');
+    const cancelledFlowId = backend.agyAuthStatus.flow?.flow_id;
+    first.unmount();
+
+    // Reopen card while server still retains the terminal cancelled flow
+    renderWithProviders(<AgySignInCard intent="change_account" autoStart />, {
+      gate: true,
+      shell: createTestShell(backend),
+    });
+
+    expect(
+      await screen.findByTestId('agy-signin-open-browser'),
+    ).toBeInTheDocument();
+    expect(backend.agyAuthStatus.flow?.phase).toBe('waiting');
+    expect(backend.agyAuthStatus.flow?.flow_id).not.toBe(cancelledFlowId);
+  });
+
+  it('ignores stale signedIn remoteFlow on subsequent switch-account and never fires a bogus onSignedIn (P1-1)', async () => {
+    const backend = new FakeBackend();
+    backend.agyAuthStatus = {
+      authenticated: true,
+      auth_mode: 'personal_subscription',
+      flow: {
+        flow_id: 'agy_login_previous_done',
+        intent: 'sign_in',
+        phase: 'signedIn',
+        url: null,
+        opens_host_browser: true,
+        expires_at: null,
+        error: null,
+      },
+    };
+    const onSignedIn = vi.fn();
+
+    renderWithProviders(
+      <AgySignInCard
+        intent="change_account"
+        autoStart
+        onSignedIn={onSignedIn}
+      />,
+      { gate: true, shell: createTestShell(backend) },
+    );
+
+    expect(
+      await screen.findByTestId('agy-signin-open-browser'),
+    ).toBeInTheDocument();
+    expect(onSignedIn).not.toHaveBeenCalled();
+    expect(backend.agyAuthStatus.flow?.flow_id).not.toBe(
+      'agy_login_previous_done',
+    );
+    expect(backend.agyAuthStatus.flow?.phase).toBe('waiting');
+  });
 });

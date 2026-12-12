@@ -328,10 +328,12 @@ export function EnginesSection({ agyAuthOverride }: EnginesSectionProps) {
                         </Button>
                       )}
 
-                      {canOperateAgy && agyAuthenticated === false && (
+                      {canOperateAgy && agyAuthenticated !== true && (
                         <Button
                           type="button"
-                          variant="default"
+                          variant={
+                            agyAuthenticated === false ? 'default' : 'outline'
+                          }
                           size="xs"
                           data-testid="agy-engines-signin-btn"
                           onClick={() => {

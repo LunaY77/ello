@@ -160,4 +160,83 @@ describe('ShellStatus (C07 24px StatusBar)', () => {
 
     expect(await screen.findByText('64%')).toBeInTheDocument();
   });
+
+  it('excludes quota_percent AGY limits from status-quota-chip when AgyQuotaChip is active so bottom bar never duplicates 92% or leaks amber warning (P1-3)', async () => {
+    const backend = new FakeBackend();
+    backend.agyQuota = {
+      status: 'ok',
+      fetched_at: '2026-12-12T10:00:00.000Z',
+      stale: false,
+      error_message: null,
+      most_constrained_percent: 92,
+      buckets: [
+        {
+          id: 'gemini-weekly',
+          group: 'Gemini models',
+          label: 'Weekly',
+          window: 'weekly',
+          window_minutes: 10080,
+          remaining_fraction: 0.08,
+          used_percent: 92,
+          resets_at: '2026-12-13T03:00:00.000Z',
+        },
+      ],
+    };
+    const shell = createTestShell(backend);
+    // Inject AGY quota_percent (92%) alongside normal concurrency limit (0%) into /v1/usage cache
+    const baseFetch = backend.fetch;
+    shell.shellOptions.fetch = async (input, init) => {
+      const res = await baseFetch(input, init);
+      const url =
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.href
+            : input.url;
+      if (url.includes('/v1/usage')) {
+        const json = (await res.json()) as {
+          limits: Record<string, unknown>[];
+        };
+        json.limits = [
+          {
+            id: 'global:concurrent',
+            harness: null,
+            label: 'Global concurrent runs',
+            used: 0,
+            limit: 6,
+            used_percent: 0,
+            unit: 'concurrent_runs',
+            resets_at: null,
+          },
+          {
+            id: 'agy:gemini-weekly',
+            harness: 'agy',
+            label: 'Gemini models · Weekly',
+            used: 92,
+            limit: 100,
+            used_percent: 92,
+            unit: 'quota_percent',
+            resets_at: '2026-12-13T03:00:00.000Z',
+          },
+        ];
+        return new Response(JSON.stringify(json), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return res;
+    };
+
+    renderWithProviders(<ShellStatus />, { shell });
+
+    expect(await screen.findByText('92%')).toBeInTheDocument();
+    const agyChip = screen.getByTestId('agy-quota-chip');
+    expect(agyChip).toHaveTextContent('Gemini');
+    expect(agyChip).toHaveTextContent('92%');
+
+    // Adjacent status-quota-chip must NOT duplicate 92% or highlight in amber warning color
+    const statusChip = screen.getByTestId('status-quota-chip');
+    expect(statusChip).not.toHaveTextContent('92%');
+    expect(statusChip.className).not.toContain('text-[var(--warning)]');
+  });
 });

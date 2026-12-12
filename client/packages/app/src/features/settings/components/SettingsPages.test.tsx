@@ -269,4 +269,23 @@ describe('C31 technical sections unification', () => {
       within(agyRow).getByTestId('agy-engines-switch-btn'),
     ).toBeInTheDocument();
   });
+
+  it('keeps Google sign-in button available when AGY authenticated state is null/unknown', async () => {
+    const backend = new FakeBackend();
+    backend.agyAuthStatus = {
+      authenticated: null,
+      auth_mode: 'unknown',
+      flow: null,
+    };
+    backend.harnesses = backend.harnesses.map((h) =>
+      h.harness_id === 'agy' ? { ...h, authenticated: null } : h,
+    );
+
+    render(<EnginesSection />, backend);
+
+    const agyRow = await screen.findByTestId('engine-row-agy');
+    expect(
+      await within(agyRow).findByTestId('agy-engines-signin-btn'),
+    ).toBeInTheDocument();
+  });
 });

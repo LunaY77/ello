@@ -151,24 +151,50 @@ export function AgySignInCard({
 
   const notifiedFlowIdRef = useRef<string | null>(null);
   const autoStartedRef = useRef(false);
+  const copyTimerRef = useRef<number | null>(null);
 
-  // 合并服务端实时快照与本地乐观状态：当服务端 `flow_id` 与本地一致或本地为空时采用服务端最新阶段
+  // 合并服务端实时快照与本地状态：
+  // 严禁复用服务端残留的旧终态流（cancelled / signedIn / failed / expired），
+  // 仅当服务端快照与本卡片本次启动的 flow_id 一致，或本卡片尚无本地流且服务端正处于活跃态时才采纳。
   const remoteFlow = useLiveStatus
     ? (authStatusQuery.data?.flow ?? null)
     : null;
+  const eligibleRemoteFlow =
+    remoteFlow &&
+    ((localFlow !== null && remoteFlow.flow_id === localFlow.flow_id) ||
+      (localFlow === null && ACTIVE_PHASES.has(remoteFlow.phase)))
+      ? remoteFlow
+      : null;
+
   const flow: AgyAuthFlowStatus | null = (() => {
     if (initialFlow !== null && localFlow === initialFlow) return initialFlow;
-    if (
-      remoteFlow &&
-      (!localFlow || remoteFlow.flow_id === localFlow.flow_id)
-    ) {
-      return remoteFlow;
-    }
-    return localFlow ?? remoteFlow;
+    if (eligibleRemoteFlow) return eligibleRemoteFlow;
+    return localFlow;
   })();
 
   const phase: AgySignInPhase | 'idle' = flow?.phase ?? 'idle';
   const isActive = flow !== null && ACTIVE_PHASES.has(flow.phase);
+
+  // 挂载时若附着到外部已启动的活跃登录流（如从左下角浮层发起），立即锁定其 flow_id 以便追踪后续终态
+  useEffect(() => {
+    if (
+      localFlow === null &&
+      remoteFlow !== null &&
+      ACTIVE_PHASES.has(remoteFlow.phase)
+    ) {
+      setLocalFlow(remoteFlow);
+    }
+  }, [localFlow, remoteFlow]);
+
+  // 卸载时清理剪贴板复制提示定时器，防止未卸载组件更新状态
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // 同步外部受控 initialFlow 变更（Storybook Controls 切换时生效）
   useEffect(() => {
@@ -191,10 +217,15 @@ export function AgySignInCard({
     };
   }, [flow?.expires_at, isActive, nowMsOverride]);
 
-  // 登录成功终态只通知一次，并失效相关服务端查询缓存
+  // 登录成功终态只针对本卡片发起/附着的有效流程通知一次，并失效相关服务端查询缓存
   useEffect(() => {
+    const ownedByCard =
+      flow !== null &&
+      (localFlow?.flow_id === flow.flow_id ||
+        initialFlow?.flow_id === flow.flow_id);
     if (
-      flow?.phase === 'signedIn' &&
+      ownedByCard &&
+      flow.phase === 'signedIn' &&
       notifiedFlowIdRef.current !== flow.flow_id
     ) {
       notifiedFlowIdRef.current = flow.flow_id;
@@ -212,7 +243,7 @@ export function AgySignInCard({
       }
       onSignedIn?.();
     }
-  }, [flow?.flow_id, flow?.phase, onSignedIn, shell]);
+  }, [flow, initialFlow?.flow_id, localFlow?.flow_id, onSignedIn, shell]);
 
   const handleStart = useCallback(async () => {
     if (starting) return;
@@ -292,7 +323,11 @@ export function AgySignInCard({
       toast.success(
         pick({ zh: '已复制 Google 登录链接', en: 'Sign-in link copied' }),
       );
-      window.setTimeout(() => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
         setCopied(false);
       }, 1_800);
     } catch {

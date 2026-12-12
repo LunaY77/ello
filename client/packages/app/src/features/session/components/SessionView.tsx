@@ -35,6 +35,7 @@ import {
 } from './transcript/transcript-rewind';
 import {
   getTranscriptState,
+  resolveAuthRequiredFailure,
   useTranscriptStore,
   type HandoffStrategy,
   type MemoryTidyRun as TranscriptMemoryTidyRun,
@@ -671,13 +672,8 @@ function SessionPane({
       };
     }
     if (activeRunId !== null) return null;
-    const latestAuthStreamError = [...runErrors]
-      .reverse()
-      .find((err) => err.code === 'HARNESS_AUTH_REQUIRED');
-    const isAuthRequired =
-      (lastEndedStep?.status === 'failed' &&
-        lastEndedStep.errorCode === 'HARNESS_AUTH_REQUIRED') ||
-      Boolean(latestAuthStreamError);
+    const authFailure = resolveAuthRequiredFailure(lastEndedStep, runErrors);
+    const isAuthRequired = authFailure !== null;
     const isModelUnavailable =
       lastEndedStep?.status === 'failed' &&
       lastEndedStep.errorCode === 'MODEL_UNAVAILABLE';
@@ -686,18 +682,17 @@ function SessionPane({
       lastEndedStep?.status === 'interrupted';
     if (!isAuthRequired && !isModelUnavailable && !isInterrupted) return null;
     const runKey =
+      authFailure?.runKey ??
       lastEndedStep?.runId ??
-      latestAuthStreamError?.runId ??
       session?.updated_at ??
       'interrupted';
     if (dismissedResumeRun === runKey) return null;
 
-    if (isAuthRequired) {
+    if (authFailure) {
       return {
         runKey,
         kind: 'auth_required' as const,
-        reason:
-          lastEndedStep?.errorMessage ?? latestAuthStreamError?.message ?? null,
+        reason: authFailure.reason,
         unavailableModel: ctx.model,
         currentHarness: harnessText(ctx.engine),
         fallbackModels: [] as FallbackModelOption[],

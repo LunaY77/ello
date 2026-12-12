@@ -42,6 +42,8 @@ export interface ResumeBannerProps {
   authExpandedDefault?: boolean;
   /** `auth_required` 场景下是否已登录完成（供 Storybook 演示登录后一键重试态）。 */
   authSignedInDefault?: boolean;
+  /** `auth_required` 场景下供 Storybook / 单测注入固定倒计时基准。 */
+  authNowMsOverride?: number;
 }
 
 const DEFAULT_FALLBACKS: readonly FallbackModelOption[] = [
@@ -68,6 +70,7 @@ export function ResumeBanner({
   authFlowOverride = null,
   authExpandedDefault = false,
   authSignedInDefault = false,
+  authNowMsOverride,
 }: ResumeBannerProps) {
   const { t, pick } = useI18n();
   const selectId = useId();
@@ -198,6 +201,7 @@ export function ResumeBanner({
                 intent="sign_in"
                 initialFlow={authFlowOverride}
                 autoStart={authFlowOverride === null}
+                nowMsOverride={authNowMsOverride}
                 onSignedIn={() => {
                   setAuthCompleted(true);
                   setAuthExpanded(false);
