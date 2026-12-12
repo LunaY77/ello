@@ -16,11 +16,6 @@ import {
 import { Button } from '@/components/ui/button';
 import { useShell } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
-import {
-  extractBotIdFromSpaceKey,
-  getWorkbenchActions,
-  getWorkbenchState,
-} from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
 export interface ElloVisualCardProps {
@@ -215,27 +210,8 @@ export const ElloVisualCard = memo(function ElloVisualCard({
   }, [channel, effectiveRevision, postTheme, srcDoc, tripwireTripped]);
 
   const handleOpenRightSplit = useCallback(() => {
-    if (!rawHtml) return;
-    if (onOpenInRightSplit) {
-      onOpenInRightSplit({ file, title: displayTitle, html: rawHtml });
-      return;
-    }
-    const wbState = getWorkbenchState();
-    const targetBotId =
-      extractBotIdFromSpaceKey(wbState.activeSpaceKey) ??
-      extractBotIdFromSpaceKey(wbState.lastBotSpaceKey);
-    if (!targetBotId) return;
-    getWorkbenchActions().openToolTab(
-      targetBotId,
-      {
-        kind: 'preview',
-        id: `preview:visual:${file}`,
-        title: displayTitle,
-        filePath: file,
-        previewHtml: rawHtml,
-      },
-      'secondary',
-    );
+    if (!rawHtml || !onOpenInRightSplit) return;
+    onOpenInRightSplit({ file, title: displayTitle, html: rawHtml });
   }, [displayTitle, file, onOpenInRightSplit, rawHtml]);
 
   const handleExportHtml = useCallback(() => {
@@ -271,18 +247,20 @@ export const ElloVisualCard = memo(function ElloVisualCard({
             'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100',
           )}
         >
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            data-testid="ello-visual-open-split"
-            onClick={handleOpenRightSplit}
-          >
-            <span>
-              {pick({ zh: '在右分屏打开', en: 'Open in right split' })}
-            </span>
-            <ArrowUpRight aria-hidden className="ml-0.5 size-3" />
-          </Button>
+          {onOpenInRightSplit ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              data-testid="ello-visual-open-split"
+              onClick={handleOpenRightSplit}
+            >
+              <span>
+                {pick({ zh: '在右分屏打开', en: 'Open in right split' })}
+              </span>
+              <ArrowUpRight aria-hidden className="ml-0.5 size-3" />
+            </Button>
+          ) : null}
           <Button
             type="button"
             variant="ghost"

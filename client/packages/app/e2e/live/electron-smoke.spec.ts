@@ -231,91 +231,58 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
     }, realLocalToken);
     expect(tokenLeaked).toBe(false);
 
-    // 4.6 真机 Electron 40 验证 ello-preview:// 授权 IPC + 隔离 iframe 真实 HTTP 200 渲染 + 撤销
-    const previewSmokeHtmlPath = join(elloHome, 'preview-smoke.html');
-    const nonHtmlSecretPath = join(elloHome, 'secret.env');
+    // 4.6 真机 Electron 40 验证 WebContentsView 受控 file:// 直开本地 HTML + 敏感目录拦截
+    const localWorkspaceDir = mkdtempSync(join(tmpdir(), 'ello-smoke-ws-'));
+    const smokeHtmlPath = join(localWorkspaceDir, 'preview-smoke.html');
     writeFileSync(
-      previewSmokeHtmlPath,
-      '<!doctype html><html><head><meta charset="utf-8"><title>Smoke Preview</title></head><body><h1>Ello Preview Protocol Live OK</h1><p id="status">pending</p><script>document.getElementById("status").textContent = "script-ok";</script></body></html>',
+      smokeHtmlPath,
+      '<!doctype html><html><head><meta charset="utf-8"><title>Local HTML Smoke</title></head><body><h1>Ello Local HTML Live OK</h1></body></html>',
       'utf8',
     );
-    writeFileSync(nonHtmlSecretPath, 'SECRET_TOKEN=blocked\n', 'utf8');
+    try {
+      const localBrowserCheck = await page.evaluate(
+        async ({ htmlPath, workspaceRoot, sensitiveHome }) => {
+          const desktop = window.elloDesktop;
+          if (!desktop) {
+            throw new Error('window.elloDesktop is unavailable');
+          }
+          const htmlUrl = `file://${htmlPath}`;
+          let rejectedSensitiveRoot = false;
+          try {
+            await desktop.createBrowserTab({
+              browserTabId: 'btab_smoke_bad',
+              profileId: 'default',
+              url: htmlUrl,
+              allowedLocalRoot: sensitiveHome,
+            });
+          } catch {
+            rejectedSensitiveRoot = true;
+          }
 
-    const previewAuth = await page.evaluate(async (allowedRoot) => {
-      const desktop = window.elloDesktop;
-      if (!desktop) {
-        throw new Error('window.elloDesktop is unavailable');
-      }
-      let rejectedNonHtml = false;
-      try {
-        await desktop.authorizeHtmlPreview({
-          filePath: 'secret.env',
-          allowedRoot,
-        });
-      } catch {
-        rejectedNonHtml = true;
-      }
+          const snap = await desktop.createBrowserTab({
+            browserTabId: 'btab_smoke_local',
+            profileId: 'default',
+            url: htmlUrl,
+            allowedLocalRoot: workspaceRoot,
+          });
+          await desktop.closeBrowserTab('btab_smoke_local');
+          return {
+            rejectedSensitiveRoot,
+            openedUrl: snap.url,
+          };
+        },
+        {
+          htmlPath: smokeHtmlPath,
+          workspaceRoot: localWorkspaceDir,
+          sensitiveHome: elloHome,
+        },
+      );
 
-      const auth = await desktop.authorizeHtmlPreview({
-        filePath: 'preview-smoke.html',
-        allowedRoot,
-      });
-
-      const iframe = document.createElement('iframe');
-      iframe.dataset.testid = 'smoke-ello-preview-iframe';
-      iframe.setAttribute('sandbox', 'allow-scripts');
-      iframe.setAttribute('referrerpolicy', 'no-referrer');
-      iframe.style.width = '400px';
-      iframe.style.height = '160px';
-      iframe.style.border = '0';
-
-      await new Promise<void>((resolveLoad, rejectLoad) => {
-        const timer = window.setTimeout(() => {
-          rejectLoad(new Error('Timed out loading ello-preview:// iframe'));
-        }, 10_000);
-        iframe.addEventListener(
-          'load',
-          () => {
-            window.clearTimeout(timer);
-            resolveLoad();
-          },
-          { once: true },
-        );
-        iframe.src = auth.previewUrl;
-        document.body.appendChild(iframe);
-      });
-
-      return {
-        rejectedNonHtml,
-        token: auth.token,
-        previewUrl: auth.previewUrl,
-        partition: auth.partition,
-      };
-    }, elloHome);
-
-    expect(previewAuth.rejectedNonHtml).toBe(true);
-    expect(previewAuth.partition).toBe('ello-doc-preview');
-    expect(previewAuth.previewUrl).toMatch(
-      /^ello-preview:\/\/local\/[0-9a-f]+\/preview-smoke\.html$/,
-    );
-
-    const previewFrame = page.frameLocator(
-      '[data-testid="smoke-ello-preview-iframe"]',
-    );
-    await expect(
-      previewFrame.getByRole('heading', {
-        name: 'Ello Preview Protocol Live OK',
-      }),
-    ).toBeVisible();
-    await expect(previewFrame.locator('#status')).toHaveText('script-ok');
-
-    const revokedResult = await page.evaluate(async (token) => {
-      document
-        .querySelector('[data-testid="smoke-ello-preview-iframe"]')
-        ?.remove();
-      return await window.elloDesktop?.revokeHtmlPreview(token);
-    }, previewAuth.token);
-    expect(revokedResult).toEqual({ revoked: true });
+      expect(localBrowserCheck.rejectedSensitiveRoot).toBe(true);
+      expect(localBrowserCheck.openedUrl).toContain('preview-smoke.html');
+    } finally {
+      rmSync(localWorkspaceDir, { recursive: true, force: true });
+    }
 
     // 5. 严格零错误断言
     expect(fileNotFoundErrors).toEqual([]);

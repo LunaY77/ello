@@ -48,10 +48,10 @@ export type SpaceTabKind =
   | 'home'
   | 'session'
   | 'draft'
+  | 'launcher'
   | 'terminal'
   | 'browser'
   | 'file'
-  | 'preview'
   | 'fork'
   | 'group';
 
@@ -71,7 +71,7 @@ export interface StageReadyNotice {
 
 export type SpacePaneKey = 'primary' | 'secondary';
 
-export type InspectorTab = 'home' | 'memory' | 'settings';
+export type InspectorTab = 'home' | 'chats' | 'memory' | 'settings';
 
 export interface SpaceTab {
   /** home:${botId} | session:${sid} | draft:${botId}:${n} | term:${tid} | browser:${btabId} | file:${path} | group:${gid} */
@@ -97,14 +97,16 @@ export interface SpaceTab {
   revealLine?: number;
   /** 自动铺场租约 ID（`run` / `session` / `acceptance` / `manual`），用于标签状态点与自动清场。 */
   leaseId?: string;
-  /** 内嵌 HTML 预览内容（`::ello-visual` 放大或端侧 HTML 预览直开）。 */
-  previewHtml?: string;
+  /** 本地 `file://` 浏览器标签页授权的工作区根目录绝对路径。 */
+  allowedLocalRoot?: string;
   /** 终端前台有活跃命令运行时为 true，在标签上显示轻状态点。 */
   hasActiveProcess?: boolean;
   /** 会话存在未读提醒时为 true。 */
   hasUnread?: boolean;
   /** 旁路 `btw` 分支对话元数据（由 Fork 入口打开于右侧分屏）。 */
   forkTab?: PanelTab;
+  /** 瞬态 `launcher` 标签关闭或向对侧分屏提升时，恢复打开启动器前所在标签 ID（绝不持久化）。 */
+  returnTabId?: string;
 }
 
 export interface SpacePaneState {
@@ -177,7 +179,7 @@ export interface OpenSessionTabInput {
 }
 
 export interface OpenToolTabInput {
-  kind: 'terminal' | 'browser' | 'file' | 'preview' | 'fork';
+  kind: 'terminal' | 'browser' | 'file' | 'fork';
   id?: string;
   title?: string;
   terminalId?: string;
@@ -187,7 +189,8 @@ export interface OpenToolTabInput {
   viewMode?: SpaceFileViewMode;
   revealLine?: number;
   leaseId?: string;
-  previewHtml?: string;
+  /** 本地 `file://` 浏览器标签页授权的工作区根目录绝对路径。 */
+  allowedLocalRoot?: string;
   /** 浏览器标签同源复用（`--reuse-origin`）：若目标分屏已有同 origin 浏览器标签则原地导航。 */
   reuseOrigin?: boolean;
   /** 是否聚焦目标标签与分屏（默认 true；false 时后台挂载不抢焦点）。 */
@@ -202,7 +205,7 @@ export interface WorkbenchState {
   activeSpaceKey: SpaceKey | null;
   lastBotSpaceKey: BotSpaceKey | null;
   spacesByKey: Record<SpaceKey, BotSpaceLayout>;
-  /** 右侧精简三切页（`Home` / `Memory` / `Settings`）。 */
+  /** 右侧四切页（`Home` / `Chats` / `Memory` / `Settings`）。 */
   inspectorTab: InspectorTab;
 
   // ---- 兼容过渡与界面辅助态 ----
@@ -242,6 +245,17 @@ export interface WorkbenchActions {
     botId: string,
     title?: string,
     pane?: SpacePaneKey,
+  ) => SpaceTab;
+  openLauncherTab: (
+    botId: string,
+    pane?: SpacePaneKey,
+    title?: string,
+  ) => SpaceTab;
+  promoteLauncherTab: (
+    botId: string,
+    launcherTabId: string,
+    nextTab: SpaceTab,
+    options?: { targetPane?: SpacePaneKey },
   ) => SpaceTab;
   promoteDraftTab: (
     botId: string,
@@ -335,10 +349,10 @@ const VALID_SPACE_TAB_KINDS = new Set<SpaceTabKind>([
   'home',
   'session',
   'draft',
+  'launcher',
   'terminal',
   'browser',
   'file',
-  'preview',
   'fork',
   'group',
 ]);
@@ -541,8 +555,8 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
     return null;
   }
   const kind = raw.kind as SpaceTabKind;
-  // 持久化快照不恢复未发送的草稿标签
-  if (kind === 'draft') return null;
+  // 持久化快照不恢复瞬态草稿与新标签启动器
+  if (kind === 'draft' || kind === 'launcher') return null;
   return {
     id: raw.id,
     kind,
@@ -564,6 +578,9 @@ function sanitizeSpaceTab(raw: unknown): SpaceTab | null {
       : {}),
     ...(typeof raw.url === 'string' ? { url: raw.url } : {}),
     ...(typeof raw.filePath === 'string' ? { filePath: raw.filePath } : {}),
+    ...(typeof raw.allowedLocalRoot === 'string' && raw.allowedLocalRoot.trim()
+      ? { allowedLocalRoot: raw.allowedLocalRoot.trim() }
+      : {}),
     ...(typeof raw.viewMode === 'string' &&
     VALID_FILE_VIEW_MODES.has(raw.viewMode as SpaceFileViewMode)
       ? { viewMode: raw.viewMode as SpaceFileViewMode }
@@ -694,7 +711,9 @@ export function sanitizeWorkbenchSpacesSnapshot(
     rawLastBot && rawLastBot in spacesByKey ? rawLastBot : null;
 
   const inspectorTab: InspectorTab =
-    raw.inspectorTab === 'memory' || raw.inspectorTab === 'settings'
+    raw.inspectorTab === 'chats' ||
+    raw.inspectorTab === 'memory' ||
+    raw.inspectorTab === 'settings'
       ? raw.inspectorTab
       : 'home';
 
@@ -719,7 +738,7 @@ export function buildPersistedWorkbenchSpaces(
     const stripPane = (pane: SpacePaneState): SpaceTab[] =>
       enforcePaneCap(
         pane.tabs
-          .filter((tab) => tab.kind !== 'draft')
+          .filter((tab) => tab.kind !== 'draft' && tab.kind !== 'launcher')
           .map(({ hasActiveProcess: _ignored, ...rest }) => rest),
         pane.activeTabId,
       );
@@ -1162,6 +1181,273 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
         return draftTab;
       },
 
+      openLauncherTab: (botId, pane, title = 'New Tab') => {
+        let resolvedTab: SpaceTab = {
+          id: `launcher:${pane ?? 'primary'}`,
+          kind: 'launcher',
+          title,
+          botId,
+        };
+        commitSpaces((state) => {
+          const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
+          const targetPane: SpacePaneKey =
+            pane ??
+            (layout.secondary && layout.focusedPane === 'secondary'
+              ? 'secondary'
+              : 'primary');
+          const launcherId = `launcher:${targetPane}`;
+          resolvedTab = {
+            id: launcherId,
+            kind: 'launcher',
+            title,
+            botId,
+          };
+
+          if (targetPane === 'secondary') {
+            const prevSecTabs = layout.secondary?.tabs ?? [];
+            const existing = prevSecTabs.find((tab) => tab.id === launcherId);
+            const returnTabId =
+              layout.secondary?.activeTabId &&
+              layout.secondary.activeTabId !== launcherId
+                ? layout.secondary.activeTabId
+                : existing?.returnTabId;
+            const nextLauncher: SpaceTab = {
+              ...resolvedTab,
+              ...(returnTabId ? { returnTabId } : {}),
+            };
+            resolvedTab = nextLauncher;
+            const nextSecTabs = existing
+              ? prevSecTabs.map((tab) =>
+                  tab.id === launcherId ? nextLauncher : tab,
+                )
+              : enforcePaneCap([...prevSecTabs, nextLauncher], launcherId);
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  secondary: { tabs: nextSecTabs, activeTabId: launcherId },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+
+          const existing = layout.primary.tabs.find(
+            (tab) => tab.id === launcherId,
+          );
+          const returnTabId =
+            layout.primary.activeTabId &&
+            layout.primary.activeTabId !== launcherId
+              ? layout.primary.activeTabId
+              : existing?.returnTabId;
+          const nextLauncher: SpaceTab = {
+            ...resolvedTab,
+            ...(returnTabId ? { returnTabId } : {}),
+          };
+          resolvedTab = nextLauncher;
+          const nextPrimary = normalizeBotPrimaryPane(botId, {
+            tabs: existing
+              ? layout.primary.tabs.map((tab) =>
+                  tab.id === launcherId ? nextLauncher : tab,
+                )
+              : [...layout.primary.tabs, nextLauncher],
+            activeTabId: launcherId,
+          });
+          return {
+            activeSpaceKey: key,
+            lastBotSpaceKey: key,
+            spacesByKey: {
+              ...state.spacesByKey,
+              [key]: {
+                ...layout,
+                primary: nextPrimary,
+                focusedPane: 'primary',
+              },
+            },
+          };
+        });
+        set({ launcherQuery: '' });
+        return resolvedTab;
+      },
+
+      promoteLauncherTab: (botId, launcherTabId, nextTab, options) => {
+        const promoted: SpaceTab = { ...nextTab, botId };
+        commitSpaces((state) => {
+          const { key, layout } = ensureBotSpace(state.spacesByKey, botId);
+          const primaryIdx = layout.primary.tabs.findIndex(
+            (tab) => tab.id === launcherTabId,
+          );
+          const secIdx =
+            layout.secondary?.tabs.findIndex(
+              (tab) => tab.id === launcherTabId,
+            ) ?? -1;
+
+          // 按住 ⌘ 或点击行尾分屏小图标：在右分屏打开目标标签，同时关闭左栏尚未使用的启动器标签并还原打开启动器前的活动标签
+          if (options?.targetPane === 'secondary' && primaryIdx >= 0) {
+            const launcherTab = layout.primary.tabs[primaryIdx];
+            const filteredPrimary = layout.primary.tabs.filter(
+              (tab) => tab.id !== launcherTabId && tab.id !== promoted.id,
+            );
+            const restoredPrimaryActive =
+              (launcherTab?.returnTabId &&
+              filteredPrimary.some((tab) => tab.id === launcherTab.returnTabId)
+                ? launcherTab.returnTabId
+                : undefined) ??
+              filteredPrimary[Math.max(0, primaryIdx - 1)]?.id ??
+              filteredPrimary[0]?.id ??
+              homeTabId(botId);
+            const nextPrimary = normalizeBotPrimaryPane(botId, {
+              tabs: filteredPrimary,
+              activeTabId:
+                layout.primary.activeTabId === launcherTabId ||
+                layout.primary.activeTabId === promoted.id
+                  ? restoredPrimaryActive
+                  : layout.primary.activeTabId,
+            });
+            const prevSecTabs = (layout.secondary?.tabs ?? []).filter(
+              (tab) => tab.id !== promoted.id,
+            );
+            const nextSecTabs = enforcePaneCap(
+              [...prevSecTabs, promoted],
+              promoted.id,
+            );
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  primary: nextPrimary,
+                  secondary: { tabs: nextSecTabs, activeTabId: promoted.id },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+
+          if (primaryIdx >= 0 && options?.targetPane !== 'secondary') {
+            const replaced = layout.primary.tabs
+              .filter(
+                (tab, idx) => idx === primaryIdx || tab.id !== promoted.id,
+              )
+              .map((tab) => (tab.id === launcherTabId ? promoted : tab));
+            const nextPrimary = normalizeBotPrimaryPane(botId, {
+              tabs: replaced,
+              activeTabId: promoted.id,
+            });
+            const nextSecondary = layout.secondary
+              ? (() => {
+                  const secFiltered = layout.secondary.tabs.filter(
+                    (tab) => tab.id !== promoted.id,
+                  );
+                  if (secFiltered.length === 0) return null;
+                  return {
+                    tabs: secFiltered,
+                    activeTabId: secFiltered.some(
+                      (tab) => tab.id === layout.secondary?.activeTabId,
+                    )
+                      ? layout.secondary.activeTabId
+                      : (secFiltered[0]?.id ?? ''),
+                  };
+                })()
+              : null;
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  primary: nextPrimary,
+                  secondary: nextSecondary,
+                  focusedPane: 'primary',
+                },
+              },
+            };
+          }
+
+          if (secIdx >= 0 && layout.secondary) {
+            const replaced = layout.secondary.tabs
+              .filter((tab, idx) => idx === secIdx || tab.id !== promoted.id)
+              .map((tab) => (tab.id === launcherTabId ? promoted : tab));
+            const nextPrimaryTabs = layout.primary.tabs.filter(
+              (tab) => tab.id !== promoted.id,
+            );
+            const nextPrimary = normalizeBotPrimaryPane(botId, {
+              tabs: nextPrimaryTabs,
+              activeTabId:
+                layout.primary.activeTabId === promoted.id
+                  ? homeTabId(botId)
+                  : layout.primary.activeTabId,
+            });
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  primary: nextPrimary,
+                  secondary: { tabs: replaced, activeTabId: promoted.id },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+
+          // 回退：启动器已不存在时直接在目标分屏打开
+          const targetPane = options?.targetPane ?? 'primary';
+          if (targetPane === 'secondary') {
+            const prevSecTabs = (layout.secondary?.tabs ?? []).filter(
+              (tab) => tab.id !== promoted.id,
+            );
+            return {
+              activeSpaceKey: key,
+              lastBotSpaceKey: key,
+              spacesByKey: {
+                ...state.spacesByKey,
+                [key]: {
+                  ...layout,
+                  secondary: {
+                    tabs: enforcePaneCap(
+                      [...prevSecTabs, promoted],
+                      promoted.id,
+                    ),
+                    activeTabId: promoted.id,
+                  },
+                  focusedPane: 'secondary',
+                },
+              },
+            };
+          }
+          const nextPrimary = normalizeBotPrimaryPane(botId, {
+            tabs: [
+              ...layout.primary.tabs.filter((tab) => tab.id !== promoted.id),
+              promoted,
+            ],
+            activeTabId: promoted.id,
+          });
+          return {
+            activeSpaceKey: key,
+            lastBotSpaceKey: key,
+            spacesByKey: {
+              ...state.spacesByKey,
+              [key]: {
+                ...layout,
+                primary: nextPrimary,
+                focusedPane: 'primary',
+              },
+            },
+          };
+        });
+        set({ launcherQuery: '' });
+        return promoted;
+      },
+
       promoteDraftTab: (botId, draftTabId, session) => {
         let promoted: SpaceTab | null = null;
         commitSpaces((state) => {
@@ -1244,32 +1530,33 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             ? (input.browserTabId ?? `btab_${botId}_${String(seq)}`)
             : undefined;
         const filePath =
-          input.kind === 'file' || input.kind === 'preview'
-            ? (input.filePath ??
-              (input.kind === 'file' ? 'README.md' : undefined))
-            : undefined;
+          input.kind === 'file'
+            ? (input.filePath ?? 'README.md')
+            : input.kind === 'browser'
+              ? input.filePath
+              : undefined;
         const computedId =
           input.id ??
           (input.kind === 'terminal'
             ? `term:${terminalId ?? String(seq)}`
             : input.kind === 'browser'
-              ? `browser:${browserTabId ?? String(seq)}`
-              : input.kind === 'preview'
-                ? `preview:${filePath ?? String(seq)}`
-                : input.kind === 'fork'
-                  ? `fork:${String(seq)}`
-                  : `file:${filePath ?? 'README.md'}`);
+              ? filePath
+                ? `browser:file:${filePath}`
+                : `browser:${browserTabId ?? String(seq)}`
+              : input.kind === 'fork'
+                ? `fork:${String(seq)}`
+                : `file:${filePath ?? 'README.md'}`);
         const computedTitle =
           input.title?.trim() ||
           (input.kind === 'terminal'
             ? 'Terminal'
             : input.kind === 'browser'
-              ? 'Browser'
-              : input.kind === 'preview'
-                ? basenameOfPath(filePath ?? 'Preview')
-                : input.kind === 'fork'
-                  ? 'btw'
-                  : basenameOfPath(filePath ?? 'Files'));
+              ? filePath
+                ? basenameOfPath(filePath)
+                : 'Browser'
+              : input.kind === 'fork'
+                ? 'btw'
+                : basenameOfPath(filePath ?? 'Files'));
 
         let resolvedTab: SpaceTab = {
           id: computedId,
@@ -1285,8 +1572,8 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             ? { revealLine: input.revealLine }
             : {}),
           ...(input.leaseId !== undefined ? { leaseId: input.leaseId } : {}),
-          ...(input.previewHtml !== undefined
-            ? { previewHtml: input.previewHtml }
+          ...(input.allowedLocalRoot !== undefined
+            ? { allowedLocalRoot: input.allowedLocalRoot }
             : {}),
           ...(input.forkTab ? { forkTab: input.forkTab } : {}),
         };
@@ -1295,13 +1582,14 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           ...existing,
           ...(input.title?.trim() ? { title: input.title.trim() } : {}),
           ...(input.url !== undefined ? { url: input.url } : {}),
+          ...(filePath !== undefined ? { filePath } : {}),
           ...(input.viewMode !== undefined ? { viewMode: input.viewMode } : {}),
           ...(input.revealLine !== undefined
             ? { revealLine: input.revealLine }
             : {}),
           ...(input.leaseId !== undefined ? { leaseId: input.leaseId } : {}),
-          ...(input.previewHtml !== undefined
-            ? { previewHtml: input.previewHtml }
+          ...(input.allowedLocalRoot !== undefined
+            ? { allowedLocalRoot: input.allowedLocalRoot }
             : {}),
         });
 
@@ -1573,7 +1861,11 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             }
             const nextActive =
               layout.secondary.activeTabId === tabId
-                ? (nextTabs[idx]?.id ??
+                ? ((target.returnTabId &&
+                  nextTabs.some((tab) => tab.id === target.returnTabId)
+                    ? target.returnTabId
+                    : undefined) ??
+                  nextTabs[idx]?.id ??
                   nextTabs[idx - 1]?.id ??
                   nextTabs[0]?.id ??
                   '')
@@ -1607,7 +1899,11 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
           );
           const nextActive =
             layout.primary.activeTabId === tabId
-              ? (nextTabs[idx]?.id ??
+              ? ((target.returnTabId &&
+                nextTabs.some((tab) => tab.id === target.returnTabId)
+                  ? target.returnTabId
+                  : undefined) ??
+                nextTabs[idx]?.id ??
                 nextTabs[idx - 1]?.id ??
                 nextTabs[0]?.id ??
                 '')
@@ -2289,15 +2585,28 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             getPrefsActions().setRightPanelOpen(false);
           }
           if (tab.kind === 'code') {
-            state.actions.openToolTab(
-              activeBotId,
-              {
-                kind: 'file',
-                filePath: tab.file ?? 'README.md',
-                title: tab.title ?? basenameOfPath(tab.file ?? 'README.md'),
-              },
-              targetPane,
-            );
+            const targetFile = tab.file ?? 'README.md';
+            if (/\.(html|htm)$/i.test(targetFile)) {
+              state.actions.openToolTab(
+                activeBotId,
+                {
+                  kind: 'browser',
+                  filePath: targetFile,
+                  title: tab.title ?? basenameOfPath(targetFile),
+                },
+                targetPane,
+              );
+            } else {
+              state.actions.openToolTab(
+                activeBotId,
+                {
+                  kind: 'file',
+                  filePath: targetFile,
+                  title: tab.title ?? basenameOfPath(targetFile),
+                },
+                targetPane,
+              );
+            }
           } else if (tab.kind === 'browser') {
             const existingBrowser = [
               ...(layout?.primary.tabs ?? []),

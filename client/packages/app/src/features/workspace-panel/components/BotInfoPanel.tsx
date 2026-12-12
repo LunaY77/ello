@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { toast } from 'sonner';
 
+import { BotChatsPanel } from './BotChatsPanel';
 import { BotInfoDrills } from './BotInfoDrills';
 import { BotSettingsView } from './BotSettingsView';
 import { pureBotName } from './items-helpers';
@@ -359,6 +360,16 @@ export function BotInfoPanel({
   const showNeedsDot = needsYouCount > 0;
   const effectiveMode: InspectorTab =
     mode ?? (settingsOpen ? 'settings' : 'home');
+
+  if (effectiveMode === 'chats') {
+    return (
+      <BotChatsPanel
+        botId={bot.id}
+        botName={pureBotName(bot.name)}
+        homeSessionId={bot.home_session_id}
+      />
+    );
+  }
 
   if (effectiveMode === 'memory') {
     return (

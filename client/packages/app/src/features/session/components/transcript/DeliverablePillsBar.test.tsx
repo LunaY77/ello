@@ -294,14 +294,14 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       expect(screen.getAllByTestId('deliverable-pill')).toHaveLength(6);
       expect(toggle).toHaveTextContent('收起');
 
-      // 点击 .html 胶囊直开右分屏 preview 标签
+      // 点击 .html 胶囊直开右分屏内置浏览器标签
       const firstPill = screen.getAllByTestId('deliverable-pill')[0];
       expect(firstPill).toBeDefined();
       if (firstPill) fireEvent.click(firstPill);
       const layout = getWorkbenchState().spacesByKey[botSpaceKey('bot_1')];
       expect(
         layout?.secondary?.tabs.some(
-          (t) => t.kind === 'preview' && t.filePath === 'a.html',
+          (t) => t.kind === 'browser' && t.filePath === 'a.html',
         ),
       ).toBe(true);
 

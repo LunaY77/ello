@@ -11,8 +11,6 @@ import type {
   BrowserSyncedCommentPin,
   BrowserTabBounds,
   BrowserTabSnapshot,
-  DesktopAuthorizeHtmlPreviewRequest,
-  DesktopAuthorizeHtmlPreviewResult,
   DesktopLogLevel,
   DesktopNotificationClickEvent,
   DesktopQuitHoldPromptEvent,
@@ -134,7 +132,7 @@ export interface DesktopInvokeMap {
   >;
   browserNavigate: DesktopInvokeRoute<
     'ello:desktop:browser:navigate',
-    [browserTabId: string, url: string],
+    [browserTabId: string, url: string, allowedLocalRoot?: string],
     BrowserTabSnapshot
   >;
   browserHistory: DesktopInvokeRoute<
@@ -195,16 +193,6 @@ export interface DesktopInvokeMap {
     'ello:desktop:browser:focus-comment',
     [browserTabId: string, commentId: string, labels?: BrowserInspectLabels],
     { focused: boolean }
-  >;
-  previewAuthorizeHtml: DesktopInvokeRoute<
-    'ello:desktop:preview:authorize-html',
-    [request: DesktopAuthorizeHtmlPreviewRequest],
-    DesktopAuthorizeHtmlPreviewResult
-  >;
-  previewRevoke: DesktopInvokeRoute<
-    'ello:desktop:preview:revoke',
-    [token: string],
-    { revoked: boolean }
   >;
   readLocalTextFile: DesktopInvokeRoute<
     'ello:desktop:fs:read-local-text',
@@ -336,6 +324,7 @@ export interface ElloDesktopBridge {
   navigateBrowserTab(
     browserTabId: string,
     url: string,
+    allowedLocalRoot?: string,
   ): Promise<BrowserTabSnapshot>;
   goBrowserHistory(
     browserTabId: string,
@@ -374,10 +363,6 @@ export interface ElloDesktopBridge {
     commentId: string,
     labels?: BrowserInspectLabels,
   ): Promise<{ focused: boolean }>;
-  authorizeHtmlPreview(
-    request: DesktopAuthorizeHtmlPreviewRequest,
-  ): Promise<DesktopAuthorizeHtmlPreviewResult>;
-  revokeHtmlPreview(token: string): Promise<{ revoked: boolean }>;
   readLocalTextFile(
     request: DesktopReadLocalTextFileRequest,
   ): Promise<DesktopReadLocalTextFileResult>;

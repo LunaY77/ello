@@ -3,6 +3,10 @@ export {
   type BotAgentPickerProps,
 } from './components/BotAgentPicker';
 export {
+  BotChatsPanel,
+  type BotChatsPanelProps,
+} from './components/BotChatsPanel';
+export {
   BotInfoPanel,
   type BotInfoPanelProps,
 } from './components/BotInfoPanel';
@@ -11,10 +15,6 @@ export {
   ForkThreadTab,
   type ForkThreadTabProps,
 } from './components/ForkThreadTab';
-export {
-  HtmlPreviewTab,
-  type HtmlPreviewTabProps,
-} from './components/HtmlPreviewTab';
 export {
   extractMarkdownToc,
   splitMermaidBlocks,

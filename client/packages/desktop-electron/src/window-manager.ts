@@ -1,4 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import { lstatSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import {
   DESKTOP_IPC_CHANNELS,
@@ -9,15 +13,16 @@ import {
 } from '@ello/desktop-contract';
 
 import { ElectronDebuggerLease, type CdpTargetResolver } from './cdp-proxy.js';
-import { attachElloVisualFrameGuard } from './preview-protocol.js';
 import type {
   ElectronBrowserWindow,
   ElectronRectangle,
   ElectronRuntime,
+  ElectronSession,
   ElectronWebContents,
   ElectronWebContentsView,
   ElectronWindowCloseEvent,
 } from './electron-types.js';
+import { attachElloVisualFrameGuard } from './visual-frame-guard.js';
 
 import {
   buildClearPinsScript,
@@ -70,9 +75,173 @@ interface ManagedBrowserTab {
   syncedComments: BrowserSyncedCommentPin[];
   commentLabels?: InspectUiLabels;
   pendingFocusCommentId: string | null;
+  /** 受控本地 `file://` 工作区根路径（经 `realpathSync` 校验，严禁越界或进入敏感目录）。 */
+  allowedLocalRoot: string | null;
   /** 单调递增访问序号，用于跨 Bot Space 隐藏保活池 6-LRU 回收。 */
   lastAccessedSeq: number;
   detachWebContentsListeners: () => void;
+}
+
+const FORBIDDEN_LOCAL_SEGMENTS_RE =
+  /^(\.ello|\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.secrets|keychains?)$/i;
+const SENSITIVE_LOCAL_FILE_PATTERNS = [
+  /^\.env(?:\.|$)/i,
+  /^\.(?:npmrc|pypirc|netrc|git-credentials|htpasswd)$/i,
+  /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|keychain(?:-db)?)$/i,
+  /(?:^|[._-])(?:id_rsa|id_ed25519|id_dsa|id_ecdsa|credentials?|secrets?|api\.token|master\.key|private[_-]?key)(?:[._-]|$)/i,
+  /^(?:shadow|passwd|sudoers)$/i,
+];
+const FORBIDDEN_SYSTEM_ROOTS = [
+  '/etc',
+  '/private/etc',
+  '/System',
+  '/var/db',
+  '/proc',
+  '/sys',
+];
+
+function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
+  const rel = path.relative(rootPath, targetPath);
+  if (!rel) return true;
+  return !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function safeRealpath(rawPath: string): string | null {
+  try {
+    return realpathSync(rawPath);
+  } catch {
+    return null;
+  }
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 判断真实路径是否命中敏感目录或敏感系统根（`~/.ello`、`~/.ssh`、`~/.aws`、`$ELLO_HOME`、`/etc`、用户主目录根、文件系统根等）。
+ */
+export function isForbiddenLocalRoot(
+  resolvedPath: string,
+  homeDirectory: string = homedir(),
+): boolean {
+  const normalized =
+    resolvedPath.replaceAll('\\', '/').replace(/\/+$/, '') || '/';
+  if (normalized === '/' || /^[a-zA-Z]:$/.test(normalized)) {
+    return true;
+  }
+
+  const realHome = safeRealpath(homeDirectory) ?? homeDirectory;
+  const normalizedHome = realHome.replaceAll('\\', '/').replace(/\/+$/, '');
+  if (normalizedHome && normalized === normalizedHome) {
+    return true;
+  }
+
+  for (const sysRoot of FORBIDDEN_SYSTEM_ROOTS) {
+    if (normalized === sysRoot || normalized.startsWith(`${sysRoot}/`)) {
+      return true;
+    }
+  }
+
+  const segments = normalized.split('/').filter(Boolean);
+  if (segments.some((seg) => FORBIDDEN_LOCAL_SEGMENTS_RE.test(seg))) {
+    return true;
+  }
+
+  const envElloHome = process.env.ELLO_HOME?.trim();
+  if (envElloHome) {
+    const realElloHome = safeRealpath(envElloHome) ?? path.resolve(envElloHome);
+    if (
+      isPathInsideRoot(resolvedPath, realElloHome) ||
+      isPathInsideRoot(realElloHome, resolvedPath)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * 判断本地文件路径是否命中敏感凭据目录或敏感文件名（用于 `file://` 主文档与子资源双向门禁）。
+ */
+function isSensitiveLocalFilePath(
+  resolvedFilePath: string,
+  homeDirectory: string = homedir(),
+): boolean {
+  if (isForbiddenLocalRoot(resolvedFilePath, homeDirectory)) {
+    return true;
+  }
+  const normalized = resolvedFilePath.replaceAll('\\', '/');
+  const base = normalized.split('/').filter(Boolean).at(-1) ?? '';
+  return SENSITIVE_LOCAL_FILE_PATTERNS.some((re) => re.test(base));
+}
+
+/**
+ * 校验并规范化浏览器 Tab 允许访问的本地工作区根目录：
+ * - 拒绝空值、控制字符、不存在路径与非目录；
+ * - 经 `realpathSync` 消除符号链接伪装；
+ * - 严拒 `~/.ello`、`~/.ssh`、`~/.aws`、`$ELLO_HOME`、用户主目录根与系统配置目录。
+ */
+export function normalizeAllowedLocalRoot(
+  rawRoot: string,
+  homeDirectory: string = homedir(),
+): string {
+  const trimmed = rawRoot.trim();
+  if (!trimmed || hasControlChar(trimmed)) {
+    throw new Error(
+      'allowedLocalRoot must be a valid non-empty directory path',
+    );
+  }
+  const resolved = realpathSync(trimmed);
+  const stat = lstatSync(resolved);
+  if (!stat.isDirectory()) {
+    throw new Error('allowedLocalRoot must point to an existing directory');
+  }
+  if (isForbiddenLocalRoot(resolved, homeDirectory)) {
+    throw new Error(
+      `Refused to authorize sensitive local directory: "${rawRoot}"`,
+    );
+  }
+  return resolved;
+}
+
+/**
+ * 校验本地 `file://` URL 是否在指定 `allowedLocalRoot` 安全围栏内（含 `realpathSync` 防符号链接逃逸与敏感凭据拦截）。
+ */
+export function isLocalFileUrlAllowed(
+  rawUrl: string,
+  allowedLocalRoot: string | null,
+  homeDirectory: string = homedir(),
+): boolean {
+  if (!allowedLocalRoot) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'file:') {
+    return false;
+  }
+  let localPath: string;
+  try {
+    localPath = fileURLToPath(parsed);
+  } catch {
+    return false;
+  }
+  const realTarget = safeRealpath(localPath);
+  if (!realTarget) return false;
+  if (isSensitiveLocalFilePath(realTarget, homeDirectory)) {
+    return false;
+  }
+  return isPathInsideRoot(realTarget, allowedLocalRoot);
 }
 
 /** 校验并构造 Electron 隔离会话分区键：`persist:ello-profile-<profileId>`。 */
@@ -92,8 +261,15 @@ export function buildProfilePartitionKey(profileId: string): {
   };
 }
 
-/** 校验内嵌浏览器允许加载的 URL，仅放行 `http:` 与 `https:` 协议。 */
-export function validateBrowserNavigationUrl(rawUrl: string): string {
+/**
+ * 校验内嵌浏览器允许加载的 URL：
+ * - 默认放行 `http:` 与 `https:` 协议；
+ * - 受控放行工作区安全围栏内的 `file:` 协议（必须提供并通过 `normalizeAllowedLocalRoot` 校验，且目标经 `realpathSync` 落于围栏内、非敏感文件）。
+ */
+export function validateBrowserNavigationUrl(
+  rawUrl: string,
+  options?: { allowedLocalRoot?: string | null; homeDirectory?: string },
+): string {
   const trimmed = rawUrl.trim();
   if (!trimmed) {
     throw new Error('Navigation URL must not be empty');
@@ -104,12 +280,28 @@ export function validateBrowserNavigationUrl(rawUrl: string): string {
   } catch {
     throw new Error(`Invalid URL: "${rawUrl}"`);
   }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(
-      `Unsupported URL scheme "${parsed.protocol}". Only http and https are allowed.`,
-    );
+  if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+    return parsed.toString();
   }
-  return parsed.toString();
+  if (parsed.protocol === 'file:') {
+    const rawRoot = options?.allowedLocalRoot?.trim();
+    if (!rawRoot) {
+      throw new Error(
+        'Unsupported URL scheme "file:" without an authorized workspace root.',
+      );
+    }
+    const homeDir = options?.homeDirectory ?? homedir();
+    const normalizedRoot = normalizeAllowedLocalRoot(rawRoot, homeDir);
+    if (!isLocalFileUrlAllowed(parsed.toString(), normalizedRoot, homeDir)) {
+      throw new Error(
+        `Refused to open local file outside authorized workspace root: "${rawUrl}"`,
+      );
+    }
+    return parsed.toString();
+  }
+  throw new Error(
+    `Unsupported URL scheme "${parsed.protocol}". Only http, https, and workspace-scoped file URLs are allowed.`,
+  );
 }
 
 /** 清理默认 User-Agent 中的 `Electron/...` 标记，避免公网站点降级或拦截。 */
@@ -184,11 +376,13 @@ export function generateBrowserTabId(): string {
 export class WindowManager implements CdpTargetResolver {
   private readonly runtime: ElectronRuntime;
   private readonly platform: NodeJS.Platform;
+  private readonly homeDirectory: string;
   private readonly maxHiddenKeepAliveTabs: number;
   private mainWindow: ElectronBrowserWindow | null = null;
   private quitting = false;
   private accessSeq = 0;
   private readonly tabs = new Map<string, ManagedBrowserTab>();
+  private readonly guardedPartitions = new Set<string>();
   private readonly onTabClosedCallbacks = new Set<
     (browserTabId: string) => void
   >();
@@ -197,14 +391,67 @@ export class WindowManager implements CdpTargetResolver {
     runtime: ElectronRuntime,
     options?: {
       platform?: NodeJS.Platform;
+      homeDirectory?: string;
       maxHiddenKeepAliveTabs?: number;
     },
   ) {
     this.runtime = runtime;
     this.platform = options?.platform ?? process.platform;
+    this.homeDirectory = options?.homeDirectory ?? homedir();
     this.maxHiddenKeepAliveTabs = Math.max(
       1,
       Math.floor(options?.maxHiddenKeepAliveTabs ?? MAX_HIDDEN_KEEP_ALIVE_TABS),
+    );
+  }
+
+  /**
+   * 在隔离分区的 `session.webRequest.onBeforeRequest` 挂载不可绕过的本地 `file://` 硬门禁：
+   * 1. 硬拦截 `file://` 且 `resourceType === 'xhr'`（阻止本地 HTML 脚本通过 fetch/XHR 读取任意本地文件）；
+   * 2. 对所有 `file://` 主文档与子资源（CSS/JS/图片/iframe 等）按所属 Tab 的 `allowedLocalRoot` 做 `realpathSync` 校验，越界或敏感目录一律 `cancel: true`。
+   */
+  private ensurePartitionFileGuard(
+    partitionKey: string,
+    session: ElectronSession,
+  ): void {
+    if (this.guardedPartitions.has(partitionKey)) return;
+    if (!session.webRequest?.onBeforeRequest) return;
+    this.guardedPartitions.add(partitionKey);
+
+    session.webRequest.onBeforeRequest(
+      { urls: ['<all_urls>'] },
+      (details, callback) => {
+        if (!/^file:\/\//i.test(details.url.trim())) {
+          callback({ cancel: false });
+          return;
+        }
+        if (details.resourceType === 'xhr') {
+          callback({ cancel: true });
+          return;
+        }
+
+        let ownerTab: ManagedBrowserTab | undefined;
+        if (typeof details.webContentsId === 'number') {
+          for (const candidate of this.tabs.values()) {
+            if (
+              candidate.partitionKey === partitionKey &&
+              candidate.view.webContents.id === details.webContentsId
+            ) {
+              ownerTab = candidate;
+              break;
+            }
+          }
+        }
+        if (!ownerTab || !ownerTab.allowedLocalRoot) {
+          callback({ cancel: true });
+          return;
+        }
+        const allowed = isLocalFileUrlAllowed(
+          details.url,
+          ownerTab.allowedLocalRoot,
+          this.homeDirectory,
+        );
+        callback({ cancel: !allowed });
+      },
     );
   }
 
@@ -326,6 +573,7 @@ export class WindowManager implements CdpTargetResolver {
     profileId?: string;
     url?: string;
     bounds?: BrowserTabBoundsInput;
+    allowedLocalRoot?: string;
   }): Promise<BrowserTabSnapshot> {
     const browserTabId =
       options?.browserTabId?.trim() || generateBrowserTabId();
@@ -335,18 +583,33 @@ export class WindowManager implements CdpTargetResolver {
       );
     }
 
+    const normalizedLocalRoot = options?.allowedLocalRoot?.trim()
+      ? normalizeAllowedLocalRoot(options.allowedLocalRoot, this.homeDirectory)
+      : null;
+
     const existing = this.tabs.get(browserTabId);
     if (existing) {
       this.touchTab(existing);
+      if (normalizedLocalRoot) {
+        existing.allowedLocalRoot = normalizedLocalRoot;
+      }
       if (options?.bounds) {
         this.setTabBounds(browserTabId, options.bounds);
       }
       if (options?.url) {
-        const nextUrl = validateBrowserNavigationUrl(options.url);
+        const effectiveRoot = normalizedLocalRoot ?? existing.allowedLocalRoot;
+        const nextUrl = validateBrowserNavigationUrl(options.url, {
+          allowedLocalRoot: effectiveRoot,
+          homeDirectory: this.homeDirectory,
+        });
         const currentUrl =
           existing.view.webContents.getURL() || existing.lastUrl;
         if (nextUrl !== currentUrl) {
-          await this.navigate(browserTabId, nextUrl);
+          await this.navigate(
+            browserTabId,
+            nextUrl,
+            effectiveRoot ?? undefined,
+          );
         }
       }
       return this.snapshotTab(existing);
@@ -357,9 +620,13 @@ export class WindowManager implements CdpTargetResolver {
     );
     const rawInitialUrl = options?.url?.trim() ?? '';
     const targetUrl = rawInitialUrl
-      ? validateBrowserNavigationUrl(rawInitialUrl)
+      ? validateBrowserNavigationUrl(rawInitialUrl, {
+          allowedLocalRoot: normalizedLocalRoot,
+          homeDirectory: this.homeDirectory,
+        })
       : '';
     const session = this.runtime.session.fromPartition(partitionKey);
+    this.ensurePartitionFileGuard(partitionKey, session);
     const view = this.runtime.createWebContentsView({ session });
     const lease = new ElectronDebuggerLease(view.webContents);
 
@@ -382,6 +649,7 @@ export class WindowManager implements CdpTargetResolver {
       syncedComments: [],
       commentLabels: undefined,
       pendingFocusCommentId: null,
+      allowedLocalRoot: normalizedLocalRoot,
       lastAccessedSeq: ++this.accessSeq,
       detachWebContentsListeners: () => undefined,
     };
@@ -436,14 +704,24 @@ export class WindowManager implements CdpTargetResolver {
     return this.snapshotTab(tab);
   }
 
-  /** 导航指定标签页至目标 http(s) URL（自动忽略重定向引发的 `ERR_ABORTED`）。 */
+  /** 导航指定标签页至目标 `http(s)` 或受控工作区 `file://` URL（自动忽略重定向引发的 `ERR_ABORTED`）。 */
   async navigate(
     browserTabId: string,
     rawUrl: string,
+    allowedLocalRoot?: string,
   ): Promise<BrowserTabSnapshot> {
     const tab = this.requireTab(browserTabId);
     this.touchTab(tab);
-    const validUrl = validateBrowserNavigationUrl(rawUrl);
+    const normalizedRoot = allowedLocalRoot?.trim()
+      ? normalizeAllowedLocalRoot(allowedLocalRoot, this.homeDirectory)
+      : tab.allowedLocalRoot;
+    const validUrl = validateBrowserNavigationUrl(rawUrl, {
+      allowedLocalRoot: normalizedRoot,
+      homeDirectory: this.homeDirectory,
+    });
+    if (normalizedRoot) {
+      tab.allowedLocalRoot = normalizedRoot;
+    }
     tab.lastUrl = validUrl;
     tab.loadError = null;
     await this.loadUrlSafe(tab, validUrl);
@@ -534,6 +812,7 @@ export class WindowManager implements CdpTargetResolver {
     this.destroyTabViewOnly(existing);
 
     const session = this.runtime.session.fromPartition(partitionKey);
+    this.ensurePartitionFileGuard(partitionKey, session);
     const nextView = this.runtime.createWebContentsView({ session });
     const nextLease = new ElectronDebuggerLease(nextView.webContents);
 
@@ -552,7 +831,10 @@ export class WindowManager implements CdpTargetResolver {
 
     this.setTabBounds(browserTabId, preservedBounds);
     if (preservedUrl.trim()) {
-      const validUrl = validateBrowserNavigationUrl(preservedUrl);
+      const validUrl = validateBrowserNavigationUrl(preservedUrl, {
+        allowedLocalRoot: existing.allowedLocalRoot,
+        homeDirectory: this.homeDirectory,
+      });
       existing.lastUrl = validUrl;
       await this.loadUrlSafe(existing, validUrl);
     } else {
@@ -848,16 +1130,51 @@ export class WindowManager implements CdpTargetResolver {
       }
     }
 
-    // 站内 http(s) 新窗口（如百度搜索结果 _blank 链接）直接在当前 WebContentsView 导航打开。
+    // 站内新窗口（如 _blank 链接）在当前 WebContentsView 打开；严禁 http(s) 页面经 _blank 跳至 file://。
     wc.setWindowOpenHandler?.(({ url }) => {
       try {
-        const validUrl = validateBrowserNavigationUrl(url);
-        void this.navigate(tab.browserTabId, validUrl).catch(() => undefined);
+        const currentUrl = wc.getURL() || tab.lastUrl;
+        if (/^file:\/\//i.test(url.trim()) && /^https?:/i.test(currentUrl)) {
+          return { action: 'deny' };
+        }
+        const validUrl = validateBrowserNavigationUrl(url, {
+          allowedLocalRoot: tab.allowedLocalRoot,
+          homeDirectory: this.homeDirectory,
+        });
+        void this.navigate(
+          tab.browserTabId,
+          validUrl,
+          tab.allowedLocalRoot ?? undefined,
+        ).catch(() => undefined);
       } catch {
-        // 非 http(s) 链接直接拦截。
+        // 非法协议或越界本地路径直接拦截。
       }
       return { action: 'deny' };
     });
+
+    // 硬拦截 http(s):// -> file:// 跳转及越出 allowedLocalRoot 的 file:// 导航（兼容 Electron 40 事件签名）。
+    const onWillNavigate = (...args: unknown[]) => {
+      const first = args[0] as
+        { preventDefault?: () => void; url?: unknown } | undefined;
+      const targetUrl =
+        typeof args[1] === 'string'
+          ? args[1]
+          : typeof first?.url === 'string'
+            ? first.url
+            : '';
+      if (!targetUrl || !/^file:\/\//i.test(targetUrl.trim())) return;
+      const currentUrl = wc.getURL() || tab.lastUrl;
+      if (
+        /^https?:/i.test(currentUrl) ||
+        !isLocalFileUrlAllowed(
+          targetUrl,
+          tab.allowedLocalRoot,
+          this.homeDirectory,
+        )
+      ) {
+        first?.preventDefault?.();
+      }
+    };
 
     const onStartLoading = () => {
       tab.isLoading = true;
@@ -1062,6 +1379,7 @@ export class WindowManager implements CdpTargetResolver {
 
     wc.on('did-start-loading', onStartLoading);
     wc.on('did-stop-loading', onStopLoading);
+    wc.on('will-navigate', onWillNavigate);
     wc.on('did-navigate', onNavigate);
     wc.on('did-navigate-in-page', onNavigate);
     wc.on('page-title-updated', onTitleUpdated);
@@ -1072,6 +1390,7 @@ export class WindowManager implements CdpTargetResolver {
     tab.detachWebContentsListeners = () => {
       wc.removeListener('did-start-loading', onStartLoading);
       wc.removeListener('did-stop-loading', onStopLoading);
+      wc.removeListener('will-navigate', onWillNavigate);
       wc.removeListener('did-navigate', onNavigate);
       wc.removeListener('did-navigate-in-page', onNavigate);
       wc.removeListener('page-title-updated', onTitleUpdated);

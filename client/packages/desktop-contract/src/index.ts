@@ -41,8 +41,6 @@ export type {
   BrowserTabBounds,
   BrowserTabLoadError,
   BrowserTabSnapshot,
-  DesktopAuthorizeHtmlPreviewRequest,
-  DesktopAuthorizeHtmlPreviewResult,
   DesktopIpcRendererLike,
   DesktopLogLevel,
   DesktopNotificationClickEvent,

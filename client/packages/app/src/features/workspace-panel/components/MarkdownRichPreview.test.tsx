@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { type ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { HtmlPreviewTab } from './HtmlPreviewTab';
 import { parseSimpleMermaidFlow } from './markdown-preview-helpers';
 import { MarkdownRichPreview } from './MarkdownRichPreview';
 
@@ -166,36 +165,6 @@ flowchart LR
     fireEvent.click(screen.getByRole('button', { name: '切换大纲目录' }));
     const toc = screen.getByTestId('markdown-toc');
     expect(toc.getAttribute('data-toc-layout')).toBe('overlay');
-  });
-
-  it('injects strict connect-src/form-action CSP into HtmlPreviewTab srcDoc and displays user-friendly badge text', () => {
-    const { container, rerender } = render(
-      <TestWrapper>
-        <HtmlPreviewTab
-          title="Demo"
-          filePath="demo.html"
-          htmlOverride="<!doctype html><html><head><title>Demo</title></head><body>Hi</body></html>"
-        />
-      </TestWrapper>,
-    );
-    const iframe = container.querySelector('iframe');
-    expect(iframe).not.toBeNull();
-    const srcDoc = iframe?.getAttribute('srcdoc') ?? '';
-    expect(srcDoc).toContain("connect-src 'none'");
-    expect(srcDoc).toContain("form-action 'none'");
-    expect(screen.getByText('沙箱预览')).toBeInTheDocument();
-
-    rerender(
-      <TestWrapper>
-        <HtmlPreviewTab
-          title="Demo"
-          filePath="demo.html"
-          previewProtocolUrl="ello-preview://tok/demo.html"
-        />
-      </TestWrapper>,
-    );
-    expect(screen.getByText('沙箱预览')).toBeInTheDocument();
-    expect(screen.queryByText('ello-preview://')).not.toBeInTheDocument();
   });
 
   it('UAT #1: opens Mermaid fullscreen dialog at near-full viewport with zoom controls', async () => {

@@ -1,6 +1,17 @@
+import type { QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
-import type { Bot, Project, Session, TreeNode, Worktree } from '@/lib/api';
+import type {
+  Bot,
+  Project,
+  RecordLine,
+  RecordsPage,
+  Session,
+  TreeNode,
+  TreeResponse,
+  Worktree,
+} from '@/lib/api';
+import { buildLocalFileUrl } from '@/lib/desktop';
 import { openLink } from '@/lib/links';
 import { navigate, navigateBot } from '@/lib/navigation';
 import { getPrefsActions } from '@/store/prefs';
@@ -24,6 +35,16 @@ export interface WorkspaceRefContext {
   worktrees?: readonly Pick<Worktree, 'id' | 'path'>[];
   bots?: readonly Pick<Bot, 'id' | 'name'>[];
   sessions?: readonly Pick<Session, 'id'>[];
+  /** 当前绑定 Worktree 的绝对路径（用于构建本地 `file://` URL 与授权安全围栏）。 */
+  activeWorktreePath?: string | null;
+  /** 优先级 1a：本轮工具实际写入/编辑/新建的文件路径集合。 */
+  recentTurnTouchedPaths?: readonly string[];
+  /** 优先级 1b：本轮工具读取过的文件路径集合。 */
+  recentTurnReadPaths?: readonly string[];
+  /** 优先级 1c：本会话历史轮次工具读写过的文件路径集合。 */
+  sessionTouchedPaths?: readonly string[];
+  /** 当前 Worktree 目录树缓存是否尚未刷新完成（为 true 时裸文件名原样保留，严禁被子目录旧缓存劫持）。 */
+  treeStale?: boolean;
 }
 
 /** 递归扁平化工作区树节点中的文件路径列表。 */
@@ -90,25 +111,297 @@ export function parseFilePathWithLines(rawPath: string): WorkspaceFileRef {
   };
 }
 
-/** 将引用路径解析到当前工作区已索引的文件路径（支持精确、去项目名前缀、后缀及目录首文件匹配）。 */
-export function resolveWorkspaceFilePath(
-  path: string,
-  isDir: boolean,
-  ctx: WorkspaceRefContext | null | undefined,
-): { file: string; isDir: boolean } {
-  let normalized = path
+const HOST_SYSTEM_ROOT_RE =
+  /^\/(?:Users|home|tmp|var|private|opt|Volumes|etc|System|Applications|mnt|srv|root)\//;
+
+function normalizeWorkspaceCandidatePath(
+  rawPath: string,
+  worktrees?: readonly Pick<Worktree, 'id' | 'path'>[],
+): string {
+  let normalized = rawPath
+    .trim()
     .replaceAll('\\', '/')
     .replace(/^\.\//, '')
     .replace(/\/+$/, '');
 
   // 若绝对路径落于已加载的某个 Worktree 根目录下，先剥离根前缀还原为工作区相对路径
-  if (normalized.startsWith('/') && ctx?.worktrees?.length) {
-    for (const wt of ctx.worktrees) {
+  if (normalized.startsWith('/') && worktrees?.length) {
+    for (const wt of worktrees) {
       const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
       if (wtRoot && normalized.startsWith(`${wtRoot}/`)) {
         normalized = normalized.slice(wtRoot.length + 1);
         break;
       }
+    }
+  }
+
+  // 非宿主机系统根前缀的前导 `/`（如 AI 写作 `/index.html`）还原为工作区根相对路径
+  if (normalized.startsWith('/') && !HOST_SYSTEM_ROOT_RE.test(normalized)) {
+    normalized = normalized.replace(/^\/+/, '');
+  }
+
+  return normalized;
+}
+
+function pathDepth(p: string): number {
+  return p.split('/').filter(Boolean).length;
+}
+
+function pickShallowestSuffixMatch(
+  normalized: string,
+  candidates: readonly string[],
+): string | null {
+  const matches = candidates.filter(
+    (candidate) =>
+      candidate === normalized || candidate.endsWith(`/${normalized}`),
+  );
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => {
+    const depthDiff = pathDepth(a) - pathDepth(b);
+    if (depthDiff !== 0) return depthDiff;
+    return a.length - b.length;
+  });
+  return matches[0] ?? null;
+}
+
+function matchInPathList(
+  normalized: string,
+  candidates: readonly string[],
+  projects?: readonly Pick<Project, 'id' | 'name'>[],
+): string | null {
+  if (candidates.length === 0) return null;
+  const set = new Set(candidates);
+  if (set.has(normalized)) return normalized;
+
+  const slashIdx = normalized.indexOf('/');
+  if (slashIdx > 0 && projects?.length) {
+    const head = normalized.slice(0, slashIdx);
+    const tail = normalized.slice(slashIdx + 1);
+    if (
+      projects.some(
+        (project) => project.id === head || project.name === head,
+      ) &&
+      set.has(tail)
+    ) {
+      return tail;
+    }
+  }
+
+  for (const candidate of candidates) {
+    if (normalized.endsWith(`/${candidate}`)) {
+      return candidate;
+    }
+  }
+
+  return pickShallowestSuffixMatch(normalized, candidates);
+}
+
+/**
+ * 严格按当前会话绑定的 `worktreeId` 读取目录树缓存（严禁跨 Worktree 混读），
+ * 并报告缓存是否处于失效/拉取中态，避免旧缓存子目录文件劫持新建根文件。
+ */
+export function readScopedWorktreeTreePaths(
+  queryClient: QueryClient,
+  worktreeId: string | null | undefined,
+): { filePaths: string[]; isStale: boolean } {
+  if (!worktreeId) {
+    return { filePaths: [], isStale: true };
+  }
+  const entries = queryClient.getQueriesData<TreeResponse>({
+    queryKey: ['worktree', worktreeId, 'tree'],
+  });
+  const queries = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ['worktree', worktreeId, 'tree'] });
+
+  const paths = new Set<string>();
+  for (const [, data] of entries) {
+    if (data && Array.isArray(data.entries)) {
+      for (const filePath of collectTreeFilePaths(data.entries)) {
+        paths.add(filePath);
+      }
+    }
+  }
+
+  const isStale =
+    queries.length === 0 ||
+    queries.some(
+      (q) =>
+        q.state.isInvalidated ||
+        q.state.fetchStatus === 'fetching' ||
+        q.state.status === 'pending',
+    );
+
+  return { filePaths: Array.from(paths), isStale };
+}
+
+const WRITE_TOOL_RE =
+  /^(?:write|write_file|write_to_file|create_file|edit|edit_file|replace_file_content|multi_replace_file_content|apply_patch|patch|notebook_edit)$/i;
+const READ_TOOL_RE = /^(?:read|read_file|view_file|cat|open_file)$/i;
+
+function extractPathFromToolArgs(rawArgs: unknown): string[] {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof rawArgs === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(rawArgs);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
+    } catch {
+      return [];
+    }
+  } else if (
+    rawArgs &&
+    typeof rawArgs === 'object' &&
+    !Array.isArray(rawArgs)
+  ) {
+    obj = rawArgs as Record<string, unknown>;
+  }
+  if (!obj) return [];
+  const keys = [
+    'path',
+    'file_path',
+    'filePath',
+    'TargetFile',
+    'AbsolutePath',
+    'file',
+    'filename',
+  ];
+  const found: string[] = [];
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === 'string' && val.trim()) {
+      found.push(val.trim());
+    }
+  }
+  return found;
+}
+
+/**
+ * 从会话记录缓存中提取三级优先路径集合：
+ * - `recentTurnTouchedPaths`：最近一轮工具写入/编辑及 `run.ended.changed_files` 路径；
+ * - `recentTurnReadPaths`：最近一轮工具读取路径；
+ * - `sessionTouchedPaths`：本会话历史轮次全部工具读写路径。
+ */
+export function extractSessionTouchedPaths(
+  page: RecordsPage | undefined,
+  worktrees?: readonly Pick<Worktree, 'id' | 'path'>[],
+): {
+  recentTurnTouchedPaths: string[];
+  recentTurnReadPaths: string[];
+  sessionTouchedPaths: string[];
+} {
+  const records: readonly RecordLine[] = page?.records ?? [];
+  if (records.length === 0) {
+    return {
+      recentTurnTouchedPaths: [],
+      recentTurnReadPaths: [],
+      sessionTouchedPaths: [],
+    };
+  }
+
+  let lastTurnBoundary = 0;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const rec = records[i];
+    if (!rec) continue;
+    if (rec.kind === 'run.started') {
+      lastTurnBoundary = i;
+      break;
+    }
+    if (rec.kind === 'item') {
+      const item = rec.data.item as unknown as Record<string, unknown>;
+      if (item.type === 'message' && item.role === 'user') {
+        lastTurnBoundary = i;
+        break;
+      }
+    }
+  }
+
+  const recentWriteSet = new Set<string>();
+  const recentReadSet = new Set<string>();
+  const historySet = new Set<string>();
+
+  for (let i = 0; i < records.length; i += 1) {
+    const rec = records[i];
+    if (!rec) continue;
+    const isRecent = i >= lastTurnBoundary;
+
+    if (rec.kind === 'run.ended') {
+      const data = rec.data as Record<string, unknown>;
+      if (Array.isArray(data.changed_files)) {
+        for (const entry of data.changed_files) {
+          const rawPath =
+            entry && typeof entry === 'object' && 'path' in entry
+              ? (entry as { path?: unknown }).path
+              : undefined;
+          if (typeof rawPath === 'string' && rawPath.trim()) {
+            const norm = normalizeWorkspaceCandidatePath(rawPath, worktrees);
+            if (norm) {
+              if (isRecent) recentWriteSet.add(norm);
+              else historySet.add(norm);
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    if (rec.kind === 'item') {
+      const item = rec.data.item as unknown as Record<string, unknown>;
+      if (item.type !== 'function_call') continue;
+      const toolName = typeof item.name === 'string' ? item.name : '';
+      const rawPaths = extractPathFromToolArgs(item.arguments);
+      for (const rawPath of rawPaths) {
+        const norm = normalizeWorkspaceCandidatePath(rawPath, worktrees);
+        if (!norm) continue;
+        if (WRITE_TOOL_RE.test(toolName)) {
+          if (isRecent) recentWriteSet.add(norm);
+          else historySet.add(norm);
+        } else if (READ_TOOL_RE.test(toolName)) {
+          if (isRecent) recentReadSet.add(norm);
+          else historySet.add(norm);
+        }
+      }
+    }
+  }
+
+  return {
+    recentTurnTouchedPaths: Array.from(recentWriteSet),
+    recentTurnReadPaths: Array.from(recentReadSet),
+    sessionTouchedPaths: Array.from(historySet),
+  };
+}
+
+/**
+ * 将引用路径解析到当前工作区已索引的文件路径，严格遵守三级优先级（UAT #5）：
+ * 1. 本轮/本会话工具实际读写路径（本轮写/改 > 本轮读 > 历史轮读写）；
+ * 2. 当前 Worktree 根精确相对路径（depth-0 match）；无 `/` 裸文件名（如 `index.html`）在目录树未刷新完成时原样保留，严禁被 `demo/index.html` 劫持；
+ * 3. 当前 Worktree 最浅层级后缀匹配（仅在目录树已刷新且根路径确认不存在时生效）。
+ */
+export function resolveWorkspaceFilePath(
+  path: string,
+  isDir: boolean,
+  ctx: WorkspaceRefContext | null | undefined,
+): { file: string; isDir: boolean } {
+  const normalized = normalizeWorkspaceCandidatePath(path, ctx?.worktrees);
+  if (!normalized) {
+    return { file: normalized, isDir };
+  }
+
+  // 优先级 1：本轮与本会话工具实际读写路径
+  const tier1Lists = [
+    ctx?.recentTurnTouchedPaths,
+    ctx?.recentTurnReadPaths,
+    ctx?.sessionTouchedPaths,
+  ];
+  for (const list of tier1Lists) {
+    if (!list?.length) continue;
+    const normalizedList = list
+      .map((item) => normalizeWorkspaceCandidatePath(item, ctx?.worktrees))
+      .filter(Boolean);
+    const hit = matchInPathList(normalized, normalizedList, ctx?.projects);
+    if (hit) {
+      return { file: hit, isDir: false };
     }
   }
 
@@ -119,12 +412,12 @@ export function resolveWorkspaceFilePath(
 
   const fileSet = new Set(allFiles);
 
-  // 1. 精确命中
+  // 优先级 2a：当前 Worktree 根精确相对路径（depth-0 / exact match）
   if (fileSet.has(normalized)) {
     return { file: normalized, isDir: false };
   }
 
-  // 2. 去掉项目名前缀后命中
+  // 优先级 2b：去掉项目名前缀后精确命中
   const slashIdx = normalized.indexOf('/');
   if (slashIdx > 0 && ctx?.projects?.length) {
     const head = normalized.slice(0, slashIdx);
@@ -137,23 +430,26 @@ export function resolveWorkspaceFilePath(
     }
   }
 
-  // 3. 绝对路径或深层路径末尾匹配
+  // 优先级 2c：绝对路径或深层路径末尾匹配
   for (const candidate of allFiles) {
     if (normalized.endsWith(`/${candidate}`)) {
       return { file: candidate, isDir: false };
     }
   }
 
-  // 4. 相对后缀匹配
-  const suffixMatches = allFiles.filter(
-    (candidate) =>
-      candidate === normalized || candidate.endsWith(`/${normalized}`),
-  );
-  if (suffixMatches.length === 1 && suffixMatches[0]) {
-    return { file: suffixMatches[0], isDir: false };
+  // 优先级 2d（防劫持护栏）：无 `/` 的裸文件名在目录树尚未刷新完时直接原样保留，绝不被子目录旧缓存劫持
+  const isBareFilename = !normalized.includes('/');
+  if (isBareFilename && ctx?.treeStale) {
+    return { file: normalized, isDir };
   }
 
-  // 5. 目录前缀匹配
+  // 优先级 3：限当前 Worktree 的最浅层级后缀匹配（深度升序、路径长度升序）
+  const shallowMatch = pickShallowestSuffixMatch(normalized, allFiles);
+  if (shallowMatch) {
+    return { file: shallowMatch, isDir: false };
+  }
+
+  // 4. 目录前缀匹配
   const dirCandidates = [normalized];
   if (slashIdx > 0) {
     dirCandidates.push(normalized.slice(slashIdx + 1));
@@ -197,7 +493,7 @@ export interface OpenInternalResourceOptions {
  * 全域内部链接统一路由器（Chat / Terminal / Approvals / Deliverable Pills）：
  * - `⌘+Click`：交给系统外部打开；
  * - `localhost` URL：直开 Bot Spaces v2 右分屏内置浏览器（同源复用）；
- * - `.html` / `.htm`：直开 Bot Spaces v2 右分屏 `'preview'` 沙箱标签；
+ * - `.html` / `.htm`（无行号）：统一由内置浏览器（`kind: 'browser'`，Electron `WebContentsView` `file://`）直开，原生复用网页批注；
  * - `.md` / `.mdx`：带 `:line` 时直开右分屏 `source` + `setCodeFlash`，否则直开右分屏 `preview` 富预览；
  * - 图片：优先唤起原地 Lightbox（支持一键右分屏打开）；
  * - 其他源码/目录：直开右分屏 `file` 标签（若无活跃 Bot Space 则安全回退旧右栏）。
@@ -263,12 +559,19 @@ export function openInternalResource(
   if (targetBotId) {
     const fileTitle = resolved.file.split('/').pop() || resolved.file;
     if (!resolved.isDir && HTML_EXT_RE.test(resolved.file) && !hasLine) {
+      const worktreeRoot =
+        ctx?.activeWorktreePath?.trim() ||
+        ctx?.worktrees?.[0]?.path.trim() ||
+        null;
+      const localFileUrl = buildLocalFileUrl(worktreeRoot, resolved.file);
       wbActions.openToolTab(
         targetBotId,
         {
-          kind: 'preview',
+          kind: 'browser',
           title: fileTitle,
           filePath: resolved.file,
+          url: localFileUrl ?? '',
+          allowedLocalRoot: worktreeRoot ?? undefined,
         },
         'secondary',
       );
