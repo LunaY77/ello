@@ -26,6 +26,7 @@ from ello_agent.errors import ElloError
 from .models import InternalErrorResponse
 from .ports import (
     AskInboxPort,
+    InternalBotOfferPort,
     InternalBrowserPort,
     InternalMailboxPort,
     InternalMemoryPort,
@@ -88,6 +89,7 @@ class InternalBridgeDependencies:
     mailbox_port: InternalMailboxPort | None = None
     work_item_service: WorkItemService | None = None
     git_service: GitService | None = None
+    bot_offer_port: InternalBotOfferPort | None = None
     redactor: SecretRedactor = field(default_factory=_default_redactor)
     extra_routers: tuple[APIRouter, ...] = ()
 

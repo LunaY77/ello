@@ -1836,6 +1836,26 @@ export interface paths {
     patch: operations['patch_session_v1_sessions__sid__patch'];
     trace?: never;
   };
+  '/v1/sessions/{sid}/bot-offers/{offer_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Resolve Bot Offer
+     * @description 持久化更新对话流中某条 Bot 创建提议卡片的状态（`created` / `dismissed` / `pending`）。
+     */
+    post: operations['resolve_bot_offer_v1_sessions__sid__bot_offers__offer_id__post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/sessions/{sid}/branches': {
     parameters: {
       query?: never;
@@ -3866,6 +3886,8 @@ export interface components {
        */
       fail: boolean;
     };
+    /** @enum {string} */
+    BotOfferStatus: 'pending' | 'created' | 'dismissed';
     /**
      * BotPage
      * @description 游标分页的 Bot 列表结果。
@@ -7603,6 +7625,42 @@ export interface components {
       cols: number;
       /** Rows */
       rows: number;
+    };
+    /**
+     * ResolveBotOfferRequest
+     * @description 前端持久化更新提议卡状态的请求体（`POST /v1/sessions/{sid}/bot-offers/{offer_id}`）。
+     */
+    ResolveBotOfferRequest: {
+      /** Created Bot Avatar Ref */
+      created_bot_avatar_ref?: string | null;
+      /** Created Bot Id */
+      created_bot_id?: string | null;
+      /** Created Bot Name */
+      created_bot_name?: string | null;
+      status: components['schemas']['BotOfferStatus'];
+    };
+    /**
+     * ResolveBotOfferResponse
+     * @description 更新 Bot 创建提议状态后的回执。
+     */
+    ResolveBotOfferResponse: {
+      /** Created Bot Avatar Ref */
+      created_bot_avatar_ref?: string | null;
+      /** Created Bot Id */
+      created_bot_id?: string | null;
+      /** Created Bot Name */
+      created_bot_name?: string | null;
+      /** Node Id */
+      node_id: string;
+      /** Offer Id */
+      offer_id: string;
+      /** Resolved At */
+      resolved_at: string;
+      /** Seq */
+      seq: number;
+      /** Session Id */
+      session_id: string;
+      status: components['schemas']['BotOfferStatus'];
     };
     /**
      * ResolvedBotMention
@@ -13999,6 +14057,42 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['SessionResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  resolve_bot_offer_v1_sessions__sid__bot_offers__offer_id__post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        sid: string;
+        offer_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['ResolveBotOfferRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['ResolveBotOfferResponse'];
         };
       };
       /** @description Validation Error */

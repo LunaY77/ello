@@ -182,7 +182,8 @@ export class SessionStreamService {
         }
         break;
       }
-      case 'tool.finished': {
+      case 'tool.finished':
+      case 'system.notice': {
         void qc.invalidateQueries({
           queryKey: queryKeys.transcript(sessionId),
         });

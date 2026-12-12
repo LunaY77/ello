@@ -16,6 +16,7 @@ from ello.services.inbox.repository import InboxRepository
 from ello.services.runs.errors import SessionOperationError
 from ello.services.runs.repository import RunRepository
 
+from .bot_offers import BotOfferService, ResolveBotOfferRequest, ResolveBotOfferResponse
 from .handover import SessionHandoverService
 from .idempotency import IdempotencyGuard
 from .ingress import SessionIngressService, as_harness_id
@@ -65,6 +66,7 @@ from .rewind import SessionRewindService
 
 if TYPE_CHECKING:
     from ello.services.inbox.service import InboxService
+    from ello.services.realtime.hub import RealtimeHub
     from ello.services.runs.journal import SessionJournal
     from ello.services.runs.ports import GitCheckpointPort, HarnessRunnerPort
     from ello.services.runs.scheduler import RunScheduler
@@ -96,10 +98,12 @@ class SessionManager:
         runner: HarnessRunnerPort,
         git_checkpoint: GitCheckpointPort | None = None,
         inbox_service: InboxService | None = None,
+        realtime: RealtimeHub | None = None,
     ) -> None:
         self._db = db
         self._journal = journal
         self._scheduler = scheduler
+        self._bot_offers = BotOfferService(db=db, journal=journal, realtime=realtime)
         self._session_repo = SessionRepository(db)
         self._node_repo = SessionNodeRepository(db)
         self._rewind_repo = SessionRewindRepository(db)
@@ -402,6 +406,19 @@ class SessionManager:
     async def list_branches(self, session_id: str) -> SessionBranchesResponse:
         """按 `forked_at_node_id` 聚合返回同源分支摘要列表。"""
         return await self._handover.list_branches(session_id)
+
+    async def resolve_bot_offer(
+        self,
+        session_id: str,
+        offer_id: str,
+        request: ResolveBotOfferRequest,
+    ) -> ResolveBotOfferResponse:
+        """持久化更新对话内 Bot 创建提议状态（`created` / `dismissed` / `pending`）。"""
+        return await self._bot_offers.resolve_offer(
+            session_id=session_id,
+            offer_id=offer_id,
+            request=request,
+        )
 
     async def reset_home_session(
         self,

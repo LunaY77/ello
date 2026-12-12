@@ -9,6 +9,7 @@ from fastapi import APIRouter, FastAPI
 
 from ello.middleware.trace_context import TraceContextMiddleware
 
+from .bot_offer_routes import router as bot_offer_router
 from .bridge_routes import router as bridge_routes_router
 from .browser_routes import router as browser_routes_router
 from .deps import INTERNAL_API_PREFIX, InternalBridgeDependencies, register_bridge_exception_handlers
@@ -65,10 +66,13 @@ def create_internal_bridge_app(
         mount_internal_subrouter(app, items_router)
     if deps.git_service is not None:
         mount_internal_subrouter(app, worktree_router)
+    if deps.bot_offer_port is not None:
+        mount_internal_subrouter(app, bot_offer_router)
     return app
 
 
 __all__ = [
+    "bot_offer_router",
     "create_internal_bridge_app",
     "internal_router",
     "items_router",

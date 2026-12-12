@@ -10,6 +10,7 @@ import {
 } from './delegation-steps';
 import { eventInput } from './event-input';
 import type {
+  BotCreateOfferStep,
   InputImage,
   Step,
   StepsResult,
@@ -17,7 +18,16 @@ import type {
 } from './step-types';
 import type { ToolCall } from './tool-view';
 
-import type { InputContent, RecordLine, Timestamp } from '@/lib/api';
+import type {
+  BotCreateOfferProposal,
+  BotOfferStatus,
+  BotPermissionMode,
+  HarnessId,
+  InputContent,
+  ReasoningEffort,
+  RecordLine,
+  Timestamp,
+} from '@/lib/api';
 
 export * from './step-types';
 
@@ -32,6 +42,7 @@ interface BuilderState {
   toolResponse: string | undefined;
   delegations: Delegations;
   pending: Map<string, DelegationLike>;
+  botOfferIndices: Map<string, number>;
   lastNodeId: string | null;
 }
 
@@ -56,6 +67,7 @@ function createState(): BuilderState {
     toolResponse: undefined,
     delegations: createDelegations(),
     pending: new Map(),
+    botOfferIndices: new Map(),
     lastNodeId: null,
   };
 }
@@ -82,7 +94,101 @@ function cloneState(prev: BuilderState): BuilderState {
     toolResponse: prev.toolResponse,
     delegations,
     pending,
+    botOfferIndices: new Map(prev.botOfferIndices),
     lastNodeId: prev.lastNodeId,
+  };
+}
+
+function parseOfferStatus(raw: unknown): BotOfferStatus {
+  return raw === 'created' || raw === 'dismissed' || raw === 'pending'
+    ? raw
+    : 'pending';
+}
+
+function parseHarnessId(raw: unknown): HarnessId | undefined {
+  return raw === 'native' ||
+    raw === 'claude' ||
+    raw === 'codex' ||
+    raw === 'agy'
+    ? raw
+    : undefined;
+}
+
+function parsePermissionMode(raw: unknown): BotPermissionMode | undefined {
+  return raw === 'inherit' ||
+    raw === 'ask' ||
+    raw === 'accept_edits' ||
+    raw === 'smart_auto' ||
+    raw === 'full_access'
+    ? raw
+    : undefined;
+}
+
+function parseReasoningEffort(raw: unknown): ReasoningEffort | undefined {
+  return raw === 'none' ||
+    raw === 'minimal' ||
+    raw === 'low' ||
+    raw === 'medium' ||
+    raw === 'high' ||
+    raw === 'xhigh' ||
+    raw === 'max' ||
+    raw === 'ultra'
+    ? raw
+    : undefined;
+}
+
+function parseStringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+/** 将 `system.notice (code="bot.create_offer")` 载荷安全解析为强类型提案结构。 */
+function parseBotOfferProposal(raw: unknown): BotCreateOfferProposal | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const name = typeof obj.name === 'string' ? obj.name.trim() : '';
+  if (!name) return null;
+  const rawTools =
+    obj.tools_config && typeof obj.tools_config === 'object'
+      ? (obj.tools_config as Record<string, unknown>)
+      : null;
+  const harness = parseHarnessId(obj.default_harness_id);
+  const web =
+    harness === 'agy'
+      ? true
+      : typeof rawTools?.web === 'boolean'
+        ? rawTools.web
+        : true;
+  return {
+    name,
+    role: typeof obj.role === 'string' ? obj.role : '',
+    avatar_ref:
+      typeof obj.avatar_ref === 'string' && obj.avatar_ref.trim().length > 0
+        ? obj.avatar_ref.trim()
+        : null,
+    initial_soul: typeof obj.initial_soul === 'string' ? obj.initial_soul : '',
+    default_harness_id: harness ?? 'native',
+    default_model:
+      typeof obj.default_model === 'string' &&
+      obj.default_model.trim().length > 0
+        ? obj.default_model.trim()
+        : null,
+    default_effort: parseReasoningEffort(obj.default_effort) ?? 'medium',
+    default_fast:
+      typeof obj.default_fast === 'boolean' ? obj.default_fast : false,
+    default_permission_mode:
+      parsePermissionMode(obj.default_permission_mode) ?? 'accept_edits',
+    project_ids: parseStringList(obj.project_ids),
+    tools_config: {
+      web,
+      browser: typeof rawTools?.browser === 'boolean' ? rawTools.browser : true,
+      terminal:
+        typeof rawTools?.terminal === 'boolean' ? rawTools.terminal : true,
+    },
+    connector_ids: parseStringList(obj.connector_ids),
   };
 }
 
@@ -232,6 +338,109 @@ function applyRecord(state: BuilderState, line: RecordLine): void {
           note: str('note'),
           summary,
         });
+      } else if (code === 'bot.create_offer') {
+        const meta =
+          line.data.metadata && typeof line.data.metadata === 'object'
+            ? line.data.metadata
+            : {};
+        const offerId =
+          typeof meta.offer_id === 'string' && meta.offer_id.trim().length > 0
+            ? meta.offer_id.trim()
+            : `offer-${line.seq}`;
+        const proposal = parseBotOfferProposal(meta.proposal);
+        if (proposal) {
+          const proposerBotId =
+            typeof meta.proposer_bot_id === 'string' &&
+            meta.proposer_bot_id.trim().length > 0
+              ? meta.proposer_bot_id.trim()
+              : 'bot';
+          const proposerBotName =
+            typeof meta.proposer_bot_name === 'string' &&
+            meta.proposer_bot_name.trim().length > 0
+              ? meta.proposer_bot_name.trim()
+              : proposerBotId;
+          const step: BotCreateOfferStep = {
+            kind: 'bot.create_offer',
+            key,
+            turn: false,
+            offerId,
+            proposerBotId,
+            proposerBotName,
+            proposal,
+            status: parseOfferStatus(meta.status),
+            createdBotId:
+              typeof meta.created_bot_id === 'string' &&
+              meta.created_bot_id.trim().length > 0
+                ? meta.created_bot_id.trim()
+                : null,
+            createdBotName:
+              typeof meta.created_bot_name === 'string' &&
+              meta.created_bot_name.trim().length > 0
+                ? meta.created_bot_name.trim()
+                : null,
+            createdBotAvatarRef:
+              typeof meta.created_bot_avatar_ref === 'string' &&
+              meta.created_bot_avatar_ref.trim().length > 0
+                ? meta.created_bot_avatar_ref.trim()
+                : null,
+            offeredAt:
+              typeof meta.offered_at === 'string' ? meta.offered_at : '',
+          };
+          const existingIdx = state.botOfferIndices.get(offerId);
+          if (existingIdx !== undefined) {
+            state.steps[existingIdx] = step;
+          } else {
+            state.botOfferIndices.set(offerId, state.steps.length);
+            state.steps.push(step);
+          }
+        }
+      } else if (code === 'bot.create_offer.resolved') {
+        const meta =
+          line.data.metadata && typeof line.data.metadata === 'object'
+            ? line.data.metadata
+            : {};
+        const offerId =
+          typeof meta.offer_id === 'string' ? meta.offer_id.trim() : '';
+        const existingIdx = offerId
+          ? state.botOfferIndices.get(offerId)
+          : undefined;
+        const prevStep =
+          existingIdx !== undefined ? state.steps[existingIdx] : undefined;
+        if (
+          existingIdx !== undefined &&
+          prevStep &&
+          prevStep.kind === 'bot.create_offer'
+        ) {
+          const nextStatus = parseOfferStatus(meta.status);
+          const nextCreatedBotId =
+            typeof meta.created_bot_id === 'string' &&
+            meta.created_bot_id.trim().length > 0
+              ? meta.created_bot_id.trim()
+              : nextStatus === 'created'
+                ? prevStep.createdBotId
+                : null;
+          const nextCreatedBotName =
+            typeof meta.created_bot_name === 'string' &&
+            meta.created_bot_name.trim().length > 0
+              ? meta.created_bot_name.trim()
+              : nextStatus === 'created'
+                ? prevStep.createdBotName
+                : null;
+          const nextCreatedBotAvatar =
+            typeof meta.created_bot_avatar_ref === 'string' &&
+            meta.created_bot_avatar_ref.trim().length > 0
+              ? meta.created_bot_avatar_ref.trim()
+              : nextStatus === 'created'
+                ? prevStep.createdBotAvatarRef
+                : null;
+          state.steps[existingIdx] = {
+            ...prevStep,
+            status: nextStatus,
+            createdBotId: nextCreatedBotId,
+            createdBotName: nextCreatedBotName,
+            createdBotAvatarRef: nextCreatedBotAvatar,
+          };
+        }
       }
       break;
     }

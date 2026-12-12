@@ -175,6 +175,7 @@ export class ApiClient {
   readonly promoteSession: SessionActionsApi['promoteSession'];
   readonly mergeSideChat: SessionActionsApi['mergeSideChat'];
   readonly handoverSession: SessionActionsApi['handoverSession'];
+  readonly resolveBotOffer: SessionActionsApi['resolveBotOffer'];
   readonly image: SessionsApi['image'];
 
   // ---- F. Work Items、Connectors 与协同控制面（Inbox/Workflows/Swarms/Bot Groups） ----
@@ -351,6 +352,7 @@ export class ApiClient {
     this.promoteSession = sessionActions.promoteSession;
     this.mergeSideChat = sessionActions.mergeSideChat;
     this.handoverSession = sessionActions.handoverSession;
+    this.resolveBotOffer = sessionActions.resolveBotOffer;
     this.image = sessions.image;
 
     this.listWorkItems = workItems.listWorkItems;

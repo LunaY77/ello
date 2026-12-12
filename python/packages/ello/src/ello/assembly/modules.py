@@ -36,7 +36,7 @@ from ello.services.inbox import InboxService
 from ello.services.items import CreateWorkItemCommentInput, WorkItemService
 from ello.services.memory import MemoryCoordinator, MemoryHotReloader, MemoryLayout
 from ello.services.runs import HarnessConcurrencyPolicy, RunScheduler
-from ello.services.sessions import SessionManager
+from ello.services.sessions import BotOfferService, SessionManager
 from ello.services.settings import AppSettingsService
 from ello.services.swarm import MailboxService, SwarmService
 from ello.services.usage import UsageService
@@ -193,6 +193,12 @@ def build_modules(
         runner=harness_runner,
         git_checkpoint=git_checkpoint_adapter,
         inbox_service=inbox_service,
+        realtime=realtime_hub,
+    )
+    bot_offer_service = BotOfferService(
+        db=database,
+        journal=core.session_journal,
+        realtime=realtime_hub,
     )
     swarm_service = SwarmService(db=database, scheduler=scheduler, realtime=realtime_hub, git_service=git_service)
     mailbox_service = MailboxService(db=database, scheduler=scheduler, realtime=realtime_hub)
@@ -285,6 +291,7 @@ def build_modules(
         mailbox_port=mailbox_service,
         work_item_service=work_item_service,
         git_service=git_service,
+        bot_offer_port=bot_offer_service,
         redactor=redactor,
     )
     internal_bridge_app = create_internal_bridge_app(internal_bridge_deps)

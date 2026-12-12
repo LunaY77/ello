@@ -50,6 +50,7 @@ async def test_session_bus_all_four_harnesses_and_all_fourteen_events() -> None:
         "browser.agent_cursor",
         "browser.handoff_required",
         "suggestion.generated",
+        "system.notice",
         "error",
     }
     assert {item.value for item in SessionEventType} == expected_types

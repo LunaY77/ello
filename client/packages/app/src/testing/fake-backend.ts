@@ -3129,6 +3129,53 @@ export class FakeBackend {
       });
     }
 
+    if (sub === 'bot-offers' && subId && req.method === 'POST') {
+      const offerId = decodeURIComponent(subId);
+      const body = (req.body ?? {}) as {
+        status?: 'pending' | 'created' | 'dismissed';
+        created_bot_id?: string | null;
+        created_bot_name?: string | null;
+        created_bot_avatar_ref?: string | null;
+      };
+      const status = body.status ?? 'pending';
+      const resolvedAt = this.stamp();
+      const seq = this.appendRecord(sid, {
+        kind: 'system.notice',
+        data: {
+          code: 'bot.create_offer.resolved',
+          text: `Bot offer ${offerId} updated to ${status}.`,
+          metadata: {
+            offer_id: offerId,
+            status,
+            created_bot_id: body.created_bot_id ?? null,
+            created_bot_name: body.created_bot_name ?? null,
+            created_bot_avatar_ref: body.created_bot_avatar_ref ?? null,
+            resolved_at: resolvedAt,
+          },
+        },
+      });
+      const nodeId = `nd_seq_${seq}`;
+      this.emitSessionEvent(sid, 'system.notice', {
+        code: 'bot.create_offer.resolved',
+        offer_id: offerId,
+        status,
+        created_bot_id: body.created_bot_id ?? null,
+        node_id: nodeId,
+        seq,
+      });
+      return jsonOk({
+        offer_id: offerId,
+        session_id: sid,
+        node_id: nodeId,
+        seq,
+        status,
+        created_bot_id: body.created_bot_id ?? null,
+        created_bot_name: body.created_bot_name ?? null,
+        created_bot_avatar_ref: body.created_bot_avatar_ref ?? null,
+        resolved_at: resolvedAt,
+      });
+    }
+
     if (sub === 'handover' && req.method === 'POST') {
       const body = (req.body ?? {}) as {
         target_bot_id: string;

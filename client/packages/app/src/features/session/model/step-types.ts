@@ -1,7 +1,12 @@
 import type { EventInput } from './event-input';
 import type { ToolCall } from './tool-view';
 
-import type { RunEndStatus, Timestamp } from '@/lib/api';
+import type {
+  BotCreateOfferProposal,
+  BotOfferStatus,
+  RunEndStatus,
+  Timestamp,
+} from '@/lib/api';
 
 /** 单轮 `run.ended` 落盘的已修改文件快照条目（与后端 `ChangedFileEntry` 一一对应）。 */
 export interface TurnChangedFile {
@@ -99,6 +104,7 @@ export type Step =
   | { kind: 'prune'; key: string; turn: false }
   | { kind: 'title'; key: string; turn: false; title: string }
   | HandoffNoticeStep
+  | BotCreateOfferStep
   | DelegationStep
   | {
       /** 追加指令：同一个子会话再追加一件事。卡片在第一次分派那里，这里只留一行指向它。 */
@@ -155,6 +161,22 @@ export interface HandoffNoticeStep {
   strategy: string | null;
   note: string | null;
   summary: string;
+}
+
+/** 持久化在 `.v4.jsonl` 中的对话内 Bot 创建提议卡片步骤（聚合同一 `offer_id` 的最新状态）。 */
+export interface BotCreateOfferStep {
+  kind: 'bot.create_offer';
+  key: string;
+  turn: false;
+  offerId: string;
+  proposerBotId: string;
+  proposerBotName: string;
+  proposal: BotCreateOfferProposal;
+  status: BotOfferStatus;
+  createdBotId: string | null;
+  createdBotName: string | null;
+  createdBotAvatarRef: string | null;
+  offeredAt: string;
 }
 
 /** `delegate(action="cancel")` 结果里的 `was` 字段。 */

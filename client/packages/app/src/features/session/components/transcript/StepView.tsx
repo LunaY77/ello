@@ -14,6 +14,7 @@ import {
   RunEnd,
   TitlePill,
 } from './Blocks';
+import { BotCreateOfferCard } from './BotCreateOfferCard';
 import {
   DelegationCancel,
   DelegationCard,
@@ -238,6 +239,8 @@ export const StepView = memo(function StepView({
       return <TitlePill title={step.title} />;
     case 'handoff.notice':
       return <HandoffReceiptCard step={step} />;
+    case 'bot.create_offer':
+      return <BotCreateOfferCard step={step} sessionId={sessionId} />;
     case 'delegation':
       return <DelegationCard step={step} />;
     case 'delegation.more':

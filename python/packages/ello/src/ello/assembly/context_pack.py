@@ -461,13 +461,13 @@ class BotContextPackBuilder:
         return "\n".join(lines)
 
     def _render_peers_section(self, peers: Sequence[BotRow]) -> str:
-        if not peers:
-            return ""
         lines: list[str] = [
             "## Collaborating Bots (Team Directory)",
             (
-                'You can delegate tasks via `ello swarm spawn --to "<Bot Name>"` '
-                'or message teammates via `ello mail send --to "<Bot Name>"`:'
+                'You can delegate tasks via `ello swarm spawn --to "<Bot Name>"`, '
+                'message teammates via `ello mail send --to "<Bot Name>"`, '
+                "or propose a new specialist bot for user confirmation via "
+                '`ello bot create --offer --name "<Bot Name>" --role "<Role>" --json`.'
             ),
         ]
         for peer in peers:
