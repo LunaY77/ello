@@ -259,10 +259,12 @@ export function ContextPopover({
         >
           <div
             className={cn(
-              'h-full rounded-full transition-[width] duration-300 motion-reduce:transition-none',
+              'h-full w-full origin-left rounded-full transition-transform duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none',
               barFillClass,
             )}
-            style={{ width: `${Math.max(1, stats.usedPct).toFixed(2)}%` }}
+            style={{
+              transform: `scaleX(${(Math.min(100, Math.max(1, stats.usedPct)) / 100).toFixed(4)})`,
+            }}
           />
         </div>
 

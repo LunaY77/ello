@@ -35,7 +35,7 @@ function SelectTrigger({
       data-slot="select-trigger"
       data-size={size}
       className={cn(
-        'inline-flex w-fit items-center justify-between gap-2 border border-border bg-background whitespace-nowrap text-foreground transition-[border-color,background-color,color,box-shadow] duration-[120ms] ease-[var(--ease-out)] outline-none hover:border-[var(--input)] focus-visible:border-[var(--ring)] focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive data-[placeholder]:text-muted-foreground *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0',
+        'inline-flex w-fit items-center justify-between gap-2 border border-border bg-background whitespace-nowrap text-foreground transition-[transform,border-color,background-color,color,box-shadow] duration-[120ms] ease-[var(--ease-out)] outline-none hover:border-[var(--input)] focus-visible:border-[var(--ring)] focus-visible:ring-1 focus-visible:ring-ring enabled:active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive data-[placeholder]:text-muted-foreground *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0',
         size === 'sm'
           ? 'h-7 rounded-[6px] px-2.5 text-[12px]'
           : 'h-8 rounded-md px-2.5 text-sm',
@@ -105,8 +105,8 @@ function SelectContent({
         sideOffset={sideOffset}
         className={cn(
           'relative z-50 max-h-(--radix-select-content-available-height) min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-lg border border-border bg-popover text-popover-foreground shadow-md outline-none',
-          'data-[state=open]:animate-in data-[state=open]:duration-150 data-[state=open]:ease-[var(--ease-out)] data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.96]',
-          'data-[state=closed]:animate-out data-[state=closed]:duration-120 data-[state=closed]:ease-in data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.96]',
+          'data-[state=open]:animate-in data-[state=open]:duration-[150ms] data-[state=open]:ease-[var(--ease-out)] data-[state=open]:fade-in-0 data-[state=open]:zoom-in-[0.96]',
+          'data-[state=closed]:animate-out data-[state=closed]:duration-[110ms] data-[state=closed]:ease-[var(--ease-out)] data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-[0.96]',
           position === 'popper' &&
             'data-[side=bottom]:translate-y-0.5 data-[side=left]:-translate-x-0.5 data-[side=right]:translate-x-0.5 data-[side=top]:-translate-y-0.5',
           className,

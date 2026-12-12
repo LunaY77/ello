@@ -102,11 +102,11 @@ export function WorkItemRow({
   // WCAG AA >= 4.5:1 Spotlight dimming: row opacity-[0.82] + muted title gives soft background focus
   // while keeping Light/Dark contrast >= 4.5:1 for axe-core verification.
   const spotlightDimClass = spotlightDimmed
-    ? 'opacity-[0.82] hover:opacity-100 focus-visible:opacity-100 transition-opacity'
+    ? 'opacity-[0.82] hover:opacity-100 focus-visible:opacity-100'
     : '';
 
   const spotlightGlyphDimClass = spotlightDimmed
-    ? 'opacity-[0.56] group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity'
+    ? 'opacity-[0.56] group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-[150ms] ease-[var(--ease-out)]'
     : '';
 
   const focusedSurfaceClass = isSelected
@@ -151,7 +151,8 @@ export function WorkItemRow({
         <div
           data-slot="mc-child-content"
           className={cn(
-            'group ml-[32px] flex min-h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[7px] border px-2 py-1 text-[12.5px] transition-colors',
+            /* Owner 覆盖裁决 ②：列表行选中态切换采用 180ms ease 柔和渐变 */
+            'group ml-[32px] flex min-h-[32px] min-w-0 flex-1 items-center gap-2 rounded-[7px] border px-2 py-1 text-[12.5px] transition-[background-color,border-color,color,opacity] duration-[180ms] ease-[var(--ease-row)]',
             focusedSurfaceClass,
             spotlightDimClass,
           )}
@@ -243,7 +244,8 @@ export function WorkItemRow({
         onSelect(entry);
       }}
       className={cn(
-        'group mx-1.5 flex min-h-[38px] cursor-pointer items-center gap-2 rounded-[8px] border px-2 py-1 text-[13px] transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring',
+        /* Owner 覆盖裁决 ②：列表行选中态切换采用 180ms ease 柔和渐变 */
+        'group mx-1.5 flex min-h-[38px] cursor-pointer items-center gap-2 rounded-[8px] border px-2 py-1 text-[13px] transition-[background-color,border-color,color,opacity] duration-[180ms] ease-[var(--ease-row)] outline-none focus-visible:ring-1 focus-visible:ring-ring',
         focusedSurfaceClass,
         spotlightDimClass,
       )}

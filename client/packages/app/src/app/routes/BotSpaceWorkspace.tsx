@@ -434,9 +434,32 @@ export function BotSpaceWorkspace({
   const primaryPaneRef = useRef<HTMLDivElement>(null);
   const secondaryPaneRef = useRef<HTMLDivElement>(null);
   const [draggingDivider, setDraggingDivider] = useState(false);
+  const [resettingSplit, setResettingSplit] = useState(false);
+  const resetTimerRef = useRef<number | null>(null);
   const [lastActiveSessionBySpace, setLastActiveSessionBySpace] = useState<
     Record<string, string>
   >({});
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
+
+  /** 双击分隔条复位 50/50 触发 220ms --ease-drawer 平滑过渡，结束后立即卸除过渡类以保 0ms 拖拽与原生视图贴合。 */
+  const handleDoubleClickResetSplit = useCallback(() => {
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+    }
+    setResettingSplit(true);
+    onResetSplitRatio();
+    resetTimerRef.current = window.setTimeout(() => {
+      setResettingSplit(false);
+      resetTimerRef.current = null;
+    }, 240);
+  }, [onResetSplitRatio]);
 
   const activeTabDrag = useActiveTabDrag();
   const isAnyPaneDragging = draggingDivider || activeTabDrag !== null;
@@ -644,6 +667,11 @@ export function BotSpaceWorkspace({
       }
     }
 
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+    }
+    setResettingSplit(false);
     setDraggingDivider(true);
     let latestRatio = layout.splitRatio;
     const primaryStripEl = document.querySelector<HTMLElement>(
@@ -743,7 +771,11 @@ export function BotSpaceWorkspace({
           }
         }}
         className={cn(
-          'relative isolate z-0 flex h-full min-h-0 min-w-0 flex-col overflow-hidden transition-none',
+          'relative isolate z-0 flex h-full min-h-0 min-w-0 flex-col overflow-hidden',
+          /* Owner 覆盖裁决 ①：Split 拖拽严格 0ms (transition-none)，仅双击复位 50/50 期间开启平滑过渡 */
+          resettingSplit && !draggingDivider
+            ? 'transition-[flex-basis] duration-[220ms] ease-[var(--ease-drawer)] motion-reduce:transition-none'
+            : 'transition-none',
           isSplit ? 'shrink-0 grow-0' : 'flex-1',
         )}
       >
@@ -787,9 +819,7 @@ export function BotSpaceWorkspace({
           aria-label={pick({ zh: '调整分屏宽度', en: 'Resize split panes' })}
           data-testid="space-split-divider"
           onPointerDown={handleDividerPointerDown}
-          onDoubleClick={() => {
-            onResetSplitRatio();
-          }}
+          onDoubleClick={handleDoubleClickResetSplit}
           className="group relative z-30 w-px shrink-0 cursor-col-resize bg-border"
         >
           <div
@@ -816,7 +846,12 @@ export function BotSpaceWorkspace({
               onFocusPane('secondary');
             }
           }}
-          className="relative isolate z-0 flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden transition-none"
+          className={cn(
+            'relative isolate z-0 flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden',
+            resettingSplit && !draggingDivider
+              ? 'transition-[flex-basis] duration-[220ms] ease-[var(--ease-drawer)] motion-reduce:transition-none'
+              : 'transition-none',
+          )}
         >
           <SpacePaneContent
             spaceKey={spaceKey}

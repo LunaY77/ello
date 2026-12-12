@@ -363,7 +363,6 @@ export function CollapsibleSettingsList<T>({
   const contentRef = useRef<HTMLDivElement | null>(null);
 
   const hasOverflow = items.length > limit;
-  const visibleItems = hasOverflow && !expanded ? items.slice(0, limit) : items;
   const remaining = items.length - limit;
 
   useEffect(() => {
@@ -388,23 +387,50 @@ export function CollapsibleSettingsList<T>({
       data-measured-height={measuredHeight ?? undefined}
       className="flex flex-col"
     >
-      <div
-        ref={contentRef}
-        className="overflow-hidden transition-[max-height] duration-200 ease-[var(--ease-out)]"
-      >
+      <div ref={contentRef} className="overflow-hidden">
         <ul
           aria-label={ariaLabel}
           className="divide-y divide-border/70"
           data-testid={testIdPrefix ? `${testIdPrefix}-list` : undefined}
         >
-          {visibleItems.map((item, index) => (
-            <li
-              key={getKey(item, index)}
-              aria-label={getItemAriaLabel?.(item, index)}
-            >
-              {renderItem(item, index)}
-            </li>
-          ))}
+          {items.map((item, index) => {
+            const isOverflowItem = hasOverflow && index >= limit;
+            if (!isOverflowItem) {
+              return (
+                <li
+                  key={getKey(item, index)}
+                  aria-label={getItemAriaLabel?.(item, index)}
+                >
+                  {renderItem(item, index)}
+                </li>
+              );
+            }
+            return (
+              <li
+                key={getKey(item, index)}
+                aria-label={getItemAriaLabel?.(item, index)}
+                aria-hidden={!expanded || undefined}
+                inert={!expanded}
+                className={cn(
+                  'grid transition-[grid-template-rows] ease-[var(--ease-out)] motion-reduce:transition-none',
+                  expanded
+                    ? 'grid-rows-[1fr] duration-[200ms]'
+                    : 'grid-rows-[0fr] border-t-0 duration-[150ms]',
+                )}
+              >
+                <div
+                  className={cn(
+                    'min-h-0 overflow-hidden transition-[opacity,visibility] duration-[150ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+                    expanded
+                      ? 'visible opacity-100'
+                      : 'pointer-events-none invisible opacity-0',
+                  )}
+                >
+                  {renderItem(item, index)}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </div>
       {hasOverflow && (

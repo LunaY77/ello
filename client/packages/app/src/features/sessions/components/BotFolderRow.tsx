@@ -22,6 +22,7 @@ import {
 
 import type { BotFolderRollup } from '../model/sidebar-state';
 
+import { CollapsibleRegion } from '@/components/motion';
 import {
   ContextMenu,
   ContextMenuContent,
@@ -638,45 +639,30 @@ export const BotFolderRow = memo(function BotFolderRow({
       </ContextMenu>
 
       {/* CSS Grid 0fr -> 1fr 平滑展收容器 + 0.0px 共轴 1px 纵向引导线（折叠态 inert + invisible 防止键盘聚焦隐藏子元素） */}
-      <div
-        inert={!expanded}
-        className={cn(
-          'grid transition-[grid-template-rows] duration-200 ease-[var(--ease-out)] motion-reduce:transition-none',
-          expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
-        )}
-      >
+      <CollapsibleRegion open={expanded} slot="bot-folder-region">
         <div
-          className={cn(
-            'overflow-hidden transition-[opacity,visibility] duration-150 ease-[var(--ease-out)] motion-reduce:transition-none',
-            expanded
-              ? 'visible opacity-100'
-              : 'pointer-events-none invisible opacity-0',
-          )}
+          data-slot="bot-folder-children"
+          className="mt-0.5 mb-1 ml-[9.5px] flex flex-col gap-0.5 border-l border-border pl-[6px]"
         >
-          <div
-            data-slot="bot-folder-children"
-            className="mt-0.5 mb-1 ml-[9.5px] flex flex-col gap-0.5 border-l border-border pl-[6px]"
-          >
-            {visibleMemberCount > 0 ? (
-              children
-            ) : totalMemberCount > 0 ? (
-              <div
-                data-slot="folder-pinned-above-hint"
-                className="flex h-[26px] items-center px-2 text-[11.5px] text-muted-foreground"
-              >
-                {t('folder.pinnedAbove')}
-              </div>
-            ) : (
-              <div
-                data-slot="folder-empty-hint"
-                className="flex h-[26px] items-center px-2 text-[11.5px] text-muted-foreground"
-              >
-                {t('folder.empty')}
-              </div>
-            )}
-          </div>
+          {visibleMemberCount > 0 ? (
+            children
+          ) : totalMemberCount > 0 ? (
+            <div
+              data-slot="folder-pinned-above-hint"
+              className="flex h-[26px] items-center px-2 text-[11.5px] text-muted-foreground"
+            >
+              {t('folder.pinnedAbove')}
+            </div>
+          ) : (
+            <div
+              data-slot="folder-empty-hint"
+              className="flex h-[26px] items-center px-2 text-[11.5px] text-muted-foreground"
+            >
+              {t('folder.empty')}
+            </div>
+          )}
         </div>
-      </div>
+      </CollapsibleRegion>
     </div>
   );
 });

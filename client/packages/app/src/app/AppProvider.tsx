@@ -14,7 +14,8 @@ import { ConnectionGate, ConnectionProvider } from '@/features/connection';
 export function AppProvider({ children }: { children: ReactNode }) {
   return (
     <ErrorBoundary fallback={(error) => <MainErrorFallback error={error} />}>
-      <TooltipProvider delayDuration={400}>
+      {/* 顶栏工具条温热 Tooltip：首次 280ms 防误触，350ms 窗口内相邻按钮 0ms 瞬开 */}
+      <TooltipProvider delayDuration={280} skipDelayDuration={350}>
         <ThemeEffect />
         <ConnectionProvider>
           <ConnectionGate>{children}</ConnectionGate>

@@ -901,7 +901,7 @@ export function ModelPickerPopover({
                   onMouseEnter={clearCloseTimer}
                   style={{ top: `${flyoutTop}px` }}
                   className={cn(
-                    'absolute z-50',
+                    'ello-enter-popover absolute z-50',
                     flyoutSide === 'right'
                       ? 'left-full pl-1.5'
                       : 'right-full pr-1.5',

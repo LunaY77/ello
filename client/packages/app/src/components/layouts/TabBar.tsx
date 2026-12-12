@@ -124,10 +124,11 @@ export function TabBar({
                   }
                 }}
                 className={cn(
-                  'app-no-drag group flex h-7 max-w-[200px] min-w-[100px] shrink-0 items-center rounded-[6px] text-[12px] transition-colors',
+                  /* Owner 覆盖裁决 ②：顶栏标签切换 220ms ease-in-out + 激活态轻盈上浮 translateY(-1px) */
+                  'app-no-drag group flex h-7 max-w-[200px] min-w-[100px] shrink-0 items-center rounded-[6px] text-[12px] transition-[background-color,color,transform] duration-[220ms] ease-[var(--ease-tab)]',
                   isActive
-                    ? 'bg-accent/85 font-medium text-foreground'
-                    : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
+                    ? '[transform:translateY(-1px)] bg-accent/85 font-medium text-foreground'
+                    : '[transform:translateY(0)] text-muted-foreground pointer-hover:hover:bg-accent/45 pointer-hover:hover:text-foreground',
                 )}
               >
                 <button

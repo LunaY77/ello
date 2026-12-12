@@ -979,44 +979,53 @@ export function MissionControlPage({
             onDraggingChange={setDrawerResizing}
           />
         ) : null}
+        {/* Owner 覆盖裁决 ①：推挤抽屉展开/收起保留 500ms ease-in-out 从容过渡 + 内部定宽防文字重排壳；拖拽调宽严格 0ms */}
         <aside
           aria-label={t('mc.detailTitle')}
           aria-hidden={!drawerOpen}
+          inert={!drawerOpen}
           data-testid="mc-drawer-shell"
           style={{
             width: drawerOpen ? `${String(effectiveDrawerWidth)}px` : '0px',
           }}
           className={cn(
             'shrink-0 overflow-hidden bg-card',
-            !drawerResizing &&
-              'transition-[width,opacity] duration-[280ms] ease-[cubic-bezier(0.32,0.72,0,1)]',
-            drawerOpen ? 'opacity-100' : 'pointer-events-none opacity-0',
+            drawerResizing
+              ? 'transition-none'
+              : 'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
+            !drawerOpen && 'pointer-events-none',
           )}
         >
-          {openDetailItemId ? (
-            <MissionControlDetailPanel
-              itemId={openDetailItemId}
-              cachedItem={openDetailCachedItem}
-              parentItem={openDetailParentItem}
-              canStepPrev={selectedIndex > 0}
-              canStepNext={
-                selectedIndex >= 0 && selectedIndex < visibleRows.length - 1
-              }
-              stepIndex={selectedIndex >= 0 ? selectedIndex + 1 : 1}
-              stepTotal={Math.max(1, visibleRows.length)}
-              onStepPrev={() => {
-                handleStepRow(-1);
-              }}
-              onStepNext={() => {
-                handleStepRow(1);
-              }}
-              onClose={handleCloseDetail}
-              onSelectItem={handleSelectItemFromDetail}
-              containerRef={(el) => {
-                detailContainerRef.current = el;
-              }}
-            />
-          ) : null}
+          <div
+            data-slot="mc-drawer-fixed-inner"
+            className="h-full shrink-0"
+            style={{ width: `${String(effectiveDrawerWidth)}px` }}
+          >
+            {openDetailItemId ? (
+              <MissionControlDetailPanel
+                itemId={openDetailItemId}
+                cachedItem={openDetailCachedItem}
+                parentItem={openDetailParentItem}
+                canStepPrev={selectedIndex > 0}
+                canStepNext={
+                  selectedIndex >= 0 && selectedIndex < visibleRows.length - 1
+                }
+                stepIndex={selectedIndex >= 0 ? selectedIndex + 1 : 1}
+                stepTotal={Math.max(1, visibleRows.length)}
+                onStepPrev={() => {
+                  handleStepRow(-1);
+                }}
+                onStepNext={() => {
+                  handleStepRow(1);
+                }}
+                onClose={handleCloseDetail}
+                onSelectItem={handleSelectItemFromDetail}
+                containerRef={(el) => {
+                  detailContainerRef.current = el;
+                }}
+              />
+            ) : null}
+          </div>
         </aside>
       </div>
     </div>

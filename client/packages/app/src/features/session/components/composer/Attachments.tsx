@@ -45,7 +45,10 @@ export function Attachments({
               const imageIdx =
                 item.kind === 'image' ? imageIndexMap.get(item.id) : undefined;
               return (
-                <div key={item.id} className="group/attachment relative">
+                <div
+                  key={item.id}
+                  className="ello-enter-chip group/attachment relative"
+                >
                   {item.kind === 'image' ? (
                     <button
                       type="button"
@@ -59,7 +62,7 @@ export function Attachments({
                       onClick={() => {
                         setLightbox({ src: item.url, name: item.name });
                       }}
-                      className="relative block size-14 overflow-hidden rounded-[8px] border border-border bg-background transition-opacity duration-[120ms] hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring"
+                      className="relative block size-14 overflow-hidden rounded-[8px] border border-border bg-background transition-[transform,opacity] duration-[120ms] ease-[var(--ease-out)] hover:opacity-90 focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
                     >
                       <img
                         src={item.url}
@@ -93,7 +96,7 @@ export function Attachments({
                     onClick={() => {
                       onRemove(item.id);
                     }}
-                    className="absolute -top-1.5 -right-1.5 flex size-4 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground transition-colors duration-[120ms] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    className="absolute -top-1.5 -right-1.5 flex size-4 items-center justify-center rounded-full border border-border bg-popover text-muted-foreground transition-[transform,color] duration-[120ms] ease-[var(--ease-out)] hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
                   >
                     <X aria-hidden className="size-2.5" />
                   </button>
@@ -142,7 +145,7 @@ export function AddAttachmentButton({ onClick }: { onClick: () => void }) {
       aria-label={t('composer.attachFiles')}
       title={t('composer.attachFiles')}
       onClick={onClick}
-      className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+      className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-[transform,background-color,color] duration-[120ms] ease-[var(--ease-out)] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
     >
       <Paperclip className="size-3.5" />
     </button>

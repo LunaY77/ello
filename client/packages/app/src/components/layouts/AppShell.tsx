@@ -353,7 +353,10 @@ export function AppShell({
                   className={cn(
                     'app-drag-region flex h-full shrink-0 items-center justify-between border-r border-border bg-sidebar pr-1.5',
                     leftZonePadding,
-                    !draggingLeft && 'transition-[width] duration-200 ease-out',
+                    /* Owner 覆盖裁决 ①：侧栏展开/收起保留 500ms ease-in-out，拖拽调宽严格 0ms */
+                    draggingLeft
+                      ? 'transition-none'
+                      : 'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
                   )}
                 >
                   <span className="truncate text-[12px] font-semibold tracking-tight text-sidebar-foreground">
@@ -495,9 +498,11 @@ export function AppShell({
                   layout.effectiveRpMax
                     ? 'min-w-0 flex-1'
                     : 'shrink-0 border-l border-border',
-                  !draggingRight &&
-                    !layout.effectiveRpMax &&
-                    'transition-[width] duration-200 ease-out',
+                  /* Owner 覆盖裁决 ①：右侧栏展开/收起保留 500ms ease-in-out，拖拽调宽严格 0ms */
+                  draggingRight
+                    ? 'transition-none'
+                    : !layout.effectiveRpMax &&
+                        'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
                 )}
               >
                 <div
@@ -570,17 +575,26 @@ export function AppShell({
                   <>
                     {!layout.effectiveSidebarCollapsed && (
                       <>
+                        {/* Owner 覆盖裁决 ①：侧栏保留 500ms ease-in-out + 内部定宽防重排壳，拖拽调宽严格 0ms，与 top-chrome-left 同步挂载防顶栏错位 */}
                         <aside
                           data-landmark="sidebar"
                           aria-label={pick({ zh: '侧栏', en: 'Sidebar' })}
                           style={{ width: `${layout.effectiveSidebarWidth}px` }}
                           className={cn(
                             'relative min-h-0 shrink-0 overflow-hidden bg-sidebar',
-                            !draggingLeft &&
-                              'transition-[width] duration-200 ease-out',
+                            draggingLeft
+                              ? 'transition-none'
+                              : 'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
                           )}
                         >
-                          {sidebar({ onCollapse: handleToggleSidebarClick })}
+                          <div
+                            className="h-full shrink-0"
+                            style={{
+                              width: `${layout.effectiveSidebarWidth}px`,
+                            }}
+                          >
+                            {sidebar({ onCollapse: handleToggleSidebarClick })}
+                          </div>
                         </aside>
                         <ResizeHandle
                           side="left"
@@ -634,6 +648,7 @@ export function AppShell({
                         onDraggingChange={setDraggingRight}
                       />
                     )}
+                    {/* Owner 覆盖裁决 ①：右侧栏保留 500ms ease-in-out + 内部定宽防重排壳，拖拽调宽严格 0ms，与 top-chrome-right 同步挂载防顶栏错位 */}
                     <aside
                       data-landmark="right-panel"
                       aria-label={pick({ zh: '右侧栏', en: 'Side panel' })}
@@ -645,12 +660,24 @@ export function AppShell({
                       className={cn(
                         'relative min-h-0 overflow-hidden bg-card',
                         layout.effectiveRpMax ? 'min-w-0 flex-1' : 'shrink-0',
-                        !draggingRight &&
-                          !layout.effectiveRpMax &&
-                          'transition-[width] duration-200 ease-out',
+                        draggingRight
+                          ? 'transition-none'
+                          : !layout.effectiveRpMax &&
+                              'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
                       )}
                     >
-                      {rightPanel}
+                      <div
+                        className="h-full"
+                        style={
+                          layout.effectiveRpMax
+                            ? undefined
+                            : {
+                                width: `${layout.effectiveRightPanelWidth}px`,
+                              }
+                        }
+                      >
+                        {rightPanel}
+                      </div>
                     </aside>
                   </>
                 )}
