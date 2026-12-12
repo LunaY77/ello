@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import socket
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -64,7 +66,13 @@ def _make_runtime(tmp_path: Path, token: str) -> tuple[Paths, AppRuntime]:
     cfg.write_text(_TEST_CONFIG, encoding="utf-8")
     cfg.chmod(0o600)
     paths = Paths(home)
-    return paths, build_runtime(paths, config=ElloConfig.load(paths.config), api_token=token, configure_logs=False)
+    return paths, build_runtime(
+        paths,
+        config=ElloConfig.load(paths.config),
+        api_token=token,
+        allowed_browse_roots=(tmp_path,),
+        configure_logs=False,
+    )
 
 
 @pytest.mark.asyncio
@@ -332,29 +340,71 @@ async def test_acceptance_lease_item_close_and_ttl_and_session_archive_reclaim(t
         await runtime.stop()
 
 
+def _init_git_repo_sync(project_dir: Path) -> None:
+    """在测试临时目录初始化一个真实 Git 仓库（用于 Worktree 注册集成测试）。"""
+    git_bin = shutil.which("git") or "/usr/bin/git"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    for args in (
+        ("init", "-q"),
+        ("config", "user.email", "test@ello.local"),
+        ("config", "user.name", "Ello Test"),
+    ):
+        subprocess.run([git_bin, *args], cwd=project_dir, check=True)  # noqa: S603 — 测试夹具仅执行常量 git 参数
+    (project_dir / "README.md").write_text("# Bound Repo\n", encoding="utf-8")
+    for args in (("add", "README.md"), ("commit", "-q", "-m", "init")):
+        subprocess.run([git_bin, *args], cwd=project_dir, check=True)  # noqa: S603 — 测试夹具仅执行常量 git 参数
+
+
 @pytest.mark.asyncio
 async def test_cross_bot_scope_forbidden_and_local_html_browser_open(tmp_path: Path) -> None:
     paths, runtime = _make_runtime(tmp_path, "tok-scope")
     await runtime.start(start_internal_bridge=False, start_workflows=False, start_connectors=False)
     try:
-        bot_a = await runtime.modules.bot_registry.create(CreateBotInput(name="bot-alpha"))
+        # 注册真实项目与 Worktree（位于 ELLO_HOME 之外），用于验证 file:// 放行与 ELLO_HOME/scratch 422 拦截
+        project_dir = tmp_path / "bound-project"
+        await asyncio.to_thread(_init_git_repo_sync, project_dir)
+
+        project = await runtime.modules.git_service.register_project(root_path=str(project_dir), name="bound-project")
+        worktrees, _cursor, _has_more = await runtime.modules.git_service.list_worktrees(project.id)
+        bound_wt = worktrees[0]
+        bound_html = project_dir / "proto.html"
+        bound_html.write_text("<html><body>Bound Worktree Proto</body></html>", encoding="utf-8")
+
+        bot_a = await runtime.modules.bot_registry.create(CreateBotInput(name="bot-alpha", project_ids=(project.id,)))
         bot_b = await runtime.modules.bot_registry.create(CreateBotInput(name="bot-beta"))
         sess_a = await runtime.modules.session_manager.create_session(
-            SessionCreateRequest(bot_id=bot_a.id, session_kind="project", title="A")
+            SessionCreateRequest(
+                bot_id=bot_a.id,
+                session_kind="project",
+                project_id=project.id,
+                worktree_id=bound_wt.id,
+                title="A",
+            )
         )
         sess_b = await runtime.modules.session_manager.create_session(
             SessionCreateRequest(bot_id=bot_b.id, session_kind="project", title="B")
         )
-        tok_a = runtime.token_registry.issue(run_id="run_a", session_id=sess_a.id, bot_id=bot_a.id)
+        tok_a = runtime.token_registry.issue(
+            run_id="run_a",
+            session_id=sess_a.id,
+            bot_id=bot_a.id,
+            worktree_id=bound_wt.id,
+        )
         tok_b = runtime.token_registry.issue(run_id="run_b", session_id=sess_b.id, bot_id=bot_b.id)
 
         scratch_a = ensure_session_scratch_dir_sync(paths.home, sess_a.id)
-        proto_html = scratch_a / "proto.html"
-        proto_html.write_text("<html><body>Proto</body></html>", encoding="utf-8")
+        scratch_html = scratch_a / "scratch-card.html"
+        scratch_html.write_text("<html><body>Scratch Card</body></html>", encoding="utf-8")
+
+        # 未绑定项目 Worktree 的 Bot B 默认落于 <ELLO_HOME>/bots/<bot>/workspace
+        bot_b_ws = paths.home / "bots" / bot_b.id / "workspace"
+        bot_b_ws.mkdir(parents=True, exist_ok=True)
+        home_ws_html = bot_b_ws / "home-page.html"
+        home_ws_html.write_text("<html><body>Bot Home Workspace</body></html>", encoding="utf-8")
 
         outside_html = tmp_path / "evil.html"
         outside_html.write_text("<html>evil</html>", encoding="utf-8")
-        os.symlink(outside_html, scratch_a / "escape.html")
+        os.symlink(outside_html, project_dir / "escape.html")
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=runtime.internal_bridge_app),
@@ -390,21 +440,49 @@ async def test_cross_bot_scope_forbidden_and_local_html_browser_open(tmp_path: P
             )
             assert r_spoof.status_code == 403
 
-            # 4. 本地 scratch .html 合法打开为 file:// URL（tab_kind='browser'）
+            # 4. 绑定项目 Worktree 内（且在 ELLO_HOME 外）的 .html 合法打开为 file:// URL（tab_kind='browser'）
             r_local = await client.post(
                 "/internal/v1/workbench/browser/open",
                 headers={"Authorization": f"Bearer {tok_a.token}"},
-                json={"url": str(proto_html), "split": "right"},
+                json={"url": str(bound_html), "split": "right"},
             )
             assert r_local.status_code == 200
             assert r_local.json()["tab_kind"] == "browser"
             assert r_local.json()["url"].startswith("file://")
 
+            # 4b. 回归 P1-4：ELLO_CHAT_SCRATCH_DIR 内 .html 走 browser/open 或 file/open 返回 422 自纠错提示
+            r_scratch_browser = await client.post(
+                "/internal/v1/workbench/browser/open",
+                headers={"Authorization": f"Bearer {tok_a.token}"},
+                json={"url": str(scratch_html), "split": "right"},
+            )
+            assert r_scratch_browser.status_code == 422
+            assert r_scratch_browser.json()["error_code"] == "WORKBENCH_LOCAL_BROWSER_PATH_UNSUPPORTED"
+            assert "::ello-visual" in r_scratch_browser.json()["message"]
+
+            r_scratch_file = await client.post(
+                "/internal/v1/workbench/file/open",
+                headers={"Authorization": f"Bearer {tok_a.token}"},
+                json={"path": str(scratch_html)},
+            )
+            assert r_scratch_file.status_code == 422
+            assert r_scratch_file.json()["error_code"] == "WORKBENCH_LOCAL_BROWSER_PATH_UNSUPPORTED"
+
+            # 4c. 回归 P1-4：未绑定项目 Worktree 的 Bot Home Workspace（ELLO_HOME 下）返回 422 并提示 stage
+            r_home_ws = await client.post(
+                "/internal/v1/workbench/browser/open",
+                headers={"Authorization": f"Bearer {tok_b.token}"},
+                json={"url": str(home_ws_html), "split": "right"},
+            )
+            assert r_home_ws.status_code == 422
+            assert r_home_ws.json()["error_code"] == "WORKBENCH_LOCAL_BROWSER_PATH_UNSUPPORTED"
+            assert "ello space stage" in r_home_ws.json()["message"]
+
             # 5. Symlink 逃逸本地 .html 被硬阻断 403
             r_esc = await client.post(
                 "/internal/v1/workbench/browser/open",
                 headers={"Authorization": f"Bearer {tok_a.token}"},
-                json={"url": str(scratch_a / "escape.html"), "split": "right"},
+                json={"url": str(project_dir / "escape.html"), "split": "right"},
             )
             assert r_esc.status_code == 403
 
@@ -416,11 +494,11 @@ async def test_cross_bot_scope_forbidden_and_local_html_browser_open(tmp_path: P
             )
             assert r_legacy.status_code == 422
 
-            # 7. file open --line 强制 source 模式，.html 无行号路由至 browser(file://)
+            # 7. file open --line 强制 source 模式，真实绑定 Worktree .html 无行号路由至 browser(file://)
             r_fhtml = await client.post(
                 "/internal/v1/workbench/file/open",
                 headers={"Authorization": f"Bearer {tok_a.token}"},
-                json={"path": str(proto_html)},
+                json={"path": str(bound_html)},
             )
             assert r_fhtml.status_code == 200
             assert r_fhtml.json()["tab_kind"] == "browser"
@@ -429,7 +507,7 @@ async def test_cross_bot_scope_forbidden_and_local_html_browser_open(tmp_path: P
             r_fline = await client.post(
                 "/internal/v1/workbench/file/open",
                 headers={"Authorization": f"Bearer {tok_a.token}"},
-                json={"path": str(proto_html), "line": 1},
+                json={"path": str(bound_html), "line": 1},
             )
             assert r_fline.status_code == 200
             assert r_fline.json()["tab_kind"] == "file"

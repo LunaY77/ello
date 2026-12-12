@@ -425,6 +425,71 @@ def _resolve_confined_path_sync(
     return matched_root, resolved
 
 
+def _is_path_inside_root_sync(target: Path, root: Path) -> bool:
+    """判断 `target` 是否位于 `root`（含相等）之内（先经 `realpath` 规范化，规避符号链接别名）。"""
+    try:
+        target_real = os.path.realpath(target)
+        root_real = os.path.realpath(root)
+        return os.path.commonpath([root_real, target_real]) == root_real
+    except ValueError:
+        return False
+
+
+def _assert_browser_local_html_allowed_sync(
+    resolved: Path,
+    *,
+    ello_home: Path,
+    scratch_dir: Path,
+    worktree_id: str | None,
+) -> None:
+    """对齐 Electron `WindowManager.isForbiddenLocalRoot` 边界，阻断 `ELLO_HOME`/`chat-scratch` 的 `file://` 导航。
+
+    Electron 桌面端出于凭据隔离安全策略，硬拦截 `ELLO_HOME`（含 `chat-scratch` 与 Bot Home Workspace）
+    以及 `~/.ello` 下的本地 `file://` 加载；服务端在此提前返回 422 与自纠错引导，避免向桌面下发必然报
+    `ERR_NAVIGATION_FAILED` 的无效命令。
+    """
+    if _is_path_inside_root_sync(resolved, scratch_dir):
+        raise WorkbenchError(
+            (
+                "Local file:// browser open is not allowed inside ELLO_CHAT_SCRATCH_DIR "
+                "(blocked by Electron desktop security). "
+                f'Embed scratch HTML inline in your reply with ::ello-visual{{file="{resolved.name}" title="..."}} '
+                "or write the page into a bound project worktree / serve it via `ello space stage`."
+            ),
+            http_status=422,
+            error_code="WORKBENCH_LOCAL_BROWSER_PATH_UNSUPPORTED",
+            details={
+                "path": str(resolved),
+                "reason": "scratch_dir_forbidden_for_file_browser",
+                "suggested_directive": f'::ello-visual{{file="{resolved.name}" title="{resolved.stem}"}}',
+            },
+        )
+
+    forbidden_homes: list[Path] = [ello_home, Path.home() / ".ello"]
+    env_ello_home = os.environ.get("ELLO_HOME", "").strip()
+    if env_ello_home:
+        forbidden_homes.append(Path(env_ello_home))
+
+    in_ello_home = any(_is_path_inside_root_sync(resolved, home_root) for home_root in forbidden_homes)
+    if worktree_id is None or in_ello_home:
+        raise WorkbenchError(
+            (
+                "Local file:// browser open requires an .html file inside a bound project worktree outside ELLO_HOME "
+                "(Electron blocks file:// navigation under ELLO_HOME and bot home workspaces). "
+                'Use `ello space stage --cmd "python3 -m http.server <port>" --wait-port <port> '
+                '--url "http://127.0.0.1:<port>/"` to preview over loopback HTTP, write into a bound project worktree, '
+                "or embed inline with ::ello-visual."
+            ),
+            http_status=422,
+            error_code="WORKBENCH_LOCAL_BROWSER_PATH_UNSUPPORTED",
+            details={
+                "path": str(resolved),
+                "reason": "ello_home_or_unbound_worktree_forbidden_for_file_browser",
+                "worktree_id": worktree_id,
+            },
+        )
+
+
 def _resolve_existing_dir_sync(raw_path: str) -> Path | None:
     resolved = Path(raw_path).expanduser().resolve()
     return resolved if resolved.is_dir() else None
@@ -772,7 +837,7 @@ class WorkbenchStageService:
         )
 
         try:
-            async with httpx.AsyncClient(follow_redirects=False) as http_client:
+            async with httpx.AsyncClient(follow_redirects=False, trust_env=False) as http_client:
                 while True:
                     tracker.drain_queue(sub.queue)
                     if pty_session.status == "exited" and not tracker.is_ready:
@@ -945,9 +1010,11 @@ class WorkbenchStageService:
         self,
         raw_url: str,
         *,
-        allowed_roots: Sequence[Path],
+        worktree_id: str | None,
+        wt_root: Path,
+        scratch_dir: Path,
     ) -> str:
-        """校验内置浏览器导航目标：支持 `http(s)://` 及安全边界内的本地 `.html`/`.htm`（绝不生成 `ello-preview://`）。"""
+        """校验内置浏览器导航目标：支持 `http(s)://` 及绑定项目 Worktree（`ELLO_HOME` 外）本地 `.html`/`.htm`。"""
         trimmed = raw_url.strip()
         if not trimmed:
             raise WorkbenchError("Browser URL must not be empty.", http_status=422)
@@ -966,11 +1033,17 @@ class WorkbenchStageService:
             raise WorkbenchPathForbiddenError(
                 (
                     f"Unsupported browser URL scheme '{scheme}'. "
-                    "Only http(s) and workspace-scoped local .html files are allowed."
+                    "Only http(s) and bound-worktree local .html files are allowed."
                 ),
                 details={"url": raw_url, "scheme": scheme},
             )
-        _root, resolved = _resolve_confined_path_sync(trimmed, allowed_roots, require_html=True)
+        _root, resolved = _resolve_confined_path_sync(trimmed, (wt_root, scratch_dir), require_html=True)
+        _assert_browser_local_html_allowed_sync(
+            resolved,
+            ello_home=self._ello_home,
+            scratch_dir=scratch_dir,
+            worktree_id=worktree_id,
+        )
         return resolved.as_uri()
 
     async def browser_open(
@@ -979,7 +1052,7 @@ class WorkbenchStageService:
         req: SpaceBrowserOpenRequest,
     ) -> SpaceBrowserOpenResponse:
         """执行 `ello space browser open`：在当前 Bot Space 右分屏或当前栏打开内置浏览器（`tab_kind="browser"`）。"""
-        _wt_id, wt_root, bot_name = await self._assert_caller_scope(
+        wt_id, wt_root, bot_name = await self._assert_caller_scope(
             caller,
             requested_bot_id=req.bot_id,
             requested_session_id=req.session_id,
@@ -989,7 +1062,9 @@ class WorkbenchStageService:
         safe_url = await asyncio.to_thread(
             self._validate_browser_url_sync,
             req.url,
-            allowed_roots=(wt_root, scratch_dir),
+            worktree_id=wt_id,
+            wt_root=wt_root,
+            scratch_dir=scratch_dir,
         )
         pane = _pane_for_split(req.split)
         if req.lease_id is not None:
@@ -1037,7 +1112,7 @@ class WorkbenchStageService:
         req: SpaceFileOpenRequest,
     ) -> SpaceFileOpenResponse:
         """执行 `ello space file open`：经路径防逃逸校验后在工作台打开源码/Diff/文档（无行号 HTML 直达内置浏览器）。"""
-        _wt_id, wt_root, bot_name = await self._assert_caller_scope(
+        wt_id, wt_root, bot_name = await self._assert_caller_scope(
             caller,
             requested_bot_id=req.bot_id,
             requested_session_id=req.session_id,
@@ -1054,8 +1129,16 @@ class WorkbenchStageService:
         is_html = resolved.suffix.lower() in (".html", ".htm")
 
         # Wave 1 R2 减法红线：严禁发出 tab_kind='preview' 或 ello-preview://；
-        # 未指定行号且非 source/diff 模式的本地 .html 直接发往右分屏内置浏览器（file://）。
+        # 未指定行号且非 source/diff 模式的本地 .html 直接发往右分屏内置浏览器（file://），
+        # 并严格拦截 ELLO_HOME / chat-scratch（返回 422 自纠错提示，与 Electron 桌面安全边界对齐）。
         if is_html and req.line is None and req.mode in (None, "preview"):
+            await asyncio.to_thread(
+                _assert_browser_local_html_allowed_sync,
+                resolved,
+                ello_home=self._ello_home,
+                scratch_dir=scratch_dir,
+                worktree_id=wt_id,
+            )
             file_uri = resolved.as_uri()
             cmd_payload: dict[str, JsonValue] = {
                 "action": "open_tab",
@@ -1132,7 +1215,7 @@ class WorkbenchStageService:
                 )
 
         # 预先校验目标 URL，避免服务已启动后才因 URL 非法回滚
-        _wt_id, wt_root, _bot_name = await self._assert_caller_scope(
+        wt_id, wt_root, _bot_name = await self._assert_caller_scope(
             caller,
             requested_bot_id=req.bot_id,
             requested_session_id=req.session_id,
@@ -1142,7 +1225,9 @@ class WorkbenchStageService:
         validated_url = await asyncio.to_thread(
             self._validate_browser_url_sync,
             target_url,
-            allowed_roots=(wt_root, scratch_dir),
+            worktree_id=wt_id,
+            wt_root=wt_root,
+            scratch_dir=scratch_dir,
         )
 
         term_res = await self.terminal_run(

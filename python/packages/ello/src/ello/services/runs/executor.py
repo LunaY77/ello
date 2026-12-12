@@ -577,7 +577,18 @@ class RunExecutor:
         )
         active.effective_cwd = request.cwd
         scratch_dir = session_scratch_dir(self._db.home, active.session_id)
-        active.scratch_baseline_mtimes = await asyncio.to_thread(snapshot_dir_mtimes_sync, scratch_dir)
+        try:
+            active.scratch_baseline_mtimes = await asyncio.to_thread(snapshot_dir_mtimes_sync, scratch_dir)
+        except Exception as exc:  # noqa: BLE001 — 旁路基线快照失败必须降级为空基线，绝不阻塞 Run 启动
+            # 会话隔离目录快照失败时降级为空基线，避免阻塞 Run 启动。
+            log.warning(
+                "采集会话隔离目录基线失败，已降级使用空基线",
+                event_name="run_scratch_baseline_failed",
+                run_id=active.run_id,
+                session_id=active.session_id,
+                error=str(exc),
+            )
+            active.scratch_baseline_mtimes = {}
         ctx = self._build_execution_context(active)
         handle = await self._runner.start(request, ctx)
         active.handle = handle

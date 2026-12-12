@@ -182,7 +182,7 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       unmount();
 
       // 合法顶层 ::ello-visual 段落必须绕过 rehype-sanitize 正常渲染为 ElloVisualCard
-      render(
+      const { unmount: unmountValid } = render(
         <TestWrapper>
           <Markdown
             text={
@@ -194,6 +194,37 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       );
       expect(screen.getByTestId('ello-visual-card')).toBeInTheDocument();
       expect(screen.getByText('真实视觉卡')).toBeInTheDocument();
+      unmountValid();
+
+      // title 含 @bot 与文件路径时，ELLO_VISUAL_PLUGIN 必须在 transcript refs 之前执行，绝不被提前拆分破坏
+      const { unmount: unmountRefs } = render(
+        <TestWrapper>
+          <Markdown
+            text={
+              '说明\n\n::ello-visual{file="arch.html" title="Review @designer src/app.tsx"}'
+            }
+            streaming={false}
+          />
+        </TestWrapper>,
+      );
+      expect(screen.getByTestId('ello-visual-card')).toBeInTheDocument();
+      expect(
+        screen.getByText('Review @designer src/app.tsx'),
+      ).toBeInTheDocument();
+      unmountRefs();
+
+      // 10 段空行分隔的 ::ello-visual 在 Streamdown 分块渲染下仍严格受整条消息最多 8 张上限约束
+      const tenCardsMarkdown = Array.from(
+        { length: 10 },
+        (_, idx) =>
+          `::ello-visual{file="card-${idx + 1}.html" title="Card ${idx + 1}"}`,
+      ).join('\n\n');
+      render(
+        <TestWrapper>
+          <Markdown text={tenCardsMarkdown} streaming={false} />
+        </TestWrapper>,
+      );
+      expect(screen.getAllByTestId('ello-visual-card')).toHaveLength(8);
     });
 
     it('renders ElloVisualCard iframe with sandbox="allow-scripts" (no allow-same-origin) and ello-visual: name', () => {

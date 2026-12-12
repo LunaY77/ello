@@ -21,6 +21,7 @@ import {
   type ItemChipStatus,
 } from './AssistantRefChip';
 import {
+  capElloVisualDirectives,
   createRehypeElloVisual,
   createRehypeHtmlPreview,
 } from './ello-visual-plugin';
@@ -211,7 +212,8 @@ export const Markdown = memo(function Markdown({
   sessionId,
 }: Props) {
   const displayText = useMemo(
-    () => holdIncompleteVisualDirective(text, streaming),
+    () =>
+      capElloVisualDirectives(holdIncompleteVisualDirective(text, streaming)),
     [streaming, text],
   );
   const components = useMemo<Components & Record<string, unknown>>(
@@ -272,8 +274,10 @@ export const Markdown = memo(function Markdown({
     const names = botNamesKey ? botNamesKey.split('\0') : [];
     return [
       ...BASE_REHYPE_PLUGINS,
-      createRehypeTranscriptRefs(names),
+      // 置于 rehype-sanitize 之后、createRehypeTranscriptRefs 之前：
+      // 既避免自定义标签被清洗剥离，又防止 title 内的 @bot / 文件路径被提前拆分成 ref 节点。
       ELLO_VISUAL_PLUGIN,
+      createRehypeTranscriptRefs(names),
       HTML_PREVIEW_PLUGIN,
     ];
   }, [botNamesKey]);

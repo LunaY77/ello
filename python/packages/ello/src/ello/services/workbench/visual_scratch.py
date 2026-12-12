@@ -215,6 +215,20 @@ def _verify_fd_and_lstat_inode(file_fd: int, target_path: Path, root_real: Path,
     return target_real
 
 
+def _path_has_symlink_component_sync(root_real: Path, relative_parts: Sequence[str]) -> bool:
+    """复判路径各级组件是否包含符号链接（兼容 macOS 对目录符号链接 `O_DIRECTORY | O_NOFOLLOW` 抛 `ENOTDIR`）。"""
+    cursor = root_real
+    for seg in relative_parts:
+        cursor = cursor / seg
+        try:
+            st = os.lstat(cursor)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return True
+    return False
+
+
 def read_confined_regular_file_sync(
     root: Path,
     relative_parts: Sequence[str],
@@ -222,14 +236,15 @@ def read_confined_regular_file_sync(
     max_bytes: int,
     entity_label: str = "visual",
 ) -> tuple[bytes, str, Path]:
-    """在 `root` 边界内经 `O_RDONLY | O_NOFOLLOW` + `(dev, ino)` 核对安全读取常规文件。
+    """在 `root` 边界内经 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` + `(dev, ino)` 核对安全读取常规文件。
 
     防线设计：
     1. 拒绝任意空段、`.`、`..` 或空字节；
-    2. 逐目录段使用 `dir_fd` + `O_NOFOLLOW` 打开，符号链接直接抛 `ELOOP` 并映射为 403；
-    3. 对已打开 `fd` 执行 `os.fstat(fd)` 与目标路径 `os.lstat` 的 `(st_dev, st_ino)` 双重比对，阻断 TOCTOU 替换；
-    4. `os.path.realpath` 二次确认落于 `realpath(root)` 之内；
-    5. 读取最多 `max_bytes + 1` 字节，超限即抛 413 `VisualPayloadTooLargeError`。
+    2. 逐目录段经 `dir_fd` + `O_NOFOLLOW` 打开，符号链接抛 `ELOOP`（macOS `ENOTDIR` 经 `lstat` 复判）均返 403；
+    3. 携带 `O_NONBLOCK` 打开目标文件，防止攻击者放入命名管道（FIFO）在到达 `fstat`/`S_ISREG` 前永久阻塞线程池；
+    4. 对已打开 `fd` 执行 `os.fstat(fd)` 与目标路径 `os.lstat` 的 `(st_dev, st_ino)` 双重比对，阻断 TOCTOU 替换；
+    5. `os.path.realpath` 二次确认落于 `realpath(root)` 之内；
+    6. 读取最多 `max_bytes + 1` 字节，超限即抛 413 `VisualPayloadTooLargeError`。
     """
     _validate_relative_segments(relative_parts)
     root_real = Path(os.path.realpath(root))
@@ -240,15 +255,21 @@ def read_confined_regular_file_sync(
     parent_fd: int | None = None
     file_fd: int | None = None
     nofollow_flag = getattr(os, "O_NOFOLLOW", 0)
+    nonblock_flag = getattr(os, "O_NONBLOCK", 0)
     try:
         parent_fd = _open_directory_nofollow(root_real, relative_parts[:-1])
-        file_fd = os.open(relative_parts[-1], os.O_RDONLY | nofollow_flag, dir_fd=parent_fd)
+        file_fd = os.open(relative_parts[-1], os.O_RDONLY | nofollow_flag | nonblock_flag, dir_fd=parent_fd)
         target_real = _verify_fd_and_lstat_inode(file_fd, target_path, root_real, max_bytes=max_bytes)
         raw_bytes = _read_bounded_fd_sync(file_fd, max_bytes=max_bytes)
     except OSError as exc:
         if exc.errno in (errno.ELOOP, errno.EACCES, errno.EPERM):
             raise WorkbenchPathForbiddenError(
                 "Refused to follow symbolic link or unauthorized path.",
+                details={"path": "/".join(relative_parts)},
+            ) from exc
+        if exc.errno == errno.ENOTDIR and _path_has_symlink_component_sync(root_real, relative_parts):
+            raise WorkbenchPathForbiddenError(
+                "Refused to traverse symbolic link directory.",
                 details={"path": "/".join(relative_parts)},
             ) from exc
         if exc.errno in (errno.ENOENT, errno.ENOTDIR):

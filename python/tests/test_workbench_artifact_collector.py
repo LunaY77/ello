@@ -244,3 +244,87 @@ async def test_builtin_skills_include_ello_space_and_chat_visuals(tmp_path: Path
     names = {item.name for item in result.items}
     assert "ello-space" in names
     assert "ello-chat-visuals" in names
+
+
+@pytest.mark.asyncio
+async def test_artifact_collector_io_error_isolated_on_external_and_native_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回归 P1-1：产物采集发生 OSError 时必须降级跳过，绝不能破坏外部或 Native Run 的完成态与回复落盘。"""
+    from ello.services.runs import journal as journal_mod
+    from ello.services.runs.consistency import WritebackConsistencyGuard
+    from ello.services.runs.outcome import RunOutcomePersister
+    from ello.services.runs.ports import HarnessRunOutcome
+    from ello.services.runs.state import ActiveRun
+
+    paths, runtime = _make_runtime(tmp_path, "tok-io-err")
+    await runtime.start(start_internal_bridge=False, start_workflows=False, start_connectors=False)
+    try:
+        bot = await runtime.modules.bot_registry.create(CreateBotInput(name="io-err-bot"))
+        session = await runtime.modules.session_manager.create_session(
+            SessionCreateRequest(bot_id=bot.id, session_kind="project", title="IO Err")
+        )
+        ws = tmp_path / "ws_io"
+        ws.mkdir()
+        scratch = ensure_session_scratch_dir_sync(paths.home, session.id)
+
+        def _boom(*_args: object, **_kwargs: object) -> object:
+            raise OSError("simulated disk read failure")
+
+        # 1. NativeHarness 路径：_enrich_assistant_deliverables 捕获 OSError，原消息正常落盘
+        monkeypatch.setattr(journal_mod, "collect_run_artifacts_sync", _boom)
+        msg_log = SessionJournalMessageLog(
+            runtime.session_journal,
+            session_id=session.id,
+            run_id="run_nat_err",
+            workspace_root=ws,
+            scratch_dir=scratch,
+        )
+        msg_log.append(
+            Message(
+                item=AssistantMessageItem(content=[OutputTextPart(text="Native reply survives")]),
+                meta=ItemMeta(run_id="run_nat_err"),
+            )
+        )
+        await msg_log.sync()
+
+        from ello_agent.session.records_v4 import ItemRecordV4
+
+        records = await runtime.session_journal.read_active_records(session.id)
+        assistant_records = [
+            rec for rec in records if isinstance(rec, ItemRecordV4) and isinstance(rec.data.item, AssistantMessageItem)
+        ]
+        assert len(assistant_records) == 1
+        assert assistant_records[0].data.meta.metadata is None
+
+        # 2. 外部 Harness 路径：RunOutcomePersister._collect_assistant_metadata 捕获 OSError 并返回 None
+        def _noop_publish(_sid: str, _hid: object, _rid: str, _state: str) -> None:
+            return None
+
+        persister = RunOutcomePersister(
+            db=runtime.db,
+            journal=runtime.session_journal,
+            realtime=runtime.realtime_hub,
+            consistency=WritebackConsistencyGuard({}),
+            publish_run_state=_noop_publish,
+        )
+
+        async def _async_boom(*_args: object, **_kwargs: object) -> object:
+            raise OSError("simulated external collect failure")
+
+        monkeypatch.setattr(persister._artifact_collector, "collect", _async_boom)  # pyright: ignore[reportPrivateUsage]
+        active = ActiveRun(
+            run_id="run_ext_err",
+            session_id=session.id,
+            bot_id=bot.id,
+            harness_id="claude",
+            priority=0,
+            is_background=False,
+            effective_cwd=str(ws),
+        )
+        outcome = HarnessRunOutcome(status="completed", assistant_text="External reply survives")
+        meta = await persister._collect_assistant_metadata(active, outcome)  # pyright: ignore[reportPrivateUsage]
+        assert meta is None
+    finally:
+        await runtime.stop()

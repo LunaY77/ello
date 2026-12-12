@@ -596,14 +596,25 @@ class SessionJournalMessageLog:
         assistant_text = "\n".join(text_parts).strip()
         if not assistant_text and not self._completed_tool_events:
             return message
-        deliverables = await asyncio.to_thread(
-            collect_run_artifacts_sync,
-            tool_events=tuple(self._completed_tool_events),
-            scratch_dir=self._scratch_dir,
-            scratch_baseline_mtimes=self._scratch_baseline_mtimes,
-            assistant_text=assistant_text,
-            workspace_root=self._workspace_root,
-        )
+        try:
+            deliverables = await asyncio.to_thread(
+                collect_run_artifacts_sync,
+                tool_events=tuple(self._completed_tool_events),
+                scratch_dir=self._scratch_dir,
+                scratch_baseline_mtimes=self._scratch_baseline_mtimes,
+                assistant_text=assistant_text,
+                workspace_root=self._workspace_root,
+            )
+        except Exception as exc:  # noqa: BLE001 — 旁路产物采集失败必须降级跳过，绝不阻断回复落盘
+            # 旁路产物采集降级保护：任何文件系统异常绝不能阻断 NativeHarness 助手回复落盘。
+            log.warning(
+                "NativeHarness 产物采集失败，已降级跳过 metadata.deliverables",
+                event_name="run_artifact_collect_failed",
+                session_id=self._session_id,
+                run_id=self._run_id,
+                error=str(exc),
+            )
+            return message
         if not deliverables:
             return message
         existing_meta = dict(message.meta.metadata) if isinstance(message.meta.metadata, dict) else {}

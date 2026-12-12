@@ -25,6 +25,7 @@ from ello.services.workbench import (
     VisualValidationError,
     WorkbenchPathForbiddenError,
     ensure_session_scratch_dir_sync,
+    read_confined_regular_file_sync,
     session_scratch_dir,
     sniff_image_mime,
     validate_visual_filename,
@@ -220,3 +221,28 @@ async def test_visual_html_local_image_hydration_and_v1_endpoints(tmp_path: Path
     finally:
         await runtime.stop()
         assert session_scratch_dir(paths.home, "any").parent.name == "chat-scratch"
+
+
+def test_fifo_named_pipe_rejected_without_blocking(tmp_path: Path) -> None:
+    """回归 P1-2：命名管道（FIFO）必须借 O_NONBLOCK 立即打开并在 fstat/S_ISREG 阶段返回 403，绝不阻塞线程池。"""
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("POSIX mkfifo not available on this platform")
+    scratch = ensure_session_scratch_dir_sync(tmp_path, "sess_fifo")
+    fifo_path = scratch / "trap.html"
+    os.mkfifo(fifo_path)
+
+    with pytest.raises(WorkbenchPathForbiddenError):
+        read_confined_regular_file_sync(scratch, ("trap.html",), max_bytes=1024)
+
+
+def test_directory_symlink_returns_403_even_on_macos_enotdir(tmp_path: Path) -> None:
+    """回归 P2-3：目录符号链接即使在 macOS 上触发 ENOTDIR 也必须经 lstat 复判统一返回 403。"""
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.png").write_bytes(_TINY_PNG)
+    os.symlink(outside, root / "linked_dir")
+
+    with pytest.raises(WorkbenchPathForbiddenError):
+        read_confined_regular_file_sync(root, ("linked_dir", "secret.png"), max_bytes=1024 * 1024)

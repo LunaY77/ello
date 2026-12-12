@@ -13,8 +13,9 @@ Use `ello space` to proactively stage running previews, open workspace files or 
   `ello space stage --cmd "python3 -m http.server 8123" --wait-port 8123 --wait-http / --url "http://127.0.0.1:8123" --lease run --json`
 - Run managed terminal process with real probes:
   `ello space terminal run --cmd "<shell>" --name "<label>" [--reuse] [--wait-port <port>] [--wait-http <url_or_path>] [--wait-pattern '<regex>'] [--lease run|session|acceptance|manual] [--focus] --json`
-- Open built-in browser in right split (`http(s)://` or authorized local `.html` file):
+- Open built-in browser in right split (`http(s)://` or a local `.html` inside a **bound project worktree outside `ELLO_HOME`**):
   `ello space browser open "<url_or_local_html_path>" --split right --reuse-origin --json`
+  - **Desktop security boundary**: `file://` navigation under `ELLO_HOME` (including `$ELLO_CHAT_SCRATCH_DIR` and bot home workspaces) is blocked (HTTP `422`). For `$ELLO_CHAT_SCRATCH_DIR/*.html`, embed inline with `::ello-visual{file="..."}`; for home-workspace HTML, serve via `ello space stage` over loopback HTTP or write into a bound project worktree.
 - Open workspace file (with optional line reveal flash or source/diff/preview view):
   `ello space file open "<path>" [--line <n>] [--mode source|diff|preview] --split right --json`
 - List active owned leases & staged processes:

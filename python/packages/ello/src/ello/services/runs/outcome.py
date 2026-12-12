@@ -69,14 +69,25 @@ class RunOutcomePersister:
             CollectedToolEvent(name=name, arguments_json=args_json, failed=failed)
             for name, args_json, failed in active.external_trace.iter_tool_calls()
         )
-        deliverables = await self._artifact_collector.collect(
-            tool_events=tool_events,
-            changed_files=outcome.changed_files,
-            scratch_dir=session_scratch_dir(self._db.home, active.session_id),
-            scratch_baseline_mtimes=active.scratch_baseline_mtimes,
-            assistant_text=outcome.assistant_text,
-            workspace_root=Path(active.effective_cwd) if active.effective_cwd else None,
-        )
+        try:
+            deliverables = await self._artifact_collector.collect(
+                tool_events=tool_events,
+                changed_files=outcome.changed_files,
+                scratch_dir=session_scratch_dir(self._db.home, active.session_id),
+                scratch_baseline_mtimes=active.scratch_baseline_mtimes,
+                assistant_text=outcome.assistant_text,
+                workspace_root=Path(active.effective_cwd) if active.effective_cwd else None,
+            )
+        except Exception as exc:  # noqa: BLE001 — 旁路产物采集失败必须降级跳过，绝不破坏主 Run 完成态
+            # 产物采集属于增强型旁路能力，任何 I/O 或扫描异常必须降级跳过，绝不能破坏主 Run 完成态落盘。
+            log.warning(
+                "Run 产物采集失败，已降级跳过 metadata.deliverables",
+                event_name="run_artifact_collect_failed",
+                run_id=active.run_id,
+                session_id=active.session_id,
+                error=str(exc),
+            )
+            return None
         if not deliverables:
             return None
         return {"deliverables": [item.to_metadata_dict() for item in deliverables]}
