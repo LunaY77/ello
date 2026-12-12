@@ -13,7 +13,7 @@ from ello.core.tickets import StreamTicketStore
 from ello.observability.audit import RunScoreAuditStore
 from ello.schemas.observability import RunScoreAuditEvent
 from ello.services.bootstrap import BootstrapService
-from ello.services.bot_groups import BotGroupService
+from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
 from ello.services.connectors import ConnectorManager
@@ -87,7 +87,7 @@ class RuntimeModulesProtocol(Protocol):
     @property
     def bot_registry(self) -> BotRegistry: ...
     @property
-    def bot_group_service(self) -> BotGroupService: ...
+    def bot_folder_service(self) -> BotFolderService: ...
     @property
     def memory_coordinator(self) -> MemoryCoordinator: ...
     @property

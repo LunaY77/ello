@@ -1,22 +1,22 @@
 # 多 Bot 协作、WorkItem、Swarm 与工作流
 
 > **Agent 速查卡**
-> - **源码入口**：`python/packages/ello/src/ello/services/{bots,bot_groups,items,swarm,workflows}/` 与 `services/runs/scheduler.py`
-> - **关键数据表 / API**：`bots`、`bot_groups`、`bot_group_members`、`bot_group_messages`、`work_items`、`work_item_comments`、`work_item_links`、`item_dependencies`、`swarm_tasks`、`swarm_dispatches`、`bot_messages`、`workflows`、`workflow_runs`；公开契约见 `docs/openapi.json`
-> - **不可违反的边界**：删群绝不删 Bot；审批状态只存 `inbox_items`，绝不在 `work_items` 双轨复制；WorkItem 树深上限 `3` 且依赖严禁成环；个人订阅制外部 CLI 工作流违规报 **`422 WORKFLOW_CLI_COMPLIANCE_VIOLATION`**（区分 `AgyHarness` 的 `403 TOS_VIOLATION`）；4 Harness 底层协议与并发护栏见 [多 Harness 执行协议](./harness-protocols.md)
-> - **核心验证命令**：`cd python && uv run pytest tests/unit/bot_groups/ tests/unit/services/swarm/ tests/unit/services/workflows/ tests/unit/services/test_be_wave2_items_files_git.py -q`
+> - **源码入口**：`python/packages/ello/src/ello/services/{bots,bot_folders,items,swarm,workflows}/` 与 `services/runs/scheduler.py`
+> - **关键数据表 / API**：`bots`、`bot_folders`、`work_items`、`work_item_comments`、`work_item_links`、`item_dependencies`、`swarm_tasks`、`swarm_dispatches`、`bot_messages`、`workflows`、`workflow_runs`；公开契约见 `docs/openapi.json`
+> - **不可违反的边界**：解散文件夹仅清空 `bots.folder_id`（`ON DELETE SET NULL`），绝不删 Bot；审批状态只存 `inbox_items`，绝不在 `work_items` 双轨复制；WorkItem 树深上限 `3` 且依赖严禁成环；个人订阅制外部 CLI 工作流违规报 **`422 WORKFLOW_CLI_COMPLIANCE_VIOLATION`**（区分 `AgyHarness` 的 `403 TOS_VIOLATION`）；4 Harness 底层协议与并发护栏见 [多 Harness 执行协议](./harness-protocols.md)
+> - **核心验证命令**：`cd python && uv run pytest tests/unit/bot_folders/ tests/unit/services/swarm/ tests/unit/services/workflows/ tests/unit/services/test_be_wave2_items_files_git.py -q`
 
 ---
 
 ## 1. 协作机制选型与前后端术语对照
 
-新同学或 Coding Agent 经常分不清“什么时候用群聊、什么时候建 WorkItem、什么时候拉 Swarm、什么时候进 Inbox”。先看两张速查表再读细节：
+新同学或 Coding Agent 经常分不清“什么时候用文件夹分类、什么时候建 WorkItem、什么时候拉 Swarm、什么时候进 Inbox”。先看两张速查表再读细节：
 
 ### 多 Bot 协作选型表
 
 | 场景 | 该用什么 | 为什么 |
 | :--- | :--- | :--- |
-| 人类在聊天窗里同时 @ 多个 Bot 讨论方案、头脑风暴 | **多 Bot 群聊（`bot_groups`）** | 面向人类对话流，支持 `@handle` 路由与策略回退，不强绑定任务树 |
+| 在左侧栏把几十个 Bot 按业务线或职责分组收纳、批量标记已读 | **单层 Bot 文件夹（`bot_folders`）** | 纯组织分类视图，支持拖拽排序与安全解散撤销，绝不引入复杂多方路由 |
 | 长期跟踪一个可交付目标、拆子任务、挂 PR/会话链接、给 Owner 看进度环 | **工作项（`work_items`）** | 跨 Bot 持久交付清单，支持 3 层树、DAG 依赖、乐观锁与进度环 |
 | 一个协调者 Bot 需要并行把任务派发给多个子 Bot 执行、改派并汇总结果 | **Swarm + 邮箱（`swarm_*` / `bot_messages`）** | 具备 Fencing Token 防旧结果覆盖、无死锁 `waiting_for_peer` 唤醒与管道批量扇出 |
 | 任何需要人类拍板、审批危险命令、处理登录/2FA 或失败告警的阻塞点 | **统一收件箱（`inbox_items`）** | 全局唯一审批真源，带 `args_hash` 防篡改与并发槽释放 |
@@ -33,27 +33,15 @@
 
 ---
 
-## 2. 多 Bot 与多 Bot 群聊（`bot_groups`）
+## 2. 多 Bot 与单层 Bot 文件夹分类（`bot_folders`）
 
-**防什么事故**：群聊里如果某个默认回复 Bot 被暂停、禁用或移出群，不做安全回退就会让用户发的消息石沉大海；如果删群时级联删了 `bots` 表，更会把整个 Bot 的记忆和历史会话一锅端。
+**防什么事故**：如果解散文件夹时级联删掉旗下 Bot，会把整个 Bot 的记忆和历史会话一锅端；如果多个客户端同时拖拽重排文件夹而缺少紧凑位序重编号，排序位序会漂移错乱。
 
 ### 持久化、字段约束与排序口径
 
-- 3 张表：`bot_groups`（`bgrp_<ULID>`，群名 `name` 长度 **`1..120`**）、`bot_group_members`（按 `position` 升序）、`bot_group_messages`（`bgmsg_<ULID>`，状态 `pending | streaming | completed | failed`）。
-- **删除隔离**：`DELETE /v1/bot-groups/{group_id}` 只级联清理 `bot_group_members` 和 `bot_group_messages`，**绝不删除或修改 `bots` 表**。
-- **群列表活跃排序键**：按 `(last_message_at DESC, updated_at DESC, id DESC)` 排序；群消息分页采用**升序**键集游标 `(created_at ASC, id ASC)`（`limit` `1..200`，默认 `50`）。
-- **前后端建群成员数有意差异**：后端 `POST /v1/bot-groups` 校验成员下限为 **`>= 1`** 个有效未归档 Bot（默认 `reply_policy` 取按 `position` 排序的首位有效成员），用于兼容 CLI/自动化或保留单 Bot 频道；前端“新建群聊”弹窗特意要求 **`>= 2`** 个 Bot 以引导多 Bot 协作体验，两者并非冲突。
-
-### 回复路由、安全回退与并发隔离
-
-有效成员定义为 `enabled == 1 AND paused == 0 AND archived_at IS NULL`。
-
-1. **有效 `reply_policy` 自动回退**：当策略为 `bot` 但目标 `bot_id` 不在群中或已停用/暂停/归档/删除（外键 `ON DELETE SET NULL`）时，自动回退到首位有效成员；若群内无任何有效成员，回退为 `mentioned_only`。
-2. **发送消息（`POST /v1/bot-groups/{group_id}/messages`）解析优先级**：
-   - 先匹配请求体 `mentioned_bot_ids` + 正文 `@<handle>`（大小写不敏感、词边界匹配），只要命中至少 1 位有效成员即覆盖默认策略；
-   - 未命中才按有效 `reply_policy` 分发（`mentioned_only` 返回 `[]`，`all` 返回全部有效成员，`bot` 返回单个目标）。
-   - 响应体返回 `message`、实际生效的 **`effective_reply_policy`** 以及本次真正异步触发的 **`dispatched_bot_ids`**，让前端立刻知道哪些 Bot 正在回复、是否发生了静默回退。
-3. **受界并发与容错**：多 Bot 回复经并发信号量限流（默认上限 **`4`**）并托管在 `RunTaskRegistry`；每个 Bot 独立落盘消息，单个失败写脱敏 `status = 'failed'` 消息，不阻塞其他 Bot。
+- **表结构与外键安全**：`bot_folders`（主键前缀 `bfld_<ULID>`，名称 `name` 长度 **`1..64`**，紧凑位序 `position >= 0`，乐观锁 `revision`）配合 `bots.(folder_id, folder_position)`；外键 `bots.folder_id -> bot_folders.id` 声明为 **`ON DELETE SET NULL`**。
+- **解散零损隔离**：`DELETE /v1/bot-folders/{folder_id}` 只删除文件夹行并重置曾属该文件夹 Bot 的 `folder_id = NULL` / `folder_position = 0`，同时广播 `bot` 与 `bot_folder` 增量事件，**绝不删除任何 Bot**；前端支持一键撤销（重建文件夹并经 `bot_ids` 原子复原归属）。
+- **排序与批量已读**：文件夹列表按 `(position ASC, created_at ASC, id ASC)` 排序，`POST /v1/bot-folders/reorder` 在单一 `BEGIN IMMEDIATE` 事务内紧凑重排；`POST /v1/bot-folders/{folder_id}/mark-read` 一次性将文件夹内未归档 Bot 的未读会话推进至 `latest_seq` 并广播 `session` 与 `bot_folder` 增量事件，同步刷新侧栏折叠态未读聚合标。
 
 ---
 
@@ -67,7 +55,7 @@
 - **零双轨审批态**：审批状态只存 `inbox_items` 一份真源。`WorkItemView` 实时只读投影 `pending_inbox_count` 和 `pending_inbox_ids`；所有决议一律走 `POST /v1/inbox/{item_id}/resolve`。
 - **树深上限 3 与外键保护**：`MAX_ITEM_TREE_DEPTH = 3`（根 `1`、子 `2`、孙 `3`），超限报 `400 ITEM_TREE_DEPTH_EXCEEDED`，父子成环报 `409 ITEM_HIERARCHY_CYCLE`。删除工作项时，若存在未终态子项或被其他项阻塞依赖，受外键 `ON DELETE RESTRICT` 与服务层校验阻断返回 **`409`**（除非显式走受控强制参数）。
 - **DAG 依赖环检测与 `blocked_by_item_ids`**：数据库层 `CHECK (item_id <> depends_on_item_id)`；写入依赖边前在 `BEGIN IMMEDIATE` 事务内有界遍历（单节点出边上限 `32`、遍历节点上限 `512`），成环报 `409 ITEM_DEPENDENCY_CYCLE`（附 `cycle_path`）。详情视图中的 **`blocked_by_item_ids`** 仅包含**尚未处于 `done` 状态**的上游依赖 ID。
-- **进度环与游标方向差异**：`progress` 计算完成率时 **`cancelled` 子项不计入分母**（分母为 `total - cancelled`，分母为 `0` 时进度为 `0.0`）。全局列表 `GET /v1/items` 使用**降序**键集游标 `(updated_at DESC, id DESC)`，而工作项评论与群消息按时间线阅读使用**升序**游标 `(created_at ASC, id ASC)`。
+- **进度环与游标方向差异**：`progress` 计算完成率时 **`cancelled` 子项不计入分母**（分母为 `total - cancelled`，分母为 `0` 时进度为 `0.0`）。全局列表 `GET /v1/items` 使用**降序**键集游标 `(updated_at DESC, id DESC)`，而工作项评论按时间线阅读使用**升序**游标 `(created_at ASC, id ASC)`。
 - **乐观锁、幂等与实时事件**：`PATCH /v1/items/{item_id}` 强制携带 `expected_revision >= 1`（冲突报 `409 REVISION_CONFLICT`）；`POST /v1/items` 与 `POST /v1/items/{item_id}/comments` 支持 `Idempotency-Key`（同键异体报 `409 IDEMPOTENCY_CONFLICT`）。所有变更在 Global SSE 广播 **`work_item.updated`**，其 `scope` 至少包含 `{"bot_id": owner_bot_id, "item_id": id}`（可选 `project_id`、`session_id`）。内部接口 `/internal/v1/items/*` 经 `swarm/guard.py` 严控跨 Bot 作用域，越权报 `403 WORK_ITEM_SCOPE_FORBIDDEN`。
 
 ```bash
@@ -156,17 +144,10 @@ sequenceDiagram
     Swarm-->>BotA: "拒绝! StaleDispatchError (保护新结果不被覆盖)"
 ```
 
-### 多 Bot 群聊与 Swarm 协作全景
+### Swarm 与 Bot 邮箱协作全景
 
 ```mermaid
 flowchart LR
-    User["人类消息"] --> GroupAPI["POST /v1/bot-groups/{id}/messages"]
-    GroupAPI --> Router{"群聊路由解析"}
-    Router -->|"命中 @handle / mentioned_bot_ids"| Mentioned["目标有效 Bot"]
-    Router -->|"无提及: effective reply_policy"| Policy["bot(带安全回退) / all / mentioned_only"]
-    Mentioned --> Sem["受界并发 (上限 4) -> 独立落盘群消息"]
-    Policy --> Sem
-
     Coord["协调者 Run"] --> Bridge["Internal Bridge /swarm & /mail"]
     Bridge --> Guard["swarm/guard 作用域 + Fencing 校验"]
     Guard --> Wake["RunScheduler (mailbox_wake)"]

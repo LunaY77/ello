@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
-from ello.models import BotRow
+from ello.models import BotFolderRow, BotRow
 from ello.models.enums import ID_PREFIX_BOT, ID_PREFIX_SESSION, ProjectAccessRole, generate_id
 from ello.services.memory import MemoryCoordinator, MemoryLayout, default_soul_content
 from ello.services.realtime import RealtimeHub
@@ -47,7 +47,12 @@ from .models import (
     UpdateBotInput,
 )
 from .naming import validate_bot_name
-from .repository import BotProjectRepository, BotRepository, update_bot_with_revision_in_tx
+from .repository import (
+    BotProjectRepository,
+    BotRepository,
+    is_foreign_key_violation,
+    update_bot_with_revision_in_tx,
+)
 
 
 class BotRegistry:
@@ -110,6 +115,31 @@ class BotRegistry:
 
     # ==================== CRUD & Query ====================
 
+    async def _ensure_folder_exists(self, folder_id: str | None) -> None:
+        if folder_id is None:
+            return
+        async with self._db.read_session() as session:
+            if await session.get(BotFolderRow, folder_id) is None:
+                raise ResourceNotFoundError(entity="bot_folder", entity_id=folder_id)
+
+    async def _validate_update_targets(
+        self,
+        bot_id: str,
+        payload: UpdateBotInput,
+        fields_set: set[str],
+        *,
+        project_ids_update: tuple[str, ...] | None,
+        new_name: str | None,
+    ) -> None:
+        if project_ids_update is not None:
+            await self._bot_projects.ensure_projects_exist(project_ids_update)
+        if "folder_id" in fields_set:
+            await self._ensure_folder_exists(payload.folder_id)
+        if new_name is not None:
+            existing_owner = await self._bots.get_by_name(new_name)
+            if existing_owner is not None and existing_owner.id != bot_id:
+                raise BotNameConflictError(name=new_name)
+
     async def create(self, payload: CreateBotInput) -> BotView:
         """创建新 Bot：生成不可变 ULID `bot_...`、初始化磁盘目录与默认 `SOUL.md`、自动创建唯一 `Home Chat`。"""
         name = validate_bot_name(payload.name)
@@ -118,6 +148,7 @@ class BotRegistry:
 
         unique_project_ids = tuple(dict.fromkeys(payload.project_ids))
         await self._bot_projects.ensure_projects_exist(unique_project_ids)
+        await self._ensure_folder_exists(payload.folder_id)
 
         bot_id = generate_id(ID_PREFIX_BOT)
         initial_soul = (
@@ -144,6 +175,8 @@ class BotRegistry:
             await asyncio.to_thread(shutil.rmtree, paths.root, True)
             if is_name_key_unique_violation(exc):
                 raise BotNameConflictError(name=name) from exc
+            if payload.folder_id is not None and is_foreign_key_violation(exc):
+                raise ResourceNotFoundError(entity="bot_folder", entity_id=payload.folder_id) from exc
             raise
         except BaseException:
             await asyncio.to_thread(shutil.rmtree, paths.root, True)
@@ -245,16 +278,17 @@ class BotRegistry:
             if "project_ids" in fields_set and payload.project_ids is not None
             else None
         )
-        if project_ids_update is not None:
-            await self._bot_projects.ensure_projects_exist(project_ids_update)
-
-        if new_name is not None:
-            existing_owner = await self._bots.get_by_name(new_name)
-            if existing_owner is not None and existing_owner.id != bot_id:
-                raise BotNameConflictError(name=new_name)
+        await self._validate_update_targets(
+            bot_id,
+            payload,
+            fields_set,
+            project_ids_update=project_ids_update,
+            new_name=new_name,
+        )
 
         now = self._db.now()
         values["updated_at"] = now
+        folder_id_to_check = payload.folder_id if "folder_id" in fields_set else None
         try:
             async with self._db.uow() as uow:
                 existing = await uow.session.get(BotRow, bot_id)
@@ -265,6 +299,8 @@ class BotRegistry:
                         f"Archived bot '{bot_id}' cannot be updated.",
                         details={"bot_id": bot_id},
                     )
+                if folder_id_to_check is not None and await uow.session.get(BotFolderRow, folder_id_to_check) is None:
+                    raise ResourceNotFoundError(entity="bot_folder", entity_id=folder_id_to_check)
                 row = await update_bot_with_revision_in_tx(
                     uow.session,
                     bot_id=bot_id,
@@ -278,6 +314,8 @@ class BotRegistry:
         except IntegrityError as exc:
             if is_name_key_unique_violation(exc):
                 raise BotNameConflictError(name=new_name or "") from exc
+            if folder_id_to_check is not None and is_foreign_key_violation(exc):
+                raise ResourceNotFoundError(entity="bot_folder", entity_id=folder_id_to_check) from exc
             raise
 
         self._emit_global(

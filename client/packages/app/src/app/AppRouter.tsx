@@ -12,7 +12,6 @@ const IndexRoute = lazy(() => import('./routes/Index'));
 const NewChatRoute = lazy(() => import('./routes/NewChat'));
 const SessionRoute = lazy(() => import('./routes/Session'));
 const BotRoute = lazy(() => import('./routes/Bot'));
-const GroupRoute = lazy(() => import('./routes/Group'));
 const MissionControlRoute = lazy(() => import('./routes/MissionControl'));
 const WorkflowsRoute = lazy(() => import('./routes/Workflows'));
 const ConnectorsRoute = lazy(() => import('./routes/Connectors'));
@@ -33,7 +32,6 @@ function createAppRouter() {
         { index: true, element: withSuspense(<IndexRoute />) },
         { path: paths.newChat.path, element: withSuspense(<NewChatRoute />) },
         { path: paths.bot.path, element: withSuspense(<BotRoute />) },
-        { path: paths.group.path, element: withSuspense(<GroupRoute />) },
         { path: paths.session.path, element: withSuspense(<SessionRoute />) },
         {
           path: paths.missionControl.path,

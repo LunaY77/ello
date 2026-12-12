@@ -48,7 +48,10 @@ export function createBotsApi(transport: ApiTransport) {
     ): Promise<Bot> => {
       return transport.unwrap(
         transport.client.POST('/v1/bots', {
-          body,
+          body: {
+            folder_position: 0,
+            ...body,
+          },
           headers: { 'Idempotency-Key': idempotencyKey },
           signal,
         }),

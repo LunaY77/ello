@@ -70,11 +70,11 @@ export function HomeView({
   const locationState = location.state as { explicitNew?: boolean } | null;
   const isExplicitNew = explicitNew || locationState?.explicitNew === true;
 
-  // 一次性冷启动恢复守卫：仅允许恢复 Bots 工作区路径（/b/*、/g/*、/s/*），绝不被历史 /connectors 等外围路径劫持
+  // 一次性冷启动恢复守卫：仅允许恢复 Bots 工作区路径（/b/*、/s/*），绝不被历史 /connectors 等外围路径劫持
   useEffect(() => {
     if (isExplicitNew || !consumeBootRestoreGuard()) return;
     const saved = getPrefsState().lastActiveRoute;
-    if (saved && /^\/(b|g|s)\/[^/?#]+/.test(saved)) {
+    if (saved && /^\/(b|s)\/[^/?#]+/.test(saved)) {
       navigateTo(saved, true);
     }
   }, [isExplicitNew]);

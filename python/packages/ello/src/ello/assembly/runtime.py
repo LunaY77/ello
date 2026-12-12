@@ -70,10 +70,7 @@ if TYPE_CHECKING:
     from ello_agent.session import DagJsonlSessionStore
 
 # 声明式实体 -> SSE 事件名模板映射（未登记实体统一走默认 entity.changed），避免硬编码分支膨胀
-_ENTITY_SSE_EVENT_TEMPLATES: Mapping[str, str] = {
-    "bot_group": "bot_group.{op}",
-    "bot_group_message": "bot_group.message.{op}",
-}
+_ENTITY_SSE_EVENT_TEMPLATES: Mapping[str, str] = {}
 
 
 class RuntimeState(StrEnum):

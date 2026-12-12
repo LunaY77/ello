@@ -29,7 +29,6 @@ import {
   useSessions,
 } from '@/features/connection';
 import { NewSessionView, SessionView } from '@/features/session';
-import { BotGroupRoomView } from '@/features/sessions';
 import {
   BrowserTab,
   ForkThreadTab,
@@ -61,9 +60,8 @@ const MARKDOWN_EXT_RE = /\.(md|mdx)$/i;
 
 export interface BotSpaceWorkspaceProps {
   spaceKey: SpaceKey;
-  spaceKind: 'bot' | 'group';
+  spaceKind: 'bot';
   botId: string | null;
-  groupId: string | null;
   layout: BotSpaceLayout;
   /** Retained for backward compatibility with Root.tsx; pointer drag uses `tab-drag-sensor`. */
   draggingTab?: SpaceTabDragPayload | null;
@@ -84,7 +82,6 @@ interface SpacePaneContentProps {
   pane: SpacePaneKey;
   tab: SpaceTab | null;
   botId: string | null;
-  groupId: string | null;
   homeSessionId: string | null;
   contextSessionId: string | null;
   /** 分屏配对聊天标签对应的 Composer 草稿键（支持 `draft:${tab.id}`，防止浏览器批注泄漏到 Home）。 */
@@ -107,7 +104,6 @@ function SpacePaneContent({
   pane,
   tab,
   botId,
-  groupId,
   homeSessionId,
   contextSessionId,
   browserDraftKey,
@@ -146,11 +142,6 @@ function SpacePaneContent({
   const tabContextSessionId = tab.sessionId ?? contextSessionId;
 
   switch (tab.kind) {
-    case 'group': {
-      const gid = tab.groupId ?? groupId;
-      if (!gid) return null;
-      return <BotGroupRoomView key={gid} groupId={gid} />;
-    }
     case 'home': {
       const targetBotId = tab.botId ?? botId;
       if (homeSessionId) {
@@ -429,9 +420,8 @@ function SpacePaneContent({
  */
 export function BotSpaceWorkspace({
   spaceKey,
-  spaceKind,
+  spaceKind: _spaceKind,
   botId,
-  groupId,
   layout,
   onFocusPane,
   onCreateTab,
@@ -713,12 +703,9 @@ export function BotSpaceWorkspace({
     window.addEventListener('pointercancel', onEnd);
   };
 
-  const isSplit = spaceKind === 'bot' && layout.secondary !== null;
+  const isSplit = layout.secondary !== null;
   const showSinglePaneSplitRightZone =
-    spaceKind === 'bot' &&
-    !isSplit &&
-    activeTabDrag !== null &&
-    activeTabDrag.fromPane === 'primary';
+    !isSplit && activeTabDrag !== null && activeTabDrag.fromPane === 'primary';
   const splitRightActive = activeTabDrag?.dropTarget?.kind === 'split-right';
   const crossPaneBodyTarget =
     isSplit && activeTabDrag?.dropTarget?.kind === 'pane-body'
@@ -765,7 +752,6 @@ export function BotSpaceWorkspace({
           pane="primary"
           tab={primaryActiveTab}
           botId={botId}
-          groupId={groupId}
           homeSessionId={homeSessionId}
           contextSessionId={contextSessionId}
           browserDraftKey={primaryBrowserDraftKey}
@@ -837,7 +823,6 @@ export function BotSpaceWorkspace({
             pane="secondary"
             tab={secondaryActiveTab}
             botId={botId}
-            groupId={groupId}
             homeSessionId={homeSessionId}
             contextSessionId={contextSessionId}
             browserDraftKey={secondaryBrowserDraftKey}

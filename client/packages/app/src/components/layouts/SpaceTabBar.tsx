@@ -9,7 +9,6 @@ import {
   Plus,
   Search,
   Terminal,
-  Users,
   X,
 } from 'lucide-react';
 import {
@@ -74,11 +73,10 @@ export interface SpaceBotMeta {
 }
 
 export interface SpaceTabBarProps {
-  spaceKind: 'bot' | 'group';
+  spaceKind: 'bot';
   layout: BotSpaceLayout;
   botMeta?: SpaceBotMeta | null;
-  groupTitle?: string;
-  /** 仅单聊 Bot Space 展示右侧栏展开钮（当右栏收起时）。 */
+  /** 单聊 Bot Space 展示右侧栏展开钮（当右栏收起时）。 */
   showExpandRightPanel?: boolean;
   onExpandRightPanel?: () => void;
   onSelectTab: (pane: SpacePaneKey, tabId: string) => void;
@@ -113,8 +111,6 @@ function renderTabKindIcon(kind: SpaceTabKind) {
       return <Globe aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'file':
       return <FileCode2 aria-hidden className="size-3.5 shrink-0 opacity-80" />;
-    case 'group':
-      return <Users aria-hidden className="size-3.5 shrink-0 opacity-80" />;
     case 'session':
     case 'draft':
     default:
@@ -760,14 +756,12 @@ function PaneTabStrip({
 /**
  * Bot Spaces v2 三段式物理隔离顶栏标签栏：
  * - 单聊 Bot Space：最左固定 Home + 中间横滚区 + 最右固定 `N ▾` / `+`（直开全页启动器）/ `⌘\`，支持单栏与 2-Pane Split 双头联动；
- * - 全面使用 Pointer Events 跟手分屏拖拽（0ms 浮动胶囊 + 2px 垂直插入线，零 HTML5 DnD 残影）；
- * - 群聊 Space：仅展示单个固定群聊标签，隐藏 `+` 与分屏开关。
+ * - 全面使用 Pointer Events 跟手分屏拖拽（0ms 浮动胶囊 + 2px 垂直插入线，零 HTML5 DnD 残影）。
  */
 export function SpaceTabBar({
-  spaceKind,
+  spaceKind: _spaceKind,
   layout,
   botMeta,
-  groupTitle,
   showExpandRightPanel = false,
   onExpandRightPanel,
   onSelectTab,
@@ -807,32 +801,6 @@ export function SpaceTabBar({
     },
     [botMeta?.id, onCreateTab, pick],
   );
-
-  if (spaceKind === 'group') {
-    const pinnedGroupTab = layout.primary.tabs[0];
-    const label =
-      groupTitle ?? pinnedGroupTab?.title ?? pick({ zh: '群聊', en: 'Group' });
-    return (
-      <div
-        data-testid="space-tab-bar-group"
-        onDoubleClick={handleTitlebarDoubleClick}
-        className="app-drag-region flex h-full min-w-0 flex-1 items-center gap-1 bg-background px-1.5"
-      >
-        <div
-          aria-current="page"
-          data-testid="space-tab-pinned-group"
-          className="app-no-drag flex h-7 max-w-[240px] items-center gap-1.5 rounded-[6px] bg-card px-2.5 text-[12px] font-medium text-foreground shadow-xs ring-1 ring-border/75"
-        >
-          <Users aria-hidden className="size-3.5 shrink-0 opacity-80" />
-          <span className="truncate">{label}</span>
-        </div>
-        <div
-          aria-hidden
-          className="app-drag-region h-full min-w-[24px] flex-1"
-        />
-      </div>
-    );
-  }
 
   const isSplit = layout.secondary !== null;
 

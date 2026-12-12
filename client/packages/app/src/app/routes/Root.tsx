@@ -36,7 +36,6 @@ import {
   ShellStatus,
   useBootstrap,
   useBotDetail,
-  useBotGroups,
   useBots,
   useInbox,
   useSession,
@@ -65,22 +64,15 @@ import {
 } from '@/features/workspace-panel';
 import { useI18n } from '@/hooks/use-i18n';
 import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
-import {
-  navigate,
-  navigateBot,
-  navigateGroup,
-  useRoute,
-} from '@/lib/navigation';
+import { navigate, navigateBot, useRoute } from '@/lib/navigation';
 import { getOverlaysActions } from '@/store/overlays';
 import { getPrefsActions, useRightPanelPrefs } from '@/store/prefs';
 import {
   botSpaceKey,
   createDefaultBotSpaceLayout,
-  createDefaultGroupSpaceLayout,
   flushWorkbenchSpacesPersist,
   getWorkbenchActions,
   getWorkbenchState,
-  groupSpaceKey,
   parseSpaceKey,
   useActiveSpaceKey,
   useSpacesByKey,
@@ -113,7 +105,6 @@ export default function RootRoute() {
     include_archived: true,
     limit: 200,
   });
-  const { groups: botGroups, isPending: groupsPending } = useBotGroups();
   const inboxQuery = useInbox({ state: 'pending', limit: 100 });
   const needsYouItemsQuery = useWorkItems({ status: 'needs_you', limit: 50 });
   const pendingNeedsYouCount = useMemo(() => {
@@ -184,11 +175,11 @@ export default function RootRoute() {
     };
   }, [shell]);
 
-  // 冷启动数据就绪后清理已删除 Bot / Session / Group 的持久化脏标签
+  // 冷启动数据就绪后清理已删除 Bot / Session 的持久化脏标签
   const prunedOnceRef = useRef(false);
   useEffect(() => {
     if (prunedOnceRef.current) return;
-    if (!bootstrap || sessionsPending || groupsPending) return;
+    if (!bootstrap || sessionsPending) return;
     prunedOnceRef.current = true;
     const validBotIds = new Set(bootstrap.bots.map((b) => b.id));
     const validSessionIds = new Set<string>();
@@ -198,25 +189,15 @@ export default function RootRoute() {
     for (const s of allSessions) {
       validSessionIds.add(s.id);
     }
-    const validGroupIds = new Set(botGroups.map((g) => g.id));
     getWorkbenchActions().pruneDeletedEntities({
       validBotIds,
       validSessionIds,
-      validGroupIds,
     });
-  }, [
-    allBots,
-    allSessions,
-    bootstrap,
-    botGroups,
-    groupsPending,
-    sessionsPending,
-  ]);
+  }, [allBots, allSessions, bootstrap, sessionsPending]);
 
   const routeKind = route?.kind;
   const routeBotId = route?.kind === 'bot' ? route.botId : null;
   const routeSessionId = route?.sessionId ?? null;
-  const routeGroupId = route?.kind === 'group' ? (route.groupId ?? null) : null;
 
   const { data: routeBotDetail } = useBotDetail(routeBotId);
   const { data: routeSession } = useSession(routeSessionId);
@@ -234,10 +215,6 @@ export default function RootRoute() {
   const resolvedRouteSessionBotId = sessionOwnership.botId;
   const isRouteSessionHome = sessionOwnership.isHome;
   const routeSessionTitle = sessionOwnership.title;
-  const matchedGroupName =
-    (routeGroupId
-      ? botGroups.find((g) => g.id === routeGroupId)?.name
-      : null) ?? null;
 
   // 路由 -> Bot Spaces v2 同步（严格仅在路由或目标会话归属就绪时触发；绝不在首帧未解析归属时误回退 bots[0] 污染其他 Bot Space）
   const lastSyncedNavSigRef = useRef<string | null>(null);
@@ -256,15 +233,6 @@ export default function RootRoute() {
         wbActions.setBotDrill(null);
         wbActions.openHomeTab(routeBotId);
         getPrefsActions().setLastActiveRoute(paths.bot.getHref(routeBotId));
-      }
-    } else if (routeKind === 'group' && routeGroupId) {
-      const groupName = matchedGroupName ?? pick({ zh: '群聊', en: 'Group' });
-      const sig = `group:${routeGroupId}:${groupName}`;
-      if (lastSyncedNavSigRef.current !== sig) {
-        lastSyncedNavSigRef.current = sig;
-        wbActions.setBotDrill(null);
-        wbActions.activateGroupSpace(routeGroupId, groupName);
-        getPrefsActions().setLastActiveRoute(paths.group.getHref(routeGroupId));
       }
     } else if (routeKind === 'session' && routeSessionId) {
       if (resolvedRouteSessionBotId) {
@@ -295,27 +263,22 @@ export default function RootRoute() {
     } else {
       lastSyncedNavSigRef.current = `${routeKind}:${location.pathname}`;
     }
-    // 仅 Bots 工作区路由（/b/*、/g/*、/s/*）允许写入 lastActiveRoute，严禁将 /connectors、/workflows、/settings/* 写入导致切回 Bots 死锁
+    // 仅 Bots 工作区路由（/b/*、/s/*）允许写入 lastActiveRoute，严禁将 /connectors、/workflows、/settings/* 写入导致切回 Bots 死锁
   }, [
     isRouteSessionHome,
     location.pathname,
-    matchedGroupName,
     pick,
     resolvedRouteSessionBotId,
     routeBotId,
-    routeGroupId,
     routeKind,
     routeSessionId,
     routeSessionTitle,
   ]);
 
-  // 解析当前应展示的 Space（/b/*、/s/*、/g/* 渲染 BotSpaceWorkspace；/new 保留 HomeView / NewSessionView）
+  // 解析当前应展示的 Space（/b/*、/s/* 渲染 BotSpaceWorkspace；/new 保留 HomeView / NewSessionView）
   const resolvedSpaceKey = useMemo<SpaceKey | null>(() => {
     if (routeKind === 'bot' && routeBotId) {
       return botSpaceKey(routeBotId);
-    }
-    if (routeKind === 'group' && routeGroupId) {
-      return groupSpaceKey(routeGroupId);
     }
     if (routeKind === 'session') {
       if (resolvedRouteSessionBotId) {
@@ -324,13 +287,7 @@ export default function RootRoute() {
       return activeSpaceKey;
     }
     return null;
-  }, [
-    activeSpaceKey,
-    resolvedRouteSessionBotId,
-    routeBotId,
-    routeGroupId,
-    routeKind,
-  ]);
+  }, [activeSpaceKey, resolvedRouteSessionBotId, routeBotId, routeKind]);
 
   const parsedSpace = useMemo(
     () => (resolvedSpaceKey ? parseSpaceKey(resolvedSpaceKey) : null),
@@ -340,37 +297,32 @@ export default function RootRoute() {
     if (!resolvedSpaceKey || !parsedSpace) return null;
     const existing = spaces[resolvedSpaceKey];
     if (existing) return existing;
-    if (parsedSpace.kind === 'bot') {
-      const base = createDefaultBotSpaceLayout(parsedSpace.id);
-      if (
-        routeKind === 'session' &&
-        routeSessionId &&
-        resolvedRouteSessionBotId === parsedSpace.id &&
-        !isRouteSessionHome
-      ) {
-        // 首次直达 /s/:sessionId 且归属已明确匹配时直接以目标会话为激活标签，避免先闪挂 Home 会话 1 帧白开 SSE
-        const targetTab: SpaceTab = {
-          id: `session:${routeSessionId}`,
-          kind: 'session',
-          title: routeSessionTitle || pick({ zh: '新会话', en: 'New session' }),
-          botId: parsedSpace.id,
-          sessionId: routeSessionId,
-        };
-        return {
-          ...base,
-          primary: {
-            tabs: [...base.primary.tabs, targetTab],
-            activeTabId: targetTab.id,
-          },
-        };
-      }
-      return base;
+    const base = createDefaultBotSpaceLayout(parsedSpace.id);
+    if (
+      routeKind === 'session' &&
+      routeSessionId &&
+      resolvedRouteSessionBotId === parsedSpace.id &&
+      !isRouteSessionHome
+    ) {
+      // 首次直达 /s/:sessionId 且归属已明确匹配时直接以目标会话为激活标签，避免先闪挂 Home 会话 1 帧白开 SSE
+      const targetTab: SpaceTab = {
+        id: `session:${routeSessionId}`,
+        kind: 'session',
+        title: routeSessionTitle || pick({ zh: '新会话', en: 'New session' }),
+        botId: parsedSpace.id,
+        sessionId: routeSessionId,
+      };
+      return {
+        ...base,
+        primary: {
+          tabs: [...base.primary.tabs, targetTab],
+          activeTabId: targetTab.id,
+        },
+      };
     }
-    const gName = matchedGroupName ?? pick({ zh: '群聊', en: 'Group' });
-    return createDefaultGroupSpaceLayout(parsedSpace.id, gName);
+    return base;
   }, [
     isRouteSessionHome,
-    matchedGroupName,
     parsedSpace,
     pick,
     resolvedRouteSessionBotId,
@@ -382,12 +334,14 @@ export default function RootRoute() {
   ]);
 
   const activeBotId =
-    parsedSpace?.kind === 'bot'
-      ? parsedSpace.id
-      : (routeBotId ?? routeSession?.bot_id ?? bootstrap?.bots[0]?.id ?? null);
+    parsedSpace?.id ??
+    routeBotId ??
+    routeSession?.bot_id ??
+    bootstrap?.bots[0]?.id ??
+    null;
 
   const activeBotMeta = useMemo<SpaceBotMeta | null>(() => {
-    if (parsedSpace?.kind !== 'bot') return null;
+    if (!parsedSpace) return null;
     const matched =
       (routeBotDetail?.id === parsedSpace.id ? routeBotDetail : null) ??
       allBots.find((b) => b.id === parsedSpace.id) ??
@@ -412,21 +366,13 @@ export default function RootRoute() {
     };
   }, [allBots, bootstrap?.bots, parsedSpace, routeBotDetail]);
 
-  const activeGroupTitle = useMemo(() => {
-    if (parsedSpace?.kind !== 'group') return undefined;
-    return (
-      botGroups.find((g) => g.id === parsedSpace.id)?.name ??
-      pick({ zh: '群聊', en: 'Group' })
-    );
-  }, [botGroups, parsedSpace, pick]);
-
   const activeSessionId =
     routeKind === 'bot'
       ? (routeBotDetail?.home_session_id ?? null)
       : (routeSessionId ?? null);
 
-  // 仅单聊 Bot Space 展示瘦身后的右侧 3 切页 Inspector；群聊空间默认隐藏右侧栏
-  const hasRightPanel = parsedSpace?.kind === 'bot';
+  // 单聊 Bot Space 展示右侧 Inspector
+  const hasRightPanel = parsedSpace !== null;
 
   const destroyTabResources = useCallback(
     (tab: SpaceTab) => {
@@ -447,12 +393,10 @@ export default function RootRoute() {
 
   const syncRouteToTab = useCallback((spaceKey: SpaceKey, tab: SpaceTab) => {
     const parsed = parseSpaceKey(spaceKey);
-    if (tab.kind === 'home' && parsed.kind === 'bot') {
+    if (tab.kind === 'home') {
       navigateBot(parsed.id);
     } else if (tab.kind === 'session' && tab.sessionId) {
       navigate(tab.sessionId);
-    } else if (tab.kind === 'group' && parsed.kind === 'group') {
-      navigateGroup(parsed.id);
     }
   }, []);
 
@@ -661,8 +605,7 @@ export default function RootRoute() {
       <BotSpaceWorkspace
         spaceKey={resolvedSpaceKey}
         spaceKind={parsedSpace.kind}
-        botId={parsedSpace.kind === 'bot' ? parsedSpace.id : null}
-        groupId={parsedSpace.kind === 'group' ? parsedSpace.id : null}
+        botId={parsedSpace.id}
         layout={activeSpaceLayout}
         draggingTab={draggingTab}
         onClearDraggingTab={clearDraggingTab}
@@ -688,7 +631,6 @@ export default function RootRoute() {
         spaceKind={parsedSpace.kind}
         layout={activeSpaceLayout}
         botMeta={activeBotMeta}
-        groupTitle={activeGroupTitle}
         showExpandRightPanel={hasRightPanel && !rightPanelOpen}
         onExpandRightPanel={() => {
           getPrefsActions().setRightPanelOpen(true);

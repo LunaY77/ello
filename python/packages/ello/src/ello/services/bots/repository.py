@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError
-from ello.models import BotProjectRow, BotRow, ProjectRow, SessionRow
+from ello.models import BotFolderRow, BotProjectRow, BotRow, ProjectRow, SessionRow
 from ello.models.enums import (
     ID_PREFIX_BOT,
     BotPermissionMode,
@@ -43,6 +43,12 @@ def is_name_key_unique_violation(exc: IntegrityError) -> bool:
     """判断数据库唯一约束异常是否源于 `bots.name_key`（`uq_bots_name_key`）冲突。"""
     detail = str(getattr(exc, "orig", exc))
     return "bots.name_key" in detail or "uq_bots_name_key" in detail
+
+
+def is_foreign_key_violation(exc: IntegrityError) -> bool:
+    """判断数据库完整性异常是否源于外键约束冲突（例如并发删文件夹后 `bots.folder_id` 失效）。"""
+    detail = str(getattr(exc, "orig", exc))
+    return "FOREIGN KEY constraint failed" in detail or "fk_bots_folder_id_bot_folders" in detail
 
 
 def dumps_json(value: Any) -> str:
@@ -209,6 +215,8 @@ class BotRepository:
         mem_tidy_config: dict[str, Any] | None = None,
         notify_prefs: dict[str, Any] | None = None,
         soul_revision: str = "",
+        folder_id: str | None = None,
+        folder_position: int = 0,
     ) -> BotRow:
         """创建 Bot 记录并登记 `bot.created` 增量变更。"""
         cleaned_name = validate_bot_name(name)
@@ -217,6 +225,8 @@ class BotRepository:
         bid = bot_id or generate_id(ID_PREFIX_BOT)
         try:
             async with self.db.uow() as uow:
+                if folder_id is not None and await uow.session.get(BotFolderRow, folder_id) is None:
+                    raise ResourceNotFoundError(entity="bot_folder", entity_id=folder_id)
                 row = BotRow(
                     id=bid,
                     name=cleaned_name,
@@ -242,6 +252,8 @@ class BotRepository:
                     mem_tidy_config_json=dumps_json(mem_tidy_config or {}),
                     notify_prefs_json=dumps_json(notify_prefs or {}),
                     soul_revision=soul_revision,
+                    folder_id=folder_id,
+                    folder_position=folder_position,
                     revision=1,
                     created_at=now,
                     updated_at=now,
@@ -253,6 +265,8 @@ class BotRepository:
         except IntegrityError as exc:
             if is_name_key_unique_violation(exc):
                 raise BotNameConflictError(name=cleaned_name) from exc
+            if folder_id is not None and is_foreign_key_violation(exc):
+                raise ResourceNotFoundError(entity="bot_folder", entity_id=folder_id) from exc
             raise
 
     async def insert_with_home_session(
@@ -271,6 +285,8 @@ class BotRepository:
         name_key = cleaned_name.casefold()
         try:
             async with self.db.uow() as uow:
+                if payload.folder_id is not None and await uow.session.get(BotFolderRow, payload.folder_id) is None:
+                    raise ResourceNotFoundError(entity="bot_folder", entity_id=payload.folder_id)
                 row = BotRow(
                     id=bot_id,
                     name=cleaned_name,
@@ -296,6 +312,8 @@ class BotRepository:
                     mem_tidy_config_json=dumps_json(payload.mem_tidy_config.model_dump(mode="json")),
                     notify_prefs_json=dumps_json(payload.notify_prefs.model_dump(mode="json")),
                     soul_revision=soul_etag,
+                    folder_id=payload.folder_id,
+                    folder_position=payload.folder_position if payload.folder_id is not None else 0,
                     revision=1,
                     created_at=now,
                     updated_at=now,
@@ -331,6 +349,8 @@ class BotRepository:
         except IntegrityError as exc:
             if is_name_key_unique_violation(exc):
                 raise BotNameConflictError(name=cleaned_name) from exc
+            if payload.folder_id is not None and is_foreign_key_violation(exc):
+                raise ResourceNotFoundError(entity="bot_folder", entity_id=payload.folder_id) from exc
             raise
 
     async def update(
@@ -360,6 +380,8 @@ class BotRepository:
         mem_tidy_config: dict[str, Any] | Unset = UNSET,
         notify_prefs: dict[str, Any] | Unset = UNSET,
         soul_revision: str | Unset = UNSET,
+        folder_id: str | Unset | None = UNSET,
+        folder_position: int | Unset = UNSET,
     ) -> BotRow:
         """按乐观锁 `expected_revision` 更新 Bot 配置字段。"""
         values, patch, cleaned_name_for_err = _collect_repo_update_payload(
@@ -378,6 +400,8 @@ class BotRepository:
                 "computer_target": computer_target,
                 "who_can_ask": who_can_ask,
                 "soul_revision": soul_revision,
+                "folder_id": folder_id,
+                "folder_position": folder_position,
             },
             bool_updates={
                 "enabled": enabled,

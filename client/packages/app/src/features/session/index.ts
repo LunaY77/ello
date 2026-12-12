@@ -1,16 +1,9 @@
 export {
   Composer,
-  GroupComposer,
   SessionComposer,
   type ComposerProps,
-  type GroupComposerProps,
-  type GroupComposerSubmitMeta,
   type SessionComposerProps,
 } from './components/composer/Composer';
-export {
-  GroupRepliesPopover,
-  type GroupRepliesPopoverProps,
-} from './components/composer/GroupRepliesPopover';
 export {
   NewSessionView,
   type NewSessionViewProps,

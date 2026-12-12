@@ -17,6 +17,7 @@ from ello.core.lifespan import LifespanCoordinator
 from ello.core.logging import log
 from ello.core.settings import TracingConfig
 from ello.models import (
+    BotFolderRow,
     BotRow,
     ChangeEventRow,
     ConnectorRow,
@@ -36,6 +37,7 @@ from ello.schemas.bootstrap import (
     BootstrapWorktreeSummary,
     HealthResponse,
 )
+from ello.services.bot_folders import BotFolderView
 from ello.services.harness import HarnessRegistry
 from ello.services.host_bridge import HostBridge
 from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor
@@ -105,6 +107,8 @@ def _build_bot_summaries(
             active_run_count=active_runs_by_bot.get(bot.id, 0),
             pending_inbox_count=pending_inbox_by_bot.get(bot.id, 0),
             unread_session_count=unread_by_bot.get(bot.id, 0),
+            folder_id=bot.folder_id,
+            folder_position=bot.folder_position,
             revision=bot.revision,
         )
         for bot in bots
@@ -201,7 +205,13 @@ class BootstrapService:
     async def _load_entities(
         self,
         db: Database,
-    ) -> tuple[tuple[BootstrapBotSummary, ...], tuple[BootstrapProjectSummary, ...], int, int]:
+    ) -> tuple[
+        tuple[BootstrapBotSummary, ...],
+        tuple[BotFolderView, ...],
+        tuple[BootstrapProjectSummary, ...],
+        int,
+        int,
+    ]:
         # 在单次只读会话内批量拉取首屏聚合与最新变更序号，避免多次建连并保证摘要与 latest_seq 快照一致
         async with db.read_session() as session:
             bots = list(
@@ -261,13 +271,37 @@ class BootstrapService:
                 .scalars()
                 .all()
             )
+            folder_rows = list(
+                (
+                    await session.execute(
+                        select(BotFolderRow).order_by(
+                            BotFolderRow.position.asc(),
+                            BotFolderRow.created_at.asc(),
+                            BotFolderRow.id.asc(),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
             latest_seq = int(
                 (await session.execute(select(func.coalesce(func.max(ChangeEventRow.seq), 0)))).scalar_one()
             )
 
         bot_summaries = _build_bot_summaries(bots, active_runs_by_bot, pending_inbox_by_bot, unread_by_bot)
+        bot_folders = tuple(
+            BotFolderView(
+                id=folder.id,
+                name=folder.name,
+                position=folder.position,
+                revision=folder.revision,
+                created_at=folder.created_at,
+                updated_at=folder.updated_at,
+            )
+            for folder in folder_rows
+        )
         project_summaries = _build_project_summaries(projects, worktrees)
-        return bot_summaries, project_summaries, total_inbox_pending, latest_seq
+        return bot_summaries, bot_folders, project_summaries, total_inbox_pending, latest_seq
 
     async def get_health(
         self,
@@ -336,7 +370,7 @@ class BootstrapService:
         """构建首屏轻量引导聚合快照（仅摘要与计数，绝不夹带大对象）。"""
         if self._db is None:
             raise ServiceUnavailableError("Database is not configured on app.state.")
-        bots, projects, inbox_pending, latest_seq = await self._load_entities(self._db)
+        bots, bot_folders, projects, inbox_pending, latest_seq = await self._load_entities(self._db)
         settings_view = await settings_service.get_settings()
         if harness_registry is not None and "native" in harness_registry.registered_ids():
             cached_ids = {item.harness_id for item in harness_registry.cached_results()}
@@ -347,6 +381,7 @@ class BootstrapService:
             server_time=self._db.now(),
             latest_change_seq=latest_seq,
             bots=bots,
+            bot_folders=bot_folders,
             projects=projects,
             inbox_pending_count=inbox_pending,
             settings=settings_view,

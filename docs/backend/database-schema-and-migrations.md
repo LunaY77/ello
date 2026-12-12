@@ -1,9 +1,9 @@
-# 数据库 Schema（36 表）、SQLite WAL 写锁与 Alembic 迁移
+# 数据库 Schema（34 张核心业务表）、SQLite WAL 写锁与 Alembic 迁移
 
 > **Agent 速查卡**
-> - **源码入口**：`python/packages/ello/src/ello/core/database.py`、`models/`（`base.py`、`enums.py` 及 11 个领域模型文件）、`migrations/`（`env.py`、`versions/0001..0004`）
-> - **关键数据表 / API**：36 张正式表 + 28 种带前缀 ULID 主键；内部写事务统一经 `Database.uow()`（`UnitOfWork`）并原子写入 `change_events`
-> - **不可违反的边界**：严禁在 `Database.uow()` 事务块内做网络请求、子进程调用或长时间 `await`（触发 100ms 慢事务守卫）；删群绝不删 Bot，删带子项的 WorkItem 受外键 `RESTRICT` 保护；任何表结构变更必须通过 Alembic 迁移脚本完成，严禁手改线上表结构
+> - **源码入口**：`python/packages/ello/src/ello/core/database.py`、`models/`（`base.py`、`enums.py` 及 11 个领域模型文件）、`migrations/`（`env.py`、`versions/0001..0008`）
+> - **关键数据表 / API**：34 张核心业务表（含扩展与基础设施共 40 张元数据表）+ 带前缀 ULID 主键；内部写事务统一经 `Database.uow()`（`UnitOfWork`）并原子写入 `change_events`
+> - **不可违反的边界**：严禁在 `Database.uow()` 事务块内做网络请求、子进程调用或长时间 `await`（触发 100ms 慢事务守卫）；解散文件夹（删除 `bot_folders`）通过 `ON DELETE SET NULL` 仅清空 `bots.folder_id` 绝不删 Bot，删带子项的 WorkItem 受外键 `RESTRICT` 保护；任何表结构变更必须通过 Alembic 迁移脚本完成，严禁手改线上表结构
 > - **核心验证命令**：`cd python && uv run pytest tests/unit/core/test_core_database.py tests/unit/core/test_uow_concurrency.py tests/unit/models/test_orm_models_and_migrations.py -q`
 
 ---
@@ -30,20 +30,18 @@
 
 ---
 
-## 2. 36 张正式表完整清单与 28 种 ULID 主键
+## 2. 核心业务表清单与带前缀 ULID 主键
 
 全仓采用带稳定前缀的 26 位 Crockford Base32 时间排序 ULID（`generate_id(prefix)`，`ello/models/enums.py`），天然按创建时间字典序递增，既防暴露自增整数 ID 又利于键集分页。时间戳统一为毫秒级 UTC ISO 8601（`...Z`）。表前缀 `kb_*`、`canvas_*` 预留给后续版本。
 
-### 36 张表分域总览
+### 核心业务表分域总览（34 张核心业务表，含基础设施共 40 表）
 
 | 分域 | ORM 文件 | 表名 | 主键前缀 / 键形态 | 核心职责 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Bot 与记忆 (3)** | `models/bot.py` | `bots` | `bot_` | Bot 身份、默认 Harness/模型、权限模式、`who_can_ask` |
+| **Bot 与记忆 (3)** | `models/bot.py` | `bots` | `bot_` | Bot 身份、默认 Harness/模型、权限模式、`who_can_ask`、单层文件夹归属（`folder_id` / `folder_position`） |
 | | | `bot_projects` | `(bot_id, project_id)` | Bot 与 Project 的访问授权（`member`/`readonly`） |
 | | | `memory_tidy_runs` | `mtr_` | 记忆整理任务记录（`running`/`completed`/`failed`/`undone`） |
-| **多 Bot 群聊 (3)** | `models/bot_group.py` | `bot_groups` | `bgrp_` | 群主表、`reply_policy`、静音/未读、乐观锁 `revision` |
-| | | `bot_group_members` | `(group_id, bot_id)` | 有序群成员（`position` 升序） |
-| | | `bot_group_messages` | `bgmsg_` | 群消息与路由策略快照（`pending`/`streaming`/`completed`/`failed`） |
+| **Bot 文件夹分类 (1)** | `models/bot_folder.py` | `bot_folders` | `bfld_` | 左侧栏单层 Bot 文件夹（名称、顺序 `position`、乐观锁 `revision`） |
 | **工作区与评审 (3)** | `models/workspace.py` | `projects` | `proj_` | 逻辑代码仓库元数据 |
 | | | `worktrees` | `wt_` | 隔离 Git Worktree、看板态与 `sleep_state` |
 | | | `code_comments` | `cmt_` | 行级代码评审批注（`side`/`status`） |
@@ -96,9 +94,7 @@ erDiagram
     sessions ||--o{ run_queue_items : "排队/转向"
     sessions ||--o{ inbox_items : "挂起审批"
 
-    bots ||--o{ bot_group_members : "加入群聊"
-    bot_groups ||--o{ bot_group_members : "有序成员"
-    bot_groups ||--o{ bot_group_messages : "群消息"
+    bot_folders ||--o{ bots : "单层文件夹归属(ON DELETE SET NULL)"
 
     bots ||--o{ work_items : "owner_bot_id"
     work_items ||--o{ work_items : "parent_item_id(深<=3)"
@@ -155,14 +151,13 @@ erDiagram
 - **`idempotency_keys` 冲突判定**：相同 `Idempotency-Key` 携带完全一致请求哈希时重放缓存响应；载荷哈希不同直接返回 `409 IDEMPOTENCY_CONFLICT`。
 - **审慎的外键级联策略**：
   - `work_items.parent_item_id` 与 `owner_bot_id` 使用 `ON DELETE RESTRICT`，防止误删父项或 Bot 导致子工作项悬空；
-  - `bot_groups` 删除仅级联 `bot_group_members` 与 `bot_group_messages`，绝不触碰 `bots`；
-  - `work_item_links.inbox_item_id` 与 `bot_groups.reply_policy_bot_id` 使用 `ON DELETE SET NULL`，删目标时优雅降级不破坏主记录。
+  - `bots.folder_id` 与 `work_item_links.inbox_item_id` 使用 `ON DELETE SET NULL`，解散文件夹（删除 `bot_folders`）时仅自动清空 `bots.folder_id` 释放 Bot 回未分组区，绝不删除任何 Bot。
 
 ---
 
 ## 5. Alembic 迁移规范与 WAL 在线备份避坑
 
-- **迁移位置与自动升级**：迁移脚本位于 `python/packages/ello/src/ello/migrations/versions/`（`0001_initial.py` 至 `0004_be_wave3_bot_groups.py`）。`AppRuntime.start()` 在初始化数据库时自动在同步连接上执行 `run_alembic_upgrade()` 升至 `head`。
+- **迁移位置与自动升级**：迁移脚本位于 `python/packages/ello/src/ello/migrations/versions/`（`0001_initial.py` 至 `0008_bot_folders_replace_bot_groups.py`，其中保留 `0004` 历史迁移文件以保障旧库连续升级，由 `0008` 删除废弃群聊表并创建 `bot_folders` 及 `bots.(folder_id, folder_position)`）。`AppRuntime.start()` 在初始化数据库时自动在同步连接上执行 `run_alembic_upgrade()` 升至 `head`。
 - **编写新迁移的 3 条铁律**：
   1. SQLite 不支持原生 `ALTER COLUMN`，改列/加约束必须使用 Alembic `batch_alter_table()`；
   2. 每次新增迁移后必须运行 `tests/unit/models/test_orm_models_and_migrations.py`，确保 ORM Metadata 与从空库 `upgrade head` 得到的 Schema 100% 一致；

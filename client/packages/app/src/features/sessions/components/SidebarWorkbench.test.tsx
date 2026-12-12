@@ -2,7 +2,6 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { useBotGroupsStore } from '../model/bot-groups';
 import { useWorkbenchWorktreesStore } from '../model/workbench-worktrees';
 
 import { Sidebar } from './Sidebar';
@@ -16,155 +15,155 @@ import {
   renderWithProviders,
 } from '@/testing/RenderWithProviders';
 
-describe('Sidebar workbench: Plan A group menu, Manage members modal, group mute isolation, zero WorktreeRow, and D6 delete', () => {
+describe('Sidebar workbench: BotFolder 4-item menu, inline rename, Move to folder, safe ungroup, zero WorktreeRow, and Bot actions', () => {
   beforeEach(() => {
-    useBotGroupsStore.getState().reset();
     useWorkbenchWorktreesStore.getState().reset();
     const prefs = getPrefsActions();
     prefs.setLocale('zh-CN');
     prefs.setTheme('light');
     prefs.setSidebarSort('recent');
     prefs.setPinnedBotIds([]);
-    prefs.setTeamFolders([]);
-    prefs.setCollapsedGroupIds([]);
-    prefs.setMutedFolderIds([]);
+    prefs.setCollapsedFolderIds([]);
     getOverlaysActions().openDialog(null);
   });
 
-  it('exposes Orca 5-item group context menu and mutes only the group room without muting individual member bots', async () => {
+  it('exposes 4-item folder context menu and supports inline rename & mark-all-read', async () => {
     const user = userEvent.setup();
     const backend = new FakeBackend();
-    backend.seedBotGroup({
-      id: 'group-eng',
-      name: 'Engineering',
-      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    backend.seedBotFolder({
+      id: 'bfld_eng',
+      name: '工程研发',
+      bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    });
+    backend.addSession({
+      id: 's-unread-eng',
+      title: '未读任务',
+      bot_id: SEED_BOT_IDS.devLead,
+      unread_count: 2,
     });
 
     renderWithProviders(<Sidebar />, {
       shell: createTestShell(backend),
     });
 
-    await screen.findByText('Dev Lead');
-    fireEvent.contextMenu(screen.getByText('Engineering'));
+    await screen.findByText('工程研发');
+    fireEvent.contextMenu(screen.getByText('工程研发'));
 
-    // Exact Orca 5 items
     expect(
-      await screen.findByRole('menuitem', { name: '重命名' }),
+      await screen.findByRole('menuitem', { name: '在此新建 Bot' }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('menuitem', { name: '管理成员…' }),
+      screen.getByRole('menuitem', { name: '重命名' }),
     ).toBeInTheDocument();
+    const markReadItem = screen.getByRole('menuitem', { name: '全部标记已读' });
+    expect(markReadItem).toBeInTheDocument();
     expect(
-      screen.getByRole('menuitem', { name: '标为未读' }),
-    ).toBeInTheDocument();
-    const muteItem = screen.getByRole('menuitem', { name: '静音通知' });
-    expect(muteItem).toBeInTheDocument();
-    expect(
-      screen.getByRole('menuitem', { name: '删除群聊…' }),
+      screen.getByRole('menuitem', { name: '解散文件夹' }),
     ).toBeInTheDocument();
 
-    // Muting group room must NOT mutate individual member bots
-    await user.click(muteItem);
+    // Mark all read clears unread count inside folder
+    await user.click(markReadItem);
     await waitFor(() => {
-      expect(backend.botGroups.find((g) => g.id === 'group-eng')?.muted).toBe(
-        true,
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'POST' &&
+            req.path === '/v1/bot-folders/bfld_eng/mark-read',
+        ),
+      ).toBe(true);
+    });
+
+    // Inline rename via context menu
+    fireEvent.contextMenu(screen.getByText('工程研发'));
+    await user.click(await screen.findByRole('menuitem', { name: '重命名' }));
+    const renameInput = await screen.findByTestId(
+      'folder-rename-input-bfld_eng',
+    );
+    await user.clear(renameInput);
+    await user.type(renameInput, '核心研发{Enter}');
+
+    await waitFor(() => {
+      expect(backend.botFolders.find((f) => f.id === 'bfld_eng')?.name).toBe(
+        '核心研发',
       );
     });
+  });
+
+  it('moves a bot into and out of a folder via BotRow Move to folder submenu', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.seedBotFolder({
+      id: 'bfld_eng',
+      name: '工程研发',
+      bot_ids: [SEED_BOT_IDS.devLead],
+    });
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('Researcher');
+    fireEvent.contextMenu(screen.getByText('Researcher'));
+    const moveTrigger = await screen.findByRole('menuitem', {
+      name: '移至文件夹',
+    });
+    await user.hover(moveTrigger);
+
+    const folderChoice = await screen.findByTestId(
+      'bot-move-to-folder-bfld_eng',
+    );
+    fireEvent.click(folderChoice);
+
+    await waitFor(() => {
+      expect(
+        backend.bots.find((b) => b.id === SEED_BOT_IDS.researcher)?.folder_id,
+      ).toBe('bfld_eng');
+    });
+
+    // Now move Researcher back out to ungrouped
+    fireEvent.contextMenu(screen.getByText('Researcher'));
+    await user.hover(
+      await screen.findByRole('menuitem', { name: '移至文件夹' }),
+    );
+    const removeChoice = await screen.findByTestId('bot-remove-from-folder');
+    fireEvent.click(removeChoice);
+
+    await waitFor(() => {
+      expect(
+        backend.bots.find((b) => b.id === SEED_BOT_IDS.researcher)?.folder_id,
+      ).toBeNull();
+    });
+  });
+
+  it('ungroups a folder immediately without deleting any member bots and leaves bots in ungrouped area', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    backend.seedBotFolder({
+      id: 'bfld_eng',
+      name: '工程研发',
+      bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
+    });
+
+    renderWithProviders(<Sidebar />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByText('工程研发');
+    fireEvent.contextMenu(screen.getByText('工程研发'));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '解散文件夹' }),
+    );
+
+    await waitFor(() => {
+      expect(backend.botFolders).toHaveLength(0);
+    });
+    // Both bots remain 100% intact with folder_id cleared
     const devLead = backend.bots.find((b) => b.id === SEED_BOT_IDS.devLead);
     const qaWatch = backend.bots.find((b) => b.id === SEED_BOT_IDS.qaWatch);
-    expect(devLead?.muted).toBe(false);
-    expect(qaWatch?.muted).toBe(false);
-  });
-
-  it('validates and saves member updates in centered Manage members modal, returning removed bots to standalone list', async () => {
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
-    backend.seedBotGroup({
-      id: 'group-eng',
-      name: 'Engineering',
-      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
-    });
-
-    renderWithProviders(<Sidebar />, {
-      shell: createTestShell(backend),
-    });
-
-    await screen.findByText('Engineering');
-    fireEvent.contextMenu(screen.getByText('Engineering'));
-    await user.click(
-      await screen.findByRole('menuitem', { name: '管理成员…' }),
-    );
-
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText('管理成员')).toBeInTheDocument();
-    expect(within(dialog).getByText('已选 2 位')).toBeInTheDocument();
-
-    const saveBtn = within(dialog).getByRole('button', { name: '保存' });
-    expect(saveBtn).toBeDisabled();
-
-    // Unchecking QA Watch drops count to 1 -> Save remains disabled with hint
-    await user.click(
-      within(dialog).getByRole('checkbox', { name: /QA Watch/ }),
-    );
-    expect(within(dialog).getByText('已选 1 位')).toBeInTheDocument();
-    expect(within(dialog).getByText('至少选择 2 位 Bot')).toBeInTheDocument();
-    expect(saveBtn).toBeDisabled();
-
-    // Picking Researcher brings count back to 2 -> Save enabled
-    await user.click(
-      within(dialog).getByRole('checkbox', { name: /Researcher/ }),
-    );
-    expect(within(dialog).getByText('已选 2 位')).toBeInTheDocument();
-    expect(saveBtn).toBeEnabled();
-
-    await user.click(saveBtn);
-    await waitFor(() => {
-      expect(screen.queryByRole('dialog')).toBeNull();
-    });
-
-    await waitFor(() => {
-      const updated = backend.botGroups.find((g) => g.id === 'group-eng');
-      expect(updated?.member_bot_ids).toEqual([
-        SEED_BOT_IDS.devLead,
-        SEED_BOT_IDS.researcher,
-      ]);
-    });
-    // QA Watch was removed from its last group and automatically returns to standalone list
-    expect(screen.getByText('QA Watch')).toBeInTheDocument();
-  });
-
-  it('deletes only the group room on confirmation and never deletes member bots', async () => {
-    const user = userEvent.setup();
-    const backend = new FakeBackend();
-    backend.seedBotGroup({
-      id: 'group-eng',
-      name: 'Engineering',
-      member_bot_ids: [SEED_BOT_IDS.devLead, SEED_BOT_IDS.qaWatch],
-    });
-
-    renderWithProviders(<Sidebar />, {
-      shell: createTestShell(backend),
-    });
-
-    await screen.findByText('Engineering');
-    fireEvent.contextMenu(screen.getByText('Engineering'));
-    await user.click(
-      await screen.findByRole('menuitem', { name: '删除群聊…' }),
-    );
-
-    const alertDialog = await screen.findByRole('alertdialog');
-    const cancelBtn = within(alertDialog).getByRole('button', { name: '取消' });
-    expect(document.activeElement).toBe(cancelBtn);
-
-    await user.click(
-      within(alertDialog).getByRole('button', { name: '删除群聊' }),
-    );
-    await waitFor(() => {
-      expect(backend.botGroups).toHaveLength(0);
-    });
-    // Both bots remain intact in backend and visible as standalone bots
-    expect(backend.bots.some((b) => b.id === SEED_BOT_IDS.devLead)).toBe(true);
-    expect(backend.bots.some((b) => b.id === SEED_BOT_IDS.qaWatch)).toBe(true);
+    expect(devLead).toBeDefined();
+    expect(devLead?.folder_id).toBeNull();
+    expect(qaWatch).toBeDefined();
+    expect(qaWatch?.folder_id).toBeNull();
     expect(screen.getByText('Dev Lead')).toBeInTheDocument();
     expect(screen.getByText('QA Watch')).toBeInTheDocument();
   });

@@ -39,8 +39,7 @@ if TYPE_CHECKING:
 DB_TRACKED_GLOBAL_ENTITIES: frozenset[str] = frozenset(
     {
         "bot",
-        "bot_group",
-        "bot_group_message",
+        "bot_folder",
         "bot_message",
         "browser",
         "code_comment",

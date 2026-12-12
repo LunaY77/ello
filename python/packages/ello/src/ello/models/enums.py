@@ -87,9 +87,6 @@ type PageAnnotationIntent = Literal["change", "question"]
 type PageAnnotationPriority = Literal["low", "normal", "high"]
 type PageAnnotationStatus = Literal["draft", "sent", "resolved"]
 # ChangeAction 权威定义位于 ello.core.database，此处保留重导出以遵守 models -> core 单向依赖
-type BotGroupReplyPolicyKind = Literal["bot", "all", "mentioned_only"]
-type BotGroupMessageSenderKind = Literal["user", "bot"]
-type BotGroupMessageStatus = Literal["pending", "streaming", "completed", "failed"]
 type WorkItemStatus = Literal["planned", "in_progress", "needs_you", "waiting", "done", "cancelled"]
 type WorkItemPriority = Literal["p0", "p1", "p2", "p3"]
 type WorkItemCommentAuthorKind = Literal["user", "bot", "system"]
@@ -154,9 +151,7 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "work_item_comments",
     "work_item_links",
     "item_dependencies",
-    "bot_groups",
-    "bot_group_members",
-    "bot_group_messages",
+    "bot_folders",
 )
 
 BROWSER_RESERVED_TABLES: tuple[str, ...] = (
@@ -203,8 +198,7 @@ ID_PREFIX_MAIL_THREAD = "mthd_"
 ID_PREFIX_WORK_ITEM = "witem_"
 ID_PREFIX_WORK_ITEM_COMMENT = "wicmt_"
 ID_PREFIX_WORK_ITEM_LINK = "wilnk_"
-ID_PREFIX_BOT_GROUP = "bgrp_"
-ID_PREFIX_BOT_GROUP_MESSAGE = "bgmsg_"
+ID_PREFIX_BOT_FOLDER = "bfld_"
 
 _CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -280,8 +274,7 @@ __all__ = [
     "BROWSER_RESERVED_TABLES",
     "CORE_BUSINESS_TABLES",
     "ID_PREFIX_BOT",
-    "ID_PREFIX_BOT_GROUP",
-    "ID_PREFIX_BOT_GROUP_MESSAGE",
+    "ID_PREFIX_BOT_FOLDER",
     "ID_PREFIX_BOT_MESSAGE",
     "ID_PREFIX_BROWSER_PROFILE",
     "ID_PREFIX_BROWSER_TAB",
@@ -315,9 +308,6 @@ __all__ = [
     "TABLE_NAMES",
     "AnnotationAnchor",
     "AnnotationRect",
-    "BotGroupMessageSenderKind",
-    "BotGroupMessageStatus",
-    "BotGroupReplyPolicyKind",
     "BotMessageKind",
     "BotMessageStatus",
     "BotPermissionMode",

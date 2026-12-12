@@ -13,9 +13,7 @@ import type {
   Bootstrap,
   Bot,
   BotDetail,
-  BotGroupListResponse,
-  BotGroupMessageListResponse,
-  BotGroupView,
+  BotFolderListResponse,
   BotMemoryList,
   BotPage,
   CodeCommentListResponse,
@@ -834,50 +832,20 @@ export function useWorktreeTerminals(
   return { ...result, terminals: result.data?.items ?? [] };
 }
 
-/** 真实多 Bot 群聊列表（`GET /v1/bot-groups`）。 */
-export function useBotGroups() {
+/** 左侧栏单层 Bot 文件夹列表（`GET /v1/bot-folders`）。 */
+export function useBotFolders() {
   const shell = useShell();
-  const result = useQuery<BotGroupListResponse>({
-    queryKey: queryKeys.botGroups(),
+  const result = useQuery<BotFolderListResponse>({
+    queryKey: queryKeys.botFolders(),
     queryFn: ({ signal }) => {
       if (!shell) throw new Error('未连接');
-      return shell.api.listBotGroups(signal);
+      return shell.api.listBotFolders(signal);
     },
     enabled: shell !== null,
   });
   return {
     ...result,
-    groups: result.data?.items ?? [],
-  };
-}
-
-/** 单个多 Bot 群聊详情（`GET /v1/bot-groups/{group_id}`）。 */
-export function useBotGroup(groupId: string | null) {
-  const shell = useShell();
-  return useQuery<BotGroupView>({
-    queryKey: queryKeys.botGroup(groupId ?? ''),
-    queryFn: ({ signal }) => {
-      if (!shell || !groupId) throw new Error('未连接');
-      return shell.api.getBotGroup(groupId, signal);
-    },
-    enabled: shell !== null && Boolean(groupId),
-  });
-}
-
-/** 多 Bot 群聊消息流（`GET /v1/bot-groups/{group_id}/messages`）。 */
-export function useBotGroupMessages(groupId: string | null) {
-  const shell = useShell();
-  const result = useQuery<BotGroupMessageListResponse>({
-    queryKey: queryKeys.botGroupMessages(groupId ?? ''),
-    queryFn: ({ signal }) => {
-      if (!shell || !groupId) throw new Error('未连接');
-      return shell.api.listBotGroupMessages(groupId, { limit: 200 }, signal);
-    },
-    enabled: shell !== null && Boolean(groupId),
-  });
-  return {
-    ...result,
-    messages: result.data?.items ?? [],
+    folders: result.data?.items ?? [],
   };
 }
 
