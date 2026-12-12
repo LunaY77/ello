@@ -78,3 +78,63 @@ export const WorstCase: Story = {
     ),
   ],
 };
+
+/** Antigravity 未登录态：展示未登录徽标与「使用 Google 登录」主按钮。 */
+export const AgySignedOut: Story = {
+  args: {
+    agyAuthOverride: {
+      authenticated: false,
+      auth_mode: 'unknown',
+      flow: null,
+    },
+  },
+  decorators: [
+    (Story) => (
+      <SettingsStoryBoundary
+        models={{ status: 'ready', source: SAMPLE_MODEL_SOURCE }}
+        theme="light"
+      >
+        <Story />
+      </SettingsStoryBoundary>
+    ),
+  ],
+};
+
+/** Antigravity ToS 熔断态：展示错误态徽标与「复位熔断器」动作按钮。 */
+export const AgyTosTripped: Story = {
+  args: {
+    agyAuthOverride: {
+      authenticated: true,
+      auth_mode: 'personal_subscription',
+      flow: null,
+    },
+  },
+  decorators: [
+    (Story) => (
+      <SettingsStoryBoundary
+        models={{
+          status: 'ready',
+          source: SAMPLE_MODEL_SOURCE.map((h) =>
+            h.harness_id === 'agy'
+              ? {
+                  ...h,
+                  healthy: false,
+                  circuit_breaker: {
+                    state: 'open',
+                    blocked_attempts: 2,
+                    error_code: 'HARNESS_TOS_SUSPENDED',
+                    reason: '403 TOS_VIOLATION',
+                    tripped_at: '2026-12-12T09:50:00.000Z',
+                    appeal_url: null,
+                  },
+                }
+              : h,
+          ),
+        }}
+        theme="light"
+      >
+        <Story />
+      </SettingsStoryBoundary>
+    ),
+  ],
+};
