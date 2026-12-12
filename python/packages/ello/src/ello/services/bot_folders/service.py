@@ -378,6 +378,15 @@ class BotFolderService:
                     revision=sess.revision,
                     patch={"last_read_seq": sess.last_read_seq, "unread_count": 0},
                 )
+            if unread_sessions:
+                uow.track(
+                    "bot_folder",
+                    "updated",
+                    folder_id,
+                    scope={"folder_id": folder_id},
+                    revision=folder.revision,
+                    patch={"marked_session_count": len(unread_sessions)},
+                )
             await uow.session.flush()
             return MarkBotFolderReadResponse(folder_id=folder_id, marked_session_count=len(unread_sessions))
 

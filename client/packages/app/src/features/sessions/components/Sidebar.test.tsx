@@ -534,4 +534,63 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     });
     expect(await screen.findByText('日常运营')).toBeInTheDocument();
   });
+
+  it('clears pending folder binding when New Bot here is cancelled so subsequent standalone New Bot stays ungrouped', async () => {
+    const user = userEvent.setup();
+    const backend = seedBackend();
+    backend.seedBotFolder({
+      id: 'bfld_eng',
+      name: '工程研发',
+      bot_ids: [SEED_BOT_IDS.devLead],
+    });
+    const shell = createTestShell(backend);
+
+    renderWithProviders(<Sidebar />, { shell });
+    await screen.findByText('工程研发');
+
+    // 1. Trigger "在此新建 Bot" from folder menu -> arms pending folder binding & opens new-bot dialog
+    fireEvent.contextMenu(screen.getByText('工程研发'));
+    await user.click(
+      await screen.findByRole('menuitem', { name: '在此新建 Bot' }),
+    );
+    expect(getOverlaysState().dialog).toBe('new-bot');
+
+    // 2. Simulate user cancelling NewBotDialog (Esc / Cancel / backdrop)
+    getOverlaysActions().openDialog(null);
+    await waitFor(() => {
+      expect(getOverlaysState().dialog).toBeNull();
+    });
+
+    // 3. Re-open New Bot from top + menu (or external entry like ⌘K) and create a standalone bot
+    await user.click(screen.getByTestId('sidebar-add-menu'));
+    await user.click(await screen.findByTestId('sidebar-menu-new-bot'));
+    expect(getOverlaysState().dialog).toBe('new-bot');
+
+    const createRes = await backend.fetch('http://localhost/v1/bots', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${backend.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'Standalone Bot',
+        role: 'Independent',
+        default_harness_id: 'native',
+        default_model: 'auto/kimi-k3',
+      }),
+    });
+    const created = (await createRes.json()) as { id: string };
+    getOverlaysActions().openDialog(null);
+
+    expect(await screen.findByText('Standalone Bot')).toBeInTheDocument();
+
+    // Verify ZERO PATCH /v1/bots/{created.id} binding into bfld_eng was sent
+    const patchCalls = backend.requests.filter(
+      (req) => req.method === 'PATCH' && req.path === `/v1/bots/${created.id}`,
+    );
+    expect(patchCalls).toHaveLength(0);
+    expect(
+      backend.bots.find((b) => b.id === created.id)?.folder_id ?? null,
+    ).toBeNull();
+  });
 });

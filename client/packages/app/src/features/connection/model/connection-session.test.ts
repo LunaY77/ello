@@ -133,4 +133,69 @@ describe('ConnectionSession & ImageCache', () => {
       session.stop();
     }
   });
+
+  it('invalidates bots query via Global SSE when folder mark-read updates unread sessions', async () => {
+    const backend = new FakeBackend();
+    const bot = backend.bots[0];
+    if (!bot) throw new Error('missing seed bot');
+    bot.runtime_summary.unread_session_count = 1;
+    backend.addSession({
+      id: 's-unread-folder',
+      title: 'Unread folder chat',
+      bot_id: bot.id,
+      unread_count: 1,
+      latest_seq: 3,
+      last_read_seq: 2,
+    });
+    const folder = backend.seedBotFolder({
+      id: 'bfld_sync',
+      name: 'Sync Folder',
+      bot_ids: [bot.id],
+    });
+
+    const session = new ConnectionSession(
+      { baseUrl: TEST_BASE_URL, token: backend.token },
+      {
+        fetch: backend.fetch,
+        sleep: new ManualSleep().sleep,
+        visibility: new ManualVisibility(),
+        healthInterval: 0,
+      },
+    );
+
+    try {
+      const initialBots = await session.queryClient.query({
+        queryKey: queryKeys.bots(),
+        queryFn: ({ signal }) =>
+          session.api.listBots({ include_archived: true }, signal),
+      });
+      expect(
+        initialBots.items.find((b) => b.id === bot.id)?.runtime_summary
+          .unread_session_count,
+      ).toBe(1);
+
+      const invalidateSpy = vi.spyOn(session.queryClient, 'invalidateQueries');
+      session.start();
+      await new Promise((r) => setTimeout(r, 30));
+
+      // Trigger POST /v1/bot-folders/{id}/mark-read externally (not via Sidebar UI)
+      await session.api.markBotFolderRead(folder.id);
+
+      await vi.waitFor(() => {
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['bots'] });
+      });
+
+      const refreshed = await session.queryClient.query({
+        queryKey: queryKeys.bots(),
+        queryFn: ({ signal }) =>
+          session.api.listBots({ include_archived: true }, signal),
+      });
+      expect(
+        refreshed.items.find((b) => b.id === bot.id)?.runtime_summary
+          .unread_session_count,
+      ).toBe(0);
+    } finally {
+      session.stop();
+    }
+  });
 });

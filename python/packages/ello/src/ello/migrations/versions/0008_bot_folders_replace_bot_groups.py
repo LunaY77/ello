@@ -133,29 +133,28 @@ def downgrade() -> None:
     """回滚 `bot_folders` 与 `bots.(folder_id, folder_position)`，并恢复群聊三张表结构。"""
     if op.get_context().as_sql:
         op.execute("DROP INDEX IF EXISTS idx_bots_folder")
-        op.execute("ALTER TABLE bots DROP COLUMN folder_id")
         op.execute("ALTER TABLE bots DROP COLUMN folder_position")
+        op.execute("ALTER TABLE bots DROP COLUMN folder_id")
         op.execute("DROP INDEX IF EXISTS idx_bot_folders_position")
         op.execute("DROP TABLE IF EXISTS bot_folders")
-        return
+    else:
+        # 1. 移除 bots 表中的文件夹外键列与索引
+        op.drop_index("idx_bots_folder", table_name="bots")
+        conn = op.get_bind()
+        with (
+            _temporarily_disable_sqlite_foreign_keys(conn),
+            op.batch_alter_table("bots", recreate="always") as batch_op,
+        ):
+            batch_op.drop_constraint("fk_bots_folder_id_bot_folders", type_="foreignkey")
+            batch_op.drop_constraint("ck_bots_folder_position", type_="check")
+            batch_op.drop_column("folder_position")
+            batch_op.drop_column("folder_id")
 
-    # 1. 移除 bots 表中的文件夹外键列与索引
-    op.drop_index("idx_bots_folder", table_name="bots")
-    conn = op.get_bind()
-    with (
-        _temporarily_disable_sqlite_foreign_keys(conn),
-        op.batch_alter_table("bots", recreate="always") as batch_op,
-    ):
-        batch_op.drop_constraint("fk_bots_folder_id_bot_folders", type_="foreignkey")
-        batch_op.drop_constraint("ck_bots_folder_position", type_="check")
-        batch_op.drop_column("folder_position")
-        batch_op.drop_column("folder_id")
+        # 2. 删除 bot_folders 表
+        op.drop_index("idx_bot_folders_position", table_name="bot_folders")
+        op.drop_table("bot_folders")
 
-    # 2. 删除 bot_folders 表
-    op.drop_index("idx_bot_folders_position", table_name="bot_folders")
-    op.drop_table("bot_folders")
-
-    # 3. 恢复 0004 群聊三张空表，确保 upgrade -> downgrade -> upgrade 迁移链可逆
+    # 3. 恢复 0004 群聊三张空表（在线与离线 --sql 共用，确保 upgrade/downgrade 严格对称可逆）
     op.create_table(
         "bot_groups",
         sa.Column("id", sa.Text(), nullable=False),

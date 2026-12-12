@@ -101,7 +101,7 @@ import {
 import { closeDesktopBrowserTab, isElectronDesktop } from '@/lib/desktop';
 import { describeError } from '@/lib/errors';
 import { navigate, navigateBot, useRoute } from '@/lib/navigation';
-import { useOverlaysActions } from '@/store/overlays';
+import { useDialog, useOverlaysActions } from '@/store/overlays';
 import {
   getPrefsActions,
   useCollapsedFolderIds,
@@ -152,6 +152,8 @@ interface PendingNewBotFolder {
   folderId: string;
   knownBotIds: Set<string>;
   createdAt: number;
+  /** 弹窗关闭时刻（进入短消费窗口；再次通过非文件夹入口打开或超时即自动清零，防止取消后劫持独立新建 Bot）。 */
+  dialogClosedAt: number | null;
 }
 
 const AUTO_EXPAND_HOVER_MS = 500;
@@ -159,6 +161,7 @@ const BOT_DRAG_THRESHOLD_PX = 5;
 const FOLDER_DRAG_THRESHOLD_PX = 6;
 const CLICK_SUPPRESS_MS = 180;
 const PENDING_NEW_BOT_TTL_MS = 5 * 60 * 1000;
+const PENDING_NEW_BOT_CLOSE_GRACE_MS = 2500;
 
 export interface SidebarProps {
   /** 可选底部槽（历史兼容保留，状态栏由 AppRail + StatusBar 接管）。 */
@@ -276,6 +279,7 @@ export function Sidebar({
   const sidebarFilter = useSidebarFilter();
   const toggleUnreadFilter = useWorkbenchActions().toggleUnreadFilter;
   const toggleArchivedFilter = useWorkbenchActions().toggleArchivedFilter;
+  const activeDialog = useDialog();
   const openDialog = useOverlaysActions().openDialog;
 
   const sidebarSort = useSidebarSort();
@@ -324,6 +328,16 @@ export function Sidebar({
 
   // 「在此新建 Bot」零耦合绑定（不改动 NewBotDialog.tsx，监听新 Bot 出现后自动 PATCH folder_id）
   const pendingNewBotFolderRef = useRef<PendingNewBotFolder | null>(null);
+  const pendingNewBotClearTimerRef = useRef<number | null>(null);
+  const prevDialogRef = useRef(activeDialog);
+
+  const clearPendingNewBotFolder = useCallback(() => {
+    pendingNewBotFolderRef.current = null;
+    if (pendingNewBotClearTimerRef.current !== null) {
+      window.clearTimeout(pendingNewBotClearTimerRef.current);
+      pendingNewBotClearTimerRef.current = null;
+    }
+  }, []);
 
   // Modal states
   const [handoffTarget, setHandoffTarget] = useState<Session | null>(null);
@@ -350,10 +364,11 @@ export function Sidebar({
   useEffect(() => {
     return () => {
       clearAutoExpandTimer();
+      clearPendingNewBotFolder();
       activeDragCleanupRef.current?.();
       activeDragCleanupRef.current = null;
     };
-  }, [clearAutoExpandTimer]);
+  }, [clearAutoExpandTimer, clearPendingNewBotFolder]);
 
   const sentinel = useRef<HTMLDivElement>(null);
 
@@ -408,19 +423,48 @@ export function Sidebar({
     );
   }, [bots]);
 
+  // 监听 NewBotDialog 关闭与重开：取消/Esc/遮罩关闭后超过短消费窗口或任意外部入口重开时立即清零，杜绝劫持独立新建 Bot
+  useEffect(() => {
+    const prevDialog = prevDialogRef.current;
+    prevDialogRef.current = activeDialog;
+
+    if (prevDialog === 'new-bot' && activeDialog !== 'new-bot') {
+      const pending = pendingNewBotFolderRef.current;
+      if (pending) {
+        pending.dialogClosedAt = Date.now();
+        if (pendingNewBotClearTimerRef.current !== null) {
+          window.clearTimeout(pendingNewBotClearTimerRef.current);
+        }
+        pendingNewBotClearTimerRef.current = window.setTimeout(() => {
+          pendingNewBotFolderRef.current = null;
+          pendingNewBotClearTimerRef.current = null;
+        }, PENDING_NEW_BOT_CLOSE_GRACE_MS);
+      }
+      return;
+    }
+
+    if (
+      prevDialog !== 'new-bot' &&
+      activeDialog === 'new-bot' &&
+      pendingNewBotFolderRef.current?.dialogClosedAt !== null
+    ) {
+      clearPendingNewBotFolder();
+    }
+  }, [activeDialog, clearPendingNewBotFolder]);
+
   // 监听从文件夹触发「在此新建 Bot」后的新 Bot 出现，自动归入对应文件夹
   useEffect(() => {
     const pending = pendingNewBotFolderRef.current;
     if (!pending || !shell) return;
     if (Date.now() - pending.createdAt > PENDING_NEW_BOT_TTL_MS) {
-      pendingNewBotFolderRef.current = null;
+      clearPendingNewBotFolder();
       return;
     }
     const newlyCreated = bots.find(
       (b) => !b.archived_at && !pending.knownBotIds.has(b.id),
     );
     if (!newlyCreated) return;
-    pendingNewBotFolderRef.current = null;
+    clearPendingNewBotFolder();
     if (newlyCreated.folder_id === pending.folderId) return;
     setFolderCollapsed(pending.folderId, false);
     patchBotInAllCaches(queryClient, newlyCreated.id, (prev) => ({
@@ -444,7 +488,7 @@ export function Sidebar({
         toast.error(describeError(error).text);
         void queryClient.invalidateQueries({ queryKey: queryKeys.bots() });
       });
-  }, [bots, queryClient, setFolderCollapsed, shell]);
+  }, [bots, clearPendingNewBotFolder, queryClient, setFolderCollapsed, shell]);
 
   const visibleBots = useMemo(
     () =>
@@ -798,14 +842,16 @@ export function Sidebar({
 
   const handleNewBotInFolder = useCallback(
     (folderId: string) => {
+      clearPendingNewBotFolder();
       pendingNewBotFolderRef.current = {
         folderId,
         knownBotIds: new Set(bots.map((b) => b.id)),
         createdAt: Date.now(),
+        dialogClosedAt: null,
       };
       openDialog('new-bot');
     },
-    [bots, openDialog],
+    [bots, clearPendingNewBotFolder, openDialog],
   );
 
   const handleMoveBotToFolder = useCallback(
@@ -1886,6 +1932,7 @@ export function Sidebar({
               <DropdownMenuItem
                 data-testid="sidebar-menu-new-bot"
                 onSelect={() => {
+                  clearPendingNewBotFolder();
                   openDialog('new-bot');
                 }}
               >
@@ -2160,6 +2207,7 @@ export function Sidebar({
                 <button
                   type="button"
                   onClick={() => {
+                    clearPendingNewBotFolder();
                     openDialog('new-bot');
                   }}
                   className="inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"

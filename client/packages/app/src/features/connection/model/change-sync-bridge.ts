@@ -264,6 +264,7 @@ export class ChangeSyncBridge {
     const qc = this.#opts.queryClient;
     let needsHealth = false;
     let needsBootstrap = false;
+    let needsBots = false;
     const dirtyWorktreeFs = new Set<string>();
     const dirtyWorktreeGit = new Set<string>();
 
@@ -282,13 +283,25 @@ export class ChangeSyncBridge {
             if (typeof payload.latest_seq === 'number') {
               void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
             }
+            if (
+              typeof payload.unread_count === 'number' ||
+              typeof payload.last_read_seq === 'number' ||
+              typeof payload.latest_seq === 'number' ||
+              'archived_at' in payload ||
+              typeof payload.muted === 'boolean'
+            ) {
+              // 会话未读/已读/归档变更会影响 Bot.runtime_summary.unread_session_count（折叠文件夹聚合徽标）
+              needsBots = true;
+            }
           } else if (op === 'deleted') {
             qc.removeQueries({ queryKey: queryKeys.session(id) });
             this.#filterPagedLists(['sessions'], (s) => s.id !== id);
+            needsBots = true;
           } else {
             void qc.invalidateQueries({ queryKey: ['sessions'] });
             void qc.invalidateQueries({ queryKey: queryKeys.session(id) });
             void qc.invalidateQueries({ queryKey: queryKeys.transcript(id) });
+            needsBots = true;
           }
           break;
         }
@@ -325,8 +338,11 @@ export class ChangeSyncBridge {
         case 'bot_folder': {
           needsBootstrap = true;
           void qc.invalidateQueries({ queryKey: queryKeys.botFolders() });
-          if (op === 'deleted') {
-            void qc.invalidateQueries({ queryKey: ['bots'] });
+          if (
+            op === 'deleted' ||
+            typeof payload.marked_session_count === 'number'
+          ) {
+            needsBots = true;
           }
           break;
         }
@@ -471,6 +487,9 @@ export class ChangeSyncBridge {
     }
     for (const wid of dirtyWorktreeGit) {
       void qc.invalidateQueries({ queryKey: ['worktree', wid, 'git'] });
+    }
+    if (needsBots) {
+      void qc.invalidateQueries({ queryKey: ['bots'] });
     }
     if (needsBootstrap) {
       void qc.invalidateQueries({ queryKey: queryKeys.bootstrap() });

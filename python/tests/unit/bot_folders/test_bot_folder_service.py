@@ -231,3 +231,85 @@ async def test_bot_folders_http_routes_and_group_routes_removed(tmp_path: Path) 
             assert [item["id"] for item in (await client.get("/v1/bot-folders")).json()["items"]] == [f2["id"]]
     finally:
         await db.close()
+
+
+async def test_bot_registry_maps_concurrent_deleted_folder_fk_violation_to_404(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """并发删除文件夹导致写入期外键失效时，应映射为领域 404（ResourceNotFoundError）且不遗留目录。"""
+    from sqlalchemy.exc import IntegrityError
+
+    db, registry, folders = await _make_stack(tmp_path)
+    try:
+        folder = await folders.create_folder(CreateBotFolderInput(name="并发目标"))
+        bot = await registry.create(CreateBotInput(name="Beta", role="Dev"))
+
+        # 1. 模拟 create 预检后文件夹在写事务前被并发删除（写事务内检查直接拦截并清理磁盘目录）
+        async def _noop_ensure(_folder_id: str | None) -> None:
+            return None
+
+        monkeypatch.setattr(registry, "_ensure_folder_exists", _noop_ensure)
+        await folders.delete_folder(folder.id)
+
+        with pytest.raises(ResourceNotFoundError) as create_exc:
+            await registry.create(CreateBotInput(name="Gamma", role="QA", folder_id=folder.id))
+        assert create_exc.value.details["entity"] == "bot_folder"
+        assert create_exc.value.details["entity_id"] == folder.id
+
+        # 2. 模拟 update 在写事务内遭遇底层 SQLite 外键 IntegrityError -> 映射为 ResourceNotFoundError(404)
+        async def _raise_fk_error(*_args: object, **_kwargs: object) -> object:
+            raise IntegrityError(
+                "UPDATE bots SET folder_id = ?",
+                {"folder_id": folder.id},
+                Exception("FOREIGN KEY constraint failed"),
+            )
+
+        folder2 = await folders.create_folder(CreateBotFolderInput(name="瞬时夹"))
+        monkeypatch.setattr("ello.services.bots.service.update_bot_with_revision_in_tx", _raise_fk_error)
+
+        with pytest.raises(ResourceNotFoundError) as update_exc:
+            await registry.update(
+                bot.id,
+                UpdateBotInput(expected_revision=bot.revision, folder_id=folder2.id),
+            )
+        assert update_exc.value.details["entity"] == "bot_folder"
+        assert update_exc.value.details["entity_id"] == folder2.id
+    finally:
+        await db.close()
+
+
+def test_0008_offline_sql_upgrade_and_downgrade_are_symmetric(tmp_path: Path) -> None:
+    """验证 0008 迁移在 Alembic 离线 --sql 模式下 upgrade 与 downgrade 的 DDL 严格对称。"""
+    import io
+
+    from alembic import command
+    from alembic.config import Config
+
+    import ello.migrations as migrations_pkg
+
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(migrations_pkg.__file__).resolve().parent))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{tmp_path / 'offline.db'}")
+
+    up_buf = io.StringIO()
+    cfg.output_buffer = up_buf
+    command.upgrade(cfg, "0007_unify_bot_single_name:0008_bot_folders_replace_bot_groups", sql=True)
+    up_sql = up_buf.getvalue()
+    assert "DROP TABLE IF EXISTS bot_group_messages" in up_sql
+    assert "DROP TABLE IF EXISTS bot_group_members" in up_sql
+    assert "DROP TABLE IF EXISTS bot_groups" in up_sql
+    assert "CREATE TABLE bot_folders" in up_sql
+    assert "ADD COLUMN folder_id" in up_sql
+    assert "ADD COLUMN folder_position" in up_sql
+
+    down_buf = io.StringIO()
+    cfg.output_buffer = down_buf
+    command.downgrade(cfg, "0008_bot_folders_replace_bot_groups:0007_unify_bot_single_name", sql=True)
+    down_sql = down_buf.getvalue()
+    assert "DROP TABLE IF EXISTS bot_folders" in down_sql
+    assert "DROP COLUMN folder_id" in down_sql
+    assert "DROP COLUMN folder_position" in down_sql
+    assert "CREATE TABLE bot_groups" in down_sql
+    assert "CREATE TABLE bot_group_members" in down_sql
+    assert "CREATE TABLE bot_group_messages" in down_sql

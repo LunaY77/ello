@@ -4928,6 +4928,16 @@ export class FakeBackend {
           bot.runtime_summary.unread_session_count = 0;
         }
       }
+      if (marked > 0) {
+        this.#emitChange(
+          'bot_folder',
+          folderId,
+          'updated',
+          folder.revision,
+          { marked_session_count: marked },
+          { folder_id: folderId },
+        );
+      }
       return jsonOk({ folder_id: folderId, marked_session_count: marked });
     }
 

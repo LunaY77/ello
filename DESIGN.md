@@ -48,11 +48,11 @@
    - 禁止将 `--warning-surface` 用于高度 `> 20px` 的常规容器或卡片底色（现有唯一存量例外是浏览器人工接管临时横幅 `BrowserHandoffBanner`，新增与改版组件不得效仿）。
    - 暖琥珀色（`--warning-dot` / `--warning` / `bg-warning/15`）严格限定在 4 类小面积触点：
      1. **状态微点**：`6px`（`size-1.5`）点（`AppRail` `rail-tasks-dot`、`StatusDot`、`MissionControl` 分组点）、`7px`（`size-[7px]`）审批卡标题点、`8px / 10px` 头像角标；
-     2. **`Needs you` 微胶囊**：高度 `<= 20px`（`BotGroupRow` `h-4`、`UnreadIndicator` `h-[18px]`、`ItemDetailView` `h-[18px]`、`NeedsYouInlinePrompt` `h-[20px]`）；
+     2. **`Needs you` 微胶囊**：高度 `<= 20px`（`BotFolderRow` 折叠态 `7px` 琥珀点 + 紧凑计数、`UnreadIndicator` `h-[18px]`、`ItemDetailView` `h-[18px]`、`NeedsYouInlinePrompt` `h-[20px]`）；
      3. **计数与摘要文字**：`--warning`（Light `#934700` / Dark `#f2b450`）；
      4. **吸底 `Replying to` 提示点**：`ItemDetailView` 回复条左侧 `6px`（`size-1.5`）`bg-warning-dot`。
 2. **具体 Bot 名称不强加 `@` 前缀**：
-   - 所有展示具体 Bot 身份的位置（侧栏 `BotRow` / `BotGroupRow`、`BotGroupMembersDialog`、`BotGroupRoomView`、`DelegationStreamRow`、`BotInfoPanel`、`ItemDetailView`、`BotMultiSelectBar`、`WorkItemRow`）统一经 `pureBotName()` / `botDisplayName()` 输出纯名（如 `lead`、`designer`、`acceptance`），不拼接 `@`。
+   - 所有展示具体 Bot 身份的位置（侧栏 `BotRow` / `BotFolderRow`、`DelegationStreamRow`、`BotInfoPanel`、`ItemDetailView`、`BotMultiSelectBar`、`WorkItemRow`）统一经 `pureBotName()` / `botDisplayName()` 输出纯名（如 `lead`、`designer`、`acceptance`），不拼接 `@`。
    - **唯一允许保留 `@` 符号的两处**：输入框 `@` 提及触发语法（`ComposerSuggestPopover`）与 `⌘K` 命令面板的 `@` Bot 过滤芯片触发器。
 3. **无冗余教学小字、无内部技术字段外泄、无空壳按钮**：
    - 禁止在标题右侧、输入框占位符或副文案中塞入功能说明小字、快捷键推销或后端内部字段名（如 `parent_item_id`、`work_items`、`expected_revision` 等）。
