@@ -7,9 +7,11 @@ import asyncio
 from collections.abc import Callable
 from typing import cast
 
+from sqlalchemy import select
+
 from ello.core.errors import ResourceNotFoundError, RunActiveError, ServerDrainingError
 from ello.core.lifespan import RunTaskRegistry
-from ello.models import RunRow, SessionRow
+from ello.models import RunRow, SessionRow, SwarmDispatchRow, SwarmTaskRow, WorkItemRow
 from ello.models.enums import RunTriggerKind
 from ello.services.realtime.session_bus import HarnessId
 from ello.services.sessions.node_repository import SessionRewindRepository
@@ -107,19 +109,56 @@ class RunSpawner:
 
             inputs: tuple[RunInputItem, ...] = ()
             run_id: str | None = None
+            resumed_trigger: RunTriggerKind = "user"
+            resumed_swarm_id: str | None = None
+            resumed_dispatch_id: str | None = None
             if pending_items:
-                _, next_input, run_id = await self._queue_ops.consume_queued_item_for_run(session_row, pending_items[0])
+                consumed, next_input, run_id = await self._queue_ops.consume_queued_item_for_run(
+                    session_row, pending_items[0]
+                )
                 inputs = (next_input,)
+                if consumed.swarm_id is not None or consumed.dispatch_id is not None:
+                    resumed_swarm_id = consumed.swarm_id
+                    resumed_dispatch_id = consumed.dispatch_id
+                    resumed_trigger = cast(RunTriggerKind, consumed.trigger_kind or "delegation")
+
+            if resumed_dispatch_id is None:
+                active_dispatch = await self._find_active_dispatch_for_session(session_id)
+                if active_dispatch is not None:
+                    resumed_swarm_id, resumed_dispatch_id = active_dispatch
+                    resumed_trigger = "delegation"
 
             return await self.spawn_managed_run(
                 session_row,
                 inputs=inputs,
-                trigger_kind="user",
+                trigger_kind=resumed_trigger,
                 priority=PRIORITY_INTERACTIVE,
                 run_id=run_id,
                 handoff_context=handoff_context,
                 resume_from_interrupted=True,
+                swarm_id=resumed_swarm_id,
+                dispatch_id=resumed_dispatch_id,
             )
+
+    async def _find_active_dispatch_for_session(self, session_id: str) -> tuple[str, str] | None:
+        """反查指定会话当前活跃的 Swarm `(swarm_id, dispatch_id)` 以在重启恢复时保留 Fencing 身份。"""
+        async with self._run_repo.db.read_session() as session:
+            row = (
+                await session.execute(
+                    select(SwarmTaskRow.swarm_id, SwarmDispatchRow.id)
+                    .join(SwarmTaskRow, SwarmDispatchRow.task_id == SwarmTaskRow.id)
+                    .where(
+                        SwarmDispatchRow.session_id == session_id,
+                        SwarmDispatchRow.status == "running",
+                        SwarmTaskRow.status.in_(("ready", "running")),
+                    )
+                    .order_by(SwarmDispatchRow.started_at.desc(), SwarmDispatchRow.id.desc())
+                    .limit(1)
+                )
+            ).first()
+            if row is None:
+                return None
+            return str(row[0]), str(row[1])
 
     async def spawn_managed_run(
         self,
@@ -136,6 +175,7 @@ class RunSpawner:
         parent_context: W3CTraceContext | None = None,
         swarm_id: str | None = None,
         dispatch_id: str | None = None,
+        infra_retry_count: int = 0,
     ) -> RunRow:
         """消费潜在 Harness 切换、落库 Run 行并向 `RunTaskRegistry` 派发托管执行任务。"""
         self.assert_accepting()
@@ -167,6 +207,7 @@ class RunSpawner:
             swarm_id=swarm_id,
             dispatch_id=dispatch_id,
             timeout_seconds=self._executor.default_timeout_seconds,
+            infra_retry_count=infra_retry_count,
         )
         active = ActiveRun(
             run_id=run_row.id,
@@ -238,12 +279,23 @@ class RunSpawner:
             if session_row is None:
                 return
             pending = await self._queue_repo.list_pending(session_id)
-            next_item = next((row for row in pending if row.status == "queued"), None)
+            now_iso = self._run_repo.db.now()
+            next_item = next(
+                (
+                    row
+                    for row in pending
+                    if row.status == "queued" and (row.not_before_at is None or row.not_before_at <= now_iso)
+                ),
+                None,
+            )
             if next_item is None:
                 return
             consumed, input_item, run_id = await self._queue_ops.consume_queued_item_for_run(session_row, next_item)
             restored_trigger = cast(RunTriggerKind, consumed.trigger_kind or "user")
             restored_priority = consumed.priority
+            inherited_retries = 0
+            if consumed.not_before_at is not None:
+                inherited_retries = await self._restore_rate_limited_session_state(session_id)
             await self.spawn_managed_run(
                 session_row,
                 inputs=(input_item,),
@@ -254,7 +306,54 @@ class RunSpawner:
                 tracestate=consumed.tracestate,
                 swarm_id=consumed.swarm_id,
                 dispatch_id=consumed.dispatch_id,
+                infra_retry_count=inherited_retries,
             )
+
+    async def _restore_rate_limited_session_state(self, session_id: str) -> int:
+        """延迟限流队列项到期续跑时：继承连续重试计数并将挂起 `WorkItem` 原子切回 `in_progress`。"""
+        now = self._run_repo.db.now()
+        inherited_retries = 0
+        async with self._run_repo.db.uow() as uow:
+            prev_run = (
+                await uow.session.execute(
+                    select(RunRow)
+                    .where(RunRow.session_id == session_id)
+                    .order_by(RunRow.created_at.desc(), RunRow.id.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if prev_run is not None and prev_run.status == "interrupted":
+                inherited_retries = int(prev_run.infra_retry_count or 0)
+
+            waiting_items = list(
+                (
+                    await uow.session.execute(
+                        select(WorkItemRow).where(
+                            WorkItemRow.session_id == session_id,
+                            WorkItemRow.status == "waiting",
+                            WorkItemRow.waiting_note.like("rate limit reset at %"),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for item in waiting_items:
+                item.status = "in_progress"
+                item.waiting_note = None
+                item.revision += 1
+                item.updated_at = now
+                uow.track(
+                    entity="work_item",
+                    action="updated",
+                    entity_id=item.id,
+                    scope={"bot_id": item.owner_bot_id, "session_id": item.session_id},
+                    revision=item.revision,
+                    patch={"status": "in_progress", "waiting_note": None},
+                )
+            if waiting_items:
+                await uow.session.flush()
+        return inherited_retries
 
 
 __all__ = ["RunSpawner"]

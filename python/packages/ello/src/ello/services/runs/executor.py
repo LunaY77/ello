@@ -4,20 +4,29 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import JsonValue
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from ello.core.database import Database
 from ello.core.errors import DomainError, ModelUnavailableError, ResourceNotFoundError
 from ello.core.lifespan import RunTaskRegistry
 from ello.core.logging import log
-from ello.models import SessionRow
+from ello.models import (
+    ID_PREFIX_RUN_QUEUE,
+    RunQueueItemRow,
+    RunRow,
+    SessionRow,
+    WorkItemRow,
+    generate_id,
+)
 from ello.observability.context import log_context_scope
 from ello.services.bots.repository import BotRepository
 from ello.services.realtime.hub import RealtimeHub
@@ -49,6 +58,20 @@ if TYPE_CHECKING:
 _MAX_TRACKED_CACHE_SESSIONS = 4096
 _CACHE_BREAK_DROP_RATIO = 0.5
 DEFAULT_RUN_TIMEOUT_SECONDS: float = 1800.0
+MAX_RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_BASE_BACKOFF_SECONDS = 15.0
+RATE_LIMIT_MAX_BACKOFF_SECONDS = 600.0
+
+
+def is_rate_limit_error(error_code: str | None, error_message: str | None) -> bool:
+    """识别上游 429 / C10xx 限流错误码，归入轨道 A 自动退避而非任务失败。"""
+    code_upper = (error_code or "").upper()
+    msg_lower = (error_message or "").lower()
+    if code_upper.startswith("C10") or "RATE_LIMIT" in code_upper or "429" in code_upper:
+        return True
+    return "429" in msg_lower or "rate limit" in msg_lower or "too many requests" in msg_lower
+
+
 type RunTerminalCallback = Callable[[ActiveRun, str, str | None, str | None], Awaitable[None]]
 _UNEXPECTED_EXEC_ERRORS = (
     ElloError,
@@ -108,6 +131,13 @@ class RunExecutor:
         self._default_timeout_seconds = default_timeout_seconds
         self._on_run_terminal = on_run_terminal
         self._session_cached_tokens: OrderedDict[str, int] = OrderedDict()
+        self._pending_timers: set[asyncio.TimerHandle] = set()
+
+    def cancel_pending_timers(self) -> None:
+        """取消所有挂起的限流退避定时器（服务停机时统一清理，杜绝游离回调）。"""
+        for handle in list(self._pending_timers):
+            handle.cancel()
+        self._pending_timers.clear()
 
     @property
     def default_timeout_seconds(self) -> float | None:
@@ -128,7 +158,7 @@ class RunExecutor:
         resume_from_interrupted: bool,
     ) -> None:
         """在托管协程内驱动单次 Run 完整运行，并在 `finally` 中无条件归还槽位与清理注册表。"""
-        final_status: Literal["completed", "failed", "cancelled"] = "cancelled"
+        final_status: Literal["completed", "failed", "cancelled", "interrupted"] = "cancelled"
         final_output: str | None = None
         final_error_type: str | None = None
         final_error_message: str | None = None
@@ -148,6 +178,18 @@ class RunExecutor:
                     resume_from_interrupted=resume_from_interrupted,
                 )
                 self._check_session_prompt_cache_break(active, outcome)
+                if outcome.status == "failed" and is_rate_limit_error(outcome.error_code, outcome.error_message):
+                    deferred = await self._defer_rate_limited_run(
+                        active,
+                        inputs=inputs,
+                        error_code=outcome.error_code,
+                        error_message=outcome.error_message,
+                    )
+                    if deferred:
+                        final_status = "interrupted"
+                        final_error_type = outcome.error_code
+                        final_error_message = outcome.error_message
+                        return
                 persisted = await self._persister.persist_outcome(active, session_row, outcome)
                 final_status = outcome.status if persisted else "cancelled"
                 final_output = outcome.assistant_text or None
@@ -156,14 +198,20 @@ class RunExecutor:
             except asyncio.CancelledError:
                 await self._handle_task_cancellation(active)
                 raise
-            except ModelUnavailableError as exc:
+            except (ModelUnavailableError, DomainError) as exc:
+                err_code = exc.code.value if isinstance(exc, ModelUnavailableError) else exc.public_code
+                if is_rate_limit_error(err_code, exc.message) and await self._defer_rate_limited_run(
+                    active,
+                    inputs=inputs,
+                    error_code=err_code,
+                    error_message=exc.message,
+                ):
+                    final_status = "interrupted"
+                    final_error_type = err_code
+                    final_error_message = exc.message
+                    return
                 final_status = "failed"
-                final_error_type = exc.code.value
-                final_error_message = exc.message
-                await self._persister.persist_domain_failure(active, exc)
-            except DomainError as exc:
-                final_status = "failed"
-                final_error_type = exc.public_code
+                final_error_type = err_code
                 final_error_message = exc.message
                 await self._persister.persist_domain_failure(active, exc)
             except _UNEXPECTED_EXEC_ERRORS as exc:
@@ -178,26 +226,174 @@ class RunExecutor:
                 )
                 await self._persister.persist_unexpected_failure(active, exc)
             finally:
-                if active.run_span is not None and not active.run_span.closed:
-                    active.run_span.finish(
-                        status=final_status,
-                        output=final_output,
-                        error_type=final_error_type,
-                        error_message=final_error_message,
+                await self._finalize_run_execution(
+                    active,
+                    final_status=final_status,
+                    final_output=final_output,
+                    final_error_type=final_error_type,
+                    final_error_message=final_error_message,
+                )
+
+    async def _finalize_run_execution(
+        self,
+        active: ActiveRun,
+        *,
+        final_status: Literal["completed", "failed", "cancelled", "interrupted"],
+        final_output: str | None,
+        final_error_type: str | None,
+        final_error_message: str | None,
+    ) -> None:
+        if active.run_span is not None and not active.run_span.closed:
+            span_status: Literal["completed", "failed", "cancelled"] = (
+                "cancelled" if final_status == "interrupted" else final_status
+            )
+            active.run_span.finish(
+                status=span_status,
+                output=final_output,
+                error_type=final_error_type,
+                error_message=final_error_message,
+            )
+        await self._cleanup_active_run(active, final_status=final_status)
+        if self._on_run_terminal is not None and active.dispatch_id is not None:
+            try:
+                await asyncio.shield(self._on_run_terminal(active, final_status, final_error_type, final_error_message))
+            except _UNEXPECTED_EXEC_ERRORS:
+                log.exception(
+                    "Run 终态 Swarm 回调执行失败",
+                    event_name="run_terminal_swarm_callback_failed",
+                    run_id=active.run_id,
+                    dispatch_id=active.dispatch_id,
+                )
+
+    async def _defer_rate_limited_run(
+        self,
+        active: ActiveRun,
+        *,
+        inputs: tuple[RunInputItem, ...],
+        error_code: str | None,
+        error_message: str | None,
+    ) -> bool:
+        """轨道 A 限流退避：跨 Run 继承连续重试计数、写 `not_before_at` 延迟队列并切关联 `WorkItem` 为 `waiting`。"""
+        now = self._db.now()
+        async with self._db.uow() as uow:
+            run_row = await uow.session.get(RunRow, active.run_id)
+            current_retries = run_row.infra_retry_count if run_row is not None else 0
+            if current_retries == 0:
+                prev_runs = list(
+                    (
+                        await uow.session.execute(
+                            select(RunRow)
+                            .where(RunRow.session_id == active.session_id, RunRow.id != active.run_id)
+                            .order_by(RunRow.created_at.desc(), RunRow.id.desc())
+                            .limit(1)
+                        )
                     )
-                await self._cleanup_active_run(active, final_status=final_status)
-                if self._on_run_terminal is not None and active.dispatch_id is not None:
-                    try:
-                        await asyncio.shield(
-                            self._on_run_terminal(active, final_status, final_error_type, final_error_message)
+                    .scalars()
+                    .all()
+                )
+                if prev_runs:
+                    prev = prev_runs[0]
+                    if prev.status == "interrupted" and is_rate_limit_error(prev.error_code, prev.error_message):
+                        current_retries = max(current_retries, int(prev.infra_retry_count or 0))
+            if current_retries >= MAX_RATE_LIMIT_RETRIES:
+                return False
+            next_retry = current_retries + 1
+            backoff_s = min(RATE_LIMIT_MAX_BACKOFF_SECONDS, RATE_LIMIT_BASE_BACKOFF_SECONDS * (2**current_retries))
+            not_before_dt = datetime.now(UTC) + timedelta(seconds=backoff_s)
+            not_before_at = not_before_dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            if run_row is not None:
+                run_row.status = "interrupted"
+                run_row.infra_retry_count = next_retry
+                run_row.error_code = error_code or "RATE_LIMITED"
+                run_row.error_message = error_message or "Rate limited; deferred for automatic resume."
+                run_row.ended_at = now
+
+            max_pos = (
+                await uow.session.execute(
+                    select(func.coalesce(func.max(RunQueueItemRow.position), 0)).where(
+                        RunQueueItemRow.session_id == active.session_id
+                    )
+                )
+            ).scalar_one()
+            first_input = (
+                inputs[0].model_dump(mode="json")
+                if inputs
+                else {"input_id": generate_id("inp_"), "text": "Resume after rate limit reset."}
+            )
+            uow.session.add(
+                RunQueueItemRow(
+                    id=generate_id(ID_PREFIX_RUN_QUEUE),
+                    session_id=active.session_id,
+                    input_id=str(first_input.get("input_id") or generate_id("inp_")),
+                    payload_json=json.dumps(first_input, ensure_ascii=False, separators=(",", ":")),
+                    delivery_mode="queue",
+                    position=int(max_pos) + 1,
+                    status="queued",
+                    trigger_kind="delegation" if active.dispatch_id else "user",
+                    priority=active.priority,
+                    swarm_id=active.swarm_id,
+                    dispatch_id=active.dispatch_id,
+                    traceparent=active.trace_context.traceparent if active.trace_context is not None else None,
+                    tracestate=active.trace_context.tracestate if active.trace_context is not None else None,
+                    not_before_at=not_before_at,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+            waiting_note = f"rate limit reset at {not_before_at}"
+            linked_items = list(
+                (
+                    await uow.session.execute(
+                        select(WorkItemRow).where(
+                            WorkItemRow.session_id == active.session_id,
+                            WorkItemRow.status == "in_progress",
                         )
-                    except _UNEXPECTED_EXEC_ERRORS:
-                        log.exception(
-                            "Run 终态 Swarm 回调执行失败",
-                            event_name="run_terminal_swarm_callback_failed",
-                            run_id=active.run_id,
-                            dispatch_id=active.dispatch_id,
-                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for item in linked_items:
+                item.status = "waiting"
+                item.waiting_note = waiting_note
+                item.revision += 1
+                item.updated_at = now
+                uow.track(
+                    entity="work_item",
+                    action="updated",
+                    entity_id=item.id,
+                    scope={"bot_id": item.owner_bot_id, "session_id": item.session_id},
+                    revision=item.revision,
+                    patch={"status": "waiting", "waiting_note": waiting_note},
+                )
+
+            await uow.session.flush()
+
+        self._publish_run_state(active.session_id, active.harness_id, active.run_id, "interrupted")
+        log.warning(
+            "触发 429/C10xx 限流轨道 A 退避，已预约延迟续跑并切换关联 WorkItem 为 waiting",
+            event_name="run_rate_limit_deferred",
+            run_id=active.run_id,
+            session_id=active.session_id,
+            dispatch_id=active.dispatch_id,
+            error_code=error_code,
+            not_before_at=not_before_at,
+            backoff_seconds=backoff_s,
+            retry_attempt=next_retry,
+        )
+        loop = asyncio.get_running_loop()
+        timer_ref: list[asyncio.TimerHandle] = []
+
+        def _fire_drain() -> None:
+            if timer_ref:
+                self._pending_timers.discard(timer_ref[0])
+            self._schedule_queue_drain(active.session_id)
+
+        handle = loop.call_later(backoff_s, _fire_drain)
+        timer_ref.append(handle)
+        self._pending_timers.add(handle)
+        return True
 
     async def cancel_active_run(self, active: ActiveRun) -> None:
         """按显式生命周期阶段无死锁取消运行中或排队中的 Run。"""
@@ -456,6 +652,7 @@ class RunExecutor:
         """构造注入给运行中 Harness 的事件与槽位回调桥接。"""
 
         def _emit(event: SessionEventType, payload: Mapping[str, JsonValue] | None) -> None:
+            active.external_trace.record_event(event, payload)
             if not self._realtime.is_closed:
                 self._realtime.publish_session(
                     active.session_id,

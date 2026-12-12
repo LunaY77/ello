@@ -7,7 +7,8 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from ello.core.database import Database
-from ello.models.enums import KanbanStatus
+from ello.models.enums import KanbanStatus, WorktreeLeaseMode
+from ello.models.workspace import WorktreeLeaseRow
 from ello.services.realtime import RealtimeHub
 from ello.services.workspace._subprocess import GitProvider, SubprocessRunner
 from ello.services.workspace.dirs import DirectoryBrowser
@@ -254,6 +255,56 @@ class GitService:
     ) -> None:
         """移除非主 Git Worktree。"""
         await self._worktree_ops.delete_worktree(worktree_id, force=force, delete_branch=delete_branch)
+
+    async def acquire_worktree_lease(
+        self,
+        worktree_id: str,
+        *,
+        holder_dispatch_id: str | None = None,
+        holder_session_id: str | None = None,
+        mode: WorktreeLeaseMode = "exclusive",
+        expires_at: str | None = None,
+    ) -> WorktreeLeaseRow:
+        """申请 Worktree 排他/共享只读租约。"""
+        return await self._worktree_ops.acquire_lease(
+            worktree_id,
+            holder_dispatch_id=holder_dispatch_id,
+            holder_session_id=holder_session_id,
+            mode=mode,
+            expires_at=expires_at,
+        )
+
+    async def get_worktree_lease(self, worktree_id: str) -> WorktreeLeaseRow | None:
+        """查询 Worktree 当前有效租约。"""
+        return await self._worktree_ops.get_lease(worktree_id)
+
+    async def list_worktree_leases(self, worktree_id: str) -> list[WorktreeLeaseRow]:
+        """查询 Worktree 全部有效租约（支持多只读持有者）。"""
+        return await self._worktree_ops.list_leases(worktree_id)
+
+    async def get_worktree_leases_batch(self, worktree_ids: Sequence[str]) -> dict[str, list[WorktreeLeaseRow]]:
+        """批量查询多个 Worktree 的有效租约（单次 `IN` 查询，消除 N+1）。"""
+        return await self._worktree_ops.get_leases_for_worktrees(worktree_ids)
+
+    async def release_worktree_lease(
+        self,
+        worktree_id: str,
+        *,
+        holder_dispatch_id: str | None = None,
+        holder_session_id: str | None = None,
+        force: bool = False,
+    ) -> bool:
+        """释放指定 Worktree 租约。"""
+        return await self._worktree_ops.release_lease(
+            worktree_id,
+            holder_dispatch_id=holder_dispatch_id,
+            holder_session_id=holder_session_id,
+            force=force,
+        )
+
+    async def release_leases_for_dispatch(self, dispatch_id: str) -> int:
+        """释放指定 Dispatch 持有的全部 Worktree 租约。"""
+        return await self._worktree_ops.release_leases_for_dispatch(dispatch_id)
 
     async def sleep_worktree(self, worktree_id: str, *, expected_revision: int | None = None) -> WorktreeInfo:
         """休眠指定 Worktree。"""

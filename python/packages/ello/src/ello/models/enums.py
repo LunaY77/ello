@@ -39,7 +39,20 @@ type RunTriggerKind = Literal[
     "memory_tidy",
 ]
 type SwarmTaskStatus = Literal["pending", "running", "blocked", "completed", "failed", "cancelled"]
-type SwarmDispatchStatus = Literal["running", "completed", "failed", "stale", "cancelled"]
+type SwarmTaskLifecycleStatus = Literal[
+    "pending",
+    "ready",
+    "running",
+    "awaiting_verification",
+    "blocked",
+    "completed",
+    "failed",
+    "cancelled",
+]
+type SwarmDispatchStatus = Literal["running", "completed", "failed", "stale", "cancelled", "circuit_broken"]
+type WorktreeLeaseMode = Literal["exclusive", "shared_readonly"]
+type VerificationVerdict = Literal["approved", "changes_requested"]
+type OnceWaitState = Literal["armed", "fired", "expired", "cancelled"]
 type BotMessageKind = Literal["task", "question", "reply", "broadcast", "handoff", "status"]
 type BotMessageStatus = Literal["pending", "delivered", "consumed", "expired"]
 type QueueDeliveryMode = Literal["auto", "steer", "queue"]
@@ -112,6 +125,8 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "projects",
     "bot_projects",
     "worktrees",
+    "worktree_leases",
+    "retired_worktree_names",
     "sessions",
     "session_nodes",
     "session_rewinds",
@@ -121,6 +136,7 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "inbox_items",
     "workflows",
     "workflow_runs",
+    "once_waits",
     "connectors",
     "connector_whitelist",
     "connector_bot_acl",
@@ -130,6 +146,8 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "memory_tidy_runs",
     "swarm_tasks",
     "swarm_dispatches",
+    "verification_receipts",
+    "swarm_telemetry_summaries",
     "bot_messages",
     "mailbox_deliveries",
     "work_items",
@@ -178,6 +196,8 @@ ID_PREFIX_PAGE_ANNOTATION = "pann_"
 ID_PREFIX_SWARM = "swarm_"
 ID_PREFIX_SWARM_TASK = "stask_"
 ID_PREFIX_SWARM_DISPATCH = "sdsp_"
+ID_PREFIX_VERIFICATION_RECEIPT = "vrc_"
+ID_PREFIX_ONCE_WAIT = "wait_"
 ID_PREFIX_BOT_MESSAGE = "bmsg_"
 ID_PREFIX_MAIL_THREAD = "mthd_"
 ID_PREFIX_WORK_ITEM = "witem_"
@@ -270,6 +290,7 @@ __all__ = [
     "ID_PREFIX_INBOX",
     "ID_PREFIX_MAIL_THREAD",
     "ID_PREFIX_MEMORY_TIDY",
+    "ID_PREFIX_ONCE_WAIT",
     "ID_PREFIX_OUTBOX",
     "ID_PREFIX_PAGE_ANNOTATION",
     "ID_PREFIX_PROJECT",
@@ -281,6 +302,7 @@ __all__ = [
     "ID_PREFIX_SWARM",
     "ID_PREFIX_SWARM_DISPATCH",
     "ID_PREFIX_SWARM_TASK",
+    "ID_PREFIX_VERIFICATION_RECEIPT",
     "ID_PREFIX_WORKFLOW",
     "ID_PREFIX_WORKFLOW_RUN",
     "ID_PREFIX_WORKTREE",
@@ -312,6 +334,7 @@ __all__ = [
     "InboxState",
     "KanbanStatus",
     "MemoryTidyStatus",
+    "OnceWaitState",
     "OutboxKind",
     "OutboxStatus",
     "PageAnnotationIntent",
@@ -326,7 +349,9 @@ __all__ = [
     "SessionPermissionMode",
     "SleepState",
     "SwarmDispatchStatus",
+    "SwarmTaskLifecycleStatus",
     "SwarmTaskStatus",
+    "VerificationVerdict",
     "WhoCanAskMode",
     "WorkItemCommentAuthorKind",
     "WorkItemLinkKind",
@@ -339,6 +364,7 @@ __all__ = [
     "WorkflowRunSource",
     "WorkflowRunStatus",
     "WorkflowTriggerKind",
+    "WorktreeLeaseMode",
     "generate_id",
     "validate_page_annotation_payload",
 ]

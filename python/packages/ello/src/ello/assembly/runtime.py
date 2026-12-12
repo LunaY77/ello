@@ -37,11 +37,14 @@ from ello.core.lifespan import (
 )
 from ello.core.logging import configure_logging, enable_library_logging, log
 from ello.core.settings import ElloConfig, Settings
+from ello.models import BotMessageRow
 from ello.observability import install_loguru_trace_patcher
 from ello.services.realtime import ChangeEventRepository, RealtimeHub, RealtimeHubConfig
 from ello.services.realtime.global_bus import DeltaOp
 from ello.services.realtime.ws import TokenVerifier
 from ello.services.runs import StartupRecoveryReport
+from ello.services.swarm.message_repository import BotMessageRepository, SwarmPeerDirectory
+from ello.services.swarm.wakeup import deliver_mailbox_via_scheduler
 from ello_agent.environment import link_bundled_tools
 from ello_agent.models import ModelResolver
 
@@ -469,7 +472,9 @@ class AppRuntime:
             log.info("应用运行时开始启动", event_name="runtime_starting", home=str(self.paths.home))
             try:
                 await self.resources.database.init()
-                self.recovery_report = await self.modules.scheduler.recover_on_startup()
+                self.recovery_report = await self.modules.scheduler.recover_on_startup(
+                    deliver_pending_message=self._deliver_pending_mailbox_on_startup,
+                )
 
                 # 先以 change_events 最新持久化序号对齐 GlobalEventBus，再订阅内存队列，避免序号倒退或漏事件
                 latest_db_seq = await ChangeEventRepository(self.resources.database).latest_seq()
@@ -535,10 +540,23 @@ class AppRuntime:
                     error=str(exc),
                 )
 
+    async def _deliver_pending_mailbox_on_startup(self, msg: BotMessageRow) -> bool:
+        """启动恢复回调：通过 `deliver_mailbox_via_scheduler` 真实补投重启前遗留的 `pending` 邮件。"""
+        if msg.to_session_id is None:
+            return False
+        _, woke_run_id, disposition, _ = await deliver_mailbox_via_scheduler(
+            msg,
+            peers=SwarmPeerDirectory(self.resources.database),
+            scheduler=self.modules.scheduler,
+            msg_repo=BotMessageRepository(self.resources.database),
+        )
+        return woke_run_id is not None or disposition in ("started", "steered", "queued")
+
     async def close(self) -> ShutdownReport:
         """通过 ``LifespanCoordinator`` 执行单宽限期 5 步有序停机（幂等，0 游离 Task）。"""
         if self.state != RuntimeState.STOPPED:
             self.state = RuntimeState.STOPPING
+        self.modules.scheduler.cancel_pending_timers()
         report = await self.lifespan.shutdown(raise_on_error=False)
         self.state = RuntimeState.STOPPED
         return report

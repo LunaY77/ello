@@ -191,7 +191,7 @@ def build_modules(
         git_checkpoint=git_checkpoint_adapter,
         inbox_service=inbox_service,
     )
-    swarm_service = SwarmService(db=database, scheduler=scheduler, realtime=realtime_hub)
+    swarm_service = SwarmService(db=database, scheduler=scheduler, realtime=realtime_hub, git_service=git_service)
     mailbox_service = MailboxService(db=database, scheduler=scheduler, realtime=realtime_hub)
 
     connector_manager = ConnectorManager(
@@ -268,6 +268,7 @@ def build_modules(
         swarm_port=swarm_service,
         mailbox_port=mailbox_service,
         work_item_service=work_item_service,
+        git_service=git_service,
         redactor=redactor,
     )
     internal_bridge_app = create_internal_bridge_app(internal_bridge_deps)

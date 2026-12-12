@@ -22,6 +22,7 @@ from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
 type PeerResolutionScope = Literal["explicit_session", "swarm_existing", "worktree_existing", "swarm_created"]
 type MailAskStatus = Literal["pending", "replied", "timeout", "cancelled"]
 type MailWakeMode = Literal["none", "hot", "cold_fallback"]
+type SwarmWorktreeMode = Literal["new_child", "existing_shared_readonly", "existing_exclusive"]
 
 
 def parse_json_object(raw: str | None) -> dict[str, JsonValue]:
@@ -126,6 +127,11 @@ class SwarmSpawnSpec(BaseModel):
     title: str = Field(min_length=1, max_length=500)
     spec: dict[str, JsonValue] = Field(default_factory=dict)
     worktree_id: str | None = None
+    worktree_mode: SwarmWorktreeMode = "new_child"
+    work_item_id: str | None = None
+    depends_on_task_ids: tuple[str, ...] = ()
+    verification_policy: dict[str, JsonValue] | None = None
+    max_attempts: int = Field(default=3, ge=1, le=10)
 
 
 class SwarmSpawnResult(BaseModel):
@@ -189,6 +195,13 @@ def row_to_task_view(
         spec = redact_tool_output("swarm_task_spec", spec, redactor=redactor)
         if result is not None:
             result = redact_tool_output("swarm_task_result", result, redactor=redactor)
+    public_status: SwarmTaskStatus
+    if row.status == "ready":
+        public_status = "pending"
+    elif row.status == "awaiting_verification":
+        public_status = "running"
+    else:
+        public_status = cast(SwarmTaskStatus, row.status)
     resolved_origin_bot_id = origin_bot_id if origin_bot_id is not None else row.origin_bot_id
     return SwarmTaskView(
         id=row.id,
@@ -198,7 +211,7 @@ def row_to_task_view(
         origin_bot_handle=origin_bot_handle,
         title=row.title,
         spec=spec,
-        status=cast(SwarmTaskStatus, row.status),
+        status=public_status,
         active_dispatch_id=row.active_dispatch_id,
         assigned_bot_id=row.assigned_bot_id,
         assigned_bot_handle=assigned_bot_handle,
@@ -272,6 +285,7 @@ __all__ = [
     "SwarmSpawnSpec",
     "SwarmStatusSnapshot",
     "SwarmTaskView",
+    "SwarmWorktreeMode",
     "parse_json_object",
     "row_to_dispatch_view",
     "row_to_message_view",

@@ -86,7 +86,7 @@ async def internal_list_work_items(
     return await service.internal_list_items(
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
         status=item_status,
         parent_item_id=parent_item_id,
         root_only=root_only,
@@ -125,7 +125,7 @@ async def internal_create_work_item(
         payload,
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
         idempotency_key=idempotency_key,
     )
 
@@ -142,7 +142,7 @@ async def internal_get_work_item(
         item_id,
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
     )
 
 
@@ -153,14 +153,16 @@ async def internal_update_work_item(
     scope: RunScopeDep,
     deps: InternalDepsDep,
 ) -> WorkItemView:
-    """内部 Bot 更新自身或同 Swarm 工作项。"""
+    """内部 Bot 更新自身或同 Swarm 工作项（严禁 Bot 侧 force 跳过关单门禁）。"""
     service = _require_work_items_service(deps)
     return await service.internal_update_item(
         item_id,
         body,
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
+        force=False,
+        force_reason=None,
     )
 
 
@@ -184,7 +186,7 @@ async def internal_add_work_item_comment(
         ),
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
         idempotency_key=idempotency_key,
     )
 
@@ -203,7 +205,7 @@ async def internal_add_work_item_link(
         body,
         caller_bot_id=scope.bot_id,
         caller_session_id=scope.session_id,
-        token_swarm_id=None,
+        token_swarm_id=scope.swarm_id,
     )
 
 

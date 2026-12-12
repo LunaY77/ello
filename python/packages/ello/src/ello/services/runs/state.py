@@ -17,6 +17,7 @@ from ello_agent.messages import Message, UsageTotals
 
 from .gate import SlotPermit
 from .ports import HarnessRunHandle, HarnessRunOutcome, RunInputItem, RunLifecycleState, WaitSlotStatus
+from .trace_collector import ExternalRunTraceCollector
 
 if TYPE_CHECKING:
     from ello.tracing.harness import HarnessRunSpan
@@ -54,6 +55,7 @@ class ActiveRun:
     wait_started_mono: float | None = None
     wait_event_id: str | None = None
     cache_break_reason: str | None = None
+    external_trace: ExternalRunTraceCollector = field(default_factory=ExternalRunTraceCollector)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 

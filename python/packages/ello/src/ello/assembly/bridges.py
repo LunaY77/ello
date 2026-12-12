@@ -423,6 +423,7 @@ class HarnessRegistryRunner:
             session_id=request.session_id,
             bot_id=request.bot_id,
             project_id=context_pack.project_id,
+            swarm_id=request.swarm_id,
             dispatch_id=request.dispatch_id,
             allow_full_access=self._allow_full_access,
         )

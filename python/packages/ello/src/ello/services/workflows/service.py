@@ -35,6 +35,7 @@ from .models import (
     run_to_view,
     workflow_to_view,
 )
+from .once_wait import OnceWaitService
 from .ports import DeliveryPort, WorkflowRunExecutorPort
 from .precheck import PrecheckRunner, parse_precheck_pipeline
 from .repository import UNSET, WorkflowRepository, WorkflowRunRepository
@@ -103,6 +104,7 @@ class WorkflowEngine:
         self._auth_mode_resolver = auth_mode_resolver
         self._wf_repo = WorkflowRepository(db)
         self._run_repo = WorkflowRunRepository(db)
+        self._once_waits = OnceWaitService(db)
         self._stopped = False
 
         self._runner = WorkflowRunner(
@@ -445,17 +447,24 @@ class WorkflowEngine:
             override_prompt=override_prompt,
         )
 
+    @property
+    def once_waits(self) -> OnceWaitService:
+        """返回托管的一次性事件等待原语服务（`OnceWaitService`）。"""
+        return self._once_waits
+
     async def trigger_event(
         self,
         event_name: str,
         *,
         payload: Mapping[str, JsonValue] | None = None,
     ) -> TriggerEventResponse:
-        """按事件名匹配全部已启用事件工作流并逐一异步派发。"""
+        """按事件名匹配全部已启用事件工作流与 `OnceWait` 监听并逐一异步派发。"""
+        await self._once_waits.dispatch_event(event_name, payload or {})
         return await self._trigger.trigger_event(event_name, payload=payload)
 
     async def tick_due(self) -> list[TriggerWorkflowResponse]:
-        """扫描已到期的定时工作流，推进下次触发时间并异步派发。"""
+        """扫描已到期的定时工作流与超时 `OnceWait`，推进下次触发时间并异步派发。"""
+        await self._once_waits.sweep_expired()
         return await self._trigger.tick_due()
 
     async def _require_bot(self, bot_id: str) -> BotRow:
