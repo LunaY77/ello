@@ -31,6 +31,7 @@ from ello.services.sessions import IdempotencyKeyRepository, SessionManager
 from ello.services.settings import AppSettingsService
 from ello.services.swarm import MailboxService, SwarmService
 from ello.services.usage import UsageService
+from ello.services.workbench import WorkbenchStageService
 from ello.services.workflows import WorkflowEngine
 from ello.services.workspace.comments import CodeCommentService
 from ello.services.workspace.dirs import DirectoryBrowser
@@ -130,6 +131,8 @@ class RuntimeModulesProtocol(Protocol):
     def work_item_service(self) -> WorkItemService: ...
     @property
     def bootstrap_service(self) -> BootstrapService: ...
+    @property
+    def workbench_stage_service(self) -> WorkbenchStageService: ...
 
 
 class RuntimeProtocol(Protocol):

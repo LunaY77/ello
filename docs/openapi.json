@@ -12452,6 +12452,45 @@
         "title": "SessionResponse",
         "type": "object"
       },
+      "SessionVisualResponse": {
+        "additionalProperties": false,
+        "description": "`GET /v1/sessions/{sid}/visuals/{filename}` 返回契约，与前端 `SessionVisualPayload` 严格对齐。",
+        "properties": {
+          "filename": {
+            "minLength": 1,
+            "title": "Filename",
+            "type": "string"
+          },
+          "has_local_images": {
+            "default": false,
+            "title": "Has Local Images",
+            "type": "boolean"
+          },
+          "html": {
+            "title": "Html",
+            "type": "string"
+          },
+          "local_images": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Local Images",
+            "type": "object"
+          },
+          "revision": {
+            "minLength": 1,
+            "title": "Revision",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "html",
+          "revision"
+        ],
+        "title": "SessionVisualResponse",
+        "type": "object"
+      },
       "SideChatMergeMode": {
         "enum": [
           "summary",
@@ -16354,6 +16393,60 @@
         ],
         "title": "WorkItemView",
         "type": "object"
+      },
+      "WorkbenchAckRequest": {
+        "additionalProperties": false,
+        "description": "前端工作台铺场指令生效确认请求体（与 `WorkbenchCommandAckRequest` 严格对齐）。",
+        "properties": {
+          "command_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Command Id",
+            "type": "string"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkbenchAckStatus"
+          }
+        },
+        "required": [
+          "command_id",
+          "status"
+        ],
+        "title": "WorkbenchAckRequest",
+        "type": "object"
+      },
+      "WorkbenchAckResponse": {
+        "additionalProperties": false,
+        "description": "前端工作台铺场指令生效确认响应体（与 `WorkbenchCommandAckResponse` 严格对齐）。",
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "title": "WorkbenchAckResponse",
+        "type": "object"
+      },
+      "WorkbenchAckStatus": {
+        "enum": [
+          "layout_applied",
+          "ignored",
+          "failed"
+        ],
+        "type": "string"
       },
       "WorkflowDeliveryPolicy": {
         "enum": [
@@ -25896,6 +25989,122 @@
         ]
       }
     },
+    "/v1/sessions/{sid}/visuals/image": {
+      "get": {
+        "description": "安全读取视觉卡引用的单张本地图片（`O_NOFOLLOW` 防逃逸、魔法字节嗅探真实 MIME、单图 <= 8 MiB）。",
+        "operationId": "get_session_visual_image_v1_sessions__sid__visuals_image_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "title": "Sid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "会话隔离目录或工作区内的本地图片路径",
+            "in": "query",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "description": "会话隔离目录或工作区内的本地图片路径",
+              "maxLength": 2048,
+              "minLength": 1,
+              "title": "Path",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Session Visual Image",
+        "tags": [
+          "workbench"
+        ]
+      }
+    },
+    "/v1/sessions/{sid}/visuals/{filename}": {
+      "get": {
+        "description": "安全读取会话隔离目录内的 `::ello-visual` HTML 视觉卡（<= 512 KiB，防 symlink/TOCTOU）。",
+        "operationId": "get_session_visual_v1_sessions__sid__visuals__filename__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sid",
+            "required": true,
+            "schema": {
+              "title": "Sid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "filename",
+            "required": true,
+            "schema": {
+              "title": "Filename",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionVisualResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Session Visual",
+        "tags": [
+          "workbench"
+        ]
+      }
+    },
     "/v1/settings": {
       "get": {
         "description": "读取全局控制面偏好设置与当前乐观锁版本号。",
@@ -26562,6 +26771,53 @@
         "summary": "Get Usage",
         "tags": [
           "usage"
+        ]
+      }
+    },
+    "/v1/workbench/ack": {
+      "post": {
+        "description": "确认前端已处理指定 `command_id` 的 `workbench.command` SSE 指令。",
+        "operationId": "ack_workbench_command_v1_workbench_ack_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkbenchAckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkbenchAckResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Ack Workbench Command",
+        "tags": [
+          "workbench"
         ]
       }
     },

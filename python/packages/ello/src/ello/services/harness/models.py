@@ -49,6 +49,7 @@ RUN_SCOPED_ENV_NAMES: frozenset[str] = frozenset(
         "ELLO_BOT_ID",
         "ELLO_RUN_ID",
         "ELLO_DISPATCH_ID",
+        "ELLO_CHAT_SCRATCH_DIR",
     }
 )
 

@@ -19,6 +19,7 @@ from ello.observability.context import log_context_scope
 from ello.services.browser.errors import BrowserServiceError
 from ello.services.items import WorkItemService
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
+from ello.services.workbench import WorkbenchStageService
 from ello.services.workspace.git.service import GitService
 from ello.tracing.context import get_current_trace_context, normalize_tracestate, parse_traceparent
 from ello_agent.errors import ElloError
@@ -90,6 +91,7 @@ class InternalBridgeDependencies:
     work_item_service: WorkItemService | None = None
     git_service: GitService | None = None
     bot_offer_port: InternalBotOfferPort | None = None
+    workbench_stage_service: WorkbenchStageService | None = None
     redactor: SecretRedactor = field(default_factory=_default_redactor)
     extra_routers: tuple[APIRouter, ...] = ()
 

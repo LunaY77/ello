@@ -17,9 +17,18 @@ from ello.core.database import Database
 from ello.core.logging import log
 from ello.models import BotRow, RunRow, SessionNodeRow, SessionRewindRow, SessionRow, WorktreeRow
 from ello.services.sessions.node_repository import SessionNodeRepository
+from ello.services.workbench.artifact_collector import CollectedToolEvent, collect_run_artifacts_sync
+from ello.services.workbench.visual_scratch import snapshot_dir_mtimes_sync
 from ello_agent.context import Checkpoint
 from ello_agent.errors import InvalidParameterError, SessionInvalidError, SessionNotFoundError
-from ello_agent.messages import Message, SourceCitation
+from ello_agent.messages import (
+    AssistantMessageItem,
+    FunctionCallItem,
+    FunctionCallOutputItem,
+    Message,
+    OutputTextPart,
+    SourceCitation,
+)
 from ello_agent.session import (
     CheckpointV4,
     DagJsonlSessionStore,
@@ -522,12 +531,21 @@ class SessionJournalMessageLog:
         run_id: str,
         skip_input_ids: frozenset[str] = frozenset(),
         write_guard: Callable[[], bool] | None = None,
+        workspace_root: Path | None = None,
+        scratch_dir: Path | None = None,
     ) -> None:
         self._journal = journal
         self._session_id = session_id
         self._run_id = run_id
         self._skip_input_ids = set(skip_input_ids)
         self._write_guard = write_guard
+        self._workspace_root = workspace_root
+        self._scratch_dir = scratch_dir
+        self._scratch_baseline_mtimes: dict[str, int] = (
+            snapshot_dir_mtimes_sync(scratch_dir) if scratch_dir is not None and scratch_dir.is_dir() else {}
+        )
+        self._recorded_calls: dict[str, tuple[str, str]] = {}
+        self._completed_tool_events: list[CollectedToolEvent] = []
         self._initial_rewind_id: str | None = None
         self._rewind_initialized = False
         self._pending: list[tuple[str, Message | Checkpoint | int]] = []
@@ -548,11 +566,60 @@ class SessionJournalMessageLog:
             self._skip_input_ids.add(input_id)
 
     def append(self, message: Message) -> None:
-        """缓存待落盘消息节点（跳过已在入站/steer 阶段写入的重复用户消息）。"""
+        """缓存待落盘消息节点（跳过已在入站/steer 阶段写入的重复用户消息，并采集工具调用以自动汇总产物）。"""
         if message.input_id and message.input_id in self._skip_input_ids:
             self._skip_input_ids.discard(message.input_id)
             return
+        if isinstance(message.item, FunctionCallItem):
+            self._recorded_calls[message.item.call_id] = (message.item.name, message.item.arguments)
+        elif isinstance(message.item, FunctionCallOutputItem):
+            recorded = self._recorded_calls.get(message.item.call_id)
+            if recorded is not None:
+                self._completed_tool_events.append(
+                    CollectedToolEvent(
+                        name=recorded[0],
+                        arguments_json=recorded[1],
+                        failed=(message.meta.outcome == "failed"),
+                    )
+                )
         self._pending.append(("message", message))
+
+    async def _enrich_assistant_deliverables(self, message: Message) -> Message:
+        """为 NativeHarness 助手正文消息自动补齐 `metadata.deliverables`，与其他三大外部引擎保持 100% 一致。"""
+        if not isinstance(message.item, AssistantMessageItem):
+            return message
+        text_parts = (
+            [message.item.content]
+            if isinstance(message.item.content, str)
+            else [part.text for part in message.item.content if isinstance(part, OutputTextPart) and part.text]
+        )
+        assistant_text = "\n".join(text_parts).strip()
+        if not assistant_text and not self._completed_tool_events:
+            return message
+        try:
+            deliverables = await asyncio.to_thread(
+                collect_run_artifacts_sync,
+                tool_events=tuple(self._completed_tool_events),
+                scratch_dir=self._scratch_dir,
+                scratch_baseline_mtimes=self._scratch_baseline_mtimes,
+                assistant_text=assistant_text,
+                workspace_root=self._workspace_root,
+            )
+        except Exception as exc:  # noqa: BLE001 — 旁路产物采集失败必须降级跳过，绝不阻断回复落盘
+            # 旁路产物采集降级保护：任何文件系统异常绝不能阻断 NativeHarness 助手回复落盘。
+            log.warning(
+                "NativeHarness 产物采集失败，已降级跳过 metadata.deliverables",
+                event_name="run_artifact_collect_failed",
+                session_id=self._session_id,
+                run_id=self._run_id,
+                error=str(exc),
+            )
+            return message
+        if not deliverables:
+            return message
+        existing_meta = dict(message.meta.metadata) if isinstance(message.meta.metadata, dict) else {}
+        existing_meta["deliverables"] = [item.to_metadata_dict() for item in deliverables]
+        return message.model_copy(update={"meta": message.meta.model_copy(update={"metadata": existing_meta})})
 
     def append_compaction(self, checkpoint: Checkpoint) -> None:
         """缓存待落盘的上下文压缩检查点。"""
@@ -597,11 +664,12 @@ class SessionJournalMessageLog:
             if self._write_guard is not None and not self._write_guard():
                 break
             if kind == "message" and isinstance(payload, Message):
+                enriched = await self._enrich_assistant_deliverables(payload)
                 entry = await self._journal.append_message(
                     self._session_id,
-                    payload,
-                    input_id=payload.input_id,
-                    run_id=payload.meta.run_id or self._run_id,
+                    enriched,
+                    input_id=enriched.input_id,
+                    run_id=enriched.meta.run_id or self._run_id,
                 )
                 self._last_node_id = entry.node_id
             elif kind == "compaction" and isinstance(payload, Checkpoint):

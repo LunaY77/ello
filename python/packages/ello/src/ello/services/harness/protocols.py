@@ -88,6 +88,7 @@ class HarnessRunRequest:
     bridge_url: str | None = None
     run_token: str | None = None
     ello_home: Path | None = None
+    chat_scratch_dir: Path | None = None
     tools_policy: HarnessToolsPolicy = field(default_factory=HarnessToolsPolicy)
     swarm_id: str | None = None
     dispatch_id: str | None = None

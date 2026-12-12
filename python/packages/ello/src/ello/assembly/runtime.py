@@ -203,9 +203,14 @@ class AppRuntime:
             order=SUBSYSTEM_ORDER_FS_WATCHER,
         )
         self.lifespan.register_subsystem(
+            "workbench_leases",
+            self.modules.workbench_lease_manager.close,
+            order=SUBSYSTEM_ORDER_FS_WATCHER + 1,
+        )
+        self.lifespan.register_subsystem(
             "pty_manager",
             self.modules.pty_manager.close,
-            order=SUBSYSTEM_ORDER_FS_WATCHER + 1,
+            order=SUBSYSTEM_ORDER_FS_WATCHER + 2,
         )
         self.lifespan.register_subsystem(
             "headless_browser_pool",
@@ -488,6 +493,8 @@ class AppRuntime:
 
                 if start_workflows:
                     self.modules.workflow_engine.start()
+
+                self.modules.workbench_lease_manager.start_sweeper()
 
                 if start_connectors:
                     await self._start_enabled_connectors()

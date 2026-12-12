@@ -36,6 +36,7 @@ class SessionEventType(StrEnum):
     QUEUE_UPDATED = "queue.updated"
     BROWSER_AGENT_CURSOR = "browser.agent_cursor"
     BROWSER_HANDOFF_REQUIRED = "browser.handoff_required"
+    WORKBENCH_COMMAND = "workbench.command"
     SUGGESTION_GENERATED = "suggestion.generated"
     SYSTEM_NOTICE = "system.notice"
     ERROR = "error"

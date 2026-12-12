@@ -67,6 +67,7 @@ from ello.services.runs import (
 )
 from ello.services.runs.ports import HarnessRunHandle as SchedulerRunHandle
 from ello.services.sessions import MessageIngressRequest, SessionCreateRequest, SessionManager, TextSegment
+from ello.services.workbench import ensure_session_scratch_dir
 from ello.services.workspace.git import GitService
 from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello_agent import AgentSpec
@@ -419,9 +420,20 @@ class HarnessRegistryRunner:
             explicit_worktree_id=request.worktree_id,
         )
 
+        scratch_dir = await ensure_session_scratch_dir(self._home, request.session_id)
+        boundary_roots = tuple(dict.fromkeys((*context_pack.roots, scratch_dir)))
+        prompt_with_scratch = context_pack.system_prompt
+        scratch_line = f"- Session visual scratch directory (`ELLO_CHAT_SCRATCH_DIR`): `{scratch_dir}`"
+        if scratch_line not in prompt_with_scratch:
+            prompt_with_scratch = (
+                f"{prompt_with_scratch}\n\n## Session Scratch Directory\n{scratch_line}"
+                if prompt_with_scratch
+                else f"## Session Scratch Directory\n{scratch_line}"
+            )
+
         agent_spec = AgentSpec(
             name=bot.name if bot is not None else request.bot_id,
-            prompt=context_pack.system_prompt,
+            prompt=prompt_with_scratch,
             model=request.model or (bot.default_model if bot is not None else None),
             allowed_skills=context_pack.allowed_skills if bot is not None else None,
         )
@@ -437,7 +449,7 @@ class HarnessRegistryRunner:
 
         boundary = ExecutionBoundary(
             cwd=context_pack.effective_cwd,
-            roots=context_pack.roots,
+            roots=boundary_roots,
             allow_full_access=self._allow_full_access,
         )
         policy = PermissionPolicy(
@@ -452,6 +464,7 @@ class HarnessRegistryRunner:
             session_id=request.session_id,
             bot_id=request.bot_id,
             project_id=context_pack.project_id,
+            worktree_id=request.worktree_id,
             swarm_id=request.swarm_id,
             dispatch_id=request.dispatch_id,
             harness=request.harness_id,
@@ -516,6 +529,7 @@ class HarnessRegistryRunner:
             bridge_url=bridge_url,
             run_token=issued.token,
             ello_home=self._home,
+            chat_scratch_dir=scratch_dir,
             tools_policy=HarnessToolsPolicy(
                 web=tools_cfg.web,
                 browser=tools_cfg.browser,

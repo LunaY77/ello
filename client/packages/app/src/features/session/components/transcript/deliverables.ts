@@ -7,8 +7,17 @@ export interface DeliverableItem {
   path: string;
   label?: string;
   category: DeliverableCategory;
-  /** 若已被 `::ello-visual` 内嵌渲染，则标轻图标供一键右分屏放大。 */
+  /** 若已被 `::ello-visual` 内嵌渲染，则点击时直接聚焦对话内嵌视觉卡，避免走 `file://`。 */
   embeddedVisual?: boolean;
+  /** 产物采集来源（`tool` / `scratch` / `text`）。 */
+  source?: 'tool' | 'scratch' | 'text';
+}
+
+const CHAT_SCRATCH_PATH_RE = /(?:^|\/)chat-scratch\/[0-9a-f]{16,64}(?:\/|$)/i;
+
+/** 判断路径是否属于 `$ELLO_CHAT_SCRATCH_DIR` 会话隔离临时视觉目录。 */
+export function isChatScratchPath(rawPath: string): boolean {
+  return CHAT_SCRATCH_PATH_RE.test(rawPath.replaceAll('\\', '/'));
 }
 
 const NOISE_SEGMENTS = new Set([

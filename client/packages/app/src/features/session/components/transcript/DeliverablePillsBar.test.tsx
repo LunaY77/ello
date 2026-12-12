@@ -3,6 +3,8 @@ import type { ReactNode } from 'react';
 import { MemoryRouter } from 'react-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { buildSteps } from '../../model/steps';
+
 import { CleanupReceipt } from './CleanupReceipt';
 import { DeliverablePillsBar } from './DeliverablePillsBar';
 import { extractDeliverables } from './deliverables';
@@ -25,8 +27,11 @@ import {
 } from './html-preview-sanitize';
 import { HtmlCodeBlockPreview } from './HtmlCodeBlockPreview';
 import { Markdown } from './Markdown';
+import { StepView } from './StepView';
 
+import { TooltipProvider } from '@/components/ui/tooltip';
 import { ConnectionProvider } from '@/features/connection';
+import type { RecordLine } from '@/lib/api';
 import { errorText } from '@/lib/errors';
 import { getPrefsActions } from '@/store/prefs';
 import {
@@ -168,7 +173,7 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       expect(tree.children[1]?.type).toBe('blockquote');
 
       // 伪造的原始 HTML 节点不带匹配 renderNonce，Markdown 渲染器绝不渲染 ElloVisualCard
-      render(
+      const { unmount } = render(
         <TestWrapper>
           <Markdown
             text={
@@ -179,6 +184,52 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
         </TestWrapper>,
       );
       expect(screen.queryByTestId('ello-visual-card')).not.toBeInTheDocument();
+      unmount();
+
+      // 合法顶层 ::ello-visual 段落必须绕过 rehype-sanitize 正常渲染为 ElloVisualCard
+      const { unmount: unmountValid } = render(
+        <TestWrapper>
+          <Markdown
+            text={
+              '摘要说明\n\n::ello-visual{file="stage-card.html" title="真实视觉卡"}'
+            }
+            streaming={false}
+          />
+        </TestWrapper>,
+      );
+      expect(screen.getByTestId('ello-visual-card')).toBeInTheDocument();
+      expect(screen.getByText('真实视觉卡')).toBeInTheDocument();
+      unmountValid();
+
+      // title 含 @bot 与文件路径时，ELLO_VISUAL_PLUGIN 必须在 transcript refs 之前执行，绝不被提前拆分破坏
+      const { unmount: unmountRefs } = render(
+        <TestWrapper>
+          <Markdown
+            text={
+              '说明\n\n::ello-visual{file="arch.html" title="Review @designer src/app.tsx"}'
+            }
+            streaming={false}
+          />
+        </TestWrapper>,
+      );
+      expect(screen.getByTestId('ello-visual-card')).toBeInTheDocument();
+      expect(
+        screen.getByText('Review @designer src/app.tsx'),
+      ).toBeInTheDocument();
+      unmountRefs();
+
+      // 10 段空行分隔的 ::ello-visual 在 Streamdown 分块渲染下仍严格受整条消息最多 8 张上限约束
+      const tenCardsMarkdown = Array.from(
+        { length: 10 },
+        (_, idx) =>
+          `::ello-visual{file="card-${idx + 1}.html" title="Card ${idx + 1}"}`,
+      ).join('\n\n');
+      render(
+        <TestWrapper>
+          <Markdown text={tenCardsMarkdown} streaming={false} />
+        </TestWrapper>,
+      );
+      expect(screen.getAllByTestId('ello-visual-card')).toHaveLength(8);
     });
 
     it('renders ElloVisualCard iframe with sandbox="allow-scripts" (no allow-same-origin) and ello-visual: name', () => {
@@ -382,6 +433,129 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       ).toContain('Full access mode is forbidden');
       expect(errorText('RUN_TIMEOUT', 'fallback', 'zh-CN')).toContain('超时');
       expect(errorText('RUN_TIMEOUT', 'fallback', 'en')).toContain('timed out');
+    });
+  });
+
+  describe('Transcript live wiring (steps.ts -> StepView)', () => {
+    it('extracts metadata.deliverables and workbench.lease_reclaimed in buildSteps and mounts DeliverablePillsBar & CleanupReceipt in StepView', () => {
+      const records: RecordLine[] = [
+        {
+          seq: 1,
+          kind: 'item',
+          data: {
+            item: {
+              type: 'message',
+              role: 'assistant',
+              content: [
+                {
+                  type: 'output_text',
+                  text: '已生成报告与视觉卡。\n\n::ello-visual{file="stage-card.html" title="阶段视觉卡"}',
+                },
+              ],
+            },
+            meta: {
+              at: '2026-12-13T02:00:00Z',
+              run_id: 'run_wire_1',
+              metadata: {
+                deliverables: [
+                  {
+                    path: '/tmp/ello-home/chat-scratch/64d9edd0f8f8b5edf4f171cea12dcdf2/stage-card.html',
+                    label: 'stage-card.html',
+                    category: 'html',
+                    source: 'tool',
+                    embedded_visual: true,
+                  },
+                  {
+                    path: '/tmp/ello-home/chat-scratch/64d9edd0f8f8b5edf4f171cea12dcdf2/unembedded-temp.html',
+                    label: 'unembedded-temp.html',
+                    category: 'html',
+                    source: 'scratch',
+                  },
+                  {
+                    path: 'docs/stage-report.md',
+                    label: 'stage-report.md',
+                    category: 'markdown',
+                    source: 'tool',
+                  },
+                ],
+              },
+            },
+          },
+        },
+        {
+          seq: 2,
+          kind: 'system.notice',
+          data: {
+            code: 'workbench.lease_reclaimed',
+            text: '已自动清场：停止 1 个临时进程（run-demo），释放端口 56583',
+            metadata: {
+              reason: 'run_completed',
+              stopped_count: 1,
+              failed_count: 0,
+              released_ports: [56583],
+              verdicts: [
+                {
+                  terminal_id: 'term_wire_1',
+                  name: 'run-demo',
+                  pgid: 44412,
+                  stopped: true,
+                  signal_used: 'SIGTERM',
+                  released_ports: [56583],
+                  error: null,
+                },
+              ],
+            },
+          },
+        },
+      ];
+
+      const { steps } = buildSteps(records);
+      const textStep = steps.find((s) => s.kind === 'text');
+      const cleanupStep = steps.find((s) => s.kind === 'cleanup.receipt');
+      expect(textStep?.kind).toBe('text');
+      expect(cleanupStep?.kind).toBe('cleanup.receipt');
+      if (
+        textStep?.kind !== 'text' ||
+        cleanupStep?.kind !== 'cleanup.receipt'
+      ) {
+        throw new Error('Expected text and cleanup.receipt steps');
+      }
+
+      // 未内嵌的 scratch 临时文件被过滤，仅保留已内嵌视觉卡与工作区报告
+      expect(textStep.deliverables?.map((d) => d.label)).toEqual([
+        'stage-card.html',
+        'stage-report.md',
+      ]);
+      expect(cleanupStep.processes).toHaveLength(1);
+      expect(cleanupStep.processes[0]?.label).toBe('run-demo');
+      expect(cleanupStep.processes[0]?.ports).toEqual([56583]);
+
+      getWorkbenchActions().activateBotSpace('bot-wire', 'Home');
+      render(
+        <TestWrapper>
+          <TooltipProvider>
+            <StepView step={textStep} sessionId="sess-wire" open={false} />
+            <StepView step={cleanupStep} sessionId="sess-wire" open={false} />
+          </TooltipProvider>
+        </TestWrapper>,
+      );
+
+      // 1. DeliverablePillsBar 挂载在对话流中且点击已内嵌 scratch 视觉卡平滑聚焦而非打开 file:// 浏览器
+      const pillsBar = screen.getByTestId('deliverable-pills-bar');
+      expect(pillsBar).toBeInTheDocument();
+      const visualCard = screen.getByTestId('ello-visual-card');
+      const scrollSpy = vi.fn();
+      visualCard.scrollIntoView = scrollSpy;
+      fireEvent.click(screen.getByRole('button', { name: 'stage-card.html' }));
+      expect(scrollSpy).toHaveBeenCalledTimes(1);
+      const space = getWorkbenchState().spacesByKey[botSpaceKey('bot-wire')];
+      expect(space?.secondary?.tabs ?? []).toHaveLength(0);
+
+      // 2. CleanupReceipt 挂载在对话流中并渲染已释放端口信息
+      const receipt = screen.getByTestId('cleanup-receipt');
+      expect(receipt).toBeInTheDocument();
+      expect(receipt).toHaveTextContent('run-demo');
+      expect(receipt).toHaveTextContent('56583');
     });
   });
 });

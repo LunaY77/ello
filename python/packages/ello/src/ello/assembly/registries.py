@@ -100,6 +100,8 @@ def build_harness_registry(
             session_id=request.session_id,
             run_id=request.run_id,
             skip_input_ids=skip_ids,
+            workspace_root=request.boundary.cwd,
+            scratch_dir=request.chat_scratch_dir,
         )
 
     native = NativeHarness(

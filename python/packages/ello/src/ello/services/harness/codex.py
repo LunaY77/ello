@@ -58,7 +58,7 @@ if TYPE_CHECKING:
     from ello.tracing.pipeline import Tracing
 
 
-def _codex_exec_shell_env_flags(request: HarnessRunRequest) -> list[str]:
+def _codex_exec_env_pairs(request: HarnessRunRequest) -> list[tuple[str, str]]:
     raw_path = request.boundary.env.get("PATH") if request.boundary.env else os.environ.get("PATH")
     pairs: list[tuple[str, str]] = [
         ("PATH", prepend_ello_bin_to_path(raw_path)),
@@ -66,15 +66,24 @@ def _codex_exec_shell_env_flags(request: HarnessRunRequest) -> list[str]:
         ("ELLO_SESSION_ID", request.session_id),
         ("ELLO_BOT_ID", request.bot_id),
     ]
-    if request.dispatch_id:
-        pairs.append(("ELLO_DISPATCH_ID", request.dispatch_id))
-    if request.bridge_url:
-        pairs.append(("ELLO_BRIDGE_URL", request.bridge_url))
-    auth_file = request.boundary.env.get(ELLO_RUN_AUTH_FILE_ENV, "") if request.boundary.env else ""
-    if auth_file:
-        pairs.append((ELLO_RUN_AUTH_FILE_ENV, auth_file))
+    optional_pairs: tuple[tuple[str, str | None], ...] = (
+        ("ELLO_DISPATCH_ID", request.dispatch_id),
+        ("ELLO_BRIDGE_URL", request.bridge_url),
+        ("ELLO_CHAT_SCRATCH_DIR", str(request.chat_scratch_dir) if request.chat_scratch_dir is not None else None),
+        (
+            ELLO_RUN_AUTH_FILE_ENV,
+            request.boundary.env.get(ELLO_RUN_AUTH_FILE_ENV, "") if request.boundary.env else "",
+        ),
+    )
+    for key, val in optional_pairs:
+        if val:
+            pairs.append((key, val))
+    return pairs
+
+
+def _codex_exec_shell_env_flags(request: HarnessRunRequest) -> list[str]:
     flags: list[str] = []
-    for env_key, env_val in pairs:
+    for env_key, env_val in _codex_exec_env_pairs(request):
         flags.extend(["-c", f"shell_environment_policy.set.{env_key}={json.dumps(env_val)}"])
     if not request.tools_policy.web:
         flags.extend(["-c", 'web_search="disabled"'])
