@@ -328,3 +328,29 @@ async def test_artifact_collector_io_error_isolated_on_external_and_native_paths
         assert meta is None
     finally:
         await runtime.stop()
+
+
+def test_changed_files_tracker_filters_chat_scratch_paths(tmp_path: Path) -> None:
+    """回归 P2-3：ChangedFilesTracker 必须过滤 ELLO_CHAT_SCRATCH_DIR 与 chat-scratch 临时视觉文件噪音。"""
+    from ello.services.harness.changed_files import ChangedFilesTracker
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    ello_home = tmp_path / "ello_home"
+    scratch = ensure_session_scratch_dir_sync(ello_home, "sess_cf_filter")
+    custom_scratch = tmp_path / "custom-scratch"
+    custom_scratch.mkdir()
+
+    tracker = ChangedFilesTracker(exclude_roots=(scratch, custom_scratch))
+    tracker.record(str(scratch / "pr144-metrics.html"), cwd=ws, change_type="added", additions=88)
+    tracker.record(str(custom_scratch / "chart.html"), cwd=ws, change_type="added", additions=42)
+    tracker.record(
+        "/Users/demo/.ello/chat-scratch/c4087020512a239fd39a28cf3108849b/card.html",
+        cwd=ws,
+        change_type="added",
+        additions=12,
+    )
+    tracker.record(str(ws / "docs" / "stage-report.md"), cwd=ws, change_type="added", additions=5)
+
+    snapshot = tracker.snapshot()
+    assert [entry.path for entry in snapshot] == ["docs/stage-report.md"]

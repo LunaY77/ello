@@ -15,6 +15,7 @@ import {
   TitlePill,
 } from './Blocks';
 import { BotCreateOfferCard } from './BotCreateOfferCard';
+import { CleanupReceipt } from './CleanupReceipt';
 import {
   DelegationCancel,
   DelegationCard,
@@ -22,6 +23,7 @@ import {
   DelegationReceipt,
   DelegationStreamRow,
 } from './Delegation';
+import { DeliverablePillsBar } from './DeliverablePillsBar';
 import { Markdown } from './Markdown';
 import { Thinking } from './Thinking';
 import type { ProcessNoiseLevel, ReplyQuote } from './transcript-state';
@@ -203,6 +205,12 @@ export const StepView = memo(function StepView({
               sessionId={sessionId}
             />
           </div>
+          {step.deliverables && step.deliverables.length > 0 && (
+            <DeliverablePillsBar
+              items={step.deliverables}
+              sessionId={sessionId}
+            />
+          )}
           <AssistantActions
             sessionId={sessionId}
             stepKey={step.key}
@@ -243,6 +251,8 @@ export const StepView = memo(function StepView({
       return <HandoffReceiptCard step={step} />;
     case 'bot.create_offer':
       return <BotCreateOfferCard step={step} sessionId={sessionId} />;
+    case 'cleanup.receipt':
+      return <CleanupReceipt processes={step.processes} />;
     case 'delegation':
       return <DelegationCard step={step} />;
     case 'delegation.more':

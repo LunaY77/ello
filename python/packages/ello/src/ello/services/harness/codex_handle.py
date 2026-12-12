@@ -34,6 +34,7 @@ from .base import (
     render_run_inputs,
     resolve_w3c_trace_context,
 )
+from .changed_files import ChangedFilesTracker
 from .codex_protocol import APPROVAL_METHODS, AppServerHandshakeError
 from .codex_rpc import CodexAppServerEventRouter, handshake_and_start_codex_turn, read_json_line
 from .multimodal import build_codex_user_inputs, stage_run_inputs_sync
@@ -79,7 +80,18 @@ class CodexDualTrackHandle:
         self._rpc_id = 0
         self._thread_id: str | None = request.harness_ref
         self._turn_id: str | None = None
-        self._stream_state = SubprocessStreamState(harness_ref=request.harness_ref)
+        exclude_roots = tuple(
+            root
+            for root in (
+                request.chat_scratch_dir,
+                request.ello_home / "chat-scratch" if request.ello_home is not None else None,
+            )
+            if root is not None
+        )
+        self._stream_state = SubprocessStreamState(
+            harness_ref=request.harness_ref,
+            changed_files=ChangedFilesTracker(exclude_roots=exclude_roots),
+        )
         self._stderr_buf = BoundedStderrBuffer()
         self._run_redactor = harness.redactor_for_request(request)
         self._span_bridge = HarnessSpanBridge(

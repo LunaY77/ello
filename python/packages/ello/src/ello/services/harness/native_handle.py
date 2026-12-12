@@ -257,7 +257,15 @@ class NativeRunHandle:
 
     def _extract_run_changed_files(self, agent: Agent) -> tuple[ChangedFileEntry, ...]:
         """从本轮 Native `edit`/`write` 成功工具结果提取单轮文件变更快照（过滤失败或被拒调用）。"""
-        tracker = ChangedFilesTracker()
+        exclude_roots = tuple(
+            root
+            for root in (
+                self._request.chat_scratch_dir,
+                self._request.ello_home / "chat-scratch" if self._request.ello_home is not None else None,
+            )
+            if root is not None
+        )
+        tracker = ChangedFilesTracker(exclude_roots=exclude_roots)
         calls_by_id: dict[str, tuple[str, dict[str, JsonValue]]] = {}
         cwd = self._request.boundary.cwd
         for msg in agent.context.history:
