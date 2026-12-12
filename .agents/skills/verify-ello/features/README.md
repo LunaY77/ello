@@ -5,7 +5,7 @@ This directory is the maintained verification specification for user-facing beha
 ## Baseline preconditions
 
 - Start an isolated instance with `./.agents/skills/verify-ello/scripts/control-ello.mjs launch --state-dir "$STATE_DIR" --evidence-dir "$EVIDENCE_DIR"`.
-- Keep `STATE_DIR` and `EVIDENCE_DIR` separate and outside `~/.ello`.
+- Keep `STATE_DIR` and `EVIDENCE_DIR` separate and outside `~/.ello` and the repository root (for example under `$HOME/.cache/ello-verify/`, which keeps `sample-repo` directly inside `$STATE_DIR/sample-repo`).
 - Run `./.agents/skills/verify-ello/scripts/control-ello.mjs doctor --state-dir "$STATE_DIR"` and require exit code `0` (`health_200`, `sqlite_migrations`, `electron_renderer_and_zero_errors`, `engines_auth_ready`, and `host_home_ello_untouched`).
 - Use model `zai/glm-5.4[1m]` (displayed as **GLM-5.4 · Z.ai** or **glm-5.4 (zai)**) for every live Claude Code run.
 - Never drive an Electron window or `ello serve` port that was not created by the current `$STATE_DIR/state.json`.
