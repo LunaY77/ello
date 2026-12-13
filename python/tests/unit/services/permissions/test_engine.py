@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -423,6 +424,7 @@ async def test_permissions_blocks_windows_extended_prefix_ads_trailing_dots_and_
     l3_targets = [
         f"{ello_home / 'ello.db-wal'}::$DATA",
         f"{ssh_dir / 'new.pem'}::$DATA",
+        r".ssh\new.pem::$DATA",
         f"{ssh_dir / 'id_rsa'}.",
         f"\\\\?\\{ello_home / 'ello.db'}",
         f"\\\\?\\{worktree / 'sub_ext' / '..' / 'outside_dir' / 'credentials.txt'}",
@@ -430,3 +432,32 @@ async def test_permissions_blocks_windows_extended_prefix_ads_trailing_dots_and_
     for target in l3_targets:
         code = await engine_decide_l3(policy, "read_file", {"file_path": target})
         assert code == DomainErrorCode.HARD_BLOCKED_L3, f"Expected L3 for {target!r}"
+
+
+@pytest.mark.parametrize("platform_name", ["win32", "darwin"])
+async def test_engine_allows_everyday_colon_l1_commands_under_smart_auto(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform_name: str,
+) -> None:
+    """回归 R1：smart_auto 模式下含冒号的日常只读 L1 命令在 Windows 与 darwin 下均自动放行，不误触发 ADS 审批。"""
+    worktree, _, policy = _setup_workspace(tmp_path)
+    (worktree / "tests" / "unit").mkdir(parents=True, exist_ok=True)
+    (worktree / "tests" / "test_foo.py").write_text("def test_bar(): pass\n", encoding="utf-8")
+    (worktree / "tests" / "unit" / "test_a.py").write_text("def test_b(): pass\n", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "platform", platform_name)
+    engine = PermissionEngine()
+
+    for cmd in (
+        "pytest tests/test_foo.py::test_bar",
+        "uv run pytest tests/unit/test_a.py::test_b",
+        "git show HEAD:README.md",
+        "git log --format=%H:%s -n 5",
+        'rg "TODO:" src/',
+        'grep "error:" src/main.py',
+        'echo "key:value"',
+    ):
+        dec = await engine.decide(policy, "smart_auto", "bash", {"command": cmd})
+        assert dec.action == PermissionAction.ALLOW, f"Expected ALLOW on {platform_name} for {cmd!r}, got {dec}"
+        assert dec.risk_level == RiskLevel.L1

@@ -354,9 +354,29 @@ def test_shell_ast_blocks_win32_l3_exe_suffixes_and_nested_windows_shells(
         'powershell.exe -NoProfile -Command "op.exe item get secret"',
         'pwsh -c "keepassxc-cli show vault.kdbx entry"',
         f"powershell.exe -EncodedCommand {encoded_op}",
+        f"powershell.exe -NoProfile -en {encoded_op}",
+        f"powershell.exe -NoProfile -e {encoded_op}",
+        f"powershell.exe -NoProfile -enc {encoded_op}",
+        f"powershell.exe -NoProfile -en={encoded_op}",
+        f"powershell.exe -NoProfile -en:{encoded_op}",
+        'powershell.exe -NoProfile -co "op item get secret"',
+        'powershell.exe -NoProfile -com "op item get secret"',
+        'powershell.exe -NoProfile -co="op item get secret"',
+        'powershell.exe -NoProfile -co:"op item get secret"',
+        'powershell.exe -NoProfile "op item get secret"',
+        'powershell.exe -ExecutionPolicy Bypass -NoProfile "op item get secret"',
     ):
         res = analyzer.analyze(cmd, policy=policy)
         assert res.risk_level == RiskLevel.L3, f"Expected L3 for {cmd!r}, got {res.risk_level}"
+        assert res.is_safe_l1 is False
+
+    # 无关开关（如 -ConfigurationName、-File）绝不得误判为 -Command 触发误报，保持包装器 L2
+    for non_l3_pwsh in (
+        'powershell.exe -NoProfile -ConfigurationName "op item get secret"',
+        "powershell.exe -NoProfile -File script.ps1",
+    ):
+        res = analyzer.analyze(non_l3_pwsh, policy=policy)
+        assert res.risk_level == RiskLevel.L2, f"Expected L2 for {non_l3_pwsh!r}, got {res.risk_level}"
         assert res.is_safe_l1 is False
 
     # Windows 词法模式下未加引号反斜杠路径 C:\Tools\OP.EXE 同样必须命中 L3
@@ -364,3 +384,72 @@ def test_shell_ast_blocks_win32_l3_exe_suffixes_and_nested_windows_shells(
     unquoted_win_op = analyzer.analyze(r"C:\Tools\OP.EXE read op://vault/secret", policy=policy)
     assert unquoted_win_op.risk_level == RiskLevel.L3
     assert unquoted_win_op.is_safe_l1 is False
+
+
+@pytest.mark.parametrize("platform_name", ["win32", "darwin"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest tests/test_foo.py::test_bar",
+        "uv run pytest tests/unit/test_a.py::test_b",
+        "git show HEAD:README.md",
+        "git show origin/main:README.md",
+        "git log --format=%H:%s -n 5",
+        'rg "TODO:" src/',
+        'grep "error:" src/main.py',
+        'echo "key:value"',
+    ],
+)
+def test_shell_ast_preserves_l1_for_colon_commands_across_platforms(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform_name: str,
+    command: str,
+) -> None:
+    """回归 R1：含冒号的日常只读命令在 Windows 与 macOS/darwin 下均保持 L1，不被误判为 NTFS ADS。"""
+    worktree, _, policy = _policy_for(tmp_path)
+    (worktree / "src").mkdir(exist_ok=True)
+    (worktree / "src" / "main.py").write_text("error: ok\n", encoding="utf-8")
+    (worktree / "tests" / "unit").mkdir(parents=True, exist_ok=True)
+    (worktree / "tests" / "test_foo.py").write_text("def test_bar(): pass\n", encoding="utf-8")
+    (worktree / "tests" / "unit" / "test_a.py").write_text("def test_b(): pass\n", encoding="utf-8")
+    (worktree / "TODO").write_text("exists as file to verify trailing colon does not false-trigger\n", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "platform", platform_name)
+    analyzer = ShellCommandAnalyzer()
+    result = analyzer.analyze(command, policy=policy)
+    assert result.is_safe_l1 is True, f"Expected L1 on {platform_name} for {command!r}, got {result}"
+    assert result.risk_level == RiskLevel.L1
+    assert result.parse_error is None
+
+
+def test_shell_ast_still_blocks_real_ntfs_ads_attacks(tmp_path: Path) -> None:
+    """回归 R1：收紧冒号规则后，真实 NTFS ADS 攻击仍 100% 按 L2/L3 拦截。"""
+    worktree, ello_home, policy = _policy_for(tmp_path)
+    (worktree / "notes.txt").write_text("hello\n", encoding="utf-8")
+    (worktree / ".git").mkdir(exist_ok=True)
+    (worktree / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+    (worktree / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    (ello_home / "ello.db-wal").write_text("wal", encoding="utf-8")
+
+    analyzer = ShellCommandAnalyzer()
+
+    for l2_cmd in (
+        "cat newkey.pem::$DATA",
+        "cat .env:hidden_stream",
+        "cat '.git\\config:alt'",
+        "cat .git/config:alt",
+        "cat notes.txt:hidden_stream",
+    ):
+        res = analyzer.analyze(l2_cmd, policy=policy)
+        assert res.risk_level == RiskLevel.L2, f"Expected L2 for {l2_cmd!r}, got {res}"
+        assert res.is_safe_l1 is False
+
+    for l3_cmd in (
+        f"cat '{ello_home / 'ello.db-wal'}::$DATA'",
+        "cat '.ssh\\new.pem::$DATA'",
+        "cat ~/.ssh/new.pem::$DATA",
+    ):
+        res = analyzer.analyze(l3_cmd, policy=policy)
+        assert res.risk_level == RiskLevel.L3, f"Expected L3 for {l3_cmd!r}, got {res}"
+        assert res.is_safe_l1 is False

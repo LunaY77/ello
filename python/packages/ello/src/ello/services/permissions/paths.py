@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -99,6 +100,9 @@ _SSH_PRIVATE_EXACT: frozenset[str] = frozenset(
 
 _KEY_EXTS: frozenset[str] = frozenset({".pem", ".key", ".p12", ".pfx", ".kdbx", ".keychain", ".keychain-db"})
 
+_NTFS_ADS_TYPE_RE = re.compile(r"^\$[A-Za-z_][A-Za-z0-9_]*$")
+_NTFS_EXPLICIT_ADS_SEGMENT_RE = re.compile(r"^[^:]+::\$[A-Za-z_][A-Za-z0-9_]*$")
+
 
 def is_localhost_origin(url_origin: str | None) -> bool:
     """严格判断 URL Origin 是否为本机开发回环地址（拒绝 localhost.evil.com 伪造）。"""
@@ -174,14 +178,51 @@ def _is_windows_drive_relative_path(raw_path: str) -> bool:
     )
 
 
-def _has_ntfs_ads_syntax(raw_path: str) -> bool:
-    """检测路径是否包含 Windows NTFS 备用数据流（ADS）冒号语法（如 `file:stream`、`::$DATA`）。"""
+def _strip_drive_prefix_for_ads(raw_path: str) -> str:
+    """剥离 Windows 扩展前缀与盘符前缀，返回待检查 NTFS ADS 语法的路径主体。"""
     stripped = _strip_windows_extended_prefix(raw_path)
-    if len(stripped) >= 3 and stripped[0].isalpha() and stripped[1] == ":" and stripped[2] in ("/", "\\"):
-        return ":" in stripped[2:]
     if len(stripped) >= 2 and stripped[0].isalpha() and stripped[1] == ":":
-        return ":" in stripped[2:]
-    return ":" in stripped
+        return stripped[2:]
+    return stripped
+
+
+def _segment_has_ntfs_ads(segment: str, *, allow_named_stream: bool) -> bool:
+    """校验单段文件名是否符合合法 NTFS ADS 语法（`file::$TYPE`、`file:stream` 或 `file:stream:$TYPE`）。"""
+    if ":" not in segment:
+        return False
+    if _NTFS_EXPLICIT_ADS_SEGMENT_RE.match(segment):
+        return True
+    if not allow_named_stream:
+        return False
+    base, rest = segment.split(":", 1)
+    if not base or not rest or rest.startswith(":"):
+        return False
+    if ":" not in rest:
+        return True
+    stream_name, stream_type = rest.split(":", 1)
+    return bool(stream_name) and bool(_NTFS_ADS_TYPE_RE.match(stream_type))
+
+
+def has_explicit_ntfs_ads_type(raw_path: str) -> bool:
+    """判断路径中是否出现显式 NTFS 属性流类型后缀（如 `::$DATA`、`::$INDEX_ALLOCATION`）。"""
+    remainder = _strip_drive_prefix_for_ads(raw_path)
+    if "::$" not in remainder:
+        return False
+    segments = [seg for seg in remainder.replace("\\", "/").split("/") if seg]
+    return any(_NTFS_EXPLICIT_ADS_SEGMENT_RE.match(seg) for seg in segments)
+
+
+def has_ntfs_ads_syntax(raw_path: str) -> bool:
+    """检测路径是否包含合法 Windows NTFS 备用数据流（ADS）语法，排除 `::test_name` 与尾部孤立冒号。"""
+    remainder = _strip_drive_prefix_for_ads(raw_path)
+    if ":" not in remainder:
+        return False
+    segments = [seg for seg in remainder.replace("\\", "/").split("/") if seg]
+    if not segments:
+        return False
+    if any(_segment_has_ntfs_ads(seg, allow_named_stream=False) for seg in segments[:-1]):
+        return True
+    return _segment_has_ntfs_ads(segments[-1], allow_named_stream=True)
 
 
 def _clean_win_filename_segment(segment: str) -> str:
@@ -370,7 +411,7 @@ def _check_l3_protected_path(resolved: Path, raw_path: str, policy: PermissionPo
             or sanitized.suffix.lower() in {".pem", ".key"}
         )
     ) or (
-        "/.ssh/" in raw_lower
+        ("/.ssh/" in raw_lower or raw_lower.startswith(".ssh/"))
         and not raw_clean_tail.endswith(".pub")
         and (
             raw_clean_tail in _SSH_PRIVATE_EXACT
@@ -532,7 +573,7 @@ def inspect_path_sync(raw_path: str, policy: PermissionPolicy, *, is_write: bool
             reason=l2_hit[1],
         )
 
-    if _has_ntfs_ads_syntax(raw_path):
+    if has_ntfs_ads_syntax(raw_path):
         return PathCheckResult(
             raw_path=raw_path,
             resolved_path=str(resolved),
@@ -554,6 +595,8 @@ def inspect_path_sync(raw_path: str, policy: PermissionPolicy, *, is_write: bool
 
 __all__ = [
     "check_l3_metadata",
+    "has_explicit_ntfs_ads_type",
+    "has_ntfs_ads_syntax",
     "inspect_path_sync",
     "is_localhost_origin",
 ]
