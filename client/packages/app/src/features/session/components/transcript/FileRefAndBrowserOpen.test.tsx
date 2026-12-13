@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { AssistantFileRefChip } from './AssistantRefChip';
 import {
   openInternalResource,
+  parseFilePathWithLines,
   readScopedWorktreeTreePaths,
   resolveWorkspaceFilePath,
 } from './transcript-ref-actions';
@@ -160,5 +161,66 @@ describe('Wave 1 R2 B1: FileRef 3-tier resolution, iconless chip, and direct bro
       (t) => t.kind === 'browser' && t.filePath === 'index.html',
     );
     expect(opened).toBeDefined();
+  });
+
+  it('parses Windows and POSIX file:/// URLs with line ranges and strips Windows worktree prefixes case-insensitively', () => {
+    expect(
+      parseFilePathWithLines(
+        'file:///C:/Users/alice/My%20Repo/src/App.tsx#L12-L24',
+      ),
+    ).toEqual({
+      path: 'C:/Users/alice/My Repo/src/App.tsx',
+      isDir: false,
+      startLine: 12,
+      endLine: 24,
+    });
+    expect(
+      parseFilePathWithLines('file://localhost/D:/code/ello/index.html:42'),
+    ).toEqual({
+      path: 'D:/code/ello/index.html',
+      isDir: false,
+      startLine: 42,
+      endLine: 42,
+    });
+    expect(
+      parseFilePathWithLines('file:///Users/alice/repo/src/main.ts#L5'),
+    ).toEqual({
+      path: '/Users/alice/repo/src/main.ts',
+      isDir: false,
+      startLine: 5,
+      endLine: 5,
+    });
+    expect(
+      parseFilePathWithLines('file://fileserver/share/docs/readme.md'),
+    ).toEqual({
+      path: '//fileserver/share/docs/readme.md',
+      isDir: false,
+      startLine: undefined,
+      endLine: undefined,
+    });
+
+    // Windows worktree 路径剥离（盘符大小写不敏感）
+    expect(
+      resolveWorkspaceFilePath('C:/Code/Ello/src/App.tsx', false, {
+        worktrees: [{ id: 'wt_win', path: 'c:\\code\\ello' }],
+        filePaths: ['src/App.tsx'],
+        treeStale: false,
+      }),
+    ).toEqual({ file: 'src/App.tsx', isDir: false });
+
+    // UNC 绝对路径不应被剥离为相对路径；落于 UNC Worktree 下时应大小写不敏感剥离根前缀
+    expect(
+      resolveWorkspaceFilePath('//fileserver/share/docs/readme.md', false, {
+        filePaths: ['src/App.tsx'],
+        treeStale: false,
+      }),
+    ).toEqual({ file: '//fileserver/share/docs/readme.md', isDir: false });
+    expect(
+      resolveWorkspaceFilePath('//FileServer/Share/docs/readme.md', false, {
+        worktrees: [{ id: 'wt_unc', path: '\\\\fileserver\\share' }],
+        filePaths: ['docs/readme.md'],
+        treeStale: false,
+      }),
+    ).toEqual({ file: 'docs/readme.md', isDir: false });
   });
 });

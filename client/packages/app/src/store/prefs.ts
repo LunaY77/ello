@@ -116,7 +116,7 @@ export interface TerminalPrefs {
 
 export const DEFAULT_TERMINAL_PREFS: TerminalPrefs = {
   shellMode: 'system',
-  customShellPath: '/bin/zsh',
+  customShellPath: '',
   shellArgsMode: 'login',
   customShellArgs: '',
   fontFamily: 'sf-mono',

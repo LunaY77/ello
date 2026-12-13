@@ -1,6 +1,8 @@
 import type { QueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
+import { decodeFileUrlToPath } from './file-url';
+
 import type {
   Bot,
   Project,
@@ -65,6 +67,8 @@ export function collectTreeFilePaths(nodes: readonly TreeNode[]): string[] {
 
 const LINE_HASH_RE = /#L(\d+)(?:-L?(\d+))?$/i;
 const LINE_COLON_RE = /:(\d+)(?:-(\d+))?$/;
+const WIN_DRIVE_ABS_RE = /^[a-zA-Z]:\//;
+const WIN_UNC_ABS_RE = /^\/\/[^/]+\/[^/]+/;
 
 /** 规范化路径文本（剥离 `file://`、开头的 `./` 及多余尾斜杠）并提取可选行号范围。 */
 export function parseFilePathWithLines(rawPath: string): WorkspaceFileRef {
@@ -90,13 +94,8 @@ export function parseFilePathWithLines(rawPath: string): WorkspaceFileRef {
     }
   }
 
-  if (text.startsWith('file://')) {
-    try {
-      const parsed = new URL(text);
-      text = decodeURIComponent(parsed.pathname);
-    } catch {
-      text = text.slice('file://'.length);
-    }
+  if (/^file:\/\//i.test(text)) {
+    text = decodeFileUrlToPath(text);
   }
 
   text = text.replaceAll('\\', '/');
@@ -124,19 +123,35 @@ function normalizeWorkspaceCandidatePath(
     .replace(/^\.\//, '')
     .replace(/\/+$/, '');
 
-  // 若绝对路径落于已加载的某个 Worktree 根目录下，先剥离根前缀还原为工作区相对路径
-  if (normalized.startsWith('/') && worktrees?.length) {
+  // 若绝对路径（POSIX、Windows 盘符或 UNC 共享路径）落于已加载的某个 Worktree 根目录下，先剥离根前缀还原为工作区相对路径
+  if (
+    (normalized.startsWith('/') ||
+      WIN_DRIVE_ABS_RE.test(normalized) ||
+      WIN_UNC_ABS_RE.test(normalized)) &&
+    worktrees?.length
+  ) {
     for (const wt of worktrees) {
       const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
-      if (wtRoot && normalized.startsWith(`${wtRoot}/`)) {
+      if (!wtRoot) continue;
+      const isWinRoot =
+        WIN_DRIVE_ABS_RE.test(wtRoot) || WIN_UNC_ABS_RE.test(wtRoot);
+      const matchesRoot = isWinRoot
+        ? normalized.toLowerCase().startsWith(`${wtRoot.toLowerCase()}/`)
+        : normalized.startsWith(`${wtRoot}/`);
+      if (matchesRoot) {
         normalized = normalized.slice(wtRoot.length + 1);
         break;
       }
     }
   }
 
-  // 非宿主机系统根前缀的前导 `/`（如 AI 写作 `/index.html`）还原为工作区根相对路径
-  if (normalized.startsWith('/') && !HOST_SYSTEM_ROOT_RE.test(normalized)) {
+  // 非宿主机系统根前缀的前导 `/`（如 AI 写作 `/index.html`）还原为工作区根相对路径；
+  // 跳过 UNC 绝对路径（`//server/share/...`），避免破坏共享路径前缀。
+  if (
+    normalized.startsWith('/') &&
+    !normalized.startsWith('//') &&
+    !HOST_SYSTEM_ROOT_RE.test(normalized)
+  ) {
     normalized = normalized.replace(/^\/+/, '');
   }
 

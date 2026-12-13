@@ -1,5 +1,7 @@
 import type { ToolCall } from '../../model/tool-view';
 
+import { decodeFileUrlToPath } from './file-url';
+
 export type DeliverableCategory =
   'html' | 'markdown' | 'image' | 'data' | 'code';
 
@@ -78,12 +80,8 @@ const PRIORITY_BY_CATEGORY: Record<DeliverableCategory, number> = {
 
 function normalizeDeliverablePath(raw: string): string {
   let clean = raw.trim().replace(/^["'`]+|["'`.,;:)]+$/g, '');
-  if (clean.startsWith('file://')) {
-    try {
-      clean = decodeURIComponent(new URL(clean).pathname);
-    } catch {
-      clean = clean.slice('file://'.length);
-    }
+  if (/^file:\/\//i.test(clean)) {
+    clean = decodeFileUrlToPath(clean);
   }
   return clean.replaceAll('\\', '/').replace(/^\.\//, '').replace(/\/+$/, '');
 }
