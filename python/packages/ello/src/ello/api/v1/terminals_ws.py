@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import inspect
 from collections.abc import Mapping
 from typing import Annotated, cast
 
 from fastapi import APIRouter, Path, WebSocket, WebSocketDisconnect
 from pydantic import JsonValue, TypeAdapter, ValidationError
 
+from ello.api.auth import authenticate_ws_credentials
 from ello.api.runtime_protocol import RuntimeProtocol
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
@@ -19,7 +19,6 @@ from ello.schemas.terminals import ResizeTerminalRequest, SignalTerminalRequest
 from ello.services.realtime.ws import (
     WS_CLOSE_GOING_AWAY,
     WS_CLOSE_NORMAL,
-    WS_CLOSE_UNAUTHORIZED,
     ManagedWebSocket,
     TokenVerifier,
     WebSocketAuthError,
@@ -27,7 +26,6 @@ from ello.services.realtime.ws import (
     WebSocketDrainingError,
     WebSocketManager,
     extract_ws_token,
-    verify_ws_token,
 )
 from ello.services.workspace.pty import PtyError, PtyExitedError, PtyManager, PtySession, PtyStreamItem
 
@@ -51,13 +49,6 @@ def _resolve_pty_manager(runtime: RuntimeProtocol | None) -> PtyManager | None:
 
 def _resolve_ws_manager(runtime: RuntimeProtocol | None) -> WebSocketManager:
     return runtime.resources.realtime_hub.ws if runtime is not None else _FALLBACK_WS_MANAGER
-
-
-async def _evaluate_verifier(verifier: TokenVerifier, presented: str | None) -> bool:
-    result = verifier(presented)
-    if inspect.isawaitable(result):
-        return bool(await result)
-    return bool(result)
 
 
 def _resolve_ws_auth_source(runtime: RuntimeProtocol | None) -> tuple[TokenVerifier | None, bytes | None]:
@@ -206,14 +197,15 @@ async def _accept_terminal_ws(
     verifier, expected_token = _resolve_ws_auth_source(runtime)
 
     if verifier is not None or expected_token is not None:
-        if verifier is not None:
-            authorized = await _evaluate_verifier(verifier, presented)
-        elif expected_token is not None:
-            authorized = verify_ws_token(presented, expected_token)
-        else:
-            authorized = False
-        if not authorized:
-            await _close_ws_silently(websocket, WS_CLOSE_UNAUTHORIZED, "Unauthorized")
+        client_ip = websocket.client.host if websocket.client is not None else None
+        principal, close_code, close_reason = await authenticate_ws_credentials(
+            runtime,
+            presented,
+            channel="terminal",
+            client_ip=client_ip,
+        )
+        if principal is None:
+            await _close_ws_silently(websocket, close_code, close_reason)
             return None
         try:
             session = manager.get_session(tid)
@@ -226,7 +218,8 @@ async def _accept_terminal_ws(
                 channel="terminal",
                 presented_token=presented,
                 verifier=lambda _tok: True,
-                metadata={"terminal_id": tid, "worktree_id": session.worktree_id},
+                device_id=principal.device_id,
+                metadata={"terminal_id": tid, "worktree_id": session.worktree_id, "role": principal.role},
                 enable_heartbeat=enable_ws_heartbeat,
             )
         except (WebSocketAuthError, WebSocketDrainingError, WebSocketCapacityError):

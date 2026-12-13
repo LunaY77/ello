@@ -25,6 +25,7 @@ from ello.assembly.paths import Paths
 from ello.assembly.registries import BaseRegistries, RuntimeRegistries, finalize_runtime_registries
 from ello.assembly.resources import CoreResources, RuntimeResources, finalize_runtime_resources
 from ello.core.lifespan import LifespanCoordinator
+from ello.services.auth import DeviceAuthService, ServerIdentityStore
 from ello.services.bootstrap import BootstrapService
 from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
@@ -96,6 +97,7 @@ class RuntimeModules:
     workbench_lease_manager: WorkbenchLeaseManager
     workbench_stage_service: WorkbenchStageService
     github_service: GitHubService
+    device_auth_service: DeviceAuthService
 
 
 def build_modules(
@@ -111,6 +113,7 @@ def build_modules(
     internal_bridge_uds_path: Path | None = None,
     allowed_browse_roots: Sequence[str | Path] | None = None,
     allow_full_access: bool = False,
+    pairing_endpoint_provider: Callable[[], str] | None = None,
 ) -> tuple[RuntimeResources, RuntimeRegistries, RuntimeModules]:
     """阶段 3：按依赖拓扑装配全部领域业务模块并合流最终资源与注册表容器。"""
     database = core.database
@@ -328,6 +331,25 @@ def build_modules(
     bot_folder_service = BotFolderService(database)
     bootstrap_service = BootstrapService(database, environ=environ)
 
+    def _host_snapshots() -> tuple[tuple[str, str | None, tuple[str, ...]], ...]:
+        snapshots: list[tuple[str, str | None, tuple[str, ...]]] = []
+        for host_info in base_registries.host_bridge.registry.list_hosts(only_alive=True):
+            conn = realtime_hub.ws.get_connection(host_info.connection_id)
+            conn_device_id = conn.device_id if conn is not None else None
+            snapshots.append((host_info.host_id, conn_device_id, tuple(host_info.capabilities)))
+        return tuple(snapshots)
+
+    server_identity_store = ServerIdentityStore(paths.server_identity, redactor=redactor)
+    device_auth_service = DeviceAuthService(
+        database,
+        server_identity_store,
+        redactor=redactor,
+        ws_kicker=realtime_hub.ws,
+        stream_tickets=core.stream_tickets,
+        endpoint_provider=pairing_endpoint_provider,
+        host_snapshot_provider=_host_snapshots,
+    )
+
     internal_bridge_deps = InternalBridgeDependencies(
         token_registry=base_registries.token_registry,
         memory_port=MemoryCoordinatorInternalPort(memory_coordinator),
@@ -395,6 +417,7 @@ def build_modules(
         workbench_lease_manager=workbench_lease_manager,
         workbench_stage_service=workbench_stage_service,
         github_service=github_service,
+        device_auth_service=device_auth_service,
     )
     return resources, registries, modules
 

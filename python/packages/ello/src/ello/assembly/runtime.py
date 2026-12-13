@@ -39,6 +39,7 @@ from ello.core.logging import configure_logging, enable_library_logging, log
 from ello.core.settings import ElloConfig, Settings
 from ello.models import BotMessageRow
 from ello.observability import install_loguru_trace_patcher
+from ello.services.auth import DeviceAuthService, normalize_pairing_endpoint
 from ello.services.realtime import ChangeEventRepository, RealtimeHub, RealtimeHubConfig
 from ello.services.realtime.global_bus import DeltaOp
 from ello.services.realtime.ws import TokenVerifier
@@ -157,6 +158,11 @@ class AppRuntime:
             internal_bridge_uds_path=internal_bridge_uds_path,
             allowed_browse_roots=allowed_browse_roots,
             allow_full_access=settings.security.allow_full_access,
+            pairing_endpoint_provider=lambda: normalize_pairing_endpoint(
+                self.settings.api.pairing_address,
+                fallback_host=self.settings.api.host,
+                fallback_port=self.settings.api.port,
+            ),
         )
         self._register_lifespan_hooks()
 
@@ -275,8 +281,15 @@ class AppRuntime:
         payload_map.setdefault("db_seq", event.seq)
         target_seq = event.seq if event.seq > self.resources.realtime_hub.global_bus.latest_seq else None
         delta_op = _to_delta_op(event.action)
-        template = _ENTITY_SSE_EVENT_TEMPLATES.get(event.entity)
-        sse_event = template.format(op=delta_op) if template is not None else "entity.changed"
+        if event.entity == "device":
+            sse_event = (
+                "device.created"
+                if delta_op == "created"
+                else ("device.revoked" if delta_op == "deleted" else "device.updated")
+            )
+        else:
+            template = _ENTITY_SSE_EVENT_TEMPLATES.get(event.entity)
+            sse_event = template.format(op=delta_op) if template is not None else "entity.changed"
         try:
             self.resources.realtime_hub.publish_global(
                 event.entity,
@@ -450,6 +463,11 @@ class AppRuntime:
         """持久化应用配置读写服务。"""
         return self.modules.settings_service
 
+    @property
+    def device_auth_service(self) -> DeviceAuthService:
+        """多端配对与设备级可吊销 Token 管理服务。"""
+        return self.modules.device_auth_service
+
     async def resolve_run_trace_id(self, run_id: str) -> str | None:
         """按 ``run_id`` 从 ``runs`` 表反查关联的 32-hex ``trace_id``。"""
         row = await self.resources.run_repo.get(run_id)
@@ -474,6 +492,8 @@ class AppRuntime:
             log.info("应用运行时开始启动", event_name="runtime_starting", home=str(self.paths.home))
             try:
                 await self.resources.database.init()
+                # 主脑首次启动时确保 Ed25519 身份密钥、server_id 与 server_pepper 已安全持久化
+                self.modules.device_auth_service.ensure_identity()
                 self.recovery_report = await self.modules.scheduler.recover_on_startup(
                     deliver_pending_message=self._deliver_pending_mailbox_on_startup,
                 )

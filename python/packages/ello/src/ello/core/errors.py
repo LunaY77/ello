@@ -19,6 +19,7 @@ class DomainErrorCode(StrEnum):
     VALIDATION_ERROR = "VALIDATION_ERROR"
     UNAUTHORIZED = "UNAUTHORIZED"
     MISSING_AUTH = "MISSING_AUTH"
+    PAIRING_CODE_INVALID = "PAIRING_CODE_INVALID"
     FORBIDDEN = "FORBIDDEN"
     CONFLICT = "CONFLICT"
     PAYLOAD_TOO_LARGE = "PAYLOAD_TOO_LARGE"
@@ -115,6 +116,15 @@ class UnauthorizedError(DomainError):
             code=DomainErrorCode.MISSING_AUTH if missing else DomainErrorCode.UNAUTHORIZED,
             details=details,
         )
+
+
+class PairingCodeInvalidError(DomainError):
+    """配对码不存在、已过期、已被消费或请求挑战非法（统一 401，防探测枚举）。"""
+
+    code = DomainErrorCode.PAIRING_CODE_INVALID
+    http_status = 401
+    retryable = False
+    default_message = "Pairing code is invalid or expired."
 
 
 class ForbiddenError(DomainError):
@@ -335,6 +345,7 @@ __all__ = [
     "InvalidRequestError",
     "InvalidUriError",
     "ModelUnavailableError",
+    "PairingCodeInvalidError",
     "PayloadTooLargeError",
     "RateLimitedError",
     "ResourceNotFoundError",

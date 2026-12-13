@@ -5024,6 +5024,44 @@
         "title": "CreateFileRequest",
         "type": "object"
       },
+      "CreatePairingCodeRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/pairing/codes` 创建一次性配对码请求。",
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "role": {
+            "$ref": "#/components/schemas/DeviceRole"
+          },
+          "transport_hint": {
+            "$ref": "#/components/schemas/PairingTransportHint",
+            "default": "direct"
+          },
+          "ttl_seconds": {
+            "default": 300,
+            "maximum": 900.0,
+            "minimum": 60.0,
+            "title": "Ttl Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "title": "CreatePairingCodeRequest",
+        "type": "object"
+      },
       "CreateTerminalRequest": {
         "additionalProperties": false,
         "description": "创建工作区 PTY 终端的严格请求体。",
@@ -5655,6 +5693,174 @@
           "last_heartbeat_at"
         ],
         "title": "DesktopHostInfo",
+        "type": "object"
+      },
+      "DeviceListResponse": {
+        "additionalProperties": false,
+        "description": "`GET /v1/devices` 设备清单响应。",
+        "properties": {
+          "items": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DeviceView"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "title": "DeviceListResponse",
+        "type": "object"
+      },
+      "DevicePatchRequest": {
+        "additionalProperties": false,
+        "description": "`PATCH /v1/devices/{device_id}` 设备展示名更新请求。",
+        "properties": {
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "DevicePatchRequest",
+        "type": "object"
+      },
+      "DevicePlatform": {
+        "enum": [
+          "macos",
+          "windows",
+          "linux",
+          "android",
+          "web"
+        ],
+        "type": "string"
+      },
+      "DeviceRole": {
+        "enum": [
+          "ui_client",
+          "execution_node"
+        ],
+        "type": "string"
+      },
+      "DeviceView": {
+        "additionalProperties": false,
+        "description": "已配对设备安全视图（严禁包含 `token_hash` 或明文 Token）。",
+        "properties": {
+          "capabilities": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "created_at": {
+            "minLength": 1,
+            "title": "Created At",
+            "type": "string"
+          },
+          "host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Id"
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "last_ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Ip"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "online": {
+            "default": false,
+            "title": "Online",
+            "type": "boolean"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/DevicePlatform"
+          },
+          "public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Key"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "role": {
+            "$ref": "#/components/schemas/DeviceRole"
+          },
+          "scopes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "token_prefix": {
+            "minLength": 1,
+            "title": "Token Prefix",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "role",
+          "token_prefix",
+          "platform",
+          "created_at"
+        ],
+        "title": "DeviceView",
         "type": "object"
       },
       "DiffFileEntry": {
@@ -10066,6 +10272,187 @@
         "title": "ObservabilityStatusResponse",
         "type": "object"
       },
+      "PairingCodeResponse": {
+        "additionalProperties": false,
+        "description": "`POST /v1/pairing/codes` 一次性配对码签发响应。",
+        "properties": {
+          "code_preview": {
+            "minLength": 1,
+            "title": "Code Preview",
+            "type": "string"
+          },
+          "expires_at": {
+            "minLength": 1,
+            "title": "Expires At",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "pair_id": {
+            "minLength": 1,
+            "title": "Pair Id",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/DeviceRole"
+          },
+          "transport_hint": {
+            "$ref": "#/components/schemas/PairingTransportHint",
+            "default": "direct"
+          },
+          "uri": {
+            "minLength": 1,
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pair_id",
+          "uri",
+          "code_preview",
+          "role",
+          "expires_at"
+        ],
+        "title": "PairingCodeResponse",
+        "type": "object"
+      },
+      "PairingExchangeRequest": {
+        "additionalProperties": false,
+        "description": "`POST /v1/pairing/exchange` 一次性配对码换发设备 Token 请求（免旧 Bearer Token）。",
+        "properties": {
+          "challenge": {
+            "title": "Challenge",
+            "type": "string"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "device_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "host_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Id"
+          },
+          "platform": {
+            "$ref": "#/components/schemas/DevicePlatform"
+          },
+          "public_key": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Public Key"
+          }
+        },
+        "required": [
+          "code",
+          "challenge",
+          "device_name",
+          "platform"
+        ],
+        "title": "PairingExchangeRequest",
+        "type": "object"
+      },
+      "PairingExchangeResponse": {
+        "additionalProperties": false,
+        "description": "`POST /v1/pairing/exchange` 设备 Token 与主脑 Ed25519 挑战签名响应。",
+        "properties": {
+          "challenge_signature": {
+            "minLength": 1,
+            "title": "Challenge Signature",
+            "type": "string"
+          },
+          "device_id": {
+            "minLength": 1,
+            "title": "Device Id",
+            "type": "string"
+          },
+          "device_token": {
+            "minLength": 1,
+            "title": "Device Token",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/DeviceRole"
+          },
+          "scopes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "server_fingerprint": {
+            "minLength": 1,
+            "title": "Server Fingerprint",
+            "type": "string"
+          },
+          "server_id": {
+            "minLength": 1,
+            "title": "Server Id",
+            "type": "string"
+          },
+          "server_name": {
+            "minLength": 1,
+            "title": "Server Name",
+            "type": "string"
+          },
+          "server_public_key": {
+            "minLength": 1,
+            "title": "Server Public Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "device_token",
+          "role",
+          "server_id",
+          "server_name",
+          "server_public_key",
+          "server_fingerprint",
+          "challenge_signature"
+        ],
+        "title": "PairingExchangeResponse",
+        "type": "object"
+      },
+      "PairingTransportHint": {
+        "enum": [
+          "direct",
+          "relay"
+        ],
+        "type": "string"
+      },
       "PatchBrowserTabRequest": {
         "additionalProperties": false,
         "description": "更新浏览器标签页元数据的严格请求体。",
@@ -13479,6 +13866,15 @@
         ],
         "title": "StopSessionResponse",
         "type": "object"
+      },
+      "StreamChannel": {
+        "enum": [
+          "events",
+          "session",
+          "terminal",
+          "host_bridge"
+        ],
+        "type": "string"
       },
       "StreamTicketResponse": {
         "additionalProperties": false,
@@ -18051,8 +18447,26 @@
   "paths": {
     "/v1/auth/stream-ticket": {
       "post": {
-        "description": "签发 30 秒一次性 SSE/WebSocket 鉴权短票据（避免长期 Bearer Token 暴露于 URL）。",
+        "description": "签发 30 秒一次性 SSE/WebSocket 鉴权短票据，并按调用方角色绑定允许通道范围。",
         "operationId": "issue_stream_ticket_v1_auth_stream_ticket_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "channel",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/StreamChannel"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Channel"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -18063,6 +18477,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -22080,6 +22504,154 @@
         ]
       }
     },
+    "/v1/devices": {
+      "get": {
+        "description": "返回已配对设备清单（不含密钥哈希与明文），附带实时在线状态与执行节点能力。",
+        "operationId": "list_devices_v1_devices_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_revoked",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Revoked",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Devices",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/v1/devices/{device_id}": {
+      "delete": {
+        "description": "即时吊销目标设备：持久化 `revoked_at`、清理鉴权缓存、以 4401 踢断活跃 WS 并广播 `device.revoked`。",
+        "operationId": "revoke_device_v1_devices__device_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Device",
+        "tags": [
+          "devices"
+        ]
+      },
+      "patch": {
+        "description": "更新已配对设备展示名称并广播 `device.updated` 全局事件。",
+        "operationId": "rename_device_v1_devices__device_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevicePatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rename Device",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
     "/v1/events/changes": {
       "get": {
         "description": "按自增序号增量拉取 `change_events`（供非流式调用方与离线补偿）。",
@@ -23945,6 +24517,137 @@
         "summary": "Get Observability Status",
         "tags": [
           "observability"
+        ]
+      }
+    },
+    "/v1/pairing/codes": {
+      "post": {
+        "description": "签发一次性短链接配对码（仅 `local_admin` 与 `ui_client` 可调用）。",
+        "operationId": "create_pairing_code_v1_pairing_codes_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePairingCodeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingCodeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Pairing Code",
+        "tags": [
+          "pairing"
+        ]
+      }
+    },
+    "/v1/pairing/codes/{pair_id}": {
+      "delete": {
+        "description": "立即作废尚未消费的一次性配对码。",
+        "operationId": "revoke_pairing_code_v1_pairing_codes__pair_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pair_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Pair Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Pairing Code",
+        "tags": [
+          "pairing"
+        ]
+      }
+    },
+    "/v1/pairing/exchange": {
+      "post": {
+        "description": "免旧 Token 换发设备级可吊销 Token，并返回主脑 Ed25519 公钥指纹与挑战签名（按真实来源 IP 限流）。",
+        "operationId": "exchange_pairing_code_v1_pairing_exchange_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingExchangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingExchangeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Exchange Pairing Code",
+        "tags": [
+          "pairing"
         ]
       }
     },

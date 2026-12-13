@@ -104,6 +104,9 @@ type GitHubObjectKind = Literal["pr", "issue"]
 type GitHubObjectState = Literal["draft", "open", "merged", "closed"]
 type GitHubMergeableState = Literal["mergeable", "conflicted", "unknown"]
 type GitHubCiStatus = Literal["passed", "failed", "pending", "neutral"]
+type DeviceRole = Literal["ui_client", "execution_node"]
+type DevicePlatform = Literal["macos", "windows", "linux", "android", "web"]
+type PairingTransportHint = Literal["direct", "relay"]
 
 SESSION_PERMISSION_MODES: tuple[SessionPermissionMode, ...] = (
     "ask",
@@ -157,6 +160,8 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "item_dependencies",
     "bot_folders",
     "github_object_snapshots",
+    "paired_devices",
+    "pairing_sessions",
 )
 
 BROWSER_RESERVED_TABLES: tuple[str, ...] = (
@@ -205,6 +210,8 @@ ID_PREFIX_WORK_ITEM_COMMENT = "wicmt_"
 ID_PREFIX_WORK_ITEM_LINK = "wilnk_"
 ID_PREFIX_BOT_FOLDER = "bfld_"
 ID_PREFIX_GITHUB_SNAPSHOT = "ghs_"
+ID_PREFIX_DEVICE = "dev_"
+ID_PREFIX_PAIRING_SESSION = "pair_"
 
 _CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -286,6 +293,7 @@ __all__ = [
     "ID_PREFIX_BROWSER_TAB",
     "ID_PREFIX_CODE_COMMENT",
     "ID_PREFIX_CONNECTOR",
+    "ID_PREFIX_DEVICE",
     "ID_PREFIX_GITHUB_SNAPSHOT",
     "ID_PREFIX_INBOX",
     "ID_PREFIX_MAIL_THREAD",
@@ -293,6 +301,7 @@ __all__ = [
     "ID_PREFIX_ONCE_WAIT",
     "ID_PREFIX_OUTBOX",
     "ID_PREFIX_PAGE_ANNOTATION",
+    "ID_PREFIX_PAIRING_SESSION",
     "ID_PREFIX_PROJECT",
     "ID_PREFIX_RUN",
     "ID_PREFIX_RUN_QUEUE",
@@ -327,6 +336,8 @@ __all__ = [
     "ConnectorConnectionState",
     "ConnectorTransportMode",
     "ContextBreakdown",
+    "DevicePlatform",
+    "DeviceRole",
     "GitHubCiStatus",
     "GitHubMergeableState",
     "GitHubObjectKind",
@@ -341,6 +352,7 @@ __all__ = [
     "PageAnnotationIntent",
     "PageAnnotationPriority",
     "PageAnnotationStatus",
+    "PairingTransportHint",
     "ProjectAccessRole",
     "QueueDeliveryMode",
     "QueueItemStatus",

@@ -1,7 +1,7 @@
 # pyright: strict
 """Ello 控制面 SQLAlchemy 2.0 ORM 模型、领域枚举与 Schema 常量统一出口。
 
-导入本包即自动向 `Base.metadata` 注册全部 41 张规范表（35 张核心业务表 + 3 张浏览器表 + 3 张系统表）。
+导入本包即自动向 `Base.metadata` 注册全部 43 张规范表（37 张核心业务表 + 3 张浏览器表 + 3 张系统表）。
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from .connector import (
     ConnectorWhitelistRow,
     OutboxItemRow,
 )
+from .device import PairedDeviceRow, PairingSessionRow
 from .enums import (
     BOT_PERMISSION_MODES,
     BROWSER_RESERVED_TABLES,
@@ -28,6 +29,7 @@ from .enums import (
     ID_PREFIX_BROWSER_TAB,
     ID_PREFIX_CODE_COMMENT,
     ID_PREFIX_CONNECTOR,
+    ID_PREFIX_DEVICE,
     ID_PREFIX_GITHUB_SNAPSHOT,
     ID_PREFIX_INBOX,
     ID_PREFIX_MAIL_THREAD,
@@ -35,6 +37,7 @@ from .enums import (
     ID_PREFIX_ONCE_WAIT,
     ID_PREFIX_OUTBOX,
     ID_PREFIX_PAGE_ANNOTATION,
+    ID_PREFIX_PAIRING_SESSION,
     ID_PREFIX_PROJECT,
     ID_PREFIX_RUN,
     ID_PREFIX_RUN_QUEUE,
@@ -69,6 +72,8 @@ from .enums import (
     ConnectorConnectionState,
     ConnectorTransportMode,
     ContextBreakdown,
+    DevicePlatform,
+    DeviceRole,
     GitHubCiStatus,
     GitHubMergeableState,
     GitHubObjectKind,
@@ -83,6 +88,7 @@ from .enums import (
     PageAnnotationIntent,
     PageAnnotationPriority,
     PageAnnotationStatus,
+    PairingTransportHint,
     ProjectAccessRole,
     QueueDeliveryMode,
     QueueItemStatus,
@@ -145,6 +151,7 @@ __all__ = [
     "ID_PREFIX_BROWSER_TAB",
     "ID_PREFIX_CODE_COMMENT",
     "ID_PREFIX_CONNECTOR",
+    "ID_PREFIX_DEVICE",
     "ID_PREFIX_GITHUB_SNAPSHOT",
     "ID_PREFIX_INBOX",
     "ID_PREFIX_MAIL_THREAD",
@@ -152,6 +159,7 @@ __all__ = [
     "ID_PREFIX_ONCE_WAIT",
     "ID_PREFIX_OUTBOX",
     "ID_PREFIX_PAGE_ANNOTATION",
+    "ID_PREFIX_PAIRING_SESSION",
     "ID_PREFIX_PROJECT",
     "ID_PREFIX_RUN",
     "ID_PREFIX_RUN_QUEUE",
@@ -200,6 +208,8 @@ __all__ = [
     "ConnectorTransportMode",
     "ConnectorWhitelistRow",
     "ContextBreakdown",
+    "DevicePlatform",
+    "DeviceRole",
     "GitHubCiStatus",
     "GitHubMergeableState",
     "GitHubObjectKind",
@@ -223,6 +233,9 @@ __all__ = [
     "PageAnnotationPriority",
     "PageAnnotationRow",
     "PageAnnotationStatus",
+    "PairedDeviceRow",
+    "PairingSessionRow",
+    "PairingTransportHint",
     "ProjectAccessRole",
     "ProjectRow",
     "QueueDeliveryMode",

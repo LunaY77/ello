@@ -22,6 +22,7 @@ from .ws_protocol import (
     JSONRPC_INVALID_REQUEST,
     JSONRPC_METHOD_NOT_FOUND,
     JSONRPC_PARSE_ERROR,
+    WS_CLOSE_FORBIDDEN,
     WS_CLOSE_GOING_AWAY,
     WS_CLOSE_IDLE_TIMEOUT,
     WS_CLOSE_NORMAL,
@@ -75,6 +76,7 @@ class WebSocketManager:
         self._monotonic = monotonic_clock
 
         self._connections: dict[str, ManagedWebSocket] = {}
+        self._device_connections: dict[str, set[str]] = {}
         self._pending_handshakes: set[str] = set()
         self._heartbeat_tasks: dict[str, asyncio.Task[None]] = {}
         self._draining = False
@@ -118,6 +120,32 @@ class WebSocketManager:
         if channel is None:
             return tuple(self._connections.values())
         return tuple(conn for conn in self._connections.values() if conn.channel == channel)
+
+    def list_connections_by_device(self, device_id: str) -> tuple[ManagedWebSocket, ...]:
+        """返回指定 `device_id` 当前持有的全部活跃 WebSocket 连接快照。"""
+        conn_ids = self._device_connections.get(device_id)
+        if not conn_ids:
+            return ()
+        return tuple(self._connections[cid] for cid in tuple(conn_ids) if cid in self._connections)
+
+    def has_device_connections(self, device_id: str) -> bool:
+        """判断指定 `device_id` 当前是否存在活跃 WebSocket 连接。"""
+        return bool(self._device_connections.get(device_id))
+
+    def _index_device_connection(self, conn: ManagedWebSocket) -> None:
+        if conn.device_id is None:
+            return
+        self._device_connections.setdefault(conn.device_id, set()).add(conn.connection_id)
+
+    def _unindex_device_connection(self, conn: ManagedWebSocket | None) -> None:
+        if conn is None or conn.device_id is None:
+            return
+        bucket = self._device_connections.get(conn.device_id)
+        if bucket is None:
+            return
+        bucket.discard(conn.connection_id)
+        if not bucket:
+            self._device_connections.pop(conn.device_id, None)
 
     async def _reject_before_accept(self, transport: WebSocketTransport, code: int, reason: str) -> None:
         try:
@@ -171,6 +199,7 @@ class WebSocketManager:
         assigned_id: str,
         channel: str,
         transport: WebSocketTransport,
+        device_id: str | None,
         metadata: Mapping[str, JsonValue] | None,
         enable_heartbeat: bool,
     ) -> ManagedWebSocket:
@@ -180,17 +209,25 @@ class WebSocketManager:
             channel,
             transport,
             correlator=correlator,
+            device_id=device_id,
             metadata=metadata,
             monotonic_clock=self._monotonic,
         )
         self._connections[assigned_id] = managed
+        self._index_device_connection(managed)
         if enable_heartbeat:
             task = asyncio.create_task(
                 self._heartbeat_loop(managed),
                 name=f"ws-heartbeat-{assigned_id}",
             )
             self._heartbeat_tasks[assigned_id] = task
-        log.info("WebSocket 已建立连接", event_name="ws_connected", connection_id=assigned_id, channel=channel)
+        log.info(
+            "WebSocket 已建立连接",
+            event_name="ws_connected",
+            connection_id=assigned_id,
+            channel=channel,
+            device_id=managed.device_id,
+        )
         return managed
 
     async def accept(
@@ -202,6 +239,7 @@ class WebSocketManager:
         expected_token: str | bytes | Sequence[str | bytes] | None = None,
         verifier: TokenVerifier | None = None,
         connection_id: str | None = None,
+        device_id: str | None = None,
         metadata: Mapping[str, JsonValue] | None = None,
         subprotocol: str | None = None,
         enable_heartbeat: bool = True,
@@ -223,7 +261,7 @@ class WebSocketManager:
                 await self._reject_before_accept(transport, WS_CLOSE_GOING_AWAY, "Server draining")
                 raise WebSocketDrainingError
 
-            return self._register_connection(assigned_id, channel, transport, metadata, enable_heartbeat)
+            return self._register_connection(assigned_id, channel, transport, device_id, metadata, enable_heartbeat)
         finally:
             self._pending_handshakes.discard(assigned_id)
 
@@ -288,7 +326,8 @@ class WebSocketManager:
             self._heartbeat_tasks.pop(conn.connection_id, None)
 
     async def _close_from_heartbeat(self, conn: ManagedWebSocket, code: int, reason: str) -> None:
-        self._connections.pop(conn.connection_id, None)
+        removed = self._connections.pop(conn.connection_id, None)
+        self._unindex_device_connection(removed or conn)
         await conn.close(code=code, reason=reason)
         await self._stop_heartbeat_task(conn.connection_id)
 
@@ -310,6 +349,7 @@ class WebSocketManager:
     ) -> None:
         """幂等断开指定 WebSocket 连接并彻底回收其心跳任务与在途 RPC。"""
         conn = self._connections.pop(connection_id, None)
+        self._unindex_device_connection(conn)
         await self._stop_heartbeat_task(connection_id)
         if conn is not None:
             await conn.close(code=code, reason=reason)
@@ -319,6 +359,22 @@ class WebSocketManager:
                 connection_id=connection_id,
                 close_code=code,
             )
+
+    async def disconnect_device(
+        self,
+        device_id: str,
+        *,
+        code: int = WS_CLOSE_UNAUTHORIZED,
+        reason: str = "Device revoked",
+    ) -> int:
+        """按 `device_id` 立即踢断该设备全部活跃 WebSocket 连接（默认 `4401 Device revoked`）。"""
+        conn_ids = list(self._device_connections.pop(device_id, set()))
+        closed = 0
+        for conn_id in conn_ids:
+            if conn_id in self._connections:
+                await self.disconnect(conn_id, code=code, reason=reason)
+                closed += 1
+        return closed
 
     async def drain(
         self,
@@ -332,6 +388,7 @@ class WebSocketManager:
         budget = self._config.drain_timeout if timeout is None else timeout
         connections = list(self._connections.values())
         self._connections.clear()
+        self._device_connections.clear()
 
         tasks = list(self._heartbeat_tasks.values())
         self._heartbeat_tasks.clear()
@@ -369,6 +426,7 @@ __all__ = [
     "JSONRPC_INVALID_REQUEST",
     "JSONRPC_METHOD_NOT_FOUND",
     "JSONRPC_PARSE_ERROR",
+    "WS_CLOSE_FORBIDDEN",
     "WS_CLOSE_GOING_AWAY",
     "WS_CLOSE_IDLE_TIMEOUT",
     "WS_CLOSE_NORMAL",

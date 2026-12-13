@@ -47,3 +47,8 @@ class Paths:
     def instance_lock(self) -> Path:
         """常驻进程的实例锁；内容是持有者的身份。"""
         return self.run / "serve.lock"
+
+    @property
+    def server_identity(self) -> Path:
+        """主脑持久化 Ed25519 身份密钥、`server_id` 与 `server_pepper` 存储文件。"""
+        return self.home / "server_identity.json"

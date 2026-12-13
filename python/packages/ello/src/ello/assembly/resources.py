@@ -45,6 +45,7 @@ DB_TRACKED_GLOBAL_ENTITIES: frozenset[str] = frozenset(
         "code_comment",
         "connector",
         "design",
+        "device",
         "inbox",
         "memory_tidy",
         "outbox",

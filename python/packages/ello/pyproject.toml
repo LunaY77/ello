@@ -14,6 +14,7 @@ dependencies = [
     "aiosqlite>=0.20",
     "alembic>=1.14",
     "cronsim==2.7",
+    "cryptography>=44.0",
     "ello-agent",
     "fastapi>=0.165.0",
     "httpx>=0.28.1",

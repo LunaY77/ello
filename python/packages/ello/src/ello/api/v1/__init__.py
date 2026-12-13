@@ -12,6 +12,7 @@ from .browser import router as browser_router
 from .comments import router as comments_router
 from .connectors import router as connectors_router
 from .connectors import webhook_router as connectors_webhook_router
+from .devices import router as devices_router
 from .events import router as events_router
 from .fs import router as fs_router
 from .harnesses import router as harnesses_router
@@ -19,6 +20,7 @@ from .inbox import router as inbox_router
 from .items import router as items_router
 from .memory import router as memory_router
 from .observability import router as observability_router
+from .pairing import router as pairing_router
 from .projects import router as projects_router
 from .sessions import router as sessions_router
 from .settings import router as settings_router
@@ -33,6 +35,8 @@ from .worktrees import router as worktrees_router
 
 v1_router = APIRouter(prefix="/v1")
 v1_router.include_router(bootstrap_router)
+v1_router.include_router(pairing_router)
+v1_router.include_router(devices_router)
 v1_router.include_router(usage_router)
 v1_router.include_router(settings_router)
 v1_router.include_router(events_router)

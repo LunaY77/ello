@@ -18,6 +18,7 @@ from ello.assembly.runtime import AppRuntime
 from ello.middleware import (
     AccessLogMiddleware,
     BodyLimitMiddleware,
+    NetworkBoundaryMiddleware,
     RequestIDMiddleware,
     TraceContextMiddleware,
 )
@@ -80,7 +81,7 @@ def create_app(
     if extra_routes:
         app.router.routes.extend(extra_routes)
 
-    # Starlette 中间件按注册逆序包裹：CORS -> RequestID -> TraceContext -> AccessLog -> BodyLimit
+    # Starlette 中间件按注册逆序包裹：NetworkBoundary -> CORS -> RequestID -> TraceContext -> AccessLog -> BodyLimit
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(AccessLogMiddleware)
     app.add_middleware(TraceContextMiddleware)
@@ -99,6 +100,11 @@ def create_app(
             "tracestate",
         ],
         expose_headers=["x-request-id", "x-trace-id", "traceparent", "tracestate"],
+    )
+    app.add_middleware(
+        NetworkBoundaryMiddleware,
+        allow_public=runtime.settings.api.allow_public,
+        refuse_public=runtime.settings.api.refuse_public,
     )
     return app
 

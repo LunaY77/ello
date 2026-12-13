@@ -256,6 +256,9 @@ class ApiConfig(Section):
     host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=0, le=65535)
     allow_remote: bool = False
+    pairing_address: str | None = None
+    allow_public: bool = False
+    refuse_public: bool = False
     token_env: str = "ELLO_API_TOKEN"  # noqa: S105
     cors_origins: tuple[str, ...] = (
         "tauri://localhost",
@@ -263,6 +266,11 @@ class ApiConfig(Section):
         "http://127.0.0.1:5173",
         "http://localhost:5173",
     )
+
+    @property
+    def effective_allow_public(self) -> bool:
+        """综合判定是否允许公网来源访问；`refuse_public` 为最高优先级硬拒绝开关。"""
+        return self.allow_public and not self.refuse_public
 
 
 class DelegationConfig(Section):

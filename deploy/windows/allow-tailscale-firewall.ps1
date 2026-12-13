@@ -1,0 +1,115 @@
+<#
+.SYNOPSIS
+    Idempotently configure Windows Defender Firewall inbound rules to allow Tailscale traffic to Ello Control Plane.
+
+.DESCRIPTION
+    Creates (or updates) inbound TCP firewall rules permitting connections strictly from Tailscale IPv4 CGNAT
+    (100.64.0.0/10) and Tailscale IPv6 ULA (fd7a:115c:a1e0::/48) to the configured local Ello port (default 8765).
+    Public Internet sources remain blocked. Run from an elevated PowerShell prompt (Administrator).
+
+.PARAMETER Port
+    Local TCP port that `ello serve` listens on. Defaults to 8765.
+
+.PARAMETER RuleNamePrefix
+    Prefix used for Windows Firewall rule names. Defaults to "Ello-ControlPlane-Tailscale".
+
+.PARAMETER Remove
+    When specified, removes the Ello Tailscale firewall rules instead of creating/updating them.
+
+.EXAMPLE
+    .\allow-tailscale-firewall.ps1
+
+.EXAMPLE
+    .\allow-tailscale-firewall.ps1 -Port 8765
+
+.EXAMPLE
+    .\allow-tailscale-firewall.ps1 -Remove
+#>
+[CmdletBinding()]
+param(
+    [Parameter()]
+    [ValidateRange(1, 65535)]
+    [int]$Port = 8765,
+
+    [Parameter()]
+    [ValidateNotNullOrEmpty()]
+    [string]$RuleNamePrefix = "Ello-ControlPlane-Tailscale",
+
+    [Parameter()]
+    [switch]$Remove
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+function Test-IsAdministrator {
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+if (-not (Test-IsAdministrator)) {
+    Write-Error "This script requires an elevated PowerShell session (Run as Administrator)."
+    exit 1
+}
+
+$rules = @(
+    @{
+        Name          = "$RuleNamePrefix-IPv4-$Port"
+        DisplayName   = "Ello Control Plane (Tailscale IPv4 TCP $Port)"
+        Description   = "Allow inbound TCP $Port strictly from Tailscale IPv4 CGNAT (100.64.0.0/10) to Ello serve."
+        RemoteAddress = @("100.64.0.0/10")
+    },
+    @{
+        Name          = "$RuleNamePrefix-IPv6-$Port"
+        DisplayName   = "Ello Control Plane (Tailscale IPv6 TCP $Port)"
+        Description   = "Allow inbound TCP $Port strictly from Tailscale IPv6 ULA (fd7a:115c:a1e0::/48) to Ello serve."
+        RemoteAddress = @("fd7a:115c:a1e0::/48")
+    }
+)
+
+if ($Remove) {
+    foreach ($rule in $rules) {
+        $existing = Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
+        if ($null -ne $existing) {
+            Remove-NetFirewallRule -Name $rule.Name
+            Write-Host "[REMOVED] $($rule.DisplayName)"
+        }
+        else {
+            Write-Host "[SKIP] Rule not found: $($rule.Name)"
+        }
+    }
+    exit 0
+}
+
+foreach ($rule in $rules) {
+    $existing = Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
+    if ($null -ne $existing) {
+        Set-NetFirewallRule `
+            -Name $rule.Name `
+            -DisplayName $rule.DisplayName `
+            -Description $rule.Description `
+            -Direction Inbound `
+            -Action Allow `
+            -Enabled True `
+            -Profile Any `
+            -Protocol TCP `
+            -LocalPort $Port `
+            -RemoteAddress $rule.RemoteAddress | Out-Null
+        Write-Host "[UPDATED] $($rule.DisplayName) <- $($rule.RemoteAddress -join ', ')"
+    }
+    else {
+        New-NetFirewallRule `
+            -Name $rule.Name `
+            -DisplayName $rule.DisplayName `
+            -Description $rule.Description `
+            -Direction Inbound `
+            -Action Allow `
+            -Enabled True `
+            -Profile Any `
+            -Protocol TCP `
+            -LocalPort $Port `
+            -RemoteAddress $rule.RemoteAddress | Out-Null
+        Write-Host "[CREATED] $($rule.DisplayName) <- $($rule.RemoteAddress -join ', ')"
+    }
+}

@@ -12,6 +12,7 @@ from ello.core.settings import Settings
 from ello.core.tickets import StreamTicketStore
 from ello.observability.audit import RunScoreAuditStore
 from ello.schemas.observability import RunScoreAuditEvent
+from ello.services.auth import DeviceAuthService
 from ello.services.bootstrap import BootstrapService
 from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
@@ -136,6 +137,8 @@ class RuntimeModulesProtocol(Protocol):
     def workbench_stage_service(self) -> WorkbenchStageService: ...
     @property
     def github_service(self) -> GitHubService: ...
+    @property
+    def device_auth_service(self) -> DeviceAuthService: ...
 
 
 class RuntimeProtocol(Protocol):

@@ -40,6 +40,7 @@ KNOWN_GLOBAL_ENTITIES: frozenset[str] = frozenset(
         "git",
         "browser",
         "design",
+        "device",
         "host_bridge",
         "settings",
     }
