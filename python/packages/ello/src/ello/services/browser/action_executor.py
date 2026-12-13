@@ -84,6 +84,30 @@ class BrowserActionExecutor:
             error_message=normalize_password_masks(str(raw_err)) if raw_err else None,
         )
 
+    async def _call_desktop_browser_action(
+        self,
+        host_id: str,
+        tab: BrowserTabView,
+        rpc_params: dict[str, JsonValue],
+    ) -> JsonValue:
+        """通过在线桌面 `HostBridge` 派发 `browser.action`，若宿主重连后尚未物化该标签则懒创建并重试一次。"""
+        try:
+            return await self._router.bridge.call_host(host_id, "browser.action", rpc_params)
+        except JsonRpcCallError as exc:
+            if "unknown browser_tab_id" not in str(exc).lower():
+                raise
+            await self._router.bridge.call_host(
+                host_id,
+                "browser.tabs.create",
+                {
+                    "browser_tab_id": tab.browser_tab_id,
+                    "profile_id": tab.profile_id,
+                    "url": tab.url,
+                },
+                timeout=5.0,
+            )
+            return await self._router.bridge.call_host(host_id, "browser.action", rpc_params)
+
     async def _run_desktop_action(
         self,
         host_id: str,
@@ -110,7 +134,7 @@ class BrowserActionExecutor:
             "expect_url": req.expect_url,
             "value": resolved_secret.reveal() if resolved_secret is not None else req.value,
         }
-        raw_rpc = await self._router.bridge.call_host(host_id, "browser.action", rpc_params)
+        raw_rpc = await self._call_desktop_browser_action(host_id, tab, rpc_params)
         extra_secrets = (resolved_secret.reveal(),) if resolved_secret is not None else ()
         return self._rpc_payload_to_driver_output(raw_rpc, extra_secrets=extra_secrets)
 
@@ -369,7 +393,7 @@ class BrowserActionExecutor:
         )
         host_kind, out = await self._execute_snapshot_route(
             route,
-            tab.profile_id,
+            tab,
             delta=delta,
             interactive_only=interactive_only,
             compact=compact,
@@ -403,35 +427,48 @@ class BrowserActionExecutor:
     async def _execute_snapshot_route(
         self,
         route: ExecutionRouteDecision,
-        profile_id: str,
+        tab: BrowserTabView,
         *,
         delta: bool,
         interactive_only: bool,
         compact: bool,
         selector: str | None,
     ) -> tuple[BrowserHostKind, DriverOutput]:
-        if route.target == "desktop" and route.cdp_ws_url:
+        if route.target == "desktop" and route.host_id is not None:
             try:
-                return "desktop", await self._driver.execute_snapshot(
-                    cdp_ws_url=route.cdp_ws_url,
-                    headless=False,
-                    delta=delta,
-                    interactive_only=interactive_only,
-                    compact=compact,
-                    selector=selector,
-                )
+                if route.cdp_ws_url:
+                    return "desktop", await self._driver.execute_snapshot(
+                        cdp_ws_url=route.cdp_ws_url,
+                        headless=False,
+                        delta=delta,
+                        interactive_only=interactive_only,
+                        compact=compact,
+                        selector=selector,
+                    )
+                rpc_params: dict[str, JsonValue] = {
+                    "browser_tab_id": tab.browser_tab_id,
+                    "profile_id": tab.profile_id,
+                    "action": "snapshot",
+                    "delta": delta,
+                    "interactive_only": interactive_only,
+                    "compact": compact,
+                    "selector": selector,
+                }
+                raw_rpc = await self._call_desktop_browser_action(route.host_id, tab, rpc_params)
+                return "desktop", self._rpc_payload_to_driver_output(raw_rpc)
             except DesktopHostUnavailableError as exc:
                 log.warning(
                     "桌面宿主不可用，浏览器快照采集降级为无头模式执行",
                     event_name="browser_desktop_fallback_headless",
                     operation="snapshot",
-                    profile_id=profile_id,
+                    browser_tab_id=tab.browser_tab_id,
+                    profile_id=tab.profile_id,
                     host_id=route.host_id,
                     reason=str(exc),
                 )
 
         out = await self._headless_pool.execute_snapshot(
-            profile_id,
+            tab.profile_id,
             delta=delta,
             interactive_only=interactive_only,
             compact=compact,

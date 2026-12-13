@@ -4,11 +4,16 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+
+from pydantic import JsonValue
 
 from ello.core.logging import log
 from ello.models.enums import BrowserHostKind
 from ello.services.host_bridge import DesktopHostUnavailableError, ExecutionHostRouter
+from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
+from ello.services.realtime.ws import JsonRpcCallError
 from ello_agent.secrets import ResolvedSecret
 
 from .driver import AgentBrowserDriver, DriverBatchStepOutput
@@ -25,7 +30,7 @@ from .models import (
     BrowserTabView,
     HandoffDetection,
 )
-from .snapshot import SnapshotDeltaTracker
+from .snapshot import SnapshotDeltaTracker, normalize_password_masks
 
 
 def _empty_step_results() -> list[BrowserBatchStepResult]:
@@ -68,6 +73,7 @@ class BrowserBatchExecutor:
         headless_pool: HeadlessBrowserPool,
         snapshots: SnapshotDeltaTracker,
         handoff_detector: HandoffDetector,
+        redactor: SecretRedactor | None = None,
     ) -> None:
         self._tabs = tabs
         self._guards = guards
@@ -76,6 +82,7 @@ class BrowserBatchExecutor:
         self._headless_pool = headless_pool
         self._snapshots = snapshots
         self._handoff_detector = handoff_detector
+        self._redactor = redactor
 
     async def _preflight_permissions(
         self,
@@ -123,6 +130,83 @@ class BrowserBatchExecutor:
                 running_url = step.url
         return None
 
+    def _rpc_payload_to_batch_step(
+        self,
+        index: int,
+        raw_rpc: JsonValue,
+        *,
+        extra_secrets: Sequence[str] = (),
+    ) -> DriverBatchStepOutput:
+        meta: dict[str, object] | None = {"extra_secrets": list(extra_secrets)} if extra_secrets else None
+        redacted = redact_tool_output("browser_batch", raw_rpc, meta, redactor=self._redactor)
+        if not isinstance(redacted, dict):
+            return DriverBatchStepOutput(index=index, ok=True, output=normalize_password_masks(str(redacted)))
+        raw_snap = redacted.get("snapshot") or redacted.get("delta")
+        raw_err = redacted.get("error") or redacted.get("error_message")
+        raw_signals = redacted.get("signals")
+        signals: dict[str, JsonValue] = dict(raw_signals) if isinstance(raw_signals, dict) else {}
+        return DriverBatchStepOutput(
+            index=index,
+            ok=bool(redacted.get("ok", True)),
+            output=normalize_password_masks(str(redacted.get("output") or "")),
+            url=normalize_password_masks(str(redacted.get("url") or "")),
+            title=normalize_password_masks(str(redacted.get("title") or "")),
+            navigated=bool(redacted.get("navigated", False)),
+            snapshot=normalize_password_masks(str(raw_snap)) if raw_snap is not None else None,
+            signals=signals,
+            error_code=str(redacted["error_code"]) if redacted.get("error_code") else None,
+            error_message=normalize_password_masks(str(raw_err)) if raw_err else None,
+        )
+
+    async def _run_desktop_bridge_batch(
+        self,
+        host_id: str,
+        tab: BrowserTabView,
+        batch_req: BrowserBatchRequest,
+        resolved_secrets: dict[int, ResolvedSecret],
+    ) -> list[DriverBatchStepOutput]:
+        """当在线桌面宿主未暴露全局 `cdp_ws_url` 时，按步经 `HostBridge` `browser.action` 顺序执行合批。"""
+        outputs: list[DriverBatchStepOutput] = []
+        for idx, step in enumerate(batch_req.steps):
+            secret = resolved_secrets.get(idx)
+            rpc_params: dict[str, JsonValue] = {
+                "browser_tab_id": tab.browser_tab_id,
+                "profile_id": tab.profile_id,
+                "action": step.action,
+                "selector": step.selector,
+                "ref": step.ref,
+                "url": step.url,
+                "key": step.key,
+                "expect_url": step.expect_url,
+                "delta": step.delta,
+                "interactive_only": step.interactive_only,
+                "compact": step.compact,
+                "value": secret.reveal() if secret is not None else step.value,
+            }
+            try:
+                raw_rpc = await self._router.bridge.call_host(host_id, "browser.action", rpc_params)
+            except JsonRpcCallError as exc:
+                if "unknown browser_tab_id" not in str(exc).lower():
+                    raise
+                await self._router.bridge.call_host(
+                    host_id,
+                    "browser.tabs.create",
+                    {
+                        "browser_tab_id": tab.browser_tab_id,
+                        "profile_id": tab.profile_id,
+                        "url": tab.url,
+                    },
+                    timeout=5.0,
+                )
+                raw_rpc = await self._router.bridge.call_host(host_id, "browser.action", rpc_params)
+
+            extra_secrets = (secret.reveal(),) if secret is not None else ()
+            step_out = self._rpc_payload_to_batch_step(idx, raw_rpc, extra_secrets=extra_secrets)
+            outputs.append(step_out)
+            if not step_out.ok and batch_req.bail:
+                break
+        return outputs
+
     async def _dispatch_driver(
         self,
         tab: BrowserTabView,
@@ -135,15 +219,22 @@ class BrowserBatchExecutor:
             is_background_workflow=context.is_background_workflow,
             preferred_host_id=context.preferred_host_id,
         )
-        if route.target == "desktop" and route.cdp_ws_url:
+        if route.target == "desktop" and route.host_id is not None:
             try:
-                return "desktop", await self._driver.execute_batch(
-                    batch_req.steps,
-                    bail=batch_req.bail,
-                    expect_url=batch_req.expect_url,
-                    cdp_ws_url=route.cdp_ws_url,
-                    headless=False,
-                    resolved_secrets=resolved_secrets,
+                if route.cdp_ws_url:
+                    return "desktop", await self._driver.execute_batch(
+                        batch_req.steps,
+                        bail=batch_req.bail,
+                        expect_url=batch_req.expect_url,
+                        cdp_ws_url=route.cdp_ws_url,
+                        headless=False,
+                        resolved_secrets=resolved_secrets,
+                    )
+                return "desktop", await self._run_desktop_bridge_batch(
+                    route.host_id,
+                    tab,
+                    batch_req,
+                    resolved_secrets,
                 )
             except DesktopHostUnavailableError as exc:
                 log.warning(

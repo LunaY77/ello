@@ -817,20 +817,57 @@ export class HostBridgeClient {
     }
 
     if (action === 'read' || action === 'snapshot') {
+      const selector =
+        typeof params.selector === 'string' ? params.selector.trim() : '';
       let summary = '';
       try {
+        const snapshotScript = `(() => {
+          const rootSel = ${JSON.stringify(selector)};
+          const root = rootSel ? document.querySelector(rootSel) : document.body;
+          const title = document.title || '';
+          const url = location.href || '';
+          if (!root) {
+            return (title ? title + '\\n' : '') + 'URL: ' + url + '\\n(selector not found: ' + rootSel + ')';
+          }
+          const lines = [];
+          if (title) lines.push('Title: ' + title);
+          if (url) lines.push('URL: ' + url);
+          const interactive = root.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"]');
+          let idx = 0;
+          for (const el of interactive) {
+            if (idx >= 40) break;
+            const tag = (el.tagName || '').toLowerCase();
+            const type = (el.getAttribute && el.getAttribute('type') || '').toLowerCase();
+            const isPwd = tag === 'input' && type === 'password';
+            const label = (
+              (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name'))) ||
+              (el.textContent || '')
+            ).replace(/\\s+/g, ' ').trim().slice(0, 80);
+            const rawVal = 'value' in el && typeof el.value === 'string' ? el.value : '';
+            const valPart = isPwd ? (rawVal ? ' value="••••••••"' : ' (password)') : (rawVal ? ' value=' + JSON.stringify(rawVal.slice(0, 80)) : '');
+            const idPart = el.id ? '#' + el.id : '';
+            lines.push('[@e' + (++idx) + '] ' + tag + idPart + (label ? ' "' + label + '"' : '') + valPart);
+          }
+          const bodyText = String(root.innerText || '').trim().slice(0, 3000);
+          if (bodyText) {
+            lines.push('---');
+            lines.push(bodyText);
+          }
+          return lines.join('\\n');
+        })()`;
         const raw = await this.windowManager.executeTabJavaScript(
           browserTabId,
-          '(() => { const title = document.title || ""; const text = String((document.body && document.body.innerText) || "").slice(0, 3000); return title ? `${title}\\n${text}` : text; })()',
+          snapshotScript,
         );
         if (typeof raw === 'string') summary = raw;
       } catch {
         // best-effort DOM read
       }
+      const updated = this.windowManager.getTabMetadata(browserTabId) ?? meta;
       return {
         ok: true,
-        url: meta.url,
-        title: meta.title,
+        url: updated.url,
+        title: updated.title,
         navigated: false,
         output: summary,
         snapshot: summary,

@@ -36,6 +36,16 @@ class BrowserDriverError(BrowserServiceError):
     default_message = "Browser driver command execution failed."
 
 
+class BrowserDriverUnavailableError(BrowserServiceError):
+    """无头降级所需的外部 `agent-browser` 驱动二进制未安装或不可用（诚实返回 503，绝不抛出未捕获 500）。"""
+
+    code = DomainErrorCode.SERVICE_UNAVAILABLE
+    error_code = "BROWSER_DRIVER_UNAVAILABLE"
+    http_status = 503
+    retryable = True
+    default_message = "Headless browser driver binary is unavailable on this host."
+
+
 class ExpectUrlMismatchError(BrowserServiceError):
     """TOCTOU 防漂移校验失败：当前页面 URL 与调用方声明的 `expect_url` 不一致。"""
 
@@ -78,6 +88,7 @@ class BrowserHandoffActiveError(BrowserServiceError):
 
 __all__ = [
     "BrowserDriverError",
+    "BrowserDriverUnavailableError",
     "BrowserHandoffActiveError",
     "BrowserServiceError",
     "ExpectUrlMismatchError",

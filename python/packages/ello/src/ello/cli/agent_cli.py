@@ -902,16 +902,26 @@ def browser_handoff_resume_cmd(
     note: Annotated[str | None, typer.Option("--note", help="可选备注说明。")] = None,
     json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
 ) -> None:
-    """在人工接管（登录/2FA/CAPTCHA 等）完成后恢复标签页。"""
+    """在人工接管（登录/2FA/CAPTCHA 等）完成后恢复标签页（仅限人类，严禁 Agent 自调）。"""
+    _ = json_output
     payload: dict[str, Any] = {"browser_tab_id": tab_id, "action": action}
     if note is not None:
         payload["note"] = note
-    _execute_bridge_call(
-        path="/browser/handoff_resume",
-        model_cls=InternalBrowserHandoffResumeRequest,
-        raw_payload=payload,
-        usage_hint=USAGE_HINTS["browser handoff-resume"],
-        json_output=json_output,
+    hint = USAGE_HINTS["browser handoff-resume"]
+    try:
+        InternalBrowserHandoffResumeRequest.model_validate(payload)
+    except ValidationError as exc:
+        emit_cli_error(
+            error_code="INVALID_ARGS",
+            message=_format_validation_error(exc),
+            usage_hint=hint,
+            exit_code=2,
+        )
+    emit_cli_error(
+        error_code="BROWSER_HANDOFF_HUMAN_ONLY",
+        message="等待人类操作完成，严禁 Agent 自调恢复（请立即停手，等待用户在右侧浏览器接力条或 Inbox 点击恢复）。",
+        usage_hint=hint,
+        exit_code=1,
     )
 
 

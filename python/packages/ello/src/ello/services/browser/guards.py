@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from typing import Protocol
+from uuid import uuid4
 
 from pydantic import JsonValue
 
@@ -21,6 +22,7 @@ from ello.services.inbox import (
 from ello.services.permissions import PermissionAction, PermissionEngine, RiskMetadata
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.session_bus import BrowserAgentCursorPayload, BrowserHandoffRequiredPayload
+from ello.services.realtime.session_models import SessionEventType
 from ello.services.realtime.ws import JsonRpcCallError
 from ello_agent.secrets import ResolvedSecret, SecretRef, SecretResolver
 
@@ -281,6 +283,27 @@ class BrowserExecutionGuards:
             )
         refreshed = await self._tabs.get_tab(tab.browser_tab_id)
         self._tabs.broadcast_tab_updated(refreshed, op="updated", status="handoff_required")
+        if session_id and self._hub is not None and not self._hub.is_closed:
+            # 确保触发人工接管时在对应 Bot Space 自动展开/聚焦绑定同一 `btab_` 的右侧分屏
+            wb_payload: dict[str, JsonValue] = {
+                "command_id": f"cmd_{uuid4().hex[:12]}",
+                "action": "open_tab",
+                "bot_id": ctx.bot_id,
+                "tab_kind": "browser",
+                "browser_tab_id": refreshed.browser_tab_id,
+                "url": refreshed.url,
+                "title": refreshed.title or refreshed.url or "Browser",
+                "pane": "secondary",
+                "focus": True,
+            }
+            with contextlib.suppress(RuntimeError):
+                self._hub.publish_session(
+                    session_id,
+                    SessionEventType.WORKBENCH_COMMAND,
+                    harness=ctx.harness,
+                    run_id=ctx.run_id,
+                    payload=wb_payload,
+                )
         await self._notify_desktop_handoff_required(tab=refreshed, detection=detection, inbox_item_id=item.id, ctx=ctx)
         log.info(
             "浏览器标签触发人工接管",

@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from pathlib import Path
 from typing import cast
+from uuid import uuid4
 from weakref import WeakValueDictionary
+
+from pydantic import JsonValue
 
 from ello.core.database import Database
 from ello.core.errors import ForbiddenError, ResourceNotFoundError
@@ -21,6 +25,7 @@ from ello.services.permissions import PermissionEngine
 from ello.services.realtime.global_bus import BrowserTabUpdatedPayload, DeltaOp
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
+from ello.services.realtime.session_models import SessionEventType
 from ello.services.realtime.ws import JsonRpcCallError
 from ello_agent.secrets import SecretResolver
 
@@ -147,6 +152,7 @@ class BrowserService:
             headless_pool=headless_pool,
             snapshots=self._snapshots,
             handoff_detector=self._handoff_detector,
+            redactor=self._redactor,
         )
 
     @property
@@ -339,7 +345,40 @@ class BrowserService:
                 )
         view = _tab_row_to_view(row, entry)
         self.broadcast_tab_updated(view, op="created")
+        if route.target == "desktop" and valid_owner.startswith("bot:") and view.session_id:
+            self._publish_open_browser_workbench_command(
+                view,
+                bot_id=valid_owner.removeprefix("bot:"),
+            )
         return view
+
+    def _publish_open_browser_workbench_command(
+        self,
+        view: BrowserTabView,
+        *,
+        bot_id: str,
+    ) -> None:
+        """向对应 Bot 会话流广播 `workbench.command(open_tab)`，将 `btab_` 直接绑定至右侧分屏 `BrowserTab` 真共驾。"""
+        if self._hub is None or self._hub.is_closed or not view.session_id:
+            return
+        payload: dict[str, JsonValue] = {
+            "command_id": f"cmd_{uuid4().hex[:12]}",
+            "action": "open_tab",
+            "bot_id": bot_id,
+            "tab_kind": "browser",
+            "browser_tab_id": view.browser_tab_id,
+            "url": view.url,
+            "title": view.title or view.url or "Browser",
+            "pane": "secondary",
+            "focus": True,
+        }
+        with contextlib.suppress(RuntimeError):
+            self._hub.publish_session(
+                view.session_id,
+                SessionEventType.WORKBENCH_COMMAND,
+                harness="native",
+                payload=payload,
+            )
 
     async def update_tab(
         self,

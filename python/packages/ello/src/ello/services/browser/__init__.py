@@ -20,6 +20,7 @@ from .driver import (
 )
 from .errors import (
     BrowserDriverError,
+    BrowserDriverUnavailableError,
     BrowserHandoffActiveError,
     BrowserServiceError,
     ExpectUrlMismatchError,
@@ -78,6 +79,7 @@ __all__ = [
     "BrowserBatchResult",
     "BrowserBatchStepResult",
     "BrowserDriverError",
+    "BrowserDriverUnavailableError",
     "BrowserExecutionContext",
     "BrowserHandoffActiveError",
     "BrowserProfileRepository",

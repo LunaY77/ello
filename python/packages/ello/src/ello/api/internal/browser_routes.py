@@ -195,14 +195,28 @@ async def _dispatch_browser_action(
         return cast(JsonValue, cfg.model_dump(mode="json"))
 
     req = InternalBrowserHandoffResumeRequest.model_validate(payload)
-    tab, resolved_id = await browser_port.resume_handoff(
-        req.browser_tab_id,
-        action=req.action,
-        note=req.note,
-        expected_args_hash=req.expected_args_hash,
-        decided_via=req.decided_via,
+    # P1 安全红线：人工接管恢复（login/2FA/CAPTCHA/支付）只能由人类经公开 UI/API 决议，
+    # 严禁 Agent 经 Internal Bridge 自调恢复绕过人类边界或触发 approval_resume 自唤醒死循环。
+    log.warning(
+        "拒绝 Agent 经 Internal Bridge 自调浏览器人工接管恢复",
+        event_name="internal_browser_handoff_resume_blocked",
+        run_id=scope.run_id,
+        bot_id=scope.bot_id,
+        session_id=scope.session_id,
+        browser_tab_id=req.browser_tab_id,
+        requested_action=req.action,
     )
-    return cast(JsonValue, {"tab": tab.model_dump(mode="json"), "resolved_inbox_item_id": resolved_id})
+    raise InternalBridgeHttpError(
+        status.HTTP_403_FORBIDDEN,
+        "BROWSER_HANDOFF_HUMAN_ONLY",
+        "Human handoff resolution is restricted to the user via the browser banner or Inbox UI; "
+        "agents must stop immediately and wait for human completion.",
+        details={
+            "browser_tab_id": req.browser_tab_id,
+            "requested_action": req.action,
+            "reason_code": "BROWSER_HANDOFF_HUMAN_ONLY",
+        },
+    )
 
 
 @router.post("/browser/{action}", response_model=InternalBrowserResponse)

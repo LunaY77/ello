@@ -1,4 +1,9 @@
 export {
+  clearPendingBrowserHandoff,
+  getPendingBrowserHandoff,
+  recordPendingBrowserHandoff,
+} from './browser-handoff-cache';
+export {
   buildBrowserCommentAttachment,
   buildImageAttachmentFromDataUrl,
   composeSubmissionWithBrowserComments,
