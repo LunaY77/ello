@@ -27,6 +27,7 @@ const CONNECTOR_PRESETS: readonly {
   name: string;
   mark: string;
 }[] = [
+  { kind: 'github', name: 'GitHub', mark: 'GH' },
   { kind: 'feishu', name: 'Feishu', mark: 'FS' },
   { kind: 'qq', name: 'QQ', mark: 'QQ' },
   { kind: 'slack', name: 'Slack', mark: 'SL' },
@@ -67,8 +68,9 @@ export function ConnectorsView({
         name: preset.name,
         mark: preset.mark,
         default_bot_id: bots[0]?.id ?? null,
+        transport_mode: preset.kind === 'github' ? 'polling' : undefined,
         enabled: true,
-        auto_start: false,
+        auto_start: preset.kind === 'github',
       });
       await invalidateConnectors();
       toast.success(t('conn.added'));

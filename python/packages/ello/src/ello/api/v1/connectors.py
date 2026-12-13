@@ -5,10 +5,10 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Response
+from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 
 from ello.api.deps import ConnectorManagerDep, require_auth, require_write_not_draining
-from ello.core.errors import ServerDrainingError
+from ello.core.errors import InvalidRequestError, ServerDrainingError
 from ello.schemas.connectors import (
     AdapterProbeResult,
     BotAclEntryView,
@@ -17,12 +17,15 @@ from ello.schemas.connectors import (
     ConnectorListResponse,
     ConnectorView,
     CreateConnectorInput,
+    GitHubConnectorStatusView,
+    GitHubWebhookResponse,
     UpdateConnectorInput,
     WhitelistListResponse,
     WhitelistMemberInput,
     WhitelistMemberView,
 )
 from ello.services.connectors import ConnectorManager
+from ello.services.connectors.adapters.github import GitHubAdapter
 
 
 def _check_manager_draining(manager: ConnectorManager) -> None:
@@ -52,6 +55,13 @@ router = APIRouter(
     prefix="/connectors",
     tags=["connectors"],
     dependencies=[Depends(require_auth), Depends(require_write_not_draining)],
+)
+
+# 直连 GitHub Webhook 路由：以 X-Hub-Signature-256 HMAC-SHA256 验签认证，不要求 Ello Bearer Token
+webhook_router = APIRouter(
+    prefix="/connectors",
+    tags=["connectors"],
+    dependencies=[Depends(require_write_not_draining)],
 )
 
 
@@ -202,4 +212,78 @@ async def revoke_bot_acl(
     return Response(status_code=204)
 
 
-__all__ = ["router"]
+@router.get("/{cid}/github/status", response_model=GitHubConnectorStatusView)
+async def get_github_connector_status(
+    cid: Annotated[str, Path(min_length=1)],
+    manager: ConnectorManagerDep,
+) -> GitHubConnectorStatusView:
+    """获取指定 GitHub 连接器的结构化自检视图（认证账号、Scope 检查、免配额水位与 SSH 仓库映射）。"""
+    connector = await manager.get_connector(cid)
+    if connector.kind != "github":
+        raise InvalidRequestError(f"Connector '{cid}' is not a github connector.")
+    running = manager.get_adapter(cid)
+    if isinstance(running, GitHubAdapter):
+        return await running.build_status_view()
+    adapter_cfg = await manager.get_adapter_config(cid)
+    adapter = manager.adapters.create(adapter_cfg, manager.secrets)
+    try:
+        if isinstance(adapter, GitHubAdapter):
+            return await adapter.build_status_view()
+        raise InvalidRequestError("Registered github adapter does not support status diagnostics.")
+    finally:
+        await adapter.disconnect()
+
+
+@webhook_router.post("/{cid}/webhooks/github", response_model=GitHubWebhookResponse)
+async def receive_github_webhook(
+    cid: Annotated[str, Path(min_length=1)],
+    request: Request,
+    manager: ConnectorManagerDep,
+    x_github_event: Annotated[str, Header(alias="X-GitHub-Event")] = "",
+    x_github_delivery: Annotated[str, Header(alias="X-GitHub-Delivery")] = "",
+    x_hub_signature_256: Annotated[str | None, Header(alias="X-Hub-Signature-256")] = None,
+) -> GitHubWebhookResponse:
+    """接收直连 GitHub Webhook：强制校验 `X-Hub-Signature-256`（失败 401）与 `X-GitHub-Delivery` 幂等去重。"""
+    _check_manager_draining(manager)
+    connector = await manager.get_connector(cid)
+    if connector.kind != "github":
+        raise InvalidRequestError(f"Connector '{cid}' is not a github connector.")
+    raw_body = await request.body()
+    whitelist = await manager.list_whitelist(cid)
+    whitelist_ids = [member.peer_id for member in whitelist]
+
+    running = manager.get_adapter(cid)
+    if isinstance(running, GitHubAdapter):
+        res = await running.handle_webhook(
+            raw_body=raw_body,
+            github_event=x_github_event,
+            delivery_id=x_github_delivery,
+            signature_256=x_hub_signature_256,
+            whitelist_peer_ids=whitelist_ids,
+        )
+    else:
+        adapter_cfg = await manager.get_adapter_config(cid)
+        adapter = manager.adapters.create(adapter_cfg, manager.secrets)
+        try:
+            if not isinstance(adapter, GitHubAdapter):
+                raise InvalidRequestError("Registered github adapter does not support webhooks.")
+            res = await adapter.handle_webhook(
+                raw_body=raw_body,
+                github_event=x_github_event,
+                delivery_id=x_github_delivery,
+                signature_256=x_hub_signature_256,
+                whitelist_peer_ids=whitelist_ids,
+            )
+        finally:
+            await adapter.disconnect()
+
+    return GitHubWebhookResponse(
+        accepted=res.accepted,
+        duplicate=res.duplicate,
+        delivery_id=res.delivery_id,
+        github_event=res.github_event,
+        emitted_count=len(res.emitted_events),
+    )
+
+
+__all__ = ["router", "webhook_router"]

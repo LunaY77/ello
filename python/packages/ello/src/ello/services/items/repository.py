@@ -30,6 +30,7 @@ from ello.models import (
     ID_PREFIX_WORK_ITEM_COMMENT,
     ID_PREFIX_WORK_ITEM_LINK,
     BotRow,
+    GitHubObjectSnapshotRow,
     InboxItemRow,
     ItemDependencyRow,
     ProjectRow,
@@ -43,11 +44,15 @@ from ello.models import (
     generate_id,
 )
 from ello.models.enums import (
+    GitHubObjectKind,
     WorkItemCommentAuthorKind,
     WorkItemLinkKind,
     WorkItemPriority,
     WorkItemStatus,
 )
+from ello.services.github.identity import parse_github_ref
+from ello.services.github.models import GitHubLinkSnapshotView
+from ello.services.github.snapshot_repository import row_to_snapshot_view
 from ello.services.swarm.verifier import VerificationPolicy, read_worktree_git_state
 
 from .errors import (
@@ -459,6 +464,7 @@ class WorkItemRepository:
                 .scalars()
                 .all()
             )
+            snapshot_by_link_id = await self._load_github_snapshots_for_links(session, link_rows)
 
         return WorkItemDetailView(
             **base_view.model_dump(),
@@ -479,6 +485,7 @@ class WorkItemRepository:
                     target_ref=link.target_ref,
                     inbox_item_id=link.inbox_item_id,
                     label=link.label,
+                    github_snapshot=snapshot_by_link_id.get(link.id),
                     created_at=link.created_at,
                 )
                 for link in link_rows
@@ -1396,6 +1403,7 @@ class WorkItemRepository:
         pending_inbox_map = await self._load_pending_inbox_map(session, rows, item_ids, sess_ids)
         blocked_map = await self._load_blocked_by_map(session, item_ids)
         progress_map = await self._load_progress_map(session, item_ids)
+        pr_snapshot_map = await self._load_primary_github_pr_snapshots(session, item_ids)
 
         views: list[WorkItemView] = []
         for row in rows:
@@ -1426,6 +1434,7 @@ class WorkItemRepository:
                     pending_inbox_ids=pending_ids,
                     blocked_by_item_ids=tuple(blocked_map.get(row.id, ())),
                     progress=progress_map.get(row.id, WorkItemProgressSummary()),
+                    github_pr_snapshot=pr_snapshot_map.get(row.id),
                     revision=row.revision,
                     created_at=row.created_at,
                     updated_at=row.updated_at,
@@ -1433,6 +1442,79 @@ class WorkItemRepository:
                 )
             )
         return views
+
+    @staticmethod
+    async def _load_github_snapshots_for_links(
+        session: AsyncSession,
+        link_rows: Sequence[WorkItemLinkRow],
+    ) -> dict[str, GitHubLinkSnapshotView]:
+        """批量联查 `github_object_snapshots`，按 `link.id` 映射只读 PR/Issue 实时快照。"""
+        parsed_links: list[tuple[str, tuple[str, str, str, GitHubObjectKind, int]]] = []
+        numbers: set[int] = set()
+        for link in link_rows:
+            if link.link_kind not in ("github_pr", "github_issue"):
+                continue
+            default_kind: GitHubObjectKind = "pr" if link.link_kind == "github_pr" else "issue"
+            parsed = parse_github_ref(link.target_ref, default_kind=default_kind)
+            if parsed is None:
+                continue
+            key = (parsed[0].lower(), parsed[1].lower(), parsed[2].lower(), parsed[3], parsed[4])
+            parsed_links.append((link.id, key))
+            numbers.add(parsed[4])
+        if not parsed_links:
+            return {}
+        rows = list(
+            (
+                await session.execute(
+                    select(GitHubObjectSnapshotRow).where(GitHubObjectSnapshotRow.number.in_(sorted(numbers)))
+                )
+            )
+            .scalars()
+            .all()
+        )
+        by_key: dict[tuple[str, str, str, GitHubObjectKind, int], GitHubLinkSnapshotView] = {
+            (
+                row.host.lower(),
+                row.owner.lower(),
+                row.repo.lower(),
+                cast(GitHubObjectKind, row.kind),
+                row.number,
+            ): row_to_snapshot_view(row)
+            for row in rows
+        }
+        return {link_id: snap for link_id, key in parsed_links if (snap := by_key.get(key)) is not None}
+
+    @classmethod
+    async def _load_primary_github_pr_snapshots(
+        cls,
+        session: AsyncSession,
+        item_ids: Sequence[str],
+    ) -> dict[str, GitHubLinkSnapshotView]:
+        """为列表页 `WorkItemView` 批量水合首个关联 `github_pr` 的实时快照（零 N+1 查询）。"""
+        if not item_ids:
+            return {}
+        link_rows = list(
+            (
+                await session.execute(
+                    select(WorkItemLinkRow)
+                    .where(
+                        WorkItemLinkRow.item_id.in_(item_ids),
+                        WorkItemLinkRow.link_kind == "github_pr",
+                    )
+                    .order_by(WorkItemLinkRow.created_at.asc(), WorkItemLinkRow.id.asc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not link_rows:
+            return {}
+        by_link_id = await cls._load_github_snapshots_for_links(session, link_rows)
+        result: dict[str, GitHubLinkSnapshotView] = {}
+        for link in link_rows:
+            if link.item_id not in result and link.id in by_link_id:
+                result[link.item_id] = by_link_id[link.id]
+        return result
 
     @staticmethod
     async def _load_bot_names(session: AsyncSession, bot_ids: set[str]) -> dict[str, str]:

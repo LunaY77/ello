@@ -6,18 +6,20 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import JsonValue
 
 from ello.core.database import Database, utc
 from ello.core.errors import ResourceNotFoundError, ServerDrainingError
 from ello.core.lifespan import LifespanCoordinator, RunTaskRegistry
-from ello.models import BotRow, WorkflowOverlapPolicy, WorkflowRow, WorkflowRunSource, WorkflowTriggerKind
+from ello.core.logging import log
+from ello.models import BotRow, OnceWaitRow, WorkflowOverlapPolicy, WorkflowRow, WorkflowRunSource, WorkflowTriggerKind
 from ello.services.harness.base import AuthMode
 from ello.services.inbox import InboxService
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.redaction import SecretRedactor
+from ello.services.runs.ports import PRIORITY_WORKFLOW_SCHEDULED
 
 from .compliance import AuthModeResolver, enforce_workflow_cli_compliance
 from .delivery import emit_workflow_global_event, validate_workflow_references
@@ -36,8 +38,8 @@ from .models import (
     workflow_to_view,
 )
 from .once_wait import OnceWaitService
-from .ports import DeliveryPort, WorkflowRunExecutorPort
-from .precheck import PrecheckRunner, parse_precheck_pipeline
+from .ports import DeliveryPort, WorkflowExecutionRequest, WorkflowRunExecutorPort
+from .precheck import PrecheckRunner, parse_precheck_pipeline, render_workflow_prompt
 from .repository import UNSET, WorkflowRepository, WorkflowRunRepository
 from .runner import WorkflowRunner
 from .schedule import compute_next_fire_at, validate_schedule_for_trigger
@@ -102,9 +104,10 @@ class WorkflowEngine:
         )
         effective_redactor = redactor or (realtime.redactor if realtime is not None else SecretRedactor())
         self._auth_mode_resolver = auth_mode_resolver
+        self._executor = executor
         self._wf_repo = WorkflowRepository(db)
         self._run_repo = WorkflowRunRepository(db)
-        self._once_waits = OnceWaitService(db)
+        self._once_waits = OnceWaitService(db, on_wake=self._on_once_wait_wake)
         self._stopped = False
 
         self._runner = WorkflowRunner(
@@ -129,6 +132,7 @@ class WorkflowEngine:
             enforce_compliance=self._enforce_runtime_compliance,
             is_draining=lambda: self.is_draining,
             poll_interval_s=poll_interval_s,
+            on_scheduler_tick=self._once_waits.sweep_expired,
         )
         if self._lifespan is not None:
             self._lifespan.register_ingress_stopper("workflow-engine", self._on_draining)
@@ -466,6 +470,73 @@ class WorkflowEngine:
         """扫描已到期的定时工作流与超时 `OnceWait`，推进下次触发时间并异步派发。"""
         await self._once_waits.sweep_expired()
         return await self._trigger.tick_due()
+
+    async def _on_once_wait_wake(
+        self,
+        row: OnceWaitRow,
+        outcome: Literal["fired", "expired"],
+        payload: dict[str, JsonValue],
+    ) -> None:
+        """`OnceWait` 竞争消费胜出后，经安全栅栏渲染提示词并异步唤醒目标 Bot。"""
+        if self._realtime is not None:
+            self._realtime.publish_global(
+                "once_wait",
+                row.id,
+                "updated",
+                event="once_wait.woken",
+                scope={"bot_id": row.owner_bot_id},
+                payload={
+                    "wait_id": row.id,
+                    "state": outcome,
+                    "event_type": row.event_type,
+                    "work_item_id": row.work_item_id,
+                },
+            )
+        if not row.prompt.strip() or self.is_draining:
+            return
+        bot = await self._wf_repo.get_bot(row.owner_bot_id)
+        if bot is None or bot.enabled == 0 or bot.paused == 1 or bot.archived_at is not None:
+            return
+        event_name = str(payload.get("event_type") or row.event_type)
+        if outcome == "expired":
+            rendered = (
+                f"[Ello once-wait deadline reached ({row.deadline_at})]\n"
+                "No matching event arrived before the deadline; inspect current state now.\n\n"
+                f"{row.prompt}"
+            )
+        else:
+            rendered = render_workflow_prompt(
+                row.prompt,
+                event_name=event_name,
+                event_payload=payload,
+            )
+
+        async def _dispatch_wake() -> None:
+            try:
+                await self._executor.execute(
+                    WorkflowExecutionRequest(
+                        workflow_id=row.id,
+                        workflow_run_id=row.id,
+                        bot_id=row.owner_bot_id,
+                        harness_id=bot.default_harness_id,
+                        prompt=rendered,
+                        trigger_source="event" if outcome == "fired" else "schedule",
+                        priority=PRIORITY_WORKFLOW_SCHEDULED,
+                        workflow_name=f"once-wait:{row.event_type}",
+                        event_name=event_name if outcome == "fired" else None,
+                        event_payload=payload,
+                    )
+                )
+            except Exception as exc:  # noqa: BLE001  # 后台唤醒失败仅记录日志，不破坏事务调用方
+                log.warning(
+                    "OnceWait 异步唤醒目标 Bot 失败",
+                    event_name="once_wait_wake_failed",
+                    wait_id=row.id,
+                    bot_id=row.owner_bot_id,
+                    error=str(exc),
+                )
+
+        self._task_registry.spawn_background(f"once-wait-wake:{row.id}", _dispatch_wake())
 
     async def _require_bot(self, bot_id: str) -> BotRow:
         bot = await self._wf_repo.get_bot(bot_id)

@@ -11,6 +11,7 @@ from ello.models.enums import (
     WorkItemPriority,
     WorkItemStatus,
 )
+from ello.services.github.models import GitHubLinkSnapshotView
 
 MAX_ITEM_TREE_DEPTH = 3
 MAX_ITEM_DEPENDENCIES_PER_NODE = 32
@@ -59,6 +60,7 @@ class WorkItemView(BaseModel):
     pending_inbox_ids: tuple[str, ...] = ()
     blocked_by_item_ids: tuple[str, ...] = ()
     progress: WorkItemProgressSummary = Field(default_factory=WorkItemProgressSummary)
+    github_pr_snapshot: GitHubLinkSnapshotView | None = None
     revision: int = Field(ge=1)
     created_at: str = Field(min_length=1)
     updated_at: str = Field(min_length=1)
@@ -90,6 +92,7 @@ class WorkItemLinkView(BaseModel):
     target_ref: str = Field(min_length=1)
     inbox_item_id: str | None = None
     label: str = ""
+    github_snapshot: GitHubLinkSnapshotView | None = None
     created_at: str = Field(min_length=1)
 
 
@@ -230,6 +233,7 @@ __all__ = [
     "CreateWorkItemDependencyInput",
     "CreateWorkItemInput",
     "CreateWorkItemLinkInput",
+    "GitHubLinkSnapshotView",
     "UpdateWorkItemInput",
     "WorkItemCommentListResponse",
     "WorkItemCommentView",

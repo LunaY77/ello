@@ -20,7 +20,7 @@ from ello.schemas.projects import (
     ProjectListResponse,
     ProjectPatchRequest,
 )
-from ello.services.workspace.repository import UNSET
+from ello.services.workspace.repository import UNSET, Unset
 
 from .project_worktrees import router as project_worktrees_router
 
@@ -175,14 +175,18 @@ async def get_project(pid: str, svc: GitServiceDep) -> ProjectInfo:
 
 @router.patch("/{pid}", response_model=ProjectInfo)
 async def patch_project(pid: str, payload: ProjectPatchRequest, svc: GitServiceDep) -> ProjectInfo:
-    """按乐观锁 `expected_revision` 更新 Project 名称、默认 Bot 或默认分支。"""
+    """按乐观锁 `expected_revision` 更新 Project 名称、默认 Bot、默认分支或项目级 GitHub 账号绑定。"""
     fields = payload.model_fields_set
+    gh_account_json: str | Unset | None = UNSET
+    if "gh_account" in fields:
+        gh_account_json = payload.gh_account.model_dump_json() if payload.gh_account is not None else None
     return await svc.update_project(
         pid,
         expected_revision=payload.expected_revision,
         name=payload.name if ("name" in fields and payload.name is not None) else UNSET,
         default_bot_id=payload.default_bot_id if "default_bot_id" in fields else UNSET,
         default_branch=payload.default_branch if "default_branch" in fields else UNSET,
+        gh_account_json=gh_account_json,
     )
 
 

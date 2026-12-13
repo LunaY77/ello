@@ -207,6 +207,7 @@ export class ApiClient {
   readonly stopConnector: ConnectorsApi['stopConnector'];
   readonly reconnectConnector: ConnectorsApi['reconnectConnector'];
   readonly probeConnector: ConnectorsApi['probeConnector'];
+  readonly getGitHubConnectorStatus: ConnectorsApi['getGitHubConnectorStatus'];
   readonly listConnectorWhitelist: ConnectorsApi['listConnectorWhitelist'];
   readonly addConnectorWhitelist: ConnectorsApi['addConnectorWhitelist'];
   readonly removeConnectorWhitelist: ConnectorsApi['removeConnectorWhitelist'];
@@ -389,6 +390,7 @@ export class ApiClient {
     this.stopConnector = connectors.stopConnector;
     this.reconnectConnector = connectors.reconnectConnector;
     this.probeConnector = connectors.probeConnector;
+    this.getGitHubConnectorStatus = connectors.getGitHubConnectorStatus;
     this.listConnectorWhitelist = connectors.listConnectorWhitelist;
     this.addConnectorWhitelist = connectors.addConnectorWhitelist;
     this.removeConnectorWhitelist = connectors.removeConnectorWhitelist;

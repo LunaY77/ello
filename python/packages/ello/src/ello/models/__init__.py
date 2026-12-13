@@ -1,7 +1,7 @@
 # pyright: strict
 """Ello 控制面 SQLAlchemy 2.0 ORM 模型、领域枚举与 Schema 常量统一出口。
 
-导入本包即自动向 `Base.metadata` 注册全部 40 张规范表（34 张核心业务表 + 3 张浏览器表 + 3 张系统表）。
+导入本包即自动向 `Base.metadata` 注册全部 41 张规范表（35 张核心业务表 + 3 张浏览器表 + 3 张系统表）。
 """
 
 from __future__ import annotations
@@ -28,6 +28,7 @@ from .enums import (
     ID_PREFIX_BROWSER_TAB,
     ID_PREFIX_CODE_COMMENT,
     ID_PREFIX_CONNECTOR,
+    ID_PREFIX_GITHUB_SNAPSHOT,
     ID_PREFIX_INBOX,
     ID_PREFIX_MAIL_THREAD,
     ID_PREFIX_MEMORY_TIDY,
@@ -68,6 +69,10 @@ from .enums import (
     ConnectorConnectionState,
     ConnectorTransportMode,
     ContextBreakdown,
+    GitHubCiStatus,
+    GitHubMergeableState,
+    GitHubObjectKind,
+    GitHubObjectState,
     InboxKind,
     InboxState,
     KanbanStatus,
@@ -106,6 +111,7 @@ from .enums import (
     generate_id,
     validate_page_annotation_payload,
 )
+from .github import GitHubObjectSnapshotRow
 from .inbox import InboxItemRow
 from .session import (
     RunQueueItemRow,
@@ -139,6 +145,7 @@ __all__ = [
     "ID_PREFIX_BROWSER_TAB",
     "ID_PREFIX_CODE_COMMENT",
     "ID_PREFIX_CONNECTOR",
+    "ID_PREFIX_GITHUB_SNAPSHOT",
     "ID_PREFIX_INBOX",
     "ID_PREFIX_MAIL_THREAD",
     "ID_PREFIX_MEMORY_TIDY",
@@ -193,6 +200,11 @@ __all__ = [
     "ConnectorTransportMode",
     "ConnectorWhitelistRow",
     "ContextBreakdown",
+    "GitHubCiStatus",
+    "GitHubMergeableState",
+    "GitHubObjectKind",
+    "GitHubObjectSnapshotRow",
+    "GitHubObjectState",
     "IdempotencyKeyRow",
     "InboxItemRow",
     "InboxKind",

@@ -233,6 +233,7 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
             "ello-swarm",
             "ello-space",
             "ello-chat-visuals",
+            "ello-github",
         }
         assert by_name["shared-skill"]["source"] == "project"
         assert "Project override line 1\nProject override line 2" in by_name["shared-skill"]["description"]
@@ -265,6 +266,7 @@ async def test_harnesses_and_skills_asgi_endpoints(tmp_path: Path) -> None:
             "ello-swarm",
             "ello-space",
             "ello-chat-visuals",
+            "ello-github",
         }
 
         # 6. 非绝对路径 project_root 返回 400

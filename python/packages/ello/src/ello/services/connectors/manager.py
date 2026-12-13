@@ -48,6 +48,7 @@ from .protocol import (
     AdapterRegistry,
     BotAclEntryView,
     ConnectorAdapter,
+    ConnectorConfig,
     ConnectorView,
     InboundSink,
     WhitelistMemberView,
@@ -143,6 +144,11 @@ class ConnectorManager:
     def get_adapter(self, connector_id: str) -> ConnectorAdapter | None:
         """返回运行中的适配器实例（实现 `OutboxAdapterLookup` 协议）。"""
         return self._supervisor.get_adapter(connector_id)
+
+    async def get_adapter_config(self, connector_id: str) -> ConnectorConfig:
+        """返回指定连接器的内部适配器配置快照（仅含 `secret_ref` 引用句柄，绝不含明文）。"""
+        row = await self._require_connector(connector_id)
+        return self._supervisor.to_adapter_config(row)
 
     def set_inbound_sink(self, sink: InboundSink) -> None:
         """绑定入站消息路由接收端（支持打破初始化期循环构造顺序）。"""
