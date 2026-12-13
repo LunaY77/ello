@@ -120,6 +120,7 @@ class ProjectRepository:
         repo_remote: str | None = None,
         git_provider: str | None = None,
         default_bot_id: str | None = None,
+        gh_account_json: str | None = None,
     ) -> ProjectRow:
         """注册新 Project 并登记增量变更。"""
         now = self.db.now()
@@ -136,6 +137,7 @@ class ProjectRepository:
                 repo_remote=repo_remote,
                 git_provider=git_provider,
                 default_bot_id=default_bot_id,
+                gh_account_json=gh_account_json,
                 revision=1,
                 created_at=now,
                 updated_at=now,
@@ -158,6 +160,7 @@ class ProjectRepository:
         git_provider: str | Unset | None = UNSET,
         default_bot_id: str | Unset | None = UNSET,
         archived_at: str | Unset | None = UNSET,
+        gh_account_json: str | Unset | None = UNSET,
     ) -> ProjectRow:
         """按乐观锁 `expected_revision` 更新 Project 元数据。"""
         values: dict[str, Any] = {"updated_at": self.db.now()}
@@ -169,6 +172,7 @@ class ProjectRepository:
             ("git_provider", git_provider),
             ("default_bot_id", default_bot_id),
             ("archived_at", archived_at),
+            ("gh_account_json", gh_account_json),
         ):
             if not isinstance(val, UnsetType):
                 values[key] = val

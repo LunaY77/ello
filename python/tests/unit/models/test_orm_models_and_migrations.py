@@ -33,6 +33,7 @@ from ello.models import bot_folder as bot_folder_models
 from ello.models import browser as browser_models
 from ello.models import connector as connector_models
 from ello.models import enums as enums_mod
+from ello.models import github as github_models
 from ello.models import inbox as inbox_models
 from ello.models import session as session_models
 from ello.models import swarm as swarm_models
@@ -113,11 +114,11 @@ def _inspect_sqlite_schema(conn: sa.Connection) -> dict[str, dict[str, Any]]:
 
 
 def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
-    """导入 `ello.models` 即自动注册全部 40 张表，且无任何 `v2` 命名残留。"""
-    assert len(CORE_BUSINESS_TABLES) == 34
+    """导入 `ello.models` 即自动注册全部 41 张表，且无任何 `v2` 命名残留。"""
+    assert len(CORE_BUSINESS_TABLES) == 35
     assert len(BROWSER_RESERVED_TABLES) == 3
     assert len(SYSTEM_TABLES) == 3
-    assert len(TABLE_NAMES) == 40
+    assert len(TABLE_NAMES) == 41
     assert set(Base.metadata.tables.keys()) == set(TABLE_NAMES)
 
     for table_name in TABLE_NAMES:
@@ -153,6 +154,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
             "MailboxDeliveryRow",
         },
         work_item_models: {"WorkItemRow", "WorkItemCommentRow", "WorkItemLinkRow", "ItemDependencyRow"},
+        github_models: {"GitHubObjectSnapshotRow"},
         browser_models: {"BrowserProfileRow", "BrowserTabRow", "PageAnnotationRow"},
         system_models: {"ChangeEventRow", "IdempotencyKeyRow", "AppSettingRow"},
     }
@@ -164,7 +166,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
             assert issubclass(cls, Base)
             assert getattr(models_pkg, name) is cls
         all_rows |= expected_names
-    assert len(all_rows) == 40
+    assert len(all_rows) == 41
 
     for symbol in (*models_pkg.__all__, *enums_mod.__all__):
         assert "v2" not in symbol.lower(), f"Unexpected v2 symbol in ello.models: {symbol}"
@@ -183,7 +185,7 @@ def test_alembic_discovers_single_initial_revision() -> None:
     assert ALEMBIC_INI_PATH.is_file()
     cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0008_bot_folders_replace_bot_groups"]
+    assert script.get_heads() == ["0009_github_connector_snapshots"]
     rev0 = script.get_revision("0001_initial")
     assert rev0 is not None
     assert rev0.down_revision is None
@@ -208,6 +210,9 @@ def test_alembic_discovers_single_initial_revision() -> None:
     rev7 = script.get_revision("0008_bot_folders_replace_bot_groups")
     assert rev7 is not None
     assert rev7.down_revision == "0007_unify_bot_single_name"
+    rev8 = script.get_revision("0009_github_connector_snapshots")
+    assert rev8 is not None
+    assert rev8.down_revision == "0008_bot_folders_replace_bot_groups"
 
 
 def test_0001_initial_matches_orm_metadata_completely(tmp_path: Path) -> None:
@@ -280,7 +285,7 @@ def test_0001_initial_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> None:
 
             command.upgrade(cfg, "head")
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev == "0008_bot_folders_replace_bot_groups"
+            assert rev == "0009_github_connector_snapshots"
             tables_up = {
                 str(r[0])
                 for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()

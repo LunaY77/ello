@@ -13,6 +13,7 @@ from .bot_offer_routes import router as bot_offer_router
 from .bridge_routes import router as bridge_routes_router
 from .browser_routes import router as browser_routes_router
 from .deps import INTERNAL_API_PREFIX, InternalBridgeDependencies, register_bridge_exception_handlers
+from .github_routes import router as github_router
 from .items_routes import router as items_router
 from .mail_routes import router as mail_router
 from .swarm_routes import router as swarm_router
@@ -71,12 +72,15 @@ def create_internal_bridge_app(
         mount_internal_subrouter(app, bot_offer_router)
     if deps.workbench_stage_service is not None:
         mount_internal_subrouter(app, workbench_router)
+    if deps.github_service is not None:
+        mount_internal_subrouter(app, github_router)
     return app
 
 
 __all__ = [
     "bot_offer_router",
     "create_internal_bridge_app",
+    "github_router",
     "internal_router",
     "items_router",
     "mail_router",

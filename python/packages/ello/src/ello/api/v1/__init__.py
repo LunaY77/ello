@@ -11,6 +11,7 @@ from .bots import router as bots_router
 from .browser import router as browser_router
 from .comments import router as comments_router
 from .connectors import router as connectors_router
+from .connectors import webhook_router as connectors_webhook_router
 from .events import router as events_router
 from .fs import router as fs_router
 from .harnesses import router as harnesses_router
@@ -50,6 +51,7 @@ v1_router.include_router(items_router)
 v1_router.include_router(harnesses_router)
 v1_router.include_router(skills_router)
 v1_router.include_router(connectors_router)
+v1_router.include_router(connectors_webhook_router)
 v1_router.include_router(workflows_router)
 v1_router.include_router(browser_router)
 v1_router.include_router(workbench_router)

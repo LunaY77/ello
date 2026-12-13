@@ -30,6 +30,8 @@ from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
 from ello.services.connectors import ChannelRouter, ConnectorManager, ConnectorOutbox
+from ello.services.connectors.adapters.github import bind_github_adapter_runtime
+from ello.services.github import GitHubNormalizedEvent, GitHubService
 from ello.services.harness import AgyHarness, AgyQuotaSnapshot, NativeHarness
 from ello.services.harness.native_control_tools import NativeControlPlanePorts
 from ello.services.inbox import InboxService
@@ -93,6 +95,7 @@ class RuntimeModules:
     bootstrap_service: BootstrapService
     workbench_lease_manager: WorkbenchLeaseManager
     workbench_stage_service: WorkbenchStageService
+    github_service: GitHubService
 
 
 def build_modules(
@@ -163,7 +166,6 @@ def build_modules(
         hub=realtime_hub,
         on_worktree_sleep=_on_worktree_sleep,
     )
-    pr_service = PrService(git_service)
     file_service = FileService(database, worktree_repo=worktree_repo)
     search_service = SearchService(database, worktree_repo=worktree_repo)
     code_comment_service = CodeCommentService(database, realtime_hub=realtime_hub)
@@ -265,6 +267,27 @@ def build_modules(
         tracing=core.tracing,
         default_workspace_root=paths.home,
     )
+    github_service = GitHubService(
+        database,
+        realtime=realtime_hub,
+        once_waits=workflow_engine.once_waits,
+    )
+    pr_service = PrService(git_service, github_service=github_service)
+
+    async def _dispatch_github_event(event: GitHubNormalizedEvent) -> None:
+        await workflow_engine.trigger_event(event.event_type, payload=event.to_workflow_payload())
+
+    async def _lookup_connector_whitelist_ids(connector_id: str) -> tuple[str, ...]:
+        members = await connector_manager.list_whitelist(connector_id)
+        return tuple(member.peer_id for member in members)
+
+    bind_github_adapter_runtime(
+        github_service=github_service,
+        idempotency_repo=core.idempotency_repo,
+        on_event=_dispatch_github_event,
+        whitelist_lookup=_lookup_connector_whitelist_ids,
+    )
+    lifespan.register_subsystem("github-service", github_service.aclose, order=65)
 
     browser_service = BrowserService(
         db=database,
@@ -317,6 +340,7 @@ def build_modules(
         git_service=git_service,
         bot_offer_port=bot_offer_service,
         workbench_stage_service=workbench_stage_service,
+        github_service=github_service,
         redactor=redactor,
     )
     internal_bridge_app = create_internal_bridge_app(internal_bridge_deps)
@@ -370,6 +394,7 @@ def build_modules(
         bootstrap_service=bootstrap_service,
         workbench_lease_manager=workbench_lease_manager,
         workbench_stage_service=workbench_stage_service,
+        github_service=github_service,
     )
     return resources, registries, modules
 

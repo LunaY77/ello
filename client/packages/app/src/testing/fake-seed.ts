@@ -1169,6 +1169,8 @@ export function createDefaultPrs(stamp: string): PrItem[] {
       status: 'open',
       url: 'https://github.com/ello-ai/ello/pull/128',
       updated_at: stamp,
+      mergeable: 'mergeable',
+      unresolved_threads: 0,
       checks: [
         {
           name: 'pytest tests/test_agents.py — 42 passed',

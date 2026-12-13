@@ -100,6 +100,10 @@ type WorkItemLinkKind = Literal[
     "browser_tab",
     "url",
 ]
+type GitHubObjectKind = Literal["pr", "issue"]
+type GitHubObjectState = Literal["draft", "open", "merged", "closed"]
+type GitHubMergeableState = Literal["mergeable", "conflicted", "unknown"]
+type GitHubCiStatus = Literal["passed", "failed", "pending", "neutral"]
 
 SESSION_PERMISSION_MODES: tuple[SessionPermissionMode, ...] = (
     "ask",
@@ -152,6 +156,7 @@ CORE_BUSINESS_TABLES: tuple[str, ...] = (
     "work_item_links",
     "item_dependencies",
     "bot_folders",
+    "github_object_snapshots",
 )
 
 BROWSER_RESERVED_TABLES: tuple[str, ...] = (
@@ -199,6 +204,7 @@ ID_PREFIX_WORK_ITEM = "witem_"
 ID_PREFIX_WORK_ITEM_COMMENT = "wicmt_"
 ID_PREFIX_WORK_ITEM_LINK = "wilnk_"
 ID_PREFIX_BOT_FOLDER = "bfld_"
+ID_PREFIX_GITHUB_SNAPSHOT = "ghs_"
 
 _CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -280,6 +286,7 @@ __all__ = [
     "ID_PREFIX_BROWSER_TAB",
     "ID_PREFIX_CODE_COMMENT",
     "ID_PREFIX_CONNECTOR",
+    "ID_PREFIX_GITHUB_SNAPSHOT",
     "ID_PREFIX_INBOX",
     "ID_PREFIX_MAIL_THREAD",
     "ID_PREFIX_MEMORY_TIDY",
@@ -320,6 +327,10 @@ __all__ = [
     "ConnectorConnectionState",
     "ConnectorTransportMode",
     "ContextBreakdown",
+    "GitHubCiStatus",
+    "GitHubMergeableState",
+    "GitHubObjectKind",
+    "GitHubObjectState",
     "InboxKind",
     "InboxState",
     "KanbanStatus",

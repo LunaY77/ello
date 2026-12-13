@@ -59,6 +59,18 @@ export type PrStatus = components['schemas']['PrStatus'];
 export type PrCheckStatus = components['schemas']['PrCheckStatus'];
 export type PrUnavailableReason = components['schemas']['PrUnavailableReason'];
 
+export type GitHubAccountBinding =
+  components['schemas']['GitHubAccountBinding'];
+export type GitHubLinkSnapshotView =
+  components['schemas']['GitHubLinkSnapshotView'];
+export type GitHubConnectorStatusView =
+  components['schemas']['GitHubConnectorStatusView'];
+export type GhAccountInfo = components['schemas']['GhAccountInfo'];
+export type GhScopeCheck = components['schemas']['GhScopeCheck'];
+export type RateLimitSnapshot = components['schemas']['RateLimitSnapshot'];
+export type GitHubRepoMappingView =
+  components['schemas']['GitHubRepoMappingView'];
+
 // ---- Work Items（C26 / C27 全局工作项控制面） ----
 
 export type WorkItemStatus = components['schemas']['WorkItemStatus'];

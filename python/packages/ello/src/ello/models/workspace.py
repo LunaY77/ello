@@ -29,6 +29,7 @@ class ProjectRow(RevisionMixin, TimestampMixin, Base):
         nullable=True,
     )
     archived_at: Mapped[str | None] = mapped_column(Text, nullable=True)
+    gh_account_json: Mapped[str | None] = mapped_column(Text, nullable=True, sort_order=102)
 
 
 class WorktreeRow(RevisionMixin, TimestampMixin, Base):

@@ -156,6 +156,7 @@ class GitProjectOps:
         default_bot_id: str | Unset | None = UNSET,
         default_branch: str | Unset | None = UNSET,
         archived_at: str | Unset | None = UNSET,
+        gh_account_json: str | Unset | None = UNSET,
     ) -> ProjectInfo:
         """按乐观锁 `expected_revision` 更新 Project 元数据。"""
         if not isinstance(default_bot_id, UnsetType) and default_bot_id is not None:
@@ -167,6 +168,7 @@ class GitProjectOps:
             default_bot_id=default_bot_id,
             default_branch=default_branch,
             archived_at=archived_at,
+            gh_account_json=gh_account_json,
         )
         info = project_row_to_info(row)
         self._ctx.emit_global(

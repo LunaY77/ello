@@ -6362,6 +6362,88 @@
         "title": "ForkResponse",
         "type": "object"
       },
+      "GhAccountInfo": {
+        "additionalProperties": false,
+        "description": "本机 `gh auth status` 探测到的单个 GitHub 账号状态。",
+        "properties": {
+          "active": {
+            "default": false,
+            "title": "Active",
+            "type": "boolean"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "host": {
+            "minLength": 1,
+            "title": "Host",
+            "type": "string"
+          },
+          "scopes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Scopes",
+            "type": "array"
+          },
+          "source": {
+            "default": "keyring",
+            "title": "Source",
+            "type": "string"
+          },
+          "token_valid": {
+            "default": true,
+            "title": "Token Valid",
+            "type": "boolean"
+          },
+          "user": {
+            "minLength": 1,
+            "title": "User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "user"
+        ],
+        "title": "GhAccountInfo",
+        "type": "object"
+      },
+      "GhScopeCheck": {
+        "additionalProperties": false,
+        "description": "单个必需或可选 GitHub Scope 的检查状态。",
+        "properties": {
+          "present": {
+            "default": false,
+            "title": "Present",
+            "type": "boolean"
+          },
+          "required": {
+            "default": true,
+            "title": "Required",
+            "type": "boolean"
+          },
+          "scope": {
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "scope"
+        ],
+        "title": "GhScopeCheck",
+        "type": "object"
+      },
       "GitCheckpointCreateRequest": {
         "additionalProperties": false,
         "description": "创建轻量非侵入 `git stash create` Checkpoint 的请求体。",
@@ -6868,6 +6950,385 @@
           "unmerged"
         ],
         "type": "string"
+      },
+      "GitHubAccountBinding": {
+        "additionalProperties": false,
+        "description": "项目级 GitHub 账号绑定（持久化至 `projects.gh_account_json`，不污染全局 `gh` 激活态）。",
+        "properties": {
+          "host": {
+            "default": "github.com",
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Host",
+            "type": "string"
+          },
+          "user": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "User",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user"
+        ],
+        "title": "GitHubAccountBinding",
+        "type": "object"
+      },
+      "GitHubAuthMode": {
+        "enum": [
+          "gh_cli",
+          "pat",
+          "github_app"
+        ],
+        "type": "string"
+      },
+      "GitHubCiStatus": {
+        "enum": [
+          "passed",
+          "failed",
+          "pending",
+          "neutral"
+        ],
+        "type": "string"
+      },
+      "GitHubConnectorStatusView": {
+        "additionalProperties": false,
+        "description": "GitHub 连接器结构化实时自检视图（认证方式、账号、Scope、免配额水位与 SSH 映射）。",
+        "properties": {
+          "accounts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GhAccountInfo"
+            },
+            "title": "Accounts",
+            "type": "array"
+          },
+          "active_user": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active User"
+          },
+          "active_watches": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Active Watches",
+            "type": "integer"
+          },
+          "auth_mode": {
+            "$ref": "#/components/schemas/GitHubAuthMode",
+            "default": "gh_cli"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "host": {
+            "default": "github.com",
+            "title": "Host",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "owner_github_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Github Id"
+          },
+          "rate_limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RateLimitSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "refresh_commands": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Refresh Commands",
+            "type": "object"
+          },
+          "repo_mappings": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GitHubRepoMappingView"
+            },
+            "title": "Repo Mappings",
+            "type": "array"
+          },
+          "scope_checks": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GhScopeCheck"
+            },
+            "title": "Scope Checks",
+            "type": "array"
+          },
+          "transport_mode": {
+            "default": "polling",
+            "enum": [
+              "polling",
+              "reverse"
+            ],
+            "title": "Transport Mode",
+            "type": "string"
+          },
+          "webhook_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Webhook Path"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "GitHubConnectorStatusView",
+        "type": "object"
+      },
+      "GitHubLinkSnapshotView": {
+        "additionalProperties": false,
+        "description": "挂载在 `WorkItemLinkView` / `WorkItemView` 上的实时 PR / Issue 只读状态快照。",
+        "properties": {
+          "base_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Branch"
+          },
+          "ci_status": {
+            "$ref": "#/components/schemas/GitHubCiStatus",
+            "default": "pending"
+          },
+          "ci_summary": {
+            "default": "",
+            "title": "Ci Summary",
+            "type": "string"
+          },
+          "head_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Sha"
+          },
+          "host": {
+            "default": "github.com",
+            "minLength": 1,
+            "title": "Host",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/GitHubObjectKind",
+            "default": "pr"
+          },
+          "mergeable": {
+            "$ref": "#/components/schemas/GitHubMergeableState",
+            "default": "unknown"
+          },
+          "number": {
+            "minimum": 1.0,
+            "title": "Number",
+            "type": "integer"
+          },
+          "owner": {
+            "minLength": 1,
+            "title": "Owner",
+            "type": "string"
+          },
+          "repo": {
+            "minLength": 1,
+            "title": "Repo",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/GitHubObjectState",
+            "default": "open"
+          },
+          "synced_at": {
+            "minLength": 1,
+            "title": "Synced At",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "unresolved_threads": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unresolved Threads",
+            "type": "integer"
+          },
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner",
+          "repo",
+          "number",
+          "synced_at"
+        ],
+        "title": "GitHubLinkSnapshotView",
+        "type": "object"
+      },
+      "GitHubMergeableState": {
+        "enum": [
+          "mergeable",
+          "conflicted",
+          "unknown"
+        ],
+        "type": "string"
+      },
+      "GitHubObjectKind": {
+        "enum": [
+          "pr",
+          "issue"
+        ],
+        "type": "string"
+      },
+      "GitHubObjectState": {
+        "enum": [
+          "draft",
+          "open",
+          "merged",
+          "closed"
+        ],
+        "type": "string"
+      },
+      "GitHubRepoMappingView": {
+        "additionalProperties": false,
+        "description": "前端 Connectors 面板展示的受管项目 SSH Alias → GitHub 规范仓库映射条目。",
+        "properties": {
+          "aliased": {
+            "default": false,
+            "title": "Aliased",
+            "type": "boolean"
+          },
+          "bound_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitHubAccountBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "full_name": {
+            "minLength": 1,
+            "title": "Full Name",
+            "type": "string"
+          },
+          "project_id": {
+            "minLength": 1,
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_name": {
+            "minLength": 1,
+            "title": "Project Name",
+            "type": "string"
+          },
+          "raw_host": {
+            "minLength": 1,
+            "title": "Raw Host",
+            "type": "string"
+          },
+          "resolved_host": {
+            "minLength": 1,
+            "title": "Resolved Host",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "project_name",
+          "raw_host",
+          "resolved_host",
+          "full_name"
+        ],
+        "title": "GitHubRepoMappingView",
+        "type": "object"
+      },
+      "GitHubWebhookResponse": {
+        "additionalProperties": false,
+        "description": "直连 GitHub Webhook 接入响应（`POST /v1/connectors/{cid}/webhooks/github`）。",
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          },
+          "delivery_id": {
+            "title": "Delivery Id",
+            "type": "string"
+          },
+          "duplicate": {
+            "default": false,
+            "title": "Duplicate",
+            "type": "boolean"
+          },
+          "emitted_count": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Emitted Count",
+            "type": "integer"
+          },
+          "github_event": {
+            "title": "Github Event",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accepted",
+          "delivery_id",
+          "github_event"
+        ],
+        "title": "GitHubWebhookResponse",
+        "type": "object"
       },
       "GitHunkPatchRequest": {
         "additionalProperties": false,
@@ -9720,6 +10181,10 @@
             "title": "Head Branch",
             "type": "string"
           },
+          "mergeable": {
+            "$ref": "#/components/schemas/GitHubMergeableState",
+            "default": "unknown"
+          },
           "number": {
             "minimum": 1.0,
             "title": "Number",
@@ -9731,6 +10196,12 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "unresolved_threads": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Unresolved Threads",
+            "type": "integer"
           },
           "updated_at": {
             "minLength": 1,
@@ -9943,6 +10414,16 @@
               }
             ],
             "title": "Default Branch"
+          },
+          "gh_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitHubAccountBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "git_provider": {
             "anyOf": [
@@ -10229,6 +10710,16 @@
             "title": "Expected Revision",
             "type": "integer"
           },
+          "gh_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitHubAccountBinding"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "anyOf": [
               {
@@ -10479,6 +10970,71 @@
           "items"
         ],
         "title": "QueueListResponse",
+        "type": "object"
+      },
+      "RateLimitSnapshot": {
+        "additionalProperties": false,
+        "description": "按 `(host, account)` 隔离的 GitHub Core REST 配额水位与熔断状态。",
+        "properties": {
+          "account": {
+            "default": "default",
+            "minLength": 1,
+            "title": "Account",
+            "type": "string"
+          },
+          "degraded": {
+            "default": false,
+            "title": "Degraded",
+            "type": "boolean"
+          },
+          "host": {
+            "default": "github.com",
+            "minLength": 1,
+            "title": "Host",
+            "type": "string"
+          },
+          "limit": {
+            "default": 5000,
+            "minimum": 0.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "remaining": {
+            "default": 5000,
+            "minimum": 0.0,
+            "title": "Remaining",
+            "type": "integer"
+          },
+          "reset_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reset At"
+          },
+          "retry_after_until": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry After Until"
+          },
+          "used": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "title": "RateLimitSnapshot",
         "type": "object"
       },
       "RealtimeHandoffReason": {
@@ -15841,6 +16397,16 @@
             "title": "Done Means",
             "type": "string"
           },
+          "github_pr_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitHubLinkSnapshotView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "minLength": 1,
             "title": "Id",
@@ -16040,6 +16606,16 @@
             "title": "Created At",
             "type": "string"
           },
+          "github_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitHubLinkSnapshotView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "minLength": 1,
             "title": "Id",
@@ -16224,6 +16800,16 @@
             "default": "",
             "title": "Done Means",
             "type": "string"
+          },
+          "github_pr_snapshot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GitHubLinkSnapshotView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "id": {
             "minLength": 1,
@@ -21004,6 +21590,55 @@
         ]
       }
     },
+    "/v1/connectors/{cid}/github/status": {
+      "get": {
+        "description": "获取指定 GitHub 连接器的结构化自检视图（认证账号、Scope 检查、免配额水位与 SSH 仓库映射）。",
+        "operationId": "get_github_connector_status_v1_connectors__cid__github_status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Cid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubConnectorStatusView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Github Connector Status",
+        "tags": [
+          "connectors"
+        ]
+      }
+    },
     "/v1/connectors/{cid}/probe": {
       "post": {
         "description": "执行非破坏性凭据与连通性自检。",
@@ -21195,6 +21830,86 @@
           }
         ],
         "summary": "Stop Connector",
+        "tags": [
+          "connectors"
+        ]
+      }
+    },
+    "/v1/connectors/{cid}/webhooks/github": {
+      "post": {
+        "description": "接收直连 GitHub Webhook：强制校验 `X-Hub-Signature-256`（失败 401）与 `X-GitHub-Delivery` 幂等去重。",
+        "operationId": "receive_github_webhook_v1_connectors__cid__webhooks_github_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cid",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Cid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-GitHub-Event",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "X-Github-Event",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-GitHub-Delivery",
+            "required": false,
+            "schema": {
+              "default": "",
+              "title": "X-Github-Delivery",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Hub-Signature-256",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Hub-Signature-256"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/GitHubWebhookResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Receive Github Webhook",
         "tags": [
           "connectors"
         ]
@@ -23613,7 +24328,7 @@
         ]
       },
       "patch": {
-        "description": "按乐观锁 `expected_revision` 更新 Project 名称、默认 Bot 或默认分支。",
+        "description": "按乐观锁 `expected_revision` 更新 Project 名称、默认 Bot、默认分支或项目级 GitHub 账号绑定。",
         "operationId": "patch_project_v1_projects__pid__patch",
         "parameters": [
           {

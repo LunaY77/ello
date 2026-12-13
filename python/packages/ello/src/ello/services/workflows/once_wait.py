@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import json
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Literal, cast
@@ -76,18 +77,38 @@ def row_to_once_wait_view(row: OnceWaitRow) -> OnceWaitView:
     )
 
 
-def matches_event_filter(event_filter: Mapping[str, JsonValue], payload: Mapping[str, JsonValue]) -> bool:
-    """校验入站事件载荷是否精确匹配 `event_filter`（支持扁平键值相等与 `contains` 子串过滤）。"""
+def matches_event_filter(
+    event_filter: Mapping[str, JsonValue],
+    payload: Mapping[str, JsonValue],
+    *,
+    event_type: str | None = None,
+) -> bool:
+    """校验入站事件载荷是否精确匹配 `event_filter`（支持扁平键值相等、`events` 集合与 `contains` 子串过滤）。"""
     for key, expected in event_filter.items():
         if key == "contains":
             haystack = json.dumps(dict(payload), ensure_ascii=False)
             if str(expected) not in haystack:
                 return False
             continue
+        if key == "events" and isinstance(expected, list):
+            if event_type is None or event_type not in expected:
+                return False
+            continue
         actual = payload.get(key)
         if actual != expected:
             return False
     return True
+
+
+def _matches_wait_event_type(pattern: str, event_type: str) -> bool:
+    cleaned = pattern.strip()
+    if cleaned == event_type:
+        return True
+    if "*" in cleaned or "?" in cleaned:
+        return fnmatch.fnmatchcase(event_type, cleaned)
+    if "," in cleaned:
+        return event_type in {part.strip() for part in cleaned.split(",") if part.strip()}
+    return False
 
 
 class OnceWaitService:
@@ -135,19 +156,27 @@ class OnceWaitService:
         )
         return row_to_once_wait_view(row)
 
+    async def list_armed(self, *, event_type_prefix: str | None = None) -> list[OnceWaitView]:
+        """列举当前处于 `armed` 状态的一次性事件等待项（可选按事件前缀过滤）。"""
+        async with self._db.read_session() as session:
+            stmt = select(OnceWaitRow).where(OnceWaitRow.state == "armed").order_by(OnceWaitRow.created_at.asc())
+            if event_type_prefix:
+                stmt = stmt.where(OnceWaitRow.event_type.like(f"{event_type_prefix}%"))
+            rows = list((await session.execute(stmt)).scalars().all())
+        return [row_to_once_wait_view(row) for row in rows]
+
     async def dispatch_event(
         self,
         event_type: str,
         payload: Mapping[str, JsonValue],
     ) -> list[OnceWaitView]:
-        """匹配同 `event_type` 的 `armed` 等待项，通过单行事务 `WHERE state = 'armed'` 原子竞争消费。"""
+        """匹配同 `event_type`（或通配模式）的 `armed` 等待项，通过单行事务 `WHERE state = 'armed'` 原子竞争消费。"""
         async with self._db.read_session() as session:
             candidates = list(
                 (
                     await session.execute(
                         select(OnceWaitRow).where(
                             OnceWaitRow.state == "armed",
-                            OnceWaitRow.event_type == event_type,
                         )
                     )
                 )
@@ -157,8 +186,10 @@ class OnceWaitService:
         fired_views: list[OnceWaitView] = []
         payload_dict: dict[str, JsonValue] = dict(payload)
         for cand in candidates:
+            if not _matches_wait_event_type(cand.event_type, event_type):
+                continue
             event_filter = _parse_json_dict(cand.event_filter_json)
-            if not matches_event_filter(event_filter, payload_dict):
+            if not matches_event_filter(event_filter, payload_dict, event_type=event_type):
                 continue
             claimed = await self._claim_wait(
                 cand.id, new_state="fired", outcome={"event_type": event_type, "payload": payload_dict}
