@@ -630,8 +630,12 @@ def delete_path_sync(
     except FileNotFoundError as exc:
         raise ResourceNotFoundError(entity="path", entity_id=rel_posix) from exc
 
-    if stat.S_ISLNK(lst.st_mode):
-        os.unlink(logical_target)
+    if stat.S_ISLNK(lst.st_mode) or is_stat_symlink_or_reparse(lst):
+        if stat.S_ISDIR(lst.st_mode) and not stat.S_ISLNK(lst.st_mode):
+            # Windows NTFS Directory Junction / 目录挂载点仅删除连接点本身，绝不追删真实目标目录
+            os.rmdir(logical_target)
+        else:
+            os.unlink(logical_target)
         return
 
     contained = resolve_contained_path(root, raw_rel_path, allow_root=False)

@@ -170,8 +170,8 @@ def _validate_remote_file_url_host(netloc: str, raw_path: str, local_path: str) 
         or any(ch.isspace() for ch in netloc)
     ):
         raise ValueError(f"Malformed file:// host: {netloc!r}")
-    if _WIN_URL_DRIVE_PREFIX_RE.match(raw_path):
-        raise ValueError("Malformed file:// URL combining remote host with Windows drive letter.")
+    if _WIN_URL_DRIVE_PREFIX_RE.match(raw_path) or ":" in local_path:
+        raise ValueError("Malformed file:// URL combining remote host with Windows drive letter or ADS colon.")
     expected_prefix = "\\" if os.name == "nt" else "/"
     if not local_path.startswith(expected_prefix):
         raise ValueError(f"Malformed UNC file:// path: {raw_path!r}")

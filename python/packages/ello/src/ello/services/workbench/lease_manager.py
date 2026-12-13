@@ -525,6 +525,7 @@ class WorkbenchLeaseManager:
 
         self._leases: dict[str, _LeaseRecord] = {}
         self._lock = asyncio.Lock()
+        self._win_job_bind_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._sweeper_task: asyncio.Task[None] | None = None
         self._closed = False
 
@@ -637,12 +638,13 @@ class WorkbenchLeaseManager:
         ports: Sequence[int] = (),
         tab_id: str | None = None,
     ) -> WorkbenchLeaseView:
-        """将已启动的 PTY 终端与精确 PGID 绑定到指定租约（Windows Job Object 挂载在锁外线程池执行）。"""
+        """将已启动的 PTY 终端与精确 PGID 绑定到指定租约（Windows Job Object 挂载在锁外同终端单飞执行）。"""
+        bind_key = (lease_id, terminal_id)
         async with self._lock:
             record = self._leases.get(lease_id)
             if record is None or record.released:
                 raise ResourceNotFoundError(entity="workbench_lease", entity_id=lease_id)
-            existing_job = self._upsert_tracked_terminal_locked(
+            self._upsert_tracked_terminal_locked(
                 record,
                 terminal_id=terminal_id,
                 pgid=pgid,
@@ -652,16 +654,26 @@ class WorkbenchLeaseManager:
             )
             if sys.platform != "win32":
                 return self._to_view(record)
+            bind_lock = self._win_job_bind_locks.setdefault(bind_key, asyncio.Lock())
 
-        # 在锁外工作线程执行 psutil 进程树扫描与 Windows Job Object 挂载，避免阻塞其他租约操作与事件循环
-        bound_job = await asyncio.to_thread(_bind_win_job_object_sync, existing_job, pgid)
-        async with self._lock:
-            return self._commit_bound_win_job_locked(
-                lease_id=lease_id,
-                terminal_id=terminal_id,
-                existing_job=existing_job,
-                bound_job=bound_job,
-            )
+        # 按 `(lease_id, terminal_id)` 单飞并在全局锁外工作线程执行 psutil 进程树扫描与 Job 挂载，
+        # 既不阻塞其他租约操作，又防止并发为同一存活 PID 重复创建多份 KILL_ON_JOB_CLOSE Job Object
+        async with bind_lock:
+            async with self._lock:
+                record = self._leases.get(lease_id)
+                if record is None or record.released:
+                    raise ResourceNotFoundError(entity="workbench_lease", entity_id=lease_id)
+                tracked = record.terminals.get(terminal_id)
+                existing_job = tracked.job_object if tracked is not None else None
+
+            bound_job = await asyncio.to_thread(_bind_win_job_object_sync, existing_job, pgid)
+            async with self._lock:
+                return self._commit_bound_win_job_locked(
+                    lease_id=lease_id,
+                    terminal_id=terminal_id,
+                    existing_job=existing_job,
+                    bound_job=bound_job,
+                )
 
     def _commit_bound_win_job_locked(
         self,
@@ -674,18 +686,19 @@ class WorkbenchLeaseManager:
         record = self._leases.get(lease_id)
         if record is None or record.released:
             if bound_job is not None and bound_job is not existing_job:
-                bound_job.close()
+                bound_job.close_without_kill()
+            self._win_job_bind_locks.pop((lease_id, terminal_id), None)
             raise ResourceNotFoundError(entity="workbench_lease", entity_id=lease_id)
         tracked = record.terminals.get(terminal_id)
         if tracked is None:
             if bound_job is not None and bound_job is not existing_job:
-                bound_job.close()
+                bound_job.close_without_kill()
             return self._to_view(record)
         if tracked.job_object is None or tracked.job_object is existing_job:
             tracked.job_object = bound_job
         elif bound_job is not None and bound_job is not tracked.job_object:
-            # 并发 attach 已绑定了另一份有效 Job Object，释放多余句柄避免泄漏
-            bound_job.close()
+            # 并发 attach 已绑定了另一份有效 Job Object，必须先清零 KILL_ON_JOB_CLOSE 再关句柄，严禁误杀存活进程
+            bound_job.close_without_kill()
         record.last_active_mono = self._monotonic()
         return self._to_view(record)
 
@@ -929,6 +942,9 @@ class WorkbenchLeaseManager:
         all_verdicts: list[ProcessStopVerdict] = []
         all_ports: set[int] = set()
         lease_ids = tuple(rec.lease_id for rec in records)
+        released_set = set(lease_ids)
+        for key in [k for k in self._win_job_bind_locks if k[0] in released_set]:
+            self._win_job_bind_locks.pop(key, None)
 
         # 按会话分组汇总清场回执，避免单次回收产生多条碎片通知
         by_session: dict[str, list[tuple[_LeaseRecord, list[ProcessStopVerdict]]]] = {}

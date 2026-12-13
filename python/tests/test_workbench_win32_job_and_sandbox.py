@@ -77,6 +77,10 @@ def test_file_url_to_local_path_handles_windows_drive_unc_and_encoded_chars() ->
         )
         with pytest.raises(ValueError, match="Malformed file:// URL"):
             file_url_to_local_path("file://server/C:/Users/demo/leak.png", allow_remote_host=True)
+        with pytest.raises(ValueError, match="Malformed file:// URL"):
+            file_url_to_local_path("file://server/C%3A/Windows/win.ini", allow_remote_host=True)
+        with pytest.raises(ValueError, match="Malformed file:// URL"):
+            file_url_to_local_path("file://server/share/leak.png:ads", allow_remote_host=True)
     else:
         assert file_url_to_local_path("file:///var/data/demo/page.html") == "/var/data/demo/page.html"
         assert file_url_to_local_path("file:///var/data/a%2520b.png") == "/var/data/a%20b.png"
@@ -87,6 +91,8 @@ def test_file_url_to_local_path_handles_windows_drive_unc_and_encoded_chars() ->
             file_url_to_local_path("file://fileserver/share/report.html")
         with pytest.raises(ValueError, match="Malformed file:// URL"):
             file_url_to_local_path("file://server/C:/Users/demo/leak.png", allow_remote_host=True)
+        with pytest.raises(ValueError, match="Malformed file:// URL"):
+            file_url_to_local_path("file://server/C%3A/Windows/win.ini", allow_remote_host=True)
 
     with pytest.raises(ValueError, match="Unsupported URL scheme"):
         file_url_to_local_path("https://example.com/index.html")
@@ -452,3 +458,74 @@ async def test_win32_lease_manager_4_level_reclaim_and_host_pid_protection(tmp_p
             assert not psutil.pid_exists(snap_man.pid)
         finally:
             await mgr.close()
+
+
+@_WIN32_ONLY
+@pytest.mark.asyncio
+async def test_r2_win32_concurrent_attach_terminal_and_close_without_kill_preserve_live_process() -> None:
+    """R2-1 回归（Windows 实机）：`close_without_kill()` 与并发 `attach_terminal` 绝不误杀存活进程。"""
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        "import time; time.sleep(60)",
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    job_primary = WindowsJobObject.create()
+    job_dup = WindowsJobObject.create()
+    assert job_primary is not None and job_dup is not None
+    try:
+        # 1. 同一存活 PID 挂载两个 Job Object，重复句柄调用 close_without_kill() 绝不杀死存活进程
+        assert job_primary.assign_pid(proc.pid) is True
+        assert job_dup.assign_pid(proc.pid) is True
+        job_dup.close_without_kill()
+        await asyncio.sleep(0.15)
+        assert proc.returncode is None and psutil.pid_exists(proc.pid)
+
+        # 2. asyncio.gather 并发多次 attach_terminal 绑定同一存活 PID，不得误杀存活进程
+        mgr = WorkbenchLeaseManager(sigterm_grace_seconds=0.25, sigkill_wait_seconds=1.0)
+        try:
+            lease = await mgr.create_or_reuse_lease(level="manual", bot_id="bot_r2", session_id="sess_r2")
+            await asyncio.gather(
+                *(
+                    mgr.attach_terminal(
+                        lease.lease_id,
+                        terminal_id="term_r2_shared",
+                        pgid=proc.pid,
+                        name="concurrent-srv",
+                        ports=(31000 + idx,),
+                    )
+                    for idx in range(8)
+                )
+            )
+            await asyncio.sleep(0.2)
+            assert proc.returncode is None and psutil.pid_exists(proc.pid)
+
+            # 即使手动向已绑定 Job 的终端重复提交新 Job，也应通过 close_without_kill() 释放且不杀进程
+            extra_job = WindowsJobObject.create()
+            assert extra_job is not None
+            assert extra_job.assign_pid(proc.pid) is True
+            mgr._commit_bound_win_job_locked(  # pyright: ignore[reportPrivateUsage]
+                lease_id=lease.lease_id,
+                terminal_id="term_r2_shared",
+                existing_job=None,
+                bound_job=extra_job,
+            )
+            await asyncio.sleep(0.15)
+            assert proc.returncode is None and psutil.pid_exists(proc.pid)
+
+            # 正常回收租约时干净终止存活进程
+            rep = await mgr.reclaim_lease(lease.lease_id, caller_bot_id="bot_r2", caller_session_id="sess_r2")
+            assert rep.stopped_count == 1 and rep.failed_count == 0
+            assert not psutil.pid_exists(proc.pid)
+        finally:
+            await mgr.close()
+    finally:
+        job_dup.close_without_kill()
+        job_primary.close_without_kill()
+        if psutil.pid_exists(proc.pid):
+            with contextlib.suppress(psutil.Error):
+                psutil.Process(proc.pid).kill()
+            with contextlib.suppress(TimeoutError, OSError):
+                await asyncio.wait_for(proc.wait(), timeout=3.0)

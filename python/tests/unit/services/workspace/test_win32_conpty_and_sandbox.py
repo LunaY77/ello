@@ -32,6 +32,7 @@ from ello.services.workspace._paths import (
 )
 from ello.services.workspace.dirs_models import validate_clone_url_sync
 from ello.services.workspace.errors import PathAccessDeniedError
+from ello.services.workspace.file_io import delete_path_sync
 from ello.services.workspace.gitignore import is_within_root
 from ello.services.workspace.ports import PortScanConfig, PortScanner
 from ello.services.workspace.pty import (
@@ -795,3 +796,114 @@ async def test_p2_win32_conpty_ws_process_frame_transitions(tmp_path: Path) -> N
             await pty_manager.close()
         await ws_manager.close()
         await db.close()
+
+
+class _BackpressuredBackendStub:
+    """模拟 POSIX `master_fd` 写背压阻塞的后端替身，验证 `send_signal('SIGINT')` 绝不被写锁死锁（R2-2）。"""
+
+    def __init__(self) -> None:
+        self.pid = 999992
+        self.pgid = 999992
+        self.is_closed = False
+        self.write_started = asyncio.Event()
+        self.release_write = asyncio.Event()
+        self.signals_received: list[str] = []
+
+    def start_reading(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        *,
+        terminal_id: str,
+        read_chunk_bytes: int,
+        on_output: object,
+    ) -> None:
+        _ = (loop, terminal_id, read_chunk_bytes, on_output)
+
+    def drain_output(self, read_chunk_bytes: int, on_output: object) -> None:
+        _ = (read_chunk_bytes, on_output)
+
+    async def write(self, payload: bytes) -> None:
+        _ = payload
+        self.write_started.set()
+        await self.release_write.wait()
+
+    async def resize(self, cols: int, rows: int) -> None:
+        _ = (cols, rows)
+
+    def foreground_pgid_nowait(self) -> int | None:
+        return None
+
+    async def send_signal(self, sig_name: str, sig: object) -> None:
+        _ = sig
+        self.signals_received.append(sig_name)
+
+    async def wait_exit(self) -> int:
+        await asyncio.sleep(30)
+        return 0
+
+    async def reap_residual_members(self) -> None:
+        return None
+
+    async def terminate_gracefully(self, supervisor_task: asyncio.Task[None], config: PtyConfig) -> None:
+        _ = (supervisor_task, config)
+        self.is_closed = True
+
+    async def force_kill(self, config: PtyConfig) -> None:
+        _ = config
+        self.is_closed = True
+
+    def close(self) -> None:
+        self.is_closed = True
+
+
+@pytest.mark.asyncio
+async def test_r2_pty_session_send_signal_not_deadlocked_by_backpressured_write() -> None:
+    """R2-2 回归：`write()` 在写背压阻塞持有 `_write_lock` 时，`send_signal('SIGINT')` 仍能立即投递不死锁。"""
+    stub = _BackpressuredBackendStub()
+    session = PtySession(  # noqa: S604 — 内存 stub 测试，不启动真实进程
+        terminal_id="term_r2_bp",
+        worktree_id="wt_r2_bp",
+        cwd="/tmp",  # noqa: S108 — 纯内存 stub 测试，不触碰磁盘
+        shell="/bin/sh",
+        title="r2-bp",
+        cols=80,
+        rows=24,
+        backend=stub,  # type: ignore[arg-type]
+        config=PtyConfig(),
+        created_at="2026-01-01T00:00:00Z",
+        clock=lambda: datetime.now(UTC),
+    )
+    write_task = asyncio.create_task(session.write(b"x" * 65536))
+    try:
+        await asyncio.wait_for(stub.write_started.wait(), timeout=2.0)
+        # 此时 write_task 正持有 session._write_lock 并阻塞在背压上；SIGINT 必须立即穿透到达后端
+        delivered = await asyncio.wait_for(session.send_signal("SIGINT"), timeout=1.0)
+        assert delivered == "SIGINT"
+        assert stub.signals_received == ["SIGINT"]
+    finally:
+        stub.release_write.set()
+        with contextlib.suppress(BaseException):
+            await asyncio.wait_for(write_task, timeout=2.0)
+        stub.close()
+        session._supervisor_task.cancel()  # pyright: ignore[reportPrivateUsage]
+        with contextlib.suppress(asyncio.CancelledError):
+            await session._supervisor_task  # pyright: ignore[reportPrivateUsage]
+
+
+def test_r2_delete_path_sync_top_level_junction_preserves_real_target_dir(tmp_path: Path) -> None:
+    """R2-3 回归：顶层删除仓内 NTFS Junction / 目录软链 `docs_link` 时仅移除连接点，完整保留真实 `docs` 目录。"""
+    repo = tmp_path / "repo_r2_del"
+    docs = repo / "docs"
+    docs.mkdir(parents=True)
+    note = docs / "important.md"
+    note.write_text("keep-me", encoding="utf-8")
+
+    docs_link = repo / "docs_link"
+    create_dir_link_or_junction(docs_link, docs)
+    assert os.path.lexists(docs_link)
+
+    delete_path_sync(repo, "docs_link", recursive=True)
+
+    assert not os.path.lexists(docs_link)
+    assert docs.is_dir()
+    assert note.read_text(encoding="utf-8") == "keep-me"

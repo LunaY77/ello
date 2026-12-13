@@ -216,6 +216,31 @@ class WindowsJobObject:
                 self._kernel32.CloseHandle(ctypes.c_void_p(handle))
         return terminated
 
+    def close_without_kill(self) -> None:
+        """清除 `KILL_ON_JOB_CLOSE` 标志后再关闭 Job 句柄，避免释放重复句柄时误杀已挂载存活进程（幂等）。"""
+        handle = self._handle
+        if handle is None:
+            return
+        self._handle = None
+        try:
+            cleared = _JobObjectExtendedLimitInformation()
+            cleared.BasicLimitInformation.LimitFlags = 0
+            ok = self._kernel32.SetInformationJobObject(
+                ctypes.c_void_p(handle),
+                _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                ctypes.byref(cleared),
+                ctypes.sizeof(cleared),
+            )
+            if not ok:
+                log.debug(
+                    "SetInformationJobObject 清零 LimitFlags 失败",
+                    event_name="win_job_clear_limit_failed",
+                    win_error=_get_win_last_error(),
+                )
+        finally:
+            with contextlib.suppress(OSError):
+                self._kernel32.CloseHandle(ctypes.c_void_p(handle))
+
     def close(self) -> None:
         """幂等关闭 Job Object 句柄（受 `KILL_ON_JOB_CLOSE` 约束会同步触发内核回收）。"""
         handle = self._handle
