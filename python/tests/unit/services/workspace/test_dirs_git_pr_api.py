@@ -24,6 +24,7 @@ from ello.services.workspace.dirs import DirectoryBrowser
 from ello.services.workspace.git import GitService
 from ello.services.workspace.pr import PrService
 from tests.runtime_helpers import mount_test_runtime
+from tests.unit.services.workspace._win_test_helpers import create_dir_link_or_junction
 
 
 class _Clock:
@@ -213,8 +214,9 @@ async def test_asgi_end_to_end_fs_projects_worktrees_git_and_prs(tmp_path: Path)
     try:
         bot = await BotRepository(db).create(name="api-bot")
         outside = tmp_path.parent / "outside-probe"
+        outside.mkdir(parents=True, exist_ok=True)
         escape_link = tmp_path / "symlink-escape"
-        escape_link.symlink_to(outside)
+        create_dir_link_or_junction(escape_link, outside)
 
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             # 1. Symlink escape on GET /v1/fs/dirs -> 403

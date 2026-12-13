@@ -36,28 +36,45 @@ type TerminalSignalName = Literal[
 ]
 type ClockFn = Callable[[], datetime]
 
-SIGNAL_MAP: dict[str, signal.Signals] = {
-    "SIGINT": signal.SIGINT,
-    "SIGTERM": signal.SIGTERM,
-    "SIGHUP": signal.SIGHUP,
-    "SIGQUIT": signal.SIGQUIT,
-    "SIGTSTP": signal.SIGTSTP,
-    "SIGCONT": signal.SIGCONT,
-    "SIGKILL": signal.SIGKILL,
-    "SIGWINCH": signal.SIGWINCH,
-}
-
-FOREGROUND_JOB_SIGNALS: frozenset[signal.Signals] = frozenset(
+ALLOWED_SIGNAL_NAMES: frozenset[str] = frozenset(
     {
-        signal.SIGINT,
-        signal.SIGQUIT,
-        signal.SIGTSTP,
-        signal.SIGCONT,
-        signal.SIGWINCH,
+        "SIGINT",
+        "SIGTERM",
+        "SIGHUP",
+        "SIGQUIT",
+        "SIGTSTP",
+        "SIGCONT",
+        "SIGKILL",
+        "SIGWINCH",
     }
 )
 
-ALLOWED_SIGNAL_NAMES: frozenset[str] = frozenset(SIGNAL_MAP.keys())
+FOREGROUND_JOB_SIGNAL_NAMES: frozenset[str] = frozenset(
+    {
+        "SIGINT",
+        "SIGQUIT",
+        "SIGTSTP",
+        "SIGCONT",
+        "SIGWINCH",
+    }
+)
+
+
+def _build_platform_signal_map() -> dict[str, signal.Signals]:
+    """按当前宿主平台动态构造可用信号表，避免在 Windows 上访问 POSIX 专有信号属性。"""
+    mapping: dict[str, signal.Signals] = {}
+    for name in ALLOWED_SIGNAL_NAMES:
+        sig_obj: object = getattr(signal, name, None)
+        if isinstance(sig_obj, signal.Signals):
+            mapping[name] = sig_obj
+    return mapping
+
+
+SIGNAL_MAP: dict[str, signal.Signals] = _build_platform_signal_map()
+
+FOREGROUND_JOB_SIGNALS: frozenset[signal.Signals] = frozenset(
+    SIGNAL_MAP[name] for name in FOREGROUND_JOB_SIGNAL_NAMES if name in SIGNAL_MAP
+)
 
 
 def format_utc_iso(dt: datetime) -> str:
@@ -287,15 +304,15 @@ class ByteRingBuffer:
         self._size = 0
 
 
-def normalize_signal_name(raw_signal: str) -> tuple[TerminalSignalName, signal.Signals]:
-    """规范化并校验允许投递给 PTY 终端的 POSIX 信号名。"""
+def normalize_signal_name(raw_signal: str) -> tuple[TerminalSignalName, signal.Signals | None]:
+    """规范化并校验允许投递给 PTY 终端的信号名；在 Windows 下无对应枚举时信号对象为 None。"""
     normalized = raw_signal.strip().upper()
-    if normalized not in SIGNAL_MAP:
+    if normalized not in ALLOWED_SIGNAL_NAMES:
         raise PtyInvalidSignalError(
             f"Unsupported terminal signal '{raw_signal}'. Allowed: {', '.join(sorted(ALLOWED_SIGNAL_NAMES))}.",
             details={"signal": raw_signal},
         )
-    return cast(TerminalSignalName, normalized), SIGNAL_MAP[normalized]
+    return cast(TerminalSignalName, normalized), SIGNAL_MAP.get(normalized)
 
 
 __all__ = [
@@ -304,6 +321,7 @@ __all__ = [
     "DEFAULT_RING_BUFFER_BYTES",
     "DEFAULT_ROWS",
     "FOREGROUND_JOB_SIGNALS",
+    "FOREGROUND_JOB_SIGNAL_NAMES",
     "ID_PREFIX_TERMINAL",
     "MAX_COLS",
     "MAX_ROWS",

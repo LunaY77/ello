@@ -8,6 +8,8 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+import pytest
+
 from ello.services.workspace.ports import (
     CommandOutput,
     PortScanConfig,
@@ -205,6 +207,10 @@ async def test_port_scanner_graceful_fallback_when_lsof_missing_or_empty_exit_1(
     assert fallback_calls_2 == 0
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX /bin/sh background '&' syntax; Windows ConPTY port scan covered in test_win32_conpty_and_sandbox.py",
+)
 async def test_port_scanner_discovers_real_bound_tcp_socket_in_pty_descendant(tmp_path: Path) -> None:
     worktree = tmp_path / "wt_live_port"
     worktree.mkdir()

@@ -8,6 +8,8 @@ import contextlib
 import ipaddress
 import os
 import re
+import shutil
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -204,8 +206,17 @@ def parse_lsof_output(output: str) -> list[RawListeningSocket]:
 
 async def default_run_command(argv: Sequence[str], timeout_sec: float) -> CommandOutput:
     """使用 `asyncio.create_subprocess_exec` 异步执行外部命令并在超时/取消时彻底清理子进程。"""
+    if not argv:
+        raise ValueError("argv must not be empty")
+    exe = argv[0]
+    if "/" not in exe and "\\" not in exe:
+        resolved = shutil.which(exe)
+        if resolved is None:
+            raise FileNotFoundError(exe)
+        exe = resolved
     proc = await asyncio.create_subprocess_exec(
-        *argv,
+        exe,
+        *argv[1:],
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
@@ -237,6 +248,8 @@ def _record_children_sync(root_pid: int, terminal_id: str | None, pid_map: dict[
 
 
 def _collect_sid_siblings_sync(root_sids: Mapping[int, str | None], pid_map: dict[int, str | None]) -> None:
+    if sys.platform == "win32":
+        return
     for proc in psutil.process_iter():
         pid = proc.pid
         if pid in pid_map or pid <= 1:

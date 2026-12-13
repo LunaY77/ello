@@ -19,6 +19,7 @@ from ello.services.workspace._common import (
     run_subprocess,
 )
 from ello.services.workspace.dirs import DirectoryBrowser
+from tests.unit.services.workspace._win_test_helpers import create_dir_link_or_junction
 
 
 async def _git(cwd: Path, *args: str) -> str:
@@ -66,7 +67,7 @@ async def test_list_dirs_rejects_null_bytes_traversal_and_symlink_escapes(tmp_pa
     outside.mkdir()
     (allowed / "normal").mkdir()
     escape_link = allowed / "escape_link"
-    escape_link.symlink_to(outside)
+    create_dir_link_or_junction(escape_link, outside)
 
     browser = DirectoryBrowser(allowed_browse_roots=[allowed])
 
@@ -250,7 +251,8 @@ async def test_async_clone_classifies_auth_error_redacts_secret_and_disables_pro
         assert "top-secret-token" not in done.git_url
         assert "top-secret-token" not in done.error_message
         assert captured_env.get("GIT_TERMINAL_PROMPT") == "0"
-        assert captured_argv[:4] == ["git", "clone", "--progress", "--"]
+        assert Path(captured_argv[0]).stem.lower() == "git"
+        assert captured_argv[1:4] == ["clone", "--progress", "--"]
     finally:
         await browser.aclose()
         await hub.close()

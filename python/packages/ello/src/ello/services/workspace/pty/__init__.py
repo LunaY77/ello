@@ -1,9 +1,13 @@
 # pyright: strict
-"""工作区真实 POSIX PTY 终端管理子包统一导出。"""
+"""工作区跨平台真实 PTY 终端（POSIX PTY / Windows ConPTY）管理子包统一导出。"""
 
 from __future__ import annotations
 
-from ello.services.workspace.pty.env_filter import CredentialFilter
+from ello.services.workspace.pty.env_filter import (
+    CredentialFilter,
+    build_shell_command_args,
+    resolve_shell_sync,
+)
 from ello.services.workspace.pty.manager import PtyManager
 from ello.services.workspace.pty.models import (
     ALLOWED_SIGNAL_NAMES,
@@ -63,5 +67,7 @@ __all__ = [
     "TerminalProcessMetadata",
     "TerminalSignalName",
     "TerminalSnapshot",
+    "build_shell_command_args",
     "normalize_signal_name",
+    "resolve_shell_sync",
 ]

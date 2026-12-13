@@ -19,6 +19,7 @@ from ello.core.errors import (
     InvalidRequestError,
     ResourceNotFoundError,
 )
+from ello.services.workspace._paths import is_stat_symlink_or_reparse
 from ello.services.workspace.errors import (
     FileTooLargeError,
     InvalidWorkspacePathError,
@@ -565,8 +566,12 @@ def _collect_dir_tree_no_follow(target_dir: Path, *, max_nodes: int) -> tuple[li
                         details={"max_delete_nodes": max_nodes},
                     )
                 entry_path = Path(entry.path)
+                is_reparse = entry.is_symlink() or is_stat_symlink_or_reparse(entry.stat(follow_symlinks=False))
                 if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                     files_to_unlink.append(entry_path)
+                elif is_reparse:
+                    # Windows NTFS Directory Junction 仅删除连接点本身，绝不递归跟随删除外部目标
+                    dirs_to_rmdir.append(entry_path)
                 else:
                     dirs_to_rmdir.append(entry_path)
                     stack.append(entry_path)
@@ -625,8 +630,12 @@ def delete_path_sync(
     except FileNotFoundError as exc:
         raise ResourceNotFoundError(entity="path", entity_id=rel_posix) from exc
 
-    if stat.S_ISLNK(lst.st_mode):
-        os.unlink(logical_target)
+    if stat.S_ISLNK(lst.st_mode) or is_stat_symlink_or_reparse(lst):
+        if stat.S_ISDIR(lst.st_mode) and not stat.S_ISLNK(lst.st_mode):
+            # Windows NTFS Directory Junction / 目录挂载点仅删除连接点本身，绝不追删真实目标目录
+            os.rmdir(logical_target)
+        else:
+            os.unlink(logical_target)
         return
 
     contained = resolve_contained_path(root, raw_rel_path, allow_root=False)

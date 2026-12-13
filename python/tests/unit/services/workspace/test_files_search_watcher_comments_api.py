@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,6 +31,10 @@ from ello.services.workspace.files import FileService
 from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello.services.workspace.search import SearchService
 from tests.runtime_helpers import mount_test_runtime
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
+)
 
 _BEARER_VALUE = "test-bearer-value-w2"
 
@@ -179,16 +182,22 @@ async def test_code_comment_crud_isomorphic_anchor_and_concurrent_batch_send(tmp
             assert del_ev.op == "deleted"
             assert del_ev.entity_id == c2.id
 
-        # 逃逸软链路径不可创建批注
-        outside = tmp_path / "outside.txt"
+        # 逃逸软链路径不可创建批注（无文件软链权限的 Windows 回退为目录联接实测）
+        outside_dir = tmp_path / "outside_dir"
+        outside_dir.mkdir()
+        outside = outside_dir / "outside.txt"
         outside.write_text("nope", encoding="utf-8")
-        os.symlink(outside, repo / "escape.py")
+        if try_create_file_symlink(repo / "escape.py", outside):
+            escaped_rel = "escape.py"
+        else:
+            create_dir_link_or_junction(repo / "escape_dir", outside_dir)
+            escaped_rel = "escape_dir/outside.txt"
         with pytest.raises(Exception) as exc_info:
             await service.create_comment(
                 CreateCodeCommentInput(
                     session_id=session_id,
                     worktree_id=worktree_id,
-                    file_path="escape.py",
+                    file_path=escaped_rel,
                     start_line=1,
                     end_line=1,
                     body="Should fail",

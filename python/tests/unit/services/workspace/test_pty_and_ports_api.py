@@ -12,6 +12,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi import APIRouter, FastAPI
 from pydantic import JsonValue, TypeAdapter
 from starlette.types import Message, Scope
@@ -163,7 +164,7 @@ async def test_default_router_enforces_bearer_auth_ws_auth_and_422_jsonable_enco
     hub = RealtimeHub()
     pty_manager = PtyManager(
         worktree_repo=wt_repo,
-        config=PtyConfig(default_shell="/bin/sh", login_shell=False),
+        config=PtyConfig(default_shell=None if sys.platform == "win32" else "/bin/sh", login_shell=False),
         realtime_hub=hub,
     )
     port_scanner = PortScanner(
@@ -295,6 +296,10 @@ async def test_default_router_enforces_bearer_auth_ws_auth_and_422_jsonable_enco
         await db.close()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX /bin/sh syntax; Windows ConPTY WS E2E covered in test_win32_conpty_and_sandbox.py",
+)
 async def test_ws_real_pty_end_to_end_streaming_resize_signal_reconnect_and_ports(tmp_path: Path) -> None:
     db, wt_repo, wid, repo_dir = await _setup_db_with_worktree(tmp_path)
     coord = LifespanCoordinator(shutdown_grace_sec=3.0)
@@ -470,7 +475,7 @@ async def test_ws_router_fails_closed_when_no_auth_configured(tmp_path: Path) ->
     db, wt_repo, wid, _repo_dir = await _setup_db_with_worktree(tmp_path)
     pty_manager = PtyManager(
         worktree_repo=wt_repo,
-        config=PtyConfig(default_shell="/bin/sh", login_shell=False),
+        config=PtyConfig(default_shell=None if sys.platform == "win32" else "/bin/sh", login_shell=False),
     )
     app = FastAPI()
     register_exception_handlers(app)
@@ -478,7 +483,7 @@ async def test_ws_router_fails_closed_when_no_auth_configured(tmp_path: Path) ->
     # 未配置 token / ws_token / ws_token_verifier -> 必须默认关闭拒绝（4401）
     app.include_router(default_terminals_router, prefix="/v1")
     try:
-        snap = await pty_manager.create_terminal(wid, args=["-i"])
+        snap = await pty_manager.create_terminal(wid, args=None if sys.platform == "win32" else ["-i"])
         ws = _AsgiWebSocketClient(app, f"/v1/terminals/{snap.id}/ws", headers={"Authorization": "Bearer anything"})
         first = await ws.connect()
         assert first["type"] == "websocket.close"
@@ -489,6 +494,10 @@ async def test_ws_router_fails_closed_when_no_auth_configured(tmp_path: Path) ->
         await db.close()
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX /bin/sh syntax; Windows ConPTY natural exit covered in test_win32_conpty_and_sandbox.py",
+)
 async def test_ws_natural_exit_control_errors_and_exited_reconnect_replay(tmp_path: Path) -> None:
     db, wt_repo, wid, _repo_dir = await _setup_db_with_worktree(tmp_path)
     ws_manager = WebSocketManager(default_token="ws_exit_" + "cred")
@@ -597,6 +606,10 @@ async def _recv_process_frame(
             raise AssertionError(f"WebSocket closed early while waiting for process active={expected_active}")
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX /bin/sh syntax; Windows ConPTY process frame covered in test_win32_conpty_and_sandbox.py",
+)
 async def test_ws_emits_process_frames_when_foreground_command_runs_and_stops(tmp_path: Path) -> None:
     """回归 P1-2：PTY WS 连接后先下发 `process(active=false)`，运行前台命令后下发 `active=true`，中断后恢复 `false`。"""
     db, wt_repo, wid, _repo_dir = await _setup_db_with_worktree(tmp_path)

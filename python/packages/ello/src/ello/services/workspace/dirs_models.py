@@ -9,12 +9,19 @@ import os
 import re
 import shutil
 import stat
+import time
 from collections.abc import Awaitable, Callable
 from typing import Literal
+from urllib import request as _urllib_request
 from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ello.services.workspace._paths import (
+    has_ntfs_ads_syntax,
+    is_windows_drive_relative_path,
+    is_windows_root_relative_path,
+)
 from ello.services.workspace._subprocess import (
     classify_git_error,
     is_within_roots,
@@ -185,6 +192,49 @@ def exists_and_is_dir_sync(path: str) -> tuple[bool, bool]:
     return (os.path.exists(path), os.path.isdir(path))
 
 
+_url2pathname: Callable[[str], str] = _urllib_request.url2pathname  # pyright: ignore[reportDeprecated]
+
+
+def _file_clone_url_to_local_path(raw_url: str) -> str:
+    """将本机 `file://` 克隆地址严格单次解码为平台本地路径，拒绝非本地主机与畸形 UNC 拼接。
+
+    设计说明：
+    - `urllib.request.url2pathname` 内部已执行一次百分号解码，因此严禁预先对 `parsed.path` 调用 `unquote`，
+      避免 `%2520` 被双重解码为 `' '` 或 `%252e%252e` 被双重解码为 `..`；
+    - 拒绝非空且非 `localhost` 的远程主机（防止 Windows SMB 外连及 `file://server/C:/...` 拼接出 `\\\\serverC:\\...`）。
+    """
+    parsed = urlsplit(raw_url)
+    if parsed.scheme.lower() != "file":
+        raise InvalidWorkspacePathError(
+            f"Unsupported file clone URL scheme: {parsed.scheme!r}",
+            details={"field": "git_url"},
+        )
+    netloc = unquote(parsed.netloc)
+    raw_path = parsed.path
+
+    if os.name == "nt" and len(netloc) == 2 and netloc[1] == ":" and netloc[0].isalpha():
+        local_path = _url2pathname(f"/{netloc}{raw_path}")
+    else:
+        if netloc and netloc.lower() != "localhost":
+            raise PathAccessDeniedError(
+                f"Remote host in file:// clone URL is forbidden: {netloc!r}",
+                details={"field": "git_url"},
+            )
+        local_path = _url2pathname(raw_path)
+
+    if "\x00" in local_path or is_windows_drive_relative_path(local_path) or is_windows_root_relative_path(local_path):
+        raise PathAccessDeniedError(
+            "Local file:// clone source resolves to an unsafe or non-absolute path.",
+            details={"field": "git_url"},
+        )
+    if has_ntfs_ads_syntax(local_path):
+        raise PathAccessDeniedError(
+            "Local file:// clone source contains forbidden NTFS ADS syntax.",
+            details={"field": "git_url"},
+        )
+    return local_path
+
+
 def _validate_scheme_clone_url_sync(cleaned: str, allowed_roots: tuple[str, ...]) -> tuple[str, str]:
     parsed = urlsplit(cleaned)
     scheme = parsed.scheme.lower()
@@ -194,13 +244,14 @@ def _validate_scheme_clone_url_sync(cleaned: str, allowed_roots: tuple[str, ...]
             details={"field": "git_url", "scheme": scheme},
         )
     if scheme == "file":
-        local_real = os.path.realpath(unquote(parsed.path))
+        local_real = os.path.realpath(_file_clone_url_to_local_path(cleaned))
         if not is_within_roots(local_real, allowed_roots):
             raise PathAccessDeniedError(
                 "Local file:// clone source is outside allowed browse roots.",
                 details={"field": "git_url"},
             )
-        return (cleaned, local_real)
+        # 将实际执行 git clone 的 exec_url 绑定为经校验的 canonical local_real，杜绝 URL 编码差异绕过
+        return (local_real, local_real)
     if not parsed.hostname:
         raise InvalidWorkspacePathError("git_url is missing a host.", details={"field": "git_url"})
     return (cleaned, redact_url_credentials(cleaned))
@@ -234,15 +285,15 @@ def validate_clone_url_sync(raw_url: str, allowed_roots: tuple[str, ...]) -> tup
 
 
 def derive_repo_name_from_url(git_url: str) -> str:
-    """从 Git 仓库地址提取默认目标目录名。"""
-    trimmed = git_url.rstrip("/")
+    """从 Git 仓库地址提取默认目标目录名（兼容 Windows 反斜杠路径）。"""
+    trimmed = git_url.rstrip("/\\")
     if "://" in trimmed:
         path_part = urlsplit(trimmed).path.rstrip("/")
     elif ":" in trimmed and not os.path.isabs(trimmed):
-        path_part = trimmed.rsplit(":", 1)[-1].rstrip("/")
+        path_part = trimmed.rsplit(":", 1)[-1].rstrip("/\\")
     else:
         path_part = trimmed
-    leaf = path_part.rsplit("/", 1)[-1]
+    leaf = path_part.replace("\\", "/").rsplit("/", 1)[-1]
     if leaf.endswith(".git"):
         leaf = leaf[:-4]
     return validate_single_name(leaf, label="name")
@@ -351,19 +402,41 @@ async def run_git_init(target_real: str, safe_branch: str) -> None:
     )
 
 
+def _rmtree_force_readonly(func: Callable[[str], object], path: str, _exc: BaseException) -> None:
+    """Windows `.git/objects/pack` 等文件带只读属性时先解除只读位再重试删除。"""
+    with contextlib.suppress(OSError):
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+
+
+def _rmtree_with_retry_sync(target_path: str) -> None:
+    """在 Windows 句柄释放短暂延迟下重试删除半成品克隆目录。"""
+    for attempt in range(4):
+        if not os.path.lexists(target_path):
+            return
+        try:
+            shutil.rmtree(target_path, onexc=_rmtree_force_readonly)
+        except OSError:
+            if attempt < 3:
+                time.sleep(0.05 * (attempt + 1))
+                continue
+        else:
+            return
+
+
 async def cleanup_clone_failure(
     proc: asyncio.subprocess.Process | None,
     target_path: str,
     owned_target: bool,
 ) -> None:
-    """终止失败的克隆子进程并清理其创建的半成品目录。"""
+    """终止失败的克隆子进程并等待句柄释放后彻底清理半成品目录。"""
     if proc is not None and proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ProcessLookupError, asyncio.CancelledError):
             await proc.wait()
     if owned_target:
-        await asyncio.to_thread(shutil.rmtree, target_path, True)
+        await asyncio.to_thread(_rmtree_with_retry_sync, target_path)
 
 
 __all__ = [
