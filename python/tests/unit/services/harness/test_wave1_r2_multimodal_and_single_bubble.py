@@ -7,7 +7,6 @@ import asyncio
 import base64
 import json
 import os
-import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -35,6 +34,7 @@ from ello.services.sessions.segments import compile_message_payload
 from ello_agent import AgentSpec
 from ello_agent.images import validate_user_input
 from ello_agent.messages import Message, coerce_part, project
+from tests.support import write_python_cli_script
 
 _ONE_PIXEL_PNG_BYTES = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
@@ -48,9 +48,7 @@ def _clock() -> datetime:
 
 
 def _write_exec(path: Path, body: str) -> Path:
-    path.write_text("#!/usr/bin/env python3\n" + body.lstrip(), encoding="utf-8")
-    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
-    return path
+    return write_python_cli_script(path, body)
 
 
 async def test_compile_message_payload_keeps_single_input_text_with_browser_comments_and_images(

@@ -1,6 +1,6 @@
 """项目指令与环境信息 source：收集顺序、git 边界、缺失文件、只读取一次、装配条件和内置定义。"""
 
-import os
+import platform
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -96,7 +96,14 @@ async def test_agents_md_then_ello_md_in_each_directory(repo: Path, tmp_path: Pa
 
 
 async def test_ello_md_identical_to_agents_md_appears_once(repo: Path) -> None:
-    (repo / "pkg/sub/ELLO.md").symlink_to(repo / "pkg/sub/AGENTS.md")
+    from tests.support import symlinks_supported
+
+    sub_agents = repo / "pkg/sub/AGENTS.md"
+    sub_ello = repo / "pkg/sub/ELLO.md"
+    if symlinks_supported():
+        sub_ello.symlink_to(sub_agents)
+    else:
+        sub_ello.write_text(sub_agents.read_text(encoding="utf-8"), encoding="utf-8")
     (repo / "ELLO.md").write_text("\n  root rules  \n")
     source = ProjectInstructionsSource(LocalEnvironment(repo / "pkg/sub"), None)
     assert await texts(source) == [
@@ -133,8 +140,7 @@ async def test_unreadable_instruction_file_fails_the_first_build(repo: Path) -> 
 
 
 async def test_environment_info(repo: Path, tmp_path: Path) -> None:
-    uname_info = os.uname()
-    uname = f"{uname_info.sysname} {uname_info.release}"
+    uname = f"{platform.system()} {platform.release()}"
     [info] = await texts(EnvironmentInfoSource(LocalEnvironment(repo / "pkg")))
     assert f"Working directory: {repo / 'pkg'}" in info and f"Platform: {uname}" in info
     assert "Is a git repository: yes" in info and "Today's date:" not in info

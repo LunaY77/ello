@@ -17,7 +17,7 @@ from ello import __version__
 from ello.core.errors import DomainError, TosViolationError
 from ello.core.logging import log
 from ello.services.realtime import SecretRedactor, SessionEventType, redact_tool_output
-from ello_agent.environment import stop_process_group
+from ello_agent.environment import WinJobObject, attach_process_to_job, stop_process_group
 
 from ._tracing_bridge import HarnessSpanBridge
 from .agy_guard import (
@@ -248,6 +248,7 @@ class AgyAcpClient:
         on_server_request: ServerRequestCallback | None = None,
     ) -> None:
         self._proc = proc
+        self._job: WinJobObject | None = attach_process_to_job(proc.pid)
         self._stop_grace_seconds = stop_grace_seconds
         self._on_notification = on_notification
         self._on_server_request = on_server_request
@@ -516,9 +517,12 @@ class AgyAcpClient:
                 task.cancel()
         if self._proc.returncode is None:
             with contextlib.suppress(ProcessLookupError, OSError):
-                await stop_process_group(self._proc.pid, self._stop_grace_seconds)
+                await stop_process_group(self._proc.pid, self._stop_grace_seconds, job_handle=self._job)
             with contextlib.suppress(ProcessLookupError, OSError, TimeoutError):
                 await asyncio.wait_for(self._proc.wait(), timeout=2.0)
+        if self._job is not None:
+            self._job.close()
+            self._job = None
         for task in (self._stdout_task, self._stderr_task):
             if task is not None and not task.done():
                 task.cancel()

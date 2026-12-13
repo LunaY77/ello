@@ -8,6 +8,7 @@ import contextlib
 import ipaddress
 import os
 import socket
+import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -78,15 +79,25 @@ class LocalInternalBridgeServer:
 
     def _bind_socket_sync(self) -> tuple[socket.socket, str]:
         if self._uds_path is not None:
-            self._uds_path.parent.mkdir(parents=True, exist_ok=True)
-            if self._uds_path.exists():
-                self._uds_path.unlink()
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.bind(str(self._uds_path))
-            os.chmod(self._uds_path, 0o600)
-            sock.listen(128)
-            sock.setblocking(False)
-            return sock, f"unix://{self._uds_path}"
+            if sys.platform != "win32" and hasattr(socket, "AF_UNIX"):
+                self._uds_path.parent.mkdir(parents=True, exist_ok=True)
+                if self._uds_path.exists():
+                    self._uds_path.unlink()
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.bind(str(self._uds_path))
+                os.chmod(self._uds_path, 0o600)
+                sock.listen(128)
+                sock.setblocking(False)
+                return sock, f"unix://{self._uds_path}"
+            # Windows 不稳定支持 UDS/0600 权限语义，自动回退本地回环随机端口 127.0.0.1:0
+            log.debug(
+                "Windows 平台不支持内部桥接 UDS，已回退至本地回环 127.0.0.1:0",
+                event_name="internal_bridge_uds_fallback_loopback",
+                requested_uds=str(self._uds_path),
+            )
+            self._uds_path = None
+            self._host = "127.0.0.1"
+            self._port = 0
 
         bind_host = self._host or "127.0.0.1"
         family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET

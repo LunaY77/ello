@@ -5,9 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import re
-import shutil
 from asyncio.subprocess import PIPE
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -15,7 +13,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ello_agent.environment import stop_process_group
+from ello_agent.environment import (
+    WinJobObject,
+    attach_process_to_job,
+    process_group_spawn_kwargs,
+    resolve_argv_executable,
+    resolve_executable_path,
+    stop_process_group,
+)
 from ello_agent.session import ChangedFileEntry
 
 from ._tracing_bridge import StreamLlmUsage
@@ -235,14 +240,8 @@ class SubprocessStreamState:
 
 
 def resolve_executable(binary: str, *, env: Mapping[str, str] | None = None) -> str | None:
-    """定位可执行文件路径；支持绝对路径与 PATH 查找。"""
-    candidate = Path(binary)
-    if candidate.is_absolute() or os.sep in binary:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-        return None
-    search_path = env.get("PATH") if env is not None else None
-    return shutil.which(binary, path=search_path)
+    """跨平台定位可执行文件路径；Windows 下补齐 `PATHEXT` 默认值，支持 `.cmd`/`.bat`/`.exe` 并过滤 `.ps1`。"""
+    return resolve_executable_path(binary, env=env)
 
 
 async def probe_cli_version(
@@ -256,26 +255,38 @@ async def probe_cli_version(
     resolved = resolve_executable(binary, env=env)
     if resolved is None:
         return False, None
+    argv = resolve_argv_executable((resolved, *args), env=env)
     proc: asyncio.subprocess.Process | None = None
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            resolved,
-            *args,
+    job: WinJobObject | None = None
+    creating = asyncio.ensure_future(
+        asyncio.create_subprocess_exec(
+            *argv,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=PIPE,
             stderr=PIPE,
             env=dict(env) if env is not None else None,
-            start_new_session=True,
+            **process_group_spawn_kwargs(),
         )
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    )
+    try:
+        spawned = await asyncio.shield(creating)
+        proc = spawned
+        job = attach_process_to_job(spawned.pid)
+        stdout_b, stderr_b = await asyncio.wait_for(spawned.communicate(), timeout=timeout)
+    except asyncio.CancelledError:
+        await _cleanup_cancelled_probe(creating, proc, job=job)
+        raise
     except TimeoutError:
-        await _cleanup_probe_process(proc)
+        await _cleanup_probe_process(proc, job=job)
         return True, None
     except OSError:
         return False, None
+    finally:
+        if job is not None:
+            job.close()
 
     combined = f"{stdout_b.decode('utf-8', errors='replace')}\n{stderr_b.decode('utf-8', errors='replace')}".strip()
-    if proc.returncode != 0 and not combined:
+    if spawned.returncode != 0 and not combined:
         return True, None
     match = _VERSION_RE.search(combined)
     if match is not None:
@@ -284,10 +295,34 @@ async def probe_cli_version(
     return True, first_line or None
 
 
-async def _cleanup_probe_process(proc: asyncio.subprocess.Process | None) -> None:
+async def _cleanup_cancelled_probe(
+    creating: asyncio.Future[asyncio.subprocess.Process],
+    proc: asyncio.subprocess.Process | None,
+    *,
+    job: WinJobObject | None = None,
+) -> None:
+    spawned = proc
+    if spawned is None:
+        with contextlib.suppress(OSError, RuntimeError, asyncio.CancelledError):
+            spawned = await creating
+    if spawned is not None:
+        if job is None:
+            job = attach_process_to_job(spawned.pid)
+        try:
+            await _cleanup_probe_process(spawned, job=job)
+        finally:
+            if job is not None:
+                job.close()
+
+
+async def _cleanup_probe_process(
+    proc: asyncio.subprocess.Process | None,
+    *,
+    job: WinJobObject | None = None,
+) -> None:
     if proc is None or proc.returncode is not None:
         return
-    await stop_process_group(proc.pid, 2.0)
+    await stop_process_group(proc.pid, 2.0, job_handle=job)
     with contextlib.suppress(ProcessLookupError):
         await proc.wait()
 

@@ -1,8 +1,8 @@
 """JsonlSessionStore：SessionStore 的本机实现，每个会话一个按 UTC 日期分层的 JSONL 文件。"""
 
 import asyncio
-import fcntl
 import os
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -20,6 +20,7 @@ from ello_agent.context import Checkpoint
 from ello_agent.errors import SessionInvalidError, SessionLockedError, SessionNotFoundError
 from ello_agent.messages import Message
 
+from ._file_lock import is_same_file_identity, try_lock_fd, unlock_fd
 from .records import RECORD, HeaderRecord, PruneData, SessionHeader, SessionRecord, record_of
 from .store import Listeners, WriterData, valid_id
 from .summary import Fold, SessionPage, SessionSummary, page
@@ -237,11 +238,12 @@ class JsonlSessionStore:
             writer.write_header(header)
             os.fsync(file.fileno())
         except BaseException:
-            self._remove(path)
             if writer is not None:
                 writer.release()
             else:
+                unlock_fd(file.fileno())
                 file.close()
+            self._remove(path)
             raise
         logger.debug("Created session file for session_id={}", header.id)
         return writer
@@ -288,9 +290,19 @@ class JsonlSessionStore:
         except FileNotFoundError as exc:
             raise _not_found(session_id) from exc
         try:
-            with file:
-                _lock_and_verify(file, path)
-                path.unlink()
+            if sys.platform != "win32":
+                with file:
+                    _lock_and_verify(file, path)
+                    path.unlink()
+            else:
+                # Windows 不允许删除已被打开的文件句柄，先验锁再解锁关闭句柄后 unlink。
+                with file:
+                    _lock_and_verify(file, path)
+                    unlock_fd(file.fileno())
+                try:
+                    path.unlink()
+                except FileNotFoundError as exc:
+                    raise _not_found(session_id) from exc
         except _FileReplacedError as exc:
             raise _not_found(session_id) from exc
         with self._state_lock:
@@ -348,6 +360,7 @@ class JsonlWriter:
     def release(self) -> Path:
         """不 fsync 直接关闭文件并释放锁，返回文件路径；只用于丢弃被取消的 create/open 打开的会话。"""
         self._closed = True
+        unlock_fd(self._file.fileno())
         self._file.close()
         self._release(False)
         return Path(self._file.name)
@@ -462,16 +475,10 @@ def _discard_opened(opened: tuple["JsonlWriter", list[SessionRecord]]) -> None:
 
 
 def _lock_and_verify(file: BinaryIO, path: Path) -> None:
-    try:
-        fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError as exc:
-        raise SessionLockedError() from exc
-    fstat = os.fstat(file.fileno())
-    try:
-        pstat = path.stat()
-    except FileNotFoundError as exc:
-        raise _FileReplacedError() from exc
-    if fstat.st_nlink == 0 or (fstat.st_dev, fstat.st_ino) != (pstat.st_dev, pstat.st_ino):
+    if not try_lock_fd(file.fileno()):
+        raise SessionLockedError()
+    if not is_same_file_identity(file, path):
+        unlock_fd(file.fileno())
         raise _FileReplacedError()
 
 
@@ -503,6 +510,7 @@ def _fsync_and_close(file: BinaryIO) -> None:
     try:
         os.fsync(file.fileno())
     finally:
+        unlock_fd(file.fileno())
         file.close()
 
 

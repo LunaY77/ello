@@ -14,7 +14,13 @@ from pydantic import JsonValue
 from ello.core.errors import DomainError
 from ello.core.logging import log
 from ello.services.realtime import SessionEventType, redact_tool_output
-from ello_agent.environment import stop_process_group
+from ello_agent.environment import (
+    WinJobObject,
+    attach_process_to_job,
+    process_group_spawn_kwargs,
+    resolve_argv_executable,
+    stop_process_group,
+)
 
 from ._tracing_bridge import HarnessSpanBridge, to_bridge_run_status
 from .base import (
@@ -55,6 +61,7 @@ class SubprocessRunHandle:
         self._state: RunLifecycleState = "pending"
         self._cancelled = False
         self._proc: asyncio.subprocess.Process | None = None
+        self._job: WinJobObject | None = None
         self._stdin_lock = asyncio.Lock()
         self._stdin_closed = False
         self._stop_task: asyncio.Task[None] | None = None
@@ -160,7 +167,9 @@ class SubprocessRunHandle:
         if proc is None or proc.returncode is not None:
             return
         if self._stop_task is None:
-            self._stop_task = asyncio.create_task(stop_process_group(proc.pid, self._harness.stop_grace_seconds))
+            self._stop_task = asyncio.create_task(
+                stop_process_group(proc.pid, self._harness.stop_grace_seconds, job_handle=self._job)
+            )
         await asyncio.shield(self._stop_task)
         with contextlib.suppress(ProcessLookupError, OSError):
             await proc.wait()
@@ -191,23 +200,26 @@ class SubprocessRunHandle:
         executable = self._harness.resolve_binary(env)
         argv = self._harness.build_argv(self._request, executable=executable)
         assert_no_prompt_cli_args(argv)
+        launch_argv = resolve_argv_executable(argv, env=env)
         creating = asyncio.ensure_future(
             asyncio.create_subprocess_exec(
-                *argv,
+                *launch_argv,
                 cwd=str(self._request.boundary.cwd),
                 env=env,
                 stdin=PIPE,
                 stdout=PIPE,
                 stderr=PIPE,
-                start_new_session=True,
+                **process_group_spawn_kwargs(),
                 limit=STDOUT_STREAM_LIMIT_BYTES,
             )
         )
         try:
-            return await asyncio.shield(creating)
+            proc = await asyncio.shield(creating)
         except asyncio.CancelledError:
             await _reap_cancelled_spawn(creating, self._harness.stop_grace_seconds)
             raise
+        self._job = attach_process_to_job(proc.pid)
+        return proc
 
     async def _drain_stderr(self, stream: asyncio.StreamReader) -> None:
         while chunk := await stream.read(4096):
@@ -459,6 +471,9 @@ class SubprocessRunHandle:
         await self._close_stdin()
         if self._proc is not None and self._proc.returncode is None:
             await self._stop_process_group_once()
+        if self._job is not None:
+            self._job.close()
+            self._job = None
         self._span_bridge.finish_run(status="cancelled")
         if self._state != "closing":
             self._transition("closing")

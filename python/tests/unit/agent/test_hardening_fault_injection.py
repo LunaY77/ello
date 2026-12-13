@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import time
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
@@ -321,14 +322,15 @@ def test_retry_policy_and_sse_overflow_classification() -> None:
 async def test_compaction_working_ledger_no_tool_overwrite_and_pruning(tmp_path: Path) -> None:
     # 初始化真实临时 git 仓库
     env = LocalEnvironment(tmp_path)
-    for git_cmd in (
-        "git init",
-        'git config user.email "test@example.com"',
-        'git config user.name "Test"',
+    for git_argv in (
+        ("git", "init"),
+        ("git", "config", "user.email", "test@example.com"),
+        ("git", "config", "user.name", "Test"),
     ):
-        await env.commands.run(git_cmd)
+        await env.commands.run(git_argv)
     await env.files.write("base.py", "x = 1\n")
-    await env.commands.run("git add . && git commit -m init")
+    await env.commands.run(("git", "add", "."))
+    await env.commands.run(("git", "commit", "-m", "init"))
 
     # 通过 bash 修改的文件（非 edit 工具）
     await env.files.write("via_bash.py", "y = 2\n")
@@ -529,26 +531,37 @@ async def test_tool_resilience_edit_bash_read_grep_and_file_state(tmp_path: Path
     with pytest.raises(ToolError, match="content hash changed"):
         await edit_tool.call(EditArgs(file_path="hash_check.txt", old_string="aaaa", new_string="cccc"), ctx)
 
-    # 3. bash：非交互 env、跨轮 cd/export、超时保留前置输出、后台 cmd & 不挂 FD
+    # 3. bash：非交互 env、超时保留前置输出（POSIX 额外验证跨轮 cd/export 与后台 cmd &）
     bash = BashTool()
-    env_out = await bash.call(BashArgs(command="echo $CI:$GIT_TERMINAL_PROMPT:$NO_COLOR"), ctx)
-    assert env_out.stdout.strip() == "true:0:1"
+    if sys.platform != "win32":
+        env_out = await bash.call(BashArgs(command="echo $CI:$GIT_TERMINAL_PROMPT:$NO_COLOR"), ctx)
+        assert env_out.stdout.strip() == "true:0:1"
 
-    sub = tmp_path / "subdir"
-    sub.mkdir()
-    await bash.call(BashArgs(command="cd subdir && export MY_TEST_TOKEN=hello_42"), ctx)
-    persisted = await bash.call(BashArgs(command="pwd && echo $MY_TEST_TOKEN"), ctx)
-    lines = persisted.stdout.strip().splitlines()
-    assert await asyncio.to_thread(os.path.realpath, lines[0]) == await asyncio.to_thread(os.path.realpath, sub)
-    assert lines[1] == "hello_42"
+        sub = tmp_path / "subdir"
+        sub.mkdir()
+        await bash.call(BashArgs(command="cd subdir && export MY_TEST_TOKEN=hello_42"), ctx)
+        persisted = await bash.call(BashArgs(command="pwd && echo $MY_TEST_TOKEN"), ctx)
+        lines = persisted.stdout.strip().splitlines()
+        assert await asyncio.to_thread(os.path.realpath, lines[0]) == await asyncio.to_thread(os.path.realpath, sub)
+        assert lines[1] == "hello_42"
 
-    with pytest.raises(ToolTimeoutError, match="BEFORE_TIMEOUT_MARKER"):
-        await bash.call(BashArgs(command="echo BEFORE_TIMEOUT_MARKER; sleep 5", timeout=1), ctx)
+        with pytest.raises(ToolTimeoutError, match="BEFORE_TIMEOUT_MARKER"):
+            await bash.call(BashArgs(command="echo BEFORE_TIMEOUT_MARKER; sleep 5", timeout=1), ctx)
 
-    t0 = time.monotonic()
-    bg_fd = await bash.call(BashArgs(command="sleep 30 & echo QUICK_DONE", timeout=5), ctx)
-    assert "QUICK_DONE" in bg_fd.stdout
-    assert time.monotonic() - t0 < 3.0
+        t0 = time.monotonic()
+        bg_fd = await bash.call(BashArgs(command="sleep 30 & echo QUICK_DONE", timeout=5), ctx)
+        assert "QUICK_DONE" in bg_fd.stdout
+        assert time.monotonic() - t0 < 3.0
+    else:
+        env_out = await bash.call(
+            BashArgs(command='Write-Output "$($env:CI):$($env:GIT_TERMINAL_PROMPT):$($env:NO_COLOR)"'),
+            ctx,
+        )
+        assert env_out.stdout.strip() == "true:0:1"
+        with pytest.raises(ToolTimeoutError, match="BEFORE_TIMEOUT_MARKER"):
+            await bash.call(
+                BashArgs(command="Write-Output BEFORE_TIMEOUT_MARKER; Start-Sleep -Seconds 5", timeout=1), ctx
+            )
 
     # 4. read 40K 字符硬上限
     big_file = tmp_path / "big.txt"
@@ -749,22 +762,24 @@ async def test_bash_state_file_preserves_40kb_tail_and_true_env_delta(tmp_path: 
     bash = BashTool()
 
     # 1. >40KB 输出尾部断言绝不被状态捕获挤丢
-    out = await bash.call(
-        BashArgs(command='python3 -c \'print("x" * 45000); print("TAIL_ASSERTION_MARKER_134")\''),
-        ctx,
-    )
+    if sys.platform != "win32":
+        tail_cmd = 'python3 -c \'print("x" * 45000); print("TAIL_ASSERTION_MARKER_134")\''
+    else:
+        tail_cmd = 'Write-Output ("x" * 45000); Write-Output "TAIL_ASSERTION_MARKER_134"'
+    out = await bash.call(BashArgs(command=tail_cmd), ctx)
     assert "TAIL_ASSERTION_MARKER_134" in out.stdout
 
-    # 2. 未变更的宿主机环境变量（如 HOME / PATH）不污染 env_delta，新增与 unset 精准生效
-    assert "HOME" not in ctx.shell_state.env_delta
-    assert "PATH" not in ctx.shell_state.env_delta
-    await bash.call(BashArgs(command="export ELLO_DELTA_ONLY=val_134"), ctx)
-    assert ctx.shell_state.env_delta.get("ELLO_DELTA_ONLY") == "val_134"
-    assert "HOME" not in ctx.shell_state.env_delta
-    await bash.call(BashArgs(command="unset ELLO_DELTA_ONLY"), ctx)
-    assert "ELLO_DELTA_ONLY" not in ctx.shell_state.env_delta
-    check_unset = await bash.call(BashArgs(command="echo ${ELLO_DELTA_ONLY:-gone}"), ctx)
-    assert check_unset.stdout.strip() == "gone"
+    # 2. POSIX 下校验未变更的宿主机环境变量不污染 env_delta，新增与 unset 精准生效
+    if sys.platform != "win32":
+        assert "HOME" not in ctx.shell_state.env_delta
+        assert "PATH" not in ctx.shell_state.env_delta
+        await bash.call(BashArgs(command="export ELLO_DELTA_ONLY=val_134"), ctx)
+        assert ctx.shell_state.env_delta.get("ELLO_DELTA_ONLY") == "val_134"
+        assert "HOME" not in ctx.shell_state.env_delta
+        await bash.call(BashArgs(command="unset ELLO_DELTA_ONLY"), ctx)
+        assert "ELLO_DELTA_ONLY" not in ctx.shell_state.env_delta
+        check_unset = await bash.call(BashArgs(command="echo ${ELLO_DELTA_ONLY:-gone}"), ctx)
+        assert check_unset.stdout.strip() == "gone"
     await env.aclose()
 
 

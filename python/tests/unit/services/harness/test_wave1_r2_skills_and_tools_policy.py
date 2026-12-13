@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import stat
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -38,6 +36,7 @@ from ello_agent.library import DirectoryLibrary
 from ello_agent.models import ModelClientPool, ModelResolver, ResolvedModel
 from ello_agent.session import DagJsonlSessionStore
 from ello_agent.skills import SkillLoader
+from tests.support import symlinks_supported, write_python_cli_script
 
 
 class _Clock:
@@ -54,9 +53,7 @@ class _DummyResolver(ModelResolver):
 
 
 def _write_exec(path: Path, body: str) -> Path:
-    path.write_text("#!/usr/bin/env python3\n" + body.lstrip(), encoding="utf-8")
-    os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
-    return path
+    return write_python_cli_script(path, body)
 
 
 def _list_dir_names(directory: Path) -> list[str]:
@@ -69,6 +66,7 @@ def test_parse_allowed_skills_strips_legacy_source_prefixes() -> None:
     assert parse_allowed_skills("[]") == ()
 
 
+@pytest.mark.skipif(not symlinks_supported(), reason="Windows host lacks symlink privilege for skill_mount")
 async def test_context_pack_reconciles_skill_mount_excludes_global_builtin_and_filters_browser_skill(
     tmp_path: Path,
 ) -> None:

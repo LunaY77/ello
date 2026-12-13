@@ -453,7 +453,7 @@ class Settings(BaseSettings):
         origin = str(path)
         toml_data: dict[str, Any] = {}
         if path.exists():
-            if path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH):
+            if os.name == "posix" and (path.stat().st_mode & (stat.S_IRGRP | stat.S_IROTH)):
                 log.warning(
                     f"{path} may contain API keys and is accessible by other users; run `chmod 600 {path}`",
                     event_name="config_file_insecure_permissions",

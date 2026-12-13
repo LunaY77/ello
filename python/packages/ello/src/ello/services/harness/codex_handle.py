@@ -18,7 +18,13 @@ from pydantic import JsonValue
 from ello.core.errors import DomainError
 from ello.core.logging import log
 from ello.services.realtime import SessionEventType
-from ello_agent.environment import stop_process_group
+from ello_agent.environment import (
+    WinJobObject,
+    attach_process_to_job,
+    process_group_spawn_kwargs,
+    resolve_argv_executable,
+    stop_process_group,
+)
 
 from ._tracing_bridge import HarnessSpanBridge, to_bridge_run_status
 from .base import (
@@ -75,6 +81,7 @@ class CodexDualTrackHandle:
         self._state: RunLifecycleState = "pending"
         self._cancelled = False
         self._proc: asyncio.subprocess.Process | None = None
+        self._job: WinJobObject | None = None
         self._fallback_handle: HarnessRunHandle | None = None
         self._stdin_lock = asyncio.Lock()
         self._rpc_id = 0
@@ -207,7 +214,9 @@ class CodexDualTrackHandle:
         if proc is None or proc.returncode is not None:
             return
         if self._stop_task is None:
-            self._stop_task = asyncio.create_task(stop_process_group(proc.pid, self._harness.stop_grace_seconds))
+            self._stop_task = asyncio.create_task(
+                stop_process_group(proc.pid, self._harness.stop_grace_seconds, job_handle=self._job)
+            )
         await asyncio.shield(self._stop_task)
         with contextlib.suppress(ProcessLookupError, OSError):
             await proc.wait()
@@ -302,23 +311,26 @@ class CodexDualTrackHandle:
         executable = self._harness.resolve_binary(env)
         argv = self._harness.build_app_server_argv(self._request, executable=executable)
         assert_no_prompt_cli_args(argv)
+        launch_argv = resolve_argv_executable(argv, env=env)
         creating = asyncio.ensure_future(
             asyncio.create_subprocess_exec(
-                *argv,
+                *launch_argv,
                 cwd=str(self._request.boundary.cwd),
                 env=env,
                 stdin=PIPE,
                 stdout=PIPE,
                 stderr=PIPE,
-                start_new_session=True,
+                **process_group_spawn_kwargs(),
                 limit=STDOUT_STREAM_LIMIT_BYTES,
             )
         )
         try:
-            return await asyncio.shield(creating)
+            proc = await asyncio.shield(creating)
         except asyncio.CancelledError:
             await _reap_cancelled_spawn(creating, self._harness.stop_grace_seconds)
             raise
+        self._job = attach_process_to_job(proc.pid)
+        return proc
 
     def _resolve_app_server_failure(self, returncode: int | None) -> BaseException | None:
         if self._stream_state.terminal_error is not None:
@@ -378,7 +390,7 @@ class CodexDualTrackHandle:
         if proc.stdin is not None and not proc.stdin.is_closing():
             with contextlib.suppress(OSError):
                 proc.stdin.close()
-        if not self._stream_state.turn_completed and not self._cancelled and proc.returncode is None:
+        if not self._cancelled and proc.returncode is None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(proc.wait(), timeout=0.5)
         returncode = proc.returncode
@@ -411,6 +423,9 @@ class CodexDualTrackHandle:
             await self._fallback_handle.cancel()
         if self._proc is not None and self._proc.returncode is None:
             await self._stop_proc()
+        if self._job is not None:
+            self._job.close()
+            self._job = None
 
     async def _attempt_primary_track(self, timeout: float | None) -> HarnessRunResult | None:
         async with self._harness.concurrency_gate.acquire():

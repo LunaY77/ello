@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from ello.core.logging import log
+from ello_agent.environment import process_group_spawn_kwargs, resolve_argv_executable
 
 from .agy_acp_rpc import (
     ACP_MAX_LINE_BYTES,
@@ -418,15 +419,16 @@ class AgyAcpSharedServerPool:
                 await existing.aclose()
 
             argv = build_shared_server_argv(executable, isolated_gemini_dir=isolated_gemini_dir)
+            launch_argv = resolve_argv_executable(argv, env=cleaned_env)
             cwd_str = str(home_dir if home_dir.is_dir() else Path.cwd())
             proc = await asyncio.create_subprocess_exec(
-                *argv,
+                *launch_argv,
                 cwd=cwd_str,
                 env=cleaned_env,
                 stdin=PIPE,
                 stdout=PIPE,
                 stderr=PIPE,
-                start_new_session=True,
+                **process_group_spawn_kwargs(),
                 limit=ACP_MAX_LINE_BYTES,
             )
             client = AgyAcpClient(proc, stop_grace_seconds=self._stop_grace_seconds)
