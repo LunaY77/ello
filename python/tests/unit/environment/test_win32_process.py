@@ -82,6 +82,40 @@ def test_resolve_executable_handles_cmd_default_pathext_and_filters_ps1(tmp_path
     assert "-File" in wrapped and str(ps1_only) in wrapped and wrapped[-1] == "--flag"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PATHEXT non-exec filter and dotted name test")
+def test_resolve_executable_filters_js_vbs_and_supports_dotted_names(tmp_path: Path) -> None:
+    """校验 PATHEXT 过滤 `.js`/`.vbs` 等不可直接 CreateProcess 的脚本，并支持带点命令名（如 `python3.12`/`my.cli`）。"""
+    bin_dir = tmp_path / "tools"
+    bin_dir.mkdir()
+    # 1. 仅存在 .js / .vbs 时即使在 PATHEXT 靠前位置也不应命中，避免 WinError 193
+    (bin_dir / "scriptonly.js").write_text("console.log('js')\n", encoding="utf-8")
+    (bin_dir / "scriptonly.vbs").write_text("WScript.Echo 1\n", encoding="utf-8")
+    env_dirty = {"PATH": str(bin_dir), "PATHEXT": ".JS;.VBS;.MSC;.CPL;.PS1;.CMD;.EXE"}
+    assert resolve_executable_path("scriptonly", env=env_dirty) is None
+
+    # 若同目录同时存在 .js/.vbs 与 .cmd，应跳过 .js/.vbs 命中 .cmd，且保留 PATHEXT 中 .CMD > .EXE 优先级
+    (bin_dir / "mytool.js").write_text("console.log('js')\n", encoding="utf-8")
+    (bin_dir / "mytool.vbs").write_text("WScript.Echo 1\n", encoding="utf-8")
+    mytool_cmd = bin_dir / "mytool.cmd"
+    mytool_exe = bin_dir / "mytool.exe"
+    mytool_cmd.write_text("@echo off\r\necho cmd\r\n", encoding="utf-8")
+    mytool_exe.write_bytes(b"")
+    assert resolve_executable_path("mytool", env=env_dirty) == str(mytool_cmd)
+
+    # 2. 带点号的可执行名（python3.12 -> python3.12.exe；my.cli -> my.cli.cmd）：裸名与绝对路径均应命中
+    py_exe = bin_dir / "python3.12.exe"
+    py_exe.write_bytes(b"")
+    dotted_cmd = bin_dir / "my.cli.cmd"
+    dotted_cmd.write_text("@echo off\r\necho dotted\r\n", encoding="utf-8")
+
+    assert resolve_executable_path("python3.12", env=env_dirty) == str(py_exe)
+    assert resolve_executable_path(str(bin_dir / "python3.12"), env=env_dirty) == str(py_exe)
+    assert resolve_executable_path("my.cli", env=env_dirty) == str(dotted_cmd)
+    assert resolve_executable_path(str(bin_dir / "my.cli"), env=env_dirty) == str(dotted_cmd)
+    assert resolve_executable_path("my.cli.cmd", env=env_dirty) == str(dotted_cmd)
+    assert resolve_executable_path(str(dotted_cmd), env=env_dirty) == str(dotted_cmd)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object native test")
 async def test_win_job_object_terminates_parent_and_grandchild_tree(tmp_path: Path) -> None:
     """实测 Windows WinJobObject 绑定父进程后，终止 Job Object 可原子级回收父进程与孙进程。"""

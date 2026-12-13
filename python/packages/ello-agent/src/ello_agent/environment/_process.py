@@ -213,7 +213,11 @@ def _lookup_env_ci(env: Mapping[str, str] | None, key: str) -> str | None:
 
 
 def _windows_pathext_list(env: Mapping[str, str] | None) -> tuple[str, ...]:
-    """解析 Windows `PATHEXT`，补齐 `.COM;.EXE;.BAT;.CMD` 默认值并过滤不可由 `CreateProcess` 直接运行的 `.PS1`。"""
+    """解析 Windows `PATHEXT`，仅保留与 `.com`/`.exe`/`.bat`/`.cmd` 的交集并按优先级补齐缺失默认项。
+
+    过滤 `.ps1`/`.vbs`/`.js`/`.msc`/`.cpl` 等不可直接交给 `CreateProcess` 的扩展名，
+    避免 `asyncio.create_subprocess_exec` 命中非原生可执行脚本后报 `WinError 193`。
+    """
     raw = _lookup_env_ci(env, "PATHEXT") or os.environ.get("PATHEXT") or _DEFAULT_WIN_PATHEXT
     exts: list[str] = []
     for item in raw.split(os.pathsep):
@@ -222,7 +226,7 @@ def _windows_pathext_list(env: Mapping[str, str] | None) -> tuple[str, ...]:
             continue
         if not cleaned.startswith("."):
             cleaned = f".{cleaned}"
-        if cleaned == ".ps1":
+        if cleaned not in _WIN_DIRECT_EXEC_EXTS:
             continue
         if cleaned not in exts:
             exts.append(cleaned)
@@ -232,33 +236,30 @@ def _windows_pathext_list(env: Mapping[str, str] | None) -> tuple[str, ...]:
     return tuple(exts)
 
 
+def _has_known_windows_exec_suffix(path: Path, exts: tuple[str, ...]) -> bool:
+    """判断路径后缀是否已是可识别的 Windows 可执行扩展名（位于 `exts` 或 `.ps1`）。"""
+    suffix = path.suffix.lower()
+    return bool(suffix) and (suffix in exts or suffix == ".ps1")
+
+
 def _resolve_windows_path_candidate(candidate: Path, exts: tuple[str, ...]) -> str | None:
-    suffix = candidate.suffix.lower()
-    if candidate.is_file() and (suffix != ".ps1" or suffix == ".ps1"):
-        # 显式传入带后缀路径（含 .exe/.cmd/.bat/.ps1）时直接命中；无后缀优先匹配同目录 .exe/.cmd 等 shim
-        if suffix:
-            return str(candidate)
-        for ext in exts:
-            with_ext = candidate.with_name(candidate.name + ext)
-            if with_ext.is_file():
-                return str(with_ext)
-        return str(candidate)
-    if not suffix:
-        for ext in exts:
-            with_ext = candidate.with_name(candidate.name + ext)
-            if with_ext.is_file():
-                return str(with_ext)
-    return None
+    if _has_known_windows_exec_suffix(candidate, exts):
+        return str(candidate) if candidate.is_file() else None
+    for ext in exts:
+        with_ext = candidate.with_name(candidate.name + ext)
+        if with_ext.is_file():
+            return str(with_ext)
+    return str(candidate) if candidate.is_file() else None
 
 
 def _search_windows_path(binary: str, search_path: str, exts: tuple[str, ...]) -> str | None:
-    has_ext = bool(Path(binary).suffix)
+    has_exec_ext = _has_known_windows_exec_suffix(Path(binary), exts)
     for raw_dir in search_path.split(os.pathsep):
         cleaned_dir = raw_dir.strip().strip('"')
         if not cleaned_dir:
             continue
         base = Path(cleaned_dir) / binary
-        if has_ext:
+        if has_exec_ext:
             if base.is_file():
                 return str(base)
             continue
@@ -273,8 +274,9 @@ def resolve_executable_path(binary: str, *, env: Mapping[str, str] | None = None
     """跨平台定位可执行文件路径。
 
     - POSIX：支持绝对/相对路径（检查 `X_OK`）与 `PATH` 查找。
-    - Windows：识别 `/` 与 `\\`，补齐 `PATHEXT` 默认值，优先解析 `.exe`/`.com`/`.cmd`/`.bat` 并过滤不可直接
-      `CreateProcess` 执行的 `.ps1` shim，避免 `asyncio.create_subprocess_exec` 报 `WinError 2` / `WinError 193`。
+    - Windows：识别 `/` 与 `\\`，仅保留 `PATHEXT` 与 `.com`/`.exe`/`.bat`/`.cmd` 的交集并补齐默认项，
+      过滤 `.ps1`/`.vbs`/`.js` 等不可直接 `CreateProcess` 执行的扩展名，同时支持 `python3.12`/`my.cli`
+      等带点号命令名，避免 `WinError 2` / `WinError 193`。
     """
     if not binary or not binary.strip():
         return None
