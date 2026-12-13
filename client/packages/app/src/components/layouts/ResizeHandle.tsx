@@ -53,10 +53,23 @@ export function ResizeHandle({
   const width = effectiveWidth ?? storedWidth;
 
   const [dragging, setDragging] = useState(false);
-  const drag = useRef<{ x: number; width: number; scale: number } | null>(null);
+  const drag = useRef<{
+    pointerId: number;
+    x: number;
+    width: number;
+    scale: number;
+  } | null>(null);
 
-  const stopDrag = () => {
+  const stopDrag = (pointerId?: number) => {
     if (!drag.current) return;
+    if (
+      pointerId !== undefined &&
+      pointerId !== 0 &&
+      drag.current.pointerId !== 0 &&
+      drag.current.pointerId !== pointerId
+    ) {
+      return;
+    }
     drag.current = null;
     setDragging(false);
     onDraggingChange?.(false);
@@ -98,12 +111,18 @@ export function ResizeHandle({
       }}
       onDoubleClick={resetDefault}
       onPointerDown={(event) => {
+        if (drag.current) return;
         const scale =
           14 /
           parseFloat(
             getComputedStyle(document.documentElement).fontSize || '14',
           );
-        drag.current = { x: event.clientX, width, scale };
+        drag.current = {
+          pointerId: event.pointerId,
+          x: event.clientX,
+          width,
+          scale,
+        };
         setDragging(true);
         onDraggingChange?.(true);
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -111,12 +130,25 @@ export function ResizeHandle({
       onPointerMove={(event) => {
         const start = drag.current;
         if (!start) return;
+        if (
+          event.pointerId !== 0 &&
+          start.pointerId !== 0 &&
+          event.pointerId !== start.pointerId
+        ) {
+          return;
+        }
         const delta = (event.clientX - start.x) * start.scale;
         applyWidth(isRight ? start.width - delta : start.width + delta);
       }}
-      onPointerUp={stopDrag}
-      onPointerCancel={stopDrag}
-      onLostPointerCapture={stopDrag}
+      onPointerUp={(event) => {
+        stopDrag(event.pointerId);
+      }}
+      onPointerCancel={(event) => {
+        stopDrag(event.pointerId);
+      }}
+      onLostPointerCapture={() => {
+        stopDrag();
+      }}
       className="group relative w-px shrink-0 bg-border outline-none"
     >
       {/* 15px 隐形抓取热区 */}
@@ -124,14 +156,14 @@ export function ResizeHandle({
         aria-hidden
         className="absolute -inset-x-[7px] inset-y-0 z-20 cursor-col-resize"
       />
-      {/* 居中 3px 引导带：hover 200ms 延迟，拖拽中或 focus-visible 零延迟 */}
+      {/* 居中 3px 引导带：精细指针 hover 180ms 延迟，拖拽中或 focus-visible 零延迟 */}
       <span
         aria-hidden
         className={cn(
-          'pointer-events-none absolute inset-y-0 left-1/2 z-20 w-[3px] -translate-x-1/2 transition-opacity duration-150',
+          'pointer-events-none absolute inset-y-0 left-1/2 z-20 w-[3px] -translate-x-1/2 transition-opacity duration-[150ms] ease-[var(--ease-out)]',
           dragging
             ? 'bg-foreground/35 opacity-100 delay-0'
-            : 'bg-foreground/20 opacity-0 group-hover:opacity-100 group-hover:delay-200 group-focus-visible:bg-foreground/35 group-focus-visible:opacity-100 group-focus-visible:delay-0',
+            : 'bg-foreground/20 opacity-0 group-focus-visible:bg-foreground/35 group-focus-visible:opacity-100 group-focus-visible:delay-0 pointer-hover:group-hover:opacity-100 pointer-hover:group-hover:delay-[180ms]',
         )}
       />
     </div>

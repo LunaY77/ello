@@ -1475,8 +1475,9 @@ export function ItemDetailView({
                       if (morph === 'allow') {
                         return (
                           <div
+                            key={`${inboxItem.id}:allow`}
                             data-testid={`morph-allow-${inboxItem.id}`}
-                            className="flex items-center gap-1.5"
+                            className="ello-enter-morph flex items-center gap-1.5"
                           >
                             <Button
                               type="button"
@@ -1530,8 +1531,9 @@ export function ItemDetailView({
                       if (morph === 'deny') {
                         return (
                           <div
+                            key={`${inboxItem.id}:deny`}
                             data-testid={`morph-deny-${inboxItem.id}`}
-                            className="flex items-center gap-1.5"
+                            className="ello-enter-morph flex items-center gap-1.5"
                           >
                             <Button
                               type="button"
@@ -1580,7 +1582,10 @@ export function ItemDetailView({
                       }
                       if (morph === 'deny-reason') {
                         return (
-                          <div className="space-y-1.5">
+                          <div
+                            key={`${inboxItem.id}:deny-reason`}
+                            className="ello-enter-morph space-y-1.5"
+                          >
                             <input
                               type="text"
                               value={reasonText}
@@ -1648,7 +1653,10 @@ export function ItemDetailView({
                         );
                       }
                       return (
-                        <div className="flex items-center gap-1.5">
+                        <div
+                          key={`${inboxItem.id}:idle`}
+                          className="ello-enter-morph ello-enter-morph--return flex items-center gap-1.5"
+                        >
                           <Button
                             type="button"
                             size="xs"

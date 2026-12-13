@@ -398,13 +398,14 @@ function PaneTabStrip({
               }
             }}
             className={cn(
-              'app-no-drag flex h-7 max-w-[132px] items-center gap-1.5 rounded-[6px] px-2 text-[12px] transition-none',
+              /* Owner 覆盖裁决 ②：Bot Spaces 顶栏标签切换采用 220ms ease-in-out + 激活态轻盈上浮 translateY(-1px) */
+              'app-no-drag flex h-7 max-w-[132px] items-center gap-1.5 rounded-[6px] px-2 text-[12px] transition-[background-color,color,transform] duration-[220ms] ease-[var(--ease-tab)]',
               'focus-visible:outline-2 focus-visible:outline-ring',
               paneState.activeTabId === pinnedTab.id
                 ? isFocused
-                  ? 'bg-card font-medium text-foreground shadow-xs ring-1 ring-border/75'
-                  : 'bg-card/75 font-medium text-muted-foreground ring-1 ring-border/50'
-                : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                  ? '[transform:translateY(-1px)] bg-card font-medium text-foreground shadow-xs ring-1 ring-border/75'
+                  : '[transform:translateY(-1px)] bg-card/75 font-medium text-muted-foreground ring-1 ring-border/50'
+                : '[transform:translateY(0)] text-muted-foreground pointer-hover:hover:bg-accent/60 pointer-hover:hover:text-foreground',
             )}
           >
             {botMeta ? (
@@ -438,11 +439,14 @@ function PaneTabStrip({
 
       {/* Zone 2: 中间横向滚动区 */}
       <div className="relative flex h-full min-w-0 flex-1 items-center overflow-hidden">
-        {pinnedTab && scrolledLeft ? (
+        {pinnedTab ? (
           <div
             aria-hidden
             data-testid="space-tab-left-fade"
-            className="pointer-events-none absolute inset-y-0 left-0 z-10 w-4 bg-gradient-to-r from-background to-transparent"
+            className={cn(
+              'pointer-events-none absolute inset-y-0 left-0 z-10 w-4 bg-gradient-to-r from-background to-transparent transition-opacity duration-[140ms] ease-[var(--ease-out)]',
+              scrolledLeft ? 'opacity-100' : 'opacity-0',
+            )}
           />
         ) : null}
         <div
@@ -490,14 +494,18 @@ function PaneTabStrip({
                 }}
                 title={tab.title}
                 className={cn(
-                  'app-no-drag group relative flex h-7 max-w-[188px] min-w-[108px] shrink-0 items-center rounded-[6px] pr-1 text-[12px] transition-none select-none',
+                  /* Owner 覆盖裁决 ②：Bot Spaces 顶栏标签切换 220ms ease-in-out + 激活态 translateY(-1px)；拖拽中严格 0ms */
+                  'app-no-drag group relative flex h-7 max-w-[188px] min-w-[108px] shrink-0 items-center rounded-[6px] pr-1 text-[12px] select-none',
                   isDraggingSelf
-                    ? 'bg-muted/40 opacity-45 ring-1 ring-border/50'
-                    : active
-                      ? isFocused
-                        ? 'bg-card font-medium text-foreground shadow-xs ring-1 ring-border/75'
-                        : 'bg-card/70 font-medium text-muted-foreground ring-1 ring-border/50'
-                      : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+                    ? 'bg-muted/40 opacity-45 ring-1 ring-border/50 transition-none'
+                    : cn(
+                        'transition-[background-color,color,transform] duration-[220ms] ease-[var(--ease-tab)]',
+                        active
+                          ? isFocused
+                            ? '[transform:translateY(-1px)] bg-card font-medium text-foreground shadow-xs ring-1 ring-border/75'
+                            : '[transform:translateY(-1px)] bg-card/70 font-medium text-muted-foreground ring-1 ring-border/50'
+                          : '[transform:translateY(0)] text-muted-foreground pointer-hover:hover:bg-accent/60 pointer-hover:hover:text-foreground',
+                      ),
                 )}
               >
                 <button
@@ -576,7 +584,7 @@ function PaneTabStrip({
                   zh: `全部 ${String(paneState.tabs.length)} 个标签`,
                   en: `All ${String(paneState.tabs.length)} tabs`,
                 })}
-                className="app-no-drag inline-flex h-6 items-center gap-0.5 rounded-[5px] px-1.5 text-[11px] font-medium text-muted-foreground tabular-nums transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="ello-press app-no-drag inline-flex h-6 items-center gap-0.5 rounded-[5px] px-1.5 text-[11px] font-medium text-muted-foreground tabular-nums hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <span>{paneState.tabs.length}</span>
                 <ChevronDown aria-hidden className="size-3" />
@@ -697,7 +705,7 @@ function PaneTabStrip({
               onClick={() => {
                 onOpenLauncher(pane);
               }}
-              className="app-no-drag inline-flex size-6 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              className="ello-press app-no-drag inline-flex size-6 cursor-pointer items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
             >
               <Plus aria-hidden className="size-3.5" />
             </button>
@@ -717,7 +725,7 @@ function PaneTabStrip({
                 aria-pressed={isSplit}
                 onClick={onToggleSplit}
                 className={cn(
-                  'app-no-drag inline-flex size-6 items-center justify-center rounded-[5px] transition-colors focus-visible:outline-2 focus-visible:outline-ring',
+                  'ello-press app-no-drag inline-flex size-6 items-center justify-center rounded-[5px] focus-visible:outline-2 focus-visible:outline-ring',
                   isSplit
                     ? 'bg-accent text-foreground'
                     : 'text-muted-foreground hover:bg-accent hover:text-foreground',
@@ -740,7 +748,7 @@ function PaneTabStrip({
                 data-testid="space-expand-right-panel"
                 aria-label={pick({ zh: '展开右侧栏', en: 'Show right panel' })}
                 onClick={onExpandRightPanel}
-                className="app-no-drag inline-flex size-6 items-center justify-center rounded-[5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                className="ello-press app-no-drag inline-flex size-6 items-center justify-center rounded-[5px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
               >
                 <PanelRightOpen aria-hidden className="size-3.5" />
               </button>

@@ -101,10 +101,10 @@ export function UsageLimitsView({ report }: UsageLimitsViewProps) {
                 >
                   <div
                     style={{
-                      width: `${Math.min(100, Math.max(0, pct))}%`,
+                      transform: `scaleX(${(Math.min(100, Math.max(0, pct)) / 100).toFixed(4)})`,
                       backgroundColor: barColor,
                     }}
-                    className="h-full rounded-full transition-[width] duration-200 ease-out"
+                    className="h-full w-full origin-left rounded-full transition-transform duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none"
                   />
                 </div>
                 <div className="flex items-center justify-between text-2xs text-muted-foreground tabular-nums">

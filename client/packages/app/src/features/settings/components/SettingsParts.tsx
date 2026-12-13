@@ -9,6 +9,7 @@ import {
 } from '../model/settings-search';
 
 import { AsyncState } from '@/components/async-state';
+import { CollapsibleRegion } from '@/components/motion';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/utils/cn';
 
@@ -363,8 +364,9 @@ export function CollapsibleSettingsList<T>({
   const contentRef = useRef<HTMLDivElement | null>(null);
 
   const hasOverflow = items.length > limit;
-  const visibleItems = hasOverflow && !expanded ? items.slice(0, limit) : items;
-  const remaining = items.length - limit;
+  const visibleItems = hasOverflow ? items.slice(0, limit) : items;
+  const overflowItems = hasOverflow ? items.slice(limit) : [];
+  const remaining = overflowItems.length;
 
   useEffect(() => {
     const node = contentRef.current;
@@ -388,10 +390,7 @@ export function CollapsibleSettingsList<T>({
       data-measured-height={measuredHeight ?? undefined}
       className="flex flex-col"
     >
-      <div
-        ref={contentRef}
-        className="overflow-hidden transition-[max-height] duration-200 ease-[var(--ease-out)]"
-      >
+      <div ref={contentRef} className="overflow-hidden">
         <ul
           aria-label={ariaLabel}
           className="divide-y divide-border/70"
@@ -406,6 +405,31 @@ export function CollapsibleSettingsList<T>({
             </li>
           ))}
         </ul>
+        {hasOverflow && (
+          /* 溢出项独立置入单个 CollapsibleRegion（收起态 0fr 且卸载子节点，彻底杜绝 divide-y border-bottom 堆叠灰块） */
+          <CollapsibleRegion
+            open={expanded}
+            slot="settings-overflow-region"
+            testId={testIdPrefix ? `${testIdPrefix}-overflow` : undefined}
+          >
+            <ul
+              aria-label={`${ariaLabel} (more)`}
+              className="divide-y divide-border/70 border-t border-border/70"
+            >
+              {overflowItems.map((item, overflowIndex) => {
+                const index = limit + overflowIndex;
+                return (
+                  <li
+                    key={getKey(item, index)}
+                    aria-label={getItemAriaLabel?.(item, index)}
+                  >
+                    {renderItem(item, index)}
+                  </li>
+                );
+              })}
+            </ul>
+          </CollapsibleRegion>
+        )}
       </div>
       {hasOverflow && (
         <div className="flex items-center justify-center border-t border-border/70 px-4 py-1.5">

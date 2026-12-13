@@ -37,6 +37,7 @@ import { useDrawerOpen, useOverlaysActions } from '@/store/overlays';
 import {
   SIDEBAR_WIDTH,
   usePrefsActions,
+  useRightPanelInstant,
   useRightPanelPrefs,
   useSidebarPrefs,
 } from '@/store/prefs';
@@ -138,6 +139,7 @@ export function AppShell({
 
   const prefRightPanelOpen = useRightPanelPrefs().open;
   const prefRightPanelWidth = useRightPanelPrefs().width;
+  const rightPanelInstant = useRightPanelInstant();
   const setRightPanelWidth = usePrefsActions().setRightPanelWidth;
   const setRightPanelOpen = usePrefsActions().setRightPanelOpen;
 
@@ -319,6 +321,17 @@ export function AppShell({
     isBotsRoute && layout.effectiveRightPanelOpen && !layout.narrow;
 
   const leftZonePadding = showTrafficLightInset ? 'pl-[76px]' : 'pl-2.5';
+  const sidebarInnerWidth =
+    layout.effectiveSidebarWidth > 0
+      ? layout.effectiveSidebarWidth
+      : Math.min(
+          layout.maxSidebarWidth,
+          Math.max(SIDEBAR_WIDTH.min, prefSidebarWidth),
+        );
+  const rightPanelInnerWidth =
+    layout.effectiveRightPanelWidth > 0
+      ? layout.effectiveRightPanelWidth
+      : Math.min(layout.maxRightPanelWidth, Math.max(320, prefRightPanelWidth));
 
   return (
     <ShellChromeContext.Provider value={chrome}>
@@ -353,7 +366,10 @@ export function AppShell({
                   className={cn(
                     'app-drag-region flex h-full shrink-0 items-center justify-between border-r border-border bg-sidebar pr-1.5',
                     leftZonePadding,
-                    !draggingLeft && 'transition-[width] duration-200 ease-out',
+                    /* Owner 覆盖裁决 ①：侧栏展开/收起保留 500ms ease-in-out，拖拽调宽严格 0ms */
+                    draggingLeft
+                      ? 'transition-none'
+                      : 'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
                   )}
                 >
                   <span className="truncate text-[12px] font-semibold tracking-tight text-sidebar-foreground">
@@ -367,7 +383,7 @@ export function AppShell({
                         aria-label={t('nav.collapseSidebar')}
                         aria-keyshortcuts={ariaShortcut('app.sidebar')}
                         onClick={handleToggleSidebarClick}
-                        className="app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+                        className="ello-press app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       >
                         <PanelLeftClose aria-hidden className="size-4" />
                       </button>
@@ -400,7 +416,7 @@ export function AppShell({
                         }
                         aria-keyshortcuts={ariaShortcut('app.sidebar')}
                         onClick={handleToggleSidebarClick}
-                        className="app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+                        className="ello-press app-no-drag inline-flex size-7 shrink-0 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       >
                         {layout.narrow ? (
                           <Menu aria-hidden className="size-4" />
@@ -456,7 +472,7 @@ export function AppShell({
                             aria-label={t('panel.open')}
                             aria-pressed={rightSheetOpen}
                             onClick={handleToggleRightSheet}
-                            className="app-no-drag inline-flex size-7 items-center justify-center rounded-[6px] text-muted-foreground transition-[background-color,color,transform] duration-150 hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+                            className="ello-press app-no-drag inline-flex size-7 items-center justify-center rounded-[6px] text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                           >
                             <PanelRight aria-hidden className="size-4" />
                           </button>
@@ -478,32 +494,49 @@ export function AppShell({
               )}
             </div>
 
-            {/* Right Zone */}
-            {showRightZone && (
+            {/* Right Zone：与下方右侧栏同步常驻挂载（w-0 overflow-hidden + 500ms ease-in-out），避免展开/收起时顶栏与内容区错位 */}
+            {isBotsRoute && !layout.narrow && hasRightPanel && (
               <div
                 data-testid="top-chrome-right"
+                data-open={showRightZone ? 'true' : 'false'}
+                aria-hidden={!showRightZone || undefined}
+                inert={!showRightZone}
                 onDoubleClick={handleTitlebarDoubleClick}
                 style={
                   layout.effectiveRpMax
                     ? undefined
                     : {
-                        width: `calc(${layout.effectiveRightPanelWidth}px + 1px)`,
+                        width: showRightZone
+                          ? `calc(${layout.effectiveRightPanelWidth}px + 1px)`
+                          : '0px',
                       }
                 }
                 className={cn(
-                  'app-drag-region flex h-full items-center bg-card',
-                  layout.effectiveRpMax
-                    ? 'min-w-0 flex-1'
-                    : 'shrink-0 border-l border-border',
-                  !draggingRight &&
+                  'app-drag-region flex h-full items-center overflow-hidden bg-card',
+                  layout.effectiveRpMax ? 'min-w-0 flex-1' : 'shrink-0',
+                  showRightZone &&
                     !layout.effectiveRpMax &&
-                    'transition-[width] duration-200 ease-out',
+                    'border-l border-border',
+                  !showRightZone && 'pointer-events-none',
+                  /* Owner 覆盖裁决 ①：右侧栏展开/收起保留 500ms ease-in-out，拖拽调宽与窄屏开分屏自动让位严格 0ms */
+                  draggingRight || rightPanelInstant
+                    ? 'transition-none'
+                    : !layout.effectiveRpMax &&
+                        'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
                 )}
               >
                 <div
                   id="right-header-slot"
                   ref={setRightHeaderSlot}
-                  className="app-drag-region flex h-full min-w-0 flex-1 items-center"
+                  style={
+                    layout.effectiveRpMax
+                      ? undefined
+                      : { width: `${rightPanelInnerWidth}px` }
+                  }
+                  className={cn(
+                    'app-drag-region flex h-full items-center',
+                    layout.effectiveRpMax ? 'min-w-0 flex-1' : 'shrink-0',
+                  )}
                 />
               </div>
             )}
@@ -568,31 +601,52 @@ export function AppShell({
                   </>
                 ) : (
                   <>
+                    {/* Owner 覆盖裁决 ①：左侧栏常驻挂载，通过 w-0 overflow-hidden + inert + 内层定宽防重排壳实现 500ms ease-in-out 平滑展开/收起；拖拽调宽严格 0ms */}
+                    <aside
+                      data-landmark="sidebar"
+                      data-collapsed={
+                        layout.effectiveSidebarCollapsed ? 'true' : 'false'
+                      }
+                      aria-label={pick({ zh: '侧栏', en: 'Sidebar' })}
+                      aria-hidden={
+                        layout.effectiveSidebarCollapsed || undefined
+                      }
+                      inert={layout.effectiveSidebarCollapsed}
+                      style={{
+                        width: layout.effectiveSidebarCollapsed
+                          ? '0px'
+                          : `${layout.effectiveSidebarWidth}px`,
+                      }}
+                      className={cn(
+                        'relative min-h-0 shrink-0 overflow-hidden bg-sidebar',
+                        draggingLeft
+                          ? 'transition-none'
+                          : 'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
+                        layout.effectiveSidebarCollapsed &&
+                          'pointer-events-none',
+                      )}
+                    >
+                      <div
+                        data-slot="sidebar-fixed-inner"
+                        className="h-full shrink-0"
+                        style={{
+                          width: `${sidebarInnerWidth}px`,
+                        }}
+                      >
+                        {sidebar({ onCollapse: handleToggleSidebarClick })}
+                      </div>
+                    </aside>
                     {!layout.effectiveSidebarCollapsed && (
-                      <>
-                        <aside
-                          data-landmark="sidebar"
-                          aria-label={pick({ zh: '侧栏', en: 'Sidebar' })}
-                          style={{ width: `${layout.effectiveSidebarWidth}px` }}
-                          className={cn(
-                            'relative min-h-0 shrink-0 overflow-hidden bg-sidebar',
-                            !draggingLeft &&
-                              'transition-[width] duration-200 ease-out',
-                          )}
-                        >
-                          {sidebar({ onCollapse: handleToggleSidebarClick })}
-                        </aside>
-                        <ResizeHandle
-                          side="left"
-                          effectiveWidth={layout.effectiveSidebarWidth}
-                          minWidth={SIDEBAR_WIDTH.min}
-                          maxWidth={layout.maxSidebarWidth}
-                          onResetDefault={() => {
-                            setSidebarWidth(SIDEBAR_WIDTH.default);
-                          }}
-                          onDraggingChange={setDraggingLeft}
-                        />
-                      </>
+                      <ResizeHandle
+                        side="left"
+                        effectiveWidth={layout.effectiveSidebarWidth}
+                        minWidth={SIDEBAR_WIDTH.min}
+                        maxWidth={layout.maxSidebarWidth}
+                        onResetDefault={() => {
+                          setSidebarWidth(SIDEBAR_WIDTH.default);
+                        }}
+                        onDraggingChange={setDraggingLeft}
+                      />
                     )}
                   </>
                 )}
@@ -620,37 +674,63 @@ export function AppShell({
                   </div>
                 )}
 
-                {!layout.narrow && layout.effectiveRightPanelOpen && (
+                {!layout.narrow && hasRightPanel && (
                   <>
-                    {!layout.effectiveRpMax && (
-                      <ResizeHandle
-                        side="right"
-                        effectiveWidth={layout.effectiveRightPanelWidth}
-                        minWidth={320}
-                        maxWidth={layout.maxRightPanelWidth}
-                        onResetDefault={() => {
-                          setRightPanelWidth(layout.halfSplitRightWidth);
-                        }}
-                        onDraggingChange={setDraggingRight}
-                      />
-                    )}
+                    {layout.effectiveRightPanelOpen &&
+                      !layout.effectiveRpMax && (
+                        <ResizeHandle
+                          side="right"
+                          effectiveWidth={layout.effectiveRightPanelWidth}
+                          minWidth={320}
+                          maxWidth={layout.maxRightPanelWidth}
+                          onResetDefault={() => {
+                            setRightPanelWidth(layout.halfSplitRightWidth);
+                          }}
+                          onDraggingChange={setDraggingRight}
+                        />
+                      )}
+                    {/* Owner 覆盖裁决 ①：右侧栏常驻挂载，通过 w-0 overflow-hidden + inert + 内层定宽防重排壳实现 500ms ease-in-out 平滑展开/收起；拖拽调宽与窄屏分屏自动让位严格 0ms */}
                     <aside
                       data-landmark="right-panel"
+                      data-collapsed={
+                        layout.effectiveRightPanelOpen ? 'false' : 'true'
+                      }
                       aria-label={pick({ zh: '右侧栏', en: 'Side panel' })}
+                      aria-hidden={!layout.effectiveRightPanelOpen || undefined}
+                      inert={!layout.effectiveRightPanelOpen}
                       style={
                         layout.effectiveRpMax
                           ? undefined
-                          : { width: `${layout.effectiveRightPanelWidth}px` }
+                          : {
+                              width: layout.effectiveRightPanelOpen
+                                ? `${layout.effectiveRightPanelWidth}px`
+                                : '0px',
+                            }
                       }
                       className={cn(
                         'relative min-h-0 overflow-hidden bg-card',
                         layout.effectiveRpMax ? 'min-w-0 flex-1' : 'shrink-0',
-                        !draggingRight &&
-                          !layout.effectiveRpMax &&
-                          'transition-[width] duration-200 ease-out',
+                        draggingRight || rightPanelInstant
+                          ? 'transition-none'
+                          : !layout.effectiveRpMax &&
+                              'transition-[width] duration-500 ease-[var(--ease-drawer-smooth)]',
+                        !layout.effectiveRightPanelOpen &&
+                          'pointer-events-none',
                       )}
                     >
-                      {rightPanel}
+                      <div
+                        data-slot="right-panel-fixed-inner"
+                        className="h-full"
+                        style={
+                          layout.effectiveRpMax
+                            ? undefined
+                            : {
+                                width: `${rightPanelInnerWidth}px`,
+                              }
+                        }
+                      >
+                        {rightPanel}
+                      </div>
                     </aside>
                   </>
                 )}

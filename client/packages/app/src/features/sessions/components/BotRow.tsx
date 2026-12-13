@@ -293,13 +293,14 @@ export const BotRow = memo(function BotRow({
           onPointerDown={onDragPointerDown}
           onKeyDown={handleKeyDown}
           className={cn(
-            'group/bot relative flex items-center transition-colors duration-[120ms]',
+            /* Owner 覆盖裁决 ②：列表行选中态切换采用 180ms ease 柔和渐变 */
+            'group/bot relative flex items-center transition-[background-color,border-color,color] duration-[180ms] ease-[var(--ease-row)]',
             inFolder
               ? 'h-[38px] gap-[7px] rounded-[6px] px-[5px]'
               : 'h-[44px] gap-1 rounded-[7px] pr-[6px] pl-[2px]',
             current
               ? 'bg-accent text-foreground'
-              : 'text-sidebar-foreground hover:bg-accent/60',
+              : 'text-sidebar-foreground pointer-hover:hover:bg-accent/60',
             isDragging && 'opacity-40',
             manualSortable && 'cursor-grab active:cursor-grabbing',
           )}

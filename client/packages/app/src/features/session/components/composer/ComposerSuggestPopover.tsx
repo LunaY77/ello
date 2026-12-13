@@ -263,10 +263,11 @@ export function ComposerSuggestPopover({
 
   const rowClass = (highlighted: boolean) =>
     cn(
-      'flex h-[34px] w-full items-center gap-2.5 rounded-[6px] px-2.5 text-left text-[12px] transition-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
+      /* Owner 覆盖裁决 ②：@ / 补全列表选中态切换采用 180ms ease 柔和渐变 */
+      'flex h-[34px] w-full items-center gap-2.5 rounded-[6px] border border-transparent px-2.5 text-left text-[12px] transition-[background-color,border-color,color] duration-[180ms] ease-[var(--ease-row)] focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none focus-visible:ring-inset',
       highlighted
         ? 'bg-accent text-foreground'
-        : 'text-foreground hover:bg-accent/60',
+        : 'text-foreground pointer-hover:hover:bg-accent/60',
     );
 
   const effectivePlacement = placementOverride ?? measured.placement;
@@ -276,7 +277,7 @@ export function ComposerSuggestPopover({
       data-testid="composer-suggest-popover"
       data-placement={effectivePlacement}
       className={cn(
-        'absolute -inset-x-px z-40 w-[calc(100%+2px)]',
+        'ello-enter-popover absolute -inset-x-px z-40 w-[calc(100%+2px)]',
         effectivePlacement === 'top' ? 'bottom-full mb-1' : 'top-full mt-1',
       )}
     >
