@@ -5594,6 +5594,8 @@ export interface components {
       parent?: string | null;
       /** Path */
       path: string;
+      /** Roots */
+      roots?: string[];
       /**
        * Truncated
        * @default false

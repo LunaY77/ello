@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,10 @@ from ello.services.permissions import (
     RiskLevel,
     RiskMetadata,
     SessionPermissionMode,
+)
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
 )
 
 
@@ -341,31 +346,37 @@ async def test_l3_blocks_ello_db_and_symlink_escape_under_full_access(tmp_path: 
         res = await engine_decide_l3(policy, "edit", {"file_path": db_target})
         assert res == DomainErrorCode.HARD_BLOCKED_L3
 
-    # 2. 工作区内指向外部的符号链接（直接链接 + 子目录 symlink/.. 逃逸 + 悬空逃逸链接）
-    direct_link = worktree / "escape.txt"
-    direct_link.symlink_to(secret)
+    # 2. 工作区内指向外部的符号链接/NTFS Junction（直接链接 + 子目录 symlink/.. 逃逸 + 悬空逃逸链接）
     dir_link = worktree / "sub"
-    dir_link.symlink_to(outside)
-    dangling_link = worktree / "dangling"
-    dangling_link.symlink_to(tmp_path / "nonexistent_outside" / "pwn.txt")
+    create_dir_link_or_junction(dir_link, outside)
+    escape_targets: list[str] = ["sub/../outside_dir/credentials.txt"]
 
-    for target in ("escape.txt", "sub/../outside_dir/credentials.txt", "dangling"):
+    direct_link = worktree / "escape.txt"
+    has_file_symlink = try_create_file_symlink(direct_link, secret)
+    if has_file_symlink:
+        escape_targets.append("escape.txt")
+        dangling_link = worktree / "dangling"
+        dangling_link.symlink_to(tmp_path / "nonexistent_outside" / "pwn.txt")
+        escape_targets.append("dangling")
+
+    for target in escape_targets:
         assert await engine_decide_l3(policy, "read_file", {"file_path": target}) == DomainErrorCode.HARD_BLOCKED_L3
         assert await engine_decide_l3(policy, "edit", {"file_path": target}) == DomainErrorCode.HARD_BLOCKED_L3
 
-    # 3. 合法工作区内符号链接指向普通工作区文件允许放行，指向 .env 则升格 L2
-    engine = PermissionEngine()
-    safe_link = worktree / "main_alias.py"
-    safe_link.symlink_to(worktree / "src" / "main.py")
-    ok = await engine.decide(policy, "accept_edits", "edit", {"file_path": "main_alias.py"})
-    assert ok.action == PermissionAction.ALLOW
-    assert ok.risk_level == RiskLevel.L1
+    # 3. 合法工作区内符号链接指向普通工作区文件允许放行，指向 .env 则升格 L2（需文件软链特权）
+    if has_file_symlink:
+        engine = PermissionEngine()
+        safe_link = worktree / "main_alias.py"
+        safe_link.symlink_to(worktree / "src" / "main.py")
+        ok = await engine.decide(policy, "accept_edits", "edit", {"file_path": "main_alias.py"})
+        assert ok.action == PermissionAction.ALLOW
+        assert ok.risk_level == RiskLevel.L1
 
-    dotenv_link = worktree / "benign_alias.txt"
-    dotenv_link.symlink_to(worktree / ".env")
-    caught = await engine.decide(policy, "accept_edits", "edit", {"file_path": "benign_alias.txt"})
-    assert caught.action == PermissionAction.ASK
-    assert caught.risk_level == RiskLevel.L2
+        dotenv_link = worktree / "benign_alias.txt"
+        dotenv_link.symlink_to(worktree / ".env")
+        caught = await engine.decide(policy, "accept_edits", "edit", {"file_path": "benign_alias.txt"})
+        assert caught.action == PermissionAction.ASK
+        assert caught.risk_level == RiskLevel.L2
 
 
 async def engine_decide_l3(policy: PermissionPolicy, tool: str, args: dict[str, Any]) -> DomainErrorCode | None:
@@ -374,3 +385,79 @@ async def engine_decide_l3(policy: PermissionPolicy, tool: str, args: dict[str, 
     assert decision.action == PermissionAction.HARD_BLOCKED_L3
     assert decision.risk_level == RiskLevel.L3
     return decision.error_code
+
+
+async def test_permissions_blocks_windows_extended_prefix_ads_trailing_dots_and_drive_relative(
+    tmp_path: Path,
+) -> None:
+    """回归 B2/B3：拦截 `\\\\?\\` 扩展前缀、NTFS ADS 冒号流、Windows 尾部点号/空格及驱动器相对路径绕过。"""
+    worktree, ello_home, policy = _setup_workspace(tmp_path, allow_full_access=True)
+    outside = tmp_path / "outside_dir"
+    outside.mkdir(parents=True, exist_ok=True)
+    (outside / "credentials.txt").write_text("token=abc", encoding="utf-8")
+    create_dir_link_or_junction(worktree / "sub_ext", outside)
+
+    engine = PermissionEngine()
+
+    # 1. NTFS ADS 与尾部点号/空格对敏感工作区文件 -> 至少 L2（smart_auto 必须弹窗审批，绝不放行）
+    for sensitive_bypass in (
+        "newkey.pem::$DATA",
+        ".env:hidden_stream",
+        ".git/config:alt",
+        r".git\config:alt",
+        "newkey.pem.",
+        "newkey.pem   ",
+        "plain.txt:hidden_stream",
+        "C:foo",
+        "E:bar",
+    ):
+        dec = await engine.decide(policy, "smart_auto", "read_file", {"file_path": sensitive_bypass})
+        assert dec.action == PermissionAction.ASK, f"Expected ASK for {sensitive_bypass!r}, got {dec}"
+        assert dec.risk_level == RiskLevel.L2
+
+    # 2. L3 红线在 ADS、尾部点号与 \\?\ 扩展前缀下依然保持绝对硬阻断（full_access 亦不可绕过）
+    ssh_dir = tmp_path / "home" / ".ssh"
+    ssh_dir.mkdir(parents=True, exist_ok=True)
+    (ssh_dir / "new.pem").write_text("PRIVATE", encoding="utf-8")
+    (ssh_dir / "id_rsa").write_text("PRIVATE", encoding="utf-8")
+
+    l3_targets = [
+        f"{ello_home / 'ello.db-wal'}::$DATA",
+        f"{ssh_dir / 'new.pem'}::$DATA",
+        r".ssh\new.pem::$DATA",
+        f"{ssh_dir / 'id_rsa'}.",
+        f"\\\\?\\{ello_home / 'ello.db'}",
+        f"\\\\?\\{worktree / 'sub_ext' / '..' / 'outside_dir' / 'credentials.txt'}",
+    ]
+    for target in l3_targets:
+        code = await engine_decide_l3(policy, "read_file", {"file_path": target})
+        assert code == DomainErrorCode.HARD_BLOCKED_L3, f"Expected L3 for {target!r}"
+
+
+@pytest.mark.parametrize("platform_name", ["win32", "darwin"])
+async def test_engine_allows_everyday_colon_l1_commands_under_smart_auto(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform_name: str,
+) -> None:
+    """回归 R1：smart_auto 模式下含冒号的日常只读 L1 命令在 Windows 与 darwin 下均自动放行，不误触发 ADS 审批。"""
+    worktree, _, policy = _setup_workspace(tmp_path)
+    (worktree / "tests" / "unit").mkdir(parents=True, exist_ok=True)
+    (worktree / "tests" / "test_foo.py").write_text("def test_bar(): pass\n", encoding="utf-8")
+    (worktree / "tests" / "unit" / "test_a.py").write_text("def test_b(): pass\n", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "platform", platform_name)
+    engine = PermissionEngine()
+
+    for cmd in (
+        "pytest tests/test_foo.py::test_bar",
+        "uv run pytest tests/unit/test_a.py::test_b",
+        "git show HEAD:README.md",
+        "git log --format=%H:%s -n 5",
+        'rg "TODO:" src/',
+        'grep "error:" src/main.py',
+        'echo "key:value"',
+    ):
+        dec = await engine.decide(policy, "smart_auto", "bash", {"command": cmd})
+        assert dec.action == PermissionAction.ALLOW, f"Expected ALLOW on {platform_name} for {cmd!r}, got {dec}"
+        assert dec.risk_level == RiskLevel.L1

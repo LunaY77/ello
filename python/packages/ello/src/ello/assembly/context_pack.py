@@ -16,6 +16,7 @@ import contextlib
 import json
 import os
 import shutil
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -98,22 +99,57 @@ def parse_bot_tools_config(raw_json: str | None) -> BotToolsConfig:
     return BotToolsConfig()
 
 
+_WINERROR_PRIVILEGE_NOT_HELD = 1314
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    """判断路径是否为符号链接或 Windows NTFS 目录联接（Junction）。"""
+    return path.is_symlink() or (sys.platform == "win32" and path.is_junction())
+
+
+def _remove_skill_mount_entry(existing: Path) -> None:
+    """安全移除旧技能挂载项：软链/Junction 仅摘除链接本身，绝不跟随删除源技能目录。"""
+    if existing.is_symlink() or existing.is_file():
+        existing.unlink(missing_ok=True)
+    elif sys.platform == "win32" and existing.is_junction():
+        with contextlib.suppress(OSError):
+            os.rmdir(existing)
+    elif existing.is_dir():
+        shutil.rmtree(existing, ignore_errors=True)
+
+
+def _mount_skill_directory(target_dir: Path, link_path: Path) -> None:
+    """将源技能目录挂载到 `link_path`（POSIX 软链；Windows 无特权时直调 `_winapi.CreateJunction` 或回退复制）。"""
+    try:
+        os.symlink(target_dir, link_path, target_is_directory=True)
+    except OSError as exc:
+        if sys.platform != "win32" or getattr(exc, "winerror", None) != _WINERROR_PRIVILEGE_NOT_HELD:
+            raise
+    else:
+        return
+    # 严禁经 cmd.exe mklink 创建 Junction（防止含 & 等字符的路径触发命令注入）；
+    # 直接调用 CPython 内置 Win32 原语 _winapi.CreateJunction，失败再降级目录复制。
+    try:
+        import _winapi
+
+        _winapi.CreateJunction(str(target_dir), str(link_path))
+    except OSError:
+        shutil.copytree(target_dir, link_path)
+
+
 def _sync_single_skill_mount_dir(mount_dir: Path, desired_targets: dict[str, Path]) -> None:
     mount_dir.mkdir(parents=True, exist_ok=True)
     for existing in list(mount_dir.iterdir()):
         target_dir = desired_targets.get(existing.name)
-        if target_dir is not None and existing.is_symlink():
+        if target_dir is not None and _is_link_or_junction(existing):
             with contextlib.suppress(OSError):
                 if existing.resolve() == target_dir:
                     continue
-        if existing.is_symlink() or existing.is_file():
-            existing.unlink(missing_ok=True)
-        elif existing.is_dir():
-            shutil.rmtree(existing, ignore_errors=True)
+        _remove_skill_mount_entry(existing)
     for skill_name, target_dir in desired_targets.items():
         link_path = mount_dir / skill_name
-        if not link_path.exists() and not link_path.is_symlink():
-            os.symlink(target_dir, link_path, target_is_directory=True)
+        if not link_path.exists() and not _is_link_or_junction(link_path):
+            _mount_skill_directory(target_dir, link_path)
 
 
 def reconcile_bot_skill_mount_sync(

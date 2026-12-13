@@ -51,23 +51,72 @@ import {
 } from '@/store/workbench';
 import { cn } from '@/utils/cn';
 
-const PATH_RE = /^(~\/|\/)./;
+const PATH_RE = /^(?:~[/\\]|\/|[A-Za-z]:[/\\])/;
+const WIN_DRIVE_ROOT_RE = /^[A-Za-z]:[/\\]$/;
 
 interface WindowWithDirPicker extends Window {
   showDirectoryPicker?: () => Promise<{ name: string }>;
 }
 
+/** 判断路径是否采用 Windows 风格分隔符或盘符前缀。 */
+function isWindowsPath(dirPath: string): boolean {
+  return /^[A-Za-z]:[/\\]/.test(dirPath) || dirPath.includes('\\');
+}
+
+/** 去除末尾多余分隔符，同时保留 POSIX 根 `/` 与 Windows 盘符根 `C:\\`。 */
+function stripTrailingSeps(dirPath: string): string {
+  if (dirPath === '/' || WIN_DRIVE_ROOT_RE.test(dirPath)) return dirPath;
+  return dirPath.replace(/[/\\]+$/, '');
+}
+
+/** 跨平台拼接父目录与子目录名（Windows 路径用 `\\`，POSIX 用 `/`）。 */
+function joinChildPath(base: string, child: string): string {
+  const cleaned = stripTrailingSeps(base);
+  if (!cleaned) return child;
+  if (cleaned === '/' || WIN_DRIVE_ROOT_RE.test(cleaned)) {
+    return `${cleaned}${child}`;
+  }
+  const sep = isWindowsPath(cleaned) ? '\\' : '/';
+  return `${cleaned}${sep}${child}`;
+}
+
 function folderBaseName(dirPath: string): string {
-  const cleaned = dirPath.replace(/\/+$/, '');
-  const idx = cleaned.lastIndexOf('/');
+  const cleaned = stripTrailingSeps(dirPath);
+  if (WIN_DRIVE_ROOT_RE.test(cleaned)) return cleaned.slice(0, 2);
+  const idx = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
   return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
 }
 
 function parentFolderPath(dirPath: string): string {
-  const cleaned = dirPath.replace(/\/+$/, '');
-  const idx = cleaned.lastIndexOf('/');
+  const cleaned = stripTrailingSeps(dirPath);
+  if (WIN_DRIVE_ROOT_RE.test(cleaned)) return cleaned;
+  const idx = Math.max(cleaned.lastIndexOf('/'), cleaned.lastIndexOf('\\'));
   if (idx <= 0) return cleaned || '~';
+  if (idx === 2 && /^[A-Za-z]:/.test(cleaned)) {
+    return `${cleaned.slice(0, 2)}${cleaned[2]}`;
+  }
   return cleaned.slice(0, idx);
+}
+
+/** 从可用根目录列表中匹配当前路径所属的最长根前缀（Windows 盘符不区分大小写）。 */
+function findActiveRoot(
+  currentPath: string,
+  roots: readonly string[],
+): string | null {
+  if (!currentPath || roots.length === 0) return null;
+  const normCur = currentPath.replace(/\\/g, '/').toLowerCase();
+  let best: string | null = null;
+  for (const root of roots) {
+    const normRoot = root.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const matches =
+      normCur === normRoot ||
+      normCur === `${normRoot}/` ||
+      normCur.startsWith(`${normRoot}/`);
+    if (matches && (!best || root.length > best.length)) {
+      best = root;
+    }
+  }
+  return best;
 }
 
 function repoNameFromUrl(url: string): string {
@@ -85,6 +134,7 @@ const EMPTY_LISTING: DirectoryListing = {
   parent: null,
   truncated: false,
   entries: [],
+  roots: [],
 };
 
 /**
@@ -116,6 +166,8 @@ export function AddProjectDialog() {
   const [explorerOpen, setExplorerOpen] = useState(true);
   const [browseDir, setBrowseDir] = useState<string>('');
   const [listing, setListing] = useState<DirectoryListing>(EMPTY_LISTING);
+  const [knownRoots, setKnownRoots] = useState<string[]>([]);
+  const [showingRoots, setShowingRoots] = useState(false);
   const [dirError, setDirError] = useState<string | null>(null);
   const [loadingDirs, setLoadingDirs] = useState(false);
 
@@ -156,6 +208,9 @@ export function AddProjectDialog() {
       .then((res) => {
         if (!active) return;
         setListing(res);
+        if (res.roots && res.roots.length > 0) {
+          setKnownRoots(res.roots);
+        }
         setDirError(null);
         setPath((prev) => (prev.trim() ? prev : res.path));
       })
@@ -196,6 +251,8 @@ export function AddProjectDialog() {
     setPath('');
     setBrowseDir('');
     setListing(EMPTY_LISTING);
+    setKnownRoots([]);
+    setShowingRoots(false);
     setRepoUrl('');
     setDefaultBotId('');
     setNameError(null);
@@ -222,8 +279,10 @@ export function AddProjectDialog() {
     }
     try {
       const handle = await picker();
-      const base = (listing.path || browseDir).replace(/\/+$/, '');
-      selectFolderPath(base ? `${base}/${handle.name}` : `~/${handle.name}`);
+      const base = stripTrailingSeps(listing.path || browseDir);
+      selectFolderPath(
+        base ? joinChildPath(base, handle.name) : `~/${handle.name}`,
+      );
     } catch {
       // 用户取消系统目录选择框时不做报错
     }
@@ -232,15 +291,15 @@ export function AddProjectDialog() {
   const handleSubmit = useCallback(async () => {
     const trimmedName = name.trim();
     const trimmedRepo = repoUrl.trim();
-    const currentListingBase = listing.path.replace(/\/+$/, '');
+    const currentListingBase = stripTrailingSeps(listing.path);
     let trimmedPath = path.trim();
     if (
       mode === 'create' &&
       trimmedName &&
       currentListingBase &&
-      trimmedPath.replace(/\/+$/, '') === currentListingBase
+      stripTrailingSeps(trimmedPath) === currentListingBase
     ) {
-      trimmedPath = `${currentListingBase}/${trimmedName}`;
+      trimmedPath = joinChildPath(currentListingBase, trimmedName);
     }
 
     setNameError(null);
@@ -285,9 +344,11 @@ export function AddProjectDialog() {
           default_bot_id: effectiveDefaultBotId || null,
         });
       } else if (mode === 'create') {
-        const parentDir = trimmedPath.endsWith(`/${trimmedName}`)
-          ? parentFolderPath(trimmedPath)
-          : trimmedPath.replace(/\/+$/, '');
+        const parentDir =
+          trimmedPath.endsWith(`/${trimmedName}`) ||
+          trimmedPath.endsWith(`\\${trimmedName}`)
+            ? parentFolderPath(trimmedPath)
+            : stripTrailingSeps(trimmedPath);
         const res = await shell.api.initProject({
           name: trimmedName,
           parent_dir: parentDir,
@@ -362,6 +423,18 @@ export function AddProjectDialog() {
     typeof (window as WindowWithDirPicker).showDirectoryPicker === 'function';
 
   const entries = listing.entries ?? [];
+  const availableRoots =
+    listing.roots && listing.roots.length > 0 ? listing.roots : knownRoots;
+  const canSwitchRoots = availableRoots.length > 1;
+  const activeRoot = useMemo(
+    () => findActiveRoot(listing.path, availableRoots),
+    [listing.path, availableRoots],
+  );
+
+  const navigateToDir = useCallback((targetPath: string) => {
+    setShowingRoots(false);
+    setBrowseDir(targetPath);
+  }, []);
 
   return (
     <Dialog
@@ -439,11 +512,8 @@ export function AddProjectDialog() {
                   const repo = repoNameFromUrl(next);
                   if (repo) {
                     setName(repo);
-                    const base = (listing.path || browseDir).replace(
-                      /\/+$/,
-                      '',
-                    );
-                    setPath(base ? `${base}/${repo}` : `~/${repo}`);
+                    const base = stripTrailingSeps(listing.path || browseDir);
+                    setPath(base ? joinChildPath(base, repo) : `~/${repo}`);
                     setNameError(null);
                     setPathError(null);
                   }
@@ -530,23 +600,75 @@ export function AddProjectDialog() {
                     type="button"
                     variant="ghost"
                     size="icon-xs"
-                    disabled={!listing.parent}
+                    disabled={
+                      showingRoots || (!listing.parent && !canSwitchRoots)
+                    }
                     aria-label={t('project.upDir')}
                     onClick={() => {
-                      if (listing.parent) setBrowseDir(listing.parent);
+                      if (listing.parent) {
+                        navigateToDir(listing.parent);
+                      } else if (canSwitchRoots) {
+                        setShowingRoots(true);
+                      }
                     }}
                   >
                     <ArrowUp className="size-3.5" />
                   </Button>
+                  {canSwitchRoots && (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          data-testid="dir-root-switcher"
+                          aria-label={t('project.switchDrive')}
+                          className="h-6 shrink-0 gap-1 px-1.5 font-mono text-2xs"
+                        >
+                          <HardDrive aria-hidden className="size-3" />
+                          <span className="max-w-20 truncate">
+                            {activeRoot ?? t('project.drivesRoot')}
+                          </span>
+                          <ChevronDown
+                            aria-hidden
+                            className="size-3 text-muted-foreground"
+                          />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="start" className="min-w-36">
+                        {availableRoots.map((rootPath) => (
+                          <DropdownMenuItem
+                            key={rootPath}
+                            onSelect={() => {
+                              navigateToDir(rootPath);
+                            }}
+                          >
+                            <HardDrive
+                              aria-hidden
+                              className="size-3.5 text-muted-foreground"
+                            />
+                            <span className="min-w-0 flex-1 truncate font-mono text-xs">
+                              {rootPath}
+                            </span>
+                            {activeRoot === rootPath && (
+                              <Check className="size-3.5 text-primary" />
+                            )}
+                          </DropdownMenuItem>
+                        ))}
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  )}
                   <span className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">
-                    {listing.path ||
-                      pick({ zh: '加载目录中…', en: 'Loading directory…' })}
+                    {showingRoots
+                      ? t('project.drivesRoot')
+                      : listing.path ||
+                        pick({ zh: '加载目录中…', en: 'Loading directory…' })}
                   </span>
                   <Button
                     type="button"
                     variant="ghost"
                     size="xs"
-                    disabled={!listing.path}
+                    disabled={showingRoots || !listing.path}
                     className="h-6 px-2 text-2xs text-link"
                     onClick={() => {
                       if (listing.path) selectFolderPath(listing.path);
@@ -557,7 +679,40 @@ export function AddProjectDialog() {
                 </div>
 
                 <div className="max-h-40 overflow-y-auto p-1">
-                  {loadingDirs ? (
+                  {showingRoots ? (
+                    availableRoots.map((rootPath) => {
+                      const selected =
+                        stripTrailingSeps(path).toLowerCase() ===
+                        stripTrailingSeps(rootPath).toLowerCase();
+                      return (
+                        <button
+                          key={rootPath}
+                          type="button"
+                          onClick={() => {
+                            navigateToDir(rootPath);
+                          }}
+                          className={cn(
+                            'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors',
+                            selected
+                              ? 'bg-primary/12 text-foreground'
+                              : 'text-foreground hover:bg-accent/60',
+                          )}
+                        >
+                          <HardDrive
+                            aria-hidden
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                          />
+                          <span className="min-w-0 flex-1 truncate font-mono">
+                            {rootPath}
+                          </span>
+                          <ChevronRight
+                            aria-hidden
+                            className="size-3.5 shrink-0 text-muted-foreground"
+                          />
+                        </button>
+                      );
+                    })
+                  ) : loadingDirs ? (
                     <div className="flex items-center justify-center py-5 text-xs text-muted-foreground">
                       <Loader2 className="mr-1.5 size-3.5 animate-spin" />…
                     </div>
@@ -581,10 +736,12 @@ export function AddProjectDialog() {
                     </div>
                   ) : (
                     entries.map((entry) => {
-                      const selected = path.replace(/\/+$/, '') === entry.path;
+                      const selected =
+                        stripTrailingSeps(path) ===
+                        stripTrailingSeps(entry.path);
                       return (
                         <div
-                          key={entry.path}
+                          key={`${entry.name}:${entry.path}`}
                           className={cn(
                             'flex items-center gap-1 rounded-md text-xs transition-colors',
                             selected
@@ -598,7 +755,7 @@ export function AddProjectDialog() {
                               selectFolderPath(entry.path);
                             }}
                             onDoubleClick={() => {
-                              setBrowseDir(entry.path);
+                              navigateToDir(entry.path);
                             }}
                             className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left"
                           >
@@ -620,7 +777,7 @@ export function AddProjectDialog() {
                             type="button"
                             aria-label={entry.name}
                             onClick={() => {
-                              setBrowseDir(entry.path);
+                              navigateToDir(entry.path);
                             }}
                             className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
                           >
@@ -651,9 +808,9 @@ export function AddProjectDialog() {
                 if (nameError) setNameError(null);
                 if (submitError) setSubmitError(null);
                 if (mode === 'create' && next.trim()) {
-                  const base = (listing.path || browseDir).replace(/\/+$/, '');
+                  const base = stripTrailingSeps(listing.path || browseDir);
                   if (base) {
-                    setPath(`${base}/${next.trim()}`);
+                    setPath(joinChildPath(base, next.trim()));
                     setPathError(null);
                   }
                 }

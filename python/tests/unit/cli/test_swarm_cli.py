@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -725,22 +726,23 @@ async def test_swarm_cli_over_real_loopback_and_uds_transport(tmp_path: Path) ->
             assert http_body["ok"] is True
             swarm_id = http_body["swarm_id"]
 
-        # 2. 真实 Unix Domain Socket (unix:///...)
-        with tempfile.TemporaryDirectory(dir="/tmp", prefix="ello-swarm-uds-") as short_dir:
-            uds_path = Path(short_dir) / "bridge.sock"
-            uds_srv = LocalInternalBridgeServer(bridge_app, uds_path=uds_path)
-            async with uds_srv.running() as uds_url:
-                res_uds = await asyncio.to_thread(
-                    runner.invoke,
-                    app,
-                    ["swarm", "status", "--swarm-id", swarm_id, "--json"],
-                    env={"ELLO_BRIDGE_URL": uds_url, "ELLO_RUN_TOKEN": issued.token},
-                )
-                assert res_uds.exit_code == 0, res_uds.output
-                uds_body = json.loads(res_uds.output)
-                assert uds_body["ok"] is True
-                assert len(uds_body["tasks"]) == 1
-                assert uds_body["tasks"][0]["title"] == "Loopback task"
+        # 2. 真实 Unix Domain Socket (unix:///...)（Windows 内部桥接明确回退 loopback，仅在 POSIX 校验 UDS）
+        if sys.platform != "win32":
+            with tempfile.TemporaryDirectory(dir="/tmp", prefix="ello-swarm-uds-") as short_dir:
+                uds_path = Path(short_dir) / "bridge.sock"
+                uds_srv = LocalInternalBridgeServer(bridge_app, uds_path=uds_path)
+                async with uds_srv.running() as uds_url:
+                    res_uds = await asyncio.to_thread(
+                        runner.invoke,
+                        app,
+                        ["swarm", "status", "--swarm-id", swarm_id, "--json"],
+                        env={"ELLO_BRIDGE_URL": uds_url, "ELLO_RUN_TOKEN": issued.token},
+                    )
+                    assert res_uds.exit_code == 0, res_uds.output
+                    uds_body = json.loads(res_uds.output)
+                    assert uds_body["ok"] is True
+                    assert len(uds_body["tasks"]) == 1
+                    assert uds_body["tasks"][0]["title"] == "Loopback task"
     finally:
         mail_svc.close()
         await lifespan.shutdown()

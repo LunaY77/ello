@@ -15,7 +15,7 @@ def new_output(output: ProcessOutput) -> str:
 def shell_content(text: str, exit_code: int | None) -> str:
     """bash_output 的文本：新输出（为空时为 `(no new output)`）加状态行 `[running]` 或 `[exit code: N]`。"""
     status = "[running]" if exit_code is None else _exit_line(exit_code)
-    body = text.rstrip("\n") or "(no new output)"
+    body = text.rstrip("\r\n") or "(no new output)"
     return f"{body}\n{status}"
 
 
@@ -23,7 +23,7 @@ def completion_content(output: ProcessOutput) -> str:
     """bash 任务的完成内容：进程结束后读到的未读输出加 `[exit code: N]`；输出已被 bash_output 读完时只有退出码行。"""
     if output.exit_code is None:
         raise RuntimeError("Process output missing exit code on completion")
-    text, status = new_output(output).rstrip("\n"), _exit_line(output.exit_code)
+    text, status = new_output(output).rstrip("\r\n"), _exit_line(output.exit_code)
     return f"{text}\n{status}" if text else status
 
 

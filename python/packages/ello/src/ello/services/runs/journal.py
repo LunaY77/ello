@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,22 +50,45 @@ from ello_agent.session.records_v4 import RECORD_V4
 
 
 def _pread_rows_sync(path: Path, rows: Sequence[SessionNodeRow]) -> list[SessionRecordV4]:
+    """按 `session_nodes` 偏移以 `O(k)` 随机读取 JSONL v4 记录（POSIX 走 `os.pread`，Windows 走独立只读句柄）。"""
     if not rows:
         return []
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        records: list[SessionRecordV4] = []
+    for row in rows:
+        if row.byte_offset < 0 or row.byte_length < 0:
+            raise SessionInvalidError(
+                f"Invalid negative pread bounds (offset={row.byte_offset}, length={row.byte_length}) "
+                f"for node {row.node_id}"
+            )
+    if sys.platform != "win32":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            records: list[SessionRecordV4] = []
+            for row in rows:
+                raw = os.pread(fd, row.byte_length, row.byte_offset)
+                if len(raw) != row.byte_length:
+                    raise SessionInvalidError(
+                        f"Short pread at offset {row.byte_offset} (expected {row.byte_length}, got {len(raw)}) "
+                        f"for node {row.node_id}"
+                    )
+                records.append(RECORD_V4.validate_json(raw))
+            return records
+        finally:
+            os.close(fd)
+
+    # Windows 无 os.pread；每次调用打开独立只读二进制句柄按精确偏移 seek + read 后立即关闭，
+    # 保证零共享文件指针竞态且与高偏移哨兵文件锁互不阻塞。
+    with path.open("rb") as file:
+        win_records: list[SessionRecordV4] = []
         for row in rows:
-            raw = os.pread(fd, row.byte_length, row.byte_offset)
+            file.seek(row.byte_offset)
+            raw = file.read(row.byte_length)
             if len(raw) != row.byte_length:
                 raise SessionInvalidError(
                     f"Short pread at offset {row.byte_offset} (expected {row.byte_length}, got {len(raw)}) "
                     f"for node {row.node_id}"
                 )
-            records.append(RECORD_V4.validate_json(raw))
-        return records
-    finally:
-        os.close(fd)
+            win_records.append(RECORD_V4.validate_json(raw))
+        return win_records
 
 
 class SessionJournal:

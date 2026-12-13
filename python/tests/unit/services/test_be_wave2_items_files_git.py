@@ -61,6 +61,10 @@ from ello.services.workspace.git import (
 )
 from ello.services.workspace.search import SearchService, SearchServiceConfig
 from ello.services.workspace.search_helpers import filter_contained_paths_sync
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
+)
 
 
 async def _seed_bot(db: Database, handle: str) -> str:
@@ -126,7 +130,11 @@ async def _run_git(repo_dir: Path, *args: str) -> str:
 
 def _prepare_repo_files(repo_dir: Path) -> None:
     repo_dir.mkdir(parents=True, exist_ok=True)
-    (repo_dir / "app.txt").write_text("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n", encoding="utf-8")
+    (repo_dir / "app.txt").write_text(
+        "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
 
 async def _init_git_repo(repo_dir: Path) -> None:
@@ -365,9 +373,9 @@ async def test_c22_vcs_rce_blocked_and_safe_file_crud(tmp_path: Path) -> None:
     with pytest.raises(HardBlockedL3Error):
         await file_svc.read_file_at(repo, ".git/config")
 
-    # 软链指向 .git/hooks 同样硬阻断
+    # 软链 / Windows NTFS Junction 指向 .git/hooks 同样硬阻断
     sneaky_link = repo / "sneaky_hooks"
-    os.symlink(repo / ".git" / "hooks", sneaky_link)
+    create_dir_link_or_junction(sneaky_link, repo / ".git" / "hooks")
     with pytest.raises(HardBlockedL3Error):
         await file_svc.create_file_at(repo, "sneaky_hooks/post-checkout", "evil")
 
@@ -385,13 +393,13 @@ async def test_c22_vcs_rce_blocked_and_safe_file_crud(tmp_path: Path) -> None:
     with pytest.raises((HardBlockedL3Error, InvalidRequestError, Exception)):
         await file_svc.delete_path_at(repo, "")
 
-    # 3. 软链安全删：指向非空目录的软链只 unlink 自身，绝不跟随删除目标目录内容
+    # 3. 软链 / NTFS Junction 安全删：指向非空目录的链接只摘除自身，绝不跟随删除目标目录内容
     target_dir = repo / "important_dir"
     target_dir.mkdir()
     precious = target_dir / "keep.txt"
     precious.write_text("precious data", encoding="utf-8")
     dir_symlink = repo / "link_to_important"
-    os.symlink(target_dir, dir_symlink)
+    create_dir_link_or_junction(dir_symlink, target_dir)
 
     await file_svc.delete_path_at(repo, "link_to_important", recursive=True)
     assert not dir_symlink.is_symlink()
@@ -452,7 +460,11 @@ async def test_c25_hunk_ops_discard_checkpoint_active_run_and_commit_draft(tmp_p
 
         # 修改两处以产生 2 个独立 hunk
         app_file = repo / "app.txt"
-        app_file.write_text("LINE1_MOD\nline2\nline3\nline4\nline5\nline6\nline7\nLINE8_MOD\n", encoding="utf-8")
+        app_file.write_text(
+            "LINE1_MOD\nline2\nline3\nline4\nline5\nline6\nline7\nLINE8_MOD\n",
+            encoding="utf-8",
+            newline="\n",
+        )
 
         hunk1_patch = (
             "diff --git a/app.txt b/app.txt\n"
@@ -652,8 +664,8 @@ async def test_p0_1_internal_items_blocks_cross_swarm_and_mutation_escalation(tm
 async def test_p0_2_tree_and_search_block_vcs_symlinks(tmp_path: Path) -> None:
     repo = tmp_path / "ws_vcs_leak"
     await _init_git_repo(repo)
-    os.symlink(repo / ".git", repo / "leak_git_dir")
-    os.symlink(repo / ".git" / "config", repo / "leak_git_cfg")
+    create_dir_link_or_junction(repo / "leak_git_dir", repo / ".git")
+    has_file_symlink = try_create_file_symlink(repo / "leak_git_cfg", repo / ".git" / "config")
 
     file_svc = FileService()
     tree = await file_svc.get_tree_at(repo, include_ignored=True)
@@ -670,11 +682,10 @@ async def test_p0_2_tree_and_search_block_vcs_symlinks(tmp_path: Path) -> None:
     assert content_res.items == []
 
     root_real = await asyncio.to_thread(os.path.realpath, str(repo))
-    filtered = await asyncio.to_thread(
-        filter_contained_paths_sync,
-        root_real,
-        ["app.txt", "leak_git_cfg", "leak_git_dir/config", ".GIT/config"],
-    )
+    candidates = ["app.txt", "leak_git_dir/config", ".GIT/config"]
+    if has_file_symlink:
+        candidates.append("leak_git_cfg")
+    filtered = await asyncio.to_thread(filter_contained_paths_sync, root_real, candidates)
     assert filtered == {"app.txt"}
 
 
@@ -685,9 +696,10 @@ async def test_p0_3_hunk_patch_blocks_existing_symlink_and_c_quoted_paths(tmp_pa
     try:
         repo = tmp_path / "repo_p0_3"
         await _init_git_repo(repo)
-        os.symlink("app.txt", repo / "tracked_link")
-        await _run_git(repo, "add", "tracked_link")
-        await _run_git(repo, "commit", "-m", "chore: add symlink")
+        has_file_symlink = try_create_file_symlink(repo / "tracked_link", Path("app.txt"))
+        if has_file_symlink:
+            await _run_git(repo, "add", "tracked_link")
+            await _run_git(repo, "commit", "-m", "chore: add symlink")
 
         git_svc = GitService(db)
         project = await git_svc.register_project(root_path=str(repo))
@@ -716,8 +728,9 @@ async def test_p0_3_hunk_patch_blocks_existing_symlink_and_c_quoted_paths(tmp_pa
             "-app.txt\n"
             "+/etc/passwd\n"
         )
-        with pytest.raises(HardBlockedL3Error):
-            await git_svc.stage_hunk(wid, patch=no_mode_symlink_patch)
+        if has_file_symlink:
+            with pytest.raises(HardBlockedL3Error):
+                await git_svc.stage_hunk(wid, patch=no_mode_symlink_patch)
 
         # 3. Git C-quoting 双引号路径绕过（+++ "b/.git/hooks/pre-commit"）必须拦截
         quoted_vcs_patch = (
@@ -739,9 +752,9 @@ async def test_p0_4_and_p1_5_unified_lock_keys_rename_symlink_and_dir_error(tmp_
     await _init_git_repo(repo)
     file_svc = FileService()
 
-    # P0-4: 统一规范化锁键空间（不同写法与软链 root 解析到同一锁键）
+    # P0-4: 统一规范化锁键空间（不同写法与软链/Junction root 解析到同一锁键）
     root_alias = tmp_path / "ws_locks_alias"
-    os.symlink(repo, root_alias)
+    create_dir_link_or_junction(root_alias, repo)
     k1 = await asyncio.to_thread(file_svc.canonical_lock_key, repo, "sub/a.txt")
     k2 = await asyncio.to_thread(file_svc.canonical_lock_key, root_alias, "./sub/a.txt")
     assert k1 == k2
@@ -750,13 +763,12 @@ async def test_p0_4_and_p1_5_unified_lock_keys_rename_symlink_and_dir_error(tmp_
     await file_svc.create_file_at(repo, "src.txt", "NEW_SRC_CONTENT\n")
     await file_svc.create_file_at(repo, "precious_target.txt", "ORIGINAL_PRECIOUS\n")
     dst_link = repo / "dst_link.txt"
-    os.symlink(repo / "precious_target.txt", dst_link)
-
-    renamed = await file_svc.rename_path_at(repo, "src.txt", "dst_link.txt", overwrite=True)
-    assert renamed.dst_path == "dst_link.txt"
-    assert not dst_link.is_symlink()
-    assert dst_link.read_text(encoding="utf-8") == "NEW_SRC_CONTENT\n"
-    assert (repo / "precious_target.txt").read_text(encoding="utf-8") == "ORIGINAL_PRECIOUS\n"
+    if try_create_file_symlink(dst_link, repo / "precious_target.txt"):
+        renamed = await file_svc.rename_path_at(repo, "src.txt", "dst_link.txt", overwrite=True)
+        assert renamed.dst_path == "dst_link.txt"
+        assert not dst_link.is_symlink()
+        assert dst_link.read_text(encoding="utf-8") == "NEW_SRC_CONTENT\n"
+        assert (repo / "precious_target.txt").read_text(encoding="utf-8") == "ORIGINAL_PRECIOUS\n"
 
     # P1-6 bonus: create_dir_at 父路径为普通文件时返回 WorkspacePathKindError 而非 500
     with pytest.raises(WorkspacePathKindError):

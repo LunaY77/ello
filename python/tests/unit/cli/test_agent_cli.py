@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -448,20 +449,21 @@ async def test_agent_cli_end_to_end_over_loopback_and_uds(monkeypatch: pytest.Mo
         code, body = await asyncio.to_thread(_run_cli, ["browser", "close", "--tab-id", "btab_opened1", "--json"])
         assert code == 0 and body["data"]["closed"] is True
 
-    # 2. Unix Domain Socket 传输实测
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ello-cli-uds-") as short_dir:
-        uds_path = Path(short_dir) / "bridge.sock"
-        uds_srv = LocalInternalBridgeServer(bridge_app, uds_path=uds_path)
-        async with uds_srv.running() as uds_url:
-            monkeypatch.setenv("ELLO_BRIDGE_URL", uds_url)
-            monkeypatch.setenv("ELLO_RUN_TOKEN", issued.token)
+    # 2. Unix Domain Socket 传输实测（Windows 内部桥接明确回退 loopback，仅在 POSIX 校验 UDS）
+    if sys.platform != "win32":
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="ello-cli-uds-") as short_dir:
+            uds_path = Path(short_dir) / "bridge.sock"
+            uds_srv = LocalInternalBridgeServer(bridge_app, uds_path=uds_path)
+            async with uds_srv.running() as uds_url:
+                monkeypatch.setenv("ELLO_BRIDGE_URL", uds_url)
+                monkeypatch.setenv("ELLO_RUN_TOKEN", issued.token)
 
-            def _run_uds_read() -> tuple[int, dict[str, Any]]:
-                res = runner.invoke(app, ["memory", "read", "--topic", "adr", "--scope", "personal", "--json"])
-                return res.exit_code, _parse_json_stdout(res.output)
+                def _run_uds_read() -> tuple[int, dict[str, Any]]:
+                    res = runner.invoke(app, ["memory", "read", "--topic", "adr", "--scope", "personal", "--json"])
+                    return res.exit_code, _parse_json_stdout(res.output)
 
-            code, body = await asyncio.to_thread(_run_uds_read)
-            assert code == 0
-            assert body["ok"] is True
-            assert body["scope"] == "personal"
-            assert body["data"]["content"] == "body:personal"
+                code, body = await asyncio.to_thread(_run_uds_read)
+                assert code == 0
+                assert body["ok"] is True
+                assert body["scope"] == "personal"
+                assert body["data"]["content"] == "body:personal"

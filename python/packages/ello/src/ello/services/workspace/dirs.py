@@ -152,7 +152,18 @@ class DirectoryBrowser:
             parent=parent,
             entries=entries,
             truncated=truncated,
+            roots=list(self._navigable_roots()),
         )
+
+    def _navigable_roots(self) -> tuple[str, ...]:
+        """返回去重后的顶层可切换根目录列表（剔除已被更上层根目录包含的子根，如 `C:\\Users\\me` 归并至 `C:\\`）。"""
+        top_roots: list[str] = []
+        for idx, candidate in enumerate(self._allowed_roots):
+            others = [other for j, other in enumerate(self._allowed_roots) if j != idx]
+            if others and is_within_roots(candidate, others):
+                continue
+            top_roots.append(candidate)
+        return tuple(top_roots) if top_roots else self._allowed_roots
 
     async def init_repository(
         self,
