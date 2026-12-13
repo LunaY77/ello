@@ -292,6 +292,11 @@ def resolve_shell_sync(requested_shell: str | None, config_default: str | None) 
     raise PtyInvalidShellError(f"No usable {hint} shell executable found on host.")
 
 
+def _shell_basename(shell_path: str) -> str:
+    """提取跨平台 Shell 可执行文件名（兼容在 POSIX 上解析 Windows 反斜杠路径）。"""
+    return shell_path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
 def build_shell_argv(shell_path: str, args: Sequence[str] | None, *, login_shell: bool) -> list[str]:
     """构造 Shell 启动参数数组（Windows Shell 不追加 POSIX `-l` 登录标志）。"""
     if args is not None:
@@ -299,7 +304,7 @@ def build_shell_argv(shell_path: str, args: Sequence[str] | None, *, login_shell
             if "\x00" in arg:
                 raise PtyInvalidShellError("Shell arguments must not contain null bytes.")
         return [shell_path, *args]
-    basename = os.path.basename(shell_path)
+    basename = _shell_basename(shell_path)
     lower_name = basename.lower()
     if sys.platform == "win32" or lower_name in _WINDOWS_NON_LOGIN_SHELLS or lower_name.endswith(".exe"):
         return [shell_path]
@@ -310,7 +315,7 @@ def build_shell_argv(shell_path: str, args: Sequence[str] | None, *, login_shell
 
 def build_shell_command_args(shell_path: str, command: str) -> list[str]:
     """按目标 Shell 类型构造非交互式单条命令执行参数，规避 Windows 引号转义差异。"""
-    lower_name = os.path.basename(shell_path).lower()
+    lower_name = _shell_basename(shell_path).lower()
     if lower_name in _WINDOWS_POWERSHELL_NAMES:
         # 使用 UTF-16LE Base64 -EncodedCommand 规避复杂单双引号转义，并原样透传退出码
         script = (
