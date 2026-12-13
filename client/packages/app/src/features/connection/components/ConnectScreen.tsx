@@ -21,6 +21,7 @@ import {
 } from '@/lib/desktop';
 import { describeError, type ErrorView } from '@/lib/errors';
 import type { MessageKey } from '@/lib/i18n';
+import { isMac } from '@/lib/platform';
 import { DEFAULT_BASE_URL, type SavedConnection } from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
@@ -76,7 +77,8 @@ function ElloBrandMark() {
 }
 
 /**
- * 连接页：桌面版先给“使用这台 Mac 上的 Ello”（自动发现 `$ELLO_HOME/config.toml` 本机端口并读 Token），
+ * 连接页：桌面版先给本机直连入口（macOS 显示「使用这台 Mac 上的 Ello」，Windows/Linux 显示「使用这台电脑上的 Ello」，
+ * 自动发现 `$ELLO_HOME/config.toml` 本机端口并读 Token），
  * 读不到时回落到手工填写；Web 版只有手工填写。手工填写时先经 `/v1/health` 试探（Electron 下走主进程代理绕过 CORS）。
  */
 export function ConnectScreen({
@@ -221,7 +223,7 @@ export function ConnectScreen({
             </span>
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-sm font-medium text-foreground">
-                {t('connect.localTitle')}
+                {t(isMac() ? 'connect.localTitleMac' : 'connect.localTitle')}
               </span>
               <span className="truncate font-mono text-xs text-muted-foreground">
                 {t('connect.localDesc', { url: local })}

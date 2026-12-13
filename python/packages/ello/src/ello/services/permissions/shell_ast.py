@@ -24,6 +24,7 @@ from .shell_rules import (
     extract_nested_scripts,
     is_l3_shell_command,
     is_safe_ello_host_primitive,
+    normalize_executable_name,
     resolve_cwd_for_scan,
 )
 
@@ -281,7 +282,7 @@ class ShellCommandAnalyzer:
                 False,
             )
 
-        exe = Path(cmd.argv[0]).name
+        exe = normalize_executable_name(cmd.argv[0])
         args = cmd.argv[1:]
         is_wrapper = exe in WRAPPER_EXECUTABLES
 

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,6 +16,7 @@ from ello.api.errors import register_exception_handlers
 from ello.api.v1.harnesses import router as harnesses_router
 from ello.services.harness import AgyHarness, HarnessRegistry
 from ello.services.realtime import RealtimeHub
+from tests.support import write_python_cli_script
 
 VALID_OAUTH_URL = (
     "https://accounts.google.com/o/oauth2/v2/auth"
@@ -27,9 +27,7 @@ VALID_OAUTH_URL = (
 
 
 def _write_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, body)
 
 
 @asynccontextmanager

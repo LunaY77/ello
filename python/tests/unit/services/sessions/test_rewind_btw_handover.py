@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -14,7 +16,7 @@ from pydantic import ValidationError
 from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError, RevisionConflictError, RunActiveError
 from ello.core.lifespan import RunTaskRegistry
-from ello.models import ContextBreakdown
+from ello.models import ContextBreakdown, SessionNodeRow
 from ello.services.bots import BotRepository
 from ello.services.realtime.hub import RealtimeHub, RealtimeHubConfig
 from ello.services.realtime.session_bus import HarnessId, SessionEventType, SessionStreamEvent
@@ -29,6 +31,7 @@ from ello.services.runs import (
     SessionJournal,
     SessionOperationError,
 )
+from ello.services.runs import journal as journal_mod
 from ello.services.sessions import (
     ForkRequest,
     HandoverRequest,
@@ -44,7 +47,7 @@ from ello.services.sessions import (
 )
 from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello_agent.messages import ItemMeta, Message, ReasoningItem, ReasoningSummaryPart
-from ello_agent.session import DagJsonlSessionStore, RunEndedData
+from ello_agent.session import DagJsonlSessionStore, RunEndedData, SessionRecordV4
 
 
 class _SpyGitCheckpoint:
@@ -242,18 +245,29 @@ async def test_records_o_k_pread_and_dual_mode_rewind_restore(
         await _wait_idle(registry)
         assert msg1.node_id is not None and msg2.node_id is not None
 
-        # 验证 GET /records 使用 O(k) os.pread（绝不整文件读取）并准确暴露 has_file_changes_after
+        # 验证 GET /records 使用 O(k) 随机偏移读取（POSIX 走 os.pread，Windows 走独立只读句柄）绝不整文件读取
         pread_calls: list[tuple[int, int]] = []
-        real_pread = os.pread
-
-        def tracked_pread(fd: int, length: int, offset: int) -> bytes:
-            pread_calls.append((offset, length))
-            return real_pread(fd, length, offset)
 
         def forbid_read_text(_self: Path, *_args: object, **_kwargs: object) -> str:
             raise AssertionError("list_records must not read full JSONL file")
 
-        monkeypatch.setattr(os, "pread", tracked_pread)
+        if sys.platform != "win32":
+            real_pread = os.pread
+
+            def tracked_pread(fd: int, length: int, offset: int) -> bytes:
+                pread_calls.append((offset, length))
+                return real_pread(fd, length, offset)
+
+            monkeypatch.setattr(os, "pread", tracked_pread)
+        else:
+            real_pread_rows = journal_mod._pread_rows_sync  # pyright: ignore[reportPrivateUsage]
+
+            def tracked_pread_rows(path: Path, rows: Sequence[SessionNodeRow]) -> list[SessionRecordV4]:
+                pread_calls.extend((row.byte_offset, row.byte_length) for row in rows)
+                return real_pread_rows(path, rows)
+
+            monkeypatch.setattr(journal_mod, "_pread_rows_sync", tracked_pread_rows)
+
         monkeypatch.setattr(Path, "read_text", forbid_read_text)
         records_page = await manager.list_records(session.id, limit=20)
         assert len(pread_calls) == len(records_page.items)

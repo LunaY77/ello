@@ -197,7 +197,7 @@ test('packaged Electron loads file:// app/dist/index.html, auto-discovers non-87
       page.getByRole('heading', { name: '连接 Ello' }),
     ).toBeVisible();
     const localBtn = page.getByRole('button', {
-      name: /使用这台 Mac 上的 Ello/,
+      name: /使用这台(?: Mac |电脑)上的 Ello/,
     });
     await expect(localBtn).toBeVisible();
     await expect(localBtn).toContainText(`http://127.0.0.1:${shellPort}`);

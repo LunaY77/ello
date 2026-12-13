@@ -17,6 +17,7 @@ def main() -> None:
     OUTPUT.write_text(
         json.dumps(schema, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
         encoding="utf-8",
+        newline="\n",
     )
     print(f"Exported OpenAPI {schema.get('openapi', '')} schema to {OUTPUT}")
 

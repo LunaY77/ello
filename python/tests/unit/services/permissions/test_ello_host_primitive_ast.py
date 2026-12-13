@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import shlex
 import sys
 from pathlib import Path
 
@@ -64,18 +65,18 @@ def test_shell_ast_allows_controlled_host_binary_paths_only(tmp_path: Path) -> N
 
     # 1. 受控当前宿主路径（sys.executable 同目录 / $ELLO_HOME/run/bin/ello）允许 L0 放行
     py_bin_ello = Path(sys.executable).resolve().parent / "ello"
-    res_py = analyzer.analyze(f"{py_bin_ello} memory search --query ok --json", policy=policy)
+    res_py = analyzer.analyze(f"{shlex.quote(str(py_bin_ello))} memory search --query ok --json", policy=policy)
     assert res_py.risk_level == RiskLevel.L0
     assert res_py.is_ello_host_primitive is True
 
     home_bin_ello = ello_home / "run" / "bin" / "ello"
     home_bin_ello.write_text("#!/bin/sh\n", encoding="utf-8")
-    res_home = analyzer.analyze(f"{home_bin_ello} ask --question 'Continue?' --json", policy=policy)
+    res_home = analyzer.analyze(f"{shlex.quote(str(home_bin_ello))} ask --question 'Continue?' --json", policy=policy)
     assert res_home.risk_level == RiskLevel.L0
     assert res_home.is_ello_host_primitive is True
 
     # 2. 非受控路径（./ello 或 /tmp/evil/ello）必须拒绝自动放行，升格 L2
-    fake_bin = str(tmp_path / "untrusted" / "ello")
+    fake_bin = shlex.quote(str(tmp_path / "untrusted" / "ello"))
     for untrusted in (
         "./ello memory search --query ok --json",
         f"{fake_bin} memory search --query ok --json",

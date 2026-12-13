@@ -87,6 +87,30 @@ async def test_list_dirs_rejects_null_bytes_traversal_and_symlink_escapes(tmp_pa
     names = [entry.name for entry in listing.entries]
     assert names == ["normal"]
     assert listing.parent is None
+    assert listing.roots == [await asyncio.to_thread(_realpath_str, allowed)]
+
+
+async def test_list_dirs_exposes_top_level_navigable_roots_for_drive_switching(tmp_path: Path) -> None:
+    """多根目录/Windows 多盘符场景下返回去重后的顶层可切换根目录，并将子目录根归并到上层盘符根。"""
+    drive_c = tmp_path / "drive_c"
+    user_home = drive_c / "Users" / "alice"
+    drive_e = tmp_path / "drive_e"
+    await asyncio.to_thread(_mkdir_p, user_home)
+    await asyncio.to_thread(_mkdir_p, drive_e / "code")
+
+    browser = DirectoryBrowser(allowed_browse_roots=[user_home, drive_c, drive_e])
+    expected_roots = [
+        await asyncio.to_thread(_realpath_str, drive_c),
+        await asyncio.to_thread(_realpath_str, drive_e),
+    ]
+    listing_c = await browser.list_dirs(str(drive_c))
+    assert listing_c.parent is None
+    assert listing_c.roots == expected_roots
+
+    listing_e = await browser.list_dirs(str(drive_e))
+    assert listing_e.parent is None
+    assert [e.name for e in listing_e.entries] == ["code"]
+    assert listing_e.roots == expected_roots
 
 
 async def test_list_dirs_caps_500_entries_and_detects_git_repos_and_worktrees(tmp_path: Path) -> None:

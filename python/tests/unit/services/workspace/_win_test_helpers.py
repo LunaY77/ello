@@ -4,12 +4,10 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 from pathlib import Path
 
 _WINERROR_PRIVILEGE_NOT_HELD = 1314
-_CREATE_NO_WINDOW: int = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
 
 
 def create_dir_link_or_junction(link: Path, target: Path) -> None:
@@ -20,16 +18,9 @@ def create_dir_link_or_junction(link: Path, target: Path) -> None:
         if sys.platform != "win32" or getattr(exc, "winerror", None) != _WINERROR_PRIVILEGE_NOT_HELD:
             raise
         target.mkdir(parents=True, exist_ok=True)
-        comspec = os.environ.get("COMSPEC", "cmd.exe")
-        res = subprocess.run(  # noqa: S603 — 测试夹具仅调用系统 cmd mklink /J 创建本地目录联接
-            [comspec, "/d", "/c", "mklink", "/J", str(link), str(target)],
-            capture_output=True,
-            text=True,
-            check=False,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-        if res.returncode != 0:
-            raise OSError(f"mklink /J failed ({res.returncode}): {res.stdout} {res.stderr}") from exc
+        import _winapi
+
+        _winapi.CreateJunction(str(target), str(link))
 
 
 def try_create_file_symlink(link: Path, target: Path) -> bool:

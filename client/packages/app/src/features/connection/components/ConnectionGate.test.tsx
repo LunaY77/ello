@@ -47,7 +47,9 @@ describe('ConnectionGate', () => {
     const user = userEvent.setup();
     renderWithProviders(<Main />, { gate: true, connection: null });
     await user.click(
-      await screen.findByRole('button', { name: /使用这台 Mac 上的 Ello/ }),
+      await screen.findByRole('button', {
+        name: /使用这台(?: Mac |电脑)上的 Ello/,
+      }),
     );
     expect(await screen.findByText('主界面')).toBeInTheDocument();
     expect(getPrefsState().connection).toEqual({
@@ -68,7 +70,9 @@ describe('ConnectionGate', () => {
     };
     renderWithProviders(<Main />, { gate: true, connection: null, shell });
     await user.click(
-      await screen.findByRole('button', { name: /使用这台 Mac 上的 Ello/ }),
+      await screen.findByRole('button', {
+        name: /使用这台(?: Mac |电脑)上的 Ello/,
+      }),
     );
     expect(await screen.findByRole('alert')).toHaveTextContent(
       '读不到本机 token',
@@ -110,7 +114,7 @@ describe('ConnectionGate', () => {
     await user.clear(address);
     await user.type(address, REMOTE);
     await user.click(
-      screen.getByRole('button', { name: /使用这台 Mac 上的 Ello/ }),
+      screen.getByRole('button', { name: /使用这台(?: Mac |电脑)上的 Ello/ }),
     );
     expect(await screen.findByText('主界面')).toBeInTheDocument();
     // 本机途径固定连回环地址：远端一个请求都没收到。
@@ -357,5 +361,60 @@ describe('ConnectionGate', () => {
     }
     expect(JSON.stringify(localStorage)).not.toContain(backend.token);
     expect(JSON.stringify(sessionStorage)).not.toContain(backend.token);
+  });
+
+  it('uses platform-aware local connect title on Windows and Linux (zh and en)', async () => {
+    const createMinimalBridge = (
+      platform: 'win32' | 'linux' | 'darwin',
+    ): ElloDesktopBridge =>
+      ({
+        isElectron: true,
+        platform,
+        setZoomFactor: vi.fn((factor: number) => factor),
+        getLocalApiPort: vi.fn(() => Promise.resolve(8765)),
+        saveRemoteToken: vi.fn(() => Promise.resolve({ ok: true as const })),
+        clearRemoteToken: vi.fn(() => Promise.resolve({ ok: true as const })),
+        proxyHasToken: vi.fn(() => Promise.resolve(true)),
+        proxyHttp: vi.fn(),
+        proxySseStart: vi.fn(),
+        proxySseStop: vi.fn(() => Promise.resolve({ ok: true as const })),
+        onProxySseEvent: vi.fn(() => () => undefined),
+      }) as unknown as ElloDesktopBridge;
+
+    window.elloDesktop = createMinimalBridge('win32');
+    getPrefsActions().saveConnection(null);
+    getPrefsActions().setLocale('zh-CN');
+
+    const { unmount } = render(
+      <ConnectionProvider>
+        <ConnectionGate>
+          <Main />
+        </ConnectionGate>
+      </ConnectionProvider>,
+    );
+    expect(
+      await screen.findByRole('button', { name: /使用这台电脑上的 Ello/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /使用这台 Mac 上的 Ello/ }),
+    ).toBeNull();
+    unmount();
+
+    window.elloDesktop = createMinimalBridge('linux');
+    getPrefsActions().setLocale('en');
+    const linuxRender = render(
+      <ConnectionProvider>
+        <ConnectionGate>
+          <Main />
+        </ConnectionGate>
+      </ConnectionProvider>,
+    );
+    expect(
+      await screen.findByRole('button', { name: /Use Ello on this computer/ }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Use Ello on this Mac/ }),
+    ).toBeNull();
+    linuxRender.unmount();
   });
 });

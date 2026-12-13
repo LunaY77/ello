@@ -72,6 +72,8 @@ def test_paths_layout_and_environment(tmp_path: Path, monkeypatch: pytest.Monkey
     )
     assert Paths.from_env({"ELLO_HOME": "/srv/ello"}).home == Path("/srv/ello")
     monkeypatch.setenv("HOME", str(tmp_path))
+    if sys.platform == "win32":
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
     assert Paths.from_env({}).home == tmp_path / ".ello"
 
 
@@ -79,7 +81,10 @@ async def test_build_assembles_control_plane_with_four_harnesses(paths: Paths) -
     cp = build_runtime(paths)
     assert (cp.paths, cp.config.models.roles.primary) == (paths, "flash")
     assert cp.harness_registry.registered_ids() == ("native", "claude", "codex", "agy")
-    assert (paths.run / "bin" / "rg").is_symlink()
+    if sys.platform == "win32":
+        assert (paths.run / "bin" / "rg.exe").is_file()
+    else:
+        assert (paths.run / "bin" / "rg").is_symlink()
 
     report = await cp.start(start_internal_bridge=False, start_workflows=False, start_connectors=False)
     assert len(report.interrupted_run_ids) == 0
@@ -108,6 +113,7 @@ def test_unwritable_home_is_an_os_error(tmp_path: Path) -> None:
         build_runtime(Paths(tmp_path / "home"))
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 权限位 (chmod 600) 告警仅在 POSIX 平台触发")
 def test_library_logging_is_disabled_until_build(paths: Paths) -> None:
     """库内 warning（配置权限提示）：build 之前不输出；build 先初始化日志再读配置。"""
     paths.config.chmod(0o644)
