@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Protocol, cast, runtime_checkable
 
 from fastapi import APIRouter, Body, status
 from pydantic import JsonValue
 
 from ello.core.logging import log
+from ello.services.browser.devtools_mcp import DevToolsMcpConfig
 from ello.services.browser.models import BrowserBatchRequest, BrowserExecutionContext
 from ello.services.permissions.models import PermissionPolicy
 from ello.services.realtime.redaction import redact_tool_output
@@ -20,6 +21,7 @@ from .models import (
     InternalBrowserActionRoute,
     InternalBrowserBatchRequest,
     InternalBrowserCloseRequest,
+    InternalBrowserDevToolsConfigRequest,
     InternalBrowserHandoffResumeRequest,
     InternalBrowserOpenRequest,
     InternalBrowserResponse,
@@ -30,6 +32,19 @@ from .ports import InternalBrowserPort
 from .tokens import RunTokenScope
 
 router = APIRouter(tags=["internal-bridge"])
+
+
+@runtime_checkable
+class _DevToolsConfigPort(Protocol):
+    """可选扩展端口：提供单页只读 `chrome-devtools-mcp` 配置生成。"""
+
+    async def get_devtools_mcp_config(
+        self,
+        browser_tab_id: str,
+        *,
+        preferred_host_id: str | None = None,
+        server_name: str = "ello-devtools",
+    ) -> DevToolsMcpConfig: ...
 
 
 def _build_browser_context(
@@ -161,6 +176,21 @@ async def _dispatch_browser_action(
         req = InternalBrowserCloseRequest.model_validate(payload)
         await browser_port.close_tab(req.browser_tab_id, actor=f"bot:{scope.bot_id}", force=req.force)
         return cast(JsonValue, {"browser_tab_id": req.browser_tab_id, "closed": True})
+
+    if action == "devtools_config":
+        req = InternalBrowserDevToolsConfigRequest.model_validate(payload)
+        if not isinstance(browser_port, _DevToolsConfigPort):
+            raise InternalBridgeHttpError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "BROWSER_DEVTOOLS_UNAVAILABLE",
+                "Browser service port does not expose chrome-devtools-mcp configuration.",
+            )
+        cfg = await browser_port.get_devtools_mcp_config(
+            req.browser_tab_id,
+            preferred_host_id=req.preferred_host_id,
+            server_name=req.server_name,
+        )
+        return cast(JsonValue, cfg.model_dump(mode="json"))
 
     req = InternalBrowserHandoffResumeRequest.model_validate(payload)
     tab, resolved_id = await browser_port.resume_handoff(

@@ -32,6 +32,7 @@ from ello.api.internal.models import (
     InternalBrowserActionRequest,
     InternalBrowserBatchRequest,
     InternalBrowserCloseRequest,
+    InternalBrowserDevToolsConfigRequest,
     InternalBrowserHandoffResumeRequest,
     InternalBrowserOpenRequest,
     InternalBrowserSnapshotRequest,
@@ -72,7 +73,7 @@ USAGE_HINTS: Mapping[str, str] = {
         "ello ask --question '<question>' [--option '<A>' --option '<B>'] "
         "[--recommended '<A>'] [--wait] [--timeout 300] --json"
     ),
-    "browser": "ello browser tabs|open|snapshot|action|batch|close|handoff-resume --json",
+    "browser": "ello browser tabs|open|snapshot|action|batch|close|handoff-resume|devtools-config --json",
     "browser tabs": "ello browser tabs [--session-id '<sid>'] --json",
     "browser open": "ello browser open --profile-id '<pid>' --url 'https://...' [--title '<title>'] --json",
     "browser snapshot": "ello browser snapshot --tab-id 'btab_...' [--delta/--no-delta] [--selector '<css>'] --json",
@@ -87,6 +88,9 @@ USAGE_HINTS: Mapping[str, str] = {
     "browser close": "ello browser close --tab-id 'btab_...' [--force] --json",
     "browser handoff-resume": (
         "ello browser handoff-resume --tab-id 'btab_...' [--action completed|cancel] [--note '<note>'] --json"
+    ),
+    "browser devtools-config": (
+        "ello browser devtools-config --tab-id 'btab_...' [--server-name 'chrome-devtools'] --json"
     ),
 }
 
@@ -907,6 +911,26 @@ def browser_handoff_resume_cmd(
         model_cls=InternalBrowserHandoffResumeRequest,
         raw_payload=payload,
         usage_hint=USAGE_HINTS["browser handoff-resume"],
+        json_output=json_output,
+    )
+
+
+@browser_app.command("devtools-config", cls=_AgentCommand)
+def browser_devtools_config_cmd(
+    tab_id: Annotated[str, typer.Option("--tab-id", help="统一浏览器标签页 ID（`btab_...`）。")],
+    server_name: Annotated[str, typer.Option("--server-name", help="MCP Server 配置名称。")] = "chrome-devtools",
+    host_id: Annotated[str | None, typer.Option("--host-id", help="可选指定在线桌面宿主 ID。")] = None,
+    json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
+) -> None:
+    """基于在线桌面宿主 `CdpWsProxy` 带令牌地址，生成只读 `chrome-devtools-mcp` 调试配置。"""
+    payload: dict[str, Any] = {"browser_tab_id": tab_id, "server_name": server_name}
+    if host_id is not None:
+        payload["preferred_host_id"] = host_id
+    _execute_bridge_call(
+        path="/browser/devtools_config",
+        model_cls=InternalBrowserDevToolsConfigRequest,
+        raw_payload=payload,
+        usage_hint=USAGE_HINTS["browser devtools-config"],
         json_output=json_output,
     )
 

@@ -17,6 +17,7 @@ from ello.core.errors import DomainError
 from ello.core.logging import log
 from ello.observability.context import log_context_scope
 from ello.services.browser.errors import BrowserServiceError
+from ello.services.computer import ComputerService
 from ello.services.github import GitHubService
 from ello.services.items import WorkItemService
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
@@ -94,6 +95,7 @@ class InternalBridgeDependencies:
     bot_offer_port: InternalBotOfferPort | None = None
     workbench_stage_service: WorkbenchStageService | None = None
     github_service: GitHubService | None = None
+    computer_service: ComputerService | None = None
     redactor: SecretRedactor = field(default_factory=_default_redactor)
     extra_routers: tuple[APIRouter, ...] = ()
 

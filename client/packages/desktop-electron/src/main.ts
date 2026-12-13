@@ -4,6 +4,10 @@ import path from 'node:path';
 import { DesktopApiProxy } from './api-proxy.js';
 import { CdpWsProxy } from './cdp-proxy.js';
 import {
+  CuaComputerDriver,
+  type ComputerDriverAdapter,
+} from './computer-driver.js';
+import {
   DESKTOP_IPC_CHANNELS,
   KeepAwakeController,
   QuitHoldGuard,
@@ -34,6 +38,7 @@ export interface ElloDesktopAppOptions {
   enableSingleInstanceLock?: boolean;
   platform?: NodeJS.Platform;
   runtime?: ElectronRuntime;
+  computerDriver?: ComputerDriverAdapter;
   execRunner?: ExecFileRunner;
   webSocketFactory?: WebSocketFactory;
   onLog?: (
@@ -50,6 +55,7 @@ export interface ElloDesktopAppHandle {
   readonly quitHold: QuitHoldGuard;
   readonly tokenStore: DesktopTokenStore;
   readonly apiProxy: DesktopApiProxy;
+  readonly computerDriver: ComputerDriverAdapter;
   readonly hostBridge: HostBridgeClient | null;
   start(): Promise<{ cdpPort: number; acquiredLock: boolean }>;
   dispose(): Promise<void>;
@@ -82,6 +88,8 @@ export function createElloDesktopApp(
     safeStorage: runtime.safeStorage,
   });
   const apiProxy = new DesktopApiProxy({ tokenStore });
+  const computerDriver =
+    options.computerDriver ?? new CuaComputerDriver({ platform });
 
   const hostBridge = options.hostBridgeUrl
     ? new HostBridgeClient({
@@ -89,6 +97,7 @@ export function createElloDesktopApp(
         ticket: options.hostBridgeTicket,
         windowManager,
         cdpProxy,
+        computerDriver,
         webSocketFactory: options.webSocketFactory,
       })
     : null;
@@ -224,6 +233,7 @@ export function createElloDesktopApp(
 
     keepAwake.dispose();
     windowManager.disposeAllTabs();
+    await computerDriver.dispose();
     await cdpProxy.close();
   };
 
@@ -234,6 +244,7 @@ export function createElloDesktopApp(
     quitHold,
     tokenStore,
     apiProxy,
+    computerDriver,
     hostBridge,
     start,
     dispose,

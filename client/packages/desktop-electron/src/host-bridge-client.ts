@@ -1,6 +1,10 @@
 import { randomBytes } from 'node:crypto';
 
 import type { CdpWsProxy } from './cdp-proxy.js';
+import {
+  ComputerSafetyError,
+  type ComputerDriverAdapter,
+} from './computer-driver.js';
 import { DESKTOP_IPC_CHANNELS } from './desktop-ipc.js';
 import type { WindowManager } from './window-manager.js';
 
@@ -9,6 +13,7 @@ export const JSONRPC_INVALID_REQUEST = -32600;
 export const JSONRPC_METHOD_NOT_FOUND = -32601;
 export const JSONRPC_INVALID_PARAMS = -32602;
 export const JSONRPC_INTERNAL_ERROR = -32603;
+export const JSONRPC_SAFETY_BLOCKED = -32030;
 
 /** Host Bridge 支持的能力标识集合（M1 默认通告 `["webview_browser"]`）。 */
 export type HostCapability =
@@ -47,6 +52,7 @@ export interface HostBridgeClientOptions {
   autoReconnect?: boolean;
   windowManager: WindowManager;
   cdpProxy: CdpWsProxy;
+  computerDriver?: ComputerDriverAdapter;
   webSocketFactory?: WebSocketFactory;
 }
 
@@ -55,6 +61,14 @@ interface PendingRpc {
   reject: (err: Error) => void;
   timer: ReturnType<typeof setTimeout>;
 }
+
+const DESKTOP_INPUT_SENSITIVE_ACTIONS = new Set([
+  'click',
+  'fill',
+  'type',
+  'select',
+  'press',
+]);
 
 const VALID_HANDOFF_REASONS = new Set([
   'passkey',
@@ -120,6 +134,7 @@ export class HostBridgeClient {
   private readonly autoReconnect: boolean;
   private readonly windowManager: WindowManager;
   private readonly cdpProxy: CdpWsProxy;
+  private readonly computerDriver?: ComputerDriverAdapter;
   private readonly wsFactory: WebSocketFactory;
 
   private ws: WebSocketLike | null = null;
@@ -137,7 +152,12 @@ export class HostBridgeClient {
     this.hostId =
       options.hostId?.trim() || `host_${randomBytes(6).toString('hex')}`;
     this.shellVersion = options.shellVersion ?? '0.1.0';
-    this.capabilities = options.capabilities ?? ['webview_browser'];
+    this.computerDriver = options.computerDriver;
+    this.capabilities =
+      options.capabilities ??
+      (options.computerDriver
+        ? ['webview_browser', 'macos_computer_use']
+        : ['webview_browser']);
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15_000;
     this.reconnectBaseDelayMs = options.reconnectBaseDelayMs ?? 1_000;
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 15_000;
@@ -360,6 +380,28 @@ export class HostBridgeClient {
     }
 
     const msg = parsed as Record<string, unknown>;
+
+    // 响应后端 WebSocketManager 应用层心跳帧（{"type":"ping"} -> {"type":"pong"}），防止 30s pong 超时断连。
+    if (msg.type === 'ping') {
+      if (this.ws && this.connected) {
+        try {
+          this.ws.send(
+            JSON.stringify(
+              msg.ts !== undefined
+                ? { type: 'pong', ts: msg.ts }
+                : { type: 'pong' },
+            ),
+          );
+        } catch {
+          // ignore send errors on closing socket
+        }
+      }
+      return;
+    }
+    if (msg.type === 'pong') {
+      return;
+    }
+
     const hasMethod = typeof msg.method === 'string';
     const hasId = typeof msg.id === 'string' || typeof msg.id === 'number';
 
@@ -415,6 +457,12 @@ export class HostBridgeClient {
             msg.id as string | number,
             err.code,
             err.message,
+          );
+        } else if (err instanceof ComputerSafetyError) {
+          this.sendErrorResponse(
+            msg.id as string | number,
+            JSONRPC_SAFETY_BLOCKED,
+            `${err.code}: ${err.message}`,
           );
         } else {
           this.sendErrorResponse(
@@ -497,6 +545,11 @@ export class HostBridgeClient {
           browser_tab_id: browserTabId,
           cdp_ws_url: this.cdpProxy.getCdpUrl(browserTabId),
         };
+      }
+
+      case 'browser.action': {
+        const browserTabId = extractRequiredBrowserTabId(params);
+        return this.executeBrowserAction(browserTabId, params);
       }
 
       case 'browser.tabs.set_profile': {
@@ -583,6 +636,69 @@ export class HostBridgeClient {
         return { ok: true, browser_tab_id: browserTabId };
       }
 
+      case 'browser.tabs.input_state': {
+        const browserTabId = extractRequiredBrowserTabId(params);
+        const busyState =
+          this.windowManager.getUserTypingBusyState(browserTabId);
+        return {
+          browser_tab_id: browserTabId,
+          busy: busyState.busy,
+          reason: busyState.reason,
+          composing: busyState.composing,
+          retry_after_ms: busyState.retryAfterMs,
+        };
+      }
+
+      case 'computer.status': {
+        if (!this.computerDriver) {
+          throw new JsonRpcMethodError(
+            JSONRPC_METHOD_NOT_FOUND,
+            'Computer Use driver is not enabled on this desktop host',
+          );
+        }
+        return await this.computerDriver.getStatus();
+      }
+
+      case 'computer.apps': {
+        if (!this.computerDriver) {
+          throw new JsonRpcMethodError(
+            JSONRPC_METHOD_NOT_FOUND,
+            'Computer Use driver is not enabled on this desktop host',
+          );
+        }
+        return await this.computerDriver.listApps(params);
+      }
+
+      case 'computer.snapshot': {
+        if (!this.computerDriver) {
+          throw new JsonRpcMethodError(
+            JSONRPC_METHOD_NOT_FOUND,
+            'Computer Use driver is not enabled on this desktop host',
+          );
+        }
+        return await this.computerDriver.captureSnapshot(params);
+      }
+
+      case 'computer.screenshot': {
+        if (!this.computerDriver) {
+          throw new JsonRpcMethodError(
+            JSONRPC_METHOD_NOT_FOUND,
+            'Computer Use driver is not enabled on this desktop host',
+          );
+        }
+        return await this.computerDriver.captureScreenshot(params);
+      }
+
+      case 'computer.action': {
+        if (!this.computerDriver) {
+          throw new JsonRpcMethodError(
+            JSONRPC_METHOD_NOT_FOUND,
+            'Computer Use driver is not enabled on this desktop host',
+          );
+        }
+        return await this.computerDriver.executeAction(params);
+      }
+
       default:
         throw new JsonRpcMethodError(
           JSONRPC_METHOD_NOT_FOUND,
@@ -607,5 +723,179 @@ export class HostBridgeClient {
     socket.send(
       JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } }),
     );
+  }
+
+  /**
+   * 在桌面宿主 `WebContentsView` 上执行后端 `BrowserActionExecutor` 下发的 `browser.action` RPC。
+   * 写动作前执行 Electron 侧 `AgentInputFocusGuard` 纵深校验，避免打断用户输入与中文 IME 组词。
+   */
+  private async executeBrowserAction(
+    browserTabId: string,
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const action =
+      typeof params.action === 'string'
+        ? params.action.trim().toLowerCase()
+        : '';
+    if (!action) {
+      throw new JsonRpcMethodError(
+        JSONRPC_INVALID_PARAMS,
+        'Parameter "action" must be a non-empty string',
+      );
+    }
+
+    if (DESKTOP_INPUT_SENSITIVE_ACTIONS.has(action)) {
+      const busy = this.windowManager.getUserTypingBusyState(browserTabId);
+      if (busy.busy) {
+        return {
+          ok: false,
+          error_code: 'USER_TYPING_BUSY',
+          error_message: `USER_TYPING_BUSY: User is currently typing or composing IME input (${busy.reason ?? 'user_typing'}).`,
+          signals: {
+            user_typing_busy: true,
+            reason: busy.reason ?? 'user_typing',
+            retry_after_ms: busy.retryAfterMs,
+          },
+        };
+      }
+    }
+
+    if (action === 'goto') {
+      if (typeof params.url !== 'string' || !params.url.trim()) {
+        throw new JsonRpcMethodError(
+          JSONRPC_INVALID_PARAMS,
+          'Parameter "url" is required for goto action',
+        );
+      }
+      const tab = await this.windowManager.navigate(browserTabId, params.url);
+      this.windowManager.sendToRenderer(
+        DESKTOP_IPC_CHANNELS.eventTabUpdated,
+        tab,
+      );
+      let pageText = '';
+      try {
+        const raw = await this.windowManager.executeTabJavaScript(
+          browserTabId,
+          'String((document.body && document.body.innerText) || "").slice(0, 2000)',
+        );
+        if (typeof raw === 'string') {
+          pageText = raw;
+        }
+      } catch {
+        // page text read is best-effort
+      }
+      return {
+        ok: true,
+        url: tab.url,
+        title: tab.title,
+        navigated: true,
+        output: pageText || tab.title || tab.url,
+      };
+    }
+
+    const meta = this.windowManager.getTabMetadata(browserTabId);
+    if (!meta) {
+      throw new JsonRpcMethodError(
+        JSONRPC_INVALID_PARAMS,
+        `Unknown browser_tab_id: "${browserTabId}"`,
+      );
+    }
+
+    if (action === 'screenshot') {
+      const shot =
+        await this.windowManager.captureTabScreenshotResult(browserTabId);
+      return {
+        ok: true,
+        url: shot.url || meta.url,
+        title: shot.title || meta.title,
+        navigated: false,
+        output: shot.dataUrl,
+      };
+    }
+
+    if (action === 'read' || action === 'snapshot') {
+      let summary = '';
+      try {
+        const raw = await this.windowManager.executeTabJavaScript(
+          browserTabId,
+          '(() => { const title = document.title || ""; const text = String((document.body && document.body.innerText) || "").slice(0, 3000); return title ? `${title}\\n${text}` : text; })()',
+        );
+        if (typeof raw === 'string') summary = raw;
+      } catch {
+        // best-effort DOM read
+      }
+      return {
+        ok: true,
+        url: meta.url,
+        title: meta.title,
+        navigated: false,
+        output: summary,
+        snapshot: summary,
+      };
+    }
+
+    if (action === 'eval') {
+      const expr = typeof params.value === 'string' ? params.value : '';
+      const raw = await this.windowManager.executeTabJavaScript(
+        browserTabId,
+        expr || 'undefined',
+      );
+      const updated = this.windowManager.getTabMetadata(browserTabId) ?? meta;
+      return {
+        ok: true,
+        url: updated.url,
+        title: updated.title,
+        navigated: false,
+        output: typeof raw === 'string' ? raw : JSON.stringify(raw ?? null),
+      };
+    }
+
+    if (action === 'click' || action === 'fill' || action === 'type') {
+      const selector =
+        typeof params.selector === 'string' ? params.selector : '';
+      const value = typeof params.value === 'string' ? params.value : '';
+      const script = `(() => {
+        const sel = ${JSON.stringify(selector)};
+        const el = sel ? document.querySelector(sel) : document.activeElement;
+        if (!el) return { ok: false, error: 'Element not found' };
+        if (${JSON.stringify(action)} === 'click') {
+          if (typeof el.click === 'function') el.click();
+          return { ok: true, output: 'clicked' };
+        }
+        if ('focus' in el && typeof el.focus === 'function') el.focus();
+        if ('value' in el) {
+          el.value = ${JSON.stringify(action)} === 'fill' ? ${JSON.stringify(value)} : String(el.value || '') + ${JSON.stringify(value)};
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return { ok: true, output: 'typed' };
+      })()`;
+      const raw = await this.windowManager.executeTabJavaScript(
+        browserTabId,
+        script,
+      );
+      const resObj =
+        raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const updated = this.windowManager.getTabMetadata(browserTabId) ?? meta;
+      return {
+        ok: resObj.ok !== false,
+        url: updated.url,
+        title: updated.title,
+        navigated: false,
+        output: typeof resObj.output === 'string' ? resObj.output : '',
+        ...(typeof resObj.error === 'string'
+          ? { error_message: resObj.error }
+          : {}),
+      };
+    }
+
+    const updated = this.windowManager.getTabMetadata(browserTabId) ?? meta;
+    return {
+      ok: true,
+      url: updated.url,
+      title: updated.title,
+      navigated: false,
+      output: `${action} completed`,
+    };
   }
 }

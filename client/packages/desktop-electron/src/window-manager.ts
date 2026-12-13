@@ -22,6 +22,13 @@ import type {
   ElectronWebContentsView,
   ElectronWindowCloseEvent,
 } from './electron-types.js';
+import {
+  AgentInputFocusGuard,
+  buildImeGuardInjectScript,
+  generateImeGuardNonce,
+  parseImeGuardConsoleMessage,
+  type UserTypingBusyState,
+} from './input-focus-guard.js';
 import { attachElloVisualFrameGuard } from './visual-frame-guard.js';
 
 import {
@@ -72,6 +79,7 @@ interface ManagedBrowserTab {
   inspectMode: boolean;
   inspectNonce: string | null;
   pinNonce: string | null;
+  imeGuardNonce: string;
   syncedComments: BrowserSyncedCommentPin[];
   commentLabels?: InspectUiLabels;
   pendingFocusCommentId: string | null;
@@ -383,6 +391,7 @@ export class WindowManager implements CdpTargetResolver {
   private accessSeq = 0;
   private readonly tabs = new Map<string, ManagedBrowserTab>();
   private readonly guardedPartitions = new Set<string>();
+  private readonly inputFocusGuard: AgentInputFocusGuard;
   private readonly onTabClosedCallbacks = new Set<
     (browserTabId: string) => void
   >();
@@ -393,6 +402,7 @@ export class WindowManager implements CdpTargetResolver {
       platform?: NodeJS.Platform;
       homeDirectory?: string;
       maxHiddenKeepAliveTabs?: number;
+      inputFocusGuard?: AgentInputFocusGuard;
     },
   ) {
     this.runtime = runtime;
@@ -402,6 +412,8 @@ export class WindowManager implements CdpTargetResolver {
       1,
       Math.floor(options?.maxHiddenKeepAliveTabs ?? MAX_HIDDEN_KEEP_ALIVE_TABS),
     );
+    this.inputFocusGuard =
+      options?.inputFocusGuard ?? new AgentInputFocusGuard();
   }
 
   /**
@@ -646,6 +658,7 @@ export class WindowManager implements CdpTargetResolver {
       inspectMode: false,
       inspectNonce: null,
       pinNonce: null,
+      imeGuardNonce: generateImeGuardNonce(),
       syncedComments: [],
       commentLabels: undefined,
       pendingFocusCommentId: null,
@@ -826,6 +839,7 @@ export class WindowManager implements CdpTargetResolver {
     existing.inspectMode = false;
     existing.inspectNonce = null;
     existing.pinNonce = null;
+    existing.imeGuardNonce = generateImeGuardNonce();
     existing.faviconUrl = '';
     this.configureWebContents(existing);
 
@@ -1102,6 +1116,30 @@ export class WindowManager implements CdpTargetResolver {
     return [...this.tabs.keys()];
   }
 
+  /** 返回指定标签页当前元数据快照，不存在时返回 `null`。 */
+  getTabMetadata(browserTabId: string): BrowserTabSnapshot | null {
+    const tab = this.tabs.get(browserTabId);
+    if (!tab || tab.view.webContents.isDestroyed()) {
+      return null;
+    }
+    return this.snapshotTab(tab);
+  }
+
+  /** 在指定 `WebContentsView` 上下文执行受控只读/交互脚本，标签页不存在或已销毁时抛出错误。 */
+  async executeTabJavaScript(
+    browserTabId: string,
+    script: string,
+  ): Promise<unknown> {
+    const tab = this.tabs.get(browserTabId);
+    if (!tab || tab.view.webContents.isDestroyed()) {
+      throw new Error(`Unknown browser_tab_id: "${browserTabId}"`);
+    }
+    if (!tab.view.webContents.executeJavaScript) {
+      return null;
+    }
+    return tab.view.webContents.executeJavaScript(script, false);
+  }
+
   /** 实现 `CdpTargetResolver.getLease`。 */
   getLease(browserTabId: string): ElectronDebuggerLease | null {
     const tab = this.tabs.get(browserTabId);
@@ -1109,6 +1147,16 @@ export class WindowManager implements CdpTargetResolver {
       return null;
     }
     return tab.lease;
+  }
+
+  /** 实现 `CdpTargetResolver.getUserTypingBusyState`，查询标签页当前是否处于用户打字或 IME 组词期。 */
+  getUserTypingBusyState(browserTabId: string): UserTypingBusyState {
+    return this.inputFocusGuard.getBusyState(browserTabId);
+  }
+
+  /** 访问内置用户输入与中文 IME 避让守卫（供测试或外部钩子读取/更新）。 */
+  getInputFocusGuard(): AgentInputFocusGuard {
+    return this.inputFocusGuard;
   }
 
   /** 向主窗口渲染器推送桌面端事件（如 `browser.agent_cursor`、`browser.handoff_required`、`tab-updated`）。 */
@@ -1182,6 +1230,21 @@ export class WindowManager implements CdpTargetResolver {
       this.emitTabUpdated(tab);
     };
 
+    const injectImeGuard = () => {
+      if (wc.isDestroyed() || !wc.executeJavaScript) return;
+      void wc
+        .executeJavaScript(buildImeGuardInjectScript(tab.imeGuardNonce), false)
+        .catch(() => undefined);
+    };
+
+    const onBeforeInputEvent = (_event: unknown, input: unknown) => {
+      if (!input || typeof input !== 'object') return;
+      const record = input as { type?: unknown };
+      if (record.type === 'keyDown' || record.type === 'char') {
+        this.inputFocusGuard.recordKeyboardInput(tab.browserTabId);
+      }
+    };
+
     const onStopLoading = () => {
       tab.isLoading = false;
       const current = wc.getURL();
@@ -1190,6 +1253,7 @@ export class WindowManager implements CdpTargetResolver {
       }
       this.emitTabUpdated(tab);
       void this.refreshCommentPins(tab);
+      injectImeGuard();
     };
 
     const onNavigate = (_event: unknown, nextUrl: unknown) => {
@@ -1229,7 +1293,6 @@ export class WindowManager implements CdpTargetResolver {
     };
 
     const onConsoleMessage = (...args: unknown[]) => {
-      if (!tab.inspectNonce && !tab.pinNonce) return;
       // Electron 40 传入单一事件对象 `{ message }`，旧签名则为 `(event, level, message)`，双兼容读取。
       const first = args[0];
       let rawMessage: string | null = null;
@@ -1244,6 +1307,24 @@ export class WindowManager implements CdpTargetResolver {
         rawMessage = args[2];
       }
       if (!rawMessage) return;
+
+      // 优先处理中文 IME 组词与活跃键盘输入信号（128-bit Nonce 常量时间鉴权）
+      const parsedIme = parseImeGuardConsoleMessage(
+        rawMessage,
+        tab.imeGuardNonce,
+      );
+      if (parsedIme) {
+        if (parsedIme.type === 'compositionstart') {
+          this.inputFocusGuard.setComposing(tab.browserTabId, true);
+        } else if (parsedIme.type === 'compositionend') {
+          this.inputFocusGuard.setComposing(tab.browserTabId, false);
+        } else {
+          this.inputFocusGuard.recordKeyboardInput(tab.browserTabId);
+        }
+        return;
+      }
+
+      if (!tab.inspectNonce && !tab.pinNonce) return;
 
       // 优先检查右侧边缘 Pin 浮窗的编辑/删除回传（常量时间 Nonce 校验）
       const parsedPin = parsePinConsoleMessage(rawMessage, tab.pinNonce);
@@ -1386,6 +1467,7 @@ export class WindowManager implements CdpTargetResolver {
     wc.on('page-favicon-updated', onFaviconUpdated);
     wc.on('did-fail-load', onFailLoad);
     wc.on('console-message', onConsoleMessage);
+    wc.on('before-input-event', onBeforeInputEvent);
 
     tab.detachWebContentsListeners = () => {
       wc.removeListener('did-start-loading', onStartLoading);
@@ -1397,6 +1479,7 @@ export class WindowManager implements CdpTargetResolver {
       wc.removeListener('page-favicon-updated', onFaviconUpdated);
       wc.removeListener('did-fail-load', onFailLoad);
       wc.removeListener('console-message', onConsoleMessage);
+      wc.removeListener('before-input-event', onBeforeInputEvent);
     };
   }
 
@@ -1439,6 +1522,7 @@ export class WindowManager implements CdpTargetResolver {
   }
 
   private destroyTabViewOnly(tab: ManagedBrowserTab): void {
+    this.inputFocusGuard.clearTab(tab.browserTabId);
     tab.detachWebContentsListeners();
     tab.detachWebContentsListeners = () => undefined;
     tab.lease.forceDetach();

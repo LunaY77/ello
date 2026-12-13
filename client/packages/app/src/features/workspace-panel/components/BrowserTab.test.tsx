@@ -646,11 +646,19 @@ describe('BrowserTab', () => {
     );
 
     const banner = screen.getByTestId('browser-handoff-banner');
+    expect(banner).toHaveClass('security-surface');
+    expect(banner).not.toHaveClass('bg-[var(--warning-surface)]');
+    expect(banner.querySelector('p')).toBeNull();
+    expect(screen.getByTestId('browser-handoff-status-dot')).toHaveClass(
+      'size-[7px]',
+    );
     expect(banner).toHaveTextContent('Needs You');
     expect(banner).toHaveTextContent('Passkey / biometric auth');
     expect(banner).toHaveTextContent('https://github.com');
 
-    await user.click(screen.getByRole('button', { name: 'Continue Agent' }));
+    await user.click(
+      screen.getByRole('button', { name: "I'm done, hand back to Bot ▶" }),
+    );
     expect(onContinue).toHaveBeenCalledWith(
       expect.objectContaining({
         browser_tab_id: 'btab_auth01',

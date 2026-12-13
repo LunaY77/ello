@@ -3,6 +3,12 @@
 
 from __future__ import annotations
 
+from .devtools_mcp import (
+    READONLY_DEVTOOLS_TOOLS,
+    DevToolsMcpConfig,
+    build_chrome_devtools_mcp_config,
+    redact_cdp_ws_url,
+)
 from .driver import (
     AgentBrowserDriver,
     AsyncSubprocessCommandRunner,
@@ -49,7 +55,7 @@ from .repository import (
     BrowserTabRepository,
     PageAnnotationRepository,
 )
-from .service import BrowserService
+from .service import BrowserService, HandoffResumedHook
 from .snapshot import (
     FIXED_PASSWORD_MASK,
     SnapshotDeltaTracker,
@@ -61,6 +67,7 @@ from .snapshot import (
 __all__ = [
     "FIXED_PASSWORD_MASK",
     "HANDOFF_CATEGORIES",
+    "READONLY_DEVTOOLS_TOOLS",
     "AgentBrowserDriver",
     "AsyncSubprocessCommandRunner",
     "BrowserActionEffects",
@@ -82,12 +89,14 @@ __all__ = [
     "BrowserTabView",
     "CommandRunner",
     "CursorPosition",
+    "DevToolsMcpConfig",
     "DriverBatchStepOutput",
     "DriverOutput",
     "ExpectUrlMismatchError",
     "HandoffCategory",
     "HandoffDetection",
     "HandoffDetector",
+    "HandoffResumedHook",
     "HeadlessBrowserPool",
     "HeadlessBrowserPoolConfig",
     "InvalidProfileIdError",
@@ -100,10 +109,12 @@ __all__ = [
     "SnapshotDiff",
     "SubprocessResult",
     "TabOwnershipError",
+    "build_chrome_devtools_mcp_config",
     "compact_snapshot_text",
     "driver_output_to_effects",
     "extract_origin",
     "normalize_password_masks",
+    "redact_cdp_ws_url",
     "reject_browser_page_id",
     "validate_browser_tab_id",
     "validate_opened_by",

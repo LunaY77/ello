@@ -17,8 +17,10 @@ All browser operations go through Ello's governed browser service (permissions, 
 - Batch steps: `ello browser batch --tab-id "btab_..." --steps-json '[{"action":"click","ref":"@e1"}]' [--bail/--no-bail] --json`
 - Close bot-owned tab: `ello browser close --tab-id "btab_..." --json`
 - Resume after human handoff: `ello browser handoff-resume --tab-id "btab_..." --action completed --json`
+- On-demand read-only DevTools MCP config: `ello browser devtools-config --tab-id "btab_..." --json`
 
 ## Rules
 
 - Prefer `--secret-ref "<sec_id>"` instead of plaintext `--value` when filling credentials.
 - If a response returns `paused_for_handoff: true`, stop writes on that tab until the user completes handoff.
+- If a response returns `error_code: "USER_TYPING_BUSY"`, back off briefly without stealing focus while the user finishes typing or IME composition.

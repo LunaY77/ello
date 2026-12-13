@@ -248,6 +248,27 @@ export class SessionStreamService {
         void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
         break;
       }
+      case 'browser.handoff_required': {
+        void qc.invalidateQueries({ queryKey: ['inbox'] });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('ello:browser-handoff-required', {
+              detail: event.payload,
+            }),
+          );
+        }
+        break;
+      }
+      case 'browser.agent_cursor': {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('ello:browser-agent-cursor', {
+              detail: event.payload,
+            }),
+          );
+        }
+        break;
+      }
       case 'workbench.command': {
         const cachedSession = qc.getQueryData<Session>(
           queryKeys.session(sessionId),

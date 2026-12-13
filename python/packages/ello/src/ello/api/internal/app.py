@@ -12,6 +12,7 @@ from ello.middleware.trace_context import TraceContextMiddleware
 from .bot_offer_routes import router as bot_offer_router
 from .bridge_routes import router as bridge_routes_router
 from .browser_routes import router as browser_routes_router
+from .computer_routes import router as computer_router
 from .deps import INTERNAL_API_PREFIX, InternalBridgeDependencies, register_bridge_exception_handlers
 from .github_routes import router as github_router
 from .items_routes import router as items_router
@@ -74,11 +75,14 @@ def create_internal_bridge_app(
         mount_internal_subrouter(app, workbench_router)
     if deps.github_service is not None:
         mount_internal_subrouter(app, github_router)
+    if deps.computer_service is not None:
+        mount_internal_subrouter(app, computer_router)
     return app
 
 
 __all__ = [
     "bot_offer_router",
+    "computer_router",
     "create_internal_bridge_app",
     "github_router",
     "internal_router",

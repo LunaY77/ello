@@ -3,11 +3,16 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 
 import type { ElectronWebContents } from './electron-types.js';
+import {
+  isCdpMethodInputSensitive,
+  type UserTypingBusyState,
+} from './input-focus-guard.js';
 
 const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const CDP_PROTOCOL_VERSION = '1.3';
 const MAX_WS_FRAME_BYTES = 16 * 1024 * 1024;
 const TOKEN_BYTE_LENGTH = 32; // 256-bit CSPRNG token
+export const CDP_USER_TYPING_BUSY_CODE = -32010;
 
 export type CdpEventListener = (
   method: string,
@@ -277,6 +282,7 @@ export function decodeClientWsFrame(buffer: Buffer): DecodedWsFrame | null {
 export interface CdpTargetResolver {
   getLease(browserTabId: string): ElectronDebuggerLease | null;
   listTabIds(): string[];
+  getUserTypingBusyState?(browserTabId: string): UserTypingBusyState;
 }
 
 interface ActiveWsClient {
@@ -652,6 +658,32 @@ export class CdpWsProxy {
         error: { code: -32600, message: 'CDP request requires method' },
       });
       return;
+    }
+
+    if (
+      isCdpMethodInputSensitive(method, params) &&
+      this.resolver.getUserTypingBusyState
+    ) {
+      const busyState = this.resolver.getUserTypingBusyState(
+        client.browserTabId,
+      );
+      if (busyState.busy) {
+        this.sendJson(client.socket, {
+          id,
+          error: {
+            code: CDP_USER_TYPING_BUSY_CODE,
+            message:
+              'USER_TYPING_BUSY: User is actively typing or composing IME input. Back off without stealing focus.',
+            data: {
+              error_code: 'USER_TYPING_BUSY',
+              reason: busyState.reason,
+              composing: busyState.composing,
+              retry_after_ms: busyState.retryAfterMs,
+            },
+          },
+        });
+        return;
+      }
     }
 
     try {

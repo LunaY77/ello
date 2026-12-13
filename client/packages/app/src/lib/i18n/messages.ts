@@ -1212,7 +1212,10 @@ export const MESSAGES = {
     'Agent 已暂停，等待你完成验证',
     'Agent paused for human verification',
   ],
-  'browser.handoffContinue': ['继续执行', 'Continue Agent'],
+  'browser.handoffContinue': [
+    '我已完成，交回给 Bot ▶',
+    "I'm done, hand back to Bot ▶",
+  ],
   'browser.handoffCancel': ['取消', 'Cancel'],
   'browser.handoffReasonPasskey': [
     'Passkey / 生物认证',
@@ -1280,7 +1283,10 @@ export const MESSAGES = {
     '当前页面已暂停 Agent 自动操作；完成后可交回 Agent 继续执行。',
     'Agent actions are paused while you interact with the page. Hand it back when ready.',
   ],
-  'browser.handoffResumeAction': ['完成并交回 Agent', 'Done & resume Agent'],
+  'browser.handoffResumeAction': [
+    '我已完成，交回给 Bot ▶',
+    "I'm done, hand back to Bot ▶",
+  ],
   'browser.handoffConflictSynced': [
     '控制权状态已更新，已自动同步最新状态',
     'Control state changed; synced to latest state',

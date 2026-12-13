@@ -184,6 +184,15 @@ describe('HostBridgeClient', () => {
     };
     expect(unknownResp.error.code).toBe(JSONRPC_METHOD_NOT_FOUND);
 
+    // Server application-level ping -> immediate pong reply (prevents 30s ws_pong_timeout)
+    ws?.simulateMessage({ type: 'ping', ts: 12345.6 });
+    await vi.advanceTimersByTimeAsync(0);
+    const pongResp = JSON.parse(ws?.sent.at(-1) ?? '{}') as {
+      type: string;
+      ts: number;
+    };
+    expect(pongResp).toEqual({ type: 'pong', ts: 12345.6 });
+
     client.dispose();
     expect(client.isConnected).toBe(false);
     await cdpProxy.close();

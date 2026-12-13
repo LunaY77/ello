@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from pathlib import Path
 from typing import cast
 from weakref import WeakValueDictionary
@@ -15,16 +15,18 @@ from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models.browser import BrowserProfileRow, BrowserTabRow
 from ello.models.enums import BrowserHostKind, BrowserProfileScope
-from ello.services.host_bridge import ExecutionHostRouter
+from ello.services.host_bridge import DesktopHostUnavailableError, ExecutionHostRouter
 from ello.services.inbox import BrowserHandoffResolution, InboxService
 from ello.services.permissions import PermissionEngine
 from ello.services.realtime.global_bus import BrowserTabUpdatedPayload, DeltaOp
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
+from ello.services.realtime.ws import JsonRpcCallError
 from ello_agent.secrets import SecretResolver
 
 from .action_executor import BrowserActionExecutor
 from .batch_executor import BrowserBatchExecutor
+from .devtools_mcp import DevToolsMcpConfig, build_chrome_devtools_mcp_config
 from .driver import AgentBrowserDriver
 from .guards import BrowserExecutionGuards
 from .handoff import HandoffDetector
@@ -79,6 +81,9 @@ def _tab_row_to_view(row: BrowserTabRow, ledger_entry: PageLedgerEntry | None = 
     )
 
 
+type HandoffResumedHook = Callable[[BrowserTabView, str, str | None], Awaitable[None]]
+
+
 class BrowserService:
     """浏览器控制面统一编排服务门面。"""
 
@@ -98,6 +103,7 @@ class BrowserService:
         snapshot_tracker: SnapshotDeltaTracker | None = None,
         handoff_detector: HandoffDetector | None = None,
         ledger_persist_path: Path | None = None,
+        on_handoff_resumed: HandoffResumedHook | None = None,
     ) -> None:
         self._db = db
         self._profiles = BrowserProfileRepository(db)
@@ -112,12 +118,14 @@ class BrowserService:
         self._ledger = ledger if ledger is not None else PageLedger(persist_path=ledger_persist_path)
         self._snapshots = snapshot_tracker if snapshot_tracker is not None else SnapshotDeltaTracker()
         self._handoff_detector = handoff_detector if handoff_detector is not None else HandoffDetector()
+        self._on_handoff_resumed = on_handoff_resumed
         self._tab_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._guards = BrowserExecutionGuards(
             tabs=self,
             permissions=permission_engine,
             inbox=inbox_service,
             ledger=self._ledger,
+            router=router,
             hub=hub,
             secret_resolver=secret_resolver,
         )
@@ -309,6 +317,26 @@ class BrowserService:
             last_active_at=row.last_active_at,
             created_at=row.created_at,
         )
+        if route.target == "desktop" and route.host_id is not None:
+            try:
+                await self._router.bridge.call_host(
+                    route.host_id,
+                    "browser.tabs.create",
+                    {
+                        "browser_tab_id": row.id,
+                        "profile_id": row.profile_id,
+                        "url": url,
+                    },
+                    timeout=5.0,
+                )
+            except (JsonRpcCallError, DesktopHostUnavailableError) as exc:
+                log.debug(
+                    "Desktop host browser.tabs.create deferred",
+                    event_name="browser_desktop_tab_create_deferred",
+                    browser_tab_id=row.id,
+                    host_id=route.host_id,
+                    error=str(exc),
+                )
         view = _tab_row_to_view(row, entry)
         self.broadcast_tab_updated(view, op="created")
         return view
@@ -487,7 +515,8 @@ class BrowserService:
         expected_args_hash: str | None = None,
         decided_via: str = "app",
     ) -> tuple[BrowserTabView, str | None]:
-        """人工完成验证/接管后恢复标签页：持每页锁决议关联 Inbox 条目、交还 `agent` 控制权并递增 `control_epoch`。"""
+        """人工完成验证/接管后恢复标签页：持每页锁决议关联 Inbox 条目、交还 `agent` 控制权并唤醒对应 Bot 会话。"""
+        inbox_resolved_now = False
         async with self.tab_lock(browser_tab_id):
             tab = await self.get_tab(browser_tab_id)
             resolved_inbox_id: str | None = None
@@ -502,13 +531,85 @@ class BrowserService:
                         decided_via=decided_via,
                     )
                     resolved_inbox_id = res.item.id
+                    inbox_resolved_now = True
                 else:
                     resolved_inbox_id = tab.handoff_inbox_item_id
 
             await self._ledger.set_handoff_state(tab.browser_tab_id, active=False, inbox_item_id=None)
             refreshed = await self.get_tab(tab.browser_tab_id)
         self.broadcast_tab_updated(refreshed, op="updated", status="resumed")
+        if not inbox_resolved_now and action == "completed" and self._on_handoff_resumed is not None:
+            await self._on_handoff_resumed(refreshed, action, note)
         return refreshed, resolved_inbox_id
 
+    async def get_devtools_mcp_config(
+        self,
+        browser_tab_id: str,
+        *,
+        preferred_host_id: str | None = None,
+        server_name: str = "chrome-devtools",
+    ) -> DevToolsMcpConfig:
+        """基于当前在线桌面宿主 `CdpWsProxy` 带令牌的单页调试地址，生成只读 `chrome-devtools-mcp` 配置。"""
+        valid_tab_id = validate_browser_tab_id(browser_tab_id)
+        tab_view = await self.get_tab(valid_tab_id)
+        route = self._router.resolve_browser_route(preferred_host_id=preferred_host_id)
+        if route.target != "desktop" or route.host_id is None:
+            raise DesktopHostUnavailableError(
+                "chrome-devtools-mcp requires an online Electron desktop host with CdpWsProxy.",
+                details={"browser_tab_id": valid_tab_id, "required_capability": "webview_browser"},
+            )
 
-__all__ = ["BrowserService"]
+        cdp_ws_url: str | None = None
+        try:
+            rpc_res = await self._router.bridge.call_host(
+                route.host_id,
+                "browser.tabs.cdp_endpoint",
+                {"browser_tab_id": valid_tab_id},
+                timeout=5.0,
+            )
+            if isinstance(rpc_res, Mapping):
+                raw_url = rpc_res.get("cdp_ws_url")
+                if isinstance(raw_url, str) and raw_url.strip():
+                    cdp_ws_url = raw_url.strip()
+        except JsonRpcCallError:
+            # Lazily materialize the WebContentsView lease on the desktop host if it reconnected.
+            try:
+                await self._router.bridge.call_host(
+                    route.host_id,
+                    "browser.tabs.create",
+                    {
+                        "browser_tab_id": valid_tab_id,
+                        "profile_id": tab_view.profile_id,
+                        "url": tab_view.url,
+                    },
+                    timeout=5.0,
+                )
+                retry_res = await self._router.bridge.call_host(
+                    route.host_id,
+                    "browser.tabs.cdp_endpoint",
+                    {"browser_tab_id": valid_tab_id},
+                    timeout=5.0,
+                )
+                if isinstance(retry_res, Mapping):
+                    raw_url = retry_res.get("cdp_ws_url")
+                    if isinstance(raw_url, str) and raw_url.strip():
+                        cdp_ws_url = raw_url.strip()
+            except (JsonRpcCallError, DesktopHostUnavailableError):
+                cdp_ws_url = route.cdp_ws_url
+
+        if not cdp_ws_url:
+            cdp_ws_url = route.cdp_ws_url
+        if not cdp_ws_url:
+            raise DesktopHostUnavailableError(
+                f"Desktop host '{route.host_id}' did not expose a CdpWsProxy endpoint for '{valid_tab_id}'.",
+                details={"browser_tab_id": valid_tab_id, "host_id": route.host_id},
+            )
+        return build_chrome_devtools_mcp_config(
+            valid_tab_id,
+            cdp_ws_url,
+            host_id=route.host_id,
+            server_name=server_name,
+        )
+
+
+__all__ = ["BrowserService", "HandoffResumedHook"]

@@ -46,6 +46,7 @@ export interface BrowserHandoffMutationResult {
 }
 
 export interface BrowserHandoffApi {
+  listTabs?: (signal?: AbortSignal) => Promise<BrowserHandoffTabState[]>;
   getTab: (
     browserTabId: string,
     signal?: AbortSignal,
@@ -212,6 +213,22 @@ export function createBrowserHandoffApi({
     }
   };
 
+  const listTabs = async (
+    signal?: AbortSignal,
+  ): Promise<BrowserHandoffTabState[]> => {
+    const response = await requestJson('/v1/browser/tabs', {
+      method: 'GET',
+      signal,
+    });
+    if (!response.ok) {
+      throw await apiErrorFromResponse(response, signal);
+    }
+    const raw: unknown = await response.json();
+    const parsed = z.object({ items: z.array(z.unknown()) }).safeParse(raw);
+    if (!parsed.success) return [];
+    return parsed.data.items.map((entry) => parseTabState(entry));
+  };
+
   const getTab = async (
     browserTabId: string,
     signal?: AbortSignal,
@@ -231,7 +248,6 @@ export function createBrowserHandoffApi({
   ): Promise<BrowserHandoffMutationResult> => {
     const idempotencyKey = params.idempotencyKey ?? createIdempotencyKey();
     const payload: Record<string, unknown> = {
-      expected_control_epoch: params.expectedControlEpoch,
       ...(params.reason ? { reason: params.reason } : {}),
       ...(params.note ? { note: params.note } : {}),
     };
@@ -265,9 +281,6 @@ export function createBrowserHandoffApi({
     const payload: Record<string, unknown> = {
       action: params.action,
       decided_via: 'app',
-      ...(params.expectedControlEpoch !== undefined
-        ? { expected_control_epoch: params.expectedControlEpoch }
-        : {}),
       ...(params.note ? { note: params.note } : {}),
     };
     const response = await requestJson(
@@ -296,5 +309,5 @@ export function createBrowserHandoffApi({
     };
   };
 
-  return { getTab, takeover, resume };
+  return { listTabs, getTab, takeover, resume };
 }

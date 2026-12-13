@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from typing import Protocol
 
 from pydantic import JsonValue
 
 from ello.core.logging import log
 from ello.models.enums import BrowserHostKind
+from ello.services.host_bridge import DesktopHostUnavailableError, ExecutionHostRouter
 from ello.services.inbox import (
     BrowserHandoffInboxPayload,
     BrowserWriteInboxPayload,
@@ -19,6 +21,7 @@ from ello.services.inbox import (
 from ello.services.permissions import PermissionAction, PermissionEngine, RiskMetadata
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.session_bus import BrowserAgentCursorPayload, BrowserHandoffRequiredPayload
+from ello.services.realtime.ws import JsonRpcCallError
 from ello_agent.secrets import ResolvedSecret, SecretRef, SecretResolver
 
 from .errors import SecretResolutionError
@@ -95,6 +98,7 @@ class BrowserExecutionGuards:
         permissions: PermissionEngine,
         inbox: InboxService,
         ledger: PageLedger,
+        router: ExecutionHostRouter | None = None,
         hub: RealtimeHub | None = None,
         secret_resolver: SecretResolver | None = None,
     ) -> None:
@@ -102,6 +106,7 @@ class BrowserExecutionGuards:
         self._permissions = permissions
         self._inbox = inbox
         self._ledger = ledger
+        self._router = router
         self._hub = hub
         self._secret_resolver = secret_resolver
 
@@ -276,6 +281,7 @@ class BrowserExecutionGuards:
             )
         refreshed = await self._tabs.get_tab(tab.browser_tab_id)
         self._tabs.broadcast_tab_updated(refreshed, op="updated", status="handoff_required")
+        await self._notify_desktop_handoff_required(tab=refreshed, detection=detection, inbox_item_id=item.id, ctx=ctx)
         log.info(
             "浏览器标签触发人工接管",
             event_name="browser_handoff_triggered",
@@ -284,3 +290,35 @@ class BrowserExecutionGuards:
             inbox_item_id=item.id,
         )
         return item
+
+    async def _notify_desktop_handoff_required(
+        self,
+        *,
+        tab: BrowserTabView,
+        detection: HandoffDetection,
+        inbox_item_id: str,
+        ctx: BrowserExecutionContext,
+    ) -> None:
+        """向在线 Electron 桌面宿主最佳努力推送 `browser.handoff_required` RPC，使内置浏览器即时弹出接力条。"""
+        if self._router is None:
+            return
+        route = self._router.resolve_browser_route(
+            computer_target=ctx.computer_target,
+            is_background_workflow=ctx.is_background_workflow,
+            preferred_host_id=ctx.preferred_host_id,
+        )
+        if route.target != "desktop" or route.host_id is None:
+            return
+        with contextlib.suppress(DesktopHostUnavailableError, JsonRpcCallError, OSError):
+            await self._router.bridge.call_host(
+                route.host_id,
+                "browser.handoff_required",
+                {
+                    "browser_tab_id": tab.browser_tab_id,
+                    "reason": detection.realtime_reason,
+                    "origin": detection.origin,
+                    "inbox_item_id": inbox_item_id,
+                    "message": detection.instruction,
+                },
+                timeout=3.0,
+            )
