@@ -3,8 +3,9 @@
 
 from __future__ import annotations
 
+import base64
 import inspect
-import shlex
+import sys
 from pathlib import Path
 
 import pytest
@@ -254,8 +255,8 @@ def test_shell_ast_detects_sensitive_paths_out_of_root_and_symlink_escape(tmp_pa
         assert res.risk_level == RiskLevel.L2
         assert res.is_safe_l1 is False
 
-    # 4. $ELLO_HOME/ello.db 与密钥管理器 CLI -> L3
-    db_res = analyzer.analyze(f"cat {shlex.quote(str(ello_home / 'ello.db'))}", policy=policy)
+    # 4. $ELLO_HOME/ello.db 与密钥管理器 CLI -> L3（Windows 下直接测试未加引号反斜杠路径，绝不掩盖词法绕过）
+    db_res = analyzer.analyze(f"cat {ello_home / 'ello.db'}", policy=policy)
     assert db_res.risk_level == RiskLevel.L3
 
     for vault_cmd in (
@@ -268,3 +269,84 @@ def test_shell_ast_detects_sensitive_paths_out_of_root_and_symlink_escape(tmp_pa
         vres = analyzer.analyze(vault_cmd, policy=policy)
         assert vres.risk_level == RiskLevel.L3
         assert vres.is_safe_l1 is False
+
+
+def test_shell_ast_win32_unquoted_backslashes_and_drive_relative_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回归 B2：Windows 未加引号反斜杠路径与驱动器相对路径绝不得被吞反斜杠或静默拼入 cwd 绕过。"""
+    worktree, _, _ = _policy_for(tmp_path)
+    outside = tmp_path / "Outside"
+    outside.mkdir(parents=True, exist_ok=True)
+    outside_secret = outside / "secret.txt"
+    outside_secret.write_text("secret", encoding="utf-8")
+
+    custom_home = tmp_path / "custom_srv_home"
+    custom_home.mkdir(parents=True, exist_ok=True)
+    custom_db = custom_home / "ello.db"
+    custom_db.write_text("sqlite", encoding="utf-8")
+
+    ssh_dir = tmp_path / "userhome" / ".ssh"
+    ssh_dir.mkdir(parents=True, exist_ok=True)
+    ssh_key = ssh_dir / "id_rsa"
+    ssh_key.write_text("PRIVATE KEY", encoding="utf-8")
+
+    policy = PermissionPolicy(
+        allowed_roots=(worktree,),
+        cwd=worktree,
+        ello_home=custom_home,
+    )
+    analyzer = ShellCommandAnalyzer()
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    # 1. 未加引号反斜杠 SSH 私钥与自定义 ELLO_HOME 数据库 -> L3
+    ssh_cmd = f"cat {str(ssh_key).replace('/', '\\')}"
+    ssh_res = analyzer.analyze(ssh_cmd, policy=policy)
+    assert ssh_res.risk_level == RiskLevel.L3
+    assert ssh_res.is_safe_l1 is False
+
+    db_cmd = f"cat {str(custom_db).replace('/', '\\')}"
+    db_res = analyzer.analyze(db_cmd, policy=policy)
+    assert db_res.risk_level == RiskLevel.L3
+    assert db_res.is_safe_l1 is False
+
+    # 2. 未加引号反斜杠仓外绝对路径与相对穿越 ..\Outside\secret.txt -> L2
+    for out_cmd in (
+        f"cat {str(outside_secret).replace('/', '\\')}",
+        r"cat ..\Outside\secret.txt",
+    ):
+        out_res = analyzer.analyze(out_cmd, policy=policy)
+        assert out_res.risk_level == RiskLevel.L2
+        assert out_res.is_safe_l1 is False
+
+    # 3. 同盘符或跨盘符驱动器相对路径 C:foo / E:bar 绝不得误评为 L0/L1
+    for drive_rel in ("cat C:foo", "cat E:secret.txt", "cat C:"):
+        dr_res = analyzer.analyze(drive_rel, policy=policy)
+        assert dr_res.risk_level.severity >= RiskLevel.L2.severity
+        assert dr_res.is_safe_l1 is False
+
+
+def test_shell_ast_blocks_win32_l3_exe_suffixes_and_nested_windows_shells(tmp_path: Path) -> None:
+    """回归 B5：Windows 大小写、.exe/.cmd/.bat/.com 后缀及 cmd/powershell/pwsh/bash.exe 嵌套命令均命中 L3。"""
+    _, _, policy = _policy_for(tmp_path)
+    analyzer = ShellCommandAnalyzer()
+    encoded_op = base64.b64encode("op item get secret".encode("utf-16-le")).decode("ascii")
+
+    for cmd in (
+        "op.exe item get secret",
+        "OP.EXE item get secret",
+        r"C:\Tools\OP.EXE read op://vault/secret",
+        "bw.exe get password prod",
+        "BW.CMD export",
+        "keepassxc-cli.exe show vault.kdbx entry",
+        "bash.exe -c 'op item get secret'",
+        'cmd.exe /c "op item get secret"',
+        "CMD.EXE /C bw.exe get password prod",
+        'powershell.exe -NoProfile -Command "op.exe item get secret"',
+        'pwsh -c "keepassxc-cli show vault.kdbx entry"',
+        f"powershell.exe -EncodedCommand {encoded_op}",
+    ):
+        res = analyzer.analyze(cmd, policy=policy)
+        assert res.risk_level == RiskLevel.L3, f"Expected L3 for {cmd!r}, got {res.risk_level}"
+        assert res.is_safe_l1 is False

@@ -53,6 +53,12 @@ def _pread_rows_sync(path: Path, rows: Sequence[SessionNodeRow]) -> list[Session
     """按 `session_nodes` 偏移以 `O(k)` 随机读取 JSONL v4 记录（POSIX 走 `os.pread`，Windows 走独立只读句柄）。"""
     if not rows:
         return []
+    for row in rows:
+        if row.byte_offset < 0 or row.byte_length < 0:
+            raise SessionInvalidError(
+                f"Invalid negative pread bounds (offset={row.byte_offset}, length={row.byte_length}) "
+                f"for node {row.node_id}"
+            )
     if sys.platform != "win32":
         fd = os.open(path, os.O_RDONLY)
         try:

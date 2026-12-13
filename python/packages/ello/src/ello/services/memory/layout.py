@@ -130,7 +130,7 @@ def replace_file_atomic(base: Path, target: Path, content: bytes) -> str:
     """在同一目录写入临时文件、`fsync` 后经 `os.replace` 原子替换目标文件，返回更新时间戳。"""
     assert_no_symlink_components(base, target)
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if target.is_symlink():
+    if _is_link_or_junction(target):
         raise SymlinkNotAllowedError(f"Symbolic link is not allowed at {target}")
     tmp = target.parent / f".tmp-{uuid.uuid4().hex}"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
@@ -213,7 +213,7 @@ class MemoryLayout:
             paths.snapshots_dir,
             paths.workspace_dir,
         ):
-            if directory.is_symlink():
+            if _is_link_or_junction(directory):
                 raise SymlinkNotAllowedError(f"Symbolic link is not allowed at {directory}")
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
 
@@ -251,7 +251,7 @@ class MemoryLayout:
         """同步确保 `$ELLO_HOME/projects/<project_id>/memory/` 目录存在且无符号链接逃逸。"""
         mem_dir = self.project_memory_dir(project_id)
         for directory in (self.home, self.home / "projects", mem_dir.parent, mem_dir):
-            if directory.is_symlink():
+            if _is_link_or_junction(directory):
                 raise SymlinkNotAllowedError(f"Symbolic link is not allowed at {directory}")
             directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         return mem_dir

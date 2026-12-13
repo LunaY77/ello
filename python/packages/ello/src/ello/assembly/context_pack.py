@@ -16,7 +16,6 @@ import contextlib
 import json
 import os
 import shutil
-import subprocess
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -101,7 +100,6 @@ def parse_bot_tools_config(raw_json: str | None) -> BotToolsConfig:
 
 
 _WINERROR_PRIVILEGE_NOT_HELD = 1314
-_CREATE_NO_WINDOW: int = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
 
 
 def _is_link_or_junction(path: Path) -> bool:
@@ -121,7 +119,7 @@ def _remove_skill_mount_entry(existing: Path) -> None:
 
 
 def _mount_skill_directory(target_dir: Path, link_path: Path) -> None:
-    """将源技能目录挂载到 `link_path`（POSIX 软链；Windows 无特权时自动回退 NTFS Junction 或目录复制）。"""
+    """将源技能目录挂载到 `link_path`（POSIX 软链；Windows 无特权时直调 `_winapi.CreateJunction` 或回退复制）。"""
     try:
         os.symlink(target_dir, link_path, target_is_directory=True)
     except OSError as exc:
@@ -129,15 +127,13 @@ def _mount_skill_directory(target_dir: Path, link_path: Path) -> None:
             raise
     else:
         return
-    comspec = os.environ.get("COMSPEC", "cmd.exe")
-    res = subprocess.run(  # noqa: S603 — 仅在 Windows 缺少软链特权时调用内置 cmd mklink /J 挂载本机技能目录
-        [comspec, "/d", "/c", "mklink", "/J", str(link_path), str(target_dir)],
-        capture_output=True,
-        text=True,
-        check=False,
-        creationflags=_CREATE_NO_WINDOW,
-    )
-    if res.returncode != 0:
+    # 严禁经 cmd.exe mklink 创建 Junction（防止含 & 等字符的路径触发命令注入）；
+    # 直接调用 CPython 内置 Win32 原语 _winapi.CreateJunction，失败再降级目录复制。
+    try:
+        import _winapi
+
+        _winapi.CreateJunction(str(target_dir), str(link_path))
+    except OSError:
         shutil.copytree(target_dir, link_path)
 
 

@@ -112,6 +112,38 @@ async def test_soul_strong_etag_optimistic_lock_concurrency_and_symlink_guard(tm
         await db.close()
 
 
+def test_memory_layout_rejects_junctions_in_bot_project_and_atomic_write(tmp_path: Path) -> None:
+    """回归 B4：bot/project memory 与 `replace_file_atomic` 目标命中 Junction 必须抛 SymlinkNotAllowedError。"""
+    from ello.services.memory.layout import MemoryLayout, replace_file_atomic
+
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    outside.mkdir(parents=True)
+    layout = MemoryLayout(home)
+
+    # 1. bots/<id>/memory/inferred 指向仓外目录 -> ensure_bot_layout_sync 拒绝
+    bot_paths = layout.bot_paths("bot_junc_1")
+    bot_paths.memory_dir.mkdir(parents=True)
+    create_dir_link_or_junction(bot_paths.inferred_dir, outside)
+    with pytest.raises(SymlinkNotAllowedError):
+        layout.ensure_bot_layout_sync("bot_junc_1", initial_soul="# Init\n")
+    assert list(outside.iterdir()) == []
+
+    # 2. projects/<id>/memory 指向仓外目录 -> ensure_project_memory_sync 拒绝
+    proj_mem = layout.project_memory_dir("proj_junc_1")
+    proj_mem.parent.mkdir(parents=True)
+    create_dir_link_or_junction(proj_mem, outside)
+    with pytest.raises(SymlinkNotAllowedError):
+        layout.ensure_project_memory_sync("proj_junc_1")
+
+    # 3. replace_file_atomic 目标本身为 Junction -> 拒绝
+    direct_target = home / "bots" / "bot_junc_2" / "target_junc"
+    direct_target.parent.mkdir(parents=True)
+    create_dir_link_or_junction(direct_target, outside)
+    with pytest.raises(SymlinkNotAllowedError):
+        replace_file_atomic(home, direct_target, b"pwned")
+
+
 async def test_hot_reload_tail_system_update_preserves_prefix_and_escapes_xml(tmp_path: Path) -> None:
     db, hub, registry, coord = await _setup_memory_env(tmp_path)
     try:

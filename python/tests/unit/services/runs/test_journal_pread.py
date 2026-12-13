@@ -98,6 +98,26 @@ async def test_pread_rows_sync_reads_exact_offsets_and_handles_empty_or_short_re
     with pytest.raises(SessionInvalidError, match="Short pread"):
         journal_mod._pread_rows_sync(path, (truncated_row,))  # pyright: ignore[reportPrivateUsage]
 
+    # 5. 负偏移或负长度前置拒绝，防止 Windows read(-1) 误读整文件
+    for bad_offset, bad_length in ((-1, 10), (0, -1)):
+        bad_row = SessionNodeRow(
+            session_id=rows[0].session_id,
+            node_id=rows[0].node_id,
+            parent_node_id=rows[0].parent_node_id,
+            seq=rows[0].seq,
+            kind=rows[0].kind,
+            role=rows[0].role,
+            byte_offset=bad_offset,
+            byte_length=bad_length,
+            has_file_changes=False,
+            has_images=False,
+            token_estimate=rows[0].token_estimate,
+            is_on_active_branch=True,
+            created_at=rows[0].created_at,
+        )
+        with pytest.raises(SessionInvalidError, match="negative pread bounds"):
+            journal_mod._pread_rows_sync(path, (bad_row,))  # pyright: ignore[reportPrivateUsage]
+
 
 @pytest.mark.asyncio
 async def test_pread_rows_sync_win32_branch_works_on_any_platform(

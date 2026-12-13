@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import shlex
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -14,6 +16,8 @@ from .shell_host_rules import is_safe_ello_host_primitive, is_safe_git_command
 from .shell_lexer import ENV_ASSIGN_RE, ParsedCommand
 
 _SUB_TOKEN_RE = re.compile(r"[^\s'\"`;|&<>()]+")
+
+_WINDOWS_EXE_SUFFIXES: tuple[str, ...] = (".exe", ".cmd", ".bat", ".com")
 
 WRAPPER_EXECUTABLES: frozenset[str] = frozenset(
     {
@@ -25,6 +29,9 @@ WRAPPER_EXECUTABLES: frozenset[str] = frozenset(
         "ksh",
         "csh",
         "tcsh",
+        "cmd",
+        "powershell",
+        "pwsh",
         "eval",
         "exec",
         "source",
@@ -44,6 +51,19 @@ WRAPPER_EXECUTABLES: frozenset[str] = frozenset(
         "ionice",
     }
 )
+
+
+def normalize_executable_name(raw_argv0: str) -> str:
+    """提取可执行基名并做跨平台归一化（剥离路径前缀与 Windows `.exe`/`.cmd`/`.bat`/`.com` 后缀及大小写）。"""
+    base = raw_argv0.replace("\\", "/").rsplit("/", 1)[-1]
+    lower = base.lower()
+    for suffix in _WINDOWS_EXE_SUFFIXES:
+        if lower.endswith(suffix) and len(lower) > len(suffix):
+            return lower[: -len(suffix)]
+    if sys.platform == "win32":
+        return lower
+    return base
+
 
 _L3_CLI_EXECUTABLES: frozenset[str] = frozenset(
     {
@@ -236,30 +256,35 @@ def evaluate_executable(exe: str, args: Sequence[str], extra_safe: frozenset[str
 
 
 def is_l3_shell_command(exe: str, args: Sequence[str]) -> str | None:
-    """拦截密码管理器、钥匙串与系统隐私数据库 CLI。"""
-    if exe in _L3_CLI_EXECUTABLES:
-        return f"Hard-blocked L3 credential/privacy CLI '{exe}'."
-    if exe == "security" and args and args[0] in _L3_SECURITY_SUBCOMMANDS:
-        return f"Hard-blocked L3 macOS Keychain command 'security {args[0]}'."
-    vault_subs = _L3_VAULT_CLIS.get(exe)
-    if vault_subs is not None and args and args[0] in vault_subs:
-        return f"Hard-blocked L3 password manager CLI '{exe} {args[0]}'."
+    """拦截密码管理器、钥匙串与系统隐私数据库 CLI（跨平台归一化 Windows 大小写及 `.exe`/`.cmd`/`.bat`/`.com` 后缀）。"""
+    norm_exe = normalize_executable_name(exe)
+    sub = args[0].lower() if args else ""
+    if norm_exe in _L3_CLI_EXECUTABLES:
+        return f"Hard-blocked L3 credential/privacy CLI '{norm_exe}'."
+    if norm_exe == "security" and sub in _L3_SECURITY_SUBCOMMANDS:
+        return f"Hard-blocked L3 macOS Keychain command 'security {sub}'."
+    vault_subs = _L3_VAULT_CLIS.get(norm_exe)
+    if vault_subs is not None and sub in vault_subs:
+        return f"Hard-blocked L3 password manager CLI '{norm_exe} {sub}'."
     return None
 
 
 def _looks_like_path(word: str, cwd: Path | None) -> bool:
-    """启发式判断命令参数是否指向文件系统路径或敏感目标。"""
+    """启发式判断命令参数是否指向文件系统路径或敏感目标（兼容 Windows 路径、ADS 与尾部点号）。"""
     if not word or word in {"-", "--"}:
         return False
     lower = word.lower()
+    cleaned_base = lower.split(":", 1)[0].rstrip(". ")
     if (
         word.startswith(("/", "~", "./", "../", "\\", ".\\", "..\\"))
         or "/" in word
         or "\\" in word
         or (len(word) >= 2 and word[0].isalpha() and word[1] == ":")
+        or ":" in word
         or word == ".."
-        or lower in {".env", ".envrc", ".git"}
-        or lower.startswith(".env.")
+        or cleaned_base in {".env", ".envrc", ".git"}
+        or cleaned_base.startswith(".env.")
+        or cleaned_base.endswith((".pem", ".key", ".p12", ".pfx", ".kdbx", ".keychain", ".keychain-db"))
         or "$ello_home" in lower
         or "${ello_home}" in lower
         or "ello.db" in lower
@@ -365,18 +390,72 @@ def _extract_shell_dash_c(args: Sequence[str]) -> list[str]:
     return scripts
 
 
+def _extract_cmd_nested_scripts(args: Sequence[str]) -> list[str]:
+    """从 `cmd.exe /c <script>` 或 `/k <script>` 提取内嵌 Windows 命令文本。"""
+    scripts: list[str] = []
+    for idx, arg in enumerate(args):
+        lower = arg.lower()
+        if lower in {"/c", "/k"}:
+            if idx + 1 < len(args):
+                remainder = args[idx + 1 :]
+                scripts.append(remainder[0] if len(remainder) == 1 else " ".join(remainder))
+            break
+        if lower.startswith(("/c", "/k")) and len(arg) > 2:
+            tail = [arg[2:], *args[idx + 1 :]]
+            scripts.append(" ".join(tail))
+            break
+    return scripts
+
+
+def _decode_powershell_encoded_command(payload: str) -> str | None:
+    """尝试按 UTF-16LE 解码 PowerShell `-EncodedCommand` Base64 载荷以便递归检测 L3 红线。"""
+    try:
+        raw = base64.b64decode(payload, validate=False)
+        decoded = raw.decode("utf-16-le", errors="ignore").strip()
+    except (ValueError, UnicodeError):
+        return None
+    return decoded or None
+
+
+def _extract_powershell_nested_scripts(args: Sequence[str]) -> list[str]:
+    """从 `powershell.exe` / `pwsh` 的 `-Command`/`-c`/`-EncodedCommand` 参数提取内嵌命令文本。"""
+    scripts: list[str] = []
+    for idx, arg in enumerate(args):
+        lower = arg.lower()
+        if lower.startswith(("--command=", "-command=", "-c=")):
+            scripts.append(arg.split("=", 1)[1])
+            continue
+        if lower in {"-c", "-cmd", "-command", "--command", "/c"}:
+            if idx + 1 < len(args):
+                remainder = args[idx + 1 :]
+                scripts.append(remainder[0] if len(remainder) == 1 else " ".join(remainder))
+            break
+        if lower in {"-e", "-ec", "-enc", "-encodedcommand", "--encodedcommand"} and idx + 1 < len(args):
+            decoded = _decode_powershell_encoded_command(args[idx + 1])
+            if decoded:
+                scripts.append(decoded)
+            break
+    return scripts
+
+
 def extract_nested_scripts(cmd: ParsedCommand) -> list[str]:
-    """提取 `eval`、`sh -c`、命令替换及 `exec/env/sudo/su/doas/command/nohup/xargs` 包装的真实目标命令。"""
+    """提取 `eval`、`sh/bash -c`、`cmd /c`、`powershell/pwsh -Command` 及包装器内嵌的真实目标命令。"""
     nested = list(cmd.embedded_snippets)
     if not cmd.argv:
         return nested
-    exe = Path(cmd.argv[0]).name
+    exe = normalize_executable_name(cmd.argv[0])
     args = cmd.argv[1:]
     if exe == "eval" and args:
         nested.append(" ".join(args))
         return nested
     if exe in {"sh", "bash", "zsh", "dash", "fish", "ksh", "su"}:
         nested.extend(_extract_shell_dash_c(args))
+        return nested
+    if exe == "cmd":
+        nested.extend(_extract_cmd_nested_scripts(args))
+        return nested
+    if exe in {"powershell", "pwsh"}:
+        nested.extend(_extract_powershell_nested_scripts(args))
         return nested
     if exe in WRAPPER_EXECUTABLES:
         wrapped_argv, extra_scripts = _unwrap_wrapper_argv(exe, args)
@@ -393,5 +472,6 @@ __all__ = [
     "extract_nested_scripts",
     "is_l3_shell_command",
     "is_safe_ello_host_primitive",
+    "normalize_executable_name",
     "resolve_cwd_for_scan",
 ]
