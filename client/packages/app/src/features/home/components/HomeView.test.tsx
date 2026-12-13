@@ -1,6 +1,6 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { resetBootRestoreGuard } from '../model/boot-restore';
 
@@ -323,5 +323,145 @@ describe('HomeView (C08) & MissionControl & Workbench Dialogs', () => {
     await waitFor(() => {
       expect(backend.projects.some((p) => p.name === 'ello')).toBe(true);
     });
+  });
+
+  it('does not leave orphaned rows or emit duplicate key warnings for Windows junctions sharing the same target path', async () => {
+    const user = userEvent.setup();
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    try {
+      const backend = new FakeBackend();
+      const shell = createTestShell(backend);
+      // 模拟 Windows C:\ 下的系统 Junction（Documents and Settings -> C:\Users）与真实目录 Users 返回相同 path
+      const listings: Record<string, import('@/lib/api').DirectoryListing> = {
+        '': {
+          path: 'C:\\',
+          parent: null,
+          truncated: false,
+          roots: ['C:\\', 'E:\\'],
+          entries: [
+            {
+              name: 'Documents and Settings',
+              path: 'C:\\Users',
+              is_git_repo: false,
+              is_git_worktree: false,
+              readable: true,
+            },
+            {
+              name: 'Users',
+              path: 'C:\\Users',
+              is_git_repo: false,
+              is_git_worktree: false,
+              readable: true,
+            },
+          ],
+        },
+        'C:\\': {
+          path: 'C:\\',
+          parent: null,
+          truncated: false,
+          roots: ['C:\\', 'E:\\'],
+          entries: [
+            {
+              name: 'Documents and Settings',
+              path: 'C:\\Users',
+              is_git_repo: false,
+              is_git_worktree: false,
+              readable: true,
+            },
+            {
+              name: 'Users',
+              path: 'C:\\Users',
+              is_git_repo: false,
+              is_git_worktree: false,
+              readable: true,
+            },
+          ],
+        },
+        'E:\\': {
+          path: 'E:\\',
+          parent: null,
+          truncated: false,
+          roots: ['C:\\', 'E:\\'],
+          entries: [
+            {
+              name: 'code',
+              path: 'E:\\code',
+              is_git_repo: false,
+              is_git_worktree: false,
+              readable: true,
+            },
+          ],
+        },
+      };
+      const innerFetch = shell.shellOptions.fetch;
+      if (!innerFetch) throw new Error('missing fetch in shellOptions');
+      shell.shellOptions.fetch = (input, init) => {
+        const url = new URL(
+          typeof input === 'string'
+            ? input
+            : input instanceof URL
+              ? input.href
+              : input.url,
+        );
+        if (url.pathname === '/v1/fs/dirs') {
+          const key = url.searchParams.get('path') ?? '';
+          const payload = listings[key] ?? listings[''];
+          return Promise.resolve(
+            new Response(JSON.stringify(payload), {
+              status: 200,
+              headers: { 'content-type': 'application/json; charset=utf-8' },
+            }),
+          );
+        }
+        return innerFetch(input, init);
+      };
+
+      getOverlaysActions().openDialog('add-project');
+      renderWithProviders(<AddProjectDialog />, { shell });
+
+      // 初始 C:\ 同时渲染 Documents and Settings 与 Users
+      expect(
+        await screen.findByText('Documents and Settings'),
+      ).toBeInTheDocument();
+      expect(screen.getByText('Users')).toBeInTheDocument();
+
+      // 1. 点击「上一级」切到本机盘符列表后，不应残留任何 C:\ 条目
+      await user.click(screen.getByRole('button', { name: '上一级' }));
+      expect(
+        await screen.findByRole('button', { name: 'E:\\' }),
+      ).toBeInTheDocument();
+      expect(screen.queryByText('Documents and Settings')).toBeNull();
+      expect(screen.queryByText('Users')).toBeNull();
+
+      // 2. 进入 E:\ 后再通过盘符下拉切回 C:\ 并切到 E:\，同样不残留孤立 DOM 行
+      await user.click(screen.getByRole('button', { name: 'E:\\' }));
+      expect(await screen.findByText('code')).toBeInTheDocument();
+      expect(screen.queryByText('Documents and Settings')).toBeNull();
+
+      await user.click(screen.getByTestId('dir-root-switcher'));
+      await user.click(await screen.findByRole('menuitem', { name: 'C:\\' }));
+      expect(
+        await screen.findByText('Documents and Settings'),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByTestId('dir-root-switcher'));
+      await user.click(await screen.findByRole('menuitem', { name: 'E:\\' }));
+      expect(await screen.findByText('code')).toBeInTheDocument();
+      expect(screen.queryByText('Documents and Settings')).toBeNull();
+      expect(screen.queryByText('Users')).toBeNull();
+
+      // 全程不应触发 React duplicate key 告警
+      const duplicateKeyCalls = consoleErrorSpy.mock.calls.filter((args) =>
+        args.some(
+          (arg) =>
+            typeof arg === 'string' && /same key|duplicate key/i.test(arg),
+        ),
+      );
+      expect(duplicateKeyCalls).toEqual([]);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

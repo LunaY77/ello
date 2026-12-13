@@ -741,7 +741,7 @@ export function AddProjectDialog() {
                         stripTrailingSeps(entry.path);
                       return (
                         <div
-                          key={entry.path}
+                          key={`${entry.name}:${entry.path}`}
                           className={cn(
                             'flex items-center gap-1 rounded-md text-xs transition-colors',
                             selected
