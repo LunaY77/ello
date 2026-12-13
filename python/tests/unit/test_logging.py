@@ -29,7 +29,7 @@ def test_file_logging_also_emits_once_to_stdout(tmp_path: Path, capsys: pytest.C
     configure_logging(path)
     logger.info("service event")
     logger.remove()
-    for output in (capsys.readouterr().out, path.read_text()):
+    for output in (capsys.readouterr().out, path.read_text(encoding="utf-8")):
         assert json.loads(output)["record"]["message"] == "service event"
 
 
@@ -65,7 +65,7 @@ def test_file_logging_rotation_retention_and_directory(tmp_path: Path, monkeypat
     assert captured["retention"] == 5
     assert captured["compression"] == "gz"
     assert captured["enqueue"] and captured["serialize"]
-    assert json.loads((tmp_path / "logs/ello.log").read_text())["record"]["message"] == "diagnostic"
+    assert json.loads((tmp_path / "logs/ello.log").read_text(encoding="utf-8"))["record"]["message"] == "diagnostic"
     assert [path.name for path in tmp_path.iterdir()] == ["logs"]
 
 
@@ -99,7 +99,7 @@ def test_exception_logs_in_the_file_carry_no_local_values(tmp_path: Path) -> Non
     _log_failure()
     logger.complete()
     logger.remove()
-    text = (tmp_path / "logs/ello.log").read_text()
+    text = (tmp_path / "logs/ello.log").read_text(encoding="utf-8")
     assert "RuntimeError: request failed" in json.loads(text)["text"]
     assert MARKER_LOCAL_VALUE not in text
 

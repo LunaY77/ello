@@ -16,6 +16,6 @@ def test_each_tool_lives_in_its_own_module() -> None:
 
 def test_tool_modules_only_import_shared_modules() -> None:
     for name in TOOL_MODULES | {path.stem for path in BUILTIN.glob("_*.py")} - {"__init__"}:
-        tree = ast.parse((BUILTIN / f"{name}.py").read_text())
+        tree = ast.parse((BUILTIN / f"{name}.py").read_text(encoding="utf-8"))
         imported = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.level == 1}
         assert not imported & TOOL_MODULES, f"{name} imports another tool module"

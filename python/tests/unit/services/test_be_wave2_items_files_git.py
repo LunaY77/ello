@@ -130,7 +130,11 @@ async def _run_git(repo_dir: Path, *args: str) -> str:
 
 def _prepare_repo_files(repo_dir: Path) -> None:
     repo_dir.mkdir(parents=True, exist_ok=True)
-    (repo_dir / "app.txt").write_text("line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n", encoding="utf-8")
+    (repo_dir / "app.txt").write_text(
+        "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
+        encoding="utf-8",
+        newline="\n",
+    )
 
 
 async def _init_git_repo(repo_dir: Path) -> None:
@@ -456,7 +460,11 @@ async def test_c25_hunk_ops_discard_checkpoint_active_run_and_commit_draft(tmp_p
 
         # 修改两处以产生 2 个独立 hunk
         app_file = repo / "app.txt"
-        app_file.write_text("LINE1_MOD\nline2\nline3\nline4\nline5\nline6\nline7\nLINE8_MOD\n", encoding="utf-8")
+        app_file.write_text(
+            "LINE1_MOD\nline2\nline3\nline4\nline5\nline6\nline7\nLINE8_MOD\n",
+            encoding="utf-8",
+            newline="\n",
+        )
 
         hunk1_patch = (
             "diff --git a/app.txt b/app.txt\n"

@@ -145,7 +145,7 @@ async def test_invalid_file_can_be_repaired_or_deleted_with_its_revision(store: 
     assert change.operation == "updated" and (await store.list()).problems == ()
     await store.delete("commit-prefix", expected_revision=change.revision or "")
     assert not (store.root / "commit-prefix.md").exists()
-    assert "commit-prefix" not in (store.root / "MEMORY.md").read_text()
+    assert "commit-prefix" not in (store.root / "MEMORY.md").read_text(encoding="utf-8")
 
 
 async def test_conflicts(store: MemoryStore) -> None:
@@ -208,7 +208,7 @@ async def test_concurrent_creates_in_two_processes_both_reach_the_index(store: M
         for name in ("one", "two")
     ]
     assert [await proc.wait() for proc in procs] == [0, 0]
-    index = (store.root / "MEMORY.md").read_text()
+    index = (store.root / "MEMORY.md").read_text(encoding="utf-8")
     assert "- one (user)" in index and "- two (user)" in index
 
 
@@ -242,7 +242,7 @@ async def test_short_writes_never_install_partial_files(
     else:
         await store.write(updated, expected_revision=original.revision)
         assert (await store.read(updated.name)).body == updated.body
-        assert updated.description in index.read_text()
+        assert updated.description in index.read_text(encoding="utf-8")
     assert not list(store.root.glob(".tmp-*"))
 
 
@@ -283,8 +283,8 @@ async def test_maintenance_frontmatter_and_auto_tidy_protection(store: MemorySto
     auto_change = await store.write(draft("auto-note", maintenance="auto"), expected_revision=None)
     manual_change = await store.write(draft("manual-note", maintenance="manual"), expected_revision=None)
 
-    assert "maintenance:" not in (store.root / "auto-note.md").read_text()
-    assert "maintenance: manual\n" in (store.root / "manual-note.md").read_text()
+    assert "maintenance:" not in (store.root / "auto-note.md").read_text(encoding="utf-8")
+    assert "maintenance: manual\n" in (store.root / "manual-note.md").read_text(encoding="utf-8")
 
     loaded_auto = await store.read("auto-note")
     loaded_manual = await store.read("manual-note")

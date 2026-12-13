@@ -78,7 +78,7 @@ async def test_list_respects_depth_and_does_not_follow_symlinked_dirs(env: Local
     (tmp_path / "linked").symlink_to("a", target_is_directory=True)
 
     def names(entries: list[EntryInfo]) -> list[str]:
-        return [str(entry.path.relative_to(tmp_path)) for entry in entries]
+        return [entry.path.relative_to(tmp_path).as_posix() for entry in entries]
 
     assert names(await env.files.list(".")) == ["a", "linked"]
     assert names(await env.files.list(".", depth=2)) == ["a", "a/b", "a/top.txt", "linked"]
