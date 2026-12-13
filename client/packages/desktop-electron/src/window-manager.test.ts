@@ -11,6 +11,7 @@ import {
   WindowManager,
   buildProfilePartitionKey,
   isErrAborted,
+  isForbiddenLocalRoot,
   sanitizeBounds,
   sanitizeBrowserUserAgent,
   validateBrowserNavigationUrl,
@@ -563,5 +564,40 @@ describe('WindowManager', () => {
     expect(remainingIds).toContain('btab_h7');
     expect(remainingIds).not.toContain('btab_h2');
     expect(remainingIds).toHaveLength(7);
+  });
+
+  it('blocks Windows system roots and matches Windows home directory case-insensitively', () => {
+    const winHome = 'C:\\Users\\Alice';
+
+    // Windows 盘符根与大小写不敏感的用户主目录根均应拦截
+    expect(isForbiddenLocalRoot('C:\\', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('D:/', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('c:\\users\\alice', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('C:/USERS/ALICE/', winHome)).toBe(true);
+
+    // Windows 系统根目录（不区分盘符与大小写）应拦截
+    expect(isForbiddenLocalRoot('C:\\Windows', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('c:/windows/system32/drivers', winHome)).toBe(
+      true,
+    );
+    expect(isForbiddenLocalRoot('D:\\Windows\\Temp', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('C:\\Program Files', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('c:/program files/Git', winHome)).toBe(true);
+    expect(
+      isForbiddenLocalRoot('C:\\Program Files (x86)\\Common', winHome),
+    ).toBe(true);
+    expect(isForbiddenLocalRoot('C:\\ProgramData\\Microsoft', winHome)).toBe(
+      true,
+    );
+
+    // Windows 路径下的敏感凭据目录应拦截，普通工作区目录与前缀相似目录应放行
+    expect(isForbiddenLocalRoot('C:\\Users\\Alice\\.ssh', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('C:\\Users\\Alice\\.ello', winHome)).toBe(true);
+    expect(
+      isForbiddenLocalRoot('C:\\Users\\Alice\\projects\\ello', winHome),
+    ).toBe(false);
+    expect(isForbiddenLocalRoot('C:\\WindowsBackup\\demo', winHome)).toBe(
+      false,
+    );
   });
 });

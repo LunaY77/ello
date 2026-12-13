@@ -146,6 +146,18 @@ function TerminalMiniPreview({ prefs }: { prefs: TerminalPrefs }) {
 export interface TerminalSectionProps {
   /** 仅供测试/Storybook 覆盖平台判断以验证 macOS Option 行的条件显示。 */
   isMacOverride?: boolean;
+  /** 仅供测试/Storybook 覆盖 Windows 平台判断以验证默认 Shell 文案与占位符。 */
+  isWindowsOverride?: boolean;
+}
+
+/** 检测当前客户端是否运行在 Windows 平台（用于终端默认 Shell 占位符与参数提示）。 */
+function isWindowsPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & {
+    userAgentData?: { platform?: string };
+  };
+  const platform = nav.userAgentData?.platform ?? nav.userAgent;
+  return /win/i.test(platform);
 }
 
 /**
@@ -153,9 +165,14 @@ export interface TerminalSectionProps {
  * 4 组配置（Shell 与启动 / 字体与光标 / 交互与剪贴板 / 渲染与缓冲），
  * 100% 复用 Batch 9 `SettingsGroup` / `SettingsRow` 原语并毫秒级同步至活跃 xterm 画布。
  */
-export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
+export function TerminalSection({
+  isMacOverride,
+  isWindowsOverride,
+}: TerminalSectionProps = {}) {
   const { pick } = useI18n();
   const mac = isMacOverride ?? isMac();
+  const win =
+    isWindowsOverride ?? (isMacOverride ? false : isWindowsPlatform());
   const prefs = useTerminalPrefs();
   const setTerminalPrefs = usePrefsActions().setTerminalPrefs;
   const { query, sectionMatched } = useSettingsSearch();
@@ -189,7 +206,7 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
   }[] = [
     {
       value: 'system',
-      label: pick({ zh: '系统默认 (/bin/zsh)', en: 'System (/bin/zsh)' }),
+      label: pick({ zh: '系统默认', en: 'System default' }),
     },
     { value: 'custom', label: pick({ zh: '自定义', en: 'Custom' }) },
   ];
@@ -198,9 +215,21 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
     value: TerminalShellArgsMode;
     label: string;
   }[] = [
-    { value: 'login', label: pick({ zh: '-l 默认', en: '-l Default' }) },
+    {
+      value: 'login',
+      label: win
+        ? pick({ zh: '默认', en: 'Default' })
+        : pick({ zh: '-l 默认', en: '-l Default' }),
+    },
     { value: 'custom', label: pick({ zh: '自定义参数', en: 'Custom args' }) },
   ];
+
+  const customShellPlaceholder = win
+    ? 'pwsh.exe'
+    : mac
+      ? '/opt/homebrew/bin/fish'
+      : '/usr/bin/fish';
+  const customShellArgsPlaceholder = win ? '-NoLogo' : '-l -i';
 
   const fontPresetOptions: readonly {
     value: TerminalFontPreset;
@@ -271,7 +300,7 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
             zh: '新建终端窗格时启动的交互式 Shell。',
             en: 'Interactive shell launched for new terminal panes.',
           })}
-          searchText="shell zsh bash custom path startup 启动 路径"
+          searchText="shell zsh bash pwsh powershell custom path startup 启动 路径"
           control={
             <SegmentedControl
               ariaLabel={pick({ zh: '默认 Shell 模式', en: 'Default shell' })}
@@ -305,7 +334,7 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
                   aria-describedby={
                     shellPathError ? 'terminal-custom-shell-error' : undefined
                   }
-                  placeholder="/opt/homebrew/bin/fish"
+                  placeholder={customShellPlaceholder}
                   autoComplete="off"
                   spellCheck={false}
                   onChange={(event) => {
@@ -362,7 +391,7 @@ export function TerminalSection({ isMacOverride }: TerminalSectionProps = {}) {
                     en: 'Custom launch arguments',
                   })}
                   value={prefs.customShellArgs}
-                  placeholder="-l -i"
+                  placeholder={customShellArgsPlaceholder}
                   autoComplete="off"
                   spellCheck={false}
                   onChange={(event) => {

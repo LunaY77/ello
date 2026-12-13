@@ -105,7 +105,19 @@ describe('visual-frame-guard & WebContentsView file:// security fence', () => {
     writeFileSync(indexHtml, '<!doctype html><h1>Root</h1>', 'utf8');
     writeFileSync(styleCss, 'body { color: black; }', 'utf8');
     writeFileSync(outsideSecret, 'TOP_SECRET', 'utf8');
-    symlinkSync(outsideSecret, symlinkEscape);
+    let hasSymlinkEscape = false;
+    try {
+      symlinkSync(outsideSecret, symlinkEscape);
+      hasSymlinkEscape = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (
+        process.platform !== 'win32' ||
+        (code !== 'EPERM' && code !== 'EACCES')
+      ) {
+        throw err;
+      }
+    }
 
     const mock = createMockElectronRuntime();
     const manager = new WindowManager(mock.runtime, {
@@ -156,7 +168,9 @@ describe('visual-frame-guard & WebContentsView file:// security fence', () => {
     expect(checkRequest(cssUrl.replace(/^file:\/\//, 'FILE://'), 'xhr')).toBe(
       true,
     );
-    expect(checkRequest(symlinkUrl, 'script')).toBe(true);
+    if (hasSymlinkEscape) {
+      expect(checkRequest(symlinkUrl, 'script')).toBe(true);
+    }
 
     // (d) 在 will-navigate 阻止 http(s):// 跳转到 file://（含大小写变体 FILE://）
     await manager.navigate('btab_fence1', 'https://example.com/page');

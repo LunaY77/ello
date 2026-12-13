@@ -65,6 +65,49 @@ export function collectTreeFilePaths(nodes: readonly TreeNode[]): string[] {
 
 const LINE_HASH_RE = /#L(\d+)(?:-L?(\d+))?$/i;
 const LINE_COLON_RE = /:(\d+)(?:-(\d+))?$/;
+const WIN_DRIVE_ABS_RE = /^[a-zA-Z]:\//;
+
+/**
+ * 将 `file://` URL 解码为本地文件系统路径：
+ * - Windows 盘符 URL（如 `file:///C:/...` 或 `file://localhost/C:/...`）剥离多余前导 `/`；
+ * - Windows UNC URL（如 `file://server/share/...`）保留 `//server/share/...`；
+ * - POSIX URL（如 `file:///Users/...`）保留前导 `/`。
+ */
+function decodeFileUrlToPath(rawUrl: string): string {
+  const stripWinLeadingSlash = (value: string): string => {
+    const slashed = value.replaceAll('\\', '/');
+    return /^\/[a-zA-Z]:(?:\/|$)/.test(slashed) ? slashed.slice(1) : slashed;
+  };
+
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'file:') {
+      let pathname = parsed.pathname;
+      try {
+        pathname = decodeURIComponent(pathname);
+      } catch {
+        // 保留原始 pathname，避免未转义 `%` 导致整条路径解析失败
+      }
+      if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+        return `//${parsed.hostname}${pathname}`;
+      }
+      return stripWinLeadingSlash(pathname);
+    }
+  } catch {
+    // 回退到前缀剥离路径
+  }
+
+  let fallback = rawUrl.replace(/^file:\/\//i, '');
+  if (/^localhost\//i.test(fallback)) {
+    fallback = fallback.slice('localhost'.length);
+  }
+  try {
+    fallback = decodeURIComponent(fallback);
+  } catch {
+    // 忽略非法百分号转义序列，按原样回退
+  }
+  return stripWinLeadingSlash(fallback);
+}
 
 /** 规范化路径文本（剥离 `file://`、开头的 `./` 及多余尾斜杠）并提取可选行号范围。 */
 export function parseFilePathWithLines(rawPath: string): WorkspaceFileRef {
@@ -90,13 +133,8 @@ export function parseFilePathWithLines(rawPath: string): WorkspaceFileRef {
     }
   }
 
-  if (text.startsWith('file://')) {
-    try {
-      const parsed = new URL(text);
-      text = decodeURIComponent(parsed.pathname);
-    } catch {
-      text = text.slice('file://'.length);
-    }
+  if (/^file:\/\//i.test(text)) {
+    text = decodeFileUrlToPath(text);
   }
 
   text = text.replaceAll('\\', '/');
@@ -124,11 +162,19 @@ function normalizeWorkspaceCandidatePath(
     .replace(/^\.\//, '')
     .replace(/\/+$/, '');
 
-  // 若绝对路径落于已加载的某个 Worktree 根目录下，先剥离根前缀还原为工作区相对路径
-  if (normalized.startsWith('/') && worktrees?.length) {
+  // 若绝对路径（POSIX 或 Windows 盘符路径）落于已加载的某个 Worktree 根目录下，先剥离根前缀还原为工作区相对路径
+  if (
+    (normalized.startsWith('/') || WIN_DRIVE_ABS_RE.test(normalized)) &&
+    worktrees?.length
+  ) {
     for (const wt of worktrees) {
       const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
-      if (wtRoot && normalized.startsWith(`${wtRoot}/`)) {
+      if (!wtRoot) continue;
+      const isWinRoot = WIN_DRIVE_ABS_RE.test(wtRoot);
+      const matchesRoot = isWinRoot
+        ? normalized.toLowerCase().startsWith(`${wtRoot.toLowerCase()}/`)
+        : normalized.startsWith(`${wtRoot}/`);
+      if (matchesRoot) {
         normalized = normalized.slice(wtRoot.length + 1);
         break;
       }

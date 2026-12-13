@@ -246,4 +246,10 @@ describe('notification prefs', () => {
     const second = await freshStores();
     expect(second.prefs.getPrefsState().defaultWorkspaceId).toBe('proj_new_2');
   });
+
+  it('initializes terminal prefs in system mode without hardcoding /bin/zsh', async () => {
+    const { prefs } = await freshStores();
+    expect(prefs.getPrefsState().terminal.shellMode).toBe('system');
+    expect(prefs.getPrefsState().terminal.customShellPath).toBe('');
+  });
 });

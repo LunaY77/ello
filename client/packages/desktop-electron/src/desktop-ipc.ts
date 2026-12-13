@@ -97,7 +97,9 @@ export function validateOpenInPath(
   if (trimmed === '~') {
     expanded = homeDirectory;
   } else if (trimmed.startsWith('~/')) {
-    expanded = path.join(homeDirectory, trimmed.slice(2));
+    expanded = homeDirectory.startsWith('/')
+      ? path.posix.join(homeDirectory, trimmed.slice(2))
+      : path.join(homeDirectory, trimmed.slice(2));
   }
 
   const isPosixAbs = expanded.startsWith('/');

@@ -27,10 +27,33 @@ import {
 import { createMockElectronRuntime } from './test-helpers.js';
 import { WindowManager } from './window-manager.js';
 
+/**
+ * 尝试创建文件符号链接：在未开启开发者模式/非管理员的 Windows 环境下若返回 EPERM/EACCES，
+ * 返回 false 以便跳过仅限符号链接的子断言；POSIX 平台遇任何错误仍直接抛出。
+ */
+function tryCreateFileSymlink(target: string, linkPath: string): boolean {
+  try {
+    symlinkSync(target, linkPath);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (
+      process.platform === 'win32' &&
+      (code === 'EPERM' || code === 'EACCES')
+    ) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 describe('desktop-ipc openIn validation (Decision A9)', () => {
   it('validates paths and blocks traversal, control chars, relative paths, and shell injection', () => {
     expect(validateOpenInPath('~/projects/ello', '/Users/alice')).toBe(
       '/Users/alice/projects/ello',
+    );
+    expect(validateOpenInPath('~/projects/ello', 'C:\\Users\\alice')).toBe(
+      'C:\\Users\\alice\\projects\\ello',
     );
     expect(validateOpenInPath('/tmp/worktree')).toBe('/tmp/worktree');
     expect(() => validateOpenInPath('')).toThrow(/must not be empty/);
@@ -247,7 +270,7 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       );
       writeFileSync(envPath, 'SECRET=1', 'utf8');
       writeFileSync(outsideHtml, '<h1>Escape</h1>', 'utf8');
-      symlinkSync(envPath, sneakyLink);
+      const hasSymlink = tryCreateFileSymlink(envPath, sneakyLink);
 
       const mock = createMockElectronRuntime();
       const windowManager = new WindowManager(mock.runtime);
@@ -291,9 +314,15 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       await expect(
         navigateTab?.({}, 'btab_local1', pathToFileURL(envPath).toString()),
       ).rejects.toThrow(/outside authorized workspace root/i);
-      await expect(
-        navigateTab?.({}, 'btab_local1', pathToFileURL(sneakyLink).toString()),
-      ).rejects.toThrow(/outside authorized workspace root/i);
+      if (hasSymlink) {
+        await expect(
+          navigateTab?.(
+            {},
+            'btab_local1',
+            pathToFileURL(sneakyLink).toString(),
+          ),
+        ).rejects.toThrow(/outside authorized workspace root/i);
+      }
       await expect(
         navigateTab?.({}, 'btab_local1', pathToFileURL(outsideHtml).toString()),
       ).rejects.toThrow(/outside authorized workspace root/i);
@@ -322,7 +351,7 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       writeFileSync(sshKey, 'PRIVATE KEY', 'utf8');
 
       const symlinkToEnv = path.join(baseDir, 'innocent.md');
-      symlinkSync(envFile, symlinkToEnv);
+      const hasSymlink = tryCreateFileSymlink(envFile, symlinkToEnv);
 
       const binaryFile = path.join(baseDir, 'binary.dat');
       writeFileSync(
@@ -339,7 +368,9 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
 
       expect(() => readSafeLocalTextFile(envFile, baseDir)).toThrow();
       expect(() => readSafeLocalTextFile(sshKey, baseDir)).toThrow();
-      expect(() => readSafeLocalTextFile(symlinkToEnv, baseDir)).toThrow();
+      if (hasSymlink) {
+        expect(() => readSafeLocalTextFile(symlinkToEnv, baseDir)).toThrow();
+      }
       expect(() => readSafeLocalTextFile(binaryFile, baseDir)).toThrow(
         /Binary files/i,
       );

@@ -203,6 +203,54 @@ jobs:
       - name: Run Magpie integration tests
         run: make magpie-check
 
+  windows-client:
+    name: Windows Client (typecheck, lint, test, build, magpie)
+    needs: changes
+    if: >-
+      needs.changes.outputs.ci == 'true' ||
+      needs.changes.outputs.client == 'true' ||
+      needs.changes.outputs.python == 'true'
+    runs-on: windows-latest
+    steps:
+      - name: Preserve LF line endings on Windows checkout
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: client/package.json
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: client/pnpm-lock.yaml
+
+      - name: Install client dependencies
+        run: pnpm --dir client install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm --dir client typecheck
+
+      - name: Lint and format check
+        run: pnpm --dir client lint
+
+      - name: Unit tests
+        run: pnpm --dir client test
+
+      - name: Build desktop-electron
+        run: pnpm --dir client --filter @ello/desktop-electron build
+
+      - name: Build app
+        run: pnpm --dir client --filter @ello/app build
+
+      - name: Run Magpie integration tests
+        working-directory: integrations/magpie
+        run: node --test
+
   storybook:
     name: Storybook (build, light/dark, axe)
     needs: changes

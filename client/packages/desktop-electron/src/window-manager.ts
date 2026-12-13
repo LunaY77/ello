@@ -99,11 +99,24 @@ const FORBIDDEN_SYSTEM_ROOTS = [
   '/proc',
   '/sys',
 ];
+/** Windows 系统敏感目录前缀（匹配任意盘符，不区分大小写）。 */
+const FORBIDDEN_WINDOWS_SYSTEM_ROOTS = [
+  'windows',
+  'program files',
+  'program files (x86)',
+  'programdata',
+  'system volume information',
+  '$recycle.bin',
+];
+const WIN_DRIVE_PATH_RE = /^[a-zA-Z]:(?:[\\/]|$)/;
 
 function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
-  const rel = path.relative(rootPath, targetPath);
+  const isWin =
+    WIN_DRIVE_PATH_RE.test(targetPath) || WIN_DRIVE_PATH_RE.test(rootPath);
+  const pathImpl = isWin ? path.win32 : path;
+  const rel = pathImpl.relative(rootPath, targetPath);
   if (!rel) return true;
-  return !rel.startsWith('..') && !path.isAbsolute(rel);
+  return !rel.startsWith('..') && !pathImpl.isAbsolute(rel);
 }
 
 function safeRealpath(rawPath: string): string | null {
@@ -139,13 +152,33 @@ export function isForbiddenLocalRoot(
 
   const realHome = safeRealpath(homeDirectory) ?? homeDirectory;
   const normalizedHome = realHome.replaceAll('\\', '/').replace(/\/+$/, '');
-  if (normalizedHome && normalized === normalizedHome) {
+  const isWindowsPath =
+    WIN_DRIVE_PATH_RE.test(normalized) ||
+    WIN_DRIVE_PATH_RE.test(normalizedHome);
+  if (
+    normalizedHome &&
+    (isWindowsPath
+      ? normalized.toLowerCase() === normalizedHome.toLowerCase()
+      : normalized === normalizedHome)
+  ) {
     return true;
   }
 
   for (const sysRoot of FORBIDDEN_SYSTEM_ROOTS) {
     if (normalized === sysRoot || normalized.startsWith(`${sysRoot}/`)) {
       return true;
+    }
+  }
+
+  if (/^[a-zA-Z]:\//.test(normalized)) {
+    const winSubPath = normalized.slice(3).toLowerCase();
+    for (const winSysRoot of FORBIDDEN_WINDOWS_SYSTEM_ROOTS) {
+      if (
+        winSubPath === winSysRoot ||
+        winSubPath.startsWith(`${winSysRoot}/`)
+      ) {
+        return true;
+      }
     }
   }
 

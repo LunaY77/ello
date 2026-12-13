@@ -53,13 +53,17 @@ describe('Settings → Terminal (TerminalSection)', () => {
       { shell: createTestShell(backend) },
     );
 
-    // Switch to custom shell mode
+    // 默认系统模式不硬编码 /bin/zsh
+    expect(screen.getByTestId('terminal-shell-mode-system')).toHaveTextContent(
+      '系统默认',
+    );
+    expect(
+      screen.getByTestId('terminal-shell-mode-system').textContent,
+    ).not.toContain('/bin/zsh');
+
+    // Switch to custom shell mode (default customShellPath is empty -> invalid until filled)
     await user.click(screen.getByTestId('terminal-shell-mode-custom'));
     const pathInput = screen.getByTestId('terminal-custom-shell-input');
-    expect(pathInput).toHaveAttribute('aria-invalid', 'false');
-
-    // Empty path -> invalid
-    await user.clear(pathInput);
     expect(pathInput).toHaveAttribute('aria-invalid', 'true');
     expect(
       screen.getByTestId('terminal-custom-shell-error'),
@@ -79,6 +83,13 @@ describe('Settings → Terminal (TerminalSection)', () => {
     expect(
       screen.queryByTestId('terminal-custom-shell-error'),
     ).not.toBeInTheDocument();
+
+    // Empty path -> invalid again
+    await user.clear(pathInput);
+    expect(pathInput).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByTestId('terminal-custom-shell-error'),
+    ).toBeInTheDocument();
   });
 
   it('live-syncs font size, line height, cursor style, and cursor blink to prefs.terminal and mini preview', async () => {
@@ -139,12 +150,62 @@ describe('Settings → Terminal (TerminalSection)', () => {
 
     renderWithProviders(
       <SettingsSearchProvider query="">
-        <TerminalSection isMacOverride={false} />
+        <TerminalSection isMacOverride={false} isWindowsOverride={true} />
       </SettingsSearchProvider>,
       { shell: createTestShell(backend) },
     );
     expect(
       screen.queryByTestId('terminal-mac-option-row'),
     ).not.toBeInTheDocument();
+  });
+
+  it('uses platform-appropriate shell placeholders and avoids /bin/zsh hardcoding on Windows and Linux', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+
+    // Windows 平台：系统默认不显示 /bin/zsh，占位符为 pwsh.exe，默认参数不强加 -l
+    const { unmount } = renderWithProviders(
+      <SettingsSearchProvider query="">
+        <TerminalSection isMacOverride={false} isWindowsOverride={true} />
+      </SettingsSearchProvider>,
+      { shell: createTestShell(backend) },
+    );
+    expect(
+      screen.getByTestId('terminal-shell-mode-system').textContent,
+    ).not.toContain('/bin/zsh');
+    await user.click(screen.getByTestId('terminal-shell-mode-custom'));
+    expect(screen.getByTestId('terminal-custom-shell-input')).toHaveAttribute(
+      'placeholder',
+      'pwsh.exe',
+    );
+    expect(screen.getByTestId('terminal-shell-args-login')).toHaveTextContent(
+      '默认',
+    );
+    expect(
+      screen.getByTestId('terminal-shell-args-login').textContent,
+    ).not.toContain('-l');
+    await user.click(screen.getByTestId('terminal-shell-args-custom'));
+    expect(screen.getByTestId('terminal-custom-shell-args')).toHaveAttribute(
+      'placeholder',
+      '-NoLogo',
+    );
+    unmount();
+
+    // Linux 平台：占位符为 /usr/bin/fish，保留 -l 默认
+    getPrefsActions().resetTerminalPrefs();
+    renderWithProviders(
+      <SettingsSearchProvider query="">
+        <TerminalSection isMacOverride={false} isWindowsOverride={false} />
+      </SettingsSearchProvider>,
+      { shell: createTestShell(backend) },
+    );
+    await user.click(screen.getByTestId('terminal-shell-mode-custom'));
+    expect(screen.getByTestId('terminal-custom-shell-input')).toHaveAttribute(
+      'placeholder',
+      '/usr/bin/fish',
+    );
+    expect(screen.getByTestId('terminal-shell-args-login')).toHaveTextContent(
+      '-l 默认',
+    );
   });
 });
