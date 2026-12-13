@@ -255,7 +255,7 @@ async def test_grep_count_single_file_includes_filename(ctx: ToolContext, repo: 
 @pytest.mark.skipif(not symlinks_supported(), reason="Windows host lacks symlink privilege")
 async def test_search_root_symlink_to_dir_and_file(ctx: ToolContext, repo: Path) -> None:
     (repo / "link_dir").symlink_to("src", target_is_directory=True)
-    (repo / "link_file").symlink_to("src/app.py")
+    (repo / "link_file").symlink_to(Path("src") / "app.py")
     files = await invoke_output(grep, ctx, pattern="load_config", path="link_dir")
     assert isinstance(files, GrepFilesOutput) and set(files.paths) == {"link_dir/app.py", "link_dir/cli.py"}
     with pytest.raises(ToolError, match="Not a directory: link_file"):
