@@ -392,15 +392,16 @@ describe('Sidebar (C09-C12 pure Bot-First)', () => {
     expect(screen.queryByRole('menuitem', { name: '删除' })).toBeNull();
     await user.keyboard('{Escape}');
 
-    // Collapsing BotRow shifts active highlight onto BotRow itself
+    // Collapsing BotRow smoothly folds children via CSS Grid 0fr + inert and shifts active highlight onto BotRow
     const toggleBtn = within(devLeadBotRow).getByRole('button', {
       name: 'Dev Lead',
     });
     await user.click(toggleBtn);
     await waitFor(() => {
-      expect(
-        document.querySelector('[data-session-id="home-dev-lead"]'),
-      ).toBeNull();
+      const region = screen.getByTestId(`bot-children-${SEED_BOT_IDS.devLead}`);
+      expect(region).toHaveAttribute('data-open', 'false');
+      expect(region.className).toContain('grid-rows-[0fr]');
+      expect(region.hasAttribute('inert')).toBe(true);
     });
     expect(devLeadBotRow.className).toContain('bg-accent');
   });

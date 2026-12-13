@@ -54,6 +54,7 @@ import {
   type SidebarDragGhostData,
 } from './SidebarFolderOverlays';
 
+import { CollapsibleRegion } from '@/components/motion';
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -1666,76 +1667,83 @@ export function Sidebar({
           }}
         />
 
-        {isExpanded && childCount > 0 ? (
-          <div
-            className={
-              inFolder
-                ? 'mt-0.5 mb-0.5 space-y-px'
-                : 'mt-0.5 mb-1 ml-[9.5px] space-y-px border-l border-border pl-[6px]'
-            }
+        {childCount > 0 ? (
+          <CollapsibleRegion
+            open={isExpanded}
+            slot="bot-children-region"
+            testId={`bot-children-${bot.id}`}
           >
-            {visibleHomeSession ? (
-              <SessionRow
-                key={visibleHomeSession.id}
-                session={visibleHomeSession}
-                bot={bot}
-                project={findProject(projects, visibleHomeSession.project_id)}
-                context="bot"
-                inFolder={inFolder}
-                current={homeRowCurrent}
-                onPatchSession={handlePatchSession}
-                onDelete={handleDeleteSession}
-                onStartFreshHomeChat={() => {
-                  void handleStartFreshHomeChat(bot);
-                }}
-                onHandToBot={(targetSession) => {
-                  setHandoffTarget(targetSession);
-                }}
-                onNavigate={onNavigate}
-              />
-            ) : null}
+            <div
+              data-slot="bot-children-list"
+              className={
+                inFolder
+                  ? 'mt-0.5 mb-0.5 space-y-px'
+                  : 'mt-0.5 mb-1 ml-[9.5px] space-y-px border-l border-border pl-[6px]'
+              }
+            >
+              {visibleHomeSession ? (
+                <SessionRow
+                  key={visibleHomeSession.id}
+                  session={visibleHomeSession}
+                  bot={bot}
+                  project={findProject(projects, visibleHomeSession.project_id)}
+                  context="bot"
+                  inFolder={inFolder}
+                  current={homeRowCurrent}
+                  onPatchSession={handlePatchSession}
+                  onDelete={handleDeleteSession}
+                  onStartFreshHomeChat={() => {
+                    void handleStartFreshHomeChat(bot);
+                  }}
+                  onHandToBot={(targetSession) => {
+                    setHandoffTarget(targetSession);
+                  }}
+                  onNavigate={onNavigate}
+                />
+              ) : null}
 
-            {sessionsToRender.map((session) => (
-              <SessionRow
-                key={session.id}
-                session={session}
-                bot={bot}
-                project={findProject(projects, session.project_id)}
-                context="bot"
-                inFolder={inFolder}
-                current={isSessionCurrent(session.id)}
-                onPatchSession={handlePatchSession}
-                onDelete={handleDeleteSession}
-                onHandToBot={(targetSession) => {
-                  setHandoffTarget(targetSession);
-                }}
-                onNavigate={onNavigate}
-              />
-            ))}
+              {sessionsToRender.map((session) => (
+                <SessionRow
+                  key={session.id}
+                  session={session}
+                  bot={bot}
+                  project={findProject(projects, session.project_id)}
+                  context="bot"
+                  inFolder={inFolder}
+                  current={isSessionCurrent(session.id)}
+                  onPatchSession={handlePatchSession}
+                  onDelete={handleDeleteSession}
+                  onHandToBot={(targetSession) => {
+                    setHandoffTarget(targetSession);
+                  }}
+                  onNavigate={onNavigate}
+                />
+              ))}
 
-            {olderSessions.length > 0 &&
-            !searchMatch.forceExpandedOlderBotIds.has(bot.id) ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setExpandedOlderByBot((prev) => ({
-                    ...prev,
-                    [bot.id]: !prev[bot.id],
-                  }));
-                }}
-                className={cn(
-                  'flex h-6 w-full items-center rounded-[6px] pr-[6px] text-left text-[11px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
-                  inFolder ? 'pl-[14px]' : 'pl-2',
-                )}
-              >
-                {showOlder
-                  ? t('sidebar.hideOlder')
-                  : t('sidebar.showOlder', {
-                      count: String(olderSessions.length),
-                    })}
-              </button>
-            ) : null}
-          </div>
+              {olderSessions.length > 0 &&
+              !searchMatch.forceExpandedOlderBotIds.has(bot.id) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExpandedOlderByBot((prev) => ({
+                      ...prev,
+                      [bot.id]: !prev[bot.id],
+                    }));
+                  }}
+                  className={cn(
+                    'flex h-6 w-full items-center rounded-[6px] pr-[6px] text-left text-[11px] text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring',
+                    inFolder ? 'pl-[14px]' : 'pl-2',
+                  )}
+                >
+                  {showOlder
+                    ? t('sidebar.hideOlder')
+                    : t('sidebar.showOlder', {
+                        count: String(olderSessions.length),
+                      })}
+                </button>
+              ) : null}
+            </div>
+          </CollapsibleRegion>
         ) : null}
       </div>
     );

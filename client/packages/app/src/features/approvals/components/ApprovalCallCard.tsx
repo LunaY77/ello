@@ -23,6 +23,7 @@ import { NeedsYouInlinePrompt } from './NeedsYouInlinePrompt';
 import { ResultBlock } from './ResultBlock';
 import { StatusBadge } from './StatusBadge';
 
+import { CollapsibleRegion } from '@/components/motion';
 import { paths } from '@/config/paths';
 import type { InboxItem } from '@/lib/api';
 import { useSelectedItemId } from '@/store/workbench';
@@ -231,7 +232,7 @@ function Card({
     <section
       aria-label={`审批 #${approval.id}`}
       data-testid="approval-resolved-inline"
-      className="@container flex flex-col gap-1 py-0.5"
+      className="ello-enter-morph @container flex flex-col gap-1 py-0.5"
     >
       <button
         type="button"
@@ -240,12 +241,12 @@ function Card({
         onClick={() => {
           setOpen(!open);
         }}
-        className="flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-xs text-muted-foreground transition-colors duration-[120ms] outline-none hover:bg-foreground/[0.032] focus-visible:outline-2 focus-visible:outline-ring"
+        className="ello-press-subtle flex min-h-7 w-full min-w-0 items-center gap-1.5 rounded-[6px] px-1.5 py-0.5 text-left text-xs text-muted-foreground outline-none hover:bg-foreground/[0.032] focus-visible:outline-2 focus-visible:outline-ring"
       >
         <ChevronRight
           aria-hidden
           className={cn(
-            'size-2.5 shrink-0 text-muted-foreground transition-transform duration-[140ms]',
+            'size-2.5 shrink-0 text-muted-foreground transition-transform duration-[150ms] ease-[var(--ease-out)]',
             open && 'rotate-90',
           )}
         />
@@ -290,18 +291,12 @@ function Card({
           </span>
         </span>
       </button>
-      <div
-        id={id}
-        hidden={!open}
-        className="ml-6 flex flex-col gap-2.5 rounded-[7px] bg-foreground/[0.032] px-3 py-2 dark:bg-foreground/[0.04]"
-      >
-        {open && (
-          <>
-            <ActionDetail view={view} />
-            <ResultBlock approval={approval} />
-          </>
-        )}
-      </div>
+      <CollapsibleRegion id={id} open={open} slot="approval-resolved-details">
+        <div className="ml-6 flex flex-col gap-2.5 rounded-[7px] bg-foreground/[0.032] px-3 py-2 dark:bg-foreground/[0.04]">
+          <ActionDetail view={view} />
+          <ResultBlock approval={approval} />
+        </div>
+      </CollapsibleRegion>
     </section>
   );
 }

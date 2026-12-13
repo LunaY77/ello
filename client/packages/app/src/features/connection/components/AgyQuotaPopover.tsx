@@ -373,9 +373,11 @@ export function AgyQuotaPopoverPanel({
                           className="h-[6px] w-full overflow-hidden rounded-full bg-muted"
                         >
                           <div
-                            style={{ width: `${displayValue}%` }}
+                            style={{
+                              transform: `scaleX(${(Math.min(100, Math.max(0, displayValue)) / 100).toFixed(4)})`,
+                            }}
                             className={cn(
-                              'h-full rounded-full transition-[width] duration-200 ease-out',
+                              'h-full w-full origin-left rounded-full transition-transform duration-[220ms] ease-[var(--ease-out)] motion-reduce:transition-none',
                               barFillClass,
                             )}
                           />

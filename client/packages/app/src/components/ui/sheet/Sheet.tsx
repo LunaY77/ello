@@ -34,7 +34,8 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        'fixed inset-0 z-50 bg-overlay data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0',
+        /* Owner 覆盖裁决 ①：抽屉/Sheet 保留 500ms ease-in-out 从容柔和过渡 */
+        'fixed inset-0 z-50 bg-overlay data-[state=closed]:animate-out data-[state=closed]:duration-500 data-[state=closed]:ease-[var(--ease-drawer-smooth)] data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:duration-500 data-[state=open]:ease-[var(--ease-drawer-smooth)] data-[state=open]:fade-in-0',
         className,
       )}
       {...props}
@@ -58,7 +59,8 @@ function SheetContent({
       <SheetPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          'fixed z-50 flex flex-col gap-4 bg-background shadow-lg transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500',
+          /* Owner 覆盖裁决 ①：Sheet 抽屉展开与收起统一保留 500ms ease-in-out */
+          'fixed z-50 flex flex-col gap-4 bg-background shadow-lg transition-[transform,opacity] ease-[var(--ease-drawer-smooth)] data-[state=closed]:animate-out data-[state=closed]:duration-500 data-[state=open]:animate-in data-[state=open]:duration-500',
           side === 'right' &&
             'inset-y-0 right-0 h-full w-3/4 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-sm',
           side === 'left' &&

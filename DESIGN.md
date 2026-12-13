@@ -152,19 +152,27 @@
   - `--shadow-lg`：弹窗、Lightbox、高优先级浮层
 - **克制滚动条**：全局 `* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--foreground) 18%, transparent) transparent; }`，保留系统原生滚动物理。
 
-### 3.6 动效曲线、减动效降级与盲文运行帧
+### 3.6 动效曲线、高频微交互与减动效降级
 
-| 动效场景 | 精确曲线与时长 | 落地位置 |
+全站动效曲线、时长与物理幅度 Token 统一收敛在 `client/packages/app/src/index.css`（禁在业务组件手写散落 `cubic-bezier(...)`、禁对任何 UI 退场使用 `ease-in`、禁从 `scale(0)` 弹出、禁引入第三方动画库）。
+
+| 动效场景 | 精确曲线、时长与物理规则 | 落地位置 |
 | :--- | :--- | :--- |
-| 全局默认微交互 `--ease-out` | `cubic-bezier(0.23, 1, 0.32, 1)`（按钮 `120ms` + `active:scale-[0.97]`，Popover/Select 入 `150ms scale(0.96)->1`、出 `120ms`） | `index.css`、`Button.tsx`、`Popover.tsx`、`Select.tsx` |
-| Tooltip 悬停延迟 | 组件默认 `delayDuration = 280ms`，应用根 `AppProvider` 当前显式配置为 `400ms`；同组连续扫过走 `data-[state=instant-open]:duration-0` 零延迟 | `Tooltip.tsx`、`AppProvider.tsx` |
-| Mission Control 推挤抽屉 | `transition-[width,opacity] duration-[280ms] ease-[cubic-bezier(0.32,0.72,0,1)]`（`0 ↔ 356px`） | `MissionControlPage.tsx` |
-| Composer 动作按钮变形 | `140ms cubic-bezier(0.22, 1, 0.36, 1)`（`transform 120ms`、`active:scale(0.97)`） | `composer.css` |
-| 流式 Markdown 段落淡入 | `.ello-markdown-streaming > *` `opacity 300ms var(--ease-out)` + `@starting-style { opacity: 0 }` | `index.css` |
+| 全局主力曲线 `--ease-out` | `cubic-bezier(0.23, 1, 0.32, 1)`，用于浮层入退场、按压阻尼、折叠与跨态桥接 | `index.css` |
+| Radix 锚定型浮层（Popover / Select / DropdownMenu / ContextMenu） | 绑定 `--radix-*-transform-origin` 执行 `scale(0.96 → 1)`；入场 `150ms var(--ease-out)`、退场 `110ms var(--ease-out)`（严禁 `ease-in` 与无原点 `slide-in-from-bottom-1`） | `Popover.tsx`、`Select.tsx`、`DropdownMenu.tsx`、`ContextMenu.tsx` |
+| 居中模态框（Dialog） | 保持 `origin-center`；入场 `160ms var(--ease-out)` `scale(0.97 → 1)`、退场 `120ms var(--ease-out)` `scale(1 → 0.98)`（严禁 `ease-in`） | `Dialog.tsx` |
+| 顶栏工具条温热 Tooltip | 根 `TooltipProvider` 配置 `delayDuration={280}` + `skipDelayDuration={350}`；首次淡入 `125ms var(--ease-out)` `scale(0.97 → 1)`，相邻连续扫过 `instant-open` 严格 `0ms`，退场 `90ms var(--ease-out)` | `AppProvider.tsx`、`Tooltip.tsx` |
+| Split 分屏分隔条拖拽 vs 双击复位（Owner 裁决 ①） | 拖拽调宽严格 **`0ms`（`transition: none`）** 零延迟贴手；双击复位 50/50 保留 `220ms var(--ease-drawer)` 平滑过渡，结束自动回落 `transition: none` | `BotSpaceWorkspace.tsx`、`AppShell.tsx`、`ResizeHandle.tsx` |
+| 抽屉 / Sheet / 侧栏展开收起（Owner 裁决 ①） | 保留 **`500ms ease-in-out`** 从容柔和过渡，并配合内部定宽防文字重排壳（绝不改短或叠加侧滑位移）；拖拽调宽期间立即切 `transition-none` | `MissionControlPage.tsx`、`Sheet.tsx`、`AppShell.tsx` |
+| Bot Spaces 顶栏标签切换（Owner 裁决 ②） | **`220ms ease-in-out`**（含 `background-color`、`color` 与激活态轻盈上浮 `transform: translateY(-1px)`）；拖拽排序中切 `transition-none` | `SpaceTabBar.tsx`、`TabBar.tsx`、`WorkspaceTabBar.tsx` |
+| 列表行选中态切换（Owner 裁决 ②） | **`180ms ease`**（`background-color`、`border-color`、`color` 柔和渐变），用于 Mission Control `WorkItemRow`、Composer `@`/`/` 补全列表及侧栏 `BotRow`/`SessionRow` | `WorkItemRow.tsx`、`ComposerSuggestPopover.tsx`、`BotRow.tsx`、`SessionRow.tsx` |
 | `⌘K` 命令面板 | **严格 `0ms` 瞬开瞬关**（无开闭过渡 + `rAF` 延迟挂载列表 + `flushSync` 防丢键） | `CommandPaletteDialog.tsx` |
-| 运行中呼吸点 | `breathe 2.2s ease-in-out infinite`（opacity `1 → 0.35 → 1`） | `index.css`、`StatusDot.tsx` |
-| 盲文单色运行帧（Braille） | 10 帧 `['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏']`，间隔 **`95ms`**（`font-mono`），仅在有运行中 Bot 时启用 | `BotMultiSelectBar.tsx` |
-| `prefers-reduced-motion: reduce` | 全部 `transition-duration: 0s !important`（**严禁 `0.01ms`**，避免 Radix Select 锁滚水平抖动）、`animation: none !important`；盲文静止为 `'⠋'`；终端光标停止闪烁 | `index.css`、`BotMultiSelectBar.tsx`、`PtyTerminalPane.tsx` |
+| 按钮与胶囊触觉按压 | 标准按钮/图标钮 `120ms var(--ease-out)` + `:active scale(0.97)`；较宽触发器/产物/引用胶囊 `:active scale(0.98)` | `Button.tsx`、`Select.tsx`、`composer.css`、`DeliverablePillsBar.tsx`、`AssistantRefChip.tsx` |
+| 审批双胶囊与 `NeedsYou` 跨态桥接 | `.ello-enter-morph`：`160ms var(--ease-out)` + `blur(2px) → 0` 跨态过渡（返回 `idle` 为 `120ms`），严格保持中性安全面（禁 >20px 琥珀底色） | `index.css`、`ItemDetailView.tsx`、`NeedsYouInlinePrompt.tsx`、`ApprovalCallCard.tsx` |
+| 折叠区与产物/附件落位 | `CollapsibleRegion` 统一 CSS Grid `0fr → 1fr`（开 `200ms` / 关 `150ms var(--ease-out)` + `inert`）；新产物/附件/排队条使用 `.ello-enter-chip`（`160ms var(--ease-out)` 从 `scale(0.96)` 落位）；进度条使用 GPU `transform: scaleX()` | `CollapsibleRegion.tsx`、`BotFolderRow.tsx`、`Sidebar.tsx`、`SettingsParts.tsx`、`DeliverablePillsBar.tsx`、`Attachments.tsx`、`ComposerQueueBar.tsx` |
+| 精细指针悬停门控 | 使用 `@custom-variant pointer-hover (@media (hover: hover) and (pointer: fine))` 保护悬停态，避免触控伪悬停 | `index.css` |
+| 流式 Markdown / 呼吸点 / 盲文运行帧 | `.ello-markdown-streaming > *` `opacity 300ms var(--ease-out)`；呼吸点 `breathe 2.2s ease-in-out infinite`；盲文 10 帧 `95ms`（`font-mono`） | `index.css`、`StatusDot.tsx`、`BotMultiSelectBar.tsx` |
+| `prefers-reduced-motion: reduce` | 全部 `transition-duration: 0s !important`（**严禁 `0.01ms`**，避免 Radix Select 锁滚水平抖动）与 `animation-duration: 0s !important`；盲文静止为 `'⠋'`；终端光标停止闪烁 | `index.css`、`Select.test.tsx`、`BotMultiSelectBar.tsx`、`PtyTerminalPane.tsx` |
 
 ---
 

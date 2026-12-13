@@ -333,7 +333,7 @@ export interface PrefsActions {
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
   setRightPanelWidth: (width: number) => void;
-  setRightPanelOpen: (open: boolean) => void;
+  setRightPanelOpen: (open: boolean, options?: { instant?: boolean }) => void;
   toggleRightPanel: () => void;
   setRightPanelMaximized: (maximized: boolean) => void;
   toggleRightPanelMaximized: () => void;
@@ -357,7 +357,11 @@ export interface PrefsActions {
   resetTerminalPrefs: () => void;
 }
 
-type PrefsStore = PrefsState & { actions: PrefsActions };
+/** 仅用于 `<1200px` 窄屏自动开分屏让位时的瞬时收起标志（不落盘），用户主动开关仍走 500ms ease-in-out。 */
+type PrefsStore = PrefsState & {
+  rightPanelInstant: boolean;
+  actions: PrefsActions;
+};
 
 const DEFAULT_NOTIFICATIONS: NotificationPrefs = {
   enabled: true,
@@ -661,6 +665,7 @@ const usePrefsStore = create<PrefsStore>()(
   persist(
     (set) => ({
       ...createInitialPrefsState(),
+      rightPanelInstant: false,
       actions: {
         setTheme: (theme) => {
           set({ theme });
@@ -698,8 +703,9 @@ const usePrefsStore = create<PrefsStore>()(
             },
           }));
         },
-        setRightPanelOpen: (open) => {
+        setRightPanelOpen: (open, options) => {
           set((s) => ({
+            rightPanelInstant: Boolean(options?.instant),
             rightPanel: {
               ...s.rightPanel,
               open,
@@ -711,6 +717,7 @@ const usePrefsStore = create<PrefsStore>()(
           set((s) => {
             const nextOpen = !s.rightPanel.open;
             return {
+              rightPanelInstant: false,
               rightPanel: {
                 ...s.rightPanel,
                 open: nextOpen,
@@ -953,6 +960,8 @@ export const useSendKeyMode = () =>
   usePrefsStore((s) => s.composer.sendKeyMode);
 export const useSidebarPrefs = () => usePrefsStore((s) => s.sidebar);
 export const useRightPanelPrefs = () => usePrefsStore((s) => s.rightPanel);
+export const useRightPanelInstant = () =>
+  usePrefsStore((s) => s.rightPanelInstant);
 export const useMcDrawerWidth = () => usePrefsStore((s) => s.mcDrawerWidth);
 export const useLastActiveRoute = () => usePrefsStore((s) => s.lastActiveRoute);
 export const useDefaultWorkspaceId = () =>
