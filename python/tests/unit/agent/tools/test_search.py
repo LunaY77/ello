@@ -1,6 +1,7 @@
 """glob 与 grep：忽略规则、排序、分页、输出模式和 ripgrep 失败映射；使用真实 rg。"""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,7 @@ from ello_agent.tools.builtin import (
     _ripgrep,
 )
 from ello_agent.tools.builtin._ripgrep import split_globs
-from tests.support import invoke, invoke_output
+from tests.support import invoke, invoke_output, symlinks_supported
 
 glob, grep = GlobTool(), GrepTool()
 
@@ -32,7 +33,7 @@ def put(root: Path, files: dict[str, str]) -> None:
     for index, (name, content) in enumerate(files.items()):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(content)
+        path.write_text(content, encoding="utf-8", newline="\n")
         os.utime(path, (1_700_000_000 + index, 1_700_000_000 + index))
 
 
@@ -184,6 +185,7 @@ async def test_grep_errors(ctx: ToolContext, repo: Path) -> None:
         await invoke(grep, ctx, pattern="x", path="nope")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod(0) does not restrict NTFS reads on Windows")
 async def test_grep_partial_failure_keeps_results(ctx: ToolContext, tmp_path: Path) -> None:
     put(tmp_path, {"ok.txt": "secret\n", "locked.txt": "secret\n"})
     (tmp_path / "locked.txt").chmod(0)
@@ -250,6 +252,7 @@ async def test_grep_count_single_file_includes_filename(ctx: ToolContext, repo: 
     assert [(c.path, c.count) for c in counts.counts] == [("src/app.py", 1)]
 
 
+@pytest.mark.skipif(not symlinks_supported(), reason="Windows host lacks symlink privilege")
 async def test_search_root_symlink_to_dir_and_file(ctx: ToolContext, repo: Path) -> None:
     (repo / "link_dir").symlink_to("src", target_is_directory=True)
     (repo / "link_file").symlink_to("src/app.py")
@@ -259,6 +262,7 @@ async def test_search_root_symlink_to_dir_and_file(ctx: ToolContext, repo: Path)
         await invoke(glob, ctx, pattern="*", path="link_file")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="chmod(0) does not restrict NTFS directory traversal on Windows")
 async def test_glob_surfaces_stderr_warning(ctx: ToolContext, tmp_path: Path) -> None:
     put(tmp_path, {"ok.txt": "x\n", "locked_dir/a.txt": "x\n"})
     (tmp_path / "locked_dir").chmod(0)

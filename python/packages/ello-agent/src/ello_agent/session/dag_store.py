@@ -1,8 +1,10 @@
 """Append-Only DAG JSONL v4 存储引擎：字节偏移索引、O(k) pread、非破坏性 Rewind/Restore/Fork 与崩溃尾部恢复。"""
 
+from __future__ import annotations
+
 import asyncio
-import fcntl
 import os
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Collection, Mapping, Sequence
@@ -29,6 +31,7 @@ from ello_agent.messages import (
     is_image_part,
 )
 
+from ._file_lock import is_same_file_identity, try_lock_fd, unlock_fd
 from .records import RunEndedData, RunStartedData
 from .records_v4 import (
     CONTROL_RECORD_KINDS,
@@ -174,7 +177,7 @@ class SessionDagIndex:
         """下一条待写入记录的递增序号。"""
         return self.latest_seq + 1
 
-    def clone(self) -> "SessionDagIndex":
+    def clone(self) -> SessionDagIndex:
         """返回隔离开容器引用的浅克隆快照，供并发只读与写时复制扫描使用。"""
         copy = SessionDagIndex(self.session_id)
         copy.header = self.header
@@ -289,13 +292,13 @@ class DagJsonlSessionStore:
             raise SessionNotFoundError(f"Session {session_id} not found")
         return self._root / f"{session_id}.v4.jsonl"
 
-    async def create(self, header: SessionHeaderV4) -> "DagSessionWriter":
+    async def create(self, header: SessionHeaderV4) -> DagSessionWriter:
         """创建新 v4 会话文件、写入头记录并 fsync，返回独占写入句柄。"""
         if not valid_v4_session_id(header.id):
             raise ValueError(f"Invalid v4 session id: {header.id!r}")
         return await asyncio.to_thread(self._create_sync, header)
 
-    async def open(self, session_id: str) -> tuple["DagSessionWriter", SessionDagIndex]:
+    async def open(self, session_id: str) -> tuple[DagSessionWriter, SessionDagIndex]:
         """独占打开已有 v4 会话并清理可能残留的崩溃半行，返回写入句柄与最新索引。"""
         return await asyncio.to_thread(self._open_sync, session_id)
 
@@ -421,7 +424,7 @@ class DagJsonlSessionStore:
             model=model,
         )
 
-    def _create_sync(self, header: SessionHeaderV4) -> "DagSessionWriter":
+    def _create_sync(self, header: SessionHeaderV4) -> DagSessionWriter:
         path = self.path(header.id)
         path.parent.mkdir(parents=True, exist_ok=True)
         file = _open_and_lock_new(path)
@@ -446,7 +449,7 @@ class DagJsonlSessionStore:
         logger.debug("Created DAG v4 session_id={} path={}", header.id, path)
         return writer
 
-    def _open_sync(self, session_id: str) -> tuple["DagSessionWriter", SessionDagIndex]:
+    def _open_sync(self, session_id: str) -> tuple[DagSessionWriter, SessionDagIndex]:
         path = self.path(session_id)
         try:
             file = path.open("r+b")
@@ -1129,17 +1132,29 @@ def _message_has_images(message: Message) -> bool:
 def _pread_entries(path: Path, entries: Sequence[NodeIndexEntry]) -> list[SessionRecordV4]:
     if not entries:
         return []
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        records: list[SessionRecordV4] = []
+    if sys.platform != "win32":
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            records: list[SessionRecordV4] = []
+            for entry in entries:
+                raw = os.pread(fd, entry.byte_length, entry.byte_offset)
+                if len(raw) != entry.byte_length:
+                    raise SessionInvalidError(f"Short pread at offset {entry.byte_offset} for node {entry.node_id}")
+                records.append(_parse_record_line(raw, entry.seq))
+            return records
+        finally:
+            os.close(fd)
+
+    # Windows 无 os.pread；以独立只读二进制句柄定位读取，与高偏移哨兵锁互不阻塞。
+    with path.open("rb") as file:
+        win_records: list[SessionRecordV4] = []
         for entry in entries:
-            raw = os.pread(fd, entry.byte_length, entry.byte_offset)
+            file.seek(entry.byte_offset)
+            raw = file.read(entry.byte_length)
             if len(raw) != entry.byte_length:
                 raise SessionInvalidError(f"Short pread at offset {entry.byte_offset} for node {entry.node_id}")
-            records.append(_parse_record_line(raw, entry.seq))
-        return records
-    finally:
-        os.close(fd)
+            win_records.append(_parse_record_line(raw, entry.seq))
+        return win_records
 
 
 def _tail_scan_path(path: Path, index: SessionDagIndex, *, from_offset: int) -> int:
@@ -1283,16 +1298,10 @@ def _remap_record_for_fork(
 
 
 def _lock_and_verify(file: BinaryIO, path: Path) -> None:
-    try:
-        fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError as exc:
-        raise SessionLockedError() from exc
-    fstat = os.fstat(file.fileno())
-    try:
-        pstat = path.stat()
-    except FileNotFoundError as exc:
-        raise _FileReplacedError() from exc
-    if fstat.st_nlink == 0 or (fstat.st_dev, fstat.st_ino) != (pstat.st_dev, pstat.st_ino):
+    if not try_lock_fd(file.fileno()):
+        raise SessionLockedError()
+    if not is_same_file_identity(file, path):
+        unlock_fd(file.fileno())
         raise _FileReplacedError()
 
 
@@ -1330,6 +1339,7 @@ def _fsync_and_close(file: BinaryIO) -> None:
     try:
         os.fsync(file.fileno())
     finally:
+        unlock_fd(file.fileno())
         file.close()
 
 

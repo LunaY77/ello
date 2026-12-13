@@ -18,7 +18,13 @@ from urllib.parse import parse_qs, urlparse
 from pydantic import BaseModel, ConfigDict
 
 from ello.core.logging import log
-from ello_agent.environment import stop_process_group
+from ello_agent.environment import (
+    WinJobObject,
+    attach_process_to_job,
+    process_group_spawn_kwargs,
+    resolve_argv_executable,
+    stop_process_group,
+)
 
 from .agy_guard import AGY_DISABLE_AUTO_UPDATE_ENV, resolve_agy_binary
 
@@ -160,6 +166,7 @@ class AgySignInManager:
         self._lock = asyncio.Lock()
         self._flow: AgyAuthFlowStatus | None = None
         self._proc: asyncio.subprocess.Process | None = None
+        self._job: WinJobObject | None = None
         self._output_lines: list[str] = []
         self._watcher_task: asyncio.Task[None] | None = None
         self._deadline_task: asyncio.Task[None] | None = None
@@ -202,18 +209,17 @@ class AgySignInManager:
                 .replace("+00:00", "Z")
             )
             executable = resolve_agy_binary(self._binary, env=env) or self._binary
+            launch_argv = resolve_argv_executable((executable, "acp", "--login"), env=env)
             self._output_lines = []
 
             try:
                 proc = await asyncio.create_subprocess_exec(
-                    executable,
-                    "acp",
-                    "--login",
+                    *launch_argv,
                     env=env,
                     stdin=PIPE,
                     stdout=PIPE,
                     stderr=PIPE,
-                    start_new_session=True,
+                    **process_group_spawn_kwargs(),
                 )
             except OSError as exc:
                 return self._update_flow(
@@ -228,6 +234,7 @@ class AgySignInManager:
                 )
 
             self._proc = proc
+            self._job = attach_process_to_job(proc.pid)
             status = self._update_flow(
                 AgyAuthFlowStatus(
                     flow_id=flow_id,
@@ -277,12 +284,16 @@ class AgySignInManager:
         self._deadline_task = None
 
         proc = self._proc
+        job = self._job
         self._proc = None
+        self._job = None
         if proc is not None and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError, OSError):
-                await stop_process_group(proc.pid, 2.0)
+                await stop_process_group(proc.pid, 2.0, job_handle=job)
             with contextlib.suppress(ProcessLookupError, OSError, TimeoutError):
                 await asyncio.wait_for(proc.wait(), timeout=2.0)
+        if job is not None:
+            job.close()
 
         watcher = self._watcher_task
         self._watcher_task = None
@@ -305,12 +316,16 @@ class AgySignInManager:
             if self._flow.phase not in {"starting", "waiting", "verifying"}:
                 return
             proc = self._proc
+            job = self._job
             self._proc = None
+            self._job = None
             if proc is not None and proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError, OSError):
-                    await stop_process_group(proc.pid, 2.0)
+                    await stop_process_group(proc.pid, 2.0, job_handle=job)
                 with contextlib.suppress(ProcessLookupError, OSError, TimeoutError):
                     await asyncio.wait_for(proc.wait(), timeout=2.0)
+            if job is not None:
+                job.close()
             self._update_flow(
                 self._flow.model_copy(
                     update={"phase": "expired", "error": "登录已超过 5 分钟超时，请重新发起 Google 登录。"}
@@ -352,6 +367,9 @@ class AgySignInManager:
             self._deadline_task = None
             if self._proc is proc:
                 self._proc = None
+                if self._job is not None:
+                    self._job.close()
+                    self._job = None
             if self._flow is None or self._flow.flow_id != flow_id:
                 return
             if self._flow.phase in {"cancelled", "expired"}:

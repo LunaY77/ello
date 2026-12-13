@@ -150,8 +150,7 @@ def resolve_agy_binary(binary: str = "agy", *, env: Mapping[str, str] | None = N
         return found
     if binary == "agy":
         local_candidate = Path.home() / ".local" / "bin" / "agy"
-        if local_candidate.is_file() and os.access(local_candidate, os.X_OK):
-            return str(local_candidate)
+        return resolve_executable(str(local_candidate), env=env)
     return None
 
 

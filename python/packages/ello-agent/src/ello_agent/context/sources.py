@@ -1,5 +1,6 @@
 """MessageSource：参与模型请求组装的上下文来源，以及内置的定义提示词、项目指令和环境信息 source。"""
 
+import sys
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -142,6 +143,10 @@ def _directory_instructions(directory: Path, texts: Sequence[str | None]) -> lis
 
 
 async def _read_platform(env: Environment) -> str:
+    if sys.platform == "win32":
+        env_platform = getattr(env, "platform", "")
+        if isinstance(env_platform, str) and env_platform.strip():
+            return env_platform.strip()
     try:
         result = await env.commands.run("uname -sr", timeout=_UNAME_TIMEOUT)
     except (OSError, TimeoutError, ElloError) as exc:

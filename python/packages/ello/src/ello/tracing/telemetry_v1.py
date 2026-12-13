@@ -61,6 +61,8 @@ def resolve_server_git_sha() -> str:
             cwd=str(package_dir),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=3,
             check=False,
         )

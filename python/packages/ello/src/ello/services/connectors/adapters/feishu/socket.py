@@ -16,6 +16,7 @@ from typing import Any, cast
 
 from ello.core.logging import log
 from ello.services.realtime.redaction import SecretRedactor
+from ello_agent.environment import resolve_argv_executable
 from ello_agent.errors import ElloError
 
 type SocketReceiveCallback = Callable[[dict[str, Any]], Awaitable[None]]
@@ -194,11 +195,9 @@ async def run_feishu_socket(
     redactor: SecretRedactor,
 ) -> None:
     """运行一次隔离的飞书长连接子进程；断开或取消时彻底回收子进程与 stderr 任务。"""
+    launch_argv = resolve_argv_executable((sys.executable, "-I", "-m", __name__))
     proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-I",
-        "-m",
-        __name__,
+        *launch_argv,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -218,7 +217,7 @@ async def run_feishu_socket(
         await proc.stdin.drain()
         async with asyncio.timeout(_CONNECT_TIMEOUT_SEC):
             banner = await proc.stdout.readline()
-            if banner != b'"connected"\n':
+            if banner.rstrip(b"\r\n") != b'"connected"':
                 return
         await on_connected()
         async for line in proc.stdout:

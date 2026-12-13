@@ -8,7 +8,9 @@ import binascii
 import hashlib
 import os
 import re
+import sys
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -67,11 +69,34 @@ def parse_base64_image_data_url(url: str) -> tuple[str, str, bytes] | None:
     return mime, clean_b64, decoded
 
 
+def _current_user_tag() -> str:
+    """返回跨平台临时目录隔离用户标识（POSIX 用 UID，Windows 用清洗后的用户名）。"""
+    if sys.platform != "win32":
+        return str(os.getuid())
+    raw = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+    return _SAFE_SESSION_DIR_RE.sub("_", raw) or "user"
+
+
 def _resolve_attachments_dir(ello_home: Path | None, session_id: str) -> Path:
     safe_sid = _SAFE_SESSION_DIR_RE.sub("_", session_id.strip()) or "default"
     if ello_home is not None:
         return ello_home.expanduser().resolve() / "sessions" / safe_sid / "attachments"
-    return Path(tempfile.gettempdir()).resolve() / f"ello-attachments-{os.getuid()}-{os.getpid()}" / safe_sid
+    return Path(tempfile.gettempdir()).resolve() / f"ello-attachments-{_current_user_tag()}-{os.getpid()}" / safe_sid
+
+
+def _replace_atomic(src: str, dst: Path) -> None:
+    if sys.platform != "win32":
+        os.replace(src, dst)
+        return
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+        else:
+            return
 
 
 def _atomic_write_0600(target: Path, data: bytes) -> Path:
@@ -87,11 +112,12 @@ def _atomic_write_0600(target: Path, data: bytes) -> Path:
             delete=False,
         ) as tmp:
             tmp_path = tmp.name
-            os.chmod(tmp_path, 0o600)
             tmp.write(data)
             tmp.flush()
             os.fsync(tmp.fileno())
-        os.replace(tmp_path, target)
+        if os.name == "posix":
+            os.chmod(tmp_path, 0o600)
+        _replace_atomic(tmp_path, target)
         tmp_path = None
     finally:
         if tmp_path is not None:

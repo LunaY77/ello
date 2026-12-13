@@ -7,7 +7,9 @@ import contextlib
 import os
 import re
 import stat
+import sys
 import tempfile
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final, Literal
@@ -43,6 +45,29 @@ def is_safe_auth_file_id(file_id: str) -> bool:
     return bool(file_id) and SAFE_AUTH_FILE_ID_RE.fullmatch(file_id) is not None
 
 
+def _current_user_tag() -> str:
+    """返回跨平台凭据临时目录用户隔离标签（POSIX 用 UID，Windows 用安全用户名）。"""
+    if sys.platform != "win32":
+        return str(os.getuid())
+    raw = os.environ.get("USERNAME") or os.environ.get("USER") or "user"
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", raw) or "user"
+
+
+def _replace_atomic(src: str, dst: Path) -> None:
+    if sys.platform != "win32":
+        os.replace(src, dst)
+        return
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+        else:
+            return
+
+
 def resolve_run_auth_dir(
     ello_home: Path | None,
     *,
@@ -57,7 +82,7 @@ def resolve_run_auth_dir(
     elif os.environ.get("ELLO_HOME", "").strip():
         run_root = Path(os.environ["ELLO_HOME"].strip()).expanduser().resolve() / "run"
     else:
-        run_root = Path(tempfile.gettempdir()).resolve() / f"ello-harness-run-{os.getuid()}-{os.getpid()}"
+        run_root = Path(tempfile.gettempdir()).resolve() / f"ello-harness-run-{_current_user_tag()}-{os.getpid()}"
     return run_root / sub_dir
 
 
@@ -66,7 +91,8 @@ def write_atomic_run_auth_file(directory: Path, file_id: str, payload: RunAuthPa
     if not is_safe_auth_file_id(file_id):
         raise RunAuthFileError(f"Unsafe auth file identifier: {file_id!r}")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(directory, 0o700)
+    if os.name == "posix":
+        os.chmod(directory, 0o700)
     target = directory / f"{file_id}.json"
     serialized = (payload.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
     tmp_path: str | None = None
@@ -78,11 +104,12 @@ def write_atomic_run_auth_file(directory: Path, file_id: str, payload: RunAuthPa
             delete=False,
         ) as tmp:
             tmp_path = tmp.name
-            os.chmod(tmp_path, 0o600)
             tmp.write(serialized)
             tmp.flush()
             os.fsync(tmp.fileno())
-        os.replace(tmp_path, target)
+        if os.name == "posix":
+            os.chmod(tmp_path, 0o600)
+        _replace_atomic(tmp_path, target)
         tmp_path = None
     finally:
         if tmp_path is not None:
@@ -98,17 +125,18 @@ def unlink_run_auth_file(path: Path | None) -> None:
 
 
 def read_verified_run_auth_file(path: Path) -> RunAuthPayload:
-    """对凭据文件执行 `lstat` 常规文件、同 UID 与 `0600` 权限硬校验后解析载荷。"""
+    """对凭据文件执行 `lstat` 常规文件校验（POSIX 下追加同 UID 与 `0600` 权限硬校验）后解析载荷。"""
     try:
         st = os.lstat(path)
     except OSError as exc:
         raise RunAuthFileError(f"Run credential file unavailable: {path}") from exc
     if not stat.S_ISREG(st.st_mode):
         raise RunAuthFileError(f"Run credential path is not a regular file: {path}")
-    if hasattr(os, "getuid") and st.st_uid != os.getuid():
-        raise RunAuthFileError(f"Run credential file owner mismatch: {path}")
-    if (st.st_mode & 0o077) != 0:
-        raise RunAuthFileError(f"Run credential file permissions must be 0600: {path}")
+    if sys.platform != "win32":
+        if st.st_uid != os.getuid():
+            raise RunAuthFileError(f"Run credential file owner mismatch: {path}")
+        if (st.st_mode & 0o077) != 0:
+            raise RunAuthFileError(f"Run credential file permissions must be 0600: {path}")
     try:
         raw_bytes = path.read_bytes()
         return RunAuthPayload.model_validate_json(raw_bytes)

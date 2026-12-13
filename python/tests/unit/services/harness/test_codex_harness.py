@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sys
 from pathlib import Path
 
 import psutil
@@ -27,12 +26,11 @@ from ello.services.harness import (
 )
 from ello.services.realtime import SessionEventType
 from ello_agent import AgentSpec
+from tests.support import write_python_cli_script
 
 
 def _write_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, body)
 
 
 def test_codex_four_level_permission_mapping() -> None:

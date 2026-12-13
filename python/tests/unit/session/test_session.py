@@ -1,7 +1,6 @@
 """Session：经 SessionDeps 装配的 create/resume、追加顺序、sync 时机、写入失败、修补与依赖注入。"""
 
 import asyncio
-import fcntl
 import gc
 import json
 import os
@@ -16,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import psutil
 import pytest
 
 from ello_agent import (
@@ -358,6 +358,9 @@ asyncio.run(JsonlSessionStore(Path(sys.argv[1])).create(header))
 """
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows subprocess.Popen.send_signal does not support POSIX SIGINT"
+)
 def test_double_ctrl_c_during_create_leaves_no_session(tmp_path: Path) -> None:
     """asyncio.run 中两次 SIGINT：第二次会让 Runner 取消全部任务，store 仍不留下会话。"""
     process = subprocess.Popen(  # noqa: S603  # 测试子进程执行受控 Python 脚本验证双 SIGINT
@@ -715,7 +718,15 @@ async def test_close_ends_processes_started_by_background_bash(tmp_path: Path, w
             if messages[-1].get("type") == "function_call_output":
                 yield "started"
             else:
-                command = "sleep 100 & echo $! > child.pid; wait"
+                if sys.platform == "win32":
+                    py = sys.executable.replace("'", "''")
+                    command = (
+                        f"$p = Start-Process -FilePath '{py}' "
+                        "-ArgumentList '-c','import time; time.sleep(100)' -PassThru -WindowStyle Hidden; "
+                        "Set-Content -Path 'child.pid' -Value $p.Id; Start-Sleep -Seconds 100"
+                    )
+                else:
+                    command = "sleep 100 & echo $! > child.pid; wait"
                 yield tool_call("bash", json.dumps({"command": command, "run_in_background": True}))
 
         return stream()
@@ -729,9 +740,15 @@ async def test_close_ends_processes_started_by_background_bash(tmp_path: Path, w
 
 
 def open_paths() -> set[str]:
-    """本进程当前打开的文件的真实路径：Linux 读 /proc/self/fd 的链接，macOS 对 /dev/fd 的每个描述符取 F_GETPATH。"""
+    """本进程当前打开的文件的真实路径：Windows 用 psutil，Linux 读 /proc/self/fd，macOS 用 F_GETPATH。"""
     paths: set[str] = set()
+    if sys.platform == "win32":
+        for opened in psutil.Process().open_files():
+            paths.add(os.path.realpath(opened.path))
+        return paths
     if sys.platform == "darwin":
+        import fcntl
+
         for name in os.listdir("/dev/fd"):
             try:
                 raw = fcntl.fcntl(int(name), fcntl.F_GETPATH, bytes(1024))

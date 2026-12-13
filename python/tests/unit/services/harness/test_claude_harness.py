@@ -31,12 +31,11 @@ from ello.services.harness import (
 from ello.services.harness.claude_parser import classify_claude_error_text
 from ello.services.realtime import RealtimeHub, SessionEventType
 from ello_agent import AgentSpec
+from tests.support import write_python_cli_script
 
 
 def _write_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, body)
 
 
 def test_claude_permission_mapping_and_prompt_suggestions_default_off(tmp_path: Path) -> None:

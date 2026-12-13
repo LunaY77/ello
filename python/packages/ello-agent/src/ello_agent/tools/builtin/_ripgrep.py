@@ -111,7 +111,7 @@ async def run_rg(
             return
         *lines, buffer = (buffer + text).split("\n")
         for line in lines:
-            on_line(line)
+            on_line(line.rstrip("\r"))
             if should_stop is not None and should_stop():
                 stopped_early = True
                 if run_task is not None and not run_task.done():
@@ -129,7 +129,7 @@ async def run_rg(
     )
     result = await _await_rg_task(run_task, root=root, stopped_early=lambda: stopped_early)
     if buffer and not stopped_early:
-        on_line(buffer)
+        on_line(buffer.rstrip("\r"))
     _check_rg_exit(result)
     return result
 
