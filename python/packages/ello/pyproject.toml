@@ -23,6 +23,7 @@ dependencies = [
     "pydantic>=2.12.5",
     "pydantic-settings>=2.8",
     "python-dotenv>=1.0",
+    "pywinpty>=2.0.14; sys_platform == 'win32'",
     "sqlalchemy[asyncio]>=2.0",
     "sse-starlette>=3.7.1",
     "starlette>=0.46",

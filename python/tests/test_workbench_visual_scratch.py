@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import secrets
 import stat
+import sys
 from pathlib import Path
 
 import httpx
@@ -30,6 +31,10 @@ from ello.services.workbench import (
     sniff_image_mime,
     validate_visual_filename,
 )
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
+)
 
 # 最小合法 1x1 PNG 字节流
 _TINY_PNG = (
@@ -51,8 +56,9 @@ def test_session_scratch_dir_permissions_and_isolation(tmp_path: Path) -> None:
     assert d1 != d2
     assert d1.parent == tmp_path.resolve() / "chat-scratch"
     assert len(d1.name) == 32
-    assert stat.S_IMODE(d1.stat().st_mode) == 0o700
-    assert stat.S_IMODE(d1.parent.stat().st_mode) == 0o700
+    if sys.platform != "win32":
+        assert stat.S_IMODE(d1.stat().st_mode) == 0o700
+        assert stat.S_IMODE(d1.parent.stat().st_mode) == 0o700
 
 
 def test_validate_visual_filename_strict_rules() -> None:
@@ -91,14 +97,20 @@ async def test_visual_scratch_blocks_symlink_escape_and_oversize(tmp_path: Path)
     service = VisualScratchService(tmp_path)
     scratch = await service.ensure_scratch_dir("sess_sec")
 
-    # 外部敏感文件 + 符号链接穿透尝试
+    # 外部敏感文件 + 符号链接穿透尝试（无文件软链权限的 Windows 使用目录联接实测拦截）
     secret = tmp_path / "secret.html"
     secret.write_text("<html><body>TOP_SECRET</body></html>", encoding="utf-8")
     symlink_html = scratch / "leak.html"
-    os.symlink(secret, symlink_html)
-
-    with pytest.raises(WorkbenchPathForbiddenError):
-        await service.read_visual_html("sess_sec", "leak.html")
+    if try_create_file_symlink(symlink_html, secret):
+        with pytest.raises(WorkbenchPathForbiddenError):
+            await service.read_visual_html("sess_sec", "leak.html")
+    else:
+        outside_dir = tmp_path / "outside_secret_dir"
+        outside_dir.mkdir()
+        (outside_dir / "leak.html").write_text("<html><body>TOP_SECRET</body></html>", encoding="utf-8")
+        create_dir_link_or_junction(scratch / "leak_dir", outside_dir)
+        with pytest.raises(WorkbenchPathForbiddenError):
+            read_confined_regular_file_sync(scratch, ("leak_dir", "leak.html"), max_bytes=VISUAL_MAX_HTML_BYTES)
 
     # 超 512 KiB 体积限制
     oversize_html = scratch / "huge.html"
@@ -116,9 +128,16 @@ async def test_visual_scratch_blocks_symlink_escape_and_oversize(tmp_path: Path)
     outside_img = tmp_path / "outside.png"
     outside_img.write_bytes(_TINY_PNG)
     symlink_img = scratch / "escape.png"
-    os.symlink(outside_img, symlink_img)
-    with pytest.raises(WorkbenchPathForbiddenError):
-        await service.read_visual_image("sess_sec", "escape.png")
+    if try_create_file_symlink(symlink_img, outside_img):
+        with pytest.raises(WorkbenchPathForbiddenError):
+            await service.read_visual_image("sess_sec", "escape.png")
+    else:
+        outside_img_dir = tmp_path / "outside_img_dir"
+        outside_img_dir.mkdir()
+        (outside_img_dir / "escape.png").write_bytes(_TINY_PNG)
+        create_dir_link_or_junction(scratch / "img_escape_dir", outside_img_dir)
+        with pytest.raises(WorkbenchPathForbiddenError):
+            await service.read_visual_image("sess_sec", "img_escape_dir/escape.png")
 
     # 单图超过 8 MiB 阻断
     huge_img = scratch / "huge.png"
@@ -165,10 +184,10 @@ async def test_visual_html_local_image_hydration_and_v1_endpoints(tmp_path: Path
             encoding="utf-8",
         )
 
-        # 外部逃逸符号链接
+        # 外部逃逸符号链接（Windows 无文件软链特权时仅跳过该项断言，目录联接逃逸由专项测试覆盖）
         outside = tmp_path / "outside.html"
         outside.write_text("<html>outside</html>", encoding="utf-8")
-        os.symlink(outside, scratch / "symlink.html")
+        has_file_symlink = try_create_file_symlink(scratch / "symlink.html", outside)
 
         app = create_app(runtime, bearer)
         headers = {"Authorization": f"Bearer {bearer}"}
@@ -203,8 +222,9 @@ async def test_visual_html_local_image_hydration_and_v1_endpoints(tmp_path: Path
             assert r3.content == _TINY_PNG
 
             # 4. Symlink 逃逸读取返回 403
-            r4 = await client.get(f"/v1/sessions/{session.id}/visuals/symlink.html", headers=headers)
-            assert r4.status_code == 403
+            if has_file_symlink:
+                r4 = await client.get(f"/v1/sessions/{session.id}/visuals/symlink.html", headers=headers)
+                assert r4.status_code == 403
 
             # 5. 非法文件名返回 400
             r5 = await client.get(f"/v1/sessions/{session.id}/visuals/con.html", headers=headers)
@@ -225,7 +245,7 @@ async def test_visual_html_local_image_hydration_and_v1_endpoints(tmp_path: Path
 
 def test_fifo_named_pipe_rejected_without_blocking(tmp_path: Path) -> None:
     """回归 P1-2：命名管道（FIFO）必须借 O_NONBLOCK 立即打开并在 fstat/S_ISREG 阶段返回 403，绝不阻塞线程池。"""
-    if not hasattr(os, "mkfifo"):
+    if sys.platform == "win32" or not hasattr(os, "mkfifo"):
         pytest.skip("POSIX mkfifo not available on this platform")
     scratch = ensure_session_scratch_dir_sync(tmp_path, "sess_fifo")
     fifo_path = scratch / "trap.html"
@@ -236,13 +256,13 @@ def test_fifo_named_pipe_rejected_without_blocking(tmp_path: Path) -> None:
 
 
 def test_directory_symlink_returns_403_even_on_macos_enotdir(tmp_path: Path) -> None:
-    """回归 P2-3：目录符号链接即使在 macOS 上触发 ENOTDIR 也必须经 lstat 复判统一返回 403。"""
+    """回归 P2-3：目录符号链接（及 Windows NTFS 目录联接）必须统一返回 403。"""
     root = tmp_path / "root"
     root.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "secret.png").write_bytes(_TINY_PNG)
-    os.symlink(outside, root / "linked_dir")
+    create_dir_link_or_junction(root / "linked_dir", outside)
 
     with pytest.raises(WorkbenchPathForbiddenError):
         read_confined_regular_file_sync(root, ("linked_dir", "secret.png"), max_bytes=1024 * 1024)

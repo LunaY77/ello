@@ -21,6 +21,7 @@ import contextlib
 import errno
 import os
 import signal
+import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -39,10 +40,12 @@ from ello.services.workspace.pty import PtyManager
 from ello.services.workspace.pty.process_tree import (
     collect_session_pgids_sync,
     has_live_session_members_sync,
+    terminate_process_tree_win_sync,
     wait_session_gone_sync,
 )
 from ello_agent.session import SystemNoticeData
 
+from ._win_job import WindowsJobObject
 from .errors import WorkbenchScopeForbiddenError
 
 
@@ -150,6 +153,7 @@ class _TrackedTerminal:
     pgid: int
     name: str
     ports: set[int] = field(default_factory=_empty_int_set)
+    job_object: WindowsJobObject | None = None
 
 
 @dataclass(slots=True)
@@ -171,8 +175,45 @@ class _LeaseRecord:
     released: bool = False
 
 
+def _find_live_win_tree_pids_sync(root_pid: int, extra_pids: Sequence[int] = ()) -> list[int]:
+    """扫描 Windows 下以 `root_pid` 为根的进程树（及 Job 已登记 PID 的后代）中仍存活的 PID。"""
+    own_pid = os.getpid()
+    seeds: set[int] = {pid for pid in (root_pid, *extra_pids) if pid > 1 and pid != own_pid}
+    alive: set[int] = set()
+    for seed in seeds:
+        try:
+            proc = psutil.Process(seed)
+            if proc.status() == psutil.STATUS_ZOMBIE:
+                continue
+            alive.add(proc.pid)
+            for child in proc.children(recursive=True):
+                if child.pid <= 1 or child.pid == own_pid:
+                    continue
+                with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                    if child.status() != psutil.STATUS_ZOMBIE:
+                        alive.add(child.pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+            continue
+    return sorted(alive)
+
+
+def _bind_win_job_object_sync(job: WindowsJobObject | None, root_pid: int) -> WindowsJobObject | None:
+    """在 Windows 下为受管进程及其现有子进程创建并绑定 `KILL_ON_JOB_CLOSE` Job Object。"""
+    if sys.platform != "win32":
+        return None
+    active_job = job if (job is not None and job.is_open) else WindowsJobObject.create()
+    if active_job is None:
+        return None
+    for pid in _find_live_win_tree_pids_sync(root_pid):
+        active_job.assign_pid(pid)
+    return active_job
+
+
 def _find_live_pgid_pids_sync(pgid: int) -> list[int]:
-    """扫描指定进程组 `pgid` 内仍存活的非僵尸进程 PID（绝不触碰宿主机自身进程）。"""
+    """扫描指定进程组 `pgid`（Windows 为进程树 `root_pid`）内仍存活的非僵尸进程 PID。"""
+    if sys.platform == "win32":
+        return _find_live_win_tree_pids_sync(pgid)
+
     own_pid = os.getpid()
     own_pgid = os.getpgrp()
     if pgid <= 1 or pgid in (own_pid, own_pgid):
@@ -201,7 +242,9 @@ def _find_live_pgid_pids_sync(pgid: int) -> list[int]:
 
 
 def _pgid_group_alive_sync(pgid: int) -> bool:
-    """判断进程组是否仍存在存活成员。"""
+    """判断进程组（Windows 下为进程树）是否仍存在存活成员。"""
+    if sys.platform == "win32":
+        return bool(_find_live_win_tree_pids_sync(pgid))
     if _find_live_pgid_pids_sync(pgid):
         return True
     try:
@@ -217,7 +260,9 @@ def _pgid_group_alive_sync(pgid: int) -> bool:
 
 
 def _signal_pgid_safe_sync(pgid: int, sig: signal.Signals) -> bool:
-    """向单个合法进程组发送信号，严格保护宿主机自身进程组。返回是否发送成功（非 ESRCH）。"""
+    """向单个合法 POSIX 进程组发送信号，严格保护宿主机自身进程组。返回是否发送成功（非 ESRCH）。"""
+    if sys.platform == "win32":
+        return False
     own_pid = os.getpid()
     own_pgid = os.getpgrp()
     if pgid <= 1 or pgid in (own_pid, own_pgid):
@@ -250,6 +295,119 @@ def _wait_pgid_gone_sync(pgid: int, timeout_sec: float) -> bool:
     return not has_live_session_members_sync(pgid) and not _pgid_group_alive_sync(pgid)
 
 
+def _wait_win_pids_gone_sync(root_pid: int, tracked_pids: Sequence[int], timeout_sec: float) -> bool:
+    deadline = time.monotonic() + max(0.05, timeout_sec)
+    while True:
+        if not _find_live_win_tree_pids_sync(root_pid, tracked_pids):
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, max(0.01, remaining)))
+
+
+def _execute_win_tree_termination_sync(
+    *,
+    pgid: int,
+    initial_alive: Sequence[int],
+    tracked_pids: Sequence[int],
+    sigterm_grace_sec: float,
+    sigkill_wait_sec: float,
+    job_object: WindowsJobObject | None,
+) -> StopSignalUsed:
+    """执行 Windows 进程树两阶段停机：优雅终止 -> `TerminateJobObject` + `psutil`/`taskkill /T /F`。"""
+    signal_used: StopSignalUsed = "none"
+    for pid in reversed(initial_alive):
+        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            psutil.Process(pid).terminate()
+            signal_used = "SIGTERM"
+
+    if _wait_win_pids_gone_sync(pgid, tracked_pids, sigterm_grace_sec):
+        if job_object is not None:
+            job_object.close()
+        return signal_used
+
+    signal_used = "SIGKILL"
+    if job_object is not None:
+        job_object.terminate_and_close(exit_code=1)
+
+    for pid in _find_live_win_tree_pids_sync(pgid, tracked_pids):
+        terminate_process_tree_win_sync(pid, force=True, grace_sec=0.15)
+    _wait_win_pids_gone_sync(pgid, tracked_pids, max(0.1, sigkill_wait_sec))
+    return signal_used
+
+
+def _terminate_pid_tree_win_sync(
+    *,
+    terminal_id: str,
+    pgid: int,
+    name: str,
+    sorted_ports: tuple[int, ...],
+    sigterm_grace_sec: float,
+    sigkill_wait_sec: float,
+    job_object: WindowsJobObject | None,
+) -> ProcessStopVerdict:
+    """Windows 4 级租约进程树清场：优雅终止 -> `TerminateJobObject` -> `psutil`/`taskkill /T /F` 兜底。"""
+    if pgid <= 1 or pgid == os.getpid():
+        if job_object is not None:
+            job_object.close()
+        return ProcessStopVerdict(
+            terminal_id=terminal_id,
+            name=name,
+            pgid=max(1, pgid),
+            stopped=False,
+            signal_used="none",
+            released_ports=(),
+            error=f"Refused to signal protected host PID {pgid}.",
+        )
+
+    tracked_pids: set[int] = set(job_object.assigned_pids) if job_object is not None else set()
+    initial_alive = _find_live_win_tree_pids_sync(pgid, tuple(tracked_pids))
+    tracked_pids.update(initial_alive)
+    if not initial_alive:
+        if job_object is not None:
+            job_object.close()
+        return ProcessStopVerdict(
+            terminal_id=terminal_id,
+            name=name,
+            pgid=pgid,
+            stopped=True,
+            signal_used="none",
+            released_ports=sorted_ports,
+        )
+
+    tracked_tuple = tuple(tracked_pids)
+    signal_used: StopSignalUsed = "none"
+    err_msg: str | None = None
+    try:
+        signal_used = _execute_win_tree_termination_sync(
+            pgid=pgid,
+            initial_alive=initial_alive,
+            tracked_pids=tracked_tuple,
+            sigterm_grace_sec=sigterm_grace_sec,
+            sigkill_wait_sec=sigkill_wait_sec,
+            job_object=job_object,
+        )
+    except OSError as exc:
+        if job_object is not None:
+            job_object.close()
+        err_msg = str(exc)
+
+    still_alive = _find_live_win_tree_pids_sync(pgid, tracked_tuple)
+    if err_msg is None and still_alive:
+        err_msg = f"Process tree {pgid} still has live PIDs after termination: {still_alive}"
+    return ProcessStopVerdict(
+        terminal_id=terminal_id,
+        name=name,
+        pgid=pgid,
+        stopped=not still_alive,
+        signal_used=signal_used,
+        still_alive_pids=tuple(still_alive),
+        released_ports=sorted_ports if not still_alive else (),
+        error=err_msg,
+    )
+
+
 def terminate_pgid_sync(
     *,
     terminal_id: str,
@@ -258,11 +416,23 @@ def terminate_pgid_sync(
     ports: Sequence[int] = (),
     sigterm_grace_sec: float = DEFAULT_SIGTERM_GRACE_SECONDS,
     sigkill_wait_sec: float = DEFAULT_SIGKILL_WAIT_SECONDS,
+    job_object: WindowsJobObject | None = None,
 ) -> ProcessStopVerdict:
-    """严格按 `pgid` 执行 `os.killpg(SIGTERM)` -> 宽限期 -> `os.killpg(SIGKILL)` 并核验退出裁决。"""
+    """严格按 `pgid` 执行跨平台进程组/进程树清场并核验退出裁决（POSIX `killpg` / Windows Job Object）。"""
+    sorted_ports = tuple(sorted({p for p in ports if p > 0}))
+    if sys.platform == "win32":
+        return _terminate_pid_tree_win_sync(
+            terminal_id=terminal_id,
+            pgid=pgid,
+            name=name,
+            sorted_ports=sorted_ports,
+            sigterm_grace_sec=sigterm_grace_sec,
+            sigkill_wait_sec=sigkill_wait_sec,
+            job_object=job_object,
+        )
+
     own_pid = os.getpid()
     own_pgid = os.getpgrp()
-    sorted_ports = tuple(sorted({p for p in ports if p > 0}))
     if pgid <= 1 or pgid in (own_pid, own_pgid):
         return ProcessStopVerdict(
             terminal_id=terminal_id,
@@ -355,6 +525,7 @@ class WorkbenchLeaseManager:
 
         self._leases: dict[str, _LeaseRecord] = {}
         self._lock = asyncio.Lock()
+        self._win_job_bind_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._sweeper_task: asyncio.Task[None] | None = None
         self._closed = False
 
@@ -428,6 +599,35 @@ class WorkbenchLeaseManager:
             self._leases[new_id] = record
             return self._to_view(record)
 
+    def _upsert_tracked_terminal_locked(
+        self,
+        record: _LeaseRecord,
+        *,
+        terminal_id: str,
+        pgid: int,
+        name: str,
+        ports: Sequence[int],
+        tab_id: str | None,
+    ) -> WindowsJobObject | None:
+        tracked = record.terminals.get(terminal_id)
+        if tracked is None:
+            tracked = _TrackedTerminal(
+                terminal_id=terminal_id,
+                pgid=pgid,
+                name=name or terminal_id,
+                ports={p for p in ports if p > 0},
+            )
+            record.terminals[terminal_id] = tracked
+        else:
+            tracked.pgid = pgid
+            if name:
+                tracked.name = name
+            tracked.ports.update(p for p in ports if p > 0)
+        if tab_id and tab_id not in record.tab_ids:
+            record.tab_ids.append(tab_id)
+        record.last_active_mono = self._monotonic()
+        return tracked.job_object
+
     async def attach_terminal(
         self,
         lease_id: str,
@@ -438,29 +638,69 @@ class WorkbenchLeaseManager:
         ports: Sequence[int] = (),
         tab_id: str | None = None,
     ) -> WorkbenchLeaseView:
-        """将已启动的 PTY 终端与精确 PGID 绑定到指定租约。"""
+        """将已启动的 PTY 终端与精确 PGID 绑定到指定租约（Windows Job Object 挂载在锁外同终端单飞执行）。"""
+        bind_key = (lease_id, terminal_id)
         async with self._lock:
             record = self._leases.get(lease_id)
             if record is None or record.released:
                 raise ResourceNotFoundError(entity="workbench_lease", entity_id=lease_id)
-            tracked = record.terminals.get(terminal_id)
-            if tracked is None:
-                tracked = _TrackedTerminal(
+            self._upsert_tracked_terminal_locked(
+                record,
+                terminal_id=terminal_id,
+                pgid=pgid,
+                name=name,
+                ports=ports,
+                tab_id=tab_id,
+            )
+            if sys.platform != "win32":
+                return self._to_view(record)
+            bind_lock = self._win_job_bind_locks.setdefault(bind_key, asyncio.Lock())
+
+        # 按 `(lease_id, terminal_id)` 单飞并在全局锁外工作线程执行 psutil 进程树扫描与 Job 挂载，
+        # 既不阻塞其他租约操作，又防止并发为同一存活 PID 重复创建多份 KILL_ON_JOB_CLOSE Job Object
+        async with bind_lock:
+            async with self._lock:
+                record = self._leases.get(lease_id)
+                if record is None or record.released:
+                    raise ResourceNotFoundError(entity="workbench_lease", entity_id=lease_id)
+                tracked = record.terminals.get(terminal_id)
+                existing_job = tracked.job_object if tracked is not None else None
+
+            bound_job = await asyncio.to_thread(_bind_win_job_object_sync, existing_job, pgid)
+            async with self._lock:
+                return self._commit_bound_win_job_locked(
+                    lease_id=lease_id,
                     terminal_id=terminal_id,
-                    pgid=pgid,
-                    name=name or terminal_id,
-                    ports={p for p in ports if p > 0},
+                    existing_job=existing_job,
+                    bound_job=bound_job,
                 )
-                record.terminals[terminal_id] = tracked
-            else:
-                tracked.pgid = pgid
-                if name:
-                    tracked.name = name
-                tracked.ports.update(p for p in ports if p > 0)
-            if tab_id and tab_id not in record.tab_ids:
-                record.tab_ids.append(tab_id)
-            record.last_active_mono = self._monotonic()
+
+    def _commit_bound_win_job_locked(
+        self,
+        *,
+        lease_id: str,
+        terminal_id: str,
+        existing_job: WindowsJobObject | None,
+        bound_job: WindowsJobObject | None,
+    ) -> WorkbenchLeaseView:
+        record = self._leases.get(lease_id)
+        if record is None or record.released:
+            if bound_job is not None and bound_job is not existing_job:
+                bound_job.close_without_kill()
+            self._win_job_bind_locks.pop((lease_id, terminal_id), None)
+            raise ResourceNotFoundError(entity="workbench_lease", entity_id=lease_id)
+        tracked = record.terminals.get(terminal_id)
+        if tracked is None:
+            if bound_job is not None and bound_job is not existing_job:
+                bound_job.close_without_kill()
             return self._to_view(record)
+        if tracked.job_object is None or tracked.job_object is existing_job:
+            tracked.job_object = bound_job
+        elif bound_job is not None and bound_job is not tracked.job_object:
+            # 并发 attach 已绑定了另一份有效 Job Object，必须先清零 KILL_ON_JOB_CLOSE 再关句柄，严禁误杀存活进程
+            bound_job.close_without_kill()
+        record.last_active_mono = self._monotonic()
+        return self._to_view(record)
 
     async def attach_browser_tab(
         self,
@@ -702,6 +942,9 @@ class WorkbenchLeaseManager:
         all_verdicts: list[ProcessStopVerdict] = []
         all_ports: set[int] = set()
         lease_ids = tuple(rec.lease_id for rec in records)
+        released_set = set(lease_ids)
+        for key in [k for k in self._win_job_bind_locks if k[0] in released_set]:
+            self._win_job_bind_locks.pop(key, None)
 
         # 按会话分组汇总清场回执，避免单次回收产生多条碎片通知
         by_session: dict[str, list[tuple[_LeaseRecord, list[ProcessStopVerdict]]]] = {}
@@ -746,7 +989,9 @@ class WorkbenchLeaseManager:
         )
 
     async def _stop_tracked_terminal(self, tracked: _TrackedTerminal) -> ProcessStopVerdict:
-        # 先使用精确 PGID 终止并核验裁决，再从 PtyManager 摘除句柄，确保零残留与零泄漏 fd
+        # 先使用精确 PGID/Job Object 终止并核验裁决，再从 PtyManager 摘除句柄，确保零残留与零泄漏 fd
+        job = tracked.job_object
+        tracked.job_object = None
         verdict = await asyncio.to_thread(
             terminate_pgid_sync,
             terminal_id=tracked.terminal_id,
@@ -755,6 +1000,7 @@ class WorkbenchLeaseManager:
             ports=tuple(tracked.ports),
             sigterm_grace_sec=self._sigterm_grace,
             sigkill_wait_sec=self._sigkill_wait,
+            job_object=job,
         )
         if self._pty is not None:
             with contextlib.suppress(ResourceNotFoundError, Exception):

@@ -23,6 +23,7 @@ from ello.services.workspace._common import (
 )
 from ello.services.workspace.dirs import DirectoryBrowser
 from ello.services.workspace.git import MAX_DIFF_FILE_BYTES, GitService
+from tests.unit.services.workspace._win_test_helpers import create_dir_link_or_junction
 
 
 class _AdvancingClock:
@@ -104,8 +105,8 @@ async def test_nested_multi_repo_discovery_skips_noise_and_symlink_escapes(tmp_p
             fake = workspace / noise / "nested-fake"
             (fake / ".git").mkdir(parents=True)
 
-        # 指向外部仓库的符号链接必须被跳过
-        (workspace / "packages" / "escaped-link").symlink_to(outside_repo)
+        # 指向外部仓库的符号链接（或 Windows NTFS 目录联接）必须被跳过
+        create_dir_link_or_junction(workspace / "packages" / "escaped-link", outside_repo)
 
         project = await git_svc.register_project(root_path=str(workspace))
         assert project.is_git_repo is True

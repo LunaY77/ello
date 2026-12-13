@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import psutil
 import pytest
 from typer.testing import CliRunner
 
@@ -29,6 +30,11 @@ from ello.services.workbench import (
     WorkbenchLeaseManager,
     ensure_session_scratch_dir_sync,
 )
+from ello.services.workspace.pty import build_shell_command_args, resolve_shell_sync
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
+)
 
 
 def _free_tcp_port() -> int:
@@ -38,6 +44,8 @@ def _free_tcp_port() -> int:
 
 
 def _pgid_is_alive(pgid: int) -> bool:
+    if sys.platform == "win32":
+        return psutil.pid_exists(pgid)
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
@@ -316,10 +324,13 @@ async def test_acceptance_lease_item_close_and_ttl_and_session_archive_reclaim(t
         )
         ws_dir = tmp_path / "ttl_ws"
         ws_dir.mkdir()
+        ttl_shell = resolve_shell_sync(None, None)
+        ttl_args = build_shell_command_args(ttl_shell, f"{sys.executable} -c 'import time; time.sleep(60)'")
         snap = await runtime.modules.pty_manager.create_terminal(
             "wt_ttl",
             worktree_path=ws_dir,
-            args=["-c", f"{sys.executable} -c 'import time; time.sleep(60)'"],
+            shell=ttl_shell,
+            args=ttl_args,
             title="ttl-srv",
         )
         lease = await ttl_mgr.create_or_reuse_lease(
@@ -402,9 +413,15 @@ async def test_cross_bot_scope_forbidden_and_local_html_browser_open(tmp_path: P
         home_ws_html = bot_b_ws / "home-page.html"
         home_ws_html.write_text("<html><body>Bot Home Workspace</body></html>", encoding="utf-8")
 
-        outside_html = tmp_path / "evil.html"
+        outside_dir = tmp_path / "outside_evil_dir"
+        outside_dir.mkdir()
+        outside_html = outside_dir / "evil.html"
         outside_html.write_text("<html>evil</html>", encoding="utf-8")
-        os.symlink(outside_html, project_dir / "escape.html")
+        if try_create_file_symlink(project_dir / "escape.html", outside_html):
+            escape_probe = project_dir / "escape.html"
+        else:
+            create_dir_link_or_junction(project_dir / "escape_dir", outside_dir)
+            escape_probe = project_dir / "escape_dir" / "evil.html"
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=runtime.internal_bridge_app),
@@ -478,11 +495,11 @@ async def test_cross_bot_scope_forbidden_and_local_html_browser_open(tmp_path: P
             assert r_home_ws.json()["error_code"] == "WORKBENCH_LOCAL_BROWSER_PATH_UNSUPPORTED"
             assert "ello space stage" in r_home_ws.json()["message"]
 
-            # 5. Symlink 逃逸本地 .html 被硬阻断 403
+            # 5. Symlink/Junction 逃逸本地 .html 被硬阻断 403
             r_esc = await client.post(
                 "/internal/v1/workbench/browser/open",
                 headers={"Authorization": f"Bearer {tok_a.token}"},
-                json={"url": str(project_dir / "escape.html"), "split": "right"},
+                json={"url": str(escape_probe), "split": "right"},
             )
             assert r_esc.status_code == 403
 

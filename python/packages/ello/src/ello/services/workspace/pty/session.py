@@ -1,21 +1,15 @@
 # pyright: strict
-"""单个真实 POSIX PTY 终端会话与客户端流式订阅句柄。"""
+"""单个跨平台 PTY 终端会话（POSIX PTY / Windows ConPTY）与客户端流式订阅句柄。"""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import errno
-import fcntl
-import os
-import signal
-import struct
-import termios
 from collections.abc import Callable
 
 from ello.core.logging import log
+from ello.services.workspace.pty._backend_posix import PtyBackend
 from ello.services.workspace.pty.models import (
-    FOREGROUND_JOB_SIGNALS,
     MAX_COLS,
     MAX_ROWS,
     MIN_COLS,
@@ -33,18 +27,12 @@ from ello.services.workspace.pty.models import (
     format_utc_iso,
     normalize_signal_name,
 )
-from ello.services.workspace.pty.process_tree import (
-    collect_process_metadata_sync,
-    collect_session_pgids_sync,
-    has_live_session_members_sync,
-    signal_pgids_sync,
-    wait_session_gone_sync,
-)
+from ello.services.workspace.pty.process_tree import collect_process_metadata_sync
 from ello.services.workspace.pty.subscription import PtySubscription
 
 
 class PtySession:
-    """独立于 HTTP/WebSocket 客户端生命周期的单个真实 POSIX PTY 终端实例。"""
+    """独立于 HTTP/WebSocket 客户端生命周期的单个跨平台真实 PTY 终端实例。"""
 
     def __init__(
         self,
@@ -56,8 +44,7 @@ class PtySession:
         title: str,
         cols: int,
         rows: int,
-        master_fd: int,
-        proc: asyncio.subprocess.Process,
+        backend: PtyBackend,
         config: PtyConfig,
         created_at: str,
         clock: ClockFn,
@@ -72,10 +59,9 @@ class PtySession:
 
         self._cols = cols
         self._rows = rows
-        self._master_fd: int | None = master_fd
-        self._proc = proc
-        self._pid = proc.pid
-        self._pgid = proc.pid
+        self._backend = backend
+        self._pid = backend.pid
+        self._pgid = backend.pgid
         self._config = config
         self._clock = clock
         self._on_exit = on_exit
@@ -88,13 +74,15 @@ class PtySession:
         self._ring = ByteRingBuffer(max_bytes=config.ring_buffer_bytes)
         self._subscribers: set[asyncio.Queue[PtyStreamItem]] = set()
         self._write_lock = asyncio.Lock()
-        self._writable_waiter: asyncio.Future[None] | None = None
         self._unregister_lifespan: Callable[[], None] | None = None
         self._terminate_task: asyncio.Task[None] | None = None
-        self._reader_attached = False
 
-        self._loop.add_reader(master_fd, self._on_master_readable)
-        self._reader_attached = True
+        self._backend.start_reading(
+            self._loop,
+            terminal_id=terminal_id,
+            read_chunk_bytes=config.read_chunk_bytes,
+            on_output=self._publish_output,
+        )
         self._supervisor_task: asyncio.Task[None] = asyncio.create_task(
             self._supervise_exit(),
             name=f"pty-supervise:{terminal_id}",
@@ -122,7 +110,7 @@ class PtySession:
 
     @property
     def pgid(self) -> int:
-        """PTY 初始进程组 PGID（即独立会话组长 PID）。"""
+        """PTY 初始进程组 PGID（POSIX 为独立会话组长 PID，Windows 为主进程 PID）。"""
         return self._pgid
 
     @property
@@ -157,53 +145,6 @@ class PtySession:
         if cb is not None:
             cb()
 
-    def _read_fg_pgid_nowait(self) -> int | None:
-        fd = self._master_fd
-        if fd is None or self._status == "exited":
-            return None
-        try:
-            fg = os.tcgetpgrp(fd)
-        except OSError:
-            return None
-        return fg if fg > 0 else None
-
-    def _on_master_readable(self) -> None:
-        fd = self._master_fd
-        if fd is None:
-            return
-        try:
-            chunk = os.read(fd, self._config.read_chunk_bytes)
-        except BlockingIOError:
-            return
-        except OSError as exc:
-            if exc.errno not in (errno.EIO, errno.EBADF):
-                log.debug(
-                    "读取 PTY master fd 异常",
-                    event_name="workspace_pty_read_error",
-                    terminal_id=self.id,
-                    error=str(exc),
-                )
-            self._detach_reader()
-            return
-
-        if not chunk:
-            self._detach_reader()
-            return
-        self._publish_output(chunk)
-
-    def _drain_master_nonblocking(self) -> None:
-        fd = self._master_fd
-        if fd is None:
-            return
-        for _ in range(32):
-            try:
-                chunk = os.read(fd, self._config.read_chunk_bytes)
-            except (BlockingIOError, OSError):
-                return
-            if not chunk:
-                return
-            self._publish_output(chunk)
-
     def _broadcast_item(self, item: PtyStreamItem) -> None:
         for queue in tuple(self._subscribers):
             if queue.full():
@@ -219,61 +160,21 @@ class PtySession:
     def _publish_exit(self, exit_code: int | None) -> None:
         self._broadcast_item(PtyStreamItem(kind="exit", exit_code=exit_code))
 
-    def _detach_reader(self) -> None:
-        fd = self._master_fd
-        if fd is not None and self._reader_attached:
-            self._reader_attached = False
-            with contextlib.suppress(ValueError, RuntimeError):
-                self._loop.remove_reader(fd)
-
-    def _wake_writer(self, exc: BaseException | None = None) -> None:
-        waiter = self._writable_waiter
-        self._writable_waiter = None
-        if waiter is not None and not waiter.done():
-            if exc is not None:
-                waiter.set_exception(exc)
-            else:
-                waiter.set_result(None)
-
-    def _close_master_fd(self) -> None:
-        fd = self._master_fd
-        if fd is None:
-            return
-        self._detach_reader()
-        with contextlib.suppress(ValueError, RuntimeError):
-            self._loop.remove_writer(fd)
-        self._master_fd = None
-        self._wake_writer(PtyExitedError())
-        with contextlib.suppress(OSError):
-            os.close(fd)
-
-    async def _reap_residual_session_members(self) -> None:
-        if not await asyncio.to_thread(has_live_session_members_sync, self._pid):
-            return
-        pgids = await asyncio.to_thread(collect_session_pgids_sync, self._pid, self._pgid, None)
-        if not pgids:
-            return
-        await asyncio.to_thread(signal_pgids_sync, pgids, signal.SIGHUP)
-        if not await asyncio.to_thread(wait_session_gone_sync, self._pid, 0.2):
-            pgids = await asyncio.to_thread(collect_session_pgids_sync, self._pid, self._pgid, None)
-            await asyncio.to_thread(signal_pgids_sync, pgids, signal.SIGKILL)
-            await asyncio.to_thread(wait_session_gone_sync, self._pid, 0.5)
-
     async def _supervise_exit(self) -> None:
         try:
-            returncode = await self._proc.wait()
+            returncode = await self._backend.wait_exit()
         except asyncio.CancelledError:
-            self._close_master_fd()
+            self._backend.close()
             self._call_unregister_lifespan()
             raise
 
-        self._drain_master_nonblocking()
-        await self._reap_residual_session_members()
-        self._drain_master_nonblocking()
+        self._backend.drain_output(self._config.read_chunk_bytes, self._publish_output)
+        await self._backend.reap_residual_members()
+        self._backend.drain_output(self._config.read_chunk_bytes, self._publish_output)
         self._status = "exited"
         self._exit_code = returncode
         self._exited_at = format_utc_iso(self._clock())
-        self._close_master_fd()
+        self._backend.close()
         self._call_unregister_lifespan()
         self._publish_exit(returncode)
         if self._on_exit is not None:
@@ -305,84 +206,39 @@ class PtySession:
         """注销单个订阅队列（客户端断连绝不销毁 PTY）。"""
         self._subscribers.discard(queue)
 
-    async def _write_once(self, view: memoryview, offset: int) -> int:
-        fd = self._master_fd
-        if fd is None or self._status == "exited":
-            raise PtyExitedError()
-        try:
-            written = os.write(fd, view[offset:])
-        except BlockingIOError:
-            await self._wait_writable(fd)
-            return offset
-        except OSError as exc:
-            raise PtyExitedError() from exc
-        if written <= 0:
-            raise PtyExitedError()
-        return offset + written
-
     async def write(self, data: bytes | str) -> None:
-        """异步向 PTY master fd 写入原始字节或 UTF-8 文本，支持非阻塞背压且绝不阻塞事件循环。"""
+        """异步向 PTY 写入原始字节或 UTF-8 文本，支持背压且绝不阻塞事件循环。"""
         payload = data.encode("utf-8") if isinstance(data, str) else data
         if not payload:
             return
         async with self._write_lock:
-            view = memoryview(payload)
-            offset = 0
-            while offset < len(view):
-                offset = await self._write_once(view, offset)
-
-    async def _wait_writable(self, fd: int) -> None:
-        if self._master_fd != fd or self._status == "exited":
-            raise PtyExitedError()
-        waiter: asyncio.Future[None] = self._loop.create_future()
-        self._writable_waiter = waiter
-
-        self._loop.add_writer(fd, self._wake_writer)
-        try:
-            await waiter
-        finally:
-            with contextlib.suppress(ValueError, RuntimeError):
-                self._loop.remove_writer(fd)
-            if self._writable_waiter is waiter:
-                self._writable_waiter = None
+            if self._status == "exited" or self._backend.is_closed:
+                raise PtyExitedError()
+            await self._backend.write(payload)
 
     async def resize(self, cols: int, rows: int) -> None:
-        """通过 `TIOCSWINSZ` 实时更新 PTY 窗口尺寸并触发内核 `SIGWINCH`。"""
+        """实时更新 PTY 窗口尺寸（POSIX `TIOCSWINSZ` / Windows ConPTY `setwinsize`）。"""
         if not (MIN_COLS <= cols <= MAX_COLS):
             raise PtyError(f"cols must be between {MIN_COLS} and {MAX_COLS}", details={"cols": cols})
         if not (MIN_ROWS <= rows <= MAX_ROWS):
             raise PtyError(f"rows must be between {MIN_ROWS} and {MAX_ROWS}", details={"rows": rows})
-        fd = self._master_fd
-        if fd is None or self._status == "exited":
+        if self._status == "exited" or self._backend.is_closed:
             raise PtyExitedError()
-        winsize = struct.pack("HHHH", rows, cols, 0, 0)
-        try:
-            fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
-        except OSError as exc:
-            raise PtyExitedError() from exc
+        await self._backend.resize(cols, rows)
         self._cols = cols
         self._rows = rows
 
     async def send_signal(self, raw_signal: str) -> TerminalSignalName:
-        """向 PTY 前台作业进程组或会话进程组精准投递 POSIX 信号。"""
+        """向 PTY 投递终端信号（POSIX 经 `killpg` 绝不受写背压锁阻塞；Windows 由后端内部写锁串行化）。"""
         sig_name, sig = normalize_signal_name(raw_signal)
-        if self._status == "exited" or self._master_fd is None:
+        if self._status == "exited" or self._backend.is_closed:
             raise PtyExitedError()
-        fg_pgid = self._read_fg_pgid_nowait()
-        if sig in FOREGROUND_JOB_SIGNALS:
-            target = fg_pgid if fg_pgid is not None else self._pgid
-            await asyncio.to_thread(signal_pgids_sync, [target], sig)
-            return sig_name
-
-        pgids = await asyncio.to_thread(collect_session_pgids_sync, self._pid, self._pgid, fg_pgid)
-        if not pgids:
-            pgids = [self._pgid]
-        await asyncio.to_thread(signal_pgids_sync, pgids, sig)
+        await self._backend.send_signal(sig_name, sig)
         return sig_name
 
     async def inspect_process_metadata(self) -> TerminalProcessMetadata:
         """异步探测当前 PTY 的前台作业进程与活跃子进程元数据。"""
-        if self._status == "exited" or self._master_fd is None:
+        if self._status == "exited" or self._backend.is_closed:
             return TerminalProcessMetadata(
                 shell_pid=self._pid,
                 pgid=self._pgid,
@@ -391,7 +247,7 @@ class PtySession:
                 active_process_count=0,
                 foreground_process=None,
             )
-        fg_pgid = self._read_fg_pgid_nowait()
+        fg_pgid = self._backend.foreground_pgid_nowait()
         return await asyncio.to_thread(collect_process_metadata_sync, self._pid, self._pgid, fg_pgid)
 
     async def foreground_process_state(self) -> tuple[bool, str | None]:
@@ -436,9 +292,9 @@ class PtySession:
         )
 
     async def terminate_gracefully(self) -> None:
-        """幂等执行 `SIGHUP -> SIGTERM -> SIGKILL` 进程组阶梯停机，确保零孤儿进程与零 FD 泄漏。"""
+        """幂等执行平台优雅停机阶梯，确保零孤儿进程与零句柄泄漏。"""
         if self._status == "exited" and self._supervisor_task.done():
-            self._close_master_fd()
+            self._backend.close()
             self._call_unregister_lifespan()
             return
         if self._terminate_task is None:
@@ -460,39 +316,19 @@ class PtySession:
 
     async def _run_graceful_shutdown(self) -> None:
         if self._status == "running" or not self._supervisor_task.done():
-            await self._signal_escalation_stage(signal.SIGHUP, self._config.sighup_grace_sec)
-            if not self._supervisor_task.done() or await asyncio.to_thread(has_live_session_members_sync, self._pid):
-                await self._signal_escalation_stage(signal.SIGTERM, self._config.sigterm_grace_sec)
-            if not self._supervisor_task.done() or await asyncio.to_thread(has_live_session_members_sync, self._pid):
-                await self._signal_escalation_stage(signal.SIGKILL, self._config.sigkill_wait_sec)
-        self._close_master_fd()
+            await self._backend.terminate_gracefully(self._supervisor_task, self._config)
+        self._backend.close()
         await self._await_supervisor_done()
         self._call_unregister_lifespan()
 
-    async def _signal_escalation_stage(self, sig: signal.Signals, grace_sec: float) -> None:
-        fg_pgid = self._read_fg_pgid_nowait()
-        pgids = await asyncio.to_thread(collect_session_pgids_sync, self._pid, self._pgid, fg_pgid)
-        if pgids:
-            await asyncio.to_thread(signal_pgids_sync, pgids, sig)
-        if not self._supervisor_task.done():
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(self._supervisor_task), timeout=grace_sec)
-        if self._supervisor_task.done():
-            await asyncio.to_thread(wait_session_gone_sync, self._pid, min(0.2, grace_sec))
-
     async def force_kill(self) -> None:
-        """立即对 PTY 会话内全部进程组发送 `SIGKILL` 并关闭 master fd（供停机宽限期超时升级调用）。"""
+        """立即强杀 PTY 会话内全部进程并关闭底层通道（供停机宽限期超时升级调用）。"""
         term_task = self._terminate_task
         if term_task is not None and not term_task.done():
             term_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await term_task
-        fg_pgid = self._read_fg_pgid_nowait()
-        pgids = await asyncio.to_thread(collect_session_pgids_sync, self._pid, self._pgid, fg_pgid)
-        if pgids:
-            await asyncio.to_thread(signal_pgids_sync, pgids, signal.SIGKILL)
-        self._close_master_fd()
-        await asyncio.to_thread(wait_session_gone_sync, self._pid, self._config.sigkill_wait_sec)
+        await self._backend.force_kill(self._config)
         await self._await_supervisor_done()
         self._call_unregister_lifespan()
 
