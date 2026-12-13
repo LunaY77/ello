@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -67,13 +68,13 @@ class ParsedCommand:
     embedded_snippets: list[str] = field(default_factory=_str_list)
 
 
-def _skip_quoted_in_paren(src: str, idx: int, quote: str) -> int:
+def _skip_quoted_in_paren(src: str, idx: int, quote: str, *, win_mode: bool = False) -> int:
     """在括号扫描内跳过单/双引号段，返回闭合引号后索引。"""
     length = len(src)
     idx += 1
     while idx < length:
         ch = src[idx]
-        if quote == '"' and ch == "\\" and idx + 1 < length:
+        if quote == '"' and ch == "\\" and idx + 1 < length and (not win_mode or src[idx + 1] == '"'):
             idx += 2
             continue
         if ch == quote:
@@ -82,18 +83,18 @@ def _skip_quoted_in_paren(src: str, idx: int, quote: str) -> int:
     raise ShellParseError("Unclosed quote inside command/process substitution.")
 
 
-def _scan_balanced_paren(src: str, start: int) -> tuple[str, int]:
+def _scan_balanced_paren(src: str, start: int, *, win_mode: bool = False) -> tuple[str, int]:
     """扫描 `$(...)`、`(...)` 或 `<(...)` 的成对括号内部文本并返回右括号后索引。"""
     depth = 1
     idx = start
     length = len(src)
     while idx < length and depth > 0:
         ch = src[idx]
-        if ch == "\\" and idx + 1 < length:
+        if not win_mode and ch == "\\" and idx + 1 < length:
             idx += 2
             continue
         if ch in {"'", '"'}:
-            idx = _skip_quoted_in_paren(src, idx, ch)
+            idx = _skip_quoted_in_paren(src, idx, ch, win_mode=win_mode)
             continue
         if ch == "(":
             depth += 1
@@ -105,14 +106,14 @@ def _scan_balanced_paren(src: str, start: int) -> tuple[str, int]:
     raise ShellParseError("Unclosed command/process substitution parenthesis.")
 
 
-def _scan_backticks(src: str, start: int) -> tuple[str, int]:
+def _scan_backticks(src: str, start: int, *, win_mode: bool = False) -> tuple[str, int]:
     """扫描反引号命令替换 `` `...` `` 内部文本并返回闭合反引号后索引。"""
     idx = start
     length = len(src)
     buf: list[str] = []
     while idx < length:
         ch = src[idx]
-        if ch == "\\" and idx + 1 < length:
+        if not win_mode and ch == "\\" and idx + 1 < length:
             buf.append(src[idx + 1])
             idx += 2
             continue
@@ -123,7 +124,7 @@ def _scan_backticks(src: str, start: int) -> tuple[str, int]:
     raise ShellParseError("Unclosed backtick command substitution.")
 
 
-def _scan_double_quote(src: str, start: int, tok: ShellToken, out: list[str]) -> int:
+def _scan_double_quote(src: str, start: int, tok: ShellToken, out: list[str], *, win_mode: bool = False) -> int:
     """扫描双引号段，识别内部的命令替换与变量展开。"""
     idx = start
     length = len(src)
@@ -133,18 +134,26 @@ def _scan_double_quote(src: str, start: int, tok: ShellToken, out: list[str]) ->
             return idx + 1
         if ch == "\\" and idx + 1 < length:
             nxt = src[idx + 1]
+            if win_mode:
+                if nxt == '"':
+                    out.append('"')
+                    idx += 2
+                else:
+                    out.append("\\")
+                    idx += 1
+                continue
             if nxt != "\n":
                 out.append(nxt if nxt in {'"', "\\", "$", "`"} else ch + nxt)
             idx += 2
             continue
         if ch == "`":
-            snippet, idx = _scan_backticks(src, idx + 1)
+            snippet, idx = _scan_backticks(src, idx + 1, win_mode=win_mode)
             tok.has_cmd_sub = True
             tok.embedded_snippets.append(snippet)
             out.append(f"`{snippet}`")
             continue
         if ch == "$" and idx + 1 < length and src[idx + 1] == "(":
-            snippet, idx = _scan_balanced_paren(src, idx + 2)
+            snippet, idx = _scan_balanced_paren(src, idx + 2, win_mode=win_mode)
             tok.has_cmd_sub = True
             tok.embedded_snippets.append(snippet)
             out.append(f"$({snippet})")
@@ -182,11 +191,11 @@ def _match_operator(src: str, idx: int) -> tuple[str, str] | None:
     return None
 
 
-def _scan_dollar_in_word(src: str, idx: int, tok: ShellToken, out: list[str]) -> int:
+def _scan_dollar_in_word(src: str, idx: int, tok: ShellToken, out: list[str], *, win_mode: bool = False) -> int:
     """处理词元中的 `$` 开头结构（`$(...)`、`$ '...'`、`$VAR`）。"""
     nxt = src[idx + 1] if idx + 1 < len(src) else ""
     if nxt == "(":
-        snippet, next_idx = _scan_balanced_paren(src, idx + 2)
+        snippet, next_idx = _scan_balanced_paren(src, idx + 2, win_mode=win_mode)
         tok.has_cmd_sub = True
         tok.embedded_snippets.append(snippet)
         out.append(f"$({snippet})")
@@ -200,32 +209,36 @@ def _scan_dollar_in_word(src: str, idx: int, tok: ShellToken, out: list[str]) ->
     return idx + 1
 
 
-def _scan_special_word_char(src: str, idx: int, tok: ShellToken, out: list[str]) -> int:
+def _scan_special_word_char(src: str, idx: int, tok: ShellToken, out: list[str], *, win_mode: bool = False) -> int:
     """处理词元内的引号、转义、反引号与 `$` 特殊字符，返回下一位置索引。"""
     ch = src[idx]
     if ch == "'":
         return _scan_single_quote(src, idx + 1, out)
     if ch == '"':
-        return _scan_double_quote(src, idx + 1, tok, out)
+        return _scan_double_quote(src, idx + 1, tok, out, win_mode=win_mode)
     if ch == "\\":
+        # Windows PowerShell / cmd 将反斜杠视为路径分隔符而非转义符，必须按字面保留以防路径逃逸检测被绕过。
+        if win_mode:
+            out.append("\\")
+            return idx + 1
         if idx + 1 >= len(src):
             raise ShellParseError("Trailing escape backslash.")
         if src[idx + 1] != "\n":
             out.append(src[idx + 1])
         return idx + 2
     if ch == "`":
-        snippet, next_idx = _scan_backticks(src, idx + 1)
+        snippet, next_idx = _scan_backticks(src, idx + 1, win_mode=win_mode)
         tok.has_cmd_sub = True
         tok.embedded_snippets.append(snippet)
         out.append(f"`{snippet}`")
         return next_idx
     if ch == "$":
-        return _scan_dollar_in_word(src, idx, tok, out)
+        return _scan_dollar_in_word(src, idx, tok, out, win_mode=win_mode)
     out.append(ch)
     return idx + 1
 
 
-def _scan_word(src: str, start: int) -> tuple[ShellToken, int]:
+def _scan_word(src: str, start: int, *, win_mode: bool = False) -> tuple[ShellToken, int]:
     """扫描单个 Shell 词元，同时追踪引号、替换与变量展开。"""
     idx = start
     length = len(src)
@@ -237,14 +250,14 @@ def _scan_word(src: str, start: int) -> tuple[ShellToken, int]:
         if ch in {" ", "\t", "\r"}:
             break
         if ch in {"<", ">"} and idx + 1 < length and src[idx + 1] == "(":
-            snippet, idx = _scan_balanced_paren(src, idx + 2)
+            snippet, idx = _scan_balanced_paren(src, idx + 2, win_mode=win_mode)
             tok.has_proc_sub = True
             tok.embedded_snippets.append(snippet)
             out.append(f"{ch}({snippet})")
             continue
         if _match_operator(src, idx) is not None:
             break
-        idx = _scan_special_word_char(src, idx, tok, out)
+        idx = _scan_special_word_char(src, idx, tok, out, win_mode=win_mode)
 
     tok.value = "".join(out)
     return tok, idx
@@ -265,8 +278,9 @@ def _try_scan_fd_redir(command: str, idx: int) -> tuple[ShellToken, int] | None:
     return token, digit_end + len(matched[1])
 
 
-def tokenize_posix(command: str) -> list[ShellToken]:
-    """将 POSIX Shell 命令串扫描为结构化 Token 流。"""
+def tokenize_posix(command: str, *, preserve_win_backslash: bool | None = None) -> list[ShellToken]:
+    """将 Shell 命令串扫描为结构化 Token 流（Windows 下默认保留反斜杠路径分隔符语义）。"""
+    win_mode = (sys.platform == "win32") if preserve_win_backslash is None else preserve_win_backslash
     tokens: list[ShellToken] = []
     idx = 0
     length = len(command)
@@ -281,7 +295,7 @@ def tokenize_posix(command: str) -> list[ShellToken]:
             idx = length if nl == -1 else nl
             continue
         if ch in {"<", ">"} and idx + 1 < length and command[idx + 1] == "(":
-            tok, idx = _scan_word(command, idx)
+            tok, idx = _scan_word(command, idx, win_mode=win_mode)
             tokens.append(tok)
             continue
         if ch.isdigit():
@@ -295,7 +309,7 @@ def tokenize_posix(command: str) -> list[ShellToken]:
             tokens.append(ShellToken(kind=matched[0], value=matched[1]))
             idx += len(matched[1])
             continue
-        tok, idx = _scan_word(command, idx)
+        tok, idx = _scan_word(command, idx, win_mode=win_mode)
         tokens.append(tok)
 
     return tokens

@@ -124,7 +124,7 @@ async def test_symlink_and_traversal_escape_rejected_for_read_write_and_tree(tmp
     repo.mkdir()
     (repo / "inside.txt").write_text("safe", encoding="utf-8")
     (repo / "sub").mkdir()
-    (repo / "sub" / "real.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "sub" / "real.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
 
     # 1. 指向仓外目录的软链（或 Windows NTFS 目录联接）与仓内目录环
     create_dir_link_or_junction(repo / "escape_dir", outside)

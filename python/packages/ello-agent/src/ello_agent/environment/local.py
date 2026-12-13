@@ -239,6 +239,10 @@ def _make_dir(path: Path) -> bool:
 
 
 def _walk(root: Path, depth: int) -> list[EntryInfo]:
+    if not root.exists():
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(root))
+    if not root.is_dir():
+        raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(root))
     entries: list[EntryInfo] = []
     for child in sorted(root.iterdir()):
         entry = _entry(child)

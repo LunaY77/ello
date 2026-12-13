@@ -1,5 +1,7 @@
 """内置工具经 Agent 公共 API 的闭环：模型 read → edit → bash，文件真实被修改。"""
 
+import json
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -9,10 +11,19 @@ from ello_agent.messages import JsonObject
 from ello_agent.models import ScriptInfo
 from tests.support import make_agent, tool_call
 
+
+def _build_calc_command() -> str:
+    if sys.platform == "win32":
+        return f"& '{sys.executable}' -c 'import calc; print(calc.add(2, 3))'"
+    import shlex
+
+    return f'{shlex.quote(sys.executable)} -c "import calc; print(calc.add(2, 3))"'
+
+
 STEPS = [
     ("read", '{"file_path": "calc.py"}'),
     ("edit", '{"file_path": "calc.py", "old_string": "a - b", "new_string": "a + b"}'),
-    ("bash", '{"command": "python3 -c \\"import calc; print(calc.add(2, 3))\\""}'),
+    ("bash", json.dumps({"command": _build_calc_command()})),
 ]
 
 

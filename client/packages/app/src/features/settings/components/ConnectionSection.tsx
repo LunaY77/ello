@@ -17,6 +17,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { useConnection } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import { describeError } from '@/lib/errors';
+import { isMac } from '@/lib/platform';
 import { useConnectionPhase, useHealth } from '@/store/connection';
 
 /** C31 · 服务连接：统一迁入 SettingsGroup，含 3 档中性微标、URL/Token `aria-invalid` 校验与宽锁 `loading` 重试。 */
@@ -176,7 +177,9 @@ export function ConnectionSection() {
             <span className="max-w-full min-w-0 text-[12px] [overflow-wrap:anywhere] text-muted-foreground">
               {local
                 ? pick({
-                    zh: '每次启动从这台 Mac 上的 Ello 读取',
+                    zh: isMac()
+                      ? '每次启动从这台 Mac 上的 Ello 读取'
+                      : '每次启动从这台电脑上的 Ello 读取',
                     en: 'Loaded automatically from local Ello on startup',
                   })
                 : pick({

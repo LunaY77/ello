@@ -78,6 +78,7 @@ class DirectoryListing(BaseModel):
     parent: str | None = None
     entries: list[DirectoryEntry] = Field(default_factory=list[DirectoryEntry])
     truncated: bool = False
+    roots: list[str] = Field(default_factory=list[str])
 
 
 class CloneJob(BaseModel):

@@ -3,17 +3,22 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import re
 import shlex
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from .models import PermissionPolicy
+from .paths import has_explicit_ntfs_ads_type, has_ntfs_ads_syntax
 from .shell_host_rules import is_safe_ello_host_primitive, is_safe_git_command
 from .shell_lexer import ENV_ASSIGN_RE, ParsedCommand
 
 _SUB_TOKEN_RE = re.compile(r"[^\s'\"`;|&<>()]+")
+
+_WINDOWS_EXE_SUFFIXES: tuple[str, ...] = (".exe", ".cmd", ".bat", ".com")
 
 WRAPPER_EXECUTABLES: frozenset[str] = frozenset(
     {
@@ -25,6 +30,9 @@ WRAPPER_EXECUTABLES: frozenset[str] = frozenset(
         "ksh",
         "csh",
         "tcsh",
+        "cmd",
+        "powershell",
+        "pwsh",
         "eval",
         "exec",
         "source",
@@ -44,6 +52,19 @@ WRAPPER_EXECUTABLES: frozenset[str] = frozenset(
         "ionice",
     }
 )
+
+
+def normalize_executable_name(raw_argv0: str) -> str:
+    """提取可执行基名并做跨平台归一化（剥离路径前缀与 Windows `.exe`/`.cmd`/`.bat`/`.com` 后缀及大小写）。"""
+    base = raw_argv0.replace("\\", "/").rsplit("/", 1)[-1]
+    lower = base.lower()
+    for suffix in _WINDOWS_EXE_SUFFIXES:
+        if lower.endswith(suffix) and len(lower) > len(suffix):
+            return lower[: -len(suffix)]
+    if sys.platform == "win32":
+        return lower
+    return base
+
 
 _L3_CLI_EXECUTABLES: frozenset[str] = frozenset(
     {
@@ -236,36 +257,81 @@ def evaluate_executable(exe: str, args: Sequence[str], extra_safe: frozenset[str
 
 
 def is_l3_shell_command(exe: str, args: Sequence[str]) -> str | None:
-    """拦截密码管理器、钥匙串与系统隐私数据库 CLI。"""
-    if exe in _L3_CLI_EXECUTABLES:
-        return f"Hard-blocked L3 credential/privacy CLI '{exe}'."
-    if exe == "security" and args and args[0] in _L3_SECURITY_SUBCOMMANDS:
-        return f"Hard-blocked L3 macOS Keychain command 'security {args[0]}'."
-    vault_subs = _L3_VAULT_CLIS.get(exe)
-    if vault_subs is not None and args and args[0] in vault_subs:
-        return f"Hard-blocked L3 password manager CLI '{exe} {args[0]}'."
+    """拦截密码管理器、钥匙串与系统隐私数据库 CLI（跨平台归一化 Windows 大小写及 `.exe`/`.cmd`/`.bat`/`.com` 后缀）。"""
+    norm_exe = normalize_executable_name(exe)
+    sub = args[0].lower() if args else ""
+    if norm_exe in _L3_CLI_EXECUTABLES:
+        return f"Hard-blocked L3 credential/privacy CLI '{norm_exe}'."
+    if norm_exe == "security" and sub in _L3_SECURITY_SUBCOMMANDS:
+        return f"Hard-blocked L3 macOS Keychain command 'security {sub}'."
+    vault_subs = _L3_VAULT_CLIS.get(norm_exe)
+    if vault_subs is not None and sub in vault_subs:
+        return f"Hard-blocked L3 password manager CLI '{norm_exe} {sub}'."
     return None
 
 
 def _looks_like_path(word: str, cwd: Path | None) -> bool:
-    """启发式判断命令参数是否指向文件系统路径或敏感目标。"""
+    """启发式判断命令参数是否指向文件系统路径或敏感目标（兼容 Windows 路径、合法 ADS 与尾部点号）。"""
     if not word or word in {"-", "--"}:
         return False
     lower = word.lower()
+    cleaned_base = lower.split(":", 1)[0].rstrip(". ")
     if (
-        word.startswith(("/", "~", "./", "../"))
+        word.startswith(("/", "~", "./", "../", "\\", ".\\", "..\\"))
         or "/" in word
+        or "\\" in word
+        or (len(word) >= 2 and word[0].isalpha() and word[1] == ":")
         or word == ".."
-        or lower in {".env", ".envrc", ".git"}
-        or lower.startswith(".env.")
+        or cleaned_base in {".env", ".envrc", ".git"}
+        or cleaned_base.startswith(".env.")
+        or cleaned_base.endswith((".pem", ".key", ".p12", ".pfx", ".kdbx", ".keychain", ".keychain-db"))
         or "$ello_home" in lower
         or "${ello_home}" in lower
         or "ello.db" in lower
+        or has_explicit_ntfs_ads_type(word)
     ):
         return True
     if not word.startswith("-") and cwd is not None:
-        return os.path.lexists(os.path.join(str(cwd), word))
+        if os.path.lexists(os.path.join(str(cwd), word)):
+            return True
+        if ":" in word and has_ntfs_ads_syntax(word):
+            prefix = word.split(":", 1)[0].rstrip(". ")
+            if prefix and os.path.lexists(os.path.join(str(cwd), prefix)):
+                return True
     return False
+
+
+def _is_git_object_revspec(arg: str, cwd: Path | None) -> bool:
+    """识别只读 `git` 参数中的 `<rev>:<path>` 对象引用（如 `origin/main:README.md`），避免误报为 NTFS ADS。"""
+    if (
+        arg.startswith("-")
+        or "\\" in arg
+        or ":" not in arg
+        or ".." in arg
+        or (len(arg) >= 2 and arg[0].isalpha() and arg[1] == ":")
+        or has_explicit_ntfs_ads_type(arg)
+    ):
+        return False
+    rev, obj_path = arg.split(":", 1)
+    if not rev or not obj_path or obj_path.startswith(":"):
+        return False
+    if cwd is not None and os.path.lexists(os.path.join(str(cwd), rev)):
+        return False
+    rev_lower = rev.lower()
+    rev_base = rev_lower.rsplit("/", 1)[-1].rstrip(". ")
+    obj_lower = obj_path.lower()
+    obj_base = obj_lower.rsplit("/", 1)[-1].rstrip(". ")
+    return not (
+        rev_base in {".env", ".envrc", ".git"}
+        or rev_base.startswith(".env.")
+        or "/.git/" in f"/{rev_lower}/"
+        or "/.ssh/" in f"/{rev_lower}/"
+        or "ello.db" in rev_lower
+        or "ello.db" in obj_lower
+        or obj_base in {".env", ".envrc"}
+        or obj_base.startswith(".env.")
+        or obj_base.endswith((".pem", ".key", ".p12", ".pfx", ".kdbx", ".keychain", ".keychain-db"))
+    )
 
 
 def _extract_arg_path_value(arg: str, cwd: Path | None) -> str | None:
@@ -287,7 +353,10 @@ def extract_candidate_paths(cmd: ParsedCommand, cwd: Path | None) -> list[tuple[
         for redir in cmd.redirections
         if redir.operator not in {">&", "<&"} or not redir.target.isdigit()
     ]
+    is_git_cmd = bool(cmd.argv) and normalize_executable_name(cmd.argv[0]) == "git"
     for arg in cmd.argv[1:]:
+        if is_git_cmd and _is_git_object_revspec(arg, cwd):
+            continue
         extracted = _extract_arg_path_value(arg, cwd)
         if extracted is not None:
             candidates.append((extracted, False))
@@ -363,18 +432,166 @@ def _extract_shell_dash_c(args: Sequence[str]) -> list[str]:
     return scripts
 
 
+def _extract_cmd_nested_scripts(args: Sequence[str]) -> list[str]:
+    """从 `cmd.exe /c <script>` 或 `/k <script>` 提取内嵌 Windows 命令文本。"""
+    scripts: list[str] = []
+    for idx, arg in enumerate(args):
+        lower = arg.lower()
+        if lower in {"/c", "/k"}:
+            if idx + 1 < len(args):
+                remainder = args[idx + 1 :]
+                scripts.append(remainder[0] if len(remainder) == 1 else " ".join(remainder))
+            break
+        if lower.startswith(("/c", "/k")) and len(arg) > 2:
+            tail = [arg[2:], *args[idx + 1 :]]
+            scripts.append(" ".join(tail))
+            break
+    return scripts
+
+
+def _decode_powershell_encoded_command(payload: str) -> str | None:
+    """尝试按 UTF-16LE 解码 PowerShell `-EncodedCommand` Base64 载荷以便递归检测 L3 红线。"""
+    try:
+        raw = base64.b64decode(payload, validate=False)
+        decoded = raw.decode("utf-16-le", errors="ignore").strip()
+    except (ValueError, UnicodeError):
+        return None
+    return decoded or None
+
+
+_PWSH_VALUE_FLAG_SPECS: tuple[tuple[str, str], ...] = (
+    ("ex", "executionpolicy"),
+    ("w", "windowstyle"),
+    ("wo", "workingdirectory"),
+    ("inp", "inputformat"),
+    ("o", "outputformat"),
+    ("v", "version"),
+    ("con", "configurationname"),
+    ("configurationf", "configurationfile"),
+    ("se", "settingsfile"),
+    ("cu", "custompipename"),
+    ("ps", "psconsolefile"),
+    ("encodeda", "encodedarguments"),
+)
+_PWSH_VALUE_FLAG_ALIASES: frozenset[str] = frozenset({"ep", "wd", "if", "of", "ea"})
+
+
+def _split_powershell_flag(arg: str) -> tuple[str, str | None] | None:
+    """解析 PowerShell 命令行选项名（兼容 `-`/`--`/`/` 前缀及 `=`/`:` 内联值），非选项返回 None。"""
+    if arg in {"-", "--", "/"}:
+        return None
+    if arg.startswith("--"):
+        body = arg[2:]
+    elif arg.startswith("-") or (arg.startswith("/") and "/" not in arg[1:]):
+        body = arg[1:]
+    else:
+        return None
+    if not body:
+        return None
+    eq_pos = body.find("=")
+    colon_pos = body.find(":")
+    sep_positions = [pos for pos in (eq_pos, colon_pos) if pos != -1]
+    if sep_positions:
+        sep_idx = min(sep_positions)
+        name = body[:sep_idx].lower()
+        inline_val: str | None = body[sep_idx + 1 :]
+    else:
+        name = body.lower()
+        inline_val = None
+    if not name or not (name[0].isalpha() or name == "?"):
+        return None
+    return name, inline_val
+
+
+def _is_pwsh_command_flag(name: str) -> bool:
+    """判断选项名是否为 PowerShell `-Command` 及其合法前缀缩写（排除 `-ConfigurationName` 等无关开关）。"""
+    return name == "cmd" or (bool(name) and "command".startswith(name))
+
+
+def _is_pwsh_encoded_command_flag(name: str) -> bool:
+    """判断选项名是否为 PowerShell `-EncodedCommand` 及其合法前缀缩写（排除 `-ExecutionPolicy` 等）。"""
+    return name == "ec" or (bool(name) and "encodedcommand".startswith(name))
+
+
+def _is_pwsh_file_flag(name: str) -> bool:
+    """判断选项名是否为 PowerShell `-File` 及其合法前缀缩写。"""
+    return bool(name) and "file".startswith(name)
+
+
+def _is_pwsh_value_flag(name: str) -> bool:
+    """判断选项名是否为消费后继单值的 PowerShell 选项，避免与 `-Interactive`/`-Sta` 等布尔开关混淆。"""
+    if name in _PWSH_VALUE_FLAG_ALIASES:
+        return True
+    return any(
+        name.startswith(min_prefix) and canonical.startswith(name) for min_prefix, canonical in _PWSH_VALUE_FLAG_SPECS
+    )
+
+
+def _join_powershell_tail(args: Sequence[str]) -> str:
+    """拼接 PowerShell 剩余命令行实参为待递归分析的脚本文本。"""
+    return args[0] if len(args) == 1 else " ".join(args)
+
+
+def _extract_pwsh_explicit_script(
+    flag_name: str,
+    inline_val: str | None,
+    tail: Sequence[str],
+) -> tuple[bool, str | None]:
+    """匹配 `-Command`/`-EncodedCommand`/`-File` 显式脚本开关，返回 `(should_stop, extracted_script)`。"""
+    if _is_pwsh_command_flag(flag_name):
+        if inline_val is not None:
+            return True, inline_val or None
+        return True, _join_powershell_tail(tail) if tail else None
+    if _is_pwsh_encoded_command_flag(flag_name):
+        payload = inline_val if inline_val is not None else (tail[0] if tail else None)
+        return True, _decode_powershell_encoded_command(payload) if payload else None
+    if _is_pwsh_file_flag(flag_name):
+        return True, None
+    return False, None
+
+
+def _extract_powershell_nested_scripts(args: Sequence[str]) -> list[str]:
+    """从 `powershell.exe` / `pwsh` 提取 `-Command`/`-EncodedCommand`（含前缀缩写）及隐式位置脚本参数。"""
+    idx = 0
+    total = len(args)
+
+    while idx < total:
+        arg = args[idx]
+        if arg == "--":
+            return [_join_powershell_tail(args[idx + 1 :])] if idx + 1 < total else []
+
+        parsed_flag = _split_powershell_flag(arg)
+        if parsed_flag is None:
+            return [_join_powershell_tail(args[idx:])]
+
+        flag_name, inline_val = parsed_flag
+        should_stop, extracted = _extract_pwsh_explicit_script(flag_name, inline_val, args[idx + 1 :])
+        if should_stop:
+            return [extracted] if extracted else []
+
+        idx += 2 if (inline_val is None and _is_pwsh_value_flag(flag_name) and idx + 1 < total) else 1
+
+    return []
+
+
 def extract_nested_scripts(cmd: ParsedCommand) -> list[str]:
-    """提取 `eval`、`sh -c`、命令替换及 `exec/env/sudo/su/doas/command/nohup/xargs` 包装的真实目标命令。"""
+    """提取 `eval`、`sh/bash -c`、`cmd /c`、`powershell/pwsh -Command` 及包装器内嵌的真实目标命令。"""
     nested = list(cmd.embedded_snippets)
     if not cmd.argv:
         return nested
-    exe = Path(cmd.argv[0]).name
+    exe = normalize_executable_name(cmd.argv[0])
     args = cmd.argv[1:]
     if exe == "eval" and args:
         nested.append(" ".join(args))
         return nested
     if exe in {"sh", "bash", "zsh", "dash", "fish", "ksh", "su"}:
         nested.extend(_extract_shell_dash_c(args))
+        return nested
+    if exe == "cmd":
+        nested.extend(_extract_cmd_nested_scripts(args))
+        return nested
+    if exe in {"powershell", "pwsh"}:
+        nested.extend(_extract_powershell_nested_scripts(args))
         return nested
     if exe in WRAPPER_EXECUTABLES:
         wrapped_argv, extra_scripts = _unwrap_wrapper_argv(exe, args)
@@ -391,5 +608,6 @@ __all__ = [
     "extract_nested_scripts",
     "is_l3_shell_command",
     "is_safe_ello_host_primitive",
+    "normalize_executable_name",
     "resolve_cwd_for_scan",
 ]

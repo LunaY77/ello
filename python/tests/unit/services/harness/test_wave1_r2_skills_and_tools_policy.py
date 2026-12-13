@@ -28,6 +28,7 @@ from ello.services.harness import (
     RunInput,
     SkillProbeService,
 )
+from ello.services.harness.skills import SkillDescriptor
 from ello.services.memory import MemoryCoordinator
 from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from ello.skills_builtin import BUILTIN_SKILLS_ROOT
@@ -36,7 +37,7 @@ from ello_agent.library import DirectoryLibrary
 from ello_agent.models import ModelClientPool, ModelResolver, ResolvedModel
 from ello_agent.session import DagJsonlSessionStore
 from ello_agent.skills import SkillLoader
-from tests.support import symlinks_supported, write_python_cli_script
+from tests.support import write_python_cli_script
 
 
 class _Clock:
@@ -66,7 +67,6 @@ def test_parse_allowed_skills_strips_legacy_source_prefixes() -> None:
     assert parse_allowed_skills("[]") == ()
 
 
-@pytest.mark.skipif(not symlinks_supported(), reason="Windows host lacks symlink privilege for skill_mount")
 async def test_context_pack_reconciles_skill_mount_excludes_global_builtin_and_filters_browser_skill(
     tmp_path: Path,
 ) -> None:
@@ -126,6 +126,61 @@ async def test_context_pack_reconciles_skill_mount_excludes_global_builtin_and_f
         assert empty_loaded.skills == ()
     finally:
         await db.close()
+
+
+def test_reconcile_skill_mount_handles_ampersand_and_spaces_without_cmd_injection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回归 B1：含 `&` 与空格的技能目录路径在无特权 Windows 下直调 `_winapi.CreateJunction`，绝不触发 cmd.exe 注入。"""
+    import os
+    import sys
+
+    pwn_marker = tmp_path / "pwned.txt"
+    skill_specs: list[SkillDescriptor] = []
+    for skill_name in ("skill&pwnprobe", "my skill & safe"):
+        src_dir = tmp_path / "src_skills" / skill_name
+        src_dir.mkdir(parents=True, exist_ok=True)
+        skill_file = src_dir / "SKILL.md"
+        skill_file.write_text(f"---\nname: {skill_name}\ndescription: safe test\n---\nbody\n", encoding="utf-8")
+        skill_specs.append(
+            SkillDescriptor(
+                id=f"personal:{skill_name}",
+                name=skill_name,
+                description="safe test",
+                summary="safe test",
+                source="personal",
+                slash_command=f"/skill:{skill_name}",
+                path=str(skill_file),
+            )
+        )
+
+    if sys.platform == "win32":
+        # 即使在开启 Developer Mode 的 Windows Runner 上也强制走无特权 WinError 1314 -> _winapi.CreateJunction 分支
+        def _deny_symlink(*_args: object, **_kwargs: object) -> None:
+            err = OSError(1314, "A required privilege is not held by the client")
+            err.winerror = 1314
+            raise err
+
+        monkeypatch.setattr(os, "symlink", _deny_symlink)
+
+    mount_root = tmp_path / "skill_mount"
+    mounted = reconcile_bot_skill_mount_sync(mount_root, skill_specs)
+    assert len(mounted) == 2
+    assert not pwn_marker.exists()
+
+    for skill_name in ("skill&pwnprobe", "my skill & safe"):
+        target_mount = mount_root / ".agents" / "skills" / skill_name
+        assert (target_mount / "SKILL.md").is_file()
+        assert f"name: {skill_name}" in (target_mount / "SKILL.md").read_text(encoding="utf-8")
+        if sys.platform == "win32":
+            assert target_mount.is_junction()
+
+    # 幂等卸载不得删除源技能目录内容
+    reconcile_bot_skill_mount_sync(mount_root, ())
+    for skill_name in ("skill&pwnprobe", "my skill & safe"):
+        assert not (mount_root / ".agents" / "skills" / skill_name).exists()
+        assert (tmp_path / "src_skills" / skill_name / "SKILL.md").is_file()
 
 
 async def test_builtin_ello_items_skill_is_discovered_without_problems(tmp_path: Path) -> None:
