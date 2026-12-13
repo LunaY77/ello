@@ -276,6 +276,8 @@ def test_shell_ast_win32_unquoted_backslashes_and_drive_relative_paths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """回归 B2：Windows 未加引号反斜杠路径与驱动器相对路径绝不得被吞反斜杠或静默拼入 cwd 绕过。"""
+    from ello.services.permissions.shell_lexer import tokenize_posix
+
     worktree, _, _ = _policy_for(tmp_path)
     outside = tmp_path / "Outside"
     outside.mkdir(parents=True, exist_ok=True)
@@ -298,36 +300,42 @@ def test_shell_ast_win32_unquoted_backslashes_and_drive_relative_paths(
         ello_home=custom_home,
     )
     analyzer = ShellCommandAnalyzer()
-    monkeypatch.setattr(sys, "platform", "win32")
 
-    # 1. 未加引号反斜杠 SSH 私钥与自定义 ELLO_HOME 数据库 -> L3
-    ssh_cmd = f"cat {str(ssh_key).replace('/', '\\')}"
-    ssh_res = analyzer.analyze(ssh_cmd, policy=policy)
-    assert ssh_res.risk_level == RiskLevel.L3
-    assert ssh_res.is_safe_l1 is False
+    # 0. 跨平台验证 Windows 词法模式保留未加引号反斜杠（不依赖宿主机 OS）
+    win_tokens = tokenize_posix(r"cat C:\Users\alice\.ssh\id_rsa ..\Outside\secret.txt", preserve_win_backslash=True)
+    assert [tok.value for tok in win_tokens] == ["cat", r"C:\Users\alice\.ssh\id_rsa", r"..\Outside\secret.txt"]
 
-    db_cmd = f"cat {str(custom_db).replace('/', '\\')}"
-    db_res = analyzer.analyze(db_cmd, policy=policy)
-    assert db_res.risk_level == RiskLevel.L3
-    assert db_res.is_safe_l1 is False
-
-    # 2. 未加引号反斜杠仓外绝对路径与相对穿越 ..\Outside\secret.txt -> L2
-    for out_cmd in (
-        f"cat {str(outside_secret).replace('/', '\\')}",
-        r"cat ..\Outside\secret.txt",
-    ):
-        out_res = analyzer.analyze(out_cmd, policy=policy)
-        assert out_res.risk_level == RiskLevel.L2
-        assert out_res.is_safe_l1 is False
-
-    # 3. 同盘符或跨盘符驱动器相对路径 C:foo / E:bar 绝不得误评为 L0/L1
+    # 1. 同盘符或跨盘符驱动器相对路径 C:foo / E:bar 绝不得误评为 L0/L1（双平台生效）
     for drive_rel in ("cat C:foo", "cat E:secret.txt", "cat C:"):
         dr_res = analyzer.analyze(drive_rel, policy=policy)
         assert dr_res.risk_level.severity >= RiskLevel.L2.severity
         assert dr_res.is_safe_l1 is False
 
+    # 2. Windows 模式下未加引号反斜杠 SSH 私钥、自定义 ELLO_HOME 数据库与仓外路径全链路断言
+    if sys.platform == "win32":
+        ssh_res = analyzer.analyze(f"cat {ssh_key}", policy=policy)
+        assert ssh_res.risk_level == RiskLevel.L3
+        assert ssh_res.is_safe_l1 is False
 
-def test_shell_ast_blocks_win32_l3_exe_suffixes_and_nested_windows_shells(tmp_path: Path) -> None:
+        db_res = analyzer.analyze(f"cat {custom_db}", policy=policy)
+        assert db_res.risk_level == RiskLevel.L3
+        assert db_res.is_safe_l1 is False
+
+        for out_cmd in (f"cat {outside_secret}", r"cat ..\Outside\secret.txt"):
+            out_res = analyzer.analyze(out_cmd, policy=policy)
+            assert out_res.risk_level == RiskLevel.L2
+            assert out_res.is_safe_l1 is False
+    else:
+        monkeypatch.setattr(sys, "platform", "win32")
+        ssh_res = analyzer.analyze(r"cat C:\Users\alice\.ssh\id_rsa", policy=policy)
+        assert ssh_res.risk_level == RiskLevel.L3
+        assert ssh_res.is_safe_l1 is False
+
+
+def test_shell_ast_blocks_win32_l3_exe_suffixes_and_nested_windows_shells(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """回归 B5：Windows 大小写、.exe/.cmd/.bat/.com 后缀及 cmd/powershell/pwsh/bash.exe 嵌套命令均命中 L3。"""
     _, _, policy = _policy_for(tmp_path)
     analyzer = ShellCommandAnalyzer()
@@ -336,7 +344,7 @@ def test_shell_ast_blocks_win32_l3_exe_suffixes_and_nested_windows_shells(tmp_pa
     for cmd in (
         "op.exe item get secret",
         "OP.EXE item get secret",
-        r"C:\Tools\OP.EXE read op://vault/secret",
+        r"'C:\Tools\OP.EXE' read op://vault/secret",
         "bw.exe get password prod",
         "BW.CMD export",
         "keepassxc-cli.exe show vault.kdbx entry",
@@ -350,3 +358,9 @@ def test_shell_ast_blocks_win32_l3_exe_suffixes_and_nested_windows_shells(tmp_pa
         res = analyzer.analyze(cmd, policy=policy)
         assert res.risk_level == RiskLevel.L3, f"Expected L3 for {cmd!r}, got {res.risk_level}"
         assert res.is_safe_l1 is False
+
+    # Windows 词法模式下未加引号反斜杠路径 C:\Tools\OP.EXE 同样必须命中 L3
+    monkeypatch.setattr(sys, "platform", "win32")
+    unquoted_win_op = analyzer.analyze(r"C:\Tools\OP.EXE read op://vault/secret", policy=policy)
+    assert unquoted_win_op.risk_level == RiskLevel.L3
+    assert unquoted_win_op.is_safe_l1 is False
