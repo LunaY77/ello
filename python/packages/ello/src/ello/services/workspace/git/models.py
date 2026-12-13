@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from ello.models.enums import KanbanStatus, SleepState
 from ello.models.workspace import ProjectRow, WorktreeRow
+from ello.services.github.models import GitHubAccountBinding
 from ello.services.workspace._subprocess import GitProvider
 
 MAX_DIFF_FILE_BYTES = 2 * 1024 * 1024
@@ -88,6 +89,7 @@ class ProjectInfo(BaseModel):
     repo_remote: str | None = None
     git_provider: GitProvider | None = None
     default_bot_id: str | None = None
+    gh_account: GitHubAccountBinding | None = None
     archived_at: str | None = None
     revision: int = Field(ge=1)
     created_at: str = Field(min_length=1)
@@ -393,6 +395,21 @@ def merge_pr_url_into_refs(existing: list[LinkedRef], pr_url: str | None) -> lis
     return kept
 
 
+def _decode_gh_account(raw: str | None) -> GitHubAccountBinding | None:
+    if not raw or not raw.strip():
+        return None
+    try:
+        parsed: object = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        return GitHubAccountBinding.model_validate(parsed)
+    except ValueError:
+        return None
+
+
 def project_row_to_info(row: ProjectRow) -> ProjectInfo:
     """将 ORM `ProjectRow` 映射为对外领域模型 `ProjectInfo`。"""
     provider_raw = row.git_provider
@@ -408,6 +425,7 @@ def project_row_to_info(row: ProjectRow) -> ProjectInfo:
         repo_remote=row.repo_remote,
         git_provider=provider,
         default_bot_id=row.default_bot_id,
+        gh_account=_decode_gh_account(row.gh_account_json),
         archived_at=row.archived_at,
         revision=row.revision,
         created_at=row.created_at,

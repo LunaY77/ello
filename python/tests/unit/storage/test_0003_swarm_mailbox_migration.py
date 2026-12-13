@@ -70,7 +70,7 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
         )
 
         # 验证全表集合及新增列（含 traceparent/tracestate）
-        assert len(TABLE_NAMES) == 40
+        assert len(TABLE_NAMES) == 41
         async with db.read_session() as session:
             tables = {
                 row[0]
@@ -103,7 +103,7 @@ async def test_0003_swarm_mailbox_migration_roundtrip_and_29_table_columns(tmp_p
             await conn.run_sync(_run_alembic, "upgrade", "head")
             await conn.run_sync(_run_alembic, "upgrade", "head")
             rev_up = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
-            assert rev_up == "0008_bot_folders_replace_bot_groups"
+            assert rev_up == "0009_github_connector_snapshots"
     finally:
         await db.close()
 

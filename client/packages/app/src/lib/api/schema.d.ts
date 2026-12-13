@@ -852,6 +852,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/connectors/{cid}/github/status': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Github Connector Status
+     * @description 获取指定 GitHub 连接器的结构化自检视图（认证账号、Scope 检查、免配额水位与 SSH 仓库映射）。
+     */
+    get: operations['get_github_connector_status_v1_connectors__cid__github_status_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   '/v1/connectors/{cid}/probe': {
     parameters: {
       query?: never;
@@ -926,6 +946,26 @@ export interface paths {
      * @description 运行期热停止连接器适配器并释放资源。
      */
     post: operations['stop_connector_v1_connectors__cid__stop_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/connectors/{cid}/webhooks/github': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Receive Github Webhook
+     * @description 接收直连 GitHub Webhook：强制校验 `X-Hub-Signature-256`（失败 401）与 `X-GitHub-Delivery` 幂等去重。
+     */
+    post: operations['receive_github_webhook_v1_connectors__cid__webhooks_github_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -1599,7 +1639,7 @@ export interface paths {
     head?: never;
     /**
      * Patch Project
-     * @description 按乐观锁 `expected_revision` 更新 Project 名称、默认 Bot 或默认分支。
+     * @description 按乐观锁 `expected_revision` 更新 Project 名称、默认 Bot、默认分支或项目级 GitHub 账号绑定。
      */
     patch: operations['patch_project_v1_projects__pid__patch'];
     trace?: never;
@@ -5715,6 +5755,56 @@ export interface components {
       session: components['schemas']['SessionResponse'];
     };
     /**
+     * GhAccountInfo
+     * @description 本机 `gh auth status` 探测到的单个 GitHub 账号状态。
+     */
+    GhAccountInfo: {
+      /**
+       * Active
+       * @default false
+       */
+      active: boolean;
+      /** Error */
+      error?: string | null;
+      /** Host */
+      host: string;
+      /**
+       * Scopes
+       * @default []
+       */
+      scopes: string[];
+      /**
+       * Source
+       * @default keyring
+       */
+      source: string;
+      /**
+       * Token Valid
+       * @default true
+       */
+      token_valid: boolean;
+      /** User */
+      user: string;
+    };
+    /**
+     * GhScopeCheck
+     * @description 单个必需或可选 GitHub Scope 的检查状态。
+     */
+    GhScopeCheck: {
+      /**
+       * Present
+       * @default false
+       */
+      present: boolean;
+      /**
+       * Required
+       * @default true
+       */
+      required: boolean;
+      /** Scope */
+      scope: string;
+    };
+    /**
      * GitCheckpointCreateRequest
      * @description 创建轻量非侵入 `git stash create` Checkpoint 的请求体。
      */
@@ -5981,6 +6071,178 @@ export interface components {
       | 'copied'
       | 'typechanged'
       | 'unmerged';
+    /**
+     * GitHubAccountBinding
+     * @description 项目级 GitHub 账号绑定（持久化至 `projects.gh_account_json`，不污染全局 `gh` 激活态）。
+     */
+    GitHubAccountBinding: {
+      /**
+       * Host
+       * @default github.com
+       */
+      host: string;
+      /** User */
+      user: string;
+    };
+    /** @enum {string} */
+    GitHubAuthMode: 'gh_cli' | 'pat' | 'github_app';
+    /** @enum {string} */
+    GitHubCiStatus: 'passed' | 'failed' | 'pending' | 'neutral';
+    /**
+     * GitHubConnectorStatusView
+     * @description GitHub 连接器结构化实时自检视图（认证方式、账号、Scope、免配额水位与 SSH 映射）。
+     */
+    GitHubConnectorStatusView: {
+      /**
+       * Accounts
+       * @default []
+       */
+      accounts: components['schemas']['GhAccountInfo'][];
+      /** Active User */
+      active_user?: string | null;
+      /**
+       * Active Watches
+       * @default 0
+       */
+      active_watches: number;
+      /** @default gh_cli */
+      auth_mode: components['schemas']['GitHubAuthMode'];
+      /** Error */
+      error?: string | null;
+      /**
+       * Host
+       * @default github.com
+       */
+      host: string;
+      /** Ok */
+      ok: boolean;
+      /** Owner Github Id */
+      owner_github_id?: string | null;
+      rate_limit?: components['schemas']['RateLimitSnapshot'] | null;
+      /** Refresh Commands */
+      refresh_commands?: {
+        [key: string]: string;
+      };
+      /**
+       * Repo Mappings
+       * @default []
+       */
+      repo_mappings: components['schemas']['GitHubRepoMappingView'][];
+      /**
+       * Scope Checks
+       * @default []
+       */
+      scope_checks: components['schemas']['GhScopeCheck'][];
+      /**
+       * Transport Mode
+       * @default polling
+       * @enum {string}
+       */
+      transport_mode: 'polling' | 'reverse';
+      /** Webhook Path */
+      webhook_path?: string | null;
+    };
+    /**
+     * GitHubLinkSnapshotView
+     * @description 挂载在 `WorkItemLinkView` / `WorkItemView` 上的实时 PR / Issue 只读状态快照。
+     */
+    GitHubLinkSnapshotView: {
+      /** Base Branch */
+      base_branch?: string | null;
+      /** @default pending */
+      ci_status: components['schemas']['GitHubCiStatus'];
+      /**
+       * Ci Summary
+       * @default
+       */
+      ci_summary: string;
+      /** Head Sha */
+      head_sha?: string | null;
+      /**
+       * Host
+       * @default github.com
+       */
+      host: string;
+      /** @default pr */
+      kind: components['schemas']['GitHubObjectKind'];
+      /** @default unknown */
+      mergeable: components['schemas']['GitHubMergeableState'];
+      /** Number */
+      number: number;
+      /** Owner */
+      owner: string;
+      /** Repo */
+      repo: string;
+      /** @default open */
+      state: components['schemas']['GitHubObjectState'];
+      /** Synced At */
+      synced_at: string;
+      /**
+       * Title
+       * @default
+       */
+      title: string;
+      /**
+       * Unresolved Threads
+       * @default 0
+       */
+      unresolved_threads: number;
+      /**
+       * Url
+       * @default
+       */
+      url: string;
+    };
+    /** @enum {string} */
+    GitHubMergeableState: 'mergeable' | 'conflicted' | 'unknown';
+    /** @enum {string} */
+    GitHubObjectKind: 'pr' | 'issue';
+    /** @enum {string} */
+    GitHubObjectState: 'draft' | 'open' | 'merged' | 'closed';
+    /**
+     * GitHubRepoMappingView
+     * @description 前端 Connectors 面板展示的受管项目 SSH Alias → GitHub 规范仓库映射条目。
+     */
+    GitHubRepoMappingView: {
+      /**
+       * Aliased
+       * @default false
+       */
+      aliased: boolean;
+      bound_account?: components['schemas']['GitHubAccountBinding'] | null;
+      /** Full Name */
+      full_name: string;
+      /** Project Id */
+      project_id: string;
+      /** Project Name */
+      project_name: string;
+      /** Raw Host */
+      raw_host: string;
+      /** Resolved Host */
+      resolved_host: string;
+    };
+    /**
+     * GitHubWebhookResponse
+     * @description 直连 GitHub Webhook 接入响应（`POST /v1/connectors/{cid}/webhooks/github`）。
+     */
+    GitHubWebhookResponse: {
+      /** Accepted */
+      accepted: boolean;
+      /** Delivery Id */
+      delivery_id: string;
+      /**
+       * Duplicate
+       * @default false
+       */
+      duplicate: boolean;
+      /**
+       * Emitted Count
+       * @default 0
+       */
+      emitted_count: number;
+      /** Github Event */
+      github_event: string;
+    };
     /**
      * GitHunkPatchRequest
      * @description Git Hunk 级暂存/取消暂存/丢弃请求体（Unified Diff 补丁）。
@@ -7208,11 +7470,18 @@ export interface components {
        * @default
        */
       head_branch: string;
+      /** @default unknown */
+      mergeable: components['schemas']['GitHubMergeableState'];
       /** Number */
       number: number;
       status: components['schemas']['PrStatus'];
       /** Title */
       title: string;
+      /**
+       * Unresolved Threads
+       * @default 0
+       */
+      unresolved_threads: number;
       /** Updated At */
       updated_at: string;
       /** Url */
@@ -7285,6 +7554,7 @@ export interface components {
       default_bot_id?: string | null;
       /** Default Branch */
       default_branch?: string | null;
+      gh_account?: components['schemas']['GitHubAccountBinding'] | null;
       git_provider?: components['schemas']['GitProvider'] | null;
       /**
        * Host Id
@@ -7398,6 +7668,7 @@ export interface components {
       default_branch?: string | null;
       /** Expected Revision */
       expected_revision: number;
+      gh_account?: components['schemas']['GitHubAccountBinding'] | null;
       /** Name */
       name?: string | null;
     };
@@ -7493,6 +7764,46 @@ export interface components {
     QueueListResponse: {
       /** Items */
       items: components['schemas']['QueueItemResponse'][];
+    };
+    /**
+     * RateLimitSnapshot
+     * @description 按 `(host, account)` 隔离的 GitHub Core REST 配额水位与熔断状态。
+     */
+    RateLimitSnapshot: {
+      /**
+       * Account
+       * @default default
+       */
+      account: string;
+      /**
+       * Degraded
+       * @default false
+       */
+      degraded: boolean;
+      /**
+       * Host
+       * @default github.com
+       */
+      host: string;
+      /**
+       * Limit
+       * @default 5000
+       */
+      limit: number;
+      /**
+       * Remaining
+       * @default 5000
+       */
+      remaining: number;
+      /** Reset At */
+      reset_at?: string | null;
+      /** Retry After Until */
+      retry_after_until?: string | null;
+      /**
+       * Used
+       * @default 0
+       */
+      used: number;
     };
     /** @enum {string} */
     RealtimeHandoffReason:
@@ -9438,6 +9749,8 @@ export interface components {
        * @default
        */
       done_means: string;
+      github_pr_snapshot?:
+        components['schemas']['GitHubLinkSnapshotView'] | null;
       /** Id */
       id: string;
       /**
@@ -9504,6 +9817,7 @@ export interface components {
     WorkItemLinkView: {
       /** Created At */
       created_at: string;
+      github_snapshot?: components['schemas']['GitHubLinkSnapshotView'] | null;
       /** Id */
       id: string;
       /** Inbox Item Id */
@@ -9609,6 +9923,8 @@ export interface components {
        * @default
        */
       done_means: string;
+      github_pr_snapshot?:
+        components['schemas']['GitHubLinkSnapshotView'] | null;
       /** Id */
       id: string;
       /** Origin Bot Id */
@@ -11974,6 +12290,37 @@ export interface operations {
       };
     };
   };
+  get_github_connector_status_v1_connectors__cid__github_status_get: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitHubConnectorStatusView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   probe_connector_v1_connectors__cid__probe_post: {
     parameters: {
       query?: never;
@@ -12085,6 +12432,41 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['ConnectorView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  receive_github_webhook_v1_connectors__cid__webhooks_github_post: {
+    parameters: {
+      query?: never;
+      header?: {
+        'X-GitHub-Event'?: string;
+        'X-GitHub-Delivery'?: string;
+        'X-Hub-Signature-256'?: string | null;
+      };
+      path: {
+        cid: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['GitHubWebhookResponse'];
         };
       };
       /** @description Validation Error */

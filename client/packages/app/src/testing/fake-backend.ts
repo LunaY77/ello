@@ -3836,8 +3836,12 @@ export class FakeBackend {
           name: body.name ?? kind,
           mark: body.mark ?? kind.slice(0, 2).toUpperCase(),
           enabled: body.enabled ?? true,
-          connection_state: 'disconnected',
-          transport_mode: body.transport_mode ?? 'forward',
+          connection_state:
+            body.auto_start && (body.enabled ?? true)
+              ? 'connected'
+              : 'disconnected',
+          transport_mode:
+            body.transport_mode ?? (kind === 'github' ? 'polling' : 'forward'),
           endpoint: body.endpoint ?? null,
           app_id: body.app_id ?? null,
           has_secret: Boolean(body.app_secret),
@@ -3847,7 +3851,8 @@ export class FakeBackend {
           default_bot_id: body.default_bot_id ?? null,
           allowed_bot_ids: body.default_bot_id ? [body.default_bot_id] : [],
           whitelist_count: 0,
-          last_connected_at: null,
+          last_connected_at:
+            body.auto_start && (body.enabled ?? true) ? stamp : null,
           last_error: null,
           revision: 1,
           created_at: stamp,
@@ -3936,9 +3941,67 @@ export class FakeBackend {
     if (sub === 'probe' && req.method === 'POST') {
       return jsonOk({
         connector_id: conn.id,
-        ok: conn.connection_state === 'connected',
+        kind: conn.kind,
+        ok:
+          conn.kind === 'github' ? true : conn.connection_state === 'connected',
         latency_ms: 18,
         detail: 'OK',
+        capabilities:
+          conn.kind === 'github'
+            ? ['auth:gh_cli', 'transport:polling', 'etag_304', 'watch_pr']
+            : [],
+      });
+    }
+    if (sub === 'github' && subId === 'status' && req.method === 'GET') {
+      return jsonOk({
+        ok: conn.connection_state !== 'error',
+        auth_mode: 'gh_cli',
+        transport_mode:
+          conn.transport_mode === 'reverse' ? 'reverse' : 'polling',
+        host: 'github.com',
+        active_user: 'LunaY77',
+        owner_github_id: 'gh_uid:10001',
+        accounts: [
+          {
+            host: 'github.com',
+            user: 'LunaY77',
+            active: true,
+            source: 'keyring',
+            scopes: ['repo', 'read:org', 'workflow'],
+            token_valid: true,
+            error: null,
+          },
+        ],
+        scope_checks: [
+          { scope: 'repo', required: true, present: true },
+          { scope: 'read:org', required: true, present: true },
+          { scope: 'workflow', required: false, present: true },
+        ],
+        refresh_commands: {},
+        rate_limit: {
+          host: 'github.com',
+          account: 'LunaY77',
+          limit: 5000,
+          remaining: 4982,
+          used: 18,
+          reset_at: '2026-12-13T09:00:00Z',
+          retry_after_until: null,
+          degraded: false,
+        },
+        repo_mappings: [
+          {
+            project_id: 'proj_01',
+            project_name: 'ello',
+            raw_host: 'github-work',
+            resolved_host: 'github.com',
+            full_name: 'LunaY77/ello',
+            aliased: true,
+            bound_account: null,
+          },
+        ],
+        active_watches: 1,
+        webhook_path: `/v1/connectors/${conn.id}/webhooks/github`,
+        error: conn.last_error,
       });
     }
     if (sub === 'whitelist') {

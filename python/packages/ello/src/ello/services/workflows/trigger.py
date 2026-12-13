@@ -53,6 +53,7 @@ class WorkflowTriggerCoordinator:
         enforce_compliance: ComplianceGuard,
         is_draining: DrainingCheck,
         poll_interval_s: float,
+        on_scheduler_tick: Callable[[], Awaitable[object]] | None = None,
     ) -> None:
         self._db = db
         self._wf_repo = wf_repo
@@ -62,6 +63,7 @@ class WorkflowTriggerCoordinator:
         self._enforce_compliance = enforce_compliance
         self._is_draining = is_draining
         self._poll_interval_s = poll_interval_s
+        self._on_scheduler_tick = on_scheduler_tick
 
         self._wf_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._active_runs: dict[str, set[str]] = {}
@@ -258,8 +260,11 @@ class WorkflowTriggerCoordinator:
         return results
 
     async def _scheduler_loop(self) -> None:
-        """持续扫描到期工作流并按最近触发时间自适应休眠。"""
+        """持续扫描到期工作流与超时 `OnceWait` 并按最近触发时间自适应休眠。"""
         while not self._is_draining():
+            if self._on_scheduler_tick is not None:
+                with contextlib.suppress(*_SCHEDULE_GUARD_ERRORS):
+                    await self._on_scheduler_tick()
             await self.tick_due()
             sleep_s = await self._compute_sleep_seconds()
             self._wake_event.clear()

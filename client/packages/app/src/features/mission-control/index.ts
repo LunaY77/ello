@@ -18,6 +18,10 @@ export {
   ProgressRing,
   type ProgressRingProps,
 } from './components/ProgressRing';
+export {
+  WorkItemPrBadge,
+  type WorkItemPrBadgeProps,
+} from './components/WorkItemPrBadge';
 export { WorkItemRow, type WorkItemRowProps } from './components/WorkItemRow';
 export {
   WorkItemStatusGlyph,

@@ -6,6 +6,7 @@ import type {
   Connector,
   ConnectorListResponse,
   CreateConnectorInput,
+  GitHubConnectorStatusView,
   UpdateConnectorInput,
   WhitelistListResponse,
   WhitelistMember,
@@ -103,6 +104,18 @@ export function createConnectorsApi(transport: ApiTransport) {
     ): Promise<AdapterProbeResult> => {
       return transport.unwrap(
         transport.client.POST('/v1/connectors/{cid}/probe', {
+          params: { path: { cid } },
+          signal,
+        }),
+      );
+    },
+
+    getGitHubConnectorStatus: (
+      cid: string,
+      signal?: AbortSignal,
+    ): Promise<GitHubConnectorStatusView> => {
+      return transport.unwrap(
+        transport.client.GET('/v1/connectors/{cid}/github/status', {
           params: { path: { cid } },
           signal,
         }),

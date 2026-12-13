@@ -17,6 +17,7 @@ from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
 from ello.services.connectors import ConnectorManager
+from ello.services.github import GitHubService
 from ello.services.harness import HarnessRegistry, SkillProbeService
 from ello.services.host_bridge import HostBridge
 from ello.services.inbox import InboxService
@@ -133,6 +134,8 @@ class RuntimeModulesProtocol(Protocol):
     def bootstrap_service(self) -> BootstrapService: ...
     @property
     def workbench_stage_service(self) -> WorkbenchStageService: ...
+    @property
+    def github_service(self) -> GitHubService: ...
 
 
 class RuntimeProtocol(Protocol):
