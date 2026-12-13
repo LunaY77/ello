@@ -102,9 +102,16 @@ describe('visual-frame-guard & WebContentsView file:// security fence', () => {
     const styleCss = path.join(rootDir, 'style.css');
     const outsideSecret = path.join(outsideDir, 'secret.txt');
     const symlinkEscape = path.join(rootDir, 'escape.txt');
+    const junctionEscapeDir = path.join(rootDir, 'linked-out');
     writeFileSync(indexHtml, '<!doctype html><h1>Root</h1>', 'utf8');
     writeFileSync(styleCss, 'body { color: black; }', 'utf8');
     writeFileSync(outsideSecret, 'TOP_SECRET', 'utf8');
+    // Windows 下无需管理员权限即可通过目录 junction 实测真实路径逃逸拦截
+    symlinkSync(
+      outsideDir,
+      junctionEscapeDir,
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
     let hasSymlinkEscape = false;
     try {
       symlinkSync(outsideSecret, symlinkEscape);
@@ -129,6 +136,9 @@ describe('visual-frame-guard & WebContentsView file:// security fence', () => {
     const cssUrl = pathToFileURL(styleCss).toString();
     const outsideUrl = pathToFileURL(outsideSecret).toString();
     const symlinkUrl = pathToFileURL(symlinkEscape).toString();
+    const junctionSecretUrl = pathToFileURL(
+      path.join(junctionEscapeDir, 'secret.txt'),
+    ).toString();
 
     await manager.createTab({
       browserTabId: 'btab_fence1',
@@ -168,6 +178,7 @@ describe('visual-frame-guard & WebContentsView file:// security fence', () => {
     expect(checkRequest(cssUrl.replace(/^file:\/\//, 'FILE://'), 'xhr')).toBe(
       true,
     );
+    expect(checkRequest(junctionSecretUrl, 'script')).toBe(true);
     if (hasSymlinkEscape) {
       expect(checkRequest(symlinkUrl, 'script')).toBe(true);
     }

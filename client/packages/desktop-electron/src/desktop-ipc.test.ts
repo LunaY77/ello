@@ -55,6 +55,15 @@ describe('desktop-ipc openIn validation (Decision A9)', () => {
     expect(validateOpenInPath('~/projects/ello', 'C:\\Users\\alice')).toBe(
       'C:\\Users\\alice\\projects\\ello',
     );
+    expect(() =>
+      validateOpenInPath('~/../../etc/passwd', '/Users/alice'),
+    ).toThrow(/parent traversal/);
+    expect(() =>
+      validateOpenInPath('~/../../Windows/System32', 'C:\\Users\\alice'),
+    ).toThrow(/parent traversal/);
+    expect(() =>
+      validateOpenInPath('~\\..\\..\\Windows\\win.ini', 'C:\\Users\\alice'),
+    ).toThrow(/parent traversal/);
     expect(validateOpenInPath('/tmp/worktree')).toBe('/tmp/worktree');
     expect(() => validateOpenInPath('')).toThrow(/must not be empty/);
     expect(() => validateOpenInPath('relative/path')).toThrow(/absolute/);
@@ -263,6 +272,7 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       const envPath = path.join(rootDir, '.env');
       const sneakyLink = path.join(rootDir, 'sneaky.html');
       const outsideHtml = path.join(outsideDir, 'escape.html');
+      const junctionEscapeDir = path.join(rootDir, 'linked-outside');
       writeFileSync(
         htmlPath,
         '<!doctype html><h1>Direct Local HTML</h1>',
@@ -271,6 +281,12 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       writeFileSync(envPath, 'SECRET=1', 'utf8');
       writeFileSync(outsideHtml, '<h1>Escape</h1>', 'utf8');
       const hasSymlink = tryCreateFileSymlink(envPath, sneakyLink);
+      // Windows 下通过目录 junction 验证无管理员权限时的真实符号链接逃逸拦截
+      symlinkSync(
+        outsideDir,
+        junctionEscapeDir,
+        process.platform === 'win32' ? 'junction' : undefined,
+      );
 
       const mock = createMockElectronRuntime();
       const windowManager = new WindowManager(mock.runtime);
@@ -326,6 +342,13 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
       await expect(
         navigateTab?.({}, 'btab_local1', pathToFileURL(outsideHtml).toString()),
       ).rejects.toThrow(/outside authorized workspace root/i);
+      await expect(
+        navigateTab?.(
+          {},
+          'btab_local1',
+          pathToFileURL(path.join(junctionEscapeDir, 'escape.html')).toString(),
+        ),
+      ).rejects.toThrow(/outside authorized workspace root/i);
 
       unregister();
       windowManager.disposeAllTabs();
@@ -352,6 +375,12 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
 
       const symlinkToEnv = path.join(baseDir, 'innocent.md');
       const hasSymlink = tryCreateFileSymlink(envFile, symlinkToEnv);
+      const junctionToSsh = path.join(baseDir, 'innocent-dir');
+      symlinkSync(
+        sshDir,
+        junctionToSsh,
+        process.platform === 'win32' ? 'junction' : undefined,
+      );
 
       const binaryFile = path.join(baseDir, 'binary.dat');
       writeFileSync(
@@ -368,6 +397,12 @@ describe('KeepAwakeController & QuitHoldGuard', () => {
 
       expect(() => readSafeLocalTextFile(envFile, baseDir)).toThrow();
       expect(() => readSafeLocalTextFile(sshKey, baseDir)).toThrow();
+      expect(() =>
+        readSafeLocalTextFile(path.join(junctionToSsh, 'id_rsa'), baseDir),
+      ).toThrow();
+      expect(() =>
+        readSafeLocalTextFile('~/../../Windows/win.ini', baseDir),
+      ).toThrow(/parent traversal/);
       if (hasSymlink) {
         expect(() => readSafeLocalTextFile(symlinkToEnv, baseDir)).toThrow();
       }

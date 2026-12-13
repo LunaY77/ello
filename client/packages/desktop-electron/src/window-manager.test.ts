@@ -599,5 +599,44 @@ describe('WindowManager', () => {
     expect(isForbiddenLocalRoot('C:\\WindowsBackup\\demo', winHome)).toBe(
       false,
     );
+
+    // Windows 扩展长度/设备前缀（\\?\、\\.\、\\?\UNC\）与未规范化穿越/重复斜杠路径全部拦截
+    expect(isForbiddenLocalRoot('\\\\?\\C:\\Windows', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('\\\\.\\C:\\Windows', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('\\\\?\\C:\\Program Files', winHome)).toBe(
+      true,
+    );
+    expect(isForbiddenLocalRoot('\\\\?\\C:\\Users\\Alice', winHome)).toBe(true);
+    expect(
+      isForbiddenLocalRoot('\\\\?\\UNC\\server\\share\\.ssh', winHome),
+    ).toBe(true);
+    expect(
+      isForbiddenLocalRoot('C:\\Users\\Alice\\..\\..\\Windows', winHome),
+    ).toBe(true);
+    expect(isForbiddenLocalRoot('C://Windows', winHome)).toBe(true);
+    expect(isForbiddenLocalRoot('/tmp/../etc/passwd', '/Users/alice')).toBe(
+      true,
+    );
+
+    // `\\?\` 形态的 $ELLO_HOME 及其子目录同样应被拦截
+    const prevElloHome = process.env.ELLO_HOME;
+    try {
+      process.env.ELLO_HOME = '\\\\?\\C:\\custom\\ello-state';
+      expect(isForbiddenLocalRoot('C:\\custom\\ello-state', winHome)).toBe(
+        true,
+      );
+      expect(
+        isForbiddenLocalRoot('\\\\?\\c:\\custom\\ello-state\\run', winHome),
+      ).toBe(true);
+      expect(
+        isForbiddenLocalRoot('C:\\custom\\ello-state-other\\repo', winHome),
+      ).toBe(false);
+    } finally {
+      if (prevElloHome === undefined) {
+        delete process.env.ELLO_HOME;
+      } else {
+        process.env.ELLO_HOME = prevElloHome;
+      }
+    }
   });
 });

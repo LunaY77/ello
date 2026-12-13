@@ -93,13 +93,22 @@ export function validateOpenInPath(
     throw new Error('Path contains forbidden control characters');
   }
 
+  // 展开 `~/` 前先按原始分段阻断 `..`，避免 `path.join` 提前折叠 `~/../../...` 绕过穿越校验
+  if (trimmed.split(/[\\/]+/).some((segment) => segment === '..')) {
+    throw new Error('Path must not contain parent traversal segments (..)');
+  }
+
   let expanded = trimmed;
   if (trimmed === '~') {
     expanded = homeDirectory;
-  } else if (trimmed.startsWith('~/')) {
-    expanded = homeDirectory.startsWith('/')
-      ? path.posix.join(homeDirectory, trimmed.slice(2))
-      : path.join(homeDirectory, trimmed.slice(2));
+  } else if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    const subPath = trimmed.slice(2);
+    const isWinHome =
+      /^[a-zA-Z]:(?:[\\/]|$)/.test(homeDirectory) ||
+      homeDirectory.startsWith('\\\\');
+    expanded = isWinHome
+      ? path.win32.join(homeDirectory, subPath)
+      : path.posix.join(homeDirectory, subPath);
   }
 
   const isPosixAbs = expanded.startsWith('/');

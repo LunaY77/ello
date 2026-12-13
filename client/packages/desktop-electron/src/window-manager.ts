@@ -109,14 +109,70 @@ const FORBIDDEN_WINDOWS_SYSTEM_ROOTS = [
   '$recycle.bin',
 ];
 const WIN_DRIVE_PATH_RE = /^[a-zA-Z]:(?:[\\/]|$)/;
+const WIN_UNC_PATH_RE = /^\\\\[^\\/]+[\\/][^\\/]+/;
+const WIN_EXTENDED_UNC_PREFIX_RE = /^(?:\\\\|\/\/)\?[\\/]UNC[\\/]/i;
+const WIN_EXTENDED_DEVICE_PREFIX_RE = /^(?:\\\\|\/\/)[?.][\\/]/;
+
+/**
+ * 剥离 Windows 扩展长度/设备路径前缀（`\\?\UNC\...` -> `\\...`、`\\?\`、`\\.\` 及其 `/` 变体），
+ * 防止使用设备前缀绕过系统根目录、主目录或 `$ELLO_HOME` 校验。
+ */
+function stripWindowsExtendedPrefix(rawPath: string): string {
+  if (WIN_EXTENDED_UNC_PREFIX_RE.test(rawPath)) {
+    return `\\\\${rawPath.replace(WIN_EXTENDED_UNC_PREFIX_RE, '')}`;
+  }
+  if (WIN_EXTENDED_DEVICE_PREFIX_RE.test(rawPath)) {
+    return rawPath.replace(WIN_EXTENDED_DEVICE_PREFIX_RE, '');
+  }
+  return rawPath;
+}
+
+function isWindowsStylePath(rawPath: string): boolean {
+  const stripped = stripWindowsExtendedPrefix(rawPath);
+  return WIN_DRIVE_PATH_RE.test(stripped) || WIN_UNC_PATH_RE.test(stripped);
+}
+
+/**
+ * 规范化本地校验路径：先剥离 Windows 扩展/设备前缀，再按平台语义执行 `normalize`
+ * 折叠 `..`、`.` 与重复斜杠，最后统一为 `/` 分隔并去除尾部斜杠（根路径 `/` 保留）。
+ */
+function canonicalizeLocalPath(rawPath: string): string {
+  const stripped = stripWindowsExtendedPrefix(rawPath);
+  if (WIN_DRIVE_PATH_RE.test(stripped) || WIN_UNC_PATH_RE.test(stripped)) {
+    return path.win32
+      .normalize(stripped)
+      .replaceAll('\\', '/')
+      .replace(/\/+$/, '');
+  }
+  return (
+    path.posix.normalize(stripped.replaceAll('\\', '/')).replace(/\/+$/, '') ||
+    '/'
+  );
+}
 
 function isPathInsideRoot(targetPath: string, rootPath: string): boolean {
-  const isWin =
-    WIN_DRIVE_PATH_RE.test(targetPath) || WIN_DRIVE_PATH_RE.test(rootPath);
-  const pathImpl = isWin ? path.win32 : path;
-  const rel = pathImpl.relative(rootPath, targetPath);
+  const cleanTarget = stripWindowsExtendedPrefix(targetPath);
+  const cleanRoot = stripWindowsExtendedPrefix(rootPath);
+  if (isWindowsStylePath(cleanTarget) || isWindowsStylePath(cleanRoot)) {
+    const normTarget = path.win32.normalize(cleanTarget);
+    const normRoot = path.win32.normalize(cleanRoot);
+    const rel = path.win32.relative(normRoot, normTarget);
+    if (!rel) return true;
+    return (
+      rel !== '..' &&
+      !rel.startsWith(`..${path.win32.sep}`) &&
+      !path.win32.isAbsolute(rel)
+    );
+  }
+  const normTarget = path.posix.normalize(cleanTarget.replaceAll('\\', '/'));
+  const normRoot = path.posix.normalize(cleanRoot.replaceAll('\\', '/'));
+  const rel = path.posix.relative(normRoot, normTarget);
   if (!rel) return true;
-  return !rel.startsWith('..') && !pathImpl.isAbsolute(rel);
+  return (
+    rel !== '..' &&
+    !rel.startsWith(`..${path.posix.sep}`) &&
+    !path.posix.isAbsolute(rel)
+  );
 }
 
 function safeRealpath(rawPath: string): string | null {
@@ -144,17 +200,15 @@ export function isForbiddenLocalRoot(
   resolvedPath: string,
   homeDirectory: string = homedir(),
 ): boolean {
-  const normalized =
-    resolvedPath.replaceAll('\\', '/').replace(/\/+$/, '') || '/';
+  const normalized = canonicalizeLocalPath(resolvedPath);
   if (normalized === '/' || /^[a-zA-Z]:$/.test(normalized)) {
     return true;
   }
 
   const realHome = safeRealpath(homeDirectory) ?? homeDirectory;
-  const normalizedHome = realHome.replaceAll('\\', '/').replace(/\/+$/, '');
+  const normalizedHome = realHome ? canonicalizeLocalPath(realHome) : '';
   const isWindowsPath =
-    WIN_DRIVE_PATH_RE.test(normalized) ||
-    WIN_DRIVE_PATH_RE.test(normalizedHome);
+    isWindowsStylePath(resolvedPath) || isWindowsStylePath(realHome);
   if (
     normalizedHome &&
     (isWindowsPath
@@ -189,7 +243,12 @@ export function isForbiddenLocalRoot(
 
   const envElloHome = process.env.ELLO_HOME?.trim();
   if (envElloHome) {
-    const realElloHome = safeRealpath(envElloHome) ?? path.resolve(envElloHome);
+    const strippedEnv = stripWindowsExtendedPrefix(envElloHome);
+    const realElloHome =
+      safeRealpath(envElloHome) ??
+      (isWindowsStylePath(strippedEnv) || strippedEnv.startsWith('/')
+        ? strippedEnv
+        : path.resolve(strippedEnv));
     if (
       isPathInsideRoot(resolvedPath, realElloHome) ||
       isPathInsideRoot(realElloHome, resolvedPath)
@@ -211,7 +270,7 @@ function isSensitiveLocalFilePath(
   if (isForbiddenLocalRoot(resolvedFilePath, homeDirectory)) {
     return true;
   }
-  const normalized = resolvedFilePath.replaceAll('\\', '/');
+  const normalized = canonicalizeLocalPath(resolvedFilePath);
   const base = normalized.split('/').filter(Boolean).at(-1) ?? '';
   return SENSITIVE_LOCAL_FILE_PATTERNS.some((re) => re.test(base));
 }

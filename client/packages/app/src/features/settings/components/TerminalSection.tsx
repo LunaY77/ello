@@ -150,14 +150,14 @@ export interface TerminalSectionProps {
   isWindowsOverride?: boolean;
 }
 
-/** 检测当前客户端是否运行在 Windows 平台（用于终端默认 Shell 占位符与参数提示）。 */
+/** 检测当前客户端是否运行在 Windows 平台（收紧匹配，避免命中 macOS `Darwin`）。 */
 function isWindowsPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
   const nav = navigator as Navigator & {
     userAgentData?: { platform?: string };
   };
   const platform = nav.userAgentData?.platform ?? nav.userAgent;
-  return /win/i.test(platform);
+  return /windows|win32|win64|wow64/i.test(platform);
 }
 
 /**
@@ -171,8 +171,7 @@ export function TerminalSection({
 }: TerminalSectionProps = {}) {
   const { pick } = useI18n();
   const mac = isMacOverride ?? isMac();
-  const win =
-    isWindowsOverride ?? (isMacOverride ? false : isWindowsPlatform());
+  const win = isWindowsOverride ?? (mac ? false : isWindowsPlatform());
   const prefs = useTerminalPrefs();
   const setTerminalPrefs = usePrefsActions().setTerminalPrefs;
   const { query, sectionMatched } = useSettingsSearch();

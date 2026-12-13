@@ -208,4 +208,77 @@ describe('Settings → Terminal (TerminalSection)', () => {
       '-l 默认',
     );
   });
+
+  it('does not misclassify Darwin userAgent as Windows', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const origUserAgent = Object.getOwnPropertyDescriptor(
+      navigator,
+      'userAgent',
+    );
+    const origUserAgentData = Object.getOwnPropertyDescriptor(
+      navigator,
+      'userAgentData',
+    );
+    Object.defineProperty(navigator, 'userAgentData', {
+      configurable: true,
+      value: undefined,
+    });
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Darwin/24.0.0',
+    });
+
+    try {
+      const { unmount } = renderWithProviders(
+        <SettingsSearchProvider query="">
+          <TerminalSection />
+        </SettingsSearchProvider>,
+        { shell: createTestShell(backend) },
+      );
+
+      expect(screen.getByTestId('terminal-mac-option-row')).toBeInTheDocument();
+      await user.click(screen.getByTestId('terminal-shell-mode-custom'));
+      expect(screen.getByTestId('terminal-custom-shell-input')).toHaveAttribute(
+        'placeholder',
+        '/opt/homebrew/bin/fish',
+      );
+      expect(screen.getByTestId('terminal-shell-args-login')).toHaveTextContent(
+        '-l 默认',
+      );
+      unmount();
+
+      // 即便 UA 仅含 Darwin（不含 Macintosh），也绝不能被误判为 Windows
+      getPrefsActions().resetTerminalPrefs();
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: 'Darwin/24.0.0',
+      });
+      renderWithProviders(
+        <SettingsSearchProvider query="">
+          <TerminalSection />
+        </SettingsSearchProvider>,
+        { shell: createTestShell(backend) },
+      );
+      await user.click(screen.getByTestId('terminal-shell-mode-custom'));
+      expect(screen.getByTestId('terminal-custom-shell-input')).toHaveAttribute(
+        'placeholder',
+        '/usr/bin/fish',
+      );
+      expect(screen.getByTestId('terminal-shell-args-login')).toHaveTextContent(
+        '-l 默认',
+      );
+    } finally {
+      if (origUserAgent) {
+        Object.defineProperty(navigator, 'userAgent', origUserAgent);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).userAgent;
+      }
+      if (origUserAgentData) {
+        Object.defineProperty(navigator, 'userAgentData', origUserAgentData);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).userAgentData;
+      }
+    }
+  });
 });

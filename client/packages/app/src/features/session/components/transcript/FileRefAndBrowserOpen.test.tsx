@@ -207,5 +207,20 @@ describe('Wave 1 R2 B1: FileRef 3-tier resolution, iconless chip, and direct bro
         treeStale: false,
       }),
     ).toEqual({ file: 'src/App.tsx', isDir: false });
+
+    // UNC 绝对路径不应被剥离为相对路径；落于 UNC Worktree 下时应大小写不敏感剥离根前缀
+    expect(
+      resolveWorkspaceFilePath('//fileserver/share/docs/readme.md', false, {
+        filePaths: ['src/App.tsx'],
+        treeStale: false,
+      }),
+    ).toEqual({ file: '//fileserver/share/docs/readme.md', isDir: false });
+    expect(
+      resolveWorkspaceFilePath('//FileServer/Share/docs/readme.md', false, {
+        worktrees: [{ id: 'wt_unc', path: '\\\\fileserver\\share' }],
+        filePaths: ['docs/readme.md'],
+        treeStale: false,
+      }),
+    ).toEqual({ file: 'docs/readme.md', isDir: false });
   });
 });
