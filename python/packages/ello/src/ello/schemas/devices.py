@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ello.models.enums import DevicePlatform, DeviceRole, PairingTransportHint
 
@@ -97,6 +97,15 @@ class DevicePatchRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     name: str = Field(min_length=1, max_length=128)
+
+    @field_validator("name")
+    @classmethod
+    def _validate_non_blank_name(cls, value: str) -> str:
+        """剥离首尾空白并拒绝纯空白设备名称，统一在 Schema 校验阶段返回 422。"""
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Device name must not be blank")
+        return stripped
 
 
 __all__ = [

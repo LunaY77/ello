@@ -8,6 +8,8 @@ import hashlib
 import os
 import secrets
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -86,6 +88,54 @@ def test_server_identity_rejects_symlink_or_junction(tmp_path: Path) -> None:
         store = ServerIdentityStore(link_path)
         with pytest.raises(ValueError, match="regular file"):
             store.load_or_create()
+
+
+def test_server_identity_rejects_dangling_symlink_or_junction(tmp_path: Path) -> None:
+    """目标指向已删除路径的悬空符号链接 / Windows 悬空 NTFS Junction 必须命中安全拒绝而非裸 PermissionError。"""
+    target = tmp_path / "vanished_target"
+    link_path = tmp_path / "server_identity.json"
+
+    if sys.platform == "win32":
+        import _winapi
+
+        target.mkdir()
+        _winapi.CreateJunction(str(target), str(link_path))
+        target.rmdir()
+        try:
+            store = ServerIdentityStore(link_path)
+            with pytest.raises(ValueError, match=r"reparse point|junction|regular file"):
+                store.load_or_create()
+        finally:
+            os.rmdir(link_path)
+    else:
+        os.symlink(target, link_path)
+        store = ServerIdentityStore(link_path)
+        with pytest.raises(ValueError, match="regular file"):
+            store.load_or_create()
+
+
+def test_server_identity_concurrent_first_startup_converges_to_single_server_id(tmp_path: Path) -> None:
+    """多实例并发首次 `load_or_create()` 通过独占发布原语收敛至唯一 `server_id` 且与磁盘文件一致。"""
+    identity_path = tmp_path / "server_identity.json"
+    barrier = threading.Barrier(2)
+
+    def _worker() -> tuple[str, str, bytes]:
+        store = ServerIdentityStore(identity_path, server_name="concurrent-brain")
+        barrier.wait()
+        loaded = store.load_or_create()
+        return loaded.server_id, loaded.server_public_key, loaded.server_pepper
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_worker)
+        f2 = pool.submit(_worker)
+        res1 = f1.result()
+        res2 = f2.result()
+
+    assert res1 == res2
+    disk_identity = ServerIdentityStore(identity_path, server_name="concurrent-brain").load_or_create()
+    assert (disk_identity.server_id, disk_identity.server_public_key, disk_identity.server_pepper) == res1
+    leftover_tmps = list(tmp_path.glob("*.tmp"))
+    assert leftover_tmps == []
 
 
 def test_pairing_uri_format_direct_and_relay_roundtrip() -> None:

@@ -14,10 +14,12 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from ello.api.auth import authenticate_ws_credentials
 from ello.assembly import Paths, build_runtime
 from ello.core.settings import ElloConfig
 from ello.main import create_app
 from ello.services.auth import parse_pairing_uri
+from ello.services.realtime.ws_protocol import is_default_ws_token_verifier
 
 
 def _make_config() -> ElloConfig:
@@ -301,3 +303,203 @@ def test_ws_host_bridge_role_isolation_and_instant_4401_revocation(tmp_path: Pat
         ):
             pass
         assert retry_ws_exc.value.code == 4401
+
+
+def test_custom_ws_token_verifier_fallback_and_strict_4403_isolation(tmp_path: Path) -> None:
+    """验证自定义 `ws_token_verifier` 仅在 4401 时回退放行，4403 角色/通道拒绝与默认校验器绝不绕过。"""
+    admin_token = secrets.token_hex(16)
+    runtime = build_runtime(Paths(tmp_path), config=_make_config(), api_token=admin_token, configure_logs=False)
+    runtime.ws_enable_heartbeat = False
+    assert is_default_ws_token_verifier(runtime.ws_token_verifier) is True
+    app = create_app(runtime, admin_token, manage_lifespan=True)
+
+    with TestClient(app) as raw_client:
+        client: Any = raw_client
+        # 签发 ui_client 与 execution_node 设备凭据及各自合法流短票据
+        ui_uri = str(
+            client.post(
+                "/v1/pairing/codes",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"role": "ui_client"},
+            ).json()["uri"]
+        )
+        ui_ex: dict[str, Any] = client.post(
+            "/v1/pairing/exchange",
+            json={
+                "code": parse_pairing_uri(ui_uri).code,
+                "challenge": secrets.token_urlsafe(16),
+                "device_name": "UI Client",
+                "platform": "macos",
+            },
+        ).json()
+        ui_token = str(ui_ex["device_token"])
+
+        node_uri = str(
+            client.post(
+                "/v1/pairing/codes",
+                headers={"Authorization": f"Bearer {admin_token}"},
+                json={"role": "execution_node"},
+            ).json()["uri"]
+        )
+        node_ex: dict[str, Any] = client.post(
+            "/v1/pairing/exchange",
+            json={
+                "code": parse_pairing_uri(node_uri).code,
+                "challenge": secrets.token_urlsafe(16),
+                "device_name": "Exec Node",
+                "platform": "linux",
+                "host_id": "node-1",
+            },
+        ).json()
+        node_token = str(node_ex["device_token"])
+
+        # 1. 默认 ws_token_verifier 下：ui_client 持有效票据连 WS /v1/hosts/bridge 必须硬拒 4403（绝不回退默认校验器）
+        ui_ticket = str(
+            client.post(
+                "/v1/auth/stream-ticket",
+                headers={"Authorization": f"Bearer {ui_token}"},
+            ).json()["ticket"]
+        )
+        with (
+            pytest.raises(WebSocketDisconnect) as ui_bridge_exc,
+            client.websocket_connect(f"/v1/hosts/bridge?ticket={ui_ticket}"),
+        ):
+            pass
+        assert ui_bridge_exc.value.code == 4403
+
+        # 2. execution_node 持设备 Token 或合法 host_bridge 票据连 WS /v1/terminals/{tid}/ws 必须硬拒 4403
+        with (
+            pytest.raises(WebSocketDisconnect) as node_term_tok_exc,
+            client.websocket_connect(
+                "/v1/terminals/term_dummy/ws",
+                headers={"Authorization": f"Bearer {node_token}"},
+            ),
+        ):
+            pass
+        assert node_term_tok_exc.value.code == 4403
+
+        node_ticket = str(
+            client.post(
+                "/v1/auth/stream-ticket",
+                headers={"Authorization": f"Bearer {node_token}"},
+            ).json()["ticket"]
+        )
+        with (
+            pytest.raises(WebSocketDisconnect) as node_term_ticket_exc,
+            client.websocket_connect(f"/v1/terminals/term_dummy/ws?ticket={node_ticket}"),
+        ):
+            pass
+        assert node_term_ticket_exc.value.code == 4403
+
+        # 3. 注入自定义非默认 ws_token_verifier：放行一次性 ticket_alpha_1，但 4403 绝不回退
+        used_custom: set[str] = set()
+        custom_calls: list[str | None] = []
+
+        def _custom_verifier(presented: str | None) -> bool:
+            custom_calls.append(presented)
+            if presented != "ticket_alpha_1" or presented in used_custom:
+                return False
+            used_custom.add(presented)
+            return True
+
+        runtime._ws_token_verifier = _custom_verifier  # pyright: ignore[reportPrivateUsage]
+        assert is_default_ws_token_verifier(runtime.ws_token_verifier) is False
+
+        # 自定义单次短票据通过 terminal WS 鉴权（端点不存在返回 4404 而非 4401，证明已过鉴权且仅调用一次）
+        with (
+            pytest.raises(WebSocketDisconnect) as custom_ok_exc,
+            client.websocket_connect("/v1/terminals/term_missing/ws?ticket=ticket_alpha_1"),
+        ):
+            pass
+        assert custom_ok_exc.value.code == 4404
+        assert custom_calls == ["ticket_alpha_1"]
+
+        # 重放同一 ticket_alpha_1 被自定义校验器拒绝（4401）
+        with (
+            pytest.raises(WebSocketDisconnect) as custom_replay_exc,
+            client.websocket_connect("/v1/terminals/term_missing/ws?ticket=ticket_alpha_1"),
+        ):
+            pass
+        assert custom_replay_exc.value.code == 4401
+        assert custom_calls == ["ticket_alpha_1", "ticket_alpha_1"]
+
+        # 即使换成恒放行的自定义校验器，4403 角色/通道硬拒绝也绝不回退调用它
+        fallback_calls = 0
+
+        def _always_allow(_presented: str | None) -> bool:
+            nonlocal fallback_calls
+            fallback_calls += 1
+            return True
+
+        runtime._ws_token_verifier = _always_allow  # pyright: ignore[reportPrivateUsage]
+
+        ui_ticket_2 = str(
+            client.post(
+                "/v1/auth/stream-ticket",
+                headers={"Authorization": f"Bearer {ui_token}"},
+            ).json()["ticket"]
+        )
+        with (
+            pytest.raises(WebSocketDisconnect) as ui_bridge_exc_2,
+            client.websocket_connect(f"/v1/hosts/bridge?ticket={ui_ticket_2}"),
+        ):
+            pass
+        assert ui_bridge_exc_2.value.code == 4403
+
+        node_ticket_2 = str(
+            client.post(
+                "/v1/auth/stream-ticket",
+                headers={"Authorization": f"Bearer {node_token}"},
+            ).json()["ticket"]
+        )
+        with (
+            pytest.raises(WebSocketDisconnect) as node_term_exc_2,
+            client.websocket_connect(f"/v1/terminals/term_missing/ws?ticket={node_ticket_2}"),
+        ):
+            pass
+        assert node_term_exc_2.value.code == 4403
+
+        with (
+            pytest.raises(WebSocketDisconnect) as node_term_tok_exc_2,
+            client.websocket_connect(
+                "/v1/terminals/term_missing/ws",
+                headers={"Authorization": f"Bearer {node_token}"},
+            ),
+        ):
+            pass
+        assert node_term_tok_exc_2.value.code == 4403
+
+        with (
+            pytest.raises(WebSocketDisconnect) as ui_bridge_tok_exc_2,
+            client.websocket_connect(
+                "/v1/hosts/bridge",
+                headers={"Authorization": f"Bearer {ui_token}"},
+            ),
+        ):
+            pass
+        assert ui_bridge_tok_exc_2.value.code == 4403
+
+        # 四次 4403 角色/通道硬拒绝均不得触发自定义 ws_token_verifier 回退
+        assert fallback_calls == 0
+
+
+async def test_authenticate_ws_credentials_supports_async_custom_verifier_only_on_4401(tmp_path: Path) -> None:
+    """直接验证 `authenticate_ws_credentials` 支持异步自定义 `ws_token_verifier` 且永不回退默认工厂。"""
+    admin_token = secrets.token_hex(16)
+    runtime = build_runtime(Paths(tmp_path), config=_make_config(), api_token=admin_token, configure_logs=False)
+    await runtime.start(start_internal_bridge=False, start_workflows=False, start_connectors=False)
+    try:
+
+        async def _async_verifier(presented: str | None) -> bool:
+            return presented == "async_ticket_1"
+
+        runtime._ws_token_verifier = _async_verifier  # pyright: ignore[reportPrivateUsage]
+        principal, code, _ = await authenticate_ws_credentials(runtime, "async_ticket_1", channel="terminal")
+        assert principal is not None
+        assert code == 1000
+
+        principal_bad, code_bad, _ = await authenticate_ws_credentials(runtime, "wrong_ticket", channel="terminal")
+        assert principal_bad is None
+        assert code_bad == 4401
+    finally:
+        await runtime.close()

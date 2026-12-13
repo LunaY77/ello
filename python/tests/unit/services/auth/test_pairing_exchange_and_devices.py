@@ -5,20 +5,23 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ello.assembly import Paths, build_runtime
 from ello.core.database import Database
-from ello.core.errors import PairingCodeInvalidError, RateLimitedError
+from ello.core.errors import InvalidRequestError, PairingCodeInvalidError, RateLimitedError
 from ello.core.settings import ElloConfig
 from ello.main import create_app
 from ello.models.device import PairedDeviceRow
-from ello.schemas.devices import CreatePairingCodeRequest, PairingExchangeRequest
+from ello.schemas.devices import CreatePairingCodeRequest, DevicePatchRequest, PairingExchangeRequest
 from ello.services.auth import (
     DeviceAuthService,
     PairingExchangeRateLimiter,
@@ -223,5 +226,121 @@ async def test_pairing_exchange_rate_limit_ignores_spoofed_xff(tmp_path: Path) -
             )
             assert blocked.status_code == 429
             assert blocked.json()["error"]["code"] == "RATE_LIMITED"
+    finally:
+        await runtime.close()
+
+
+async def test_device_revocation_cache_resurrection_race_is_blocked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """确定性复现「读库未命中 -> 并发 revoke_device -> 旧读返回」竞态，断言已吊销 Token 绝不被缓存复活。"""
+    db = Database(tmp_path)
+    await db.init()
+    try:
+        identity_store = ServerIdentityStore(tmp_path / "server_identity.json")
+        service = DeviceAuthService(db, identity_store)
+
+        created = await service.create_pairing_code(
+            CreatePairingCodeRequest(role="ui_client", label="Race Device", ttl_seconds=300)
+        )
+        exchanged = await service.exchange_pairing_code(
+            PairingExchangeRequest(
+                code=parse_pairing_uri(created.uri).code,
+                challenge=secrets.token_urlsafe(16),
+                device_name="Race Device",
+                platform="macos",
+            ),
+            client_ip="100.64.7.1",
+        )
+        device_id = exchanged.device_id
+        device_token = exchanged.device_token
+
+        # 清空缓存制造读库未命中
+        service.clear_cache()
+
+        orig_read_session = db.read_session
+        read_completed = asyncio.Event()
+        revoke_completed = asyncio.Event()
+        intercepted = False
+
+        @asynccontextmanager
+        async def _racing_read_session() -> AsyncGenerator[AsyncSession]:
+            nonlocal intercepted
+            if not intercepted:
+                intercepted = True
+                async with orig_read_session() as session:
+                    yield session
+                # 已拿到未吊销的旧 PairedDeviceRow，暂停在 _cache_put() 之前等待并发吊销完成
+                read_completed.set()
+                await revoke_completed.wait()
+                return
+            async with orig_read_session() as session:
+                yield session
+
+        monkeypatch.setattr(db, "read_session", _racing_read_session)
+
+        auth_task = asyncio.create_task(service.authenticate_device_token(device_token, client_ip="100.64.7.1"))
+        await asyncio.wait_for(read_completed.wait(), timeout=3.0)
+
+        # 在旧读尚未回填缓存前并发吊销设备
+        await service.revoke_device(device_id)
+        revoke_completed.set()
+
+        # 旧读返回不得回填缓存，也不得放行已吊销 Token
+        assert await asyncio.wait_for(auth_task, timeout=3.0) is None
+        assert await service.authenticate_device_token(device_token, client_ip="100.64.7.1") is None
+        assert await service.is_device_active(device_id) is False
+    finally:
+        await db.close()
+
+
+async def test_patch_device_blank_name_returns_422_and_service_rejects_400(tmp_path: Path) -> None:
+    """`PATCH /v1/devices/{device_id}` 纯空白 `name` 必须返回 422（服务层防御性抛 400），绝不触发 500。"""
+    token = secrets.token_hex(16)
+    runtime = build_runtime(Paths(tmp_path), config=_make_test_config(), api_token=token, configure_logs=False)
+    await runtime.start(start_internal_bridge=False, start_workflows=False, start_connectors=False)
+    try:
+        created = await runtime.device_auth_service.create_pairing_code(
+            CreatePairingCodeRequest(role="ui_client", label="Original Mac")
+        )
+        exchanged = await runtime.device_auth_service.exchange_pairing_code(
+            PairingExchangeRequest(
+                code=parse_pairing_uri(created.uri).code,
+                challenge=secrets.token_urlsafe(16),
+                device_name="Original Mac",
+                platform="macos",
+            ),
+            client_ip="100.64.8.1",
+        )
+        device_id = exchanged.device_id
+
+        app = create_app(runtime, token)
+        transport = httpx.ASGITransport(app=app, client=("100.64.8.1", 53000))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            for blank_name in ("   ", "\t\n  "):
+                resp = await client.patch(
+                    f"/v1/devices/{device_id}",
+                    headers={"Authorization": f"Bearer {token}"},
+                    json={"name": blank_name},
+                )
+                assert resp.status_code == 422
+                assert resp.json()["error"]["code"] == "VALIDATION_ERROR"
+
+            # 合法名称带首尾空格时应自动归一化并成功返回 200
+            ok_resp = await client.patch(
+                f"/v1/devices/{device_id}",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"name": "  Trimmed Mac  "},
+            )
+            assert ok_resp.status_code == 200
+            assert ok_resp.json()["name"] == "Trimmed Mac"
+
+        # 绕过 Schema 校验直接调用服务层时也必须抛出 400 InvalidRequestError，绝不抛裸 ValueError
+        bypassed_req = DevicePatchRequest.model_construct(name="   ")
+        with pytest.raises(InvalidRequestError) as exc_400:
+            await runtime.device_auth_service.rename_device(device_id, bypassed_req)
+        assert exc_400.value.http_status == 400
+        assert exc_400.value.public_code == "INVALID_REQUEST"
     finally:
         await runtime.close()

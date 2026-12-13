@@ -25,7 +25,7 @@
 .EXAMPLE
     .\allow-tailscale-firewall.ps1 -Remove
 #>
-[CmdletBinding()]
+[CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter()]
     [ValidateRange(1, 65535)]
@@ -33,6 +33,7 @@ param(
 
     [Parameter()]
     [ValidateNotNullOrEmpty()]
+    [ValidatePattern('^[A-Za-z0-9._-]+$')]
     [string]$RuleNamePrefix = "Ello-ControlPlane-Tailscale",
 
     [Parameter()]
@@ -48,7 +49,7 @@ function Test-IsAdministrator {
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-if (-not (Test-IsAdministrator)) {
+if (-not $WhatIfPreference -and -not (Test-IsAdministrator)) {
     Write-Error "This script requires an elevated PowerShell session (Run as Administrator)."
     exit 1
 }
@@ -72,7 +73,7 @@ if ($Remove) {
     foreach ($rule in $rules) {
         $existing = Get-NetFirewallRule -Name $rule.Name -ErrorAction SilentlyContinue
         if ($null -ne $existing) {
-            Remove-NetFirewallRule -Name $rule.Name
+            Remove-NetFirewallRule -Name $rule.Name -WhatIf:$WhatIfPreference
             Write-Host "[REMOVED] $($rule.DisplayName)"
         }
         else {
@@ -87,7 +88,7 @@ foreach ($rule in $rules) {
     if ($null -ne $existing) {
         Set-NetFirewallRule `
             -Name $rule.Name `
-            -DisplayName $rule.DisplayName `
+            -NewDisplayName $rule.DisplayName `
             -Description $rule.Description `
             -Direction Inbound `
             -Action Allow `
@@ -95,7 +96,8 @@ foreach ($rule in $rules) {
             -Profile Any `
             -Protocol TCP `
             -LocalPort $Port `
-            -RemoteAddress $rule.RemoteAddress | Out-Null
+            -RemoteAddress $rule.RemoteAddress `
+            -WhatIf:$WhatIfPreference | Out-Null
         Write-Host "[UPDATED] $($rule.DisplayName) <- $($rule.RemoteAddress -join ', ')"
     }
     else {
@@ -109,7 +111,8 @@ foreach ($rule in $rules) {
             -Profile Any `
             -Protocol TCP `
             -LocalPort $Port `
-            -RemoteAddress $rule.RemoteAddress | Out-Null
+            -RemoteAddress $rule.RemoteAddress `
+            -WhatIf:$WhatIfPreference | Out-Null
         Write-Host "[CREATED] $($rule.DisplayName) <- $($rule.RemoteAddress -join ', ')"
     }
 }

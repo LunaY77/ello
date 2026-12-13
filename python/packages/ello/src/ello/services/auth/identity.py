@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -216,25 +217,27 @@ def restrict_secret_file_permissions(path: Path) -> None:
     os.chmod(path, 0o600)
 
 
-def _assert_safe_regular_file(path: Path) -> None:
+def _lstat_if_present(path: Path) -> os.stat_result | None:
+    """使用 `os.lstat` 检测路径实体是否存在而不跟随链接，确保悬空符号链接与 Windows 悬空 NTFS Junction 均可被命中。"""
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+
+def _assert_safe_regular_file(path: Path, *, st: os.stat_result | None = None) -> os.stat_result:
     """通过 `os.lstat` 校验目标为普通文件且非符号链接 / NTFS Reparse Point，防止链接劫持读写。"""
-    st = os.lstat(path)
-    if not stat.S_ISREG(st.st_mode):
-        raise ValueError(f"Secret identity path is not a regular file: {path}")
-    file_attrs = getattr(st, "st_file_attributes", 0)
+    stat_result = os.lstat(path) if st is None else st
+    file_attrs = getattr(stat_result, "st_file_attributes", 0)
     if file_attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
         raise ValueError(f"Secret identity path must not be a reparse point or junction: {path}")
+    if stat.S_ISLNK(stat_result.st_mode) or not stat.S_ISREG(stat_result.st_mode):
+        raise ValueError(f"Secret identity path is not a regular file: {path}")
+    return stat_result
 
 
-def write_secret_file_atomic(path: Path, content: bytes) -> None:
-    """以同目录临时文件 + `fsync` + 跨平台安全权限 + 原子替换写入敏感密钥文件。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name == "posix":
-        with contextlib.suppress(OSError):
-            os.chmod(path.parent, 0o700)
-    if path.exists() or path.is_symlink():
-        _assert_safe_regular_file(path)
-
+def _write_temp_secret_file(path: Path, content: bytes) -> str:
+    """在目标同目录写入并 `fsync` 临时敏感文件，并在发布前收紧文件权限。"""
     tmp_name: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
@@ -248,6 +251,57 @@ def write_secret_file_atomic(path: Path, content: bytes) -> None:
             tmp.flush()
             os.fsync(tmp.fileno())
         restrict_secret_file_permissions(Path(tmp_name))
+    except BaseException:
+        if tmp_name is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+        raise
+    else:
+        return tmp_name
+
+
+def _publish_file_exclusive(tmp_name: str, dst: Path, content: bytes) -> bool:
+    """优先使用原子硬链接 `os.link` 独占发布临时文件；若底层文件系统不支持硬链接则回退 `O_CREAT | O_EXCL`。"""
+    try:
+        os.link(tmp_name, dst)
+    except FileExistsError:
+        return False
+    except OSError as exc:
+        winerror = getattr(exc, "winerror", None)
+        if exc.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV) and winerror not in (1, 50):
+            raise
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(dst, flags, 0o600)
+        except FileExistsError:
+            return False
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(dst)
+            raise
+        restrict_secret_file_permissions(dst)
+        return True
+    else:
+        return True
+
+
+def write_secret_file_atomic(path: Path, content: bytes) -> None:
+    """以同目录临时文件 + `fsync` + 跨平台安全权限 + 原子替换写入敏感密钥文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        with contextlib.suppress(OSError):
+            os.chmod(path.parent, 0o700)
+    existing_st = _lstat_if_present(path)
+    if existing_st is not None:
+        _assert_safe_regular_file(path, st=existing_st)
+
+    tmp_name: str | None = _write_temp_secret_file(path, content)
+    try:
         _replace_file_atomic(tmp_name, path)
         tmp_name = None
         # Windows 替换到目标路径后再确认目标文件 DACL（兼容个别卷在 rename 时继承父目录 ACL 的行为）
@@ -257,6 +311,28 @@ def write_secret_file_atomic(path: Path, content: bytes) -> None:
         if tmp_name is not None:
             with contextlib.suppress(OSError):
                 os.unlink(tmp_name)
+
+
+def write_secret_file_exclusive(path: Path, content: bytes) -> bool:
+    """独占发布首次生成的敏感密钥文件：仅在目标不存在时原子落盘，并发竞争失败返回 `False` 而不覆盖已有文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "posix":
+        with contextlib.suppress(OSError):
+            os.chmod(path.parent, 0o700)
+    existing_st = _lstat_if_present(path)
+    if existing_st is not None:
+        _assert_safe_regular_file(path, st=existing_st)
+        return False
+
+    tmp_name = _write_temp_secret_file(path, content)
+    try:
+        published = _publish_file_exclusive(tmp_name, path, content)
+        if published and sys.platform == "win32":
+            restrict_secret_file_permissions(path)
+        return published
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -387,6 +463,12 @@ class ServerIdentityStore:
         )
         return identity, pepper_b64, priv_b64
 
+    def _read_existing_identity(self, *, st: os.stat_result | None = None) -> tuple[ServerIdentity, str, str]:
+        stat_result = _assert_safe_regular_file(self._path, st=st)
+        if os.name == "posix" and (stat_result.st_mode & 0o077):
+            os.chmod(self._path, 0o600)
+        return self._parse_identity(self._path.read_bytes())
+
     def _generate_and_persist(self) -> tuple[ServerIdentity, str, str]:
         server_id = generate_id(ID_PREFIX_SERVER)
         server_name = self._server_name_override or _default_server_name()
@@ -410,7 +492,9 @@ class ServerIdentityStore:
             "created_at": created_at,
         }
         serialized = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        write_secret_file_atomic(self._path, serialized)
+        if not write_secret_file_exclusive(self._path, serialized):
+            # 并发首次启动竞争失利：丢弃本地候选并回读磁盘上胜出的持久化身份文件
+            return self._read_existing_identity()
         log.info(
             "主脑持久化 Ed25519 身份密钥已生成",
             event_name="server_identity_created",
@@ -430,15 +514,13 @@ class ServerIdentityStore:
         return identity, pepper_b64, priv_b64
 
     def load_or_create(self) -> ServerIdentity:
-        """幂等加载主脑持久化身份；首次运行时原子生成并落盘。"""
+        """幂等加载主脑持久化身份；首次运行时独占原子生成并落盘，并发竞争自动收敛至磁盘唯一身份。"""
         with self._lock:
             if self._cached is not None:
                 return self._cached
-            if self._path.exists() or self._path.is_symlink():
-                _assert_safe_regular_file(self._path)
-                if os.name == "posix" and (self._path.stat().st_mode & 0o077):
-                    os.chmod(self._path, 0o600)
-                identity, pepper_b64, priv_b64 = self._parse_identity(self._path.read_bytes())
+            existing_st = _lstat_if_present(self._path)
+            if existing_st is not None:
+                identity, pepper_b64, priv_b64 = self._read_existing_identity(st=existing_st)
             else:
                 identity, pepper_b64, priv_b64 = self._generate_and_persist()
             self._register_secrets(pepper_b64=pepper_b64, priv_b64=priv_b64)
@@ -454,4 +536,5 @@ __all__ = [
     "restrict_secret_file_permissions",
     "verify_pairing_exchange_signature",
     "write_secret_file_atomic",
+    "write_secret_file_exclusive",
 ]

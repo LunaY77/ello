@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hmac
+import inspect
 from typing import Annotated, Literal, cast
 
 from fastapi import Depends, Query, Request
@@ -19,6 +20,7 @@ from ello.services.auth import (
     AuthPrincipal,
     AuthRole,
 )
+from ello.services.realtime.ws_protocol import is_default_ws_token_verifier
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -66,7 +68,10 @@ async def authenticate_token(
     if expected and hmac.compare_digest(raw_token.encode("utf-8"), expected):
         return LOCAL_ADMIN_PRINCIPAL
     if raw_token.startswith(DEVICE_TOKEN_PREFIX):
-        return await runtime.modules.device_auth_service.authenticate_device_token(
+        device_service = getattr(runtime.modules, "device_auth_service", None)
+        if device_service is None:
+            return None
+        return await device_service.authenticate_device_token(
             raw_token,
             client_ip=client_ip,
         )
@@ -185,8 +190,8 @@ async def _principal_from_ticket(
             details={"channel": channel, "role": record.role},
         )
     if record.device_id is not None:
-        active = await runtime.modules.device_auth_service.is_device_active(record.device_id)
-        if not active:
+        device_service = getattr(runtime.modules, "device_auth_service", None)
+        if device_service is None or not await device_service.is_device_active(record.device_id):
             raise UnauthorizedError("Device has been revoked.")
         role: AuthRole = cast(AuthRole, record.role or "ui_client")
         return AuthPrincipal(
@@ -230,6 +235,20 @@ async def require_stream_auth(
     raise UnauthorizedError()
 
 
+async def _evaluate_custom_ws_verifier(
+    runtime: RuntimeProtocol,
+    presented_token: str | None,
+) -> bool:
+    """仅当运行时注入了非默认自定义 `ws_token_verifier` 时求值；严禁回退调用默认 `make_ws_token_verifier`。"""
+    verifier = runtime.ws_token_verifier
+    if verifier is None or is_default_ws_token_verifier(verifier):
+        return False
+    result = verifier(presented_token)
+    if inspect.isawaitable(result):
+        return bool(await result)
+    return bool(result)
+
+
 async def authenticate_ws_credentials(
     runtime: RuntimeProtocol | None,
     presented_token: str | None,
@@ -239,8 +258,10 @@ async def authenticate_ws_credentials(
 ) -> tuple[AuthPrincipal | None, int, str]:
     """统一鉴权 WebSocket 凭据并返回 ``(principal_or_none, close_code, reason)``。
 
-    - 角色不匹配（如 `ui_client` 连 `host_bridge` 或 `execution_node` 连 `terminal`）返回 `4403`；
-    - 凭据缺失、无效或已吊销返回 `4401`。
+    - 角色或通道不匹配（如 `ui_client` 连 `host_bridge` 或 `execution_node` 连 `terminal`）返回 `4403`，
+      且绝不回退任何自定义校验器；
+    - 凭据缺失、无效或已吊销返回 `4401`；仅在常规鉴权未命中（`4401`）且调用方/测试显式注入了
+      非默认自定义 `runtime.ws_token_verifier` 时才回退求值一次，严禁回退默认 `make_ws_token_verifier`。
     """
     if runtime is None or not presented_token:
         return None, 4401, "Unauthorized"
@@ -248,22 +269,29 @@ async def authenticate_ws_credentials(
     principal = await authenticate_token(runtime, presented_token, client_ip=client_ip)
     if principal is None:
         record, channel_allowed = runtime.resources.stream_tickets.consume_record(presented_token, channel=channel)
-        if record is None:
-            return None, 4401, "Unauthorized"
-        if not channel_allowed:
-            return None, 4403, f"Forbidden for channel {channel}"
-        if record.device_id is not None:
-            if not await runtime.modules.device_auth_service.is_device_active(record.device_id):
-                return None, 4401, "Device revoked"
-            role = cast(AuthRole, record.role or "ui_client")
-            principal = AuthPrincipal(
-                kind="device",
-                device_id=record.device_id,
-                role=role,
-                scopes=DEFAULT_ROLE_SCOPES[role],
-            )
-        else:
+        if record is not None:
+            if not channel_allowed:
+                return None, 4403, f"Forbidden for channel {channel}"
+            if record.device_id is not None:
+                device_service = getattr(runtime.modules, "device_auth_service", None)
+                if device_service is None or not await device_service.is_device_active(record.device_id):
+                    return None, 4401, "Device revoked"
+                role = cast(AuthRole, record.role or "ui_client")
+                principal = AuthPrincipal(
+                    kind="device",
+                    device_id=record.device_id,
+                    role=role,
+                    scopes=DEFAULT_ROLE_SCOPES[role],
+                )
+            else:
+                principal = LOCAL_ADMIN_PRINCIPAL
+        elif not (
+            presented_token.startswith(DEVICE_TOKEN_PREFIX)
+            and getattr(runtime.modules, "device_auth_service", None) is not None
+        ) and await _evaluate_custom_ws_verifier(runtime, presented_token):
             principal = LOCAL_ADMIN_PRINCIPAL
+        else:
+            return None, 4401, "Unauthorized"
 
     if channel == "host_bridge" and not principal.can_connect_host_bridge:
         return None, 4403, "Forbidden: ui_client cannot connect to host bridge"

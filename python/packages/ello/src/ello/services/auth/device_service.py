@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from sqlalchemy import select, update
 
 from ello.core.database import Database, utc
-from ello.core.errors import PairingCodeInvalidError, ResourceNotFoundError
+from ello.core.errors import InvalidRequestError, PairingCodeInvalidError, ResourceNotFoundError
 from ello.core.logging import log
 from ello.core.tickets import StreamTicketStore
 from ello.models.device import PairedDeviceRow, PairingSessionRow
@@ -198,6 +198,8 @@ class DeviceAuthService:
         self._active_cache: dict[str, _CachedDevice] = {}
         self._last_seen_mono: dict[str, float] = {}
         self._active_sse_counts: dict[str, int] = {}
+        self._revocation_generation: int = 0
+        self._revoked_devices: set[str] = set()
 
     @property
     def identity_store(self) -> ServerIdentityStore:
@@ -221,24 +223,38 @@ class DeviceAuthService:
             registry.register(device_token)
             registry.register(raw_secret)
 
-    def _cache_put(self, entry: _CachedDevice) -> None:
+    def _cache_put(self, entry: _CachedDevice, *, expected_generation: int | None = None) -> bool:
+        """在 `_cache_lock` 内核验未吊销且吊销代际未变化后再回填活跃缓存，防止并发吊销缓存复活。"""
         with self._cache_lock:
+            if entry.device_id in self._revoked_devices:
+                return False
+            if expected_generation is not None and self._revocation_generation != expected_generation:
+                return False
             self._active_cache[entry.device_id] = entry
+            return True
 
-    def _cache_get(self, device_id: str) -> _CachedDevice | None:
+    def _cache_get_with_generation(self, device_id: str) -> tuple[_CachedDevice | None, int, bool]:
+        """原子读取活跃缓存条目、当前全局吊销代际版本号与目标设备的吊销墓碑标记。"""
         with self._cache_lock:
-            return self._active_cache.get(device_id)
+            if device_id in self._revoked_devices:
+                return None, self._revocation_generation, True
+            return self._active_cache.get(device_id), self._revocation_generation, False
 
-    def _cache_evict(self, device_id: str) -> None:
+    def _cache_evict_revoked(self, device_id: str) -> None:
+        """递增全局吊销代际、写入设备吊销墓碑并驱逐内存缓存，阻断在途读库结果的脏回填。"""
         with self._cache_lock:
+            self._revocation_generation += 1
+            self._revoked_devices.add(device_id)
             self._active_cache.pop(device_id, None)
             self._last_seen_mono.pop(device_id, None)
 
     def clear_cache(self) -> None:
         """清空内存活跃设备鉴权缓存（主要用于测试隔离）。"""
         with self._cache_lock:
+            self._revocation_generation += 1
             self._active_cache.clear()
             self._last_seen_mono.clear()
+            self._revoked_devices.clear()
 
     @contextmanager
     def track_sse_connection(self, device_id: str | None) -> Generator[None]:
@@ -446,7 +462,9 @@ class DeviceAuthService:
         )
 
     async def _load_active_device(self, device_id: str) -> _CachedDevice | None:
-        cached = self._cache_get(device_id)
+        cached, load_generation, is_revoked = self._cache_get_with_generation(device_id)
+        if is_revoked:
+            return None
         if cached is not None:
             return cached
         async with self._db.read_session() as session:
@@ -460,7 +478,16 @@ class DeviceAuthService:
             token_hash=row.token_hash,
             host_id=row.host_id,
         )
-        self._cache_put(entry)
+        if not self._cache_put(entry, expected_generation=load_generation):
+            # 读库期间发生了并发吊销事件：若目标设备已进入吊销集合则立即拒绝，否则放弃脏回填并二次复核数据库
+            with self._cache_lock:
+                if device_id in self._revoked_devices:
+                    return None
+            async with self._db.read_session() as verify_session:
+                fresh_row = await verify_session.get(PairedDeviceRow, device_id)
+            if fresh_row is None or fresh_row.revoked_at is not None:
+                return None
+            return entry
         return entry
 
     async def is_device_active(self, device_id: str) -> bool:
@@ -585,7 +612,7 @@ class DeviceAuthService:
         """修改已配对设备展示名并原子写入 `device.updated` 变更事件。"""
         new_name = req.name.strip()
         if not new_name:
-            raise ValueError("Device name must not be blank")
+            raise InvalidRequestError("Device name must not be blank.")
         async with self._db.uow() as unit:
             row = await unit.session.get(PairedDeviceRow, device_id)
             if row is None:
@@ -624,8 +651,8 @@ class DeviceAuthService:
             await unit.session.flush()
             revoked_row = row
 
-        # 事务落盘后立即清内存鉴权缓存、吊销未消费流票据并踢断活跃 WS 连接
-        self._cache_evict(device_id)
+        # 事务落盘后立即推进吊销代际、写墓碑并清内存鉴权缓存，随后吊销未消费流票据并踢断活跃 WS 连接
+        self._cache_evict_revoked(device_id)
         if self._stream_tickets is not None:
             self._stream_tickets.revoke_device(device_id)
         kicked_count = 0
