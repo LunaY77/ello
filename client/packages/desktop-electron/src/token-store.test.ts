@@ -40,6 +40,22 @@ afterEach(() => {
   }
 });
 
+function tryCreateFileSymlink(target: string, linkPath: string): boolean {
+  try {
+    symlinkSync(target, linkPath);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (
+      process.platform === 'win32' &&
+      (code === 'EPERM' || code === 'EACCES')
+    ) {
+      return false;
+    }
+    throw err;
+  }
+}
+
 describe('DesktopTokenStore & local token security', () => {
   it('validates tokens cleanly and rejects empty, CR/LF, and oversized tokens', () => {
     expect(validateToken('  abc123  ')).toBe('abc123');
@@ -54,10 +70,10 @@ describe('DesktopTokenStore & local token security', () => {
 
   it('resolves local token path prioritizing ELLO_HOME then ~/.ello', () => {
     expect(resolveLocalTokenPath('/custom/ello', '/Users/alice')).toBe(
-      '/custom/ello/run/api.token',
+      path.join('/custom/ello', 'run', 'api.token'),
     );
     expect(resolveLocalTokenPath('   ', '/Users/alice')).toBe(
-      '/Users/alice/.ello/run/api.token',
+      path.join('/Users/alice', '.ello', 'run', 'api.token'),
     );
   });
 
@@ -96,19 +112,24 @@ describe('DesktopTokenStore & local token security', () => {
     const realFile = path.join(root, 'real.token');
     writeFileSync(realFile, 'real-token-value', 'utf8');
 
-    // 文件本身是符号链接
+    // 文件本身是符号链接（无 SeCreateSymbolicLinkPrivilege 的 Windows 跳过文件符号链接断言）
     const runDir = path.join(root, 'run');
     mkdirSync(runDir, { recursive: true });
     const symlinkFile = path.join(runDir, 'api.token');
-    symlinkSync(realFile, symlinkFile);
-    expect(() => readLocalTokenFile(symlinkFile)).toThrow(/符号链接/);
+    if (tryCreateFileSymlink(realFile, symlinkFile)) {
+      expect(() => readLocalTokenFile(symlinkFile)).toThrow(/符号链接/);
+    }
 
-    // 父目录是符号链接
+    // 父目录是符号链接（Windows 下使用 junction，无需管理员权限也可执行真实拦截校验）
     const realRunDir = path.join(root, 'real-run');
     mkdirSync(realRunDir, { recursive: true });
     writeFileSync(path.join(realRunDir, 'api.token'), 'token-in-real-run');
     const symlinkRunDir = path.join(root, 'link-run');
-    symlinkSync(realRunDir, symlinkRunDir);
+    symlinkSync(
+      realRunDir,
+      symlinkRunDir,
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
     expect(() =>
       readLocalTokenFile(path.join(symlinkRunDir, 'api.token')),
     ).toThrow(/符号链接/);
@@ -202,12 +223,15 @@ describe('DesktopTokenStore & local token security', () => {
 
     // 符号链接 config.toml 拒绝读取并回退 8765
     const linkHome = createTempDir('ello-port-link-');
-    symlinkSync(
-      path.join(root, 'config.toml'),
-      path.join(linkHome, 'config.toml'),
-    );
-    expect(readLocalApiPort({ elloHome: linkHome })).toBe(
-      DEFAULT_LOCAL_API_PORT,
-    );
+    if (
+      tryCreateFileSymlink(
+        path.join(root, 'config.toml'),
+        path.join(linkHome, 'config.toml'),
+      )
+    ) {
+      expect(readLocalApiPort({ elloHome: linkHome })).toBe(
+        DEFAULT_LOCAL_API_PORT,
+      );
+    }
   });
 });

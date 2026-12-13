@@ -53,13 +53,17 @@ describe('Settings → Terminal (TerminalSection)', () => {
       { shell: createTestShell(backend) },
     );
 
-    // Switch to custom shell mode
+    // 默认系统模式不硬编码 /bin/zsh
+    expect(screen.getByTestId('terminal-shell-mode-system')).toHaveTextContent(
+      '系统默认',
+    );
+    expect(
+      screen.getByTestId('terminal-shell-mode-system').textContent,
+    ).not.toContain('/bin/zsh');
+
+    // Switch to custom shell mode (default customShellPath is empty -> invalid until filled)
     await user.click(screen.getByTestId('terminal-shell-mode-custom'));
     const pathInput = screen.getByTestId('terminal-custom-shell-input');
-    expect(pathInput).toHaveAttribute('aria-invalid', 'false');
-
-    // Empty path -> invalid
-    await user.clear(pathInput);
     expect(pathInput).toHaveAttribute('aria-invalid', 'true');
     expect(
       screen.getByTestId('terminal-custom-shell-error'),
@@ -79,6 +83,13 @@ describe('Settings → Terminal (TerminalSection)', () => {
     expect(
       screen.queryByTestId('terminal-custom-shell-error'),
     ).not.toBeInTheDocument();
+
+    // Empty path -> invalid again
+    await user.clear(pathInput);
+    expect(pathInput).toHaveAttribute('aria-invalid', 'true');
+    expect(
+      screen.getByTestId('terminal-custom-shell-error'),
+    ).toBeInTheDocument();
   });
 
   it('live-syncs font size, line height, cursor style, and cursor blink to prefs.terminal and mini preview', async () => {
@@ -139,12 +150,135 @@ describe('Settings → Terminal (TerminalSection)', () => {
 
     renderWithProviders(
       <SettingsSearchProvider query="">
-        <TerminalSection isMacOverride={false} />
+        <TerminalSection isMacOverride={false} isWindowsOverride={true} />
       </SettingsSearchProvider>,
       { shell: createTestShell(backend) },
     );
     expect(
       screen.queryByTestId('terminal-mac-option-row'),
     ).not.toBeInTheDocument();
+  });
+
+  it('uses platform-appropriate shell placeholders and avoids /bin/zsh hardcoding on Windows and Linux', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+
+    // Windows 平台：系统默认不显示 /bin/zsh，占位符为 pwsh.exe，默认参数不强加 -l
+    const { unmount } = renderWithProviders(
+      <SettingsSearchProvider query="">
+        <TerminalSection isMacOverride={false} isWindowsOverride={true} />
+      </SettingsSearchProvider>,
+      { shell: createTestShell(backend) },
+    );
+    expect(
+      screen.getByTestId('terminal-shell-mode-system').textContent,
+    ).not.toContain('/bin/zsh');
+    await user.click(screen.getByTestId('terminal-shell-mode-custom'));
+    expect(screen.getByTestId('terminal-custom-shell-input')).toHaveAttribute(
+      'placeholder',
+      'pwsh.exe',
+    );
+    expect(screen.getByTestId('terminal-shell-args-login')).toHaveTextContent(
+      '默认',
+    );
+    expect(
+      screen.getByTestId('terminal-shell-args-login').textContent,
+    ).not.toContain('-l');
+    await user.click(screen.getByTestId('terminal-shell-args-custom'));
+    expect(screen.getByTestId('terminal-custom-shell-args')).toHaveAttribute(
+      'placeholder',
+      '-NoLogo',
+    );
+    unmount();
+
+    // Linux 平台：占位符为 /usr/bin/fish，保留 -l 默认
+    getPrefsActions().resetTerminalPrefs();
+    renderWithProviders(
+      <SettingsSearchProvider query="">
+        <TerminalSection isMacOverride={false} isWindowsOverride={false} />
+      </SettingsSearchProvider>,
+      { shell: createTestShell(backend) },
+    );
+    await user.click(screen.getByTestId('terminal-shell-mode-custom'));
+    expect(screen.getByTestId('terminal-custom-shell-input')).toHaveAttribute(
+      'placeholder',
+      '/usr/bin/fish',
+    );
+    expect(screen.getByTestId('terminal-shell-args-login')).toHaveTextContent(
+      '-l 默认',
+    );
+  });
+
+  it('does not misclassify Darwin userAgent as Windows', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const origUserAgent = Object.getOwnPropertyDescriptor(
+      navigator,
+      'userAgent',
+    );
+    const origUserAgentData = Object.getOwnPropertyDescriptor(
+      navigator,
+      'userAgentData',
+    );
+    Object.defineProperty(navigator, 'userAgentData', {
+      configurable: true,
+      value: undefined,
+    });
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Darwin/24.0.0',
+    });
+
+    try {
+      const { unmount } = renderWithProviders(
+        <SettingsSearchProvider query="">
+          <TerminalSection />
+        </SettingsSearchProvider>,
+        { shell: createTestShell(backend) },
+      );
+
+      expect(screen.getByTestId('terminal-mac-option-row')).toBeInTheDocument();
+      await user.click(screen.getByTestId('terminal-shell-mode-custom'));
+      expect(screen.getByTestId('terminal-custom-shell-input')).toHaveAttribute(
+        'placeholder',
+        '/opt/homebrew/bin/fish',
+      );
+      expect(screen.getByTestId('terminal-shell-args-login')).toHaveTextContent(
+        '-l 默认',
+      );
+      unmount();
+
+      // 即便 UA 仅含 Darwin（不含 Macintosh），也绝不能被误判为 Windows
+      getPrefsActions().resetTerminalPrefs();
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: 'Darwin/24.0.0',
+      });
+      renderWithProviders(
+        <SettingsSearchProvider query="">
+          <TerminalSection />
+        </SettingsSearchProvider>,
+        { shell: createTestShell(backend) },
+      );
+      await user.click(screen.getByTestId('terminal-shell-mode-custom'));
+      expect(screen.getByTestId('terminal-custom-shell-input')).toHaveAttribute(
+        'placeholder',
+        '/usr/bin/fish',
+      );
+      expect(screen.getByTestId('terminal-shell-args-login')).toHaveTextContent(
+        '-l 默认',
+      );
+    } finally {
+      if (origUserAgent) {
+        Object.defineProperty(navigator, 'userAgent', origUserAgent);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).userAgent;
+      }
+      if (origUserAgentData) {
+        Object.defineProperty(navigator, 'userAgentData', origUserAgentData);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).userAgentData;
+      }
+    }
   });
 });

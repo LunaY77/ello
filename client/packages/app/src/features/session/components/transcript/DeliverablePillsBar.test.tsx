@@ -318,6 +318,26 @@ describe('RFC-1D Stage-Setting Proactive UX (::ello-visual, Deliverable Pills, H
       ]);
     });
 
+    it('normalizes Windows and POSIX file:/// URLs without leaving a leading slash before drive letters', () => {
+      const items = extractDeliverables({
+        metadataDeliverables: [
+          'file:///C:/Users/alice/My%20Docs/report.html',
+          'file://localhost/D:/work/spec.md',
+          'file:///Users/alice/My%20Docs/notes.md',
+          'file://fileserver/share/chart.png',
+        ],
+        text: '产物已写入 file:///E:/code/ello/output.json 与 file:///c%3A/temp/app.tsx',
+      });
+      expect(items.map((i) => i.path)).toEqual([
+        'C:/Users/alice/My Docs/report.html',
+        '/Users/alice/My Docs/notes.md',
+        'D:/work/spec.md',
+        '//fileserver/share/chart.png',
+        'E:/code/ello/output.json',
+        'c:/temp/app.tsx',
+      ]);
+    });
+
     it('folds overflow beyond 4 pills with ZH/EN labels and opens right split on click', () => {
       getWorkbenchActions().activateBotSpace('bot_1', 'Home');
       const items = extractDeliverables({

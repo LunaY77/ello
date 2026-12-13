@@ -264,7 +264,7 @@ export function GitHubConnectorPanel({
             >
               <div
                 className={cn(
-                  'h-full rounded-full transition-all',
+                  'h-full rounded-full transition-[width] duration-150',
                   quotaBarTone,
                 )}
                 style={{ width: `${quotaRatio}%` }}
