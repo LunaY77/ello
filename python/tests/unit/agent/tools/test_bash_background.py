@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -97,8 +98,16 @@ def failure(part: Message) -> str:
     return str(part.metadata["message"])
 
 
+def _win_py(code: str) -> str:
+    """在 Windows PowerShell 中以当前测试 Python 执行内联片段并输出精确 LF 字节。"""
+    py = sys.executable.replace("'", "''")
+    escaped = code.replace("'", "''")
+    return f"& '{py}' -u -c '{escaped}'; exit $LASTEXITCODE"
+
+
 async def test_background_exit_notifies_with_output_and_exit_code(harness: Harness) -> None:
-    task_id = await harness.background("echo hi; exit 3")
+    cmd = '[Console]::Out.Write("hi`n"); exit 3' if sys.platform == "win32" else "echo hi; exit 3"
+    task_id = await harness.background(cmd)
     result = await harness.ctx.task_registry.wait(task_id)
     assert (result.status, result.content) == (TaskStatus.COMPLETED, "hi\n[exit code: 3]")
     assert harness.notices() == [f"Background task {task_id} completed: hi\n[exit code: 3]"]
@@ -108,7 +117,14 @@ async def test_background_exit_notifies_with_output_and_exit_code(harness: Harne
 
 
 async def test_bash_output_reads_increments_and_shares_the_cursor_with_the_notice(harness: Harness) -> None:
-    task_id = await harness.background("echo a; read x; echo b; read y")
+    cmd = (
+        _win_py(
+            "import os, sys; os.write(1, b'a\\n'); sys.stdin.readline(); os.write(1, b'b\\n'); sys.stdin.readline()"
+        )
+        if sys.platform == "win32"
+        else "echo a; read x; echo b; read y"
+    )
+    task_id = await harness.background(cmd)
     assert await harness.content("bash_output", task_id=task_id, timeout=5) == "a\n[running]"
     assert await harness.content("bash_output", task_id=task_id, stdin="go\n", timeout=5) == "b\n[running]"
     assert await harness.content("bash_output", task_id=task_id) == "(no new output)\n[running]"
@@ -120,7 +136,12 @@ async def test_bash_output_reads_increments_and_shares_the_cursor_with_the_notic
 
 
 async def test_bash_output_waits_until_exit(harness: Harness) -> None:
-    task_id = await harness.background("echo a; sleep 0.3; echo b")
+    cmd = (
+        '[Console]::Out.Write("a`n"); Start-Sleep -Milliseconds 300; [Console]::Out.Write("b`n")'
+        if sys.platform == "win32"
+        else "echo a; sleep 0.3; echo b"
+    )
+    task_id = await harness.background(cmd)
     assert (await harness.content("bash_output", task_id=task_id, timeout=5)).startswith("a\n")
     final = await harness.content("bash_output", task_id=task_id, timeout=5)
     while final.endswith("[running]"):
@@ -130,10 +151,19 @@ async def test_bash_output_waits_until_exit(harness: Harness) -> None:
 
 
 async def test_stdin_line_and_close(harness: Harness) -> None:
-    reader = await harness.background("read x; echo got:$x; read y")
+    reader_cmd = (
+        _win_py(
+            "import os, sys; line = sys.stdin.readline().rstrip('\\r\\n'); "
+            "os.write(1, f'got:{line}\\n'.encode()); sys.stdin.readline()"
+        )
+        if sys.platform == "win32"
+        else "read x; echo got:$x; read y"
+    )
+    reader = await harness.background(reader_cmd)
     assert await harness.content("bash_output", task_id=reader, stdin="hi\n", timeout=5) == "got:hi\n[running]"
 
-    cat = await harness.background("cat")
+    cat_cmd = _win_py("import sys; sys.stdin.read()") if sys.platform == "win32" else "cat"
+    cat = await harness.background(cat_cmd)
     await harness.content("bash_output", task_id=cat, close_stdin=True)
     assert (await harness.ctx.task_registry.wait(cat)).content == "[exit code: 0]"
     assert await harness.content("bash_output", task_id=cat, close_stdin=True) == "(no new output)\n[exit code: 0]"
@@ -141,12 +171,22 @@ async def test_stdin_line_and_close(harness: Harness) -> None:
 
 
 async def test_new_output_keeps_the_tail_with_one_omission_marker(harness: Harness) -> None:
-    task_id = await harness.background("head -c 100000 /dev/zero | tr '\\0' a; read x")
+    cmd_a = (
+        _win_py("import os, sys; os.write(1, b'a' * 100000); sys.stdin.readline()")
+        if sys.platform == "win32"
+        else "head -c 100000 /dev/zero | tr '\\0' a; read x"
+    )
+    task_id = await harness.background(cmd_a)
     await harness.output_total(task_id, 100_000)
     content = await harness.content("bash_output", task_id=task_id)
     assert content == "[... 70000 characters omitted ...]\n" + "a" * 30_000 + "\n[running]"
 
-    dropped = await harness.background("head -c 1100000 /dev/zero | tr '\\0' b; read x")
+    cmd_b = (
+        _win_py("import os, sys; os.write(1, b'b' * 1100000); sys.stdin.readline()")
+        if sys.platform == "win32"
+        else "head -c 1100000 /dev/zero | tr '\\0' b; read x"
+    )
+    dropped = await harness.background(cmd_b)
     await harness.output_total(dropped, 1_100_000)
     content = await harness.content("bash_output", task_id=dropped)
     assert content.startswith("[... 1070000 characters omitted ...]\nbbb")
@@ -187,7 +227,12 @@ async def test_stdin_that_is_never_read_times_out(harness: Harness, monkeypatch:
 
 
 async def test_cancelled_bash_output_keeps_the_cursor(harness: Harness) -> None:
-    task_id = await harness.background("sleep 0.3; echo late; sleep 100")
+    cmd = (
+        'Start-Sleep -Milliseconds 300; [Console]::Out.Write("late`n"); Start-Sleep 100'
+        if sys.platform == "win32"
+        else "sleep 0.3; echo late; sleep 100"
+    )
+    task_id = await harness.background(cmd)
     waiting = asyncio.create_task(harness.part("bash_output", task_id=task_id, timeout=60))
     await asyncio.sleep(0.05)
     waiting.cancel()
@@ -198,15 +243,28 @@ async def test_cancelled_bash_output_keeps_the_cursor(harness: Harness) -> None:
 
 
 async def test_task_cancel_kills_the_whole_group(harness: Harness, tmp_path: Path) -> None:
-    task_id = await harness.background("trap '' TERM; sleep 100 & echo $! > child.pid; wait")
+    if sys.platform == "win32":
+        cmd = (
+            "$p = Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-Command','Start-Sleep','100' "
+            "-PassThru -WindowStyle Hidden; "
+            "[IO.File]::WriteAllText('child.pid', [string]$p.Id); $p.WaitForExit()"
+        )
+    else:
+        cmd = "trap '' TERM; sleep 100 & echo $! > child.pid; wait"
+    task_id = await harness.background(cmd)
     pid = await wait_pid_file(tmp_path / "child.pid")
     assert "cancel_requested" in await harness.content("task_cancel", task_id=task_id)
     result = await harness.ctx.task_registry.wait(task_id)
     assert (result.status, result.content) == (TaskStatus.CANCELLED, None)
     assert harness.notices() == [f"Background task {task_id} cancelled"]
     await wait_gone(pid)
-    assert (await harness.ctx.shells.process(task_id).read()).exit_code == -9
-    assert await harness.content("bash_output", task_id=task_id) == "(no new output)\n[exit code: -9]"
+    exit_code = (await harness.ctx.shells.process(task_id).read()).exit_code
+    if sys.platform == "win32":
+        assert exit_code is not None and exit_code != 0
+        assert await harness.content("bash_output", task_id=task_id) == f"(no new output)\n[exit code: {exit_code}]"
+    else:
+        assert exit_code == -9
+        assert await harness.content("bash_output", task_id=task_id) == "(no new output)\n[exit code: -9]"
 
 
 async def test_spawn_failure_is_a_tool_error_without_a_task(tmp_path: Path) -> None:
@@ -228,6 +286,7 @@ async def test_background_bash_after_environment_close_is_a_tool_error(tmp_path:
     assert registry.submitted == 0
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX exec -a process marker has no native Windows equivalent")
 async def test_cancelled_start_pairs_a_cancelled_result_and_leaves_no_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -273,4 +332,8 @@ async def test_background_bash_cancelled_before_start_kills_process(harness: Har
     result = await harness.ctx.task_registry.wait(task_id)
     assert result.status == TaskStatus.CANCELLED
     await asyncio.wait_for(harness.ctx.shells.process(task_id).wait(), timeout=5)
-    assert (await harness.ctx.shells.process(task_id).read()).exit_code == -15
+    exit_code = (await harness.ctx.shells.process(task_id).read()).exit_code
+    if sys.platform == "win32":
+        assert exit_code is not None and exit_code != 0
+    else:
+        assert exit_code == -15

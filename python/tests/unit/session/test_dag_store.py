@@ -2,8 +2,10 @@
 
 import asyncio
 import os
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -105,31 +107,44 @@ async def test_dag_v4_tail_read_uses_o_k_pread_without_full_scan(
     finally:
         await writer.close()
 
-    # 预热索引后，验证 read_tail(limit=5) 只发 5 次 os.pread 且不整文件读取
+    # 预热索引后，验证 read_tail(limit=5) 仅按索引定向读取 k 条记录且不整文件读取
     await store.get_index(header.id)
-    pread_calls: list[tuple[int, int]] = []
-    real_pread = os.pread
-
-    def tracked_pread(fd: int, length: int, offset: int) -> bytes:
-        pread_calls.append((offset, length))
-        return real_pread(fd, length, offset)
+    read_calls: list[tuple[int, int]] = []
 
     def forbid_read_bytes(self: Path) -> bytes:
         raise AssertionError("read_tail must not read entire JSONL file")
 
-    monkeypatch.setattr(os, "pread", tracked_pread)
     monkeypatch.setattr(Path, "read_bytes", forbid_read_bytes)
+
+    if sys.platform != "win32":
+        real_pread = os.pread
+
+        def tracked_pread(fd: int, length: int, offset: int) -> bytes:
+            read_calls.append((offset, length))
+            return real_pread(fd, length, offset)
+
+        monkeypatch.setattr(os, "pread", tracked_pread)
+    else:
+        from ello_agent.session import dag_store as dag_store_mod
+
+        real_pread_entries = dag_store_mod._pread_entries  # pyright: ignore[reportPrivateUsage]
+
+        def tracked_pread_entries(path: Path, entries: Any) -> Any:
+            read_calls.extend((entry.byte_offset, entry.byte_length) for entry in entries)
+            return real_pread_entries(path, entries)
+
+        monkeypatch.setattr(dag_store_mod, "_pread_entries", tracked_pread_entries)
 
     tail = await store.read_tail(header.id, limit=5)
     assert len(tail) == 5
-    assert len(pread_calls) == 5
+    assert len(read_calls) == 5
     assert [r.seq for r in tail] == [56, 57, 58, 59, 60]
 
     # 支持 before_seq 游标向后翻页
-    pread_calls.clear()
+    read_calls.clear()
     older = await store.read_tail(header.id, limit=3, before_seq=56)
     assert [r.seq for r in older] == [53, 54, 55]
-    assert len(pread_calls) == 3
+    assert len(read_calls) == 3
 
 
 async def test_non_destructive_rewind_branch_and_restore_across_restart(tmp_path: Path) -> None:

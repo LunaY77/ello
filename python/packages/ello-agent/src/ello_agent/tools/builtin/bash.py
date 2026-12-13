@@ -5,6 +5,7 @@ import contextlib
 import os
 import re
 import shlex
+import sys
 import tempfile
 from pathlib import Path
 
@@ -103,10 +104,12 @@ class BashTool(Tool[BashArgs, BashOutput]):
         return wait
 
     async def call(self, args: BashArgs, ctx: ToolContext) -> BashOutput:
-        """在前台运行命令；状态写入独立 0600 临时文件脱离 stdout，并仅记录真实 env 差量。"""
+        """在前台运行命令；POSIX 下通过独立 0600 临时文件脱离 stdout 追踪 cwd/env 差量。"""
         envs = {**_ENVS, **ctx.shell_state.env_delta}
         baseline = _baseline_env(ctx, envs)
         cwd = ctx.shell_state.cwd
+        if sys.platform == "win32":
+            return await self._call_windows(args, cwd=cwd, envs=envs, ctx=ctx)
         state_path = await asyncio.to_thread(_create_state_file)
         wrapped = _wrap_with_state_file(
             args.command,
@@ -139,6 +142,30 @@ class BashTool(Tool[BashArgs, BashOutput]):
             _apply_env_delta(ctx, baseline=baseline, captured_env=captured_env)
         return BashOutput(stdout=result.stdout, stderr=result.stderr, exit_code=result.exit_code)
 
+    async def _call_windows(
+        self,
+        args: BashArgs,
+        *,
+        cwd: Path | None,
+        envs: dict[str, str],
+        ctx: ToolContext,
+    ) -> BashOutput:
+        try:
+            result = await ctx.env.commands.run(
+                args.command,
+                cwd=cwd,
+                envs=envs,
+                timeout=args.timeout,
+                max_output_bytes=MAX_OUTPUT_BYTES,
+            )
+        except CommandTimeoutError as exc:
+            raise ToolTimeoutError(_format_timeout_message(args.timeout, exc.stdout, exc.stderr)) from None
+        except TimeoutError:
+            raise ToolTimeoutError(f"Command timed out after {args.timeout}s") from None
+        except OSError as exc:
+            raise ToolError(f"Cannot start shell: {exc.strerror or exc}") from None
+        return BashOutput(stdout=result.stdout, stderr=result.stderr, exit_code=result.exit_code)
+
     def to_content(self, output: BashOutput) -> str:
         """stdout、`[stderr]` 段和非零退出码；全部为空时返回 `(no output)`。"""
         stderr = output.stderr.rstrip("\n")
@@ -162,7 +189,8 @@ class BashTool(Tool[BashArgs, BashOutput]):
 def _create_state_file() -> Path:
     fd, raw_path = tempfile.mkstemp(prefix="ello-sh-", suffix=".state")
     try:
-        os.fchmod(fd, 0o600)
+        if sys.platform != "win32":
+            os.fchmod(fd, 0o600)
     finally:
         os.close(fd)
     return Path(raw_path)

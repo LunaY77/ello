@@ -15,9 +15,10 @@ def split_frontmatter(text: str) -> tuple[dict[str, object], str]:
         ValueError: 没有 frontmatter 或 YAML 非法。
         TypeError: frontmatter 不是映射。
     """
-    if not _HANDLER.detect(text):
+    normalized = text.replace("\r\n", "\n")
+    if not _HANDLER.detect(normalized):
         raise ValueError("missing YAML frontmatter")
-    raw_fm, content = _HANDLER.split(text)
+    raw_fm, content = _HANDLER.split(normalized)
     try:
         loaded: object = yaml.safe_load(raw_fm)
     except yaml.YAMLError as exc:

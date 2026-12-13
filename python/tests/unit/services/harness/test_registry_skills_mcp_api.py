@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import sys
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from typing import Any
@@ -34,6 +33,7 @@ from ello_agent.messages import JsonObject
 from ello_agent.models import ResolvedModel, StaticResolver
 from ello_agent.models.base import StreamEvent
 from tests.runtime_helpers import mount_test_runtime
+from tests.support import write_python_cli_script
 
 _PACKAGE_ROOT = Path(__file__).resolve().parents[4] / "packages/ello/src/ello"
 
@@ -44,9 +44,7 @@ async def _empty_completion(**_kwargs: Any) -> AsyncGenerator[StreamEvent | Json
 
 
 def _write_version_script(path: Path, version_out: str) -> Path:
-    path.write_text(f"#!{sys.executable}\nprint({version_out!r})\n", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, f"print({version_out!r})\n")
 
 
 def _write_skill(root: Path, name: str, description: str, body: str) -> Path:

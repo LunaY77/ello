@@ -7,7 +7,6 @@ import ast
 import asyncio
 import json
 import os
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -34,14 +33,13 @@ from ello.services.harness.subprocess_exec import (
 )
 from ello.services.realtime import RealtimeHub, SessionEventType
 from ello_agent import AgentSpec
+from tests.support import write_python_cli_script
 
 HARNESS_ROOT = Path(__file__).resolve().parents[4] / "packages/ello/src/ello/services/harness"
 
 
 def _write_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, body)
 
 
 class _EchoHarness(SubprocessHarness):

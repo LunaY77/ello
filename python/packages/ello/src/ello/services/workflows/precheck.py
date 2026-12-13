@@ -20,7 +20,13 @@ from pydantic import JsonValue
 from ello.core.logging import log
 from ello.services.harness.subprocess_base import CredentialFilter
 from ello.services.realtime.redaction import SecretRedactor
-from ello_agent.environment import stop_process_group
+from ello_agent.environment import (
+    WinJobObject,
+    attach_process_to_job,
+    process_group_spawn_kwargs,
+    resolve_argv_executable,
+    stop_process_group,
+)
 
 from .errors import WorkflowValidationError
 
@@ -134,16 +140,26 @@ async def _read_stream_bounded(stream: asyncio.StreamReader | None, max_bytes: i
     return bytes(collected), truncated
 
 
-async def _terminate_processes(procs: Sequence[Process]) -> None:
+async def _terminate_processes(
+    procs: Sequence[Process],
+    jobs: Mapping[int, WinJobObject] | None = None,
+) -> None:
     """终止管道内全部残留子进程组并回收进程句柄。"""
     for proc in procs:
         if proc.returncode is None and proc.pid > 0:
+            job = jobs.get(proc.pid) if jobs is not None else None
             with contextlib.suppress(ProcessLookupError, OSError):
-                await stop_process_group(proc.pid, PRECHECK_KILL_GRACE_S)
+                await stop_process_group(proc.pid, PRECHECK_KILL_GRACE_S, job_handle=job)
     for proc in procs:
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError, OSError):
                 await proc.wait()
+
+
+def _close_jobs(jobs: dict[int, WinJobObject]) -> None:
+    for job in jobs.values():
+        job.close()
+    jobs.clear()
 
 
 def _close_fds(fds: Sequence[int]) -> None:
@@ -204,9 +220,10 @@ class PrecheckRunner:
         *,
         cwd: Path,
         env: Mapping[str, str],
-    ) -> list[Process]:
+    ) -> tuple[list[Process], dict[int, WinJobObject]]:
         """逐阶段通过 `os.pipe` 与 `create_subprocess_exec` 串联启动进程管道。"""
         procs: list[Process] = []
+        jobs: dict[int, WinJobObject] = {}
         open_fds: list[int] = []
         prev_read_fd: int | None = None
         try:
@@ -220,16 +237,20 @@ class PrecheckRunner:
 
                 stdin_target: int = DEVNULL if prev_read_fd is None else prev_read_fd
                 stdout_target: int = PIPE if is_last else (next_write_fd if next_write_fd is not None else PIPE)
+                launch_argv = resolve_argv_executable(argv, env=env)
                 proc = await asyncio.create_subprocess_exec(
-                    *argv,
+                    *launch_argv,
                     cwd=str(cwd),
                     env=dict(env),
                     stdin=stdin_target,
                     stdout=stdout_target,
                     stderr=PIPE,
-                    start_new_session=True,
+                    **process_group_spawn_kwargs(),
                 )
                 procs.append(proc)
+                job = attach_process_to_job(proc.pid)
+                if job is not None:
+                    jobs[proc.pid] = job
 
                 if prev_read_fd is not None:
                     _close_fds((prev_read_fd,))
@@ -240,11 +261,12 @@ class PrecheckRunner:
                 prev_read_fd = next_read_fd
         except BaseException:
             _close_fds(open_fds)
-            await _terminate_processes(procs)
+            await _terminate_processes(procs, jobs)
+            _close_jobs(jobs)
             raise
         if prev_read_fd is not None:
             _close_fds((prev_read_fd,))
-        return procs
+        return procs, jobs
 
     async def _collect_pipeline(self, procs: list[Process]) -> tuple[int, str, bool]:
         """并发排空管道输出与错误流并回收末段退出码。"""
@@ -299,14 +321,15 @@ class PrecheckRunner:
 
         env = self.build_sanitized_env(cwd)
         procs: list[Process] = []
+        jobs: dict[int, WinJobObject] = {}
         try:
-            procs = await self._spawn_pipeline(stages, cwd=cwd, env=env)
+            procs, jobs = await self._spawn_pipeline(stages, cwd=cwd, env=env)
             exit_code, output, truncated = await asyncio.wait_for(
                 self._collect_pipeline(procs),
                 timeout=max(1, timeout_s),
             )
         except TimeoutError:
-            await _terminate_processes(procs)
+            await _terminate_processes(procs, jobs)
             elapsed = int((time.monotonic() - started) * 1000)
             log.warning(
                 "工作流 precheck 执行超时",
@@ -322,10 +345,10 @@ class PrecheckRunner:
                 error=f"Precheck command timed out after {timeout_s}s.",
             )
         except asyncio.CancelledError:
-            await _terminate_processes(procs)
+            await _terminate_processes(procs, jobs)
             raise
         except OSError as exc:
-            await _terminate_processes(procs)
+            await _terminate_processes(procs, jobs)
             elapsed = int((time.monotonic() - started) * 1000)
             safe_err = self._redactor.redact_text(str(exc))
             return PrecheckResult(
@@ -334,6 +357,8 @@ class PrecheckRunner:
                 duration_ms=elapsed,
                 error=f"Failed to execute precheck command: {safe_err}",
             )
+        finally:
+            _close_jobs(jobs)
 
         elapsed = int((time.monotonic() - started) * 1000)
         return PrecheckResult(

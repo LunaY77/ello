@@ -1,6 +1,7 @@
 """list_skills 与 find_skill：两级目录与覆盖、项目根、frontmatter 校验、无效项与读取失败。"""
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from ello_agent import DirectoryLibrary
 from ello_agent.environment import LocalEnvironment
 from ello_agent.skills import LoadedSkill, SkillLevel, SkillList, SkillLoader, SkillProblem, find_skill, list_skills
-from tests.support import write_skill
+from tests.support import symlinks_supported, write_skill
 
 
 @pytest.fixture
@@ -89,6 +90,7 @@ async def test_candidates_skip_dot_entries_files_and_directories_without_skill_m
     assert listed.problems == ()
 
 
+@pytest.mark.skipif(not symlinks_supported(), reason="requires symlink creation privilege")
 async def test_skill_md_linked_to_a_directory_is_skipped_silently(repo: Path, tmp_path: Path) -> None:
     (tmp_path / "elsewhere").mkdir()
     (repo / ".ello/skills/x").mkdir(parents=True)
@@ -97,6 +99,7 @@ async def test_skill_md_linked_to_a_directory_is_skipped_silently(repo: Path, tm
     assert await find_skill(LocalEnvironment(repo), None, "x") is None
 
 
+@pytest.mark.skipif(not symlinks_supported(), reason="requires symlink creation privilege")
 async def test_symlinked_skill_directory_is_loaded(repo: Path, tmp_path: Path) -> None:
     write_skill(tmp_path / "shared", "linked")
     (repo / ".ello/skills").mkdir(parents=True)
@@ -182,7 +185,10 @@ async def test_invalid_project_skill_falls_back_to_user_skill(home: Path, repo: 
     assert isinstance(found, LoadedSkill) and found.skill.level == SkillLevel.USER
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="requires POSIX non-root directory chmod(0) enforcement",
+)
 async def test_unreadable_skills_directory_is_one_problem_and_other_level_still_loads(home: Path, repo: Path) -> None:
     write_skill(home / "skills", "user-skill")
     locked = repo / ".ello/skills"

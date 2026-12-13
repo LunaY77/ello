@@ -207,10 +207,13 @@ def _parse_git_porcelain(output: str) -> list[str]:
 
 
 async def _run_git(cwd: Path, *args: str) -> str | None:
+    import shutil
+
     proc: asyncio.subprocess.Process | None = None
+    git_bin = shutil.which("git") or "git"
     try:
         proc = await asyncio.create_subprocess_exec(
-            "git",
+            git_bin,
             *args,
             cwd=cwd,
             stdin=asyncio.subprocess.DEVNULL,
