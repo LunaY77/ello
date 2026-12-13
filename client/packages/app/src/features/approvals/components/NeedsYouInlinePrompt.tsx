@@ -40,7 +40,7 @@ export function NeedsYouInlinePrompt({
       <div
         data-testid="needs-you-inline-resolved"
         data-item-id={itemId}
-        className="flex min-h-[30px] items-center gap-2 rounded-[7px] px-2 py-1 text-[12.5px] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.03]"
+        className="ello-enter-morph flex min-h-[30px] items-center gap-2 rounded-[7px] px-2 py-1 text-[12.5px] text-muted-foreground transition-colors duration-[120ms] hover:bg-foreground/[0.03]"
       >
         <Check
           aria-hidden
@@ -55,7 +55,7 @@ export function NeedsYouInlinePrompt({
           type="button"
           data-testid="needs-you-inline-view-btn"
           onClick={handleOpen}
-          className="ml-auto inline-flex h-[22px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground transition-transform duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+          className="ello-press ml-auto inline-flex h-[22px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2 text-[11px] font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
         >
           View
         </button>
@@ -88,7 +88,7 @@ export function NeedsYouInlinePrompt({
         type="button"
         data-testid="needs-you-inline-open-btn"
         onClick={handleOpen}
-        className="inline-flex h-[24px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2.5 text-[12px] font-medium text-foreground transition-transform duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring active:scale-[0.97]"
+        className="ello-press inline-flex h-[24px] shrink-0 items-center rounded-[6px] border border-border bg-secondary px-2.5 text-[12px] font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
       >
         Open
       </button>

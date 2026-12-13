@@ -13,7 +13,6 @@
 :root {
   --radius: 8px;
   --chat-column-max-w: calc(720rem / 14);
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --background: #ffffff;
   --foreground: #0f1012;
   --card: #fafafa;
@@ -108,8 +107,28 @@
     0 6px 20px -4px rgb(0 0 0 / 0.1),
     0 0 0 1px color-mix(in srgb, var(--foreground) 4%, transparent);
   --shadow-lg: 0 16px 40px -12px rgb(0 0 0 / 0.18), 0 2px 6px rgb(0 0 0 / 0.06);
+  /* 全局动效曲线、时长与缩放 Token（统一单一数据源，含 Owner 两项覆盖裁决） */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-drawer-smooth: ease-in-out;
+  --ease-tab: ease-in-out;
+  --ease-row: ease;
+  --ease-hover: ease;
+  --duration-instant: 0ms;
+  --duration-exit: 110ms;
+  --duration-press: 120ms;
+  --duration-micro: 150ms;
+  --duration-morph: 160ms;
+  --duration-row: 180ms;
+  --duration-expand: 200ms;
+  --duration-tab: 220ms;
+  --duration-drawer: 500ms;
+  --scale-press: 0.97;
+  --scale-press-subtle: 0.98;
+  --scale-popover-from: 0.96;
+  --scale-dialog-from: 0.97;
+  --blur-morph: 2px;
   color-scheme: light;
 }
 
@@ -357,6 +376,10 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-drawer-smooth: ease-in-out;
+  --ease-tab: ease-in-out;
+  --ease-row: ease;
+  --ease-hover: ease;
   --animate-breathe: breathe 2.2s ease-in-out infinite;
   --animate-shimmer: shimmer 1.2s ease-in-out infinite alternate;
   --animate-progress-spin: progress-spin 1.6s linear infinite;
@@ -418,7 +441,7 @@
     *,
     *::before,
     *::after {
-      animation-duration: 0.01ms !important;
+      animation-duration: 0s !important;
       animation-iteration-count: 1 !important;
       /* 必须使用 0s 而非 0.01ms：否则会给 body 隐式加上 transition: all 0.01ms，
          导致 Radix Select 锁滚时 margin-right 补白晚于 overflow: hidden 一帧生效而产生水平抖动 */
@@ -429,6 +452,134 @@
     .animate-spin,
     .animate-progress-spin {
       animation: none !important;
+    }
+  }
+}
+
+/* 统一动效复用原语：触觉按压阻尼（显式过渡独立 CSS scale 属性以兼容 Tailwind v4）、产物/附件微缩放落位、审批双胶囊 blur 桥接形变与触发器原点浮层 */
+@layer components {
+  .ello-press {
+    scale: 1;
+    transition-property:
+      transform, scale, background-color, border-color, color, opacity,
+      box-shadow;
+    transition-duration: var(--duration-press);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .ello-press:active:not(:disabled) {
+    scale: var(--scale-press);
+  }
+
+  .ello-press-subtle {
+    scale: 1;
+    transition-property:
+      transform, scale, background-color, border-color, color, opacity,
+      box-shadow;
+    transition-duration: var(--duration-press);
+    transition-timing-function: var(--ease-out);
+  }
+
+  .ello-press-subtle:active:not(:disabled) {
+    scale: var(--scale-press-subtle);
+  }
+
+  /* 产物胶囊、附件缩略图与排队消息项落位（从 scale(0.96) 起步，严禁 scale(0)） */
+  .ello-enter-chip {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    transition:
+      opacity var(--duration-morph) var(--ease-out),
+      transform var(--duration-morph) var(--ease-out),
+      scale var(--duration-press) var(--ease-out),
+      background-color var(--duration-press) var(--ease-out),
+      border-color var(--duration-press) var(--ease-out),
+      color var(--duration-press) var(--ease-out);
+    @starting-style {
+      opacity: 0;
+      transform: scale(var(--scale-popover-from)) translateY(3px);
+    }
+  }
+
+  /* 审批双胶囊与 NeedsYou 状态收敛的轻模糊跨态桥接（160ms var(--ease-out) + blur(2px) -> 0） */
+  .ello-enter-morph {
+    opacity: 1;
+    transform: scale(1) translateX(0);
+    filter: blur(0);
+    transition:
+      opacity var(--duration-morph) var(--ease-out),
+      transform var(--duration-morph) var(--ease-out),
+      filter var(--duration-morph) var(--ease-out);
+    @starting-style {
+      opacity: 0;
+      transform: scale(var(--scale-dialog-from)) translateX(4px);
+      filter: blur(var(--blur-morph));
+    }
+  }
+
+  .ello-enter-morph--return {
+    transition-duration: var(--duration-press);
+  }
+
+  /* 非 Radix 自定位浮层（@ / 补全菜单、ModelPicker 二级 Flyout）触发器原点入场 */
+  .ello-enter-popover {
+    opacity: 1;
+    transform: scale(1) translate3d(0, 0, 0);
+    transition:
+      opacity 130ms var(--ease-out),
+      transform 130ms var(--ease-out);
+  }
+
+  .ello-enter-popover[data-placement='top'] {
+    transform-origin: bottom center;
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.985) translate3d(0, 4px, 0);
+    }
+  }
+
+  .ello-enter-popover[data-placement='bottom'] {
+    transform-origin: top center;
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.985) translate3d(0, -4px, 0);
+    }
+  }
+
+  .ello-enter-popover[data-flyout-side='right'] {
+    transform-origin: top left;
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.97) translate3d(-4px, 0, 0);
+    }
+  }
+
+  .ello-enter-popover[data-flyout-side='left'] {
+    transform-origin: top right;
+    @starting-style {
+      opacity: 0;
+      transform: scale(0.97) translate3d(4px, 0, 0);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    /* 双保险：同时归零按压缩放变量与规则（且不与 transform: none 同块，防止 LightningCSS 压缩剔除 scale: 1 !important） */
+    :root {
+      --scale-press: 1;
+      --scale-press-subtle: 1;
+    }
+
+    .ello-press:active:not(:disabled),
+    .ello-press-subtle:active:not(:disabled) {
+      scale: 1 !important;
+    }
+
+    .ello-enter-chip,
+    .ello-enter-morph,
+    .ello-enter-popover {
+      transition: none !important;
+      transform: none !important;
+      filter: none !important;
     }
   }
 }

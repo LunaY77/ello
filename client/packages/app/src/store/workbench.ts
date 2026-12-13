@@ -2514,7 +2514,7 @@ const useWorkbenchStore = create<WorkbenchStore>()((set, get) => {
             window.innerWidth > 0 &&
             window.innerWidth < 1200
           ) {
-            getPrefsActions().setRightPanelOpen(false);
+            getPrefsActions().setRightPanelOpen(false, { instant: true });
           }
           if (tab.kind === 'code') {
             const targetFile = tab.file ?? 'README.md';

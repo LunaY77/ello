@@ -407,10 +407,11 @@ export const SessionRow = memo(function SessionRow({
           data-session-kind={session.session_kind}
           data-slot="session-row"
           className={cn(
-            'group/row relative flex h-6 items-center rounded-[6px] transition-colors duration-[120ms]',
+            /* Owner 覆盖裁决 ②：会话列表行选中态切换采用 180ms ease 柔和渐变 */
+            'group/row relative flex h-6 items-center rounded-[6px] transition-[background-color,border-color,color] duration-[180ms] ease-[var(--ease-row)]',
             current
               ? 'bg-accent font-medium text-foreground'
-              : 'text-sidebar-foreground hover:bg-accent/60',
+              : 'text-sidebar-foreground pointer-hover:hover:bg-accent/60',
           )}
         >
           <Link

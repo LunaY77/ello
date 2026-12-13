@@ -277,8 +277,11 @@ export function ModelPickerPopover({
         return;
       }
 
+      // 优先读取未受 CSS transform 缩放影响的真实布局高度 offsetHeight，避免入场 scale 动画首帧算偏 flyoutTop
       const measuredFlyoutHeight =
-        flyoutRef.current?.getBoundingClientRect().height ?? 0;
+        (flyoutRef.current?.offsetHeight ||
+          flyoutRef.current?.getBoundingClientRect().height) ??
+        0;
       const containerHeight = containerRect.bottom - containerRect.top;
       if (containerHeight <= 0 && measuredFlyoutHeight <= 0) {
         return;
@@ -907,7 +910,10 @@ export function ModelPickerPopover({
                       : 'right-full pr-1.5',
                   )}
                 >
-                  <div className="max-h-[min(320px,calc(100vh-110px))] w-[192px] overflow-y-auto rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none">
+                  <div
+                    data-flyout-side={flyoutSide}
+                    className="ello-enter-popover max-h-[min(320px,calc(100vh-110px))] w-[192px] overflow-y-auto rounded-[8px] border border-border bg-popover p-1.5 text-popover-foreground shadow-none"
+                  >
                     {!flyoutModel.available ? (
                       <div
                         role="alert"

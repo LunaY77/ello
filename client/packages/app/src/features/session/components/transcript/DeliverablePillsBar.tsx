@@ -295,7 +295,7 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
               onClick={(event) => {
                 handleOpen(item, event.metaKey || event.ctrlKey);
               }}
-              className="inline-flex h-7 max-w-[220px] cursor-pointer items-center gap-1.5 rounded-md border border-border bg-secondary/60 px-2 text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
+              className="ello-enter-chip ello-press-subtle inline-flex h-7 max-w-[220px] cursor-pointer items-center gap-1.5 rounded-md border border-border bg-secondary/60 px-2 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring"
             >
               <DeliverableIcon category={item.category} />
               <span className="truncate font-mono text-[11.5px]">{name}</span>
@@ -311,7 +311,7 @@ export const DeliverablePillsBar = memo(function DeliverablePillsBar({
             onClick={() => {
               setExpanded((prev) => !prev);
             }}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 text-2xs font-medium text-muted-foreground transition-colors duration-[120ms] hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+            className="ello-press-subtle inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 text-2xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
           >
             <span>
               {expanded

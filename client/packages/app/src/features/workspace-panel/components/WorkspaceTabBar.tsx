@@ -497,10 +497,10 @@ export function WorkspaceTabBar({
             data-tab-id="info"
             data-selected={effectiveActiveTab === 'info'}
             className={cn(
-              'tab-wrap app-no-drag inline-flex h-7 shrink-0 items-center rounded-[6px] text-[12px] transition-[background-color]',
+              'tab-wrap app-no-drag inline-flex h-7 shrink-0 items-center rounded-[6px] text-[12px] transition-[background-color,color,transform] duration-[220ms] ease-[var(--ease-tab)]',
               effectiveActiveTab === 'info'
-                ? 'bg-accent/85 font-medium text-foreground'
-                : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
+                ? '[transform:translateY(-1px)] bg-accent/85 font-medium text-foreground'
+                : '[transform:translateY(0)] text-muted-foreground pointer-hover:hover:bg-accent/45 pointer-hover:hover:text-foreground',
             )}
           >
             <button
@@ -564,14 +564,16 @@ export function WorkspaceTabBar({
                   }
                 }}
                 className={cn(
-                  'tab-wrap app-no-drag group relative inline-flex h-7 items-center rounded-[6px] text-[12px] transition-[background-color]',
+                  'tab-wrap app-no-drag group relative inline-flex h-7 items-center rounded-[6px] text-[12px]',
+                  isDragging
+                    ? 'opacity-55 transition-none'
+                    : 'transition-[background-color,color,transform] duration-[220ms] ease-[var(--ease-tab)]',
                   isSoleOverflowActive
                     ? 'max-w-full min-w-0 shrink'
                     : 'max-w-[164px] min-w-[76px] shrink-0',
                   isSelected
-                    ? 'bg-accent/85 font-medium text-foreground'
-                    : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground',
-                  isDragging && 'opacity-55',
+                    ? '[transform:translateY(-1px)] bg-accent/85 font-medium text-foreground'
+                    : '[transform:translateY(0)] text-muted-foreground pointer-hover:hover:bg-accent/45 pointer-hover:hover:text-foreground',
                   isKbGrabbed &&
                     'outline-1 outline-foreground/50 outline-dashed',
                 )}
