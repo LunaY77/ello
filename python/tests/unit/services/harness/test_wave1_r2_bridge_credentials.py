@@ -38,12 +38,11 @@ from ello.services.harness.run_auth import (
 from ello.services.permissions import PermissionAction, PermissionEngine, PermissionPolicy, RiskLevel
 from ello_agent import AgentSpec
 from ello_agent.models import ResolvedModel
+from tests.support import write_python_cli_script
 
 
 def _write_exec(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, body)
 
 
 async def _unused_completion(*_args: Any, **_kwargs: Any) -> AsyncGenerator[dict[str, Any], None]:
@@ -86,8 +85,9 @@ def test_internal_bridge_client_four_level_resolution_and_fail_closed_permission
             dispatch_id="sdsp_codex_1",
         ),
     )
-    assert stat.S_IMODE(auth_file.stat().st_mode) == 0o600
-    assert stat.S_IMODE(auth_dir.stat().st_mode) == 0o700
+    if os.name == "posix":
+        assert stat.S_IMODE(auth_file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(auth_dir.stat().st_mode) == 0o700
 
     client_l3 = InternalBridgeClient(
         env={ELLO_RUN_AUTH_FILE_ENV: str(auth_file)},
@@ -127,16 +127,17 @@ def test_internal_bridge_client_four_level_resolution_and_fail_closed_permission
     assert captured_headers[-1]["authorization"] == "Bearer tok_agy_root_0600"
     assert captured_headers[-1]["x-ello-session-id"] == "ses_agy_77"
 
-    insecure_file = auth_dir / "insecure.json"
-    insecure_file.write_text(auth_file.read_text(encoding="utf-8"), encoding="utf-8")
-    os.chmod(insecure_file, 0o644)
-    bad_perm_client = InternalBridgeClient(
-        env={ELLO_RUN_AUTH_FILE_ENV: str(insecure_file)},
-        transport=transport,
-    )
-    with pytest.raises(AgentCliError) as exc_info:
-        bad_perm_client.request("GET", "/internal/v1/items")
-    assert exc_info.value.error_code == "MISSING_BRIDGE_CREDENTIALS"
+    if os.name == "posix":
+        insecure_file = auth_dir / "insecure.json"
+        insecure_file.write_text(auth_file.read_text(encoding="utf-8"), encoding="utf-8")
+        os.chmod(insecure_file, 0o644)
+        bad_perm_client = InternalBridgeClient(
+            env={ELLO_RUN_AUTH_FILE_ENV: str(insecure_file)},
+            transport=transport,
+        )
+        with pytest.raises(AgentCliError) as exc_info:
+            bad_perm_client.request("GET", "/internal/v1/items")
+        assert exc_info.value.error_code == "MISSING_BRIDGE_CREDENTIALS"
 
     traversal_client = InternalBridgeClient(
         env={
@@ -237,7 +238,8 @@ for raw in sys.stdin:
 
     raw_obs = await asyncio.to_thread(observed.read_text, encoding="utf-8")
     snap = json.loads(raw_obs)
-    assert snap["mode"] == 0o600
+    if os.name == "posix":
+        assert snap["mode"] == 0o600
     assert snap["payload"]["run_token"] == cdx_tok
     assert snap["payload"]["bridge_url"] == "http://127.0.0.1:45555"
     assert snap["payload"]["dispatch_id"] == "sdsp_99"
@@ -366,7 +368,8 @@ for raw in sys.stdin:
     raw_agy_obs = await asyncio.to_thread(observed.read_text, encoding="utf-8")
     snap = json.loads(raw_agy_obs)
     assert snap["bridge_url"] == "http://127.0.0.1:46666"
-    assert snap["mode"] == 0o600
+    if os.name == "posix":
+        assert snap["mode"] == 0o600
     assert snap["payload"]["run_token"] == agy_tok
     assert snap["perm_resp"]["result"]["outcome"] == {"outcome": "selected", "optionId": "allow_1"}
     assert not await asyncio.to_thread(os.path.exists, snap["auth_file"])

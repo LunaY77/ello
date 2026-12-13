@@ -21,6 +21,7 @@ import httpx
 
 from ello.core.logging import log
 from ello.services.connectors.secrets import SecretStore
+from ello_agent.environment import resolve_argv_executable
 
 from ._subprocess import CommandResult, build_safe_subprocess_env
 from .errors import GitHubAuthError, GitHubValidationError
@@ -221,8 +222,9 @@ def build_isolated_gh_env(*, strip_token_env: bool = True, base_env: Mapping[str
 
 async def _default_gh_runner(argv: Sequence[str], env: Mapping[str, str], timeout: float) -> CommandResult:
     assert_github_cli_argv_allowed(argv)
+    launch_argv = resolve_argv_executable(argv, env=env)
     proc = await asyncio.create_subprocess_exec(
-        *argv,
+        *launch_argv,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,

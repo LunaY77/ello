@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from ello_agent.environment import resolve_argv_executable
+
 _SENSITIVE_ENV_PREFIXES: tuple[str, ...] = (
     "ELLO_API_TOKEN",
     "ELLO_SERVER_TOKEN",
@@ -93,8 +95,9 @@ async def run_subprocess(
         raise ValueError("argv must not be empty")
     env = build_safe_subprocess_env(env_extra)
     cwd_str = str(cwd) if cwd is not None else None
+    launch_argv = resolve_argv_executable(argv, env=env)
     proc = await asyncio.create_subprocess_exec(
-        *argv,
+        *launch_argv,
         cwd=cwd_str,
         env=env,
         stdin=asyncio.subprocess.PIPE if stdin_data is not None else asyncio.subprocess.DEVNULL,

@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 from pathlib import Path
 
 import pytest
@@ -15,12 +14,11 @@ from ello.services.harness.agy_auth import (
     extract_agy_login_answer,
     validate_agy_oauth_url,
 )
+from tests.support import write_python_cli_script
 
 
 def _write_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, body)
 
 
 VALID_OAUTH_URL = (

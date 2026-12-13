@@ -17,8 +17,8 @@ def resolve(env: Environment, path: str | Path) -> Path:
 
 
 def display_path(path: Path, cwd: Path) -> str:
-    """位于执行目录内时显示为相对路径，否则显示绝对路径。"""
-    return str(path.relative_to(cwd)) if path.is_relative_to(cwd) else str(path)
+    """位于执行目录内时显示为相对路径（统一使用 `/` 分隔符），否则显示绝对路径。"""
+    return path.relative_to(cwd).as_posix() if path.is_relative_to(cwd) else str(path)
 
 
 def display_arg(path: str, cwd: Path | None) -> str:

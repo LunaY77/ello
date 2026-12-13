@@ -263,6 +263,7 @@ async def test_tool_calls_in_summary_response_are_dropped() -> None:
 
 
 async def test_file_lists_are_generated_merged_and_inherited(tmp_path: Path) -> None:
+    elsewhere = str((tmp_path.parent / "elsewhere" / "c.py").resolve())
     history = [
         user("task"),
         call("read", "1", file_path="a.py"),
@@ -275,7 +276,7 @@ async def test_file_lists_are_generated_merged_and_inherited(tmp_path: Path) -> 
         result("bash", "4"),
         answer(),
         user("more"),
-        call("write", "5", file_path="/elsewhere/c.py"),
+        call("write", "5", file_path=elsewhere),
         result("write", "5"),
         call("read", "6", file_path="d.py"),
         result("read", "6"),
@@ -290,7 +291,7 @@ async def test_file_lists_are_generated_merged_and_inherited(tmp_path: Path) -> 
     await compactor(context, Summarizer(summary()), cwd=tmp_path).compact("manual", Recorder())
     second = context.last_checkpoint
     assert second is not None
-    assert (second.read_files, second.modified_files) == (("a.py", "d.py"), ("b.py", "/elsewhere/c.py"))
+    assert (second.read_files, second.modified_files) == (("a.py", "d.py"), ("b.py", elsewhere))
     assert "## Files" not in second.summary
 
 

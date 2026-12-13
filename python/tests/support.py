@@ -8,12 +8,14 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+import psutil
 import pytest
 from pydantic import BaseModel
 
@@ -65,12 +67,26 @@ def call_of(name: str, args: str | dict[str, Any] = "{}", call_id: str = "call")
     return tool_call(name, arguments, call_id)
 
 
-async def wait_gone(pid: int) -> None:
-    """等待进程消失；超过 5 秒则失败。"""
-    for _ in range(100):
+def _pid_alive(pid: int) -> bool:
+    if sys.platform != "win32":
         try:
             os.kill(pid, 0)
         except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
+    try:
+        proc = psutil.Process(pid)
+        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+        return False
+
+
+async def wait_gone(pid: int) -> None:
+    """等待进程消失；超过 5 秒则失败。"""
+    for _ in range(100):
+        if not _pid_alive(pid):
             return
         await asyncio.sleep(0.05)
     raise AssertionError(f"process {pid} still alive")
@@ -93,12 +109,18 @@ async def wait_pid_file(path: Path, *, attempts: int = 250, interval: float = 0.
 
 
 def marker_pids(marker: str) -> list[int]:
-    """argv[0] 为 marker 的进程（由 `exec -a <marker> ...` 启动）；经 `ps` 查询，Linux 与 macOS 通用。"""
+    """查询带 marker 标记的进程：POSIX 按 `ps` 匹配 argv[0]，Windows 按 `psutil` 匹配命令行。"""
+    found: list[int] = []
+    if sys.platform == "win32":
+        for proc in psutil.process_iter():
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                if any(marker in arg for arg in proc.cmdline()):
+                    found.append(proc.pid)
+        return found
     ps_bin = shutil.which("ps") or "/bin/ps"
     listing = subprocess.run(  # noqa: S603  # 查询测试进程列表，固定参数
         [ps_bin, "-A", "-o", "pid=,args="], capture_output=True, text=True, check=True
     ).stdout
-    found: list[int] = []
     for line in listing.splitlines():
         pid, _, args = line.strip().partition(" ")
         if args.split(" ", 1)[0] == marker:
@@ -116,11 +138,58 @@ async def wait_marker(marker: str) -> int:
 
 
 def kill_markers(*markers: str) -> None:
-    """SIGKILL 仍然存活的 marker 进程；测试失败时清理现场。"""
+    """强杀仍然存活的 marker 进程；测试失败时清理现场。"""
     for marker in markers:
         for pid in marker_pids(marker):
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(pid, signal.SIGKILL)
+            if sys.platform != "win32":
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            else:
+                with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                    psutil.Process(pid).kill()
+
+
+def write_python_cli_script(path: Path, body: str) -> Path:
+    """跨平台生成可执行 Python CLI 测试桩脚本：POSIX 用 shebang + 0700，Windows 生成 `.py` + `.cmd` 封装。"""
+    cleaned = body.lstrip("\n")
+    if sys.platform != "win32":
+        path.write_text(f"#!{sys.executable}\n{cleaned}", encoding="utf-8")
+        path.chmod(0o700)
+        return path
+    py_path = path.with_name(f"{path.name}.py")
+    cmd_path = path.with_name(f"{path.name}.cmd")
+    py_path.write_text(cleaned, encoding="utf-8")
+    cmd_content = (
+        f'@echo off\r\nset PYTHONIOENCODING=utf-8\r\nset PYTHONUTF8=1\r\n"{sys.executable}" "{py_path}" %*\r\n'
+    )
+    cmd_path.write_text(cmd_content, encoding="utf-8")
+    return cmd_path
+
+
+_symlinks_cache: list[bool] = []
+
+
+def symlinks_supported() -> bool:
+    """探测当前进程是否有权创建符号链接（Windows 未开开发者模式/非管理员通常返回 False）。"""
+    if _symlinks_cache:
+        return _symlinks_cache[0]
+    if sys.platform != "win32":
+        _symlinks_cache.append(True)
+        return True
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        target = base / "t.txt"
+        target.write_text("x", encoding="utf-8")
+        try:
+            (base / "l.txt").symlink_to(target)
+        except OSError:
+            supported = False
+        else:
+            supported = True
+    _symlinks_cache.append(supported)
+    return supported
 
 
 def delay_pipe_connection(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:

@@ -30,6 +30,7 @@ from ello import __version__
 from ello.core.errors import DomainError, TosViolationError
 from ello.core.logging import log
 from ello.services.realtime import RealtimeHub, SecretRedactor
+from ello_agent.environment import process_group_spawn_kwargs, resolve_argv_executable
 
 from .agy_acp_handle import AgyDualTrackHandle
 from .agy_acp_pool import DEFAULT_SHARED_SERVER_IDLE_SECONDS, AgyAcpSharedServerPool
@@ -112,7 +113,8 @@ def _binary_cache_signature(executable: str, home_dir: Path) -> str:
 
 def _prepare_discovery_home(source_home: Path, target_home: Path) -> None:
     """在隔离临时目录中仅软链 `skills` 并复制必要认证标记，绝不复制对话数据库。"""
-    target_home.parent.chmod(0o700)
+    if os.name == "posix":
+        target_home.parent.chmod(0o700)
     target_home.mkdir(mode=0o700, parents=True, exist_ok=True)
     skills_src = source_home / "skills"
     skills_dst = target_home / "skills"
@@ -460,14 +462,15 @@ class AgyHarness(SubprocessHarness):
                 app_data_name,
             ]
             assert_not_toolless_proxy_argv(argv)
+            launch_argv = resolve_argv_executable(argv, env=env)
             proc = await asyncio.create_subprocess_exec(
-                *argv,
+                *launch_argv,
                 cwd=str(tmp_root),
                 env=env,
                 stdin=PIPE,
                 stdout=PIPE,
                 stderr=PIPE,
-                start_new_session=True,
+                **process_group_spawn_kwargs(),
                 limit=ACP_MAX_LINE_BYTES,
             )
             client = AgyAcpClient(proc, stop_grace_seconds=2.0)

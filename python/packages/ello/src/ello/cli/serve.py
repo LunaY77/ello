@@ -11,7 +11,9 @@ import secrets
 import shutil
 import signal
 import stat
+import sys
 import tempfile
+import time
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -67,20 +69,46 @@ def _validate_listen_host(host: str, allow_remote: bool) -> None:
         raise ValueError("非回环监听必须开启 allow_remote")
 
 
+def _replace_file_atomic(src: str, dst: Path) -> None:
+    """原子替换目标文件；Windows 下对杀软或并发读取短暂占用引发的 `PermissionError` 做短退避重试。"""
+    if sys.platform != "win32":
+        os.replace(src, dst)
+        return
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+        else:
+            return
+
+
 def token_file(path: Path, override: str | None) -> str:
-    """读取或生成 API Bearer Token，并以 0600 权限原子落盘。"""
-    existing = path.read_text().strip() if path.is_file() and not path.is_symlink() else None
+    """读取或生成 API Bearer Token，并以 0600 权限原子落盘（Windows 跳过 POSIX 位掩码检查）。"""
+    existing = path.read_text(encoding="utf-8").strip() if path.is_file() and not path.is_symlink() else None
     token = override or existing or secrets.token_urlsafe(32)
     if not token.isascii() or not token.isprintable() or any(c.isspace() for c in token):
         raise ValueError("API token 无效")
-    if token != existing or path.stat().st_mode & 0o077:
+    needs_perm_fix = os.name == "posix" and bool(path.stat().st_mode & 0o077) if existing is not None else False
+    if token != existing or needs_perm_fix:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-            tmp.write((token + "\n").encode())
-            tmp.flush()
-            os.fsync(tmp.fileno())
-        os.chmod(tmp.name, 0o600)
-        os.replace(tmp.name, path)
+        tmp_name: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                tmp_name = tmp.name
+                tmp.write((token + "\n").encode("utf-8"))
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            if os.name == "posix":
+                os.chmod(tmp_name, 0o600)
+            _replace_file_atomic(tmp_name, path)
+            tmp_name = None
+        finally:
+            if tmp_name is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_name)
     return token
 
 
@@ -90,6 +118,40 @@ class _SignalLessServer(uvicorn.Server):
     @contextlib.contextmanager
     def capture_signals(self) -> Generator[None]:
         yield
+
+
+@contextlib.contextmanager
+def _bind_shutdown_signals(loop: asyncio.AbstractEventLoop, on_signal: Any) -> Generator[None]:
+    """跨平台绑定停机信号：POSIX 用事件循环信号句柄，Windows 用 `signal.signal + call_soon_threadsafe`。"""
+    if sys.platform != "win32":
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, on_signal)
+        try:
+            yield
+        finally:
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.remove_signal_handler(sig)
+        return
+
+    win_signals: list[signal.Signals] = [signal.SIGINT, signal.SIGTERM]
+    sigbreak = getattr(signal, "SIGBREAK", None)
+    if isinstance(sigbreak, signal.Signals):
+        win_signals.append(sigbreak)
+
+    def _win_signal_handler(_signum: int, _frame: Any) -> None:
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(on_signal)
+
+    prev_handlers: dict[signal.Signals, Any] = {}
+    for sig in win_signals:
+        with contextlib.suppress(ValueError, OSError):
+            prev_handlers[sig] = signal.signal(sig, _win_signal_handler)
+    try:
+        yield
+    finally:
+        for sig, prev in prev_handlers.items():
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(sig, prev)
 
 
 def _make_lifespan(runtime: AppRuntime, server: uvicorn.Server, host: str, port: int) -> Any:
@@ -116,16 +178,13 @@ def _make_lifespan(runtime: AppRuntime, server: uvicorn.Server, host: str, port:
             interrupted_runs=len(report.interrupted_run_ids),
         )
         loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, on_signal)
-        try:
-            yield
-        finally:
-            for sig in (signal.SIGTERM, signal.SIGINT):
-                loop.remove_signal_handler(sig)
-            if shutdown_tasks and not shutdown_tasks[0].done():
-                await asyncio.gather(shutdown_tasks[0], return_exceptions=True)
-            await runtime.close()
+        with _bind_shutdown_signals(loop, on_signal):
+            try:
+                yield
+            finally:
+                if shutdown_tasks and not shutdown_tasks[0].done():
+                    await asyncio.gather(shutdown_tasks[0], return_exceptions=True)
+                await runtime.close()
 
     return lifespan
 
@@ -183,9 +242,12 @@ async def _doctor_checks(paths: Paths) -> list[tuple[str, bool, str]]:
 
     token_path = paths.run / "api.token"
     if token_path.is_file():
-        mode = stat.S_IMODE(token_path.stat().st_mode)
-        ok = (mode & 0o077) == 0
-        results.append(("token", ok, f"mode={oct(mode)}"))
+        if os.name == "posix":
+            mode = stat.S_IMODE(token_path.stat().st_mode)
+            ok = (mode & 0o077) == 0
+            results.append(("token", ok, f"mode={oct(mode)}"))
+        else:
+            results.append(("token", True, "present (non-POSIX permissions)"))
     else:
         results.append(("token", True, "尚未生成（首次 serve 时创建）"))
 
@@ -232,7 +294,7 @@ def token_cmd() -> None:
     """打印当前实例的 API Bearer Token。"""
     paths = _paths_from_env()
     try:
-        typer.echo((paths.run / "api.token").read_text().strip())
+        typer.echo((paths.run / "api.token").read_text(encoding="utf-8").strip())
     except OSError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from None

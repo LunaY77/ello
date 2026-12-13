@@ -18,7 +18,13 @@ from typing import Any, Final, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from ello.core.logging import log
-from ello_agent.environment import stop_process_group
+from ello_agent.environment import (
+    WinJobObject,
+    attach_process_to_job,
+    process_group_spawn_kwargs,
+    resolve_argv_executable,
+    stop_process_group,
+)
 
 from .agy_guard import (
     AGY_DISABLE_AUTO_UPDATE_ENV,
@@ -435,10 +441,10 @@ class AgyQuotaPoller:
 
         return self._commit_snapshot(snap, is_failure=(snap.status in {"error", "rate_limited"}))
 
-    async def _reap_proc(self, proc: asyncio.subprocess.Process) -> None:
+    async def _reap_proc(self, proc: asyncio.subprocess.Process, *, job: WinJobObject | None = None) -> None:
         if proc.returncode is None:
             with contextlib.suppress(ProcessLookupError, OSError):
-                await stop_process_group(proc.pid, 2.0)
+                await stop_process_group(proc.pid, 2.0, job_handle=job)
         with contextlib.suppress(ProcessLookupError, OSError, TimeoutError):
             await asyncio.wait_for(proc.wait(), timeout=2.0)
 
@@ -477,18 +483,33 @@ class AgyQuotaPoller:
         argv = [executable, "-p", "/usage", "--output-format", "json", "--print-timeout", "20s"]
         if self._gemini_dir is not None:
             argv.extend(["--gemini-dir", str(self._gemini_dir)])
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *argv,
+        launch_argv = resolve_argv_executable(argv, env=env)
+        creating = asyncio.ensure_future(
+            asyncio.create_subprocess_exec(
+                *launch_argv,
                 env=dict(env),
                 stdin=PIPE,
                 stdout=PIPE,
                 stderr=PIPE,
-                start_new_session=True,
+                **process_group_spawn_kwargs(),
             )
+        )
+        try:
+            proc = await asyncio.shield(creating)
+        except asyncio.CancelledError:
+            with contextlib.suppress(OSError, RuntimeError, asyncio.CancelledError):
+                spawned = await creating
+                spawned_job = attach_process_to_job(spawned.pid)
+                try:
+                    await self._reap_proc(spawned, job=spawned_job)
+                finally:
+                    if spawned_job is not None:
+                        spawned_job.close()
+            raise
         except OSError as exc:
             return AgyQuotaSnapshot(status="error", error_message=f"启动 agy /usage 失败：{exc}")
 
+        job = attach_process_to_job(proc.pid)
         try:
             if proc.stdin is not None:
                 proc.stdin.close()
@@ -498,15 +519,18 @@ class AgyQuotaPoller:
                     _read_stream_bounded(proc.stderr, _USAGE_MAX_STDERR_BYTES),
                 )
                 if stdout_truncated:
-                    await self._reap_proc(proc)
+                    await self._reap_proc(proc, job=job)
                 else:
                     await proc.wait()
         except TimeoutError:
-            await self._reap_proc(proc)
+            await self._reap_proc(proc, job=job)
             return AgyQuotaSnapshot(status="error", error_message="agy /usage 执行超时（30s）。")
         except asyncio.CancelledError:
-            await self._reap_proc(proc)
+            await self._reap_proc(proc, job=job)
             raise
+        finally:
+            if job is not None:
+                job.close()
 
         return self._decode_usage_result(
             executable,

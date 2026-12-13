@@ -18,7 +18,13 @@ from ello.core.database import Database
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
 from ello.models import ID_PREFIX_VERIFICATION_RECEIPT, VerificationReceiptRow, VerificationVerdict, generate_id
-from ello_agent.environment import stop_process_group
+from ello_agent.environment import (
+    WinJobObject,
+    attach_process_to_job,
+    process_group_spawn_kwargs,
+    resolve_argv_executable,
+    stop_process_group,
+)
 
 from .errors import SwarmInvalidStateError, SwarmScopeError
 
@@ -137,26 +143,32 @@ def _truncate_tail(text: str, max_bytes: int = MAX_RECEIPT_STDOUT_BYTES) -> str:
 
 async def _run_exec(argv: tuple[str, ...], *, cwd: Path, timeout_seconds: int) -> tuple[int, str]:
     """在目标目录以无 Shell 注入风险的 `create_subprocess_exec` 执行命令并捕获有界尾部输出。"""
+    launch_argv = resolve_argv_executable(argv)
+    job: WinJobObject | None = None
     try:
         proc = await asyncio.create_subprocess_exec(
-            *argv,
+            *launch_argv,
             cwd=str(cwd),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            start_new_session=True,
+            **process_group_spawn_kwargs(),
         )
     except OSError as exc:
         cmd_name = argv[0] if argv else "<empty>"
         return 127, _truncate_tail(f"Failed to execute command '{cmd_name}': {exc}")
+    job = attach_process_to_job(proc.pid)
     try:
         stdout_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_seconds)
     except TimeoutError:
         if proc.returncode is None and proc.pid > 0:
             with contextlib.suppress(ProcessLookupError, OSError):
-                await stop_process_group(proc.pid, _KILL_GRACE_SECONDS)
+                await stop_process_group(proc.pid, _KILL_GRACE_SECONDS, job_handle=job)
         with contextlib.suppress(ProcessLookupError, OSError):
             await proc.wait()
         return 124, f"Verification command timed out after {timeout_seconds}s."
+    finally:
+        if job is not None:
+            job.close()
     output_text = stdout_bytes.decode("utf-8", errors="replace").strip()
     return int(proc.returncode or 0), _truncate_tail(output_text)
 

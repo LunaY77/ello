@@ -3,6 +3,7 @@
 import asyncio
 import os
 import signal
+import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from uuid import uuid4
@@ -12,6 +13,8 @@ import pytest
 from ello_agent.environment import PROCESS_BUFFER_CHARS, LocalEnvironment, Process
 from ello_agent.environment import _process as process_module  # pyright: ignore[reportPrivateUsage]
 from tests.support import delay_pipe_connection, kill_markers, marker_pids, wait_gone, wait_marker
+
+_POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX bash/signals semantics")
 
 
 def _read_pids(path: Path) -> list[int]:
@@ -38,6 +41,7 @@ async def alive_for(process: Process, seconds: float) -> bool:
     return False
 
 
+@_POSIX_ONLY
 async def test_incremental_reads_with_offsets(env: LocalEnvironment) -> None:
     process = await env.commands.spawn("echo a; sleep 0.2; echo b >&2")
     first = await process.read(0, timeout=5)
@@ -50,6 +54,7 @@ async def test_incremental_reads_with_offsets(env: LocalEnvironment) -> None:
     assert (await process.read(0)).text == "a\nb\n"
 
 
+@_POSIX_ONLY
 async def test_write_and_close_stdin(env: LocalEnvironment) -> None:
     reader = await env.commands.spawn("read x; echo got:$x")
     await reader.write_stdin("hi\n")
@@ -64,6 +69,7 @@ async def test_write_and_close_stdin(env: LocalEnvironment) -> None:
     assert (await cat.read()).text == "partial"
 
 
+@_POSIX_ONLY
 async def test_buffer_keeps_the_most_recent_characters(env: LocalEnvironment) -> None:
     process = await env.commands.spawn("head -c 1500000 /dev/zero | tr '\\0' a; printf END")
     assert await process.wait() == 0
@@ -73,6 +79,7 @@ async def test_buffer_keeps_the_most_recent_characters(env: LocalEnvironment) ->
     assert (await process.read(600_000)).dropped == 0
 
 
+@_POSIX_ONLY
 async def test_read_timeout_waits_for_output_or_exit(env: LocalEnvironment) -> None:
     loop = asyncio.get_running_loop()
     quiet = await env.commands.spawn("sleep 100")
@@ -88,11 +95,13 @@ async def test_read_timeout_waits_for_output_or_exit(env: LocalEnvironment) -> N
     assert loop.time() - started < 5
 
 
+@_POSIX_ONLY
 async def test_unread_output_does_not_block_the_process(env: LocalEnvironment) -> None:
     process = await env.commands.spawn("yes | head -c 5000000")
     assert await asyncio.wait_for(process.wait(), 30) == 0
 
 
+@_POSIX_ONLY
 async def test_group_members_end_with_bash(env: LocalEnvironment, tmp_path: Path) -> None:
     process = await env.commands.spawn("sleep 100 & echo $! > child.pid; echo started")
     assert await asyncio.wait_for(process.wait(), 10) == 0
@@ -100,10 +109,13 @@ async def test_group_members_end_with_bash(env: LocalEnvironment, tmp_path: Path
     await wait_gone((await pids(tmp_path / "child.pid", 1))[0])
 
 
+@_POSIX_ONLY
 @pytest.mark.parametrize("disappears", [True, False])
 async def test_wait_after_group_cleanup_denied(
     env: LocalEnvironment, monkeypatch: pytest.MonkeyPatch, disappears: bool
 ) -> None:
+    if sys.platform == "win32":
+        return
     process = await env.commands.spawn("cat")
     killpg = os.killpg
 
@@ -130,6 +142,7 @@ async def test_wait_after_group_cleanup_denied(
                 await process.kill()
 
 
+@_POSIX_ONLY
 async def test_invalid_reads_and_closed_stdin(env: LocalEnvironment) -> None:
     process = await env.commands.spawn("echo abc; cat")
     total = (await process.read(0, timeout=5)).next_offset
@@ -149,6 +162,7 @@ async def test_invalid_reads_and_closed_stdin(env: LocalEnvironment) -> None:
     await exited.close_stdin()
 
 
+@_POSIX_ONLY
 async def test_spawn_failures(env: LocalEnvironment) -> None:
     with pytest.raises(FileNotFoundError):
         await env.commands.spawn("true", cwd="missing")
@@ -158,6 +172,7 @@ async def test_spawn_failures(env: LocalEnvironment) -> None:
     assert (await env.commands.run("echo still")).stdout == "still\n"
 
 
+@_POSIX_ONLY
 async def test_kill_terminates_members_that_ignore_sigterm(env: LocalEnvironment, tmp_path: Path) -> None:
     process = await env.commands.spawn("trap '' TERM; sleep 100 & echo $! > pids; echo $$ >> pids; sleep 100")
     members = await pids(tmp_path / "pids", 2)
@@ -170,6 +185,7 @@ async def test_kill_terminates_members_that_ignore_sigterm(env: LocalEnvironment
     assert await process.wait() == -9
 
 
+@_POSIX_ONLY
 async def test_kill_is_shared_idempotent_and_survives_caller_cancellation(
     env: LocalEnvironment, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -197,6 +213,7 @@ async def test_kill_is_shared_idempotent_and_survives_caller_cancellation(
     assert await asyncio.wait_for(cancelled.wait(), 5) == -9
 
 
+@_POSIX_ONLY
 async def test_cancelling_waiters_leaves_the_process_running(env: LocalEnvironment) -> None:
     process = await env.commands.spawn("sleep 100")
     for waiter in (process.wait(), process.read(0, timeout=60)):
@@ -209,6 +226,7 @@ async def test_cancelling_waiters_leaves_the_process_running(env: LocalEnvironme
     await process.kill()
 
 
+@_POSIX_ONLY
 async def test_aclose_ends_every_spawned_process(env: LocalEnvironment, tmp_path: Path) -> None:
     plain = await env.commands.spawn("sleep 100 & echo $! > a.pid; wait")
     stubborn = await env.commands.spawn("trap '' TERM; sleep 100 & echo $! > b.pid; wait")
@@ -224,6 +242,7 @@ async def test_aclose_ends_every_spawned_process(env: LocalEnvironment, tmp_path
     assert loop.time() - started < 0.1
 
 
+@_POSIX_ONLY
 async def test_aclose_during_spawn_kills_the_new_process(env: LocalEnvironment) -> None:
     marker = f"ello-spawn-{uuid4().hex}"
     spawning = asyncio.create_task(env.commands.spawn(f"exec -a {marker} sleep 100"))
@@ -234,6 +253,7 @@ async def test_aclose_during_spawn_kills_the_new_process(env: LocalEnvironment) 
     assert marker_pids(marker) == []
 
 
+@_POSIX_ONLY
 async def test_cancelled_spawn_kills_the_whole_group(env: LocalEnvironment, monkeypatch: pytest.MonkeyPatch) -> None:
     main, child = f"ello-main-{uuid4().hex}", f"ello-child-{uuid4().hex}"
     delay_pipe_connection(monkeypatch, 1.0)

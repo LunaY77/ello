@@ -9,7 +9,9 @@ import os
 import platform
 import shutil
 import stat
+import sys
 import sysconfig
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -19,7 +21,18 @@ from uuid import uuid4
 
 from loguru import logger
 
-from ._process import READ_CHUNK, LocalProcess, kill_remaining_group, terminate_group
+from ._process import (
+    READ_CHUNK,
+    LocalProcess,
+    WinJobObject,
+    attach_process_to_job,
+    ensure_win32_executable_in_env,
+    kill_remaining_group,
+    process_group_spawn_kwargs,
+    resolve_argv_executable,
+    shell_command_argv,
+    terminate_group,
+)
 from .base import (
     DEFAULT_MAX_OUTPUT_BYTES,
     CommandResult,
@@ -83,7 +96,14 @@ class LocalFileSystem:
     async def read(self, path: str | Path, format: Literal["bytes"]) -> bytes: ...
     async def read(self, path: str | Path, format: Literal["text", "bytes"] = "text") -> str | bytes:
         """读取文件；text 按 UTF-8 解码，非法字节替换为 U+FFFD。"""
-        data = await asyncio.to_thread(lambda: self._resolve(path).read_bytes())
+
+        def _read_bytes() -> bytes:
+            target = self._resolve(path)
+            if target.is_dir():
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(target))
+            return target.read_bytes()
+
+        data = await asyncio.to_thread(_read_bytes)
         return data if format == "bytes" else data.decode("utf-8", errors="replace")
 
     async def write(self, path: str | Path, data: str | bytes) -> EntryInfo:
@@ -92,11 +112,13 @@ class LocalFileSystem:
 
         def write() -> EntryInfo:
             target = self._resolve(path)
+            if target.is_dir():
+                raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(target))
             target.parent.mkdir(parents=True, exist_ok=True)
             temporary = target.parent / f".{target.name}.tmp-{os.getpid()}-{uuid4().hex[:8]}"
             try:
                 temporary.write_bytes(payload)
-                os.replace(temporary, target)
+                _replace_atomic(temporary, target)
             except BaseException:
                 temporary.unlink(missing_ok=True)
                 raise
@@ -207,6 +229,9 @@ def _make_dir(path: Path) -> bool:
     try:
         path.mkdir(parents=True)
     except FileExistsError:
+        for parent in path.parents:
+            if parent.exists() and not parent.is_dir():
+                raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(parent)) from None
         if not path.is_dir():
             raise
         return False
@@ -258,17 +283,18 @@ class LocalCommands:
             TimeoutError: 超过 timeout 秒。
             ValueError: `cmd` 为空序列。
         """
-        argv = _command_argv(cmd)
+        merged_env = {**self._env, **(envs or {})}
+        argv = _command_argv(cmd, env=merged_env)
         workdir = await asyncio.to_thread(self._workdir, cwd)
         creating = asyncio.ensure_future(
             asyncio.create_subprocess_exec(
                 *argv,
                 cwd=workdir,
-                env={**self._env, **(envs or {})},
+                env=merged_env,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                **process_group_spawn_kwargs(),
             )
         )
         try:
@@ -277,22 +303,28 @@ class LocalCommands:
             with contextlib.suppress(Exception):
                 process = await creating
                 if process.returncode is None:
-                    await asyncio.shield(terminate_group(process.pid, process.wait))
+                    job_cancel = attach_process_to_job(process.pid)
+                    try:
+                        await asyncio.shield(terminate_group(process.pid, process.wait, job_handle=job_cancel))
+                    finally:
+                        if job_cancel is not None:
+                            job_cancel.close()
             raise
         if process.stdout is None or process.stderr is None:
             raise RuntimeError("subprocess pipes missing")
+        job = attach_process_to_job(process.pid)
         logger.debug("Started command pid={} cwd={}", process.pid, workdir)
         stdout, stderr = _Capture(max_output_bytes, on_stdout), _Capture(max_output_bytes, on_stderr)
         stdout_task = asyncio.create_task(stdout.consume(process.stdout))
         stderr_task = asyncio.create_task(stderr.consume(process.stderr))
-        watcher_task = asyncio.create_task(_watch_exited_children(process, stdout_task, stderr_task))
+        watcher_task = asyncio.create_task(_watch_exited_children(process, stdout_task, stderr_task, job=job))
         try:
             async with asyncio.timeout(timeout):
                 await asyncio.gather(stdout_task, stderr_task)
                 exit_code = await process.wait()
         except TimeoutError as exc:
             logger.warning("Command pid={} timed out after {}s", process.pid, timeout)
-            await _cleanup_run_group(process)
+            await _cleanup_run_group(process, job=job)
             await _cancel_tasks(watcher_task, stdout_task, stderr_task)
             raise CommandTimeoutError(
                 f"Command timed out after {timeout}s",
@@ -300,11 +332,13 @@ class LocalCommands:
                 stderr=stderr.text(),
             ) from exc
         except BaseException:
-            await _cleanup_run_group(process)
+            await _cleanup_run_group(process, job=job)
             await _cancel_tasks(watcher_task, stdout_task, stderr_task)
             raise
         finally:
             await _cancel_tasks(watcher_task)
+            if job is not None:
+                job.close()
         await asyncio.shield(kill_remaining_group(process.pid))
         logger.debug("Command pid={} exited with code={}", process.pid, exit_code)
         return CommandResult(stdout.text(), stderr.text(), exit_code)
@@ -350,20 +384,39 @@ class LocalCommands:
         return target
 
 
-def _command_argv(cmd: str | Sequence[str]) -> tuple[str, ...]:
+def _replace_atomic(src: Path, dst: Path) -> None:
+    """原子替换目标文件；Windows 下对杀软/索引短暂占用引发的 `PermissionError` 做短退避重试。"""
+    if sys.platform != "win32":
+        os.replace(src, dst)
+        return
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+        else:
+            return
+
+
+def _command_argv(cmd: str | Sequence[str], *, env: Mapping[str, str] | None = None) -> tuple[str, ...]:
     if isinstance(cmd, str):
-        return ("bash", "-c", cmd)
-    argv = tuple(cmd)
-    if not argv:
-        raise ValueError("command argv must not be empty")
+        argv = shell_command_argv(cmd, env=env)
+    else:
+        raw = tuple(cmd)
+        if not raw:
+            raise ValueError("command argv must not be empty")
+        argv = resolve_argv_executable(raw, env=env)
+    ensure_win32_executable_in_env(argv, env=env)
     return argv
 
 
-async def _cleanup_run_group(process: asyncio.subprocess.Process) -> None:
+async def _cleanup_run_group(process: asyncio.subprocess.Process, *, job: WinJobObject | None = None) -> None:
     if process.returncode is None:
-        await asyncio.shield(terminate_group(process.pid, process.wait))
+        await asyncio.shield(terminate_group(process.pid, process.wait, job_handle=job))
     else:
-        await asyncio.shield(kill_remaining_group(process.pid))
+        await asyncio.shield(kill_remaining_group(process.pid, job_handle=job))
 
 
 async def _cancel_tasks(*tasks: asyncio.Task[None]) -> None:
@@ -377,6 +430,8 @@ async def _watch_exited_children(
     process: asyncio.subprocess.Process,
     stdout_task: asyncio.Task[None],
     stderr_task: asyncio.Task[None],
+    *,
+    job: WinJobObject | None = None,
 ) -> None:
     """主进程退出后等待 0.5s 刷缓冲，若残留子进程仍占用管道 FD 则强杀进程组防挂死。"""
     while process.returncode is None:
@@ -387,15 +442,42 @@ async def _watch_exited_children(
         return
     await asyncio.sleep(0.5)
     if not (stdout_task.done() and stderr_task.done()):
-        await asyncio.shield(kill_remaining_group(process.pid))
+        await asyncio.shield(kill_remaining_group(process.pid, job_handle=job))
+
+
+def _bundled_rg_up_to_date(link: Path, target: Path) -> bool:
+    if link.is_symlink():
+        with contextlib.suppress(OSError):
+            return Path(os.readlink(link)) == target
+    if sys.platform == "win32" and link.is_file():
+        with contextlib.suppress(OSError):
+            lst, tst = link.stat(), target.stat()
+            if (lst.st_dev, lst.st_ino) == (tst.st_dev, tst.st_ino):
+                return True
+            return lst.st_size == tst.st_size and lst.st_mtime_ns == tst.st_mtime_ns
+    return False
+
+
+def _materialize_bundled_rg(temporary: Path, target: Path) -> None:
+    try:
+        temporary.symlink_to(target)
+    except OSError:
+        if sys.platform != "win32":
+            raise
+    else:
+        return
+    try:
+        os.link(target, temporary)
+    except OSError:
+        shutil.copy2(target, temporary)
 
 
 def link_bundled_tools(directory: Path) -> Path:
-    """在 directory 中建立只指向 bundled `rg` 的符号链接并返回 directory。
+    """在 directory 中建立只指向 bundled `rg` 的链接并返回 directory。
 
-    bundled rg 由 Server 依赖 `ripgrep-bin` 安装在 Python 环境的 scripts 目录；只链接它，同目录中
-    Server 自己的 `python`、`pytest` 不会因此出现在命令的 PATH 上。找不到时只创建空目录。链接
-    已存在且指向同一目标时不改动；否则以临时名创建后 `os.replace`，多个进程同时调用也安全。
+    bundled rg 由 Server 依赖 `ripgrep-bin` 安装在 Python 环境的 scripts 目录；只暴露它，同目录中
+    Server 自己的 `python`、`pytest` 不会因此出现在命令的 PATH 上。找不到时只创建空目录。
+    POSIX 使用符号链接；Windows 下若缺少符号链接权限则自动回退硬链接或复制，并保留 `.exe` 后缀。
 
     Raises:
         OSError: 目录无法创建。
@@ -403,12 +485,13 @@ def link_bundled_tools(directory: Path) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     if (found := shutil.which("rg", path=sysconfig.get_path("scripts"))) is None:
         return directory
-    target, link = Path(found).resolve(), directory / "rg"
-    if link.is_symlink() and Path(os.readlink(link)) == target:
+    target = Path(found).resolve()
+    link = directory / target.name
+    if _bundled_rg_up_to_date(link, target):
         return directory
-    temporary = directory / f".rg-{os.getpid()}-{uuid4().hex[:8]}"
+    temporary = directory / f".{target.name}-{os.getpid()}-{uuid4().hex[:8]}"
     try:
-        temporary.symlink_to(target)
+        _materialize_bundled_rg(temporary, target)
         os.replace(temporary, link)
     except BaseException:
         temporary.unlink(missing_ok=True)

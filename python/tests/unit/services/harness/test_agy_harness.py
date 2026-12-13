@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sys
 from pathlib import Path
 
 import psutil
@@ -33,12 +32,11 @@ from ello.services.harness import (
     detect_tos_violation,
 )
 from ello_agent import AgentSpec
+from tests.support import write_python_cli_script
 
 
 def _write_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, body)
 
 
 def test_agy_honest_client_info_and_toolless_proxy_redlines() -> None:

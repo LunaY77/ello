@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import os
 import stat
+import sys
 import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -624,17 +625,29 @@ async def test_local_internal_bridge_server_loopback_and_uds_transport() -> None
             assert resp.status_code == 200
             assert resp.json()["ok"] is True
 
-    # 2. 真实 Unix Domain Socket (0600 权限 + 停机自动清理)
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="ello-uds-") as short_dir:
-        uds_path = Path(short_dir) / "bridge.sock"
-        uds_srv = LocalInternalBridgeServer(app, uds_path=uds_path)
-        async with uds_srv.running() as uds_url:
-            assert uds_url == f"unix://{uds_path}"
-            mode = stat.S_IMODE(os.stat(uds_path).st_mode)
-            assert mode == 0o600
-            transport = httpx.AsyncHTTPTransport(uds=str(uds_path))
-            async with httpx.AsyncClient(transport=transport, base_url="http://ello-bridge.local") as client:
-                resp = await client.post("/internal/v1/memory/read", json={"topic": "arch"}, headers=headers)
-                assert resp.status_code == 200
-                assert resp.json()["topic"] == "arch"
-        assert not uds_path.exists()
+    # 2. POSIX 使用真实 Unix Domain Socket (0600 权限 + 停机自动清理)；Windows 回退本地回环 127.0.0.1:0
+    if sys.platform != "win32":
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="ello-uds-") as short_dir:
+            uds_path = Path(short_dir) / "bridge.sock"
+            uds_srv = LocalInternalBridgeServer(app, uds_path=uds_path)
+            async with uds_srv.running() as uds_url:
+                assert uds_url == f"unix://{uds_path}"
+                mode = stat.S_IMODE(os.stat(uds_path).st_mode)
+                assert mode == 0o600
+                transport = httpx.AsyncHTTPTransport(uds=str(uds_path))
+                async with httpx.AsyncClient(transport=transport, base_url="http://ello-bridge.local") as client:
+                    resp = await client.post("/internal/v1/memory/read", json={"topic": "arch"}, headers=headers)
+                    assert resp.status_code == 200
+                    assert resp.json()["topic"] == "arch"
+            assert not uds_path.exists()
+    else:
+        with tempfile.TemporaryDirectory(prefix="ello-uds-") as short_dir:
+            uds_path = Path(short_dir) / "bridge.sock"
+            uds_srv = LocalInternalBridgeServer(app, uds_path=uds_path)
+            async with uds_srv.running() as fallback_url:
+                assert fallback_url.startswith("http://127.0.0.1:")
+                async with httpx.AsyncClient(base_url=fallback_url) as client:
+                    resp = await client.post("/internal/v1/memory/read", json={"topic": "arch"}, headers=headers)
+                    assert resp.status_code == 200
+                    assert resp.json()["topic"] == "arch"
+            assert not uds_path.exists()

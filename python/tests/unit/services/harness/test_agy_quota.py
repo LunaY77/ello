@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -17,12 +16,11 @@ from ello.services.harness.agy_quota import (
 )
 from ello.services.runs.policy import HarnessConcurrencyPolicy
 from ello.services.usage.service import _build_limit_items  # pyright: ignore[reportPrivateUsage]
+from tests.support import write_python_cli_script
 
 
 def _write_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, body)
 
 
 SAMPLE_USAGE_JSON = {

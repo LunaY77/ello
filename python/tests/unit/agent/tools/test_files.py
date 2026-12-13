@@ -207,7 +207,7 @@ async def test_tools_without_environment_fail_as_tool_errors(tmp_path: Path) -> 
 
 
 async def test_read_output_keeps_lines_out_of_metadata(ctx: ToolContext, tmp_path: Path) -> None:
-    (tmp_path / "n.txt").write_text("a\nb\nc\n")
+    (tmp_path / "n.txt").write_bytes(b"a\nb\nc\n")
     output = await invoke_output(read, ctx, file_path="n.txt", offset=2, limit=1)
     assert output.lines == ["b"]
     assert read.metadata(output) == {
