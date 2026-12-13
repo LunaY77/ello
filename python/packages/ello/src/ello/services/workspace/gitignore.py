@@ -26,9 +26,11 @@ class _IgnoreRule:
 
 
 def is_within_root(root_real: str, target_real: str) -> bool:
-    """校验规范路径 `target_real` 是否严格位于 `root_real` 之内。"""
+    """校验规范路径 `target_real` 是否严格位于 `root_real` 之内（兼容 Windows 盘符大小写）。"""
+    root_norm = os.path.normcase(root_real)
+    target_norm = os.path.normcase(target_real)
     try:
-        return os.path.commonpath([root_real, target_real]) == root_real
+        return os.path.commonpath([root_norm, target_norm]) == root_norm
     except ValueError:
         return False
 

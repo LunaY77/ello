@@ -7,6 +7,7 @@ import hashlib
 import os
 import shutil
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,10 @@ from ello.services.workspace.files import (
     FileTooLargeError,
     InvalidWorkspacePathError,
     WorkspacePathKindError,
+)
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
 )
 
 
@@ -121,33 +126,32 @@ async def test_symlink_and_traversal_escape_rejected_for_read_write_and_tree(tmp
     (repo / "sub").mkdir()
     (repo / "sub" / "real.py").write_text("x = 1\n", encoding="utf-8")
 
-    # 1. 直接指向仓外文件的软链
-    os.symlink(outside_secret, repo / "escape_file.txt")
-    # 2. 悬空逃逸软链（目标尚不存在但位于仓外）
-    os.symlink(outside / "dangling_new.txt", repo / "dangling_escape.txt")
-    # 3. 指向仓外目录的软链与级联逃逸软链
-    os.symlink(outside, repo / "escape_dir")
-    os.symlink(repo / "escape_file.txt", repo / "chained_escape.txt")
-    # 4. 仓内合法软链（允许读取）
-    os.symlink(repo / "sub" / "real.py", repo / "alias.py")
-    # 5. 仓内目录环软链（树遍历不死循环）
-    os.symlink(repo, repo / "sub" / "loop_root")
+    # 1. 指向仓外目录的软链（或 Windows NTFS 目录联接）与仓内目录环
+    create_dir_link_or_junction(repo / "escape_dir", outside)
+    create_dir_link_or_junction(repo / "sub" / "loop_root", repo)
+
+    # 2. 文件级软链（POSIX 必然创建；Windows 若具备权限同样完整测试）
+    has_file_symlinks = try_create_file_symlink(repo / "escape_file.txt", outside_secret)
+    if has_file_symlinks:
+        os.symlink(outside / "dangling_new.txt", repo / "dangling_escape.txt")
+        os.symlink(repo / "escape_file.txt", repo / "chained_escape.txt")
+        os.symlink(repo / "sub" / "real.py", repo / "alias.py")
 
     service = FileService()
 
-    # 路径遍历与绝对路径、空字节、多跳软链拦截
-    for bad_path in (
+    # 路径遍历与绝对路径、空字节、逃逸链接拦截
+    bad_paths = [
         "../outside/secret.txt",
         "sub/../../outside/secret.txt",
         "/etc/hosts",
-        "escape_file.txt",
-        "chained_escape.txt",
-        "dangling_escape.txt",
         "escape_dir/secret.txt",
         "escape_dir/brand_new.txt",
         "escape_dir/../inside.txt",
         "inside.txt\x00.py",
-    ):
+    ]
+    if has_file_symlinks:
+        bad_paths.extend(["escape_file.txt", "chained_escape.txt", "dangling_escape.txt"])
+    for bad_path in bad_paths:
         with pytest.raises(HardBlockedL3Error):
             await service.read_file_at(repo, bad_path)
         with pytest.raises(HardBlockedL3Error):
@@ -158,7 +162,7 @@ async def test_symlink_and_traversal_escape_rejected_for_read_write_and_tree(tmp
     assert not (outside / "dangling_new.txt").exists()
     assert not (outside / "brand_new.txt").exists()
 
-    # 树接口同样拦截逃逸目录，并在根列表中隐藏逃逸软链、免疫目录环
+    # 树接口同样拦截逃逸目录，并在根列表中隐藏逃逸链接、免疫目录环
     with pytest.raises(HardBlockedL3Error):
         await service.get_tree_at(repo, path="escape_dir")
     with pytest.raises(HardBlockedL3Error):
@@ -166,15 +170,16 @@ async def test_symlink_and_traversal_escape_rejected_for_read_write_and_tree(tmp
 
     tree = await service.get_tree_at(repo, depth=4)
     root_names = {node.name for node in tree.entries}
-    assert "escape_file.txt" not in root_names
-    assert "dangling_escape.txt" not in root_names
     assert "escape_dir" not in root_names
-    assert "alias.py" in root_names
+    if has_file_symlinks:
+        assert "escape_file.txt" not in root_names
+        assert "dangling_escape.txt" not in root_names
+        assert "alias.py" in root_names
 
-    # 仓内合法软链可正常读取
-    alias_content = await service.read_file_at(repo, "alias.py")
-    assert alias_content.content == "x = 1\n"
-    assert alias_content.language == "python"
+        # 仓内合法软链可正常读取
+        alias_content = await service.read_file_at(repo, "alias.py")
+        assert alias_content.content == "x = 1\n"
+        assert alias_content.language == "python"
 
 
 async def test_strong_etag_read_atomic_write_and_409_conflict(tmp_path: Path) -> None:
@@ -204,7 +209,8 @@ async def test_strong_etag_read_atomic_write_and_409_conflict(tmp_path: Path) ->
     )
     assert updated.etag == hashlib.sha256(b"export const version = 2;\n").hexdigest()[:16]
     assert updated.etag != loaded.etag
-    assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+    if sys.platform != "win32":
+        assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
     assert not list(repo.glob(".ello-tmp-*"))
 
     # 携带过期 ETag 必须抛出 409 EtagConflictError

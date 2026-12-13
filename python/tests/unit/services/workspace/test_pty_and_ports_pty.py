@@ -26,6 +26,12 @@ from ello.services.workspace.pty import (
     PtySession,
     PtySubscription,
 )
+from tests.unit.services.workspace._win_test_helpers import create_dir_link_or_junction
+
+_POSIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX /bin/sh shell commands; Windows ConPTY covered in test_win32_conpty_and_sandbox.py",
+)
 
 
 def _count_open_fds() -> int:
@@ -162,9 +168,15 @@ async def test_pty_cwd_realpath_rejects_traversal_and_symlink_escape(tmp_path: P
     outside.mkdir(parents=True)
 
     escape_link = worktree / "escape_link"
-    escape_link.symlink_to(outside)
+    create_dir_link_or_junction(escape_link, outside)
 
-    async with PtyManager(config=PtyConfig(default_shell="/bin/sh", login_shell=False)) as manager:
+    cfg = (
+        PtyConfig(login_shell=False)
+        if sys.platform == "win32"
+        else PtyConfig(default_shell="/bin/sh", login_shell=False)
+    )
+    shell_args = None if sys.platform == "win32" else ["-i"]
+    async with PtyManager(config=cfg) as manager:
         with pytest.raises(HardBlockedL3Error):
             await manager.create_terminal("wt_sec", worktree_path=worktree, cwd="../outside")
 
@@ -180,11 +192,12 @@ async def test_pty_cwd_realpath_rejects_traversal_and_symlink_escape(tmp_path: P
         with pytest.raises(PtyInvalidCwdError):
             await manager.create_terminal("wt_sec", worktree_path=worktree, cwd="nested\x00bad")
 
-        snap = await manager.create_terminal("wt_sec", worktree_path=worktree, cwd="nested", args=["-i"])
+        snap = await manager.create_terminal("wt_sec", worktree_path=worktree, cwd="nested", args=shell_args)
         assert snap.cwd == await asyncio.to_thread(os.path.realpath, sub_ok)
         assert snap.status == "running"
 
 
+@_POSIX_ONLY
 async def test_real_pty_cd_pwd_ansi_resize_sigint_and_credential_filter(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -262,6 +275,7 @@ async def test_real_pty_cd_pwd_ansi_resize_sigint_and_credential_filter(
             sub.close()
 
 
+@_POSIX_ONLY
 async def test_pty_persists_across_disconnect_and_replays_128kb_ring_buffer(tmp_path: Path) -> None:
     worktree = tmp_path / "wt_replay"
     worktree.mkdir()
@@ -311,26 +325,26 @@ async def test_pty_multi_split_capacity_and_sleep_worktree_isolation(tmp_path: P
     wt_a.mkdir()
     wt_b.mkdir()
 
-    async with PtyManager(
-        config=PtyConfig(
-            default_shell="/bin/sh",
-            login_shell=False,
-            max_terminals_per_worktree=2,
-            max_total_terminals=4,
-        )
-    ) as manager:
+    cfg = PtyConfig(
+        default_shell=None if sys.platform == "win32" else "/bin/sh",
+        login_shell=False,
+        max_terminals_per_worktree=2,
+        max_total_terminals=4,
+    )
+    shell_args = None if sys.platform == "win32" else ["-i"]
+    async with PtyManager(config=cfg) as manager:
         t1, t2 = await asyncio.gather(
-            manager.create_terminal("wt_a", worktree_path=wt_a, args=["-i"], title="left-pane"),
-            manager.create_terminal("wt_a", worktree_path=wt_a, args=["-i"], title="right-pane"),
+            manager.create_terminal("wt_a", worktree_path=wt_a, args=shell_args, title="left-pane"),
+            manager.create_terminal("wt_a", worktree_path=wt_a, args=shell_args, title="right-pane"),
         )
         assert t1.id != t2.id
         assert t1.pid != t2.pid
         assert {t1.title, t2.title} == {"left-pane", "right-pane"}
 
         with pytest.raises(PtyLimitReachedError):
-            await manager.create_terminal("wt_a", worktree_path=wt_a, args=["-i"])
+            await manager.create_terminal("wt_a", worktree_path=wt_a, args=shell_args)
 
-        t3 = await manager.create_terminal("wt_b", worktree_path=wt_b, args=["-i"])
+        t3 = await manager.create_terminal("wt_b", worktree_path=wt_b, args=shell_args)
         assert len(await manager.list_terminals("wt_a")) == 2
         assert len(await manager.list_terminals("wt_b")) == 1
 
@@ -342,6 +356,7 @@ async def test_pty_multi_split_capacity_and_sleep_worktree_isolation(tmp_path: P
         assert psutil.pid_exists(t3.pid)
 
 
+@_POSIX_ONLY
 async def test_pty_clean_process_group_shutdown_kills_stubborn_children_zero_leaks(tmp_path: Path) -> None:
     worktree = tmp_path / "wt_shutdown"
     worktree.mkdir()
@@ -428,6 +443,7 @@ async def test_pty_clean_process_group_shutdown_kills_stubborn_children_zero_lea
         assert fd_after <= fd_before
 
 
+@_POSIX_ONLY
 async def test_lifespan_force_kill_escalation_leaves_zero_stray_tasks(tmp_path: Path) -> None:
     worktree = tmp_path / "wt_force"
     worktree.mkdir()

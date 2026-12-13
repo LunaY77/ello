@@ -3,12 +3,12 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
-import fcntl
 import os
 import shutil
 import struct
-import termios
+import sys
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import cast
@@ -18,6 +18,9 @@ from ello.services.realtime import SecretRegistry
 from ello.services.workspace.pty.models import PtyInvalidCwdError, PtyInvalidShellError
 
 _LOGIN_CAPABLE_SHELLS: frozenset[str] = frozenset({"zsh", "bash", "sh", "fish", "ksh", "dash"})
+_WINDOWS_POWERSHELL_NAMES: frozenset[str] = frozenset({"pwsh.exe", "powershell.exe", "pwsh", "powershell"})
+_WINDOWS_CMD_NAMES: frozenset[str] = frozenset({"cmd.exe", "cmd"})
+_WINDOWS_NON_LOGIN_SHELLS: frozenset[str] = _WINDOWS_POWERSHELL_NAMES | _WINDOWS_CMD_NAMES
 
 _EXACT_BLOCKED_ENV_NAMES: frozenset[str] = frozenset(
     {
@@ -166,6 +169,34 @@ class CredentialFilter:
         return cleaned
 
 
+def _assert_inside_worktree_root(root_real: Path, candidate_real: Path, requested_cwd: str) -> None:
+    root_norm = os.path.normcase(str(root_real))
+    target_norm = os.path.normcase(str(candidate_real))
+    try:
+        common = os.path.commonpath([root_norm, target_norm])
+    except ValueError as exc:
+        raise HardBlockedL3Error(
+            "Requested terminal cwd escapes worktree boundary.",
+            details={"worktree_root": str(root_real), "requested_cwd": requested_cwd},
+        ) from exc
+    if common != root_norm:
+        raise HardBlockedL3Error(
+            "Requested terminal cwd escapes worktree boundary via traversal or symlink.",
+            details={"worktree_root": str(root_real), "requested_cwd": requested_cwd},
+        )
+
+
+def _walk_relative_cwd_sync(root_real: Path, requested_cwd: str) -> Path:
+    """逐段解引用相对路径，防止 Windows `realpath` 对 `escape_link/..` 先词法折叠绕过边界检查。"""
+    cursor = root_real
+    for segment in requested_cwd.replace("\\", "/").split("/"):
+        if not segment or segment == ".":
+            continue
+        cursor = Path(os.path.realpath(cursor.parent if segment == ".." else (cursor / segment)))
+        _assert_inside_worktree_root(root_real, cursor, requested_cwd)
+    return cursor
+
+
 def validate_cwd_sync(worktree_root: str | Path, requested_cwd: str | None) -> Path:
     """在工作线程中执行 realpath 解析与严格前缀包含校验，阻断 `../` 与符号链接逃逸。"""
     root_text = str(worktree_root)
@@ -185,22 +216,11 @@ def validate_cwd_sync(worktree_root: str | Path, requested_cwd: str | None) -> P
         raise PtyInvalidCwdError("Requested cwd contains null bytes.")
 
     raw_candidate = Path(requested_cwd).expanduser()
-    candidate = raw_candidate if raw_candidate.is_absolute() else (root_real / raw_candidate)
-    target_real = Path(os.path.realpath(candidate))
-
-    try:
-        common = os.path.commonpath([str(root_real), str(target_real)])
-    except ValueError as exc:
-        raise HardBlockedL3Error(
-            "Requested terminal cwd escapes worktree boundary.",
-            details={"worktree_root": str(root_real), "requested_cwd": requested_cwd},
-        ) from exc
-
-    if common != str(root_real):
-        raise HardBlockedL3Error(
-            "Requested terminal cwd escapes worktree boundary via traversal or symlink.",
-            details={"worktree_root": str(root_real), "requested_cwd": requested_cwd},
-        )
+    if raw_candidate.is_absolute():
+        target_real = Path(os.path.realpath(raw_candidate))
+        _assert_inside_worktree_root(root_real, target_real, requested_cwd)
+    else:
+        target_real = _walk_relative_cwd_sync(root_real, requested_cwd)
 
     if not target_real.exists() or not target_real.is_dir():
         raise PtyInvalidCwdError(
@@ -210,51 +230,106 @@ def validate_cwd_sync(worktree_root: str | Path, requested_cwd: str | None) -> P
     return target_real
 
 
-def resolve_shell_sync(requested_shell: str | None, config_default: str | None) -> str:
-    """解析并校验待启动的 Shell 可执行路径。"""
+def _default_shell_candidates(config_default: str | None) -> list[str]:
+    """按宿主操作系统生成默认 Shell 探测优先级列表。"""
     candidates: list[str] = []
-    explicit = requested_shell is not None
-    if requested_shell is not None:
-        if not requested_shell.strip() or "\x00" in requested_shell:
-            raise PtyInvalidShellError("Shell path must be non-empty and free of null bytes.")
-        candidates.append(requested_shell.strip())
-    else:
-        if config_default:
-            candidates.append(config_default.strip())
-        env_shell = os.environ.get("SHELL", "").strip()
-        if env_shell:
-            candidates.append(env_shell)
-        candidates.extend(["/bin/zsh", "/bin/bash", "/bin/sh"])
+    if config_default and config_default.strip():
+        candidates.append(config_default.strip())
 
-    for candidate in candidates:
-        if "\x00" in candidate:
-            continue
-        found = shutil.which(candidate) if os.sep not in candidate else candidate
-        if found and os.path.isfile(found) and os.access(found, os.X_OK):
-            return os.path.realpath(found)
-        if explicit:
+    if sys.platform == "win32":
+        # Windows 优先探测 PowerShell 7 -> Windows PowerShell 5.1 -> COMSPEC/cmd.exe
+        candidates.extend(["pwsh.exe", "powershell.exe"])
+        comspec = os.environ.get("COMSPEC", "").strip()
+        if comspec:
+            candidates.append(comspec)
+        candidates.append("cmd.exe")
+        return list(dict.fromkeys(candidates))
+
+    env_shell = os.environ.get("SHELL", "").strip()
+    if env_shell:
+        candidates.append(env_shell)
+    candidates.extend(["/bin/zsh", "/bin/bash", "/bin/sh"])
+    return list(dict.fromkeys(candidates))
+
+
+def _has_path_separator(candidate: str) -> bool:
+    return "/" in candidate or "\\" in candidate
+
+
+def _locate_executable(candidate: str) -> str | None:
+    if "\x00" in candidate:
+        return None
+    if _has_path_separator(candidate):
+        if os.path.isfile(candidate) and (sys.platform == "win32" or os.access(candidate, os.X_OK)):
+            return os.path.realpath(candidate)
+        return None
+    found = shutil.which(candidate)
+    if found and os.path.isfile(found) and (sys.platform == "win32" or os.access(found, os.X_OK)):
+        return os.path.realpath(found)
+    return None
+
+
+def resolve_shell_sync(requested_shell: str | None, config_default: str | None) -> str:
+    """解析并校验待启动的跨平台 Shell 可执行路径（POSIX 与 Windows 自动探测）。"""
+    if requested_shell is not None:
+        trimmed = requested_shell.strip()
+        if not trimmed or "\x00" in trimmed:
+            raise PtyInvalidShellError("Shell path must be non-empty and free of null bytes.")
+        found = _locate_executable(trimmed)
+        if found is None:
             raise PtyInvalidShellError(
                 f"Shell executable not found or not executable: {requested_shell}",
-                details={"shell": requested_shell or ""},
+                details={"shell": requested_shell},
             )
-    raise PtyInvalidShellError("No usable POSIX shell executable found on host.")
+        return found
+
+    for candidate in _default_shell_candidates(config_default):
+        found = _locate_executable(candidate)
+        if found is not None:
+            return found
+
+    hint = "Windows" if sys.platform == "win32" else "POSIX"
+    raise PtyInvalidShellError(f"No usable {hint} shell executable found on host.")
 
 
 def build_shell_argv(shell_path: str, args: Sequence[str] | None, *, login_shell: bool) -> list[str]:
-    """构造 Shell 启动参数数组。"""
+    """构造 Shell 启动参数数组（Windows Shell 不追加 POSIX `-l` 登录标志）。"""
     if args is not None:
         for arg in args:
             if "\x00" in arg:
                 raise PtyInvalidShellError("Shell arguments must not contain null bytes.")
         return [shell_path, *args]
     basename = os.path.basename(shell_path)
+    lower_name = basename.lower()
+    if sys.platform == "win32" or lower_name in _WINDOWS_NON_LOGIN_SHELLS or lower_name.endswith(".exe"):
+        return [shell_path]
     if login_shell and basename in _LOGIN_CAPABLE_SHELLS:
         return [shell_path, "-l"]
     return [shell_path]
 
 
+def build_shell_command_args(shell_path: str, command: str) -> list[str]:
+    """按目标 Shell 类型构造非交互式单条命令执行参数，规避 Windows 引号转义差异。"""
+    lower_name = os.path.basename(shell_path).lower()
+    if lower_name in _WINDOWS_POWERSHELL_NAMES:
+        # 使用 UTF-16LE Base64 -EncodedCommand 规避复杂单双引号转义，并原样透传退出码
+        script = (
+            f"{command}\nif ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}\nif ($?) {{ exit 0 }} else {{ exit 1 }}"
+        )
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        return ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded]
+    if lower_name in _WINDOWS_CMD_NAMES:
+        return ["/d", "/c", command]
+    return ["-c", command]
+
+
 def configure_pty_termios(slave_fd: int, cols: int, rows: int) -> None:
-    """为新分配的 PTY 从设备配置交互式 termios 属性与初始窗口尺寸。"""
+    """为新分配的 POSIX PTY 从设备配置交互式 termios 属性与初始窗口尺寸（Windows 下为空操作）。"""
+    if sys.platform == "win32":
+        return
+    import fcntl
+    import termios
+
     with contextlib.suppress(termios.error, OSError):
         raw_attrs = cast(list[object], termios.tcgetattr(slave_fd))
         iflag = cast(int, raw_attrs[0]) | termios.ICRNL
@@ -273,7 +348,12 @@ def configure_pty_termios(slave_fd: int, cols: int, rows: int) -> None:
 
 
 def attach_controlling_tty() -> None:
-    """子进程 preexec 钩子：在 start_new_session=True 建会话后将 stdin(fd 0) 设为控制终端。"""
+    """POSIX 子进程 preexec 钩子：建会话后将 stdin(fd 0) 设为控制终端（Windows 下为空操作）。"""
+    if sys.platform == "win32":
+        return
+    import fcntl
+    import termios
+
     with contextlib.suppress(OSError):
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
@@ -282,6 +362,7 @@ __all__ = [
     "CredentialFilter",
     "attach_controlling_tty",
     "build_shell_argv",
+    "build_shell_command_args",
     "configure_pty_termios",
     "resolve_shell_sync",
     "validate_cwd_sync",

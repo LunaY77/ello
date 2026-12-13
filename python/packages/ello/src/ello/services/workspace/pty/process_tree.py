@@ -1,11 +1,22 @@
 # pyright: strict
-"""PTY 会话进程树探测、活跃前台作业识别与进程组安全信号投递原语。"""
+"""PTY 会话进程树探测、活跃前台作业识别与跨平台进程树安全信号/清场原语。
+
+平台策略：
+- **POSIX（macOS / Linux）**：基于 `os.getpgid`、`os.getsid` 与 `os.killpg` 精准识别会话内全部进程组并按
+  `SIGHUP -> SIGTERM -> SIGKILL` 阶梯投递信号；
+- **Windows（ConPTY）**：无 POSIX 进程组/会话 ID 概念，使用 `psutil` 递归进程树展开（自动排除
+  `conhost.exe` / `OpenConsole.exe` 宿主辅助进程）并在终止时采用 `psutil.terminate()` -> `psutil.kill()`
+  -> `taskkill /T /F /PID <pid>` 兜底，严格保护宿主机自身进程绝不误杀。
+"""
 
 from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import signal
+import subprocess
+import sys
 import time
 from collections.abc import Sequence
 
@@ -14,6 +25,8 @@ import psutil
 from ello.services.workspace.pty.models import ForegroundProcessInfo, TerminalProcessMetadata
 
 _MAX_CMDLINE_CHARS = 512
+_WIN_CONSOLE_HELPER_NAMES: frozenset[str] = frozenset({"conhost.exe", "openconsole.exe"})
+_CREATE_NO_WINDOW: int = int(getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
 
 
 def _format_cmdline(proc: psutil.Process, fallback_name: str) -> str:
@@ -37,6 +50,14 @@ def _read_process_info(proc: psutil.Process) -> ForegroundProcessInfo | None:
     return ForegroundProcessInfo(pid=proc.pid, name=name, cmdline=_format_cmdline(proc, name))
 
 
+def _is_win_console_helper(proc: psutil.Process) -> bool:
+    if sys.platform != "win32":
+        return False
+    with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+        return proc.name().lower() in _WIN_CONSOLE_HELPER_NAMES
+    return False
+
+
 def _live_children_sync(shell_pid: int) -> list[psutil.Process] | None:
     try:
         children = psutil.Process(shell_pid).children(recursive=True)
@@ -45,12 +66,14 @@ def _live_children_sync(shell_pid: int) -> list[psutil.Process] | None:
     live: list[psutil.Process] = []
     for child in children:
         with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
-            if child.status() != psutil.STATUS_ZOMBIE:
+            if child.status() != psutil.STATUS_ZOMBIE and not _is_win_console_helper(child):
                 live.append(child)
     return live
 
 
 def _match_child_by_pgid(fg_pgid: int, live_children: Sequence[psutil.Process]) -> ForegroundProcessInfo | None:
+    if sys.platform == "win32":
+        return None
     for child in live_children:
         try:
             if os.getpgid(child.pid) != fg_pgid:
@@ -118,7 +141,90 @@ def _is_safe_target_pgid(candidate: int | None, own_pgid: int, own_pid: int) -> 
     return candidate is not None and candidate > 1 and candidate not in (own_pgid, own_pid)
 
 
+def _collect_win_tree_procs_sync(root_pid: int) -> list[psutil.Process]:
+    """收集 Windows 下以 `root_pid` 为根的存活进程树（后代在前、根进程在后，排除宿主机自身）。"""
+    own_pid = os.getpid()
+    if root_pid <= 1 or root_pid == own_pid:
+        return []
+    try:
+        root_proc = psutil.Process(root_pid)
+        if root_proc.status() == psutil.STATUS_ZOMBIE:
+            return []
+    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+        return []
+
+    procs: list[psutil.Process] = []
+    with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+        for child in reversed(root_proc.children(recursive=True)):
+            if child.pid <= 1 or child.pid == own_pid:
+                continue
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError):
+                if child.status() != psutil.STATUS_ZOMBIE:
+                    procs.append(child)
+    procs.append(root_proc)
+    return procs
+
+
+def _run_taskkill_tree_sync(pid: int) -> None:
+    """调用系统 `taskkill /T /F /PID <pid>` 强制回收顽固进程树（仅限 Windows 兜底）。"""
+    own_pid = os.getpid()
+    if sys.platform != "win32" or pid <= 1 or pid == own_pid:
+        return
+    taskkill_bin = shutil.which("taskkill") or "taskkill"
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(  # noqa: S603 — 仅执行系统 taskkill 清理已知正整数 PID 进程树
+            [taskkill_bin, "/T", "/F", "/PID", str(pid)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5.0,
+            check=False,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+
+
+def terminate_process_tree_win_sync(
+    root_pid: int,
+    *,
+    force: bool = False,
+    grace_sec: float = 0.5,
+) -> list[int]:
+    """终止 Windows 下的受管进程树（`psutil` 递归终止 + 强杀 + `taskkill /T /F` 兜底），返回残留 PID。"""
+    own_pid = os.getpid()
+    if root_pid <= 1 or root_pid == own_pid:
+        return []
+
+    procs = _collect_win_tree_procs_sync(root_pid)
+    if not procs:
+        return []
+
+    if not force:
+        for proc in procs:
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                proc.terminate()
+        _gone, alive = psutil.wait_procs(procs, timeout=max(0.05, grace_sec))
+        if not alive:
+            return []
+        procs = alive
+
+    for proc in procs:
+        with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            proc.kill()
+    _gone, alive = psutil.wait_procs(procs, timeout=0.3)
+
+    if alive:
+        _run_taskkill_tree_sync(root_pid)
+        for proc in alive:
+            if proc.pid != root_pid:
+                _run_taskkill_tree_sync(proc.pid)
+        _gone, alive = psutil.wait_procs(alive, timeout=0.4)
+
+    return sorted(p.pid for p in alive if p.pid > 1 and p.pid != own_pid)
+
+
 def _child_pgid_if_safe(child: psutil.Process, own_pgid: int, own_pid: int) -> int | None:
+    if sys.platform == "win32":
+        return None
     try:
         if child.status() == psutil.STATUS_ZOMBIE:
             return None
@@ -146,6 +252,8 @@ def _collect_descendant_pgids(shell_pid: int, shell_pgid: int, own_pgid: int, ow
 
 
 def _sid_member_pgid(proc: psutil.Process, shell_pid: int, own_pgid: int, own_pid: int) -> int | None:
+    if sys.platform == "win32":
+        return None
     try:
         pid = proc.pid
         if pid <= 1 or pid == own_pid:
@@ -159,6 +267,8 @@ def _sid_member_pgid(proc: psutil.Process, shell_pid: int, own_pgid: int, own_pi
 
 
 def _collect_session_sid_pgids(shell_pid: int, own_pgid: int, own_pid: int) -> set[int]:
+    if sys.platform == "win32":
+        return set()
     pgids: set[int] = set()
     for proc in psutil.process_iter():
         member_pgid = _sid_member_pgid(proc, shell_pid, own_pgid, own_pid)
@@ -168,7 +278,10 @@ def _collect_session_sid_pgids(shell_pid: int, own_pgid: int, own_pid: int) -> s
 
 
 def collect_session_pgids_sync(shell_pid: int, shell_pgid: int, fg_pgid: int | None) -> list[int]:
-    """收集属于该 PTY 会话的所有安全可发信号进程组 ID（严格排除当前宿主机进程组）。"""
+    """收集属于该 PTY 会话的所有安全可操作进程组 ID（Windows 返回存活进程树 PID 列表）。"""
+    if sys.platform == "win32":
+        return [proc.pid for proc in _collect_win_tree_procs_sync(shell_pid)]
+
     own_pgid = os.getpgrp()
     own_pid = os.getpid()
     shell_alive, pgids = _collect_descendant_pgids(shell_pid, shell_pgid, own_pgid, own_pid)
@@ -181,7 +294,15 @@ def collect_session_pgids_sync(shell_pid: int, shell_pgid: int, fg_pgid: int | N
 
 
 def signal_pgids_sync(pgids: Sequence[int], sig: signal.Signals) -> None:
-    """向指定进程组列表投递 POSIX 信号（严格保护宿主机自身进程组）。"""
+    """向指定进程组列表投递 POSIX 信号（Windows 下使用进程树终止原语，严格保护宿主机）。"""
+    if sys.platform == "win32":
+        own_pid = os.getpid()
+        for pid in pgids:
+            if pid <= 1 or pid == own_pid:
+                continue
+            terminate_process_tree_win_sync(pid, force=(sig != signal.SIGTERM), grace_sec=0.3)
+        return
+
     own_pgid = os.getpgrp()
     own_pid = os.getpid()
     for pgid in pgids:
@@ -194,6 +315,11 @@ def signal_pgids_sync(pgids: Sequence[int], sig: signal.Signals) -> None:
 def has_live_session_members_sync(shell_pid: int) -> bool:
     """检测指定 PTY 会话内是否仍存在存活的非僵尸成员进程。"""
     own_pid = os.getpid()
+    if shell_pid <= 1 or shell_pid == own_pid:
+        return False
+    if sys.platform == "win32":
+        return bool(_collect_win_tree_procs_sync(shell_pid))
+
     try:
         if psutil.Process(shell_pid).status() != psutil.STATUS_ZOMBIE:
             return True
@@ -228,5 +354,6 @@ __all__ = [
     "collect_session_pgids_sync",
     "has_live_session_members_sync",
     "signal_pgids_sync",
+    "terminate_process_tree_win_sync",
     "wait_session_gone_sync",
 ]

@@ -9,8 +9,10 @@ import os
 import re
 import shutil
 import stat
+import time
 from collections.abc import Awaitable, Callable
 from typing import Literal
+from urllib import request as _urllib_request
 from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -185,6 +187,22 @@ def exists_and_is_dir_sync(path: str) -> tuple[bool, bool]:
     return (os.path.exists(path), os.path.isdir(path))
 
 
+_url2pathname: Callable[[str], str] = _urllib_request.url2pathname  # pyright: ignore[reportDeprecated]
+
+
+def _file_clone_url_to_local_path(raw_url: str) -> str:
+    """将 `file://` 克隆地址转为当前平台本地路径（正确消除 `file:///C:/...` 前导斜杠）。"""
+    parsed = urlsplit(raw_url)
+    netloc = unquote(parsed.netloc)
+    raw_path = unquote(parsed.path)
+    if os.name == "nt" and len(netloc) == 2 and netloc[1] == ":" and netloc[0].isalpha():
+        return _url2pathname(f"/{netloc}{raw_path}")
+    local_path = _url2pathname(raw_path)
+    if netloc and netloc.lower() != "localhost":
+        return f"\\\\{netloc}{local_path}" if os.name == "nt" else f"//{netloc}{local_path}"
+    return local_path
+
+
 def _validate_scheme_clone_url_sync(cleaned: str, allowed_roots: tuple[str, ...]) -> tuple[str, str]:
     parsed = urlsplit(cleaned)
     scheme = parsed.scheme.lower()
@@ -194,7 +212,7 @@ def _validate_scheme_clone_url_sync(cleaned: str, allowed_roots: tuple[str, ...]
             details={"field": "git_url", "scheme": scheme},
         )
     if scheme == "file":
-        local_real = os.path.realpath(unquote(parsed.path))
+        local_real = os.path.realpath(_file_clone_url_to_local_path(cleaned))
         if not is_within_roots(local_real, allowed_roots):
             raise PathAccessDeniedError(
                 "Local file:// clone source is outside allowed browse roots.",
@@ -234,15 +252,15 @@ def validate_clone_url_sync(raw_url: str, allowed_roots: tuple[str, ...]) -> tup
 
 
 def derive_repo_name_from_url(git_url: str) -> str:
-    """从 Git 仓库地址提取默认目标目录名。"""
-    trimmed = git_url.rstrip("/")
+    """从 Git 仓库地址提取默认目标目录名（兼容 Windows 反斜杠路径）。"""
+    trimmed = git_url.rstrip("/\\")
     if "://" in trimmed:
         path_part = urlsplit(trimmed).path.rstrip("/")
     elif ":" in trimmed and not os.path.isabs(trimmed):
-        path_part = trimmed.rsplit(":", 1)[-1].rstrip("/")
+        path_part = trimmed.rsplit(":", 1)[-1].rstrip("/\\")
     else:
         path_part = trimmed
-    leaf = path_part.rsplit("/", 1)[-1]
+    leaf = path_part.replace("\\", "/").rsplit("/", 1)[-1]
     if leaf.endswith(".git"):
         leaf = leaf[:-4]
     return validate_single_name(leaf, label="name")
@@ -351,19 +369,41 @@ async def run_git_init(target_real: str, safe_branch: str) -> None:
     )
 
 
+def _rmtree_force_readonly(func: Callable[[str], object], path: str, _exc: BaseException) -> None:
+    """Windows `.git/objects/pack` 等文件带只读属性时先解除只读位再重试删除。"""
+    with contextlib.suppress(OSError):
+        os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+        func(path)
+
+
+def _rmtree_with_retry_sync(target_path: str) -> None:
+    """在 Windows 句柄释放短暂延迟下重试删除半成品克隆目录。"""
+    for attempt in range(4):
+        if not os.path.lexists(target_path):
+            return
+        try:
+            shutil.rmtree(target_path, onexc=_rmtree_force_readonly)
+        except OSError:
+            if attempt < 3:
+                time.sleep(0.05 * (attempt + 1))
+                continue
+        else:
+            return
+
+
 async def cleanup_clone_failure(
     proc: asyncio.subprocess.Process | None,
     target_path: str,
     owned_target: bool,
 ) -> None:
-    """终止失败的克隆子进程并清理其创建的半成品目录。"""
+    """终止失败的克隆子进程并等待句柄释放后彻底清理半成品目录。"""
     if proc is not None and proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(ProcessLookupError, OSError):
             proc.kill()
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, ProcessLookupError, asyncio.CancelledError):
             await proc.wait()
     if owned_target:
-        await asyncio.to_thread(shutil.rmtree, target_path, True)
+        await asyncio.to_thread(_rmtree_with_retry_sync, target_path)
 
 
 __all__ = [

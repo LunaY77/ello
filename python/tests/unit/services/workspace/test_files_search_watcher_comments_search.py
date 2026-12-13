@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import shutil
 from pathlib import Path
 
 import pytest
 
 from ello.services.workspace.search import InvalidSearchQueryError, SearchService, SearchServiceConfig
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
+)
 
 
 async def _setup_search_workspace(tmp_path: Path) -> tuple[Path, Path]:
@@ -47,7 +50,8 @@ async def _setup_search_workspace(tmp_path: Path) -> tuple[Path, Path]:
         encoding="utf-8",
     )
     (repo / "src" / "binary.bin").write_bytes(b"\x00\x01alpha\x00\x02")
-    os.symlink(outside / "secret.py", repo / "src" / "escape_link.py")
+    create_dir_link_or_junction(repo / "src" / "escape_dir", outside)
+    try_create_file_symlink(repo / "src" / "escape_link.py", outside / "secret.py")
     return repo, outside
 
 

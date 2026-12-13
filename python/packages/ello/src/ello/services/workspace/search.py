@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import sys
 import time
 from collections import deque
 from pathlib import Path
@@ -78,7 +79,11 @@ class SearchService:
         configured = self._config.rg_executable
         if configured is not None:
             return configured or None
-        return shutil.which("rg")
+        found = shutil.which("rg")
+        if found is not None:
+            return found
+        bundled = Path(sys.executable).parent / ("rg.exe" if sys.platform == "win32" else "rg")
+        return str(bundled) if bundled.is_file() else None
 
     async def _resolve_worktree_root(self, worktree_id: str) -> Path:
         if self._worktree_repo is None:

@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import os
 import re
+import string
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -14,40 +17,70 @@ from ello.services.workspace.errors import InvalidWorkspacePathError, PathAccess
 _REF_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\s]")
 
 
+def _enumerate_windows_drive_roots() -> list[str]:
+    """枚举当前 Windows 主机实际挂载的本地盘符根目录（如 `C:\\`、`D:\\`、`E:\\`）。"""
+    mask = 0
+    with contextlib.suppress(AttributeError, OSError):
+        windll = getattr(ctypes, "windll", None)
+        if windll is not None:
+            mask = int(windll.kernel32.GetLogicalDrives())
+
+    candidates: list[str] = []
+    for idx, letter in enumerate(string.ascii_uppercase):
+        if mask and not (mask & (1 << idx)):
+            continue
+        drive = f"{letter}:\\"
+        if os.path.isdir(drive):
+            candidates.append(drive)
+    return candidates
+
+
+def _append_unique_root(roots: list[str], seen: set[str], candidate: str) -> None:
+    real_candidate = os.path.realpath(candidate)
+    norm_key = os.path.normcase(real_candidate)
+    if real_candidate and norm_key not in seen:
+        seen.add(norm_key)
+        roots.append(real_candidate)
+
+
 def default_browse_roots() -> tuple[str, ...]:
-    """返回默认允许浏览的本机根目录集合（用户 `$HOME` 与系统挂载卷根目录）。"""
+    """返回默认允许浏览的本机根目录集合（用户 `$HOME` 与系统挂载卷/Windows 可用盘符）。"""
     roots: list[str] = []
-    home_real = os.path.realpath(os.path.expanduser("~"))
-    if home_real:
-        roots.append(home_real)
+    seen: set[str] = set()
+    _append_unique_root(roots, seen, os.path.expanduser("~"))
+
+    if sys.platform == "win32":
+        for drive in _enumerate_windows_drive_roots():
+            _append_unique_root(roots, seen, drive)
+        return tuple(roots)
+
     volume_candidates = ("/Volumes",) if sys.platform == "darwin" else ("/mnt", "/media")
     for candidate in volume_candidates:
         if os.path.isdir(candidate):
-            real_candidate = os.path.realpath(candidate)
-            if real_candidate not in roots:
-                roots.append(real_candidate)
+            _append_unique_root(roots, seen, candidate)
     return tuple(roots)
 
 
 def normalize_allowed_roots(roots: Sequence[str | Path] | None) -> tuple[str, ...]:
-    """将允许根目录列表规范化为去重后的 `realpath` 元组。"""
+    """将允许根目录列表规范化为去重后的 `realpath` 元组（按 `os.path.normcase` 去重）。"""
     if roots is None:
         return default_browse_roots()
     normalized: list[str] = []
+    seen: set[str] = set()
     for root in roots:
         raw = str(root)
         reject_null_bytes(raw, label="allowed_browse_root")
-        real = os.path.realpath(os.path.expanduser(raw))
-        if real not in normalized:
-            normalized.append(real)
+        _append_unique_root(normalized, seen, os.path.expanduser(raw))
     return tuple(normalized)
 
 
 def is_within_roots(real_path: str, allowed_roots: Sequence[str]) -> bool:
-    """判断规范化后的 `real_path` 是否严格位于任意一个允许根目录下。"""
+    """判断规范化后的 `real_path` 是否严格位于任意一个允许根目录下（Windows 盘符与大小写不敏感）。"""
+    target_norm = os.path.normcase(real_path)
     for root in allowed_roots:
+        root_norm = os.path.normcase(root)
         try:
-            if os.path.commonpath([root, real_path]) == root:
+            if os.path.commonpath([root_norm, target_norm]) == root_norm:
                 return True
         except ValueError:
             continue
