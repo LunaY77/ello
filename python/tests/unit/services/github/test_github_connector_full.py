@@ -15,7 +15,9 @@ import httpx
 import pytest
 
 from ello.api.internal import InternalBridgeDependencies, RunTokenRegistry, create_internal_bridge_app
+from ello.api.v1.connectors import webhook_router as connectors_webhook_router
 from ello.core.database import Database
+from ello.core.errors import DomainError
 from ello.services.bots.repository import BotRepository
 from ello.services.connectors import AdapterRegistry, ChannelRouter, ConnectorManager, CreateConnectorInput
 from ello.services.connectors.adapters import register_builtin_adapters
@@ -31,6 +33,7 @@ from ello.services.connectors.secrets import PluggableSecretStore
 from ello.services.github import (
     BoundedEtagCache,
     GhAuthService,
+    GitHubAuthError,
     GitHubForbiddenOperationError,
     GitHubIdentityResolver,
     GitHubNormalizedEvent,
@@ -38,6 +41,7 @@ from ello.services.github import (
     GitHubRateLimitTracker,
     GitHubRevalidatingClient,
     GitHubService,
+    GitHubValidationError,
     GitHubWebhookSignatureError,
     SnapshotUpsertInput,
     WatchPrInput,
@@ -45,7 +49,9 @@ from ello.services.github import (
     assert_github_http_operation_allowed,
     classify_github_actor_level,
     format_github_actor_id,
+    normalize_github_http_path,
     parse_gh_auth_status,
+    parse_rsa_private_key_pem,
     sign_github_app_jwt,
 )
 from ello.services.github._subprocess import CommandResult
@@ -75,19 +81,28 @@ def _der_seq(items: bytes) -> bytes:
     return b"\x30" + _der_len(len(items)) + items
 
 
-def _make_test_rsa_pkcs1_pem() -> tuple[str, int, int]:
-    """构造可验证的 512-bit 测试用 PKCS#1 RSA 私钥 PEM（仅用于单测 JWT 签发验签，零外部依赖）。"""
-    # 两个固定 257-bit 质数（仅单测用途）
-    p = (1 << 256) + 297
-    q = (1 << 256) + 459
-    # 确保均为奇素数（使用已知梅森/固定大素数）
-    p = 2**256 - 189
-    q = 2**256 - 357
-    n = p * q
-    phi = (p - 1) * (q - 1)
+def _make_test_rsa_pkcs1_pem(*, bits: int = 2048) -> tuple[str, int, int]:
+    """构造确定性测试用 PKCS#1 RSA 私钥 PEM（支持 2048-bit 合法密钥与 512/1024-bit 弱密钥负测，零外部依赖）。"""
     e = 65537
-    d = pow(e, -1, phi)
-    body = b"".join(_der_int(x) for x in (0, n, e, d, p, q, d % (p - 1), d % (q - 1), pow(q, -1, p)))
+    if bits >= 2048:
+        # 两个确定性 1025-bit 质数，乘积为 2049-bit，满足 RFC 7518 >= 2048-bit 要求
+        p = (1 << 1024) + 643
+        q = (1 << 1024) + 1081
+        n = p * q
+        phi = (p - 1) * (q - 1)
+        d = pow(e, -1, phi)
+        body = b"".join(_der_int(x) for x in (0, n, e, d, p, q, d % (p - 1), d % (q - 1), pow(q, -1, p)))
+    elif bits == 1024:
+        n = (1 << 1023) + 12345
+        d = (1 << 1020) + 777
+        body = b"".join(_der_int(x) for x in (0, n, e, d))
+    else:
+        p = 2**256 - 189
+        q = 2**256 - 357
+        n = p * q
+        phi = (p - 1) * (q - 1)
+        d = pow(e, -1, phi)
+        body = b"".join(_der_int(x) for x in (0, n, e, d, p, q, d % (p - 1), d % (q - 1), pow(q, -1, p)))
     der = _der_seq(body)
     b64 = base64.b64encode(der).decode("ascii")
     pem = (
@@ -725,3 +740,442 @@ def test_github_adapter_auto_registered_in_builtin_registry() -> None:
     assert registry.has("github")
     assert GitHubAdapter.kind == "github"
     bind_github_adapter_runtime(github_service=None)
+
+
+# ---- 6. 二轮红队回归：路径/CLI 归一化、并发 ASGI 幂等、RSA/URL 校验、快照不覆写与取消屏蔽 ----
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("PUT", "/repos/LunaY77/ello/pulls/146/foo/../merge"),
+        ("PUT", "/repos/LunaY77/ello/pulls/146/%6d%65%72%67%65"),
+        ("PUT", "/repos/LunaY77/ello/pulls/146/%256d%2565%2572%2567%2565"),
+        ("PUT", "/api/v3/repos/LunaY77/ello/pulls/146/merge"),
+        ("PUT", "//repos//LunaY77//ello//pulls//146//merge"),
+        ("PUT", "https://ghe.example.com/api/v3/repos/LunaY77/ello/pulls/146/./bar/../merge?x=1"),
+        ("DELETE", "/api/v3/repos/LunaY77/ello/foo/.."),
+        ("PATCH", "/api/v3/repos/LunaY77/ello/git/refs/heads/main"),
+        ("GET", "/repos/LunaY77/ello/pulls/146\x00/merge"),
+        ("GET", "/repos/LunaY77/ello/pulls/146\\merge"),
+        ("GET", "/repos/LunaY77/ello/pulls/146\r\nX-Injected: 1"),
+    ],
+)
+def test_redteam_http_guard_blocks_normalized_bypass_variants(method: str, path: str) -> None:
+    """HTTP 安全守卫封死 dot-segment、单/多重 URL 编码、`/api/v3` 前缀、双斜杠与控制字符绕过。"""
+    with pytest.raises(GitHubForbiddenOperationError) as exc_info:
+        assert_github_http_operation_allowed(method, path)
+    assert exc_info.value.http_status == 403
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["gh", "-R", "LunaY77/ello", "pr", "merge", "146", "--squash"],
+        ["gh", "--repo", "LunaY77/ello", "pr", "merge", "146"],
+        ["gh", "--repo=LunaY77/ello", "pr", "merge", "146"],
+        ["gh", "pr", "-R", "LunaY77/ello", "merge", "146"],
+        ["gh", "-R", "LunaY77/ello", "repo", "delete", "LunaY77/ello", "--yes"],
+        ["gh", "api", "-XPUT", "repos/LunaY77/ello/pulls/146/merge"],
+        ["gh", "api", "--method=PUT", "/api/v3/repos/LunaY77/ello/pulls/146/foo/../merge"],
+        ["gh", "api", "-X", "PUT", "repos/LunaY77/ello/pulls/146/%6d%65%72%67%65"],
+        ["gh", "api", "repos/LunaY77/ello/git/refs/heads/main", "-f", "sha=deadbeef"],
+        ["git", "-C", "/var/repos/ello", "push", "origin", "main"],
+        ["git", "--git-dir=/var/repos/ello/.git", "push", "-f", "origin", "HEAD:refs/heads/dev"],
+        ["git", "-c", "user.name=bot", "push", "--repo=origin", "main"],
+        ["git", "push", "origin", ":main"],
+    ],
+)
+def test_redteam_cli_guard_blocks_global_flag_and_attached_method_bypasses(argv: list[str]) -> None:
+    """CLI 安全守卫跳过全局选项与连写参数，封死 `gh -R ... pr merge`、`gh api -XPUT` 与 `git -C ... push main`。"""
+    with pytest.raises(GitHubForbiddenOperationError) as exc_info:
+        assert_github_cli_argv_allowed(argv)
+    assert exc_info.value.http_status == 403
+    assert normalize_github_http_path("/api/v3//repos/o/r/pulls/1/a/../merge") == "/repos/o/r/pulls/1/merge"
+
+
+async def test_redteam_webhook_concurrent_asgi_idempotency_and_invalid_json_400(tmp_path: Path) -> None:
+    """并发 ASGI Webhook 同 `X-GitHub-Delivery` 仅一次生效；非法 UTF-8/JSON 返回 400 且不污染幂等表。"""
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse
+
+    from ello.api.deps import get_connector_manager
+
+    db = Database(tmp_path)
+    await db.init()
+    try:
+        secrets = PluggableSecretStore()
+        idem_repo = IdempotencyKeyRepository(db)
+        gh_service = GitHubService(db)
+        received_events: list[GitHubNormalizedEvent] = []
+
+        async def slow_on_event(ev: GitHubNormalizedEvent) -> None:
+            await asyncio.sleep(0.05)
+            received_events.append(ev)
+
+        registry = AdapterRegistry()
+        register_builtin_adapters(registry)
+        bind_github_adapter_runtime(
+            github_service=gh_service,
+            idempotency_repo=idem_repo,
+            on_event=slow_on_event,
+        )
+        manager = ConnectorManager(db, registry, secrets=secrets)
+        wh_secret = "whsec_concurrent_test_secret"  # noqa: S105
+        conn = await manager.create_connector(
+            CreateConnectorInput(
+                kind="github",
+                name="GitHub Webhook",
+                mark="GH",
+                transport_mode="reverse",
+                encrypt_key=wh_secret,
+            )
+        )
+
+        app = FastAPI()
+
+        @app.exception_handler(DomainError)
+        async def _domain_error_handler(_request: Request, exc: DomainError) -> JSONResponse:
+            return JSONResponse(status_code=exc.http_status, content={"error": exc.error_code, "message": exc.message})
+
+        app.dependency_overrides[get_connector_manager] = lambda: manager
+        app.include_router(connectors_webhook_router, prefix="/v1")
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test.local") as client:
+            # 1. 非法 UTF-8 与非法 JSON 均返回 400，且绝不写入幂等表
+            for bad_body in (b"\xff\xfe\xfd", b"{not-json", b"[1, 2, 3]"):
+                sig = compute_github_signature_256(wh_secret, bad_body)
+                resp = await client.post(
+                    f"/v1/connectors/{conn.id}/webhooks/github",
+                    content=bad_body,
+                    headers={
+                        "X-GitHub-Event": "issue_comment",
+                        "X-GitHub-Delivery": "bad-delivery-1",
+                        "X-Hub-Signature-256": sig,
+                    },
+                )
+                assert resp.status_code == 400
+
+            # 同一 delivery_id 在修复为合法 JSON 后仍可正常处理（证明 400 未污染幂等表）
+            valid_payload = json.dumps(
+                {
+                    "action": "created",
+                    "repository": {"full_name": "LunaY77/ello", "html_url": "https://github.com/LunaY77/ello"},
+                    "sender": {"id": 10001, "login": "LunaY77"},
+                    "issue": {"number": 146, "title": "PR 146", "html_url": "https://github.com/LunaY77/ello/pull/146"},
+                    "comment": {"body": "concurrent test", "html_url": "https://github.com/LunaY77/ello/pull/146#c1"},
+                }
+            ).encode("utf-8")
+            valid_sig = compute_github_signature_256(wh_secret, valid_payload)
+
+            # 2. 并发 4 个相同 X-GitHub-Delivery 请求同时打入 ASGI 端点，仅 1 次 duplicate=False
+            responses = await asyncio.gather(
+                *(
+                    client.post(
+                        f"/v1/connectors/{conn.id}/webhooks/github",
+                        content=valid_payload,
+                        headers={
+                            "X-GitHub-Event": "issue_comment",
+                            "X-GitHub-Delivery": "bad-delivery-1",
+                            "X-Hub-Signature-256": valid_sig,
+                        },
+                    )
+                    for _ in range(4)
+                )
+            )
+            assert all(r.status_code == 200 for r in responses)
+            duplicates = [r.json()["duplicate"] for r in responses]
+            assert duplicates.count(False) == 1
+            assert duplicates.count(True) == 3
+            assert len(received_events) == 1
+    finally:
+        bind_github_adapter_runtime(github_service=None)
+        await db.close()
+
+
+async def test_redteam_github_app_der_bounds_rsa_2048_url_validation_and_bounded_cache() -> None:
+    """截断 DER 不抛未捕获 IndexError；拒绝 <2048-bit 弱 RSA；拒绝非法 installation_id/host；缓存有界淘汰。"""
+    # 1. 截断/畸形 DER 抛出 GitHubAuthError，绝不抛 IndexError
+    for bad_der in (b"", b"\x30", b"\x30\x82", b"\x30\x82\x01", b"\x30\x05\x02"):
+        b64 = base64.b64encode(bad_der).decode("ascii")
+        bad_pem = f"-----BEGIN RSA PRIVATE KEY-----\n{b64}\n-----END RSA PRIVATE KEY-----\n"
+        with pytest.raises(GitHubAuthError):
+            parse_rsa_private_key_pem(bad_pem)
+
+    # 2. 512-bit / 1024-bit 弱 RSA 密钥均被拒绝
+    weak_512, _, _ = _make_test_rsa_pkcs1_pem(bits=512)
+    weak_1024, _, _ = _make_test_rsa_pkcs1_pem(bits=1024)
+    for weak_pem in (weak_512, weak_1024):
+        with pytest.raises(GitHubAuthError):
+            sign_github_app_jwt(app_id="12345", private_key_pem=weak_pem)
+
+    # 3. 非法 installation_id 与 host 均被拒绝（防 URL/SSRF 路径注入）
+    good_pem, _, _ = _make_test_rsa_pkcs1_pem(bits=2048)
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"token": f"tok-{request.url.path}", "expires_at": "2099-01-01T00:00:00Z"})
+
+    auth = GhAuthService(transport=httpx.MockTransport(ok_handler), max_cache_entries=2)
+    for bad_install in ("../admin", "123/foo", "0", "-5", "abc", "12?x=1"):
+        with pytest.raises(GitHubValidationError):
+            await auth.get_github_app_installation_token(
+                host="github.com", app_id="12345", installation_id=bad_install, private_key_pem=good_pem
+            )
+    for bad_host in ("evil.com@github.com", "github.com/evil", "github.com?x=1", "github.com#frag", "bad host"):
+        with pytest.raises(GitHubValidationError):
+            await auth.get_github_app_installation_token(
+                host=bad_host, app_id="12345", installation_id="99", private_key_pem=good_pem
+            )
+
+    # 4. _app_token_cache 有界淘汰（max_cache_entries=2）
+    for inst in ("1", "2", "3"):
+        await auth.get_github_app_installation_token(
+            host="github.com", app_id="12345", installation_id=inst, private_key_pem=good_pem
+        )
+    assert len(auth._app_token_cache) == 2  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_redteam_partial_snapshot_preservation_multi_pr_check_run_and_sync_500(tmp_path: Path) -> None:
+    """`pull_request.edited` / `check_run` 多 PR 局部刷新与 `check-runs` HTTP 500 均保留既有快照字段。"""
+    db = Database(tmp_path)
+    await db.init()
+    try:
+        # 1. 预置 PR #146（draft + mergeable + passed + 3 threads）与 PR #147
+        def http_handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/pulls/146"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "number": 146,
+                        "title": "PR 146 updated",
+                        "state": "open",
+                        "draft": True,
+                        "mergeable": True,
+                        "html_url": "https://github.com/LunaY77/ello/pull/146",
+                        "head": {"sha": "sha146"},
+                        "base": {"ref": "dev"},
+                    },
+                )
+            # 模拟 check-runs 与 reviews 返回 HTTP 500
+            return httpx.Response(500, json={"message": "server error"})
+
+        gh_client = GitHubRevalidatingClient(transport=httpx.MockTransport(http_handler))
+        gh_service = GitHubService(db, client=gh_client)
+        await gh_service.snapshots.upsert_snapshot(
+            SnapshotUpsertInput(
+                host="github.com",
+                owner="LunaY77",
+                repo="ello",
+                kind="pr",
+                number=146,
+                title="PR 146",
+                url="https://github.com/LunaY77/ello/pull/146",
+                state="draft",
+                mergeable="mergeable",
+                ci_status="passed",
+                ci_summary="5/5 passed",
+                unresolved_threads=3,
+                head_sha="sha146",
+                base_branch="dev",
+            )
+        )
+        await gh_service.snapshots.upsert_snapshot(
+            SnapshotUpsertInput(
+                host="github.com",
+                owner="LunaY77",
+                repo="ello",
+                kind="pr",
+                number=147,
+                title="PR 147",
+                url="https://github.com/LunaY77/ello/pull/147",
+                state="open",
+                mergeable="mergeable",
+                ci_status="pending",
+                ci_summary="running",
+                unresolved_threads=1,
+                head_sha="sha146",
+                base_branch="dev",
+            )
+        )
+
+        # 2. pull_request.edited 局部更新标题，不得把 ci_status/ci_summary/unresolved_threads 重置
+        secret = "whsec_snap"  # noqa: S105
+        wh = GitHubWebhookHandler(snapshots=gh_service.snapshots)
+        edited_body = json.dumps(
+            {
+                "action": "edited",
+                "repository": {"full_name": "LunaY77/ello", "html_url": "https://github.com/LunaY77/ello"},
+                "sender": {"id": 10001, "login": "LunaY77"},
+                "pull_request": {
+                    "number": 146,
+                    "title": "PR 146 renamed",
+                    "state": "open",
+                    "draft": True,
+                    "mergeable": None,
+                    "html_url": "https://github.com/LunaY77/ello/pull/146",
+                    "head": {"sha": "sha146"},
+                    "base": {"ref": "dev"},
+                },
+            }
+        ).encode("utf-8")
+        await wh.handle_webhook(
+            connector_id="conn_snap",
+            raw_body=edited_body,
+            github_event="pull_request",
+            delivery_id="d-edited-1",
+            signature_256=compute_github_signature_256(secret, edited_body),
+            webhook_secret=secret,
+        )
+        snap146 = await gh_service.snapshots.get_snapshot(owner="LunaY77", repo="ello", number=146)
+        assert snap146 is not None
+        assert snap146.title == "PR 146 renamed"
+        assert snap146.state == "draft"
+        assert snap146.mergeable == "mergeable"
+        assert snap146.ci_status == "passed"
+        assert snap146.ci_summary == "5/5 passed"
+        assert snap146.unresolved_threads == 3
+
+        # 3. check_run 关联多个 PR（#146 与 #147）：全部更新且保留 #146 的 draft/mergeable/threads
+        check_body = json.dumps(
+            {
+                "repository": {"full_name": "LunaY77/ello", "html_url": "https://github.com/LunaY77/ello"},
+                "sender": {"id": 10001, "login": "LunaY77"},
+                "check_run": {
+                    "status": "completed",
+                    "conclusion": "success",
+                    "head_sha": "sha146",
+                    "pull_requests": [{"number": 146}, {"number": 147}],
+                },
+            }
+        ).encode("utf-8")
+        await wh.handle_webhook(
+            connector_id="conn_snap",
+            raw_body=check_body,
+            github_event="check_run",
+            delivery_id="d-check-1",
+            signature_256=compute_github_signature_256(secret, check_body),
+            webhook_secret=secret,
+        )
+        snap146_after = await gh_service.snapshots.get_snapshot(owner="LunaY77", repo="ello", number=146)
+        snap147_after = await gh_service.snapshots.get_snapshot(owner="LunaY77", repo="ello", number=147)
+        assert snap146_after is not None and snap146_after.state == "draft" and snap146_after.mergeable == "mergeable"
+        assert snap146_after.ci_status == "passed" and snap146_after.unresolved_threads == 3
+        assert snap147_after is not None
+        assert snap147_after.ci_status == "passed"
+        assert snap147_after.unresolved_threads == 1
+
+        # 4. sync_pr_snapshot 遇 check-runs/reviews HTTP 500 保留既有 ci_status="passed" 与 unresolved_threads=3
+        synced, _, _ = await gh_service.sync_pr_snapshot(
+            owner="LunaY77",
+            repo="ello",
+            number=146,
+            token="tok",  # noqa: S106
+        )
+        assert synced.ci_status == "passed"
+        assert synced.ci_summary == "check_run: success"
+        assert synced.unresolved_threads == 3
+        await gh_client.aclose()
+    finally:
+        await db.close()
+
+
+async def test_redteam_inflight_cancellation_shield_and_reverse_mode_reconcile(tmp_path: Path) -> None:
+    """并发去重等待方单方取消绝不连坐其他调用方；`reverse` 模式兜底对账可补发遗漏事件且不重复触发。"""
+    gate = asyncio.Event()
+
+    async def slow_gh(_argv: Sequence[str], _env: Mapping[str, str], _timeout: float) -> CommandResult:
+        await gate.wait()
+        return CommandResult(returncode=0, stdout=b"gho_shielded_token\n", stderr=b"")
+
+    async def slow_ssh(
+        argv: Sequence[str],
+        *,
+        cwd: str | Path | None = None,
+        env_extra: Mapping[str, str] | None = None,
+        stdin_data: bytes | None = None,
+        timeout: float = 30.0,
+    ) -> CommandResult:
+        _ = (argv, cwd, env_extra, stdin_data, timeout)
+        await gate.wait()
+        return CommandResult(returncode=0, stdout=b"hostname github.com\n", stderr=b"")
+
+    auth = GhAuthService(runner=slow_gh)
+    resolver = GitHubIdentityResolver(runner=slow_ssh)
+
+    t_auth_1 = asyncio.create_task(auth.get_gh_account_token(host="github.com", user="alice"))
+    t_auth_2 = asyncio.create_task(auth.get_gh_account_token(host="github.com", user="alice"))
+    t_ssh_1 = asyncio.create_task(resolver.resolve_ssh_host_alias("github-work"))
+    t_ssh_2 = asyncio.create_task(resolver.resolve_ssh_host_alias("github-work"))
+    await asyncio.sleep(0.01)
+
+    # 取消首个调用方（创建者），验证第二个等待方不受连坐
+    t_auth_1.cancel()
+    t_ssh_1.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t_auth_1
+    with pytest.raises(asyncio.CancelledError):
+        await t_ssh_1
+
+    gate.set()
+    assert await t_auth_2 == "gho_shielded_token"
+    resolved_host, indet, err = await t_ssh_2
+    assert (resolved_host, indet, err) == ("github.com", False, None)
+
+    # reverse 模式 5 分钟兜底对账：遗漏的 CI 通过事件应补发，已见过的 state_key 绝不重复发
+    db = Database(tmp_path)
+    await db.init()
+    try:
+        bot = await BotRepository(db).create(name="rev-bot", default_harness_id="native")
+        ci_state = {"status": "in_progress", "conclusion": None}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/pulls/20"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "number": 20,
+                        "title": "PR 20",
+                        "state": "open",
+                        "mergeable": True,
+                        "html_url": "https://github.com/o/r/pull/20",
+                        "head": {"sha": "sha20"},
+                        "base": {"ref": "dev"},
+                    },
+                )
+            if request.url.path.endswith("/check-runs"):
+                return httpx.Response(
+                    200, json={"check_runs": [{"status": ci_state["status"], "conclusion": ci_state["conclusion"]}]}
+                )
+            return httpx.Response(200, json=[])
+
+        gh_client = GitHubRevalidatingClient(transport=httpx.MockTransport(handler))
+        gh_service = GitHubService(db, client=gh_client)
+        emitted: list[GitHubNormalizedEvent] = []
+
+        async def token_provider(_host: str) -> tuple[str, str]:
+            return "tok", "user"
+
+        async def on_event(ev: GitHubNormalizedEvent) -> None:
+            emitted.append(ev)
+
+        now = [2000.0]
+        poller = GitHubEventPoller(
+            github_service=gh_service,
+            token_provider=token_provider,
+            on_event=on_event,
+            transport_mode="reverse",
+            clock=lambda: now[0],
+        )
+        await gh_service.watch_pr(WatchPrInput(subject="o/r#20", bot_id=bot.id))
+        await poller.poll_once()  # 基线
+
+        # 模拟 Webhook 丢失，5 分钟后对账发现 CI 已通过 -> 应补发事件
+        ci_state["status"] = "completed"
+        ci_state["conclusion"] = "success"
+        now[0] += 310.0
+        reconciled = await poller.poll_once()
+        assert {"github.ci_passed", "github.ci_finished"} <= {ev.event_type for ev in reconciled}
+        assert len(emitted) == len(reconciled)
+        await gh_client.aclose()
+    finally:
+        await db.close()

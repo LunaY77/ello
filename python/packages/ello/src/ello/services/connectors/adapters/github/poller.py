@@ -185,8 +185,7 @@ class GitHubEventPoller:
             if self.has_seen_state_key(event.state_key):
                 continue
             self.record_seen_state_key(event.state_key)
-            if self._transport_mode == "reverse":
-                continue
+            # 无论 polling 还是 reverse 5 分钟兜底对账，只要发现尚未见过的状态跃迁即按 state_key 幂等补发
             emitted.append(event)
             await self._on_event(event)
         return emitted, False

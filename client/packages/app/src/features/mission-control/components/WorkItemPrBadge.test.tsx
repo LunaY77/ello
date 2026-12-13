@@ -33,7 +33,8 @@ describe('WorkItemPrBadge', () => {
     expect(badge).not.toBeNull();
     expect(badge).toHaveTextContent('OPEN');
     expect(badge).toHaveTextContent('MERGEABLE');
-    expect(badge).toHaveTextContent('CI ✓');
+    const ciChip = screen.getByLabelText('CI passed');
+    expect(ciChip).toHaveTextContent(/^CI$/);
   });
 
   it('renders conflict, failed CI, and unresolved threads count', () => {
@@ -48,7 +49,7 @@ describe('WorkItemPrBadge', () => {
       />,
     );
     expect(screen.getByText('CONFLICT')).toBeInTheDocument();
-    expect(screen.getByText('CI ✗')).toBeInTheDocument();
+    expect(screen.getByLabelText('CI failed')).toHaveTextContent(/^CI$/);
     expect(screen.getByText('2')).toBeInTheDocument();
   });
 
@@ -63,6 +64,6 @@ describe('WorkItemPrBadge', () => {
       />,
     );
     expect(screen.getByText('MERGED')).toBeInTheDocument();
-    expect(screen.queryByText('CI ✓')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('CI passed')).not.toBeInTheDocument();
   });
 });

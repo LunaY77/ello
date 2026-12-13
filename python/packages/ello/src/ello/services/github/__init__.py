@@ -6,6 +6,7 @@ from __future__ import annotations
 from .auth import (
     DEFAULT_GH_AUTH_TIMEOUT_SEC,
     GITHUB_APP_JWT_TTL_SEC,
+    MIN_RSA_KEY_BITS,
     OPTIONAL_ACTIONS_SCOPES,
     REQUIRED_BASE_SCOPES,
     TOKEN_CACHE_MAX_ENTRIES,
@@ -33,6 +34,7 @@ from .guards import (
     classify_github_actor_level,
     format_github_actor_id,
     is_protected_branch,
+    normalize_github_http_path,
 )
 from .identity import (
     DEFAULT_SSH_G_TIMEOUT_SEC,
@@ -44,6 +46,7 @@ from .identity import (
     build_github_api_base_url,
     parse_github_ref,
     parse_remote_url,
+    validate_github_host,
 )
 from .models import (
     GhAccountInfo,
@@ -115,6 +118,7 @@ __all__ = [
     "DEGRADED_L1_BACKOFF_SEC",
     "GITHUB_APP_JWT_TTL_SEC",
     "GITHUB_UID_PREFIX",
+    "MIN_RSA_KEY_BITS",
     "OPTIONAL_ACTIONS_SCOPES",
     "REQUIRED_BASE_SCOPES",
     "SSH_ALIAS_CACHE_MAX_ENTRIES",
@@ -171,6 +175,7 @@ __all__ = [
     "diff_snapshot_to_events",
     "format_github_actor_id",
     "is_protected_branch",
+    "normalize_github_http_path",
     "parse_duration_seconds",
     "parse_gh_auth_status",
     "parse_github_ref",
@@ -181,4 +186,5 @@ __all__ = [
     "row_to_snapshot_view",
     "sign_github_app_jwt",
     "summarize_check_runs",
+    "validate_github_host",
 ]

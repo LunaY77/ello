@@ -68,13 +68,20 @@ export function WorkItemPrBadge({
         : 'text-muted-foreground';
 
   const ciLabel =
+    snapshot.ci_status === 'passed' ||
+    snapshot.ci_status === 'failed' ||
+    snapshot.ci_status === 'pending'
+      ? 'CI'
+      : null;
+
+  const ciAriaLabel =
     snapshot.ci_status === 'passed'
-      ? 'CI ✓'
+      ? 'CI passed'
       : snapshot.ci_status === 'failed'
-        ? 'CI ✗'
+        ? 'CI failed'
         : snapshot.ci_status === 'pending'
-          ? 'CI …'
-          : null;
+          ? 'CI pending'
+          : undefined;
 
   const tooltipText = [
     `${snapshot.owner}/${snapshot.repo}#${snapshot.number}`,
@@ -135,6 +142,7 @@ export function WorkItemPrBadge({
         snapshot.state !== 'closed' && (
           <span
             data-slot="pr-ci-chip"
+            aria-label={ciAriaLabel}
             className={cn('inline-flex shrink-0 items-center gap-0.5', ciTone)}
           >
             {snapshot.ci_status === 'passed' ? (

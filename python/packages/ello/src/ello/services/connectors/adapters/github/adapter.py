@@ -37,6 +37,7 @@ from ...protocol import (
     ConnectorConfig,
     ConnectorContext,
     DeliveryReceipt,
+    InboundMessage,
     OutboundPayload,
     utc_now_iso,
 )
@@ -125,6 +126,7 @@ class GitHubAdapter:
             snapshots=self._github_service.snapshots if self._github_service is not None else None,
             idempotency_repo=self._idempotency_repo,
             on_event=self._dispatch_github_event,
+            on_inbound=self._dispatch_inbound_message,
             record_seen_state_key=self._record_webhook_state_key,
         )
 
@@ -172,6 +174,11 @@ class GitHubAdapter:
     async def _dispatch_github_event(self, event: GitHubNormalizedEvent) -> None:
         if self._on_event is not None:
             await self._on_event(event)
+
+    async def _dispatch_inbound_message(self, msg: InboundMessage) -> object:
+        if self._ctx is not None:
+            return await self._ctx.on_inbound(msg)
+        return None
 
     async def _resolve_token_for_host(self, host: str) -> tuple[str, str]:
         return await self._auth_service().resolve_token(
@@ -397,14 +404,8 @@ class GitHubAdapter:
         owner_gid = format_github_actor_id(
             self._adapter_config.owner_github_id or cast(str | None, self._connector_config.config.get("owner_peer_id"))
         )
-        handler = GitHubWebhookHandler(
-            snapshots=self._github_service.snapshots if self._github_service is not None else None,
-            idempotency_repo=self._idempotency_repo,
-            on_event=self._dispatch_github_event,
-            on_inbound=self._ctx.on_inbound if self._ctx is not None else None,
-            record_seen_state_key=self._record_webhook_state_key,
-        )
-        return await handler.handle_webhook(
+        # 复用持久化实例，保留内存去重缓存与并发锁，杜绝单次请求新建空 handler
+        return await self._webhook_handler.handle_webhook(
             connector_id=self._connector_config.connector_id,
             raw_body=raw_body,
             github_event=github_event,

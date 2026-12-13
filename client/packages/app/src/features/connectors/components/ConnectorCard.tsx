@@ -68,6 +68,7 @@ export function ConnectorCard({
   const [endpointDraft, setEndpointDraft] = useState(connector.endpoint ?? '');
   const [appIdDraft, setAppIdDraft] = useState(connector.app_id ?? '');
   const [secretDraft, setSecretDraft] = useState('');
+  const [encryptKeyDraft, setEncryptKeyDraft] = useState('');
   const [peerIdDraft, setPeerIdDraft] = useState('');
   const [peerNameDraft, setPeerNameDraft] = useState('');
   const [addingPeer, setAddingPeer] = useState(false);
@@ -109,16 +110,33 @@ export function ConnectorCard({
           ? `${t('conn.longConn')}${connector.app_id ? ` · ${connector.app_id}` : ''}`
           : connector.endpoint || t('conn.longConn');
 
+  const rawGithubAuthMode =
+    connector.kind === 'github' ? connector.config?.auth_mode : null;
+  const githubAuthMode =
+    connector.kind === 'github'
+      ? typeof rawGithubAuthMode === 'string'
+        ? rawGithubAuthMode
+        : 'gh_cli'
+      : null;
+
   const showEndpointField =
     connector.kind !== 'feishu' && connector.kind !== 'github';
   const showAppIdField =
     connector.kind === 'feishu' ||
     connector.kind === 'slack' ||
+    githubAuthMode === 'github_app' ||
     Boolean(connector.app_id);
+  const showGithubWebhookSecretField =
+    connector.kind === 'github' &&
+    (githubAuthMode === 'pat' || githubAuthMode === 'github_app');
 
   const secretFieldLabel =
     connector.kind === 'github'
-      ? pick({ zh: 'PAT / Webhook Secret', en: 'PAT / Webhook secret' })
+      ? githubAuthMode === 'github_app'
+        ? pick({ zh: 'App 私钥 (PEM)', en: 'App private key (PEM)' })
+        : githubAuthMode === 'pat'
+          ? pick({ zh: 'Personal Access Token', en: 'Personal Access Token' })
+          : pick({ zh: 'Webhook Secret', en: 'Webhook secret' })
       : connector.kind === 'slack'
         ? pick({ zh: 'Bot Token / 密钥', en: 'Bot token / secret' })
         : connector.kind === 'webhook'
@@ -158,6 +176,19 @@ export function ConnectorCard({
       }),
     );
     setSecretDraft('');
+  };
+
+  const commitEncryptKey = () => {
+    const trimmed = encryptKeyDraft.trim();
+    if (!trimmed) return;
+    onUpdate(
+      { encrypt_key: trimmed },
+      pick({
+        zh: '已更新 Webhook Secret（只写不回显）',
+        en: 'Webhook secret updated (write-only)',
+      }),
+    );
+    setEncryptKeyDraft('');
   };
 
   const handleConfirmDelete = async () => {
@@ -573,6 +604,54 @@ export function ConnectorCard({
               )}
             </div>
 
+            {showGithubWebhookSecretField && (
+              <>
+                <label
+                  htmlFor={`whsec-${connector.id}`}
+                  className="text-muted-foreground"
+                >
+                  {pick({ zh: 'Webhook Secret', en: 'Webhook secret' })}
+                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    id={`whsec-${connector.id}`}
+                    type="password"
+                    value={encryptKeyDraft}
+                    placeholder={
+                      connector.has_encrypt_key
+                        ? '••••••••'
+                        : pick({
+                            zh: '未设置 Webhook Secret',
+                            en: 'Not configured',
+                          })
+                    }
+                    onChange={(event) => {
+                      setEncryptKeyDraft(event.target.value);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') commitEncryptKey();
+                    }}
+                    className="h-8 max-w-xs font-mono text-xs"
+                  />
+                  {encryptKeyDraft.trim().length > 0 && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={commitEncryptKey}
+                    >
+                      {pick({ zh: '保存密钥', en: 'Save secret' })}
+                    </Button>
+                  )}
+                  {connector.has_encrypt_key && (
+                    <span className="text-2xs text-muted-foreground">
+                      ({connector.encrypt_key_source})
+                    </span>
+                  )}
+                </div>
+              </>
+            )}
+
             <span className="text-muted-foreground">{t('conn.whitelist')}</span>
             <span className="text-foreground tabular-nums">
               {connector.whitelist_count} {t('conn.people')}
@@ -587,10 +666,17 @@ export function ConnectorCard({
                 onChange={(e) => {
                   setPeerIdDraft(e.target.value);
                 }}
-                placeholder={pick({
-                  zh: 'open_id / QQ 号',
-                  en: 'Peer ID (open_id / UID)',
-                })}
+                placeholder={
+                  connector.kind === 'github'
+                    ? pick({
+                        zh: 'gh_uid:<数字 ID>',
+                        en: 'gh_uid:<numeric ID>',
+                      })
+                    : pick({
+                        zh: 'open_id / QQ 号',
+                        en: 'Peer ID (open_id / UID)',
+                      })
+                }
                 aria-label={pick({
                   zh: '白名单联系人 ID',
                   en: 'Whitelist peer ID',

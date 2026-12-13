@@ -14,7 +14,7 @@ import httpx
 from ello.core.logging import log
 
 from .errors import GitHubAuthError, GitHubRateLimitError
-from .guards import assert_github_http_operation_allowed
+from .guards import assert_github_http_operation_allowed, normalize_github_http_path
 from .identity import build_github_api_base_url
 from .models import RateLimitSnapshot
 from .rate_limit import GitHubRateLimitTracker
@@ -103,6 +103,14 @@ class BoundedEtagCache:
         self._total_bytes = 0
 
 
+def _prepare_safe_endpoint(method: str, endpoint: str) -> str:
+    """校验安全红线并返回规范化路径（保留查询串），确保发往网络的 URL 与守卫判定路径一致。"""
+    assert_github_http_operation_allowed(method, endpoint)
+    base, sep, query = endpoint.strip().partition("?")
+    norm_path = normalize_github_http_path(base)
+    return f"{norm_path}?{query}" if sep and query else norm_path
+
+
 def build_etag_cache_key(*, host: str, account: str, endpoint: str) -> str:
     """构造规范 ETag 缓存键：`f"{host}:{account}:{endpoint}"`。"""
     norm_host = host.strip().lower() or "github.com"
@@ -177,8 +185,7 @@ class GitHubRevalidatingClient:
         enforce_circuit: bool = True,
     ) -> RevalidatedResponse:
         """发起带 `If-None-Match` 的条件 GET 请求；命中 304 直接回放缓存且记 `spend=0`。"""
-        norm_endpoint = endpoint if endpoint.startswith("/") else f"/{endpoint}"
-        assert_github_http_operation_allowed("GET", norm_endpoint)
+        norm_endpoint = _prepare_safe_endpoint("GET", endpoint)
 
         if enforce_circuit:
             retry_s = self._rate_limits.retry_after_seconds(host=host, account=account)
@@ -294,9 +301,8 @@ class GitHubRevalidatingClient:
         method: str = "POST",
     ) -> dict[str, Any]:
         """执行受安全红线保护的写请求（强制经 `assert_github_http_operation_allowed` 拦截高危路径）。"""
-        norm_endpoint = endpoint if endpoint.startswith("/") else f"/{endpoint}"
         upper_method = method.strip().upper()
-        assert_github_http_operation_allowed(upper_method, norm_endpoint)
+        norm_endpoint = _prepare_safe_endpoint(upper_method, endpoint)
 
         url = f"{build_github_api_base_url(host)}{norm_endpoint}"
         resp = await self._get_client().request(

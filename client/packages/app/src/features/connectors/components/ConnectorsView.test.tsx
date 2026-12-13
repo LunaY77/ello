@@ -169,5 +169,65 @@ describe('ConnectorsView', () => {
     expect(
       within(ghCard).getByText('(github-work→github.com)'),
     ).toBeInTheDocument();
+
+    // Expand config -> GitHub uses gh_uid placeholder instead of QQ/open_id
+    await user.click(within(ghCard).getByRole('button', { name: '连接配置' }));
+    expect(
+      within(ghCard).getByPlaceholderText('gh_uid:<数字 ID>'),
+    ).toBeInTheDocument();
+  });
+
+  it('exposes dedicated Webhook Secret (encrypt_key) input for GitHub PAT mode', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    const coderId = backend.botIdByHandle('Coder') ?? 'bot_coder';
+    backend.connectors.push({
+      id: 'conn_gh_pat',
+      kind: 'github',
+      name: 'GitHub PAT',
+      mark: 'GH',
+      enabled: true,
+      transport_mode: 'reverse',
+      endpoint: null,
+      app_id: null,
+      has_secret: true,
+      secret_source: 'keyring',
+      has_encrypt_key: false,
+      encrypt_key_source: 'none',
+      config: { auth_mode: 'pat', host: 'github.com' },
+      default_bot_id: coderId,
+      connection_state: 'connected',
+      last_error: null,
+      last_connected_at: '2026-12-13T08:00:00Z',
+      whitelist_count: 0,
+      allowed_bot_ids: [coderId],
+      revision: 1,
+      created_at: '2026-12-13T08:00:00Z',
+      updated_at: '2026-12-13T08:00:00Z',
+    });
+
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    const ghPatCard = await screen.findByRole('article', {
+      name: 'GitHub PAT',
+    });
+    await user.click(
+      within(ghPatCard).getByRole('button', { name: '连接配置' }),
+    );
+    const whInput = within(ghPatCard).getByLabelText('Webhook Secret');
+    await user.type(whInput, 'whsec_new_secret_123');
+    await user.click(
+      within(ghPatCard).getByRole('button', { name: '保存密钥' }),
+    );
+    await waitFor(() => {
+      expect(
+        backend.requests.some(
+          (req) =>
+            req.method === 'PATCH' && req.path === '/v1/connectors/conn_gh_pat',
+        ),
+      ).toBe(true);
+    });
   });
 });

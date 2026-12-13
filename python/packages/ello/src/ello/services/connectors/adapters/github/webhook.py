@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -10,10 +11,11 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any, cast
+from weakref import WeakValueDictionary
 
 from ello.core.logging import log
 from ello.models.enums import GitHubCiStatus, GitHubMergeableState, GitHubObjectState
-from ello.services.github.errors import GitHubWebhookSignatureError
+from ello.services.github.errors import GitHubValidationError, GitHubWebhookSignatureError
 from ello.services.github.guards import classify_github_actor_level, format_github_actor_id
 from ello.services.github.models import GitHubNormalizedEvent
 from ello.services.github.snapshot_repository import GitHubSnapshotRepository, SnapshotUpsertInput
@@ -153,13 +155,13 @@ class _WebhookContext:
 def _normalize_pull_request_event(
     ctx: _WebhookContext,
     payload: Mapping[str, Any],
-) -> tuple[list[GitHubNormalizedEvent], SnapshotUpsertInput | None]:
+) -> tuple[list[GitHubNormalizedEvent], list[SnapshotUpsertInput]]:
     pr = _as_dict(payload.get("pull_request"))
     if pr is None:
-        return [], None
+        return [], []
     number = int(pr.get("number") or 0)
     if number < 1:
-        return [], None
+        return [], []
     action = str(payload.get("action") or "").strip().lower()
     merged = bool(pr.get("merged") or pr.get("merged_at"))
     raw_state = str(pr.get("state") or "open").strip().lower()
@@ -168,10 +170,10 @@ def _normalize_pull_request_event(
     )
     mergeable_flag = pr.get("mergeable")
     mergeable_state = str(pr.get("mergeable_state") or "").lower()
-    mergeable: GitHubMergeableState = (
+    mergeable: GitHubMergeableState | None = (
         "conflicted"
         if (mergeable_flag is False or mergeable_state == "dirty")
-        else ("mergeable" if mergeable_flag is True else "unknown")
+        else ("mergeable" if mergeable_flag is True else None)
     )
     head_obj = _as_dict(pr.get("head"))
     head_sha = str(head_obj.get("sha") or "") if head_obj is not None else ""
@@ -181,6 +183,8 @@ def _normalize_pull_request_event(
     body = str(pr.get("body") or "")
     url = str(pr.get("html_url") or f"https://{ctx.host}/{ctx.owner}/{ctx.repo}/pull/{number}")
 
+    # 仅新 commit 推送（synchronize）或新建 PR 时重置 CI 为 pending；edited/labeled 等局部更新严格保留既有 CI 与审阅计数
+    reset_ci = action in {"opened", "synchronize", "reopened"}
     snapshot = SnapshotUpsertInput(
         host=ctx.host,
         owner=ctx.owner,
@@ -191,7 +195,9 @@ def _normalize_pull_request_event(
         url=url,
         state=state,
         mergeable=mergeable,
-        ci_status="pending",
+        ci_status="pending" if reset_ci else None,
+        ci_summary="" if reset_ci else None,
+        unresolved_threads=None,
         head_sha=head_sha or None,
         base_branch=base_branch,
     )
@@ -224,26 +230,26 @@ def _normalize_pull_request_event(
                 state_suffix=f"conflicted:{head_sha or 'no-sha'}",
             )
         )
-    return events, snapshot
+    return events, [snapshot]
 
 
 def _normalize_check_event(
     ctx: _WebhookContext,
     event_key: str,
     payload: Mapping[str, Any],
-) -> tuple[list[GitHubNormalizedEvent], SnapshotUpsertInput | None]:
+) -> tuple[list[GitHubNormalizedEvent], list[SnapshotUpsertInput]]:
     obj = _as_dict(payload.get(event_key))
     if obj is None or str(obj.get("status") or "").lower() != "completed":
-        return [], None
+        return [], []
     conclusion = str(obj.get("conclusion") or "").lower()
     prs = obj.get("pull_requests")
     if not isinstance(prs, list):
-        return [], None
+        return [], []
     head_sha = str(obj.get("head_sha") or "")
     ci_status: GitHubCiStatus = "passed" if conclusion in {"success", "neutral", "skipped"} else "failed"
     ci_summary = f"{event_key}: {conclusion or 'completed'}"
     events: list[GitHubNormalizedEvent] = []
-    snapshot: SnapshotUpsertInput | None = None
+    snapshots: list[SnapshotUpsertInput] = []
     for pr_ref_obj in cast(list[object], prs):
         pr_ref = _as_dict(pr_ref_obj)
         if pr_ref is None:
@@ -252,19 +258,25 @@ def _normalize_check_event(
         if number < 1:
             continue
         url = f"https://{ctx.host}/{ctx.owner}/{ctx.repo}/pull/{number}"
-        snapshot = SnapshotUpsertInput(
-            host=ctx.host,
-            owner=ctx.owner,
-            repo=ctx.repo,
-            kind="pr",
-            number=number,
-            url=url,
-            state="open",
-            ci_status=ci_status,
-            ci_summary=ci_summary,
-            head_sha=head_sha or None,
+        # 局部刷新仅更新 CI 与 head_sha，保留既有 state(含 draft)/mergeable/unresolved_threads
+        snapshots.append(
+            SnapshotUpsertInput(
+                host=ctx.host,
+                owner=ctx.owner,
+                repo=ctx.repo,
+                kind="pr",
+                number=number,
+                url=url,
+                state=None,
+                mergeable=None,
+                ci_status=ci_status,
+                ci_summary=ci_summary,
+                unresolved_threads=None,
+                head_sha=head_sha or None,
+            )
         )
         primary = "github.ci_passed" if ci_status == "passed" else "github.ci_failed"
+        ci_key_tag = "ci_passed" if ci_status == "passed" else "ci_failed"
         events.append(
             ctx.make_event(
                 event_type=primary,
@@ -273,7 +285,7 @@ def _normalize_check_event(
                 body=ci_summary,
                 url=url,
                 head_sha=head_sha or None,
-                state_suffix=f"{primary}:{head_sha or 'no-sha'}",
+                state_suffix=f"{ci_key_tag}:{head_sha or 'no-sha'}",
             )
         )
         events.append(
@@ -287,7 +299,7 @@ def _normalize_check_event(
                 state_suffix=f"ci_finished:{ci_status}:{head_sha or 'no-sha'}",
             )
         )
-    return events, snapshot
+    return events, snapshots
 
 
 def _normalize_comment_or_review_event(
@@ -363,14 +375,14 @@ def normalize_github_webhook_payload(
     payload: Mapping[str, Any],
     owner_github_id: str | None = None,
     whitelist_peer_ids: Collection[str] = (),
-) -> tuple[list[GitHubNormalizedEvent], SnapshotUpsertInput | None]:
-    """将 GitHub Webhook 原生载荷标准化为与 ETag 轮询器完全同构的事件与快照更新输入。"""
+) -> tuple[list[GitHubNormalizedEvent], list[SnapshotUpsertInput]]:
+    """将 GitHub Webhook 原生载荷标准化为与 ETag 轮询器完全同构的事件与快照更新输入列表。"""
     event_key = github_event.strip().lower()
     if event_key == "ping":
-        return [], None
+        return [], []
     repo_meta = _extract_repo_owner_name(payload)
     if repo_meta is None:
-        return [], None
+        return [], []
     actor_id, actor_login = _extract_sender(payload)
     ctx = _WebhookContext(
         host=repo_meta[0],
@@ -387,7 +399,7 @@ def normalize_github_webhook_payload(
         return _normalize_pull_request_event(ctx, payload)
     if event_key in {"check_suite", "check_run"}:
         return _normalize_check_event(ctx, event_key, payload)
-    return _normalize_comment_or_review_event(ctx, event_key, payload), None
+    return _normalize_comment_or_review_event(ctx, event_key, payload), []
 
 
 class GitHubWebhookHandler:
@@ -408,6 +420,14 @@ class GitHubWebhookHandler:
         self._on_inbound = on_inbound
         self._record_seen_state_key = record_seen_state_key
         self._seen_deliveries: OrderedDict[str, None] = OrderedDict()
+        self._delivery_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+    def _lock_for(self, delivery_key: str) -> asyncio.Lock:
+        lock = self._delivery_locks.get(delivery_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._delivery_locks[delivery_key] = lock
+        return lock
 
     def _mark_memory_delivery(self, delivery_key: str) -> bool:
         """返回 `True` 表示首次见到，返回 `False` 表示重复投递。"""
@@ -451,6 +471,53 @@ class GitHubWebhookHandler:
                 return msg
         return None
 
+    @staticmethod
+    def _parse_json_object(raw_body: bytes, *, github_event: str) -> dict[str, Any]:
+        """严格校验 UTF-8 与 JSON 对象格式，非法载荷抛 HTTP 400 且绝不污染幂等表。"""
+        try:
+            parsed: object = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise GitHubValidationError(
+                f"Invalid GitHub webhook JSON payload: {exc}",
+                details={"github_event": github_event},
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise GitHubValidationError(
+                "GitHub webhook JSON payload must be a JSON object.",
+                details={"github_event": github_event},
+            )
+        return cast(dict[str, Any], parsed)
+
+    async def _claim_delivery(
+        self,
+        *,
+        connector_id: str,
+        clean_delivery: str,
+        github_event: str,
+        req_hash: str,
+    ) -> bool:
+        """原子占位写入 `X-GitHub-Delivery` 幂等键；首次占位成功返回 `True`，重复返回 `False`。"""
+        dedupe_key = f"gh_webhook:{connector_id}:{clean_delivery}"
+        route_key = f"/v1/connectors/{connector_id}/webhooks/github"
+        async with self._lock_for(dedupe_key):
+            if dedupe_key in self._seen_deliveries:
+                self._seen_deliveries.move_to_end(dedupe_key)
+                return False
+            if self._idem_repo is not None:
+                reserved = await self._idem_repo.try_reserve(
+                    idem_key=dedupe_key,
+                    method="POST",
+                    route=route_key,
+                    request_hash=req_hash,
+                    status_code=200,
+                    response={"delivery_id": clean_delivery, "github_event": github_event},
+                )
+                if not reserved:
+                    self._mark_memory_delivery(dedupe_key)
+                    return False
+            self._mark_memory_delivery(dedupe_key)
+            return True
+
     async def handle_webhook(
         self,
         *,
@@ -470,41 +537,30 @@ class GitHubWebhookHandler:
             raw_body=raw_body,
             signature_header=signature_256,
         )
+        payload_dict = self._parse_json_object(raw_body, github_event=github_event)
 
         clean_delivery = delivery_id.strip() or hashlib.sha256(raw_body).hexdigest()[:32]
-        dedupe_key = f"gh_webhook:{connector_id}:{clean_delivery}"
-        route_key = f"/v1/connectors/{connector_id}/webhooks/github"
         req_hash = hashlib.sha256(raw_body).hexdigest()
-
-        if not self._mark_memory_delivery(dedupe_key):
+        if not await self._claim_delivery(
+            connector_id=connector_id,
+            clean_delivery=clean_delivery,
+            github_event=github_event,
+            req_hash=req_hash,
+        ):
             return WebhookProcessResult(
                 accepted=True, duplicate=True, delivery_id=clean_delivery, github_event=github_event
             )
 
-        if self._idem_repo is not None:
-            existing = await self._idem_repo.lookup(
-                idem_key=dedupe_key, method="POST", route=route_key, request_hash=req_hash
-            )
-            if existing is not None:
-                return WebhookProcessResult(
-                    accepted=True, duplicate=True, delivery_id=clean_delivery, github_event=github_event
-                )
-
-        try:
-            parsed: object = json.loads(raw_body.decode("utf-8"))
-        except ValueError:
-            parsed = {}
-        payload_dict = cast(dict[str, Any], parsed) if isinstance(parsed, dict) else {}
-
-        events, snapshot_in = normalize_github_webhook_payload(
+        events, snapshot_inputs = normalize_github_webhook_payload(
             github_event=github_event,
             delivery_id=clean_delivery,
             payload=payload_dict,
             owner_github_id=owner_github_id,
             whitelist_peer_ids=whitelist_peer_ids,
         )
-        if self._snapshots is not None and snapshot_in is not None:
-            await self._snapshots.upsert_snapshot(snapshot_in)
+        if self._snapshots is not None:
+            for snapshot_in in snapshot_inputs:
+                await self._snapshots.upsert_snapshot(snapshot_in)
 
         for event in events:
             if self._record_seen_state_key is not None:
@@ -519,16 +575,6 @@ class GitHubWebhookHandler:
             if enable_channel_mentions
             else None
         )
-
-        if self._idem_repo is not None:
-            await self._idem_repo.insert(
-                idem_key=dedupe_key,
-                method="POST",
-                route=route_key,
-                request_hash=req_hash,
-                status_code=200,
-                response={"delivery_id": clean_delivery, "events": len(events)},
-            )
 
         log.info(
             "已处理 GitHub Webhook 事件",

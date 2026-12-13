@@ -13,6 +13,7 @@ from weakref import WeakValueDictionary
 
 from pydantic import BaseModel
 from sqlalchemy import delete
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from ello.core.database import Database, utc
 from ello.core.errors import IdempotencyConflictError
@@ -136,6 +137,47 @@ class IdempotencyKeyRepository:
         existing.expires_at = expires_str
         await session.flush()
         return existing
+
+    async def try_reserve(
+        self,
+        *,
+        idem_key: str,
+        method: str,
+        route: str,
+        request_hash: str,
+        status_code: int = 200,
+        response: Any = None,
+        ttl_seconds: int = DEFAULT_IDEMPOTENCY_TTL_SEC,
+    ) -> bool:
+        """原子抢占幂等键（`ON CONFLICT DO NOTHING`）；首次占位成功返回 `True`，重复请求返回 `False`。"""
+        now_dt = self.db.clock()
+        now_str = utc(now_dt)
+        expires_str = utc(now_dt + timedelta(seconds=ttl_seconds))
+        response_json = response if isinstance(response, str) else dumps_json(response if response is not None else {})
+
+        async with self.db.uow() as uow:
+            await uow.session.execute(
+                delete(IdempotencyKeyRow).where(
+                    IdempotencyKeyRow.idem_key == idem_key,
+                    IdempotencyKeyRow.expires_at <= now_str,
+                )
+            )
+            stmt = (
+                sqlite_insert(IdempotencyKeyRow)
+                .values(
+                    idem_key=idem_key,
+                    method=method,
+                    route=route,
+                    request_hash=request_hash,
+                    status_code=status_code,
+                    response_json=response_json,
+                    created_at=now_str,
+                    expires_at=expires_str,
+                )
+                .on_conflict_do_nothing(index_elements=[IdempotencyKeyRow.idem_key])
+            )
+            result = await uow.session.execute(stmt)
+            return rowcount_of(result) == 1
 
     async def purge_expired(self, *, now: str | None = None) -> int:
         """删除已过期的幂等键记录。"""

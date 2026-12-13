@@ -34,20 +34,20 @@ _ACTIVE_WORK_ITEM_STATUSES: tuple[str, ...] = ("planned", "in_progress", "waitin
 
 @dataclass(frozen=True, slots=True)
 class SnapshotUpsertInput:
-    """写入或刷新 `github_object_snapshots` 的强类型入参。"""
+    """写入或局部刷新 `github_object_snapshots` 的强类型入参（`None` 字段更新时保留既有值）。"""
 
     host: str
     owner: str
     repo: str
     kind: GitHubObjectKind
     number: int
-    title: str = ""
-    url: str = ""
-    state: GitHubObjectState = "open"
-    mergeable: GitHubMergeableState = "unknown"
-    ci_status: GitHubCiStatus = "pending"
-    ci_summary: str = ""
-    unresolved_threads: int = 0
+    title: str | None = None
+    url: str | None = None
+    state: GitHubObjectState | None = None
+    mergeable: GitHubMergeableState | None = None
+    ci_status: GitHubCiStatus | None = None
+    ci_summary: str | None = None
+    unresolved_threads: int | None = None
     head_sha: str | None = None
     base_branch: str | None = None
     etag: str | None = None
@@ -195,6 +195,22 @@ class GitHubSnapshotRepository:
             row = (await session.execute(stmt)).scalar_one_or_none()
             return row_to_snapshot_view(row) if row is not None else None
 
+    @staticmethod
+    def _apply_partial_update(existing: GitHubObjectSnapshotRow, payload: SnapshotUpsertInput, now: str) -> None:
+        """按局部刷新语义更新既有快照行（`None` 字段保持原值不被覆写）。"""
+        if payload.title:
+            existing.title = payload.title
+        if payload.url:
+            existing.url = payload.url
+        for attr in ("state", "mergeable", "ci_status", "ci_summary", "head_sha", "base_branch", "etag"):
+            val = getattr(payload, attr)
+            if val is not None:
+                setattr(existing, attr, val)
+        if payload.unresolved_threads is not None:
+            existing.unresolved_threads = max(0, payload.unresolved_threads)
+        existing.synced_at = now
+        existing.updated_at = now
+
     async def upsert_snapshot(
         self,
         payload: SnapshotUpsertInput,
@@ -217,19 +233,7 @@ class GitHubSnapshotRepository:
             existing = (await uow.session.execute(stmt)).scalar_one_or_none()
             if existing is not None:
                 previous = row_to_snapshot_view(existing)
-                existing.title = payload.title or existing.title
-                existing.url = payload.url or existing.url
-                existing.state = payload.state
-                existing.mergeable = payload.mergeable
-                existing.ci_status = payload.ci_status
-                existing.ci_summary = payload.ci_summary
-                existing.unresolved_threads = max(0, payload.unresolved_threads)
-                existing.head_sha = payload.head_sha if payload.head_sha is not None else existing.head_sha
-                existing.base_branch = payload.base_branch if payload.base_branch is not None else existing.base_branch
-                if payload.etag is not None:
-                    existing.etag = payload.etag
-                existing.synced_at = now
-                existing.updated_at = now
+                self._apply_partial_update(existing, payload, now)
                 await uow.session.flush()
                 current = row_to_snapshot_view(existing)
             else:
@@ -240,13 +244,13 @@ class GitHubSnapshotRepository:
                     repo=payload.repo,
                     kind=payload.kind,
                     number=payload.number,
-                    title=payload.title,
-                    url=payload.url,
-                    state=payload.state,
-                    mergeable=payload.mergeable,
-                    ci_status=payload.ci_status,
-                    ci_summary=payload.ci_summary,
-                    unresolved_threads=max(0, payload.unresolved_threads),
+                    title=payload.title or "",
+                    url=payload.url or "",
+                    state=payload.state or "open",
+                    mergeable=payload.mergeable or "unknown",
+                    ci_status=payload.ci_status or "pending",
+                    ci_summary=payload.ci_summary or "",
+                    unresolved_threads=max(0, payload.unresolved_threads or 0),
                     head_sha=payload.head_sha,
                     base_branch=payload.base_branch,
                     etag=payload.etag,

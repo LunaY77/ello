@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 from collections.abc import Collection
 from typing import Any, cast
@@ -324,10 +323,10 @@ class GitHubService:
         base_raw = pr_data.get("base")
         base_branch = str(cast(dict[str, Any], base_raw).get("ref") or "") if isinstance(base_raw, dict) else None
 
-        ci_status: GitHubCiStatus = "neutral"
-        ci_summary = ""
+        ci_status: GitHubCiStatus | None = None
+        ci_summary: str | None = None
         if head_sha:
-            with contextlib.suppress(Exception):
+            try:
                 checks_resp = await self._client.get_json(
                     host=host,
                     account=account,
@@ -342,10 +341,20 @@ class GitHubService:
                     ci_status, ci_summary = summarize_check_runs(
                         [cast(dict[str, Any], item) for item in cast(list[object], raw_runs) if isinstance(item, dict)]
                     )
+            except Exception as exc:  # noqa: BLE001  # 仅局部降级并保留既有快照，严禁静默覆写
+                log.warning(
+                    "同步 GitHub PR check-runs 失败，保留既有 CI 快照状态",
+                    event_name="github_pr_check_runs_sync_failed",
+                    host=host,
+                    repo=f"{owner}/{repo}",
+                    number=number,
+                    head_sha=head_sha,
+                    error=str(exc),
+                )
 
-        unresolved_threads = 0
+        unresolved_threads: int | None = None
         if include_reviews:
-            with contextlib.suppress(Exception):
+            try:
                 reviews_resp = await self._client.get_json(
                     host=host,
                     account=account,
@@ -362,7 +371,17 @@ class GitHubService:
                             if isinstance(item, dict)
                         ]
                     )
+            except Exception as exc:  # noqa: BLE001  # 仅局部降级并保留既有审阅计数，严禁静默归零
+                log.warning(
+                    "同步 GitHub PR reviews 失败，保留既有审阅线索计数",
+                    event_name="github_pr_reviews_sync_failed",
+                    host=host,
+                    repo=f"{owner}/{repo}",
+                    number=number,
+                    error=str(exc),
+                )
 
+        derived_mergeable = _derive_mergeable(pr_data)
         upsert_in = SnapshotUpsertInput(
             host=host,
             owner=owner,
@@ -372,7 +391,7 @@ class GitHubService:
             title=str(pr_data.get("title") or ""),
             url=str(pr_data.get("html_url") or f"https://{host}/{owner}/{repo}/pull/{number}"),
             state=_derive_pr_state(pr_data),
-            mergeable=_derive_mergeable(pr_data),
+            mergeable=derived_mergeable if derived_mergeable != "unknown" else None,
             ci_status=ci_status,
             ci_summary=ci_summary,
             unresolved_threads=unresolved_threads,

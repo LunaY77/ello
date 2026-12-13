@@ -15,6 +15,7 @@ from urllib.parse import urlparse
 from ello.core.logging import log
 
 from ._subprocess import SubprocessRunner, run_subprocess
+from .errors import GitHubValidationError
 from .models import GitHubRemoteProtocol, GitHubRepoIdentity, RepoResolutionResult
 
 DEFAULT_SSH_G_TIMEOUT_SEC = 5.0
@@ -25,6 +26,9 @@ SSH_ALIAS_CACHE_MAX_ENTRIES = 256
 # SCP 风格（兼容 git@host:o/r.git、org-12345@host:o/r.git 以及无用户前缀的 host:o/r.git）
 _SCP_RE = re.compile(r"^(?:(?P<user>[A-Za-z0-9._-]+)@)?(?P<host>[A-Za-z0-9._-]+):(?P<path>[^/].+)$")
 _SAFE_SSH_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$")
+_STRICT_RFC_HOST_RE = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::(?P<port>[1-9][0-9]{0,4}))?$"
+)
 _OWNER_REPO_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _GITHUB_URL_REF_RE = re.compile(
     r"^https?://(?P<host>[^/]+)/(?P<owner>[A-Za-z0-9._-]+)/(?P<repo>[A-Za-z0-9._-]+)/(?P<kind>pull|issues)/(?P<num>\d+)(?:[/?#].*)?$",
@@ -68,9 +72,33 @@ def _split_owner_repo(raw_path: str) -> tuple[str, str] | None:
     return owner, repo
 
 
+def validate_github_host(host: str) -> str:
+    """严格校验 GitHub 主机名符合 RFC 域名规范（禁止 `/`, `@`, `?`, `#`, 空白与控制字符），防 URL/SSRF 注入。"""
+    cleaned = host.strip().lower()
+    if not cleaned or len(cleaned) > 259:
+        raise GitHubValidationError(f"Invalid GitHub host '{host}'.", details={"host": host[:120]})
+    if any(ch in cleaned for ch in ("/", "@", "?", "#", "\\")) or any(
+        ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in cleaned
+    ):
+        raise GitHubValidationError(
+            f"GitHub host '{host}' contains forbidden URL characters.",
+            details={"host": host[:120]},
+        )
+    match = _STRICT_RFC_HOST_RE.fullmatch(cleaned)
+    if match is None:
+        raise GitHubValidationError(f"Invalid RFC hostname for GitHub host '{host}'.", details={"host": host[:120]})
+    host_only = cleaned.split(":", 1)[0]
+    if len(host_only) > 253:
+        raise GitHubValidationError(f"GitHub hostname exceeds 253 characters: '{host}'.")
+    port_str = match.group("port")
+    if port_str is not None and int(port_str) > 65535:
+        raise GitHubValidationError(f"Invalid TCP port in GitHub host '{host}'.", details={"host": host[:120]})
+    return cleaned
+
+
 def build_github_api_base_url(host: str, *, scheme: Literal["https", "http"] = "https") -> str:
-    """按主机名构造 GitHub REST API 根路径（`github.com` 走 `api.github.com`，GHE 走 `/api/v3`）。"""
-    cleaned = host.strip().lower().rstrip("/")
+    """按严格校验后的主机名构造 GitHub REST API 根路径（`github.com` 走 `api.github.com`，GHE 走 `/api/v3`）。"""
+    cleaned = validate_github_host(host)
     if cleaned == "github.com":
         return "https://api.github.com"
     return f"{scheme}://{cleaned}/api/v3"
@@ -229,6 +257,50 @@ class GitHubIdentityResolver:
         while len(self._cache) > self._max_cache_entries:
             self._cache.popitem(last=False)
 
+    async def _probe_ssh_alias(self, cleaned: str) -> tuple[str | None, bool, str | None]:
+        try:
+            res = await self._runner(
+                ["ssh", "-G", "--", cleaned],
+                timeout=self._ssh_timeout_sec,
+            )
+        except FileNotFoundError:
+            return self._cache_indeterminate(cleaned, "ssh_binary_not_found")
+        except TimeoutError:
+            log.warning(
+                "OpenSSH 别名解析超时，返回 indeterminate",
+                event_name="github_ssh_alias_timeout",
+                raw_host=cleaned,
+            )
+            return self._cache_indeterminate(cleaned, "ssh_alias_resolution_timeout")
+        except OSError as exc:
+            return self._cache_indeterminate(cleaned, f"ssh_alias_os_error:{exc}")
+
+        if res.returncode != 0:
+            return self._cache_indeterminate(cleaned, f"ssh_g_exit_{res.returncode}")
+
+        resolved = _extract_ssh_g_hostname(res.stdout_text) or cleaned
+        self._write_cache(
+            cleaned,
+            _SshResolutionCacheEntry(
+                resolved_host=resolved,
+                indeterminate=False,
+                expires_at=self._clock() + self._success_ttl_sec,
+            ),
+        )
+        return resolved, False, None
+
+    def _cache_indeterminate(self, cleaned: str, err: str) -> tuple[str | None, bool, str | None]:
+        self._write_cache(
+            cleaned,
+            _SshResolutionCacheEntry(
+                resolved_host=None,
+                indeterminate=True,
+                expires_at=self._clock() + self._failure_ttl_sec,
+                error=err,
+            ),
+        )
+        return None, True, err
+
     async def resolve_ssh_host_alias(self, raw_host: str) -> tuple[str | None, bool, str | None]:
         """执行 `ssh -G -- <raw_host>` 解析真实 `hostname`；返回 `(resolved_host, indeterminate, error)`。"""
         cleaned = raw_host.strip().lower()
@@ -241,86 +313,19 @@ class GitHubIdentityResolver:
 
         existing_task = self._inflight.get(cleaned)
         if existing_task is not None:
-            return await existing_task
+            return await asyncio.shield(existing_task)
 
-        async def _probe() -> tuple[str | None, bool, str | None]:
-            try:
-                res = await self._runner(
-                    ["ssh", "-G", "--", cleaned],
-                    timeout=self._ssh_timeout_sec,
-                )
-            except FileNotFoundError:
-                err = "ssh_binary_not_found"
-                self._write_cache(
-                    cleaned,
-                    _SshResolutionCacheEntry(
-                        resolved_host=None,
-                        indeterminate=True,
-                        expires_at=self._clock() + self._failure_ttl_sec,
-                        error=err,
-                    ),
-                )
-                return None, True, err
-            except TimeoutError:
-                err = "ssh_alias_resolution_timeout"
-                log.warning(
-                    "OpenSSH 别名解析超时，返回 indeterminate",
-                    event_name="github_ssh_alias_timeout",
-                    raw_host=cleaned,
-                )
-                self._write_cache(
-                    cleaned,
-                    _SshResolutionCacheEntry(
-                        resolved_host=None,
-                        indeterminate=True,
-                        expires_at=self._clock() + self._failure_ttl_sec,
-                        error=err,
-                    ),
-                )
-                return None, True, err
-            except OSError as exc:
-                err = f"ssh_alias_os_error:{exc}"
-                self._write_cache(
-                    cleaned,
-                    _SshResolutionCacheEntry(
-                        resolved_host=None,
-                        indeterminate=True,
-                        expires_at=self._clock() + self._failure_ttl_sec,
-                        error=err,
-                    ),
-                )
-                return None, True, err
-
-            if res.returncode != 0:
-                err = f"ssh_g_exit_{res.returncode}"
-                self._write_cache(
-                    cleaned,
-                    _SshResolutionCacheEntry(
-                        resolved_host=None,
-                        indeterminate=True,
-                        expires_at=self._clock() + self._failure_ttl_sec,
-                        error=err,
-                    ),
-                )
-                return None, True, err
-
-            resolved = _extract_ssh_g_hostname(res.stdout_text) or cleaned
-            self._write_cache(
-                cleaned,
-                _SshResolutionCacheEntry(
-                    resolved_host=resolved,
-                    indeterminate=False,
-                    expires_at=self._clock() + self._success_ttl_sec,
-                ),
-            )
-            return resolved, False, None
-
-        task = asyncio.create_task(_probe(), name=f"ssh-alias:{cleaned}")
+        task = asyncio.create_task(self._probe_ssh_alias(cleaned), name=f"ssh-alias:{cleaned}")
         self._inflight[cleaned] = task
-        try:
-            return await task
-        finally:
-            self._inflight.pop(cleaned, None)
+
+        def _cleanup_inflight(finished: asyncio.Task[tuple[str | None, bool, str | None]]) -> None:
+            if self._inflight.get(cleaned) is finished:
+                self._inflight.pop(cleaned, None)
+            if not finished.cancelled():
+                _ = finished.exception()
+
+        task.add_done_callback(_cleanup_inflight)
+        return await asyncio.shield(task)
 
     async def resolve_remote(
         self,
@@ -385,4 +390,5 @@ __all__ = [
     "build_github_api_base_url",
     "parse_github_ref",
     "parse_remote_url",
+    "validate_github_host",
 ]

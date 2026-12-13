@@ -23,17 +23,19 @@ from ello.core.logging import log
 from ello.services.connectors.secrets import SecretStore
 
 from ._subprocess import CommandResult, build_safe_subprocess_env
-from .errors import GitHubAuthError
+from .errors import GitHubAuthError, GitHubValidationError
 from .guards import assert_github_cli_argv_allowed
-from .identity import build_github_api_base_url
+from .identity import build_github_api_base_url, validate_github_host
 from .models import GhAccountInfo, GhAuthInventory, GhScopeCheck, GitHubAccountBinding, GitHubAuthMode
 
 DEFAULT_GH_AUTH_TIMEOUT_SEC = 10.0
 TOKEN_POSITIVE_CACHE_TTL_SEC = 300.0
 TOKEN_NEGATIVE_CACHE_TTL_SEC = 30.0
 TOKEN_CACHE_MAX_ENTRIES = 128
+MIN_RSA_KEY_BITS = 2048
 GITHUB_APP_JWT_TTL_SEC = 540
 GITHUB_APP_REFRESH_MARGIN_SEC = 300.0
+_POSITIVE_INT_ID_RE = re.compile(r"^[1-9][0-9]*$")
 
 REQUIRED_BASE_SCOPES: tuple[str, ...] = ("repo", "read:org")
 OPTIONAL_ACTIONS_SCOPES: tuple[str, ...] = ("workflow",)
@@ -81,19 +83,21 @@ def _b64url(data: bytes) -> str:
 
 
 def _der_read_length(data: bytes, offset: int) -> tuple[int, int]:
+    if offset < 0 or offset >= len(data):
+        raise ValueError("Unexpected end of DER length field")
     first = data[offset]
     offset += 1
     if first < 0x80:
         return first, offset
     num_bytes = first & 0x7F
-    if num_bytes == 0 or offset + num_bytes > len(data):
+    if num_bytes == 0 or num_bytes > 8 or offset + num_bytes > len(data):
         raise ValueError("Invalid DER length encoding")
     length = int.from_bytes(data[offset : offset + num_bytes], "big")
     return length, offset + num_bytes
 
 
 def _der_read_tlv(data: bytes, offset: int) -> tuple[int, bytes, int]:
-    if offset >= len(data):
+    if offset < 0 or offset >= len(data):
         raise ValueError("Unexpected end of DER input")
     tag = data[offset]
     length, body_start = _der_read_length(data, offset + 1)
@@ -104,6 +108,8 @@ def _der_read_tlv(data: bytes, offset: int) -> tuple[int, bytes, int]:
 
 
 def _parse_rsa_pkcs1_key(der: bytes) -> tuple[int, int]:
+    if not der:
+        raise ValueError("Empty PKCS#1 DER payload")
     tag, seq_body, _ = _der_read_tlv(der, 0)
     if tag != 0x30:
         raise ValueError("Expected DER SEQUENCE for PKCS#1 RSA private key")
@@ -111,25 +117,27 @@ def _parse_rsa_pkcs1_key(der: bytes) -> tuple[int, int]:
     pos = 0
     while pos < len(seq_body) and len(ints) < 4:
         item_tag, item_val, pos = _der_read_tlv(seq_body, pos)
-        if item_tag != 0x02:
-            raise ValueError("Expected DER INTEGER in PKCS#1 RSA private key")
+        if item_tag != 0x02 or not item_val:
+            raise ValueError("Expected non-empty DER INTEGER in PKCS#1 RSA private key")
         ints.append(int.from_bytes(item_val, "big"))
-    if len(ints) < 4:
-        raise ValueError("Incomplete PKCS#1 RSA private key fields")
+    if len(ints) < 4 or ints[1] <= 0 or ints[3] <= 0:
+        raise ValueError("Incomplete or non-positive PKCS#1 RSA private key fields")
     # RSAPrivateKey ::= SEQUENCE { version, modulus (n), publicExponent (e), privateExponent (d), ... }
     return ints[1], ints[3]
 
 
 def _parse_rsa_pkcs8_key(der: bytes) -> tuple[int, int]:
     """解析 PKCS#8 PrivateKeyInfo DER 字节并返回 `(modulus_n, private_exponent_d)`。"""
+    if not der:
+        raise ValueError("Empty PKCS#8 DER payload")
     tag, seq_body, _ = _der_read_tlv(der, 0)
     if tag != 0x30:
         raise ValueError("Expected outer DER SEQUENCE for PKCS#8 key")
     _, _, pos = _der_read_tlv(seq_body, 0)  # version
     _, _, pos = _der_read_tlv(seq_body, pos)  # algorithmIdentifier
     pk_tag, pk_octets, _ = _der_read_tlv(seq_body, pos)
-    if pk_tag != 0x04:
-        raise ValueError("Expected OCTET STRING privateKey inside PKCS#8")
+    if pk_tag != 0x04 or not pk_octets:
+        raise ValueError("Expected non-empty OCTET STRING privateKey inside PKCS#8")
     return _parse_rsa_pkcs1_key(pk_octets)
 
 
@@ -145,6 +153,8 @@ def parse_rsa_private_key_pem(pem_text: str) -> tuple[int, int]:
         der = base64.b64decode("".join(b64_lines), validate=True)
     except ValueError as exc:
         raise GitHubAuthError(f"Invalid PEM base64 encoding: {exc}") from exc
+    if not der:
+        raise GitHubAuthError("Empty RSA private key DER payload.")
 
     try:
         return _parse_rsa_pkcs1_key(der) if is_pkcs1 else _parse_rsa_pkcs8_key(der)
@@ -158,11 +168,14 @@ def sign_github_app_jwt(
     private_key_pem: str,
     now_epoch: int | None = None,
 ) -> str:
-    """使用纯 Python RSA PKCS#1 v1.5 SHA-256 签发 GitHub App RS256 JWT（零临时文件、零外部加密库）。"""
+    """使用纯 Python RSA PKCS#1 v1.5 SHA-256 签发 GitHub App RS256 JWT（强制 >= 2048-bit 模数）。"""
     modulus_n, priv_d = parse_rsa_private_key_pem(private_key_pem)
-    key_bytes = (modulus_n.bit_length() + 7) // 8
-    if key_bytes < 64:
-        raise GitHubAuthError("RSA key size is too small for RS256 signing.")
+    bit_len = modulus_n.bit_length()
+    if bit_len < MIN_RSA_KEY_BITS:
+        raise GitHubAuthError(
+            f"RSA key size ({bit_len} bits) is below RFC 7518 minimum of {MIN_RSA_KEY_BITS} bits for RS256."
+        )
+    key_bytes = (bit_len + 7) // 8
 
     now = int(time.time()) if now_epoch is None else int(now_epoch)
     header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
@@ -411,7 +424,7 @@ class GhAuthService:
 
         self._token_cache: OrderedDict[tuple[str, str], _TokenCacheEntry] = OrderedDict()
         self._inflight_tokens: dict[tuple[str, str], asyncio.Task[str | None]] = {}
-        self._app_token_cache: dict[tuple[str, str, str], _AppTokenCacheEntry] = {}
+        self._app_token_cache: OrderedDict[tuple[str, str, str], _AppTokenCacheEntry] = OrderedDict()
 
     def clear_cache(self) -> None:
         """清空内存中的全部短期 Token 缓存。"""
@@ -482,7 +495,7 @@ class GhAuthService:
 
         existing = self._inflight_tokens.get(cache_key)
         if existing is not None:
-            return await existing
+            return await asyncio.shield(existing)
 
         async def _fetch() -> str | None:
             argv = ["gh", "auth", "token", "--hostname", norm_host]
@@ -526,10 +539,21 @@ class GhAuthService:
 
         task = asyncio.create_task(_fetch(), name=f"gh-token:{norm_host}:{norm_user or 'default'}")
         self._inflight_tokens[cache_key] = task
-        try:
-            return await task
-        finally:
-            self._inflight_tokens.pop(cache_key, None)
+
+        def _cleanup_inflight(finished: asyncio.Task[str | None]) -> None:
+            if self._inflight_tokens.get(cache_key) is finished:
+                self._inflight_tokens.pop(cache_key, None)
+            if not finished.cancelled():
+                _ = finished.exception()
+
+        task.add_done_callback(_cleanup_inflight)
+        return await asyncio.shield(task)
+
+    def _write_app_token_cache(self, key: tuple[str, str, str], entry: _AppTokenCacheEntry) -> None:
+        self._app_token_cache[key] = entry
+        self._app_token_cache.move_to_end(key)
+        while len(self._app_token_cache) > self._max_cache_entries:
+            self._app_token_cache.popitem(last=False)
 
     async def get_github_app_installation_token(
         self,
@@ -539,17 +563,30 @@ class GhAuthService:
         installation_id: str,
         private_key_pem: str,
     ) -> str:
-        """签发并缓存 GitHub App 1 小时 Installation Token（提前 5 分钟自动续期）。"""
-        norm_host = host.strip().lower() or "github.com"
-        cache_key = (norm_host, app_id.strip(), installation_id.strip())
+        """签发并缓存 GitHub App 1 小时 Installation Token（严格校验 `host` 与正整数 `installation_id`）。"""
+        norm_host = validate_github_host(host)
+        clean_install_id = installation_id.strip()
+        if not _POSITIVE_INT_ID_RE.fullmatch(clean_install_id):
+            raise GitHubValidationError(
+                f"Invalid GitHub App installation_id '{installation_id}'; must be a positive integer.",
+                details={"installation_id": installation_id[:64]},
+            )
+        clean_app_id = app_id.strip()
+        if not clean_app_id or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in clean_app_id):
+            raise GitHubValidationError("Invalid GitHub App app_id.")
+
+        cache_key = (norm_host, clean_app_id, clean_install_id)
         now_epoch = self._epoch_clock()
         cached = self._app_token_cache.get(cache_key)
-        if cached is not None and now_epoch < cached.expires_at_epoch - GITHUB_APP_REFRESH_MARGIN_SEC:
-            return cached.token
+        if cached is not None:
+            if now_epoch < cached.expires_at_epoch - GITHUB_APP_REFRESH_MARGIN_SEC:
+                self._app_token_cache.move_to_end(cache_key)
+                return cached.token
+            self._app_token_cache.pop(cache_key, None)
 
-        jwt_token = sign_github_app_jwt(app_id=app_id, private_key_pem=private_key_pem, now_epoch=int(now_epoch))
+        jwt_token = sign_github_app_jwt(app_id=clean_app_id, private_key_pem=private_key_pem, now_epoch=int(now_epoch))
         api_base = build_github_api_base_url(norm_host)
-        url = f"{api_base}/app/installations/{installation_id.strip()}/access_tokens"
+        url = f"{api_base}/app/installations/{clean_install_id}/access_tokens"
         headers = {
             "Authorization": f"Bearer {jwt_token}",
             "Accept": "application/vnd.github+json",
@@ -583,7 +620,7 @@ class GhAuthService:
                 exp_dt = datetime.fromisoformat(raw_exp.strip().replace("Z", "+00:00"))
                 expires_epoch = exp_dt.astimezone(UTC).timestamp()
 
-        self._app_token_cache[cache_key] = _AppTokenCacheEntry(token=token, expires_at_epoch=expires_epoch)
+        self._write_app_token_cache(cache_key, _AppTokenCacheEntry(token=token, expires_at_epoch=expires_epoch))
         return token
 
     async def resolve_token(
@@ -641,6 +678,7 @@ class GhAuthService:
 __all__ = [
     "DEFAULT_GH_AUTH_TIMEOUT_SEC",
     "GITHUB_APP_JWT_TTL_SEC",
+    "MIN_RSA_KEY_BITS",
     "OPTIONAL_ACTIONS_SCOPES",
     "REQUIRED_BASE_SCOPES",
     "TOKEN_CACHE_MAX_ENTRIES",
