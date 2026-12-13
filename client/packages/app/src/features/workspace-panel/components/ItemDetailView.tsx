@@ -68,6 +68,7 @@ import {
   useWorkItemPendingInboxQueries,
   workItemQueryKeys,
 } from '@/features/connection';
+import { WorkItemPrBadge } from '@/features/mission-control';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   ApiError,
@@ -967,6 +968,9 @@ export function ItemDetailView({
                 <span className="truncate">
                   {link.label || link.target_ref}
                 </span>
+                {link.github_snapshot ? (
+                  <WorkItemPrBadge snapshot={link.github_snapshot} compact />
+                ) : null}
                 {link.link_kind === 'url' ? (
                   <ExternalLink
                     aria-hidden

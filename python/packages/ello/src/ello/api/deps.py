@@ -67,6 +67,7 @@ from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
 from ello.services.browser import BrowserService
 from ello.services.connectors import ConnectorManager
+from ello.services.github import GitHubService
 from ello.services.harness import HarnessRegistry, SkillProbeService
 from ello.services.host_bridge import HostBridge
 from ello.services.inbox import InboxService
@@ -134,6 +135,7 @@ get_settings_service = from_runtime(lambda rt: rt.modules.settings_service)
 get_work_item_service = from_runtime(lambda rt: rt.modules.work_item_service)
 get_bootstrap_service = from_runtime(lambda rt: rt.modules.bootstrap_service)
 get_workbench_stage_service = from_runtime(lambda rt: rt.modules.workbench_stage_service)
+get_github_service = from_runtime(lambda rt: rt.modules.github_service)
 
 RuntimeDep = Annotated[RuntimeProtocol, Depends(get_runtime)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -171,6 +173,7 @@ WorkItemServiceDep = Annotated[WorkItemService, Depends(get_work_item_service)]
 BootstrapServiceDep = Annotated[BootstrapService, Depends(get_bootstrap_service)]
 BotFolderServiceDep = Annotated[BotFolderService, Depends(get_bot_folder_service)]
 WorkbenchStageServiceDep = Annotated[WorkbenchStageService, Depends(get_workbench_stage_service)]
+GitHubServiceDep = Annotated[GitHubService, Depends(get_github_service)]
 
 __all__ = [
     "DEFAULT_MAX_STREAM_TICKETS",
@@ -185,6 +188,7 @@ __all__ = [
     "DatabaseDep",
     "DirectoryBrowserDep",
     "FileServiceDep",
+    "GitHubServiceDep",
     "GitServiceDep",
     "HarnessRegistryDep",
     "HostBridgeDep",
@@ -245,6 +249,7 @@ __all__ = [
     "get_directory_browser",
     "get_file_service",
     "get_git_service",
+    "get_github_service",
     "get_harness_registry",
     "get_host_bridge",
     "get_idempotency_repo",

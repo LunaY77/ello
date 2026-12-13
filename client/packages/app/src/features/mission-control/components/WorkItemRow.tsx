@@ -9,6 +9,7 @@ import {
 } from '../model/work-item-helpers';
 
 import { ProgressRing } from './ProgressRing';
+import { WorkItemPrBadge } from './WorkItemPrBadge';
 import { WorkItemStatusGlyph } from './WorkItemStatusGlyph';
 
 import { BotAvatar } from '@/components/bot-avatar';
@@ -176,6 +177,10 @@ export function WorkItemRow({
             {item.title}
           </span>
 
+          {item.github_pr_snapshot && (
+            <WorkItemPrBadge snapshot={item.github_pr_snapshot} compact />
+          )}
+
           {blockedPill}
 
           {progress.total > 0 && (
@@ -316,6 +321,10 @@ export function WorkItemRow({
           >
             {item.waiting_note}
           </span>
+        )}
+
+        {item.github_pr_snapshot && (
+          <WorkItemPrBadge snapshot={item.github_pr_snapshot} compact />
         )}
 
         {blockedPill}

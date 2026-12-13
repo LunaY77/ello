@@ -141,6 +141,7 @@ class GitService:
         default_bot_id: str | Unset | None = UNSET,
         default_branch: str | Unset | None = UNSET,
         archived_at: str | Unset | None = UNSET,
+        gh_account_json: str | Unset | None = UNSET,
     ) -> ProjectInfo:
         """按乐观锁更新 Project 元数据。"""
         return await self._project_ops.update_project(
@@ -150,6 +151,7 @@ class GitService:
             default_bot_id=default_bot_id,
             default_branch=default_branch,
             archived_at=archived_at,
+            gh_account_json=gh_account_json,
         )
 
     async def delete_project(self, project_id: str) -> None:

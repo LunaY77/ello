@@ -15,6 +15,10 @@ from weakref import WeakValueDictionary
 from pydantic import BaseModel, ConfigDict, Field
 
 from ello.core.logging import log
+from ello.models.enums import GitHubMergeableState
+from ello.services.github.errors import GitHubAuthError, GitHubRateLimitError
+from ello.services.github.models import GitHubRepoIdentity
+from ello.services.github.service import GitHubService, count_unresolved_review_threads
 from ello.services.workspace._subprocess import (
     SubprocessRunner,
     normalize_utc_iso,
@@ -27,7 +31,9 @@ from ello.services.workspace.git import GitService
 DEFAULT_PR_CACHE_TTL_SEC = 60.0
 DEFAULT_PR_MAX_CACHE_ENTRIES = 256
 DEFAULT_GH_TIMEOUT_SEC = 15.0
-GH_PR_JSON_FIELDS = "number,title,state,isDraft,url,headRefName,baseRefName,updatedAt,statusCheckRollup"
+GH_PR_JSON_FIELDS = (
+    "number,title,state,isDraft,url,headRefName,baseRefName,updatedAt,statusCheckRollup,mergeable,reviewThreads"
+)
 
 type PrStatus = Literal["draft", "open", "merged", "closed"]
 type PrCheckStatus = Literal["passed", "failed", "pending", "neutral", "skipped", "cancelled"]
@@ -57,6 +63,8 @@ class PrItem(BaseModel):
     base_branch: str = ""
     updated_at: str = Field(min_length=1)
     checks: list[PrCheckItem] = Field(default_factory=list[PrCheckItem])
+    mergeable: GitHubMergeableState = "unknown"
+    unresolved_threads: int = Field(default=0, ge=0)
 
 
 class PrListResult(BaseModel):
@@ -130,6 +138,39 @@ def _parse_checks(raw_rollup: Any) -> list[PrCheckItem]:
     return checks
 
 
+def _parse_mergeable_value(raw_val: Any) -> GitHubMergeableState:
+    if raw_val is True:
+        return "mergeable"
+    if raw_val is False:
+        return "conflicted"
+    upper = str(raw_val or "").strip().upper()
+    if upper == "MERGEABLE":
+        return "mergeable"
+    if upper in {"CONFLICTING", "DIRTY"}:
+        return "conflicted"
+    return "unknown"
+
+
+def _parse_unresolved_threads(raw_val: Any) -> int:
+    if isinstance(raw_val, int):
+        return max(0, raw_val)
+    if isinstance(raw_val, list):
+        return sum(
+            1
+            for item in cast(list[object], raw_val)
+            if isinstance(item, dict) and not cast(dict[str, Any], item).get("isResolved")
+        )
+    if isinstance(raw_val, dict):
+        nodes = cast(dict[str, Any], raw_val).get("nodes")
+        if isinstance(nodes, list):
+            return sum(
+                1
+                for item in cast(list[object], nodes)
+                if isinstance(item, dict) and not cast(dict[str, Any], item).get("isResolved")
+            )
+    return 0
+
+
 def _parse_pr_item(raw: dict[str, Any]) -> PrItem | None:
     number_raw = raw.get("number")
     url_raw = raw.get("url")
@@ -144,6 +185,8 @@ def _parse_pr_item(raw: dict[str, Any]) -> PrItem | None:
     base_branch = str(raw.get("baseRefName") or "")
     updated_at = normalize_utc_iso(str(raw.get("updatedAt") or ""))
     checks = _parse_checks(raw.get("statusCheckRollup"))
+    mergeable = _parse_mergeable_value(raw.get("mergeable"))
+    unresolved_threads = _parse_unresolved_threads(raw.get("reviewThreads"))
     return PrItem(
         number=number_raw,
         title=title,
@@ -153,6 +196,8 @@ def _parse_pr_item(raw: dict[str, Any]) -> PrItem | None:
         base_branch=base_branch,
         updated_at=updated_at,
         checks=checks,
+        mergeable=mergeable,
+        unresolved_threads=unresolved_threads,
     )
 
 
@@ -208,6 +253,7 @@ class PrService:
         self,
         git_service: GitService,
         *,
+        github_service: GitHubService | None = None,
         cache_ttl_sec: float = DEFAULT_PR_CACHE_TTL_SEC,
         max_cache_entries: int = DEFAULT_PR_MAX_CACHE_ENTRIES,
         timeout_sec: float = DEFAULT_GH_TIMEOUT_SEC,
@@ -221,6 +267,7 @@ class PrService:
         if timeout_sec <= 0:
             raise ValueError("timeout_sec must be > 0")
         self._git = git_service
+        self._github = github_service
         self._cache_ttl_sec = cache_ttl_sec
         self._max_cache_entries = max_cache_entries
         self._timeout_sec = timeout_sec
@@ -290,6 +337,163 @@ class PrService:
             self._write_cache(cache_key, result)
             return result
 
+    async def _resolve_github_identity(self, remote_url: str | None) -> GitHubRepoIdentity | None:
+        if self._github is None or not remote_url:
+            return None
+        resolved = await self._github.identity.resolve_remote(remote_url)
+        if resolved.status == "github":
+            return resolved.identity
+        return None
+
+    async def _build_etag_pr_item(
+        self,
+        *,
+        raw_pr: dict[str, Any],
+        identity: GitHubRepoIdentity,
+        token: str,
+        account: str,
+        fetch_reviews: bool,
+    ) -> PrItem | None:
+        num = raw_pr.get("number")
+        if not isinstance(num, int) or num < 1:
+            return None
+        head_raw = raw_pr.get("head")
+        head_ref = str(cast(dict[str, Any], head_raw).get("ref") or "") if isinstance(head_raw, dict) else ""
+        base_raw = raw_pr.get("base")
+        base_ref = str(cast(dict[str, Any], base_raw).get("ref") or "") if isinstance(base_raw, dict) else ""
+        raw_state = str(raw_pr.get("state") or "").lower()
+        status: PrStatus = (
+            "merged"
+            if raw_pr.get("merged_at")
+            else ("closed" if raw_state == "closed" else ("draft" if raw_pr.get("draft") else "open"))
+        )
+        unresolved = 0
+        if fetch_reviews and self._github is not None:
+            try:
+                reviews_resp = await self._github.client.get_json(
+                    host=identity.host,
+                    account=account,
+                    token=token,
+                    endpoint=f"/repos/{identity.owner}/{identity.repo}/pulls/{num}/reviews",
+                )
+                reviews_raw: object = reviews_resp.data
+                if isinstance(reviews_raw, list):
+                    unresolved = count_unresolved_review_threads(
+                        [cast(dict[str, Any], r) for r in cast(list[object], reviews_raw) if isinstance(r, dict)]
+                    )
+            except Exception:  # noqa: BLE001  # 单条 review 读取失败不阻断 PR 列表
+                unresolved = 0
+        return PrItem(
+            number=num,
+            title=str(raw_pr.get("title") or ""),
+            status=status,
+            url=str(raw_pr.get("html_url") or f"https://{identity.host}/{identity.full_name}/pull/{num}"),
+            head_branch=head_ref,
+            base_branch=base_ref,
+            updated_at=normalize_utc_iso(str(raw_pr.get("updated_at") or "")),
+            checks=[],
+            mergeable=_parse_mergeable_value(raw_pr.get("mergeable")),
+            unresolved_threads=unresolved,
+        )
+
+    async def _resolve_worktree_github_token(
+        self,
+        worktree_id: str,
+        host: str,
+    ) -> tuple[str, str] | None:
+        if self._github is None:
+            return None
+        project_binding = None
+        try:
+            wt_info = await self._git.get_worktree(worktree_id)
+            project_binding = await self._github.resolve_project_account(wt_info.project_id)
+        except Exception:  # noqa: BLE001  # 无项目绑定时回退默认本机账号
+            project_binding = None
+        try:
+            return await self._github.auth.resolve_token(
+                auth_mode="gh_cli",
+                host=host,
+                account_binding=project_binding,
+            )
+        except GitHubAuthError:
+            return None
+
+    async def _fetch_prs_via_github_etag(
+        self,
+        *,
+        worktree_id: str,
+        identity: GitHubRepoIdentity,
+        branch: str,
+        pr_number: int | None = None,
+    ) -> PrListResult | None:
+        """优先复用 `GitHubService` 的 ETag 304 缓存与项目级多账号隔离查询 PR 状态。"""
+        if self._github is None:
+            return None
+        creds = await self._resolve_worktree_github_token(worktree_id, identity.host)
+        if creds is None:
+            return None
+        token, account = creds
+
+        try:
+            if pr_number is not None:
+                snap, _events, resp = await self._github.sync_pr_snapshot(
+                    host=identity.host,
+                    owner=identity.owner,
+                    repo=identity.repo,
+                    number=pr_number,
+                    token=token,
+                    account=account,
+                )
+                return PrListResult(
+                    available=True,
+                    reason=None,
+                    items=[
+                        PrItem(
+                            number=snap.number,
+                            title=snap.title,
+                            status=snap.state,
+                            url=snap.url or f"https://{identity.host}/{identity.full_name}/pull/{snap.number}",
+                            head_branch=branch,
+                            base_branch=snap.base_branch or "",
+                            updated_at=normalize_utc_iso(snap.synced_at),
+                            checks=[],
+                            mergeable=snap.mergeable,
+                            unresolved_threads=snap.unresolved_threads,
+                        )
+                    ],
+                    cached=resp.not_modified,
+                )
+
+            query = f"?state=all&per_page=20&head={identity.owner}:{branch}" if branch else "?state=all&per_page=20"
+            list_resp = await self._github.client.get_json(
+                host=identity.host,
+                account=account,
+                token=token,
+                endpoint=f"/repos/{identity.owner}/{identity.repo}/pulls{query}",
+            )
+        except GitHubRateLimitError:
+            return PrListResult(available=False, reason="offline", items=[], cached=False)
+        except Exception:  # noqa: BLE001  # 网络异常时允许降级回 gh CLI
+            return None
+
+        list_raw: object = list_resp.data
+        if not isinstance(list_raw, list):
+            return None
+        items: list[PrItem] = []
+        for raw_obj in cast(list[object], list_raw):
+            if not isinstance(raw_obj, dict):
+                continue
+            built = await self._build_etag_pr_item(
+                raw_pr=cast(dict[str, Any], raw_obj),
+                identity=identity,
+                token=token,
+                account=account,
+                fetch_reviews=len(items) < 5,
+            )
+            if built is not None:
+                items.append(built)
+        return PrListResult(available=True, reason=None, items=items, cached=list_resp.not_modified)
+
     async def view_pr(
         self,
         worktree_id: str,
@@ -297,33 +501,54 @@ class PrService:
         *,
         repo_path: str | None = None,
     ) -> PrListResult:
-        """通过 `gh pr view` 查询单个 PR 与 CI Checks 状态，异常时优雅降级。"""
+        """优先经 ETag 304 + SSH Alias 查询单个 PR，不可用时回退 `gh pr view` 并优雅降级。"""
         ref_str = str(pr_ref) if isinstance(pr_ref, int) else validate_git_ref_arg(pr_ref, label="pr_ref")
         try:
-            repo_dir, _norm_rel, _branch, _remote, provider = await self._git.get_worktree_repo_context(
+            repo_dir, _norm_rel, branch, remote, provider = await self._git.get_worktree_repo_context(
                 worktree_id,
                 repo_path=repo_path,
             )
         except NotAGitRepositoryError:
             return PrListResult(available=False, reason="unsupported_provider", items=[], cached=False)
 
-        if provider != "github":
+        identity = await self._resolve_github_identity(remote)
+        if provider != "github" and identity is None:
             return PrListResult(available=False, reason="unsupported_provider", items=[], cached=False)
+
+        if identity is not None and ref_str.isdigit():
+            etag_res = await self._fetch_prs_via_github_etag(
+                worktree_id=worktree_id,
+                identity=identity,
+                branch=branch,
+                pr_number=int(ref_str),
+            )
+            if etag_res is not None:
+                return etag_res
 
         argv = ["gh", "pr", "view", ref_str, "--json", GH_PR_JSON_FIELDS]
         return await self._exec_gh_and_parse(argv, cwd=repo_dir, expect_list=False)
 
     async def _fetch_prs(self, worktree_id: str, *, repo_path: str | None) -> PrListResult:
         try:
-            repo_dir, _norm_rel, branch, _remote, provider = await self._git.get_worktree_repo_context(
+            repo_dir, _norm_rel, branch, remote, provider = await self._git.get_worktree_repo_context(
                 worktree_id,
                 repo_path=repo_path,
             )
         except NotAGitRepositoryError:
             return PrListResult(available=False, reason="unsupported_provider", items=[], cached=False)
 
-        if provider != "github":
+        identity = await self._resolve_github_identity(remote)
+        if provider != "github" and identity is None:
             return PrListResult(available=False, reason="unsupported_provider", items=[], cached=False)
+
+        if identity is not None:
+            etag_res = await self._fetch_prs_via_github_etag(
+                worktree_id=worktree_id,
+                identity=identity,
+                branch=branch,
+            )
+            if etag_res is not None:
+                return etag_res
 
         argv = ["gh", "pr", "list", "--state", "all", "--limit", "20"]
         if branch:

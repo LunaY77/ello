@@ -14,6 +14,19 @@ from ello.services.connectors import (
     WhitelistMemberInput,
     WhitelistMemberView,
 )
+from ello.services.github.models import GitHubConnectorStatusView
+
+
+class GitHubWebhookResponse(BaseModel):
+    """直连 GitHub Webhook 接入响应（`POST /v1/connectors/{cid}/webhooks/github`）。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    accepted: bool
+    duplicate: bool = False
+    delivery_id: str
+    github_event: str
+    emitted_count: int = Field(default=0, ge=0)
 
 
 class ConnectorListResponse(BaseModel):
@@ -58,6 +71,8 @@ __all__ = [
     "ConnectorListResponse",
     "ConnectorView",
     "CreateConnectorInput",
+    "GitHubConnectorStatusView",
+    "GitHubWebhookResponse",
     "UpdateConnectorInput",
     "WhitelistListResponse",
     "WhitelistMemberInput",

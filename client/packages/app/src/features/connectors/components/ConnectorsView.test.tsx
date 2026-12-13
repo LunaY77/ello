@@ -145,4 +145,29 @@ describe('ConnectorsView', () => {
       ).toBe(true);
     });
   });
+
+  it('adds GitHub connector with zero-config auto-connect and renders scopes, quota, and SSH repo mapping', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(<ConnectorsView />, {
+      shell: createTestShell(backend),
+    });
+
+    await screen.findByRole('article', { name: 'QQ' });
+    await user.click(screen.getByRole('button', { name: '添加连接器' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'GitHub' }));
+
+    const ghCard = await screen.findByRole('article', { name: 'GitHub' });
+    expect(ghCard).toHaveTextContent('已连接');
+    await waitFor(() => {
+      expect(within(ghCard).getByText(/gh CLI · @LunaY77/)).toBeInTheDocument();
+    });
+    expect(within(ghCard).getByText('repo')).toBeInTheDocument();
+    expect(within(ghCard).getByText('read:org')).toBeInTheDocument();
+    expect(within(ghCard).getByText('4,982 / 5,000')).toBeInTheDocument();
+    expect(within(ghCard).getByText('LunaY77/ello')).toBeInTheDocument();
+    expect(
+      within(ghCard).getByText('(github-work→github.com)'),
+    ).toBeInTheDocument();
+  });
 });

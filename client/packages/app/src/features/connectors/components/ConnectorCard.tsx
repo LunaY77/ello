@@ -11,6 +11,8 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
+import { GitHubConnectorPanel } from './GitHubConnectorPanel';
+
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -91,24 +93,37 @@ export function ConnectorCard({
   const defaultBotName = defaultBotObj?.name ?? connector.default_bot_id ?? '—';
 
   const subtitle =
-    connector.kind === 'qq'
-      ? `OneBot v11 · ${connector.endpoint ?? ''}`
-      : connector.kind === 'feishu'
-        ? `${t('conn.longConn')}${connector.app_id ? ` · ${connector.app_id}` : ''}`
-        : connector.endpoint || t('conn.longConn');
+    connector.kind === 'github'
+      ? connector.transport_mode === 'reverse'
+        ? pick({
+            zh: 'GitHub · Webhook + ETag 对账',
+            en: 'GitHub · Webhook + ETag reconcile',
+          })
+        : pick({
+            zh: 'GitHub · ETag 304 免配额轮询',
+            en: 'GitHub · ETag 304 polling',
+          })
+      : connector.kind === 'qq'
+        ? `OneBot v11 · ${connector.endpoint ?? ''}`
+        : connector.kind === 'feishu'
+          ? `${t('conn.longConn')}${connector.app_id ? ` · ${connector.app_id}` : ''}`
+          : connector.endpoint || t('conn.longConn');
 
-  const showEndpointField = connector.kind !== 'feishu';
+  const showEndpointField =
+    connector.kind !== 'feishu' && connector.kind !== 'github';
   const showAppIdField =
     connector.kind === 'feishu' ||
     connector.kind === 'slack' ||
     Boolean(connector.app_id);
 
   const secretFieldLabel =
-    connector.kind === 'slack'
-      ? pick({ zh: 'Bot Token / 密钥', en: 'Bot token / secret' })
-      : connector.kind === 'webhook'
-        ? pick({ zh: 'Webhook Token / 密钥', en: 'Webhook token / secret' })
-        : pick({ zh: '应用密钥', en: 'App secret' });
+    connector.kind === 'github'
+      ? pick({ zh: 'PAT / Webhook Secret', en: 'PAT / Webhook secret' })
+      : connector.kind === 'slack'
+        ? pick({ zh: 'Bot Token / 密钥', en: 'Bot token / secret' })
+        : connector.kind === 'webhook'
+          ? pick({ zh: 'Webhook Token / 密钥', en: 'Webhook token / secret' })
+          : pick({ zh: '应用密钥', en: 'App secret' });
 
   const endpointPlaceholder =
     connector.kind === 'qq'
@@ -196,11 +211,13 @@ export function ConnectorCard({
   };
 
   const badgeTone =
-    connector.kind === 'qq'
-      ? 'bg-primary/10 text-link'
-      : connector.kind === 'feishu'
-        ? 'bg-diff-add-bg text-diff-add-fg'
-        : 'bg-muted text-muted-foreground';
+    connector.kind === 'github'
+      ? 'bg-secondary text-foreground border border-border'
+      : connector.kind === 'qq'
+        ? 'bg-primary/10 text-link'
+        : connector.kind === 'feishu'
+          ? 'bg-diff-add-bg text-diff-add-fg'
+          : 'bg-muted text-muted-foreground';
 
   return (
     <article
@@ -352,10 +369,63 @@ export function ConnectorCard({
         </div>
       )}
 
+      {/* GitHub dedicated diagnostic panel (zero-config gh, scopes, quota, SSH mappings) */}
+      {connector.kind === 'github' && (
+        <GitHubConnectorPanel connector={connector} />
+      )}
+
       {/* Expandable connection configuration + write-only secret + whitelist CRUD */}
       {cfgOpen && (
         <div className="flex flex-col gap-3 border-t border-border bg-muted/30 px-4 py-3 text-xs">
           <div className="grid grid-cols-1 gap-x-4 gap-y-2.5 sm:grid-cols-[128px_1fr] sm:items-center">
+            {connector.kind === 'github' && (
+              <>
+                <span className="text-muted-foreground">
+                  {pick({ zh: '事件接入模式', en: 'Event transport' })}
+                </span>
+                <div>
+                  <div
+                    role="group"
+                    aria-label={pick({
+                      zh: 'GitHub 事件接入模式',
+                      en: 'GitHub event transport',
+                    })}
+                    className="inline-flex rounded-md border border-border bg-background p-0.5"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={connector.transport_mode !== 'reverse'}
+                      onClick={() => {
+                        onUpdate({ transport_mode: 'polling' });
+                      }}
+                      className={cn(
+                        'rounded-sm px-2.5 py-1 text-xs font-medium transition-colors',
+                        connector.transport_mode !== 'reverse'
+                          ? 'bg-accent text-accent-foreground'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {pick({ zh: 'ETag 轮询', en: 'ETag polling' })}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={connector.transport_mode === 'reverse'}
+                      onClick={() => {
+                        onUpdate({ transport_mode: 'reverse' });
+                      }}
+                      className={cn(
+                        'rounded-sm px-2.5 py-1 text-xs font-medium transition-colors',
+                        connector.transport_mode === 'reverse'
+                          ? 'bg-accent text-accent-foreground'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      Webhook
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
             {connector.kind === 'qq' && (
               <>
                 <span className="text-muted-foreground">

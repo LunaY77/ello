@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ello.services.github.models import GitHubAccountBinding
 from ello.services.workspace._common import reject_null_bytes
 from ello.services.workspace.dirs import CloneJob
 from ello.services.workspace.git import (
@@ -54,6 +55,7 @@ class ProjectPatchRequest(BaseModel):
     name: str | None = None
     default_bot_id: str | None = None
     default_branch: str | None = None
+    gh_account: GitHubAccountBinding | None = None
 
     @field_validator("name")
     @classmethod
