@@ -8,6 +8,7 @@ import base64
 import contextlib
 import os
 import re
+import shutil
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -134,6 +135,15 @@ def build_safe_subprocess_env(env_extra: Mapping[str, str] | None = None) -> dic
     return env
 
 
+def _resolve_subprocess_binary(executable: str, env: Mapping[str, str]) -> str:
+    """通过 `shutil.which` 预解析裸可执行文件名，兼容 Windows `.exe`/`.cmd`/`.bat` 解析。"""
+    if not executable or "/" in executable or "\\" in executable:
+        return executable
+    search_path = env.get("PATH") or env.get("Path") or os.environ.get("PATH")
+    resolved = shutil.which(executable, path=search_path)
+    return resolved if resolved is not None else executable
+
+
 async def run_subprocess(
     argv: Sequence[str],
     *,
@@ -142,13 +152,15 @@ async def run_subprocess(
     stdin_data: bytes | None = None,
     timeout: float = 30.0,
 ) -> CommandResult:
-    """严格基于 `asyncio.create_subprocess_exec` 执行参数数组命令，带超时与取消清理。"""
+    """严格基于 `asyncio.create_subprocess_exec` 执行参数数组命令，带二进制预解析、超时与句柄清理。"""
     if not argv:
         raise ValueError("argv must not be empty")
     env = build_safe_subprocess_env(env_extra)
+    resolved_exe = _resolve_subprocess_binary(argv[0], env)
+    resolved_argv = (resolved_exe, *argv[1:])
     cwd_str = str(cwd) if cwd is not None else None
     proc = await asyncio.create_subprocess_exec(
-        *argv,
+        *resolved_argv,
         cwd=cwd_str,
         stdin=asyncio.subprocess.PIPE if stdin_data is not None else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
@@ -158,10 +170,11 @@ async def run_subprocess(
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(stdin_data), timeout=timeout)
     except (TimeoutError, asyncio.CancelledError):
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(OSError, ProcessLookupError):
-            await proc.wait()
+        if proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.kill()
+            with contextlib.suppress(OSError, ProcessLookupError, asyncio.CancelledError):
+                await proc.wait()
         raise
     return CommandResult(
         returncode=proc.returncode if proc.returncode is not None else -1,

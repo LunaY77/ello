@@ -20,13 +20,16 @@ import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final, Literal, cast
-from urllib.parse import unquote, urlparse
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
 from ello_agent.session import ChangedFileEntry
 
-from .visual_scratch import snapshot_dir_mtimes_sync
+from .visual_scratch import (
+    file_url_to_local_path,
+    is_path_within_root_normcase,
+    snapshot_dir_mtimes_sync,
+)
 
 type DeliverableCategory = Literal["html", "markdown", "image", "data", "code"]
 type DeliverableSource = Literal["tool", "scratch", "text"]
@@ -147,9 +150,11 @@ def classify_deliverable(file_path: str) -> DeliverableCategory:
 
 def _normalize_raw_path(raw: str) -> str:
     clean = raw.strip().strip("\"'`").rstrip(".,;:)），。；：！？】》")
-    if clean.startswith("file://"):
-        parsed = urlparse(clean)
-        clean = unquote(parsed.path) if parsed.scheme == "file" else clean[len("file://") :]
+    if clean.lower().startswith("file://"):
+        try:
+            clean = file_url_to_local_path(clean)
+        except ValueError:
+            clean = clean[len("file://") :]
     clean = clean.replace("\\", "/")
     while clean.startswith("./"):
         clean = clean[2:]
@@ -184,20 +189,20 @@ def _extract_embedded_visual_files(assistant_text: str) -> set[str]:
 
 
 def _relative_under_workspace(path_real: Path, ws_real: Path) -> str | None:
+    if not is_path_within_root_normcase(ws_real, path_real):
+        return None
     try:
-        rel = path_real.relative_to(ws_real)
+        rel = os.path.relpath(str(path_real), str(ws_real))
     except ValueError:
         return None
-    rel_str = str(rel).replace(os.sep, "/")
+    rel_str = rel.replace("\\", "/")
+    if rel_str in ("", ".") or rel_str.startswith("../") or rel_str == "..":
+        return None
     return None if is_noisy_deliverable_path(rel_str) else rel_str
 
 
 def _is_under_root(path_real: Path, root_real: Path) -> bool:
-    try:
-        path_real.relative_to(root_real)
-    except ValueError:
-        return False
-    return True
+    return is_path_within_root_normcase(root_real, path_real)
 
 
 def _resolve_absolute_display_path(

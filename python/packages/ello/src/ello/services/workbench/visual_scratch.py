@@ -18,16 +18,23 @@ import os
 import re
 import stat
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+from urllib import request as _urllib_request
 from urllib.parse import unquote, urlparse
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ello.core.errors import ResourceNotFoundError
 from ello.core.logging import log
+from ello.services.workspace._paths import (
+    has_ntfs_ads_syntax,
+    is_windows_drive_relative_path,
+    is_windows_root_relative_path,
+    strip_windows_extended_prefix,
+)
 
 from .errors import (
     VisualPayloadTooLargeError,
@@ -150,6 +157,127 @@ def sniff_image_mime(data: bytes) -> str | None:
     return None
 
 
+_FILE_ATTRIBUTE_REPARSE_POINT: Final[int] = int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+_url2pathname: Final[Callable[[str], str]] = _urllib_request.url2pathname  # pyright: ignore[reportDeprecated]
+_WIN_URL_DRIVE_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"^/[A-Za-z][:|](?:/|$)")
+
+
+def _validate_remote_file_url_host(netloc: str, raw_path: str, local_path: str) -> str:
+    """校验显式允许 UNC 时的远程主机名与路径前缀，杜绝 `file://server/C:/...` 拼接出 `\\\\serverC:\\...`。"""
+    if (
+        netloc in (".", "..")
+        or any(ch in netloc for ch in ("/", "\\", ":", "\x00"))
+        or any(ch.isspace() for ch in netloc)
+    ):
+        raise ValueError(f"Malformed file:// host: {netloc!r}")
+    if _WIN_URL_DRIVE_PREFIX_RE.match(raw_path) or ":" in local_path:
+        raise ValueError("Malformed file:// URL combining remote host with Windows drive letter or ADS colon.")
+    expected_prefix = "\\" if os.name == "nt" else "/"
+    if not local_path.startswith(expected_prefix):
+        raise ValueError(f"Malformed UNC file:// path: {raw_path!r}")
+    return f"\\\\{netloc}{local_path}" if os.name == "nt" else f"//{netloc}{local_path}"
+
+
+def file_url_to_local_path(raw_url: str, *, allow_remote_host: bool = False) -> str:
+    """将 `file://` URL 严格单次解码为本机文件路径（兼容 `file:///C:/...`，默认拒绝非本地主机）。
+
+    设计说明：
+    - `urllib.request.url2pathname` 内部已执行一次百分号解码，因此绝不预先对 `parsed.path` 调用 `unquote`，
+      防止 `a%2520b.png` 被双重解码为 `a b.png` 或 `%252e%252e` 被双重解码为 `..`；
+    - 默认拒绝非空且非 `localhost` 的远程主机（防止 SMB 外连及 `file://server/C:/...` 拼接畸形 UNC）。
+    """
+    if "\x00" in raw_url:
+        raise ValueError("URL must not contain null bytes.")
+    parsed = urlparse(raw_url)
+    if parsed.scheme.lower() != "file":
+        raise ValueError(f"Unsupported URL scheme: {parsed.scheme!r}")
+    netloc = unquote(parsed.netloc)
+    raw_path = parsed.path
+    # 兼容 Windows 下误拼成双斜杠 `file://C:/foo` 的容错输入（raw_path 保持未解码，仅经 url2pathname 单次解码）
+    if os.name == "nt" and len(netloc) == 2 and netloc[1] == ":" and netloc[0].isalpha():
+        return _url2pathname(f"/{netloc}{raw_path}")
+    local_path = _url2pathname(raw_path)
+    if netloc and netloc.lower() != "localhost":
+        if not allow_remote_host:
+            raise ValueError(f"Non-local file:// host is forbidden: {netloc!r}")
+        return _validate_remote_file_url_host(netloc, raw_path, local_path)
+    return local_path
+
+
+def assert_safe_local_ref_syntax(cleaned: str, raw_ref: str) -> None:
+    """触盘前阻断 Windows 驱动器相对路径、无盘符根相对路径与 NTFS 备用数据流（消除 403/404 Oracle）。"""
+    if (
+        is_windows_drive_relative_path(cleaned)
+        or is_windows_root_relative_path(cleaned)
+        or has_ntfs_ads_syntax(cleaned)
+    ):
+        raise WorkbenchPathForbiddenError(
+            f"Path uses forbidden drive-relative, root-relative, or NTFS ADS syntax: {raw_ref!r}",
+            details={"path": raw_ref},
+        )
+
+
+def is_path_within_root_normcase(root_real: Path | str, target_real: Path | str) -> bool:
+    """剥离 `\\\\?\\` 扩展前缀并经 `os.path.normcase` 规整后用 `os.path.commonpath` 严格判断路径边界。"""
+    root_norm = os.path.normcase(strip_windows_extended_prefix(str(root_real)))
+    target_norm = os.path.normcase(strip_windows_extended_prefix(str(target_real)))
+    try:
+        return os.path.commonpath([root_norm, target_norm]) == root_norm
+    except ValueError:
+        return False
+
+
+def relative_parts_under_root_normcase(candidate: Path, root_real: Path) -> tuple[str, ...] | None:
+    """在剥离 `\\\\?\\` 前缀并兼容 Windows 盘符大小写差异的前提下提取安全相对路径段。"""
+    cand_stripped = strip_windows_extended_prefix(str(candidate))
+    root_stripped = strip_windows_extended_prefix(str(root_real))
+    if not is_path_within_root_normcase(root_stripped, cand_stripped):
+        return None
+    try:
+        rel = os.path.relpath(cand_stripped, root_stripped)
+    except ValueError:
+        return None
+    if rel in ("", "."):
+        return ()
+    parts = tuple(p for p in rel.replace("\\", "/").split("/") if p not in ("", "."))
+    if any(p == ".." for p in parts):
+        return None
+    return parts
+
+
+def _is_symlink_or_reparse_point(st: os.stat_result) -> bool:
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    file_attrs = int(getattr(st, "st_file_attributes", 0))
+    return bool(file_attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def is_symlink_or_reparse_point_path(path: Path) -> bool:
+    """经 `os.lstat` 检测路径是否为符号链接或 Windows NTFS Reparse Point / Directory Junction。"""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return _is_symlink_or_reparse_point(st)
+
+
+def relative_probe_exists_or_reparse_sync(root_real: Path, relative_parts: Sequence[str]) -> bool:
+    """逐段 `lstat` 探测目标或其任意中间段是否为现有实体/软链/NTFS Junction（含悬空 Junction）。"""
+    cursor = root_real
+    last_idx = len(relative_parts) - 1
+    for idx, seg in enumerate(relative_parts):
+        cursor = cursor / seg
+        try:
+            st = os.lstat(cursor)
+        except OSError:
+            return False
+        if _is_symlink_or_reparse_point(st):
+            return True
+        if idx == last_idx:
+            return True
+    return False
+
+
 def _open_directory_nofollow(root: Path, segments: Sequence[str]) -> int:
     """从受信任根目录逐段以 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW` 打开目标父目录，阻断任意中间符号链接。"""
     dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
@@ -187,7 +315,7 @@ def _validate_relative_segments(relative_parts: Sequence[str]) -> None:
     if not relative_parts:
         raise VisualValidationError("Relative path must not be empty.")
     for seg in relative_parts:
-        if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
+        if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg or ":" in seg:
             raise WorkbenchPathForbiddenError(f"Unsafe path segment rejected: {seg!r}")
 
 
@@ -198,13 +326,13 @@ def _verify_fd_and_lstat_inode(file_fd: int, target_path: Path, root_real: Path,
         raise WorkbenchPathForbiddenError("Target path is not a regular file.")
 
     path_stat = os.lstat(target_path)
-    if not stat.S_ISREG(path_stat.st_mode):
+    if _is_symlink_or_reparse_point(path_stat) or not stat.S_ISREG(path_stat.st_mode):
         raise WorkbenchPathForbiddenError("Target path is a symbolic link or non-regular file.")
     if (fd_stat.st_dev, fd_stat.st_ino) != (path_stat.st_dev, path_stat.st_ino):
         raise WorkbenchPathForbiddenError("TOCTOU inode mismatch detected while reading file.")
 
     target_real = Path(os.path.realpath(target_path))
-    if os.path.commonpath([str(root_real), str(target_real)]) != str(root_real):
+    if not is_path_within_root_normcase(root_real, target_real):
         raise WorkbenchPathForbiddenError("Resolved file path escapes allowed root directory.")
 
     if fd_stat.st_size > max_bytes:
@@ -216,7 +344,7 @@ def _verify_fd_and_lstat_inode(file_fd: int, target_path: Path, root_real: Path,
 
 
 def _path_has_symlink_component_sync(root_real: Path, relative_parts: Sequence[str]) -> bool:
-    """复判路径各级组件是否包含符号链接（兼容 macOS 对目录符号链接 `O_DIRECTORY | O_NOFOLLOW` 抛 `ENOTDIR`）。"""
+    """复判路径各级组件是否包含符号链接或 Windows Reparse Point。"""
     cursor = root_real
     for seg in relative_parts:
         cursor = cursor / seg
@@ -224,9 +352,80 @@ def _path_has_symlink_component_sync(root_real: Path, relative_parts: Sequence[s
             st = os.lstat(cursor)
         except OSError:
             return False
-        if stat.S_ISLNK(st.st_mode):
+        if _is_symlink_or_reparse_point(st):
             return True
     return False
+
+
+def _walk_confined_segments_no_dirfd_sync(
+    root_real: Path,
+    relative_parts: Sequence[str],
+    *,
+    entity_label: str,
+) -> Path:
+    """在无 `dir_fd` 平台逐段执行 `lstat`，阻断任意中间目录或末段文件的符号链接与 Reparse Point。"""
+    rel_display = "/".join(relative_parts)
+    cursor = root_real
+    last_idx = len(relative_parts) - 1
+    for idx, seg in enumerate(relative_parts):
+        cursor = cursor / seg
+        try:
+            st = os.lstat(cursor)
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            raise ResourceNotFoundError(entity=entity_label, entity_id=rel_display) from exc
+        except PermissionError as exc:
+            raise WorkbenchPathForbiddenError(
+                "Permission denied while inspecting confined path.",
+                details={"path": rel_display},
+            ) from exc
+
+        if _is_symlink_or_reparse_point(st):
+            raise WorkbenchPathForbiddenError(
+                "Refused to follow symbolic link or reparse point.",
+                details={"path": rel_display},
+            )
+        if idx < last_idx and not stat.S_ISDIR(st.st_mode):
+            raise ResourceNotFoundError(entity=entity_label, entity_id=rel_display)
+        if idx == last_idx and not stat.S_ISREG(st.st_mode):
+            raise WorkbenchPathForbiddenError(
+                "Target path is not a regular file.",
+                details={"path": rel_display},
+            )
+
+    if not is_path_within_root_normcase(root_real, Path(os.path.realpath(cursor))):
+        raise WorkbenchPathForbiddenError("Resolved file path escapes allowed root directory.")
+    return cursor
+
+
+def _read_confined_regular_file_no_dirfd_sync(
+    root_real: Path,
+    relative_parts: Sequence[str],
+    *,
+    max_bytes: int,
+    entity_label: str,
+) -> tuple[bytes, str, Path]:
+    """不支持 `dir_fd` 的平台（Windows）防逃逸读取实现：逐段 `lstat` 防软链/Junction + `O_BINARY` + inode 复核。"""
+    cursor = _walk_confined_segments_no_dirfd_sync(root_real, relative_parts, entity_label=entity_label)
+    binary_flag = int(getattr(os, "O_BINARY", 0))
+    file_fd: int | None = None
+    try:
+        file_fd = os.open(cursor, os.O_RDONLY | binary_flag)
+        target_real = _verify_fd_and_lstat_inode(file_fd, cursor, root_real, max_bytes=max_bytes)
+        raw_bytes = _read_bounded_fd_sync(file_fd, max_bytes=max_bytes)
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EPERM):
+            raise WorkbenchPathForbiddenError(
+                "Refused to access unauthorized path.",
+                details={"path": "/".join(relative_parts)},
+            ) from exc
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            raise ResourceNotFoundError(entity=entity_label, entity_id="/".join(relative_parts)) from exc
+        raise
+    else:
+        return raw_bytes, hashlib.sha256(raw_bytes).hexdigest(), target_real
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
 
 
 def read_confined_regular_file_sync(
@@ -236,20 +435,28 @@ def read_confined_regular_file_sync(
     max_bytes: int,
     entity_label: str = "visual",
 ) -> tuple[bytes, str, Path]:
-    """在 `root` 边界内经 `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` + `(dev, ino)` 核对安全读取常规文件。
+    """在 `root` 边界内经防符号链接逃逸 + `(dev, ino)` 核对安全读取常规文件（兼容 POSIX `dir_fd` 与 Windows）。
 
     防线设计：
     1. 拒绝任意空段、`.`、`..` 或空字节；
-    2. 逐目录段经 `dir_fd` + `O_NOFOLLOW` 打开，符号链接抛 `ELOOP`（macOS `ENOTDIR` 经 `lstat` 复判）均返 403；
-    3. 携带 `O_NONBLOCK` 打开目标文件，防止攻击者放入命名管道（FIFO）在到达 `fstat`/`S_ISREG` 前永久阻塞线程池；
+    2. POSIX 逐目录段经 `dir_fd` + `O_NOFOLLOW` 打开，Windows 逐段 `lstat` 拦截符号链接与 NTFS Reparse Point；
+    3. POSIX 携带 `O_NONBLOCK` 防止命名管道（FIFO）阻塞线程池，Windows 携带 `O_BINARY` 防止 `0x1A` 提前截断二进制图片；
     4. 对已打开 `fd` 执行 `os.fstat(fd)` 与目标路径 `os.lstat` 的 `(st_dev, st_ino)` 双重比对，阻断 TOCTOU 替换；
-    5. `os.path.realpath` 二次确认落于 `realpath(root)` 之内；
+    5. `os.path.realpath` + `os.path.normcase` 二次确认落于 `realpath(root)` 之内；
     6. 读取最多 `max_bytes + 1` 字节，超限即抛 413 `VisualPayloadTooLargeError`。
     """
     _validate_relative_segments(relative_parts)
     root_real = Path(os.path.realpath(root))
     if not root_real.is_dir():
         raise ResourceNotFoundError(entity=entity_label, entity_id="/".join(relative_parts))
+
+    if os.open not in os.supports_dir_fd:
+        return _read_confined_regular_file_no_dirfd_sync(
+            root_real,
+            relative_parts,
+            max_bytes=max_bytes,
+            entity_label=entity_label,
+        )
 
     target_path = root_real.joinpath(*relative_parts)
     parent_fd: int | None = None
@@ -287,26 +494,25 @@ def read_confined_regular_file_sync(
 def _match_absolute_path_under_roots(
     candidate: Path, real_roots: Sequence[Path], raw_ref: str
 ) -> tuple[Path, tuple[str, ...]]:
-    """先按词法前缀匹配根目录，避免在 `O_NOFOLLOW` 前解析符号链接；仅兼容 `/var -> /private/var` 父目录别名。"""
-    raw_abs = Path(os.path.normpath(str(candidate)))
+    """剥离扩展前缀后按大小写规整词法前缀匹配根目录，拒绝绝对路径内 `..` 折叠绕过。"""
+    stripped = strip_windows_extended_prefix(str(candidate))
+    if any(seg == ".." for seg in stripped.replace("\\", "/").split("/")):
+        raise WorkbenchPathForbiddenError(
+            "Absolute image path must not contain parent traversal segments.",
+            details={"path": raw_ref},
+        )
+    raw_abs = Path(os.path.normpath(stripped))
     for root_real in real_roots:
-        try:
-            rel = raw_abs.relative_to(root_real)
-        except ValueError:
-            continue
-        parts = tuple(p for p in rel.parts if p not in ("", "."))
-        if any(p == ".." for p in parts):
-            raise WorkbenchPathForbiddenError("Path traversal detected in image path.")
+        parts = relative_parts_under_root_normcase(raw_abs, root_real)
         if parts:
             return root_real, parts
 
     parent_real = Path(os.path.realpath(raw_abs.parent))
     for root_real in real_roots:
-        try:
-            rel_parent = parent_real.relative_to(root_real)
-        except ValueError:
+        parent_parts = relative_parts_under_root_normcase(parent_real, root_real)
+        if parent_parts is None:
             continue
-        parts = tuple(p for p in (*rel_parent.parts, raw_abs.name) if p not in ("", "."))
+        parts = tuple(p for p in (*parent_parts, raw_abs.name) if p not in ("", "."))
         if parts and not any(p == ".." for p in parts):
             return root_real, parts
 
@@ -324,30 +530,35 @@ def _normalize_image_ref_to_root_and_parts(
     cleaned = raw_ref.strip()
     if not cleaned or "\x00" in cleaned:
         raise VisualValidationError("Image path must not be empty.")
-    if cleaned.startswith("file://"):
-        parsed = urlparse(cleaned)
-        if parsed.scheme != "file":
-            raise VisualValidationError("Unsupported image URL scheme.")
-        cleaned = unquote(parsed.path)
+    if cleaned.lower().startswith("file://"):
+        try:
+            cleaned = file_url_to_local_path(cleaned)
+        except ValueError as exc:
+            raise WorkbenchPathForbiddenError(
+                f"Unsafe or forbidden file:// image URL: {raw_ref!r}",
+                details={"path": raw_ref},
+            ) from exc
+
+    # 触盘前统一拦截驱动器相对路径、Windows 无盘符根相对路径与 NTFS ADS，消除 403/404 Oracle
+    assert_safe_local_ref_syntax(cleaned, raw_ref)
 
     real_roots = [Path(os.path.realpath(r)) for r in allowed_roots if r.exists()]
     if not real_roots:
         raise ResourceNotFoundError(entity="visual_image", entity_id=raw_ref)
 
-    candidate = Path(cleaned)
+    candidate = Path(strip_windows_extended_prefix(cleaned))
     if candidate.is_absolute():
         return _match_absolute_path_under_roots(candidate, real_roots, raw_ref)
 
     norm_rel = Path(cleaned.replace("\\", "/"))
     raw_parts = tuple(p for p in norm_rel.parts if p not in ("", "."))
-    if not raw_parts or any(p == ".." for p in raw_parts):
+    if not raw_parts or any(p == ".." or ":" in p for p in raw_parts):
         raise WorkbenchPathForbiddenError(
             "Relative image path must stay within authorized root.",
             details={"path": raw_ref},
         )
     for root_real in real_roots:
-        probe = root_real.joinpath(*raw_parts)
-        if probe.exists() or probe.is_symlink():
+        if relative_probe_exists_or_reparse_sync(root_real, raw_parts):
             return root_real, raw_parts
     return real_roots[0], raw_parts
 
@@ -507,24 +718,67 @@ class VisualScratchService:
         return await asyncio.to_thread(read_visual_image_sync, raw_path, allowed_roots)
 
 
+def _should_descend_snapshot_dir(
+    child_path: Path,
+    root_real: Path,
+    visited_inodes: set[tuple[int, int]],
+    visited_real_paths: set[str],
+) -> bool:
+    """判断快照遍历是否允许进入子目录：拦截符号链接、Windows NTFS Junction、越界目录与成环目录。"""
+    try:
+        st = os.lstat(child_path)
+    except OSError:
+        return False
+    if _is_symlink_or_reparse_point(st) or not stat.S_ISDIR(st.st_mode):
+        return False
+    child_real = os.path.realpath(child_path)
+    if not is_path_within_root_normcase(root_real, child_real):
+        return False
+    norm_real = os.path.normcase(strip_windows_extended_prefix(child_real))
+    if norm_real in visited_real_paths:
+        return False
+    inode_key = (st.st_dev, st.st_ino)
+    if st.st_ino != 0 and inode_key in visited_inodes:
+        return False
+    visited_real_paths.add(norm_real)
+    if st.st_ino != 0:
+        visited_inodes.add(inode_key)
+    return True
+
+
 def snapshot_dir_mtimes_sync(root: Path) -> dict[str, int]:
-    """扫描目录常规文件（跳过符号链接），返回相对路径到 `st_mtime_ns` 的映射。"""
+    """扫描目录常规文件（严格跳过符号链接、Windows NTFS Junction 与成环目录），返回相对路径到 `st_mtime_ns` 的映射。"""
     if not root.is_dir():
         return {}
     result: dict[str, int] = {}
     root_real = Path(os.path.realpath(root))
+    visited_inodes: set[tuple[int, int]] = set()
+    visited_real_paths: set[str] = {os.path.normcase(strip_windows_extended_prefix(str(root_real)))}
+    try:
+        root_st = os.lstat(root_real)
+        if root_st.st_ino != 0:
+            visited_inodes.add((root_st.st_dev, root_st.st_ino))
+    except OSError:
+        return {}
+
     for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):
-        # 严禁递归进入符号链接目录或隐藏目录
-        dirnames[:] = [d for d in dirnames if not d.startswith(".") and not (Path(dirpath) / d).is_symlink()]
+        cur_dir = Path(dirpath)
+        # 严禁递归进入隐藏目录、符号链接、Windows NTFS Directory Junction 或成环目录
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if not d.startswith(".")
+            and _should_descend_snapshot_dir(cur_dir / d, root_real, visited_inodes, visited_real_paths)
+        ]
         for fname in filenames:
             if fname.startswith("."):
                 continue
-            full = Path(dirpath) / fname
+            full = cur_dir / fname
             try:
                 st = os.lstat(full)
             except OSError:
                 continue
-            if not stat.S_ISREG(st.st_mode):
+            if _is_symlink_or_reparse_point(st) or not stat.S_ISREG(st.st_mode):
                 continue
             rel = str(full.relative_to(root_real)).replace(os.sep, "/")
             result[rel] = st.st_mtime_ns
@@ -541,10 +795,16 @@ __all__ = [
     "SafeImageReadResult",
     "SessionVisualResponse",
     "VisualScratchService",
+    "assert_safe_local_ref_syntax",
     "ensure_session_scratch_dir",
     "ensure_session_scratch_dir_sync",
+    "file_url_to_local_path",
+    "is_path_within_root_normcase",
+    "is_symlink_or_reparse_point_path",
     "read_confined_regular_file_sync",
     "read_visual_image_sync",
+    "relative_parts_under_root_normcase",
+    "relative_probe_exists_or_reparse_sync",
     "session_scratch_dir",
     "snapshot_dir_mtimes_sync",
     "sniff_image_mime",

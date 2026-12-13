@@ -419,8 +419,9 @@ class DirectoryBrowser:
             if await asyncio.to_thread(os.path.lexists, target_path):
                 self._record_clone_failure(job_id, "clone_failed", f"Target path already exists: {safe_name}")
                 return
+            git_bin = shutil.which("git") or "git"
             proc = await asyncio.create_subprocess_exec(
-                "git",
+                git_bin,
                 "clone",
                 "--progress",
                 "--",

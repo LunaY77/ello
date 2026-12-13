@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
-from urllib.parse import unquote, urlparse
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import httpx
@@ -35,7 +35,8 @@ from ello.models import BotRow, SessionRow, WorktreeRow
 from ello.services.realtime.hub import RealtimeHub
 from ello.services.realtime.redaction import SecretRedactor
 from ello.services.realtime.session_bus import HarnessId, SessionEventType
-from ello.services.workspace.pty import PtyManager
+from ello.services.workspace._paths import strip_windows_extended_prefix
+from ello.services.workspace.pty import PtyManager, build_shell_command_args, resolve_shell_sync
 from ello.services.workspace.pty.models import PtyStreamItem
 
 from .errors import (
@@ -45,7 +46,15 @@ from .errors import (
     WorkbenchScopeForbiddenError,
 )
 from .lease_manager import LeaseCleanupReport, LeaseLevel, WorkbenchLeaseManager, WorkbenchLeaseView
-from .visual_scratch import VisualScratchService, read_confined_regular_file_sync
+from .visual_scratch import (
+    VisualScratchService,
+    assert_safe_local_ref_syntax,
+    file_url_to_local_path,
+    is_path_within_root_normcase,
+    read_confined_regular_file_sync,
+    relative_parts_under_root_normcase,
+    relative_probe_exists_or_reparse_sync,
+)
 
 type SpaceSplitTarget = Literal["right", "current"]
 type SpaceFileMode = Literal["preview", "source", "diff"]
@@ -339,23 +348,24 @@ def _match_confined_absolute(
     real_roots: Sequence[Path],
     raw_path: str,
 ) -> tuple[Path, tuple[str, ...]]:
-    raw_abs = Path(os.path.normpath(str(candidate)))
+    stripped = strip_windows_extended_prefix(str(candidate))
+    if any(seg == ".." for seg in stripped.replace("\\", "/").split("/")):
+        raise WorkbenchPathForbiddenError(
+            f"Absolute path must not contain parent traversal segments: {raw_path!r}",
+            details={"path": raw_path},
+        )
+    raw_abs = Path(os.path.normpath(stripped))
     for root_real in real_roots:
-        try:
-            rel = raw_abs.relative_to(root_real)
-        except ValueError:
-            continue
-        parts = tuple(p for p in rel.parts if p not in ("", "."))
-        if parts and not any(p == ".." for p in parts):
+        parts = relative_parts_under_root_normcase(raw_abs, root_real)
+        if parts:
             return root_real, parts
 
     parent_real = Path(os.path.realpath(raw_abs.parent))
     for root_real in real_roots:
-        try:
-            rel_parent = parent_real.relative_to(root_real)
-        except ValueError:
+        parent_parts = relative_parts_under_root_normcase(parent_real, root_real)
+        if parent_parts is None:
             continue
-        parts = tuple(p for p in (*rel_parent.parts, raw_abs.name) if p not in ("", "."))
+        parts = tuple(p for p in (*parent_parts, raw_abs.name) if p not in ("", "."))
         if parts and not any(p == ".." for p in parts):
             return root_real, parts
 
@@ -372,14 +382,13 @@ def _match_confined_relative(
 ) -> tuple[Path, tuple[str, ...]]:
     norm_rel = Path(cleaned.replace("\\", "/"))
     parts = tuple(p for p in norm_rel.parts if p not in ("", "."))
-    if not parts or any(p == ".." for p in parts):
+    if not parts or any(p == ".." or ":" in p for p in parts):
         raise WorkbenchPathForbiddenError(
             f"Relative path escapes workspace boundary: {raw_path!r}",
             details={"path": raw_path},
         )
     for root_real in real_roots:
-        probe = root_real.joinpath(*parts)
-        if probe.exists() or probe.is_symlink():
+        if relative_probe_exists_or_reparse_sync(root_real, parts):
             return root_real, parts
     return real_roots[0], parts
 
@@ -390,21 +399,24 @@ def _resolve_confined_path_sync(
     *,
     require_html: bool = False,
 ) -> tuple[Path, Path]:
-    """在授权根目录集合内校验目标文件（禁止符号链接穿透与目录逃逸），返回 `(matched_root, resolved_file)`。"""
+    """在授权根目录集合内校验目标文件（禁止符号链接/Junction 穿透、驱动器相对路径、ADS 与目录逃逸）。"""
     cleaned = raw_path.strip()
     if not cleaned or "\x00" in cleaned:
         raise WorkbenchPathForbiddenError("Target path must not be empty or contain null bytes.")
-    if cleaned.startswith("file://"):
-        parsed = urlparse(cleaned)
-        if parsed.scheme != "file":
-            raise WorkbenchPathForbiddenError(f"Unsupported URL scheme: {parsed.scheme!r}")
-        cleaned = unquote(parsed.path)
+    if cleaned.lower().startswith("file://"):
+        try:
+            cleaned = file_url_to_local_path(cleaned)
+        except ValueError as exc:
+            raise WorkbenchPathForbiddenError(str(exc)) from exc
+
+    # 触盘前统一拦截驱动器相对路径、Windows 无盘符根相对路径与 NTFS ADS，消除 403/404 Oracle
+    assert_safe_local_ref_syntax(cleaned, raw_path)
 
     real_roots = [Path(os.path.realpath(r)) for r in allowed_roots if r.exists()]
     if not real_roots:
         raise WorkbenchPathForbiddenError("No authorized workspace or scratch root is available.")
 
-    candidate = Path(cleaned)
+    candidate = Path(strip_windows_extended_prefix(cleaned))
     if candidate.is_absolute():
         matched_root, rel_parts = _match_confined_absolute(candidate, real_roots, raw_path)
     else:
@@ -426,13 +438,10 @@ def _resolve_confined_path_sync(
 
 
 def _is_path_inside_root_sync(target: Path, root: Path) -> bool:
-    """判断 `target` 是否位于 `root`（含相等）之内（先经 `realpath` 规范化，规避符号链接别名）。"""
-    try:
-        target_real = os.path.realpath(target)
-        root_real = os.path.realpath(root)
-        return os.path.commonpath([root_real, target_real]) == root_real
-    except ValueError:
-        return False
+    """判断 `target` 是否位于 `root`（含相等）之内（经 `realpath` + `normcase` 兼容符号链接与 Windows 盘符大小写）。"""
+    target_real = os.path.realpath(target)
+    root_real = os.path.realpath(root)
+    return is_path_within_root_normcase(root_real, target_real)
 
 
 def _assert_browser_local_html_allowed_sync(
@@ -501,10 +510,10 @@ def _resolve_path_sync(raw_path: str) -> Path:
 
 def _relative_or_absolute_sync(resolved: Path, wt_root: Path) -> str:
     ws_real = Path(os.path.realpath(wt_root))
-    try:
-        return str(resolved.relative_to(ws_real)).replace(os.sep, "/")
-    except ValueError:
-        return str(resolved)
+    parts = relative_parts_under_root_normcase(resolved, ws_real)
+    if parts:
+        return "/".join(parts)
+    return str(resolved)
 
 
 def _assert_explicit_scope_ids(
@@ -937,11 +946,14 @@ class WorkbenchStageService:
                 lease_id=req.lease_id,
             )
             effective_wt_id = wt_id or f"botws_{caller.bot_id}"
+            resolved_shell = await asyncio.to_thread(resolve_shell_sync, None, self._pty.config.default_shell)
+            cmd_args = build_shell_command_args(resolved_shell, req.cmd)
             snap = await self._pty.create_terminal(
                 effective_wt_id,
                 cwd=req.cwd,
                 worktree_path=wt_root,
-                args=["-c", req.cmd],
+                shell=resolved_shell,
+                args=cmd_args,
                 title=term_name,
             )
             terminal_id = snap.id
@@ -1029,7 +1041,9 @@ class WorkbenchStageService:
                 "Legacy 'ello-preview://' scheme is removed; pass an http(s):// URL or a local .html path.",
                 http_status=422,
             )
-        if scheme and scheme != "file":
+        # Windows 盘符绝对路径（如 `C:\foo\a.html`）会被 urlparse 解析出单字母 scheme，需排除
+        is_win_drive_path = len(scheme) == 1 and len(trimmed) >= 2 and trimmed[1] == ":"
+        if scheme and scheme != "file" and not is_win_drive_path:
             raise WorkbenchPathForbiddenError(
                 (
                     f"Unsupported browser URL scheme '{scheme}'. "

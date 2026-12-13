@@ -1,13 +1,11 @@
 # pyright: strict
-"""工作区真 PTY 终端生命周期管理器，支持多实例分屏、Worktree 休眠回收与 LifespanCoordinator 对接。"""
+"""工作区真 PTY 终端生命周期管理器，支持 POSIX PTY 与 Windows ConPTY、多实例分屏与停机排水。"""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import os
-import pty
-import signal
+import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,11 +18,11 @@ from ello.core.lifespan import LifespanCoordinator
 from ello.core.logging import log
 from ello.models.enums import generate_id
 from ello.services.realtime import RealtimeHub
+from ello.services.workspace.pty._backend_posix import PtyBackend, spawn_posix_pty
+from ello.services.workspace.pty._backend_win import spawn_win_pty
 from ello.services.workspace.pty.env_filter import (
     CredentialFilter,
-    attach_controlling_tty,
     build_shell_argv,
-    configure_pty_termios,
     resolve_shell_sync,
     validate_cwd_sync,
 )
@@ -42,7 +40,6 @@ from ello.services.workspace.pty.models import (
     TerminalSnapshot,
     format_utc_iso,
 )
-from ello.services.workspace.pty.process_tree import signal_pgids_sync
 from ello.services.workspace.pty.session import PtySession
 from ello.services.workspace.repository import WorktreeRepository
 
@@ -50,7 +47,7 @@ _MAX_EXITED_SESSIONS = 32
 
 
 class PtyManager:
-    """工作区真 PTY 终端生命周期管理器，支持多实例分屏、Worktree 休眠回收与 LifespanCoordinator 对接。"""
+    """工作区跨平台真 PTY 终端生命周期管理器，支持多实例分屏、Worktree 休眠回收与 LifespanCoordinator 对接。"""
 
     def __init__(
         self,
@@ -189,7 +186,7 @@ class PtyManager:
         title: str | None = None,
         env: Mapping[str, str] | None = None,
     ) -> TerminalSnapshot:
-        """在指定 Worktree 下创建并启动真实 POSIX PTY 终端（经严格 realpath 与凭据过滤）。"""
+        """在指定 Worktree 下创建并启动跨平台真实 PTY 终端（经严格 realpath 与凭据过滤）。"""
         self._assert_accepting()
 
         eff_cols = self._config.default_cols if cols is None else cols
@@ -229,33 +226,6 @@ class PtyManager:
         self._emit_global_event("created", session)
         return await session.snapshot()
 
-    async def _spawn_subprocess_shielded(
-        self,
-        argv: Sequence[str],
-        slave_fd: int,
-        cwd: str,
-        env: Mapping[str, str],
-    ) -> asyncio.subprocess.Process:
-        spawn_coro = asyncio.create_subprocess_exec(
-            *argv,
-            stdin=slave_fd,
-            stdout=slave_fd,
-            stderr=slave_fd,
-            cwd=cwd,
-            env=dict(env),
-            start_new_session=True,
-            preexec_fn=attach_controlling_tty,
-        )
-        spawn_task = asyncio.ensure_future(spawn_coro)
-        try:
-            return await asyncio.shield(spawn_task)
-        except asyncio.CancelledError:
-            with contextlib.suppress(OSError, asyncio.CancelledError):
-                leaked_proc = await spawn_task
-                await asyncio.to_thread(signal_pgids_sync, [leaked_proc.pid], signal.SIGKILL)
-                await leaked_proc.wait()
-            raise
-
     async def _register_with_lifespan(self, session: PtySession) -> None:
         if self._lifespan is None:
             return
@@ -270,23 +240,18 @@ class PtyManager:
             raise
         session.bind_lifespan_unregister(unregister)
 
-    async def _cleanup_failed_spawn(
+    async def _spawn_backend(
         self,
-        slave_fd: int | None,
-        master_fd: int | None,
-        proc: asyncio.subprocess.Process | None,
-    ) -> None:
-        if slave_fd is not None:
-            with contextlib.suppress(OSError):
-                os.close(slave_fd)
-        if master_fd is not None:
-            with contextlib.suppress(OSError):
-                os.close(master_fd)
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            with contextlib.suppress(OSError, asyncio.CancelledError):
-                await proc.wait()
+        *,
+        argv: Sequence[str],
+        cwd: str,
+        env: Mapping[str, str],
+        cols: int,
+        rows: int,
+    ) -> PtyBackend:
+        if sys.platform == "win32":
+            return await spawn_win_pty(argv=argv, cwd=cwd, env=env, cols=cols, rows=rows)
+        return await spawn_posix_pty(argv=argv, cwd=cwd, env=env, cols=cols, rows=rows)
 
     async def _spawn_pty_session(
         self,
@@ -300,19 +265,9 @@ class PtyManager:
         rows: int,
         env: Mapping[str, str],
     ) -> PtySession:
-        master_fd: int | None = None
-        slave_fd: int | None = None
-        proc: asyncio.subprocess.Process | None = None
+        backend = await self._spawn_backend(argv=argv, cwd=cwd, env=env, cols=cols, rows=rows)
+        terminal_id = generate_id(ID_PREFIX_TERMINAL)
         try:
-            master_fd, slave_fd = pty.openpty()
-            configure_pty_termios(slave_fd, cols, rows)
-            os.set_blocking(master_fd, False)
-
-            proc = await self._spawn_subprocess_shielded(argv, slave_fd, cwd, env)
-            os.close(slave_fd)
-            slave_fd = None
-
-            terminal_id = generate_id(ID_PREFIX_TERMINAL)
             session = PtySession(
                 terminal_id=terminal_id,
                 worktree_id=worktree_id,
@@ -321,26 +276,25 @@ class PtyManager:
                 title=title,
                 cols=cols,
                 rows=rows,
-                master_fd=master_fd,
-                proc=proc,
+                backend=backend,
                 config=self._config,
                 created_at=format_utc_iso(self._clock()),
                 clock=self._clock,
                 on_exit=self._handle_session_exited,
             )
-            master_fd = None
-            await self._register_with_lifespan(session)
-            log.info(
-                "已启动 PTY 终端",
-                event_name="workspace_pty_started",
-                terminal_id=terminal_id,
-                worktree_id=worktree_id,
-                pid=proc.pid,
-                shell=shell,
-            )
         except BaseException:
-            await self._cleanup_failed_spawn(slave_fd, master_fd, proc)
+            await backend.force_kill(self._config)
             raise
+
+        await self._register_with_lifespan(session)
+        log.info(
+            "已启动 PTY 终端",
+            event_name="workspace_pty_started",
+            terminal_id=terminal_id,
+            worktree_id=worktree_id,
+            pid=session.pid,
+            shell=shell,
+        )
         return session
 
     def get_session(self, terminal_id: str) -> PtySession:
@@ -383,13 +337,13 @@ class PtyManager:
         return await session.snapshot()
 
     async def send_signal(self, terminal_id: str, signal_name: str) -> tuple[TerminalSignalName, TerminalSnapshot]:
-        """向指定 PTY 终端发送 POSIX 信号并返回规范信号名与最新快照。"""
+        """向指定 PTY 终端发送信号并返回规范信号名与最新快照。"""
         session = self.get_session(terminal_id)
         delivered = await session.send_signal(signal_name)
         return delivered, await session.snapshot()
 
     async def delete_terminal(self, terminal_id: str) -> TerminalSnapshot:
-        """优雅终止（SIGHUP -> SIGTERM -> SIGKILL）指定 PTY 进程组并从管理器移除。"""
+        """优雅终止指定 PTY 进程树并从管理器移除。"""
         session = self.get_session(terminal_id)
         await session.terminate_gracefully()
         self._sessions.pop(terminal_id, None)
@@ -397,7 +351,7 @@ class PtyManager:
         return await session.snapshot()
 
     async def sleep_worktree(self, worktree_id: str) -> int:
-        """在 Worktree 休眠时优雅终止其名下全部 PTY 进程组并返回回收数量。"""
+        """在 Worktree 休眠时优雅终止其名下全部 PTY 进程树并返回回收数量。"""
         targets = [session for session in list(self._sessions.values()) if session.worktree_id == worktree_id]
         if not targets:
             return 0
@@ -416,7 +370,7 @@ class PtyManager:
         ]
 
     async def close(self) -> None:
-        """幂等关闭全部活跃 PTY 终端进程组并确保零泄漏任务与文件描述符。"""
+        """幂等关闭全部活跃 PTY 终端进程树并确保零泄漏任务与文件描述符。"""
         self._closing = True
         sessions = list(self._sessions.values())
         self._sessions.clear()
