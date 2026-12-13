@@ -1256,7 +1256,23 @@ export class WindowManager implements CdpTargetResolver {
       injectImeGuard();
     };
 
+    const onStartNavigation = (
+      _event: unknown,
+      _url: unknown,
+      isInPlace?: unknown,
+      isMainFrame?: unknown,
+    ) => {
+      if (isMainFrame === false || isInPlace === true) return;
+      // 导航切页前立即清理残留的 IME 组词状态，防止丢失 compositionend 永久卡死 USER_TYPING_BUSY
+      this.inputFocusGuard.clearTab(tab.browserTabId);
+    };
+
+    const onRenderProcessGone = () => {
+      this.inputFocusGuard.clearTab(tab.browserTabId);
+    };
+
     const onNavigate = (_event: unknown, nextUrl: unknown) => {
+      this.inputFocusGuard.clearTab(tab.browserTabId);
       if (typeof nextUrl === 'string' && nextUrl) {
         try {
           const prevOrigin = new URL(tab.lastUrl).origin;
@@ -1314,7 +1330,10 @@ export class WindowManager implements CdpTargetResolver {
         tab.imeGuardNonce,
       );
       if (parsedIme) {
-        if (parsedIme.type === 'compositionstart') {
+        if (
+          parsedIme.type === 'compositionstart' ||
+          parsedIme.type === 'compositionupdate'
+        ) {
           this.inputFocusGuard.setComposing(tab.browserTabId, true);
         } else if (parsedIme.type === 'compositionend') {
           this.inputFocusGuard.setComposing(tab.browserTabId, false);
@@ -1461,8 +1480,10 @@ export class WindowManager implements CdpTargetResolver {
     wc.on('did-start-loading', onStartLoading);
     wc.on('did-stop-loading', onStopLoading);
     wc.on('will-navigate', onWillNavigate);
+    wc.on('did-start-navigation', onStartNavigation);
     wc.on('did-navigate', onNavigate);
     wc.on('did-navigate-in-page', onNavigate);
+    wc.on('render-process-gone', onRenderProcessGone);
     wc.on('page-title-updated', onTitleUpdated);
     wc.on('page-favicon-updated', onFaviconUpdated);
     wc.on('did-fail-load', onFailLoad);
@@ -1473,8 +1494,10 @@ export class WindowManager implements CdpTargetResolver {
       wc.removeListener('did-start-loading', onStartLoading);
       wc.removeListener('did-stop-loading', onStopLoading);
       wc.removeListener('will-navigate', onWillNavigate);
+      wc.removeListener('did-start-navigation', onStartNavigation);
       wc.removeListener('did-navigate', onNavigate);
       wc.removeListener('did-navigate-in-page', onNavigate);
+      wc.removeListener('render-process-gone', onRenderProcessGone);
       wc.removeListener('page-title-updated', onTitleUpdated);
       wc.removeListener('page-favicon-updated', onFaviconUpdated);
       wc.removeListener('did-fail-load', onFailLoad);

@@ -278,4 +278,116 @@ describe('CdpWsProxy', () => {
     expect(lease.refCount).toBe(0);
     expect(lease.isAttached).toBe(false);
   });
+
+  it('isolates per-tab scoped tokens across WebSocket upgrades, /json/list, and disconnect revocation', async () => {
+    const wcA = createMockWebContents();
+    const wcB = createMockWebContents();
+    const leaseA = new ElectronDebuggerLease(wcA);
+    const leaseB = new ElectronDebuggerLease(wcB);
+    const leases = new Map([
+      ['btab_scope_a', leaseA],
+      ['btab_scope_b', leaseB],
+    ]);
+    const proxy = new CdpWsProxy({
+      getLease: (tabId) => leases.get(tabId) ?? null,
+      listTabIds: () => [...leases.keys()],
+    });
+    proxies.push(proxy);
+    const bound = await proxy.start();
+
+    const scopedUrlA = proxy.getScopedCdpUrl('btab_scope_a');
+    const parsedA = new URL(scopedUrlA);
+    const scopedTokenA = parsedA.searchParams.get('token') ?? '';
+    expect(scopedTokenA).toMatch(/^[0-9a-f]{64}$/);
+    const masterToken =
+      new URL(proxy.getCdpUrl('btab_scope_a')).searchParams.get('token') ?? '';
+    expect(scopedTokenA).not.toBe(masterToken);
+
+    // /json/list with scopedTokenA returns ONLY btab_scope_a (never leaks btab_scope_b or masterToken)
+    const listResp = await httpRequest({
+      port: bound.port,
+      path: `/json/list?token=${scopedTokenA}`,
+    });
+    expect(listResp.statusCode).toBe(200);
+    const listed = JSON.parse(listResp.body) as Array<{
+      browser_tab_id: string;
+      webSocketDebuggerUrl: string;
+    }>;
+    expect(listed.map((item) => item.browser_tab_id)).toEqual(['btab_scope_a']);
+    expect(listed[0]?.webSocketDebuggerUrl).toBe(scopedUrlA);
+    expect(listResp.body).not.toContain('btab_scope_b');
+    expect(listResp.body).not.toContain(masterToken);
+
+    // WebSocket upgrade to authorized btab_scope_a succeeds
+    const wsA = new WebSocket(scopedUrlA);
+    await new Promise<void>((resolve, reject) => {
+      wsA.addEventListener(
+        'open',
+        () => {
+          resolve();
+        },
+        { once: true },
+      );
+      wsA.addEventListener(
+        'error',
+        () => {
+          reject(new Error('scoped wsA failed'));
+        },
+        { once: true },
+      );
+    });
+    const evalReply = new Promise<Record<string, unknown>>((resolve) => {
+      wsA.addEventListener(
+        'message',
+        (ev) => {
+          resolve(JSON.parse(String(ev.data)) as Record<string, unknown>);
+        },
+        { once: true },
+      );
+    });
+    wsA.send(
+      JSON.stringify({
+        id: 11,
+        method: 'Runtime.evaluate',
+        params: { expression: '2 + 2' },
+      }),
+    );
+    expect(await evalReply).toMatchObject({
+      id: 11,
+      result: { echoedMethod: 'Runtime.evaluate' },
+    });
+    wsA.close(1000, 'done');
+
+    // Cross-tab WebSocket upgrade to btab_scope_b with scopedTokenA is strictly rejected (403)
+    const crossTabStatus = await new Promise<number>((resolve, reject) => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: bound.port,
+        path: `/cdp/btab_scope_b?token=${scopedTokenA}`,
+        headers: {
+          Connection: 'Upgrade',
+          Upgrade: 'websocket',
+          'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+          'Sec-WebSocket-Version': '13',
+        },
+      });
+      req.on('response', (res) => {
+        resolve(res.statusCode ?? 0);
+      });
+      req.on('upgrade', () => {
+        reject(new Error('Cross-tab upgrade must not succeed'));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+    expect(crossTabStatus).toBe(403);
+
+    // Disconnecting tab revokes its scoped token immediately
+    proxy.disconnectTab('btab_scope_a');
+    const revokedResp = await httpRequest({
+      port: bound.port,
+      path: `/json/list?token=${scopedTokenA}`,
+    });
+    expect(revokedResp.statusCode).toBe(401);
+  });
 });

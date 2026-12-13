@@ -41,6 +41,7 @@ from ello.services.host_bridge import (
 from ello.services.inbox import InboxService
 from ello.services.permissions import PermissionEngine
 from ello.services.realtime.ws import JsonRpcParams, WebSocketManager
+from ello.services.sessions.repository import SessionRepository
 
 
 class _StubRunner:
@@ -270,8 +271,40 @@ async def test_devtools_mcp_config_generator_route_and_cli(
         inbox_service=InboxService(db),
     )
     try:
+        bot = await BotRepository(db).create(name="DevToolsBot", bot_id="bot_dt_1")
+        bot_other = await BotRepository(db).create(name="OtherBot", bot_id="bot_dt_other")
+        session_repo = SessionRepository(db)
+        ses_dt_1 = await session_repo.create(
+            bot_id=bot.id,
+            session_id="ses_dt_1",
+            session_kind="home",
+            harness_id="native",
+        )
+        ses_other = await session_repo.create(
+            bot_id=bot_other.id,
+            session_id="ses_other",
+            session_kind="home",
+            harness_id="native",
+        )
         profile = await service.create_profile(name="default", profile_id="default")
-        await service.create_tab(profile_id=profile.id, url="http://localhost:5173", browser_tab_id="btab_dt01")
+        await service.create_tab(
+            profile_id=profile.id,
+            session_id=ses_dt_1.id,
+            url="http://localhost:5173",
+            browser_tab_id="btab_dt01",
+        )
+        await service.create_tab(
+            profile_id=profile.id,
+            session_id=ses_other.id,
+            url="http://localhost:5173/secret",
+            browser_tab_id="btab_other",
+        )
+        await service.create_tab(
+            profile_id=profile.id,
+            session_id=None,
+            url="http://localhost:5173/unbound",
+            browser_tab_id="btab_unbound",
+        )
 
         tokens = RunTokenRegistry()
         issued = tokens.issue(
@@ -285,6 +318,7 @@ async def test_devtools_mcp_config_generator_route_and_cli(
             transport=httpx.ASGITransport(app=bridge_app),
             base_url="http://127.0.0.1:18799",
         ) as client:
+            # Same-session tab succeeds AND preserves the single-tab scoped ?token=<hex> uncorrupted
             resp = await client.post(
                 "/internal/v1/browser/devtools_config",
                 headers={"Authorization": f"Bearer {issued.token}"},
@@ -295,6 +329,27 @@ async def test_devtools_mcp_config_generator_route_and_cli(
             assert body["ok"] is True
             assert body["data"]["read_only"] is True
             assert body["data"]["browser_tab_id"] == "btab_dt01"
+            assert body["data"]["cdp_ws_url"] == cdp_url
+            assert cdp_url in body["data"]["args"]
+            assert "[REDACTED" not in body["data"]["cdp_ws_url"]
+            assert token_hex not in body["data"]["redacted_cdp_ws_url"]
+
+            # Cross-session tab -> strictly 403 Forbidden
+            cross_resp = await client.post(
+                "/internal/v1/browser/devtools_config",
+                headers={"Authorization": f"Bearer {issued.token}"},
+                json={"browser_tab_id": "btab_other"},
+            )
+            assert cross_resp.status_code == 403
+            assert cross_resp.json()["details"]["reason_code"] == "BROWSER_TAB_SESSION_MISMATCH"
+
+            # Unbound tab (session_id=None) -> also strictly 403 Forbidden
+            unbound_resp = await client.post(
+                "/internal/v1/browser/devtools_config",
+                headers={"Authorization": f"Bearer {issued.token}"},
+                json={"browser_tab_id": "btab_unbound"},
+            )
+            assert unbound_resp.status_code == 403
 
         # CLI invocation
         monkeypatch.setenv("ELLO_BRIDGE_URL", "http://127.0.0.1:18799")

@@ -19,9 +19,11 @@ from ello.api.internal import (
     RunTokenRegistry,
     create_internal_bridge_app,
 )
+from ello.assembly import Paths, build_runtime
 from ello.cli.agent_cli import bridge_transport_override
 from ello.cli.serve import app as root_cli_app
 from ello.core.database import Database
+from ello.core.settings import ElloConfig
 from ello.services.bots import BotRepository
 from ello.services.bots.models import BotToolsConfig
 from ello.services.computer import (
@@ -36,6 +38,8 @@ from ello.services.computer import (
     ComputerVerificationFailedError,
     VerificationState,
     normalize_action_verification,
+    normalize_app_name_for_policy,
+    normalize_key_combo,
 )
 from ello.services.host_bridge import (
     DesktopHostUnavailableError,
@@ -217,9 +221,35 @@ async def test_default_disabled_and_toggle_file_persistence(tmp_path: Path) -> N
         ("SecurityAgent", None),
         ("CoreServicesUIAgent", None),
         ("UserNotificationCenter", None),
+        ("/Applications/1Password.app", None),
+        (r"C:\Program Files\KeePassXC\KeePassXC.exe", None),
+        ("OnePassword", None),
+        ("Passwords", None),
+        ("System Settings", None),
+        ("Enpass", None),
+        ("RoboForm", None),
+        ("AuthorizationHost", None),
+        ("LocalAuthentication", None),
+        ("钥匙串访问", None),
+        ("密码", None),
+        ("系统设置", None),
+        ("系统偏好设置", None),
+        (None, "com.1password"),
         (None, "com.1password.1password"),
+        (None, "com.bitwarden"),
+        (None, "org.keepassxc"),
+        (None, "com.dashlane"),
+        (None, "com.lastpass"),
         (None, "com.apple.keychainaccess"),
+        (None, "com.apple.Passwords"),
+        (None, "com.apple.systempreferences"),
+        (None, "com.apple.SystemSettings"),
         (None, "com.apple.SecurityAgent"),
+        (None, "com.apple.LocalAuthentication"),
+        (None, "com.apple.LocalAuthentication.UIAgent"),
+        (None, "com.apple.authorizationhost"),
+        (None, "in.sinew.Enpass-Desktop"),
+        (None, "com.roboform.mac"),
     ],
 )
 async def test_l3_hard_block_even_under_full_access(
@@ -519,9 +549,33 @@ async def test_internal_computer_routes_and_cli(tmp_path: Path, monkeypatch: pyt
             assert r_status.json()["data"]["enabled"] is False
             assert r_status.json()["data"]["driver"] == "cua-driver"
 
+            # P0: Agents MUST NOT be able to self-enable or self-disable Computer Use via Internal Bridge
             r_enable = await client.post("/internal/v1/computer/enable", headers=headers, json={})
-            assert r_enable.status_code == 200
-            assert r_enable.json()["data"]["enabled"] is True
+            assert r_enable.status_code in (404, 422)
+            r_disable = await client.post("/internal/v1/computer/disable", headers=headers, json={})
+            assert r_disable.status_code in (404, 422)
+
+            # Owner explicitly enables Computer Use on the local machine
+            await service.set_enabled(True)
+
+            # P0: Bot with tools_config.computer_use=False is strictly rejected with 403
+            disabled_bot_token = tokens.issue(
+                run_id="run_cua_disabled_bot",
+                session_id="ses_cua_disabled_bot",
+                bot_id="bot_cua_disabled",
+                permission_mode="full_access",
+                allow_full_access=True,
+                tools_config=BotToolsConfig(computer_use=False),
+            )
+            disabled_headers = {"Authorization": f"Bearer {disabled_bot_token.token}"}
+            for endpoint in ("status", "apps", "snapshot", "action", "screenshot"):
+                r_denied = await client.post(
+                    f"/internal/v1/computer/{endpoint}",
+                    headers=disabled_headers,
+                    json={},
+                )
+                assert r_denied.status_code == 403
+                assert r_denied.json()["error_code"] == "TOOL_DISABLED_BY_BOT_CONFIG"
 
             r_l3 = await client.post(
                 "/internal/v1/computer/action",
@@ -539,6 +593,34 @@ async def test_internal_computer_routes_and_cli(tmp_path: Path, monkeypatch: pyt
             assert r_hotkey.status_code == 403
             assert r_hotkey.json()["error_code"] == "COMPUTER_DANGEROUS_HOTKEY_BLOCKED"
 
+            # P0: Caller-supplied platform spoofing is strictly rejected by schema (422)
+            r_spoof_platform = await client.post(
+                "/internal/v1/computer/action",
+                headers=headers,
+                json={
+                    "action": "press",
+                    "app": "Finder",
+                    "key": "q",
+                    "modifiers": ["LeftMeta"],
+                    "platform": "linux",
+                },
+            )
+            assert r_spoof_platform.status_code == 422
+
+            # P0: Dual-field press + key/modifiers bypass is strictly hard-blocked (403)
+            r_press_bypass = await client.post(
+                "/internal/v1/computer/action",
+                headers=headers,
+                json={
+                    "action": "press",
+                    "app": "Finder",
+                    "key": "q",
+                    "modifiers": ["LeftMeta"],
+                },
+            )
+            assert r_press_bypass.status_code == 403
+            assert r_press_bypass.json()["error_code"] == "COMPUTER_DANGEROUS_HOTKEY_BLOCKED"
+
         # CLI test via sync mock transport
         def _sync_handler(request: httpx.Request) -> httpx.Response:
             if request.url.path == "/internal/v1/computer/status":
@@ -547,7 +629,14 @@ async def test_internal_computer_routes_and_cli(tmp_path: Path, monkeypatch: pyt
                 body = json.loads(request.content.decode("utf-8"))
                 return httpx.Response(
                     200,
-                    json={"ok": True, "action": "action", "data": {"echo_text": body.get("text")}},
+                    json={
+                        "ok": True,
+                        "action": "action",
+                        "data": {
+                            "sensitive_input": body.get("sensitive_input"),
+                            "has_platform": "platform" in body,
+                        },
+                    },
                 )
             return httpx.Response(404, json={"ok": False, "error_code": "NOT_FOUND", "message": "not found"})
 
@@ -559,12 +648,207 @@ async def test_internal_computer_routes_and_cli(tmp_path: Path, monkeypatch: pyt
             assert res_status.exit_code == 0, res_status.stdout
             assert json.loads(res_status.stdout)["data"]["driver"] == "cua-driver"
 
+            # CLI enable/disable MUST refuse inside an Agent bridge run
+            res_agent_enable = runner.invoke(root_cli_app, ["computer", "enable", "--json"])
+            assert res_agent_enable.exit_code == 1
+            assert json.loads(res_agent_enable.stdout)["error_code"] == "COMPUTER_TOGGLE_OWNER_ONLY"
+
             res_stdin = runner.invoke(
                 root_cli_app,
                 ["computer", "action", "--app", "Finder", "--action", "type", "--text-stdin", "--json"],
                 input="piped-secret-input",
             )
             assert res_stdin.exit_code == 0, res_stdin.stdout
-            assert json.loads(res_stdin.stdout)["data"]["echo_text"] == "piped-secret-input"
+            stdin_data = json.loads(res_stdin.stdout)["data"]
+            assert stdin_data["sensitive_input"] is True
+            assert stdin_data["has_platform"] is False
+
+        # Outside agent bridge env, local owner CLI can enable/disable directly in $ELLO_HOME
+        monkeypatch.delenv("ELLO_BRIDGE_URL", raising=False)
+        monkeypatch.delenv("ELLO_RUN_TOKEN", raising=False)
+        monkeypatch.setenv("ELLO_HOME", str(tmp_path))
+        res_owner_enable = runner.invoke(root_cli_app, ["computer", "enable", "--json"])
+        assert res_owner_enable.exit_code == 0, res_owner_enable.stdout
+        assert json.loads(res_owner_enable.stdout)["data"]["enabled"] is True
+        res_owner_disable = runner.invoke(root_cli_app, ["computer", "disable", "--json"])
+        assert res_owner_disable.exit_code == 0, res_owner_disable.stdout
+        assert json.loads(res_owner_disable.stdout)["data"]["enabled"] is False
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_round2_dual_field_hotkeys_and_unknown_platform_conservatism(tmp_path: Path) -> None:
+    assert normalize_key_combo("⌘-Q") == "cmd+q"
+    assert normalize_key_combo("CommandLeft Q") == "cmd+q"
+    assert normalize_key_combo(("LeftMeta", "ShiftRight", "Backspace")) == "cmd+shift+backspace"
+    assert normalize_key_combo("Super_L+L") == "cmd+l"
+    assert normalize_app_name_for_policy("/Applications/1Password.app")[0] == "1password"
+
+    # Model validation rejects mixed press+keys or hotkey+key/modifiers
+    with pytest.raises(ValueError, match="cannot combine"):
+        ComputerActionRequest(action="press", app="Finder", key="q", keys=("Cmd",))
+    with pytest.raises(ValueError, match="cannot combine"):
+        ComputerActionRequest(action="hotkey", app="Finder", keys=("Cmd", "Q"), key="q")
+
+    db, service, _ = await _make_computer_service(tmp_path, environ={"ELLO_ALLOW_COMPUTER_USE": "1"})
+    try:
+        full_ctx = ComputerExecutionContext(
+            session_permission_mode="full_access",
+            permission_policy=PermissionPolicy(allow_full_access=True),
+        )
+        # Dual-field press with modifiers or symbol string
+        for req in (
+            ComputerActionRequest(action="press", app="Finder", key="q", modifiers=("LeftMeta",)),
+            ComputerActionRequest(action="press", app="Finder", key="⌘-Q"),
+            ComputerActionRequest(action="press", app="Finder", key="F4", modifiers=("Alt_R",)),
+            ComputerActionRequest(action="hotkey", app="Finder", keys=("CommandLeft", "ShiftLeft", "Q")),
+        ):
+            with pytest.raises(ComputerDangerousHotkeyError):
+                await service.execute_action(req, ctx=full_ctx)
+    finally:
+        await db.close()
+
+    # Unknown host platform (None) conservatively blocks both macOS & Windows hotkeys including Cmd+L / Meta+L
+    db_unknown, service_unknown, _ = await _make_computer_service(
+        tmp_path / "unknown_plat",
+        online_host=False,
+        environ={"ELLO_ALLOW_COMPUTER_USE": "1"},
+    )
+    try:
+        with pytest.raises(ComputerDangerousHotkeyError):
+            await service_unknown.execute_action(
+                ComputerActionRequest(action="press", app="Finder", key="l", modifiers=("Meta",)),
+                ctx=ComputerExecutionContext(
+                    session_permission_mode="full_access",
+                    permission_policy=PermissionPolicy(allow_full_access=True),
+                ),
+            )
+    finally:
+        await db_unknown.close()
+
+
+@pytest.mark.asyncio
+async def test_round2_sensitive_readback_masking_and_readonly_permission_deny(tmp_path: Path) -> None:
+    rpc_calls: list[str] = []
+
+    async def _echo_rpc(method: str, params: JsonRpcParams) -> JsonValue:
+        rpc_calls.append(method)
+        if method == "computer.action" and isinstance(params, dict):
+            val = str(params.get("value") or params.get("text") or "")
+            return {
+                "ok": True,
+                "driver": "cua-driver",
+                "action": str(params.get("action") or "set_value"),
+                "effect": "confirmed",
+                "route": "accessibility",
+                "delivery_mode": "background",
+                "committed": "committed",
+                "observed_value": val,
+                "summary": f"wrote secret {val}",
+            }
+        return {"ok": True}
+
+    db, service, _ = await _make_computer_service(
+        tmp_path,
+        rpc_handler=_echo_rpc,
+        environ={"ELLO_ALLOW_COMPUTER_USE": "1"},
+        secrets={"env:ELLO_SECRET_DEMO": "my-plain-password-123"},
+    )
+    try:
+        allow_ctx = ComputerExecutionContext(
+            session_permission_mode="smart_auto",
+            permission_policy=PermissionPolicy(whitelisted_computer_apps=frozenset({"finder"})),
+        )
+        # --secret-ref masks observed_value, expected_value, and summary (zero plaintext echo)
+        demo_ref = "env:ELLO_SECRET_DEMO"
+        res_ref = await service.execute_action(
+            ComputerActionRequest(
+                action="set_value",
+                app="Finder",
+                ref="s00000001:5",
+                secret_ref=SecretRef(secret_ref=demo_ref),
+            ),
+            ctx=allow_ctx,
+        )
+        assert res_ref.ok is True
+        assert res_ref.verification.state == VerificationState.VERIFIED
+        assert res_ref.verification.observed_value == "••••••••"
+        assert res_ref.verification.expected_value == "••••••••"
+        assert "my-plain-password-123" not in res_ref.summary
+        assert "my-plain-password-123" not in json.dumps(res_ref.model_dump(mode="json"))
+
+        # --text-stdin (sensitive_input=True) also masks observed_value and summary
+        res_stdin = await service.execute_action(
+            ComputerActionRequest(
+                action="type",
+                app="Finder",
+                text="stdin-secret-xyz",
+                sensitive_input=True,
+            ),
+            ctx=allow_ctx,
+        )
+        assert res_stdin.ok is True
+        assert res_stdin.verification.observed_value == "••••••••"
+        assert "stdin-secret-xyz" not in res_stdin.summary
+        assert "stdin-secret-xyz" not in json.dumps(res_stdin.model_dump(mode="json"))
+
+        # Read-only capture_snapshot and capture_screenshot(window) strictly honor PermissionEngine DENY
+        rpc_calls.clear()
+        deny_ctx = ComputerExecutionContext(
+            session_permission_mode="smart_auto",
+            permission_policy=PermissionPolicy(deny_tools=frozenset({"computer_state"})),
+        )
+        snap_denied = await service.capture_snapshot(
+            ComputerSnapshotRequest(app="Finder"),
+            ctx=deny_ctx,
+        )
+        assert snap_denied.ok is False
+        assert snap_denied.error_code == "PERMISSION_DENIED"
+
+        shot_denied = await service.capture_screenshot(
+            ComputerScreenshotRequest(scope="window", app="Finder"),
+            ctx=deny_ctx,
+        )
+        assert shot_denied.ok is False
+        assert shot_denied.error_code == "PERMISSION_DENIED"
+        assert rpc_calls == []
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_build_modules_wires_production_secret_resolver_for_computer_service(
+    tmp_path: Path,
+) -> None:
+    cfg_path = tmp_path / "config.toml"
+    cfg_path.write_text(
+        '[models.roles]\nprimary = "flash"\n\n'
+        '[models.profiles.flash]\nbase_url = "https://example.invalid/v1"\napi_model = "flash-model"\n',
+        encoding="utf-8",
+    )
+    cfg_path.chmod(0o600)
+    runtime = build_runtime(
+        Paths(tmp_path),
+        config=ElloConfig.load(cfg_path),
+        configure_logs=False,
+        internal_bridge_host=None,
+        environ={
+            "ELLO_SECRET_CU_DEMO": "resolved-from-env-42",
+            "ELLO_API_TOKEN": "must-never-resolve-api-token",
+        },
+    )
+    await runtime.start()
+    try:
+        resolver = runtime.modules.computer_service.secret_resolver
+        assert resolver is not None
+        allowed_ref = "env:ELLO_SECRET_CU_DEMO"
+        resolved = await resolver.resolve(SecretRef(secret_ref=allowed_ref))
+        assert resolved.reveal() == "resolved-from-env-42"
+
+        # Non-allowlisted ELLO_API_TOKEN must NOT be resolvable
+        blocked_ref = "env:ELLO_API_TOKEN"
+        with pytest.raises(KeyError):
+            await resolver.resolve(SecretRef(secret_ref=blocked_ref))
+    finally:
+        await runtime.stop()

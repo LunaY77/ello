@@ -25,10 +25,9 @@ from .tokens import RunTokenScope
 
 router = APIRouter(tags=["internal-bridge"])
 
+# 注意：全局总开关 enable/disable 严禁暴露给 Internal Agent Bridge，仅允许本机 Owner 显式操作
 type InternalComputerActionRoute = Literal[
     "status",
-    "enable",
-    "disable",
     "apps",
     "snapshot",
     "action",
@@ -61,11 +60,10 @@ class InternalComputerSnapshotRequest(ComputerSnapshotRequest):
 
 
 class InternalComputerActionRequest(ComputerActionRequest):
-    """`POST /internal/v1/computer/action` 请求体。"""
+    """`POST /internal/v1/computer/action` 请求体（不接受调用方自报 `platform`，统一以宿主真实平台为准）。"""
 
     preferred_host_id: str | None = None
     wait_for_approval: bool = False
-    platform: str = "darwin"
 
 
 class InternalComputerScreenshotRequest(ComputerScreenshotRequest):
@@ -90,7 +88,6 @@ def _build_computer_context(
     *,
     preferred_host_id: str | None = None,
     wait_for_approval: bool = False,
-    platform: str = "darwin",
 ) -> ComputerExecutionContext:
     return ComputerExecutionContext(
         bot_id=scope.bot_id,
@@ -101,7 +98,6 @@ def _build_computer_context(
         preferred_host_id=preferred_host_id,
         harness=scope.harness,
         wait_for_approval=wait_for_approval,
-        platform=platform,
     )
 
 
@@ -115,14 +111,6 @@ async def _dispatch_computer_action(
         req = InternalComputerStatusRequest.model_validate(payload)
         res = await service.get_status(preferred_host_id=req.preferred_host_id)
         return cast(JsonValue, res.model_dump(mode="json"))
-
-    if action == "enable":
-        state = await service.set_enabled(True)
-        return cast(JsonValue, state.model_dump(mode="json"))
-
-    if action == "disable":
-        state = await service.set_enabled(False)
-        return cast(JsonValue, state.model_dump(mode="json"))
 
     if action == "apps":
         req = InternalComputerAppsRequest.model_validate(payload)
@@ -172,7 +160,6 @@ async def _dispatch_computer_action(
         scope,
         preferred_host_id=req.preferred_host_id,
         wait_for_approval=req.wait_for_approval,
-        platform=req.platform,
     )
     domain_req = ComputerActionRequest(
         action=req.action,
@@ -190,6 +177,7 @@ async def _dispatch_computer_action(
         text=req.text,
         value=req.value,
         secret_ref=req.secret_ref,
+        sensitive_input=req.sensitive_input,
         key=req.key,
         modifiers=req.modifiers,
         keys=req.keys,
@@ -209,6 +197,12 @@ async def handle_computer(
     body: Annotated[dict[str, Any] | None, Body()] = None,
 ) -> InternalComputerResponse:
     """分派单 Run 作用域内的受控 Computer Use 操作并返回脱敏结果。"""
+    if not scope.tools_config.computer_use:
+        raise InternalBridgeHttpError(
+            status.HTTP_403_FORBIDDEN,
+            "TOOL_DISABLED_BY_BOT_CONFIG",
+            "Computer Use tool is disabled for this bot.",
+        )
     if deps.computer_service is None:
         raise InternalBridgeHttpError(
             status.HTTP_503_SERVICE_UNAVAILABLE,

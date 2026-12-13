@@ -146,16 +146,18 @@ def computer_status_cmd(
 def computer_enable_cmd(
     json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
 ) -> None:
-    """显式启用 Computer Use 总开关（持久化至 `$ELLO_HOME/computer-use.json`）。"""
+    """仅限本机 Owner 显式启用 Computer Use 总开关（持久化至 `$ELLO_HOME/computer-use.json`，严禁 Agent 自启）。"""
     if _has_bridge_env():
-        _call_computer_bridge(
-            action="enable",
-            model_cls=None,
-            raw_payload={},
+        emit_cli_error(
+            error_code="COMPUTER_TOGGLE_OWNER_ONLY",
+            message=(
+                "Agents cannot self-enable Computer Use. "
+                "The local owner must explicitly run `ello computer enable` outside an agent run "
+                "or set ELLO_ALLOW_COMPUTER_USE=1."
+            ),
             usage_hint=_COMPUTER_HINTS["enable"],
-            json_output=json_output,
+            exit_code=1,
         )
-        return
     store = ComputerToggleStore(Paths.from_env().home.resolve())
     state = store.write_enabled(True)
     _emit_output({"ok": True, "action": "enable", "data": state.model_dump(mode="json")}, json_output=json_output)
@@ -165,16 +167,14 @@ def computer_enable_cmd(
 def computer_disable_cmd(
     json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
 ) -> None:
-    """停用 Computer Use 总开关（持久化至 `$ELLO_HOME/computer-use.json`）。"""
+    """仅限本机 Owner 停用 Computer Use 总开关（持久化至 `$ELLO_HOME/computer-use.json`，不经 Agent Bridge）。"""
     if _has_bridge_env():
-        _call_computer_bridge(
-            action="disable",
-            model_cls=None,
-            raw_payload={},
+        emit_cli_error(
+            error_code="COMPUTER_TOGGLE_OWNER_ONLY",
+            message=("Global Computer Use toggle can only be modified by the local owner outside an agent run."),
             usage_hint=_COMPUTER_HINTS["disable"],
-            json_output=json_output,
+            exit_code=1,
         )
-        return
     store = ComputerToggleStore(Paths.from_env().home.resolve())
     state = store.write_enabled(False)
     _emit_output({"ok": True, "action": "disable", "data": state.model_dump(mode="json")}, json_output=json_output)
@@ -306,7 +306,7 @@ def computer_action_cmd(
         "direction": direction,
         "amount": amount,
         "wait_for_approval": wait_for_approval,
-        "platform": sys.platform,
+        "sensitive_input": bool(text_stdin or secret_ref is not None),
     }
     effective_text = stdin_text if (text_stdin and action == "type") else text
     effective_value = stdin_text if (text_stdin and action == "set_value") else value

@@ -37,8 +37,12 @@ describe('AgentInputFocusGuard', () => {
       composing: true,
     });
 
-    // Even after 10 seconds, active composition stays busy
-    now += 10_000;
+    // Active composition stays busy within the orphan safety window and refreshes on compositionupdate
+    now += 8_000;
+    expect(guard.getBusyState('btab_ime01').busy).toBe(true);
+    expect(guard.getBusyState('btab_ime01').reason).toBe('ime_composing');
+    guard.setComposing('btab_ime01', true);
+    now += 8_000;
     expect(guard.getBusyState('btab_ime01').busy).toBe(true);
     expect(guard.getBusyState('btab_ime01').reason).toBe('ime_composing');
 
@@ -182,5 +186,93 @@ describe('AgentInputFocusGuard', () => {
       busy: true,
       reason: 'recent_user_typing',
     });
+  });
+
+  it('auto-clears orphaned IME composition after 10s timeout without compositionupdate', () => {
+    let now = 50_000;
+    const guard = new AgentInputFocusGuard({
+      cooldownMs: 1_500,
+      maxCompositionMs: 10_000,
+      now: () => now,
+    });
+
+    guard.setComposing('btab_orphan', true);
+    now += 9_999;
+    expect(guard.getBusyState('btab_orphan').busy).toBe(true);
+
+    // At >= 10s without compositionupdate, orphan composition auto-releases
+    now += 2;
+    expect(guard.getBusyState('btab_orphan')).toEqual({
+      busy: false,
+      reason: null,
+      retryAfterMs: 0,
+      composing: false,
+    });
+  });
+
+  it('clears IME composing lock on did-start-navigation, did-navigate, and render-process-gone', async () => {
+    const mock = createMockElectronRuntime();
+    const wm = new WindowManager(mock.runtime);
+    await wm.createTab({
+      browserTabId: 'btab_nav_clear',
+      url: 'http://127.0.0.1:4198/page-a',
+    });
+
+    const view = mock.createdViews[0];
+    expect(view).toBeDefined();
+
+    // Extract the guard nonce from the injected script recorded on did-stop-loading
+    view?.webContents.emit('did-stop-loading');
+    const injectedScript =
+      view?.webContents.executedScripts.find((script) =>
+        script.includes('__ELLO_IME_GUARD__:'),
+      ) ?? '';
+    const nonceMatch = /__ELLO_IME_GUARD__:([0-9a-f]+):/.exec(injectedScript);
+    const nonce = nonceMatch?.[1] ?? '';
+    expect(nonce).toBeTruthy();
+
+    // 1. Trigger compositionstart via console-message -> busy
+    view?.webContents.emit(
+      'console-message',
+      {},
+      0,
+      `${IME_GUARD_CONSOLE_PREFIX}${nonce}:compositionstart`,
+    );
+    expect(wm.getUserTypingBusyState('btab_nav_clear')).toMatchObject({
+      busy: true,
+      reason: 'ime_composing',
+    });
+
+    // Main-frame did-start-navigation immediately clears stuck IME lock
+    view?.webContents.emit(
+      'did-start-navigation',
+      {},
+      'http://127.0.0.1:4198/page-b',
+      false,
+      true,
+    );
+    expect(wm.getUserTypingBusyState('btab_nav_clear').busy).toBe(false);
+
+    // 2. Re-enter compositionstart -> did-navigate clears it too
+    view?.webContents.emit(
+      'console-message',
+      {},
+      0,
+      `${IME_GUARD_CONSOLE_PREFIX}${nonce}:compositionstart`,
+    );
+    expect(wm.getUserTypingBusyState('btab_nav_clear').busy).toBe(true);
+    view?.webContents.emit('did-navigate', {}, 'http://127.0.0.1:4198/page-c');
+    expect(wm.getUserTypingBusyState('btab_nav_clear').busy).toBe(false);
+
+    // 3. Re-enter compositionstart -> render-process-gone clears it too
+    view?.webContents.emit(
+      'console-message',
+      {},
+      0,
+      `${IME_GUARD_CONSOLE_PREFIX}${nonce}:compositionstart`,
+    );
+    expect(wm.getUserTypingBusyState('btab_nav_clear').busy).toBe(true);
+    view?.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(wm.getUserTypingBusyState('btab_nav_clear').busy).toBe(false);
   });
 });

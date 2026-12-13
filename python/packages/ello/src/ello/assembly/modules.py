@@ -61,6 +61,7 @@ from ello.services.workspace.pty import PtyManager
 from ello.services.workspace.repository import WorktreeRepository
 from ello.services.workspace.search import SearchService
 from ello.services.workspace.watcher import FsWatcher
+from ello_agent.secrets import EnvSecretResolver, SecretResolver
 
 
 @dataclass(slots=True, frozen=True)
@@ -114,6 +115,7 @@ def build_modules(
     internal_bridge_uds_path: Path | None = None,
     allowed_browse_roots: Sequence[str | Path] | None = None,
     allow_full_access: bool = False,
+    secret_resolver: SecretResolver | None = None,
 ) -> tuple[RuntimeResources, RuntimeRegistries, RuntimeModules]:
     """阶段 3：按依赖拓扑装配全部领域业务模块并合流最终资源与注册表容器。"""
     database = core.database
@@ -310,6 +312,14 @@ def build_modules(
             trigger_kind="approval_resume",
         )
 
+    # 生产态 SecretResolver：默认仅放行显式 `ELLO_SECRET_*` 前缀变量，绝不暴露 API/Run Token 或模型密钥
+    resolved_secret_resolver: SecretResolver = secret_resolver or EnvSecretResolver(
+        allowed_vars=tuple(
+            key for key in environ if key.startswith("ELLO_SECRET_") and key not in {"ELLO_API_TOKEN", "ELLO_RUN_TOKEN"}
+        ),
+        environ=environ,
+    )
+
     browser_service = BrowserService(
         db=database,
         router=base_registries.host_router,
@@ -319,6 +329,7 @@ def build_modules(
         inbox_service=inbox_service,
         hub=realtime_hub,
         redactor=redactor,
+        secret_resolver=resolved_secret_resolver,
         ledger_persist_path=paths.home / "browser" / "ledger.json",
         on_handoff_resumed=_on_browser_handoff_resumed,
     )
@@ -327,6 +338,7 @@ def build_modules(
         router=base_registries.host_router,
         permission_engine=base_registries.permission_engine,
         inbox_service=inbox_service,
+        secret_resolver=resolved_secret_resolver,
         redactor=redactor,
         environ=environ,
     )

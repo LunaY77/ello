@@ -21,6 +21,7 @@ export {
   isAllowedOriginHeader,
   isLoopbackHostHeader,
   verifyTokenConstantTime,
+  type CdpAuthScope,
   type CdpEventListener,
   type CdpTargetResolver,
 } from './cdp-proxy.js';
@@ -36,15 +37,19 @@ export {
 } from './computer-driver.js';
 export {
   L3_BLOCKED_APP_NAMES,
+  L3_BLOCKED_BUNDLE_IDS,
   L3_BLOCKED_BUNDLE_PREFIXES,
   checkBlockedHotkeyCombo,
+  checkBlockedHotkeyFields,
   checkL3BlockedApp,
+  normalizeAppNameForPolicy,
   normalizeKeyCombo,
   type HotkeyBlockVerdict,
   type L3BlockVerdict,
 } from './computer-safety.js';
 export {
   AgentInputFocusGuard,
+  DEFAULT_MAX_COMPOSITION_MS,
   DEFAULT_USER_TYPING_COOLDOWN_MS,
   IME_GUARD_CONSOLE_PREFIX,
   buildImeGuardInjectScript,

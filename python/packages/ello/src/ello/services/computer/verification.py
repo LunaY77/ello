@@ -47,13 +47,24 @@ def _has_independent_evidence(raw_evidence: JsonValue | None) -> bool:
     return False
 
 
+def _mask_optional(value: str | None, *, mask_sensitive: bool) -> str | None:
+    if value is None:
+        return None
+    return "••••••••" if mask_sensitive else value
+
+
 def normalize_action_verification(
     raw_rpc: Mapping[str, JsonValue],
     *,
     action: str,
     expected_value: str | None = None,
+    mask_sensitive: bool = False,
 ) -> ActionVerification:
-    """将底层 MIT `cua-driver` 的原始执行回执诚实归一化为三态 `ActionVerification`。"""
+    """将底层 MIT `cua-driver` 的原始执行回执诚实归一化为三态 `ActionVerification`。
+
+    当 `mask_sensitive=True`（输入来自 `--secret-ref` 或 `--text-stdin`）时，
+    先用真实读回值做矛盾校验，再对返回字段中的 `observed_value` / `expected_value` 强制打码，绝不回显明文。
+    """
     effect = (_as_str(raw_rpc.get("effect")) or "unverifiable").lower()
     route = (_as_str(raw_rpc.get("route")) or "unknown").lower()
     delivery_mode = (_as_str(raw_rpc.get("delivery_mode")) or "unknown").lower()
@@ -62,6 +73,8 @@ def normalize_action_verification(
     raw_obs = raw_rpc.get("observed_value")
     observed_value: str | None = raw_obs if isinstance(raw_obs, str) else None
     has_evidence = _has_independent_evidence(raw_rpc.get("evidence"))
+    safe_obs = _mask_optional(observed_value, mask_sensitive=mask_sensitive)
+    safe_exp = _mask_optional(expected_value, mask_sensitive=mask_sensitive)
 
     # 1. 读回矛盾检测（最高优先级：严禁伪造成功）
     if error_code in _CONTRADICTED_ERROR_CODES or effect == "contradicted":
@@ -72,8 +85,8 @@ def normalize_action_verification(
             route=route,
             delivery_mode=delivery_mode,
             committed=committed,
-            observed_value=observed_value,
-            expected_value=expected_value,
+            observed_value=safe_obs,
+            expected_value=safe_exp,
             follow_up_hint="Re-read `ello computer snapshot` to inspect actual control value before retrying.",
         )
 
@@ -88,8 +101,8 @@ def normalize_action_verification(
             route=route,
             delivery_mode=delivery_mode,
             committed=committed,
-            observed_value=observed_value,
-            expected_value=expected_value,
+            observed_value=safe_obs,
+            expected_value=safe_exp,
             follow_up_hint="Control value did not match target; inspect with `ello computer snapshot`.",
         )
 
@@ -102,8 +115,8 @@ def normalize_action_verification(
             route=route,
             delivery_mode=delivery_mode,
             committed=committed,
-            observed_value=observed_value,
-            expected_value=expected_value,
+            observed_value=safe_obs,
+            expected_value=safe_exp,
             follow_up_hint=_SNAPSHOT_RECHECK_HINT,
         )
 
@@ -115,8 +128,8 @@ def normalize_action_verification(
             route=route,
             delivery_mode=delivery_mode,
             committed=committed,
-            observed_value=observed_value,
-            expected_value=expected_value,
+            observed_value=safe_obs,
+            expected_value=safe_exp,
             follow_up_hint=_SNAPSHOT_RECHECK_HINT,
         )
 
@@ -128,8 +141,8 @@ def normalize_action_verification(
             route=route,
             delivery_mode=delivery_mode,
             committed=committed,
-            observed_value=observed_value,
-            expected_value=expected_value,
+            observed_value=safe_obs,
+            expected_value=safe_exp,
             follow_up_hint=_SNAPSHOT_RECHECK_HINT,
         )
 
@@ -142,8 +155,8 @@ def normalize_action_verification(
             route=route,
             delivery_mode=delivery_mode,
             committed=committed,
-            observed_value=observed_value,
-            expected_value=expected_value,
+            observed_value=safe_obs,
+            expected_value=safe_exp,
             follow_up_hint=_SNAPSHOT_RECHECK_HINT,
         )
 
@@ -156,8 +169,8 @@ def normalize_action_verification(
             route=route,
             delivery_mode=delivery_mode,
             committed=committed,
-            observed_value=observed_value,
-            expected_value=expected_value,
+            observed_value=safe_obs,
+            expected_value=safe_exp,
             follow_up_hint=None,
         )
 
@@ -168,8 +181,8 @@ def normalize_action_verification(
         route=route,
         delivery_mode=delivery_mode,
         committed=committed,
-        observed_value=observed_value,
-        expected_value=expected_value,
+        observed_value=safe_obs,
+        expected_value=safe_exp,
         follow_up_hint=_SNAPSHOT_RECHECK_HINT,
     )
 

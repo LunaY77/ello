@@ -1,7 +1,7 @@
 import type * as CuaDriverModule from '@trycua/cua-driver';
 
 import {
-  checkBlockedHotkeyCombo,
+  checkBlockedHotkeyFields,
   checkL3BlockedApp,
 } from './computer-safety.js';
 
@@ -726,20 +726,29 @@ export class CuaComputerDriver implements ComputerDriverAdapter {
       bundleId: asNonEmptyString(params.bundle_id),
     });
 
-    // 预检破坏性快捷键
-    if (action === 'hotkey' || action === 'press') {
-      const rawKeys = Array.isArray(params.keys)
-        ? params.keys.filter((k): k is string => typeof k === 'string')
-        : [];
-      const singleKey = asNonEmptyString(params.key);
-      const rawMods = Array.isArray(params.modifiers)
-        ? params.modifiers.filter((m): m is string => typeof m === 'string')
-        : [];
-      const combined =
-        rawKeys.length > 0
-          ? rawKeys
-          : [...rawMods, ...(singleKey ? [singleKey] : [])];
-      const hotkeyCheck = checkBlockedHotkeyCombo(combined, this.platform);
+    // 预检破坏性快捷键（对 keys、key+modifiers 及联合表示全部强校验，杜绝双字段绕过）
+    const rawKeys = Array.isArray(params.keys)
+      ? params.keys.filter((k): k is string => typeof k === 'string')
+      : [];
+    const singleKey = asNonEmptyString(params.key);
+    const rawMods = Array.isArray(params.modifiers)
+      ? params.modifiers.filter((m): m is string => typeof m === 'string')
+      : [];
+    if (
+      action === 'hotkey' ||
+      action === 'press' ||
+      rawKeys.length > 0 ||
+      singleKey !== undefined ||
+      rawMods.length > 0
+    ) {
+      const hotkeyCheck = checkBlockedHotkeyFields(
+        {
+          keys: rawKeys,
+          key: singleKey,
+          modifiers: rawMods,
+        },
+        this.platform,
+      );
       if (hotkeyCheck.blocked) {
         throw new ComputerSafetyError(
           'COMPUTER_DANGEROUS_HOTKEY_BLOCKED',

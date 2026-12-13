@@ -195,6 +195,11 @@ class ComputerService:
         """底层 `$ELLO_HOME/computer-use.json` 开关存储。"""
         return self._toggle
 
+    @property
+    def secret_resolver(self) -> SecretResolver | None:
+        """当前已装配的敏感凭据解析器（仅用于边界解析，严禁落日志）。"""
+        return self._secret_resolver
+
     async def get_toggle_state(self) -> ComputerConfigState:
         """异步读取当前 Computer Use 总开关状态。"""
         return await asyncio.to_thread(self._toggle.read_state)
@@ -339,8 +344,8 @@ class ComputerService:
         # L3 绝对禁区预检（即便 full_access 也不放行）
         assert_not_l3_blocked_target(app_name=req.app, bundle_id=req.bundle_id)
 
-        # 过 PermissionEngine L3 校验（只读快照对 L3 应用同样硬阻断）
-        await self._permissions.decide(
+        # 过 PermissionEngine L3 / DENY 校验（只读快照对 L3 应用同样硬阻断，绝不丢弃 DENY 裁决）
+        snap_decision = await self._permissions.decide(
             context.permission_policy,
             context.session_permission_mode,
             "computer_state",
@@ -354,6 +359,35 @@ class ComputerService:
             bot_perm=context.bot_permission_mode,
             raise_on_l3=True,
         )
+        if snap_decision.action == PermissionAction.DENY:
+            return ComputerSnapshotResult(
+                ok=False,
+                app_name=req.app,
+                bundle_id=req.bundle_id,
+                window_id=req.window_id,
+                error_code="PERMISSION_DENIED",
+                error_message=snap_decision.reason or "Computer snapshot denied by permission policy.",
+            )
+        if snap_decision.action == PermissionAction.ASK:
+            allowed, _approval_id, deny_reason = await self._check_l2_gate(
+                tool="computer_state",
+                app_name=req.app or req.bundle_id or "Window",
+                bundle_id=req.bundle_id or req.app or "window",
+                requires_foreground=False,
+                is_write=False,
+                action_summary=f"Read accessibility snapshot for {req.app or req.bundle_id or req.window_id}",
+                safe_args={"app": req.app, "bundle_id": req.bundle_id, "window_id": req.window_id},
+                ctx=context,
+            )
+            if not allowed:
+                return ComputerSnapshotResult(
+                    ok=False,
+                    app_name=req.app,
+                    bundle_id=req.bundle_id,
+                    window_id=req.window_id,
+                    error_code="PERMISSION_DENIED",
+                    error_message=deny_reason or "Computer snapshot requires approval or was denied.",
+                )
 
         rpc_params: dict[str, JsonValue] = {
             "app": req.app,
@@ -460,6 +494,32 @@ class ComputerService:
                     error_code="APPROVAL_REQUIRED" if approval_id is not None else "PERMISSION_DENIED",
                     error_message=deny_reason or "Desktop screenshot requires L2 approval.",
                 )
+        else:
+            # 单窗截图同步接入 PermissionEngine（遵循 L3 与显式 DENY/ASK 规则）
+            shot_allowed, shot_approval_id, shot_deny_reason = await self._check_l2_gate(
+                tool="computer_state",
+                app_name=req.app or req.bundle_id or "Window",
+                bundle_id=req.bundle_id or req.app or "window",
+                requires_foreground=False,
+                is_write=False,
+                action_summary=f"Capture window screenshot for {req.app or req.bundle_id or req.window_id}",
+                safe_args={
+                    "scope": req.scope,
+                    "app": req.app,
+                    "bundle_id": req.bundle_id,
+                    "window_id": req.window_id,
+                },
+                ctx=context,
+            )
+            if not shot_allowed:
+                return ComputerScreenshotResult(
+                    ok=False,
+                    scope=req.scope,
+                    approval_required=shot_approval_id is not None and not context.wait_for_approval,
+                    approval_inbox_item_id=shot_approval_id,
+                    error_code="APPROVAL_REQUIRED" if shot_approval_id is not None else "PERMISSION_DENIED",
+                    error_message=shot_deny_reason or "Window screenshot denied by permission policy.",
+                )
 
         try:
             host_info, raw_res = await self._router.dispatch_computer(
@@ -502,6 +562,14 @@ class ComputerService:
             error_message=_as_opt_str(data.get("error_message")),
         )
 
+    def _resolve_host_platform(self, preferred_host_id: str | None) -> str | None:
+        """从在线桌面宿主租约读取真实平台；宿主未知或离线时返回 None（保守双平台拦截）。"""
+        try:
+            resolved_host = self._router.resolve_computer_route(preferred_host_id=preferred_host_id)
+        except DesktopHostUnavailableError:
+            return None
+        return resolved_host.lease.platform or None
+
     async def execute_action(
         self,
         req: ComputerActionRequest,
@@ -516,12 +584,13 @@ class ComputerService:
         assert_not_l3_blocked_target(app_name=req.app, bundle_id=req.bundle_id)
 
         # 第 2 层硬红线：破坏性快捷键硬阻断（即便 full_access 也绝不放行！）
-        if req.action in {"hotkey", "press"}:
+        # 绝不信任调用方自报平台：优先使用在线桌面宿主真实平台，未知时传 None 保守同时拦截 macOS + Windows 危险热键。
+        if req.action in {"hotkey", "press"} or req.keys or req.key is not None or req.modifiers:
             assert_not_blocked_hotkey(
                 keys=req.keys,
                 key=req.key,
                 modifiers=req.modifiers,
-                platform=context.platform,
+                platform=self._resolve_host_platform(context.preferred_host_id),
             )
 
         # 第 3 层：PermissionEngine + InboxService (kind="computer_foreground") L2 审批门禁
@@ -608,19 +677,29 @@ class ComputerService:
                 details={"reason_code": "l3_os_security_prompt", "action": req.action},
             )
 
-        extra_secrets = [secret_plaintext] if secret_plaintext else None
-        meta: dict[str, object] | None = {"extra_secrets": extra_secrets} if extra_secrets else None
+        is_sensitive = req.secret_ref is not None or req.sensitive_input
+        extra_secrets_list: list[str] = []
+        if secret_plaintext:
+            extra_secrets_list.append(secret_plaintext)
+        if is_sensitive:
+            if effective_text:
+                extra_secrets_list.append(effective_text)
+            if effective_value:
+                extra_secrets_list.append(effective_value)
+        meta: dict[str, object] | None = {"extra_secrets": extra_secrets_list} if extra_secrets_list else None
         safe_data: Mapping[str, JsonValue] = redact_tool_output("computer_act", raw_data, meta, redactor=self._redactor)
 
         expected_val = (
             req.expected_value
             if req.expected_value is not None
-            else (req.value if req.action == "set_value" and req.secret_ref is None else None)
+            else (effective_value if req.action == "set_value" else None)
         )
+        # 敏感输入在执行矛盾检测前仍校验原始读回值，返回结果中强制打码，绝不回显明文
         verification = normalize_action_verification(
-            safe_data,
+            raw_data if is_sensitive else safe_data,
             action=req.action,
             expected_value=expected_val,
+            mask_sensitive=is_sensitive,
         )
         if verification.state == VerificationState.CONTRADICTED:
             raise ComputerVerificationFailedError(
@@ -635,6 +714,8 @@ class ComputerService:
             )
 
         driver_ok = bool(safe_data.get("ok", True))
+        raw_summary = str(safe_data.get("summary") or "")
+        safe_summary = "Sensitive input dispatched (redacted)." if is_sensitive else raw_summary
         return ComputerActionResult(
             ok=driver_ok,
             host_id=host_info.host_id,
@@ -642,7 +723,7 @@ class ComputerService:
             app_name=str(safe_data["app_name"]) if isinstance(safe_data.get("app_name"), str) else req.app,
             bundle_id=str(safe_data["bundle_id"]) if isinstance(safe_data.get("bundle_id"), str) else req.bundle_id,
             window_id=str(safe_data["window_id"]) if safe_data.get("window_id") is not None else req.window_id,
-            summary=str(safe_data.get("summary") or ""),
+            summary=safe_summary,
             verification=verification,
             error_code=str(safe_data["error_code"]) if isinstance(safe_data.get("error_code"), str) else None,
             error_message=str(safe_data["error_message"]) if isinstance(safe_data.get("error_message"), str) else None,

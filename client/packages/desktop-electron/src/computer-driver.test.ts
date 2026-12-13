@@ -9,7 +9,9 @@ import {
 } from './computer-driver.js';
 import {
   checkBlockedHotkeyCombo,
+  checkBlockedHotkeyFields,
   checkL3BlockedApp,
+  normalizeAppNameForPolicy,
   normalizeKeyCombo,
 } from './computer-safety.js';
 import {
@@ -332,8 +334,97 @@ describe('computer-safety guardrails', () => {
     // Benign on macOS
     expect(checkBlockedHotkeyCombo(['Cmd', 'L'], 'darwin').blocked).toBe(false);
     expect(checkBlockedHotkeyCombo(['Cmd', 'C'], 'darwin').blocked).toBe(false);
-    // Win+L / Meta+L blocked on win32
+    // Win+L / Meta+L blocked on win32 and conservatively when platform is unknown (null / '')
     expect(checkBlockedHotkeyCombo(['Cmd', 'L'], 'win32').blocked).toBe(true);
+    expect(checkBlockedHotkeyCombo(['Cmd', 'L'], null).blocked).toBe(true);
+    expect(checkBlockedHotkeyCombo(['Cmd', 'L'], '').blocked).toBe(true);
+  });
+
+  it('blocks dual-field hotkey bypasses, symbol/hyphen/space/left-right modifier variants, and L3 path/suffix/bundle/ZH variants', () => {
+    // Symbol, hyphen, space, comma, and left/right modifier normalization
+    expect(normalizeKeyCombo('⌘-Q')).toBe('cmd+q');
+    expect(normalizeKeyCombo('CommandLeft Q')).toBe('cmd+q');
+    expect(normalizeKeyCombo(['LeftMeta', 'ShiftRight', 'Backspace'])).toBe(
+      'cmd+shift+backspace',
+    );
+    expect(normalizeKeyCombo('Super_L+L')).toBe('cmd+l');
+    expect(normalizeKeyCombo('⌘⌥⎋')).toBe('cmd+alt+esc');
+
+    // Dual-field checks: keys only, key+modifiers, and split across both fields
+    expect(
+      checkBlockedHotkeyFields({ key: 'q', modifiers: ['LeftMeta'] }, 'darwin')
+        .blocked,
+    ).toBe(true);
+    expect(
+      checkBlockedHotkeyFields({ keys: ['CommandLeft'], key: 'q' }, 'darwin')
+        .blocked,
+    ).toBe(true);
+    expect(checkBlockedHotkeyFields({ key: '⌘-Q' }, 'darwin').blocked).toBe(
+      true,
+    );
+    expect(
+      checkBlockedHotkeyFields({ key: 'F4', modifiers: ['Alt_R'] }, 'darwin')
+        .blocked,
+    ).toBe(true);
+    expect(
+      checkBlockedHotkeyFields({ key: 'l', modifiers: ['Super_L'] }, null)
+        .blocked,
+    ).toBe(true);
+
+    // L3 path/suffix stripping, bundle IDs without trailing-dot bug, EN & ZH variants
+    expect(
+      normalizeAppNameForPolicy('/Applications/1Password.app').normalized,
+    ).toBe('1password');
+    expect(
+      normalizeAppNameForPolicy('C:\\Program Files\\KeePassXC\\KeePassXC.exe')
+        .normalized,
+    ).toBe('keepassxc');
+
+    const blockedAppNames = [
+      '/Applications/1Password.app',
+      'OnePassword',
+      'Passwords',
+      'System Settings',
+      'System Preferences',
+      'Enpass',
+      'RoboForm',
+      'AuthorizationHost',
+      'LocalAuthentication',
+      '钥匙串访问',
+      '密码',
+      '系统设置',
+      '系统偏好设置',
+    ];
+    for (const appName of blockedAppNames) {
+      expect(
+        checkL3BlockedApp({ appName }).blocked,
+        `expected appName=${appName} to be L3 blocked`,
+      ).toBe(true);
+    }
+
+    const blockedBundleIds = [
+      'com.1password',
+      'com.1password.1password',
+      'com.bitwarden',
+      'org.keepassxc',
+      'com.dashlane',
+      'com.lastpass',
+      'com.apple.Passwords',
+      'com.apple.systempreferences',
+      'com.apple.SystemSettings',
+      'com.apple.SecurityAgent',
+      'com.apple.LocalAuthentication',
+      'com.apple.LocalAuthentication.UIAgent',
+      'com.apple.authorizationhost',
+      'in.sinew.Enpass-Desktop',
+      'com.roboform.mac',
+    ];
+    for (const bundleId of blockedBundleIds) {
+      expect(
+        checkL3BlockedApp({ bundleId }).blocked,
+        `expected bundleId=${bundleId} to be L3 blocked`,
+      ).toBe(true);
+    }
   });
 });
 
@@ -430,6 +521,51 @@ describe('CuaComputerDriver', () => {
         keys: ['Cmd', 'Q'],
       }),
     ).rejects.toMatchObject({ code: 'COMPUTER_DANGEROUS_HOTKEY_BLOCKED' });
+
+    // Dual-field bypass attempts via action=press + key/modifiers or split keys+key
+    await expect(
+      driver.executeAction({
+        app: 'Finder',
+        action: 'press',
+        key: 'q',
+        modifiers: ['LeftMeta'],
+      }),
+    ).rejects.toMatchObject({ code: 'COMPUTER_DANGEROUS_HOTKEY_BLOCKED' });
+
+    await expect(
+      driver.executeAction({
+        app: 'Finder',
+        action: 'hotkey',
+        keys: ['CommandLeft'],
+        key: 'q',
+      }),
+    ).rejects.toMatchObject({ code: 'COMPUTER_DANGEROUS_HOTKEY_BLOCKED' });
+
+    await expect(
+      driver.executeAction({
+        app: 'Finder',
+        action: 'press',
+        key: '⌘-Q',
+      }),
+    ).rejects.toMatchObject({ code: 'COMPUTER_DANGEROUS_HOTKEY_BLOCKED' });
+
+    await expect(
+      driver.executeAction({
+        app: '/Applications/1Password.app',
+        action: 'click',
+        x: 10,
+        y: 10,
+      }),
+    ).rejects.toMatchObject({ code: 'HARD_BLOCKED_L3' });
+
+    await expect(
+      driver.executeAction({
+        app: '系统设置',
+        action: 'click',
+        x: 10,
+        y: 10,
+      }),
+    ).rejects.toMatchObject({ code: 'HARD_BLOCKED_L3' });
 
     await expect(
       driver.executeAction({

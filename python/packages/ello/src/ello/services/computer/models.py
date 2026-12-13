@@ -151,7 +151,7 @@ class ComputerAppsResult(BaseModel):
 
     ok: bool = True
     driver: Literal["cua-driver"] = "cua-driver"
-    host_id: str = Field(min_length=1)
+    host_id: str | None = None
     permissions: ComputerPermissionsStatus = Field(default_factory=ComputerPermissionsStatus)
     apps: tuple[ComputerAppInfo, ...] = ()
     error_code: str | None = None
@@ -202,7 +202,7 @@ class ComputerSnapshotResult(BaseModel):
 
     ok: bool = True
     driver: Literal["cua-driver"] = "cua-driver"
-    host_id: str = Field(min_length=1)
+    host_id: str | None = None
     snapshot_id: str | None = None
     pid: int | None = None
     window_id: str | None = None
@@ -241,6 +241,7 @@ class ComputerActionRequest(BaseModel):
     text: str | None = None
     value: str | None = None
     secret_ref: SecretRef | None = None
+    sensitive_input: bool = False
     key: str | None = None
     modifiers: tuple[str, ...] = ()
     keys: tuple[str, ...] = ()
@@ -260,8 +261,12 @@ class ComputerActionRequest(BaseModel):
             )
         if self.action == "press" and (not self.key or not self.key.strip()):
             raise ValueError("'press' action requires non-empty 'key'.")
+        if self.action == "press" and self.keys:
+            raise ValueError("'press' action cannot combine 'keys' with 'key'; use 'hotkey' for key combos.")
         if self.action == "hotkey" and not self.keys:
             raise ValueError("'hotkey' action requires non-empty 'keys'.")
+        if self.action == "hotkey" and (self.key is not None or self.modifiers):
+            raise ValueError("'hotkey' action cannot combine 'key'/'modifiers' with 'keys'.")
         if self.action == "set_value" and not self.ref:
             raise ValueError("'set_value' action requires 'ref' (element_token from snapshot).")
         if self.action == "drag" and any(v is None for v in (self.x, self.y, self.to_x, self.to_y)):
@@ -289,10 +294,15 @@ class ComputerActionRequest(BaseModel):
             data["y"] = self.y
         if self.secret_ref is not None:
             data["secret_ref"] = self.secret_ref.secret_ref
+            data["sensitive_input"] = True
         elif self.text is not None:
             data["text_length"] = len(self.text)
+            if self.sensitive_input:
+                data["sensitive_input"] = True
         elif self.value is not None:
             data["value_length"] = len(self.value)
+            if self.sensitive_input:
+                data["sensitive_input"] = True
         if self.modifiers:
             data["modifiers"] = list(self.modifiers)
         if self.keys:
@@ -380,7 +390,7 @@ class ComputerExecutionContext(BaseModel):
     preferred_host_id: str | None = None
     harness: HarnessId = "native"
     wait_for_approval: bool = False
-    platform: str = "darwin"
+    platform: str | None = None
 
 
 __all__ = [

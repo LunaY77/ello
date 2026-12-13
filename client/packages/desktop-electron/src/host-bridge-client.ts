@@ -302,6 +302,7 @@ export class HostBridgeClient {
         host_id: this.hostId,
         capabilities: [...this.capabilities],
         platform: process.platform,
+        lease: { platform: process.platform },
         shell_version: this.shellVersion,
       });
     } catch {
@@ -541,9 +542,11 @@ export class HostBridgeClient {
             `Unknown browser_tab_id: "${browserTabId}"`,
           );
         }
+        // 签发按 browser_tab_id 严格隔离的单标签作用域令牌，杜绝跨会话越权
         return {
           browser_tab_id: browserTabId,
-          cdp_ws_url: this.cdpProxy.getCdpUrl(browserTabId),
+          cdp_ws_url: this.cdpProxy.getScopedCdpUrl(browserTabId),
+          token_scope: 'single_tab',
         };
       }
 

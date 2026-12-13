@@ -11,7 +11,7 @@ from typing import cast
 from weakref import WeakValueDictionary
 
 from ello.core.database import Database
-from ello.core.errors import ResourceNotFoundError
+from ello.core.errors import ForbiddenError, ResourceNotFoundError
 from ello.core.logging import log
 from ello.models.browser import BrowserProfileRow, BrowserTabRow
 from ello.models.enums import BrowserHostKind, BrowserProfileScope
@@ -546,12 +546,25 @@ class BrowserService:
         self,
         browser_tab_id: str,
         *,
+        expected_session_id: str | None = None,
         preferred_host_id: str | None = None,
         server_name: str = "chrome-devtools",
     ) -> DevToolsMcpConfig:
-        """基于当前在线桌面宿主 `CdpWsProxy` 带令牌的单页调试地址，生成只读 `chrome-devtools-mcp` 配置。"""
+        """基于当前在线桌面宿主 `CdpWsProxy` 单标签作用域调试地址，生成只读 `chrome-devtools-mcp` 配置。
+
+        当传入 `expected_session_id` 时严格校验目标标签页归属当前会话，跨会话请求直接返回 403。
+        """
         valid_tab_id = validate_browser_tab_id(browser_tab_id)
         tab_view = await self.get_tab(valid_tab_id)
+        if expected_session_id is not None and tab_view.session_id != expected_session_id:
+            raise ForbiddenError(
+                f"Browser tab '{valid_tab_id}' does not belong to session '{expected_session_id}'.",
+                details={
+                    "reason_code": "BROWSER_TAB_SESSION_MISMATCH",
+                    "browser_tab_id": valid_tab_id,
+                    "expected_session_id": expected_session_id,
+                },
+            )
         route = self._router.resolve_browser_route(preferred_host_id=preferred_host_id)
         if route.target != "desktop" or route.host_id is None:
             raise DesktopHostUnavailableError(
@@ -595,13 +608,14 @@ class BrowserService:
                     if isinstance(raw_url, str) and raw_url.strip():
                         cdp_ws_url = raw_url.strip()
             except (JsonRpcCallError, DesktopHostUnavailableError):
-                cdp_ws_url = route.cdp_ws_url
+                cdp_ws_url = None
 
         if not cdp_ws_url:
-            cdp_ws_url = route.cdp_ws_url
-        if not cdp_ws_url:
             raise DesktopHostUnavailableError(
-                f"Desktop host '{route.host_id}' did not expose a CdpWsProxy endpoint for '{valid_tab_id}'.",
+                (
+                    f"Desktop host '{route.host_id}' did not issue a single-tab scoped "
+                    f"CdpWsProxy endpoint for '{valid_tab_id}'."
+                ),
                 details={"browser_tab_id": valid_tab_id, "host_id": route.host_id},
             )
         return build_chrome_devtools_mcp_config(

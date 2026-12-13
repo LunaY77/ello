@@ -36,12 +36,13 @@ router = APIRouter(tags=["internal-bridge"])
 
 @runtime_checkable
 class _DevToolsConfigPort(Protocol):
-    """可选扩展端口：提供单页只读 `chrome-devtools-mcp` 配置生成。"""
+    """可选扩展端口：提供按会话隔离的单页只读 `chrome-devtools-mcp` 配置生成。"""
 
     async def get_devtools_mcp_config(
         self,
         browser_tab_id: str,
         *,
+        expected_session_id: str | None = None,
         preferred_host_id: str | None = None,
         server_name: str = "ello-devtools",
     ) -> DevToolsMcpConfig: ...
@@ -187,6 +188,7 @@ async def _dispatch_browser_action(
             )
         cfg = await browser_port.get_devtools_mcp_config(
             req.browser_tab_id,
+            expected_session_id=scope.session_id,
             preferred_host_id=req.preferred_host_id,
             server_name=req.server_name,
         )
@@ -225,7 +227,13 @@ async def handle_browser(
         )
     payload: Mapping[str, Any] = body if body is not None else {}
     raw_data = await _dispatch_browser_action(action, payload, scope, deps.browser_port)
-    safe_data = redact_tool_output(f"browser_{action}", raw_data, redactor=deps.redactor)
+    # devtools_config 已严格鉴权并校验同会话归属，签发单标签作用域令牌；
+    # 日志保持仅记录元数据（零令牌落日志），响应体不经 redact_tool_output 损毁 `?token=` 导致 401。
+    safe_data = (
+        raw_data
+        if action == "devtools_config"
+        else redact_tool_output(f"browser_{action}", raw_data, redactor=deps.redactor)
+    )
     log.debug(
         "内部桥接浏览器操作完成",
         event_name="internal_browser_action",
