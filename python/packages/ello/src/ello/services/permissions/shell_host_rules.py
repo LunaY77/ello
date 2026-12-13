@@ -148,29 +148,35 @@ def is_safe_git_command(args: Sequence[str]) -> tuple[bool, str | None]:
 
 
 def _trusted_host_ello_paths(policy: PermissionPolicy | None) -> frozenset[str]:
-    """收集当前受信任的宿主 `ello` 可执行文件真实路径集合。"""
+    """收集当前受信任的宿主 `ello` 可执行文件真实路径集合（兼容 Windows `.exe`/`.cmd` 与大小写归一化）。"""
     candidates: set[str] = set()
-    py_bin_ello = Path(sys.executable).resolve().parent / "ello"
-    candidates.add(os.path.realpath(str(py_bin_ello)))
+    bin_names = ("ello", "ello.exe", "ello.cmd") if sys.platform == "win32" else ("ello",)
+    py_dir = Path(sys.executable).resolve().parent
+    for name in bin_names:
+        candidates.add(os.path.normcase(os.path.realpath(str(py_dir / name))))
     which_ello = shutil.which("ello")
     if which_ello:
-        candidates.add(os.path.realpath(which_ello))
+        candidates.add(os.path.normcase(os.path.realpath(which_ello)))
     if policy is not None and policy.ello_home is not None:
-        home_bin_ello = policy.ello_home / "run" / "bin" / "ello"
-        candidates.add(os.path.realpath(str(home_bin_ello)))
+        home_bin_dir = policy.ello_home / "run" / "bin"
+        for name in bin_names:
+            candidates.add(os.path.normcase(os.path.realpath(str(home_bin_dir / name))))
     return frozenset(candidates)
 
 
 def _is_controlled_ello_executable(raw_argv0: str, policy: PermissionPolicy | None) -> bool:
     """校验 argv[0] 是否指向受控的本机 `ello` 宿主原语入口。"""
-    if raw_argv0 == "ello":
+    allowed_names = {"ello", "ello.exe", "ello.cmd"} if sys.platform == "win32" else {"ello"}
+    normalized_bare = raw_argv0.lower() if sys.platform == "win32" else raw_argv0
+    if normalized_bare in allowed_names:
         return True
-    if not raw_argv0 or "/" not in raw_argv0:
+    if not raw_argv0 or ("/" not in raw_argv0 and "\\" not in raw_argv0):
         return False
     candidate = Path(raw_argv0)
-    if not candidate.is_absolute() or candidate.name != "ello":
+    candidate_name = candidate.name.lower() if sys.platform == "win32" else candidate.name
+    if not candidate.is_absolute() or candidate_name not in allowed_names:
         return False
-    return os.path.realpath(raw_argv0) in _trusted_host_ello_paths(policy)
+    return os.path.normcase(os.path.realpath(raw_argv0)) in _trusted_host_ello_paths(policy)
 
 
 def _has_dangerous_ello_flag(args: Sequence[str]) -> bool:

@@ -5918,6 +5918,13 @@
             "title": "Path",
             "type": "string"
           },
+          "roots": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roots",
+            "type": "array"
+          },
           "truncated": {
             "default": false,
             "title": "Truncated",

@@ -28,6 +28,10 @@ from ello.services.memory import (
 from ello.services.realtime import GlobalDeltaEvent, RealtimeHub
 from ello.services.workspace.repository import ProjectRepository
 from ello_agent.memory import MemoryType, TopicDraft
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
+)
 
 
 class _Clock:
@@ -84,14 +88,25 @@ async def test_soul_strong_etag_optimistic_lock_concurrency_and_symlink_guard(tm
         assert hasattr(event_item, "event") and event_item.event == "bot.soul_updated"
         sub.close()
 
-        # 拒绝符号链接逃逸
-        outside = tmp_path / "outside.txt"
+        # 拒绝符号链接/Windows NTFS Junction 逃逸
+        outside_dir = tmp_path / "outside_dir"
+        outside_dir.mkdir()
+        outside = outside_dir / "outside.txt"
         outside.write_text("secret", encoding="utf-8")
         soul_path = tmp_path / "bots" / bot.id / "SOUL.md"
         soul_path.unlink()
-        soul_path.symlink_to(outside)
-        with pytest.raises(SymlinkNotAllowedError):
-            await coord.read_soul(bot.id)
+        if try_create_file_symlink(soul_path, outside):
+            with pytest.raises(SymlinkNotAllowedError):
+                await coord.read_soul(bot.id)
+        else:
+            # 无文件软链特权的 Windows 环境下，将 bot 目录替换为指向外部的 NTFS Junction 同样必须拦截
+            import shutil
+
+            bot_dir = tmp_path / "bots" / bot.id
+            shutil.rmtree(bot_dir)
+            create_dir_link_or_junction(bot_dir, outside_dir)
+            with pytest.raises(SymlinkNotAllowedError):
+                await coord.read_soul(bot.id)
     finally:
         await hub.close()
         await db.close()

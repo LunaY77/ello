@@ -17,6 +17,10 @@ from ello.services.permissions import (
     RiskMetadata,
     SessionPermissionMode,
 )
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
+)
 
 
 def _setup_workspace(tmp_path: Path, *, allow_full_access: bool = True) -> tuple[Path, Path, PermissionPolicy]:
@@ -341,31 +345,37 @@ async def test_l3_blocks_ello_db_and_symlink_escape_under_full_access(tmp_path: 
         res = await engine_decide_l3(policy, "edit", {"file_path": db_target})
         assert res == DomainErrorCode.HARD_BLOCKED_L3
 
-    # 2. 工作区内指向外部的符号链接（直接链接 + 子目录 symlink/.. 逃逸 + 悬空逃逸链接）
-    direct_link = worktree / "escape.txt"
-    direct_link.symlink_to(secret)
+    # 2. 工作区内指向外部的符号链接/NTFS Junction（直接链接 + 子目录 symlink/.. 逃逸 + 悬空逃逸链接）
     dir_link = worktree / "sub"
-    dir_link.symlink_to(outside)
-    dangling_link = worktree / "dangling"
-    dangling_link.symlink_to(tmp_path / "nonexistent_outside" / "pwn.txt")
+    create_dir_link_or_junction(dir_link, outside)
+    escape_targets: list[str] = ["sub/../outside_dir/credentials.txt"]
 
-    for target in ("escape.txt", "sub/../outside_dir/credentials.txt", "dangling"):
+    direct_link = worktree / "escape.txt"
+    has_file_symlink = try_create_file_symlink(direct_link, secret)
+    if has_file_symlink:
+        escape_targets.append("escape.txt")
+        dangling_link = worktree / "dangling"
+        dangling_link.symlink_to(tmp_path / "nonexistent_outside" / "pwn.txt")
+        escape_targets.append("dangling")
+
+    for target in escape_targets:
         assert await engine_decide_l3(policy, "read_file", {"file_path": target}) == DomainErrorCode.HARD_BLOCKED_L3
         assert await engine_decide_l3(policy, "edit", {"file_path": target}) == DomainErrorCode.HARD_BLOCKED_L3
 
-    # 3. 合法工作区内符号链接指向普通工作区文件允许放行，指向 .env 则升格 L2
-    engine = PermissionEngine()
-    safe_link = worktree / "main_alias.py"
-    safe_link.symlink_to(worktree / "src" / "main.py")
-    ok = await engine.decide(policy, "accept_edits", "edit", {"file_path": "main_alias.py"})
-    assert ok.action == PermissionAction.ALLOW
-    assert ok.risk_level == RiskLevel.L1
+    # 3. 合法工作区内符号链接指向普通工作区文件允许放行，指向 .env 则升格 L2（需文件软链特权）
+    if has_file_symlink:
+        engine = PermissionEngine()
+        safe_link = worktree / "main_alias.py"
+        safe_link.symlink_to(worktree / "src" / "main.py")
+        ok = await engine.decide(policy, "accept_edits", "edit", {"file_path": "main_alias.py"})
+        assert ok.action == PermissionAction.ALLOW
+        assert ok.risk_level == RiskLevel.L1
 
-    dotenv_link = worktree / "benign_alias.txt"
-    dotenv_link.symlink_to(worktree / ".env")
-    caught = await engine.decide(policy, "accept_edits", "edit", {"file_path": "benign_alias.txt"})
-    assert caught.action == PermissionAction.ASK
-    assert caught.risk_level == RiskLevel.L2
+        dotenv_link = worktree / "benign_alias.txt"
+        dotenv_link.symlink_to(worktree / ".env")
+        caught = await engine.decide(policy, "accept_edits", "edit", {"file_path": "benign_alias.txt"})
+        assert caught.action == PermissionAction.ASK
+        assert caught.risk_level == RiskLevel.L2
 
 
 async def engine_decide_l3(policy: PermissionPolicy, tool: str, args: dict[str, Any]) -> DomainErrorCode | None:

@@ -133,6 +133,7 @@ from ello_agent.messages import JsonObject
 from ello_agent.models import ModelClientPool, ResolvedModel, StaticResolver
 from ello_agent.models.base import StreamEvent
 from ello_agent.session import DagJsonlSessionStore, new_v4_session_id
+from tests.support import write_python_cli_script
 
 SECRET_LF_PK = "pk-lf-e2e-public-11223344"  # noqa: S105
 SECRET_LF_SK = "sk-lf-e2e-secret-55667788"  # noqa: S105
@@ -147,9 +148,7 @@ def _unused_loopback_port() -> int:
 
 
 def _write_exec_script(path: Path, body: str) -> Path:
-    path.write_text(f"#!{sys.executable}\n{body}", encoding="utf-8")
-    path.chmod(0o700)
-    return path
+    return write_python_cli_script(path, body)
 
 
 def _decode_any_value(val: AnyValue) -> object:
@@ -632,6 +631,22 @@ def _isolated_json_logging(level: str = "INFO") -> Generator[io.StringIO]:
             std_log.propagate = prev_propagate
 
 
+def _build_e2e_lf_env() -> dict[str, str]:
+    """构造单根 Trace 端到端测试环境变量（Windows 下保留最小系统运行变量）。"""
+    env: dict[str, str] = {
+        "PATH": os.environ.get("PATH", ""),
+        "LANGFUSE_SECRET_KEY": SECRET_LF_SK,
+        "LANGFUSE_PUBLIC_KEY": SECRET_LF_PK,
+        "ELLO_API_TOKEN": SECRET_API_TOKEN,
+        "ELLO_RUN_TOKEN": SECRET_HOST_RUN_TOKEN,
+    }
+    if sys.platform == "win32":
+        for win_key in ("SYSTEMROOT", "COMSPEC", "TEMP", "TMP", "USERPROFILE"):
+            if win_key in os.environ:
+                env[win_key] = os.environ[win_key]
+    return env
+
+
 async def test_e2e_single_root_langfuse_v4_trace_tree_full_pipeline(tmp_path: Path) -> None:
     """全链路单根 Trace 闭环：HTTP 入站 -> 主 Bot -> LLM -> Swarm Spawn -> 子 Bot & Tool -> Inbox -> Score。"""
     home = tmp_path / "ello_home"
@@ -640,13 +655,7 @@ async def test_e2e_single_root_langfuse_v4_trace_tree_full_pipeline(tmp_path: Pa
     workspace_dir.mkdir(parents=True, exist_ok=True)
 
     with _isolated_json_logging("INFO") as log_buf, MockLangfuseServer(mode="ok") as mock_lf:
-        lf_env: dict[str, str] = {
-            "PATH": os.environ.get("PATH", ""),
-            "LANGFUSE_SECRET_KEY": SECRET_LF_SK,
-            "LANGFUSE_PUBLIC_KEY": SECRET_LF_PK,
-            "ELLO_API_TOKEN": SECRET_API_TOKEN,
-            "ELLO_RUN_TOKEN": SECRET_HOST_RUN_TOKEN,
-        }
+        lf_env = _build_e2e_lf_env()
         redactor = SecretRedactor(
             InMemorySecretRegistry([SECRET_LF_SK, SECRET_LF_PK, SECRET_API_TOKEN, SECRET_HOST_RUN_TOKEN])
         )

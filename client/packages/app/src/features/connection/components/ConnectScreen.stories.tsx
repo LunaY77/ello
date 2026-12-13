@@ -87,7 +87,7 @@ export const Loading: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await userEvent.click(
-      canvas.getByRole('button', { name: /使用这台 Mac 上的 Ello/ }),
+      canvas.getByRole('button', { name: /使用这台(?: Mac |电脑)上的 Ello/ }),
     );
   },
 };

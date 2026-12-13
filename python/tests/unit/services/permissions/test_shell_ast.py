@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import inspect
+import shlex
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,10 @@ from ello.services.permissions import (
     PermissionPolicy,
     RiskLevel,
     ShellCommandAnalyzer,
+)
+from tests.unit.services.workspace._win_test_helpers import (
+    create_dir_link_or_junction,
+    try_create_file_symlink,
 )
 
 
@@ -213,16 +218,17 @@ def test_shell_ast_detects_sensitive_paths_out_of_root_and_symlink_escape(tmp_pa
     outside_secret = outside / "secret.txt"
     outside_secret.write_text("top-secret", encoding="utf-8")
 
-    # 1. 工作区内恶意符号链接逃逸（含直接链接与 symlink + .. 组合绕过）-> L3
+    # 1. 工作区内恶意符号链接/NTFS Junction 逃逸（含直接链接与 symlink + .. 组合绕过）-> L3
     escape_link = worktree / "escape_link"
-    escape_link.symlink_to(outside)
+    create_dir_link_or_junction(escape_link, outside)
     direct_symlink = worktree / "direct_secret"
-    direct_symlink.symlink_to(outside_secret)
+    has_file_symlink = try_create_file_symlink(direct_symlink, outside_secret)
 
     analyzer = ShellCommandAnalyzer()
-    r1 = analyzer.analyze("cat direct_secret", policy=policy)
-    assert r1.risk_level == RiskLevel.L3
-    assert r1.is_safe_l1 is False
+    if has_file_symlink:
+        r1 = analyzer.analyze("cat direct_secret", policy=policy)
+        assert r1.risk_level == RiskLevel.L3
+        assert r1.is_safe_l1 is False
 
     r2 = analyzer.analyze("cat escape_link/../outside/secret.txt", policy=policy)
     assert r2.risk_level == RiskLevel.L3
@@ -249,7 +255,7 @@ def test_shell_ast_detects_sensitive_paths_out_of_root_and_symlink_escape(tmp_pa
         assert res.is_safe_l1 is False
 
     # 4. $ELLO_HOME/ello.db 与密钥管理器 CLI -> L3
-    db_res = analyzer.analyze(f"cat {ello_home / 'ello.db'}", policy=policy)
+    db_res = analyzer.analyze(f"cat {shlex.quote(str(ello_home / 'ello.db'))}", policy=policy)
     assert db_res.risk_level == RiskLevel.L3
 
     for vault_cmd in (

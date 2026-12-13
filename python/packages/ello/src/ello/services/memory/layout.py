@@ -14,6 +14,7 @@ import hashlib
 import os
 import re
 import stat
+import sys
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -60,8 +61,13 @@ def default_soul_content(name: str, role: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """判断路径是否为符号链接或 Windows NTFS 目录联接（Junction）。"""
+    return path.is_symlink() or (sys.platform == "win32" and path.is_junction())
+
+
 def assert_no_symlink_components(base: Path, target: Path) -> None:
-    """确保从 `base` 到 `target`（含两端已存在节点）不包含任何符号链接且严格位于 `base` 内。"""
+    """确保从 `base` 到 `target`（含两端已存在节点）不包含任何符号链接/Junction 且严格位于 `base` 内。"""
     resolved_base = base.resolve()
     try:
         rel = target.relative_to(base)
@@ -72,11 +78,11 @@ def assert_no_symlink_components(base: Path, target: Path) -> None:
         ) from exc
 
     current = base
-    if current.is_symlink():
+    if _is_link_or_junction(current):
         raise SymlinkNotAllowedError(f"Base directory must not be a symbolic link: {current}")
     for part in rel.parts:
         current = current / part
-        if current.is_symlink():
+        if _is_link_or_junction(current):
             raise SymlinkNotAllowedError(f"Symbolic link is not allowed at {current}")
     resolved_parent = target.parent.resolve()
     try:
@@ -88,7 +94,7 @@ def assert_no_symlink_components(base: Path, target: Path) -> None:
 def read_regular_file_bytes(base: Path, path: Path) -> tuple[bytes, str] | None:
     """以 `O_NOFOLLOW` 安全读取普通文件字节与 UTC ISO 8601 修改时间；文件不存在返回 None。"""
     assert_no_symlink_components(base, path)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(path, flags)
     except FileNotFoundError:
@@ -127,7 +133,8 @@ def replace_file_atomic(base: Path, target: Path, content: bytes) -> str:
     if target.is_symlink():
         raise SymlinkNotAllowedError(f"Symbolic link is not allowed at {target}")
     tmp = target.parent / f".tmp-{uuid.uuid4().hex}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o600)
     try:
         _write_all_and_fsync(fd, content, tmp)
         os.replace(tmp, target)

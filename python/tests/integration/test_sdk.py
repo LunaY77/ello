@@ -1,6 +1,7 @@
 """SDK 嵌入：只 import 公共入口组装一个会话并跑完一轮，不经过装配根，不读取或写入用户目录。"""
 
 import json
+import os
 import subprocess
 import sys
 from collections.abc import AsyncIterator
@@ -84,6 +85,12 @@ def test_embedding_does_not_import_config_or_assembly(tmp_path: Path) -> None:
         "print(sorted(m for m in ('ello.config', 'ello.assembly') if m in sys.modules))\n"
     )
     env = {"HOME": str(home), "ELLO_HOME": str(home / ".ello"), "PATH": "/usr/bin:/bin"}
+    if sys.platform == "win32":
+        # Windows 子进程初始化 asyncio / Winsock / tempfile 需要最小系统环境变量与 USERPROFILE。
+        env["USERPROFILE"] = str(home)
+        for key in ("SYSTEMROOT", "COMSPEC", "TEMP", "TMP"):
+            if key in os.environ:
+                env[key] = os.environ[key]
     result = subprocess.run(  # noqa: S603  # 测试子进程执行受控 Python 脚本
         [sys.executable, "-c", script, str(tmp_path / "embed")],
         cwd=Path(__file__).parents[2],

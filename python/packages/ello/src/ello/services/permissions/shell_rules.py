@@ -253,8 +253,10 @@ def _looks_like_path(word: str, cwd: Path | None) -> bool:
         return False
     lower = word.lower()
     if (
-        word.startswith(("/", "~", "./", "../"))
+        word.startswith(("/", "~", "./", "../", "\\", ".\\", "..\\"))
         or "/" in word
+        or "\\" in word
+        or (len(word) >= 2 and word[0].isalpha() and word[1] == ":")
         or word == ".."
         or lower in {".env", ".envrc", ".git"}
         or lower.startswith(".env.")

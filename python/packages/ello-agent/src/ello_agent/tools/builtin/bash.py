@@ -168,9 +168,9 @@ class BashTool(Tool[BashArgs, BashOutput]):
 
     def to_content(self, output: BashOutput) -> str:
         """stdout、`[stderr]` 段和非零退出码；全部为空时返回 `(no output)`。"""
-        stderr = output.stderr.rstrip("\n")
+        stderr = output.stderr.rstrip("\r\n")
         sections = [
-            output.stdout.rstrip("\n"),
+            output.stdout.rstrip("\r\n"),
             f"[stderr]\n{stderr}" if stderr else "",
             f"[exit code: {output.exit_code}]" if output.exit_code else "",
         ]

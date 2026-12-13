@@ -28,6 +28,7 @@ dependencies = [
     "sse-starlette>=3.7.1",
     "starlette>=0.46",
     "typer>=0.29.3",
+    "tzdata>=2024.1; sys_platform == 'win32'",
     "uvicorn>=0.34",
 ]
 

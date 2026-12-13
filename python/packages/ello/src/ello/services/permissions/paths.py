@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 from urllib.parse import urlparse
@@ -148,8 +149,17 @@ def check_l3_metadata(risk_meta: RiskMetadata) -> tuple[str, str] | None:
     return None
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    """判断路径是否为符号链接或 Windows NTFS 目录联接（Junction）。"""
+    return os.path.islink(path) or (sys.platform == "win32" and path.is_junction())
+
+
 def _is_relative_to(path: Path, root: Path) -> bool:
-    """判断 `path` 是否与 `root` 相等或位于其子树内。"""
+    """判断 `path` 是否与 `root` 相等或位于其子树内（Windows 下忽略盘符与路径大小写）。"""
+    if sys.platform == "win32":
+        norm_path = Path(os.path.normcase(str(path)))
+        norm_root = Path(os.path.normcase(str(root)))
+        return norm_path == norm_root or norm_root in norm_path.parents
     return path == root or root in path.parents
 
 
@@ -201,17 +211,48 @@ def _anchor_paths(
 
 
 def _has_symlink_component_inside_root(lexical_mapped: Path, real_root: Path) -> bool:
-    """检查路径在允许根目录内的各段是否包含符号链接。"""
-    try:
-        rel = lexical_mapped.relative_to(real_root)
-    except ValueError:
+    """检查路径在允许根目录内的各段是否包含符号链接或 Windows NTFS Junction。"""
+    if not _is_relative_to(lexical_mapped, real_root):
         return False
+    if sys.platform == "win32":
+        rel = Path(os.path.normcase(str(lexical_mapped))).relative_to(Path(os.path.normcase(str(real_root))))
+    else:
+        rel = lexical_mapped.relative_to(real_root)
     cursor = real_root
     for part in rel.parts:
         cursor = cursor / part
-        if os.path.islink(cursor):
+        if _is_link_or_junction(cursor):
             return True
     return False
+
+
+def _resolve_unnormalized_path(unnormalized: str, real_roots: Sequence[Path]) -> tuple[Path, bool]:
+    """逐段解析未折叠路径中的符号链接与 Windows NTFS Junction，防止 `junction/..` 被词法提前消元绕过。"""
+    if sys.platform != "win32":
+        return Path(os.path.realpath(unnormalized)), False
+
+    # Windows 的 ntpath.realpath 会先词法折叠 `..`，导致 `worktree/junction/../outside` 被错误折叠回 worktree；
+    # 此处沿原始路径分段前进，遇到任意 symlink 或 NTFS Junction 先 realpath 展开后再处理后续 `..`。
+    raw_path = Path(unnormalized)
+    anchor = raw_path.anchor
+    if not anchor:
+        return Path(os.path.realpath(unnormalized)), False
+
+    remainder = unnormalized[len(anchor) :]
+    raw_parts = [seg for seg in remainder.replace("\\", "/").split("/") if seg and seg != "."]
+    cursor = Path(anchor)
+    traversed_link_in_root = False
+    for part in raw_parts:
+        if part == "..":
+            cursor = cursor.parent
+            continue
+        parent_in_root = any(_is_relative_to(cursor, r) for r in real_roots)
+        cursor = cursor / part
+        if _is_link_or_junction(cursor):
+            if parent_in_root:
+                traversed_link_in_root = True
+            cursor = Path(os.path.realpath(str(cursor)))
+    return Path(os.path.realpath(str(cursor))), traversed_link_in_root
 
 
 def _check_ello_db_path(resolved: Path, raw_path: str, policy: PermissionPolicy) -> tuple[str, str] | None:
@@ -332,7 +373,7 @@ def inspect_path_sync(raw_path: str, policy: PermissionPolicy, *, is_write: bool
     real_roots = tuple(pair[1] for pair in root_pairs)
     raw_cwd, real_cwd = _effective_cwd(policy, root_pairs)
     unnormalized, lexical_mapped = _anchor_paths(raw_path, raw_cwd, real_cwd, root_pairs)
-    resolved = Path(os.path.realpath(unnormalized))
+    resolved, traversed_link_in_root = _resolve_unnormalized_path(unnormalized, real_roots)
 
     l3_hit = _check_l3_protected_path(resolved, raw_path, policy)
     if l3_hit is not None:
@@ -349,8 +390,10 @@ def inspect_path_sync(raw_path: str, policy: PermissionPolicy, *, is_write: bool
 
     if real_roots and not within_roots:
         lexical_in_root = next((r for r in real_roots if _is_relative_to(lexical_mapped, r)), None)
-        symlink_escape = lexical_in_root is not None or any(
-            _has_symlink_component_inside_root(lexical_mapped, r) for r in real_roots
+        symlink_escape = (
+            traversed_link_in_root
+            or lexical_in_root is not None
+            or any(_has_symlink_component_inside_root(lexical_mapped, r) for r in real_roots)
         )
         if symlink_escape:
             return PathCheckResult(

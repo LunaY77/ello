@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -217,7 +219,10 @@ async def test_verifier_gated_rework_circuit_breaker_dag_and_telemetry(tmp_path:
             title="Implement feature A",
             worktree_mode="new_child",
             verification_policy={
-                "command": "python3 -c 'import pathlib, sys; sys.exit(0 if pathlib.Path(\"ok.txt\").exists() else 1)'",
+                "command": (
+                    f"{shlex.quote(sys.executable)} -c "
+                    "'import pathlib, sys; sys.exit(0 if pathlib.Path(\"ok.txt\").exists() else 1)'"
+                ),
                 "require_clean_git": True,
                 "require_independent_review": True,
             },
