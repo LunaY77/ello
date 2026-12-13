@@ -17,6 +17,11 @@ from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ello.services.workspace._paths import (
+    has_ntfs_ads_syntax,
+    is_windows_drive_relative_path,
+    is_windows_root_relative_path,
+)
 from ello.services.workspace._subprocess import (
     classify_git_error,
     is_within_roots,
@@ -191,15 +196,42 @@ _url2pathname: Callable[[str], str] = _urllib_request.url2pathname  # pyright: i
 
 
 def _file_clone_url_to_local_path(raw_url: str) -> str:
-    """将 `file://` 克隆地址转为当前平台本地路径（正确消除 `file:///C:/...` 前导斜杠）。"""
+    """将本机 `file://` 克隆地址严格单次解码为平台本地路径，拒绝非本地主机与畸形 UNC 拼接。
+
+    设计说明：
+    - `urllib.request.url2pathname` 内部已执行一次百分号解码，因此严禁预先对 `parsed.path` 调用 `unquote`，
+      避免 `%2520` 被双重解码为 `' '` 或 `%252e%252e` 被双重解码为 `..`；
+    - 拒绝非空且非 `localhost` 的远程主机（防止 Windows SMB 外连及 `file://server/C:/...` 拼接出 `\\\\serverC:\\...`）。
+    """
     parsed = urlsplit(raw_url)
+    if parsed.scheme.lower() != "file":
+        raise InvalidWorkspacePathError(
+            f"Unsupported file clone URL scheme: {parsed.scheme!r}",
+            details={"field": "git_url"},
+        )
     netloc = unquote(parsed.netloc)
-    raw_path = unquote(parsed.path)
+    raw_path = parsed.path
+
     if os.name == "nt" and len(netloc) == 2 and netloc[1] == ":" and netloc[0].isalpha():
-        return _url2pathname(f"/{netloc}{raw_path}")
-    local_path = _url2pathname(raw_path)
-    if netloc and netloc.lower() != "localhost":
-        return f"\\\\{netloc}{local_path}" if os.name == "nt" else f"//{netloc}{local_path}"
+        local_path = _url2pathname(f"/{netloc}{raw_path}")
+    else:
+        if netloc and netloc.lower() != "localhost":
+            raise PathAccessDeniedError(
+                f"Remote host in file:// clone URL is forbidden: {netloc!r}",
+                details={"field": "git_url"},
+            )
+        local_path = _url2pathname(raw_path)
+
+    if "\x00" in local_path or is_windows_drive_relative_path(local_path) or is_windows_root_relative_path(local_path):
+        raise PathAccessDeniedError(
+            "Local file:// clone source resolves to an unsafe or non-absolute path.",
+            details={"field": "git_url"},
+        )
+    if has_ntfs_ads_syntax(local_path):
+        raise PathAccessDeniedError(
+            "Local file:// clone source contains forbidden NTFS ADS syntax.",
+            details={"field": "git_url"},
+        )
     return local_path
 
 
@@ -218,7 +250,8 @@ def _validate_scheme_clone_url_sync(cleaned: str, allowed_roots: tuple[str, ...]
                 "Local file:// clone source is outside allowed browse roots.",
                 details={"field": "git_url"},
             )
-        return (cleaned, local_real)
+        # 将实际执行 git clone 的 exec_url 绑定为经校验的 canonical local_real，杜绝 URL 编码差异绕过
+        return (local_real, local_real)
     if not parsed.hostname:
         raise InvalidWorkspacePathError("git_url is missing a host.", details={"field": "git_url"})
     return (cleaned, redact_url_credentials(cleaned))

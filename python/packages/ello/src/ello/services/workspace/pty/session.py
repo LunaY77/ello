@@ -229,8 +229,18 @@ class PtySession:
         self._rows = rows
 
     async def send_signal(self, raw_signal: str) -> TerminalSignalName:
-        """向 PTY 投递终端信号（POSIX 进程组信号 / Windows ConPTY Ctrl+C 等语义映射）。"""
+        """向 PTY 投递终端信号（POSIX 进程组信号 / Windows ConPTY Ctrl+C 等语义映射）。
+
+        对于经由 PTY 输入流写入控制字符的信号（`SIGINT` / `SIGQUIT` / `SIGTSTP`），
+        与 `write()` 共用 `self._write_lock` 串行化投递，防止与多字节 UTF-8 写入产生并发交错。
+        """
         sig_name, sig = normalize_signal_name(raw_signal)
+        if sig_name in ("SIGINT", "SIGQUIT", "SIGTSTP"):
+            async with self._write_lock:
+                if self._status == "exited" or self._backend.is_closed:
+                    raise PtyExitedError()
+                await self._backend.send_signal(sig_name, sig)
+            return sig_name
         if self._status == "exited" or self._backend.is_closed:
             raise PtyExitedError()
         await self._backend.send_signal(sig_name, sig)

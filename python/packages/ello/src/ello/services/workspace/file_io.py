@@ -19,6 +19,7 @@ from ello.core.errors import (
     InvalidRequestError,
     ResourceNotFoundError,
 )
+from ello.services.workspace._paths import is_stat_symlink_or_reparse
 from ello.services.workspace.errors import (
     FileTooLargeError,
     InvalidWorkspacePathError,
@@ -565,8 +566,12 @@ def _collect_dir_tree_no_follow(target_dir: Path, *, max_nodes: int) -> tuple[li
                         details={"max_delete_nodes": max_nodes},
                     )
                 entry_path = Path(entry.path)
+                is_reparse = entry.is_symlink() or is_stat_symlink_or_reparse(entry.stat(follow_symlinks=False))
                 if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
                     files_to_unlink.append(entry_path)
+                elif is_reparse:
+                    # Windows NTFS Directory Junction 仅删除连接点本身，绝不递归跟随删除外部目标
+                    dirs_to_rmdir.append(entry_path)
                 else:
                     dirs_to_rmdir.append(entry_path)
                     stack.append(entry_path)

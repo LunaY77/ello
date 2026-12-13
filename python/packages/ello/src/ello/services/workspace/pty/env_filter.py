@@ -15,6 +15,14 @@ from typing import cast
 
 from ello.core.errors import HardBlockedL3Error
 from ello.services.realtime import SecretRegistry
+from ello.services.workspace._paths import (
+    has_ntfs_ads_syntax,
+    is_stat_symlink_or_reparse,
+    is_windows_drive_relative_path,
+    is_windows_root_relative_path,
+    is_within_roots,
+    strip_windows_extended_prefix,
+)
 from ello.services.workspace.pty.models import PtyInvalidCwdError, PtyInvalidShellError
 
 _LOGIN_CAPABLE_SHELLS: frozenset[str] = frozenset({"zsh", "bash", "sh", "fish", "ksh", "dash"})
@@ -170,8 +178,8 @@ class CredentialFilter:
 
 
 def _assert_inside_worktree_root(root_real: Path, candidate_real: Path, requested_cwd: str) -> None:
-    root_norm = os.path.normcase(str(root_real))
-    target_norm = os.path.normcase(str(candidate_real))
+    root_norm = os.path.normcase(strip_windows_extended_prefix(str(root_real)))
+    target_norm = os.path.normcase(strip_windows_extended_prefix(str(candidate_real)))
     try:
         common = os.path.commonpath([root_norm, target_norm])
     except ValueError as exc:
@@ -186,19 +194,95 @@ def _assert_inside_worktree_root(root_real: Path, candidate_real: Path, requeste
         )
 
 
+def _assert_cwd_syntax_safe(requested_cwd: str) -> None:
+    """触盘前阻断 Windows 驱动器相对路径、无盘符根相对路径与 NTFS 备用数据流（ADS）语法。"""
+    if (
+        is_windows_drive_relative_path(requested_cwd)
+        or is_windows_root_relative_path(requested_cwd)
+        or has_ntfs_ads_syntax(requested_cwd)
+    ):
+        raise HardBlockedL3Error(
+            "Requested terminal cwd uses forbidden drive-relative, root-relative, or NTFS ADS syntax.",
+            details={"requested_cwd": requested_cwd},
+        )
+
+
+def _step_checked_cwd_segment(
+    cursor: Path,
+    segment: str,
+    root_real: Path,
+    requested_cwd: str,
+    *,
+    enforce_boundary: bool,
+) -> Path:
+    """单步推进 cwd 路径段，在词法折叠前先用 `os.lstat` 检查 symlink / NTFS Junction。"""
+    if segment == "..":
+        if not enforce_boundary:
+            raise HardBlockedL3Error(
+                "Requested terminal cwd attempts parent traversal outside worktree root.",
+                details={"worktree_root": str(root_real), "requested_cwd": requested_cwd},
+            )
+        parent_real = Path(os.path.realpath(cursor.parent))
+        _assert_inside_worktree_root(root_real, parent_real, requested_cwd)
+        return parent_real
+
+    step_path = cursor / segment
+    try:
+        st = os.lstat(step_path)
+    except OSError:
+        if enforce_boundary:
+            _assert_inside_worktree_root(root_real, step_path, requested_cwd)
+        return step_path
+
+    if is_stat_symlink_or_reparse(st):
+        resolved = Path(os.path.realpath(step_path))
+        if enforce_boundary:
+            _assert_inside_worktree_root(root_real, resolved, requested_cwd)
+            if not resolved.exists():
+                raise HardBlockedL3Error(
+                    "Requested terminal cwd traverses a dangling symlink or reparse point.",
+                    details={"worktree_root": str(root_real), "requested_cwd": requested_cwd},
+                )
+        return resolved
+
+    if enforce_boundary:
+        _assert_inside_worktree_root(root_real, step_path, requested_cwd)
+    return step_path
+
+
 def _walk_relative_cwd_sync(root_real: Path, requested_cwd: str) -> Path:
-    """逐段解引用相对路径，防止 Windows `realpath` 对 `escape_link/..` 先词法折叠绕过边界检查。"""
+    """逐段 `lstat` 校验并解引用相对路径，阻断 `escape_junc\\..` 词法折叠绕过边界检查。"""
     cursor = root_real
     for segment in requested_cwd.replace("\\", "/").split("/"):
         if not segment or segment == ".":
             continue
-        cursor = Path(os.path.realpath(cursor.parent if segment == ".." else (cursor / segment)))
-        _assert_inside_worktree_root(root_real, cursor, requested_cwd)
-    return cursor
+        cursor = _step_checked_cwd_segment(cursor, segment, root_real, requested_cwd, enforce_boundary=True)
+    target_real = Path(os.path.realpath(cursor))
+    _assert_inside_worktree_root(root_real, target_real, requested_cwd)
+    return target_real
+
+
+def _walk_absolute_cwd_sync(root_real: Path, cleaned_abs: str, requested_cwd: str) -> Path:
+    """逐段校验绝对路径（不预先词法折叠 `..`），兼容系统根目录别名（如 `/var` -> `/private/var`）。"""
+    candidate = Path(cleaned_abs)
+    anchor = candidate.anchor
+    tail = cleaned_abs[len(anchor) :]
+    cursor = Path(anchor)
+    root_str = str(root_real)
+    entered_root = is_within_roots(os.path.realpath(cursor), (root_str,))
+    for segment in tail.replace("\\", "/").split("/"):
+        if not segment or segment == ".":
+            continue
+        cursor = _step_checked_cwd_segment(cursor, segment, root_real, requested_cwd, enforce_boundary=entered_root)
+        if not entered_root and is_within_roots(os.path.realpath(cursor), (root_str,)):
+            entered_root = True
+    target_real = Path(os.path.realpath(cursor))
+    _assert_inside_worktree_root(root_real, target_real, requested_cwd)
+    return target_real
 
 
 def validate_cwd_sync(worktree_root: str | Path, requested_cwd: str | None) -> Path:
-    """在工作线程中执行 realpath 解析与严格前缀包含校验，阻断 `../` 与符号链接逃逸。"""
+    """在工作线程中执行逐段 reparse point / realpath 校验，阻断 `../`、驱动器相对路径、ADS 与 Junction 逃逸。"""
     root_text = str(worktree_root)
     if not root_text or "\x00" in root_text:
         raise PtyInvalidCwdError("Worktree root path is empty or contains null bytes.")
@@ -215,12 +299,16 @@ def validate_cwd_sync(worktree_root: str | Path, requested_cwd: str | None) -> P
     if "\x00" in requested_cwd:
         raise PtyInvalidCwdError("Requested cwd contains null bytes.")
 
-    raw_candidate = Path(requested_cwd).expanduser()
-    if raw_candidate.is_absolute():
-        target_real = Path(os.path.realpath(raw_candidate))
-        _assert_inside_worktree_root(root_real, target_real, requested_cwd)
+    stripped_cwd = requested_cwd.strip()
+    _assert_cwd_syntax_safe(stripped_cwd)
+
+    expanded = os.path.expanduser(strip_windows_extended_prefix(stripped_cwd))
+    _assert_cwd_syntax_safe(expanded)
+
+    if Path(expanded).is_absolute():
+        target_real = _walk_absolute_cwd_sync(root_real, expanded, requested_cwd)
     else:
-        target_real = _walk_relative_cwd_sync(root_real, requested_cwd)
+        target_real = _walk_relative_cwd_sync(root_real, expanded)
 
     if not target_real.exists() or not target_real.is_dir():
         raise PtyInvalidCwdError(
@@ -317,9 +405,17 @@ def build_shell_command_args(shell_path: str, command: str) -> list[str]:
     """按目标 Shell 类型构造非交互式单条命令执行参数，规避 Windows 引号转义差异。"""
     lower_name = _shell_basename(shell_path).lower()
     if lower_name in _WINDOWS_POWERSHELL_NAMES:
-        # 使用 UTF-16LE Base64 -EncodedCommand 规避复杂单双引号转义，并原样透传退出码
+        # 使用 UTF-16LE Base64 -EncodedCommand 规避复杂单双引号转义；
+        # 同时核查 $LASTEXITCODE（原生可执行文件退出码）与 $?（PowerShell cmdlet 报错状态），
+        # 避免先执行 `cmd /c exit 0` 后紧跟失败 cmdlet 时误返回 0。
         script = (
-            f"{command}\nif ($null -ne $LASTEXITCODE) {{ exit $LASTEXITCODE }}\nif ($?) {{ exit 0 }} else {{ exit 1 }}"
+            "$global:LASTEXITCODE = 0\n"
+            f"{command}\n"
+            "$__ello_ok = $?\n"
+            "$__ello_code = $LASTEXITCODE\n"
+            "if ($null -ne $__ello_code -and $__ello_code -ne 0) { exit $__ello_code }\n"
+            "if (-not $__ello_ok) { exit 1 }\n"
+            "exit 0"
         )
         encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         return ["-NoLogo", "-NoProfile", "-EncodedCommand", encoded]

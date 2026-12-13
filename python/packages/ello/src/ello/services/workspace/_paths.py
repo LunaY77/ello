@@ -15,6 +15,51 @@ from pathlib import Path
 from ello.services.workspace.errors import InvalidWorkspacePathError, PathAccessDeniedError
 
 _REF_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\s]")
+_FILE_ATTRIBUTE_REPARSE_POINT: int = int(getattr(os.stat_result, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def strip_windows_extended_prefix(path_str: str) -> str:
+    """剥离 Windows 扩展设备路径前缀（`\\\\?\\UNC\\`、`\\\\?\\`、`\\\\.\\`）以便跨格式安全比对。"""
+    if len(path_str) >= 8 and path_str[:4] in ("\\\\?\\", "//?/") and path_str[4:8].upper() in ("UNC\\", "UNC/"):
+        return "\\\\" + path_str[8:]
+    if len(path_str) >= 4 and path_str[:4] in ("\\\\?\\", "\\\\.\\", "//?/", "//./"):
+        return path_str[4:]
+    return path_str
+
+
+def is_windows_drive_relative_path(raw_path: str) -> bool:
+    """判断路径是否为 Windows 驱动器相对路径（如 `C:foo`、`E:README.md`、`C:`）。"""
+    stripped = strip_windows_extended_prefix(raw_path)
+    return (
+        len(stripped) >= 2
+        and stripped[0].isalpha()
+        and stripped[1] == ":"
+        and (len(stripped) == 2 or stripped[2] not in ("/", "\\"))
+    )
+
+
+def is_windows_root_relative_path(raw_path: str) -> bool:
+    """判断路径在 Windows 下是否为无盘符根相对路径（以单 `/` 或 `\\` 开头而非 UNC `\\\\`）。"""
+    return os.name == "nt" and bool(raw_path) and raw_path[0] in ("/", "\\") and not raw_path.startswith(("\\\\", "//"))
+
+
+def has_ntfs_ads_syntax(raw_path: str) -> bool:
+    """检测路径是否包含 Windows NTFS 备用数据流（ADS）冒号语法（如 `file:stream`、`::$DATA`）。"""
+    stripped = strip_windows_extended_prefix(raw_path)
+    if len(stripped) >= 3 and stripped[0].isalpha() and stripped[1] == ":" and stripped[2] in ("/", "\\"):
+        return ":" in stripped[2:]
+    return ":" in stripped
+
+
+def is_stat_symlink_or_reparse(st: os.stat_result) -> bool:
+    """判断 `os.lstat` 结果是否为符号链接或 Windows NTFS Reparse Point / Directory Junction。"""
+    import stat as _stat
+
+    if _stat.S_ISLNK(st.st_mode):
+        return True
+    file_attrs = int(getattr(st, "st_file_attributes", 0))
+    reparse_flag = int(getattr(_stat, "FILE_ATTRIBUTE_REPARSE_POINT", _FILE_ATTRIBUTE_REPARSE_POINT))
+    return bool(file_attrs & reparse_flag)
 
 
 def _enumerate_windows_drive_roots() -> list[str]:
@@ -75,10 +120,10 @@ def normalize_allowed_roots(roots: Sequence[str | Path] | None) -> tuple[str, ..
 
 
 def is_within_roots(real_path: str, allowed_roots: Sequence[str]) -> bool:
-    """判断规范化后的 `real_path` 是否严格位于任意一个允许根目录下（Windows 盘符与大小写不敏感）。"""
-    target_norm = os.path.normcase(real_path)
+    """判断规范路径 `real_path` 是否位于任意允许根目录下（剥离 `\\\\?\\` 前缀且忽略盘符大小写）。"""
+    target_norm = os.path.normcase(strip_windows_extended_prefix(real_path))
     for root in allowed_roots:
-        root_norm = os.path.normcase(root)
+        root_norm = os.path.normcase(strip_windows_extended_prefix(root))
         try:
             if os.path.commonpath([root_norm, target_norm]) == root_norm:
                 return True
@@ -128,6 +173,16 @@ def resolve_browse_path_sync(raw_path: str | None, allowed_roots: Sequence[str])
 
     reject_null_bytes(raw_path, label="path")
     stripped = raw_path.strip()
+    if is_windows_drive_relative_path(stripped) or is_windows_root_relative_path(stripped):
+        raise PathAccessDeniedError(
+            "Drive-relative or root-relative path is forbidden.",
+            details={"path": stripped},
+        )
+    if has_ntfs_ads_syntax(stripped):
+        raise PathAccessDeniedError(
+            "NTFS alternate data stream path syntax is forbidden.",
+            details={"path": stripped},
+        )
     if not (stripped.startswith("~") or os.path.isabs(stripped)):
         raise InvalidWorkspacePathError(
             "Browse path must be absolute or start with '~'.",
@@ -143,11 +198,21 @@ def resolve_browse_path_sync(raw_path: str | None, allowed_roots: Sequence[str])
 
 
 def resolve_contained_path_sync(base_real: str, rel_path: str, *, label: str = "path") -> str:
-    """将相对路径解析到 `base_real` 下并通过 `realpath` 严格阻断 `..` 与符号链接逃逸。"""
+    """将相对路径解析到 `base_real` 下并通过 `realpath` 严格阻断 `..`、驱动器相对路径、ADS 与符号链接逃逸。"""
     reject_null_bytes(rel_path, label=label)
     cleaned = rel_path.strip()
     if not cleaned or cleaned == ".":
         return base_real
+    if is_windows_drive_relative_path(cleaned) or is_windows_root_relative_path(cleaned):
+        raise PathAccessDeniedError(
+            f"Drive-relative or root-relative path is forbidden in {label}.",
+            details={"field": label, "path": cleaned},
+        )
+    if has_ntfs_ads_syntax(cleaned):
+        raise PathAccessDeniedError(
+            f"NTFS alternate data stream syntax is forbidden in {label}.",
+            details={"field": label, "path": cleaned},
+        )
     if cleaned.startswith("/") or cleaned.startswith("\\") or os.path.isabs(cleaned):
         raise InvalidWorkspacePathError(
             f"Invalid {label}: must be a relative path.",
@@ -214,11 +279,16 @@ def validate_git_pathspec(path: str, *, label: str = "path") -> str:
 
 __all__ = [
     "default_browse_roots",
+    "has_ntfs_ads_syntax",
+    "is_stat_symlink_or_reparse",
+    "is_windows_drive_relative_path",
+    "is_windows_root_relative_path",
     "is_within_roots",
     "normalize_allowed_roots",
     "reject_null_bytes",
     "resolve_browse_path_sync",
     "resolve_contained_path_sync",
+    "strip_windows_extended_prefix",
     "validate_git_pathspec",
     "validate_git_ref_arg",
     "validate_single_name",

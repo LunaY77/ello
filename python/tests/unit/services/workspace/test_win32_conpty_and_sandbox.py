@@ -5,16 +5,18 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
+import shutil
+import subprocess
 import sys
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
 import psutil
 import pytest
 from fastapi import FastAPI
-from pydantic import JsonValue, TypeAdapter
 
 from ello.api.deps import require_auth
 from ello.api.errors import register_exception_handlers
@@ -22,7 +24,14 @@ from ello.api.v1.terminals import router as default_terminals_router
 from ello.core.database import Database
 from ello.core.errors import HardBlockedL3Error
 from ello.services.realtime import InMemorySecretRegistry, WebSocketManager
-from ello.services.workspace._paths import default_browse_roots, is_within_roots
+from ello.services.workspace._paths import (
+    default_browse_roots,
+    is_within_roots,
+    resolve_browse_path_sync,
+    resolve_contained_path_sync,
+)
+from ello.services.workspace.dirs_models import validate_clone_url_sync
+from ello.services.workspace.errors import PathAccessDeniedError
 from ello.services.workspace.gitignore import is_within_root
 from ello.services.workspace.ports import PortScanConfig, PortScanner
 from ello.services.workspace.pty import (
@@ -32,14 +41,17 @@ from ello.services.workspace.pty import (
     PtyExitedError,
     PtyInvalidSignalError,
     PtyManager,
+    PtySession,
     PtySubscription,
     build_shell_command_args,
     normalize_signal_name,
     resolve_shell_sync,
 )
+from ello.services.workspace.pty._backend_win import WinConPtyBackend
 from ello.services.workspace.pty.env_filter import build_shell_argv, validate_cwd_sync
 from ello.services.workspace.repository import ProjectRepository, WorktreeRepository
 from tests.runtime_helpers import mount_test_runtime
+from tests.unit.services.workspace._win_test_helpers import create_dir_link_or_junction
 from tests.unit.services.workspace.test_pty_and_ports_api import (
     _AsgiWebSocketClient,  # pyright: ignore[reportPrivateUsage]
     _recv_bytes_until,  # pyright: ignore[reportPrivateUsage]
@@ -47,7 +59,6 @@ from tests.unit.services.workspace.test_pty_and_ports_api import (
 )
 
 _WIN32_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows ConPTY live integration test")
-_JSON_DICT_ADAPTER: TypeAdapter[dict[str, JsonValue]] = TypeAdapter(dict[str, JsonValue])
 
 
 async def _collect_until(
@@ -402,4 +413,385 @@ async def test_win32_conpty_ws_streaming_and_psutil_port_discovery(tmp_path: Pat
             await pty_manager.close()
         await ws_manager.close()
         await db.close()
-        _ = (json, _JSON_DICT_ADAPTER)
+
+
+def test_b1_validate_clone_url_blocks_double_decode_and_malformed_unc_file_url(tmp_path: Path) -> None:
+    """B1 回归：`validate_clone_url_sync` 拒绝双重解码穿越与畸形 UNC，且 `exec_url` 严格绑定 canonical 路径。"""
+    allowed = tmp_path / "allowed"
+    repo_with_space = allowed / "my repo"
+    repo_with_space.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+
+    allowed_real = os.path.realpath(allowed)
+    repo_real = os.path.realpath(repo_with_space)
+
+    # 1. 合法本地 file:// URL 的 exec_url 必须等于校验后的 canonical local_real，杜绝与 git clone 解耦
+    exec_url, redacted_url = validate_clone_url_sync(repo_with_space.as_uri(), (allowed_real,))
+    assert os.path.normcase(exec_url) == os.path.normcase(repo_real)
+    assert os.path.normcase(redacted_url) == os.path.normcase(repo_real)
+
+    # 2. 双重编码 `%252e%252e` 位于 outside 下，单次解码后为字面 `%2e%2e`（仍在 outside 内），必须拒绝
+    outside_uri = outside.as_uri().rstrip("/")
+    double_encoded = f"{outside_uri}/%252e%252e/allowed/my%20repo"
+    with pytest.raises(PathAccessDeniedError):
+        validate_clone_url_sync(double_encoded, (allowed_real,))
+
+    # 3. 远程主机与畸形 `file://server/C:/...` 均必须拒绝
+    with pytest.raises(PathAccessDeniedError):
+        validate_clone_url_sync("file://evilhost/share/repo.git", (allowed_real,))
+    with pytest.raises(PathAccessDeniedError):
+        validate_clone_url_sync("file://server/C:/allowed/repo.git", (allowed_real,))
+
+
+def test_b4_workspace_paths_and_cwd_block_drive_root_ads_junction_dotdot_and_strip_prefix(tmp_path: Path) -> None:
+    """B4 回归：封堵驱动器相对路径、根相对路径、NTFS ADS、`escape_junc\\..` 折叠并剥离 `\\\\?\\` 前缀。"""
+    wt = tmp_path / "wt_b4"
+    sub = wt / "sub"
+    sub.mkdir(parents=True)
+    outside = tmp_path / "outside_b4"
+    outside.mkdir()
+    create_dir_link_or_junction(wt / "escape_junc", outside)
+
+    wt_real = os.path.realpath(wt)
+    sub_real = os.path.realpath(sub)
+
+    # 1. `\\?\` 扩展前缀剥离校验
+    if sys.platform == "win32":
+        assert is_within_roots(f"\\\\?\\{sub_real}", (wt_real,))
+        assert is_within_root(f"\\\\?\\{wt_real}", sub_real)
+        resolved_ext = validate_cwd_sync(wt_real, f"\\\\?\\{sub_real}")
+        assert os.path.normcase(str(resolved_ext)) == os.path.normcase(sub_real)
+
+    # 2. `resolve_contained_path_sync` 与 `resolve_browse_path_sync` 拒绝驱动器相对路径、ADS 与根相对路径
+    for bad_rel in ("E:README.md", "C:ok.png", "sub:stream", "sub::$DATA"):
+        with pytest.raises(PathAccessDeniedError):
+            resolve_contained_path_sync(wt_real, bad_rel)
+        with pytest.raises(PathAccessDeniedError):
+            resolve_browse_path_sync(bad_rel, (wt_real,))
+    if os.name == "nt":
+        with pytest.raises(PathAccessDeniedError):
+            resolve_contained_path_sync(wt_real, "/sub")
+        with pytest.raises(PathAccessDeniedError):
+            resolve_browse_path_sync("/sub", (wt_real,))
+
+    # 3. `validate_cwd_sync` 拦截相对/绝对 `escape_junc\..`、驱动器相对路径、根相对路径与 ADS
+    for bad_cwd in (
+        "escape_junc/..",
+        r"escape_junc\..",
+        f"{wt_real}{os.sep}escape_junc{os.sep}..",
+        "E:sub",
+        "sub:stream",
+        "sub::$DATA",
+    ):
+        with pytest.raises(HardBlockedL3Error):
+            validate_cwd_sync(wt_real, bad_cwd)
+    if os.name == "nt":
+        with pytest.raises(HardBlockedL3Error):
+            validate_cwd_sync(wt_real, "/sub")
+        with pytest.raises(HardBlockedL3Error):
+            validate_cwd_sync(wt_real, r"\sub")
+
+    # 合法内部子目录回退仍允许
+    assert os.path.normcase(str(validate_cwd_sync(wt_real, "sub/.."))) == os.path.normcase(wt_real)
+
+
+class _FakeWinPtyProc:
+    """可控 ConPTY 替身：用于跨平台验证写锁/UTF-8 增量解码隔离（B5）与析构防误杀（P2-2）。"""
+
+    def __init__(self) -> None:
+        self.pid = 999991
+        self.closed = False
+        self.writes: list[str] = []
+        self.alive = True
+        self.destructor_close_called = False
+
+    @property
+    def exitstatus(self) -> int | None:
+        return None if self.alive else 0
+
+    def isalive(self) -> bool:
+        # 复现 pywinpty 3.x 真实行为：isalive() 会把 self.closed 翻回 not alive
+        self.closed = not self.alive
+        return self.alive
+
+    def read(self, size: int = 1024) -> str:
+        _ = size
+        return ""
+
+    def write(self, s: str) -> int:
+        self.writes.append(s)
+        return len(s)
+
+    def setwinsize(self, rows: int, cols: int) -> None:
+        _ = (rows, cols)
+
+    def close(self) -> None:
+        self.destructor_close_called = True
+
+
+@pytest.mark.asyncio
+async def test_b5_and_p2_win_conpty_write_sigint_utf8_isolation_and_close_guard() -> None:
+    """B5 + P2-2 回归：`SIGINT` 不破坏多字节 UTF-8 增量解码器，关闭后 `isalive()` 不翻回 `closed` 且中和析构。"""
+    fake_proc = _FakeWinPtyProc()
+    backend = WinConPtyBackend(proc=fake_proc, cols=80, rows=24)
+
+    async def _noop_wait_exit() -> int:
+        await asyncio.sleep(30)
+        return 0
+
+    # 用最小 PtySession 包装以验证同一 _write_lock 串行化
+    backend.wait_exit = _noop_wait_exit  # type: ignore[method-assign]
+    session = PtySession(  # noqa: S604 — PtySession.shell 仅为展示用路径标签，并非 subprocess shell=True
+        terminal_id="term_b5_utf8",
+        worktree_id="wt_b5",
+        cwd="/tmp",  # noqa: S108 — 纯内存 stub 测试，不触碰磁盘
+        shell="powershell.exe",
+        title="b5",
+        cols=80,
+        rows=24,
+        backend=backend,
+        config=PtyConfig(),
+        created_at="2026-01-01T00:00:00Z",
+        clock=lambda: datetime.now(UTC),
+    )
+    try:
+        # 1. 跨块多字节 UTF-8（'中' = \xe4\xb8\xad）中间穿插 SIGINT，不得破坏解码器产生 \ufffd
+        await session.write(b"\xe4\xb8")
+        await session.send_signal("SIGINT")
+        await session.write(b"\xad")
+        assert fake_proc.writes == ["\x03", "中"]
+
+        # 2. 并发写入与 SIGINT 串行无竞争
+        fake_proc.writes.clear()
+        await asyncio.gather(
+            session.write("你好".encode()),
+            session.send_signal("SIGINT"),
+            session.write("世界".encode()),
+        )
+        combined = "".join(fake_proc.writes)
+        assert "\ufffd" not in combined
+        assert "\x03" in combined
+        assert "你好" in combined and "世界" in combined
+    finally:
+        backend.close()
+        session._supervisor_task.cancel()  # pyright: ignore[reportPrivateUsage]
+        with contextlib.suppress(asyncio.CancelledError):
+            await session._supervisor_task  # pyright: ignore[reportPrivateUsage]
+
+    # P2-2: 关闭后即便并发触发 _is_proc_alive_safe 或 proc.close()，绝不翻回 closed 且不触发真实析构 close
+    assert fake_proc.closed is True
+    assert backend._is_proc_alive_safe(fake_proc) is False  # pyright: ignore[reportPrivateUsage]
+    assert fake_proc.closed is True
+    fake_proc.close()
+    assert fake_proc.destructor_close_called is False
+
+
+@_WIN32_ONLY
+def test_b5_powershell_command_args_propagates_cmdlet_and_native_exit_codes() -> None:
+    """B5 回归（Windows PowerShell 实机）：同时检查 `$?` 与 `$LASTEXITCODE`，避免 cmdlet 报错被 `0` 吞掉。"""
+    ps_bin = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+    assert ps_bin is not None
+
+    # 1. 先执行原生退出码 0 再触发 cmdlet 失败 -> 必须返回非零（1）
+    cmd_fail_args = build_shell_command_args(
+        ps_bin,
+        r"cmd /c exit 0; Get-Item C:\definitely_missing_ello_b5_path -ErrorAction Continue",
+    )
+    res_cmdlet = subprocess.run(  # noqa: S603 — 受控实机 PowerShell 退出码回归测试
+        [ps_bin, *cmd_fail_args],
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+    )
+    assert res_cmdlet.returncode != 0
+
+    # 2. 原生子进程显式退出码 7 -> 必须精确透传 7
+    py_fail_args = build_shell_command_args(ps_bin, f'& "{sys.executable}" -c "import sys; sys.exit(7)"')
+    res_native = subprocess.run(  # noqa: S603 — 受控实机 PowerShell 退出码回归测试
+        [ps_bin, *py_fail_args],
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+    )
+    assert res_native.returncode == 7
+
+    # 3. 正常命令 -> 退出码 0
+    ok_args = build_shell_command_args(ps_bin, "Write-Output 'ok'")
+    res_ok = subprocess.run(  # noqa: S603 — 受控实机 PowerShell 退出码回归测试
+        [ps_bin, *ok_args],
+        capture_output=True,
+        text=True,
+        timeout=15.0,
+        check=False,
+    )
+    assert res_ok.returncode == 0
+
+
+def _wait_pid_file_sync(pid_file: Path, timeout_sec: float = 12.0) -> int:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if pid_file.exists():
+            content = pid_file.read_text(encoding="utf-8").strip()
+            if content.isdigit():
+                return int(content)
+        time.sleep(0.05)
+    raise AssertionError(f"Orphan grandchild PID file not written: {pid_file}")
+
+
+def _wait_pid_gone_sync(pid: int, timeout_sec: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout_sec
+    while time.monotonic() < deadline:
+        if not psutil.pid_exists(pid):
+            return True
+        time.sleep(0.05)
+    return not psutil.pid_exists(pid)
+
+
+def _build_detached_orphan_launcher_cmd(pid_file: Path) -> str:
+    launcher = (
+        "import subprocess, sys; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
+        "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, "
+        "creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP); "
+        f"open(r'{pid_file}', 'w').write(str(p.pid))"
+    )
+    return f'& "{sys.executable}" -c "{launcher}"\r\n'
+
+
+@_WIN32_ONLY
+@pytest.mark.asyncio
+async def test_b3_win32_conpty_job_object_reaps_detached_orphan_grandchild(tmp_path: Path) -> None:
+    """B3 回归（Windows 实机）：脱离控制台孤儿孙进程在 Shell `exit`/`delete_terminal`/`force_kill` 时 100% 清场。"""
+    worktree = tmp_path / "win_b3_orphan"
+    worktree.mkdir()
+    orphan_pids: list[int] = []
+    try:
+        async with PtyManager(config=PtyConfig()) as manager:
+            # 场景 1：Shell 自然 exit -> reap_residual_members 通过 Job Object 回收脱离父 PID 链的孤儿孙进程
+            snap_exit = await manager.create_terminal("wt_b3_exit", worktree_path=worktree)
+            sess_exit = manager.get_session(snap_exit.id)
+            pid_file_1 = worktree / "orphan_exit.pid"
+            await sess_exit.write(_build_detached_orphan_launcher_cmd(pid_file_1))
+            orphan_1 = await asyncio.to_thread(_wait_pid_file_sync, pid_file_1)
+            orphan_pids.append(orphan_1)
+            assert psutil.pid_exists(orphan_1)
+            await sess_exit.write("exit\r\n")
+            await asyncio.wait_for(sess_exit.wait_exited(), timeout=10.0)
+            assert await asyncio.to_thread(_wait_pid_gone_sync, orphan_1)
+
+            # 场景 2：delete_terminal -> terminate_gracefully 通过 Job Object 回收孤儿孙进程
+            snap_del = await manager.create_terminal("wt_b3_del", worktree_path=worktree)
+            sess_del = manager.get_session(snap_del.id)
+            pid_file_2 = worktree / "orphan_del.pid"
+            await sess_del.write(_build_detached_orphan_launcher_cmd(pid_file_2))
+            orphan_2 = await asyncio.to_thread(_wait_pid_file_sync, pid_file_2)
+            orphan_pids.append(orphan_2)
+            assert psutil.pid_exists(orphan_2)
+            await manager.delete_terminal(snap_del.id)
+            assert await asyncio.to_thread(_wait_pid_gone_sync, orphan_2)
+
+            # 场景 3：force_kill -> Job Object 立即强杀孤儿孙进程
+            snap_kill = await manager.create_terminal("wt_b3_kill", worktree_path=worktree)
+            sess_kill = manager.get_session(snap_kill.id)
+            pid_file_3 = worktree / "orphan_kill.pid"
+            await sess_kill.write(_build_detached_orphan_launcher_cmd(pid_file_3))
+            orphan_3 = await asyncio.to_thread(_wait_pid_file_sync, pid_file_3)
+            orphan_pids.append(orphan_3)
+            assert psutil.pid_exists(orphan_3)
+            await sess_kill._backend.force_kill(PtyConfig())  # pyright: ignore[reportPrivateUsage]
+            assert await asyncio.to_thread(_wait_pid_gone_sync, orphan_3)
+            await manager.delete_terminal(snap_kill.id)
+    finally:
+        for pid in orphan_pids:
+            if pid > 1 and psutil.pid_exists(pid):
+                with contextlib.suppress(psutil.Error):
+                    psutil.Process(pid).kill()
+
+
+@_WIN32_ONLY
+@pytest.mark.asyncio
+async def test_p2_win32_conpty_ws_process_frame_transitions(tmp_path: Path) -> None:
+    """P2-3 回归（Windows 实机）：验证 WebSocket `process` 帧在启动前台子进程与 `SIGINT` 后正确切换。"""
+    import json as _json
+    from typing import cast
+
+    db = Database(tmp_path / "ello_home_proc")
+    await db.init()
+    proj_repo = ProjectRepository(db)
+    wt_repo = WorktreeRepository(db)
+    repo_dir = tmp_path / "win_proc_repo"
+    repo_dir.mkdir()
+    repo_real = await asyncio.to_thread(os.path.realpath, repo_dir)
+    proj = await proj_repo.create(name="win-proc", root_path=repo_real)
+    wt = await wt_repo.create(project_id=proj.id, path=repo_real, branch="main", is_primary=True)
+
+    ws_manager = WebSocketManager(default_token="win_proc_" + "tok")
+    pty_manager = PtyManager(worktree_repo=wt_repo, config=PtyConfig())
+    app = FastAPI()
+    register_exception_handlers(app)
+    app.dependency_overrides[require_auth] = lambda: None
+    mount_test_runtime(
+        app,
+        token="win_proc_" + "tok",
+        pty_manager=pty_manager,
+        ws_manager=ws_manager,
+        ws_enable_heartbeat=False,
+    )
+    app.include_router(default_terminals_router, prefix="/v1")
+    ws_headers = {"Authorization": "Bearer win_proc_" + "tok"}
+
+    async def _recv_process_frame(
+        ws: _AsgiWebSocketClient,
+        *,
+        expected_active: bool,
+        timeout: float = 10.0,
+    ) -> dict[str, object]:
+        deadline = asyncio.get_running_loop().time() + timeout
+        while True:
+            remaining = deadline - asyncio.get_running_loop().time()
+            assert remaining > 0, f"Timed out waiting for process frame active={expected_active}"
+            msg = await ws.receive(timeout=remaining)
+            if msg.get("type") != "websocket.send":
+                continue
+            text = msg.get("text")
+            if not isinstance(text, str):
+                continue
+            raw_obj: object = _json.loads(text)
+            if isinstance(raw_obj, dict):
+                frame = cast(dict[str, object], raw_obj)
+                if frame.get("type") == "process" and frame.get("active") is expected_active:
+                    return frame
+
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post(f"/v1/worktrees/{wt.id}/terminals", json={"cols": 96, "rows": 28})
+            assert resp.status_code == 201
+            tid = resp.json()["id"]
+
+            ws = _AsgiWebSocketClient(app, f"/v1/terminals/{tid}/ws", headers=ws_headers)
+            assert (await ws.connect())["type"] == "websocket.accept"
+            await _recv_until_replay_done(ws)
+
+            # 启动前台睡眠子进程，等待 WS 推送 active=True 的 process 帧
+            await ws.send_text(f'& "{sys.executable}" -c "import time; time.sleep(30)"\r\n')
+            active_frame = await _recv_process_frame(ws, expected_active=True)
+            assert active_frame["active"] is True
+            active_label = active_frame.get("label")
+            assert isinstance(active_label, str) and "python" in active_label.lower()
+
+            # 发送 SIGINT 中断前台子进程，等待 WS 推送 active=False 的 process 帧
+            await ws.send_json({"type": "signal", "signal": "SIGINT"})
+            idle_frame = await _recv_process_frame(ws, expected_active=False)
+            assert idle_frame["active"] is False
+
+            await ws.disconnect()
+            del_resp = await client.delete(f"/v1/terminals/{tid}")
+            assert del_resp.status_code == 200
+    finally:
+        with contextlib.suppress(Exception):
+            await pty_manager.close()
+        await ws_manager.close()
+        await db.close()

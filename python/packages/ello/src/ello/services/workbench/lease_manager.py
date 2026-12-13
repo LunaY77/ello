@@ -598,6 +598,35 @@ class WorkbenchLeaseManager:
             self._leases[new_id] = record
             return self._to_view(record)
 
+    def _upsert_tracked_terminal_locked(
+        self,
+        record: _LeaseRecord,
+        *,
+        terminal_id: str,
+        pgid: int,
+        name: str,
+        ports: Sequence[int],
+        tab_id: str | None,
+    ) -> WindowsJobObject | None:
+        tracked = record.terminals.get(terminal_id)
+        if tracked is None:
+            tracked = _TrackedTerminal(
+                terminal_id=terminal_id,
+                pgid=pgid,
+                name=name or terminal_id,
+                ports={p for p in ports if p > 0},
+            )
+            record.terminals[terminal_id] = tracked
+        else:
+            tracked.pgid = pgid
+            if name:
+                tracked.name = name
+            tracked.ports.update(p for p in ports if p > 0)
+        if tab_id and tab_id not in record.tab_ids:
+            record.tab_ids.append(tab_id)
+        record.last_active_mono = self._monotonic()
+        return tracked.job_object
+
     async def attach_terminal(
         self,
         lease_id: str,
@@ -608,31 +637,57 @@ class WorkbenchLeaseManager:
         ports: Sequence[int] = (),
         tab_id: str | None = None,
     ) -> WorkbenchLeaseView:
-        """将已启动的 PTY 终端与精确 PGID 绑定到指定租约。"""
+        """将已启动的 PTY 终端与精确 PGID 绑定到指定租约（Windows Job Object 挂载在锁外线程池执行）。"""
         async with self._lock:
             record = self._leases.get(lease_id)
             if record is None or record.released:
                 raise ResourceNotFoundError(entity="workbench_lease", entity_id=lease_id)
-            tracked = record.terminals.get(terminal_id)
-            if tracked is None:
-                tracked = _TrackedTerminal(
-                    terminal_id=terminal_id,
-                    pgid=pgid,
-                    name=name or terminal_id,
-                    ports={p for p in ports if p > 0},
-                )
-                record.terminals[terminal_id] = tracked
-            else:
-                tracked.pgid = pgid
-                if name:
-                    tracked.name = name
-                tracked.ports.update(p for p in ports if p > 0)
-            if sys.platform == "win32":
-                tracked.job_object = _bind_win_job_object_sync(tracked.job_object, pgid)
-            if tab_id and tab_id not in record.tab_ids:
-                record.tab_ids.append(tab_id)
-            record.last_active_mono = self._monotonic()
+            existing_job = self._upsert_tracked_terminal_locked(
+                record,
+                terminal_id=terminal_id,
+                pgid=pgid,
+                name=name,
+                ports=ports,
+                tab_id=tab_id,
+            )
+            if sys.platform != "win32":
+                return self._to_view(record)
+
+        # 在锁外工作线程执行 psutil 进程树扫描与 Windows Job Object 挂载，避免阻塞其他租约操作与事件循环
+        bound_job = await asyncio.to_thread(_bind_win_job_object_sync, existing_job, pgid)
+        async with self._lock:
+            return self._commit_bound_win_job_locked(
+                lease_id=lease_id,
+                terminal_id=terminal_id,
+                existing_job=existing_job,
+                bound_job=bound_job,
+            )
+
+    def _commit_bound_win_job_locked(
+        self,
+        *,
+        lease_id: str,
+        terminal_id: str,
+        existing_job: WindowsJobObject | None,
+        bound_job: WindowsJobObject | None,
+    ) -> WorkbenchLeaseView:
+        record = self._leases.get(lease_id)
+        if record is None or record.released:
+            if bound_job is not None and bound_job is not existing_job:
+                bound_job.close()
+            raise ResourceNotFoundError(entity="workbench_lease", entity_id=lease_id)
+        tracked = record.terminals.get(terminal_id)
+        if tracked is None:
+            if bound_job is not None and bound_job is not existing_job:
+                bound_job.close()
             return self._to_view(record)
+        if tracked.job_object is None or tracked.job_object is existing_job:
+            tracked.job_object = bound_job
+        elif bound_job is not None and bound_job is not tracked.job_object:
+            # 并发 attach 已绑定了另一份有效 Job Object，释放多余句柄避免泄漏
+            bound_job.close()
+        record.last_active_mono = self._monotonic()
+        return self._to_view(record)
 
     async def attach_browser_tab(
         self,

@@ -27,8 +27,10 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Protocol, cast
 
 from ello.core.logging import log
+from ello.services.workspace.pty._win_job import WindowsJobObject
 from ello.services.workspace.pty.models import PtyConfig, PtyError, PtyExitedError, TerminalSignalName
 from ello.services.workspace.pty.process_tree import (
+    collect_session_pgids_sync,
     has_live_session_members_sync,
     terminate_process_tree_win_sync,
     wait_session_gone_sync,
@@ -103,8 +105,25 @@ def _get_winpty_error_type() -> type[BaseException]:
     return OSError
 
 
+def _noop_close(*_args: object, **_kwargs: object) -> None:
+    """中和 `pywinpty.PtyProcess.__del__` 中的 `close()` 调用，杜绝析构误调 `os.kill(SIGINT)`。"""
+
+
+def _bind_conpty_job_object_sync(root_pid: int) -> WindowsJobObject | None:
+    """为新启动的 ConPTY 主 Shell 及当前进程树挂载 `KILL_ON_JOB_CLOSE` Windows Job Object。"""
+    if sys.platform != "win32":
+        return None
+    job = WindowsJobObject.create()
+    if job is None:
+        return None
+    job.assign_pid(root_pid)
+    for pid in collect_session_pgids_sync(root_pid, root_pid, None):
+        job.assign_pid(pid)
+    return job
+
+
 def _close_winpty_transport_sync(proc: _WinPtyProcessProto) -> None:
-    """安全关闭 `PtyProcess` 底层 socket 与 ConPTY I/O，避免调用会误杀宿主的 `os.kill(SIGINT)`。"""
+    """安全关闭 `PtyProcess` 底层 socket 与 ConPTY I/O，并中和析构方法避免误调 `os.kill(SIGINT)`。"""
     winpty_err = _get_winpty_error_type()
     pty_obj: object = getattr(proc, "pty", None)
     cancel_io = getattr(pty_obj, "cancel_io", None)
@@ -121,10 +140,15 @@ def _close_winpty_transport_sync(proc: _WinPtyProcessProto) -> None:
 
     with contextlib.suppress(AttributeError):
         proc.closed = True
+    # 通过实例 __dict__ 中和 proc.close，防止读线程并发调用 isalive() 将 proc.closed 翻回 False 后
+    # 触发 PtyProcess.__del__ -> os.kill(self.pid, signal.SIGINT) 误杀宿主控制台进程组
+    proc_dict: object = getattr(proc, "__dict__", None)
+    if isinstance(proc_dict, dict):
+        cast(dict[str, object], proc_dict)["close"] = _noop_close
 
 
 class WinConPtyBackend:
-    """基于 `pywinpty` ConPTY 的 Windows 真实交互终端后端。"""
+    """基于 `pywinpty` ConPTY 与 Windows Job Object 的真实交互终端后端。"""
 
     def __init__(
         self,
@@ -132,8 +156,10 @@ class WinConPtyBackend:
         proc: _WinPtyProcessProto,
         cols: int,
         rows: int,
+        job_object: WindowsJobObject | None = None,
     ) -> None:
         self._proc: _WinPtyProcessProto | None = proc
+        self._job_object: WindowsJobObject | None = job_object
         self._pid = int(proc.pid)
         self._pgid = int(proc.pid)
         self._cols = cols
@@ -141,6 +167,8 @@ class WinConPtyBackend:
         self._closed = False
         self._exit_status: int | None = None
 
+        self._state_lock = threading.Lock()
+        self._io_write_lock = threading.Lock()
         self._utf8_decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._winpty_error: type[BaseException] = _get_winpty_error_type()
         self._eof_event = threading.Event()
@@ -187,6 +215,20 @@ class WinConPtyBackend:
         self._reader_thread = thread
         thread.start()
 
+    def _is_proc_alive_safe(self, proc: _WinPtyProcessProto) -> bool:
+        """在状态锁保护下查询 `proc.isalive()`，防止关闭竞态下将 `proc.closed` 翻回 `False`。"""
+        with self._state_lock:
+            if self._closed:
+                with contextlib.suppress(AttributeError):
+                    proc.closed = True
+                return False
+            alive = proc.isalive()
+            if self._closed:
+                with contextlib.suppress(AttributeError):
+                    proc.closed = True
+                return False
+            return alive
+
     def _reader_loop(
         self,
         proc: _WinPtyProcessProto,
@@ -201,7 +243,10 @@ class WinConPtyBackend:
                 except (EOFError, OSError, RuntimeError, self._winpty_error):
                     break
                 if not text:
-                    if not proc.isalive():
+                    try:
+                        if not self._is_proc_alive_safe(proc):
+                            break
+                    except (OSError, RuntimeError, self._winpty_error):
                         break
                     continue
                 encoded = text.encode("utf-8", errors="replace")
@@ -212,29 +257,45 @@ class WinConPtyBackend:
                 with contextlib.suppress(RuntimeError):
                     loop.call_soon_threadsafe(on_output, encoded)
         finally:
+            if self._closed:
+                with contextlib.suppress(AttributeError):
+                    proc.closed = True
             self._eof_event.set()
 
     def drain_output(self, read_chunk_bytes: int, on_output: Callable[[bytes], None]) -> None:
         """Windows 读线程已负责实时排空 ConPTY 管道，此处无需额外阻塞读取。"""
         _ = (read_chunk_bytes, on_output)
 
-    def _write_sync(self, text: str) -> None:
-        proc = self._proc
-        if proc is None or self._closed:
-            raise PtyExitedError()
-        try:
-            proc.write(text)
-        except (EOFError, OSError, RuntimeError, self._winpty_error) as exc:
-            raise PtyExitedError() from exc
+    def _decode_and_write_sync(self, payload: bytes) -> None:
+        """在独占写锁内经增量 UTF-8 解码器解码并写入 ConPTY，保证多字节字符状态线程安全。"""
+        with self._io_write_lock:
+            proc = self._proc
+            if proc is None or self._closed:
+                raise PtyExitedError()
+            text = self._utf8_decoder.decode(payload, final=False)
+            if not text:
+                return
+            try:
+                proc.write(text)
+            except (EOFError, OSError, RuntimeError, self._winpty_error) as exc:
+                raise PtyExitedError() from exc
+
+    def _write_control_sync(self, control_char: str) -> None:
+        """在独占写锁内直写 ASCII 控制字符（如 `\\x03`），绝不触碰或重置增量 UTF-8 解码器状态。"""
+        with self._io_write_lock:
+            proc = self._proc
+            if proc is None or self._closed:
+                raise PtyExitedError()
+            try:
+                proc.write(control_char)
+            except (EOFError, OSError, RuntimeError, self._winpty_error) as exc:
+                raise PtyExitedError() from exc
 
     async def write(self, payload: bytes) -> None:
-        """异步向 ConPTY 写入 UTF-8 字节流（经增量解码器防止跨分块中文截断）。"""
+        """异步向 ConPTY 写入 UTF-8 字节流（经写锁与增量解码器防止跨分块中文截断）。"""
         if self._closed or self._proc is None:
             raise PtyExitedError()
-        text = self._utf8_decoder.decode(payload, final=False)
-        if not text:
-            return
-        await asyncio.to_thread(self._write_sync, text)
+        await asyncio.to_thread(self._decode_and_write_sync, payload)
 
     def _resize_sync(self, rows: int, cols: int) -> None:
         proc = self._proc
@@ -257,20 +318,29 @@ class WinConPtyBackend:
         """Windows ConPTY 无 `tcgetpgrp` 前台进程组概念，统一返回 `None`。"""
         return None
 
+    def _terminate_job_object_sync(self) -> bool:
+        """原子终止并关闭关联的 Windows Job Object（清除已脱离父 PID 链的孤儿孙进程）。"""
+        with self._state_lock:
+            job = self._job_object
+            self._job_object = None
+        if job is None:
+            return False
+        return job.terminate_and_close(exit_code=1)
+
     async def send_signal(self, sig_name: TerminalSignalName, sig: signal.Signals | None) -> None:
-        """将标准终端信号语义映射为 Windows ConPTY 控制字符或进程树操作。"""
+        """将标准终端信号语义映射为 Windows ConPTY 控制字符、Job Object 或进程树操作。"""
         _ = sig
         if self._closed or self._proc is None:
             raise PtyExitedError()
         if sig_name == "SIGINT":
-            # 向 ConPTY 写入 Ctrl+C (0x03)，仅中断当前前台命令并保持 Shell 存活
-            await self.write(b"\x03")
+            # 在同一写锁内直写 Ctrl+C (0x03)，仅中断前台命令且不破坏正在拼装的 UTF-8 字节序列
+            await asyncio.to_thread(self._write_control_sync, "\x03")
             return
         if sig_name == "SIGQUIT":
-            await self.write(b"\x1c")
+            await asyncio.to_thread(self._write_control_sync, "\x1c")
             return
         if sig_name == "SIGTSTP":
-            await self.write(b"\x1a")
+            await asyncio.to_thread(self._write_control_sync, "\x1a")
             return
         if sig_name == "SIGWINCH":
             await self.resize(self._cols, self._rows)
@@ -281,14 +351,15 @@ class WinConPtyBackend:
             await asyncio.to_thread(terminate_process_tree_win_sync, self._pid, force=False, grace_sec=0.4)
             return
         if sig_name == "SIGKILL":
+            await asyncio.to_thread(self._terminate_job_object_sync)
             await asyncio.to_thread(terminate_process_tree_win_sync, self._pid, force=True, grace_sec=0.1)
 
     def _poll_alive_and_status(self) -> tuple[bool, int | None]:
         proc = self._proc
-        if proc is None:
+        if self._closed or proc is None:
             return False, self._exit_status
         try:
-            alive = proc.isalive()
+            alive = self._is_proc_alive_safe(proc)
         except (OSError, RuntimeError, self._winpty_error):
             return False, self._exit_status
         if not alive:
@@ -317,7 +388,8 @@ class WinConPtyBackend:
         return int(status) if status is not None else 0
 
     async def reap_residual_members(self) -> None:
-        """主 Shell 退出后核验并强清同一进程树内的残留后台子进程。"""
+        """主 Shell 退出后通过 `TerminateJobObject` 与进程树强杀清场全部残留/脱离孤儿孙进程。"""
+        await asyncio.to_thread(self._terminate_job_object_sync)
         if not await asyncio.to_thread(has_live_session_members_sync, self._pid):
             return
         await asyncio.to_thread(terminate_process_tree_win_sync, self._pid, force=True, grace_sec=0.2)
@@ -328,30 +400,38 @@ class WinConPtyBackend:
         supervisor_task: asyncio.Task[None],
         config: PtyConfig,
     ) -> None:
-        """先尝试优雅终止 Windows 进程树，宽限期后升级 `psutil.kill` + `taskkill /T /F` 兜底。"""
+        """先尝试优雅终止进程树，随后由 `TerminateJobObject` + `psutil.kill`/`taskkill /T /F` 彻底清场。"""
         grace = min(config.sigterm_grace_sec, 0.5)
         await asyncio.to_thread(terminate_process_tree_win_sync, self._pid, force=False, grace_sec=grace)
         if not supervisor_task.done():
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.shield(supervisor_task), timeout=min(0.4, config.sigterm_grace_sec))
+        # 无条件收口 Job Object（即使主 Shell 已退出，仍可能残留脱离父 PID 链的孤儿孙进程）
+        await asyncio.to_thread(self._terminate_job_object_sync)
         if not supervisor_task.done() or await asyncio.to_thread(has_live_session_members_sync, self._pid):
             await asyncio.to_thread(terminate_process_tree_win_sync, self._pid, force=True, grace_sec=0.2)
             await asyncio.to_thread(wait_session_gone_sync, self._pid, config.sigkill_wait_sec)
         self.close()
 
     async def force_kill(self, config: PtyConfig) -> None:
-        """立即强杀 ConPTY 整棵进程树并关闭底层 ConPTY 句柄。"""
+        """立即通过 `TerminateJobObject` 与进程树强杀 ConPTY 全部后代并关闭底层句柄。"""
+        await asyncio.to_thread(self._terminate_job_object_sync)
         await asyncio.to_thread(terminate_process_tree_win_sync, self._pid, force=True, grace_sec=0.1)
         self.close()
         await asyncio.to_thread(wait_session_gone_sync, self._pid, config.sigkill_wait_sec)
 
     def close(self) -> None:
-        """幂等关闭 ConPTY 通道与内部读 socket，防止资源泄漏或析构重复关闭。"""
-        if self._closed:
-            return
-        self._closed = True
-        proc = self._proc
-        self._proc = None
+        """幂等关闭 ConPTY 通道、内部读 socket 与 Windows Job Object，防止资源泄漏或析构误杀。"""
+        with self._state_lock:
+            if self._closed:
+                return
+            self._closed = True
+            proc = self._proc
+            self._proc = None
+            job = self._job_object
+            self._job_object = None
+        if job is not None:
+            job.terminate_and_close(exit_code=1)
         if proc is not None:
             _close_winpty_transport_sync(proc)
 
@@ -377,7 +457,8 @@ def _spawn_win_pty_sync(
             error=str(exc),
         )
         raise PtyError(f"Failed to spawn Windows ConPTY terminal: {exc}") from exc
-    return WinConPtyBackend(proc=proc, cols=cols, rows=rows)
+    job_object = _bind_conpty_job_object_sync(int(proc.pid))
+    return WinConPtyBackend(proc=proc, cols=cols, rows=rows, job_object=job_object)
 
 
 async def spawn_win_pty(

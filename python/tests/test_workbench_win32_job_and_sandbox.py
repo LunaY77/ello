@@ -30,7 +30,16 @@ from ello.services.workbench import (
 )
 from ello.services.workbench._win_job import WindowsJobObject
 from ello.services.workbench.artifact_collector import collect_run_artifacts_sync
-from ello.services.workbench.visual_scratch import file_url_to_local_path
+from ello.services.workbench.stage_service import (
+    _resolve_confined_path_sync,  # pyright: ignore[reportPrivateUsage]
+)
+from ello.services.workbench.visual_scratch import (
+    file_url_to_local_path,
+    is_path_within_root_normcase,
+    read_visual_image_sync,
+    relative_parts_under_root_normcase,
+    snapshot_dir_mtimes_sync,
+)
 from ello.services.workspace.pty import PtyConfig, PtyManager, build_shell_command_args, resolve_shell_sync
 from tests.unit.services.workspace._win_test_helpers import create_dir_link_or_junction
 
@@ -54,17 +63,150 @@ def test_file_url_to_local_path_handles_windows_drive_unc_and_encoded_chars() ->
         assert file_url_to_local_path("file://localhost/E:/code/%E6%B5%8B%E8%AF%95%20%E9%A1%B5.html") == (
             r"E:\code\测试 页.html"
         )
-        assert file_url_to_local_path("file://fileserver/share/report.html") == r"\\fileserver\share\report.html"
-        # 容错双斜杠盘符写法
-        assert file_url_to_local_path("file://C:/Users/demo/arch.png") == r"C:\Users\demo\arch.png"
+        # B1: 严格单次解码，%2520 不得被双重解码为空格
+        assert file_url_to_local_path("file:///C:/Users/demo/a%2520b.png") == r"C:\Users\demo\a%20b.png"
+        # 容错双斜杠盘符写法（同样严格单次解码）
+        assert file_url_to_local_path("file://C:/Users/demo/a%2520b.png") == r"C:\Users\demo\a%20b.png"
+        # 默认拒绝非本地主机
+        with pytest.raises(ValueError, match="Non-local file:// host"):
+            file_url_to_local_path("file://fileserver/share/report.html")
+        # 显式允许 UNC 时合法主机正常转换，但畸形 `file://server/C:/...` 必须拒绝，严禁拼出 `\\serverC:\...`
+        assert (
+            file_url_to_local_path("file://fileserver/share/report.html", allow_remote_host=True)
+            == r"\\fileserver\share\report.html"
+        )
+        with pytest.raises(ValueError, match="Malformed file:// URL"):
+            file_url_to_local_path("file://server/C:/Users/demo/leak.png", allow_remote_host=True)
     else:
         assert file_url_to_local_path("file:///var/data/demo/page.html") == "/var/data/demo/page.html"
+        assert file_url_to_local_path("file:///var/data/a%2520b.png") == "/var/data/a%20b.png"
         assert (
             file_url_to_local_path("file://localhost/var/data/%E6%B5%8B%E8%AF%95%20a.html") == "/var/data/测试 a.html"
         )
+        with pytest.raises(ValueError, match="Non-local file:// host"):
+            file_url_to_local_path("file://fileserver/share/report.html")
+        with pytest.raises(ValueError, match="Malformed file:// URL"):
+            file_url_to_local_path("file://server/C:/Users/demo/leak.png", allow_remote_host=True)
 
     with pytest.raises(ValueError, match="Unsupported URL scheme"):
         file_url_to_local_path("https://example.com/index.html")
+
+
+def test_b1_visual_image_single_decode_and_remote_file_url_blocked(tmp_path: Path) -> None:
+    """B1 回归：验证本地图片 `file://` URL 严格单次解码，且拒绝非本地主机与畸形 UNC 拼接。"""
+    root = tmp_path / "img_root"
+    root.mkdir()
+    literal_pct = root / "a%20b.png"
+    spaced = root / "a b.png"
+    literal_pct.write_bytes(_TINY_PNG)
+    # 写入不同字节的合法 GIF 以区分命中文件
+    spaced.write_bytes(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,")
+
+    # a%2520b.png 经单次解码应精准命中 `a%20b.png`（PNG），绝非 `a b.png`（GIF）
+    res = read_visual_image_sync(literal_pct.as_uri(), (root,))
+    assert res.media_type == "image/png"
+    assert res.resolved_path.name == "a%20b.png"
+
+    for bad_url in (
+        "file://evilhost/share/leak.png",
+        "file://server/C:/Users/demo/leak.png",
+    ):
+        with pytest.raises(WorkbenchPathForbiddenError):
+            read_visual_image_sync(bad_url, (root,))
+        with pytest.raises(WorkbenchPathForbiddenError):
+            _resolve_confined_path_sync(bad_url, (root,))
+
+
+def test_b2_snapshot_dir_mtimes_blocks_outward_and_cyclic_junctions(tmp_path: Path) -> None:
+    """B2 回归：验证 `snapshot_dir_mtimes_sync` 跳过外指 NTFS Junction/软链且对成环 Junction 零死循环。"""
+    root = tmp_path / "scratch_root"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    (root / "ok.html").write_text("<html>ok</html>", encoding="utf-8")
+    (sub / "nested.html").write_text("<html>nested</html>", encoding="utf-8")
+
+    outside = tmp_path / "outside_dir"
+    outside.mkdir()
+    (outside / "secret.html").write_text("<html>secret</html>", encoding="utf-8")
+
+    create_dir_link_or_junction(root / "escape_junc", outside)
+    create_dir_link_or_junction(sub / "loop_to_root", root)
+
+    mtimes = snapshot_dir_mtimes_sync(root)
+    assert set(mtimes.keys()) == {"ok.html", "sub/nested.html"}
+
+
+def test_b2_relative_probe_blocks_outward_and_dangling_junction_across_roots(tmp_path: Path) -> None:
+    """B2 回归：多根目录探测遇到 NTFS Junction（含悬空 Junction）必须命中并报 403，绝不静默跳过。"""
+    scratch = tmp_path / "scratch"
+    workspace = tmp_path / "workspace"
+    (workspace / "assets").mkdir(parents=True)
+    (workspace / "assets" / "pic.png").write_bytes(_TINY_PNG)
+    scratch.mkdir()
+
+    outside = tmp_path / "outside_assets"
+    outside.mkdir()
+    (outside / "pic.png").write_bytes(_TINY_PNG)
+    create_dir_link_or_junction(scratch / "assets", outside)
+
+    with pytest.raises(WorkbenchPathForbiddenError):
+        read_visual_image_sync("assets/pic.png", (scratch, workspace))
+    with pytest.raises(WorkbenchPathForbiddenError):
+        _resolve_confined_path_sync("assets/pic.png", (scratch, workspace))
+
+    # 删除外部目标形成悬空 Junction，同样必须报 403 而非穿透回落到 workspace
+    (outside / "pic.png").unlink()
+    outside.rmdir()
+    with pytest.raises(WorkbenchPathForbiddenError):
+        read_visual_image_sync("assets/pic.png", (scratch, workspace))
+    with pytest.raises(WorkbenchPathForbiddenError):
+        _resolve_confined_path_sync("assets/pic.png", (scratch, workspace))
+
+
+def test_b4_workbench_blocks_drive_relative_root_relative_ads_and_handles_extended_prefix(tmp_path: Path) -> None:
+    """B4 回归：封堵驱动器相对路径、根相对路径、NTFS ADS 与绝对 `..` 折叠，并正确剥离 `\\\\?\\` 扩展前缀。"""
+    root = tmp_path / "b4_root"
+    root.mkdir()
+    ok_png = root / "ok.png"
+    ok_png.write_bytes(_TINY_PNG)
+    ok_html = root / "index.html"
+    ok_html.write_text("<html>ok</html>", encoding="utf-8")
+
+    # 1. `\\?\` 扩展前缀规整与包含判定
+    root_real = Path(os.path.realpath(root))
+    ok_real = Path(os.path.realpath(ok_png))
+    if sys.platform == "win32":
+        ext_ok = Path(f"\\\\?\\{ok_real}")
+        assert is_path_within_root_normcase(root_real, ext_ok)
+        assert relative_parts_under_root_normcase(ext_ok, root_real) == ("ok.png",)
+        img = read_visual_image_sync(str(ext_ok), (root,))
+        assert img.media_type == "image/png"
+        _, resolved_html = _resolve_confined_path_sync(
+            f"\\\\?\\{os.path.realpath(ok_html)}",
+            (root,),
+            require_html=True,
+        )
+        assert os.path.normcase(str(resolved_html)) == os.path.normcase(os.path.realpath(ok_html))
+
+    # 2. 驱动器相对路径、无盘符根相对路径、NTFS ADS（无论文件是否存在均统一 403，消除 403/404 Oracle）
+    forbidden_inputs = [
+        "C:ok.png",
+        "E:README.md",
+        "ok.png:stream",
+        "ok.png::$DATA",
+        "nonexistent.png::$DATA",
+        f"{ok_real}:hidden",
+        f"{ok_real}::$DATA",
+        f"{root_real}{os.sep}sub{os.sep}..{os.sep}ok.png",
+    ]
+    if os.name == "nt":
+        forbidden_inputs.extend(["/sub/ok.png", r"\sub\ok.png", "/nonexistent.png"])
+
+    for bad in forbidden_inputs:
+        with pytest.raises(WorkbenchPathForbiddenError):
+            read_visual_image_sync(bad, (root,))
+        with pytest.raises(WorkbenchPathForbiddenError):
+            _resolve_confined_path_sync(bad, (root,))
 
 
 def test_artifact_collector_handles_file_uri_and_case_insensitive_workspace(tmp_path: Path) -> None:
