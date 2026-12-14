@@ -1,0 +1,86 @@
+package ai.ello.android.ui.onboarding
+
+import ai.ello.android.core.designsystem.ElloPrimaryButton
+import ai.ello.android.core.designsystem.ElloSecondaryButton
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * First-run monochrome onboarding canvas when no Ello brain is paired yet.
+ *
+ * Strictly adheres to `rfc-3b-android-design-spec.md`: zero decorative illustrations
+ * and zero explanatory gray paragraphs under buttons.
+ */
+@Composable
+fun OnboardingScreen(
+    onOpenScanner: () -> Unit,
+    onOpenPasteUri: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 28.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "E",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Text(
+                text = "连接 Ello 主脑",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Spacer(Modifier.height(28.dp))
+            ElloPrimaryButton(
+                text = "扫码连接主脑",
+                onClick = onOpenScanner,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            ElloSecondaryButton(
+                text = "粘贴配对链接",
+                onClick = onOpenPasteUri,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}

@@ -1,0 +1,254 @@
+package ai.ello.android.core.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+
+/** Realtime stream ticket channel (`StreamChannel` in OpenAPI). */
+@Serializable
+enum class StreamChannel {
+    @SerialName("events")
+    EVENTS,
+
+    @SerialName("session")
+    SESSION,
+
+    @SerialName("terminal")
+    TERMINAL,
+
+    @SerialName("host_bridge")
+    HOST_BRIDGE,
+}
+
+/** `POST /v1/auth/stream-ticket` response envelope. */
+@Serializable
+data class StreamTicketResponse(
+    val ticket: String,
+    @SerialName("expires_at") val expiresAt: String,
+    @SerialName("ttl_seconds") val ttlSeconds: Double,
+)
+
+/** Single-session SSE event types (`SessionEventType` in `session_models.py`). */
+@Serializable
+enum class SessionEventType(val wireValue: String) {
+    @SerialName("run.state")
+    RUN_STATE("run.state"),
+
+    @SerialName("text.delta")
+    TEXT_DELTA("text.delta"),
+
+    @SerialName("thinking.delta")
+    THINKING_DELTA("thinking.delta"),
+
+    @SerialName("tool.started")
+    TOOL_STARTED("tool.started"),
+
+    @SerialName("tool.delta")
+    TOOL_DELTA("tool.delta"),
+
+    @SerialName("tool.finished")
+    TOOL_FINISHED("tool.finished"),
+
+    @SerialName("approval.requested")
+    APPROVAL_REQUESTED("approval.requested"),
+
+    @SerialName("approval.resolved")
+    APPROVAL_RESOLVED("approval.resolved"),
+
+    @SerialName("context.updated")
+    CONTEXT_UPDATED("context.updated"),
+
+    @SerialName("subagent.started")
+    SUBAGENT_STARTED("subagent.started"),
+
+    @SerialName("subagent.progress")
+    SUBAGENT_PROGRESS("subagent.progress"),
+
+    @SerialName("subagent.completed")
+    SUBAGENT_COMPLETED("subagent.completed"),
+
+    @SerialName("queue.updated")
+    QUEUE_UPDATED("queue.updated"),
+
+    @SerialName("browser.agent_cursor")
+    BROWSER_AGENT_CURSOR("browser.agent_cursor"),
+
+    @SerialName("browser.handoff_required")
+    BROWSER_HANDOFF_REQUIRED("browser.handoff_required"),
+
+    @SerialName("workbench.command")
+    WORKBENCH_COMMAND("workbench.command"),
+
+    @SerialName("suggestion.generated")
+    SUGGESTION_GENERATED("suggestion.generated"),
+
+    @SerialName("system.notice")
+    SYSTEM_NOTICE("system.notice"),
+
+    @SerialName("error")
+    ERROR("error"),
+}
+
+/** Single-session SSE event envelope (`SessionStreamEvent`). */
+@Serializable
+data class SessionStreamEvent(
+    val seq: Long,
+    val event: SessionEventType,
+    @SerialName("session_id") val sessionId: String,
+    val harness: HarnessId,
+    @SerialName("run_id") val runId: String? = null,
+    val payload: JsonObject = JsonObject(emptyMap()),
+    val at: String,
+)
+
+/** Single-session SSE resync directive when cursor exceeds 512-frame replay window. */
+@Serializable
+data class SessionResyncEvent(
+    val event: String = "resync_required",
+    @SerialName("session_id") val sessionId: String,
+    val reason: String,
+    @SerialName("requested_seq") val requestedSeq: Long? = null,
+    @SerialName("oldest_available_seq") val oldestAvailableSeq: Long? = null,
+    @SerialName("latest_seq") val latestSeq: Long = 0,
+    val at: String,
+)
+
+/** Global control-plane SSE delta envelope (`GlobalDeltaEvent`). */
+@Serializable
+data class GlobalDeltaEvent(
+    val seq: Long,
+    val event: String = "entity.changed",
+    val entity: String,
+    @SerialName("entity_id") val entityId: String,
+    val op: String,
+    val revision: Int? = null,
+    val payload: JsonObject = JsonObject(emptyMap()),
+    val scope: Map<String, String> = emptyMap(),
+    val at: String,
+)
+
+/** Global SSE resync directive (`ResyncRequiredEvent`). */
+@Serializable
+data class ResyncRequiredEvent(
+    val event: String = "resync_required",
+    val reason: String,
+    @SerialName("requested_seq") val requestedSeq: Long? = null,
+    @SerialName("oldest_available_seq") val oldestAvailableSeq: Long? = null,
+    @SerialName("latest_seq") val latestSeq: Long = 0,
+    val at: String,
+)
+
+/** Change feed item returned by `GET /v1/events/changes` (`ChangeEventItem`). */
+@Serializable
+data class ChangeEventItem(
+    val seq: Long,
+    val entity: String,
+    val action: String,
+    @SerialName("entity_id") val entityId: String,
+    @SerialName("created_at") val createdAt: String,
+    val revision: Int? = null,
+    val patch: JsonObject? = null,
+    val scope: Map<String, String> = emptyMap(),
+)
+
+/** `GET /v1/events/changes` fallback response envelope. */
+@Serializable
+data class ChangeEventsResponse(
+    val items: List<ChangeEventItem> = emptyList(),
+    @SerialName("latest_seq") val latestSeq: Long,
+    @SerialName("has_more") val hasMore: Boolean,
+    @SerialName("resync_required") val resyncRequired: Boolean = false,
+)
+
+/** High-level connectivity state exposed to the UI for the active host. */
+sealed class SyncConnectionState {
+    data object Idle : SyncConnectionState()
+    data object Connecting : SyncConnectionState()
+    data object Connected : SyncConnectionState()
+    data class OfflineReconnecting(val attempt: Int, val reason: String? = null) : SyncConnectionState()
+    data class Unauthorized401(val hostProfileId: String) : SyncConnectionState()
+}
+
+/** Deterministic action produced by [SyncRecoveryStateMachine] on stream events or errors. */
+sealed class SyncRecoveryAction {
+    data class AdvanceCursor(val newSeq: Long) : SyncRecoveryAction()
+    data class FallbackChanges(val afterSeq: Long) : SyncRecoveryAction()
+    data object FallbackBootstrap : SyncRecoveryAction()
+    data class ScheduleReconnect(val attempt: Int, val delayMs: Long) : SyncRecoveryAction()
+    data object StopAndClearRevokedToken : SyncRecoveryAction()
+}
+
+/**
+ * Pure state machine governing Global/Session SSE `Last-Event-ID` progression,
+ * `resync_required` fallback, bounded exponential backoff, and immediate stop on HTTP 401.
+ */
+class SyncRecoveryStateMachine(
+    private val baseDelayMs: Long = 1_000L,
+    private val maxDelayMs: Long = 30_000L,
+) {
+    var lastEventSeq: Long = 0L
+        private set
+    var reconnectAttempt: Int = 0
+        private set
+    var isHaltedFor401: Boolean = false
+        private set
+
+    fun seedCursor(seq: Long) {
+        if (seq > lastEventSeq) {
+            lastEventSeq = seq
+        }
+    }
+
+    fun onConnected() {
+        reconnectAttempt = 0
+        isHaltedFor401 = false
+    }
+
+    fun onEventReceived(seq: Long): SyncRecoveryAction {
+        if (seq > lastEventSeq) {
+            lastEventSeq = seq
+        }
+        return SyncRecoveryAction.AdvanceCursor(lastEventSeq)
+    }
+
+    /** Handles `event: resync_required`: tries `/v1/events/changes` when a cursor exists, else full bootstrap. */
+    fun onResyncRequired(): SyncRecoveryAction {
+        return if (lastEventSeq > 0L) {
+            SyncRecoveryAction.FallbackChanges(afterSeq = lastEventSeq)
+        } else {
+            SyncRecoveryAction.FallbackBootstrap
+        }
+    }
+
+    /** Handles the result of `/v1/events/changes`: falls back to bootstrap when still evicted. */
+    fun onChangesFallbackResponse(response: ChangeEventsResponse): SyncRecoveryAction {
+        if (response.resyncRequired) {
+            return SyncRecoveryAction.FallbackBootstrap
+        }
+        if (response.latestSeq > lastEventSeq) {
+            lastEventSeq = response.latestSeq
+        }
+        return SyncRecoveryAction.AdvanceCursor(lastEventSeq)
+    }
+
+    /**
+     * Handles stream failure.
+     *
+     * HTTP 401 immediately halts exponential backoff and signals token cleanup so the
+     * app never hammers a brain after device revocation.
+     */
+    fun onStreamFailure(httpStatusCode: Int?): SyncRecoveryAction {
+        if (httpStatusCode == 401) {
+            isHaltedFor401 = true
+            reconnectAttempt = 0
+            return SyncRecoveryAction.StopAndClearRevokedToken
+        }
+        if (isHaltedFor401) {
+            return SyncRecoveryAction.StopAndClearRevokedToken
+        }
+        reconnectAttempt += 1
+        val shift = (reconnectAttempt - 1).coerceAtMost(5)
+        val delay = (baseDelayMs shl shift).coerceAtMost(maxDelayMs)
+        return SyncRecoveryAction.ScheduleReconnect(attempt = reconnectAttempt, delayMs = delay)
+    }
+}

@@ -1,0 +1,86 @@
+name: Android Build
+
+on:
+  push:
+    branches: [master, dev]
+    tags: ['android-v*']
+    paths:
+      - 'mobile/android/**'
+      - '.github/workflows/android-build.yml'
+  pull_request:
+    branches: [master, dev]
+    paths:
+      - 'mobile/android/**'
+      - 'docs/openapi.json'
+      - '.github/workflows/android-build.yml'
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: 'Build signed Release APK'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && github.ref != 'refs/heads/dev' }}
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile/android
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Unit tests and OpenAPI contract guard
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ello-android-debug-${{ github.sha }}
+          path: mobile/android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
+
+      - name: Build Signed Release APK
+        if: startsWith(github.ref, 'refs/tags/android-v') || inputs.build_release == true
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret" >&2
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release.keystore
+          trap 'rm -f app/release.keystore' EXIT
+          ./gradlew assembleRelease --stacktrace
+
+      - name: Upload Release APK Artifact
+        if: startsWith(github.ref, 'refs/tags/android-v') || inputs.build_release == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: ello-android-release-${{ github.ref_name }}
+          path: mobile/android/app/build/outputs/apk/release/*.apk
+          retention-days: 30
