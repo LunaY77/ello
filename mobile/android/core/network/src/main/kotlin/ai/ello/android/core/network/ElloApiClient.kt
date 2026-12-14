@@ -222,8 +222,9 @@ class ElloApiClient @Inject constructor(
         authedGet(host, "/v1/devices", emptyMap(), DeviceListResponse.serializer())
 
     suspend fun revokeDevice(host: HostProfile, deviceId: String) = withContext(Dispatchers.IO) {
-        val token = requireBearerToken(host)
+        // Validate endpoint transport security before reading credentials or touching network.
         val url = buildUrl(host.endpoint, "/v1/devices/$deviceId", emptyMap())
+        val token = requireBearerToken(host)
         val req = Request.Builder()
             .url(url)
             .delete()
@@ -250,8 +251,8 @@ class ElloApiClient @Inject constructor(
         queryParams: Map<String, String>,
         deserializer: KSerializer<T>,
     ): T = withContext(Dispatchers.IO) {
-        val token = requireBearerToken(host)
         val url = buildUrl(host.endpoint, path, queryParams)
+        val token = requireBearerToken(host)
         val req = Request.Builder()
             .url(url)
             .get()
@@ -267,8 +268,8 @@ class ElloApiClient @Inject constructor(
         queryParams: Map<String, String>,
         deserializer: KSerializer<T>,
     ): T = withContext(Dispatchers.IO) {
-        val token = requireBearerToken(host)
         val url = buildUrl(host.endpoint, path, queryParams)
+        val token = requireBearerToken(host)
         val req = Request.Builder()
             .url(url)
             .post(ByteArray(0).toRequestBody(null))
@@ -285,8 +286,8 @@ class ElloApiClient @Inject constructor(
         deserializer: KSerializer<T>,
         idempotencyKey: String? = null,
     ): T = withContext(Dispatchers.IO) {
-        val token = requireBearerToken(host)
         val url = buildUrl(host.endpoint, path, emptyMap())
+        val token = requireBearerToken(host)
         val builder = Request.Builder()
             .url(url)
             .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))

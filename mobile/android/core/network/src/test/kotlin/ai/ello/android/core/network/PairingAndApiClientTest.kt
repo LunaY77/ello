@@ -381,11 +381,17 @@ class PairingAndApiClientTest {
 
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"revoked"}"""))
         val err = runCatching { apiClient.listPendingInbox(newProfile) }.exceptionOrNull()
-        assertTrue(err is ElloHttpException && err.isUnauthorized)
+        assertTrue("Expected 401 ElloHttpException, got $err", err is ElloHttpException && err.isUnauthorized)
         assertEquals(listOf("host_new"), unauthorizedIds)
+        server.takeRequest()
 
+        // Disallowed public cleartext endpoint must fail BEFORE touching credentials or firing 401 listener.
         val publicHost = newProfile.copy(endpoint = "http://8.8.8.8:8765")
         val blocked = runCatching { apiClient.bootstrap(publicHost) }.exceptionOrNull()
-        assertTrue(blocked is PairingUriException.CleartextPublicEndpointNotAllowed)
+        assertTrue(
+            "Expected CleartextPublicEndpointNotAllowed, got $blocked",
+            blocked is PairingUriException.CleartextPublicEndpointNotAllowed,
+        )
+        assertEquals(listOf("host_new"), unauthorizedIds)
     }
 }
