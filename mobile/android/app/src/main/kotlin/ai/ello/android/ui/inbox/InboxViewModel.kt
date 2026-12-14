@@ -210,6 +210,9 @@ class InboxViewModel @Inject constructor(
                     _snackbarEvents.tryEmit("该审批已在其他终端处理，状态已同步")
                     hostCoordinator.refreshAll()
                 }
+                InboxActionResult.Unauthorized -> {
+                    // ActiveHostCoordinator has transitioned to Unauthorized401 and opened the re-pair prompt.
+                }
                 is InboxActionResult.Failed -> {
                     _snackbarEvents.tryEmit(result.message)
                 }

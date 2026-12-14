@@ -13,6 +13,7 @@ import ai.ello.android.core.designsystem.StatusDotKind
 import ai.ello.android.core.model.InboxItemView
 import ai.ello.android.core.model.InboxKind
 import ai.ello.android.core.model.InboxPayloadExtractor
+import ai.ello.android.core.model.InboxReviewDetails
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -362,42 +363,8 @@ private fun InboxApprovalCard(
             }
 
             InboxKind.CMD -> {
-                val cwd = InboxPayloadExtractor.extractWorkingDirectory(item)
-                val cmdText = InboxPayloadExtractor.extractCommandText(item)
-                if (!cwd.isNullOrBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "工作目录",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            text = cwd,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(elloColors.secCodeBg)
-                        .padding(horizontal = 10.dp, vertical = 9.dp)
-                        .horizontalScroll(rememberScrollState()),
-                ) {
-                    Text(
-                        text = cmdText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                }
+                val details = InboxPayloadExtractor.extractReviewDetails(item)
+                InboxReviewDetailsBlock(details = details)
                 Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -425,14 +392,9 @@ private fun InboxApprovalCard(
             }
 
             InboxKind.BROWSER_HANDOFF -> {
-                if (item.summary.isNotBlank()) {
-                    Text(
-                        text = item.summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
+                val details = InboxPayloadExtractor.extractReviewDetails(item)
+                InboxReviewDetailsBlock(details = details)
+                Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -453,14 +415,9 @@ private fun InboxApprovalCard(
             }
 
             InboxKind.BROWSER_WRITE, InboxKind.COMPUTER_FOREGROUND -> {
-                if (item.summary.isNotBlank()) {
-                    Text(
-                        text = item.summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
+                val details = InboxPayloadExtractor.extractReviewDetails(item)
+                InboxReviewDetailsBlock(details = details)
+                Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -486,14 +443,9 @@ private fun InboxApprovalCard(
             }
 
             InboxKind.FAIL -> {
-                if (item.summary.isNotBlank()) {
-                    Text(
-                        text = item.summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
+                val details = InboxPayloadExtractor.extractReviewDetails(item)
+                InboxReviewDetailsBlock(details = details)
+                Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -514,14 +466,9 @@ private fun InboxApprovalCard(
             }
 
             InboxKind.MEMORY_CANDIDATE -> {
-                if (item.summary.isNotBlank()) {
-                    Text(
-                        text = item.summary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Spacer(Modifier.height(12.dp))
-                }
+                val details = InboxPayloadExtractor.extractReviewDetails(item)
+                InboxReviewDetailsBlock(details = details)
+                Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -539,6 +486,65 @@ private fun InboxApprovalCard(
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Renders structured security-review metadata and optional monospace command/diff/args block. */
+@Composable
+private fun InboxReviewDetailsBlock(details: InboxReviewDetails) {
+    val elloColors = ElloTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (field in details.fields) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top,
+            ) {
+                Text(
+                    text = field.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = field.value,
+                    style = if (field.monospace) {
+                        MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace)
+                    } else {
+                        MaterialTheme.typography.labelSmall
+                    },
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        if (details.primaryText.isNotBlank()) {
+            Text(
+                text = details.primaryText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+        }
+
+        val code = details.codeBlock
+        if (!code.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(elloColors.secCodeBg)
+                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                    .horizontalScroll(rememberScrollState()),
+            ) {
+                Text(
+                    text = code,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
             }
         }
     }

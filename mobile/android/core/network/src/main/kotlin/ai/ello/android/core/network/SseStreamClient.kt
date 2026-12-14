@@ -1,8 +1,11 @@
 package ai.ello.android.core.network
 
+import ai.ello.android.core.model.EndpointSecurityValidator
 import ai.ello.android.core.model.HostProfile
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -46,7 +49,8 @@ class SseStreamClient @Inject constructor(
         ticket: String,
         lastEventId: Long,
     ): Flow<SseStreamMessage> {
-        val url = "${host.endpoint.trimEnd('/')}/v1/events/stream".toHttpUrl().newBuilder()
+        val safeEndpoint = EndpointSecurityValidator.validateAndNormalize(host.endpoint)
+        val url = "$safeEndpoint/v1/events/stream".toHttpUrl().newBuilder()
             .addQueryParameter("ticket", ticket)
             .apply {
                 if (lastEventId > 0L) {
@@ -63,7 +67,8 @@ class SseStreamClient @Inject constructor(
         ticket: String,
         lastEventId: Long,
     ): Flow<SseStreamMessage> {
-        val url = "${host.endpoint.trimEnd('/')}/v1/sessions/$sessionId/stream".toHttpUrl().newBuilder()
+        val safeEndpoint = EndpointSecurityValidator.validateAndNormalize(host.endpoint)
+        val url = "$safeEndpoint/v1/sessions/$sessionId/stream".toHttpUrl().newBuilder()
             .addQueryParameter("ticket", ticket)
             .apply {
                 if (lastEventId > 0L) {
@@ -117,5 +122,5 @@ class SseStreamClient @Inject constructor(
         awaitClose {
             source.cancel()
         }
-    }
+    }.buffer(Channel.UNLIMITED)
 }

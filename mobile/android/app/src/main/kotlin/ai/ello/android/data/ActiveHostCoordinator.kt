@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.coroutineContext
 
 /**
  * Coordinates the active Ello host scope (`ActiveHostScope`), multi-host switching,
@@ -129,7 +130,18 @@ class ActiveHostCoordinator @Inject constructor(
         if (host == null) flowOf(emptyList()) else workItemDao.observeWorkItems(host.id)
     }
 
+    /** Internal signal used to immediately cancel an active Global SSE collect on `resync_required`. */
+    private class ResyncRequiredSignal : Exception("Global SSE requested immediate resync")
+
     init {
+        hostStore.setReplacedHostCleanupHook { replacedIds ->
+            for (oldHostProfileId in replacedIds) {
+                cacheCleaner.clearHost(oldHostProfileId)
+            }
+        }
+        apiClient.setUnauthorizedListener { hostProfileId ->
+            handleUnauthorized401(hostProfileId)
+        }
         scope.launch {
             activeHost.collect { host ->
                 restartHostScope(host)
@@ -220,7 +232,7 @@ class ActiveHostCoordinator @Inject constructor(
             val bootstrapResult = runCatching {
                 val bootstrap = apiClient.bootstrap(host)
                 persistBootstrap(host.id, bootstrap)
-                stateMachine.seedCursor(bootstrap.latestChangeSeq)
+                stateMachine.resetCursor(bootstrap.latestChangeSeq)
                 persistGlobalCursor(host.id, stateMachine.lastEventSeq)
                 refreshAuxiliaryLists(host)
             }
@@ -271,31 +283,45 @@ class ActiveHostCoordinator @Inject constructor(
             var closedStatusCode: Int? = null
             var shouldResync = false
 
-            sseClient.openGlobalStream(
-                host = host,
-                ticket = ticket,
-                lastEventId = stateMachine.lastEventSeq,
-            ).collect { frame ->
-                when (frame) {
-                    SseStreamMessage.Opened -> {
-                        stateMachine.onConnected()
-                        _connectionState.value = SyncConnectionState.Connected
-                    }
-                    is SseStreamMessage.Event -> {
-                        if (frame.type == "resync_required") {
-                            shouldResync = true
-                        } else {
-                            handleGlobalSseEvent(host, frame, stateMachine)
+            try {
+                sseClient.openGlobalStream(
+                    host = host,
+                    ticket = ticket,
+                    lastEventId = stateMachine.lastEventSeq,
+                ).collect { frame ->
+                    when (frame) {
+                        SseStreamMessage.Opened -> {
+                            stateMachine.onConnected()
+                            _connectionState.value = SyncConnectionState.Connected
+                        }
+                        is SseStreamMessage.Event -> {
+                            if (frame.type == "resync_required") {
+                                shouldResync = true
+                                // Backend keeps Global SSE open after resync_required; immediately
+                                // abort collect so EventSource closes and resync runs right away.
+                                throw ResyncRequiredSignal()
+                            } else {
+                                handleGlobalSseEvent(host, frame, stateMachine)
+                            }
+                        }
+                        is SseStreamMessage.Closed -> {
+                            closedStatusCode = frame.httpStatusCode
                         }
                     }
-                    is SseStreamMessage.Closed -> {
-                        closedStatusCode = frame.httpStatusCode
-                    }
                 }
+            } catch (_: ResyncRequiredSignal) {
+                shouldResync = true
+            } catch (e: ElloHttpException) {
+                if (e.isUnauthorized) {
+                    handleUnauthorized401(host.id)
+                    return
+                }
+                closedStatusCode = e.statusCode
             }
 
             if (shouldResync) {
-                performResyncFallback(host, stateMachine)
+                val shouldContinue = performResyncFallback(host, stateMachine)
+                if (!shouldContinue) return
                 continue
             }
 
@@ -330,51 +356,99 @@ class ActiveHostCoordinator @Inject constructor(
         }
 
         val entity = delta?.entity ?: return
-        when (entity) {
-            "inbox" -> runCatching { refreshInbox(host) }
-            "bot", "bot_folder", "session", "run" -> runCatching {
-                val snap = apiClient.bootstrap(host)
-                persistBootstrap(host.id, snap)
+        val refreshResult = runCatching {
+            when (entity) {
+                "inbox" -> refreshInbox(host)
+                "bot", "bot_folder", "session", "run" -> {
+                    val snap = apiClient.bootstrap(host)
+                    persistBootstrap(host.id, snap)
+                }
+                "work_item" -> refreshWorkItems(host)
+                "host_bridge", "device" -> refreshAuxiliaryLists(host)
             }
-            "work_item" -> runCatching { refreshWorkItems(host) }
-            "host_bridge", "device" -> runCatching { refreshAuxiliaryLists(host) }
         }
+        val err = refreshResult.exceptionOrNull()
+        if (err is CancellationException) throw err
+        if (err is ElloHttpException && err.isUnauthorized) throw err
     }
 
+    /**
+     * Executes `/v1/events/changes` -> `/v1/bootstrap` fallback recovery after `resync_required`.
+     *
+     * @return `false` if recovery encountered HTTP 401 and halted the sync loop, `true` otherwise.
+     */
     private suspend fun performResyncFallback(
         host: HostProfile,
         stateMachine: SyncRecoveryStateMachine,
-    ) {
-        when (val action = stateMachine.onResyncRequired()) {
+    ): Boolean {
+        suspend fun runFullBootstrap(): Boolean {
+            val result = runCatching {
+                val snap = apiClient.bootstrap(host)
+                persistBootstrap(host.id, snap)
+                // Authoritative reset allows downward cursor rewind (e.g. 50 -> 5) after brain DB reset.
+                stateMachine.resetCursor(snap.latestChangeSeq)
+                persistGlobalCursor(host.id, stateMachine.lastEventSeq)
+                refreshAuxiliaryLists(host)
+            }
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
+            if (err is ElloHttpException && err.isUnauthorized) {
+                handleUnauthorized401(host.id)
+                return false
+            }
+            return true
+        }
+
+        return when (val action = stateMachine.onResyncRequired()) {
             is SyncRecoveryAction.FallbackChanges -> {
-                val changes = runCatching { apiClient.getChanges(host, action.afterSeq) }.getOrNull()
+                val changesResult = runCatching { apiClient.getChanges(host, action.afterSeq) }
+                val err = changesResult.exceptionOrNull()
+                if (err is CancellationException) throw err
+                if (err is ElloHttpException && err.isUnauthorized) {
+                    handleUnauthorized401(host.id)
+                    return false
+                }
+                val changes = changesResult.getOrNull()
                 if (changes == null || stateMachine.onChangesFallbackResponse(changes) == SyncRecoveryAction.FallbackBootstrap) {
-                    runCatching {
-                        val snap = apiClient.bootstrap(host)
-                        persistBootstrap(host.id, snap)
-                        stateMachine.seedCursor(snap.latestChangeSeq)
-                        persistGlobalCursor(host.id, stateMachine.lastEventSeq)
-                    }
+                    runFullBootstrap()
                 } else {
                     persistGlobalCursor(host.id, stateMachine.lastEventSeq)
-                    runCatching { refreshAuxiliaryLists(host) }
+                    val auxResult = runCatching {
+                        if (changes.items.any { it.entity in setOf("bot", "bot_folder", "session", "run") }) {
+                            val snap = apiClient.bootstrap(host)
+                            persistBootstrap(host.id, snap)
+                        }
+                        refreshAuxiliaryLists(host)
+                    }
+                    val auxErr = auxResult.exceptionOrNull()
+                    if (auxErr is CancellationException) throw auxErr
+                    if (auxErr is ElloHttpException && auxErr.isUnauthorized) {
+                        handleUnauthorized401(host.id)
+                        return false
+                    }
+                    true
                 }
             }
-            SyncRecoveryAction.FallbackBootstrap -> {
-                runCatching {
-                    val snap = apiClient.bootstrap(host)
-                    persistBootstrap(host.id, snap)
-                    stateMachine.seedCursor(snap.latestChangeSeq)
-                    persistGlobalCursor(host.id, stateMachine.lastEventSeq)
-                }
-            }
-            else -> Unit
+            SyncRecoveryAction.FallbackBootstrap -> runFullBootstrap()
+            else -> true
         }
     }
 
-    private suspend fun handleUnauthorized401(hostProfileId: String) {
+    /**
+     * Handles HTTP 401 from ANY channel (Global SSE, Session SSE, Inbox resolve, Chat REST):
+     * clears ONLY [hostProfileId]'s credentials, transitions to [SyncConnectionState.Unauthorized401],
+     * and cancels the active Global SSE sync job immediately when [hostProfileId] is active.
+     */
+    suspend fun handleUnauthorized401(hostProfileId: String) {
         hostStore.clearCredentialsForHost(hostProfileId)
-        _connectionState.value = SyncConnectionState.Unauthorized401(hostProfileId)
+        if (activeHost.value?.id == hostProfileId) {
+            _connectionState.value = SyncConnectionState.Unauthorized401(hostProfileId)
+            val syncJob = activeSyncJob
+            val currentJob = coroutineContext[Job]
+            if (syncJob != null && syncJob !== currentJob) {
+                syncJob.cancel()
+            }
+        }
     }
 
     private suspend fun persistBootstrap(hostProfileId: String, snap: BootstrapResponse) {
@@ -420,9 +494,28 @@ class ActiveHostCoordinator @Inject constructor(
     private suspend fun refreshAuxiliaryLists(host: HostProfile) {
         refreshInbox(host)
         refreshWorkItems(host)
-        runCatching { _onlineNodes.value = apiClient.listHosts(host).items }
-        runCatching { _pairedDevices.value = apiClient.listDevices(host).items }
-        runCatching { _agyQuota.value = apiClient.getAgyQuota(host) }
+        runAuxiliaryCall(host) {
+            val hosts = apiClient.listHosts(host).items
+            if (activeHost.value?.id == host.id) _onlineNodes.value = hosts
+        }
+        runAuxiliaryCall(host) {
+            val devices = apiClient.listDevices(host).items
+            if (activeHost.value?.id == host.id) _pairedDevices.value = devices
+        }
+        runAuxiliaryCall(host) {
+            val quota = apiClient.getAgyQuota(host)
+            if (activeHost.value?.id == host.id) _agyQuota.value = quota
+        }
+    }
+
+    private suspend fun runAuxiliaryCall(host: HostProfile, block: suspend () -> Unit) {
+        val result = runCatching { block() }
+        val err = result.exceptionOrNull()
+        if (err is CancellationException) throw err
+        if (err is ElloHttpException && err.isUnauthorized) {
+            handleUnauthorized401(host.id)
+            throw err
+        }
     }
 
     private suspend fun refreshInbox(host: HostProfile) {

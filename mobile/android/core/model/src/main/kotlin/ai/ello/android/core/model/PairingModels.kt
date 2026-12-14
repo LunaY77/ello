@@ -2,9 +2,13 @@ package ai.ello.android.core.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLDecoder
 import java.security.SecureRandom
+import java.util.Locale
 
 /** Device authorization role issued by Ello brain (`DeviceRole` in OpenAPI). */
 @Serializable
@@ -70,9 +74,13 @@ data class ParsedPairingUri(
 /** Typed failure reasons when validating a pairing URI before calling `/v1/pairing/exchange`. */
 sealed class PairingUriException(message: String) : IllegalArgumentException(message) {
     class InvalidSchemeOrHost : PairingUriException("无效配对链接：必须以 ello://pair 开头")
+    class DuplicateQueryParameter(param: String) :
+        PairingUriException("配对链接包含重复参数：$param")
     class UnsupportedVersion(version: String) :
         PairingUriException("不支持的配对协议版本：$version")
     class InvalidEndpoint : PairingUriException("配对链接中的主脑地址无效")
+    class CleartextPublicEndpointNotAllowed(host: String) :
+        PairingUriException("禁止通过公网明文 HTTP 连接主脑（$host），请使用 HTTPS 或 Tailscale/局域网地址")
     class InvalidCode : PairingUriException("配对码格式无效")
     class InvalidFingerprint : PairingUriException("主脑公钥指纹格式无效")
     class ExecutionNodeRoleNotSupported :
@@ -81,6 +89,138 @@ sealed class PairingUriException(message: String) : IllegalArgumentException(mes
     class InvalidExpiration : PairingUriException("配对链接缺少有效过期时间")
     class Expired : PairingUriException("该配对码已过期，请在主脑重新生成")
     class InvalidTransportMode(mode: String) : PairingUriException("不支持的传输模式：$mode")
+}
+
+/**
+ * Enforces URL structural integrity and cleartext transport boundaries for Ello brain endpoints.
+ *
+ * Rules:
+ * - Only `http` and `https` schemes are allowed; userinfo, query, fragment, and non-root paths
+ *   are rejected to block URL/query smuggling before appending `/v1/...` routes.
+ * - `https://` is permitted for any valid host.
+ * - `http://` (cleartext) is permitted ONLY for Loopback (`127.0.0.0/8`, `::1`, `localhost`,
+ *   `*.localhost`), RFC1918 private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`),
+ *   Link-Local (`169.254.0.0/16`, `fe80::/10`), IPv6 ULA (`fc00::/7`, including Tailscale
+ *   `fd7a:115c:a1e0::/48`), Tailscale CGNAT (`100.64.0.0/10`), `*.ts.net`, and `*.local`.
+ * - Public IPv4/IPv6 addresses and public hostnames MUST use `https://`.
+ */
+object EndpointSecurityValidator {
+    private val ipv4StrictPattern = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
+    private val ipv6SyntaxPattern = Regex("^[0-9A-Fa-f:.]+$")
+    private val numericObfuscatedHostPattern = Regex("^(0x[0-9a-fA-F]+|\\d+)$")
+
+    /**
+     * Validates and normalizes [rawEndpoint] (stripping any trailing `/`), throwing
+     * [PairingUriException.InvalidEndpoint] or [PairingUriException.CleartextPublicEndpointNotAllowed]
+     * if any structural or transport security rule is violated.
+     */
+    fun validateAndNormalize(rawEndpoint: String): String {
+        val trimmed = rawEndpoint.trim()
+        if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+            throw PairingUriException.InvalidEndpoint()
+        }
+
+        val uri = try {
+            URI(trimmed)
+        } catch (_: Exception) {
+            throw PairingUriException.InvalidEndpoint()
+        }
+
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: throw PairingUriException.InvalidEndpoint()
+        if (scheme != "http" && scheme != "https") {
+            throw PairingUriException.InvalidEndpoint()
+        }
+        if (uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) {
+            throw PairingUriException.InvalidEndpoint()
+        }
+        val rawPath = uri.rawPath.orEmpty()
+        if (rawPath.isNotEmpty() && rawPath != "/") {
+            throw PairingUriException.InvalidEndpoint()
+        }
+
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: throw PairingUriException.InvalidEndpoint()
+        val port = uri.port
+        if (port != -1 && port !in 1..65535) {
+            throw PairingUriException.InvalidEndpoint()
+        }
+
+        if (scheme == "http" && !isCleartextAllowedHost(host)) {
+            throw PairingUriException.CleartextPublicEndpointNotAllowed(host)
+        }
+
+        val normalizedHost = host.lowercase(Locale.ROOT)
+        val authority = if (port != -1) "$normalizedHost:$port" else normalizedHost
+        return "$scheme://$authority"
+    }
+
+    /** Returns `true` iff [rawHost] is a loopback, private LAN, link-local, ULA, or Tailscale host. */
+    fun isCleartextAllowedHost(rawHost: String): Boolean {
+        val host = rawHost
+            .trim()
+            .removePrefix("[")
+            .removeSuffix("]")
+            .trimEnd('.')
+            .lowercase(Locale.ROOT)
+        if (host.isEmpty()) return false
+
+        // Reject decimal-integer / hex IP obfuscations (e.g. 2130706433 or 0x7f000001).
+        if (numericObfuscatedHostPattern.matches(host)) return false
+
+        if (host == "localhost" || host.endsWith(".localhost")) {
+            return !host.startsWith('.') && !host.contains("..")
+        }
+        if (host.endsWith(".ts.net") && host.length > ".ts.net".length) {
+            return !host.startsWith('.') && !host.contains("..")
+        }
+        if (host.endsWith(".local") && host.length > ".local".length) {
+            return !host.startsWith('.') && !host.contains("..")
+        }
+
+        // Strict IPv4 literal check (reject octal leading-zero forms like 0177.0.0.1).
+        val ipv4Match = ipv4StrictPattern.matchEntire(host)
+        if (ipv4Match != null) {
+            val octets = ipv4Match.groupValues.drop(1).map { part ->
+                if (part.length > 1 && part.startsWith('0')) return false
+                val num = part.toIntOrNull() ?: return false
+                if (num !in 0..255) return false
+                num
+            }
+            return isCleartextAllowedIpv4(octets[0], octets[1])
+        }
+
+        // Strict IPv6 literal check (syntax-validated before InetAddress.getByName to avoid DNS).
+        if (host.contains(':') && ipv6SyntaxPattern.matches(host)) {
+            val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+            return when (address) {
+                is Inet4Address -> {
+                    // Java normalizes IPv4-mapped IPv6 (e.g. ::ffff:8.8.8.8) into Inet4Address.
+                    val b = address.address
+                    isCleartextAllowedIpv4(b[0].toInt() and 0xFF, b[1].toInt() and 0xFF)
+                }
+                is Inet6Address -> {
+                    val b = address.address
+                    val firstByte = b[0].toInt() and 0xFF
+                    val isUla = (firstByte and 0xFE) == 0xFC // fc00::/7 (includes Tailscale fd7a:115c:a1e0::/48)
+                    address.isLoopbackAddress || address.isLinkLocalAddress || isUla
+                }
+                else -> false
+            }
+        }
+
+        return false
+    }
+
+    private fun isCleartextAllowedIpv4(b0: Int, b1: Int): Boolean {
+        return when {
+            b0 == 127 -> true // Loopback 127.0.0.0/8
+            b0 == 10 -> true // RFC1918 10.0.0.0/8
+            b0 == 172 && b1 in 16..31 -> true // RFC1918 172.16.0.0/12
+            b0 == 192 && b1 == 168 -> true // RFC1918 192.168.0.0/16
+            b0 == 169 && b1 == 254 -> true // Link-Local 169.254.0.0/16
+            b0 == 100 && b1 in 64..127 -> true // Tailscale / CGNAT 100.64.0.0/10
+            else -> false
+        }
+    }
 }
 
 /**
@@ -117,11 +257,19 @@ object PairingUriParser {
             throw PairingUriException.InvalidSchemeOrHost()
         }
 
-        if (uri.scheme != "ello" || uri.host != "pair" || (uri.path != "" && uri.path != "/")) {
+        if (
+            uri.scheme != "ello" ||
+            uri.rawAuthority != "pair" ||
+            uri.host != "pair" ||
+            uri.rawUserInfo != null ||
+            uri.port != -1 ||
+            uri.rawFragment != null ||
+            (uri.rawPath != "" && uri.rawPath != "/")
+        ) {
             throw PairingUriException.InvalidSchemeOrHost()
         }
 
-        val params = parseQueryParams(uri.rawQuery.orEmpty())
+        val params = parseQueryParamsStrict(uri.rawQuery.orEmpty())
 
         val version = params["v"].orEmpty()
         if (version != "1") {
@@ -130,10 +278,8 @@ object PairingUriParser {
 
         val rawEndpointBytes = Base64UrlCodec.decodeNoPad(params["e"].orEmpty())
             ?: throw PairingUriException.InvalidEndpoint()
-        val endpoint = rawEndpointBytes.toString(Charsets.UTF_8).trim().trimEnd('/')
-        if (endpoint.isEmpty() || (!endpoint.startsWith("http://") && !endpoint.startsWith("https://"))) {
-            throw PairingUriException.InvalidEndpoint()
-        }
+        val rawEndpoint = rawEndpointBytes.toString(Charsets.UTF_8)
+        val endpoint = EndpointSecurityValidator.validateAndNormalize(rawEndpoint)
 
         val code = params["c"].orEmpty()
         val decodedCode = if (codePattern.matches(code)) Base64UrlCodec.decodeNoPad(code) else null
@@ -185,7 +331,7 @@ object PairingUriParser {
         )
     }
 
-    private fun parseQueryParams(rawQuery: String): Map<String, String> {
+    private fun parseQueryParamsStrict(rawQuery: String): Map<String, String> {
         if (rawQuery.isEmpty()) return emptyMap()
         val result = LinkedHashMap<String, String>()
         for (pair in rawQuery.split('&')) {
@@ -193,8 +339,19 @@ object PairingUriParser {
             val idx = pair.indexOf('=')
             val key = if (idx >= 0) pair.substring(0, idx) else pair
             val value = if (idx >= 0) pair.substring(idx + 1) else ""
-            val decodedKey = URLDecoder.decode(key, Charsets.UTF_8.name())
-            val decodedValue = URLDecoder.decode(value, Charsets.UTF_8.name())
+            val decodedKey = try {
+                URLDecoder.decode(key, Charsets.UTF_8.name())
+            } catch (_: Exception) {
+                throw PairingUriException.InvalidSchemeOrHost()
+            }
+            val decodedValue = try {
+                URLDecoder.decode(value, Charsets.UTF_8.name())
+            } catch (_: Exception) {
+                throw PairingUriException.InvalidSchemeOrHost()
+            }
+            if (result.containsKey(decodedKey)) {
+                throw PairingUriException.DuplicateQueryParameter(decodedKey)
+            }
             result[decodedKey] = decodedValue
         }
         return result
@@ -267,6 +424,20 @@ object PairingExchangeCrypto {
             code = code,
         )
         return verifySignature(rawPublicKey, rawSignature, message)
+    }
+
+    /**
+     * Validates that the brain-issued credentials match the expected client role (`ui_client`)
+     * and carry a non-empty `ello_dev_` device token before persisting anything locally.
+     */
+    fun validateIssuedCredentials(
+        response: PairingExchangeResponse,
+        expectedRole: DeviceRole = DeviceRole.UI_CLIENT,
+    ): Boolean {
+        if (response.role != DeviceRole.UI_CLIENT || response.role != expectedRole) return false
+        if (!response.deviceToken.startsWith("ello_dev_")) return false
+        if (response.deviceToken.length <= "ello_dev_".length) return false
+        return true
     }
 }
 

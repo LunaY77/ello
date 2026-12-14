@@ -193,10 +193,19 @@ class SyncRecoveryStateMachine(
     var isHaltedFor401: Boolean = false
         private set
 
+    /**
+     * Sets [lastEventSeq] from an authoritative snapshot (persisted cursor or `/v1/bootstrap`).
+     *
+     * Allows downward resets (e.g. `50 -> 5`) when the Ello brain recreates or resets its
+     * SQLite database so the client never gets trapped in a permanent `cursor_ahead` loop.
+     */
     fun seedCursor(seq: Long) {
-        if (seq > lastEventSeq) {
-            lastEventSeq = seq
-        }
+        lastEventSeq = seq.coerceAtLeast(0L)
+    }
+
+    /** Explicit alias for [seedCursor] used when `/v1/bootstrap` authoritatively resets the cursor. */
+    fun resetCursor(seq: Long) {
+        lastEventSeq = seq.coerceAtLeast(0L)
     }
 
     fun onConnected() {

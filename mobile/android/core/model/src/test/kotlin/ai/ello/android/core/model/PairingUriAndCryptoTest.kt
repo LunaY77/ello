@@ -197,5 +197,119 @@ class PairingUriAndCryptoTest {
                 verifySignature = tinkVerifier,
             ),
         )
+
+        // Role and token prefix checks reject execution_node or malformed tokens
+        assertTrue(PairingExchangeCrypto.validateIssuedCredentials(validResponse, DeviceRole.UI_CLIENT))
+        assertFalse(
+            PairingExchangeCrypto.validateIssuedCredentials(
+                validResponse.copy(role = DeviceRole.EXECUTION_NODE),
+                DeviceRole.UI_CLIENT,
+            ),
+        )
+        assertFalse(
+            PairingExchangeCrypto.validateIssuedCredentials(
+                validResponse.copy(deviceToken = "bad_prefix_token"),
+                DeviceRole.UI_CLIENT,
+            ),
+        )
+        assertFalse(
+            PairingExchangeCrypto.validateIssuedCredentials(
+                validResponse.copy(deviceToken = "ello_dev_"),
+                DeviceRole.UI_CLIENT,
+            ),
+        )
+    }
+
+    @Test
+    fun rejectsPairingUriSmugglingUserinfoPortFragmentAndDuplicateQueryParams() {
+        val base = sampleValidUri(expiresUnix = 2_000_000_000L)
+
+        // Userinfo in ello://pair authority
+        val withUserInfo = base.replace("ello://pair?", "ello://attacker@pair?")
+        assertTrue(
+            PairingUriParser.parse(withUserInfo, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.InvalidSchemeOrHost,
+        )
+
+        // Unexpected port in ello://pair authority
+        val withPort = base.replace("ello://pair?", "ello://pair:9999?")
+        assertTrue(
+            PairingUriParser.parse(withPort, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.InvalidSchemeOrHost,
+        )
+
+        // Fragment smuggling
+        val withFragment = "$base#evil"
+        assertTrue(
+            PairingUriParser.parse(withFragment, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.InvalidSchemeOrHost,
+        )
+
+        // Duplicate query parameter trying to override r=n with r=u
+        val duplicateRole = base.replace("&r=u&", "&r=n&r=u&")
+        assertTrue(
+            PairingUriParser.parse(duplicateRole, nowEpochSeconds = 100L).exceptionOrNull()
+                is PairingUriException.DuplicateQueryParameter,
+        )
+    }
+
+    @Test
+    fun rejectsPublicCleartextHttpAndEndpointSmugglingWhileAllowingPrivateAndHttpsEndpoints() {
+        // Endpoint URL smuggling (query, fragment, userinfo, non-root path)
+        val smuggledEndpoints = listOf(
+            "http://100.64.1.1:8765?evil=1",
+            "http://100.64.1.1:8765#frag",
+            "http://user:pass@100.64.1.1:8765",
+            "http://100.64.1.1:8765/injected",
+        )
+        for (bad in smuggledEndpoints) {
+            val res = PairingUriParser.parse(sampleValidUri(endpoint = bad), nowEpochSeconds = 100L)
+            assertTrue("Expected InvalidEndpoint for $bad", res.exceptionOrNull() is PairingUriException.InvalidEndpoint)
+        }
+
+        // Public cleartext HTTP endpoints MUST be rejected
+        val publicCleartext = listOf(
+            "http://8.8.8.8:8765",
+            "http://1.1.1.1:8765",
+            "http://100.128.0.1:8765",
+            "http://172.32.0.1:8765",
+            "http://brain.example.com:8765",
+            "http://evil.ts.net.attacker.com:8765",
+            "http://[2001:4860:4860::8888]:8765",
+            "http://[::ffff:8.8.8.8]:8765",
+            "http://0177.0.0.1:8765",
+            "http://2130706433:8765",
+        )
+        for (bad in publicCleartext) {
+            val res = PairingUriParser.parse(sampleValidUri(endpoint = bad), nowEpochSeconds = 100L)
+            assertTrue(
+                "Expected CleartextPublicEndpointNotAllowed for $bad, got ${res.exceptionOrNull()}",
+                res.exceptionOrNull() is PairingUriException.CleartextPublicEndpointNotAllowed,
+            )
+        }
+
+        // Allowed endpoints: HTTPS public + HTTP loopback / RFC1918 / link-local / ULA / Tailscale
+        val allowed = listOf(
+            "https://brain.example.com:8443",
+            "https://8.8.8.8:8443",
+            "http://127.0.0.1:8765",
+            "http://localhost:8765",
+            "http://[::1]:8765",
+            "http://10.0.0.5:8765",
+            "http://172.16.1.2:8765",
+            "http://192.168.1.10:8765",
+            "http://169.254.1.5:8765",
+            "http://[fe80::1]:8765",
+            "http://[fc00::1]:8765",
+            "http://[fd7a:115c:a1e0::1]:8765",
+            "http://100.64.0.1:8765",
+            "http://100.127.255.254:8765",
+            "http://my-mac.ts.net:8765",
+            "http://my-mac.local:8765",
+        )
+        for (ok in allowed) {
+            val res = PairingUriParser.parse(sampleValidUri(endpoint = ok), nowEpochSeconds = 100L)
+            assertTrue("Expected allowed endpoint $ok, failed with ${res.exceptionOrNull()}", res.isSuccess)
+        }
     }
 }

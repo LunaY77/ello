@@ -1,9 +1,12 @@
 package ai.ello.android.core.network
 
 import ai.ello.android.core.model.DevicePlatform
+import ai.ello.android.core.model.DeviceRole
+import ai.ello.android.core.model.EndpointSecurityValidator
 import ai.ello.android.core.model.HostCredentials
 import ai.ello.android.core.model.HostProfile
 import ai.ello.android.core.model.PairingChallengeGenerator
+import ai.ello.android.core.model.PairingExchangeCrypto
 import ai.ello.android.core.model.PairingExchangeRequest
 import ai.ello.android.core.model.PairingUriParser
 import ai.ello.android.core.model.ParsedPairingUri
@@ -43,10 +46,11 @@ class PairingService @Inject constructor(
         if (parsedUri.expiresUnix <= nowEpochSeconds) {
             throw ai.ello.android.core.model.PairingUriException.Expired()
         }
+        val validatedEndpoint = EndpointSecurityValidator.validateAndNormalize(parsedUri.endpoint)
 
         val challenge = PairingChallengeGenerator.generate()
         val response = apiClient.exchangePairingCode(
-            endpoint = parsedUri.endpoint,
+            endpoint = validatedEndpoint,
             request = PairingExchangeRequest(
                 code = parsedUri.code,
                 challenge = challenge,
@@ -65,6 +69,9 @@ class PairingService @Inject constructor(
             // Immediately discard untrusted credentials; never write to Keystore or DataStore.
             throw PairingSecurityException("主脑身份验签失败：公钥指纹或 Ed25519 挑战签名不匹配，已拒绝保存凭据")
         }
+        if (!PairingExchangeCrypto.validateIssuedCredentials(response, expectedRole = DeviceRole.UI_CLIENT)) {
+            throw PairingSecurityException("主脑返回了非法的设备角色或令牌格式（仅允许 ui_client 与 ello_dev_ 令牌），已拒绝保存凭据")
+        }
 
         val profileId = "host_${response.serverId}_${UUID.randomUUID().toString().take(8)}"
         val tokenPrefix = response.deviceId.removePrefix("dev_").take(8)
@@ -72,7 +79,7 @@ class PairingService @Inject constructor(
             id = profileId,
             serverId = response.serverId,
             serverName = response.serverName,
-            endpoint = parsedUri.endpoint,
+            endpoint = validatedEndpoint,
             serverFingerprint = response.serverFingerprint,
             deviceId = response.deviceId,
             tokenPrefix = tokenPrefix,

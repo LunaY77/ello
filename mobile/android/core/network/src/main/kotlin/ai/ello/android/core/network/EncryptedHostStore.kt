@@ -24,10 +24,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
+import java.io.IOException
 import java.security.GeneralSecurityException
+import java.security.KeyStore
 import java.security.KeyStoreException
 import javax.crypto.AEADBadTagException
 import javax.inject.Inject
@@ -56,7 +60,9 @@ class AndroidKeystoreAeadProvider @Inject constructor(
     companion object {
         private const val KEYSET_NAME = "ello_credential_keyset"
         private const val PREF_FILE_NAME = "ello_tink_keyset_prefs"
-        private const val MASTER_KEY_URI = "android-keystore://ello_companion_master_key"
+        private const val MASTER_KEY_ALIAS = "ello_companion_master_key"
+        private const val MASTER_KEY_URI = "android-keystore://$MASTER_KEY_ALIAS"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
     }
 
     @Volatile
@@ -71,10 +77,18 @@ class AndroidKeystoreAeadProvider @Inject constructor(
         cachedAead?.let { return it }
         val handle = try {
             buildKeysetHandle()
-        } catch (e: GeneralSecurityException) {
-            // OEM ROM update or keystore invalidation: wipe corrupted keyset and regenerate cleanly.
-            resetCorruptedKeyset()
-            buildKeysetHandle()
+        } catch (e: Exception) {
+            when (e) {
+                is IOException,
+                is KeyStoreException,
+                is GeneralSecurityException,
+                -> {
+                    // Corrupted Tink protobuf pref or OEM keystore invalidation: wipe and regenerate cleanly.
+                    resetCorruptedKeyset()
+                    buildKeysetHandle()
+                }
+                else -> throw e
+            }
         }
         val aead = handle.getPrimitive(RegistryConfiguration.get(), Aead::class.java)
         cachedAead = aead
@@ -84,10 +98,18 @@ class AndroidKeystoreAeadProvider @Inject constructor(
     @Synchronized
     override fun resetCorruptedKeyset() {
         cachedAead = null
+        // Synchronous commit guarantees damaged keyset bytes are purged before regeneration.
         context.getSharedPreferences(PREF_FILE_NAME, Context.MODE_PRIVATE)
             .edit()
             .clear()
-            .apply()
+            .commit()
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE)
+            keyStore.load(null)
+            if (keyStore.containsAlias(MASTER_KEY_ALIAS)) {
+                keyStore.deleteEntry(MASTER_KEY_ALIAS)
+            }
+        }
     }
 
     private fun buildKeysetHandle() = AndroidKeysetManager.Builder()
@@ -129,6 +151,11 @@ class EncryptedHostStore(
         private val credentialMapSerializer = MapSerializer(String.serializer(), HostCredentials.serializer())
     }
 
+    private val credentialMutex = Mutex()
+
+    @Volatile
+    private var onReplacedHostProfiles: (suspend (List<String>) -> Unit)? = null
+
     private val _keystoreResetNotice = MutableStateFlow(false)
     val keystoreResetNotice: StateFlow<Boolean> = _keystoreResetNotice.asStateFlow()
 
@@ -150,24 +177,56 @@ class EncryptedHostStore(
         prefs[KEY_BG_ALERTS] ?: false
     }
 
+    /** Registers a callback invoked when re-pairing replaces older [HostProfile] IDs for the same brain. */
+    fun setReplacedHostCleanupHook(hook: suspend (List<String>) -> Unit) {
+        onReplacedHostProfiles = hook
+    }
+
     fun dismissKeystoreResetNotice() {
         _keystoreResetNotice.value = false
     }
 
-    /** Persists a newly verified host profile alongside its AEAD-encrypted credentials and selects it. */
-    suspend fun savePairedHost(profile: HostProfile, credentials: HostCredentials) {
-        val existingCreds = readCredentialsMapSafely().toMutableMap()
-        existingCreds[profile.id] = credentials
-        val encrypted = encryptCredentialsMap(existingCreds)
+    /**
+     * Atomically persists a newly verified host profile alongside its AEAD-encrypted credentials
+     * and selects it.
+     *
+     * When re-pairing an existing `serverId`, removes the replaced old profile IDs from both the
+     * profile list and the encrypted credential map, then triggers the registered cache cleanup hook
+     * so orphaned Room cache rows for the superseded `host_profile_id` are purged immediately.
+     *
+     * @return List of superseded old `hostProfileId`s removed for the same `serverId`.
+     */
+    suspend fun savePairedHost(profile: HostProfile, credentials: HostCredentials): List<String> {
+        val replacedProfileIds = credentialMutex.withLock {
+            val replaced = mutableListOf<String>()
+            dataStore.edit { prefs ->
+                val currentProfiles = decodeProfiles(prefs[KEY_HOST_PROFILES])
+                val superseded = currentProfiles.filter {
+                    it.serverId == profile.serverId && it.id != profile.id
+                }
+                replaced.addAll(superseded.map { it.id })
 
-        dataStore.edit { prefs ->
-            val currentProfiles = decodeProfiles(prefs[KEY_HOST_PROFILES])
-                .filterNot { it.id == profile.id || it.serverId == profile.serverId }
-            val updated = listOf(profile) + currentProfiles
-            prefs[KEY_HOST_PROFILES] = ElloJson.encodeToString(profileListSerializer, updated)
-            prefs[KEY_ACTIVE_HOST_ID] = profile.id
-            prefs[KEY_ENCRYPTED_CREDENTIALS] = encrypted
+                val (existingCreds, _) = readCredentialsMapFromPrefs(prefs)
+                val updatedCreds = existingCreds.toMutableMap()
+                for (oldId in replaced) {
+                    updatedCreds.remove(oldId)
+                }
+                updatedCreds[profile.id] = credentials
+
+                val remainingProfiles = currentProfiles.filterNot {
+                    it.id == profile.id || it.serverId == profile.serverId
+                }
+                val updatedProfiles = listOf(profile) + remainingProfiles
+                prefs[KEY_HOST_PROFILES] = ElloJson.encodeToString(profileListSerializer, updatedProfiles)
+                prefs[KEY_ACTIVE_HOST_ID] = profile.id
+                prefs[KEY_ENCRYPTED_CREDENTIALS] = encryptCredentialsMap(updatedCreds)
+            }
+            replaced.toList()
         }
+        if (replacedProfileIds.isNotEmpty()) {
+            runCatching { onReplacedHostProfiles?.invoke(replacedProfileIds) }
+        }
+        return replacedProfileIds
     }
 
     /** Switches the active host profile id. */
@@ -178,39 +237,57 @@ class EncryptedHostStore(
     }
 
     /** Reads the decrypted [HostCredentials] for [hostProfileId], or `null` if revoked/missing. */
-    suspend fun getCredentials(hostProfileId: String): HostCredentials? {
-        return readCredentialsMapSafely()[hostProfileId]
+    suspend fun getCredentials(hostProfileId: String): HostCredentials? = credentialMutex.withLock {
+        val prefs = dataStore.data.first()
+        val (creds, corrupted) = readCredentialsMapFromPrefs(prefs)
+        if (corrupted) {
+            dataStore.edit { it.remove(KEY_ENCRYPTED_CREDENTIALS) }
+            return@withLock null
+        }
+        creds[hostProfileId]
     }
 
     /**
-     * Clears ONLY the revoked host's token (triggered on HTTP 401), keeping other paired
+     * Atomically clears ONLY the revoked host's token (triggered on HTTP 401), keeping other paired
      * hosts and their credentials completely untouched.
      */
     suspend fun clearCredentialsForHost(hostProfileId: String) {
-        val currentCreds = readCredentialsMapSafely().toMutableMap()
-        if (currentCreds.remove(hostProfileId) == null) return
-        val encrypted = encryptCredentialsMap(currentCreds)
-        dataStore.edit { prefs ->
-            prefs[KEY_ENCRYPTED_CREDENTIALS] = encrypted
+        credentialMutex.withLock {
+            dataStore.edit { prefs ->
+                val (existingCreds, corrupted) = readCredentialsMapFromPrefs(prefs)
+                if (corrupted) {
+                    prefs.remove(KEY_ENCRYPTED_CREDENTIALS)
+                    return@edit
+                }
+                val updatedCreds = existingCreds.toMutableMap()
+                if (updatedCreds.remove(hostProfileId) == null) return@edit
+                prefs[KEY_ENCRYPTED_CREDENTIALS] = encryptCredentialsMap(updatedCreds)
+            }
         }
     }
 
-    /** Completely removes a paired host profile and its encrypted credentials. */
+    /** Atomically removes a paired host profile and its encrypted credentials. */
     suspend fun removeHost(hostProfileId: String) {
-        val currentCreds = readCredentialsMapSafely().toMutableMap()
-        currentCreds.remove(hostProfileId)
-        val encrypted = encryptCredentialsMap(currentCreds)
-
-        dataStore.edit { prefs ->
-            val remaining = decodeProfiles(prefs[KEY_HOST_PROFILES]).filterNot { it.id == hostProfileId }
-            prefs[KEY_HOST_PROFILES] = ElloJson.encodeToString(profileListSerializer, remaining)
-            prefs[KEY_ENCRYPTED_CREDENTIALS] = encrypted
-            if (prefs[KEY_ACTIVE_HOST_ID] == hostProfileId) {
-                val nextId = remaining.firstOrNull()?.id
-                if (nextId != null) {
-                    prefs[KEY_ACTIVE_HOST_ID] = nextId
+        credentialMutex.withLock {
+            dataStore.edit { prefs ->
+                val (existingCreds, corrupted) = readCredentialsMapFromPrefs(prefs)
+                if (corrupted) {
+                    prefs.remove(KEY_ENCRYPTED_CREDENTIALS)
                 } else {
-                    prefs.remove(KEY_ACTIVE_HOST_ID)
+                    val updatedCreds = existingCreds.toMutableMap()
+                    updatedCreds.remove(hostProfileId)
+                    prefs[KEY_ENCRYPTED_CREDENTIALS] = encryptCredentialsMap(updatedCreds)
+                }
+
+                val remaining = decodeProfiles(prefs[KEY_HOST_PROFILES]).filterNot { it.id == hostProfileId }
+                prefs[KEY_HOST_PROFILES] = ElloJson.encodeToString(profileListSerializer, remaining)
+                if (prefs[KEY_ACTIVE_HOST_ID] == hostProfileId) {
+                    val nextId = remaining.firstOrNull()?.id
+                    if (nextId != null) {
+                        prefs[KEY_ACTIVE_HOST_ID] = nextId
+                    } else {
+                        prefs.remove(KEY_ACTIVE_HOST_ID)
+                    }
                 }
             }
         }
@@ -228,26 +305,26 @@ class EncryptedHostStore(
         }
     }
 
-    private suspend fun readCredentialsMapSafely(): Map<String, HostCredentials> {
-        val prefs = dataStore.data.first()
-        val rawB64 = prefs[KEY_ENCRYPTED_CREDENTIALS] ?: return emptyMap()
+    private fun readCredentialsMapFromPrefs(prefs: Preferences): Pair<Map<String, HostCredentials>, Boolean> {
+        val rawB64 = prefs[KEY_ENCRYPTED_CREDENTIALS] ?: return emptyMap<String, HostCredentials>() to false
         return try {
             val ciphertext = Base64.decode(rawB64, Base64.NO_WRAP)
             val aead = aeadProvider.getOrCreateAead()
             val plaintext = aead.decrypt(ciphertext, ASSOCIATED_DATA)
-            ElloJson.decodeFromString(credentialMapSerializer, plaintext.toString(Charsets.UTF_8))
+            val map = ElloJson.decodeFromString(credentialMapSerializer, plaintext.toString(Charsets.UTF_8))
+            map to false
         } catch (e: Exception) {
             when (e) {
                 is AEADBadTagException,
                 is KeyStoreException,
                 is GeneralSecurityException,
+                is IOException,
                 is IllegalArgumentException,
                 -> {
-                    // Corrupted keystore or unreadable ciphertext: reset securely without crashing.
+                    // Corrupted keystore, damaged keyset pref, or unreadable ciphertext: reset cleanly.
                     aeadProvider.resetCorruptedKeyset()
-                    dataStore.edit { it.remove(KEY_ENCRYPTED_CREDENTIALS) }
                     _keystoreResetNotice.value = true
-                    emptyMap()
+                    emptyMap<String, HostCredentials>() to true
                 }
                 else -> throw e
             }

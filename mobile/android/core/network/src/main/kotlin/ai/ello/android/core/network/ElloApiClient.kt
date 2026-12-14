@@ -5,6 +5,7 @@ import ai.ello.android.core.model.BootstrapResponse
 import ai.ello.android.core.model.ChangeEventsResponse
 import ai.ello.android.core.model.DeviceListResponse
 import ai.ello.android.core.model.ElloJson
+import ai.ello.android.core.model.EndpointSecurityValidator
 import ai.ello.android.core.model.HostListResponse
 import ai.ello.android.core.model.HostProfile
 import ai.ello.android.core.model.InboxListResponse
@@ -61,12 +62,24 @@ class ElloApiClient @Inject constructor(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 
+    @Volatile
+    private var onUnauthorizedListener: (suspend (String) -> Unit)? = null
+
+    /**
+     * Registers a global callback invoked whenever ANY authenticated REST call encounters
+     * HTTP 401 or a missing/revoked device token for a given `hostProfileId`.
+     */
+    fun setUnauthorizedListener(listener: suspend (String) -> Unit) {
+        onUnauthorizedListener = listener
+    }
+
     /** Exchanges a one-time pairing code and local 128-bit challenge (unauthenticated). */
     suspend fun exchangePairingCode(
         endpoint: String,
         request: PairingExchangeRequest,
     ): PairingExchangeResponse = withContext(Dispatchers.IO) {
-        val url = "${endpoint.trimEnd('/')}/v1/pairing/exchange"
+        val safeEndpoint = EndpointSecurityValidator.validateAndNormalize(endpoint)
+        val url = "$safeEndpoint/v1/pairing/exchange"
         val body = ElloJson.encodeToString(PairingExchangeRequest.serializer(), request)
             .toRequestBody(JSON_MEDIA_TYPE)
         val httpReq = Request.Builder()
@@ -221,6 +234,7 @@ class ElloApiClient @Inject constructor(
                 val errBody = resp.body?.string().orEmpty()
                 if (resp.code == 401) {
                     hostStore.clearCredentialsForHost(host.id)
+                    runCatching { onUnauthorizedListener?.invoke(host.id) }
                 }
                 throw ElloHttpException(resp.code, errBody)
             }
@@ -287,6 +301,7 @@ class ElloApiClient @Inject constructor(
     private suspend fun requireBearerToken(host: HostProfile): String {
         val creds = hostStore.getCredentials(host.id)
         if (creds == null || creds.deviceToken.isBlank()) {
+            runCatching { onUnauthorizedListener?.invoke(host.id) }
             throw ElloHttpException(401, "Missing or revoked device token")
         }
         return creds.deviceToken
@@ -301,8 +316,10 @@ class ElloApiClient @Inject constructor(
             executeJson(request, deserializer)
         } catch (e: ElloHttpException) {
             if (e.isUnauthorized) {
-                // Immediately drop the revoked host's token while preserving all other hosts.
+                // Immediately drop the revoked host's token while preserving all other hosts,
+                // then notify ActiveHostCoordinator to halt Global SSE and surface Unauthorized401.
                 hostStore.clearCredentialsForHost(host.id)
+                runCatching { onUnauthorizedListener?.invoke(host.id) }
             }
             throw e
         }
@@ -322,7 +339,7 @@ class ElloApiClient @Inject constructor(
         endpoint: String,
         path: String,
         queryParams: Map<String, String>,
-    ) = "${endpoint.trimEnd('/')}$path".toHttpUrl().newBuilder().apply {
+    ) = "${EndpointSecurityValidator.validateAndNormalize(endpoint)}$path".toHttpUrl().newBuilder().apply {
         for ((key, value) in queryParams) {
             addQueryParameter(key, value)
         }

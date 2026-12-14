@@ -4,7 +4,9 @@ import ai.ello.android.core.database.BotEntity
 import ai.ello.android.core.database.SessionRecordEntity
 import ai.ello.android.core.model.ElloJson
 import ai.ello.android.core.model.HostProfile
+import ai.ello.android.core.model.SessionCursorTracker
 import ai.ello.android.core.model.SessionEventType
+import ai.ello.android.core.model.SessionRecordParser
 import ai.ello.android.core.model.SessionStreamEvent
 import ai.ello.android.core.model.SyncConnectionState
 import ai.ello.android.core.network.ElloHttpException
@@ -24,10 +26,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import javax.inject.Inject
 
@@ -88,7 +88,9 @@ class ChatSessionViewModel @Inject constructor(
     private var streamJob: Job? = null
     private var recordsJob: Job? = null
     private var boundBotId: String? = null
-    private var lastStreamSeq: Long = 0L
+    private val cursorTracker = SessionCursorTracker()
+    private var latestRenderedRecordSeq: Long = 0L
+    private var pendingClearStreamingAtSeq: Long? = null
 
     init {
         viewModelScope.launch {
@@ -103,6 +105,9 @@ class ChatSessionViewModel @Inject constructor(
     fun bind(botId: String, botName: String) {
         if (boundBotId == botId && _uiState.value.sessionId != null) return
         boundBotId = botId
+        cursorTracker.reset()
+        latestRenderedRecordSeq = 0L
+        pendingClearStreamingAtSeq = null
         _uiState.update {
             it.copy(
                 botId = botId,
@@ -127,11 +132,16 @@ class ChatSessionViewModel @Inject constructor(
                     )
                 }
                 observeCachedRecords(host.id, session.id)
-                val latestSeq = chatRepository.syncRecords(host, session.id)
-                lastStreamSeq = latestSeq
+                val syncResult = chatRepository.syncRecords(host, session.id)
+                cursorTracker.onRecordsSynced(syncResult.latestRecordSeq)
                 _uiState.update { it.copy(isLoading = false) }
+                // Initial Session SSE connects with lastSseEventSeq = 0 (never DAG record seq).
                 startSessionStream(host, session.id)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
+                if (err is ElloHttpException && err.isUnauthorized) {
+                    hostCoordinator.handleUnauthorized401(host.id)
+                }
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -180,8 +190,13 @@ class ChatSessionViewModel @Inject constructor(
             val botsMap = availableBots.value.associate { it.name.removePrefix("@") to it.id }
             runCatching {
                 chatRepository.sendMessage(host, sessionId, text, botsMap)
-                chatRepository.syncRecords(host, sessionId, afterSeq = lastStreamSeq)
+                val syncResult = chatRepository.syncRecords(host, sessionId, afterSeq = cursorTracker.lastRecordSeq)
+                cursorTracker.onRecordsSynced(syncResult.latestRecordSeq)
             }.onFailure { err ->
+                if (err is CancellationException) throw err
+                if (err is ElloHttpException && err.isUnauthorized) {
+                    hostCoordinator.handleUnauthorized401(host.id)
+                }
                 _uiState.update {
                     it.copy(
                         composerText = text,
@@ -197,7 +212,12 @@ class ChatSessionViewModel @Inject constructor(
         val host = hostCoordinator.activeHost.value ?: return
         val sessionId = _uiState.value.sessionId ?: return
         viewModelScope.launch {
-            runCatching { chatRepository.stopGeneration(host, sessionId) }
+            runCatching { chatRepository.stopGeneration(host, sessionId) }.onFailure { err ->
+                if (err is CancellationException) throw err
+                if (err is ElloHttpException && err.isUnauthorized) {
+                    hostCoordinator.handleUnauthorized401(host.id)
+                }
+            }
             _uiState.update { it.copy(isRunning = false) }
         }
     }
@@ -206,8 +226,25 @@ class ChatSessionViewModel @Inject constructor(
         recordsJob?.cancel()
         recordsJob = viewModelScope.launch {
             chatRepository.observeCachedRecords(hostProfileId, sessionId).collect { entities ->
+                val maxEntitySeq = entities.maxOfOrNull { it.seq } ?: 0L
+                if (maxEntitySeq > latestRenderedRecordSeq) {
+                    latestRenderedRecordSeq = maxEntitySeq
+                }
                 val rendered = entities.mapNotNull { mapRecordEntityToUi(it) }
-                _uiState.update { it.copy(messages = rendered) }
+                _uiState.update { state ->
+                    val targetClearSeq = pendingClearStreamingAtSeq
+                    if (targetClearSeq != null && maxEntitySeq >= targetClearSeq) {
+                        pendingClearStreamingAtSeq = null
+                        state.copy(
+                            messages = rendered,
+                            streamingText = "",
+                            streamingThinking = "",
+                            streamingTools = emptyList(),
+                        )
+                    } else {
+                        state.copy(messages = rendered)
+                    }
+                }
             }
         }
     }
@@ -219,21 +256,29 @@ class ChatSessionViewModel @Inject constructor(
             while (true) {
                 var stopLoop = false
                 try {
-                    chatRepository.streamSession(host, sessionId, lastStreamSeq).collect { update ->
+                    chatRepository.streamSession(host, sessionId, cursorTracker.lastSseEventSeq).collect { update ->
                         when (update) {
                             SessionStreamUpdate.Connected -> {
                                 backoffMs = 1_000L
                             }
-                            SessionStreamUpdate.ResyncRequired -> {
-                                // Exceeded 512-frame replay buffer: reload missing records cleanly.
-                                lastStreamSeq = chatRepository.syncRecords(host, sessionId, afterSeq = lastStreamSeq)
-                                clearStreamingBuffers()
+                            is SessionStreamUpdate.ResyncRequired -> {
+                                // Re-align ONLY the ephemeral SSE cursor to SessionResyncEvent.latest_seq
+                                // and recover missed persistent DAG records using lastRecordSeq.
+                                cursorTracker.onSseResyncRequired(update.event?.latestSeq)
+                                val prevRecordSeq = cursorTracker.lastRecordSeq
+                                val syncResult = chatRepository.syncRecords(
+                                    host = host,
+                                    sessionId = sessionId,
+                                    afterSeq = prevRecordSeq,
+                                )
+                                reconcileStreamingAfterRecordSync(prevRecordSeq, syncResult.latestRecordSeq, syncResult.fetchedCount)
                             }
                             is SessionStreamUpdate.Event -> {
                                 handleSessionEvent(host, sessionId, update.event)
                             }
                             is SessionStreamUpdate.Disconnected -> {
                                 if (update.httpStatusCode == 401) {
+                                    hostCoordinator.handleUnauthorized401(host.id)
                                     stopLoop = true
                                 }
                             }
@@ -242,7 +287,10 @@ class ChatSessionViewModel @Inject constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: ElloHttpException) {
-                    if (e.isUnauthorized) stopLoop = true
+                    if (e.isUnauthorized) {
+                        hostCoordinator.handleUnauthorized401(host.id)
+                        stopLoop = true
+                    }
                 } catch (_: Exception) {
                     // Retry below with bounded backoff
                 }
@@ -258,17 +306,30 @@ class ChatSessionViewModel @Inject constructor(
         sessionId: String,
         event: SessionStreamEvent,
     ) {
-        if (event.seq > lastStreamSeq) {
-            lastStreamSeq = event.seq
-        }
+        // Track SessionEventBus frame seq separately; never overwrite lastRecordSeq.
+        cursorTracker.onSseEvent(event.seq)
         when (event.event) {
             SessionEventType.RUN_STATE -> {
                 val status = event.payload["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val active = status == "running" || status == "queued"
+                if (active) {
+                    pendingClearStreamingAtSeq = null
+                }
                 _uiState.update { it.copy(isRunning = active) }
                 if (!active) {
-                    runCatching { chatRepository.syncRecords(host, sessionId, afterSeq = lastStreamSeq) }
-                    clearStreamingBuffers()
+                    val prevRecordSeq = cursorTracker.lastRecordSeq
+                    val syncResult = runCatching {
+                        chatRepository.syncRecords(host, sessionId, afterSeq = prevRecordSeq)
+                    }
+                    val err = syncResult.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    if (err is ElloHttpException && err.isUnauthorized) {
+                        hostCoordinator.handleUnauthorized401(host.id)
+                        throw err
+                    }
+                    syncResult.getOrNull()?.let { res ->
+                        reconcileStreamingAfterRecordSync(prevRecordSeq, res.latestRecordSeq, res.fetchedCount)
+                    }
                 }
             }
             SessionEventType.TEXT_DELTA -> {
@@ -340,6 +401,30 @@ class ChatSessionViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Clears live streaming buffers ONLY after confirming new persisted records arrived from
+     * `/v1/sessions/{sid}/records` and entered the observed Room list, preventing freshly
+     * streamed assistant replies from vanishing before persistence is rendered.
+     */
+    private fun reconcileStreamingAfterRecordSync(
+        prevRecordSeq: Long,
+        latestRecordSeq: Long,
+        fetchedCount: Int,
+    ) {
+        val advanced = cursorTracker.onRecordsSynced(latestRecordSeq)
+        if (advanced || fetchedCount > 0) {
+            if (latestRenderedRecordSeq >= latestRecordSeq) {
+                pendingClearStreamingAtSeq = null
+                clearStreamingBuffers()
+            } else {
+                pendingClearStreamingAtSeq = latestRecordSeq
+            }
+        } else if (latestRecordSeq == prevRecordSeq && _uiState.value.streamingText.isBlank()) {
+            // No streamed text to preserve (e.g. tool-only or already-empty turn): clear metadata.
+            clearStreamingBuffers()
+        }
+    }
+
     private fun clearStreamingBuffers() {
         _uiState.update {
             it.copy(
@@ -361,36 +446,17 @@ class ChatSessionViewModel @Inject constructor(
             ElloJson.decodeFromString(JsonObject.serializer(), entity.dataJson)
         }.getOrNull() ?: return null
 
-        val isUser = entity.role == "user" || entity.kind == "user_message"
-        val isAssistant = entity.role == "assistant" || entity.kind == "assistant_message"
-        if (!isUser && !isAssistant) return null
+        val parsed = SessionRecordParser.parse(
+            kind = entity.kind,
+            role = entity.role,
+            data = dataObj,
+        ) ?: return null
 
-        val text = extractRecordText(dataObj)
-        if (text.isBlank()) return null
-
-        val thinking = dataObj["thinking"]?.jsonPrimitive?.contentOrNull.orEmpty()
         return ChatMessageUi(
             id = entity.nodeId,
-            isUser = isUser,
-            markdownText = text,
-            thinkingText = thinking,
+            isUser = parsed.isUser,
+            markdownText = parsed.markdownText,
+            thinkingText = parsed.thinkingText,
         )
-    }
-
-    private fun extractRecordText(data: JsonObject): String {
-        data["rendered_text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
-        data["text"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
-        data["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { return it }
-
-        val parts = (data["parts"] as? JsonArray) ?: (data["content"] as? JsonArray)
-        if (parts != null) {
-            return parts.mapNotNull { el ->
-                runCatching {
-                    val obj = el.jsonObject
-                    obj["text"]?.jsonPrimitive?.contentOrNull ?: obj["content"]?.jsonPrimitive?.contentOrNull
-                }.getOrNull()
-            }.joinToString("\n")
-        }
-        return ""
     }
 }

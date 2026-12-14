@@ -9,6 +9,7 @@ import ai.ello.android.core.model.InboxResolveRequest
 import ai.ello.android.core.model.PairingExchangeCrypto
 import ai.ello.android.core.model.PairingExchangeRequest
 import ai.ello.android.core.model.PairingExchangeResponse
+import ai.ello.android.core.model.PairingUriException
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
@@ -34,6 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 /**
@@ -260,5 +262,130 @@ class PairingAndApiClientTest {
         assertTrue(sentBody.contains("\"kind\":\"cmd\""))
         assertTrue(sentBody.contains("\"decided_via\":\"app\""))
         assertTrue(sentBody.contains("\"expected_revision\":4"))
+    }
+
+    @Test
+    fun pairingRejectsExecutionNodeRoleAndInvalidTokenPrefixEvenWithValidEd25519Signature() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(tempFolder.newFolder(), "role_${UUID.randomUUID()}.preferences_pb") },
+        )
+        val hostStore = EncryptedHostStore(dataStore, InMemoryTinkAeadProvider())
+        val apiClient = ElloApiClient(httpClient, hostStore)
+        val pairingService = PairingService(apiClient, TinkEd25519PairingVerifier(), hostStore)
+
+        val endpoint = server.url("").toString().trimEnd('/')
+        val keyPair = Ed25519Sign.KeyPair.newKeyPair()
+        val signer = Ed25519Sign(keyPair.privateKey)
+        val pubB64 = Base64UrlCodec.encodeNoPad(keyPair.publicKey)
+        val fp = PairingExchangeCrypto.computePublicKeyFingerprint(keyPair.publicKey)
+        val code = Base64UrlCodec.encodeNoPad(ByteArray(16) { (it + 7).toByte() })
+        val uri = "ello://pair?v=1&e=${Base64UrlCodec.encodeNoPad(endpoint.toByteArray())}" +
+            "&c=$code&fp=$fp&r=u&x=2500000000"
+        val parsed = pairingService.parseForConfirmation(uri, nowEpochSeconds = 1_700_000_000L).getOrThrow()
+
+        fun installDispatcher(role: DeviceRole, token: String) {
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                    val reqBody = ElloJson.decodeFromString(
+                        PairingExchangeRequest.serializer(),
+                        request.body.readUtf8(),
+                    )
+                    val serverId = "srv_role_test"
+                    val deviceId = "dev_role_test"
+                    val msg = PairingExchangeCrypto.buildExchangeMessage(
+                        challenge = reqBody.challenge,
+                        serverId = serverId,
+                        deviceId = deviceId,
+                        code = reqBody.code,
+                    )
+                    val sigB64 = Base64UrlCodec.encodeNoPad(signer.sign(msg))
+                    val resp = PairingExchangeResponse(
+                        deviceId = deviceId,
+                        deviceToken = token,
+                        role = role,
+                        scopes = listOf("api:read"),
+                        serverId = serverId,
+                        serverName = "Brain",
+                        serverPublicKey = pubB64,
+                        serverFingerprint = fp,
+                        challengeSignature = sigB64,
+                    )
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setBody(ElloJson.encodeToString(PairingExchangeResponse.serializer(), resp))
+                }
+            }
+        }
+
+        // Valid signature but role == execution_node MUST be rejected
+        installDispatcher(DeviceRole.EXECUTION_NODE, "ello_dev_valid_secret")
+        val wrongRole = pairingService.completePairing(parsed, nowEpochSeconds = 1_700_000_000L)
+        assertTrue(wrongRole.exceptionOrNull() is PairingSecurityException)
+        assertTrue(hostStore.hostProfiles.first().isEmpty())
+
+        // Valid signature + ui_client role but bad token prefix MUST be rejected
+        installDispatcher(DeviceRole.UI_CLIENT, "not_an_ello_token")
+        val wrongToken = pairingService.completePairing(parsed, nowEpochSeconds = 1_700_000_000L)
+        assertTrue(wrongToken.exceptionOrNull() is PairingSecurityException)
+        assertTrue(hostStore.hostProfiles.first().isEmpty())
+    }
+
+    @Test
+    fun repairingSameServerIdCleansOldCredentialsAndNotifiesCacheHookAndHandlesIoExceptionAnd401Callback() = runTest {
+        val dataStore = PreferenceDataStoreFactory.create(
+            scope = backgroundScope,
+            produceFile = { File(tempFolder.newFolder(), "repair_${UUID.randomUUID()}.preferences_pb") },
+        )
+        var throwIoOnRead = false
+        val baseProvider = InMemoryTinkAeadProvider()
+        val ioFaultProvider = object : TinkAeadProvider {
+            override fun getOrCreateAead(): Aead {
+                if (throwIoOnRead) {
+                    throwIoOnRead = false
+                    throw IOException("Corrupted protobuf keyset pref")
+                }
+                return baseProvider.getOrCreateAead()
+            }
+
+            override fun resetCorruptedKeyset() {
+                baseProvider.resetCorruptedKeyset()
+            }
+        }
+        val hostStore = EncryptedHostStore(dataStore, ioFaultProvider)
+        val cleanedProfileIds = mutableListOf<String>()
+        hostStore.setReplacedHostCleanupHook { ids -> cleanedProfileIds.addAll(ids) }
+
+        val endpoint = server.url("").toString().trimEnd('/')
+        val oldProfile = HostProfile("host_old", "srv_same", "Brain", endpoint, "AAAAAAAAAAA", "dev_1", "11111111", addedAtEpochMs = 1L)
+        val newProfile = HostProfile("host_new", "srv_same", "Brain", endpoint, "AAAAAAAAAAA", "dev_2", "22222222", addedAtEpochMs = 2L)
+        hostStore.savePairedHost(oldProfile, HostCredentials("host_old", "dev_1", "ello_dev_old", "pub", "AAAAAAAAAAA"))
+
+        val replaced = hostStore.savePairedHost(newProfile, HostCredentials("host_new", "dev_2", "ello_dev_new", "pub", "AAAAAAAAAAA"))
+        assertEquals(listOf("host_old"), replaced)
+        assertEquals(listOf("host_old"), cleanedProfileIds)
+        assertNull(hostStore.getCredentials("host_old"))
+        assertEquals("ello_dev_new", hostStore.getCredentials("host_new")?.deviceToken)
+
+        // IOException during Tink keyset read triggers recovery cleanly instead of crashing
+        throwIoOnRead = true
+        assertNull(hostStore.getCredentials("host_new"))
+        assertTrue(hostStore.keystoreResetNotice.value)
+        assertEquals(1, baseProvider.resetCount)
+
+        // Restore valid creds and verify ElloApiClient invokes 401 listener & rejects public HTTP
+        hostStore.savePairedHost(newProfile, HostCredentials("host_new", "dev_2", "ello_dev_live", "pub", "AAAAAAAAAAA"))
+        val apiClient = ElloApiClient(httpClient, hostStore)
+        val unauthorizedIds = mutableListOf<String>()
+        apiClient.setUnauthorizedListener { hostId -> unauthorizedIds.add(hostId) }
+
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"detail":"revoked"}"""))
+        val err = runCatching { apiClient.listPendingInbox(newProfile) }.exceptionOrNull()
+        assertTrue(err is ElloHttpException && err.isUnauthorized)
+        assertEquals(listOf("host_new"), unauthorizedIds)
+
+        val publicHost = newProfile.copy(endpoint = "http://8.8.8.8:8765")
+        val blocked = runCatching { apiClient.bootstrap(publicHost) }.exceptionOrNull()
+        assertTrue(blocked is PairingUriException.CleartextPublicEndpointNotAllowed)
     }
 }

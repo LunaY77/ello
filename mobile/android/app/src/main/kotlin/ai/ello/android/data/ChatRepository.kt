@@ -10,6 +10,7 @@ import ai.ello.android.core.model.MessageIngressRequest
 import ai.ello.android.core.model.MessageSegment
 import ai.ello.android.core.model.SessionCreateRequest
 import ai.ello.android.core.model.SessionKind
+import ai.ello.android.core.model.SessionResyncEvent
 import ai.ello.android.core.model.SessionStreamEvent
 import ai.ello.android.core.model.StreamChannel
 import ai.ello.android.core.network.ElloApiClient
@@ -26,9 +27,15 @@ import javax.inject.Singleton
 sealed class SessionStreamUpdate {
     data object Connected : SessionStreamUpdate()
     data class Event(val event: SessionStreamEvent) : SessionStreamUpdate()
-    data object ResyncRequired : SessionStreamUpdate()
+    data class ResyncRequired(val event: SessionResyncEvent? = null) : SessionStreamUpdate()
     data class Disconnected(val httpStatusCode: Int?, val cause: Throwable?) : SessionStreamUpdate()
 }
+
+/** Result of syncing DAG records from `GET /v1/sessions/{sid}/records`. */
+data class RecordSyncResult(
+    val latestRecordSeq: Long,
+    val fetchedCount: Int,
+)
 
 /**
  * Handles session resolution, historical record caching in Room, idempotent message sending,
@@ -80,7 +87,7 @@ class ChatRepository @Inject constructor(
         host: HostProfile,
         sessionId: String,
         afterSeq: Long? = null,
-    ): Long {
+    ): RecordSyncResult {
         val resp = apiClient.getSessionRecords(host, sessionId, afterSeq = afterSeq, limit = 100)
         val entities = resp.items.map { item ->
             SessionRecordEntity(
@@ -98,7 +105,8 @@ class ChatRepository @Inject constructor(
         if (entities.isNotEmpty()) {
             sessionDao.upsertRecords(entities)
         }
-        return sessionDao.getLatestRecordSeq(host.id, sessionId) ?: 0L
+        val latest = sessionDao.getLatestRecordSeq(host.id, sessionId) ?: 0L
+        return RecordSyncResult(latestRecordSeq = latest, fetchedCount = entities.size)
     }
 
     /** Sends a user message with an `Idempotency-Key`, extracting `@bot` mention tokens into structured segments. */
@@ -136,7 +144,10 @@ class ChatRepository @Inject constructor(
                 SseStreamMessage.Opened -> emit(SessionStreamUpdate.Connected)
                 is SseStreamMessage.Event -> {
                     if (msg.type == "resync_required") {
-                        emit(SessionStreamUpdate.ResyncRequired)
+                        val resyncEvent = runCatching {
+                            ElloJson.decodeFromString(SessionResyncEvent.serializer(), msg.data)
+                        }.getOrNull()
+                        emit(SessionStreamUpdate.ResyncRequired(resyncEvent))
                     } else {
                         val parsed = runCatching {
                             ElloJson.decodeFromString(SessionStreamEvent.serializer(), msg.data)
