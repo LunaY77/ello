@@ -72,19 +72,8 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 场景 2A：浅色主题配对接入页（本机服务 + 粘贴配对链接 + 折叠手动入口）。 */
-export const Light: Story = {};
-
-/** 场景 2A：暗色主题配对接入页。 */
-export const Dark: Story = {
-  decorators: [
-    (Story) => (
-      <div className="dark min-h-dvh bg-background text-foreground">
-        <Story />
-      </div>
-    ),
-  ],
-};
+/** 场景 2A：配对接入页（本机服务 + 粘贴配对链接 + 折叠手动入口；亮/暗双主题自动覆盖）。 */
+export const Default: Story = {};
 
 /** 粘贴有效配对链接后的即时解析预览条（端点 + fp + 角色胶囊）。 */
 export const PairingParsed: Story = {
@@ -112,8 +101,8 @@ export const VerificationError: Story = {
   },
 };
 
-/** 场景 2B：浅色主题 401 单色吊销重连卡（零大面积红/琥珀铺底）。 */
-export const Revoked401Light: Story = {
+/** 场景 2B：401 单色吊销重连卡（零大面积红/琥珀铺底；亮/暗双主题自动覆盖）。 */
+export const Revoked401: Story = {
   render: () => (
     <RevokedUnauthorizedCard
       connection={{
@@ -126,24 +115,5 @@ export const Revoked401Light: Story = {
       }}
       otherProfilesOverride={SAMPLE_OTHER_HOSTS}
     />
-  ),
-};
-
-/** 场景 2B：暗色主题 401 单色吊销重连卡。 */
-export const Revoked401Dark: Story = {
-  render: () => (
-    <div className="dark min-h-dvh bg-background text-foreground">
-      <RevokedUnauthorizedCard
-        connection={{
-          source: 'paired',
-          baseUrl: 'http://100.64.12.8:8765',
-          profileId: 'host_win_brain',
-          name: 'Windows 主脑',
-          deviceId: 'dev_01JW8M',
-          deviceName: 'Mac 桌面端',
-        }}
-        otherProfilesOverride={SAMPLE_OTHER_HOSTS}
-      />
-    </div>
   ),
 };

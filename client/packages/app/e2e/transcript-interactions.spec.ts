@@ -1,11 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -15,12 +11,7 @@ test.afterEach(async () => {
 });
 
 async function connect(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
-  await expect(page.getByRole('navigation', { name: 'Bots' })).toBeVisible();
+  await connectToShell(page);
 }
 
 test('frameless 3-level trace, 3-tier noise filter, turn rail, Reply quote bar, and safe dual-mode Rewind/Restore', async ({

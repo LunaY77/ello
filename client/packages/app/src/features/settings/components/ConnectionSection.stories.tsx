@@ -163,8 +163,8 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 场景 3：浅色主题「服务连接」+「已配对设备与执行节点」+「已保存主机」。 */
-export const Light: Story = {
+/** 场景 3：「服务连接」+「已配对设备与执行节点」+「已保存主机」（亮/暗双主题自动覆盖）。 */
+export const Default: Story = {
   decorators: [
     (Story) => (
       <SettingsStoryBoundary
@@ -176,7 +176,6 @@ export const Light: Story = {
           deviceId: 'dev_01JW8M',
         }}
         connection={connectionOf({ health: HEALTHY_HEALTH })}
-        theme="light"
       >
         <Story />
       </SettingsStoryBoundary>
@@ -184,31 +183,8 @@ export const Light: Story = {
   ],
 };
 
-/** 场景 3：暗色主题「服务连接」+「已配对设备与执行节点」+「已保存主机」。 */
-export const Dark: Story = {
-  decorators: [
-    (Story) => (
-      <div className="dark rounded-xl bg-background p-6 text-foreground">
-        <SettingsStoryBoundary
-          savedConnection={{
-            source: 'paired',
-            baseUrl: 'http://100.64.12.8:8765',
-            profileId: 'host_win_brain',
-            name: 'Windows 主脑',
-            deviceId: 'dev_01JW8M',
-          }}
-          connection={connectionOf({ health: HEALTHY_HEALTH })}
-          theme="dark"
-        >
-          <Story />
-        </SettingsStoryBoundary>
-      </div>
-    ),
-  ],
-};
-
-/** 场景 4：浅色主题「添加设备」白底高对比 QR 配对码弹窗。 */
-export const AddDeviceModalLight: Story = {
+/** 场景 4：「添加设备」白底高对比 QR 配对码弹窗（亮/暗双主题自动覆盖）。 */
+export const AddDeviceModal: Story = {
   args: {
     defaultAddDeviceOpen: true,
     initialCodeOverride: STORY_PAIRING_CODE,
@@ -225,38 +201,9 @@ export const AddDeviceModalLight: Story = {
           deviceId: 'dev_01JW8M',
         }}
         connection={connectionOf({ health: HEALTHY_HEALTH })}
-        theme="light"
       >
         <Story />
       </SettingsStoryBoundary>
-    ),
-  ],
-};
-
-/** 场景 4：暗色主题「添加设备」白底高对比 QR 配对码弹窗。 */
-export const AddDeviceModalDark: Story = {
-  args: {
-    defaultAddDeviceOpen: true,
-    initialCodeOverride: STORY_PAIRING_CODE,
-    remainingSecondsOverride: 299,
-  },
-  decorators: [
-    (Story) => (
-      <div className="dark rounded-xl bg-background p-6 text-foreground">
-        <SettingsStoryBoundary
-          savedConnection={{
-            source: 'paired',
-            baseUrl: 'http://100.64.12.8:8765',
-            profileId: 'host_win_brain',
-            name: 'Windows 主脑',
-            deviceId: 'dev_01JW8M',
-          }}
-          connection={connectionOf({ health: HEALTHY_HEALTH })}
-          theme="dark"
-        >
-          <Story />
-        </SettingsStoryBoundary>
-      </div>
     ),
   ],
 };
@@ -348,7 +295,6 @@ export const Overflow: Story = {
               'https://ello-gateway.internal.example.com:18765/workspaces/team-alpha/environments/production/shell',
           }}
           connection={connectionOf({ health: OVERFLOW_HEALTH })}
-          theme="light"
         >
           <Story />
         </SettingsStoryBoundary>

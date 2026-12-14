@@ -117,7 +117,9 @@ export const webCredentials: Credentials = {
     Promise.resolve(
       Boolean(
         sessionStorage.getItem(webTokenKey(connection)) ??
-        sessionStorage.getItem(SESSION_TOKEN_KEY),
+        (connection.profileId
+          ? null
+          : sessionStorage.getItem(SESSION_TOKEN_KEY)),
       ),
     ),
   load: (connection) =>

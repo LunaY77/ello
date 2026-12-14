@@ -6,6 +6,7 @@ import {
   mkdirSync,
   openSync,
   readSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeFileSync,
@@ -25,18 +26,25 @@ export const DEFAULT_LOCAL_API_PORT = 8765;
 export const LEGACY_REMOTE_PROFILE_ID = 'host_legacy_remote';
 
 const PROFILE_ID_SAFE_PATTERN = /^[A-Za-z0-9_-]{1,96}$/;
+const WINDOWS_RESERVED_DEVICE_NAME_PATTERN =
+  /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
 const MAX_CONFIG_TOML_BYTES = 256 * 1024;
 
-/** 严格校验多主机书签 ID：仅允许 `[A-Za-z0-9_-]{1,96}`，阻断路径穿越、ADS 与非法字符。 */
+/**
+ * 严格校验多主机书签 ID：
+ * - 不做静默 `trim()`，直接拒绝任何前导/尾部空白与末尾点号；
+ * - 仅允许 `[A-Za-z0-9_-]{1,96}`，阻断路径穿越、ADS 与非法字符；
+ * - 显式拒绝 Windows 保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`，大小写不敏感）。
+ */
 export function validateProfileId(raw: string): string {
-  if (typeof raw !== 'string') {
+  if (
+    typeof raw !== 'string' ||
+    !PROFILE_ID_SAFE_PATTERN.test(raw) ||
+    WINDOWS_RESERVED_DEVICE_NAME_PATTERN.test(raw)
+  ) {
     throw new Error('profileId 不合法');
   }
-  const trimmed = raw.trim();
-  if (!PROFILE_ID_SAFE_PATTERN.test(trimmed)) {
-    throw new Error('profileId 不合法');
-  }
-  return trimmed;
+  return raw;
 }
 
 /** 校验并修剪 Token：非空、<= 4096 字节、禁止 CR/LF。 */
@@ -392,9 +400,11 @@ export class DesktopTokenStore {
         ? this.resolveProfileTokenPath(profileId)
         : this.remoteTokenPath;
     const parentDir = path.dirname(targetPath);
+    this.assertNotSymlink(this.userDataDir, '拒绝写入符号链接目录');
     mkdirSync(parentDir, { recursive: true, mode: 0o700 });
     this.assertNotSymlink(parentDir, '拒绝写入符号链接目录');
     this.assertNotSymlink(targetPath, '拒绝写入符号链接目标');
+    this.assertWithinUserDataDir(parentDir, '拒绝写入越界目录');
 
     const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
     writeFileSync(tmpPath, encrypted, { mode: 0o600 });
@@ -403,6 +413,7 @@ export class DesktopTokenStore {
 
   /**
    * 清除指定主机（或旧版单连接）已保存的加密 Token 文件；不存在时静默成功，绝不影响其他主机。
+   * 删除前强制校验 `userDataDir`、`profile-tokens` 父目录与目标文件均非符号链接/Windows NTFS Junction 且位于 `userDataDir` 内。
    */
   clearRemoteToken(profileId?: string): void {
     if (profileId !== undefined) {
@@ -429,7 +440,73 @@ export class DesktopTokenStore {
     }
   }
 
+  /** 校验已存在的目录路径非符号链接/NTFS Junction 且确实为目录；目录不存在时返回 false。 */
+  private assertSafeExistingDirectory(
+    dirPath: string,
+    message: string,
+  ): boolean {
+    let stat;
+    try {
+      stat = lstatSync(dirPath);
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return false;
+      }
+      throw err;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error(message);
+    }
+    return true;
+  }
+
+  /** 通过 `realpathSync` 验证父目录真实路径严格落于 `userDataDir` 边界之内，阻断任意重解析点逃逸。 */
+  private assertWithinUserDataDir(parentDir: string, message: string): void {
+    const realRoot = realpathSync(this.userDataDir);
+    const realParent = realpathSync(parentDir);
+    const rel = path.relative(realRoot, realParent);
+    if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error(message);
+    }
+  }
+
   private unlinkIfPresent(targetPath: string): void {
+    const parentDir = path.dirname(targetPath);
+    // 1. 校验 userDataDir 与直接父目录均非符号链接/Windows NTFS Junction
+    if (
+      !this.assertSafeExistingDirectory(
+        this.userDataDir,
+        '拒绝在符号链接目录中清除远端 token',
+      )
+    ) {
+      return;
+    }
+    if (
+      parentDir !== this.userDataDir &&
+      !this.assertSafeExistingDirectory(
+        parentDir,
+        '拒绝在符号链接目录中清除远端 token',
+      )
+    ) {
+      return;
+    }
+    // 2. realpath 边界兜底，绝不沿 Junction/挂载点删除 userDataDir 外部文件
+    this.assertWithinUserDataDir(parentDir, '拒绝清除越界目录中的远端 token');
+
+    // 3. 校验目标文件本身非符号链接且为普通文件
+    let targetStat;
+    try {
+      targetStat = lstatSync(targetPath);
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return;
+      }
+      throw new Error('清除远端 token 失败', { cause: err });
+    }
+    if (targetStat.isSymbolicLink() || !targetStat.isFile()) {
+      throw new Error('拒绝清除符号链接目标');
+    }
+
     try {
       unlinkSync(targetPath);
     } catch (err) {

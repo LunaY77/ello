@@ -25,6 +25,17 @@ export const HOST_PROFILE_ID_LOCAL = 'host_local';
 export const HOST_PROFILE_ID_LEGACY_REMOTE = 'host_legacy_remote';
 
 const SAFE_HOST_PROFILE_ID_RE = /^[A-Za-z0-9_-]{1,96}$/;
+const WINDOWS_RESERVED_DEVICE_NAME_RE =
+  /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
+
+/** 与 Electron `validateProfileId` 1:1 对齐：拒绝空白、越界字符及 Windows 保留设备名。 */
+function isSafeHostProfileId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    SAFE_HOST_PROFILE_ID_RE.test(value) &&
+    !WINDOWS_RESERVED_DEVICE_NAME_RE.test(value)
+  );
+}
 
 /**
  * 多主机书签结构（RFC-3A Wave 3，`ello.prefs` v6）：
@@ -671,7 +682,9 @@ function sanitizeSavedConnection(raw: unknown): SavedConnection | null {
     return null;
   }
   const baseUrl = normalizeBaseUrl(raw.baseUrl);
-  const profileId = optionalNonEmptyString(raw.profileId);
+  const profileId = isSafeHostProfileId(raw.profileId)
+    ? raw.profileId
+    : undefined;
   const name = optionalNonEmptyString(raw.name);
   const serverId = optionalNonEmptyString(raw.serverId);
   const serverPublicKey = optionalNonEmptyString(raw.serverPublicKey);
@@ -681,9 +694,7 @@ function sanitizeSavedConnection(raw: unknown): SavedConnection | null {
   return {
     source: raw.source,
     baseUrl,
-    ...(profileId && SAFE_HOST_PROFILE_ID_RE.test(profileId)
-      ? { profileId }
-      : {}),
+    ...(profileId ? { profileId } : {}),
     ...(name ? { name } : {}),
     ...(serverId ? { serverId } : {}),
     ...(serverPublicKey ? { serverPublicKey } : {}),
@@ -700,8 +711,8 @@ export function sanitizeHostProfiles(raw: unknown): SavedHostProfile[] {
   const out: SavedHostProfile[] = [];
   for (const item of raw) {
     if (!isRecord(item)) continue;
-    const id = optionalNonEmptyString(item.id);
-    if (!id || !SAFE_HOST_PROFILE_ID_RE.test(id) || seen.has(id)) continue;
+    if (!isSafeHostProfileId(item.id) || seen.has(item.id)) continue;
+    const id = item.id;
     if (!isHostProfileSource(item.source)) continue;
     if (typeof item.baseUrl !== 'string' || !isAllowedBaseUrl(item.baseUrl)) {
       continue;
@@ -875,10 +886,7 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   if ('hostProfiles' in raw && Array.isArray(raw.hostProfiles)) {
     out.hostProfiles = sanitizeHostProfiles(raw.hostProfiles);
   }
-  if (
-    typeof raw.activeHostProfileId === 'string' &&
-    SAFE_HOST_PROFILE_ID_RE.test(raw.activeHostProfileId)
-  ) {
+  if (isSafeHostProfileId(raw.activeHostProfileId)) {
     out.activeHostProfileId = raw.activeHostProfileId;
   } else if (raw.activeHostProfileId === null) {
     out.activeHostProfileId = null;

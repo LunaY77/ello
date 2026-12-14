@@ -117,27 +117,49 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
+interface ValidatedProxyTarget {
+  url: URL;
+  normalizedBasePath: string;
+}
+
 /**
- * 校验并拼接受控代理目标 URL（完整保留 `proxy.rs` 安全红线）：
- * - `local` 仅允许回环地址；
- * - `manual` 仅允许 `https:` 或回环 `http:`，拒绝内嵌凭据；
- * - 路径强制限定 `/v1` 前缀且禁止 `..`、`.`、反斜杠、`@` 与控制字符。
+ * 内部校验并解析受控代理目标 URL 与规范化反代子路径：
+ * - 严格拒绝 `baseUrl` 中的控制字符、内嵌凭据、查询参数 `?`、片段 `#`、反斜杠、相对路径段与 `/v1/*` 前缀；
+ * - `local` 仅允许回环地址且不允许附加子路径；
+ * - `manual` / `paired` 仅允许 `https:` 或受信任私网/Tailscale/回环 `http:`；
+ * - `reqPath` 严格拒绝控制字符、`#`、反斜杠、`@` 与未规范化前的 `.` / `..` / 编码穿越；
+ * - 构造最终规范化 `URL` 后统一基于 `finalUrl.pathname` 校验 `/v1` 边界。
  */
-export function validateProxyTargetUrl(
+function resolveValidatedProxyTarget(
   source: ProxyTokenSource,
   baseUrl: string,
   reqPath: string,
-): URL {
-  const trimmedBase = baseUrl.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+): ValidatedProxyTarget {
+  if (hasControlChar(baseUrl)) {
+    throw new Error('服务地址包含非法字符');
+  }
+  const rawBase = baseUrl.trim();
+  if (
+    !rawBase ||
+    rawBase.includes('?') ||
+    rawBase.includes('#') ||
+    rawBase.includes('\\')
+  ) {
+    throw new Error('服务地址不允许包含查询参数、片段标识符或非法字符');
+  }
+
   let parsedBase: URL;
   try {
-    parsedBase = new URL(trimmedBase);
+    parsedBase = new URL(rawBase);
   } catch {
     throw new Error(`无效的服务地址: ${baseUrl}`);
   }
 
   if (parsedBase.username || parsedBase.password) {
     throw new Error('服务地址不允许包含用户名或密码');
+  }
+  if (parsedBase.search !== '' || parsedBase.hash !== '') {
+    throw new Error('服务地址不允许包含查询参数或片段标识符');
   }
 
   if (source === 'local') {
@@ -159,11 +181,49 @@ export function validateProxyTargetUrl(
     }
   }
 
+  // 在 WHATWG URL 折叠 `..`/`.` 之前校验原始 baseUrl 路径，阻断相对段与编码穿越
+  const rawAfterScheme = rawBase.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '');
+  const slashIdx = rawAfterScheme.indexOf('/');
+  const rawBasePath = slashIdx >= 0 ? rawAfterScheme.slice(slashIdx) : '';
+  if (
+    rawBasePath &&
+    (rawBasePath
+      .split('/')
+      .some((segment) => segment === '..' || segment === '.') ||
+      /%2e|%2f|%5c/i.test(rawBasePath))
+  ) {
+    throw new Error('服务地址路径不允许包含相对跳转段');
+  }
+
+  const cleanedBasePath = parsedBase.pathname.replace(/\/+$/, '');
+  const normalizedBasePath =
+    cleanedBasePath === '/v1'
+      ? ''
+      : cleanedBasePath.endsWith('/v1')
+        ? cleanedBasePath.slice(0, -3)
+        : cleanedBasePath;
+
+  if (
+    normalizedBasePath.includes('//') ||
+    normalizedBasePath === '/v1' ||
+    normalizedBasePath.startsWith('/v1/') ||
+    normalizedBasePath.includes('/v1/')
+  ) {
+    throw new Error('服务地址路径前缀不合法');
+  }
+  if (source === 'local' && normalizedBasePath !== '') {
+    throw new Error('本机连接不允许附加子路径');
+  }
+
   if (hasControlChar(reqPath)) {
     throw new Error('请求路径包含非法字符');
   }
   const trimmedPath = reqPath.trim();
-  if (trimmedPath.includes('\\') || trimmedPath.includes('@')) {
+  if (
+    trimmedPath.includes('#') ||
+    trimmedPath.includes('\\') ||
+    trimmedPath.includes('@')
+  ) {
     throw new Error('请求路径包含非法字符');
   }
   if (!(
@@ -186,15 +246,46 @@ export function validateProxyTargetUrl(
 
   let target: URL;
   try {
-    target = new URL(`${trimmedBase}${trimmedPath}`);
+    target = new URL(`${parsedBase.origin}${normalizedBasePath}${trimmedPath}`);
   } catch {
     throw new Error('拼接目标地址失败');
   }
 
-  if (target.host !== parsedBase.host || target.port !== parsedBase.port) {
+  if (
+    target.origin !== parsedBase.origin ||
+    target.host !== parsedBase.host ||
+    target.port !== parsedBase.port
+  ) {
     throw new Error('请求路径试图改变目标主机或端口');
   }
-  return target;
+  if (target.hash !== '') {
+    throw new Error('请求路径包含非法字符');
+  }
+
+  // 统一基于规范化后的 finalUrl.pathname 复核 `/v1` 边界，杜绝拼接绕过
+  const expectedV1Prefix = `${normalizedBasePath}/v1`;
+  if (
+    target.pathname !== expectedV1Prefix &&
+    !target.pathname.startsWith(`${expectedV1Prefix}/`)
+  ) {
+    throw new Error('代理仅允许访问 /v1/* 接口');
+  }
+
+  return { url: target, normalizedBasePath };
+}
+
+/**
+ * 校验并拼接受控代理目标 URL（完整保留 `proxy.rs` 安全红线）：
+ * - `local` 仅允许回环地址且禁止附加子路径；
+ * - `manual` / `paired` 仅允许 `https:` 或私网/Tailscale/回环 `http:`，拒绝内嵌凭据、`?`、`#` 与路径穿越；
+ * - 路径强制限定 `/v1` 前缀且禁止 `#`、`..`、`.`、反斜杠、`@` 与控制字符。
+ */
+export function validateProxyTargetUrl(
+  source: ProxyTokenSource,
+  baseUrl: string,
+  reqPath: string,
+): URL {
+  return resolveValidatedProxyTarget(source, baseUrl, reqPath).url;
 }
 
 /** 校验 HTTP 方法白名单。 */
@@ -275,16 +366,23 @@ export class DesktopApiProxy {
 
   /** 受控 HTTP 转发：注入 Bearer Token（仅 `POST /v1/pairing/exchange` 允许匿名）并限制最大 32MB 响应体。 */
   async proxyHttp(request: ProxyHttpRequest): Promise<ProxyHttpResponse> {
-    const url = validateProxyTargetUrl(
+    const { url, normalizedBasePath } = resolveValidatedProxyTarget(
       request.source,
       request.baseUrl,
       request.path,
     );
     const method = parseProxyMethod(request.method);
-    const pathWithoutQuery = request.path.trim().split('?')[0] ?? request.path;
     let token: string | null;
     if (request.anonymous) {
-      if (method !== 'POST' || pathWithoutQuery !== '/v1/pairing/exchange') {
+      const expectedAnonymousPath = `${normalizedBasePath}/v1/pairing/exchange`;
+      if (
+        method !== 'POST' ||
+        url.pathname !== expectedAnonymousPath ||
+        url.search !== '' ||
+        url.hash !== '' ||
+        request.path.includes('?') ||
+        request.path.includes('#')
+      ) {
         throw new Error('匿名代理仅允许用于 POST /v1/pairing/exchange');
       }
       token = null;

@@ -78,19 +78,8 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 场景 1：浅色主题侧栏底部多主机秒切弹出面板。 */
-export const Light: Story = {};
-
-/** 场景 1：暗色主题侧栏底部多主机秒切弹出面板。 */
-export const Dark: Story = {
-  decorators: [
-    (Story) => (
-      <div className="dark bg-background p-4 text-foreground">
-        <Story />
-      </div>
-    ),
-  ],
-};
+/** 场景 1：侧栏底部多主机秒切弹出面板（亮/暗双主题由 Storybook 与 verify-storybook 自动覆盖）。 */
+export const Default: Story = {};
 
 /** 连接中态：主机状态圆点转为中性灰。 */
 export const Connecting: Story = {

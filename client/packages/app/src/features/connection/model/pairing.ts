@@ -41,14 +41,16 @@ export class PairingVerificationError extends Error {
     | 'fingerprint_mismatch'
     | 'signature_invalid'
     | 'malformed_response'
-    | 'role_mismatch';
+    | 'role_mismatch'
+    | 'expired';
 
   constructor(
     reason:
       | 'fingerprint_mismatch'
       | 'signature_invalid'
       | 'malformed_response'
-      | 'role_mismatch',
+      | 'role_mismatch'
+      | 'expired',
     message = '主脑身份校验未通过',
   ) {
     super(message);
@@ -382,6 +384,9 @@ export async function exchangePairingLink(
       'role_mismatch',
       '此配对链接仅用于执行节点，请生成客户端配对链接',
     );
+  }
+  if (parsed.expiresUnix <= Math.floor(Date.now() / 1000)) {
+    throw new PairingVerificationError('expired', '配对码已过期');
   }
 
   const platform = options.platform ?? detectClientDevicePlatform();

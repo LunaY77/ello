@@ -1,5 +1,5 @@
 import { useQueryClient } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -160,6 +160,8 @@ describe('ConnectionGate & RFC-3A Wave 3 multi-host / pairing / 401 flows', () =
   it('shows monochrome .security-surface 401 card, stops retries, clears ONLY revoked host token, and preserves other hosts', async () => {
     const backend = new FakeBackend();
     const shell = createTestShell(backend);
+    const sleepSpy = vi.fn(shell.sleep.sleep);
+    shell.shellOptions.sleep = sleepSpy;
     const clearedKeys: string[] = [];
 
     // 预置两台已保存主机：主机 A（将被 401 吊销）和主机 B（应保持完好）
@@ -230,9 +232,15 @@ describe('ConnectionGate & RFC-3A Wave 3 multi-host / pairing / 401 flows', () =
     expect(tokenByProfile.has('host_win_brain')).toBe(false);
     expect(tokenByProfile.get('host_other_brain')).toBe('healthy-other-token');
 
-    // 401 后立即停止重连循环
+    // 401 后立即停止重连循环：不登记任何退避 sleep，推进假时钟与微任务均不触发新请求
     const reqCountAt401 = backend.requests.length;
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(sleepSpy).not.toHaveBeenCalled();
+    expect(shell.sleep.pending).toEqual([]);
+    expect(shell.sleep.fire()).toBe(0);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(backend.requests.length).toBe(reqCountAt401);
   });
 

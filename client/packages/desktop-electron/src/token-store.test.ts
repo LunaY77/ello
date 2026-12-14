@@ -1,7 +1,10 @@
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
+  rmdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -284,5 +287,71 @@ describe('DesktopTokenStore & local token security', () => {
     store.clearRemoteToken('host_prof_a');
     expect(store.loadRemoteToken('host_prof_a')).toBeNull();
     expect(store.loadRemoteToken('host_prof_b')).toBe('token-host-b');
+  });
+
+  it('rejects Windows reserved device names and leading/trailing whitespace in profileId, and refuses clearRemoteToken across NTFS Junction/symlink', () => {
+    // 1. 拒绝前导/尾部空白（禁止静默 trim）与末尾点号
+    for (const badWhitespaceOrDot of [
+      'host_a ',
+      ' host_a',
+      ' host_a ',
+      '\thost_a',
+      'host_a\n',
+      'host_a.',
+    ]) {
+      expect(() => validateProfileId(badWhitespaceOrDot)).toThrow(/profileId/);
+    }
+
+    // 2. 拒绝 Windows 保留设备名（大小写不敏感）
+    for (const reserved of [
+      'CON',
+      'con',
+      'PRN',
+      'Aux',
+      'NUL',
+      'nul',
+      'COM1',
+      'com9',
+      'LPT1',
+      'lpt9',
+      'CON.txt',
+    ]) {
+      expect(() => validateProfileId(reserved)).toThrow(/profileId/);
+    }
+
+    // 3. Windows NTFS Directory Junction / POSIX symlink 下 clearRemoteToken 严禁删除外部目录文件
+    const userDataDir = createTempDir('ello-junction-user-');
+    const victimDir = createTempDir('ello-junction-victim-');
+    const victimFile = path.join(victimDir, 'target.enc');
+    writeFileSync(victimFile, 'external-protected-file', 'utf8');
+
+    const store = new DesktopTokenStore({
+      userDataDir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`sealed:${plain}`, 'utf8'),
+        decryptString: (buf) => buf.toString('utf8').slice('sealed:'.length),
+      },
+    });
+
+    symlinkSync(
+      victimDir,
+      store.profileTokensDir,
+      process.platform === 'win32' ? 'junction' : undefined,
+    );
+    try {
+      expect(() => {
+        store.clearRemoteToken('target');
+      }).toThrow(/符号链接|越界/);
+      expect(existsSync(victimFile)).toBe(true);
+      expect(readFileSync(victimFile, 'utf8')).toBe('external-protected-file');
+    } finally {
+      // 仅移除目录连接点本身，绝不递归触碰目标目录
+      if (process.platform === 'win32') {
+        rmdirSync(store.profileTokensDir);
+      } else {
+        rmSync(store.profileTokensDir, { force: true });
+      }
+    }
   });
 });
