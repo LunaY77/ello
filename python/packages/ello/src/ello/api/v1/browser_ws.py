@@ -71,7 +71,8 @@ router = APIRouter(tags=["browser"])
     dependencies=[Depends(require_auth), Depends(require_not_draining)],
 )
 async def list_hosts(bridge: HostBridgeDep) -> HostListResponse:
-    """返回当前在线的桌面宿主清单。"""
+    """返回当前在线的执行宿主清单（含能力清单、`lease_epoch` 与多节点元数据）。"""
+    await bridge.prune_stale_hosts()
     return HostListResponse(items=bridge.registry.list_hosts(only_alive=True))
 
 

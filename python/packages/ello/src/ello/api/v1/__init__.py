@@ -16,6 +16,7 @@ from .devices import router as devices_router
 from .events import router as events_router
 from .fs import router as fs_router
 from .harnesses import router as harnesses_router
+from .host_artifacts import router as host_artifacts_router
 from .inbox import router as inbox_router
 from .items import router as items_router
 from .memory import router as memory_router
@@ -58,6 +59,7 @@ v1_router.include_router(connectors_router)
 v1_router.include_router(connectors_webhook_router)
 v1_router.include_router(workflows_router)
 v1_router.include_router(browser_router)
+v1_router.include_router(host_artifacts_router)
 v1_router.include_router(workbench_router)
 v1_router.include_router(swarm_router)
 v1_router.include_router(observability_router)

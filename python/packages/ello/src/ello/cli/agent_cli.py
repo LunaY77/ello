@@ -74,15 +74,19 @@ USAGE_HINTS: Mapping[str, str] = {
     ),
     "browser": "ello browser tabs|open|snapshot|action|batch|close|handoff-resume --json",
     "browser tabs": "ello browser tabs [--session-id '<sid>'] --json",
-    "browser open": "ello browser open --profile-id '<pid>' --url 'https://...' [--title '<title>'] --json",
-    "browser snapshot": "ello browser snapshot --tab-id 'btab_...' [--delta/--no-delta] [--selector '<css>'] --json",
+    "browser open": (
+        "ello browser open --profile-id '<pid>' --url 'https://...' [--title '<title>'] [--on '<host>'] --json"
+    ),
+    "browser snapshot": (
+        "ello browser snapshot --tab-id 'btab_...' [--delta/--no-delta] [--selector '<css>'] [--on '<host>'] --json"
+    ),
     "browser action": (
         "ello browser action --tab-id 'btab_...' --action click|fill|goto|... "
-        "[--ref '@e1'] [--selector '<css>'] [--value '<text>'] [--url 'https://...'] --json"
+        "[--ref '@e1'] [--selector '<css>'] [--value '<text>'] [--url 'https://...'] [--on '<host>'] --json"
     ),
     "browser batch": (
         "ello browser batch --tab-id 'btab_...' "
-        '--steps-json \'[{"action":"click","ref":"@e1"}]\' [--bail/--no-bail] --json'
+        '--steps-json \'[{"action":"click","ref":"@e1"}]\' [--bail/--no-bail] [--on \'<host>\'] --json'
     ),
     "browser close": "ello browser close --tab-id 'btab_...' [--force] --json",
     "browser handoff-resume": (
@@ -743,6 +747,10 @@ def browser_open_cmd(
     title: Annotated[str, typer.Option("--title", help="可选标签页标题。")] = "",
     pinned: Annotated[bool, typer.Option("--pinned", help="是否固定标签页。")] = False,
     computer_target: Annotated[str | None, typer.Option("--computer-target", help="可选目标宿主策略。")] = None,
+    on_host: Annotated[
+        str | None,
+        typer.Option("--on", help="指定目标执行宿主 host_id（透传 preferred_host_id）。"),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
 ) -> None:
     """打开新浏览器标签页并登记 `PageLedger`。"""
@@ -754,6 +762,8 @@ def browser_open_cmd(
     }
     if computer_target is not None:
         payload["computer_target"] = computer_target
+    if on_host is not None and on_host.strip():
+        payload["preferred_host_id"] = on_host.strip()
     _execute_bridge_call(
         path="/browser/open",
         model_cls=InternalBrowserOpenRequest,
@@ -773,6 +783,10 @@ def browser_snapshot_cmd(
     ] = True,
     compact: Annotated[bool, typer.Option("--compact/--no-compact", help="折叠空容器以节省 token。")] = True,
     selector: Annotated[str | None, typer.Option("--selector", help="可选局部 CSS 选择器范围。")] = None,
+    on_host: Annotated[
+        str | None,
+        typer.Option("--on", help="指定目标执行宿主 host_id（透传 preferred_host_id）。"),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
 ) -> None:
     """采集指定标签页的 DOM/无障碍增量快照。"""
@@ -784,6 +798,8 @@ def browser_snapshot_cmd(
     }
     if selector is not None:
         payload["selector"] = selector
+    if on_host is not None and on_host.strip():
+        payload["preferred_host_id"] = on_host.strip()
     _execute_bridge_call(
         path="/browser/snapshot",
         model_cls=InternalBrowserSnapshotRequest,
@@ -805,6 +821,10 @@ def browser_action_cmd(
     key: Annotated[str | None, typer.Option("--key", help="按键名（press 使用）。")] = None,
     expect_url: Annotated[str | None, typer.Option("--expect-url", help="防 TOCTOU 预期当前 URL。")] = None,
     timeout_ms: Annotated[int, typer.Option("--timeout-ms", help="动作超时毫秒数（100–120000）。")] = 15_000,
+    on_host: Annotated[
+        str | None,
+        typer.Option("--on", help="指定目标执行宿主 host_id（透传 preferred_host_id）。"),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
 ) -> None:
     """在指定浏览器标签页上执行单步动作（受权限引擎与脱敏守卫保护）。"""
@@ -822,6 +842,8 @@ def browser_action_cmd(
         "expect_url": expect_url,
     }
     payload.update({key_name: field_val for key_name, field_val in optional_fields.items() if field_val is not None})
+    if on_host is not None and on_host.strip():
+        payload["preferred_host_id"] = on_host.strip()
     if secret_ref is not None:
         payload["secret_ref"] = {"secret_ref": secret_ref}
     _execute_bridge_call(
@@ -839,6 +861,10 @@ def browser_batch_cmd(
     steps_json: Annotated[str, typer.Option("--steps-json", help="JSON 数组格式的动作步骤列表。")],
     bail: Annotated[bool, typer.Option("--bail/--no-bail", help="单步失败时是否立即中止。")] = True,
     expect_url: Annotated[str | None, typer.Option("--expect-url", help="防 TOCTOU 预期当前 URL。")] = None,
+    on_host: Annotated[
+        str | None,
+        typer.Option("--on", help="指定目标执行宿主 host_id（透传 preferred_host_id）。"),
+    ] = None,
     json_output: Annotated[bool, typer.Option("--json/--no-json", help="输出结构化 JSON（默认开启）。")] = True,
 ) -> None:
     """在单次调用中按序合批执行多步浏览器动作。"""
@@ -866,6 +892,8 @@ def browser_batch_cmd(
     }
     if expect_url is not None:
         payload["expect_url"] = expect_url
+    if on_host is not None and on_host.strip():
+        payload["preferred_host_id"] = on_host.strip()
     _execute_bridge_call(
         path="/browser/batch",
         model_cls=InternalBrowserBatchRequest,

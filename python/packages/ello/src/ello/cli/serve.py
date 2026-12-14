@@ -28,6 +28,7 @@ from ello.cli.bot_cli import register_bot_cli
 from ello.cli.devices_cli import register_devices_cli
 from ello.cli.github_cli import register_github_cli
 from ello.cli.items_cli import register_items_cli
+from ello.cli.node_cli import register_node_cli
 from ello.cli.space_cli import register_space_cli
 from ello.cli.swarm_cli import register_swarm_cli
 from ello.cli.worktree_cli import register_worktree_cli
@@ -54,6 +55,7 @@ register_space_cli(app)
 register_worktree_cli(app)
 register_github_cli(app)
 register_devices_cli(app)
+register_node_cli(app)
 
 
 def _paths_from_env() -> Paths:

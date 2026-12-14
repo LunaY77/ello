@@ -5636,8 +5636,25 @@
       },
       "DesktopHostInfo": {
         "additionalProperties": false,
-        "description": "已注册桌面宿主的不可变只读状态视图。",
+        "description": "已注册执行宿主的不可变只读状态视图（向后兼容既有 `GET /v1/hosts` 字段并扩展多节点元数据）。",
         "properties": {
+          "active_jobs": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Active Jobs",
+            "type": "integer"
+          },
+          "arch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arch"
+          },
           "capabilities": {
             "items": {
               "$ref": "#/components/schemas/HostCapability"
@@ -5666,6 +5683,28 @@
             "title": "Connection Id",
             "type": "string"
           },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
           "healthy": {
             "default": true,
             "title": "Healthy",
@@ -5683,6 +5722,31 @@
           },
           "lease": {
             "$ref": "#/components/schemas/HostLeaseMetadata"
+          },
+          "lease_epoch": {
+            "default": 1,
+            "minimum": 1.0,
+            "title": "Lease Epoch",
+            "type": "integer"
+          },
+          "node_kind": {
+            "$ref": "#/components/schemas/HostNodeKind",
+            "default": "desktop"
+          },
+          "os": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Os"
+          },
+          "transport": {
+            "$ref": "#/components/schemas/HostTransportKind",
+            "default": "direct"
           }
         },
         "required": [
@@ -8732,11 +8796,52 @@
         "title": "HomeSessionResetResponse",
         "type": "object"
       },
+      "HostArtifactUploadResponse": {
+        "additionalProperties": false,
+        "description": "`POST /v1/hosts/{host_id}/artifacts` 大产物 HTTP 流式上传响应。",
+        "properties": {
+          "artifact_id": {
+            "minLength": 1,
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "mime_type": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Mime Type",
+            "type": "string"
+          },
+          "sha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "sha256",
+          "size_bytes",
+          "mime_type"
+        ],
+        "title": "HostArtifactUploadResponse",
+        "type": "object"
+      },
       "HostCapability": {
         "enum": [
           "webview_browser",
           "design_mode",
-          "macos_computer_use"
+          "macos_computer_use",
+          "linux_shell",
+          "docker_ops",
+          "local_git",
+          "local_fs",
+          "windows_computer_use"
         ],
         "type": "string"
       },
@@ -8840,6 +8945,20 @@
         ],
         "title": "HostListResponse",
         "type": "object"
+      },
+      "HostNodeKind": {
+        "enum": [
+          "desktop",
+          "headless_node"
+        ],
+        "type": "string"
+      },
+      "HostTransportKind": {
+        "enum": [
+          "direct",
+          "relay"
+        ],
+        "type": "string"
       },
       "ImageRefSegment": {
         "additionalProperties": false,
@@ -23423,7 +23542,7 @@
     },
     "/v1/hosts": {
       "get": {
-        "description": "返回当前在线的桌面宿主清单。",
+        "description": "返回当前在线的执行宿主清单（含能力清单、`lease_epoch` 与多节点元数据）。",
         "operationId": "list_hosts_v1_hosts_get",
         "responses": {
           "200": {
@@ -23446,6 +23565,56 @@
         "tags": [
           "browser",
           "browser"
+        ]
+      }
+    },
+    "/v1/hosts/{host_id}/artifacts": {
+      "post": {
+        "description": "流式接收执行节点上传的大体积执行产物（`> 256 KB`，默认上限 50 MB）并返回 `artifact_id` 与 SHA-256。",
+        "operationId": "upload_host_artifact_v1_hosts__host_id__artifacts_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "host_id",
+            "required": true,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "title": "Host Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json; charset=utf-8": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostArtifactUploadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upload Host Artifact",
+        "tags": [
+          "hosts"
         ]
       }
     },

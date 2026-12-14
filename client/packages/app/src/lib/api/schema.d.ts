@@ -1329,11 +1329,31 @@ export interface paths {
     };
     /**
      * List Hosts
-     * @description 返回当前在线的桌面宿主清单。
+     * @description 返回当前在线的执行宿主清单（含能力清单、`lease_epoch` 与多节点元数据）。
      */
     get: operations['list_hosts_v1_hosts_get'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/hosts/{host_id}/artifacts': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Upload Host Artifact
+     * @description 流式接收执行节点上传的大体积执行产物（`> 256 KB`，默认上限 50 MB）并返回 `artifact_id` 与 SHA-256。
+     */
+    post: operations['upload_host_artifact_v1_hosts__host_id__artifacts_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -5578,9 +5598,16 @@ export interface components {
     DeliveryMode: 'auto' | 'steer' | 'queue' | 'interrupt';
     /**
      * DesktopHostInfo
-     * @description 已注册桌面宿主的不可变只读状态视图。
+     * @description 已注册执行宿主的不可变只读状态视图（向后兼容既有 `GET /v1/hosts` 字段并扩展多节点元数据）。
      */
     DesktopHostInfo: {
+      /**
+       * Active Jobs
+       * @default 0
+       */
+      active_jobs: number;
+      /** Arch */
+      arch?: string | null;
       /** Capabilities */
       capabilities: components['schemas']['HostCapability'][];
       /** Cdp Ws Url */
@@ -5589,6 +5616,10 @@ export interface components {
       connected_at: string;
       /** Connection Id */
       connection_id: string;
+      /** Device Id */
+      device_id?: string | null;
+      /** Display Name */
+      display_name?: string | null;
       /**
        * Healthy
        * @default true
@@ -5599,6 +5630,17 @@ export interface components {
       /** Last Heartbeat At */
       last_heartbeat_at: string;
       lease?: components['schemas']['HostLeaseMetadata'];
+      /**
+       * Lease Epoch
+       * @default 1
+       */
+      lease_epoch: number;
+      /** @default desktop */
+      node_kind: components['schemas']['HostNodeKind'];
+      /** Os */
+      os?: string | null;
+      /** @default direct */
+      transport: components['schemas']['HostTransportKind'];
     };
     /**
      * DeviceListResponse
@@ -7008,8 +7050,30 @@ export interface components {
       archived_session_id: string;
       session: components['schemas']['SessionResponse'];
     };
+    /**
+     * HostArtifactUploadResponse
+     * @description `POST /v1/hosts/{host_id}/artifacts` 大产物 HTTP 流式上传响应。
+     */
+    HostArtifactUploadResponse: {
+      /** Artifact Id */
+      artifact_id: string;
+      /** Mime Type */
+      mime_type: string;
+      /** Sha256 */
+      sha256: string;
+      /** Size Bytes */
+      size_bytes: number;
+    };
     /** @enum {string} */
-    HostCapability: 'webview_browser' | 'design_mode' | 'macos_computer_use';
+    HostCapability:
+      | 'webview_browser'
+      | 'design_mode'
+      | 'macos_computer_use'
+      | 'linux_shell'
+      | 'docker_ops'
+      | 'local_git'
+      | 'local_fs'
+      | 'windows_computer_use';
     /**
      * HostLeaseMetadata
      * @description 桌面端 CDP 租约与宿主运行元数据。
@@ -7040,6 +7104,10 @@ export interface components {
       /** Items */
       items: components['schemas']['DesktopHostInfo'][];
     };
+    /** @enum {string} */
+    HostNodeKind: 'desktop' | 'headless_node';
+    /** @enum {string} */
+    HostTransportKind: 'direct' | 'relay';
     /**
      * ImageRefSegment
      * @description 行内 `[Image #N]` 图片引用原子块（对应 `parts[]` 中第 `index` 张 `input_image`，支持 Rewind 无损还原）。
@@ -13433,6 +13501,37 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['HostListResponse'];
+        };
+      };
+    };
+  };
+  upload_host_artifact_v1_hosts__host_id__artifacts_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        host_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['HostArtifactUploadResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
         };
       };
     };
