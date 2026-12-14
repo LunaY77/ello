@@ -203,6 +203,8 @@ class HostBridge:
         expected_token: str | bytes | Sequence[str | bytes] | None = None,
         verifier: TokenVerifier | None = None,
         connection_id: str | None = None,
+        device_id: str | None = None,
+        metadata: Mapping[str, JsonValue] | None = None,
         enable_heartbeat: bool = True,
     ) -> ManagedWebSocket:
         """执行停机排水校验、常时 Bearer/ticket 鉴权并绑定 JSON-RPC 2.0 处理器。"""
@@ -219,6 +221,8 @@ class HostBridge:
             expected_token=expected_token,
             verifier=verifier,
             connection_id=connection_id,
+            device_id=device_id,
+            metadata=metadata,
             enable_heartbeat=enable_heartbeat,
         )
         self._bind_rpc_handlers(managed)
@@ -258,6 +262,8 @@ class HostBridge:
         expected_token: str | bytes | Sequence[str | bytes] | None = None,
         verifier: TokenVerifier | None = None,
         connection_id: str | None = None,
+        device_id: str | None = None,
+        metadata: Mapping[str, JsonValue] | None = None,
         enable_heartbeat: bool = True,
     ) -> None:
         """一站式接入并服务一条 `WS /v1/hosts/bridge` 桌面宿主连接直至断开。"""
@@ -269,6 +275,8 @@ class HostBridge:
             expected_token=expected_token,
             verifier=verifier,
             connection_id=connection_id,
+            device_id=device_id,
+            metadata=metadata,
             enable_heartbeat=enable_heartbeat,
         )
         await self.run_connection_loop(conn)

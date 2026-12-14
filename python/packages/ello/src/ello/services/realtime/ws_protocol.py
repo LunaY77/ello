@@ -27,6 +27,7 @@ WS_CLOSE_NORMAL = 1000
 WS_CLOSE_GOING_AWAY = 1001
 WS_CLOSE_POLICY_VIOLATION = 1008
 WS_CLOSE_UNAUTHORIZED = 4401
+WS_CLOSE_FORBIDDEN = 4403
 WS_CLOSE_IDLE_TIMEOUT = 4408
 WS_CLOSE_TOO_MANY_CONNECTIONS = 4429
 
@@ -200,6 +201,20 @@ class ConstantTimeTokenVerifier:
     def __call__(self, presented: str | None) -> bool:
         """校验给定令牌是否命中预期集合。"""
         return verify_ws_token(presented, self._expected)
+
+
+_DEFAULT_WS_VERIFIER_ATTR = "_ello_default_ws_token_verifier"
+
+
+def mark_default_ws_token_verifier(verifier: TokenVerifier) -> TokenVerifier:
+    """标记由运行时默认工厂 `make_ws_token_verifier` 构造的校验器，供鉴权层与自定义校验器区分。"""
+    setattr(verifier, _DEFAULT_WS_VERIFIER_ATTR, True)
+    return verifier
+
+
+def is_default_ws_token_verifier(verifier: TokenVerifier | None) -> bool:
+    """判断给定校验器是否为运行时默认工厂构造的 WebSocket 令牌校验器。"""
+    return verifier is not None and bool(getattr(verifier, _DEFAULT_WS_VERIFIER_ATTR, False))
 
 
 class JsonRpcRequest(BaseModel):

@@ -15,7 +15,7 @@ export interface paths {
     put?: never;
     /**
      * Issue Stream Ticket
-     * @description 签发 30 秒一次性 SSE/WebSocket 鉴权短票据（避免长期 Bearer Token 暴露于 URL）。
+     * @description 签发 30 秒一次性 SSE/WebSocket 鉴权短票据，并按调用方角色绑定允许通道范围。
      */
     post: operations['issue_stream_ticket_v1_auth_stream_ticket_post'];
     delete?: never;
@@ -1016,6 +1016,50 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  '/v1/devices': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Devices
+     * @description 返回已配对设备清单（不含密钥哈希与明文），附带实时在线状态与执行节点能力。
+     */
+    get: operations['list_devices_v1_devices_get'];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/devices/{device_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Revoke Device
+     * @description 即时吊销目标设备：持久化 `revoked_at`、清理鉴权缓存、以 4401 踢断活跃 WS 并广播 `device.revoked`。
+     */
+    delete: operations['revoke_device_v1_devices__device_id__delete'];
+    options?: never;
+    head?: never;
+    /**
+     * Rename Device
+     * @description 更新已配对设备展示名称并广播 `device.updated` 全局事件。
+     */
+    patch: operations['rename_device_v1_devices__device_id__patch'];
+    trace?: never;
+  };
   '/v1/events/changes': {
     parameters: {
       query?: never;
@@ -1526,6 +1570,66 @@ export interface paths {
     get: operations['get_observability_status_v1_observability_status_get'];
     put?: never;
     post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/pairing/codes': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Create Pairing Code
+     * @description 签发一次性短链接配对码（仅 `local_admin` 与 `ui_client` 可调用）。
+     */
+    post: operations['create_pairing_code_v1_pairing_codes_post'];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/pairing/codes/{pair_id}': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    post?: never;
+    /**
+     * Revoke Pairing Code
+     * @description 立即作废尚未消费的一次性配对码。
+     */
+    delete: operations['revoke_pairing_code_v1_pairing_codes__pair_id__delete'];
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  '/v1/pairing/exchange': {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Exchange Pairing Code
+     * @description 免旧 Token 换发设备级可吊销 Token，并返回主脑 Ed25519 公钥指纹与挑战签名（按真实来源 IP 限流）。
+     */
+    post: operations['exchange_pairing_code_v1_pairing_exchange_post'];
     delete?: never;
     options?: never;
     head?: never;
@@ -5225,6 +5329,22 @@ export interface components {
       path: string;
     };
     /**
+     * CreatePairingCodeRequest
+     * @description `POST /v1/pairing/codes` 创建一次性配对码请求。
+     */
+    CreatePairingCodeRequest: {
+      /** Label */
+      label?: string | null;
+      role: components['schemas']['DeviceRole'];
+      /** @default direct */
+      transport_hint: components['schemas']['PairingTransportHint'];
+      /**
+       * Ttl Seconds
+       * @default 300
+       */
+      ttl_seconds: number;
+    };
+    /**
      * CreateTerminalRequest
      * @description 创建工作区 PTY 终端的严格请求体。
      */
@@ -5479,6 +5599,70 @@ export interface components {
       /** Last Heartbeat At */
       last_heartbeat_at: string;
       lease?: components['schemas']['HostLeaseMetadata'];
+    };
+    /**
+     * DeviceListResponse
+     * @description `GET /v1/devices` 设备清单响应。
+     */
+    DeviceListResponse: {
+      /**
+       * Items
+       * @default []
+       */
+      items: components['schemas']['DeviceView'][];
+    };
+    /**
+     * DevicePatchRequest
+     * @description `PATCH /v1/devices/{device_id}` 设备展示名更新请求。
+     */
+    DevicePatchRequest: {
+      /** Name */
+      name: string;
+    };
+    /** @enum {string} */
+    DevicePlatform: 'macos' | 'windows' | 'linux' | 'android' | 'web';
+    /** @enum {string} */
+    DeviceRole: 'ui_client' | 'execution_node';
+    /**
+     * DeviceView
+     * @description 已配对设备安全视图（严禁包含 `token_hash` 或明文 Token）。
+     */
+    DeviceView: {
+      /**
+       * Capabilities
+       * @default []
+       */
+      capabilities: string[];
+      /** Created At */
+      created_at: string;
+      /** Host Id */
+      host_id?: string | null;
+      /** Id */
+      id: string;
+      /** Last Ip */
+      last_ip?: string | null;
+      /** Last Seen At */
+      last_seen_at?: string | null;
+      /** Name */
+      name: string;
+      /**
+       * Online
+       * @default false
+       */
+      online: boolean;
+      platform: components['schemas']['DevicePlatform'];
+      /** Public Key */
+      public_key?: string | null;
+      /** Revoked At */
+      revoked_at?: string | null;
+      role: components['schemas']['DeviceRole'];
+      /**
+       * Scopes
+       * @default []
+       */
+      scopes: string[];
+      /** Token Prefix */
+      token_prefix: string;
     };
     /**
      * DiffFileEntry
@@ -7427,6 +7611,70 @@ export interface components {
       trace_url_template?: string | null;
     };
     /**
+     * PairingCodeResponse
+     * @description `POST /v1/pairing/codes` 一次性配对码签发响应。
+     */
+    PairingCodeResponse: {
+      /** Code Preview */
+      code_preview: string;
+      /** Expires At */
+      expires_at: string;
+      /** Label */
+      label?: string | null;
+      /** Pair Id */
+      pair_id: string;
+      role: components['schemas']['DeviceRole'];
+      /** @default direct */
+      transport_hint: components['schemas']['PairingTransportHint'];
+      /** Uri */
+      uri: string;
+    };
+    /**
+     * PairingExchangeRequest
+     * @description `POST /v1/pairing/exchange` 一次性配对码换发设备 Token 请求（免旧 Bearer Token）。
+     */
+    PairingExchangeRequest: {
+      /** Challenge */
+      challenge: string;
+      /** Code */
+      code: string;
+      /** Device Name */
+      device_name: string;
+      /** Host Id */
+      host_id?: string | null;
+      platform: components['schemas']['DevicePlatform'];
+      /** Public Key */
+      public_key?: string | null;
+    };
+    /**
+     * PairingExchangeResponse
+     * @description `POST /v1/pairing/exchange` 设备 Token 与主脑 Ed25519 挑战签名响应。
+     */
+    PairingExchangeResponse: {
+      /** Challenge Signature */
+      challenge_signature: string;
+      /** Device Id */
+      device_id: string;
+      /** Device Token */
+      device_token: string;
+      role: components['schemas']['DeviceRole'];
+      /**
+       * Scopes
+       * @default []
+       */
+      scopes: string[];
+      /** Server Fingerprint */
+      server_fingerprint: string;
+      /** Server Id */
+      server_id: string;
+      /** Server Name */
+      server_name: string;
+      /** Server Public Key */
+      server_public_key: string;
+    };
+    /** @enum {string} */
+    PairingTransportHint: 'direct' | 'relay';
+    /**
      * PatchBrowserTabRequest
      * @description 更新浏览器标签页元数据的严格请求体。
      */
@@ -8717,6 +8965,8 @@ export interface components {
       /** Stopped */
       stopped: boolean;
     };
+    /** @enum {string} */
+    StreamChannel: 'events' | 'session' | 'terminal' | 'host_bridge';
     /**
      * StreamTicketResponse
      * @description `POST /v1/auth/stream-ticket` 30 秒一次性流票据响应。
@@ -10332,7 +10582,9 @@ export type $defs = Record<string, never>;
 export interface operations {
   issue_stream_ticket_v1_auth_stream_ticket_post: {
     parameters: {
-      query?: never;
+      query?: {
+        channel?: components['schemas']['StreamChannel'] | null;
+      };
       header?: never;
       path?: never;
       cookie?: never;
@@ -10346,6 +10598,15 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['StreamTicketResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
         };
       };
     };
@@ -12578,6 +12839,101 @@ export interface operations {
       };
     };
   };
+  list_devices_v1_devices_get: {
+    parameters: {
+      query?: {
+        include_revoked?: boolean;
+      };
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['DeviceListResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  revoke_device_v1_devices__device_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        device_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  rename_device_v1_devices__device_id__patch: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        device_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['DevicePatchRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['DeviceView'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
   list_changes_v1_events_changes_get: {
     parameters: {
       query?: {
@@ -13580,6 +13936,101 @@ export interface operations {
         };
         content: {
           'application/json; charset=utf-8': components['schemas']['ObservabilityStatusResponse'];
+        };
+      };
+    };
+  };
+  create_pairing_code_v1_pairing_codes_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['CreatePairingCodeRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      201: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['PairingCodeResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  revoke_pairing_code_v1_pairing_codes__pair_id__delete: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        pair_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      204: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
+        };
+      };
+    };
+  };
+  exchange_pairing_code_v1_pairing_exchange_post: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['PairingExchangeRequest'];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json; charset=utf-8': components['schemas']['PairingExchangeResponse'];
+        };
+      };
+      /** @description Validation Error */
+      422: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          'application/json': components['schemas']['HTTPValidationError'];
         };
       };
     };

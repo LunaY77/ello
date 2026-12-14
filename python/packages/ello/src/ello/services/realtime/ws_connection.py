@@ -33,12 +33,21 @@ class ManagedWebSocket:
         transport: WebSocketTransport,
         *,
         correlator: JsonRpcCorrelator,
+        device_id: str | None = None,
         metadata: Mapping[str, JsonValue] | None = None,
         monotonic_clock: MonotonicClockFn = time.monotonic,
     ) -> None:
         self.connection_id = connection_id
         self.channel = channel
         self.metadata: dict[str, JsonValue] = dict(metadata) if metadata is not None else {}
+        resolved_device_id = device_id
+        if resolved_device_id is None:
+            raw_meta_device = self.metadata.get("device_id")
+            if isinstance(raw_meta_device, str) and raw_meta_device.strip():
+                resolved_device_id = raw_meta_device.strip()
+        self.device_id: str | None = resolved_device_id
+        if resolved_device_id is not None:
+            self.metadata["device_id"] = resolved_device_id
         self.correlator = correlator
 
         self._transport = transport

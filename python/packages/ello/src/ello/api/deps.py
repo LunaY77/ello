@@ -9,15 +9,24 @@ from typing import Annotated
 from fastapi import Depends, Request
 
 from ello.api.auth import (
+    AnyAuthDep,
     AuthDep,
+    AuthPrincipalDep,
+    NodeAuthDep,
     NotDrainingDep,
+    OptionalAuthPrincipalDep,
     StreamAuthDep,
     WriteNotDrainingDep,
     bearer_scheme,
+    get_auth_principal,
     get_lifespan,
+    get_optional_auth_principal,
+    get_real_client_ip,
     get_runtime,
     get_runtime_or_none,
+    require_any_auth,
     require_auth,
+    require_node_auth,
     require_not_draining,
     require_stream_auth,
     require_write_not_draining,
@@ -62,6 +71,7 @@ from ello.core.tickets import (
     DEFAULT_STREAM_TICKET_TTL_SEC,
     StreamTicketStore,
 )
+from ello.services.auth import DeviceAuthService
 from ello.services.bootstrap import BootstrapService
 from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
@@ -136,6 +146,7 @@ get_work_item_service = from_runtime(lambda rt: rt.modules.work_item_service)
 get_bootstrap_service = from_runtime(lambda rt: rt.modules.bootstrap_service)
 get_workbench_stage_service = from_runtime(lambda rt: rt.modules.workbench_stage_service)
 get_github_service = from_runtime(lambda rt: rt.modules.github_service)
+get_device_auth_service = from_runtime(lambda rt: rt.modules.device_auth_service)
 
 RuntimeDep = Annotated[RuntimeProtocol, Depends(get_runtime)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
@@ -174,11 +185,14 @@ BootstrapServiceDep = Annotated[BootstrapService, Depends(get_bootstrap_service)
 BotFolderServiceDep = Annotated[BotFolderService, Depends(get_bot_folder_service)]
 WorkbenchStageServiceDep = Annotated[WorkbenchStageService, Depends(get_workbench_stage_service)]
 GitHubServiceDep = Annotated[GitHubService, Depends(get_github_service)]
+DeviceAuthServiceDep = Annotated[DeviceAuthService, Depends(get_device_auth_service)]
 
 __all__ = [
     "DEFAULT_MAX_STREAM_TICKETS",
     "DEFAULT_STREAM_TICKET_TTL_SEC",
+    "AnyAuthDep",
     "AuthDep",
+    "AuthPrincipalDep",
     "BootstrapServiceDep",
     "BotFolderServiceDep",
     "BotRegistryDep",
@@ -186,6 +200,7 @@ __all__ = [
     "CodeCommentServiceDep",
     "ConnectorManagerDep",
     "DatabaseDep",
+    "DeviceAuthServiceDep",
     "DirectoryBrowserDep",
     "FileServiceDep",
     "GitHubServiceDep",
@@ -198,8 +213,10 @@ __all__ = [
     "LifespanDep",
     "MailboxServiceDep",
     "MemoryCoordinatorDep",
+    "NodeAuthDep",
     "NotDrainingDep",
     "ObservabilityEnvDep",
+    "OptionalAuthPrincipalDep",
     "OptionalDatabaseDep",
     "OptionalHarnessRegistryDep",
     "OptionalHostBridgeDep",
@@ -239,6 +256,7 @@ __all__ = [
     "bearer_scheme",
     "from_runtime",
     "from_runtime_optional",
+    "get_auth_principal",
     "get_bootstrap_service",
     "get_bot_folder_service",
     "get_bot_registry",
@@ -246,6 +264,7 @@ __all__ = [
     "get_code_comment_service",
     "get_connector_manager",
     "get_database",
+    "get_device_auth_service",
     "get_directory_browser",
     "get_file_service",
     "get_git_service",
@@ -260,6 +279,7 @@ __all__ = [
     "get_mailbox_service",
     "get_memory_coordinator",
     "get_observability_env",
+    "get_optional_auth_principal",
     "get_optional_database",
     "get_optional_harness_registry",
     "get_optional_host_bridge",
@@ -269,6 +289,7 @@ __all__ = [
     "get_port_scanner",
     "get_pr_service",
     "get_pty_manager",
+    "get_real_client_ip",
     "get_realtime_hub",
     "get_run_scheduler",
     "get_run_trace_resolver",
@@ -289,7 +310,9 @@ __all__ = [
     "get_usage_service",
     "get_work_item_service",
     "get_workflow_engine",
+    "require_any_auth",
     "require_auth",
+    "require_node_auth",
     "require_not_draining",
     "require_stream_auth",
     "require_write_not_draining",

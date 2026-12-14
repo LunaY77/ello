@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import ipaddress
 import os
 import secrets
 import shutil
@@ -26,6 +25,7 @@ from ello.assembly import Paths
 from ello.assembly.runtime import AppRuntime, build_runtime
 from ello.cli.agent_cli import register_agent_cli
 from ello.cli.bot_cli import register_bot_cli
+from ello.cli.devices_cli import register_devices_cli
 from ello.cli.github_cli import register_github_cli
 from ello.cli.items_cli import register_items_cli
 from ello.cli.space_cli import register_space_cli
@@ -36,6 +36,7 @@ from ello.core.lock import InstanceLock, InstanceLockedError
 from ello.core.logging import log
 from ello.core.settings import ElloConfig, resolve_env_ref
 from ello.main import create_app
+from ello.middleware import is_allowed_listen_host
 from ello_agent.errors import ElloError
 
 app = typer.Typer(name="ello", help="Ello 常驻服务与运维命令行工具。", no_args_is_help=True)
@@ -52,21 +53,28 @@ register_items_cli(app)
 register_space_cli(app)
 register_worktree_cli(app)
 register_github_cli(app)
+register_devices_cli(app)
 
 
 def _paths_from_env() -> Paths:
     return Paths(Paths.from_env().home.resolve())
 
 
-def _validate_listen_host(host: str, allow_remote: bool) -> None:
-    if allow_remote or host == "localhost":
-        return
-    try:
-        local = ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        local = False
-    if not local:
-        raise ValueError("非回环监听必须开启 allow_remote")
+def _validate_listen_host(
+    host: str,
+    allow_remote: bool,
+    *,
+    allow_public: bool = False,
+    refuse_public: bool = False,
+) -> None:
+    """校验监听地址：放行 Loopback/LAN/Tailscale 及通配监听，公网直绑需 `--allow-public` 且无 `--refuse-public`。"""
+    if not is_allowed_listen_host(
+        host,
+        allow_remote=allow_remote,
+        allow_public=allow_public,
+        refuse_public=refuse_public,
+    ):
+        raise ValueError("禁止在公网地址监听控制面（如需显式放行请开启 --allow-public 且未设置 --refuse-public）")
 
 
 def _replace_file_atomic(src: str, dst: Path) -> None:
@@ -189,11 +197,38 @@ def _make_lifespan(runtime: AppRuntime, server: uvicorn.Server, host: str, port:
     return lifespan
 
 
-async def serve(paths: Paths) -> None:
+async def serve(
+    paths: Paths,
+    *,
+    bind_host: str | None = None,
+    port: int | None = None,
+    pairing_address: str | None = None,
+    allow_public: bool | None = None,
+    refuse_public: bool | None = None,
+) -> None:
     """装配控制面并通过 FastAPI lifespan 与 ``AppRuntime`` 运行常驻服务。"""
     config = ElloConfig.load(paths.config)
+    api_updates: dict[str, Any] = {}
+    if bind_host is not None and bind_host.strip():
+        api_updates["host"] = bind_host.strip()
+    if port is not None:
+        api_updates["port"] = port
+    if pairing_address is not None and pairing_address.strip():
+        api_updates["pairing_address"] = pairing_address.strip()
+    if allow_public is not None:
+        api_updates["allow_public"] = allow_public
+    if refuse_public is not None:
+        api_updates["refuse_public"] = refuse_public
+    if api_updates:
+        config = config.model_copy(update={"api": config.api.model_copy(update=api_updates)})
+
     api = config.api
-    _validate_listen_host(api.host, api.allow_remote)
+    _validate_listen_host(
+        api.host,
+        api.allow_remote,
+        allow_public=api.allow_public,
+        refuse_public=api.refuse_public,
+    )
 
     token = token_file(paths.run / "api.token", resolve_env_ref(f"${{{api.token_env}}}") or None)
     runtime = build_runtime(paths, config=config, api_token=token)
@@ -226,7 +261,12 @@ async def _doctor_checks(paths: Paths) -> list[tuple[str, bool, str]]:
     results.append(("home", paths.home.is_dir(), f"ELLO_HOME={paths.home}"))
     try:
         config = ElloConfig.load(paths.config)
-        _validate_listen_host(config.api.host, config.api.allow_remote)
+        _validate_listen_host(
+            config.api.host,
+            config.api.allow_remote,
+            allow_public=config.api.allow_public,
+            refuse_public=config.api.refuse_public,
+        )
         results.append(("config", True, f"listen={config.api.host}:{config.api.port} models={config.models.source}"))
     except (OSError, ValueError, ElloError) as exc:
         results.append(("config", False, str(exc)))
@@ -271,14 +311,47 @@ async def _doctor_checks(paths: Paths) -> list[tuple[str, bool, str]]:
 
 
 @app.command("serve")
-def serve_cmd() -> None:
+def serve_cmd(
+    bind: Annotated[
+        str | None,
+        typer.Option("--bind", "--host", help="覆盖监听地址（如 127.0.0.1、Tailscale 100.64.x.y 或 0.0.0.0）。"),
+    ] = None,
+    port: Annotated[
+        int | None,
+        typer.Option("--port", min=0, max=65535, help="覆盖监听端口（默认 8765）。"),
+    ] = None,
+    pairing_address: Annotated[
+        str | None,
+        typer.Option(
+            "--pairing-address",
+            help="生成 ello://pair 短链接时对外通告的可达地址（如 win-brain.tailnet.ts.net:8765）。",
+        ),
+    ] = None,
+    allow_public: Annotated[
+        bool,
+        typer.Option("--allow-public", help="显式允许未在 Loopback/LAN/Tailscale 网段内的公网来源访问（默认关闭）。"),
+    ] = False,
+    refuse_public: Annotated[
+        bool,
+        typer.Option("--refuse-public", help="硬开关：始终拒绝公网来源访问，优先级高于 --allow-public。"),
+    ] = False,
+) -> None:
     """启动 Ello 常驻控制面服务。"""
     paths = _paths_from_env()
     try:
         paths.run.mkdir(parents=True, exist_ok=True)
         lock = InstanceLock.acquire(paths.instance_lock)
         try:
-            asyncio.run(serve(paths))
+            asyncio.run(
+                serve(
+                    paths,
+                    bind_host=bind,
+                    port=port,
+                    pairing_address=pairing_address,
+                    allow_public=True if allow_public else None,
+                    refuse_public=True if refuse_public else None,
+                )
+            )
         finally:
             lock.release()
     except (OSError, ValueError, InstanceLockedError, ElloError) as exc:
@@ -322,7 +395,12 @@ def config_check_cmd() -> None:
     paths = _paths_from_env()
     try:
         config = ElloConfig.load(paths.config)
-        _validate_listen_host(config.api.host, config.api.allow_remote)
+        _validate_listen_host(
+            config.api.host,
+            config.api.allow_remote,
+            allow_public=config.api.allow_public,
+            refuse_public=config.api.refuse_public,
+        )
         typer.echo(
             f"配置有效: host={config.api.host}:{config.api.port} "
             f"models={config.models.source} memory={config.memory.enabled}"

@@ -21,6 +21,7 @@ from ello.services.harness import CredentialFilter
 from ello.services.realtime import RealtimeHub, RealtimeHubConfig
 from ello.services.realtime.redaction import InMemorySecretRegistry, SecretRedactor
 from ello.services.realtime.ws import TokenVerifier, verify_ws_token
+from ello.services.realtime.ws_protocol import mark_default_ws_token_verifier
 from ello.services.runs import RunRepository, SessionJournal
 from ello.services.sessions import IdempotencyKeyRepository
 from ello.tracing import build_tracing
@@ -45,6 +46,7 @@ DB_TRACKED_GLOBAL_ENTITIES: frozenset[str] = frozenset(
         "code_comment",
         "connector",
         "design",
+        "device",
         "inbox",
         "memory_tidy",
         "outbox",
@@ -75,7 +77,7 @@ def make_ws_token_verifier(expected_token: str | bytes, stream_tickets: StreamTi
             return True
         return stream_tickets.consume(presented)
 
-    return _verify
+    return mark_default_ws_token_verifier(_verify)
 
 
 def _build_redactor(extra_secrets: Mapping[str, str] | None = None) -> SecretRedactor:

@@ -32,6 +32,7 @@ from ello.models import bot as bot_models
 from ello.models import bot_folder as bot_folder_models
 from ello.models import browser as browser_models
 from ello.models import connector as connector_models
+from ello.models import device as device_models
 from ello.models import enums as enums_mod
 from ello.models import github as github_models
 from ello.models import inbox as inbox_models
@@ -114,11 +115,11 @@ def _inspect_sqlite_schema(conn: sa.Connection) -> dict[str, dict[str, Any]]:
 
 
 def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
-    """导入 `ello.models` 即自动注册全部 41 张表，且无任何 `v2` 命名残留。"""
-    assert len(CORE_BUSINESS_TABLES) == 35
+    """导入 `ello.models` 即自动注册全部 43 张表，且无任何 `v2` 命名残留。"""
+    assert len(CORE_BUSINESS_TABLES) == 37
     assert len(BROWSER_RESERVED_TABLES) == 3
     assert len(SYSTEM_TABLES) == 3
-    assert len(TABLE_NAMES) == 41
+    assert len(TABLE_NAMES) == 43
     assert set(Base.metadata.tables.keys()) == set(TABLE_NAMES)
 
     for table_name in TABLE_NAMES:
@@ -155,6 +156,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
         },
         work_item_models: {"WorkItemRow", "WorkItemCommentRow", "WorkItemLinkRow", "ItemDependencyRow"},
         github_models: {"GitHubObjectSnapshotRow"},
+        device_models: {"PairedDeviceRow", "PairingSessionRow"},
         browser_models: {"BrowserProfileRow", "BrowserTabRow", "PageAnnotationRow"},
         system_models: {"ChangeEventRow", "IdempotencyKeyRow", "AppSettingRow"},
     }
@@ -166,7 +168,7 @@ def test_domain_models_register_all_29_tables_without_v2_symbols() -> None:
             assert issubclass(cls, Base)
             assert getattr(models_pkg, name) is cls
         all_rows |= expected_names
-    assert len(all_rows) == 41
+    assert len(all_rows) == 43
 
     for symbol in (*models_pkg.__all__, *enums_mod.__all__):
         assert "v2" not in symbol.lower(), f"Unexpected v2 symbol in ello.models: {symbol}"
@@ -185,7 +187,7 @@ def test_alembic_discovers_single_initial_revision() -> None:
     assert ALEMBIC_INI_PATH.is_file()
     cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
     script = ScriptDirectory.from_config(cfg)
-    assert script.get_heads() == ["0009_github_connector_snapshots"]
+    assert script.get_heads() == ["0010_devices_and_pairing"]
     rev0 = script.get_revision("0001_initial")
     assert rev0 is not None
     assert rev0.down_revision is None
@@ -213,6 +215,9 @@ def test_alembic_discovers_single_initial_revision() -> None:
     rev8 = script.get_revision("0009_github_connector_snapshots")
     assert rev8 is not None
     assert rev8.down_revision == "0008_bot_folders_replace_bot_groups"
+    rev9 = script.get_revision("0010_devices_and_pairing")
+    assert rev9 is not None
+    assert rev9.down_revision == "0009_github_connector_snapshots"
 
 
 def test_0001_initial_matches_orm_metadata_completely(tmp_path: Path) -> None:
@@ -285,7 +290,7 @@ def test_0001_initial_downgrade_and_reupgrade_roundtrip(tmp_path: Path) -> None:
 
             command.upgrade(cfg, "head")
             rev = conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
-            assert rev == "0009_github_connector_snapshots"
+            assert rev == "0010_devices_and_pairing"
             tables_up = {
                 str(r[0])
                 for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()
@@ -487,5 +492,86 @@ def test_0008_upgrade_downgrade_and_on_delete_set_null(tmp_path: Path) -> None:
 
             command.upgrade(cfg, "head")
             assert conn.execute(text("SELECT COUNT(*) FROM bots WHERE id = 'bot_keep'")).scalar_one() == 1
+    finally:
+        engine.dispose()
+
+
+def test_0010_devices_and_pairing_upgrade_downgrade_and_constraints(tmp_path: Path) -> None:
+    """验证 0010 迁移建表、唯一/枚举约束、外键 `ON DELETE SET NULL` 及可逆升降级。"""
+    db_path = tmp_path / "m0010.sqlite3"
+    engine = _make_sqlite_engine(db_path)
+    ts = "2026-12-13T00:00:00Z"
+    try:
+        with engine.begin() as conn:
+            cfg = AlembicConfig(str(ALEMBIC_INI_PATH))
+            cfg.attributes["connection"] = conn
+
+            command.upgrade(cfg, "0009_github_connector_snapshots")
+            command.upgrade(cfg, "0010_devices_and_pairing")
+
+            conn.execute(
+                text(
+                    "INSERT INTO paired_devices "
+                    "(id, name, role, scopes_json, token_hash, token_prefix, platform, created_at) "
+                    "VALUES ('dev_1', 'Mac', 'ui_client', '[]', 'hash1', '01JAAAAA', 'macos', :ts)"
+                ),
+                {"ts": ts},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO pairing_sessions "
+                    "(id, code_hash, role, scopes_json, transport_hint, expires_at, "
+                    "consumed_at, consumed_by_device_id, created_at) "
+                    "VALUES ('pair_1', 'codehash1', 'ui_client', '[]', 'direct', :ts, :ts, 'dev_1', :ts)"
+                ),
+                {"ts": ts},
+            )
+
+            # 唯一 code_hash 约束
+            with pytest.raises(IntegrityError), conn.begin_nested():
+                conn.execute(
+                    text(
+                        "INSERT INTO pairing_sessions "
+                        "(id, code_hash, role, scopes_json, transport_hint, expires_at, created_at) "
+                        "VALUES ('pair_dup', 'codehash1', 'ui_client', '[]', 'direct', :ts, :ts)"
+                    ),
+                    {"ts": ts},
+                )
+
+            # 非法 role / platform / transport_hint 约束
+            with pytest.raises(IntegrityError), conn.begin_nested():
+                conn.execute(
+                    text(
+                        "INSERT INTO paired_devices "
+                        "(id, name, role, scopes_json, token_hash, token_prefix, platform, created_at) "
+                        "VALUES ('dev_bad', 'Bad', 'superadmin', '[]', 'h', 'p', 'macos', :ts)"
+                    ),
+                    {"ts": ts},
+                )
+
+            # 删除设备时 pairing_sessions.consumed_by_device_id 触发 ON DELETE SET NULL
+            conn.execute(text("DELETE FROM paired_devices WHERE id = 'dev_1'"))
+            consumed_by = conn.execute(
+                text("SELECT consumed_by_device_id FROM pairing_sessions WHERE id = 'pair_1'")
+            ).scalar_one()
+            assert consumed_by is None
+
+            # 降级回 0009 并再次升至 head
+            command.downgrade(cfg, "0009_github_connector_snapshots")
+            tables_down = {
+                str(r[0])
+                for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()
+                if not str(r[0]).startswith("sqlite_")
+            }
+            assert "paired_devices" not in tables_down
+            assert "pairing_sessions" not in tables_down
+
+            command.upgrade(cfg, "head")
+            tables_up = {
+                str(r[0])
+                for r in conn.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).all()
+                if not str(r[0]).startswith("sqlite_")
+            }
+            assert {"paired_devices", "pairing_sessions"} <= tables_up
     finally:
         engine.dispose()
