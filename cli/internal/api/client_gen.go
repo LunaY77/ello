@@ -118,6 +118,24 @@ func NewClient(tr *transport.Client) *Client {
 	return &Client{tr: tr}
 }
 
+func encodePathParam(name, value string) (string, error) {
+	if value == "" {
+		return "", fmt.Errorf("path parameter %q must not be empty", name)
+	}
+	if value == "." || value == ".." {
+		return "", fmt.Errorf("path parameter %q must not be a dot traversal segment", name)
+	}
+	if strings.ContainsAny(value, "/\\?#") {
+		return "", fmt.Errorf("path parameter %q contains forbidden separator or URL characters", name)
+	}
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f {
+			return "", fmt.Errorf("path parameter %q contains control characters", name)
+		}
+	}
+	return url.PathEscape(value), nil
+}
+
 // AskUser calls POST /internal/v1/ask.
 func (c *Client) AskUser(ctx context.Context, req *AskUserRequest) (*AskUserResponse, error) {
 	routePath := "/internal/v1/ask"
@@ -152,10 +170,15 @@ func (c *Client) CreateBot(ctx context.Context, req *CreateBotRequest) (*CreateB
 func (c *Client) GetBot(ctx context.Context, req *GetBotRequest) (*GetBotResponse, error) {
 	routePath := "/v1/bots/:bot_id"
 	var query url.Values
-	if req != nil {
-		routePath = strings.ReplaceAll(routePath, ":bot_id", url.PathEscape(req.BotId))
-		routePath = strings.ReplaceAll(routePath, "{bot_id}", url.PathEscape(req.BotId))
+	if req == nil {
+		return nil, fmt.Errorf("GetBot: request with required path parameters is nil")
 	}
+	encodedBotId, err := encodePathParam("bot_id", req.BotId)
+	if err != nil {
+		return nil, fmt.Errorf("GetBot: %w", err)
+	}
+	routePath = strings.ReplaceAll(routePath, ":bot_id", encodedBotId)
+	routePath = strings.ReplaceAll(routePath, "{bot_id}", encodedBotId)
 	var body any
 	var resp GetBotResponse
 	if err := c.tr.DoJSON(ctx, "GET", routePath, query, body, &resp); err != nil {

@@ -117,7 +117,49 @@ func ensureHzMarker(serverDir string) error {
 	return os.WriteFile(hzFile, []byte(content), 0o644)
 }
 
+// normalizeHzInputsToLF converts CRLF to LF in .hz and biz/router/**/register.go
+// before invoking hz update so Windows checkouts with core.autocrlf=true stay
+// 100% idempotent.
+func normalizeHzInputsToLF(serverDir string) error {
+	targets := []string{filepath.Join(serverDir, ".hz")}
+	routerDir := filepath.Join(serverDir, "biz", "router")
+	if _, err := os.Stat(routerDir); err == nil {
+		walkErr := filepath.WalkDir(routerDir, func(path string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() && d.Name() == "register.go" {
+				targets = append(targets, path)
+			}
+			return nil
+		})
+		if walkErr != nil {
+			return fmt.Errorf("scan router register.go files: %w", walkErr)
+		}
+	}
+	for _, p := range targets {
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("read %s for LF normalization: %w", p, err)
+		}
+		if !bytes.Contains(raw, []byte("\r\n")) {
+			continue
+		}
+		normalized := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+		if err := os.WriteFile(p, normalized, 0o644); err != nil {
+			return fmt.Errorf("write LF-normalized %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
 func runHz(serverDir, idlDir, thirdPartyDir string, serviceProtos []string) error {
+	if err := normalizeHzInputsToLF(serverDir); err != nil {
+		return err
+	}
 	for _, protoPath := range serviceProtos {
 		relIDL, err := filepath.Rel(serverDir, protoPath)
 		if err != nil {
@@ -318,19 +360,35 @@ func extractCLISchema(fds *descriptorpb.FileDescriptorSet) ([]cliMessage, []cliM
 
 func collectElloMessages(fds *descriptorpb.FileDescriptorSet) (map[string]*descriptorpb.DescriptorProto, []cliMessage) {
 	msgByFullName := make(map[string]*descriptorpb.DescriptorProto)
-	var messages []cliMessage
 	for _, f := range fds.GetFile() {
 		pkg := f.GetPackage()
 		if !strings.HasPrefix(pkg, "ello.") {
 			continue
 		}
 		for _, m := range f.GetMessageType() {
-			msgByFullName["."+pkg+"."+m.GetName()] = m
-			messages = append(messages, buildCLIMessage(m))
+			indexDescriptorTree("."+pkg, m, msgByFullName)
+		}
+	}
+
+	var messages []cliMessage
+	for _, f := range fds.GetFile() {
+		if !strings.HasPrefix(f.GetPackage(), "ello.") {
+			continue
+		}
+		for _, m := range f.GetMessageType() {
+			messages = append(messages, buildCLIMessage(m, msgByFullName))
 		}
 	}
 	sort.Slice(messages, func(i, j int) bool { return messages[i].GoName < messages[j].GoName })
 	return msgByFullName, messages
+}
+
+func indexDescriptorTree(prefix string, m *descriptorpb.DescriptorProto, dst map[string]*descriptorpb.DescriptorProto) {
+	fullName := prefix + "." + m.GetName()
+	dst[fullName] = m
+	for _, nested := range m.GetNestedType() {
+		indexDescriptorTree(fullName, nested, dst)
+	}
 }
 
 func collectElloMethods(fds *descriptorpb.FileDescriptorSet, msgByFullName map[string]*descriptorpb.DescriptorProto) []cliMethod {
@@ -368,13 +426,13 @@ func buildCLIMethod(m *descriptorpb.MethodDescriptorProto, msgByFullName map[str
 		return cm, true
 	}
 	for _, fld := range reqDesc.GetField() {
-		classifyMethodField(&cm, fld)
+		classifyMethodField(&cm, fld, msgByFullName)
 	}
 	return cm, true
 }
 
-func classifyMethodField(cm *cliMethod, fld *descriptorpb.FieldDescriptorProto) {
-	cf := toCLIField(fld)
+func classifyMethodField(cm *cliMethod, fld *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) {
+	cf := toCLIField(fld, msgByFullName)
 	if pathTag := readStringExt(fld.GetOptions(), extFieldPath); pathTag != "" {
 		cf.ParamName = pathTag
 		cm.PathFields = append(cm.PathFields, cf)
@@ -390,10 +448,10 @@ func classifyMethodField(cm *cliMethod, fld *descriptorpb.FieldDescriptorProto) 
 	}
 }
 
-func buildCLIMessage(m *descriptorpb.DescriptorProto) cliMessage {
+func buildCLIMessage(m *descriptorpb.DescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) cliMessage {
 	fields := make([]cliField, 0, len(m.GetField()))
 	for _, f := range m.GetField() {
-		fields = append(fields, toCLIField(f))
+		fields = append(fields, toCLIField(f, msgByFullName))
 	}
 	return cliMessage{
 		GoName: m.GetName(),
@@ -401,9 +459,9 @@ func buildCLIMessage(m *descriptorpb.DescriptorProto) cliMessage {
 	}
 }
 
-func toCLIField(f *descriptorpb.FieldDescriptorProto) cliField {
+func toCLIField(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) cliField {
 	goName := camelCase(f.GetName())
-	goType, isInt, isBool := protoToGoType(f)
+	goType, isInt, isBool := protoToGoType(f, msgByFullName)
 	return cliField{
 		GoName:   goName,
 		JSONName: f.GetName(),
@@ -413,7 +471,7 @@ func toCLIField(f *descriptorpb.FieldDescriptorProto) cliField {
 	}
 }
 
-func protoToGoType(f *descriptorpb.FieldDescriptorProto) (string, bool, bool) {
+func protoToGoType(f *descriptorpb.FieldDescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) (string, bool, bool) {
 	isRepeated := f.GetLabel() == descriptorpb.FieldDescriptorProto_LABEL_REPEATED
 	var base string
 	var isInt, isBool bool
@@ -434,10 +492,10 @@ func protoToGoType(f *descriptorpb.FieldDescriptorProto) (string, bool, bool) {
 		base = "bool"
 		isBool = true
 	case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE:
-		tn := shortTypeName(f.GetTypeName())
-		if strings.HasSuffix(tn, "Entry") {
-			return "map[string]string", false, false
+		if desc := msgByFullName[f.GetTypeName()]; desc != nil && desc.GetOptions().GetMapEntry() {
+			return mapEntryGoType(desc, msgByFullName), false, false
 		}
+		tn := shortTypeName(f.GetTypeName())
 		if isRepeated {
 			return "[]" + tn, false, false
 		}
@@ -449,6 +507,20 @@ func protoToGoType(f *descriptorpb.FieldDescriptorProto) (string, bool, bool) {
 		return "[]" + base, false, false
 	}
 	return base, isInt, isBool
+}
+
+func mapEntryGoType(desc *descriptorpb.DescriptorProto, msgByFullName map[string]*descriptorpb.DescriptorProto) string {
+	keyType := "string"
+	valType := "string"
+	for _, f := range desc.GetField() {
+		switch f.GetNumber() {
+		case 1:
+			keyType, _, _ = protoToGoType(f, msgByFullName)
+		case 2:
+			valType, _, _ = protoToGoType(f, msgByFullName)
+		}
+	}
+	return "map[" + keyType + "]" + valType
 }
 
 func extractMethodRoute(opts *descriptorpb.MethodOptions) (string, string, bool) {
@@ -573,6 +645,7 @@ func renderCLIClientGo(messages []cliMessage, methods []cliMethod) ([]byte, erro
 	b.WriteString("type Client struct {\n\ttr *transport.Client\n}\n\n")
 	b.WriteString("// NewClient creates a typed API Client backed by tr.\n")
 	b.WriteString("func NewClient(tr *transport.Client) *Client {\n\treturn &Client{tr: tr}\n}\n\n")
+	writeCLIPathParamHelper(&b)
 	for _, m := range methods {
 		writeCLIMethod(&b, m)
 	}
@@ -624,22 +697,44 @@ func writeCLIMethod(b *strings.Builder, m cliMethod) {
 	b.WriteString("}\n\n")
 }
 
+func writeCLIPathParamHelper(b *strings.Builder) {
+	b.WriteString("func encodePathParam(name, value string) (string, error) {\n")
+	b.WriteString("\tif value == \"\" {\n")
+	b.WriteString("\t\treturn \"\", fmt.Errorf(\"path parameter %q must not be empty\", name)\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\tif value == \".\" || value == \"..\" {\n")
+	b.WriteString("\t\treturn \"\", fmt.Errorf(\"path parameter %q must not be a dot traversal segment\", name)\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\tif strings.ContainsAny(value, \"/\\\\?#\") {\n")
+	b.WriteString("\t\treturn \"\", fmt.Errorf(\"path parameter %q contains forbidden separator or URL characters\", name)\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\tfor i := 0; i < len(value); i++ {\n")
+	b.WriteString("\t\tif value[i] < 0x20 || value[i] == 0x7f {\n")
+	b.WriteString("\t\t\treturn \"\", fmt.Errorf(\"path parameter %q contains control characters\", name)\n")
+	b.WriteString("\t\t}\n")
+	b.WriteString("\t}\n")
+	b.WriteString("\treturn url.PathEscape(value), nil\n")
+	b.WriteString("}\n\n")
+}
+
 func writeCLIMethodParams(b *strings.Builder, m cliMethod) {
-	if len(m.PathFields) == 0 && len(m.QueryField) == 0 {
-		return
-	}
-	b.WriteString("\tif req != nil {\n")
-	for _, pf := range m.PathFields {
-		fmt.Fprintf(b, "\t\troutePath = strings.ReplaceAll(routePath, \":%s\", url.PathEscape(req.%s))\n", pf.ParamName, pf.GoName)
-		fmt.Fprintf(b, "\t\troutePath = strings.ReplaceAll(routePath, \"{%s}\", url.PathEscape(req.%s))\n", pf.ParamName, pf.GoName)
+	if len(m.PathFields) > 0 {
+		fmt.Fprintf(b, "\tif req == nil {\n\t\treturn nil, fmt.Errorf(\"%s: request with required path parameters is nil\")\n\t}\n", m.Name)
+		for _, pf := range m.PathFields {
+			fmt.Fprintf(b, "\tencoded%s, err := encodePathParam(%q, req.%s)\n", pf.GoName, pf.ParamName, pf.GoName)
+			fmt.Fprintf(b, "\tif err != nil {\n\t\treturn nil, fmt.Errorf(\"%s: %%w\", err)\n\t}\n", m.Name)
+			fmt.Fprintf(b, "\troutePath = strings.ReplaceAll(routePath, \":%s\", encoded%s)\n", pf.ParamName, pf.GoName)
+			fmt.Fprintf(b, "\troutePath = strings.ReplaceAll(routePath, \"{%s}\", encoded%s)\n", pf.ParamName, pf.GoName)
+		}
 	}
 	if len(m.QueryField) > 0 {
+		b.WriteString("\tif req != nil {\n")
 		b.WriteString("\t\tquery = make(url.Values)\n")
 		for _, qf := range m.QueryField {
 			writeCLIQueryParam(b, qf)
 		}
+		b.WriteString("\t}\n")
 	}
-	b.WriteString("\t}\n")
 }
 
 func writeCLIQueryParam(b *strings.Builder, qf cliField) {

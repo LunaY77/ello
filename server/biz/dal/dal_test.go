@@ -147,3 +147,110 @@ func TestPoC4DualPoolSQLiteWALConcurrencyAndErrorMapping(t *testing.T) {
 		t.Fatalf("expected gorm.ErrDuplicatedKey on unique violation, got: %v", dupErr)
 	}
 }
+
+// TestWriteTxCancelledContextShortCircuits verifies that WriteTx honors ctx
+// cancellation immediately without executing the transaction callback.
+func TestWriteTxCancelledContextShortCircuits(t *testing.T) {
+	pair, err := dal.Open(context.Background(), dal.Options{
+		Path: filepath.Join(t.TempDir(), "cancel.db"),
+	})
+	if err != nil {
+		t.Fatalf("dal.Open failed: %v", err)
+	}
+	defer func() {
+		_ = pair.Close()
+	}()
+
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	called := false
+	txErr := pair.WriteTx(cancelledCtx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
+		called = true
+		return nil, nil
+	})
+	if !errors.Is(txErr, context.Canceled) {
+		t.Fatalf("expected context.Canceled from WriteTx, got: %v", txErr)
+	}
+	if called {
+		t.Fatal("WriteTx executed callback despite already-cancelled context")
+	}
+}
+
+// TestOpenInMemoryDualPoolSharedAndIsolated verifies that dal.Open(":memory:")
+// connects WriterDB and ReaderDB to the same uniquely named shared-memory DB
+// while isolating distinct DBPair instances from each other.
+func TestOpenInMemoryDualPoolSharedAndIsolated(t *testing.T) {
+	ctx := context.Background()
+	pair1, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open pair1 (:memory:) failed: %v", err)
+	}
+	defer func() {
+		_ = pair1.Close()
+	}()
+
+	pair2, err := dal.Open(ctx, dal.Options{Path: ":memory:"})
+	if err != nil {
+		t.Fatalf("dal.Open pair2 (:memory:) failed: %v", err)
+	}
+	defer func() {
+		_ = pair2.Close()
+	}()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := pair1.WriteTx(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		if err := tx.PocBot.WithContext(ctx).Create(&model.PocBot{
+			ID:        "mem_bot_1",
+			Name:      "mem-worker",
+			Role:      "developer",
+			Revision:  1,
+			CreatedAt: now,
+			UpdatedAt: now,
+		}); err != nil {
+			return nil, err
+		}
+		return []dal.OutboxEvent{{
+			Entity:   "bot",
+			Action:   "created",
+			EntityID: "mem_bot_1",
+			Payload:  map[string]string{"mode": "memory"},
+		}}, nil
+	}); err != nil {
+		t.Fatalf("pair1 WriteTx failed: %v", err)
+	}
+
+	// ReaderDB on pair1 must see both the migrated schema and committed row.
+	got, err := pair1.ReaderQuery.PocBot.WithContext(ctx).Where(pair1.ReaderQuery.PocBot.ID.Eq("mem_bot_1")).First()
+	if err != nil {
+		t.Fatalf("pair1 ReaderDB read-after-write failed: %v", err)
+	}
+	if got.Name != "mem-worker" {
+		t.Fatalf("unexpected bot name from pair1 ReaderDB: %q", got.Name)
+	}
+	evCount, err := pair1.ReaderQuery.ChangeEvent.WithContext(ctx).Count()
+	if err != nil || evCount != 1 {
+		t.Fatalf("expected 1 outbox event on pair1 ReaderDB, got count=%d err=%v", evCount, err)
+	}
+
+	// ReaderDB on pair1 must still reject writes (query_only=ON).
+	if writeErr := pair1.ReaderQuery.PocBot.WithContext(ctx).Create(&model.PocBot{
+		ID:        "mem_bot_ro",
+		Name:      "blocked",
+		Role:      "ro",
+		Revision:  1,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); writeErr == nil {
+		t.Fatal("expected :memory: ReaderDB to reject writes")
+	}
+
+	// pair2 must have its own isolated in-memory DB with 0 bots.
+	pair2Count, err := pair2.ReaderQuery.PocBot.WithContext(ctx).Count()
+	if err != nil {
+		t.Fatalf("pair2 ReaderDB count failed: %v", err)
+	}
+	if pair2Count != 0 {
+		t.Fatalf("expected pair2 :memory: DB to be isolated with 0 rows, got %d", pair2Count)
+	}
+}

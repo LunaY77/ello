@@ -20,15 +20,26 @@ import (
 	"github.com/LunaY77/ello/server/pkg/errno"
 )
 
+// SSECommentWriter is the minimal SSE writer interface required by the
+// heartbeat loop; Hertz's *sse.Writer satisfies it directly.
+type SSECommentWriter interface {
+	WriteComment(comment string) error
+}
+
+type streamEntry struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 // Hub tracks active WebSocket connections (for 4401 revocation kicks) and
-// active SSE streams (for explicit /cancel and leak-free exit tracking).
+// active SSE streams (for explicit /cancel, duplicate takeover, and leak-free
+// lifecycle tracking).
 type Hub struct {
 	heartbeatInterval time.Duration
 
-	mu          sync.Mutex
-	wsConns     map[string]*websocket.Conn
-	streamStops map[string]context.CancelFunc
-	exited      map[string]chan struct{}
+	mu      sync.Mutex
+	wsConns map[string]*websocket.Conn
+	streams map[string]*streamEntry
 }
 
 // NewHub creates a realtime Hub with the given SSE heartbeat interval.
@@ -40,8 +51,7 @@ func NewHub(heartbeatInterval time.Duration) *Hub {
 	return &Hub{
 		heartbeatInterval: heartbeatInterval,
 		wsConns:           make(map[string]*websocket.Conn),
-		streamStops:       make(map[string]context.CancelFunc),
-		exited:            make(map[string]chan struct{}),
+		streams:           make(map[string]*streamEntry),
 	}
 }
 
@@ -130,28 +140,31 @@ func (h *Hub) SSEStreamHandler() app.HandlerFunc {
 		c.SetStatusCode(http.StatusOK)
 
 		streamCtx, cancel := context.WithCancel(ctx)
-		doneCh := h.registerStream(streamID, cancel)
+		entry := h.registerStream(streamID, cancel)
 
 		writer := sse.NewWriter(c)
 
 		// Publish initial ready frame synchronously before launching the
 		// background heartbeat pump via gopool.CtxGo.
 		if err := writer.WriteEvent("1", "ready", []byte(`{"status":"connected"}`)); err != nil {
-			h.finishStream(streamID, cancel, doneCh)
+			h.finishStream(streamID, entry)
 			return
 		}
 
 		workerDone := make(chan struct{})
 		gopool.CtxGo(streamCtx, func() {
 			defer close(workerDone)
-			defer h.finishStream(streamID, cancel, doneCh)
-			h.runSSEHeartbeatLoop(streamCtx, writer)
+			defer h.finishStream(streamID, entry)
+			h.RunSSEHeartbeatLoop(streamCtx, writer)
 		})
 		<-workerDone
+		c.SetConnectionClose()
 	}
 }
 
-func (h *Hub) runSSEHeartbeatLoop(ctx context.Context, writer *sse.Writer) {
+// RunSSEHeartbeatLoop emits periodic ": ping" comments at the Hub's configured
+// heartbeat interval until ctx is cancelled or writer returns an error.
+func (h *Hub) RunSSEHeartbeatLoop(ctx context.Context, writer SSECommentWriter) {
 	ticker := time.NewTicker(h.heartbeatInterval)
 	defer ticker.Stop()
 
@@ -167,21 +180,33 @@ func (h *Hub) runSSEHeartbeatLoop(ctx context.Context, writer *sse.Writer) {
 	}
 }
 
-func (h *Hub) registerStream(streamID string, cancel context.CancelFunc) chan struct{} {
-	doneCh := make(chan struct{})
+func (h *Hub) registerStream(streamID string, cancel context.CancelFunc) *streamEntry {
+	entry := &streamEntry{
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
 	h.mu.Lock()
-	h.streamStops[streamID] = cancel
-	h.exited[streamID] = doneCh
+	prev := h.streams[streamID]
+	h.streams[streamID] = entry
 	h.mu.Unlock()
-	return doneCh
+	// Cancel any superseded stream with the same streamID so it cannot leak
+	// as an orphan goroutine or block graceful shutdown.
+	if prev != nil {
+		prev.cancel()
+	}
+	return entry
 }
 
-func (h *Hub) finishStream(streamID string, cancel context.CancelFunc, doneCh chan struct{}) {
-	cancel()
+func (h *Hub) finishStream(streamID string, entry *streamEntry) {
+	entry.cancel()
 	h.mu.Lock()
-	delete(h.streamStops, streamID)
+	// Delete only if entry is still the active instance for streamID so an
+	// exiting superseded stream never evicts its replacement.
+	if h.streams[streamID] == entry {
+		delete(h.streams, streamID)
+	}
 	h.mu.Unlock()
-	close(doneCh)
+	close(entry.done)
 }
 
 // CancelHandler exposes an explicit POST /cancel endpoint so clients (or
@@ -203,25 +228,47 @@ func (h *Hub) CancelHandler() app.HandlerFunc {
 // CancelStream cancels the context of an active SSE stream by streamID.
 func (h *Hub) CancelStream(streamID string) error {
 	h.mu.Lock()
-	cancel, ok := h.streamStops[streamID]
+	entry, ok := h.streams[streamID]
 	h.mu.Unlock()
-	if !ok {
+	if !ok || entry == nil {
 		return errors.New("active stream not found")
 	}
-	cancel()
+	entry.cancel()
 	return nil
 }
 
-// WaitStreamExited blocks until streamID has exited or ctx expires.
+// CancelAllStreams cancels every currently tracked active SSE stream so
+// graceful server shutdown completes without waiting on open streams.
+func (h *Hub) CancelAllStreams() {
+	h.mu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(h.streams))
+	for _, entry := range h.streams {
+		cancels = append(cancels, entry.cancel)
+	}
+	h.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+// ActiveStreamCount returns the number of currently tracked active SSE streams.
+func (h *Hub) ActiveStreamCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.streams)
+}
+
+// WaitStreamExited blocks until the currently active stream for streamID exits
+// or ctx expires. If no stream with streamID is active, it returns nil.
 func (h *Hub) WaitStreamExited(ctx context.Context, streamID string) error {
 	h.mu.Lock()
-	doneCh, ok := h.exited[streamID]
+	entry, ok := h.streams[streamID]
 	h.mu.Unlock()
-	if !ok {
-		return errors.New("stream was never registered")
+	if !ok || entry == nil {
+		return nil
 	}
 	select {
-	case <-doneCh:
+	case <-entry.done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()

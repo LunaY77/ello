@@ -14,9 +14,9 @@
 | Session SSE 实时事件（`realtime_session_sse`） | 21 | `GET /v1/sessions/{session_id}/stream` 19 类事件 + 重同步 + 心跳 |
 | WebSocket 帧与 JSON-RPC 方法（`realtime_ws`） | 17 | 交互终端 WS 帧 + HostBridge 双向 JSON-RPC 2.0 方法 |
 | CLI 与三二进制命令（`cli_command`） | 52 | `ello` / `ello-server` / `ello-node` 精确归属划分 |
-| 业务与领域错误码（`error_code`） | 95 | 统一错误信封稳定错误码与 HTTP 状态码映射 |
+| 业务与领域错误码（`error_code`） | 96 | 统一错误信封稳定错误码与 HTTP 状态码映射 |
 | 安全护栏与跨平台防线（`security_guardrail`） | 15 | 含 Windows 路径/Junction/ADS、脱敏、Ed25519、4 级权限、4 级租约与 PR #165 的 7 项 HostBridge 教训 |
-| **合计** | **514** | **全量零省略逐项核对基准** |
+| **合计** | **515** | **全量零省略逐项核对基准** |
 
 ### 按 Wave 分布
 
@@ -25,7 +25,7 @@
 | `M1-A` | 87 | 按总执行计划认领并在合入前完成 `parity-verified` 闭环 |
 | `M1-B` | 258 | 按总执行计划认领并在合入前完成 `parity-verified` 闭环 |
 | `M2-A` | 19 | 按总执行计划认领并在合入前完成 `parity-verified` 闭环 |
-| `M2-B` | 150 | 按总执行计划认领并在合入前完成 `parity-verified` 闭环 |
+| `M2-B` | 151 | 按总执行计划认领并在合入前完成 `parity-verified` 闭环 |
 
 ## 1. 公开 HTTP 操作（199 条，逐 `METHOD /path` 编号）
 
@@ -498,7 +498,7 @@
 | `ERR-026` | `M1-A` | `INVALID_PARAMETER` | 400 | `false` | `core` | 通用参数校验错误 | `python/packages/ello/src/ello/api/errors.py` |
 | `ERR-027` | `M1-B` | `INVALID_BOT_NAME` | 400 | `false` | `bot` | Bot 名称不符合单一命名约束 | `python/packages/ello/src/ello/services/bots/errors.py` |
 | `ERR-028` | `M1-B` | `BOT_NAME_CONFLICT` | 409 | `false` | `bot` | Bot 名称已被占用 | `python/packages/ello/src/ello/services/bots/errors.py` |
-| `ERR-029` | `M1-B` | `BOT_DELETE_POLICY_VIOLATION` | 409 | `false` | `bot` | 存在受保护/活跃关联不允许直接删除 Bot | `python/packages/ello/src/ello/services/bots/errors.py` |
+| `ERR-029` | `M1-B` | `BOT_DELETE_POLICY_VIOLATION` | 400 | `false` | `bot` | 存在受保护/活跃关联不允许直接删除 Bot | `python/packages/ello/src/ello/services/bots/errors.py` |
 | `ERR-030` | `M1-B` | `BOT_PROJECT_FORBIDDEN` | 403 | `false` | `bot` | Bot 未授权访问目标项目 | `python/packages/ello/src/ello/services/bots/errors.py` |
 | `ERR-031` | `M1-B` | `BOT_ARCHIVED` | 409 | `false` | `bot` | 目标 Bot 已归档不可写 | `python/packages/ello/src/ello/services/bots/errors.py` |
 | `ERR-032` | `M1-B` | `INVALID_CURSOR` | 400 | `false` | `core` | 分页游标非法或篡改 | `python/packages/ello/src/ello/services/bots/errors.py` |
@@ -507,11 +507,11 @@
 | `ERR-035` | `M2-B` | `BROWSER_EXPECTED_URL_MISMATCH` | 409 | `false` | `browser` | 动作执行前页面 URL 与预期不符（防误点） | `python/packages/ello/src/ello/services/browser/errors.py` |
 | `ERR-036` | `M2-B` | `SECRET_REF_RESOLUTION_FAILED` | 400 | `false` | `browser` | 凭据引用解析失败（不暴露明文） | `python/packages/ello/src/ello/services/browser/errors.py` |
 | `ERR-037` | `M2-B` | `INVALID_PROFILE_ID` | 400 | `false` | `browser` | 浏览器 Profile ID 非法 | `python/packages/ello/src/ello/services/browser/errors.py` |
-| `ERR-038` | `M2-B` | `BROWSER_HANDOFF_ACTIVE` | 409 | `true` | `browser` | 标签页正处于人工接管态，拒绝 Agent 并发操作 | `python/packages/ello/src/ello/services/browser/errors.py` |
+| `ERR-038` | `M2-B` | `BROWSER_HANDOFF_ACTIVE` | 409 | `false` | `browser` | 标签页正处于人工接管态，拒绝 Agent 并发操作 | `python/packages/ello/src/ello/services/browser/errors.py` |
 | `ERR-039` | `M2-B` | `CONNECTOR_ADAPTER_NOT_REGISTERED` | 400 | `false` | `connector` | 未注册目标连接器适配器 | `python/packages/ello/src/ello/services/connectors/errors.py` |
 | `ERR-040` | `M2-B` | `CONNECTOR_INVALID_CONFIG` | 400 | `false` | `connector` | 连接器配置字段校验失败 | `python/packages/ello/src/ello/services/connectors/errors.py` |
 | `ERR-041` | `M2-B` | `CONNECTOR_SECRET_ERROR` | 400 | `false` | `connector` | 连接器密钥缺失或解密失败 | `python/packages/ello/src/ello/services/connectors/errors.py` |
-| `ERR-042` | `M2-B` | `CONNECTOR_STATE_ERROR` | 409 | `false` | `connector` | 连接器当前生命周期状态不允许该变更 | `python/packages/ello/src/ello/services/connectors/errors.py` |
+| `ERR-042` | `M2-B` | `CONNECTOR_STATE_ERROR` | 409 | `true` | `connector` | 连接器当前生命周期状态不允许该变更 | `python/packages/ello/src/ello/services/connectors/errors.py` |
 | `ERR-043` | `M2-B` | `DELIVERY_FAILED` | 502 | `true` | `connector` | 外部连接器出站投递失败 | `python/packages/ello/src/ello/services/connectors/errors.py` |
 | `ERR-044` | `M2-B` | `GITHUB_VALIDATION_ERROR` | 400 | `false` | `github` | GitHub 参数或仓库坐标校验失败 | `python/packages/ello/src/ello/services/github/errors.py` |
 | `ERR-045` | `M2-B` | `GITHUB_AUTH_ERROR` | 401 | `false` | `github` | gh CLI 未登录或凭据失效 | `python/packages/ello/src/ello/services/github/errors.py` |
@@ -521,7 +521,7 @@
 | `ERR-049` | `M1-B` | `HARNESS_AUTH_REQUIRED` | 401 | `false` | `harness` | 外部 Harness 需要重新登录认证 | `python/packages/ello/src/ello/services/harness/errors.py` |
 | `ERR-050` | `M1-B` | `HARNESS_QUOTA_EXCEEDED` | 429 | `true` | `harness` | 外部 Harness 额度耗尽（可附带备选模型） | `python/packages/ello/src/ello/services/harness/errors.py` |
 | `ERR-051` | `M1-B` | `HARNESS_TOS_SUSPENDED` | 403 | `false` | `harness` | 外部 Harness 账号条款受限 | `python/packages/ello/src/ello/services/harness/errors.py` |
-| `ERR-052` | `M1-B` | `HARNESS_PROCESS_ERROR` | 502 | `true` | `harness` | 外部 Harness 子进程异常退出 | `python/packages/ello/src/ello/services/harness/errors.py` |
+| `ERR-052` | `M1-B` | `HARNESS_PROCESS_ERROR` | 502 | `false` | `harness` | 外部 Harness 子进程异常退出 | `python/packages/ello/src/ello/services/harness/errors.py` |
 | `ERR-053` | `M1-B` | `HARNESS_FULL_ACCESS_FORBIDDEN` | 403 | `false` | `harness` | 当前策略禁止 Harness 全权限模式 | `python/packages/ello/src/ello/services/harness/errors.py` |
 | `ERR-054` | `M2-A` | `DESKTOP_HOST_UNAVAILABLE` | 503 | `true` | `hostbridge` | 目标执行宿主离线、心跳超时或缺少所需能力 | `python/packages/ello/src/ello/services/host_bridge/errors.py` |
 | `ERR-055` | `M1-B` | `INBOX_ALREADY_RESOLVED` | 409 | `false` | `inbox` | 审批卡片已被决策不可重复提交 | `python/packages/ello/src/ello/services/inbox/errors.py` |
@@ -535,9 +535,9 @@
 | `ERR-063` | `M1-B` | `WORK_ITEM_GATE_FAILED` | 409 | `false` | `items` | 工作项关闭前置校验门禁未通过 | `python/packages/ello/src/ello/services/items/errors.py` |
 | `ERR-064` | `M1-B` | `WORK_ITEM_ILLEGAL_TRANSITION` | 409 | `false` | `items` | 工作项状态机迁移非法 | `python/packages/ello/src/ello/services/items/errors.py` |
 | `ERR-065` | `M1-B` | `INVALID_PATH_SEGMENT` | 400 | `false` | `memory` | 记忆文件路径段含越界或非法字符 | `python/packages/ello/src/ello/services/memory/errors.py` |
-| `ERR-066` | `M1-B` | `SYMLINK_NOT_ALLOWED` | 403 | `false` | `memory` | 记忆目录拒绝符号链接或 NTFS Junction | `python/packages/ello/src/ello/services/memory/errors.py` |
+| `ERR-066` | `M1-B` | `SYMLINK_NOT_ALLOWED` | 400 | `false` | `memory` | 记忆目录拒绝符号链接或 NTFS Junction | `python/packages/ello/src/ello/services/memory/errors.py` |
 | `ERR-067` | `M1-B` | `TIDY_RUN_STATE_CONFLICT` | 409 | `false` | `memory` | 记忆整理任务状态冲突 | `python/packages/ello/src/ello/services/memory/errors.py` |
-| `ERR-068` | `M1-B` | `TIDY_SNAPSHOT_MISSING` | 404 | `false` | `memory` | 记忆整理回滚快照不存在 | `python/packages/ello/src/ello/services/memory/errors.py` |
+| `ERR-068` | `M1-B` | `TIDY_SNAPSHOT_MISSING` | 409 | `false` | `memory` | 记忆整理回滚快照不存在 | `python/packages/ello/src/ello/services/memory/errors.py` |
 | `ERR-069` | `M2-B` | `STALE_DISPATCH` | 409 | `false` | `swarm` | 过期 dispatch_id 命中 Fencing 拦截 | `python/packages/ello/src/ello/services/swarm/errors.py` |
 | `ERR-070` | `M2-B` | `SWARM_SCOPE_FORBIDDEN` | 403 | `false` | `swarm` | Bot 跨 Swarm 越权访问被拒绝 | `python/packages/ello/src/ello/services/swarm/errors.py` |
 | `ERR-071` | `M2-B` | `SWARM_TARGET_NOT_FOUND` | 404 | `false` | `swarm` | 目标 Swarm 任务或 Bot 不存在 | `python/packages/ello/src/ello/services/swarm/errors.py` |
@@ -548,23 +548,24 @@
 | `ERR-076` | `M1-B` | `VISUAL_INVALID_REQUEST` | 400 | `false` | `workbench` | 视觉证据上传请求参数非法 | `python/packages/ello/src/ello/services/workbench/errors.py` |
 | `ERR-077` | `M1-B` | `VISUAL_PAYLOAD_TOO_LARGE` | 413 | `false` | `workbench` | 视觉证据超过大小限制 | `python/packages/ello/src/ello/services/workbench/errors.py` |
 | `ERR-078` | `M1-B` | `VISUAL_UNSUPPORTED_MEDIA` | 415 | `false` | `workbench` | 视觉证据媒体类型不受支持 | `python/packages/ello/src/ello/services/workbench/errors.py` |
-| `ERR-079` | `M2-B` | `WORKFLOW_INVALID_SCHEDULE` | 400 | `false` | `workflow` | Cron 表达式或调度配置非法 | `python/packages/ello/src/ello/services/workflows/errors.py` |
-| `ERR-080` | `M2-B` | `WORKFLOW_VALIDATION_ERROR` | 400 | `false` | `workflow` | 工作流定义校验失败 | `python/packages/ello/src/ello/services/workflows/errors.py` |
-| `ERR-081` | `M2-B` | `WORKFLOW_CLI_COMPLIANCE_VIOLATION` | 403 | `false` | `workflow` | 工作流触发命令违反合规白名单 | `python/packages/ello/src/ello/services/workflows/errors.py` |
-| `ERR-082` | `M2-B` | `WORKFLOW_OVERLAP_SKIPPED` | 409 | `false` | `workflow` | 上一次运行尚未结束，按策略跳过重叠触发 | `python/packages/ello/src/ello/services/workflows/errors.py` |
+| `ERR-079` | `M2-B` | `WORKFLOW_INVALID_SCHEDULE` | 422 | `false` | `workflow` | Cron 表达式或调度配置非法 | `python/packages/ello/src/ello/services/workflows/errors.py` |
+| `ERR-080` | `M2-B` | `WORKFLOW_VALIDATION_ERROR` | 422 | `false` | `workflow` | 工作流定义校验失败 | `python/packages/ello/src/ello/services/workflows/errors.py` |
+| `ERR-081` | `M2-B` | `WORKFLOW_CLI_COMPLIANCE_VIOLATION` | 422 | `false` | `workflow` | 工作流触发命令违反合规白名单 | `python/packages/ello/src/ello/services/workflows/errors.py` |
+| `ERR-082` | `M2-B` | `WORKFLOW_OVERLAP_SKIPPED` | 409 | `true` | `workflow` | 上一次运行尚未结束，按策略跳过重叠触发 | `python/packages/ello/src/ello/services/workflows/errors.py` |
 | `ERR-083` | `M1-B` | `INVALID_PATH` | 400 | `false` | `workspace` | 文件路径语法非法 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-084` | `M1-B` | `INVALID_WORKSPACE_PATH` | 400 | `false` | `workspace` | 工作区根目录或相对路径非法 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-085` | `M1-B` | `PATH_ACCESS_DENIED` | 403 | `false` | `workspace` | 路径越界沙箱、命中敏感路径或 NTFS Junction/ADS 拒绝 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-086` | `M1-B` | `WORKSPACE_CONFLICT` | 409 | `false` | `workspace` | 工作区资源冲突 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-087` | `M1-B` | `WORKTREE_DIRTY` | 409 | `false` | `workspace` | Git Worktree 含未提交改动拒绝破坏性操作 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-088` | `M1-B` | `NOT_A_GIT_REPO` | 400 | `false` | `workspace` | 目标路径不是有效 Git 仓库 | `python/packages/ello/src/ello/services/workspace/errors.py` |
-| `ERR-089` | `M1-B` | `GIT_ERROR` | 502 | `true` | `workspace` | Git 子进程执行失败 | `python/packages/ello/src/ello/services/workspace/errors.py` |
-| `ERR-090` | `M1-B` | `DIFF_STALE` | 409 | `true` | `workspace` | Hunk/Diff 基线已过期需刷新重试 | `python/packages/ello/src/ello/services/workspace/errors.py` |
+| `ERR-089` | `M1-B` | `GIT_ERROR` | 400 | `false` | `workspace` | Git 子进程执行失败 | `python/packages/ello/src/ello/services/workspace/errors.py` |
+| `ERR-090` | `M1-B` | `DIFF_STALE` | 409 | `false` | `workspace` | Hunk/Diff 基线已过期需刷新重试 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-091` | `M1-B` | `INVALID_PATH_KIND` | 400 | `false` | `workspace` | 文件/目录类型与预期不符 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-092` | `M1-B` | `FILE_TOO_LARGE` | 413 | `false` | `workspace` | 读取或编辑文件超过大小阈值 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-093` | `M1-B` | `SEARCH_TIMEOUT` | 504 | `true` | `workspace` | 工作区全文搜索超时 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-094` | `M1-B` | `INVALID_SEARCH_QUERY` | 400 | `false` | `workspace` | 搜索正则表达式或过滤参数非法 | `python/packages/ello/src/ello/services/workspace/errors.py` |
 | `ERR-095` | `M1-B` | `INVALID_CODE_COMMENT` | 400 | `false` | `workspace` | 代码评审批注锚点或内容非法 | `python/packages/ello/src/ello/services/workspace/errors.py` |
+| `ERR-096` | `M2-B` | `WORKFLOW_INVALID_CURSOR` | 400 | `false` | `workflow` | 工作流列表或运行历史分页游标非法 | `python/packages/ello/src/ello/services/workflows/errors.py` |
 
 ## 9. 核心安全护栏与跨平台防线（含 PR #165 全部 7 项 HostBridge 教训）
 

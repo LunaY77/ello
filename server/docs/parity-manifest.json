@@ -3,7 +3,7 @@
   "generated_from_commit": "0267c74cd33f389f7caf13132f263892eb07f998",
   "openapi_source": "docs/openapi.json",
   "summary": {
-    "total": 514,
+    "total": 515,
     "by_category": {
       "http_public": 199,
       "http_internal": 36,
@@ -12,13 +12,13 @@
       "realtime_session_sse": 21,
       "realtime_ws": 17,
       "cli_command": 52,
-      "error_code": 95,
+      "error_code": 96,
       "security_guardrail": 15
     },
     "by_wave": {
       "M1-A": 87,
       "M1-B": 258,
-      "M2-B": 150,
+      "M2-B": 151,
       "M2-A": 19
     }
   },
@@ -6467,7 +6467,7 @@
       "category": "error_code",
       "wave": "M1-B",
       "code": "BOT_DELETE_POLICY_VIOLATION",
-      "http_status": 409,
+      "http_status": 400,
       "retryable": false,
       "domain": "bot",
       "summary": "存在受保护/活跃关联不允许直接删除 Bot",
@@ -6603,7 +6603,7 @@
       "wave": "M2-B",
       "code": "BROWSER_HANDOFF_ACTIVE",
       "http_status": 409,
-      "retryable": true,
+      "retryable": false,
       "domain": "browser",
       "summary": "标签页正处于人工接管态，拒绝 Agent 并发操作",
       "python_sources": [
@@ -6663,7 +6663,7 @@
       "wave": "M2-B",
       "code": "CONNECTOR_STATE_ERROR",
       "http_status": 409,
-      "retryable": false,
+      "retryable": true,
       "domain": "connector",
       "summary": "连接器当前生命周期状态不允许该变更",
       "python_sources": [
@@ -6813,7 +6813,7 @@
       "wave": "M1-B",
       "code": "HARNESS_PROCESS_ERROR",
       "http_status": 502,
-      "retryable": true,
+      "retryable": false,
       "domain": "harness",
       "summary": "外部 Harness 子进程异常退出",
       "python_sources": [
@@ -7022,7 +7022,7 @@
       "category": "error_code",
       "wave": "M1-B",
       "code": "SYMLINK_NOT_ALLOWED",
-      "http_status": 403,
+      "http_status": 400,
       "retryable": false,
       "domain": "memory",
       "summary": "记忆目录拒绝符号链接或 NTFS Junction",
@@ -7052,7 +7052,7 @@
       "category": "error_code",
       "wave": "M1-B",
       "code": "TIDY_SNAPSHOT_MISSING",
-      "http_status": 404,
+      "http_status": 409,
       "retryable": false,
       "domain": "memory",
       "summary": "记忆整理回滚快照不存在",
@@ -7217,7 +7217,7 @@
       "category": "error_code",
       "wave": "M2-B",
       "code": "WORKFLOW_INVALID_SCHEDULE",
-      "http_status": 400,
+      "http_status": 422,
       "retryable": false,
       "domain": "workflow",
       "summary": "Cron 表达式或调度配置非法",
@@ -7232,7 +7232,7 @@
       "category": "error_code",
       "wave": "M2-B",
       "code": "WORKFLOW_VALIDATION_ERROR",
-      "http_status": 400,
+      "http_status": 422,
       "retryable": false,
       "domain": "workflow",
       "summary": "工作流定义校验失败",
@@ -7247,7 +7247,7 @@
       "category": "error_code",
       "wave": "M2-B",
       "code": "WORKFLOW_CLI_COMPLIANCE_VIOLATION",
-      "http_status": 403,
+      "http_status": 422,
       "retryable": false,
       "domain": "workflow",
       "summary": "工作流触发命令违反合规白名单",
@@ -7263,7 +7263,7 @@
       "wave": "M2-B",
       "code": "WORKFLOW_OVERLAP_SKIPPED",
       "http_status": 409,
-      "retryable": false,
+      "retryable": true,
       "domain": "workflow",
       "summary": "上一次运行尚未结束，按策略跳过重叠触发",
       "python_sources": [
@@ -7367,8 +7367,8 @@
       "category": "error_code",
       "wave": "M1-B",
       "code": "GIT_ERROR",
-      "http_status": 502,
-      "retryable": true,
+      "http_status": 400,
+      "retryable": false,
       "domain": "workspace",
       "summary": "Git 子进程执行失败",
       "python_sources": [
@@ -7383,7 +7383,7 @@
       "wave": "M1-B",
       "code": "DIFF_STALE",
       "http_status": 409,
-      "retryable": true,
+      "retryable": false,
       "domain": "workspace",
       "summary": "Hunk/Diff 基线已过期需刷新重试",
       "python_sources": [
@@ -7463,6 +7463,21 @@
       "summary": "代码评审批注锚点或内容非法",
       "python_sources": [
         "python/packages/ello/src/ello/services/workspace/errors.py"
+      ],
+      "status": "pending",
+      "test_refs": []
+    },
+    {
+      "id": "ERR-096",
+      "category": "error_code",
+      "wave": "M2-B",
+      "code": "WORKFLOW_INVALID_CURSOR",
+      "http_status": 400,
+      "retryable": false,
+      "domain": "workflow",
+      "summary": "工作流列表或运行历史分页游标非法",
+      "python_sources": [
+        "python/packages/ello/src/ello/services/workflows/errors.py"
       ],
       "status": "pending",
       "test_refs": []

@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -205,39 +207,213 @@ func TestPoC3HertzStandardSSEDisconnectHeartbeatAndCancel(t *testing.T) {
 	if err := hub.WaitStreamExited(cancelWaitCtx, "cancel-1"); err != nil {
 		t.Fatalf("SSE stream did not exit after /cancel: %v", err)
 	}
+	if got := hub.ActiveStreamCount(); got != 0 {
+		t.Fatalf("expected 0 active streams after cleanup, got %d", got)
+	}
 }
 
-// TestSSEHeartbeatVirtualClockSynctest uses Go 1.25 testing/synctest to verify
-// production 15s SSE heartbeat cadence deterministically without wall-clock sleep.
+// TestHubDuplicateStreamIDTakeoverAndZeroTimeoutShutdown verifies that
+// registering a duplicate stream_id immediately cancels the superseded stream,
+// preserves the replacement stream handle on old-stream teardown, releases all
+// tracking entries on exit, and allows graceful Hertz shutdown without timeout.
+func TestHubDuplicateStreamIDTakeoverAndZeroTimeoutShutdown(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen 127.0.0.1:0: %v", err)
+	}
+	addr := ln.Addr().String()
+	mw.RegisterGoPoolPanicHandler(nil)
+
+	hub := realtime.NewHub(50 * time.Millisecond)
+	h := server.New(
+		server.WithListener(ln),
+		server.WithTransport(standard.NewTransporter),
+		server.WithStreamBody(true),
+		server.WithExitWaitTime(2*time.Second),
+	)
+	h.Use(mw.Recovery(), mw.RequestID())
+	h.GET("/v1/events/stream", hub.SSEStreamHandler())
+	h.POST("/v1/events/cancel", hub.CancelHandler())
+	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) {
+		hub.CancelAllStreams()
+	})
+
+	go func() {
+		_ = h.Run()
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, dialErr := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			break
+		}
+		runtime.Gosched()
+	}
+
+	client := &http.Client{
+		Transport: &http.Transport{DisableKeepAlives: true},
+	}
+
+	openStream := func(streamID string) (*http.Response, *bufio.Reader) {
+		t.Helper()
+		req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, "http://"+addr+"/v1/events/stream?stream_id="+streamID, nil)
+		if reqErr != nil {
+			t.Fatalf("build SSE request: %v", reqErr)
+		}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			t.Fatalf("open SSE stream: %v", doErr)
+		}
+		br := bufio.NewReader(resp.Body)
+		for i := 0; i < 16; i++ {
+			line, readErr := br.ReadString('\n')
+			if readErr != nil {
+				_ = resp.Body.Close()
+				t.Fatalf("read SSE ready frame: %v", readErr)
+			}
+			if strings.Contains(line, "event: ready") {
+				return resp, br
+			}
+		}
+		_ = resp.Body.Close()
+		t.Fatal("did not receive event: ready frame")
+		return nil, nil
+	}
+
+	// Open stream #1 with stream_id=dup-1.
+	resp1, br1 := openStream("dup-1")
+	defer func() { _ = resp1.Body.Close() }()
+
+	// Open stream #2 with the same stream_id=dup-1; stream #1 must be cancelled promptly.
+	resp2, br2 := openStream("dup-1")
+	defer func() { _ = resp2.Body.Close() }()
+
+	stream1Closed := make(chan error, 1)
+	go func() {
+		_, copyErr := io.Copy(io.Discard, br1)
+		stream1Closed <- copyErr
+	}()
+	select {
+	case copyErr := <-stream1Closed:
+		if copyErr != nil && !errors.Is(copyErr, io.EOF) {
+			t.Fatalf("unexpected error draining superseded stream #1: %v", copyErr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("superseded stream #1 did not terminate after duplicate stream_id takeover")
+	}
+	_ = resp1.Body.Close()
+
+	// Stream #2 must still be registered and cancellable via /cancel.
+	if got := hub.ActiveStreamCount(); got != 1 {
+		t.Fatalf("expected 1 active stream after takeover, got %d", got)
+	}
+	cancelResp, err := client.Post("http://"+addr+"/v1/events/cancel?stream_id=dup-1", "application/json", nil)
+	if err != nil {
+		t.Fatalf("POST /cancel for replacement stream failed: %v", err)
+	}
+	_ = cancelResp.Body.Close()
+	if cancelResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 cancelling replacement stream #2, got %d", cancelResp.StatusCode)
+	}
+
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer waitCancel()
+	if err := hub.WaitStreamExited(waitCtx, "dup-1"); err != nil {
+		t.Fatalf("replacement stream #2 did not exit after /cancel: %v", err)
+	}
+	_, _ = io.Copy(io.Discard, br2)
+	_ = resp2.Body.Close()
+	if got := hub.ActiveStreamCount(); got != 0 {
+		t.Fatalf("expected 0 active streams after cancelling replacement stream, got %d", got)
+	}
+
+	// Graceful shutdown must complete rapidly with zero timeout error.
+	shutdownStart := time.Now()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer shutdownCancel()
+	if err := h.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("graceful shutdown failed: %v", err)
+	}
+	if elapsed := time.Since(shutdownStart); elapsed >= 1500*time.Millisecond {
+		t.Fatalf("graceful shutdown took too long (%v), indicating an orphaned stream", elapsed)
+	}
+}
+
+type mockSSEWriter struct {
+	mu          sync.Mutex
+	comments    []string
+	failAfterOK int
+	failErr     error
+}
+
+func (m *mockSSEWriter) WriteComment(comment string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.failAfterOK > 0 && len(m.comments) >= m.failAfterOK {
+		return m.failErr
+	}
+	m.comments = append(m.comments, comment)
+	return nil
+}
+
+func (m *mockSSEWriter) snapshot() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]string, len(m.comments))
+	copy(out, m.comments)
+	return out
+}
+
+// TestSSEHeartbeatVirtualClockSynctest drives the production Hub
+// RunSSEHeartbeatLoop under Go 1.25 testing/synctest virtual time to assert
+// three 15s ": ping" heartbeats followed by immediate cancel-and-exit on write
+// error with zero goroutine leaks.
 func TestSSEHeartbeatVirtualClockSynctest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
+		// Default interval (0) resolves to production 15s heartbeat.
+		hub := realtime.NewHub(0)
+		writer := &mockSSEWriter{
+			failAfterOK: 3,
+			failErr:     io.ErrClosedPipe,
+		}
+
+		streamCtx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		ticks := 0
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			ticker := time.NewTicker(constants.DefaultSSEHeartbeatInterval)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					ticks++
-					if ticks == 3 {
-						return
-					}
-				}
-			}
+			defer cancel()
+			hub.RunSSEHeartbeatLoop(streamCtx, writer)
 		}()
 
+		// Advance 3 production 15s heartbeat ticks (45s virtual time).
 		time.Sleep(3 * constants.DefaultSSEHeartbeatInterval)
 		synctest.Wait()
-		<-done
-		if ticks != 3 {
-			t.Fatalf("expected 3 virtual 15s heartbeat ticks, got %d", ticks)
+
+		got := writer.snapshot()
+		if len(got) != 3 {
+			t.Fatalf("expected 3 production ': ping' heartbeats after 45s virtual time, got %d (%v)", len(got), got)
+		}
+		for i, c := range got {
+			if c != "ping" {
+				t.Fatalf("heartbeat[%d] = %q, want %q", i, c, "ping")
+			}
+		}
+
+		// On the 4th 15s tick the writer returns io.ErrClosedPipe; the loop must
+		// exit immediately and trigger stream context cancellation with no leak.
+		time.Sleep(constants.DefaultSSEHeartbeatInterval)
+		synctest.Wait()
+
+		select {
+		case <-done:
+		default:
+			t.Fatal("production RunSSEHeartbeatLoop did not exit on write error")
+		}
+		if !errors.Is(streamCtx.Err(), context.Canceled) {
+			t.Fatalf("expected streamCtx to be cancelled after write error, got %v", streamCtx.Err())
 		}
 	})
 }

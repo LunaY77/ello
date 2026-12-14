@@ -11,9 +11,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"time"
 
 	"github.com/ncruces/go-sqlite3/gormlite"
+	"github.com/ncruces/go-sqlite3/vfs/memdb"
 	"github.com/pressly/goose/v3"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -41,9 +43,12 @@ type DBPair struct {
 
 	writerSQL  *sql.DB
 	readerSQL  *sql.DB
+	memDBName  string
 	slowTxWarn time.Duration
 	onSlowTx   func(elapsed time.Duration)
 }
+
+var memDBCounter atomic.Uint64
 
 // Open initializes explicit WriterDB (MaxOpenConns=1, _txlock=immediate, WAL)
 // and ReaderDB (MaxOpenConns=4, query_only=1) pools and runs embedded goose
@@ -62,14 +67,23 @@ func Open(ctx context.Context, opts Options) (*DBPair, error) {
 		opts.SlowTxWarn = 100 * time.Millisecond
 	}
 
-	if opts.Path != ":memory:" {
+	isMemory := opts.Path == ":memory:"
+	targetPath := opts.Path
+	memDBName := ""
+	if isMemory {
+		// Assign a unique named memdb VFS path (leading "/" required by
+		// ncruces/go-sqlite3/vfs/memdb) so WriterDB and ReaderDB share the same
+		// in-memory database while parallel tests remain isolated.
+		memDBName = fmt.Sprintf("/memdb_%d", memDBCounter.Add(1))
+		targetPath = memDBName
+	} else {
 		if err := os.MkdirAll(filepath.Dir(opts.Path), 0o755); err != nil {
 			return nil, fmt.Errorf("create sqlite parent directory: %w", err)
 		}
 	}
 
-	writerDSN := buildWriterDSN(opts.Path, opts.BusyTimeoutMS)
-	readerDSN := buildReaderDSN(opts.Path, opts.BusyTimeoutMS)
+	writerDSN := buildWriterDSN(targetPath, opts.BusyTimeoutMS, isMemory)
+	readerDSN := buildReaderDSN(targetPath, opts.BusyTimeoutMS, isMemory)
 
 	gormCfg := &gorm.Config{
 		TranslateError: true,
@@ -89,17 +103,26 @@ func Open(ctx context.Context, opts Options) (*DBPair, error) {
 
 	if err := runMigrations(ctx, writerSQL); err != nil {
 		_ = writerSQL.Close()
+		if memDBName != "" {
+			memdb.Delete(memDBName)
+		}
 		return nil, err
 	}
 
 	readerDB, err := gorm.Open(gormlite.Open(readerDSN), gormCfg)
 	if err != nil {
 		_ = writerSQL.Close()
+		if memDBName != "" {
+			memdb.Delete(memDBName)
+		}
 		return nil, fmt.Errorf("open sqlite ReaderDB: %w", err)
 	}
 	readerSQL, err := readerDB.DB()
 	if err != nil {
 		_ = writerSQL.Close()
+		if memDBName != "" {
+			memdb.Delete(memDBName)
+		}
 		return nil, fmt.Errorf("unwrap ReaderDB sql.DB: %w", err)
 	}
 	readerSQL.SetMaxOpenConns(opts.ReaderMaxOpenConns)
@@ -112,12 +135,14 @@ func Open(ctx context.Context, opts Options) (*DBPair, error) {
 		ReaderQuery: query.Use(readerDB),
 		writerSQL:   writerSQL,
 		readerSQL:   readerSQL,
+		memDBName:   memDBName,
 		slowTxWarn:  opts.SlowTxWarn,
 		onSlowTx:    opts.OnSlowTx,
 	}, nil
 }
 
-// Close closes both ReaderDB and WriterDB connection pools.
+// Close closes both ReaderDB and WriterDB connection pools and releases any
+// named in-memory memdb backing store.
 func (p *DBPair) Close() error {
 	var firstErr error
 	if p.readerSQL != nil {
@@ -130,21 +155,31 @@ func (p *DBPair) Close() error {
 			firstErr = err
 		}
 	}
+	if p.memDBName != "" {
+		memdb.Delete(p.memDBName)
+	}
 	return firstErr
 }
 
-func buildWriterDSN(dbPath string, busyTimeoutMS int) string {
+func buildWriterDSN(dbPath string, busyTimeoutMS int, isMemory bool) string {
 	params := url.Values{}
+	if isMemory {
+		params.Add("vfs", "memdb")
+	} else {
+		params.Add("_pragma", "journal_mode(WAL)")
+	}
 	params.Add("_txlock", "immediate")
-	params.Add("_pragma", "journal_mode(WAL)")
 	params.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS))
 	params.Add("_pragma", "synchronous(NORMAL)")
 	params.Add("_pragma", "foreign_keys(ON)")
 	return formatSQLiteURI(dbPath, params)
 }
 
-func buildReaderDSN(dbPath string, busyTimeoutMS int) string {
+func buildReaderDSN(dbPath string, busyTimeoutMS int, isMemory bool) string {
 	params := url.Values{}
+	if isMemory {
+		params.Add("vfs", "memdb")
+	}
 	params.Add("_pragma", "query_only(ON)")
 	params.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeoutMS))
 	params.Add("_pragma", "foreign_keys(ON)")

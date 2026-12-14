@@ -37,6 +37,9 @@ func (g *unixPGIDGuard) ConfigureCmd(cmd *exec.Cmd) {
 }
 
 // Attach records the process group ID for pid. Duplicate calls are safe no-ops.
+// It rejects pgid <= 1 and the caller's own process group so Close can never
+// signal init or terminate ello-server's own process group if ConfigureCmd was
+// omitted.
 func (g *unixPGIDGuard) Attach(pid int) error {
 	if pid <= 0 {
 		return fmt.Errorf("invalid pid %d", pid)
@@ -48,7 +51,10 @@ func (g *unixPGIDGuard) Attach(pid int) error {
 	}
 	pgid, err := syscall.Getpgid(pid)
 	if err != nil {
-		pgid = pid
+		return fmt.Errorf("resolve pgid for pid %d: %w", pid, err)
+	}
+	if pgid <= 1 || pgid == syscall.Getpgrp() {
+		return fmt.Errorf("refusing to attach unsafe pgid %d for pid %d (caller pgid=%d)", pgid, pid, syscall.Getpgrp())
 	}
 	g.pgids[pgid] = struct{}{}
 	return nil

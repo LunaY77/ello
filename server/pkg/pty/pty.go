@@ -62,6 +62,7 @@ func Start(cols, rows int, name string, args ...string) (*Session, error) {
 		pid = cmd.Process.Pid
 		if err := guard.Attach(pid); err != nil {
 			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
 			_ = guard.Close()
 			_ = pt.Close()
 			return nil, fmt.Errorf("attach pty pid %d to tree guard: %w", pid, err)

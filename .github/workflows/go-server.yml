@@ -70,14 +70,14 @@ jobs:
         with:
           version: v2.16.0
           working-directory: cli
-          args: run ./...
+          args: ./...
 
       - name: Lint server/ (golangci-lint v2)
         uses: golangci/golangci-lint-action@v7
         with:
           version: v2.16.0
           working-directory: server
-          args: run ./...
+          args: ./...
 
       - name: Test cli/ with race detector
         shell: bash

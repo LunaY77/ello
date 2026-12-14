@@ -134,6 +134,9 @@ func runServe(ctx context.Context, cfgPath string) error {
 	h.GET("/v1/events/stream", hub.SSEStreamHandler())
 	h.POST("/v1/events/cancel", hub.CancelHandler())
 	h.GET("/v1/hosts/bridge", hub.EchoWSHandler())
+	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) {
+		hub.CancelAllStreams()
+	})
 
 	h.Spin()
 	return nil

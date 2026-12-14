@@ -48,8 +48,18 @@ func TestNewClientHostSafetyGuard(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name:    "bare trailing question mark rejected",
+			cfg:     Config{BaseURL: "http://127.0.0.1:18421?"},
+			wantErr: true,
+		},
+		{
 			name:    "fragment smuggling rejected",
 			cfg:     Config{BaseURL: "http://127.0.0.1:18421#frag"},
+			wantErr: true,
+		},
+		{
+			name:    "bare trailing hash fragment rejected",
+			cfg:     Config{BaseURL: "http://127.0.0.1:18421#"},
 			wantErr: true,
 		},
 		{
@@ -60,6 +70,11 @@ func TestNewClientHostSafetyGuard(t *testing.T) {
 		{
 			name:    "unix socket traversal rejected",
 			cfg:     Config{BaseURL: "unix:///tmp/../evil.sock"},
+			wantErr: true,
+		},
+		{
+			name:    "unix socket NUL byte rejected",
+			cfg:     Config{BaseURL: "unix:///tmp/ello\x00.sock"},
 			wantErr: true,
 		},
 	}
@@ -114,6 +129,50 @@ func TestClientLoopbackAndStructuredAPIError(t *testing.T) {
 	}
 	if apiErr.StatusCode != http.StatusUnauthorized || apiErr.Code != "UNAUTHORIZED" {
 		t.Fatalf("unexpected APIError: %+v", apiErr)
+	}
+}
+
+func TestDoJSONRejectsMaliciousRequestPaths(t *testing.T) {
+	hitServer := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hitServer = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	client, err := NewClient(Config{BaseURL: srv.URL, Token: "test-token"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		reqPath string
+	}{
+		{name: "missing leading slash", reqPath: "v1/bots"},
+		{name: "query smuggling", reqPath: "/v1/bots?admin=1"},
+		{name: "bare question mark", reqPath: "/v1/bots?"},
+		{name: "fragment smuggling", reqPath: "/v1/bots#frag"},
+		{name: "bare hash", reqPath: "/v1/bots#"},
+		{name: "backslash injection", reqPath: `/v1/bots\..\admin`},
+		{name: "control character CRLF", reqPath: "/v1/bots\r\nX-Injected: 1"},
+		{name: "NUL byte", reqPath: "/v1/bots\x00"},
+		{name: "dot segment", reqPath: "/v1/bots/."},
+		{name: "dotdot traversal segment", reqPath: "/v1/bots/.."},
+		{name: "nested dotdot traversal", reqPath: "/v1/bots/../admin"},
+		{name: "percent-encoded dotdot", reqPath: "/v1/bots/%2e%2e/admin"},
+		{name: "percent-encoded slash", reqPath: "/v1/bots/a%2fb"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := client.DoJSON(context.Background(), http.MethodGet, tc.reqPath, nil, nil, nil); err == nil {
+				t.Fatalf("expected DoJSON to reject %q, got nil", tc.reqPath)
+			}
+		})
+	}
+	if hitServer {
+		t.Fatal("malicious request path reached HTTP server")
 	}
 }
 

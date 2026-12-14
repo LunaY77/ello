@@ -114,6 +114,12 @@ func rejectRedirect(_ *http.Request, _ []*http.Request) error {
 }
 
 func parseUnixSocketPath(raw string) (string, error) {
+	if strings.ContainsRune(raw, '\x00') {
+		return "", errors.New("unix socket path must not contain NUL bytes")
+	}
+	if hasControlChar(raw) {
+		return "", errors.New("unix socket URL must not contain control characters")
+	}
 	if strings.ContainsAny(raw, "?#") {
 		return "", errors.New("unix socket URL must not contain query or fragment")
 	}
@@ -138,7 +144,22 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
 
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func validateHTTPBaseURL(raw string, hasToken bool) (*url.URL, error) {
+	if hasControlChar(raw) {
+		return nil, errors.New("base URL must not contain control characters")
+	}
+	if strings.ContainsAny(raw, "?#") {
+		return nil, errors.New("base URL must not contain query parameters or fragments")
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, fmt.Errorf("invalid base URL: %w", err)
@@ -153,7 +174,7 @@ func validateHTTPBaseURL(raw string, hasToken bool) (*url.URL, error) {
 	if u.User != nil {
 		return nil, errors.New("base URL must not embed userinfo credentials")
 	}
-	if u.RawQuery != "" || u.Fragment != "" {
+	if u.ForceQuery || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("base URL must not contain query parameters or fragments")
 	}
 	if strings.Contains(u.Path, "..") || strings.Contains(u.RawPath, "..") {
@@ -163,6 +184,41 @@ func validateHTTPBaseURL(raw string, hasToken bool) (*url.URL, error) {
 		return nil, fmt.Errorf("refusing to send bearer token over cleartext http to non-loopback host %q", u.Hostname())
 	}
 	return u, nil
+}
+
+func validateRequestPath(reqPath string) error {
+	if !strings.HasPrefix(reqPath, "/") {
+		return fmt.Errorf("request path %q must start with '/'", reqPath)
+	}
+	if strings.ContainsAny(reqPath, "?#\\") {
+		return errors.New("request path must not contain query, fragment, or backslash characters")
+	}
+	if hasControlChar(reqPath) {
+		return errors.New("request path must not contain control characters")
+	}
+	if reqPath == "/" {
+		return nil
+	}
+	for _, seg := range strings.Split(reqPath[1:], "/") {
+		if err := validatePathSegment(seg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePathSegment(seg string) error {
+	if seg == "." || seg == ".." {
+		return errors.New("request path must not contain dot traversal segments")
+	}
+	decoded, err := url.PathUnescape(seg)
+	if err != nil {
+		return fmt.Errorf("invalid percent-encoding in request path: %w", err)
+	}
+	if decoded == "." || decoded == ".." || strings.ContainsAny(decoded, "/\\?#") || hasControlChar(decoded) {
+		return errors.New("request path contains forbidden encoded traversal or separator characters")
+	}
+	return nil
 }
 
 func isLoopbackHost(host string) bool {
@@ -180,8 +236,8 @@ func isLoopbackHost(host string) bool {
 // DoJSON sends an HTTP request with optional JSON body and decodes either the
 // response payload into dst or returns a structured *APIError.
 func (c *Client) DoJSON(ctx context.Context, method, reqPath string, query url.Values, body any, dst any) error {
-	if !strings.HasPrefix(reqPath, "/") {
-		reqPath = "/" + reqPath
+	if err := validateRequestPath(reqPath); err != nil {
+		return err
 	}
 	fullURL := c.baseURL + reqPath
 	if len(query) > 0 {

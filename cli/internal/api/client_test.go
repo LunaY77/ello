@@ -122,3 +122,44 @@ func TestGeneratedCLIClientOverLoopbackAndUDS(t *testing.T) {
 		t.Fatalf("unexpected SearchMemory response: %+v", memResp)
 	}
 }
+
+func TestGeneratedCLIClientRejectsUnsafePathParams(t *testing.T) {
+	hitServer := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hitServer = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	tr, err := transport.NewClient(transport.Config{BaseURL: srv.URL, Token: "tok-1"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	client := NewClient(tr)
+
+	cases := []struct {
+		name string
+		req  *GetBotRequest
+	}{
+		{name: "nil request", req: nil},
+		{name: "empty bot_id", req: &GetBotRequest{BotId: ""}},
+		{name: "dot bot_id", req: &GetBotRequest{BotId: "."}},
+		{name: "dotdot bot_id", req: &GetBotRequest{BotId: ".."}},
+		{name: "slash in bot_id", req: &GetBotRequest{BotId: "a/b"}},
+		{name: "backslash in bot_id", req: &GetBotRequest{BotId: `a\b`}},
+		{name: "query in bot_id", req: &GetBotRequest{BotId: "bot?admin=1"}},
+		{name: "hash in bot_id", req: &GetBotRequest{BotId: "bot#frag"}},
+		{name: "control char in bot_id", req: &GetBotRequest{BotId: "bot\r\n"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := client.GetBot(context.Background(), tc.req); err == nil {
+				t.Fatalf("expected GetBot(%+v) to fail, got nil", tc.req)
+			}
+		})
+	}
+	if hitServer {
+		t.Fatal("unsafe path parameter request reached HTTP server")
+	}
+}

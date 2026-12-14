@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"gorm.io/gorm"
+
 	"github.com/LunaY77/ello/server/biz/dal/model"
 	"github.com/LunaY77/ello/server/biz/dal/query"
 )
@@ -18,12 +20,17 @@ type OutboxEvent struct {
 	Payload  any
 }
 
-// WriteTx executes fn inside a BEGIN IMMEDIATE transaction on WriterDB,
-// appends any returned OutboxEvents atomically in the same transaction, and
-// invokes OnSlowTx if elapsed time exceeds SlowTxWarn (default 100ms).
+// WriteTx executes fn inside a context-bound BEGIN IMMEDIATE transaction on
+// WriterDB, appends any returned OutboxEvents atomically in the same
+// transaction, and invokes OnSlowTx if elapsed time exceeds SlowTxWarn
+// (default 100ms).
 func (p *DBPair) WriteTx(ctx context.Context, fn func(tx *query.Query) ([]OutboxEvent, error)) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	start := time.Now()
-	err := p.WriterQuery.Transaction(func(tx *query.Query) error {
+	err := p.WriterDB.WithContext(ctx).Transaction(func(txDB *gorm.DB) error {
+		tx := query.Use(txDB)
 		events, err := fn(tx)
 		if err != nil {
 			return err
