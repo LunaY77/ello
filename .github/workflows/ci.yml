@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [master, dev]
   pull_request:
     branches: [master, dev]
   workflow_dispatch:
@@ -21,7 +21,10 @@ jobs:
     outputs:
       ci: ${{ steps.filter.outputs.ci }}
       python: ${{ steps.filter.outputs.python }}
-      client: ${{ steps.filter.outputs.client }}
+      openapi_contract: ${{ steps.filter.outputs.openapi_contract }}
+      client_app: ${{ steps.filter.outputs.client_app }}
+      client_desktop: ${{ steps.filter.outputs.client_desktop }}
+      magpie: ${{ steps.filter.outputs.magpie }}
       storybook: ${{ steps.filter.outputs.storybook }}
       e2e: ${{ steps.filter.outputs.e2e }}
     steps:
@@ -58,7 +61,10 @@ jobs:
           all_true = {
               "ci": True,
               "python": True,
-              "client": True,
+              "openapi_contract": True,
+              "client_app": True,
+              "client_desktop": True,
+              "magpie": True,
               "storybook": True,
               "e2e": True,
           }
@@ -96,6 +102,18 @@ jobs:
               "client/pnpm-lock.yaml",
               "client/pnpm-workspace.yaml",
           }
+          schema_dts = "client/packages/app/src/lib/api/schema.d.ts"
+
+          def is_test_file(path: str) -> bool:
+              base = os.path.basename(path)
+              return ".test." in base or ".spec." in base
+
+          def is_story_file(path: str) -> bool:
+              base = os.path.basename(path)
+              return ".stories." in base
+
+          def is_markdown(path: str) -> bool:
+              return path.endswith(".md")
 
           result = {
               "ci": any(
@@ -108,23 +126,69 @@ jobs:
                   f.startswith("python/") or f == "docs/openapi.json"
                   for f in files
               ),
-              "client": any(
-                  f.startswith("client/")
-                  or f == "docs/openapi.json"
-                  or f == "scripts/run-smoke.sh"
-                  or f.startswith("integrations/magpie/")
+              "openapi_contract": any(
+                  f == "docs/openapi.json" or f == schema_dts
                   for f in files
               ),
-              "storybook": any(
+              "client_app": any(
                   (
                       f.startswith("client/packages/app/")
                       and not f.startswith("client/packages/app/e2e/")
+                      and f != schema_dts
+                      and not is_markdown(f)
+                  )
+                  or f in client_root_manifests
+                  for f in files
+              ),
+              "client_desktop": any(
+                  f.startswith("client/packages/desktop-electron/")
+                  or f.startswith("client/packages/desktop-contract/")
+                  or f in client_root_manifests
+                  for f in files
+              ),
+              "magpie": any(
+                  f.startswith("integrations/magpie/")
+                  for f in files
+              ),
+              "storybook": any(
+                  f.startswith("client/packages/app/.storybook/")
+                  or f == "client/packages/app/scripts/verify-storybook.mjs"
+                  or f == "client/packages/app/index.html"
+                  or f == "client/packages/app/package.json"
+                  or f == "client/packages/app/vite.config.ts"
+                  or (
+                      f.startswith("client/packages/app/src/")
+                      and f != schema_dts
+                      and not is_test_file(f)
+                      and (
+                          f.endswith(".tsx")
+                          or f.endswith(".css")
+                          or is_story_file(f)
+                      )
                   )
                   or f in client_root_manifests
                   for f in files
               ),
               "e2e": any(
-                  f.startswith("client/") or f == "scripts/run-smoke.sh"
+                  f.startswith("client/packages/app/e2e/")
+                  or f == "client/packages/app/scripts/fake-backend.ts"
+                  or f == "client/packages/app/playwright.config.ts"
+                  or f == "client/packages/app/package.json"
+                  or f == "client/packages/app/index.html"
+                  or f == "client/packages/app/vite.config.ts"
+                  or (
+                      f.startswith("client/packages/app/src/")
+                      and f != schema_dts
+                      and not is_test_file(f)
+                      and not is_story_file(f)
+                      and not is_markdown(f)
+                  )
+                  or (
+                      f.startswith("client/packages/desktop-contract/src/")
+                      and not is_test_file(f)
+                  )
+                  or f in client_root_manifests
+                  or f == "scripts/run-smoke.sh"
                   for f in files
               ),
           }
@@ -200,8 +264,11 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.ci == 'true' ||
-      needs.changes.outputs.client == 'true' ||
-      needs.changes.outputs.python == 'true'
+      needs.changes.outputs.client_app == 'true' ||
+      needs.changes.outputs.client_desktop == 'true' ||
+      needs.changes.outputs.openapi_contract == 'true' ||
+      needs.changes.outputs.e2e == 'true' ||
+      needs.changes.outputs.magpie == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -221,20 +288,111 @@ jobs:
       - name: Install client dependencies
         run: pnpm --dir client install --frozen-lockfile
 
-      - name: Typecheck, lint, unit test, and build
-        run: |
-          pnpm --dir client typecheck
-          pnpm --dir client lint
-          pnpm --dir client test
-          pnpm --dir client --filter @ello/desktop-electron build
-          pnpm --dir client --filter @ello/app build
+      - name: Cache ESLint results
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.e2e == 'true' ||
+          needs.changes.outputs.magpie == 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            client/packages/app/.eslintcache
+            client/packages/desktop-electron/.eslintcache
+            client/packages/desktop-contract/.eslintcache
+          key: eslint-cache-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/eslint.config.*') }}-${{ github.sha }}
+          restore-keys: |
+            eslint-cache-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/eslint.config.*') }}-
+
+      - name: Build shared desktop contract once
+        run: pnpm --dir client --filter @ello/desktop-contract build
 
       - name: Verify OpenAPI TypeScript client is in sync
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.openapi_contract == 'true'
         run: |
           pnpm --dir client --filter @ello/app gen:api
           git diff --exit-code client/packages/app/src/lib/api/schema.d.ts
 
+      - name: Typecheck
+        run: pnpm --dir client typecheck
+
+      - name: Lint and format check
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.e2e == 'true' ||
+          needs.changes.outputs.magpie == 'true'
+        run: pnpm --dir client lint
+
+      - name: Unit tests and slowest test summary
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.magpie == 'true'
+        run: |
+          pnpm --dir client --filter @ello/desktop-contract test
+          pnpm --dir client --filter @ello/desktop-electron test
+          set +e
+          pnpm --dir client --filter @ello/app exec vitest run --reporter=default --reporter=json --outputFile.json=.vitest-report.json
+          APP_EXIT=$?
+          set -e
+          node -e '
+            const fs = require("node:fs");
+            const path = "client/packages/app/.vitest-report.json";
+            if (!fs.existsSync(path)) process.exit(0);
+            const report = JSON.parse(fs.readFileSync(path, "utf8"));
+            const files = (report.testResults || [])
+              .map((r) => ({
+                name: String(r.name || "").replace(/^.*client\/packages\/app\//, ""),
+                ms: Math.max(0, (r.endTime || 0) - (r.startTime || 0)),
+                count: (r.assertionResults || []).length,
+              }))
+              .sort((a, b) => b.ms - a.ms)
+              .slice(0, 10);
+            const cases = (report.testResults || [])
+              .flatMap((r) =>
+                (r.assertionResults || []).map((a) => ({
+                  name: `${String(r.name || "").replace(/^.*client\/packages\/app\//, "")} :: ${a.fullName || a.title}`,
+                  ms: Number(a.duration || 0),
+                })),
+              )
+              .sort((a, b) => b.ms - a.ms)
+              .slice(0, 10);
+            console.log("\n=== Top 10 slowest @ello/app test files ===");
+            for (const f of files) {
+              console.log(`  ${String(Math.round(f.ms)).padStart(6)} ms  (${f.count} tests)  ${f.name}`);
+            }
+            console.log("\n=== Top 10 slowest @ello/app test cases ===");
+            for (const c of cases) {
+              console.log(`  ${String(Math.round(c.ms)).padStart(6)} ms  ${c.name}`);
+            }
+            fs.rmSync(path, { force: true });
+          '
+          exit $APP_EXIT
+
+      - name: Build desktop-electron and app (without duplicate tsc)
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.magpie == 'true'
+        run: |
+          pnpm --dir client --filter @ello/desktop-electron build:only
+          pnpm --dir client --filter @ello/app build:vite
+
       - name: Run Magpie integration tests
+        if: >-
+          needs.changes.outputs.ci == 'true' ||
+          needs.changes.outputs.client_app == 'true' ||
+          needs.changes.outputs.client_desktop == 'true' ||
+          needs.changes.outputs.magpie == 'true'
         run: make magpie-check
 
   windows-client:
@@ -242,8 +400,9 @@ jobs:
     needs: changes
     if: >-
       needs.changes.outputs.ci == 'true' ||
-      needs.changes.outputs.client == 'true' ||
-      needs.changes.outputs.python == 'true'
+      needs.changes.outputs.client_app == 'true' ||
+      needs.changes.outputs.client_desktop == 'true' ||
+      needs.changes.outputs.magpie == 'true'
     runs-on: windows-latest
     steps:
       - name: Preserve LF line endings on Windows checkout
@@ -266,20 +425,28 @@ jobs:
       - name: Install client dependencies
         run: pnpm --dir client install --frozen-lockfile
 
-      - name: Typecheck
-        run: pnpm --dir client typecheck
+      - name: Build desktop-contract and desktop-electron
+        run: |
+          pnpm --dir client --filter @ello/desktop-contract build
+          pnpm --dir client --filter @ello/desktop-electron build:only
 
-      - name: Lint and format check
-        run: pnpm --dir client lint
+      - name: Run Windows-sensitive unit tests (PR fast path)
+        if: >-
+          github.event_name != 'schedule' &&
+          github.event_name != 'workflow_dispatch' &&
+          !(github.event_name == 'push' && github.ref == 'refs/heads/master')
+        run: |
+          pnpm --dir client --filter @ello/desktop-electron test
+          pnpm --dir client --filter @ello/app exec vitest run src/testing/fake-backend-server.test.ts
 
-      - name: Unit tests
-        run: pnpm --dir client test
-
-      - name: Build desktop-electron
-        run: pnpm --dir client --filter @ello/desktop-electron build
-
-      - name: Build app
-        run: pnpm --dir client --filter @ello/app build
+      - name: Run full client unit tests and app build (master / schedule)
+        if: >-
+          github.event_name == 'schedule' ||
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/master')
+        run: |
+          pnpm --dir client -r test
+          pnpm --dir client --filter @ello/app build:vite
 
       - name: Run Magpie integration tests
         working-directory: integrations/magpie
@@ -314,16 +481,18 @@ jobs:
           PW_VERSION="$(pnpm --dir client --filter @ello/app exec node -p "require('@playwright/test/package.json').version")"
           echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Playwright Chromium
+      - name: Cache Playwright Chromium headless shell
         id: playwright-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+          key: playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-storybook
+          restore-keys: |
+            playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-
 
-      - name: Install Playwright Chromium (cache miss)
+      - name: Install Playwright Chromium headless shell (cache miss)
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: pnpm --dir client --filter @ello/app exec playwright install --with-deps chromium
+        run: pnpm --dir client --filter @ello/app exec playwright install --only-shell --with-deps chromium
 
       - name: Install Playwright OS dependencies (cache hit)
         if: steps.playwright-cache.outputs.cache-hit == 'true'
@@ -361,16 +530,18 @@ jobs:
           PW_VERSION="$(pnpm --dir client --filter @ello/app exec node -p "require('@playwright/test/package.json').version")"
           echo "version=${PW_VERSION}" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Playwright Chromium
+      - name: Cache Playwright Chromium headless shell
         id: playwright-cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+          key: playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-e2e
+          restore-keys: |
+            playwright-shell-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}-
 
-      - name: Install Playwright Chromium (cache miss)
+      - name: Install Playwright Chromium headless shell (cache miss)
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        run: pnpm --dir client --filter @ello/app exec playwright install --with-deps chromium
+        run: pnpm --dir client --filter @ello/app exec playwright install --only-shell --with-deps chromium
 
       - name: Install Playwright OS dependencies (cache hit)
         if: steps.playwright-cache.outputs.cache-hit == 'true'

@@ -1,6 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 
-import { SHELL_TOKEN, SHELL_URL } from './fake-shell';
+import { SHELL_TOKEN } from './fake-shell';
 
 /**
  * 通过新版 ConnectScreen 的次级折叠入口（「手动填写地址与 Token」）连接到模拟后端，
@@ -8,7 +8,7 @@ import { SHELL_TOKEN, SHELL_URL } from './fake-shell';
  */
 export async function connectToShell(
   page: Page,
-  url: string = SHELL_URL,
+  url: string,
   token: string = SHELL_TOKEN,
 ): Promise<void> {
   await page.goto('/');

@@ -222,4 +222,39 @@ describe('scripts/fake-backend.ts', () => {
     expect(response.statusCode).not.toBe(413);
     expect(response.statusCode).toBeLessThan(500);
   });
+
+  it('supports FAKE_BACKEND_PORT=0 and prints deterministic READY URL', async () => {
+    const child = spawn(process.execPath, [SCRIPT], {
+      env: {
+        ...process.env,
+        FAKE_BACKEND_PORT: '0',
+        FAKE_BACKEND_TOKEN: TOKEN,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.push(child);
+    let output = '';
+    const readyUrl = await new Promise<string>((resolveReady, rejectReady) => {
+      child.once('exit', (code) => {
+        rejectReady(
+          new Error(`模拟服务提前退出（${String(code)}）：${output}`),
+        );
+      });
+      child.stdout.on('data', (chunk: Buffer) => {
+        output += chunk.toString('utf8');
+        const match = /^READY (http:\/\/127\.0\.0\.1:(\d+))$/m.exec(output);
+        if (match?.[1]) resolveReady(match[1]);
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        output += chunk.toString('utf8');
+      });
+    });
+
+    const parsed = new URL(readyUrl);
+    const dynamicPort = Number(parsed.port);
+    expect(dynamicPort).toBeGreaterThan(0);
+    const response = await send(dynamicPort, { headers: auth });
+    expect(response.statusCode).toBe(200);
+    expect(output).not.toContain(TOKEN);
+  });
 });

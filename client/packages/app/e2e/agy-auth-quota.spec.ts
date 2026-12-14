@@ -14,7 +14,7 @@ test('bottom-left AGY grouped quota popover & Settings -> Engines Google sign-in
   page,
 }) => {
   shell = await startFakeShell();
-  await connectToShell(page);
+  await connectToShell(page, shell.url);
 
   // 1. Bottom-left 24px StatusBar renders Antigravity grouped quota chip
   const chip = page.getByTestId('agy-quota-chip');

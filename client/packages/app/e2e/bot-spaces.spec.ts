@@ -10,8 +10,8 @@ test.afterEach(async () => {
   shell = null;
 });
 
-async function connect(page: Page) {
-  await connectToShell(page);
+async function connect(page: Page, url: string) {
+  await connectToShell(page, url);
 }
 
 test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ overflow search, and slimmed Orca 3-tab right inspector', async ({
@@ -19,7 +19,7 @@ test('Bot Spaces v2: Home dedup, cross-Bot Space isolation, 2-Pane Split, N▾ o
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
@@ -124,7 +124,7 @@ test('Bot Spaces v2 regression: switching bots with secondary terminal focused n
 }) => {
   shell = await startFakeShell();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await connect(page);
+  await connect(page, shell.url);
 
   const nav = page.getByRole('navigation', { name: 'Bots' });
 
