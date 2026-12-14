@@ -24,7 +24,8 @@ import {
   type FakeRequest,
 } from '../src/testing/fake-backend.ts';
 
-const PORT = Number(process.env.FAKE_BACKEND_PORT ?? 8765);
+const rawPort = process.env.FAKE_BACKEND_PORT?.trim();
+const PORT = rawPort ? Number(rawPort) : 8765;
 if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
   throw new Error(
     `FAKE_BACKEND_PORT 必须为 0 到 65535 之间的整数，当前为：${String(process.env.FAKE_BACKEND_PORT)}`,

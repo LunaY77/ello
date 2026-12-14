@@ -248,7 +248,8 @@ test('narrow 1024x720 3-pane header non-overlap, TurnRail gutter separation, mod
   await expect(
     page
       .getByRole('log', { name: '对话' })
-      .getByText('补充第 2 轮窄屏布局校验'),
+      .getByTestId('user-message-body')
+      .filter({ hasText: '补充第 2 轮窄屏布局校验' }),
   ).toBeVisible();
 
   // Open btw side chat so all 3 panes + SideChatsPopover are active simultaneously at 1024x720
@@ -403,11 +404,11 @@ test('sent UserMessage renders leading-symbol-free inline atomic chips without f
     { kind: 'chat_mention', text: 'design-review', title: '#design-review' },
   ]);
 
-  await expect(log.getByText(/alice@example\.com/).last()).toBeVisible();
-  await expect(log.getByText(/\$100/).last()).toBeVisible();
-  await expect(log.getByText(/#ffffff/).last()).toBeVisible();
-
   const sentUserMsg = log.getByTestId('user-message').last();
+  await expect(sentUserMsg.getByText(/alice@example\.com/)).toBeVisible();
+  await expect(sentUserMsg.getByText(/\$100/)).toBeVisible();
+  await expect(sentUserMsg.getByText(/#ffffff/)).toBeVisible();
+
   const copyBtn = sentUserMsg.getByRole('button', { name: '复制消息' });
   await expect(copyBtn).toBeVisible();
   await copyBtn.click();

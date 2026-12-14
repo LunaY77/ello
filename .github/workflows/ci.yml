@@ -154,16 +154,29 @@ jobs:
                   f.startswith("client/packages/app/.storybook/")
                   or f == "client/packages/app/scripts/verify-storybook.mjs"
                   or f == "client/packages/app/index.html"
+                  or f == "client/packages/app/public/theme-boot.js"
                   or f == "client/packages/app/package.json"
                   or f == "client/packages/app/vite.config.ts"
+                  or (
+                      f.startswith("client/packages/desktop-contract/src/")
+                      and not is_test_file(f)
+                  )
                   or (
                       f.startswith("client/packages/app/src/")
                       and f != schema_dts
                       and not is_test_file(f)
+                      and not is_markdown(f)
                       and (
                           f.endswith(".tsx")
                           or f.endswith(".css")
                           or is_story_file(f)
+                          or f.startswith("client/packages/app/src/testing/")
+                          or f.startswith("client/packages/app/src/components/")
+                          or (
+                              f.endswith(".ts")
+                              and "theme"
+                              in f.removeprefix("client/packages/app/src/").lower()
+                          )
                       )
                   )
                   or f in client_root_manifests
@@ -288,23 +301,6 @@ jobs:
       - name: Install client dependencies
         run: pnpm --dir client install --frozen-lockfile
 
-      - name: Cache ESLint results
-        if: >-
-          needs.changes.outputs.ci == 'true' ||
-          needs.changes.outputs.client_app == 'true' ||
-          needs.changes.outputs.client_desktop == 'true' ||
-          needs.changes.outputs.e2e == 'true' ||
-          needs.changes.outputs.magpie == 'true'
-        uses: actions/cache@v4
-        with:
-          path: |
-            client/packages/app/.eslintcache
-            client/packages/desktop-electron/.eslintcache
-            client/packages/desktop-contract/.eslintcache
-          key: eslint-cache-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/eslint.config.*') }}-${{ github.sha }}
-          restore-keys: |
-            eslint-cache-${{ runner.os }}-${{ hashFiles('client/pnpm-lock.yaml', 'client/packages/*/eslint.config.*') }}-
-
       - name: Build shared desktop contract once
         run: pnpm --dir client --filter @ello/desktop-contract build
 
@@ -328,7 +324,9 @@ jobs:
           needs.changes.outputs.client_desktop == 'true' ||
           needs.changes.outputs.e2e == 'true' ||
           needs.changes.outputs.magpie == 'true'
-        run: pnpm --dir client lint
+        run: |
+          pnpm --dir client -r --if-present lint --no-cache
+          pnpm --dir client -r --if-present format:check
 
       - name: Unit tests and slowest test summary
         if: >-
@@ -558,4 +556,5 @@ jobs:
           path: |
             client/packages/app/e2e/.artifacts/
             client/packages/app/playwright-report/
+          include-hidden-files: true
           retention-days: 7

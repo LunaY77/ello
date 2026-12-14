@@ -1,10 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { createServer } from 'node:net';
-import { resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
+
+import { startFakeShell } from '../../e2e/fake-shell';
 
 /**
  * `scripts/fake-backend.ts` 作为子进程运行在 127.0.0.1 的空闲端口上，经 HTTP 观察它：
@@ -256,5 +260,130 @@ describe('scripts/fake-backend.ts', () => {
     const response = await send(dynamicPort, { headers: auth });
     expect(response.statusCode).toBe(200);
     expect(output).not.toContain(TOKEN);
+  });
+
+  it('treats empty or whitespace FAKE_BACKEND_PORT as unset default 8765 rather than 0', async () => {
+    // 占位 127.0.0.1:8765（若本机已占用则同样触发 EADDRINUSE），确保空串不会误转为端口 0。
+    const blocker = createServer();
+    try {
+      await new Promise<void>((resolveBind, rejectBind) => {
+        blocker.once('error', rejectBind);
+        blocker.listen(8765, '127.0.0.1', () => {
+          resolveBind();
+        });
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') {
+        throw error;
+      }
+    }
+
+    try {
+      for (const emptyValue of ['', '   ']) {
+        const child = spawn(process.execPath, [SCRIPT], {
+          env: {
+            ...process.env,
+            FAKE_BACKEND_PORT: emptyValue,
+            FAKE_BACKEND_TOKEN: TOKEN,
+          },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        children.push(child);
+        let stdout = '';
+        let stderr = '';
+        child.stdout.on('data', (chunk: Buffer) => {
+          stdout += chunk.toString('utf8');
+        });
+        child.stderr.on('data', (chunk: Buffer) => {
+          stderr += chunk.toString('utf8');
+        });
+        const [code] = (await once(child, 'exit')) as [
+          number | null,
+          NodeJS.Signals | null,
+        ];
+        expect(code).not.toBe(0);
+        expect(stdout).not.toContain('READY ');
+        expect(stderr).toMatch(/EADDRINUSE.*8765/);
+      }
+    } finally {
+      if (blocker.listening) {
+        blocker.close();
+        await once(blocker, 'close');
+      }
+    }
+  });
+});
+
+describe('e2e/fake-shell.ts', () => {
+  it('terminates the spawned child process when READY startup times out', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ello-fake-shell-timeout-'));
+    const scriptPath = join(dir, 'hang.mjs');
+    await writeFile(
+      scriptPath,
+      "console.log('booting without ready'); setInterval(() => {}, 60_000);\n",
+      'utf8',
+    );
+    let spawnedPid: number | undefined;
+    try {
+      await expect(
+        startFakeShell(
+          {},
+          {
+            scriptPath,
+            readyTimeoutMs: 250,
+            onSpawn: (pid) => {
+              spawnedPid = pid;
+            },
+          },
+        ),
+      ).rejects.toThrow(/模拟服务启动超时/);
+      expect(spawnedPid).toBeTypeOf('number');
+      // 确认子进程已被同步清理并回收，不遗留孤儿进程。
+      expect(() => {
+        if (spawnedPid !== undefined) process.kill(spawnedPid, 0);
+      }).toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects cleanly when the child process exits before printing READY', async () => {
+    await expect(
+      startFakeShell({ FAKE_BACKEND_PORT: '99999' }),
+    ).rejects.toThrow(/模拟服务提前退出/);
+  });
+
+  it('drains stdout after READY so heavy logging never blocks the child process', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ello-fake-shell-drain-'));
+    const scriptPath = join(dir, 'noisy.mjs');
+    await writeFile(
+      scriptPath,
+      [
+        "import { createServer } from 'node:http';",
+        'const server = createServer((_req, res) => { res.statusCode = 200; res.end("ok"); });',
+        "server.listen(0, '127.0.0.1', () => {",
+        '  const addr = server.address();',
+        '  const port = typeof addr === "object" && addr ? addr.port : 0;',
+        '  console.log(`READY http://127.0.0.1:${port}`);',
+        '  // 输出远超系统默认管道缓冲区的日志，验证父进程 stdout.resume() 正常排空。',
+        '  const chunk = "x".repeat(8192) + "\\n";',
+        '  for (let i = 0; i < 64; i += 1) process.stdout.write(chunk);',
+        '});',
+      ].join('\n'),
+      'utf8',
+    );
+    const shell = await startFakeShell(
+      {},
+      { scriptPath, readyTimeoutMs: 5_000 },
+    );
+    try {
+      const port = Number(new URL(shell.url).port);
+      const response = await send(port, { path: '/' });
+      expect(response.statusCode).toBe(200);
+      expect(response.text).toBe('ok');
+    } finally {
+      await shell.stop();
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
