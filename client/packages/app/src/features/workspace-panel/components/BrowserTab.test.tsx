@@ -7,14 +7,17 @@ import { type BrowserHandoffApi } from './browser-handoff-api';
 import { BrowserTab, type BrowserTabProps } from './BrowserTab';
 
 import { PaneActiveContext } from '@/components/layouts';
-import type {
-  BrowserAgentCursorEvent,
-  BrowserElementCommentDeletedEvent,
-  BrowserElementCommentEvent,
-  BrowserElementCommentUpdatedEvent,
-  BrowserHandoffEvent,
-  BrowserTabSnapshot,
-  ElloDesktopBridge,
+import {
+  clearPendingBrowserHandoff,
+  getPendingBrowserHandoff,
+  recordPendingBrowserHandoff,
+  type BrowserAgentCursorEvent,
+  type BrowserElementCommentDeletedEvent,
+  type BrowserElementCommentEvent,
+  type BrowserElementCommentUpdatedEvent,
+  type BrowserHandoffEvent,
+  type BrowserTabSnapshot,
+  type ElloDesktopBridge,
 } from '@/lib/desktop';
 import {
   draftKey,
@@ -646,11 +649,19 @@ describe('BrowserTab', () => {
     );
 
     const banner = screen.getByTestId('browser-handoff-banner');
+    expect(banner).toHaveClass('security-surface');
+    expect(banner).not.toHaveClass('bg-[var(--warning-surface)]');
+    expect(banner.querySelector('p')).toBeNull();
+    expect(screen.getByTestId('browser-handoff-status-dot')).toHaveClass(
+      'size-[7px]',
+    );
     expect(banner).toHaveTextContent('Needs You');
     expect(banner).toHaveTextContent('Passkey / biometric auth');
     expect(banner).toHaveTextContent('https://github.com');
 
-    await user.click(screen.getByRole('button', { name: 'Continue Agent' }));
+    await user.click(
+      screen.getByRole('button', { name: "I'm done, hand back to Bot ▶" }),
+    );
     expect(onContinue).toHaveBeenCalledWith(
       expect.objectContaining({
         browser_tab_id: 'btab_auth01',
@@ -1265,5 +1276,58 @@ describe('BrowserTab', () => {
     ).toHaveLength(0);
 
     unmount();
+  });
+
+  it('hydrates pending browser handoff immediately on first mount for Bot-opened btab_ right-split co-driving', async () => {
+    const user = userEvent.setup();
+    const handoffApi: BrowserHandoffApi = {
+      getTab: vi.fn(),
+      takeover: vi.fn(),
+      resume: vi.fn<BrowserHandoffApi['resume']>().mockResolvedValue({
+        conflicted: false,
+        tab: {
+          browser_tab_id: 'btab_codrive_01',
+          control_owner: 'agent',
+          control_epoch: 2,
+          handoff_active: false,
+          handoff_inbox_item_id: null,
+        },
+      }),
+    };
+
+    recordPendingBrowserHandoff({
+      browser_tab_id: 'btab_codrive_01',
+      reason: 'login',
+      origin: 'http://127.0.0.1:4199',
+      inbox_item_id: 'inb_codrive_01',
+      message: 'Please sign in to continue',
+    });
+
+    try {
+      renderWithProviders(
+        <ControlledBrowserTab
+          sessionId="ses_codrive_01"
+          browserTabId="btab_codrive_01"
+          initialUrl="http://127.0.0.1:4199/login"
+          handoffApi={handoffApi}
+        />,
+      );
+
+      // Banner renders on first paint with zero SSE-vs-mount race
+      expect(screen.getByTestId('browser-handoff-banner')).toBeInTheDocument();
+
+      await user.click(screen.getByTestId('browser-handoff-resume-btn'));
+      await waitFor(() => {
+        expect(handoffApi.resume).toHaveBeenCalledWith(
+          expect.objectContaining({
+            browserTabId: 'btab_codrive_01',
+            action: 'completed',
+          }),
+        );
+      });
+      expect(getPendingBrowserHandoff('btab_codrive_01')).toBeNull();
+    } finally {
+      clearPendingBrowserHandoff('btab_codrive_01');
+    }
   });
 });

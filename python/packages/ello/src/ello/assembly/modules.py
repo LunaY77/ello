@@ -25,10 +25,12 @@ from ello.assembly.paths import Paths
 from ello.assembly.registries import BaseRegistries, RuntimeRegistries, finalize_runtime_registries
 from ello.assembly.resources import CoreResources, RuntimeResources, finalize_runtime_resources
 from ello.core.lifespan import LifespanCoordinator
+from ello.models.enums import ID_PREFIX_RUN_QUEUE, generate_id
 from ello.services.bootstrap import BootstrapService
 from ello.services.bot_folders import BotFolderService
 from ello.services.bots import BotRegistry
-from ello.services.browser import BrowserService
+from ello.services.browser import BrowserService, BrowserTabView
+from ello.services.computer import ComputerService
 from ello.services.connectors import ChannelRouter, ConnectorManager, ConnectorOutbox
 from ello.services.connectors.adapters.github import bind_github_adapter_runtime
 from ello.services.github import GitHubNormalizedEvent, GitHubService
@@ -42,7 +44,7 @@ from ello.services.items import (
     WorkItemService,
 )
 from ello.services.memory import MemoryCoordinator, MemoryHotReloader, MemoryLayout
-from ello.services.runs import HarnessConcurrencyPolicy, RunScheduler
+from ello.services.runs import HarnessConcurrencyPolicy, RunInputItem, RunScheduler
 from ello.services.sessions import BotOfferService, SessionManager
 from ello.services.settings import AppSettingsService
 from ello.services.swarm import MailboxService, SwarmService
@@ -59,6 +61,7 @@ from ello.services.workspace.pty import PtyManager
 from ello.services.workspace.repository import WorktreeRepository
 from ello.services.workspace.search import SearchService
 from ello.services.workspace.watcher import FsWatcher
+from ello_agent.secrets import EnvSecretResolver, SecretResolver
 
 
 @dataclass(slots=True, frozen=True)
@@ -96,6 +99,7 @@ class RuntimeModules:
     workbench_lease_manager: WorkbenchLeaseManager
     workbench_stage_service: WorkbenchStageService
     github_service: GitHubService
+    computer_service: ComputerService
 
 
 def build_modules(
@@ -111,6 +115,7 @@ def build_modules(
     internal_bridge_uds_path: Path | None = None,
     allowed_browse_roots: Sequence[str | Path] | None = None,
     allow_full_access: bool = False,
+    secret_resolver: SecretResolver | None = None,
 ) -> tuple[RuntimeResources, RuntimeRegistries, RuntimeModules]:
     """阶段 3：按依赖拓扑装配全部领域业务模块并合流最终资源与注册表容器。"""
     database = core.database
@@ -289,6 +294,32 @@ def build_modules(
     )
     lifespan.register_subsystem("github-service", github_service.aclose, order=65)
 
+    async def _on_browser_handoff_resumed(tab: BrowserTabView, action: str, note: str | None) -> None:
+        if not tab.session_id or action != "completed":
+            return
+        note_suffix = f" Note: {note}" if note else ""
+        await scheduler.submit_message(
+            tab.session_id,
+            RunInputItem(
+                input_id=generate_id(ID_PREFIX_RUN_QUEUE),
+                text=(
+                    f"Human completed browser handoff on tab {tab.browser_tab_id} ({tab.url}). "
+                    f"Control has returned to the bot.{note_suffix}"
+                ),
+                source_kind="approval_resume",
+            ),
+            delivery_mode="queue",
+            trigger_kind="approval_resume",
+        )
+
+    # 生产态 SecretResolver：默认仅放行显式 `ELLO_SECRET_*` 前缀变量，绝不暴露 API/Run Token 或模型密钥
+    resolved_secret_resolver: SecretResolver = secret_resolver or EnvSecretResolver(
+        allowed_vars=tuple(
+            key for key in environ if key.startswith("ELLO_SECRET_") and key not in {"ELLO_API_TOKEN", "ELLO_RUN_TOKEN"}
+        ),
+        environ=environ,
+    )
+
     browser_service = BrowserService(
         db=database,
         router=base_registries.host_router,
@@ -298,7 +329,18 @@ def build_modules(
         inbox_service=inbox_service,
         hub=realtime_hub,
         redactor=redactor,
+        secret_resolver=resolved_secret_resolver,
         ledger_persist_path=paths.home / "browser" / "ledger.json",
+        on_handoff_resumed=_on_browser_handoff_resumed,
+    )
+    computer_service = ComputerService(
+        ello_home=paths.home,
+        router=base_registries.host_router,
+        permission_engine=base_registries.permission_engine,
+        inbox_service=inbox_service,
+        secret_resolver=resolved_secret_resolver,
+        redactor=redactor,
+        environ=environ,
     )
 
     def _agy_quota_snapshot() -> AgyQuotaSnapshot | None:
@@ -341,6 +383,7 @@ def build_modules(
         bot_offer_port=bot_offer_service,
         workbench_stage_service=workbench_stage_service,
         github_service=github_service,
+        computer_service=computer_service,
         redactor=redactor,
     )
     internal_bridge_app = create_internal_bridge_app(internal_bridge_deps)
@@ -395,6 +438,7 @@ def build_modules(
         workbench_lease_manager=workbench_lease_manager,
         workbench_stage_service=workbench_stage_service,
         github_service=github_service,
+        computer_service=computer_service,
     )
     return resources, registries, modules
 

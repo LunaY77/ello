@@ -26,6 +26,7 @@ from ello.assembly import Paths
 from ello.assembly.runtime import AppRuntime, build_runtime
 from ello.cli.agent_cli import register_agent_cli
 from ello.cli.bot_cli import register_bot_cli
+from ello.cli.computer_cli import register_computer_cli
 from ello.cli.github_cli import register_github_cli
 from ello.cli.items_cli import register_items_cli
 from ello.cli.space_cli import register_space_cli
@@ -47,6 +48,7 @@ app.add_typer(config_app, name="config")
 app.add_typer(telemetry_app, name="telemetry")
 register_agent_cli(app)
 register_bot_cli(app)
+register_computer_cli(app)
 register_swarm_cli(app)
 register_items_cli(app)
 register_space_cli(app)

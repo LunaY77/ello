@@ -10,7 +10,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('browser-handoff-api', () => {
-  it('sends POST /v1/browser/tabs/{browser_tab_id}/handoff/takeover with expected_control_epoch and Idempotency-Key', async () => {
+  it('sends POST /v1/browser/tabs/{browser_tab_id}/handoff/takeover matching strict OpenAPI schema and Idempotency-Key', async () => {
     const fetchMock = vi.fn<typeof fetch>(() =>
       Promise.resolve(
         jsonResponse({
@@ -58,7 +58,6 @@ describe('browser-handoff-api', () => {
     expect(typeof init?.body).toBe('string');
     expect(JSON.parse(typeof init?.body === 'string' ? init.body : '')).toEqual(
       {
-        expected_control_epoch: 2,
         reason: 'manual_takeover',
       },
     );

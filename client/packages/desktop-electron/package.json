@@ -15,7 +15,8 @@
     }
   },
   "dependencies": {
-    "@ello/desktop-contract": "workspace:*"
+    "@ello/desktop-contract": "workspace:*",
+    "@trycua/cua-driver": "0.73.7"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.preload.json --noEmit",

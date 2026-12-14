@@ -3,11 +3,16 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 
 import type { ElectronWebContents } from './electron-types.js';
+import {
+  isCdpMethodInputSensitive,
+  type UserTypingBusyState,
+} from './input-focus-guard.js';
 
 const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const CDP_PROTOCOL_VERSION = '1.3';
 const MAX_WS_FRAME_BYTES = 16 * 1024 * 1024;
 const TOKEN_BYTE_LENGTH = 32; // 256-bit CSPRNG token
+export const CDP_USER_TYPING_BUSY_CODE = -32010;
 
 export type CdpEventListener = (
   method: string,
@@ -277,6 +282,7 @@ export function decodeClientWsFrame(buffer: Buffer): DecodedWsFrame | null {
 export interface CdpTargetResolver {
   getLease(browserTabId: string): ElectronDebuggerLease | null;
   listTabIds(): string[];
+  getUserTypingBusyState?(browserTabId: string): UserTypingBusyState;
 }
 
 interface ActiveWsClient {
@@ -287,12 +293,17 @@ interface ActiveWsClient {
   unsubscribe: () => void;
 }
 
+export type CdpAuthScope =
+  { kind: 'master' } | { kind: 'tab'; browserTabId: string };
+
 /**
  * 仅监听 `127.0.0.1` 随机端口的 256-bit 令牌认证 CDP WebSocket 代理。
- * 将单个 Electron `WebContentsView` 的 `webContents.debugger` 安全桥接给 `agent-browser --cdp`。
+ * 支持宿主级令牌与按 `browser_tab_id` 严格隔离的单标签作用域令牌，
+ * 持单标签令牌仅能连接指定标签页，且 `/json/list` 仅返回该授权标签页（绝不泄露其他会话标签）。
  */
 export class CdpWsProxy {
   private readonly token: string;
+  private readonly tabTokens = new Map<string, string>();
   private readonly resolver: CdpTargetResolver;
   private server: http.Server | null = null;
   private boundPort: number | null = null;
@@ -345,6 +356,34 @@ export class CdpWsProxy {
     return { host: '127.0.0.1', port: address.port };
   }
 
+  /** 为指定 `browser_tab_id` 签发或复用按标签页严格隔离的 256-bit 作用域令牌。 */
+  getOrCreateScopedToken(browserTabId: string): string {
+    const id = browserTabId.trim();
+    if (!id) {
+      throw new Error('browser_tab_id must not be empty');
+    }
+    const existing = this.tabTokens.get(id);
+    if (existing) {
+      return existing;
+    }
+    const issued = generateCdpToken();
+    this.tabTokens.set(id, issued);
+    return issued;
+  }
+
+  /** 返回供 `chrome-devtools-mcp` / 单会话调试使用的单标签作用域 WebSocket URL（跨标签自动 403 拦截）。 */
+  getScopedCdpUrl(browserTabId: string): string {
+    if (this.boundPort === null) {
+      throw new Error('CdpWsProxy has not been started');
+    }
+    const id = browserTabId.trim();
+    if (!id) {
+      throw new Error('browser_tab_id must not be empty');
+    }
+    const scopedToken = this.getOrCreateScopedToken(id);
+    return `ws://127.0.0.1:${this.boundPort}/cdp/${encodeURIComponent(id)}?token=${scopedToken}`;
+  }
+
   /** 返回供 `agent-browser --cdp` 使用的完整带令牌 WebSocket URL（统一使用 `browser_tab_id`）。 */
   getCdpUrl(browserTabId: string): string {
     if (this.boundPort === null) {
@@ -364,13 +403,46 @@ export class CdpWsProxy {
     return `ws://127.0.0.1:${this.boundPort}/cdp/${encodeURIComponent(browserTabId)}?token=<redacted>`;
   }
 
-  /** 校验外部提供的令牌（常时比较）。 */
-  verifyToken(presented: string | null | undefined): boolean {
-    return verifyTokenConstantTime(presented, this.token);
+  /** 校验外部提供的令牌（常时比较）；若传入 `browserTabId` 则同时接受该标签页的单标签作用域令牌。 */
+  verifyToken(
+    presented: string | null | undefined,
+    browserTabId?: string,
+  ): boolean {
+    if (verifyTokenConstantTime(presented, this.token)) {
+      return true;
+    }
+    if (browserTabId) {
+      const scoped = this.tabTokens.get(browserTabId.trim());
+      if (scoped && verifyTokenConstantTime(presented, scoped)) {
+        return true;
+      }
+    }
+    return false;
   }
 
-  /** 断开指定标签页的所有活跃 CDP 客户端。 */
+  /** 解析外部令牌归属的作用域（常时比较遍历全部有效单标签令牌，防止时序侧信道）。 */
+  private resolveAuthScope(
+    presented: string | null | undefined,
+  ): CdpAuthScope | null {
+    if (!presented) return null;
+    if (verifyTokenConstantTime(presented, this.token)) {
+      return { kind: 'master' };
+    }
+    let matchedTabId: string | null = null;
+    for (const [tabId, scopedToken] of this.tabTokens.entries()) {
+      if (verifyTokenConstantTime(presented, scopedToken)) {
+        matchedTabId = tabId;
+      }
+    }
+    if (matchedTabId !== null) {
+      return { kind: 'tab', browserTabId: matchedTabId };
+    }
+    return null;
+  }
+
+  /** 断开指定标签页的所有活跃 CDP 客户端并吊销其单标签作用域令牌。 */
   disconnectTab(browserTabId: string): void {
+    this.tabTokens.delete(browserTabId.trim());
     for (const client of this.activeClients.values()) {
       if (client.browserTabId === browserTabId) {
         this.teardownClient(client.id, 1001, 'Tab closed');
@@ -378,8 +450,9 @@ export class CdpWsProxy {
     }
   }
 
-  /** 彻底关闭所有连接、释放所有 debugger 租约并停止 HTTP 服务。 */
+  /** 彻底关闭所有连接、吊销所有作用域令牌、释放所有 debugger 租约并停止 HTTP 服务。 */
   async close(): Promise<void> {
+    this.tabTokens.clear();
     for (const id of [...this.activeClients.keys()]) {
       this.teardownClient(id, 1001, 'Proxy shutting down');
     }
@@ -397,7 +470,7 @@ export class CdpWsProxy {
   private validateGuard(
     req: IncomingMessage,
   ):
-    | { ok: true; url: URL }
+    | { ok: true; url: URL; authScope: CdpAuthScope }
     | { ok: false; statusCode: number; message: string } {
     if (this.boundPort === null) {
       return { ok: false, statusCode: 503, message: 'Proxy not ready' };
@@ -420,10 +493,11 @@ export class CdpWsProxy {
       };
     }
     const presented = extractPresentedToken(req, parsedUrl);
-    if (!verifyTokenConstantTime(presented, this.token)) {
+    const authScope = this.resolveAuthScope(presented);
+    if (!authScope) {
       return { ok: false, statusCode: 401, message: 'Unauthorized CDP token' };
     }
-    return { ok: true, url: parsedUrl };
+    return { ok: true, url: parsedUrl, authScope };
   }
 
   private handleHttpRequest(req: IncomingMessage, res: ServerResponse): void {
@@ -446,11 +520,20 @@ export class CdpWsProxy {
     }
 
     if (guard.url.pathname === '/json/list') {
-      const targets = this.resolver.listTabIds().map((browserTabId) => ({
+      const authScope = guard.authScope;
+      const allTabIds = this.resolver.listTabIds();
+      const visibleTabIds =
+        authScope.kind === 'tab'
+          ? allTabIds.filter((id) => id === authScope.browserTabId)
+          : allTabIds;
+      const targets = visibleTabIds.map((browserTabId) => ({
         id: browserTabId,
         browser_tab_id: browserTabId,
         type: 'page',
-        webSocketDebuggerUrl: this.getCdpUrl(browserTabId),
+        webSocketDebuggerUrl:
+          authScope.kind === 'tab'
+            ? this.getScopedCdpUrl(browserTabId)
+            : this.getCdpUrl(browserTabId),
       }));
       res
         .writeHead(200, { 'Content-Type': 'application/json' })
@@ -485,6 +568,19 @@ export class CdpWsProxy {
       browserTabId = decodeURIComponent(match[1]);
     } catch {
       this.rejectUpgrade(socket, 400, 'Invalid browser_tab_id encoding');
+      return;
+    }
+
+    // 单标签作用域令牌严禁跨标签访问其他会话的 WebContentsView
+    if (
+      guard.authScope.kind === 'tab' &&
+      guard.authScope.browserTabId !== browserTabId
+    ) {
+      this.rejectUpgrade(
+        socket,
+        403,
+        'Forbidden: CDP token is scoped to another browser_tab_id',
+      );
       return;
     }
 
@@ -652,6 +748,32 @@ export class CdpWsProxy {
         error: { code: -32600, message: 'CDP request requires method' },
       });
       return;
+    }
+
+    if (
+      isCdpMethodInputSensitive(method, params) &&
+      this.resolver.getUserTypingBusyState
+    ) {
+      const busyState = this.resolver.getUserTypingBusyState(
+        client.browserTabId,
+      );
+      if (busyState.busy) {
+        this.sendJson(client.socket, {
+          id,
+          error: {
+            code: CDP_USER_TYPING_BUSY_CODE,
+            message:
+              'USER_TYPING_BUSY: User is actively typing or composing IME input. Back off without stealing focus.',
+            data: {
+              error_code: 'USER_TYPING_BUSY',
+              reason: busyState.reason,
+              composing: busyState.composing,
+              retry_after_ms: busyState.retryAfterMs,
+            },
+          },
+        });
+        return;
+      }
     }
 
     try {

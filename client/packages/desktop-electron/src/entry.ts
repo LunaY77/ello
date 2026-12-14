@@ -4,8 +4,43 @@ import { fileURLToPath } from 'node:url';
 
 import { loadElectronRuntime } from './electron-types.js';
 import { createElloDesktopApp } from './main.js';
+import {
+  readLocalApiPort,
+  readLocalTokenFile,
+  resolveLocalTokenPath,
+} from './token-store.js';
 
 const DEFAULT_DEV_APP_URL = 'http://127.0.0.1:5173';
+
+function resolveHostBridgeConfig(): {
+  hostBridgeUrl?: string;
+  hostBridgeTicket?: string;
+} {
+  if (process.env.ELLO_HOST_BRIDGE_DISABLE === '1') {
+    return {};
+  }
+  const explicitUrl = process.env.ELLO_HOST_BRIDGE_URL?.trim();
+  const explicitTicket = process.env.ELLO_HOST_BRIDGE_TICKET?.trim();
+  if (explicitUrl) {
+    return {
+      hostBridgeUrl: explicitUrl,
+      hostBridgeTicket: explicitTicket || undefined,
+    };
+  }
+  try {
+    const tokenPath = resolveLocalTokenPath();
+    if (!tokenPath) return {};
+    const localToken = readLocalTokenFile(tokenPath);
+    if (!localToken) return {};
+    const localPort = readLocalApiPort();
+    return {
+      hostBridgeUrl: `ws://127.0.0.1:${localPort}/v1/hosts/bridge`,
+      hostBridgeTicket: explicitTicket || localToken,
+    };
+  } catch {
+    return {};
+  }
+}
 
 /**
  * 解析并启动真实 Electron 桌面主进程（编译产物 `dist/entry.js`，对应 `package.json#main`）。
@@ -34,12 +69,13 @@ async function bootstrap(): Promise<void> {
     process.env.ELLO_DESKTOP_DISABLE_SINGLE_INSTANCE !== '1';
 
   const runtime = loadElectronRuntime();
+  const { hostBridgeUrl, hostBridgeTicket } = resolveHostBridgeConfig();
   const desktopApp = createElloDesktopApp({
     appUrl,
     distHtmlPath,
     preloadPath,
-    hostBridgeUrl: process.env.ELLO_HOST_BRIDGE_URL?.trim() || undefined,
-    hostBridgeTicket: process.env.ELLO_HOST_BRIDGE_TICKET?.trim() || undefined,
+    hostBridgeUrl,
+    hostBridgeTicket,
     enableTray,
     enableSingleInstanceLock,
     runtime,

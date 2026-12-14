@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from ello.core.logging import log
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
 
-from .errors import BrowserDriverError
+from .errors import BrowserDriverError, BrowserDriverUnavailableError
 from .snapshot import normalize_password_masks
 
 SIGKILL_GRACE_SEC = 2.0
@@ -170,15 +170,21 @@ class AsyncSubprocessCommandRunner:
             merged_env = dict(os.environ)
             merged_env.update(env)
 
-        proc = await asyncio.create_subprocess_exec(
-            *argv,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=merged_env,
-            cwd=str(cwd) if cwd is not None else None,
-            start_new_session=(os.name == "posix"),
-        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=merged_env,
+                cwd=str(cwd) if cwd is not None else None,
+                start_new_session=(os.name == "posix"),
+            )
+        except FileNotFoundError as exc:
+            raise BrowserDriverUnavailableError(
+                f"Browser driver executable '{argv[0]}' was not found on PATH.",
+                details={"binary": argv[0]},
+            ) from exc
         self._active[proc.pid] = proc
         try:
             stdout_bytes, stderr_bytes = await asyncio.wait_for(

@@ -217,6 +217,19 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
         body?: string;
         ephemeralToken?: string;
       }) => {
+        if (req.method === 'GET' && req.path === '/v1/browser/tabs') {
+          const payload = new TextEncoder().encode(
+            JSON.stringify({ items: [] }),
+          );
+          return {
+            status: 200,
+            headers: [['content-type', 'application/json']] as [
+              string,
+              string,
+            ][],
+            bodyBase64: bytesToBase64(payload),
+          };
+        }
         const token =
           req.source === 'local'
             ? 'dev-token'
@@ -670,10 +683,11 @@ test('embedded BrowserTab Desktop mode: screenshot to composer, in-page comment 
   );
   const banner = page.getByTestId('browser-handoff-banner');
   await expect(banner).toBeVisible();
+  await expect(banner).toHaveAttribute('data-security-surface', 'true');
   await expect(banner).toContainText('需要你接管');
   await expect(banner).toContainText('https://github.com');
 
-  await page.getByRole('button', { name: '继续执行' }).click();
+  await page.getByRole('button', { name: '我已完成，交回给 Bot ▶' }).click();
   await expect(banner).toBeHidden();
 
   expect(consoleErrors).toEqual([]);

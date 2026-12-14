@@ -16,9 +16,10 @@ All browser operations go through Ello's governed browser service (permissions, 
   `ello browser action --tab-id "btab_..." --action click --ref "@e1" --json`
 - Batch steps: `ello browser batch --tab-id "btab_..." --steps-json '[{"action":"click","ref":"@e1"}]' [--bail/--no-bail] --json`
 - Close bot-owned tab: `ello browser close --tab-id "btab_..." --json`
-- Resume after human handoff: `ello browser handoff-resume --tab-id "btab_..." --action completed --json`
+- On-demand read-only DevTools MCP config: `ello browser devtools-config --tab-id "btab_..." --json`
 
 ## Rules
 
 - Prefer `--secret-ref "<sec_id>"` instead of plaintext `--value` when filling credentials.
-- If a response returns `paused_for_handoff: true`, stop writes on that tab until the user completes handoff.
+- **Human handoff hard rule**: If any response returns `paused_for_handoff: true` or `error_code: "BROWSER_HANDOFF_REQUIRED"`, **STOP immediately** and tell the user to complete the login / 2FA / CAPTCHA / payment in the right-split browser tab and click **"我已完成，交回给 Bot ▶"** (or resolve the Inbox item). **NEVER** call `handoff-resume` yourself — human handoff completion is strictly human-only and self-resume is hard-blocked (`403 BROWSER_HANDOFF_HUMAN_ONLY`).
+- If a response returns `error_code: "USER_TYPING_BUSY"`, back off briefly without stealing focus while the user finishes typing or IME composition.

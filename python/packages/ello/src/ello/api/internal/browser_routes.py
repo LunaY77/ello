@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Protocol, cast, runtime_checkable
 
 from fastapi import APIRouter, Body, status
 from pydantic import JsonValue
 
 from ello.core.logging import log
+from ello.services.browser.devtools_mcp import DevToolsMcpConfig
 from ello.services.browser.models import BrowserBatchRequest, BrowserExecutionContext
 from ello.services.permissions.models import PermissionPolicy
 from ello.services.realtime.redaction import redact_tool_output
@@ -20,6 +21,7 @@ from .models import (
     InternalBrowserActionRoute,
     InternalBrowserBatchRequest,
     InternalBrowserCloseRequest,
+    InternalBrowserDevToolsConfigRequest,
     InternalBrowserHandoffResumeRequest,
     InternalBrowserOpenRequest,
     InternalBrowserResponse,
@@ -30,6 +32,20 @@ from .ports import InternalBrowserPort
 from .tokens import RunTokenScope
 
 router = APIRouter(tags=["internal-bridge"])
+
+
+@runtime_checkable
+class _DevToolsConfigPort(Protocol):
+    """可选扩展端口：提供按会话隔离的单页只读 `chrome-devtools-mcp` 配置生成。"""
+
+    async def get_devtools_mcp_config(
+        self,
+        browser_tab_id: str,
+        *,
+        expected_session_id: str | None = None,
+        preferred_host_id: str | None = None,
+        server_name: str = "ello-devtools",
+    ) -> DevToolsMcpConfig: ...
 
 
 def _build_browser_context(
@@ -162,15 +178,45 @@ async def _dispatch_browser_action(
         await browser_port.close_tab(req.browser_tab_id, actor=f"bot:{scope.bot_id}", force=req.force)
         return cast(JsonValue, {"browser_tab_id": req.browser_tab_id, "closed": True})
 
+    if action == "devtools_config":
+        req = InternalBrowserDevToolsConfigRequest.model_validate(payload)
+        if not isinstance(browser_port, _DevToolsConfigPort):
+            raise InternalBridgeHttpError(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "BROWSER_DEVTOOLS_UNAVAILABLE",
+                "Browser service port does not expose chrome-devtools-mcp configuration.",
+            )
+        cfg = await browser_port.get_devtools_mcp_config(
+            req.browser_tab_id,
+            expected_session_id=scope.session_id,
+            preferred_host_id=req.preferred_host_id,
+            server_name=req.server_name,
+        )
+        return cast(JsonValue, cfg.model_dump(mode="json"))
+
     req = InternalBrowserHandoffResumeRequest.model_validate(payload)
-    tab, resolved_id = await browser_port.resume_handoff(
-        req.browser_tab_id,
-        action=req.action,
-        note=req.note,
-        expected_args_hash=req.expected_args_hash,
-        decided_via=req.decided_via,
+    # P1 安全红线：人工接管恢复（login/2FA/CAPTCHA/支付）只能由人类经公开 UI/API 决议，
+    # 严禁 Agent 经 Internal Bridge 自调恢复绕过人类边界或触发 approval_resume 自唤醒死循环。
+    log.warning(
+        "拒绝 Agent 经 Internal Bridge 自调浏览器人工接管恢复",
+        event_name="internal_browser_handoff_resume_blocked",
+        run_id=scope.run_id,
+        bot_id=scope.bot_id,
+        session_id=scope.session_id,
+        browser_tab_id=req.browser_tab_id,
+        requested_action=req.action,
     )
-    return cast(JsonValue, {"tab": tab.model_dump(mode="json"), "resolved_inbox_item_id": resolved_id})
+    raise InternalBridgeHttpError(
+        status.HTTP_403_FORBIDDEN,
+        "BROWSER_HANDOFF_HUMAN_ONLY",
+        "Human handoff resolution is restricted to the user via the browser banner or Inbox UI; "
+        "agents must stop immediately and wait for human completion.",
+        details={
+            "browser_tab_id": req.browser_tab_id,
+            "requested_action": req.action,
+            "reason_code": "BROWSER_HANDOFF_HUMAN_ONLY",
+        },
+    )
 
 
 @router.post("/browser/{action}", response_model=InternalBrowserResponse)
@@ -195,7 +241,13 @@ async def handle_browser(
         )
     payload: Mapping[str, Any] = body if body is not None else {}
     raw_data = await _dispatch_browser_action(action, payload, scope, deps.browser_port)
-    safe_data = redact_tool_output(f"browser_{action}", raw_data, redactor=deps.redactor)
+    # devtools_config 已严格鉴权并校验同会话归属，签发单标签作用域令牌；
+    # 日志保持仅记录元数据（零令牌落日志），响应体不经 redact_tool_output 损毁 `?token=` 导致 401。
+    safe_data = (
+        raw_data
+        if action == "devtools_config"
+        else redact_tool_output(f"browser_{action}", raw_data, redactor=deps.redactor)
+    )
     log.debug(
         "内部桥接浏览器操作完成",
         event_name="internal_browser_action",

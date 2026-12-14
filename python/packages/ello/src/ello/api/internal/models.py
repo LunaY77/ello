@@ -26,6 +26,7 @@ type InternalBrowserActionRoute = Literal[
     "batch",
     "close",
     "handoff_resume",
+    "devtools_config",
 ]
 
 
@@ -330,6 +331,26 @@ class InternalBrowserHandoffResumeRequest(BaseModel):
         return self
 
 
+class InternalBrowserDevToolsConfigRequest(BaseModel):
+    """`POST /internal/v1/browser/devtools_config` 请求体。"""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    browser_tab_id: str = Field(min_length=1)
+    preferred_host_id: str | None = None
+    server_name: str = Field(default="chrome-devtools", min_length=1, max_length=64)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _guard_a2(cls, data: object) -> object:
+        return reject_browser_page_id(data)
+
+    @model_validator(mode="after")
+    def _check_tab_id(self) -> Self:
+        validate_browser_tab_id(self.browser_tab_id)
+        return self
+
+
 class InternalBrowserResponse(BaseModel):
     """`POST /internal/v1/browser/{action}` 统一脱敏响应体。"""
 
@@ -347,6 +368,7 @@ __all__ = [
     "InternalBrowserActionRoute",
     "InternalBrowserBatchRequest",
     "InternalBrowserCloseRequest",
+    "InternalBrowserDevToolsConfigRequest",
     "InternalBrowserHandoffResumeRequest",
     "InternalBrowserOpenRequest",
     "InternalBrowserResponse",

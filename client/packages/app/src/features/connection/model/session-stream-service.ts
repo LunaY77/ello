@@ -14,6 +14,7 @@ import {
   type SessionStreamEvent,
   type Sleep,
 } from '@/lib/api';
+import { recordPendingBrowserHandoff } from '@/lib/desktop';
 import { logger } from '@/lib/logger';
 import { getStreamBufferActions } from '@/store/stream-buffer';
 
@@ -246,6 +247,75 @@ export class SessionStreamService {
       case 'approval.resolved': {
         void qc.invalidateQueries({ queryKey: ['inbox'] });
         void qc.invalidateQueries({ queryKey: queryKeys.session(sessionId) });
+        break;
+      }
+      case 'browser.handoff_required': {
+        void qc.invalidateQueries({ queryKey: ['inbox'] });
+        const rawTabId =
+          typeof event.payload.browser_tab_id === 'string'
+            ? event.payload.browser_tab_id.trim()
+            : '';
+        const rawOrigin =
+          typeof event.payload.origin === 'string'
+            ? event.payload.origin.trim()
+            : '';
+        if (rawTabId.startsWith('btab_')) {
+          const rawReason =
+            typeof event.payload.reason === 'string'
+              ? event.payload.reason
+              : 'other';
+          const validReason =
+            rawReason === 'passkey' ||
+            rawReason === 'captcha' ||
+            rawReason === 'login' ||
+            rawReason === 'payment' ||
+            rawReason === 'permission'
+              ? rawReason
+              : 'other';
+          recordPendingBrowserHandoff({
+            browser_tab_id: rawTabId,
+            reason: validReason,
+            origin: rawOrigin || 'unknown',
+            inbox_item_id:
+              typeof event.payload.inbox_item_id === 'string'
+                ? event.payload.inbox_item_id
+                : null,
+            message:
+              typeof event.payload.message === 'string'
+                ? event.payload.message
+                : null,
+          });
+          const cachedSession = qc.getQueryData<Session>(
+            queryKeys.session(sessionId),
+          );
+          dispatchWorkbenchCommand(
+            {
+              action: 'open_tab',
+              tab_kind: 'browser',
+              browser_tab_id: rawTabId,
+              pane: 'secondary',
+              focus: true,
+            },
+            { fallbackBotId: cachedSession?.bot_id ?? null },
+          );
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('ello:browser-handoff-required', {
+              detail: event.payload,
+            }),
+          );
+        }
+        break;
+      }
+      case 'browser.agent_cursor': {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('ello:browser-agent-cursor', {
+              detail: event.payload,
+            }),
+          );
+        }
         break;
       }
       case 'workbench.command': {

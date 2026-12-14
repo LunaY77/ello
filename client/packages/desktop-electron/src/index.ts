@@ -11,6 +11,7 @@ export {
   type ProxyTokenSource,
 } from './api-proxy.js';
 export {
+  CDP_USER_TYPING_BUSY_CODE,
   CdpWsProxy,
   ElectronDebuggerLease,
   decodeClientWsFrame,
@@ -20,9 +21,45 @@ export {
   isAllowedOriginHeader,
   isLoopbackHostHeader,
   verifyTokenConstantTime,
+  type CdpAuthScope,
   type CdpEventListener,
   type CdpTargetResolver,
 } from './cdp-proxy.js';
+export {
+  ComputerSafetyError,
+  CuaComputerDriver,
+  MACOS_ACCESSIBILITY_SETTINGS_URL,
+  MACOS_SCREEN_RECORDING_SETTINGS_URL,
+  type ComputerDriverAdapter,
+  type ComputerDriverPermissions,
+  type ComputerDriverRpcError,
+  type ComputerDriverStatusResult,
+} from './computer-driver.js';
+export {
+  L3_BLOCKED_APP_NAMES,
+  L3_BLOCKED_BUNDLE_IDS,
+  L3_BLOCKED_BUNDLE_PREFIXES,
+  checkBlockedHotkeyCombo,
+  checkBlockedHotkeyFields,
+  checkL3BlockedApp,
+  normalizeAppNameForPolicy,
+  normalizeKeyCombo,
+  type HotkeyBlockVerdict,
+  type L3BlockVerdict,
+} from './computer-safety.js';
+export {
+  AgentInputFocusGuard,
+  DEFAULT_MAX_COMPOSITION_MS,
+  DEFAULT_USER_TYPING_COOLDOWN_MS,
+  IME_GUARD_CONSOLE_PREFIX,
+  buildImeGuardInjectScript,
+  generateImeGuardNonce,
+  isCdpMethodInputSensitive,
+  parseImeGuardConsoleMessage,
+  type ParsedImeGuardEvent,
+  type UserTypingBusyReason,
+  type UserTypingBusyState,
+} from './input-focus-guard.js';
 export {
   DESKTOP_IPC_CHANNELS,
   KeepAwakeController,
@@ -70,6 +107,7 @@ export {
   JSONRPC_INVALID_REQUEST,
   JSONRPC_METHOD_NOT_FOUND,
   JSONRPC_PARSE_ERROR,
+  JSONRPC_SAFETY_BLOCKED,
   JsonRpcMethodError,
   extractRequiredBrowserTabId,
   type HostBridgeClientOptions,

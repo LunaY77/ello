@@ -30,12 +30,14 @@ import { useConnection } from '@/features/connection';
 import { useI18n } from '@/hooks/use-i18n';
 import {
   captureDesktopBrowserScreenshot,
+  clearPendingBrowserHandoff,
   closeDesktopBrowserTab,
   createDesktopBrowserTab,
   createProxyFetch,
   desktopOpenExternalUrl,
   desktopOpenIn,
   focusDesktopBrowserComment,
+  getPendingBrowserHandoff,
   goDesktopBrowserHistory,
   isElectronDesktop,
   localPathFromFileUrl,
@@ -246,12 +248,16 @@ export function BrowserTab({
   const [inspectMode, setInspectMode] = useState(initialInspectMode);
   const [devtoolsOpen, setDevtoolsOpen] = useState(initialDevToolsOpen);
   const [capturingScreenshot, setCapturingScreenshot] = useState(false);
+  const initialPendingHandoff = useMemo(
+    () => handoffProp ?? getPendingBrowserHandoff(defaultBrowserTabId),
+    [defaultBrowserTabId, handoffProp],
+  );
   const [controlOwner, setControlOwner] = useState<BrowserControlOwner>(
-    handoffProp ? 'human' : initialControlOwner,
+    initialPendingHandoff ? 'human' : initialControlOwner,
   );
   const [controlEpoch, setControlEpoch] = useState<number>(initialControlEpoch);
   const [liveHandoff, setLiveHandoff] = useState<BrowserHandoffEvent | null>(
-    handoffProp,
+    initialPendingHandoff,
   );
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [liveCursor, setLiveCursor] = useState<BrowserAgentCursorEvent | null>(
@@ -418,11 +424,12 @@ export function BrowserTab({
   }, [effectiveUrl]);
 
   useEffect(() => {
-    setLiveHandoff(handoffProp);
-    if (handoffProp) {
+    const resolved = handoffProp ?? getPendingBrowserHandoff(browserTabId);
+    setLiveHandoff(resolved);
+    if (resolved) {
       setControlOwner('human');
     }
-  }, [handoffProp]);
+  }, [browserTabId, handoffProp]);
 
   useEffect(() => {
     setLiveCursor(agentCursorProp);
@@ -663,6 +670,19 @@ export function BrowserTab({
     pushCurrentBounds(nativeViewVisible);
   }, [mode, nativeViewVisible, pushCurrentBounds]);
 
+  const matchesHandoffTarget = useCallback(
+    (payloadTabId: string, payloadOrigin: string): boolean => {
+      if (payloadTabId === browserTabId) return true;
+      if (!payloadOrigin || !latestUrlRef.current.trim()) return false;
+      try {
+        return new URL(latestUrlRef.current).origin === payloadOrigin;
+      } catch {
+        return false;
+      }
+    },
+    [browserTabId],
+  );
+
   // Subscribe to Electron main process browser events (agent cursor, handoff banner, tab lifecycle, element comments)
   useEffect(() => {
     if (!isElectronDesktop()) return;
@@ -673,7 +693,7 @@ export function BrowserTab({
         }
       },
       onHandoffRequired: (payload) => {
-        if (payload.browser_tab_id === browserTabId) {
+        if (matchesHandoffTarget(payload.browser_tab_id, payload.origin)) {
           setLiveHandoff(payload);
           setControlOwner('human');
         }
@@ -715,7 +735,116 @@ export function BrowserTab({
         );
       },
     });
-  }, [applyDesktopSnapshot, browserTabId, sessionDraftKey, t]);
+  }, [
+    applyDesktopSnapshot,
+    browserTabId,
+    matchesHandoffTarget,
+    sessionDraftKey,
+    t,
+  ]);
+
+  // Subscribe to Session SSE browser.handoff_required & browser.agent_cursor events (Web + Desktop unified)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleSseHandoff = (rawEvent: Event) => {
+      const detail = (rawEvent as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      const rec = detail as Record<string, unknown>;
+      const eventTabId =
+        typeof rec.browser_tab_id === 'string' ? rec.browser_tab_id : '';
+      const eventOrigin = typeof rec.origin === 'string' ? rec.origin : '';
+      if (!eventTabId || !matchesHandoffTarget(eventTabId, eventOrigin)) return;
+      const rawReason = typeof rec.reason === 'string' ? rec.reason : 'other';
+      const validReason: BrowserHandoffEvent['reason'] =
+        rawReason === 'passkey' ||
+        rawReason === 'captcha' ||
+        rawReason === 'login' ||
+        rawReason === 'payment' ||
+        rawReason === 'permission'
+          ? rawReason
+          : 'other';
+      setLiveHandoff({
+        browser_tab_id: eventTabId,
+        reason: validReason,
+        origin: eventOrigin || 'unknown',
+        inbox_item_id:
+          typeof rec.inbox_item_id === 'string' ? rec.inbox_item_id : null,
+        message: typeof rec.message === 'string' ? rec.message : null,
+      });
+      setControlOwner('human');
+    };
+    const handleSseCursor = (rawEvent: Event) => {
+      const detail = (rawEvent as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      const rec = detail as Record<string, unknown>;
+      if (rec.browser_tab_id !== browserTabId) return;
+      setLiveCursor({
+        browser_tab_id: browserTabId,
+        x: typeof rec.x === 'number' ? rec.x : 0,
+        y: typeof rec.y === 'number' ? rec.y : 0,
+        action: typeof rec.action === 'string' ? rec.action : 'move',
+        label: typeof rec.label === 'string' ? rec.label : null,
+      });
+    };
+    window.addEventListener('ello:browser-handoff-required', handleSseHandoff);
+    window.addEventListener('ello:browser-agent-cursor', handleSseCursor);
+    return () => {
+      window.removeEventListener(
+        'ello:browser-handoff-required',
+        handleSseHandoff,
+      );
+      window.removeEventListener('ello:browser-agent-cursor', handleSseCursor);
+    };
+  }, [browserTabId, matchesHandoffTarget]);
+
+  // Hydrate initial handoff / control_epoch from backend when connected in desktop shell
+  useEffect(() => {
+    if (
+      !isElectronDesktop() ||
+      !effectiveHandoffApi?.listTabs ||
+      handoffProp !== null ||
+      handoffApiProp
+    ) {
+      return;
+    }
+    const controller = new AbortController();
+    void effectiveHandoffApi
+      .listTabs(controller.signal)
+      .then((tabs) => {
+        if (!mountedRef.current || controller.signal.aborted) return;
+        const tabState = tabs.find(
+          (item) => item.browser_tab_id === browserTabId,
+        );
+        if (!tabState) return;
+        setControlOwner(tabState.control_owner);
+        setControlEpoch(tabState.control_epoch);
+        if (tabState.handoff_active) {
+          let origin = 'unknown';
+          if (tabState.url) {
+            try {
+              origin = new URL(tabState.url).origin;
+            } catch {
+              origin = tabState.url;
+            }
+          }
+          setLiveHandoff(
+            (prev) =>
+              prev ?? {
+                browser_tab_id: tabState.browser_tab_id,
+                reason: 'login',
+                origin,
+                inbox_item_id: tabState.handoff_inbox_item_id,
+              },
+          );
+        }
+      })
+      .catch(() => {
+        // Ignore transient disconnect while Electron shell boots.
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [browserTabId, effectiveHandoffApi, handoffApiProp, handoffProp]);
 
   // 实时双向同步当前会话的网页批注到右侧页面边缘 Pin 图标（切换会话/删改/清空立即清理幽灵 Pin）
   useEffect(() => {
@@ -1187,6 +1316,8 @@ export function BrowserTab({
     setControlOwner(tabState.control_owner);
     setControlEpoch(tabState.control_epoch);
     if (tabState.control_owner === 'agent' && !tabState.handoff_active) {
+      clearPendingBrowserHandoff(tabState.browser_tab_id);
+      clearPendingBrowserHandoff(browserTabId);
       setLiveHandoff(null);
     }
   };
@@ -1250,6 +1381,8 @@ export function BrowserTab({
     try {
       if (liveHandoff && onHandoffContinue) {
         await onHandoffContinue(liveHandoff);
+        clearPendingBrowserHandoff(liveHandoff.browser_tab_id);
+        clearPendingBrowserHandoff(browserTabId);
         if (mountedRef.current) {
           setLiveHandoff(null);
           setControlOwner('agent');
@@ -1260,8 +1393,9 @@ export function BrowserTab({
       }
 
       if (effectiveHandoffApi) {
+        const targetTabId = liveHandoff?.browser_tab_id || browserTabId;
         const result = await effectiveHandoffApi.resume({
-          browserTabId,
+          browserTabId: targetTabId,
           action: 'completed',
           expectedControlEpoch: controlEpoch,
         });
@@ -1270,6 +1404,8 @@ export function BrowserTab({
         if (result.conflicted) {
           toast.info(t('browser.handoffConflictSynced'));
         } else {
+          clearPendingBrowserHandoff(targetTabId);
+          clearPendingBrowserHandoff(browserTabId);
           setLiveHandoff(null);
           toast.success(t('browser.handoffResumed'));
         }
@@ -1277,6 +1413,7 @@ export function BrowserTab({
       }
 
       if (mountedRef.current) {
+        clearPendingBrowserHandoff(browserTabId);
         setLiveHandoff(null);
         setControlOwner('agent');
         setControlEpoch((prev) => prev + 1);
@@ -1300,6 +1437,8 @@ export function BrowserTab({
     try {
       if (liveHandoff && onHandoffCancel) {
         await onHandoffCancel(liveHandoff);
+        clearPendingBrowserHandoff(liveHandoff.browser_tab_id);
+        clearPendingBrowserHandoff(browserTabId);
         if (mountedRef.current) {
           setLiveHandoff(null);
           setControlOwner('agent');
@@ -1309,8 +1448,9 @@ export function BrowserTab({
       }
 
       if (effectiveHandoffApi) {
+        const targetTabId = liveHandoff?.browser_tab_id || browserTabId;
         const result = await effectiveHandoffApi.resume({
-          browserTabId,
+          browserTabId: targetTabId,
           action: 'cancel',
           expectedControlEpoch: controlEpoch,
         });
@@ -1319,6 +1459,8 @@ export function BrowserTab({
         if (result.conflicted) {
           toast.info(t('browser.handoffConflictSynced'));
         } else {
+          clearPendingBrowserHandoff(targetTabId);
+          clearPendingBrowserHandoff(browserTabId);
           setLiveHandoff(null);
           toast(t('browser.handoffCancelled'));
         }
@@ -1326,6 +1468,7 @@ export function BrowserTab({
       }
 
       if (mountedRef.current) {
+        clearPendingBrowserHandoff(browserTabId);
         setLiveHandoff(null);
         setControlOwner('agent');
         toast(t('browser.handoffCancelled'));

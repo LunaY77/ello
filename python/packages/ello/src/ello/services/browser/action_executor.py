@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from pydantic import JsonValue
 
@@ -11,6 +11,7 @@ from ello.core.logging import log
 from ello.models.enums import BrowserHostKind
 from ello.services.host_bridge import DesktopHostUnavailableError, ExecutionHostRouter, ExecutionRouteDecision
 from ello.services.realtime.redaction import SecretRedactor, redact_tool_output
+from ello.services.realtime.ws import JsonRpcCallError
 from ello_agent.secrets import ResolvedSecret
 
 from .driver import AgentBrowserDriver, DriverOutput, driver_output_to_effects
@@ -27,6 +28,10 @@ from .models import (
     BrowserTabView,
 )
 from .snapshot import SnapshotDeltaTracker, normalize_password_masks
+
+_INPUT_SENSITIVE_ACTIONS: frozenset[BrowserActionKind] = frozenset(
+    {"click", "fill", "type", "select", "press", "hover", "scroll", "eval"}
+)
 
 
 class BrowserActionExecutor:
@@ -79,6 +84,30 @@ class BrowserActionExecutor:
             error_message=normalize_password_masks(str(raw_err)) if raw_err else None,
         )
 
+    async def _call_desktop_browser_action(
+        self,
+        host_id: str,
+        tab: BrowserTabView,
+        rpc_params: dict[str, JsonValue],
+    ) -> JsonValue:
+        """通过在线桌面 `HostBridge` 派发 `browser.action`，若宿主重连后尚未物化该标签则懒创建并重试一次。"""
+        try:
+            return await self._router.bridge.call_host(host_id, "browser.action", rpc_params)
+        except JsonRpcCallError as exc:
+            if "unknown browser_tab_id" not in str(exc).lower():
+                raise
+            await self._router.bridge.call_host(
+                host_id,
+                "browser.tabs.create",
+                {
+                    "browser_tab_id": tab.browser_tab_id,
+                    "profile_id": tab.profile_id,
+                    "url": tab.url,
+                },
+                timeout=5.0,
+            )
+            return await self._router.bridge.call_host(host_id, "browser.action", rpc_params)
+
     async def _run_desktop_action(
         self,
         host_id: str,
@@ -105,9 +134,32 @@ class BrowserActionExecutor:
             "expect_url": req.expect_url,
             "value": resolved_secret.reveal() if resolved_secret is not None else req.value,
         }
-        raw_rpc = await self._router.bridge.call_host(host_id, "browser.action", rpc_params)
+        raw_rpc = await self._call_desktop_browser_action(host_id, tab, rpc_params)
         extra_secrets = (resolved_secret.reveal(),) if resolved_secret is not None else ()
         return self._rpc_payload_to_driver_output(raw_rpc, extra_secrets=extra_secrets)
+
+    async def _check_desktop_typing_busy(
+        self,
+        host_id: str,
+        browser_tab_id: str,
+    ) -> tuple[bool, int, str | None]:
+        """向在线桌面宿主探测 `AgentInputFocusGuard` 输入法组词与打字活跃状态，遇忙主动避让不抢焦点。"""
+        try:
+            raw = await self._router.bridge.call_host(
+                host_id,
+                "browser.tabs.input_state",
+                {"browser_tab_id": browser_tab_id},
+                timeout=2.0,
+            )
+        except (DesktopHostUnavailableError, JsonRpcCallError, OSError):
+            return False, 0, None
+        if not isinstance(raw, Mapping) or not bool(raw.get("busy", False)):
+            return False, 0, None
+        retry_raw = raw.get("retry_after_ms")
+        retry_ms = int(retry_raw) if isinstance(retry_raw, (int, float)) and retry_raw > 0 else 1500
+        reason_raw = raw.get("reason")
+        reason = str(reason_raw) if isinstance(reason_raw, str) and reason_raw else "user_typing"
+        return True, retry_ms, reason
 
     async def _run_driver_action(
         self,
@@ -123,6 +175,25 @@ class BrowserActionExecutor:
             preferred_host_id=ctx.preferred_host_id,
         )
         if route.target == "desktop" and route.host_id is not None:
+            if req.action in _INPUT_SENSITIVE_ACTIONS:
+                busy, retry_ms, reason = await self._check_desktop_typing_busy(route.host_id, tab.browser_tab_id)
+                if busy:
+                    return (
+                        "desktop",
+                        DriverOutput(
+                            ok=False,
+                            error_code="USER_TYPING_BUSY",
+                            error_message=(
+                                f"USER_TYPING_BUSY: User is currently typing or composing IME input ({reason}). "
+                                f"Back off {retry_ms}ms before retrying without stealing focus."
+                            ),
+                            signals={
+                                "user_typing_busy": True,
+                                "reason": reason or "user_typing",
+                                "retry_after_ms": retry_ms,
+                            },
+                        ),
+                    )
             try:
                 return "desktop", await self._run_desktop_action(
                     route.host_id, route.cdp_ws_url, tab, req, resolved_secret
@@ -233,6 +304,22 @@ class BrowserActionExecutor:
             ctx=context,
             resolved_secret=resolved_secret,
         )
+        if driver_out.error_code == "USER_TYPING_BUSY" or (
+            driver_out.error_message is not None and "USER_TYPING_BUSY" in driver_out.error_message
+        ):
+            return BrowserActionResult(
+                browser_tab_id=tab.browser_tab_id,
+                action=req.action,
+                ok=False,
+                host_kind=host_kind,
+                output="",
+                error_code="USER_TYPING_BUSY",
+                error_message=(
+                    driver_out.error_message
+                    or "USER_TYPING_BUSY: User is actively typing or composing IME input. Back off 1500ms and retry."
+                ),
+            )
+
         effects = driver_output_to_effects(driver_out)
         if driver_out.snapshot is not None:
             diff = self._snapshots.compute_delta(tab.browser_tab_id, driver_out.snapshot, delta=req.delta)
@@ -306,7 +393,7 @@ class BrowserActionExecutor:
         )
         host_kind, out = await self._execute_snapshot_route(
             route,
-            tab.profile_id,
+            tab,
             delta=delta,
             interactive_only=interactive_only,
             compact=compact,
@@ -340,35 +427,48 @@ class BrowserActionExecutor:
     async def _execute_snapshot_route(
         self,
         route: ExecutionRouteDecision,
-        profile_id: str,
+        tab: BrowserTabView,
         *,
         delta: bool,
         interactive_only: bool,
         compact: bool,
         selector: str | None,
     ) -> tuple[BrowserHostKind, DriverOutput]:
-        if route.target == "desktop" and route.cdp_ws_url:
+        if route.target == "desktop" and route.host_id is not None:
             try:
-                return "desktop", await self._driver.execute_snapshot(
-                    cdp_ws_url=route.cdp_ws_url,
-                    headless=False,
-                    delta=delta,
-                    interactive_only=interactive_only,
-                    compact=compact,
-                    selector=selector,
-                )
+                if route.cdp_ws_url:
+                    return "desktop", await self._driver.execute_snapshot(
+                        cdp_ws_url=route.cdp_ws_url,
+                        headless=False,
+                        delta=delta,
+                        interactive_only=interactive_only,
+                        compact=compact,
+                        selector=selector,
+                    )
+                rpc_params: dict[str, JsonValue] = {
+                    "browser_tab_id": tab.browser_tab_id,
+                    "profile_id": tab.profile_id,
+                    "action": "snapshot",
+                    "delta": delta,
+                    "interactive_only": interactive_only,
+                    "compact": compact,
+                    "selector": selector,
+                }
+                raw_rpc = await self._call_desktop_browser_action(route.host_id, tab, rpc_params)
+                return "desktop", self._rpc_payload_to_driver_output(raw_rpc)
             except DesktopHostUnavailableError as exc:
                 log.warning(
                     "桌面宿主不可用，浏览器快照采集降级为无头模式执行",
                     event_name="browser_desktop_fallback_headless",
                     operation="snapshot",
-                    profile_id=profile_id,
+                    browser_tab_id=tab.browser_tab_id,
+                    profile_id=tab.profile_id,
                     host_id=route.host_id,
                     reason=str(exc),
                 )
 
         out = await self._headless_pool.execute_snapshot(
-            profile_id,
+            tab.profile_id,
             delta=delta,
             interactive_only=interactive_only,
             compact=compact,
