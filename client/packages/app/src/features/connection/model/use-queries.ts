@@ -21,12 +21,16 @@ import type {
   CodeCommentListResponse,
   Connector,
   ConnectorListResponse,
+  DesktopHostInfo,
+  DeviceListResponse,
+  DeviceView,
   FileContentResponse,
   GitDiffResult,
   GitStatusResult,
   HarnessId,
   HarnessInfo,
   HarnessListResponse,
+  HostListResponse,
   InboxItem,
   InboxListResponse,
   InboxQuery,
@@ -890,6 +894,40 @@ export function useBotFolders() {
   return {
     ...result,
     folders: result.data?.items ?? [],
+  };
+}
+
+/** 已配对设备与执行节点清单（`GET /v1/devices`），配合 Global SSE `device.*` 实时刷新。 */
+export function useDevices(query: { include_revoked?: boolean } = {}) {
+  const shell = useShell();
+  const result = useQuery<DeviceListResponse>({
+    queryKey: queryKeys.devices(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listDevices(query, signal);
+    },
+    enabled: shell !== null,
+  });
+  return {
+    ...result,
+    devices: (result.data?.items ?? []) as readonly DeviceView[],
+  };
+}
+
+/** 在线执行宿主清单（`GET /v1/hosts`），配合 Global SSE `host_bridge.*` 实时刷新。 */
+export function useHosts() {
+  const shell = useShell();
+  const result = useQuery<HostListResponse>({
+    queryKey: queryKeys.hosts(),
+    queryFn: ({ signal }) => {
+      if (!shell) throw new Error('未连接');
+      return shell.api.listHosts(signal);
+    },
+    enabled: shell !== null,
+  });
+  return {
+    ...result,
+    hosts: (result.data?.items ?? []) as readonly DesktopHostInfo[],
   };
 }
 

@@ -1,6 +1,7 @@
 export {
   DesktopApiProxy,
   buildProxyHeaders,
+  isPrivateOrTailscaleHostname,
   parseProxyMethod,
   validateProxyTargetUrl,
   type ProxyHttpRequest,
@@ -99,12 +100,14 @@ export {
 export {
   DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
+  LEGACY_REMOTE_PROFILE_ID,
   MAX_TOKEN_BYTES,
   parseApiPortFromToml,
   readLocalApiPort,
   readLocalTokenFile,
   resolveLocalConfigPath,
   resolveLocalTokenPath,
+  validateProfileId,
   validateToken,
   type DesktopTokenStoreOptions,
 } from './token-store.js';

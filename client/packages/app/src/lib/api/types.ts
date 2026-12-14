@@ -293,6 +293,22 @@ export type RunScoreResponse = components['schemas']['RunScoreResponse'];
 export type DesktopHostInfo = components['schemas']['DesktopHostInfo'];
 export type HostListResponse = components['schemas']['HostListResponse'];
 
+// ---- RFC-3A 配对协议与设备管理（直接派生自 Wave 1 OpenAPI Schema） ----
+export type DeviceRole = components['schemas']['DeviceRole'];
+export type DevicePlatform = components['schemas']['DevicePlatform'];
+export type PairingTransportHint =
+  components['schemas']['PairingTransportHint'];
+export type DeviceView = components['schemas']['DeviceView'];
+export type DeviceListResponse = components['schemas']['DeviceListResponse'];
+export type DevicePatchRequest = components['schemas']['DevicePatchRequest'];
+export type CreatePairingCodeRequest =
+  components['schemas']['CreatePairingCodeRequest'];
+export type PairingCodeResponse = components['schemas']['PairingCodeResponse'];
+export type PairingExchangeRequest =
+  components['schemas']['PairingExchangeRequest'];
+export type PairingExchangeResponse =
+  components['schemas']['PairingExchangeResponse'];
+
 export interface UsageQuery {
   window?: UsageWindow;
   harness?: HarnessId;
@@ -667,6 +683,7 @@ export type ChangeEntity =
   | 'git'
   | 'browser'
   | 'design'
+  | 'device'
   | 'host_bridge'
   | 'settings'
   | (string & {});
@@ -675,7 +692,7 @@ export type ChangeEvent = components['schemas']['ChangeEventItem'];
 export type ChangeEventsResponse =
   components['schemas']['ChangeEventsResponse'];
 
-export type DeltaOp = 'created' | 'updated' | 'deleted';
+export type DeltaOp = 'created' | 'updated' | 'deleted' | 'revoked';
 
 export interface GlobalDeltaEvent {
   seq: number;

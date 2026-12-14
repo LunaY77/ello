@@ -74,6 +74,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
+  HostSwitcher,
   queryKeys,
   useBootstrap,
   useBootstrapWorktrees,
@@ -2230,6 +2231,9 @@ export function Sidebar({
           </div>
         )}
       </div>
+
+      {/* 左侧栏底部紧凑多主机秒切选择器（RFC-3A Wave 3 场景 1） */}
+      <HostSwitcher />
 
       {/* 跟手拖拽 Ghost 胶囊 */}
       <SidebarDragGhost data={ghostData} ghostRef={ghostRef} />

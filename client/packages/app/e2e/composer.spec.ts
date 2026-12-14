@@ -2,12 +2,8 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { SEED_BOT_IDS } from '../src/testing/fake-seed';
 
-import {
-  SHELL_TOKEN,
-  SHELL_URL,
-  startFakeShell,
-  type FakeShell,
-} from './fake-shell';
+import { connectToShell } from './connect-helper';
+import { startFakeShell, type FakeShell } from './fake-shell';
 
 let shell: FakeShell | null = null;
 
@@ -17,13 +13,8 @@ test.afterEach(async () => {
 });
 
 async function connectAndOpenSession(page: Page) {
-  await page.goto('/');
-  await expect(page.getByRole('heading', { name: '连接 Ello' })).toBeVisible();
-  await page.getByLabel('地址').fill(SHELL_URL);
-  await page.getByLabel('Token').fill(SHELL_TOKEN);
-  await page.getByRole('button', { name: '连接' }).click();
+  await connectToShell(page);
   const nav = page.getByRole('navigation', { name: 'Bots' });
-  await expect(nav).toBeVisible();
   await nav.getByText('AgentCatalog 权限审查').first().click();
   const composer = page.getByRole('textbox', { name: '消息' });
   await expect(composer).toBeVisible();

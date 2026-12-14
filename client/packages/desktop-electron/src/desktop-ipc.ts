@@ -403,10 +403,18 @@ export interface DesktopIpcDependencies {
 }
 
 function validateProxyTokenSource(source: unknown): ProxyTokenSource {
-  if (source !== 'local' && source !== 'manual') {
+  if (source !== 'local' && source !== 'manual' && source !== 'paired') {
     throw new Error(`Unsupported token source: "${String(source)}"`);
   }
   return source;
+}
+
+function parseOptionalProfileId(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string') {
+    throw new Error('profileId 不合法');
+  }
+  return raw;
 }
 
 /** 注册全部受控主进程 IPC 处理器，返回清理函数。 */
@@ -506,33 +514,45 @@ export function registerDesktopIpcHandlers(
     return readLocalApiPort({ homeDirectory });
   });
 
-  // 远端 Token 写/清通道（明文读取通道已永久下线：Token 永不离开主进程）
-  register(DESKTOP_IPC_CHANNELS.remoteTokenSave, (_event, token: unknown) => {
-    if (!tokenStore) {
-      throw new Error('Token store unavailable');
-    }
-    if (typeof token !== 'string') {
-      throw new Error('token 不合法');
-    }
-    tokenStore.saveRemoteToken(token);
-    return { ok: true };
-  });
+  // 远端/多主机 Token 写/清通道（明文读取通道已永久下线：Token 永不离开主进程）
+  register(
+    DESKTOP_IPC_CHANNELS.remoteTokenSave,
+    (_event, token: unknown, profileId?: unknown) => {
+      if (!tokenStore) {
+        throw new Error('Token store unavailable');
+      }
+      if (typeof token !== 'string') {
+        throw new Error('token 不合法');
+      }
+      tokenStore.saveRemoteToken(token, parseOptionalProfileId(profileId));
+      return { ok: true };
+    },
+  );
 
-  register(DESKTOP_IPC_CHANNELS.remoteTokenClear, () => {
-    if (!tokenStore) {
-      throw new Error('Token store unavailable');
-    }
-    tokenStore.clearRemoteToken();
-    return { ok: true };
-  });
+  register(
+    DESKTOP_IPC_CHANNELS.remoteTokenClear,
+    (_event, profileId?: unknown) => {
+      if (!tokenStore) {
+        throw new Error('Token store unavailable');
+      }
+      tokenStore.clearRemoteToken(parseOptionalProfileId(profileId));
+      return { ok: true };
+    },
+  );
 
   // 受控 HTTP/SSE 代理通道
-  register(DESKTOP_IPC_CHANNELS.proxyHasToken, (_event, source: unknown) => {
-    if (!apiProxy) {
-      return false;
-    }
-    return apiProxy.hasToken(validateProxyTokenSource(source));
-  });
+  register(
+    DESKTOP_IPC_CHANNELS.proxyHasToken,
+    (_event, source: unknown, profileId?: unknown) => {
+      if (!apiProxy) {
+        return false;
+      }
+      return apiProxy.hasToken(
+        validateProxyTokenSource(source),
+        parseOptionalProfileId(profileId),
+      );
+    },
+  );
 
   register(
     DESKTOP_IPC_CHANNELS.proxyHttp,

@@ -1,8 +1,23 @@
-import { AlertCircle, ChevronRight, Laptop, Loader2 } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
+import { ArrowLeft, ChevronRight, Loader2 } from 'lucide-react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type SyntheticEvent,
+} from 'react';
 
 import { useConnection } from '../model/context';
+import {
+  defaultClientDeviceName,
+  detectClientDevicePlatform,
+  exchangePairingLink,
+  PairingVerificationError,
+  parsePairingUri,
+} from '../model/pairing';
 
+import { CollapsibleRegion } from '@/components/motion';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -13,6 +28,7 @@ import {
   isAllowedBaseUrl,
   isLoopbackUrl,
   normalizeBaseUrl,
+  type Fetch,
 } from '@/lib/api';
 import {
   getLocalApiPort,
@@ -21,21 +37,83 @@ import {
 } from '@/lib/desktop';
 import { describeError, type ErrorView } from '@/lib/errors';
 import type { MessageKey } from '@/lib/i18n';
-import { isMac } from '@/lib/platform';
-import { DEFAULT_BASE_URL, type SavedConnection } from '@/store/prefs';
+import {
+  DEFAULT_BASE_URL,
+  deriveDefaultHostName,
+  generateHostProfileId,
+  HOST_PROFILE_ID_LOCAL,
+  hostProfileToConnection,
+  type SavedConnection,
+  type SavedHostProfile,
+} from '@/store/prefs';
 import { cn } from '@/utils/cn';
 
 const KEYCHAIN_ERROR_PATTERN =
   /safestorage|encryptstring|decryptstring|keychain|钥匙串|安全加密存储/i;
 
-function localAddress(address: string, discoveredLocalUrl: string): string {
-  return isLoopbackUrl(address) ? address : discoveredLocalUrl;
+/**
+ * 解析「本机服务」快捷入口的目标地址：
+ * 1. Electron 桌面端通过 `getLocalApiPort()` 探测到真实本机端口时，始终以探测结果为准；
+ * 2. 尚未拿到探测结果或非桌面端时，仅当 `previous` 明确属于 `source: 'local'` 的回环连接才沿用其地址；
+ * 3. 当 `previous` 为已配对（`paired`）或手动（`manual`）主机——即便其地址恰好为回环（例如 SSH 隧道或本机多实例）——
+ *    绝不把 `previous.baseUrl` 当作本机服务快捷地址，统一回落至 `DEFAULT_BASE_URL`。
+ */
+function resolveLocalShortcutUrl(
+  discoveredLocalUrl: string | null,
+  previous: SavedConnection | null,
+): string {
+  if (discoveredLocalUrl) {
+    return discoveredLocalUrl;
+  }
+  if (previous?.source === 'local') {
+    const normalized = normalizeBaseUrl(previous.baseUrl);
+    if (isLoopbackUrl(normalized)) {
+      return normalized;
+    }
+  }
+  return DEFAULT_BASE_URL;
+}
+
+function formatHostPort(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.host || rawUrl;
+  } catch {
+    return rawUrl;
+  }
 }
 
 function formatConnectError(
   reason: unknown,
   t: (key: MessageKey) => string,
 ): ErrorView {
+  if (reason instanceof PairingVerificationError) {
+    return {
+      text: reason.message,
+      code: reason.reason.toUpperCase(),
+      detail: null,
+    };
+  }
+  if (reason instanceof ApiError) {
+    if (reason.status === 429) {
+      return {
+        text: '请求过于频繁，请稍后重试',
+        code: reason.code,
+        detail: null,
+      };
+    }
+    if (
+      reason.status === 401 ||
+      reason.status === 410 ||
+      reason.code === 'PAIRING_CODE_INVALID'
+    ) {
+      return {
+        text: '配对码无效或已失效',
+        code: reason.code,
+        detail: null,
+      };
+    }
+  }
   const view = describeError(reason);
   const cleaned = sanitizeDesktopIpcErrorMessage(view.text);
   if (KEYCHAIN_ERROR_PATTERN.test(cleaned)) {
@@ -55,13 +133,13 @@ function formatConnectError(
 function ElloBrandMark() {
   return (
     <span
-      aria-hidden
-      className="inline-grid size-9 shrink-0 place-items-center rounded-xl border border-border bg-card text-foreground shadow-sm"
+      aria-hidden="true"
+      className="inline-grid size-9 shrink-0 place-items-center rounded-[10px] border border-border bg-background text-foreground shadow-sm"
     >
       <svg
         viewBox="0 0 24 24"
         fill="none"
-        className="size-4.5"
+        className="size-[18px]"
         stroke="currentColor"
         strokeWidth="2"
         strokeLinecap="round"
@@ -76,26 +154,46 @@ function ElloBrandMark() {
   );
 }
 
+export interface ConnectScreenProps {
+  error: ErrorView | null;
+  previous: SavedConnection | null;
+  /** 从侧栏/设置「+ 添加主机」进入时为 true，顶部显示 `← 返回` 按钮。 */
+  canGoBack?: boolean;
+  /** 401「重新配对」时携带原主机书签 ID，配对成功后原地更新该主机位。 */
+  replaceProfileId?: string;
+  /** 仅用于测试/Storybook 注入配对链接初始值。 */
+  initialPairingUri?: string;
+  /** 仅用于测试/Storybook 默认展开手动填写面板。 */
+  defaultManualOpen?: boolean;
+  /** 仅用于测试注入自定义配对换发 fetch。 */
+  pairingFetch?: Fetch;
+}
+
 /**
- * 连接页：桌面版先给本机直连入口（macOS 显示「使用这台 Mac 上的 Ello」，Windows/Linux 显示「使用这台电脑上的 Ello」，
- * 自动发现 `$ELLO_HOME/config.toml` 本机端口并读 Token），
- * 读不到时回落到手工填写；Web 版只有手工填写。手工填写时先经 `/v1/health` 试探（Electron 下走主进程代理绕过 CORS）。
+ * RFC-3A Wave 3 配对接入与连接页（场景 2A）：
+ * - 零控件下方灰色解释小字，零大面积红/琥珀铺底；
+ * - 主路径：本机快捷入口（仅本地可用时）+「粘贴配对链接」即时解析预览 + 128-bit challenge + Ed25519 验签入库；
+ * - 次级折叠入口：「手动填写地址与 Token」（`CollapsibleRegion` CSS Grid `0fr -> 1fr`）。
  */
 export function ConnectScreen({
   error: initialError,
   previous,
-}: {
-  error: ErrorView | null;
-  previous: SavedConnection | null;
-}) {
-  const { t } = useI18n();
-  const { credentials, connect, probe } = useConnection();
-  const [discoveredLocalUrl, setDiscoveredLocalUrl] =
-    useState(DEFAULT_BASE_URL);
+  canGoBack = false,
+  replaceProfileId,
+  initialPairingUri = '',
+  defaultManualOpen = false,
+  pairingFetch,
+}: ConnectScreenProps) {
+  const { t, pick } = useI18n();
+  const { credentials, connect, probe, cancelAddHost } = useConnection();
+  const [discoveredLocalUrl, setDiscoveredLocalUrl] = useState<string | null>(
+    null,
+  );
+  const [pairUri, setPairUri] = useState(initialPairingUri);
   const [baseUrl, setBaseUrl] = useState(previous?.baseUrl ?? DEFAULT_BASE_URL);
   const [userEditedUrl, setUserEditedUrl] = useState(false);
   const [token, setToken] = useState('');
-  const [busy, setBusy] = useState<'local' | 'manual' | null>(null);
+  const [busy, setBusy] = useState<'local' | 'pair' | 'manual' | null>(null);
   const [error, setError] = useState<ErrorView | null>(() =>
     initialError
       ? {
@@ -104,19 +202,20 @@ export function ConnectScreen({
         }
       : null,
   );
-  const [manual, setManual] = useState(
-    !credentials.localAvailable ||
-      previous?.source === 'manual' ||
-      initialError !== null,
+  const [manualOpen, setManualOpen] = useState(
+    defaultManualOpen ||
+      (!credentials.localAvailable &&
+        previous?.source === 'manual' &&
+        initialError !== null),
   );
   const probeControllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   const userEditedUrlRef = useRef(userEditedUrl);
   userEditedUrlRef.current = userEditedUrl;
+  const pairId = useId();
   const urlId = useId();
   const tokenId = useId();
   const errorId = useId();
-  const urlHintId = useId();
 
   useEffect(() => {
     mountedRef.current = true;
@@ -142,27 +241,93 @@ export function ConnectScreen({
     };
   }, [credentials.localAvailable, previous]);
 
+  const parsedPair = useMemo(() => {
+    if (!pairUri.trim()) return null;
+    return parsePairingUri(pairUri);
+  }, [pairUri]);
+
+  const pairPrecheckError =
+    parsedPair && !parsedPair.ok ? parsedPair.message : null;
+
   const address = normalizeBaseUrl(baseUrl);
   const validAddress = isAllowedBaseUrl(address);
-  const local = localAddress(address, discoveredLocalUrl);
+  const local = resolveLocalShortcutUrl(discoveredLocalUrl, previous);
 
   const connectLocal = async () => {
     setBusy('local');
     setError(null);
     try {
-      await connect({ source: 'local', baseUrl: local }, null);
+      let targetLocalUrl = local;
+      if (!discoveredLocalUrl && isElectronDesktop()) {
+        const port = await getLocalApiPort();
+        if (!mountedRef.current) return;
+        targetLocalUrl = `http://127.0.0.1:${port}`;
+        setDiscoveredLocalUrl(targetLocalUrl);
+      }
+      await connect(
+        {
+          source: 'local',
+          baseUrl: targetLocalUrl,
+          profileId: HOST_PROFILE_ID_LOCAL,
+          name: pick({ zh: '本机服务', en: 'Local service' }),
+        },
+        null,
+      );
     } catch (reason) {
       if (!mountedRef.current) return;
       setError(formatConnectError(reason, t));
-      setManual(true);
+      setManualOpen(true);
     } finally {
       if (mountedRef.current) setBusy(null);
     }
   };
 
-  const submit = async (event: SyntheticEvent) => {
+  const submitPairing = async (event: SyntheticEvent) => {
     event.preventDefault();
-    if (!validAddress || !token.trim()) return;
+    if (!parsedPair || !parsedPair.ok || busy !== null) return;
+    probeControllerRef.current?.abort();
+    const controller = new AbortController();
+    probeControllerRef.current = controller;
+    setBusy('pair');
+    setError(null);
+    try {
+      const platform = detectClientDevicePlatform();
+      const deviceName = defaultClientDeviceName(platform);
+      const exchanged = await exchangePairingLink({
+        parsed: parsedPair.data,
+        platform,
+        deviceName,
+        signal: controller.signal,
+        fetchImpl: pairingFetch,
+      });
+      if (!mountedRef.current) return;
+
+      const profile: SavedHostProfile = {
+        id: replaceProfileId ?? generateHostProfileId(),
+        name:
+          exchanged.server_name.trim() ||
+          deriveDefaultHostName('paired', parsedPair.data.endpoint),
+        source: 'paired',
+        baseUrl: parsedPair.data.endpoint,
+        serverId: exchanged.server_id,
+        serverPublicKey: exchanged.server_public_key,
+        serverFingerprint: exchanged.server_fingerprint,
+        deviceId: exchanged.device_id,
+        deviceName,
+        lastConnectedAt: new Date().toISOString(),
+      };
+      await connect(hostProfileToConnection(profile), exchanged.device_token);
+    } catch (reason) {
+      if (!mountedRef.current || isAbort(reason)) return;
+      setError(formatConnectError(reason, t));
+    } finally {
+      if (mountedRef.current) setBusy(null);
+    }
+  };
+
+  const submitManual = async (event: SyntheticEvent) => {
+    event.preventDefault();
+    if (!validAddress || !token.trim() || busy !== null) return;
     probeControllerRef.current?.abort();
     const controller = new AbortController();
     probeControllerRef.current = controller;
@@ -172,18 +337,19 @@ export function ConnectScreen({
       await probe(address, token.trim(), controller.signal);
     } catch (reason) {
       if (!mountedRef.current || isAbort(reason)) return;
-      if (reason instanceof ApiError && reason.unauthorized) {
-        setError(formatConnectError(reason, t));
-        setBusy(null);
-        return;
-      }
-      // 非 401 错误（网络失败、超时、503）同样向用户显式提示，不再静默吞掉。
       setError(formatConnectError(reason, t));
       setBusy(null);
       return;
     }
     try {
-      await connect({ source: 'manual', baseUrl: address }, token.trim());
+      await connect(
+        {
+          source: 'manual',
+          baseUrl: address,
+          ...(replaceProfileId ? { profileId: replaceProfileId } : {}),
+        },
+        token.trim(),
+      );
     } catch (reason) {
       if (!mountedRef.current) return;
       setError(formatConnectError(reason, t));
@@ -193,139 +359,255 @@ export function ConnectScreen({
   };
 
   return (
-    <div className="app-drag-region flex h-dvh items-center justify-center overflow-y-auto bg-background p-6">
-      <div className="app-no-drag flex w-full max-w-[calc(420rem/14)] flex-col gap-6 rounded-2xl border border-border bg-card p-6 shadow-sm">
-        <div className="flex items-start gap-3.5">
-          <ElloBrandMark />
-          <div className="flex min-w-0 flex-col gap-1">
-            <h1 className="text-xl font-medium tracking-tight text-foreground">
-              {t('connect.title')}
-            </h1>
-            <p className="text-sm leading-relaxed text-muted-foreground">
-              {t('connect.subtitle')}
-            </p>
-          </div>
-        </div>
-
-        {credentials.localAvailable && (
+    <div className="app-drag-region flex h-dvh flex-col bg-background">
+      {canGoBack && cancelAddHost && (
+        <header className="flex h-9 shrink-0 items-center px-3">
           <button
             type="button"
-            onClick={() => void connectLocal()}
-            disabled={busy !== null}
-            className="group flex items-center gap-3 rounded-xl border border-border bg-background px-4 py-3.5 text-left transition-colors duration-[120ms] hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+            data-testid="connect-back-btn"
+            onClick={cancelAddHost}
+            className="app-no-drag inline-flex h-[26px] items-center gap-1.5 rounded-[6px] px-2 text-[12px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
           >
-            <span className="inline-grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground transition-colors group-hover:text-foreground">
-              {busy === 'local' ? (
-                <Loader2 aria-hidden className="size-4 animate-spin" />
-              ) : (
-                <Laptop aria-hidden className="size-4" />
-              )}
-            </span>
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-sm font-medium text-foreground">
-                {t(isMac() ? 'connect.localTitleMac' : 'connect.localTitle')}
-              </span>
-              <span className="truncate font-mono text-xs text-muted-foreground">
-                {t('connect.localDesc', { url: local })}
-              </span>
-            </span>
-            <ChevronRight
-              aria-hidden
-              className="size-4 shrink-0 text-muted-foreground transition-transform duration-[120ms] group-hover:translate-x-0.5"
-            />
+            <ArrowLeft aria-hidden="true" className="size-3.5" />
+            <span>{pick({ zh: '返回', en: 'Back' })}</span>
           </button>
-        )}
+        </header>
+      )}
 
-        {error && (
-          <div
-            id={errorId}
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm text-destructive"
+      <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
+        <div className="app-no-drag flex w-full max-w-[420px] flex-col gap-5 rounded-[14px] border border-border bg-card p-6 shadow-sm">
+          {/* 头部：几何品牌标 + 单行标题（零副标题灰字） */}
+          <div className="flex items-center gap-3">
+            <ElloBrandMark />
+            <h1 className="text-[18px] font-semibold tracking-tight text-foreground">
+              {pick({ zh: '添加 Ello 主机', en: 'Add Ello Host' })}
+            </h1>
+          </div>
+
+          {/* 本机快捷入口（仅本地服务可用时显示） */}
+          {credentials.localAvailable && (
+            <button
+              type="button"
+              data-testid="connect-local-btn"
+              onClick={() => void connectLocal()}
+              disabled={busy !== null}
+              className="ello-press group flex h-10 w-full items-center justify-between gap-2.5 rounded-[9px] border border-border bg-background px-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-60"
+            >
+              <span className="flex min-w-0 flex-1 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className="size-[7px] shrink-0 rounded-full bg-[var(--success)]"
+                />
+                <span className="shrink-0 text-[13px] font-medium text-foreground">
+                  {pick({ zh: '本机服务', en: 'Local service' })}
+                </span>
+                <span className="truncate font-mono text-[11.5px] text-muted-foreground">
+                  {formatHostPort(local)}
+                </span>
+              </span>
+              {busy === 'local' ? (
+                <Loader2
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 animate-spin text-muted-foreground"
+                />
+              ) : (
+                <ChevronRight
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-[120ms] group-hover:translate-x-0.5"
+                />
+              )}
+            </button>
+          )}
+
+          {/* 主路径：粘贴配对链接 */}
+          <form
+            onSubmit={(event) => void submitPairing(event)}
+            className="flex flex-col gap-2.5"
           >
-            <AlertCircle aria-hidden className="mt-0.5 size-4 shrink-0" />
-            <p className="min-w-0 flex-1 break-words">
-              {error.text}
-              {error.code && (
-                <span className="ml-2 font-mono text-2xs text-muted-foreground">
-                  {error.code}
+            <div className="flex items-center justify-between gap-2">
+              <Label
+                htmlFor={pairId}
+                className="text-[13px] font-medium text-foreground"
+              >
+                {pick({ zh: '粘贴配对链接', en: 'Paste pairing link' })}
+              </Label>
+              {parsedPair?.ok && (
+                <span
+                  data-testid="connect-pair-role-pill"
+                  className="inline-flex h-5 items-center rounded-[5px] border border-border bg-secondary px-1.5 text-[11px] font-medium text-muted-foreground"
+                >
+                  {parsedPair.data.role === 'ui_client'
+                    ? pick({ zh: '客户端', en: 'Client' })
+                    : pick({ zh: '执行节点', en: 'Node' })}
                 </span>
               )}
-            </p>
-          </div>
-        )}
+            </div>
 
-        {credentials.localAvailable && !manual ? (
-          <button
-            type="button"
-            onClick={() => {
-              setManual(true);
-            }}
-            className="self-start text-sm text-link underline-offset-4 hover:underline"
-          >
-            {t('connect.remoteToggle')}
-          </button>
-        ) : (
-          <form
-            onSubmit={(event) => void submit(event)}
-            className="flex flex-col gap-4 border-t border-border pt-4"
-          >
-            <div className="flex flex-col gap-2">
-              <Label htmlFor={urlId}>{t('connect.addressLabel')}</Label>
-              <Input
-                id={urlId}
-                value={baseUrl}
-                onChange={(event) => {
-                  setUserEditedUrl(true);
-                  setBaseUrl(event.target.value);
-                }}
-                placeholder={discoveredLocalUrl}
-                autoComplete="url"
-                spellCheck={false}
-                aria-invalid={baseUrl !== '' && !validAddress}
-                aria-describedby={urlHintId}
-              />
+            <Input
+              id={pairId}
+              data-testid="connect-pair-input"
+              value={pairUri}
+              onChange={(event) => {
+                setPairUri(event.target.value);
+                if (error) setError(null);
+              }}
+              placeholder="ello://pair?v=1&..."
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={Boolean(pairPrecheckError) || undefined}
+              aria-describedby={error ? errorId : undefined}
+              className="h-[34px] rounded-[7px] font-mono text-[12px]"
+            />
+
+            {pairPrecheckError && (
               <p
-                id={urlHintId}
-                className={cn(
-                  'text-xs',
-                  baseUrl !== '' && !validAddress
-                    ? 'text-destructive'
-                    : 'text-muted-foreground',
-                )}
+                role="alert"
+                data-testid="connect-pair-inline-error"
+                className="text-[12px] text-[var(--destructive)]"
               >
-                {t('connect.addressHint')}
+                {pairPrecheckError}
               </p>
-            </div>
-            <div className="flex flex-col gap-2">
-              <Label htmlFor={tokenId}>{t('connect.tokenLabel')}</Label>
-              <Input
-                id={tokenId}
-                type="password"
-                value={token}
-                onChange={(event) => {
-                  setToken(event.target.value);
-                }}
-                autoComplete="off"
-                spellCheck={false}
-                aria-describedby={error ? errorId : undefined}
-              />
-              <p className="text-xs text-muted-foreground">
-                {t('connect.tokenHintPrefix')}{' '}
-                <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
-                  ello token
-                </code>{' '}
-                {t('connect.tokenHintSuffix')}
-              </p>
-            </div>
+            )}
+
+            {parsedPair?.ok && (
+              <div
+                data-testid="connect-pair-preview"
+                className="flex items-center justify-between gap-2 rounded-[8px] border border-border bg-background px-2.5 py-[7px] text-[12px]"
+              >
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="size-[7px] shrink-0 rounded-full bg-[var(--success)]"
+                  />
+                  <span className="truncate font-mono text-foreground">
+                    {parsedPair.data.endpoint}
+                  </span>
+                </span>
+                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  fp: {parsedPair.data.fingerprint}
+                </span>
+              </div>
+            )}
+
             <Button
               type="submit"
-              disabled={busy !== null || !validAddress || !token.trim()}
+              data-testid="connect-pair-submit"
+              disabled={busy !== null || !parsedPair?.ok}
+              className="mt-1 h-[34px] w-full rounded-[7px]"
             >
-              {busy === 'manual' && <Loader2 className="animate-spin" />}
-              {t('connect.submit')}
+              {busy === 'pair' && <Loader2 className="animate-spin" />}
+              {pick({ zh: '连接', en: 'Connect' })}
             </Button>
           </form>
-        )}
+
+          {/* 单色 .security-surface 异常提示条（严禁大面积红/琥珀底色） */}
+          {error && (
+            <div
+              id={errorId}
+              role="alert"
+              data-testid="connect-error-banner"
+              className="security-surface flex items-center gap-2 rounded-[10px] border border-border px-3 py-2.5 text-[12.5px]"
+            >
+              <span
+                aria-hidden="true"
+                className="size-[7px] shrink-0 rounded-full bg-[var(--destructive)]"
+              />
+              <p className="min-w-0 flex-1 break-words text-foreground">
+                {error.text}
+                {error.code && (
+                  <span className="ml-2 font-mono text-[11px] text-muted-foreground">
+                    {error.code}
+                  </span>
+                )}
+              </p>
+            </div>
+          )}
+
+          {/* 次级折叠入口：手动填写地址与 Token */}
+          <div className="flex flex-col border-t border-border pt-3">
+            <button
+              type="button"
+              data-testid="connect-manual-toggle"
+              aria-expanded={manualOpen}
+              onClick={() => {
+                setManualOpen((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1.5 self-start text-[12.5px] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+            >
+              <ChevronRight
+                aria-hidden="true"
+                className={cn(
+                  'size-3.5 transition-transform duration-[180ms] ease-[var(--ease-out)] motion-reduce:transition-none',
+                  manualOpen && 'rotate-90',
+                )}
+              />
+              <span>
+                {pick({
+                  zh: '手动填写地址与 Token',
+                  en: 'Enter address and token manually',
+                })}
+              </span>
+            </button>
+
+            <CollapsibleRegion open={manualOpen} slot="connect-manual-region">
+              <form
+                onSubmit={(event) => void submitManual(event)}
+                className="flex flex-col gap-3 pt-3"
+              >
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={urlId} className="text-[12.5px]">
+                    {pick({ zh: '服务端地址', en: 'Server URL' })}
+                  </Label>
+                  <Input
+                    id={urlId}
+                    data-testid="connect-manual-url"
+                    value={baseUrl}
+                    onChange={(event) => {
+                      setUserEditedUrl(true);
+                      setBaseUrl(event.target.value);
+                    }}
+                    placeholder="http://100.64.12.8:8765"
+                    autoComplete="url"
+                    spellCheck={false}
+                    aria-invalid={baseUrl !== '' && !validAddress}
+                    className="h-[34px] rounded-[7px] font-mono text-[12px]"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor={tokenId} className="text-[12.5px]">
+                    {pick({ zh: '访问 Token', en: 'Access token' })}
+                  </Label>
+                  <Input
+                    id={tokenId}
+                    data-testid="connect-manual-token"
+                    type="password"
+                    value={token}
+                    onChange={(event) => {
+                      setToken(event.target.value);
+                    }}
+                    placeholder="ello_dev_..."
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-describedby={error ? errorId : undefined}
+                    className="h-[34px] rounded-[7px] font-mono text-[12px]"
+                  />
+                </div>
+
+                <Button
+                  type="submit"
+                  variant="outline"
+                  data-testid="connect-manual-submit"
+                  disabled={busy !== null || !validAddress || !token.trim()}
+                  className="h-[34px] w-full rounded-[7px]"
+                >
+                  {busy === 'manual' && <Loader2 className="animate-spin" />}
+                  {pick({ zh: '测试并连接', en: 'Test & connect' })}
+                </Button>
+              </form>
+            </CollapsibleRegion>
+          </div>
+        </div>
       </div>
     </div>
   );

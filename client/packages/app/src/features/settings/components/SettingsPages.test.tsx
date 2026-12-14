@@ -232,23 +232,16 @@ describe('C31 technical sections unification', () => {
     );
   });
 
-  it('validates connection URL and token with aria-invalid', async () => {
-    const user = userEvent.setup();
+  it('validates connection URL helper and renders RFC-3A Wave 3 ConnectionSection groups without gray subtitles', async () => {
     expect(validateConnectionUrl('ftp://bad')).toContain('http://');
     expect(validateConnectionUrl('https://ello.example.com')).toBeNull();
 
     render(<ConnectionSection />);
-    const urlInput = await screen.findByLabelText('服务端地址');
-    await user.clear(urlInput);
-    await user.type(urlInput, 'not-a-url');
-    await user.click(screen.getByRole('button', { name: '测试并连接' }));
-
-    expect(urlInput).toHaveAttribute('aria-invalid', 'true');
-    expect(screen.getByLabelText('访问 Token')).toHaveAttribute(
-      'aria-invalid',
-      'true',
-    );
-    expect(screen.getByText('请填写访问 Token')).toBeInTheDocument();
+    expect(await screen.findByText('当前主脑')).toBeInTheDocument();
+    expect(screen.getByText('已配对设备与执行节点')).toBeInTheDocument();
+    expect(screen.getByText('已保存主机')).toBeInTheDocument();
+    expect(screen.getByTestId('connection-add-host-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('devices-add-btn')).toBeInTheDocument();
   });
 
   it('shows inline retry when engine probe fails', async () => {

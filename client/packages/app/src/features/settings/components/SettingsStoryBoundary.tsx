@@ -77,7 +77,7 @@ export function SettingsStoryBoundary({
   const [liveShell] = useState(() => {
     if (savedConnection === undefined) return null;
     const shell = createTestShell(new FakeBackend());
-    if (savedConnection?.source === 'manual') {
+    if (savedConnection && savedConnection.source !== 'local') {
       shell.credentials.tokens.set(
         savedConnection.baseUrl,
         shell.backend.token,

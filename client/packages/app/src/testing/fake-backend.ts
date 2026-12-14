@@ -25,11 +25,15 @@ import type {
   CreateBotInput,
   CreateCodeCommentInput,
   CreateConnectorInput,
+  CreatePairingCodeRequest,
   CreateWorkflowInput,
   CreateWorkItemCommentInput,
   CreateWorkItemDependencyInput,
   CreateWorkItemInput,
   CreateWorkItemLinkInput,
+  DeltaOp,
+  DesktopHostInfo,
+  DeviceView,
   DiffFileEntry,
   GlobalDeltaEvent,
   HarnessId,
@@ -42,6 +46,7 @@ import type {
   MemoryTopicDetail,
   MessageIngressRequest,
   ObservabilityStatus,
+  PairingCodeResponse,
   PrItem,
   Project,
   ProjectCreateRequest,
@@ -279,6 +284,11 @@ export class FakeBackend {
   workItemLinks: Record<string, WorkItemLinkView[]> = {};
   workItemDependencies: Record<string, WorkItemDependencyView[]> = {};
   botFolders: BotFolderView[] = [];
+  devices: DeviceView[] = [];
+  hosts: DesktopHostInfo[] = [];
+  pairingCodes = new Map<string, PairingCodeResponse>();
+  revokedPairIds: string[] = [];
+  #pairSeq = 0;
   terminals = new Map<string, TerminalSnapshot>();
 
   readonly #sessions = new Map<string, Session>();
@@ -737,7 +747,7 @@ export class FakeBackend {
   #emitChange(
     entity: string,
     entityId: string,
-    op: 'created' | 'updated' | 'deleted',
+    op: DeltaOp,
     revision: number | null,
     payload: Record<string, unknown> = {},
     scope: Record<string, string> = {},
@@ -972,7 +982,80 @@ export class FakeBackend {
       });
     }
     if (r1 === 'hosts' && req.method === 'GET') {
-      return jsonOk({ items: [] });
+      return jsonOk({ items: this.hosts });
+    }
+    if (r1 === 'devices') {
+      if (!r2 && req.method === 'GET') {
+        const includeRevoked = req.query.get('include_revoked') === 'true';
+        const items = includeRevoked
+          ? this.devices
+          : this.devices.filter((d) => !d.revoked_at);
+        return jsonOk({ items });
+      }
+      if (r2 && req.method === 'PATCH') {
+        const target = this.devices.find((d) => d.id === r2);
+        if (!target) {
+          return jsonErr(404, 'RESOURCE_NOT_FOUND', `Device not found: ${r2}`);
+        }
+        const body = (req.body ?? {}) as { name?: string };
+        if (typeof body.name === 'string' && body.name.trim()) {
+          target.name = body.name.trim();
+        }
+        this.#emitChange('device', r2, 'updated', null, {
+          device_id: r2,
+          name: target.name,
+        });
+        return jsonOk(target);
+      }
+      if (r2 && req.method === 'DELETE') {
+        const target = this.devices.find((d) => d.id === r2);
+        if (!target) {
+          return jsonErr(404, 'RESOURCE_NOT_FOUND', `Device not found: ${r2}`);
+        }
+        target.revoked_at = new Date().toISOString();
+        target.online = false;
+        this.#emitChange('device', r2, 'deleted', null, {
+          device_id: r2,
+          role: target.role,
+          revoked_at: target.revoked_at,
+        });
+        return new Response(null, { status: 204 });
+      }
+    }
+    if (r1 === 'pairing' && r2 === 'codes') {
+      if (!r3 && req.method === 'POST') {
+        const body = (req.body ?? {}) as Partial<CreatePairingCodeRequest>;
+        const role =
+          body.role === 'execution_node' ? 'execution_node' : 'ui_client';
+        const ttlSeconds =
+          typeof body.ttl_seconds === 'number' && body.ttl_seconds > 0
+            ? body.ttl_seconds
+            : 300;
+        this.#pairSeq += 1;
+        const pairId = `pair_fake_${this.#pairSeq}`;
+        const expiresUnix = Math.floor(Date.now() / 1000) + ttlSeconds;
+        const code = `FakePairCode${String(this.#pairSeq).padStart(9, '0')}A`;
+        const encodedEndpoint = btoa('http://127.0.0.1:8765')
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/, '');
+        const created: PairingCodeResponse = {
+          pair_id: pairId,
+          uri: `ello://pair?v=1&e=${encodedEndpoint}&c=${code}&fp=FakeFp1234A&r=${role === 'ui_client' ? 'u' : 'n'}&x=${expiresUnix}`,
+          code_preview: `${code.slice(0, 4)}...${code.slice(-4)}`,
+          role,
+          label: body.label ?? null,
+          transport_hint: body.transport_hint ?? 'direct',
+          expires_at: new Date(expiresUnix * 1000).toISOString(),
+        };
+        this.pairingCodes.set(pairId, created);
+        return jsonOk(created, 201);
+      }
+      if (r3 && req.method === 'DELETE') {
+        this.pairingCodes.delete(r3);
+        this.revokedPairIds.push(r3);
+        return new Response(null, { status: 204 });
+      }
     }
     if (r1 === 'browser' && r2 === 'tabs' && r3) {
       return this.#handleBrowserTabs(req, r3, r4, r5);
@@ -1189,6 +1272,14 @@ export class FakeBackend {
   /** 广播 `harness/agy/updated` 全局增量事件（供单测验证 SSE 自动失效 AGY 认证与额度查询）。 */
   emitAgyUpdated(payload: Record<string, unknown> = {}): void {
     this.#emitChange('harness', 'agy', 'updated', null, payload);
+  }
+
+  emitDeviceEvent(
+    deviceId: string,
+    op: DeltaOp,
+    payload: Record<string, unknown> = {},
+  ): void {
+    this.#emitChange('device', deviceId, op, null, payload);
   }
 
   #handleAgyHarness(

@@ -10,12 +10,19 @@ import type {
   AppSettingsPatch,
   Bootstrap,
   ChangeEventsResponse,
+  CreatePairingCodeRequest,
+  DeviceListResponse,
+  DevicePatchRequest,
+  DeviceView,
   HarnessId,
   HarnessInfo,
   HarnessListResponse,
   Health,
   HostListResponse,
   ObservabilityStatus,
+  PairingCodeResponse,
+  PairingExchangeRequest,
+  PairingExchangeResponse,
   RunScoreRequest,
   RunScoreResponse,
   SkillListResponse,
@@ -197,6 +204,91 @@ export function createSystemApi(transport: ApiTransport) {
 
     listHosts: (signal?: AbortSignal): Promise<HostListResponse> => {
       return transport.unwrap(transport.client.GET('/v1/hosts', { signal }));
+    },
+
+    /** 查询全部已配对设备与执行节点清单（`GET /v1/devices`）。 */
+    listDevices: (
+      query: { include_revoked?: boolean } = {},
+      signal?: AbortSignal,
+    ): Promise<DeviceListResponse> => {
+      return transport.requestJson<DeviceListResponse>(
+        'GET',
+        query.include_revoked
+          ? '/v1/devices?include_revoked=true'
+          : '/v1/devices',
+        { signal },
+      );
+    },
+
+    /** 重命名已配对设备（`PATCH /v1/devices/{device_id}`）。 */
+    renameDevice: (
+      deviceId: string,
+      body: DevicePatchRequest,
+      signal?: AbortSignal,
+    ): Promise<DeviceView> => {
+      return transport.unwrap(
+        transport.client.PATCH('/v1/devices/{device_id}', {
+          params: { path: { device_id: deviceId } },
+          body,
+          signal,
+        }),
+      );
+    },
+
+    /** 即时吊销指定设备并踢断其全部活跃连接（`DELETE /v1/devices/{device_id}`）。 */
+    revokeDevice: (deviceId: string, signal?: AbortSignal): Promise<void> => {
+      return transport.unwrapVoid(
+        transport.client.DELETE('/v1/devices/{device_id}', {
+          params: { path: { device_id: deviceId } },
+          signal,
+        }),
+      );
+    },
+
+    /** 签发一次性短链接配对码（`POST /v1/pairing/codes`）。 */
+    createPairingCode: (
+      body: Partial<
+        Pick<CreatePairingCodeRequest, 'transport_hint' | 'ttl_seconds'>
+      > &
+        Omit<CreatePairingCodeRequest, 'transport_hint' | 'ttl_seconds'>,
+      signal?: AbortSignal,
+    ): Promise<PairingCodeResponse> => {
+      return transport.unwrap(
+        transport.client.POST('/v1/pairing/codes', {
+          body: {
+            role: body.role,
+            label: body.label ?? null,
+            transport_hint: body.transport_hint ?? 'direct',
+            ttl_seconds: body.ttl_seconds ?? 300,
+          },
+          signal,
+        }),
+      );
+    },
+
+    /** 作废尚未消费的一次性配对码（`DELETE /v1/pairing/codes/{pair_id}`）。 */
+    revokePairingCode: (
+      pairId: string,
+      signal?: AbortSignal,
+    ): Promise<void> => {
+      return transport.unwrapVoid(
+        transport.client.DELETE('/v1/pairing/codes/{pair_id}', {
+          params: { path: { pair_id: pairId } },
+          signal,
+        }),
+      );
+    },
+
+    /** 免旧 Bearer Token 换发设备 Token 与主脑 Ed25519 挑战签名（`POST /v1/pairing/exchange`）。 */
+    exchangePairingCode: (
+      body: PairingExchangeRequest,
+      signal?: AbortSignal,
+    ): Promise<PairingExchangeResponse> => {
+      return transport.requestJson<PairingExchangeResponse>(
+        'POST',
+        '/v1/pairing/exchange',
+        { body, signal, notifyUnauthorized: false },
+      );
     },
 
     listChanges: (
