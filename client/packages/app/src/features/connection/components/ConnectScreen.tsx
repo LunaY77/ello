@@ -51,8 +51,27 @@ import { cn } from '@/utils/cn';
 const KEYCHAIN_ERROR_PATTERN =
   /safestorage|encryptstring|decryptstring|keychain|钥匙串|安全加密存储/i;
 
-function localAddress(address: string, discoveredLocalUrl: string): string {
-  return isLoopbackUrl(address) ? address : discoveredLocalUrl;
+/**
+ * 解析「本机服务」快捷入口的目标地址：
+ * 1. Electron 桌面端通过 `getLocalApiPort()` 探测到真实本机端口时，始终以探测结果为准；
+ * 2. 尚未拿到探测结果或非桌面端时，仅当 `previous` 明确属于 `source: 'local'` 的回环连接才沿用其地址；
+ * 3. 当 `previous` 为已配对（`paired`）或手动（`manual`）主机——即便其地址恰好为回环（例如 SSH 隧道或本机多实例）——
+ *    绝不把 `previous.baseUrl` 当作本机服务快捷地址，统一回落至 `DEFAULT_BASE_URL`。
+ */
+function resolveLocalShortcutUrl(
+  discoveredLocalUrl: string | null,
+  previous: SavedConnection | null,
+): string {
+  if (discoveredLocalUrl) {
+    return discoveredLocalUrl;
+  }
+  if (previous?.source === 'local') {
+    const normalized = normalizeBaseUrl(previous.baseUrl);
+    if (isLoopbackUrl(normalized)) {
+      return normalized;
+    }
+  }
+  return DEFAULT_BASE_URL;
 }
 
 function formatHostPort(rawUrl: string): string {
@@ -167,8 +186,9 @@ export function ConnectScreen({
 }: ConnectScreenProps) {
   const { t, pick } = useI18n();
   const { credentials, connect, probe, cancelAddHost } = useConnection();
-  const [discoveredLocalUrl, setDiscoveredLocalUrl] =
-    useState(DEFAULT_BASE_URL);
+  const [discoveredLocalUrl, setDiscoveredLocalUrl] = useState<string | null>(
+    null,
+  );
   const [pairUri, setPairUri] = useState(initialPairingUri);
   const [baseUrl, setBaseUrl] = useState(previous?.baseUrl ?? DEFAULT_BASE_URL);
   const [userEditedUrl, setUserEditedUrl] = useState(false);
@@ -231,16 +251,23 @@ export function ConnectScreen({
 
   const address = normalizeBaseUrl(baseUrl);
   const validAddress = isAllowedBaseUrl(address);
-  const local = localAddress(address, discoveredLocalUrl);
+  const local = resolveLocalShortcutUrl(discoveredLocalUrl, previous);
 
   const connectLocal = async () => {
     setBusy('local');
     setError(null);
     try {
+      let targetLocalUrl = local;
+      if (!discoveredLocalUrl && isElectronDesktop()) {
+        const port = await getLocalApiPort();
+        if (!mountedRef.current) return;
+        targetLocalUrl = `http://127.0.0.1:${port}`;
+        setDiscoveredLocalUrl(targetLocalUrl);
+      }
       await connect(
         {
           source: 'local',
-          baseUrl: local,
+          baseUrl: targetLocalUrl,
           profileId: HOST_PROFILE_ID_LOCAL,
           name: pick({ zh: '本机服务', en: 'Local service' }),
         },

@@ -126,9 +126,12 @@ const STORY_PROFILES: SavedHostProfile[] = [
   },
 ];
 
+const STORY_LONG_ENDPOINT =
+  'https://ello-brain-prod-us-west-01.tail9a8b7c.ts.net:18805/api/v1/workspaces/primary-desktop-host';
+
 const STORY_PAIRING_CODE: PairingCodeResponse = {
   pair_id: 'pair_story_1',
-  uri: `ello://pair?v=1&e=${b64urlEncodeNoPad(new TextEncoder().encode('http://100.64.12.8:8765'))}&c=StoryPairCode12345678A&fp=8aF9c2E1xYw&r=u&x=4102444800`,
+  uri: `ello://pair?v=1&e=${b64urlEncodeNoPad(new TextEncoder().encode(STORY_LONG_ENDPOINT))}&c=StoryPairCode1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&fp=8aF9c2E1xYw&r=u&x=4102444800`,
   code_preview: 'Stor...6789',
   role: 'ui_client',
   label: null,

@@ -546,4 +546,261 @@ describe('ConnectionGate & RFC-3A Wave 3 multi-host / pairing / 401 flows', () =
     expect(proxyRequests.some((r) => r.path === '/v1/health')).toBe(true);
     expect(proxyRequests[0]?.baseUrl).toBe('http://127.0.0.1:19876');
   });
+
+  it('prefers Electron getLocalApiPort() over loopback paired host when opening Add Host and never triggers 401 on the paired port', async () => {
+    const user = userEvent.setup();
+    const pairedBaseUrl = 'http://127.0.0.1:18805';
+    const localBaseUrl = 'http://127.0.0.1:18806';
+    const pairedBackend = new FakeBackend();
+    const localBackend = new FakeBackend();
+    const requestedUrls: { url: string; auth: string | null }[] = [];
+
+    const bridge: Partial<ElloDesktopBridge> = {
+      isElectron: true,
+      platform: 'win32',
+      setZoomFactor: vi.fn((factor: number) => factor),
+      getLocalApiPort: vi.fn(() => Promise.resolve(18806)),
+      saveRemoteToken: vi.fn(() => Promise.resolve({ ok: true as const })),
+      clearRemoteToken: vi.fn(() => Promise.resolve({ ok: true as const })),
+      proxyHasToken: vi.fn(() => Promise.resolve(true)),
+    };
+    window.elloDesktop = bridge as ElloDesktopBridge;
+
+    const shell = createTestShell(pairedBackend);
+    shell.credentials.load = (conn) => {
+      if (conn.source === 'local') {
+        return Promise.resolve(localBackend.token);
+      }
+      if (conn.profileId === 'host_paired_loopback') {
+        return Promise.resolve(pairedBackend.token);
+      }
+      return Promise.resolve(null);
+    };
+    shell.shellOptions.fetch = (input, init) => {
+      const url = requestUrl(input);
+      requestedUrls.push({
+        url,
+        auth: new Headers(init?.headers).get('Authorization'),
+      });
+      if (url.startsWith(localBaseUrl)) {
+        return localBackend.fetch(input, init);
+      }
+      return pairedBackend.fetch(input, init);
+    };
+
+    getPrefsActions().upsertHostProfile(
+      {
+        id: 'host_paired_loopback',
+        name: '配对回环主脑',
+        source: 'paired',
+        baseUrl: pairedBaseUrl,
+        deviceId: 'dev_loopback_1',
+      },
+      { activate: true },
+    );
+
+    render(
+      <ConnectionProvider
+        credentials={shell.credentials}
+        shellOptions={shell.shellOptions}
+      >
+        <ConnectionGate>
+          <div>
+            <Main />
+            <HostSwitcher />
+          </div>
+        </ConnectionGate>
+      </ConnectionProvider>,
+    );
+
+    expect(await screen.findByText('主界面')).toBeInTheDocument();
+
+    // 通过侧栏 HostSwitcher 点击「+ 添加主机」进入 ConnectScreen
+    await user.click(screen.getByTestId('sidebar-host-switcher-trigger'));
+    await user.click(await screen.findByTestId('host-switcher-add-btn'));
+
+    // 「本机服务」快捷入口必须展示 Electron 探测到的 18806，而非当前回环配对主机 18805
+    const localBtn = await screen.findByTestId('connect-local-btn');
+    await waitFor(() => {
+      expect(localBtn).toHaveTextContent('127.0.0.1:18806');
+    });
+    expect(localBtn).not.toHaveTextContent('127.0.0.1:18805');
+
+    const reqCountBeforeClick = requestedUrls.length;
+    await user.click(localBtn);
+
+    expect(await screen.findByText('主界面')).toBeInTheDocument();
+    expect(screen.queryByTestId('revoked-401-screen')).toBeNull();
+    expect(getPrefsState().connection).toMatchObject({
+      source: 'local',
+      baseUrl: localBaseUrl,
+    });
+
+    const postClickRequests = requestedUrls.slice(reqCountBeforeClick);
+    expect(postClickRequests.length).toBeGreaterThan(0);
+    expect(
+      postClickRequests.every((r) => r.url.startsWith(`${localBaseUrl}/`)),
+    ).toBe(true);
+    expect(
+      postClickRequests.some((r) => r.url.startsWith(`${pairedBaseUrl}/`)),
+    ).toBe(false);
+  });
+
+  it('connects to Electron discovered local port 18806 when adding host from a Tailscale paired host', async () => {
+    const user = userEvent.setup();
+    const tailscaleBaseUrl = 'http://100.64.12.8:8765';
+    const localBaseUrl = 'http://127.0.0.1:18806';
+    const remoteBackend = new FakeBackend();
+    const localBackend = new FakeBackend();
+
+    const bridge: Partial<ElloDesktopBridge> = {
+      isElectron: true,
+      platform: 'win32',
+      setZoomFactor: vi.fn((factor: number) => factor),
+      getLocalApiPort: vi.fn(() => Promise.resolve(18806)),
+      saveRemoteToken: vi.fn(() => Promise.resolve({ ok: true as const })),
+      clearRemoteToken: vi.fn(() => Promise.resolve({ ok: true as const })),
+      proxyHasToken: vi.fn(() => Promise.resolve(true)),
+    };
+    window.elloDesktop = bridge as ElloDesktopBridge;
+
+    const shell = createTestShell(remoteBackend);
+    shell.credentials.load = (conn) => {
+      if (conn.source === 'local') {
+        return Promise.resolve(localBackend.token);
+      }
+      if (conn.profileId === 'host_tailscale') {
+        return Promise.resolve(remoteBackend.token);
+      }
+      return Promise.resolve(null);
+    };
+    shell.shellOptions.fetch = (input, init) => {
+      const url = requestUrl(input);
+      if (url.startsWith(localBaseUrl)) {
+        return localBackend.fetch(input, init);
+      }
+      return remoteBackend.fetch(input, init);
+    };
+
+    getPrefsActions().upsertHostProfile(
+      {
+        id: 'host_tailscale',
+        name: 'Tailscale 主脑',
+        source: 'paired',
+        baseUrl: tailscaleBaseUrl,
+        deviceId: 'dev_tailscale_1',
+      },
+      { activate: true },
+    );
+
+    render(
+      <ConnectionProvider
+        credentials={shell.credentials}
+        shellOptions={shell.shellOptions}
+      >
+        <ConnectionGate>
+          <div>
+            <Main />
+            <HostSwitcher />
+          </div>
+        </ConnectionGate>
+      </ConnectionProvider>,
+    );
+
+    expect(await screen.findByText('主界面')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('sidebar-host-switcher-trigger'));
+    await user.click(await screen.findByTestId('host-switcher-add-btn'));
+
+    const localBtn = await screen.findByTestId('connect-local-btn');
+    await waitFor(() => {
+      expect(localBtn).toHaveTextContent('127.0.0.1:18806');
+    });
+
+    await user.click(localBtn);
+    expect(await screen.findByText('主界面')).toBeInTheDocument();
+    expect(getPrefsState().connection).toMatchObject({
+      source: 'local',
+      baseUrl: localBaseUrl,
+    });
+  });
+
+  it('never falls back to a loopback paired host URL for the local shortcut when Electron port discovery is unavailable, while keeping manual entry intact', async () => {
+    const user = userEvent.setup();
+    const pairedLoopbackUrl = 'http://127.0.0.1:18805';
+    const pairedBackend = new FakeBackend();
+    const defaultLocalBackend = new FakeBackend();
+
+    const shell = createTestShell(pairedBackend);
+    shell.credentials.load = (conn) => {
+      if (conn.source === 'local') {
+        return Promise.resolve(defaultLocalBackend.token);
+      }
+      if (conn.profileId === 'host_paired_loopback_non_electron') {
+        return Promise.resolve(pairedBackend.token);
+      }
+      return Promise.resolve(
+        shell.credentials.tokens.get(conn.baseUrl) ?? null,
+      );
+    };
+    shell.shellOptions.fetch = (input, init) => {
+      const url = requestUrl(input);
+      if (url.startsWith(TEST_BASE_URL)) {
+        return defaultLocalBackend.fetch(input, init);
+      }
+      return pairedBackend.fetch(input, init);
+    };
+
+    getPrefsActions().upsertHostProfile(
+      {
+        id: 'host_paired_loopback_non_electron',
+        name: '回环配对实例',
+        source: 'paired',
+        baseUrl: pairedLoopbackUrl,
+        deviceId: 'dev_loopback_2',
+      },
+      { activate: true },
+    );
+
+    render(
+      <ConnectionProvider
+        credentials={shell.credentials}
+        shellOptions={shell.shellOptions}
+      >
+        <ConnectionGate>
+          <div>
+            <Main />
+            <HostSwitcher />
+          </div>
+        </ConnectionGate>
+      </ConnectionProvider>,
+    );
+
+    expect(await screen.findByText('主界面')).toBeInTheDocument();
+
+    await user.click(screen.getByTestId('sidebar-host-switcher-trigger'));
+    await user.click(await screen.findByTestId('host-switcher-add-btn'));
+
+    // 非 Electron 环境下，回环配对主机绝不劫持「本机服务」，应回落到默认本地地址 127.0.0.1:8765
+    const localBtn = await screen.findByTestId('connect-local-btn');
+    expect(localBtn).toHaveTextContent('127.0.0.1:8765');
+    expect(localBtn).not.toHaveTextContent('127.0.0.1:18805');
+
+    // 手动填写路径仍可正常连接自定义地址
+    await user.click(screen.getByTestId('connect-manual-toggle'));
+    const manualUrl = screen.getByTestId('connect-manual-url');
+    await user.clear(manualUrl);
+    await user.type(manualUrl, pairedLoopbackUrl);
+    await user.type(
+      screen.getByTestId('connect-manual-token'),
+      pairedBackend.token,
+    );
+    await user.click(screen.getByTestId('connect-manual-submit'));
+
+    expect(await screen.findByText('主界面')).toBeInTheDocument();
+    expect(getPrefsState().connection).toMatchObject({
+      source: 'manual',
+      baseUrl: pairedLoopbackUrl,
+    });
+  });
 });

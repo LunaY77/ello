@@ -306,10 +306,10 @@ export function AddDeviceModal({
       <DialogContent
         aria-describedby={undefined}
         data-testid="add-device-modal"
-        className="max-w-[396px] gap-3.5 rounded-[14px] border-border bg-popover p-5 shadow-lg sm:max-w-[396px]"
+        className="w-full max-w-[396px] min-w-0 grid-cols-[minmax(0,1fr)] gap-3.5 overflow-hidden rounded-[14px] border-border bg-popover p-5 shadow-lg sm:max-w-[396px]"
       >
         {/* 顶栏：标题（零副标题灰字） */}
-        <DialogTitle className="pr-6 text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+        <DialogTitle className="min-w-0 pr-6 text-[15px] font-semibold tracking-[-0.01em] text-foreground">
           {pick({ zh: '添加设备', en: 'Add device' })}
         </DialogTitle>
 
@@ -317,7 +317,7 @@ export function AddDeviceModal({
         <div
           role="group"
           aria-label={pick({ zh: '设备角色', en: 'Device role' })}
-          className="grid grid-cols-2 gap-0.5 rounded-[8px] border border-border bg-muted p-0.5"
+          className="grid w-full min-w-0 grid-cols-2 gap-0.5 rounded-[8px] border border-border bg-muted p-0.5"
         >
           <button
             type="button"
@@ -327,7 +327,7 @@ export function AddDeviceModal({
               handleRoleSwitch('ui_client');
             }}
             className={cn(
-              'flex h-7 items-center justify-center rounded-[6px] text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
+              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
               role === 'ui_client'
                 ? 'bg-popover text-foreground shadow-sm dark:bg-accent'
                 : 'text-muted-foreground hover:text-foreground',
@@ -343,7 +343,7 @@ export function AddDeviceModal({
               handleRoleSwitch('execution_node');
             }}
             className={cn(
-              'flex h-7 items-center justify-center rounded-[6px] text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
+              'flex h-7 min-w-0 items-center justify-center rounded-[6px] text-[12.5px] font-medium transition-[background-color,color,box-shadow] duration-[140ms] focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-ring',
               role === 'execution_node'
                 ? 'bg-popover text-foreground shadow-sm dark:bg-accent'
                 : 'text-muted-foreground hover:text-foreground',
@@ -383,14 +383,14 @@ export function AddDeviceModal({
                   en: 'Node name (optional, e.g. MacBook Pro)',
                 })
           }
-          className="h-[34px] rounded-[7px] text-[13px]"
+          className="h-[34px] w-full min-w-0 rounded-[7px] text-[13px]"
         />
 
         {/* QR 码与配对链接舞台 */}
         {pairedDeviceName !== null ? (
           <div
             data-testid="add-device-paired-success"
-            className="security-surface flex flex-col items-center gap-2 rounded-[10px] border border-border px-4 py-8 text-center"
+            className="security-surface flex w-full min-w-0 flex-col items-center gap-2 overflow-hidden rounded-[10px] border border-border px-4 py-8 text-center"
           >
             <div className="flex items-center gap-2 text-[14px] font-semibold text-foreground">
               <span
@@ -399,16 +399,19 @@ export function AddDeviceModal({
               />
               <span>{pick({ zh: '已配对成功', en: 'Device paired' })}</span>
             </div>
-            <span className="font-mono text-[12px] text-muted-foreground">
+            <span className="max-w-full truncate font-mono text-[12px] text-muted-foreground">
               {pairedDeviceName}
             </span>
           </div>
         ) : (
-          <div className="flex flex-col items-center gap-3 rounded-[10px] border border-border bg-card p-3.5">
+          <div
+            data-testid="add-device-qr-stage"
+            className="flex w-full min-w-0 flex-col items-center gap-3 overflow-hidden rounded-[10px] border border-border bg-card p-3.5"
+          >
             {/* 双主题固定纯白底板高对比 QR 码（10px 静区 + 锐利 SVG 路径） */}
             <div
               data-testid="add-device-qr-frame"
-              className="relative flex size-[196px] items-center justify-center rounded-[10px] border border-border bg-white p-[10px]"
+              className="relative flex size-[196px] shrink-0 items-center justify-center rounded-[10px] border border-border bg-white p-[10px]"
             >
               {loading ? (
                 <Loader2
@@ -463,10 +466,14 @@ export function AddDeviceModal({
             </div>
 
             {/* 一行式复制条 */}
-            <div className="flex h-[34px] w-full items-center justify-between gap-2 rounded-[8px] border border-border bg-background pr-1 pl-2.5">
+            <div
+              data-testid="add-device-uri-bar"
+              className="flex h-[34px] w-full min-w-0 items-center justify-between gap-2 overflow-hidden rounded-[8px] border border-border bg-background pr-1 pl-2.5"
+            >
               <span
                 data-testid="add-device-uri-text"
-                className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground select-all"
+                title={code?.uri}
+                className="block w-0 min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground select-all"
               >
                 {code?.uri ?? 'ello://pair?v=1&...'}
               </span>
@@ -496,7 +503,10 @@ export function AddDeviceModal({
         )}
 
         {/* 底栏：左侧 tabular-nums 倒计时徽标，右侧「作废」+「完成」 */}
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div
+          data-testid="add-device-footer"
+          className="flex w-full min-w-0 items-center justify-between gap-2 pt-0.5"
+        >
           <div className="flex items-center gap-2">
             {pairedDeviceName === null && (
               <span

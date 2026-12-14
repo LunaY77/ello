@@ -2,8 +2,11 @@ import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { AddDeviceModal } from './AddDeviceModal';
 import { ConnectionSection } from './ConnectionSection';
 
+import { b64urlEncodeNoPad } from '@/features/connection';
+import type { PairingCodeResponse } from '@/lib/api';
 import { getOverlaysState } from '@/store/overlays';
 import { getPrefsActions, resetPrefsState } from '@/store/prefs';
 import { FakeBackend } from '@/testing/fake-backend';
@@ -238,5 +241,77 @@ describe('DevicesPanel & AddDeviceModal & ConnectionSection (RFC-3A Wave 3)', ()
     });
     expect(backend.revokedPairIds.length).toBe(revokedCountBeforeDone);
     expect(getOverlaysState().nativeBrowserOccludedCount).toBe(beforeOcclusion);
+  });
+
+  it('constrains AddDeviceModal grid width and truncates 220+ char unbreakable pairing URIs without overflowing the 396px dialog', async () => {
+    const longEndpoint =
+      'https://ello-brain-prod-us-west-01.tail9a8b7c.ts.net:18805/api/v1/workspaces/primary-desktop-host';
+    const longUri = `ello://pair?v=1&e=${b64urlEncodeNoPad(new TextEncoder().encode(longEndpoint))}&c=LongUnbreakablePairCode1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&fp=8aF9c2E1xYw&r=u&x=4102444800`;
+    expect(longUri.length).toBeGreaterThanOrEqual(220);
+    expect(longUri).not.toMatch(/\s/);
+
+    const overrideCode: PairingCodeResponse = {
+      pair_id: 'pair_long_uri',
+      uri: longUri,
+      code_preview: 'Long...6789',
+      role: 'ui_client',
+      label: null,
+      transport_hint: 'direct',
+      expires_at: '2026-12-13T12:04:59.000Z',
+    };
+
+    const backend = createSeedBackend();
+    const shell = createTestShell(backend);
+
+    renderWithProviders(
+      <AddDeviceModal
+        open
+        onOpenChange={() => undefined}
+        initialCodeOverride={overrideCode}
+        remainingSecondsOverride={299}
+      />,
+      { gate: true, shell },
+    );
+
+    const modal = await screen.findByTestId('add-device-modal');
+    expect(modal.className).toContain('max-w-[396px]');
+    expect(modal.className).toContain('grid-cols-[minmax(0,1fr)]');
+    expect(modal.className).toContain('overflow-hidden');
+    expect(modal.className).toContain('min-w-0');
+    expect(modal.className).toContain('w-full');
+
+    const roleGroup = screen.getByRole('group', { name: '设备角色' });
+    expect(roleGroup.className).toContain('w-full');
+    expect(roleGroup.className).toContain('min-w-0');
+
+    const labelInput = screen.getByTestId('add-device-label-input');
+    expect(labelInput.className).toContain('w-full');
+    expect(labelInput.className).toContain('min-w-0');
+
+    const qrStage = screen.getByTestId('add-device-qr-stage');
+    expect(qrStage.className).toContain('w-full');
+    expect(qrStage.className).toContain('min-w-0');
+    expect(qrStage.className).toContain('overflow-hidden');
+
+    const qrFrame = screen.getByTestId('add-device-qr-frame');
+    expect(qrFrame.className).toContain('bg-white');
+    expect(screen.getByTestId('add-device-qr-svg')).toBeInTheDocument();
+
+    const uriBar = screen.getByTestId('add-device-uri-bar');
+    expect(uriBar.className).toContain('w-full');
+    expect(uriBar.className).toContain('min-w-0');
+    expect(uriBar.className).toContain('overflow-hidden');
+
+    const uriText = screen.getByTestId('add-device-uri-text');
+    expect(uriText).toHaveTextContent(longUri);
+    expect(uriText).toHaveAttribute('title', longUri);
+    expect(uriText.className).toContain('min-w-0');
+    expect(uriText.className).toContain('flex-1');
+    expect(uriText.className).toContain('truncate');
+    expect(uriText.className).toContain('w-0');
+
+    const footer = screen.getByTestId('add-device-footer');
+    expect(footer.className).toContain('w-full');
+    expect(footer.className).toContain('min-w-0');
   });
 });
