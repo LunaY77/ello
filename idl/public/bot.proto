@@ -1,0 +1,80 @@
+syntax = "proto3";
+
+package ello.public.bot;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+import "public/base.proto";
+
+option go_package = "public/bot";
+
+// BotSummary represents a single Bot control-plane resource returned to clients.
+message BotSummary {
+  string id = 1;
+  string name = 2;
+  string role = 3;
+  string folder_id = 4;
+  int64 revision = 5;
+  string created_at = 6;
+  string updated_at = 7;
+}
+
+// ListBotsRequest defines cursor pagination and filtering for listing Bots.
+message ListBotsRequest {
+  string folder_id = 1 [(api.query) = "folder_id"];
+  string cursor = 2 [(api.query) = "cursor"];
+  int32 limit = 3 [(api.query) = "limit", (api.vd) = "$>=0 && $<=200"];
+}
+
+// ListBotsResponse returns paginated Bot summaries.
+message ListBotsResponse {
+  repeated BotSummary items = 1;
+  ello.public.base.PageMeta page = 2;
+}
+
+// GetBotRequest identifies a Bot by its prefixed ULID.
+message GetBotRequest {
+  string bot_id = 1 [(api.path) = "bot_id", (api.vd) = "len($)>0"];
+}
+
+// GetBotResponse returns a single Bot summary.
+message GetBotResponse {
+  BotSummary bot = 1;
+}
+
+// CreateBotRequest defines the fields required to create a new Bot.
+message CreateBotRequest {
+  string name = 1 [(api.body) = "name", (api.vd) = "len($)>0 && len($)<=64"];
+  string role = 2 [(api.body) = "role"];
+  string folder_id = 3 [(api.body) = "folder_id"];
+}
+
+// CreateBotResponse returns the newly created Bot summary.
+message CreateBotResponse {
+  BotSummary bot = 1;
+}
+
+// BotService exposes public Bot management endpoints under /v1/bots.
+service BotService {
+  rpc ListBots(ListBotsRequest) returns (ListBotsResponse) {
+    option (api.get) = "/v1/bots";
+    option (google.api.http) = {
+      get: "/v1/bots"
+    };
+  }
+
+  rpc GetBot(GetBotRequest) returns (GetBotResponse) {
+    option (api.get) = "/v1/bots/:bot_id";
+    option (google.api.http) = {
+      get: "/v1/bots/{bot_id}"
+    };
+  }
+
+  rpc CreateBot(CreateBotRequest) returns (CreateBotResponse) {
+    option (api.post) = "/v1/bots";
+    option (google.api.http) = {
+      post: "/v1/bots"
+      body: "*"
+    };
+  }
+}

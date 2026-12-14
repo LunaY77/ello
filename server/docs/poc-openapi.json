@@ -1,0 +1,211 @@
+{
+  "components": {
+    "schemas": {
+      "BotSummary": {
+        "description": "BotSummary represents a single Bot control-plane resource returned to clients.",
+        "properties": {
+          "created_at": {
+            "type": "string"
+          },
+          "folder_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateBotRequest": {
+        "description": "CreateBotRequest defines the fields required to create a new Bot.",
+        "properties": {
+          "folder_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateBotResponse": {
+        "description": "CreateBotResponse returns the newly created Bot summary.",
+        "properties": {
+          "bot": {
+            "$ref": "#/components/schemas/BotSummary"
+          }
+        },
+        "type": "object"
+      },
+      "GetBotResponse": {
+        "description": "GetBotResponse returns a single Bot summary.",
+        "properties": {
+          "bot": {
+            "$ref": "#/components/schemas/BotSummary"
+          }
+        },
+        "type": "object"
+      },
+      "ListBotsResponse": {
+        "description": "ListBotsResponse returns paginated Bot summaries.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BotSummary"
+            },
+            "type": "array"
+          },
+          "page": {
+            "$ref": "#/components/schemas/PageMeta"
+          }
+        },
+        "type": "object"
+      },
+      "PageMeta": {
+        "description": "PageMeta carries cursor pagination metadata for list endpoints.",
+        "properties": {
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "total": {
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Ello Control-Plane PoC OpenAPI (Generated from idl/public)",
+    "version": "0.1.0-m0"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/v1/bots": {
+      "get": {
+        "operationId": "BotService_ListBots",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "folder_id",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "format": "int32",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListBotsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      },
+      "post": {
+        "operationId": "BotService_CreateBot",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateBotRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateBotResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    },
+    "/v1/bots/{bot_id}": {
+      "get": {
+        "operationId": "BotService_GetBot",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "bot_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GetBotResponse"
+                }
+              }
+            },
+            "description": "OK"
+          }
+        },
+        "tags": [
+          "BotService"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "BotService"
+    }
+  ]
+}
