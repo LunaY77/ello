@@ -15,11 +15,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_LOCAL_API_PORT,
   DesktopTokenStore,
+  LEGACY_REMOTE_PROFILE_ID,
   MAX_TOKEN_BYTES,
   parseApiPortFromToml,
   readLocalApiPort,
   readLocalTokenFile,
   resolveLocalTokenPath,
+  validateProfileId,
   validateToken,
 } from './token-store.js';
 
@@ -233,5 +235,54 @@ describe('DesktopTokenStore & local token security', () => {
         DEFAULT_LOCAL_API_PORT,
       );
     }
+  });
+
+  it('isolates per-profile safeStorage tokens, supports legacy migration fallback, and blocks path traversal profileIds', () => {
+    const userDataDir = createTempDir('ello-multi-host-');
+    const store = new DesktopTokenStore({
+      userDataDir,
+      safeStorage: {
+        isEncryptionAvailable: () => true,
+        encryptString: (plain) => Buffer.from(`sealed:${plain}`, 'utf8'),
+        decryptString: (buf) => {
+          const text = buf.toString('utf8');
+          if (!text.startsWith('sealed:')) throw new Error('bad seal');
+          return text.slice('sealed:'.length);
+        },
+      },
+    });
+
+    // 非法 profileId（穿越、反斜杠、Windows ADS、空串）必须严格拒绝
+    for (const badId of [
+      '',
+      '../escape',
+      'a/b',
+      'a\\b',
+      'prof:stream',
+      'prof.enc',
+      'a'.repeat(97),
+    ]) {
+      expect(() => validateProfileId(badId)).toThrow(/profileId/);
+      expect(() => {
+        store.saveRemoteToken('tok', badId);
+      }).toThrow(/profileId/);
+    }
+
+    // 遗留单连接兼容：仅 LEGACY_REMOTE_PROFILE_ID 可回退读取旧 remote-token.enc，其它新主机严禁串用
+    store.saveRemoteToken('legacy-single-token');
+    expect(store.loadRemoteToken(LEGACY_REMOTE_PROFILE_ID)).toBe(
+      'legacy-single-token',
+    );
+    expect(store.loadRemoteToken('host_prof_brand_new')).toBeNull();
+
+    // 多主机独立隔离存储：吊销/清理主机 A 绝不影响主机 B
+    store.saveRemoteToken('token-host-a', 'host_prof_a');
+    store.saveRemoteToken('token-host-b', 'host_prof_b');
+    expect(store.loadRemoteToken('host_prof_a')).toBe('token-host-a');
+    expect(store.loadRemoteToken('host_prof_b')).toBe('token-host-b');
+
+    store.clearRemoteToken('host_prof_a');
+    expect(store.loadRemoteToken('host_prof_a')).toBeNull();
+    expect(store.loadRemoteToken('host_prof_b')).toBe('token-host-b');
   });
 });

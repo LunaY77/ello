@@ -39,15 +39,72 @@ const STRIPPED_HEADERS = new Set([
   'content-length',
 ]);
 
+function parseIpv4Octets(
+  hostname: string,
+): [number, number, number, number] | null {
+  const parts = hostname.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(?:0|[1-9]\d{0,2})$/.test(part)) return null;
+    const value = Number(part);
+    if (value < 0 || value > 255) return null;
+    nums.push(value);
+  }
+  const [a, b, c, d] = nums;
+  if (
+    a === undefined ||
+    b === undefined ||
+    c === undefined ||
+    d === undefined
+  ) {
+    return null;
+  }
+  return [a, b, c, d];
+}
+
 function isLoopbackHostname(hostname: string): boolean {
   const lower = hostname.trim().toLowerCase();
-  return (
-    lower === 'localhost' ||
-    lower === '127.0.0.1' ||
-    lower === '::1' ||
-    lower === '[::1]' ||
-    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(lower)
-  );
+  if (lower === 'localhost' || lower === '::1' || lower === '[::1]') {
+    return true;
+  }
+  const octets = parseIpv4Octets(lower);
+  return octets !== null && octets[0] === 127;
+}
+
+/**
+ * 判断主机名是否属于受信任的私网 / Tailscale 边界：
+ * - 回环：`127.0.0.0/8`、`localhost`、`::1`
+ * - Tailscale：`100.64.0.0/10`、`fd7a:115c:a1e0::/48`、`*.ts.net`
+ * - RFC1918 私网 / 局域网：`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`、`fe80::/10`、`*.local`
+ */
+export function isPrivateOrTailscaleHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  if (isLoopbackHostname(lower)) return true;
+  if (lower.endsWith('.ts.net') || lower.endsWith('.local')) {
+    return !lower.startsWith('.') && !lower.includes('..');
+  }
+  const octets = parseIpv4Octets(lower);
+  if (octets) {
+    const [a, b] = octets;
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  const unbracketed =
+    lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+  if (unbracketed.includes(':')) {
+    const firstHextet = unbracketed.split(':')[0] ?? '';
+    if (/^[0-9a-f]{1,4}$/.test(firstHextet)) {
+      const value = Number.parseInt(firstHextet, 16);
+      // ULA fc00::/7（含 Tailscale fd7a:115c:a1e0::/48）与链路本地 fe80::/10
+      if ((value & 0xfe00) === 0xfc00) return true;
+      if ((value & 0xffc0) === 0xfe80) return true;
+    }
+  }
+  return false;
 }
 
 function hasControlChar(value: string): boolean {
@@ -94,8 +151,8 @@ export function validateProxyTargetUrl(
     if (parsedBase.protocol === 'https:') {
       // ok
     } else if (parsedBase.protocol === 'http:') {
-      if (!isLoopbackHostname(parsedBase.hostname)) {
-        throw new Error('远端连接仅允许 HTTPS 或回环 HTTP 地址');
+      if (!isPrivateOrTailscaleHostname(parsedBase.hostname)) {
+        throw new Error('远端连接仅允许 HTTPS 或私网/Tailscale/回环 HTTP 地址');
       }
     } else {
       throw new Error('不支持的协议，仅允许 http/https');
@@ -149,10 +206,10 @@ export function parseProxyMethod(method: string): string {
   return upper;
 }
 
-/** 剥离 `Authorization`/`Host`/`Cookie`/`Proxy-Authorization` 等敏感头并注入主进程持有的 Bearer Token。 */
+/** 剥离 `Authorization`/`Host`/`Cookie`/`Proxy-Authorization` 等敏感头，并在需要鉴权时注入主进程持有的 Bearer Token。 */
 export function buildProxyHeaders(
   rawHeaders: Record<string, string> | undefined,
-  token: string,
+  token: string | null,
 ): Headers {
   const headers = new Headers();
   if (rawHeaders) {
@@ -167,7 +224,9 @@ export function buildProxyHeaders(
       headers.set(lower, value);
     }
   }
-  headers.set('authorization', `Bearer ${token}`);
+  if (token !== null) {
+    headers.set('authorization', `Bearer ${token}`);
+  }
   return headers;
 }
 
@@ -197,8 +256,8 @@ export class DesktopApiProxy {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
   }
 
-  /** 检查主进程是否持有对应来源的有效 Token（不返回明文）。 */
-  hasToken(source: ProxyTokenSource): boolean {
+  /** 检查主进程是否持有对应来源（及可选多主机 `profileId`）的有效 Token（不返回明文）。 */
+  hasToken(source: ProxyTokenSource, profileId?: string): boolean {
     if (source === 'local') {
       try {
         this.tokenStore.readLocalToken();
@@ -208,13 +267,13 @@ export class DesktopApiProxy {
       }
     }
     try {
-      return this.tokenStore.loadRemoteToken() !== null;
+      return this.tokenStore.loadRemoteToken(profileId) !== null;
     } catch {
       return false;
     }
   }
 
-  /** 受控 HTTP 转发：注入 Bearer Token 并限制最大 32MB 响应体。 */
+  /** 受控 HTTP 转发：注入 Bearer Token（仅 `POST /v1/pairing/exchange` 允许匿名）并限制最大 32MB 响应体。 */
   async proxyHttp(request: ProxyHttpRequest): Promise<ProxyHttpResponse> {
     const url = validateProxyTargetUrl(
       request.source,
@@ -222,7 +281,20 @@ export class DesktopApiProxy {
       request.path,
     );
     const method = parseProxyMethod(request.method);
-    const token = this.resolveToken(request.source, request.ephemeralToken);
+    const pathWithoutQuery = request.path.trim().split('?')[0] ?? request.path;
+    let token: string | null;
+    if (request.anonymous) {
+      if (method !== 'POST' || pathWithoutQuery !== '/v1/pairing/exchange') {
+        throw new Error('匿名代理仅允许用于 POST /v1/pairing/exchange');
+      }
+      token = null;
+    } else {
+      token = this.resolveToken(
+        request.source,
+        request.ephemeralToken,
+        request.profileId,
+      );
+    }
     const headers = buildProxyHeaders(request.headers, token);
     const timeoutMs = Math.min(
       MAX_TIMEOUT_MS,
@@ -274,7 +346,11 @@ export class DesktopApiProxy {
       request.baseUrl,
       request.path,
     );
-    const token = this.resolveToken(request.source, request.ephemeralToken);
+    const token = this.resolveToken(
+      request.source,
+      request.ephemeralToken,
+      request.profileId,
+    );
     const headers = buildProxyHeaders(request.headers, token);
     headers.set('accept', 'text/event-stream');
 
@@ -385,6 +461,7 @@ export class DesktopApiProxy {
   private resolveToken(
     source: ProxyTokenSource,
     ephemeralToken?: string,
+    profileId?: string,
   ): string {
     if (source === 'local') {
       return this.tokenStore.readLocalToken();
@@ -392,7 +469,7 @@ export class DesktopApiProxy {
     if (ephemeralToken !== undefined) {
       return validateToken(ephemeralToken);
     }
-    const loaded = this.tokenStore.loadRemoteToken();
+    const loaded = this.tokenStore.loadRemoteToken(profileId);
     if (!loaded) {
       throw new Error('未找到已保存的远端 token');
     }

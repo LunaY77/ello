@@ -227,9 +227,18 @@ export function createElloDesktopBridge(
     setQuitHold: (enabled) => invoke('setQuitHold', enabled),
     confirmQuit: () => invoke('confirmQuit'),
     getDesktopState: () => invoke('getState'),
-    saveRemoteToken: (token) => invoke('remoteTokenSave', token),
-    clearRemoteToken: () => invoke('remoteTokenClear'),
-    proxyHasToken: (source) => invoke('proxyHasToken', source),
+    saveRemoteToken: (token, profileId) =>
+      profileId !== undefined
+        ? invoke('remoteTokenSave', token, profileId)
+        : invoke('remoteTokenSave', token),
+    clearRemoteToken: (profileId) =>
+      profileId !== undefined
+        ? invoke('remoteTokenClear', profileId)
+        : invoke('remoteTokenClear'),
+    proxyHasToken: (source, profileId) =>
+      profileId !== undefined
+        ? invoke('proxyHasToken', source, profileId)
+        : invoke('proxyHasToken', source),
     proxyHttp: (request) => invoke('proxyHttp', request),
     proxySseStart: (request) => invoke('proxySseStart', request),
     proxySseStop: (streamId) => invoke('proxySseStop', streamId),

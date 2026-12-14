@@ -21,7 +21,23 @@ export const MAX_TOKEN_BYTES = 4096;
 /** 本机 Ello API 服务默认监听端口（与 Python `ApiSettings.port` 对齐）。 */
 export const DEFAULT_LOCAL_API_PORT = 8765;
 
+/** v5 -> v6 平滑迁移遗留单远端连接的固定书签 ID，用于安全读取旧版 `remote-token.enc`。 */
+export const LEGACY_REMOTE_PROFILE_ID = 'host_legacy_remote';
+
+const PROFILE_ID_SAFE_PATTERN = /^[A-Za-z0-9_-]{1,96}$/;
 const MAX_CONFIG_TOML_BYTES = 256 * 1024;
+
+/** 严格校验多主机书签 ID：仅允许 `[A-Za-z0-9_-]{1,96}`，阻断路径穿越、ADS 与非法字符。 */
+export function validateProfileId(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new Error('profileId 不合法');
+  }
+  const trimmed = raw.trim();
+  if (!PROFILE_ID_SAFE_PATTERN.test(trimmed)) {
+    throw new Error('profileId 不合法');
+  }
+  return trimmed;
+}
 
 /** 校验并修剪 Token：非空、<= 4096 字节、禁止 CR/LF。 */
 export function validateToken(raw: string): string {
@@ -286,7 +302,8 @@ export interface DesktopTokenStoreOptions {
 /**
  * 桌面端主进程 Token 存储：
  * - 本机连接：只读 `$ELLO_HOME/run/api.token`（不跟随 symlink、上限 4096B）；
- * - 远端连接：经 Electron `safeStorage` 加密后以 `0o600` 原子写入 `<userData>/remote-token.enc`。
+ * - 远端/配对连接：经 Electron `safeStorage` 加密后按 `profileId` 隔离并以 `0o600` 原子写入
+ *   `<userData>/profile-tokens/<profileId>.enc`（同时兼容旧版 `<userData>/remote-token.enc`）。
  */
 export class DesktopTokenStore {
   private readonly userDataDir: string;
@@ -303,6 +320,16 @@ export class DesktopTokenStore {
 
   get remoteTokenPath(): string {
     return path.join(this.userDataDir, 'remote-token.enc');
+  }
+
+  get profileTokensDir(): string {
+    return path.join(this.userDataDir, 'profile-tokens');
+  }
+
+  /** 解析指定多主机书签对应的密文文件路径（严格校验 `profileId` 防穿越）。 */
+  resolveProfileTokenPath(profileId: string): string {
+    const safeId = validateProfileId(profileId);
+    return path.join(this.profileTokensDir, `${safeId}.enc`);
   }
 
   /** 读取本机服务 Token。 */
@@ -325,9 +352,106 @@ export class DesktopTokenStore {
     });
   }
 
-  /** 从 `<userData>/remote-token.enc` 读取并解密远端 Token；不存在时返回 null。 */
-  loadRemoteToken(): string | null {
-    const targetPath = this.remoteTokenPath;
+  /**
+   * 读取并解密远端/配对主机 Token；不存在时返回 null。
+   * - 传入 `profileId` 时优先读取 `<userData>/profile-tokens/<profileId>.enc`；
+   * - 仅当 `profileId === LEGACY_REMOTE_PROFILE_ID` 且新文件不存在时回退读取旧版 `remote-token.enc`，杜绝跨主机串用。
+   */
+  loadRemoteToken(profileId?: string): string | null {
+    if (profileId !== undefined) {
+      const safeId = validateProfileId(profileId);
+      const profilePath = this.resolveProfileTokenPath(safeId);
+      const loaded = this.readEncryptedTokenFile(profilePath);
+      if (loaded !== null) {
+        return loaded;
+      }
+      if (safeId === LEGACY_REMOTE_PROFILE_ID) {
+        return this.readEncryptedTokenFile(this.remoteTokenPath);
+      }
+      return null;
+    }
+    return this.readEncryptedTokenFile(this.remoteTokenPath);
+  }
+
+  /** 校验、加密并以 `0o600` 原子写入远端/配对主机 Token（按 `profileId` 隔离落盘）。 */
+  saveRemoteToken(token: string, profileId?: string): void {
+    const valid = validateToken(token);
+    const storage = this.requireSafeStorage();
+    let encrypted: Buffer;
+    try {
+      encrypted = storage.encryptString(valid);
+    } catch (err) {
+      throw new Error(
+        '无法将远端 Token 写入系统安全加密存储，请检查系统钥匙串权限后重试',
+        { cause: err },
+      );
+    }
+
+    const targetPath =
+      profileId !== undefined
+        ? this.resolveProfileTokenPath(profileId)
+        : this.remoteTokenPath;
+    const parentDir = path.dirname(targetPath);
+    mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+    this.assertNotSymlink(parentDir, '拒绝写入符号链接目录');
+    this.assertNotSymlink(targetPath, '拒绝写入符号链接目标');
+
+    const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    writeFileSync(tmpPath, encrypted, { mode: 0o600 });
+    renameSync(tmpPath, targetPath);
+  }
+
+  /**
+   * 清除指定主机（或旧版单连接）已保存的加密 Token 文件；不存在时静默成功，绝不影响其他主机。
+   */
+  clearRemoteToken(profileId?: string): void {
+    if (profileId !== undefined) {
+      const safeId = validateProfileId(profileId);
+      this.unlinkIfPresent(this.resolveProfileTokenPath(safeId));
+      if (safeId === LEGACY_REMOTE_PROFILE_ID) {
+        this.unlinkIfPresent(this.remoteTokenPath);
+      }
+      return;
+    }
+    this.unlinkIfPresent(this.remoteTokenPath);
+  }
+
+  private assertNotSymlink(targetPath: string, message: string): void {
+    try {
+      const existing = lstatSync(targetPath);
+      if (existing.isSymbolicLink()) {
+        throw new Error(message);
+      }
+    } catch (err) {
+      if (!isErrnoCode(err, 'ENOENT')) {
+        throw err;
+      }
+    }
+  }
+
+  private unlinkIfPresent(targetPath: string): void {
+    try {
+      unlinkSync(targetPath);
+    } catch (err) {
+      if (!isErrnoCode(err, 'ENOENT')) {
+        throw new Error('清除远端 token 失败', { cause: err });
+      }
+    }
+  }
+
+  private readEncryptedTokenFile(targetPath: string): string | null {
+    const parentDir = path.dirname(targetPath);
+    try {
+      const parentStat = lstatSync(parentDir);
+      if (parentStat.isSymbolicLink()) {
+        throw new Error('远端 token 目录异常');
+      }
+    } catch (err) {
+      if (isErrnoCode(err, 'ENOENT')) {
+        return null;
+      }
+      throw err;
+    }
 
     let stat;
     try {
@@ -381,49 +505,6 @@ export class DesktopTokenStore {
       return validateToken(plain);
     } catch {
       return null;
-    }
-  }
-
-  /** 校验、加密并以 `0o600` 原子写入远端 Token。 */
-  saveRemoteToken(token: string): void {
-    const valid = validateToken(token);
-    const storage = this.requireSafeStorage();
-    let encrypted: Buffer;
-    try {
-      encrypted = storage.encryptString(valid);
-    } catch (err) {
-      throw new Error(
-        '无法将远端 Token 写入系统安全加密存储，请检查系统钥匙串权限后重试',
-        { cause: err },
-      );
-    }
-
-    mkdirSync(this.userDataDir, { recursive: true, mode: 0o700 });
-    const targetPath = this.remoteTokenPath;
-    try {
-      const existing = lstatSync(targetPath);
-      if (existing.isSymbolicLink()) {
-        throw new Error('拒绝写入符号链接目标');
-      }
-    } catch (err) {
-      if (!isErrnoCode(err, 'ENOENT')) {
-        throw err;
-      }
-    }
-
-    const tmpPath = `${targetPath}.tmp-${process.pid}-${Date.now()}`;
-    writeFileSync(tmpPath, encrypted, { mode: 0o600 });
-    renameSync(tmpPath, targetPath);
-  }
-
-  /** 清除已保存的远端加密 Token 文件（不存在时静默成功）。 */
-  clearRemoteToken(): void {
-    try {
-      unlinkSync(this.remoteTokenPath);
-    } catch (err) {
-      if (!isErrnoCode(err, 'ENOENT')) {
-        throw new Error('清除远端 token 失败', { cause: err });
-      }
     }
   }
 

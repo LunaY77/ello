@@ -1,15 +1,30 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { userEvent, within } from 'storybook/test';
 
 import {
   ConnectionContext,
   type ConnectionContextValue,
 } from '../model/context';
 import type { Credentials } from '../model/credentials';
+import { b64urlEncodeNoPad } from '../model/pairing';
 
+import { RevokedUnauthorizedCard } from './ConnectionGate';
 import { ConnectScreen } from './ConnectScreen';
 
-import { DEFAULT_BASE_URL } from '@/store/prefs';
+import { DEFAULT_BASE_URL, type SavedHostProfile } from '@/store/prefs';
+
+const SAMPLE_ENDPOINT_B64 = b64urlEncodeNoPad(
+  new TextEncoder().encode('http://100.64.12.8:8765'),
+);
+const SAMPLE_VALID_URI = `ello://pair?v=1&e=${SAMPLE_ENDPOINT_B64}&c=AAAAAAAAAAAAAAAAAAAAAA&fp=8aF9c2E1xYw&r=u&x=4102444800`;
+
+const SAMPLE_OTHER_HOSTS: SavedHostProfile[] = [
+  {
+    id: 'host_local',
+    name: '本机服务',
+    source: 'local',
+    baseUrl: 'http://127.0.0.1:8765',
+  },
+];
 
 function createStoryConnection({
   localAvailable = true,
@@ -28,6 +43,9 @@ function createStoryConnection({
     boot: { kind: 'setup', error: null, previous: null },
     credentials,
     connect: () => (pendingConnect ? new Promise(() => {}) : Promise.resolve()),
+    switchProfile: () => Promise.resolve(),
+    openAddHost: () => undefined,
+    cancelAddHost: () => undefined,
     probe: () => Promise.resolve(),
     disconnect: () => Promise.resolve(),
   };
@@ -40,11 +58,12 @@ const meta = {
   args: {
     error: null,
     previous: { source: 'local', baseUrl: DEFAULT_BASE_URL },
+    canGoBack: true,
   },
   decorators: [
     (Story) => (
       <ConnectionContext.Provider value={createStoryConnection()}>
-        {Story()}
+        <Story />
       </ConnectionContext.Provider>
     ),
   ],
@@ -53,70 +72,78 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** 默认态：桌面端检测到本机服务，优先提供一键连接本机入口。 */
-export const Default: Story = {};
+/** 场景 2A：浅色主题配对接入页（本机服务 + 粘贴配对链接 + 折叠手动入口）。 */
+export const Light: Story = {};
 
-/** 空态：Web 版或无本机服务，直接显示手工填写地址与 Token 表单。 */
-export const Empty: Story = {
-  args: {
-    error: null,
-    previous: null,
-  },
+/** 场景 2A：暗色主题配对接入页。 */
+export const Dark: Story = {
   decorators: [
     (Story) => (
-      <ConnectionContext.Provider
-        value={createStoryConnection({ localAvailable: false })}
-      >
-        {Story()}
-      </ConnectionContext.Provider>
+      <div className="dark min-h-dvh bg-background text-foreground">
+        <Story />
+      </div>
     ),
   ],
 };
 
-/** 加载态：正在读取本机 Token 并建立连接。 */
-export const Loading: Story = {
-  decorators: [
-    (Story) => (
-      <ConnectionContext.Provider
-        value={createStoryConnection({ pendingConnect: true })}
-      >
-        {Story()}
-      </ConnectionContext.Provider>
-    ),
-  ],
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement);
-    await userEvent.click(
-      canvas.getByRole('button', { name: /使用这台(?: Mac |电脑)上的 Ello/ }),
-    );
-  },
-};
-
-/** 异常态：Token 被拒绝，保留地址并显示错误码与提示。 */
-export const Error: Story = {
+/** 粘贴有效配对链接后的即时解析预览条（端点 + fp + 角色胶囊）。 */
+export const PairingParsed: Story = {
   args: {
-    error: { text: 'Token 无效，请重新获取', code: 'A0001', detail: null },
-    previous: { source: 'manual', baseUrl: 'https://ello.example.com' },
+    initialPairingUri: SAMPLE_VALID_URI,
   },
 };
 
-/** 溢出与窄屏边界：超长远端地址与长错误文案在窄容器内正常折行。 */
-export const Overflow: Story = {
+/** 展开次级「手动填写地址与 Token」表单态。 */
+export const ManualExpanded: Story = {
+  args: {
+    defaultManualOpen: true,
+  },
+};
+
+/** 验签失败 / 配对码失效时的纯单色 `.security-surface` 提示条。 */
+export const VerificationError: Story = {
   args: {
     error: {
-      text: '无法连接到远端服务：TLS 证书校验失败或网关返回了非预期的上游超时响应，请检查地址与端口配置。',
-      code: 'N0002',
+      text: '主脑身份校验未通过',
+      code: 'FINGERPRINT_MISMATCH',
       detail: null,
     },
-    previous: {
-      source: 'manual',
-      baseUrl:
-        'https://very-long-internal-gateway-subdomain.engineering.example.com:18765',
-    },
+    initialPairingUri: SAMPLE_VALID_URI,
   },
-  decorators: [
-    (Story) => (
-      <div className="mx-auto w-[340px] border border-border">{Story()}</div>
-    ),
-  ],
+};
+
+/** 场景 2B：浅色主题 401 单色吊销重连卡（零大面积红/琥珀铺底）。 */
+export const Revoked401Light: Story = {
+  render: () => (
+    <RevokedUnauthorizedCard
+      connection={{
+        source: 'paired',
+        baseUrl: 'http://100.64.12.8:8765',
+        profileId: 'host_win_brain',
+        name: 'Windows 主脑',
+        deviceId: 'dev_01JW8M',
+        deviceName: 'Mac 桌面端',
+      }}
+      otherProfilesOverride={SAMPLE_OTHER_HOSTS}
+    />
+  ),
+};
+
+/** 场景 2B：暗色主题 401 单色吊销重连卡。 */
+export const Revoked401Dark: Story = {
+  render: () => (
+    <div className="dark min-h-dvh bg-background text-foreground">
+      <RevokedUnauthorizedCard
+        connection={{
+          source: 'paired',
+          baseUrl: 'http://100.64.12.8:8765',
+          profileId: 'host_win_brain',
+          name: 'Windows 主脑',
+          deviceId: 'dev_01JW8M',
+          deviceName: 'Mac 桌面端',
+        }}
+        otherProfilesOverride={SAMPLE_OTHER_HOSTS}
+      />
+    </div>
+  ),
 };

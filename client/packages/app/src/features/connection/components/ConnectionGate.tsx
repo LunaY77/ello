@@ -1,4 +1,4 @@
-import { KeyRound, Loader2, PlugZap, ServerCrash } from 'lucide-react';
+import { Loader2, PlugZap, ServerCrash } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 
 import { useConnection } from '../model/context';
@@ -8,13 +8,33 @@ import { ConnectScreen } from './ConnectScreen';
 
 import { Button } from '@/components/ui/button';
 import { useDelayed } from '@/hooks/use-delayed';
+import { useI18n } from '@/hooks/use-i18n';
 import { describeError, type ErrorView } from '@/lib/errors';
 import { type ConnectionView, useConnectionView } from '@/store/connection';
+import {
+  deriveDefaultHostName,
+  useActiveHostProfile,
+  useHostProfiles,
+  type SavedConnection,
+  type SavedHostProfile,
+} from '@/store/prefs';
+
+function formatHostPort(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.host || rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
 
 /**
- * 连上之前的每一种情况都有一个明确的页面，不留白屏：没有连接 -> 连接页；取 Token、第一次请求 ->
- * “正在连接”；连不上、服务停机（503）-> 带重试的说明页；Token 被拒（401）-> 重新连接。
- * 连通过一次之后再断线，只在主界面显示横幅（`ConnectionBanner`），不换掉已有的内容。
+ * 连上之前的每一种情况都有一个明确的页面，不留白屏：
+ * - 没有连接 / 添加主机 -> `ConnectScreen`；
+ * - 首次连接中 -> 加载态；
+ * - 连不上 / 服务停机（503）-> 单色离线重试页；
+ * - Token 被吊销 / 401 -> 纯单色 `.security-surface` 吊销卡（零大面积红/琥珀铺底）。
+ * 连通过一次之后再断线，只在主界面显示横幅（`ConnectionBanner`），不换掉已有内容。
  */
 export function ConnectionGate({ children }: { children: ReactNode }) {
   const { boot } = useConnection();
@@ -24,11 +44,23 @@ export function ConnectionGate({ children }: { children: ReactNode }) {
       (boot.kind === 'ready' && connection.phase === 'connecting'),
   );
   if (boot.kind === 'setup')
-    return <ConnectScreen error={boot.error} previous={boot.previous} />;
+    return (
+      <ConnectScreen
+        error={boot.error}
+        previous={boot.previous}
+        canGoBack={boot.canGoBack}
+        replaceProfileId={boot.replaceProfileId}
+      />
+    );
   if (boot.kind === 'loading')
     return <StateScreen busy={slow} title={slow ? '正在连接…' : ''} />;
   if (connection.phase === 'unauthorized')
-    return <Unauthorized error={connection.error} />;
+    return (
+      <RevokedUnauthorizedCard
+        connection={boot.connection}
+        error={connection.error}
+      />
+    );
   if (connection.everLive) return <>{children}</>;
   if (connection.phase === 'offline')
     return (
@@ -65,7 +97,7 @@ function StateScreen({
     >
       {busy ? (
         <Loader2
-          aria-hidden
+          aria-hidden="true"
           className="size-6 animate-spin text-muted-foreground"
         />
       ) : (
@@ -85,7 +117,7 @@ function StateScreen({
           {error.detail}
         </p>
       )}
-      {actions && <div className="mt-2 flex gap-2">{actions}</div>}
+      {actions && <div className="app-no-drag mt-2 flex gap-2">{actions}</div>}
     </div>
   );
 }
@@ -144,18 +176,57 @@ function Offline({
   );
 }
 
-function Unauthorized({ error }: { error: ErrorView | null }) {
-  const { boot, connect, disconnect } = useConnection();
-  const [busy, setBusy] = useState(false);
-  const [actionError, setActionError] = useState<ErrorView | null>(null);
-  const local = boot.kind === 'ready' && boot.connection.source === 'local';
+export interface RevokedUnauthorizedCardProps {
+  connection: SavedConnection;
+  error?: ErrorView | null;
+  /** 仅用于 Storybook/测试覆盖其余可切换主机列表。 */
+  otherProfilesOverride?: readonly SavedHostProfile[];
+}
 
-  const reloadLocal = async () => {
-    if (boot.kind !== 'ready') return;
+/**
+ * RFC-3A Wave 3 场景 2B：纯单色 `.security-surface` 401 吊销卡（零红/琥珀底色铺底、零灰字解释段落）。
+ */
+export function RevokedUnauthorizedCard({
+  connection,
+  otherProfilesOverride,
+}: RevokedUnauthorizedCardProps) {
+  const { pick } = useI18n();
+  const { switchProfile, openAddHost, disconnect } = useConnection();
+  const activeProfile = useActiveHostProfile();
+  const allProfiles = useHostProfiles();
+  const [busy, setBusy] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [actionError, setActionError] = useState<ErrorView | null>(null);
+
+  const currentProfileId = connection.profileId ?? activeProfile?.id;
+  const otherProfiles =
+    otherProfilesOverride ??
+    allProfiles.filter((p) => p.id !== currentProfileId);
+
+  const hostName =
+    connection.name ??
+    activeProfile?.name ??
+    deriveDefaultHostName(connection.source, connection.baseUrl);
+  const hostAddr = formatHostPort(connection.baseUrl);
+  const deviceName =
+    connection.deviceName ??
+    activeProfile?.deviceName ??
+    (connection.source === 'local'
+      ? pick({ zh: '本机服务', en: 'Local service' })
+      : pick({ zh: '桌面客户端', en: 'Desktop client' }));
+  const deviceId = connection.deviceId ?? activeProfile?.deviceId;
+
+  const handleRepair = async () => {
     setBusy(true);
     setActionError(null);
     try {
-      await connect(boot.connection, null);
+      if (openAddHost) {
+        openAddHost(
+          currentProfileId ? { replaceProfileId: currentProfileId } : undefined,
+        );
+      } else {
+        await disconnect(true);
+      }
     } catch (reason) {
       setActionError(describeError(reason));
     } finally {
@@ -163,11 +234,41 @@ function Unauthorized({ error }: { error: ErrorView | null }) {
     }
   };
 
-  const reconnect = async () => {
+  const handleSwitchOther = async () => {
+    setActionError(null);
+    if (otherProfiles.length === 0) {
+      setBusy(true);
+      try {
+        await disconnect(true);
+      } catch (reason) {
+        setActionError(describeError(reason));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    if (otherProfiles.length === 1 && switchProfile) {
+      const nextHost = otherProfiles[0];
+      if (!nextHost) return;
+      setBusy(true);
+      try {
+        await switchProfile(nextHost);
+      } catch (reason) {
+        setActionError(describeError(reason));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    setPickerOpen((prev) => !prev);
+  };
+
+  const handlePickProfile = async (profile: SavedHostProfile) => {
+    if (!switchProfile) return;
     setBusy(true);
     setActionError(null);
     try {
-      await disconnect(true);
+      await switchProfile(profile);
     } catch (reason) {
       setActionError(describeError(reason));
     } finally {
@@ -176,32 +277,113 @@ function Unauthorized({ error }: { error: ErrorView | null }) {
   };
 
   return (
-    <StateScreen
-      icon={<KeyRound />}
-      title="Token 被拒绝"
-      detail={
-        local
-          ? '本机服务的 Token 和 App 读到的不一致，服务可能换了 Token。'
-          : 'Token 无效或已经失效。请在服务所在的机器上运行 ello token 获取新的。'
-      }
-      error={actionError ?? error}
-      actions={
-        <>
-          {local && (
-            <Button disabled={busy} onClick={() => void reloadLocal()}>
-              {busy && <Loader2 className="animate-spin" />}
-              重新读取本机 Token
-            </Button>
-          )}
-          <Button
-            variant={local ? 'outline' : 'default'}
-            disabled={busy}
-            onClick={() => void reconnect()}
+    <div
+      role="alert"
+      data-testid="revoked-401-screen"
+      className="app-drag-region flex h-dvh items-center justify-center bg-background p-6"
+    >
+      <div className="security-surface app-no-drag flex w-full max-w-[420px] flex-col gap-4 rounded-[12px] border border-border p-5">
+        <div className="flex items-center justify-between gap-2.5">
+          <div className="flex min-w-0 items-center gap-[9px]">
+            <span
+              aria-hidden="true"
+              className="size-[7px] shrink-0 rounded-full bg-[var(--destructive)]"
+            />
+            <h1 className="truncate text-[15px] font-semibold tracking-[-0.01em] text-foreground">
+              {pick({ zh: '设备访问权限已失效', en: 'Device access revoked' })}
+            </h1>
+          </div>
+          <span
+            data-testid="revoked-401-badge"
+            className="shrink-0 rounded-[5px] border border-border bg-muted px-[7px] py-[2px] font-mono text-[11px] font-medium text-muted-foreground"
           >
-            重新连接
+            401
+          </span>
+        </div>
+
+        <div className="flex flex-col divide-y divide-border rounded-[8px] border border-border bg-muted px-3 py-0.5">
+          <div className="flex h-[34px] items-center justify-between gap-3 text-[12.5px]">
+            <span className="shrink-0 text-muted-foreground">
+              {pick({ zh: '主机', en: 'Host' })}
+            </span>
+            <span className="flex min-w-0 items-center gap-1.5 text-foreground">
+              <span className="truncate font-medium">{hostName}</span>
+              <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground">
+                {hostAddr}
+              </span>
+            </span>
+          </div>
+          <div className="flex h-[34px] items-center justify-between gap-3 text-[12.5px]">
+            <span className="shrink-0 text-muted-foreground">
+              {pick({ zh: '设备', en: 'Device' })}
+            </span>
+            <span className="flex min-w-0 items-center gap-1.5 text-foreground">
+              <span className="truncate font-medium">{deviceName}</span>
+              {deviceId && (
+                <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground">
+                  {deviceId}
+                </span>
+              )}
+            </span>
+          </div>
+        </div>
+
+        {actionError && (
+          <p className="text-[12px] text-[var(--destructive)]">
+            {actionError.text}
+          </p>
+        )}
+
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            data-testid="revoked-repair-btn"
+            disabled={busy}
+            onClick={() => void handleRepair()}
+            className="h-[34px] flex-1 rounded-[7px]"
+          >
+            {busy && <Loader2 className="animate-spin" />}
+            {pick({ zh: '重新配对', en: 'Pair again' })}
           </Button>
-        </>
-      }
-    />
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="revoked-switch-host-btn"
+            disabled={busy}
+            onClick={() => void handleSwitchOther()}
+            className="h-[34px] flex-1 rounded-[7px]"
+          >
+            {otherProfiles.length > 0
+              ? pick({ zh: '切换其他主机', en: 'Switch host' })
+              : pick({ zh: '返回连接页', en: 'Back to connect' })}
+          </Button>
+        </div>
+
+        {pickerOpen && otherProfiles.length > 1 && (
+          <div
+            role="listbox"
+            aria-label={pick({ zh: '选择其他主机', en: 'Choose another host' })}
+            className="flex flex-col divide-y divide-border rounded-[8px] border border-border bg-muted/60"
+          >
+            {otherProfiles.map((profile) => (
+              <button
+                key={profile.id}
+                type="button"
+                role="option"
+                aria-selected={false}
+                disabled={busy}
+                onClick={() => void handlePickProfile(profile)}
+                className="flex h-8 items-center justify-between gap-2 px-3 text-left text-[12.5px] text-foreground transition-colors first:rounded-t-[7px] last:rounded-b-[7px] hover:bg-accent"
+              >
+                <span className="truncate font-medium">{profile.name}</span>
+                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  {formatHostPort(profile.baseUrl)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

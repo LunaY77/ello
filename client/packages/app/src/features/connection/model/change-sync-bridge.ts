@@ -476,9 +476,15 @@ export class ChangeSyncBridge {
           }
           break;
         }
+        case 'device': {
+          void qc.invalidateQueries({ queryKey: queryKeys.devices() });
+          void qc.invalidateQueries({ queryKey: queryKeys.hosts() });
+          break;
+        }
         case 'host_bridge': {
           needsHealth = true;
           void qc.invalidateQueries({ queryKey: queryKeys.hosts() });
+          void qc.invalidateQueries({ queryKey: queryKeys.devices() });
           break;
         }
         default:

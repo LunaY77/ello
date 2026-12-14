@@ -7,7 +7,7 @@ import { clamp } from '@/utils/clamp';
 
 export const PREFS_KEY = 'ello.prefs';
 /** 改动版本号时同步 `public/theme-boot.js`。 */
-const VERSION = 5;
+const VERSION = 6;
 
 export type Theme = 'system' | 'light' | 'dark';
 export const FONT_SIZE = { min: 12, max: 18, default: 14 } as const;
@@ -18,9 +18,87 @@ export const RIGHT_PANEL_WIDTH = { min: 320, max: 760, default: 440 } as const;
 export const MC_DRAWER_WIDTH = { min: 300, max: 680, default: 380 } as const;
 export type SidebarSortMode = 'recent' | 'activity' | 'manual';
 
-export interface SavedConnection {
-  source: 'local' | 'manual';
+export type HostProfileSource = 'local' | 'paired' | 'manual';
+
+/** 本机直连默认书签 ID 与 v5->v6 迁移旧单远端书签 ID（与 Electron `DesktopTokenStore` 对齐）。 */
+export const HOST_PROFILE_ID_LOCAL = 'host_local';
+export const HOST_PROFILE_ID_LEGACY_REMOTE = 'host_legacy_remote';
+
+const SAFE_HOST_PROFILE_ID_RE = /^[A-Za-z0-9_-]{1,96}$/;
+
+/**
+ * 多主机书签结构（RFC-3A Wave 3，`ello.prefs` v6）：
+ * 仅持久化非敏感主机元数据与公钥指纹；任何设备/访问凭据均严禁写入 `localStorage`。
+ */
+export interface SavedHostProfile {
+  id: string;
+  name: string;
+  source: HostProfileSource;
   baseUrl: string;
+  serverId?: string;
+  serverPublicKey?: string;
+  serverFingerprint?: string;
+  deviceId?: string;
+  deviceName?: string;
+  lastConnectedAt?: string;
+}
+
+export interface SavedConnection {
+  source: HostProfileSource;
+  baseUrl: string;
+  profileId?: string;
+  name?: string;
+  serverId?: string;
+  serverPublicKey?: string;
+  serverFingerprint?: string;
+  deviceId?: string;
+  deviceName?: string;
+}
+
+/** 生成符合 Electron `validateProfileId` 安全白名单的新主机书签 ID。 */
+export function generateHostProfileId(): string {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return `host_prof_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  }
+  return `host_prof_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 根据连接来源与端点地址推导可读的默认主机展示名。 */
+export function deriveDefaultHostName(
+  source: HostProfileSource,
+  baseUrl: string,
+): string {
+  if (source === 'local') return '本机服务';
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.host || baseUrl;
+  } catch {
+    return baseUrl;
+  }
+}
+
+/** 将 `SavedHostProfile` 转换为供连接层使用的 `SavedConnection`。 */
+export function hostProfileToConnection(
+  profile: SavedHostProfile,
+): SavedConnection {
+  return {
+    source: profile.source,
+    baseUrl: profile.baseUrl,
+    profileId: profile.id,
+    name: profile.name,
+    ...(profile.serverId ? { serverId: profile.serverId } : {}),
+    ...(profile.serverPublicKey
+      ? { serverPublicKey: profile.serverPublicKey }
+      : {}),
+    ...(profile.serverFingerprint
+      ? { serverFingerprint: profile.serverFingerprint }
+      : {}),
+    ...(profile.deviceId ? { deviceId: profile.deviceId } : {}),
+    ...(profile.deviceName ? { deviceName: profile.deviceName } : {}),
+  };
 }
 
 export const NOTIFICATION_KINDS = [
@@ -320,6 +398,10 @@ export interface PrefsState {
   /** 右侧工作台持久化标签页（唯一由 `prefs.ts` 落盘，彻底修复刷新丢失）。 */
   workbenchTabs: PanelTab[];
   connection: SavedConnection | null;
+  /** 已保存多主机书签列表（RFC-3A Wave 3，绝不存储明文凭据）。 */
+  hostProfiles: SavedHostProfile[];
+  /** 当前激活主机书签 ID。 */
+  activeHostProfileId: string | null;
   notifications: NotificationPrefs;
   terminal: TerminalPrefs;
 }
@@ -349,6 +431,12 @@ export interface PrefsActions {
   toggleFolderCollapsed: (folderId: string) => void;
   setWorkbenchTabs: (tabs: readonly PanelTab[]) => void;
   saveConnection: (connection: SavedConnection | null) => void;
+  upsertHostProfile: (
+    profile: SavedHostProfile,
+    options?: { activate?: boolean },
+  ) => void;
+  removeHostProfile: (profileId: string) => void;
+  setActiveHostProfile: (profileId: string | null) => void;
   setNotification: (key: NotificationToggleKey, value: boolean) => void;
   setDnd: (patch: Partial<NotificationDnd>) => void;
   setNotificationPreset: (preset: NotificationPreset) => void;
@@ -400,6 +488,8 @@ function createInitialPrefsState(): PrefsState {
     collapsedFolderIds: [],
     workbenchTabs: hydrateWorkbenchTabs(),
     connection: null,
+    hostProfiles: [],
+    activeHostProfileId: null,
     notifications: {
       ...DEFAULT_NOTIFICATIONS,
       dnd: {
@@ -561,6 +651,141 @@ function sanitizeTerminal(saved: Record<string, unknown>): TerminalPrefs {
   };
 }
 
+function isHostProfileSource(value: unknown): value is HostProfileSource {
+  return value === 'local' || value === 'paired' || value === 'manual';
+}
+
+function optionalNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function sanitizeSavedConnection(raw: unknown): SavedConnection | null {
+  if (
+    !isRecord(raw) ||
+    !isHostProfileSource(raw.source) ||
+    typeof raw.baseUrl !== 'string' ||
+    !isAllowedBaseUrl(raw.baseUrl)
+  ) {
+    return null;
+  }
+  const baseUrl = normalizeBaseUrl(raw.baseUrl);
+  const profileId = optionalNonEmptyString(raw.profileId);
+  const name = optionalNonEmptyString(raw.name);
+  const serverId = optionalNonEmptyString(raw.serverId);
+  const serverPublicKey = optionalNonEmptyString(raw.serverPublicKey);
+  const serverFingerprint = optionalNonEmptyString(raw.serverFingerprint);
+  const deviceId = optionalNonEmptyString(raw.deviceId);
+  const deviceName = optionalNonEmptyString(raw.deviceName);
+  return {
+    source: raw.source,
+    baseUrl,
+    ...(profileId && SAFE_HOST_PROFILE_ID_RE.test(profileId)
+      ? { profileId }
+      : {}),
+    ...(name ? { name } : {}),
+    ...(serverId ? { serverId } : {}),
+    ...(serverPublicKey ? { serverPublicKey } : {}),
+    ...(serverFingerprint ? { serverFingerprint } : {}),
+    ...(deviceId ? { deviceId } : {}),
+    ...(deviceName ? { deviceName } : {}),
+  };
+}
+
+/** 清洗持久化的多主机书签数组：严格过滤非法 URL/ID、去重并剥离任何非白名单字段。 */
+export function sanitizeHostProfiles(raw: unknown): SavedHostProfile[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: SavedHostProfile[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = optionalNonEmptyString(item.id);
+    if (!id || !SAFE_HOST_PROFILE_ID_RE.test(id) || seen.has(id)) continue;
+    if (!isHostProfileSource(item.source)) continue;
+    if (typeof item.baseUrl !== 'string' || !isAllowedBaseUrl(item.baseUrl)) {
+      continue;
+    }
+    const baseUrl = normalizeBaseUrl(item.baseUrl);
+    const name =
+      optionalNonEmptyString(item.name) ??
+      deriveDefaultHostName(item.source, baseUrl);
+    const serverId = optionalNonEmptyString(item.serverId);
+    const serverPublicKey = optionalNonEmptyString(item.serverPublicKey);
+    const serverFingerprint = optionalNonEmptyString(item.serverFingerprint);
+    const deviceId = optionalNonEmptyString(item.deviceId);
+    const deviceName = optionalNonEmptyString(item.deviceName);
+    const lastConnectedAt = optionalNonEmptyString(item.lastConnectedAt);
+    seen.add(id);
+    out.push({
+      id,
+      name,
+      source: item.source,
+      baseUrl,
+      ...(serverId ? { serverId } : {}),
+      ...(serverPublicKey ? { serverPublicKey } : {}),
+      ...(serverFingerprint ? { serverFingerprint } : {}),
+      ...(deviceId ? { deviceId } : {}),
+      ...(deviceName ? { deviceName } : {}),
+      ...(lastConnectedAt ? { lastConnectedAt } : {}),
+    });
+  }
+  return out;
+}
+
+function buildProfileFromConnection(
+  connection: SavedConnection,
+  existingProfiles: readonly SavedHostProfile[],
+): SavedHostProfile {
+  const normalizedUrl = normalizeBaseUrl(connection.baseUrl);
+  const existing =
+    (connection.profileId
+      ? existingProfiles.find((p) => p.id === connection.profileId)
+      : undefined) ??
+    existingProfiles.find(
+      (p) => p.source === connection.source && p.baseUrl === normalizedUrl,
+    );
+  const id =
+    connection.profileId ??
+    existing?.id ??
+    (connection.source === 'local'
+      ? HOST_PROFILE_ID_LOCAL
+      : existingProfiles.length === 0 && connection.source === 'manual'
+        ? HOST_PROFILE_ID_LEGACY_REMOTE
+        : generateHostProfileId());
+  return {
+    id,
+    name:
+      connection.name ??
+      existing?.name ??
+      deriveDefaultHostName(connection.source, normalizedUrl),
+    source: connection.source,
+    baseUrl: normalizedUrl,
+    ...((connection.serverId ?? existing?.serverId)
+      ? { serverId: connection.serverId ?? existing?.serverId }
+      : {}),
+    ...((connection.serverPublicKey ?? existing?.serverPublicKey)
+      ? {
+          serverPublicKey:
+            connection.serverPublicKey ?? existing?.serverPublicKey,
+        }
+      : {}),
+    ...((connection.serverFingerprint ?? existing?.serverFingerprint)
+      ? {
+          serverFingerprint:
+            connection.serverFingerprint ?? existing?.serverFingerprint,
+        }
+      : {}),
+    ...((connection.deviceId ?? existing?.deviceId)
+      ? { deviceId: connection.deviceId ?? existing?.deviceId }
+      : {}),
+    ...((connection.deviceName ?? existing?.deviceName)
+      ? { deviceName: connection.deviceName ?? existing?.deviceName }
+      : {}),
+    lastConnectedAt: existing?.lastConnectedAt ?? new Date().toISOString(),
+  };
+}
+
 /** 读回的持久化数据逐字段校验：越界钳制，非法字段回退缺省值。 */
 export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   if (!isRecord(raw)) return {};
@@ -643,16 +868,59 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   if ('workbenchTabs' in raw && Array.isArray(raw.workbenchTabs)) {
     out.workbenchTabs = sanitizePanelTabs(raw.workbenchTabs);
   }
+  const cleanConnection = sanitizeSavedConnection(raw.connection);
+  if (cleanConnection) {
+    out.connection = cleanConnection;
+  }
+  if ('hostProfiles' in raw && Array.isArray(raw.hostProfiles)) {
+    out.hostProfiles = sanitizeHostProfiles(raw.hostProfiles);
+  }
   if (
-    isRecord(raw.connection) &&
-    (raw.connection.source === 'local' || raw.connection.source === 'manual') &&
-    typeof raw.connection.baseUrl === 'string' &&
-    isAllowedBaseUrl(raw.connection.baseUrl)
+    typeof raw.activeHostProfileId === 'string' &&
+    SAFE_HOST_PROFILE_ID_RE.test(raw.activeHostProfileId)
   ) {
-    out.connection = {
-      source: raw.connection.source,
-      baseUrl: normalizeBaseUrl(raw.connection.baseUrl),
+    out.activeHostProfileId = raw.activeHostProfileId;
+  } else if (raw.activeHostProfileId === null) {
+    out.activeHostProfileId = null;
+  }
+  // v5 -> v6 平滑迁移：当旧版数据存在单连接但尚无 hostProfiles 时自动转为首条 SavedHostProfile
+  if (cleanConnection && (!out.hostProfiles || out.hostProfiles.length === 0)) {
+    const migrated: SavedHostProfile = {
+      id:
+        cleanConnection.profileId ??
+        (cleanConnection.source === 'local'
+          ? HOST_PROFILE_ID_LOCAL
+          : HOST_PROFILE_ID_LEGACY_REMOTE),
+      name:
+        cleanConnection.name ??
+        deriveDefaultHostName(cleanConnection.source, cleanConnection.baseUrl),
+      source: cleanConnection.source,
+      baseUrl: cleanConnection.baseUrl,
+      ...(cleanConnection.serverId
+        ? { serverId: cleanConnection.serverId }
+        : {}),
+      ...(cleanConnection.serverPublicKey
+        ? { serverPublicKey: cleanConnection.serverPublicKey }
+        : {}),
+      ...(cleanConnection.serverFingerprint
+        ? { serverFingerprint: cleanConnection.serverFingerprint }
+        : {}),
+      ...(cleanConnection.deviceId
+        ? { deviceId: cleanConnection.deviceId }
+        : {}),
+      ...(cleanConnection.deviceName
+        ? { deviceName: cleanConnection.deviceName }
+        : {}),
     };
+    out.hostProfiles = [migrated];
+    out.activeHostProfileId = migrated.id;
+  } else if (out.hostProfiles && out.activeHostProfileId) {
+    const exists = out.hostProfiles.some(
+      (p) => p.id === out.activeHostProfileId,
+    );
+    if (!exists) {
+      out.activeHostProfileId = out.hostProfiles[0]?.id ?? null;
+    }
   }
   if (isRecord(raw.notifications))
     out.notifications = sanitizeNotifications(raw.notifications);
@@ -660,7 +928,7 @@ export function sanitizePrefs(raw: unknown): Partial<PrefsState> {
   return out;
 }
 
-/** 唯一持久化到 `localStorage`（`ello.prefs` v5）的私有 Store，严禁直接裸导出。 */
+/** 唯一持久化到 `localStorage`（`ello.prefs` v6）的私有 Store，严禁直接裸导出。 */
 const usePrefsStore = create<PrefsStore>()(
   persist(
     (set) => ({
@@ -820,7 +1088,100 @@ const usePrefsStore = create<PrefsStore>()(
           set({ workbenchTabs: sanitizePanelTabs(tabs) });
         },
         saveConnection: (connection) => {
-          set({ connection });
+          if (connection === null) {
+            set({ connection: null, activeHostProfileId: null });
+            return;
+          }
+          set((s) => {
+            const profile = buildProfileFromConnection(
+              connection,
+              s.hostProfiles,
+            );
+            const exists = s.hostProfiles.some((p) => p.id === profile.id);
+            const hostProfiles = exists
+              ? s.hostProfiles.map((p) =>
+                  p.id === profile.id
+                    ? {
+                        ...p,
+                        ...profile,
+                        lastConnectedAt: new Date().toISOString(),
+                      }
+                    : p,
+                )
+              : [
+                  ...s.hostProfiles,
+                  { ...profile, lastConnectedAt: new Date().toISOString() },
+                ];
+            return {
+              connection,
+              hostProfiles,
+              activeHostProfileId: profile.id,
+            };
+          });
+        },
+        upsertHostProfile: (profile, options) => {
+          set((s) => {
+            const normalized: SavedHostProfile = {
+              ...profile,
+              baseUrl: normalizeBaseUrl(profile.baseUrl),
+              name:
+                profile.name.trim() ||
+                deriveDefaultHostName(profile.source, profile.baseUrl),
+            };
+            const exists = s.hostProfiles.some((p) => p.id === normalized.id);
+            const hostProfiles = exists
+              ? s.hostProfiles.map((p) =>
+                  p.id === normalized.id ? { ...p, ...normalized } : p,
+                )
+              : [...s.hostProfiles, normalized];
+            const shouldActivate = options?.activate ?? false;
+            return {
+              hostProfiles,
+              ...(shouldActivate
+                ? {
+                    activeHostProfileId: normalized.id,
+                    connection: hostProfileToConnection(normalized),
+                  }
+                : {}),
+            };
+          });
+        },
+        removeHostProfile: (profileId) => {
+          set((s) => {
+            const hostProfiles = s.hostProfiles.filter(
+              (p) => p.id !== profileId,
+            );
+            if (s.activeHostProfileId !== profileId) {
+              return { hostProfiles };
+            }
+            const fallback = hostProfiles[0] ?? null;
+            return {
+              hostProfiles,
+              activeHostProfileId: fallback?.id ?? null,
+              connection: fallback ? hostProfileToConnection(fallback) : null,
+            };
+          });
+        },
+        setActiveHostProfile: (profileId) => {
+          set((s) => {
+            if (profileId === null) {
+              return { activeHostProfileId: null, connection: null };
+            }
+            const target = s.hostProfiles.find((p) => p.id === profileId);
+            if (!target) return s;
+            const nowIso = new Date().toISOString();
+            const updated: SavedHostProfile = {
+              ...target,
+              lastConnectedAt: nowIso,
+            };
+            return {
+              hostProfiles: s.hostProfiles.map((p) =>
+                p.id === profileId ? updated : p,
+              ),
+              activeHostProfileId: profileId,
+              connection: hostProfileToConnection(updated),
+            };
+          });
         },
         setNotification: (key, value) => {
           set((s) => ({
@@ -893,7 +1254,7 @@ const usePrefsStore = create<PrefsStore>()(
       storage: createJSONStorage(() => localStorage),
       migrate: (persisted, version) => {
         const base = createInitialPrefsState();
-        return version === 3 || version === 4
+        return version === 3 || version === 4 || version === 5
           ? { ...base, ...sanitizePrefs(persisted) }
           : base;
       },
@@ -926,6 +1287,8 @@ const usePrefsStore = create<PrefsStore>()(
         collapsedFolderIds,
         workbenchTabs,
         connection,
+        hostProfiles,
+        activeHostProfileId,
         notifications,
         terminal,
       }) => ({
@@ -944,6 +1307,8 @@ const usePrefsStore = create<PrefsStore>()(
         collapsedFolderIds,
         workbenchTabs,
         connection,
+        hostProfiles,
+        activeHostProfileId,
         notifications,
         terminal,
       }),
@@ -973,6 +1338,15 @@ export const useCollapsedFolderIds = () =>
   usePrefsStore((s) => s.collapsedFolderIds);
 export const useWorkbenchTabsPref = () => usePrefsStore((s) => s.workbenchTabs);
 export const useSavedConnection = () => usePrefsStore((s) => s.connection);
+export const useHostProfiles = () => usePrefsStore((s) => s.hostProfiles);
+export const useActiveHostProfileId = () =>
+  usePrefsStore((s) => s.activeHostProfileId);
+export const useActiveHostProfile = () =>
+  usePrefsStore((s) =>
+    s.activeHostProfileId
+      ? (s.hostProfiles.find((p) => p.id === s.activeHostProfileId) ?? null)
+      : null,
+  );
 export const useNotificationPrefs = () => usePrefsStore((s) => s.notifications);
 export const useDndPrefs = () => usePrefsStore((s) => s.notifications.dnd);
 export const useTerminalPrefs = () => usePrefsStore((s) => s.terminal);

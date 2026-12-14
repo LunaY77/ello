@@ -36,6 +36,8 @@ export interface ConnectionSessionOptions {
   backoff?: { initial: number; max: number };
   healthInterval?: number;
   queryClient?: QueryClient;
+  /** 收到 401 / WS 4401 时触发的额外回调（用于仅清理当前失效主机 Token，保留其他已保存主机）。 */
+  onUnauthorized?: () => void;
 }
 
 /**
@@ -57,6 +59,7 @@ export class ConnectionSession {
       if (this.#life.signal.aborted) return;
       this.#sync.stop();
       this.#streams.stop();
+      options.onUnauthorized?.();
       getConnectionActions().markUnauthorized(
         describeError(error ?? new ApiError(401, 'UNAUTHORIZED', '未授权')),
       );

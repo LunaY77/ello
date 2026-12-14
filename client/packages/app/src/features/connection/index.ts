@@ -10,8 +10,17 @@ export {
   type QuotaDisplayMode,
 } from './components/AgyQuotaPopover';
 export { ConnectionBanner } from './components/ConnectionBanner';
-export { ConnectionGate } from './components/ConnectionGate';
+export {
+  ConnectionGate,
+  RevokedUnauthorizedCard,
+  type RevokedUnauthorizedCardProps,
+} from './components/ConnectionGate';
 export { ConnectionProvider } from './components/ConnectionProvider';
+export {
+  HostSwitcher,
+  type HostSwitcherProps,
+  type HostVisualStatus,
+} from './components/HostSwitcher';
 export { ShellStatus } from './components/ShellStatus';
 export {
   ChangeSyncBridge,
@@ -27,6 +36,25 @@ export {
   webCredentials,
   type Credentials,
 } from './model/credentials';
+export {
+  b64urlDecodeNoPad,
+  b64urlEncodeNoPad,
+  buildPairingExchangeMessage,
+  computePublicKeyFingerprint,
+  defaultClientDeviceName,
+  detectClientDevicePlatform,
+  exchangePairingLink,
+  generatePairingChallenge,
+  PairingVerificationError,
+  parsePairingUri,
+  sha256Hex,
+  verifyPairingExchangeResponse,
+  type ExchangePairingLinkOptions,
+  type ParsedPairingUri,
+  type PairingParseErrorCode,
+  type PairingParseResult,
+} from './model/pairing';
+export { encodeQrMatrix, type QrMatrix } from './model/qr-svg';
 export type { OutgoingMessageOptions } from './model/outgoing-body';
 export { queryKeys } from './model/query-keys';
 export {
@@ -43,7 +71,9 @@ export {
   useCodeComments,
   useConnectors,
   useConnectorWhitelist,
+  useDevices,
   useHarnesses,
+  useHosts,
   useInbox,
   useObservabilityStatus,
   usePrimaryWorktreeId,
