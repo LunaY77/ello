@@ -22,7 +22,7 @@
 
 | Wave | 条目数 | 涵盖范围 |
 | :--- | ---: | :--- |
-| `M1-A` | 87 | 按总执行计划认领并在合入前完成 `parity-verified` 闭环 |
+| `M1-A` | 87 | **87 / 87（100% `parity-verified`）**：M1-A1~A4 真库接线、CLI、黑盒 Golden 与 87 条对照项全部闭环 |
 | `M1-B` | 258 | 按总执行计划认领并在合入前完成 `parity-verified` 闭环 |
 | `M2-A` | 19 | 按总执行计划认领并在合入前完成 `parity-verified` 闭环 |
 | `M2-B` | 151 | 按总执行计划认领并在合入前完成 `parity-verified` 闭环 |
@@ -31,8 +31,8 @@
 
 | ID | Wave | Method | Path | Tag | 旧 Python 源码 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `HTTP-001` | `M1-A` | `POST` | `/v1/auth/stream-ticket` | `bootstrap` | `python/packages/ello/src/ello/api/v1/bootstrap.py` | `pending` |
-| `HTTP-002` | `M1-A` | `GET` | `/v1/bootstrap` | `bootstrap` | `python/packages/ello/src/ello/api/v1/bootstrap.py` | `pending` |
+| `HTTP-001` | `M1-A` | `POST` | `/v1/auth/stream-ticket` | `bootstrap` | `python/packages/ello/src/ello/api/v1/bootstrap.py` | `parity-verified` |
+| `HTTP-002` | `M1-A` | `GET` | `/v1/bootstrap` | `bootstrap` | `python/packages/ello/src/ello/api/v1/bootstrap.py` | `parity-verified` |
 | `HTTP-003` | `M1-B` | `GET` | `/v1/bot-folders` | `bot-folders` | `python/packages/ello/src/ello/api/v1/bot_folders.py` | `pending` |
 | `HTTP-004` | `M1-B` | `POST` | `/v1/bot-folders` | `bot-folders` | `python/packages/ello/src/ello/api/v1/bot_folders.py` | `pending` |
 | `HTTP-005` | `M1-B` | `DELETE` | `/v1/bot-folders/{folder_id}` | `bot-folders` | `python/packages/ello/src/ello/api/v1/bot_folders.py` | `pending` |
@@ -100,11 +100,11 @@
 | `HTTP-067` | `M2-B` | `GET` | `/v1/connectors/{cid}/whitelist` | `connectors` | `python/packages/ello/src/ello/api/v1/connectors.py` | `pending` |
 | `HTTP-068` | `M2-B` | `POST` | `/v1/connectors/{cid}/whitelist` | `connectors` | `python/packages/ello/src/ello/api/v1/connectors.py` | `pending` |
 | `HTTP-069` | `M2-B` | `DELETE` | `/v1/connectors/{cid}/whitelist/{peer_id}` | `connectors` | `python/packages/ello/src/ello/api/v1/connectors.py` | `pending` |
-| `HTTP-070` | `M1-A` | `GET` | `/v1/devices` | `devices` | `python/packages/ello/src/ello/api/v1/devices.py` | `pending` |
-| `HTTP-071` | `M1-A` | `DELETE` | `/v1/devices/{device_id}` | `devices` | `python/packages/ello/src/ello/api/v1/devices.py` | `pending` |
-| `HTTP-072` | `M1-A` | `PATCH` | `/v1/devices/{device_id}` | `devices` | `python/packages/ello/src/ello/api/v1/devices.py` | `pending` |
-| `HTTP-073` | `M1-A` | `GET` | `/v1/events/changes` | `events` | `python/packages/ello/src/ello/api/v1/events.py` | `pending` |
-| `HTTP-074` | `M1-A` | `GET` | `/v1/events/stream` | `events` | `python/packages/ello/src/ello/api/v1/events.py` | `pending` |
+| `HTTP-070` | `M1-A` | `GET` | `/v1/devices` | `devices` | `python/packages/ello/src/ello/api/v1/devices.py` | `parity-verified` |
+| `HTTP-071` | `M1-A` | `DELETE` | `/v1/devices/{device_id}` | `devices` | `python/packages/ello/src/ello/api/v1/devices.py` | `parity-verified` |
+| `HTTP-072` | `M1-A` | `PATCH` | `/v1/devices/{device_id}` | `devices` | `python/packages/ello/src/ello/api/v1/devices.py` | `parity-verified` |
+| `HTTP-073` | `M1-A` | `GET` | `/v1/events/changes` | `events` | `python/packages/ello/src/ello/api/v1/events.py` | `parity-verified` |
+| `HTTP-074` | `M1-A` | `GET` | `/v1/events/stream` | `events` | `python/packages/ello/src/ello/api/v1/events.py` | `parity-verified` |
 | `HTTP-075` | `M1-B` | `GET` | `/v1/fs/dirs` | `fs` | `python/packages/ello/src/ello/api/v1/fs.py` | `pending` |
 | `HTTP-076` | `M1-B` | `GET` | `/v1/harnesses` | `harnesses` | `python/packages/ello/src/ello/api/v1/harnesses.py` | `pending` |
 | `HTTP-077` | `M1-B` | `POST` | `/v1/harnesses/agy/auth/cancel` | `harnesses` | `python/packages/ello/src/ello/api/v1/harnesses.py` | `pending` |
@@ -115,7 +115,7 @@
 | `HTTP-082` | `M1-B` | `GET` | `/v1/harnesses/agy/quota` | `harnesses` | `python/packages/ello/src/ello/api/v1/harnesses.py` | `pending` |
 | `HTTP-083` | `M1-B` | `POST` | `/v1/harnesses/agy/quota/refresh` | `harnesses` | `python/packages/ello/src/ello/api/v1/harnesses.py` | `pending` |
 | `HTTP-084` | `M1-B` | `POST` | `/v1/harnesses/probe` | `harnesses` | `python/packages/ello/src/ello/api/v1/harnesses.py` | `pending` |
-| `HTTP-085` | `M1-A` | `GET` | `/v1/health` | `bootstrap` | `python/packages/ello/src/ello/api/v1/bootstrap.py` | `pending` |
+| `HTTP-085` | `M1-A` | `GET` | `/v1/health` | `bootstrap` | `python/packages/ello/src/ello/api/v1/bootstrap.py` | `parity-verified` |
 | `HTTP-086` | `M2-A` | `GET` | `/v1/hosts` | `browser` | `python/packages/ello/src/ello/api/v1/browser_ws.py` | `pending` |
 | `HTTP-087` | `M1-B` | `GET` | `/v1/inbox` | `inbox` | `python/packages/ello/src/ello/api/v1/inbox.py` | `pending` |
 | `HTTP-088` | `M1-B` | `GET` | `/v1/inbox/{item_id}` | `inbox` | `python/packages/ello/src/ello/api/v1/inbox.py` | `pending` |
@@ -132,9 +132,9 @@
 | `HTTP-099` | `M1-B` | `POST` | `/v1/items/{item_id}/links` | `items` | `python/packages/ello/src/ello/api/v1/items.py` | `pending` |
 | `HTTP-100` | `M1-B` | `DELETE` | `/v1/items/{item_id}/links/{link_id}` | `items` | `python/packages/ello/src/ello/api/v1/items.py` | `pending` |
 | `HTTP-101` | `M2-B` | `GET` | `/v1/observability/status` | `observability` | `python/packages/ello/src/ello/api/v1/observability.py` | `pending` |
-| `HTTP-102` | `M1-A` | `POST` | `/v1/pairing/codes` | `pairing` | `python/packages/ello/src/ello/api/v1/pairing.py` | `pending` |
-| `HTTP-103` | `M1-A` | `DELETE` | `/v1/pairing/codes/{pair_id}` | `pairing` | `python/packages/ello/src/ello/api/v1/pairing.py` | `pending` |
-| `HTTP-104` | `M1-A` | `POST` | `/v1/pairing/exchange` | `pairing` | `python/packages/ello/src/ello/api/v1/pairing.py` | `pending` |
+| `HTTP-102` | `M1-A` | `POST` | `/v1/pairing/codes` | `pairing` | `python/packages/ello/src/ello/api/v1/pairing.py` | `parity-verified` |
+| `HTTP-103` | `M1-A` | `DELETE` | `/v1/pairing/codes/{pair_id}` | `pairing` | `python/packages/ello/src/ello/api/v1/pairing.py` | `parity-verified` |
+| `HTTP-104` | `M1-A` | `POST` | `/v1/pairing/exchange` | `pairing` | `python/packages/ello/src/ello/api/v1/pairing.py` | `parity-verified` |
 | `HTTP-105` | `M1-B` | `GET` | `/v1/projects` | `projects` | `python/packages/ello/src/ello/api/v1/projects.py` | `pending` |
 | `HTTP-106` | `M1-B` | `POST` | `/v1/projects` | `projects` | `python/packages/ello/src/ello/api/v1/projects.py` | `pending` |
 | `HTTP-107` | `M1-B` | `DELETE` | `/v1/projects/{pid}` | `projects` | `python/packages/ello/src/ello/api/v1/projects.py` | `pending` |
@@ -180,8 +180,8 @@
 | `HTTP-147` | `M1-B` | `GET` | `/v1/sessions/{sid}/stream` | `sessions` | `python/packages/ello/src/ello/api/v1/sessions.py` | `pending` |
 | `HTTP-148` | `M1-B` | `GET` | `/v1/sessions/{sid}/visuals/{filename}` | `workbench` | `python/packages/ello/src/ello/api/v1/workbench.py` | `pending` |
 | `HTTP-149` | `M1-B` | `GET` | `/v1/sessions/{sid}/visuals/image` | `workbench` | `python/packages/ello/src/ello/api/v1/workbench.py` | `pending` |
-| `HTTP-150` | `M1-A` | `GET` | `/v1/settings` | `settings` | `python/packages/ello/src/ello/api/v1/settings.py` | `pending` |
-| `HTTP-151` | `M1-A` | `PATCH` | `/v1/settings` | `settings` | `python/packages/ello/src/ello/api/v1/settings.py` | `pending` |
+| `HTTP-150` | `M1-A` | `GET` | `/v1/settings` | `settings` | `python/packages/ello/src/ello/api/v1/settings.py` | `parity-verified` |
+| `HTTP-151` | `M1-A` | `PATCH` | `/v1/settings` | `settings` | `python/packages/ello/src/ello/api/v1/settings.py` | `parity-verified` |
 | `HTTP-152` | `M2-A` | `GET` | `/v1/skills` | `skills` | `python/packages/ello/src/ello/api/v1/skills.py` | `pending` |
 | `HTTP-153` | `M2-B` | `GET` | `/v1/swarms/{swarm_id}/messages` | `swarm` | `python/packages/ello/src/ello/api/v1/swarm.py` | `pending` |
 | `HTTP-154` | `M2-B` | `GET` | `/v1/swarms/{swarm_id}/tasks` | `swarm` | `python/packages/ello/src/ello/api/v1/swarm.py` | `pending` |
@@ -349,17 +349,17 @@
 | `RT-SSE-G-023` | `M1-B` | `entity.changed` | `git` | Global SSE 实体增量变更帧（entity=git, op=created\|updated\|deleted） | `pending` |
 | `RT-SSE-G-024` | `M2-B` | `entity.changed` | `browser` | Global SSE 实体增量变更帧（entity=browser, op=created\|updated\|deleted） | `pending` |
 | `RT-SSE-G-025` | `M2-B` | `entity.changed` | `design` | Global SSE 实体增量变更帧（entity=design, op=created\|updated\|deleted） | `pending` |
-| `RT-SSE-G-026` | `M1-A` | `entity.changed` | `device` | Global SSE 实体增量变更帧（entity=device, op=created\|updated\|deleted） | `pending` |
-| `RT-SSE-G-027` | `M1-A` | `entity.changed` | `host_bridge` | Global SSE 实体增量变更帧（entity=host_bridge, op=created\|updated\|deleted） | `pending` |
-| `RT-SSE-G-028` | `M1-A` | `entity.changed` | `settings` | Global SSE 实体增量变更帧（entity=settings, op=created\|updated\|deleted） | `pending` |
+| `RT-SSE-G-026` | `M1-A` | `entity.changed` | `device` | Global SSE 实体增量变更帧（entity=device, op=created\|updated\|deleted） | `parity-verified` |
+| `RT-SSE-G-027` | `M1-A` | `entity.changed` | `host_bridge` | Global SSE 实体增量变更帧（entity=host_bridge, op=created\|updated\|deleted） | `parity-verified` |
+| `RT-SSE-G-028` | `M1-A` | `entity.changed` | `settings` | Global SSE 实体增量变更帧（entity=settings, op=created\|updated\|deleted） | `parity-verified` |
 | `RT-SSE-G-029` | `M2-B` | `browser.tab_updated` | `browser` | 浏览器标签页权威状态变更（强制使用 browser_tab_id，禁用 browser_page_id） | `pending` |
 | `RT-SSE-G-030` | `M2-B` | `design.annotations_changed` | `design` | 多端未发送页面批注草稿同步事件 | `pending` |
 | `RT-SSE-G-031` | `M2-B` | `swarm.task_updated` | `swarm_task` | Swarm 任务状态与权威 active_dispatch_id 变更事件 | `pending` |
 | `RT-SSE-G-032` | `M2-B` | `swarm.dispatch_updated` | `swarm_dispatch` | Swarm 派发尝试与 Fencing 状态变更事件 | `pending` |
 | `RT-SSE-G-033` | `M2-B` | `bot.message_created` | `bot_message` | Bot 邮箱新消息入队通知事件 | `pending` |
 | `RT-SSE-G-034` | `M2-B` | `bot.message_consumed` | `bot_message` | Bot 邮箱消息已消费通知事件 | `pending` |
-| `RT-SSE-G-035` | `M1-A` | `resync_required` | `system` | 游标淘汰/超前/非法/慢消费者重同步通知帧（不推进 Last-Event-ID） | `pending` |
-| `RT-SSE-G-036` | `M1-A` | `: ping` | `system` | 15s 心跳注释帧，用于全平台（尤其 Windows）写错断连即时检测 | `pending` |
+| `RT-SSE-G-035` | `M1-A` | `resync_required` | `system` | 游标淘汰/超前/非法/慢消费者重同步通知帧（不推进 Last-Event-ID） | `parity-verified` |
+| `RT-SSE-G-036` | `M1-A` | `: ping` | `system` | 15s 心跳注释帧，用于全平台（尤其 Windows）写错断连即时检测 | `parity-verified` |
 
 ## 5. Session SSE 实时事件（`GET /v1/sessions/{session_id}/stream`）
 
