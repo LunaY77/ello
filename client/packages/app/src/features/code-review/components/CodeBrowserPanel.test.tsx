@@ -473,4 +473,71 @@ describe('CodeBrowserPanel', () => {
       );
     });
   });
+
+  it('switches to Diff mode with Split/Unified toggle, Hunk stage/unstage/discard, and inline CodeCommentCard review', async () => {
+    const user = userEvent.setup();
+    const backend = new FakeBackend();
+    renderWithProviders(
+      <CodeBrowserPanel
+        file={SAMPLE_FILE}
+        sessionId="s-acl"
+        worktreeId={SEED_WORKTREE_IDS.elloMain}
+      />,
+      { shell: createTestShell(backend) },
+    );
+
+    const diffTab = await screen.findByTestId('code-browser-mode-diff');
+    await user.click(diffTab);
+
+    const diffViewer = await screen.findByTestId('code-browser-pierre-diff');
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
+
+    // Toggle to Split view and back
+    await user.click(within(diffViewer).getByTestId('diff-mode-split'));
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'split');
+    await user.click(within(diffViewer).getByTestId('diff-mode-unified'));
+    expect(diffViewer).toHaveAttribute('data-diff-style', 'unified');
+
+    // Select an addition line in Diff mode and add an inline CodeCommentCard
+    const addRow = diffViewer.querySelector<HTMLElement>(
+      'tr[data-diff-line="add"]',
+    );
+    if (!addRow) throw new Error('missing diff add row');
+    fireEvent.click(addRow);
+
+    await user.click(screen.getByRole('button', { name: '批注' }));
+    const editor = screen.getByPlaceholderText('写下批注…');
+    await user.type(editor, 'Diff 行内审阅意见');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('Diff 行内审阅意见')).toBeInTheDocument();
+
+    // Hunk-level Stage -> Unstage -> Discard against FakeBackend
+    await user.click(
+      within(diffViewer).getByRole('button', { name: '暂存变更块 #1' }),
+    );
+    await waitFor(() => {
+      expect(
+        within(diffViewer).getByRole('button', { name: '取消暂存变更块 #1' }),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(
+      within(diffViewer).getByRole('button', { name: '取消暂存变更块 #1' }),
+    );
+    await waitFor(() => {
+      expect(
+        within(diffViewer).getByRole('button', { name: '暂存变更块 #1' }),
+      ).toBeInTheDocument();
+    });
+
+    await user.click(
+      within(diffViewer).getByRole('button', { name: '丢弃变更块 #1' }),
+    );
+    await waitFor(() => {
+      expect(
+        within(diffViewer).getByTestId('diff-empty-placeholder'),
+      ).toBeInTheDocument();
+    });
+  });
 });

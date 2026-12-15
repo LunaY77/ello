@@ -149,6 +149,9 @@ export class ApiClient {
   readonly stageWorktreeFiles: WorkspaceApi['stageWorktreeFiles'];
   readonly unstageWorktreeFiles: WorkspaceApi['unstageWorktreeFiles'];
   readonly discardWorktreeFiles: WorkspaceApi['discardWorktreeFiles'];
+  readonly stageWorktreeHunk: WorkspaceApi['stageWorktreeHunk'];
+  readonly unstageWorktreeHunk: WorkspaceApi['unstageWorktreeHunk'];
+  readonly discardWorktreeHunk: WorkspaceApi['discardWorktreeHunk'];
   readonly commitWorktree: WorkspaceApi['commitWorktree'];
   readonly mergeWorktree: WorkspaceApi['mergeWorktree'];
   readonly pushWorktree: WorkspaceApi['pushWorktree'];
@@ -339,6 +342,9 @@ export class ApiClient {
     this.stageWorktreeFiles = workspace.stageWorktreeFiles;
     this.unstageWorktreeFiles = workspace.unstageWorktreeFiles;
     this.discardWorktreeFiles = workspace.discardWorktreeFiles;
+    this.stageWorktreeHunk = workspace.stageWorktreeHunk;
+    this.unstageWorktreeHunk = workspace.unstageWorktreeHunk;
+    this.discardWorktreeHunk = workspace.discardWorktreeHunk;
     this.commitWorktree = workspace.commitWorktree;
     this.mergeWorktree = workspace.mergeWorktree;
     this.pushWorktree = workspace.pushWorktree;

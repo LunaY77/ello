@@ -132,3 +132,16 @@ export const Narrow320pxOverlayDrawer: Story = {
 export const WorstCaseTenThousandLines: Story = {
   render: () => <LargeFileLinesHost />,
 };
+
+export const DiffReviewMode: Story = {
+  args: {
+    defaultViewMode: 'diff',
+  },
+  decorators: [
+    (Story) => (
+      <WithTreeState open={false}>
+        <Story />
+      </WithTreeState>
+    ),
+  ],
+};
