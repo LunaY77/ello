@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -53,6 +54,7 @@ type Hub struct {
 	heartbeatInterval time.Duration
 	bus               *GlobalEventBus
 	streamSeq         atomic.Uint64
+	wsSeq             atomic.Uint64
 
 	mu       sync.Mutex
 	wsConns  map[string]*wsEntry
@@ -107,7 +109,7 @@ func (h *Hub) DeviceWSHandler(authFn WSAuthenticator) app.HandlerFunc {
 		if err != nil {
 			return
 		}
-		connID, deviceID, ok := authenticateWSUpgrade(r, conn, authFn)
+		connID, deviceID, ok := h.authenticateWSUpgrade(r, conn, authFn)
 		if !ok {
 			return
 		}
@@ -116,13 +118,17 @@ func (h *Hub) DeviceWSHandler(authFn WSAuthenticator) app.HandlerFunc {
 	return adaptor.HertzHandler(stdHandler)
 }
 
-func authenticateWSUpgrade(r *http.Request, conn *websocket.Conn, authFn WSAuthenticator) (string, string, bool) {
-	connID := r.URL.Query().Get("conn_id")
-	if connID == "" {
-		connID = "default"
-	}
-	deviceID := r.URL.Query().Get("device_id")
+func (h *Hub) nextWSConnID() string {
+	return "ws_" + strconv.FormatUint(h.wsSeq.Add(1), 10)
+}
+
+func (h *Hub) authenticateWSUpgrade(r *http.Request, conn *websocket.Conn, authFn WSAuthenticator) (string, string, bool) {
 	if authFn == nil {
+		connID := strings.TrimSpace(r.URL.Query().Get("conn_id"))
+		if connID == "" {
+			connID = h.nextWSConnID()
+		}
+		deviceID := strings.TrimSpace(r.URL.Query().Get("device_id"))
 		return connID, deviceID, true
 	}
 	authDevID, closeCode, reason := authFn(r)
@@ -132,10 +138,9 @@ func authenticateWSUpgrade(r *http.Request, conn *websocket.Conn, authFn WSAuthe
 		_ = conn.Close()
 		return "", "", false
 	}
-	if authDevID != "" {
-		deviceID = authDevID
-	}
-	return connID, deviceID, true
+	// Authenticated connections always receive a unique server-generated connID
+	// and strictly ignore untrusted ?conn_id= and ?device_id= query parameters.
+	return h.nextWSConnID(), authDevID, true
 }
 
 func (h *Hub) serveEchoWSConn(connID, deviceID string, conn *websocket.Conn) {
@@ -154,13 +159,17 @@ func (h *Hub) serveEchoWSConn(connID, deviceID string, conn *websocket.Conn) {
 }
 
 func (h *Hub) registerWS(connID, deviceID string, conn *websocket.Conn) *wsEntry {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// Never allow an incoming connection to overwrite a live connection slot.
+	if connID == "" || h.wsConns[connID] != nil {
+		connID = h.nextWSConnID()
+	}
 	entry := &wsEntry{
 		connID:   connID,
 		deviceID: deviceID,
 		conn:     conn,
 	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.wsConns[connID] = entry
 	if deviceID != "" {
 		if h.wsByDev[deviceID] == nil {
@@ -217,6 +226,9 @@ func (h *Hub) KickDevice(deviceID string, closeCode int, reason string) int {
 		targets = make([]*wsEntry, 0, len(set))
 		for _, entry := range set {
 			targets = append(targets, entry)
+			if h.wsConns[entry.connID] == entry {
+				delete(h.wsConns, entry.connID)
+			}
 		}
 		delete(h.wsByDev, deviceID)
 	}

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -375,5 +376,144 @@ func TestAll13AuthRoutesEndToEndAndDeviceRevocation4401(t *testing.T) {
 	resp, _ = doJSONRequest(t, http.MethodGet, base+"/v1/health", uiDev.GetDeviceToken(), nil)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("revoked device token GET /v1/health status = %d, want 401", resp.StatusCode)
+	}
+}
+
+// TestValidationParityAndRenameDeviceContract verifies PR #177 Round-1 item 5:
+//   - GET /v1/events/changes rejects explicit limit=0, negative, >500, empty
+//     with 422 VALIDATION_ERROR while omitted limit defaults to 200.
+//   - POST /v1/pairing/codes rejects explicit ttl_seconds=0/null/out-of-range
+//     and explicit transport_hint=""/null/invalid with 422 VALIDATION_ERROR
+//     while omitted fields default to 300/"direct".
+//   - RenameDevice contract in poc-openapi.json excludes path param device_id
+//     from the JSON request body schema and live Hertz handler accepts {"name":...}
+//     with 200 while rejecting {"device_id":...,"name":...} with 422.
+func TestValidationParityAndRenameDeviceContract(t *testing.T) {
+	addr, _, cleanup := startFullAuthTestServer(t)
+	defer cleanup()
+
+	base := "http://" + addr
+	adminTok := "test-local-admin-token"
+
+	// 1. GET /v1/events/changes query parameter validation parity.
+	invalidChangesQueries := []string{
+		"/v1/events/changes?limit=0",
+		"/v1/events/changes?limit=-1",
+		"/v1/events/changes?limit=501",
+		"/v1/events/changes?limit=",
+		"/v1/events/changes?limit=abc",
+		"/v1/events/changes?after=-1",
+		"/v1/events/changes?after=",
+	}
+	for _, q := range invalidChangesQueries {
+		resp, raw := doJSONRequest(t, http.MethodGet, base+q, adminTok, nil)
+		if resp.StatusCode != http.StatusUnprocessableEntity {
+			t.Fatalf("GET %s status = %d, want 422 (%s)", q, resp.StatusCode, string(raw))
+		}
+		var env errno.Envelope
+		if err := json.Unmarshal(raw, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
+			t.Fatalf("GET %s expected VALIDATION_ERROR, got %s", q, string(raw))
+		}
+	}
+	// Omitted limit defaults cleanly to 200 and returns HTTP 200.
+	resp, raw := doJSONRequest(t, http.MethodGet, base+"/v1/events/changes", adminTok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /v1/events/changes (default limit) status = %d, want 200 (%s)", resp.StatusCode, string(raw))
+	}
+
+	// 2. POST /v1/pairing/codes explicit invalid zero/empty/null values -> 422.
+	invalidPairingBodies := []struct {
+		name string
+		body map[string]any
+	}{
+		{name: "ttl_seconds=0", body: map[string]any{"role": "ui_client", "ttl_seconds": 0}},
+		{name: "ttl_seconds=-10", body: map[string]any{"role": "ui_client", "ttl_seconds": -10}},
+		{name: "ttl_seconds=59", body: map[string]any{"role": "ui_client", "ttl_seconds": 59}},
+		{name: "ttl_seconds=901", body: map[string]any{"role": "ui_client", "ttl_seconds": 901}},
+		{name: "ttl_seconds=null", body: map[string]any{"role": "ui_client", "ttl_seconds": nil}},
+		{name: "transport_hint empty", body: map[string]any{"role": "ui_client", "transport_hint": ""}},
+		{name: "transport_hint null", body: map[string]any{"role": "ui_client", "transport_hint": nil}},
+		{name: "both zero and empty", body: map[string]any{"role": "ui_client", "ttl_seconds": 0, "transport_hint": ""}},
+	}
+	for _, tc := range invalidPairingBodies {
+		t.Run(tc.name, func(t *testing.T) {
+			r, b := doJSONRequest(t, http.MethodPost, base+"/v1/pairing/codes", adminTok, tc.body)
+			if r.StatusCode != http.StatusUnprocessableEntity {
+				t.Fatalf("POST /v1/pairing/codes (%s) status = %d, want 422 (%s)", tc.name, r.StatusCode, string(b))
+			}
+			var env errno.Envelope
+			if err := json.Unmarshal(b, &env); err != nil || env.Error.Key != errno.ValidationError.Key {
+				t.Fatalf("POST /v1/pairing/codes (%s) expected VALIDATION_ERROR, got %s", tc.name, string(b))
+			}
+		})
+	}
+	// Omitted ttl_seconds & transport_hint apply defaults (300 / "direct") -> 201.
+	resp, raw = doJSONRequest(t, http.MethodPost, base+"/v1/pairing/codes", adminTok, map[string]any{"role": "ui_client"})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST /v1/pairing/codes defaults status = %d, want 201 (%s)", resp.StatusCode, string(raw))
+	}
+	var codeResp authmodel.PairingCodeResponse
+	if err := json.Unmarshal(raw, &codeResp); err != nil || codeResp.GetTransportHint() != "direct" {
+		t.Fatalf("unexpected default pairing code response: %s (err=%v)", string(raw), err)
+	}
+
+	// 3. Pair a device and verify RenameDevice strict body contract against live Hertz handler.
+	parsed, err := authsvc.ParsePairingURI(codeResp.GetUri())
+	if err != nil {
+		t.Fatalf("ParsePairingURI: %v", err)
+	}
+	resp, raw = doJSONRequest(t, http.MethodPost, base+"/v1/pairing/exchange", "", map[string]any{
+		"code":        parsed.Code,
+		"challenge":   authsvc.B64URLEncodeNoPad([]byte("0123456789abcdef")),
+		"device_name": "Phone",
+		"platform":    "android",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("pairing exchange status = %d (%s)", resp.StatusCode, string(raw))
+	}
+	var exResp authmodel.PairingExchangeResponse
+	_ = json.Unmarshal(raw, &exResp)
+
+	// Body containing leaked path param device_id must be rejected with 422.
+	resp, raw = doJSONRequest(t, http.MethodPatch, base+"/v1/devices/"+exResp.GetDeviceId(), adminTok, map[string]any{
+		"device_id": exResp.GetDeviceId(),
+		"name":      "Should Reject",
+	})
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("PATCH with device_id in body status = %d, want 422 (%s)", resp.StatusCode, string(raw))
+	}
+	// Clean body {"name": ...} (as emitted by cli/internal/api Client.RenameDevice) succeeds with 200.
+	resp, raw = doJSONRequest(t, http.MethodPatch, base+"/v1/devices/"+exResp.GetDeviceId(), adminTok, map[string]any{
+		"name": "Phone Renamed",
+	})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"Phone Renamed"`) {
+		t.Fatalf("PATCH with clean body status = %d (%s)", resp.StatusCode, string(raw))
+	}
+
+	// 4. Verify server/docs/poc-openapi.json RenameDeviceRequest body schema excludes device_id.
+	openapiPath := filepath.Join("..", "..", "..", "docs", "poc-openapi.json")
+	openapiRaw, err := os.ReadFile(openapiPath)
+	if err != nil {
+		t.Fatalf("read poc-openapi.json: %v", err)
+	}
+	var doc struct {
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]any `json:"properties"`
+			} `json:"schemas"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(openapiRaw, &doc); err != nil {
+		t.Fatalf("unmarshal poc-openapi.json: %v", err)
+	}
+	renameSchema, ok := doc.Components.Schemas["RenameDeviceRequest"]
+	if !ok {
+		t.Fatal("poc-openapi.json missing RenameDeviceRequest schema")
+	}
+	if _, leaked := renameSchema.Properties["device_id"]; leaked {
+		t.Fatalf("poc-openapi.json RenameDeviceRequest leaked path param device_id: %+v", renameSchema.Properties)
+	}
+	if _, hasName := renameSchema.Properties["name"]; !hasName {
+		t.Fatalf("poc-openapi.json RenameDeviceRequest missing body field name: %+v", renameSchema.Properties)
 	}
 }

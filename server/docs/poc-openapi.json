@@ -748,9 +748,6 @@
       "RenameDeviceRequest": {
         "description": "RenameDeviceRequest updates a paired device display name via PATCH /v1/devices/:device_id.",
         "properties": {
-          "device_id": {
-            "type": "string"
-          },
           "name": {
             "type": "string"
           }

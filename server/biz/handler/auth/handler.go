@@ -217,18 +217,35 @@ func (h *Handler) CreatePairingCode(ctx context.Context, c *app.RequestContext) 
 	var body struct {
 		Role          string  `json:"role"`
 		Label         *string `json:"label"`
-		TTLSeconds    int32   `json:"ttl_seconds"`
-		TransportHint string  `json:"transport_hint"`
+		TTLSeconds    *int32  `json:"ttl_seconds"`
+		TransportHint *string `json:"transport_hint"`
 	}
-	if _, err := decodeStrictJSON(c.Request.Body(), &body); err != nil {
+	rawFields, err := decodeStrictJSON(c.Request.Body(), &body)
+	if err != nil {
 		mw.WriteError(c, err)
 		return
+	}
+	var ttl int32 = 300
+	if _, hasTTL := rawFields["ttl_seconds"]; hasTTL {
+		if body.TTLSeconds == nil || *body.TTLSeconds < 60 || *body.TTLSeconds > 900 {
+			mw.WriteError(c, errno.ValidationError.WithMessage("ttl_seconds must be between 60 and 900."))
+			return
+		}
+		ttl = *body.TTLSeconds
+	}
+	hint := "direct"
+	if _, hasHint := rawFields["transport_hint"]; hasHint {
+		if body.TransportHint == nil || !authsvc.IsValidTransportHint(*body.TransportHint) {
+			mw.WriteError(c, errno.ValidationError.WithMessage("transport_hint must be 'direct' or 'relay'."))
+			return
+		}
+		hint = *body.TransportHint
 	}
 	resp, err := h.devices.CreatePairingCode(ctx, &authmodel.CreatePairingCodeRequest{
 		Role:          body.Role,
 		Label:         body.Label,
-		TtlSeconds:    body.TTLSeconds,
-		TransportHint: body.TransportHint,
+		TtlSeconds:    ttl,
+		TransportHint: hint,
 	})
 	if err != nil {
 		mw.WriteError(c, err)
@@ -297,18 +314,20 @@ func (h *Handler) ListChanges(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	var after int32
-	if raw := strings.TrimSpace(string(c.QueryArgs().Peek("after"))); raw != "" {
+	if c.QueryArgs().Has("after") {
+		raw := strings.TrimSpace(string(c.QueryArgs().Peek("after")))
 		v, err := strconv.ParseInt(raw, 10, 32)
-		if err != nil {
+		if err != nil || v < 0 {
 			mw.WriteError(c, errno.ValidationError.WithMessage("after must be a non-negative integer."))
 			return
 		}
 		after = int32(v)
 	}
 	var limit int32 = 200
-	if raw := strings.TrimSpace(string(c.QueryArgs().Peek("limit"))); raw != "" {
+	if c.QueryArgs().Has("limit") {
+		raw := strings.TrimSpace(string(c.QueryArgs().Peek("limit")))
 		v, err := strconv.ParseInt(raw, 10, 32)
-		if err != nil {
+		if err != nil || v < 1 || v > 500 {
 			mw.WriteError(c, errno.ValidationError.WithMessage("limit must be an integer between 1 and 500."))
 			return
 		}

@@ -101,9 +101,11 @@ func validateBodySize(c *app.RequestContext, limit int64) error {
 		if stream != nil {
 			limited, err := io.ReadAll(io.LimitReader(stream, limit+1))
 			if err != nil {
+				c.SetConnectionClose()
 				return errno.InvalidRequest.WithMessage("Failed to read request body.").WithCause(err)
 			}
 			if int64(len(limited)) > limit {
+				c.SetConnectionClose()
 				return errno.PayloadTooLarge.WithDetails(map[string]string{
 					"max_bytes": strconv.FormatInt(limit, 10),
 				})

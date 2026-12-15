@@ -198,6 +198,59 @@ func TestNetworkBoundaryStrictPeerClassification(t *testing.T) {
 	if !called || unixRC.Response.StatusCode() != http.StatusOK {
 		t.Fatalf("expected Unix socket peer to pass NetworkBoundary, called=%v status=%d", called, unixRC.Response.StatusCode())
 	}
+
+	// Custom net.Addr with unix network name is allowed as local IPC.
+	unixCustomRC := app.NewContext(0)
+	unixCustomRC.SetConn(fakeNetConn{remote: fakeAddr{netName: "unix", value: ""}})
+	unixCustomCalled := false
+	unixCustomRC.SetHandlers([]app.HandlerFunc{
+		mw.NetworkBoundary(classifier),
+		func(_ context.Context, c *app.RequestContext) {
+			unixCustomCalled = true
+			c.SetStatusCode(http.StatusOK)
+		},
+	})
+	unixCustomRC.Next(context.Background())
+	if !unixCustomCalled || unixCustomRC.Response.StatusCode() != http.StatusOK {
+		t.Fatalf("expected custom unix net.Addr to pass NetworkBoundary, called=%v status=%d", unixCustomCalled, unixCustomRC.Response.StatusCode())
+	}
+
+	// Fail-closed regression: remote == nil, typed-nil *net.UnixAddr, and non-Unix
+	// empty/"@" addresses must NEVER panic or fail open (must return 403 FORBIDDEN).
+	var nilUnix *net.UnixAddr
+	failClosedAddrs := []struct {
+		name   string
+		remote net.Addr
+	}{
+		{name: "nil remote", remote: nil},
+		{name: "typed nil UnixAddr", remote: nilUnix},
+		{name: "tcp empty addr", remote: fakeAddr{netName: "tcp", value: ""}},
+		{name: "tcp at-sign addr", remote: fakeAddr{netName: "tcp", value: "@"}},
+		{name: "empty network and addr", remote: fakeAddr{netName: "", value: ""}},
+		{name: "unparseable addr", remote: fakeAddr{netName: "tcp", value: "not-an-ip"}},
+	}
+	for _, tc := range failClosedAddrs {
+		t.Run(tc.name, func(t *testing.T) {
+			badRC := app.NewContext(0)
+			badRC.SetConn(fakeNetConn{remote: tc.remote})
+			badCalled := false
+			badRC.SetHandlers([]app.HandlerFunc{
+				mw.NetworkBoundary(defaultClassifier),
+				func(_ context.Context, c *app.RequestContext) {
+					badCalled = true
+					c.SetStatusCode(http.StatusOK)
+				},
+			})
+			badRC.Next(context.Background())
+			if badCalled || badRC.Response.StatusCode() != http.StatusForbidden {
+				t.Fatalf("%s bypassed NetworkBoundary: called=%v status=%d, want 403", tc.name, badCalled, badRC.Response.StatusCode())
+			}
+			env := decodeErrEnvelope(t, badRC.Response.Body())
+			if env.Error.Key != errno.Forbidden.Key {
+				t.Fatalf("%s error code = %q, want FORBIDDEN", tc.name, env.Error.Key)
+			}
+		})
+	}
 }
 
 func TestBodyLimitDefault25MBAndRoute50MBOverride(t *testing.T) {
@@ -291,6 +344,20 @@ func TestBodyLimitDefault25MBAndRoute50MBOverride(t *testing.T) {
 	if rc51MB.Response.StatusCode() != http.StatusRequestEntityTooLarge {
 		t.Fatalf("51MiB on 50MiB-overridden route status = %d, want 413", rc51MB.Response.StatusCode())
 	}
+
+	// Streaming (chunked / no Content-Length) overflow returns 413 and sets Connection: close.
+	streamMW := mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: 64})
+	rcStream := app.NewContext(0)
+	rcStream.Request.SetMethod(consts.MethodPost)
+	rcStream.Request.SetRequestURI("/v1/normal")
+	rcStream.Request.SetBodyStream(bytes.NewReader(bytes.Repeat([]byte("z"), 256)), -1)
+	streamMW(context.Background(), rcStream)
+	if rcStream.Response.StatusCode() != http.StatusRequestEntityTooLarge {
+		t.Fatalf("streaming overflow status = %d, want 413", rcStream.Response.StatusCode())
+	}
+	if !rcStream.Response.ConnectionClose() {
+		t.Fatal("expected streaming 413 response to set Connection: close")
+	}
 }
 
 func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
@@ -354,6 +421,53 @@ func TestIdempotencyCanonicalReplayAndConflict(t *testing.T) {
 	)
 	if w4.Code != http.StatusConflict {
 		t.Fatalf("different route conflict status=%d, want 409", w4.Code)
+	}
+
+	// 5. Parameterized route entities (/v1/devices/:device_id) MUST bind to concrete
+	// request path so DELETE /v1/devices/dev_AAA and DELETE /v1/devices/dev_BBB
+	// reusing the same key return 409 IDEMPOTENCY_CONFLICT (never silent replay).
+	var deleted []string
+	h.DELETE("/v1/devices/:device_id", func(_ context.Context, c *app.RequestContext) {
+		deleted = append(deleted, c.Param("device_id"))
+		c.Status(http.StatusNoContent)
+	})
+	wDelA := ut.PerformRequest(h.Engine, consts.MethodDelete, "/v1/devices/dev_AAA", nil,
+		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-del-device"},
+	)
+	if wDelA.Code != http.StatusNoContent || len(deleted) != 1 || deleted[0] != "dev_AAA" {
+		t.Fatalf("DELETE dev_AAA status=%d deleted=%v, want 204 [dev_AAA]", wDelA.Code, deleted)
+	}
+	wDelB := ut.PerformRequest(h.Engine, consts.MethodDelete, "/v1/devices/dev_BBB", nil,
+		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-del-device"},
+	)
+	if wDelB.Code != http.StatusConflict {
+		t.Fatalf("DELETE dev_BBB with dev_AAA key status=%d replay=%q, want 409 IDEMPOTENCY_CONFLICT", wDelB.Code, wDelB.Header().Get(mw.IdempotencyReplayHeader))
+	}
+	if env := decodeErrEnvelope(t, wDelB.Body.Bytes()); env.Error.Key != errno.IdempotencyConflict.Key {
+		t.Fatalf("expected IDEMPOTENCY_CONFLICT on cross-entity delete, got %+v", env)
+	}
+	// Repeating DELETE /v1/devices/dev_AAA with the same key still replays 204 cleanly.
+	wDelAReplay := ut.PerformRequest(h.Engine, consts.MethodDelete, "/v1/devices/dev_AAA", nil,
+		ut.Header{Key: mw.IdempotencyKeyHeader, Value: "idem-del-device"},
+	)
+	if wDelAReplay.Code != http.StatusNoContent || wDelAReplay.Header().Get(mw.IdempotencyReplayHeader) != "true" || len(deleted) != 1 {
+		t.Fatalf("replay DELETE dev_AAA status=%d replay=%q deleted=%v, want 204 replay=true len=1", wDelAReplay.Code, wDelAReplay.Header().Get(mw.IdempotencyReplayHeader), deleted)
+	}
+
+	// 6. CanonicalBodySHA256 must NOT hash valid JSON with trailing garbage or extra
+	// tokens identically to valid JSON.
+	validHash := mw.CanonicalBodySHA256([]byte(`{"a":1}`))
+	validWhitespaceHash := mw.CanonicalBodySHA256([]byte("  { \"a\" : 1 } \n"))
+	trailingGarbageHash := mw.CanonicalBodySHA256([]byte(`{"a":1} trailing-garbage`))
+	trailingSecondJSONHash := mw.CanonicalBodySHA256([]byte(`{"a":1}{"b":2}`))
+	if validHash != validWhitespaceHash {
+		t.Fatalf("canonical JSON hashes differed: %s vs %s", validHash, validWhitespaceHash)
+	}
+	if validHash == trailingGarbageHash {
+		t.Fatalf("trailing garbage produced identical hash to valid JSON: %s", validHash)
+	}
+	if validHash == trailingSecondJSONHash {
+		t.Fatalf("trailing second JSON value produced identical hash to valid JSON: %s", validHash)
 	}
 }
 
@@ -467,3 +581,11 @@ type fakeNetConn struct {
 }
 
 func (f fakeNetConn) RemoteAddr() net.Addr { return f.remote }
+
+type fakeAddr struct {
+	netName string
+	value   string
+}
+
+func (a fakeAddr) Network() string { return a.netName }
+func (a fakeAddr) String() string  { return a.value }

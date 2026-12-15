@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -116,6 +117,9 @@ func (s *ServerIdentityStore) LoadOrCreate() (*ServerIdentity, error) {
 	if err := validateIdentityFilePath(s.path); err != nil {
 		return nil, err
 	}
+	if err := assertSafeParentDirChain(filepath.Dir(s.path)); err != nil {
+		return nil, err
+	}
 
 	fi, err := os.Lstat(s.path)
 	if err == nil {
@@ -149,11 +153,22 @@ func (s *ServerIdentityStore) registerSecrets(pepperB64, privB64 string) {
 }
 
 func (s *ServerIdentityStore) readExisting(fi os.FileInfo) (*ServerIdentity, string, string, error) {
+	parent := filepath.Dir(s.path)
+	if err := assertSafeParentDirChain(parent); err != nil {
+		return nil, "", "", err
+	}
 	if err := assertSafeRegularFile(s.path, fi); err != nil {
 		return nil, "", "", err
 	}
 	_ = tightenExistingFilePermissions(s.path, fi)
-	raw, err := os.ReadFile(s.path)
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("open identity directory root: %w", err)
+	}
+	defer func() {
+		_ = root.Close()
+	}()
+	raw, err := root.ReadFile(filepath.Base(s.path))
 	if err != nil {
 		return nil, "", "", fmt.Errorf("read server identity: %w", err)
 	}
@@ -319,15 +334,48 @@ func isWindowsReservedDeviceName(base string) bool {
 	}
 }
 
+// assertSafeParentDirChain walks existing ancestors of parent upward and
+// rejects any symlink, NTFS Directory Junction, or non-directory ancestor so
+// neither reads nor writes can be redirected through a reparse point.
+func assertSafeParentDirChain(parent string) error {
+	cur := filepath.Clean(parent)
+	for cur != "" && cur != "." {
+		next := filepath.Dir(cur)
+		if next == cur {
+			break
+		}
+		if runtime.GOOS != "windows" && (cur == "/var" || cur == "/tmp" || cur == "/etc") {
+			break
+		}
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				cur = next
+				continue
+			}
+			return fmt.Errorf("lstat identity parent directory %s: %w", cur, err)
+		}
+		if err := assertNotReparseOrSymlink(cur, fi); err != nil {
+			return err
+		}
+		if !fi.IsDir() {
+			return fmt.Errorf("identity parent path is not a directory: %s", cur)
+		}
+		cur = next
+	}
+	return nil
+}
+
 func writeSecretFileExclusive(dst string, content []byte) (bool, error) {
 	parent := filepath.Dir(dst)
+	if err := assertSafeParentDirChain(parent); err != nil {
+		return false, err
+	}
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return false, fmt.Errorf("create identity parent directory: %w", err)
 	}
-	if fi, err := os.Lstat(parent); err == nil {
-		if err := assertNotReparseOrSymlink(parent, fi); err != nil {
-			return false, err
-		}
+	if err := assertSafeParentDirChain(parent); err != nil {
+		return false, err
 	}
 	if fi, err := os.Lstat(dst); err == nil {
 		if err := assertSafeRegularFile(dst, fi); err != nil {

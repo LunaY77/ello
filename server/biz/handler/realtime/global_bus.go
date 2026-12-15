@@ -62,7 +62,6 @@ type GlobalSubscription struct {
 	done       chan struct{}
 	closeOnce  sync.Once
 	lastSeq    int64
-	evictSent  bool
 	disconnect atomic.Value
 }
 
@@ -196,9 +195,8 @@ func (b *GlobalEventBus) PublishNamed(
 	}
 
 	b.mu.Lock()
-	defer b.mu.Unlock()
-
 	if b.closed {
+		b.mu.Unlock()
 		return GlobalDeltaEvent{}
 	}
 	nextSeq := b.latestSeq + 1
@@ -237,16 +235,23 @@ func (b *GlobalEventBus) PublishNamed(
 		}
 	}
 
+	var resync ResyncRequiredEvent
+	if len(evicted) > 0 {
+		resync = b.buildResyncLocked("slow_consumer", nil)
+	}
+	// Release b.mu BEFORE calling sub.Close("slow_consumer"), which calls
+	// removeSubscriber and acquires b.mu (Go sync.Mutex is non-reentrant).
+	b.mu.Unlock()
+
 	for _, sub := range evicted {
-		resync := b.buildResyncLocked("slow_consumer", nil)
+		evictResync := resync
 		// Drain one slot if needed so the slow subscriber receives resync_required before closing.
 		select {
 		case <-sub.ch:
 		default:
 		}
 		select {
-		case sub.ch <- GlobalStreamFrame{Resync: &resync}:
-			sub.evictSent = true
+		case sub.ch <- GlobalStreamFrame{Resync: &evictResync}:
 		default:
 		}
 		sub.Close("slow_consumer")

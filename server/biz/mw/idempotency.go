@@ -6,7 +6,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
+	"path"
 	"strings"
 	"sync"
 
@@ -92,9 +95,9 @@ func CanonicalBodySHA256(body []byte) string {
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.UseNumber()
 	if err := dec.Decode(&decoded); err == nil {
-		// Ensure there are no trailing tokens after the first JSON value.
+		// Ensure there are no trailing tokens or garbage bytes after the first JSON value.
 		var extra any
-		if err := dec.Decode(&extra); err != nil {
+		if err := dec.Decode(&extra); errors.Is(err, io.EOF) {
 			if canonical, mErr := marshalCanonicalJSON(decoded); mErr == nil {
 				sum := sha256.Sum256(canonical)
 				return hex.EncodeToString(sum[:])
@@ -206,10 +209,15 @@ func handleIdempotentRequest(ctx context.Context, c *app.RequestContext, store I
 }
 
 func resolveIdempotencyRoute(c *app.RequestContext) string {
-	if route := c.FullPath(); route != "" {
-		return route
+	rawPath := string(c.Request.URI().Path())
+	if rawPath == "" {
+		return "/"
 	}
-	return string(c.Request.URI().Path())
+	cleaned := path.Clean(rawPath)
+	if !strings.HasPrefix(cleaned, "/") {
+		return "/" + cleaned
+	}
+	return cleaned
 }
 
 func tryReplayIdempotent(

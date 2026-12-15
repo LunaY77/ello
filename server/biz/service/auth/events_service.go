@@ -23,9 +23,6 @@ func (s *EventsService) ListChanges(ctx context.Context, after int32, limit int3
 	if after < 0 {
 		return nil, errno.ValidationError.WithMessage("after must be >= 0.")
 	}
-	if limit == 0 {
-		limit = 200
-	}
 	if limit < 1 || limit > 500 {
 		return nil, errno.ValidationError.WithMessage("limit must be between 1 and 500.")
 	}

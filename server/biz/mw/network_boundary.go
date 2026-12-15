@@ -66,11 +66,27 @@ func ExtractRealClientIP(c *app.RequestContext) (addr netip.Addr, isUnix bool, o
 	if c == nil {
 		return netip.Addr{}, false, false
 	}
-	remote := c.RemoteAddr()
-	if _, unixOK := remote.(*net.UnixAddr); unixOK {
+	return extractRealPeerAddr(c.RemoteAddr())
+}
+
+func extractRealPeerAddr(remote net.Addr) (addr netip.Addr, isUnix bool, ok bool) {
+	if remote == nil {
+		return netip.Addr{}, false, false
+	}
+	if unixAddr, unixOK := remote.(*net.UnixAddr); unixOK {
+		if unixAddr == nil {
+			return netip.Addr{}, false, false
+		}
 		return netip.Addr{}, true, true
 	}
-	if tcpAddr, tcpOK := remote.(*net.TCPAddr); tcpOK && tcpAddr != nil {
+	netName := strings.ToLower(strings.TrimSpace(remote.Network()))
+	if netName == "unix" || netName == "unixpacket" {
+		return netip.Addr{}, true, true
+	}
+	if tcpAddr, tcpOK := remote.(*net.TCPAddr); tcpOK {
+		if tcpAddr == nil {
+			return netip.Addr{}, false, false
+		}
 		if parsed, valid := netip.AddrFromSlice(tcpAddr.IP); valid {
 			return parsed.Unmap(), false, true
 		}
@@ -81,8 +97,8 @@ func ExtractRealClientIP(c *app.RequestContext) (addr netip.Addr, isUnix bool, o
 
 func parsePeerAddrString(raw string) (netip.Addr, bool, bool) {
 	cleaned := strings.TrimSpace(raw)
-	if cleaned == "" || cleaned == "@" {
-		return netip.Addr{}, true, true
+	if cleaned == "" {
+		return netip.Addr{}, false, false
 	}
 	if host, _, err := net.SplitHostPort(cleaned); err == nil {
 		cleaned = host

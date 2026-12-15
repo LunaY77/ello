@@ -353,3 +353,242 @@ func TestGlobalSSELoopSynctest15sHeartbeatAndEvents(t *testing.T) {
 		}
 	})
 }
+
+// TestGlobalEventBusSlowConsumerEvictionDoesNotDeadlock reproduces PR #177
+// Round-1 P0 deadlock where PublishNamed called sub.Close("slow_consumer")
+// while still holding b.mu.Lock(), deadlocking on non-reentrant sync.Mutex.
+func TestGlobalEventBusSlowConsumerEvictionDoesNotDeadlock(t *testing.T) {
+	bus := realtime.NewGlobalEventBus(16, 2, nil)
+	defer bus.Close()
+
+	slowSub := bus.Subscribe("", "dev_slow")
+	defer slowSub.Close("test_cleanup")
+
+	// Publish 3 events against queueSize=2 without draining slowSub.
+	// The 3rd publish MUST evict slowSub without deadlocking.
+	pubDone := make(chan struct{})
+	go func() {
+		defer close(pubDone)
+		bus.Publish("device", "dev_1", "created", nil, map[string]any{"n": 1}, nil)
+		bus.Publish("device", "dev_2", "created", nil, map[string]any{"n": 2}, nil)
+		bus.Publish("device", "dev_3", "created", nil, map[string]any{"n": 3}, nil)
+	}()
+
+	select {
+	case <-pubDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DEADLOCK: GlobalEventBus.PublishNamed hung on slow-consumer eviction")
+	}
+
+	// Bus must remain fully responsive after eviction.
+	if got := bus.LatestSeq(); got != 3 {
+		t.Fatalf("LatestSeq = %d, want 3", got)
+	}
+	if bus.HasDeviceSubscribers("dev_slow") {
+		t.Fatal("expected evicted slow subscriber to be removed from bus")
+	}
+	ev4 := bus.Publish("device", "dev_4", "created", nil, map[string]any{"n": 4}, nil)
+	if ev4.Seq != 4 {
+		t.Fatalf("post-eviction Publish seq = %d, want 4", ev4.Seq)
+	}
+
+	// Evicted subscription Done() must be closed and queue must contain resync_required(slow_consumer).
+	select {
+	case <-slowSub.Done():
+	case <-time.After(time.Second):
+		t.Fatal("evicted slow subscription Done() was not closed")
+	}
+
+	var sawResync *realtime.ResyncRequiredEvent
+	for {
+		select {
+		case frame := <-slowSub.Events():
+			if frame.Resync != nil {
+				sawResync = frame.Resync
+			}
+		default:
+			goto drained
+		}
+	}
+drained:
+	if sawResync == nil || sawResync.Reason != "slow_consumer" || sawResync.LatestSeq != 3 {
+		t.Fatalf("expected resync_required(reason=slow_consumer, latest_seq=3), got %+v", sawResync)
+	}
+
+	// Verify RunGlobalSSELoop delivers resync_required(slow_consumer) without an SSE id:.
+	hub := realtime.NewHub(5 * time.Second)
+	bus2 := realtime.NewGlobalEventBus(16, 1, nil)
+	defer bus2.Close()
+	evictedSub := bus2.Subscribe("", "dev_slow_sse")
+	bus2.Publish("device", "d1", "created", nil, nil, nil)
+	bus2.Publish("device", "d2", "created", nil, nil, nil) // triggers slow_consumer eviction
+
+	writer := &mockGlobalSSEWriter{}
+	hub.RunGlobalSSELoop(context.Background(), writer, evictedSub)
+	writer.mu.Lock()
+	events := append([]string(nil), writer.events...)
+	writer.mu.Unlock()
+
+	foundSlowResync := false
+	for _, ev := range events {
+		if strings.HasPrefix(ev, "|resync_required|") && strings.Contains(ev, `"reason":"slow_consumer"`) {
+			foundSlowResync = true
+		}
+	}
+	if !foundSlowResync {
+		t.Fatalf("expected RunGlobalSSELoop to emit resync_required(slow_consumer) without id:, got %v", events)
+	}
+}
+
+// TestHubMultiWSWithoutConnIDAllKickedWith4401AndQuerySpoofBlocked reproduces
+// PR #177 Round-1 P0 SEC-005 findings:
+//  1. Multiple WS connections for the same device without ?conn_id= (or with
+//     duplicate ?conn_id=) must NEVER overwrite each other; KickDevice(4401)
+//     must disconnect ALL of them.
+//  2. When authFn != nil returns an empty deviceID (local_admin), untrusted
+//     ?device_id=victim query params must be strictly ignored.
+func TestHubMultiWSWithoutConnIDAllKickedWith4401AndQuerySpoofBlocked(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen 127.0.0.1:0: %v", err)
+	}
+	addr := ln.Addr().String()
+
+	hub := realtime.NewHub(5 * time.Second)
+	h := server.New(
+		server.WithListener(ln),
+		server.WithTransport(standard.NewTransporter),
+		server.WithStreamBody(true),
+		server.WithExitWaitTime(500*time.Millisecond),
+	)
+	h.Use(mw.Recovery(), mw.RequestID())
+	h.GET("/v1/ws-echo", hub.EchoWSHandler())
+	h.GET("/v1/ws-auth", hub.DeviceWSHandler(func(r *http.Request) (string, int, string) {
+		switch r.Header.Get("Authorization") {
+		case "Bearer tok-dev":
+			return "dev_auth", constants.WSCloseNormal, ""
+		case "Bearer tok-admin":
+			return "", constants.WSCloseNormal, ""
+		default:
+			return "", constants.WSCloseDeviceRevoked, "Unauthorized"
+		}
+	}))
+	h.OnShutdown = append(h.OnShutdown, func(_ context.Context) {
+		hub.CancelAllStreams()
+	})
+
+	go func() {
+		_ = h.Run()
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		conn, dialErr := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if dialErr == nil {
+			_ = conn.Close()
+			break
+		}
+		runtime.Gosched()
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = h.Shutdown(ctx)
+	}()
+
+	dial := func(path string, hdr http.Header) *websocket.Conn {
+		t.Helper()
+		c, resp, dErr := websocket.DefaultDialer.Dial("ws://"+addr+path, hdr)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if dErr != nil {
+			t.Fatalf("dial %s: %v", path, dErr)
+		}
+		return c
+	}
+
+	assertEcho := func(name string, c *websocket.Conn, payload string) {
+		t.Helper()
+		if wErr := c.WriteMessage(websocket.TextMessage, []byte(payload)); wErr != nil {
+			t.Fatalf("%s write: %v", name, wErr)
+		}
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, got, rErr := c.ReadMessage()
+		if rErr != nil || string(got) != payload {
+			t.Fatalf("%s echo got (%q, %v), want %q", name, string(got), rErr, payload)
+		}
+	}
+
+	assertClosed4401 := func(name string, c *websocket.Conn) {
+		t.Helper()
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _, rErr := c.ReadMessage()
+		var closeErr *websocket.CloseError
+		if !errors.As(rErr, &closeErr) || closeErr.Code != constants.WSCloseDeviceRevoked {
+			t.Fatalf("%s expected close code 4401, got: %v", name, rErr)
+		}
+	}
+
+	// 1. Two unauthenticated echo WS connections for dev_A WITHOUT ?conn_id= -> both kicked with 4401.
+	wsA1 := dial("/v1/ws-echo?device_id=dev_A", nil)
+	defer func() { _ = wsA1.Close() }()
+	wsA2 := dial("/v1/ws-echo?device_id=dev_A", nil)
+	defer func() { _ = wsA2.Close() }()
+	assertEcho("wsA1", wsA1, "ping-1")
+	assertEcho("wsA2", wsA2, "ping-2")
+
+	if kicked := hub.KickDevice("dev_A", constants.WSCloseDeviceRevoked, "Device revoked"); kicked != 2 {
+		t.Fatalf("KickDevice(dev_A) kicked = %d, want 2", kicked)
+	}
+	assertClosed4401("wsA1", wsA1)
+	assertClosed4401("wsA2", wsA2)
+
+	// 2. Duplicate explicit ?conn_id=same must NOT overwrite the existing slot.
+	wsDup1 := dial("/v1/ws-echo?device_id=dev_dup&conn_id=same", nil)
+	defer func() { _ = wsDup1.Close() }()
+	wsDup2 := dial("/v1/ws-echo?device_id=dev_dup&conn_id=same", nil)
+	defer func() { _ = wsDup2.Close() }()
+	assertEcho("wsDup1", wsDup1, "dup-1")
+	assertEcho("wsDup2", wsDup2, "dup-2")
+
+	if kicked := hub.KickDevice("dev_dup", constants.WSCloseDeviceRevoked, "Device revoked"); kicked != 2 {
+		t.Fatalf("KickDevice(dev_dup) kicked = %d, want 2", kicked)
+	}
+	assertClosed4401("wsDup1", wsDup1)
+	assertClosed4401("wsDup2", wsDup2)
+
+	// 3. Authenticated multi-WS without ?conn_id= and with spoofed ?device_id=spoofed.
+	devHdr := http.Header{"Authorization": {"Bearer tok-dev"}}
+	wsAuth1 := dial("/v1/ws-auth", devHdr)
+	defer func() { _ = wsAuth1.Close() }()
+	wsAuth2 := dial("/v1/ws-auth?conn_id=dup&device_id=spoofed", devHdr)
+	defer func() { _ = wsAuth2.Close() }()
+	assertEcho("wsAuth1", wsAuth1, "auth-1")
+	assertEcho("wsAuth2", wsAuth2, "auth-2")
+
+	if hub.HasDeviceConnections("spoofed") {
+		t.Fatal("authenticated WS must ignore spoofed ?device_id=spoofed query param")
+	}
+	if kicked := hub.KickDevice("dev_auth", constants.WSCloseDeviceRevoked, "Device revoked"); kicked != 2 {
+		t.Fatalf("KickDevice(dev_auth) kicked = %d, want 2", kicked)
+	}
+	assertClosed4401("wsAuth1", wsAuth1)
+	assertClosed4401("wsAuth2", wsAuth2)
+
+	// 4. local_admin (authFn returns empty deviceID) carrying malicious ?device_id=dev_victim
+	// MUST NOT pollute dev_victim's connection index or be kicked by KickDevice(dev_victim).
+	adminHdr := http.Header{"Authorization": {"Bearer tok-admin"}}
+	wsAdmin := dial("/v1/ws-auth?device_id=dev_victim&conn_id=victim_slot", adminHdr)
+	defer func() { _ = wsAdmin.Close() }()
+	assertEcho("wsAdmin", wsAdmin, "admin-alive-1")
+
+	if hub.HasDeviceConnections("dev_victim") {
+		t.Fatal("local_admin WS with ?device_id=dev_victim polluted dev_victim connection table")
+	}
+	if kicked := hub.KickDevice("dev_victim", constants.WSCloseDeviceRevoked, "Device revoked"); kicked != 0 {
+		t.Fatalf("KickDevice(dev_victim) kicked = %d, want 0", kicked)
+	}
+	assertEcho("wsAdmin-after-victim-kick", wsAdmin, "admin-alive-2")
+}

@@ -1,14 +1,17 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/LunaY77/ello/cli/internal/transport"
@@ -161,5 +164,73 @@ func TestGeneratedCLIClientRejectsUnsafePathParams(t *testing.T) {
 	}
 	if hitServer {
 		t.Fatal("unsafe path parameter request reached HTTP server")
+	}
+}
+
+// TestGeneratedCLIClientRenameDeviceExcludesPathParamFromJSONBody verifies that
+// RenameDevice sends device_id solely in the URL path and emits only {"name":...}
+// in the JSON request body so strict DisallowUnknownFields() servers return 200
+// instead of 422 VALIDATION_ERROR.
+func TestGeneratedCLIClientRenameDeviceExcludesPathParamFromJSONBody(t *testing.T) {
+	var seenPath string
+	var seenRawBody string
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("PATCH /v1/devices/{device_id}", func(w http.ResponseWriter, r *http.Request) {
+		seenPath = r.URL.Path
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		seenRawBody = string(raw)
+
+		// Mirror server/biz/handler/auth.Handler.RenameDevice strict decoding.
+		var body struct {
+			Name string `json:"name"`
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&body); err != nil {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error": map[string]any{
+					"code":      "VALIDATION_ERROR",
+					"message":   err.Error(),
+					"retryable": false,
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(DeviceView{
+			Id:   r.PathValue("device_id"),
+			Name: body.Name,
+		})
+	})
+
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	tr, err := transport.NewClient(transport.Config{BaseURL: srv.URL, Token: "tok-admin"})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	client := NewClient(tr)
+
+	resp, err := client.RenameDevice(context.Background(), &RenameDeviceRequest{
+		DeviceId: "dev_01JTEST000000000000000001",
+		Name:     "Pixel 9 Pro",
+	})
+	if err != nil {
+		t.Fatalf("Client.RenameDevice failed (want 200): %v (rawBody=%s)", err, seenRawBody)
+	}
+	if seenPath != "/v1/devices/dev_01JTEST000000000000000001" {
+		t.Fatalf("request path = %q, want /v1/devices/dev_01JTEST000000000000000001", seenPath)
+	}
+	if strings.Contains(seenRawBody, "device_id") {
+		t.Fatalf("path param device_id leaked into JSON request body: %s", seenRawBody)
+	}
+	if resp.Id != "dev_01JTEST000000000000000001" || resp.Name != "Pixel 9 Pro" {
+		t.Fatalf("unexpected DeviceView response: %+v", resp)
 	}
 }

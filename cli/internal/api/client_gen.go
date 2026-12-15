@@ -252,7 +252,7 @@ type GetBootstrapRequest struct {
 
 // GetBotRequest is an IDL-generated DTO for the Ello CLI.
 type GetBotRequest struct {
-	BotId string `json:"bot_id,omitempty"`
+	BotId string `json:"-"`
 }
 
 // GetBotResponse is an IDL-generated DTO for the Ello CLI.
@@ -284,14 +284,14 @@ type HealthResponse struct {
 
 // IssueStreamTicketRequest is an IDL-generated DTO for the Ello CLI.
 type IssueStreamTicketRequest struct {
-	Channel string `json:"channel,omitempty"`
+	Channel string `json:"-"`
 }
 
 // ListBotsRequest is an IDL-generated DTO for the Ello CLI.
 type ListBotsRequest struct {
-	FolderId string `json:"folder_id,omitempty"`
-	Cursor   string `json:"cursor,omitempty"`
-	Limit    int32  `json:"limit,omitempty"`
+	FolderId string `json:"-"`
+	Cursor   string `json:"-"`
+	Limit    int32  `json:"-"`
 }
 
 // ListBotsResponse is an IDL-generated DTO for the Ello CLI.
@@ -302,13 +302,13 @@ type ListBotsResponse struct {
 
 // ListChangesRequest is an IDL-generated DTO for the Ello CLI.
 type ListChangesRequest struct {
-	After int32 `json:"after,omitempty"`
-	Limit int32 `json:"limit,omitempty"`
+	After int32 `json:"-"`
+	Limit int32 `json:"-"`
 }
 
 // ListDevicesRequest is an IDL-generated DTO for the Ello CLI.
 type ListDevicesRequest struct {
-	IncludeRevoked bool `json:"include_revoked,omitempty"`
+	IncludeRevoked bool `json:"-"`
 }
 
 // MemoryHit is an IDL-generated DTO for the Ello CLI.
@@ -372,25 +372,25 @@ type PairingExchangeResponse struct {
 
 // RenameDeviceRequest is an IDL-generated DTO for the Ello CLI.
 type RenameDeviceRequest struct {
-	DeviceId string `json:"device_id,omitempty"`
+	DeviceId string `json:"-"`
 	Name     string `json:"name,omitempty"`
 }
 
 // RevokeDeviceRequest is an IDL-generated DTO for the Ello CLI.
 type RevokeDeviceRequest struct {
-	DeviceId string `json:"device_id,omitempty"`
+	DeviceId string `json:"-"`
 }
 
 // RevokePairingCodeRequest is an IDL-generated DTO for the Ello CLI.
 type RevokePairingCodeRequest struct {
-	PairId string `json:"pair_id,omitempty"`
+	PairId string `json:"-"`
 }
 
 // StreamEventsRequest is an IDL-generated DTO for the Ello CLI.
 type StreamEventsRequest struct {
-	After       int32  `json:"after,omitempty"`
-	Ticket      string `json:"ticket,omitempty"`
-	LastEventId string `json:"last_event_id,omitempty"`
+	After       int32  `json:"-"`
+	Ticket      string `json:"-"`
+	LastEventId string `json:"-"`
 }
 
 // StreamEventsResponse is an IDL-generated DTO for the Ello CLI.
