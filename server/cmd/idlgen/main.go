@@ -579,6 +579,18 @@ func protoToGoType(f *descriptorpb.FieldDescriptorProto, msgByFullName map[strin
 		base = "bool"
 		isBool = true
 	case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE:
+		if f.GetTypeName() == ".google.protobuf.Struct" {
+			if isRepeated {
+				return "[]map[string]any", false, false
+			}
+			return "map[string]any", false, false
+		}
+		if f.GetTypeName() == ".google.protobuf.Value" {
+			if isRepeated {
+				return "[]any", false, false
+			}
+			return "any", false, false
+		}
 		if desc := msgByFullName[f.GetTypeName()]; desc != nil && desc.GetOptions().GetMapEntry() {
 			return mapEntryGoType(desc, msgByFullName), false, false
 		}

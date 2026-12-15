@@ -247,7 +247,7 @@ func (a *ClaudeAdapter) Start(ctx context.Context, req RunRequest) (RunHandle, e
 	if req.Redactor == nil {
 		redactor = a.redactor
 	}
-	env := FilterSubprocessEnv(baseHostEnv(), req.Boundary.Env, nil)
+	env := FilterSubprocessEnv(baseHostEnv(), req.Boundary.Env, req.Boundary.ExtraPass)
 	mp, err := startManagedProcess(ctx, a.cmdFactory, a.binary, a.BuildArgv(req), req.Boundary.CWD, env)
 	if err != nil {
 		return nil, errno.HarnessProcessError.WithMessage(redactor.RedactText(err.Error())).WithCause(err)

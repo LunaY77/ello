@@ -25,7 +25,7 @@ import (
 )
 
 // Version is injected at release build time via ldflags.
-var Version = "0.1.0-m1a"
+var Version = "0.1.0-m1"
 
 const defaultConfigPath = "conf/dev.yaml"
 
@@ -38,6 +38,7 @@ type globalCLIOptions struct {
 
 type serveCLIOptions struct {
 	addr            string
+	internalAddr    string
 	token           string
 	identityPath    string
 	serverName      string
@@ -104,6 +105,7 @@ func newServeCmd(gopts *globalCLIOptions, stdout, stderr io.Writer) *cobra.Comma
 		},
 	}
 	cmd.Flags().StringVar(&sopts.addr, "addr", strings.TrimSpace(os.Getenv("ELLO_SERVER_ADDR")), "Override listen address (e.g. 127.0.0.1:18421 or 127.0.0.1:0)")
+	cmd.Flags().StringVar(&sopts.internalAddr, "internal-addr", strings.TrimSpace(os.Getenv("ELLO_INTERNAL_ADDR")), "Override local-only Internal Agent Bridge address (loopback TCP or unix://)")
 	cmd.Flags().StringVar(&sopts.token, "token", strings.TrimSpace(os.Getenv("ELLO_API_TOKEN")), "Override local admin Bearer API token")
 	cmd.Flags().StringVar(&sopts.identityPath, "identity", "", "Override path to server_identity.json")
 	cmd.Flags().StringVar(&sopts.serverName, "server-name", "", "Override server display name in Ed25519 identity")
@@ -199,6 +201,7 @@ func runServe(
 		DataDir:         gopts.dataDir,
 		IdentityPath:    sopts.identityPath,
 		TokenOverride:   sopts.token,
+		InternalAddr:    sopts.internalAddr,
 		ServerName:      sopts.serverName,
 		PairingEndpoint: sopts.pairingEndpoint,
 		AllowPublic:     sopts.allowPublic,

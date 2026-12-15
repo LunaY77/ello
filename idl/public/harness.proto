@@ -1,0 +1,237 @@
+syntax = "proto3";
+
+package ello.public.harness;
+
+import "api/api.proto";
+import "google/api/annotations.proto";
+
+option go_package = "public/harness";
+
+// ============================================================================
+// Harnesses, Capabilities, AGY Auth Flow, Circuit Breaker & Quota (HTTP-076..084)
+// ============================================================================
+
+// SlashCommandSpecView describes a provider-level slash command for Composer.
+message SlashCommandSpecView {
+  string name = 1 [(api.go_tag) = 'json:"name"'];
+  string description = 2 [(api.go_tag) = 'json:"description"'];
+  optional string args_hint = 3;
+  string source = 4 [(api.go_tag) = 'json:"source"'];
+}
+
+// HarnessCapabilitiesView declares runtime features supported by a harness adapter.
+message HarnessCapabilitiesView {
+  bool streaming_text = 1 [(api.go_tag) = 'json:"streaming_text"'];
+  bool streaming_reasoning = 2 [(api.go_tag) = 'json:"streaming_reasoning"'];
+  bool streaming_tool_events = 3 [(api.go_tag) = 'json:"streaming_tool_events"'];
+  bool live_steer = 4 [(api.go_tag) = 'json:"live_steer"'];
+  bool mid_run_model_switch = 5 [(api.go_tag) = 'json:"mid_run_model_switch"'];
+  bool native_fork_at_head = 6 [(api.go_tag) = 'json:"native_fork_at_head"'];
+  bool native_fork_any_node = 7 [(api.go_tag) = 'json:"native_fork_any_node"'];
+  bool native_rewind_any_node = 8 [(api.go_tag) = 'json:"native_rewind_any_node"'];
+  bool native_compact = 9 [(api.go_tag) = 'json:"native_compact"'];
+  bool inline_tool_approval = 10 [(api.go_tag) = 'json:"inline_tool_approval"'];
+  bool exact_context_breakdown = 11 [(api.go_tag) = 'json:"exact_context_breakdown"'];
+  bool prompt_suggestions = 12 [(api.go_tag) = 'json:"prompt_suggestions"'];
+  bool supports_smart_auto = 13 [(api.go_tag) = 'json:"supports_smart_auto"'];
+}
+
+// ModelCapabilitySchemaView describes one model's dynamic capability envelope.
+message ModelCapabilitySchemaView {
+  string model_id = 1 [(api.go_tag) = 'json:"model_id"'];
+  string display_name = 2 [(api.go_tag) = 'json:"display_name"'];
+  optional string routing_group = 3;
+  int64 context_window = 4 [(api.go_tag) = 'json:"context_window"'];
+  bool available = 5 [(api.go_tag) = 'json:"available"'];
+  repeated string effort_levels = 6 [(api.go_tag) = 'json:"effort_levels"'];
+  bool fast = 7 [(api.go_tag) = 'json:"fast"'];
+  bool ultracode = 8 [(api.go_tag) = 'json:"ultracode"'];
+  bool supports_vision = 9 [(api.go_tag) = 'json:"supports_vision"'];
+  map<string, double> pricing_per_mtok_usd = 10 [(api.go_tag) = 'json:"pricing_per_mtok_usd,omitempty"'];
+  optional string cli_version = 11;
+  optional string upgrade_hint = 12;
+  repeated SlashCommandSpecView provider_commands = 13 [(api.go_tag) = 'json:"provider_commands"'];
+}
+
+// CircuitBreakerSnapshotView reports read-only ToS/health circuit breaker state.
+message CircuitBreakerSnapshotView {
+  string state = 1 [(api.go_tag) = 'json:"state"'];
+  optional string tripped_at = 2;
+  optional string reason = 3;
+  optional string error_code = 4;
+  optional string appeal_url = 5;
+  int32 blocked_attempts = 6 [(api.go_tag) = 'json:"blocked_attempts"'];
+}
+
+// HarnessProbeResultView summarizes a harness's install, version, capability, model, and health state.
+message HarnessProbeResultView {
+  string harness_id = 1 [(api.go_tag) = 'json:"harness_id"'];
+  bool installed = 2 [(api.go_tag) = 'json:"installed"'];
+  bool healthy = 3 [(api.go_tag) = 'json:"healthy"'];
+  optional bool authenticated = 4;
+  string auth_mode = 5 [(api.go_tag) = 'json:"auth_mode"'];
+  optional string cli_version = 6;
+  optional string latest_version = 7;
+  bool upgrade_available = 8 [(api.go_tag) = 'json:"upgrade_available"'];
+  optional string upgrade_hint = 9;
+  HarnessCapabilitiesView capabilities = 10 [(api.go_tag) = 'json:"capabilities"'];
+  repeated ModelCapabilitySchemaView models = 11 [(api.go_tag) = 'json:"models"'];
+  repeated SlashCommandSpecView provider_commands = 12 [(api.go_tag) = 'json:"provider_commands"'];
+  repeated string skill_roots = 13 [(api.go_tag) = 'json:"skill_roots"'];
+  CircuitBreakerSnapshotView circuit_breaker = 14 [(api.go_tag) = 'json:"circuit_breaker"'];
+  string probed_at = 15 [(api.go_tag) = 'json:"probed_at"'];
+}
+
+// ListHarnessesRequest queries installed/cached harness probe metadata.
+message ListHarnessesRequest {
+  string harness_id = 1 [(api.query) = "harness_id"];
+  bool refresh = 2 [(api.query) = "refresh"];
+}
+
+// HarnessListResponse wraps harness probe results.
+message HarnessListResponse {
+  repeated HarnessProbeResultView items = 1 [(api.go_tag) = 'json:"items"'];
+}
+
+// ProbeHarnessesRequest triggers a forced fresh probe of requested (or all) harnesses.
+message ProbeHarnessesRequest {
+  repeated string harness_ids = 1 [(api.body) = "harness_ids"];
+}
+
+// AgyAuthLoginRequest starts an Antigravity Google OAuth login flow.
+message AgyAuthLoginRequest {
+  optional string intent = 1 [(api.body) = "intent"];
+}
+
+// AgyAuthCompleteRequest submits a Google OAuth callback URL or authorization code.
+message AgyAuthCompleteRequest {
+  string flow_id = 1 [(api.body) = "flow_id"];
+  string code_or_url = 2 [(api.body) = "code_or_url"];
+}
+
+// AgyAuthCancelRequest cancels an active Antigravity login flow.
+message AgyAuthCancelRequest {
+  string flow_id = 1 [(api.body) = "flow_id"];
+}
+
+// AgyAuthFlowStatusView reports the secret-free state of an agy acp --login flow.
+message AgyAuthFlowStatusView {
+  string flow_id = 1 [(api.go_tag) = 'json:"flow_id"'];
+  string intent = 2 [(api.go_tag) = 'json:"intent"'];
+  string phase = 3 [(api.go_tag) = 'json:"phase"'];
+  optional string url = 4;
+  bool opens_host_browser = 5 [(api.go_tag) = 'json:"opens_host_browser"'];
+  optional string expires_at = 6;
+  optional string error = 7;
+}
+
+// GetAgyAuthStatusRequest queries current Antigravity authentication state.
+message GetAgyAuthStatusRequest {}
+
+// AgyAuthStatusResponse reports Antigravity authentication status and active flow.
+message AgyAuthStatusResponse {
+  optional bool authenticated = 1;
+  string auth_mode = 2 [(api.go_tag) = 'json:"auth_mode"'];
+  optional AgyAuthFlowStatusView flow = 3;
+}
+
+// ResetAgyCircuitBreakerRequest resets the Antigravity circuit breaker and forces a re-probe.
+message ResetAgyCircuitBreakerRequest {}
+
+// GetAgyQuotaRequest queries the cached or lazy-fetched Antigravity quota snapshot.
+message GetAgyQuotaRequest {}
+
+// RefreshAgyQuotaRequest triggers a guarded force refresh of Antigravity quota.
+message RefreshAgyQuotaRequest {}
+
+// AgyQuotaBucketView describes one Antigravity model-pool quota bucket.
+message AgyQuotaBucketView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string group = 2 [(api.go_tag) = 'json:"group"'];
+  string label = 3 [(api.go_tag) = 'json:"label"'];
+  string window = 4 [(api.go_tag) = 'json:"window"'];
+  int32 window_minutes = 5 [(api.go_tag) = 'json:"window_minutes"'];
+  double remaining_fraction = 6 [(api.go_tag) = 'json:"remaining_fraction"'];
+  int32 used_percent = 7 [(api.go_tag) = 'json:"used_percent"'];
+  optional string resets_at = 8;
+}
+
+// AgyQuotaSnapshotView reports Antigravity quota status and per-bucket utilization.
+message AgyQuotaSnapshotView {
+  string status = 1 [(api.go_tag) = 'json:"status"'];
+  optional string fetched_at = 2;
+  bool stale = 3 [(api.go_tag) = 'json:"stale"'];
+  optional string error_message = 4;
+  repeated AgyQuotaBucketView buckets = 5 [(api.go_tag) = 'json:"buckets"'];
+  optional int32 most_constrained_percent = 6;
+}
+
+// HarnessService exposes the 9 public Harness control-plane routes (HTTP-076..084).
+service HarnessService {
+  rpc ListHarnesses(ListHarnessesRequest) returns (HarnessListResponse) {
+    option (api.get) = "/v1/harnesses";
+    option (google.api.http) = {
+      get: "/v1/harnesses"
+    };
+  }
+
+  rpc ProbeHarnesses(ProbeHarnessesRequest) returns (HarnessListResponse) {
+    option (api.post) = "/v1/harnesses/probe";
+    option (google.api.http) = {
+      post: "/v1/harnesses/probe"
+      body: "*"
+    };
+  }
+
+  rpc StartAgyAuthLogin(AgyAuthLoginRequest) returns (AgyAuthFlowStatusView) {
+    option (api.post) = "/v1/harnesses/agy/auth/login";
+    option (google.api.http) = {
+      post: "/v1/harnesses/agy/auth/login"
+      body: "*"
+    };
+  }
+
+  rpc GetAgyAuthStatus(GetAgyAuthStatusRequest) returns (AgyAuthStatusResponse) {
+    option (api.get) = "/v1/harnesses/agy/auth/status";
+    option (google.api.http) = {
+      get: "/v1/harnesses/agy/auth/status"
+    };
+  }
+
+  rpc CompleteAgyAuthLogin(AgyAuthCompleteRequest) returns (AgyAuthFlowStatusView) {
+    option (api.post) = "/v1/harnesses/agy/auth/complete";
+    option (google.api.http) = {
+      post: "/v1/harnesses/agy/auth/complete"
+      body: "*"
+    };
+  }
+
+  rpc CancelAgyAuthLogin(AgyAuthCancelRequest) returns (AgyAuthFlowStatusView) {
+    option (api.post) = "/v1/harnesses/agy/auth/cancel";
+    option (google.api.http) = {
+      post: "/v1/harnesses/agy/auth/cancel"
+      body: "*"
+    };
+  }
+
+  rpc ResetAgyCircuitBreaker(ResetAgyCircuitBreakerRequest) returns (HarnessProbeResultView) {
+    option (api.post) = "/v1/harnesses/agy/circuit-breaker/reset";
+    option (google.api.http) = {
+      post: "/v1/harnesses/agy/circuit-breaker/reset"
+    };
+  }
+
+  rpc GetAgyQuota(GetAgyQuotaRequest) returns (AgyQuotaSnapshotView) {
+    option (api.get) = "/v1/harnesses/agy/quota";
+    option (google.api.http) = {
+      get: "/v1/harnesses/agy/quota"
+    };
+  }
+
+  rpc RefreshAgyQuota(RefreshAgyQuotaRequest) returns (AgyQuotaSnapshotView) {
+    option (api.post) = "/v1/harnesses/agy/quota/refresh";
+    option (google.api.http) = {
+      post: "/v1/harnesses/agy/quota/refresh"
+    };
+  }
+}

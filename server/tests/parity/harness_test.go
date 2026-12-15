@@ -96,16 +96,18 @@ func (b *lockedBuffer) String() string {
 }
 
 type liveServer struct {
-	BaseURL   string
-	Addr      string
-	APIToken  string
-	TokenPath string
-	DataDir   string
-	DBPath    string
-	cmd       *exec.Cmd
-	stderrBuf *lockedBuffer
-	waitDone  chan struct{}
-	stopOnce  sync.Once
+	BaseURL      string
+	Addr         string
+	InternalURL  string
+	InternalAddr string
+	APIToken     string
+	TokenPath    string
+	DataDir      string
+	DBPath       string
+	cmd          *exec.Cmd
+	stderrBuf    *lockedBuffer
+	waitDone     chan struct{}
+	stopOnce     sync.Once
 }
 
 func (s *liveServer) Stop(t *testing.T) {
@@ -223,15 +225,17 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 	}
 
 	srv := &liveServer{
-		BaseURL:   ready.URL,
-		Addr:      ready.Addr,
-		APIToken:  strings.TrimSpace(string(tokenRaw)),
-		TokenPath: ready.APITokenPath,
-		DataDir:   dataDir,
-		DBPath:    dbPath,
-		cmd:       cmd,
-		stderrBuf: stderrBuf,
-		waitDone:  waitDone,
+		BaseURL:      ready.URL,
+		Addr:         ready.Addr,
+		InternalURL:  ready.InternalURL,
+		InternalAddr: ready.InternalAddr,
+		APIToken:     strings.TrimSpace(string(tokenRaw)),
+		TokenPath:    ready.APITokenPath,
+		DataDir:      dataDir,
+		DBPath:       dbPath,
+		cmd:          cmd,
+		stderrBuf:    stderrBuf,
+		waitDone:     waitDone,
 	}
 	t.Cleanup(func() {
 		srv.Stop(t)
@@ -243,6 +247,8 @@ type readyPayload struct {
 	Event        string `json:"event"`
 	Addr         string `json:"addr"`
 	URL          string `json:"url"`
+	InternalAddr string `json:"internal_addr"`
+	InternalURL  string `json:"internal_url"`
 	APITokenPath string `json:"api_token_path"`
 	DatabasePath string `json:"database_path"`
 	Version      string `json:"version"`

@@ -216,7 +216,7 @@ func (a *AgyAdapter) Start(ctx context.Context, req RunRequest) (RunHandle, erro
 	if req.Redactor == nil {
 		redactor = a.redactor
 	}
-	env := SanitizeAgyACPEnv(baseHostEnv(), req.Boundary.Env)
+	env := SanitizeAgyACPEnvWithExtraPass(baseHostEnv(), req.Boundary.Env, req.Boundary.ExtraPass)
 	key := a.buildPoolKey(env)
 	client, err := a.Pool.Acquire(ctx, key, req.Boundary.CWD, env)
 	if err != nil {
