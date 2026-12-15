@@ -386,7 +386,7 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "src", "alpha.go"), []byte("package src\n// -e flag literal\nconst Greeting = \"你好 ElloRT\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "src", "beta.txt"), []byte("hello world\nHelloWorld\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "src", "beta.txt"), []byte("hello world\nHelloWorld\nuse --flag=1 and --flagx and a--flag\ncall foo() and xfoo() and foo()bar\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -404,8 +404,8 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 		if len(flagRes.Items) != 1 || flagRes.Items[0].Path != "src/alpha.go" {
 			t.Fatalf("Search(-e, disableRG=%v) items=%+v", disableRG, flagRes.Items)
 		}
-		if disableRG && flagRes.Engine != workspacert.SearchEngineGo {
-			t.Fatalf("expected Go fallback engine, got %q", flagRes.Engine)
+		if disableRG && (flagRes.Engine != workspacert.SearchEnginePython || string(flagRes.Engine) != "python") {
+			t.Fatalf("expected OpenAPI-compatible fallback engine 'python', got %q", flagRes.Engine)
 		}
 
 		// UTF-8 rune submatch offsets.
@@ -433,6 +433,28 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 			t.Fatalf("whole-word search failed (disableRG=%v): (%+v, %v)", disableRG, wwRes, err)
 		}
 
+		// Whole-word queries starting/ending with punctuation ("--flag", "foo()")
+		// must match identically under both ripgrep and Go fallback (not 0 hits).
+		for _, tc := range []struct {
+			query string
+			line  int
+		}{
+			{query: "--flag", line: 3},
+			{query: "foo()", line: 4},
+		} {
+			pRes, pErr := svc.Search(ctx, wtID, workspacert.SearchInput{
+				Mode:      workspacert.SearchModeContents,
+				Query:     tc.query,
+				WholeWord: true,
+			})
+			if pErr != nil || len(pRes.Items) != 1 || *pRes.Items[0].LineNumber != tc.line || len(pRes.Items[0].Submatches) != 1 {
+				t.Fatalf("punctuation whole-word %q (disableRG=%v): (%+v, %v)", tc.query, disableRG, pRes, pErr)
+			}
+			if pRes.Items[0].Submatches[0].Text != tc.query {
+				t.Fatalf("punctuation whole-word %q matched %q", tc.query, pRes.Items[0].Submatches[0].Text)
+			}
+		}
+
 		// Names mode ranking.
 		nameRes, err := svc.Search(ctx, wtID, workspacert.SearchInput{
 			Mode:  workspacert.SearchModeNames,
@@ -454,6 +476,25 @@ func TestSearchServiceNamesContentsRGAndGoFallback(t *testing.T) {
 	}
 	if dashIdx < 0 || dashIdx+1 >= len(argv) || argv[dashIdx+1] != "--pre=evil" {
 		t.Fatalf("BuildRGContentArgs missing '--' before query: %v", argv)
+	}
+
+	// Verify rg stdout MaxOutputBytes guard bounds oversized single-line output cleanly.
+	hugeLine := strings.Repeat("a", 8192) + "HUGE_NEEDLE" + strings.Repeat("b", 8192) + "\n"
+	if err := os.WriteFile(filepath.Join(root, "src", "huge.txt"), []byte(hugeLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cappedSvc := workspacert.NewSearchService(db, workspacert.SearchServiceConfig{
+		MaxOutputBytes: 256,
+	})
+	cappedRes, err := cappedSvc.Search(ctx, wtID, workspacert.SearchInput{
+		Mode:  workspacert.SearchModeContents,
+		Query: "HUGE_NEEDLE",
+	})
+	if err != nil {
+		t.Fatalf("capped rg Search failed: %v", err)
+	}
+	if cappedRes.Engine == workspacert.SearchEngineRG && !cappedRes.Truncated {
+		t.Fatalf("expected rg search with oversized single line (>MaxOutputBytes) to truncate cleanly, got %+v", cappedRes)
 	}
 }
 
@@ -591,5 +632,41 @@ func TestCodeCommentServiceCRUDAndBatchSend(t *testing.T) {
 	var dbEvents []model.ChangeEvent
 	if err := db.ReaderDB.Where("entity = ?", "code_comment").Find(&dbEvents).Error; err != nil || len(dbEvents) != 5 {
 		t.Fatalf("expected 5 persisted change_events rows, got %d (err=%v)", len(dbEvents), err)
+	}
+}
+
+// TestFileServiceRenameRejectsSymlinkSourceAndDestination verifies P1-3 on
+// POSIX/symlink-capable hosts: RenamePathAt rejects symlink/dangling sources
+// and overwrite=true onto symlink destinations.
+func TestFileServiceRenameRejectsSymlinkSourceAndDestination(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "safe.txt"), []byte("safe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "missing_target"), filepath.Join(root, "dangling_link")); err != nil {
+		t.Skipf("symlink creation unavailable on host: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(root, "escape_link")); err != nil {
+		t.Skipf("symlink creation unavailable on host: %v", err)
+	}
+
+	svc := workspacert.NewFileService(nil, workspacert.FileServiceConfig{})
+	if _, err := svc.RenamePathAt(ctx, root, workspacert.RenamePathInput{
+		SrcPath: "dangling_link",
+		DstPath: "renamed_link",
+	}); !errors.Is(err, errno.HardBlockedL3) {
+		t.Fatalf("expected HardBlockedL3 renaming dangling symlink, got %v", err)
+	}
+	if _, err := svc.RenamePathAt(ctx, root, workspacert.RenamePathInput{
+		SrcPath:   "safe.txt",
+		DstPath:   "escape_link",
+		Overwrite: true,
+	}); !errors.Is(err, errno.HardBlockedL3) {
+		t.Fatalf("expected HardBlockedL3 overwriting symlink destination, got %v", err)
 	}
 }

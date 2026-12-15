@@ -694,3 +694,67 @@ func TestInternalWorktreeServiceAll4Routes(t *testing.T) {
 	}
 	_ = fmt.Sprintf("verified %s", newWTID)
 }
+
+// TestInternalWorktreeLeaseUpgradeConflictAndOrdering verifies P1-1: when
+// sess_a and sess_b both hold shared_readonly leases and sess_a appears before
+// sess_b in table order, upgrading sess_a to exclusive MUST fail with
+// WorkspaceConflict instead of short-circuiting and leaving conflicting leases.
+func TestInternalWorktreeLeaseUpgradeConflictAndOrdering(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	db := openTestDB(t)
+	projID, wtID, botID, _ := seedWorktreeAndSession(t, db, root)
+	now := db.NowISO()
+	for _, sid := range []string{"sess_a", "sess_b"} {
+		if err := db.WriterQuery.Session.WithContext(ctx).Create(&model.Session{
+			ID:          sid,
+			BotID:       botID,
+			ProjectID:   &projID,
+			SessionKind: "project",
+			Title:       sid,
+			HarnessID:   "native",
+			Revision:    1,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}); err != nil {
+			t.Fatalf("seed session %s: %v", sid, err)
+		}
+	}
+	intSvc := workspacert.NewInternalWorktreeService(db, nil)
+
+	if err := intSvc.AcquireWorktreeLease(ctx, wtID, nil, "sess_a", "shared_readonly"); err != nil {
+		t.Fatalf("acquire sess_a shared_readonly: %v", err)
+	}
+	if err := intSvc.AcquireWorktreeLease(ctx, wtID, nil, "sess_b", "shared_readonly"); err != nil {
+		t.Fatalf("acquire sess_b shared_readonly: %v", err)
+	}
+
+	// sess_a is ordered ahead of sess_b; upgrading to exclusive MUST be rejected.
+	if err := intSvc.AcquireWorktreeLease(ctx, wtID, nil, "sess_a", "exclusive"); !errors.Is(err, errno.WorkspaceConflict) {
+		t.Fatalf("expected WorkspaceConflict upgrading sess_a while sess_b holds shared_readonly, got %v", err)
+	}
+
+	leases, err := intSvc.ListWorktreeLeases(ctx, wtID)
+	if err != nil || len(leases) != 2 {
+		t.Fatalf("expected 2 active shared_readonly leases after rejected upgrade, got (%+v, %v)", leases, err)
+	}
+	if leases[0].HolderSessionID == nil || *leases[0].HolderSessionID != "sess_a" || leases[0].Mode != "shared_readonly" {
+		t.Fatalf("expected first ordered lease to remain sess_a shared_readonly, got %+v", leases[0])
+	}
+	if leases[1].HolderSessionID == nil || *leases[1].HolderSessionID != "sess_b" || leases[1].Mode != "shared_readonly" {
+		t.Fatalf("expected second ordered lease to remain sess_b shared_readonly, got %+v", leases[1])
+	}
+
+	// Once sess_b releases, sess_a can upgrade cleanly to exclusive.
+	released, err := intSvc.ReleaseWorktreeLease(ctx, wtID, nil, "sess_b")
+	if err != nil || !released {
+		t.Fatalf("release sess_b: (%v, %v)", released, err)
+	}
+	if err := intSvc.AcquireWorktreeLease(ctx, wtID, nil, "sess_a", "exclusive"); err != nil {
+		t.Fatalf("upgrade sess_a to exclusive after sess_b release: %v", err)
+	}
+	leases, err = intSvc.ListWorktreeLeases(ctx, wtID)
+	if err != nil || len(leases) != 1 || leases[0].Mode != "exclusive" {
+		t.Fatalf("expected single exclusive lease for sess_a, got (%+v, %v)", leases, err)
+	}
+}

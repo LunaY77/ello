@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
@@ -337,9 +338,9 @@ func (s *SearchService) searchNames(
 		}
 	}
 
-	var pattern *regexp.Regexp
+	var matcher *searchQueryMatcher
 	if query != "" {
-		pattern = compileQueryRegex(query, caseSensitive, wholeWord)
+		matcher = compileQueryMatcher(query, caseSensitive, wholeWord)
 	}
 	type rankedPath struct {
 		rank  int
@@ -348,7 +349,7 @@ func (s *SearchService) searchNames(
 	}
 	ranked := make([]rankedPath, 0, min(len(filePaths), limit))
 	for _, rel := range filePaths {
-		rank, ok := rankNameMatch(rel, query, pattern)
+		rank, ok := rankNameMatch(rel, query, matcher)
 		if ok {
 			ranked = append(ranked, rankedPath{rank: rank, lower: strings.ToLower(rel), rel: rel})
 		}
@@ -409,7 +410,12 @@ func (s *SearchService) listFilesRG(ctx context.Context, rootReal, rgBin string)
 }
 
 func drainRGFileLines(r io.Reader, maxOutputBytes, maxFiles int) ([]string, bool) {
-	br := bufio.NewReaderSize(r, 64*1024)
+	if maxOutputBytes <= 0 {
+		return nil, true
+	}
+	// Cap the underlying stream so a single oversized line without newlines
+	// cannot allocate unbounded memory before the byte limit is checked.
+	br := bufio.NewReaderSize(io.LimitReader(r, int64(maxOutputBytes)+1), 64*1024)
 	paths := make([]string, 0, 64)
 	bytesRead := 0
 	for {
@@ -537,7 +543,12 @@ func (s *SearchService) searchContentsRG(
 }
 
 func drainRGContentLines(r io.Reader, collectCap, maxOutputBytes, maxLineChars int) ([]rgRawMatch, bool) {
-	br := bufio.NewReaderSize(r, 64*1024)
+	if maxOutputBytes <= 0 {
+		return nil, true
+	}
+	// Bound total buffered bytes via io.LimitReader so a minified multi-MB line
+	// never exceeds MaxOutputBytes in memory.
+	br := bufio.NewReaderSize(io.LimitReader(r, int64(maxOutputBytes)+1), 64*1024)
 	matches := make([]rgRawMatch, 0, min(collectCap, 64))
 	bytesRead := 0
 	for {
@@ -747,7 +758,7 @@ func (s *SearchService) searchContentsGo(
 	limit int,
 ) ([]SearchMatchItem, bool, error) {
 	deadline := time.Now().Add(s.cfg.Timeout)
-	pattern := compileQueryRegex(query, caseSensitive, wholeWord)
+	matcher := compileQueryMatcher(query, caseSensitive, wholeWord)
 	files, scanCapped, err := s.collectFilesGo(ctx, rootReal)
 	if err != nil {
 		return nil, false, err
@@ -770,7 +781,7 @@ func (s *SearchService) searchContentsGo(
 		if rErr != nil {
 			continue
 		}
-		hits := searchFileContentsInRoot(osRoot, rel, f.relPosix, pattern, s.cfg.MaxFileBytes, perFileCap, s.cfg.MaxLineChars)
+		hits := searchFileContentsInRoot(osRoot, rel, f.relPosix, matcher, s.cfg.MaxFileBytes, perFileCap, s.cfg.MaxLineChars)
 		items = append(items, hits...)
 		if len(items) > limit {
 			truncated = true
@@ -784,7 +795,7 @@ func (s *SearchService) searchContentsGo(
 func searchFileContentsInRoot(
 	osRoot *os.Root,
 	rootRel, relPosix string,
-	pattern *regexp.Regexp,
+	matcher *searchQueryMatcher,
 	maxFileBytes int64,
 	maxMatches, maxLineChars int,
 ) []SearchMatchItem {
@@ -815,7 +826,7 @@ func searchFileContentsInRoot(
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 	hits := make([]SearchMatchItem, 0, 4)
 	for idx, rawLine := range lines {
-		locs := pattern.FindAllStringIndex(rawLine, -1)
+		locs := matcher.findAllIndices(rawLine)
 		if len(locs) == 0 {
 			continue
 		}
@@ -844,27 +855,103 @@ func searchFileContentsInRoot(
 	return hits
 }
 
-func compileQueryRegex(query string, caseSensitive, wholeWord bool) *regexp.Regexp {
-	escaped := regexp.QuoteMeta(query)
-	pat := escaped
-	if wholeWord {
-		pat = `\b` + escaped + `\b`
-	}
+type searchQueryMatcher struct {
+	re        *regexp.Regexp
+	wholeWord bool
+}
+
+func compileQueryMatcher(query string, caseSensitive, wholeWord bool) *searchQueryMatcher {
+	pat := regexp.QuoteMeta(query)
 	if !caseSensitive {
 		pat = `(?i)` + pat
 	}
-	return regexp.MustCompile(pat)
+	return &searchQueryMatcher{
+		re:        regexp.MustCompile(pat),
+		wholeWord: wholeWord,
+	}
 }
 
-func rankNameMatch(relPath, query string, pattern *regexp.Regexp) (int, bool) {
-	if pattern == nil {
+func (m *searchQueryMatcher) findFirstIndex(s string) []int {
+	if !m.wholeWord {
+		return m.re.FindStringIndex(s)
+	}
+	for pos := 0; pos <= len(s); {
+		loc := m.re.FindStringIndex(s[pos:])
+		if loc == nil {
+			return nil
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		if hasWholeWordBoundaries(s, start, end) {
+			return []int{start, end}
+		}
+		if start >= len(s) {
+			return nil
+		}
+		_, w := utf8.DecodeRuneInString(s[start:])
+		pos = start + max(w, 1)
+	}
+	return nil
+}
+
+func (m *searchQueryMatcher) findAllIndices(s string) [][]int {
+	if !m.wholeWord {
+		return m.re.FindAllStringIndex(s, -1)
+	}
+	var matches [][]int
+	for pos := 0; pos <= len(s); {
+		loc := m.re.FindStringIndex(s[pos:])
+		if loc == nil {
+			break
+		}
+		start, end := pos+loc[0], pos+loc[1]
+		if hasWholeWordBoundaries(s, start, end) {
+			matches = append(matches, []int{start, end})
+			if end > start {
+				pos = end
+				continue
+			}
+		}
+		if start >= len(s) {
+			break
+		}
+		_, w := utf8.DecodeRuneInString(s[start:])
+		pos = start + max(w, 1)
+	}
+	return matches
+}
+
+// isSearchWordRune matches Unicode word characters (\w: letters, digits, '_'),
+// matching ripgrep --word-regexp and Python (?<!\w)...(?!\w) semantics even
+// when a query begins or ends with punctuation such as "--flag" or "foo()".
+func isSearchWordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+func hasWholeWordBoundaries(s string, start, end int) bool {
+	if start > 0 {
+		prev, _ := utf8.DecodeLastRuneInString(s[:start])
+		if isSearchWordRune(prev) {
+			return false
+		}
+	}
+	if end < len(s) {
+		next, _ := utf8.DecodeRuneInString(s[end:])
+		if isSearchWordRune(next) {
+			return false
+		}
+	}
+	return true
+}
+
+func rankNameMatch(relPath, query string, matcher *searchQueryMatcher) (int, bool) {
+	if matcher == nil {
 		return 2, true
 	}
 	base := relPath
 	if idx := strings.LastIndex(relPath, "/"); idx >= 0 {
 		base = relPath[idx+1:]
 	}
-	if loc := pattern.FindStringIndex(base); loc != nil {
+	if loc := matcher.findFirstIndex(base); loc != nil {
 		if base == query || strings.EqualFold(base, query) {
 			return 0, true
 		}
@@ -873,7 +960,7 @@ func rankNameMatch(relPath, query string, pattern *regexp.Regexp) (int, bool) {
 		}
 		return 2, true
 	}
-	if pattern.MatchString(relPath) {
+	if matcher.findFirstIndex(relPath) != nil {
 		return 3, true
 	}
 	return 0, false

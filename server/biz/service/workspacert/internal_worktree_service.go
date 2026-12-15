@@ -269,9 +269,22 @@ func acquireWorktreeLeaseTx(
 	if err != nil {
 		return fmt.Errorf("load worktree leases %q: %w", worktreeID, err)
 	}
-	reused, err := reconcileExistingWorktreeLeases(ctx, tx, existing, worktreeID, holderKey, mode, now)
-	if err != nil || reused {
+	ownFound, err := reconcileExistingWorktreeLeases(ctx, tx, existing, worktreeID, holderKey, mode, now)
+	if err != nil {
 		return err
+	}
+	if ownFound {
+		if _, uErr := wl.WithContext(ctx).
+			Where(wl.WorktreeID.Eq(worktreeID), wl.HolderKey.Eq(holderKey)).
+			Updates(map[string]any{
+				"holder_dispatch_id": holderDispatchID,
+				"holder_session_id":  sessPtr,
+				"mode":               mode,
+				"acquired_at":        now,
+			}); uErr != nil {
+			return fmt.Errorf("update worktree lease: %w", uErr)
+		}
+		return nil
 	}
 	if err := wl.WithContext(ctx).Create(&model.WorktreeLease{
 		WorktreeID:       worktreeID,
@@ -293,18 +306,19 @@ func reconcileExistingWorktreeLeases(
 	worktreeID, holderKey, mode, now string,
 ) (bool, error) {
 	wl := tx.WorktreeLease
+	ownFound := false
 	for _, l := range existing {
 		if l.ExpiresAt != nil && *l.ExpiresAt <= now {
-			_, _ = wl.WithContext(ctx).Where(wl.WorktreeID.Eq(l.WorktreeID), wl.HolderKey.Eq(l.HolderKey)).Delete()
+			if _, dErr := wl.WithContext(ctx).
+				Where(wl.WorktreeID.Eq(l.WorktreeID), wl.HolderKey.Eq(l.HolderKey)).
+				Delete(); dErr != nil {
+				return false, fmt.Errorf("delete expired worktree lease: %w", dErr)
+			}
 			continue
 		}
 		if l.HolderKey == holderKey {
-			if _, uErr := wl.WithContext(ctx).
-				Where(wl.WorktreeID.Eq(worktreeID), wl.HolderKey.Eq(holderKey)).
-				Updates(map[string]any{"mode": mode, "acquired_at": now}); uErr != nil {
-				return false, uErr
-			}
-			return true, nil
+			ownFound = true
+			continue
 		}
 		if mode == "exclusive" || l.Mode == "exclusive" {
 			return false, errno.WorkspaceConflict.WithMessage(
@@ -312,7 +326,7 @@ func reconcileExistingWorktreeLeases(
 			).WithDetails(map[string]string{"worktree_id": worktreeID, "lease_mode": l.Mode})
 		}
 	}
-	return false, nil
+	return ownFound, nil
 }
 
 // ReleaseWorktreeLease removes only the caller's own lease entry on worktreeID.
@@ -360,7 +374,10 @@ func (s *InternalWorktreeService) getWorktreeLeasesBatch(
 	}
 	now := s.db.NowISO()
 	wl := s.db.ReaderQuery.WorktreeLease
-	rows, err := wl.WithContext(ctx).Where(wl.WorktreeID.In(worktreeIDs...)).Find()
+	rows, err := wl.WithContext(ctx).
+		Where(wl.WorktreeID.In(worktreeIDs...)).
+		Order(wl.AcquiredAt.Asc(), wl.HolderKey.Asc()).
+		Find()
 	if err != nil {
 		return nil, fmt.Errorf("batch load worktree leases: %w", err)
 	}

@@ -1233,22 +1233,7 @@ func statRegularFileInWorkbenchRoot(matchedRoot, relPosix, rawPath string) error
 
 func matchWorkbenchRoot(cleaned string, realRoots []string) (string, string, error) {
 	if filepath.IsAbs(cleaned) {
-		norm := filepath.ToSlash(cleaned)
-		for _, seg := range strings.Split(norm, "/") {
-			if seg == ".." {
-				return "", "", errno.WorkbenchPathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
-			}
-		}
-		cleanAbs := filepath.Clean(cleaned)
-		for _, r := range realRoots {
-			if workspace.IsWithinRoot(r, cleanAbs) {
-				rel, err := filepath.Rel(r, cleanAbs)
-				if err == nil && rel != "." && rel != "" {
-					return r, filepath.ToSlash(rel), nil
-				}
-			}
-		}
-		return "", "", errno.WorkbenchPathForbidden.WithMessage("Path escapes authorized workspace or scratch boundary.")
+		return matchAbsWorkbenchRoot(cleaned, realRoots)
 	}
 
 	relPosix := strings.TrimPrefix(strings.ReplaceAll(cleaned, `\`, "/"), "./")
@@ -1258,6 +1243,66 @@ func matchWorkbenchRoot(cleaned string, realRoots []string) (string, string, err
 		}
 	}
 	return realRoots[0], relPosix, nil
+}
+
+func matchAbsWorkbenchRoot(cleaned string, realRoots []string) (string, string, error) {
+	norm := filepath.ToSlash(cleaned)
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return "", "", errno.WorkbenchPathForbidden.WithMessage("Parent traversal ('..') is forbidden.")
+		}
+	}
+	cleanAbs := filepath.Clean(cleaned)
+	if root, rel, ok := matchCleanAbsAgainstRoots(cleanAbs, realRoots); ok {
+		return root, rel, nil
+	}
+	// Canonicalize the parent directory so Windows 8.3 short paths (e.g.
+	// RUNNER~1) and macOS /var -> /private/var symlinks align with realRoots,
+	// while keeping leaf & intermediate symlink/junction enforcement in
+	// workspace.ResolveContainedPathStrict.
+	parentDir := filepath.Dir(cleanAbs)
+	leaf := filepath.Base(cleanAbs)
+	if parentDir != cleanAbs && leaf != "" && leaf != "." && leaf != ".." {
+		if parentReal, err := workspace.CanonicalizePath(parentDir); err == nil {
+			if root, rel, ok := matchParentAndLeafAgainstRoots(parentReal, leaf, realRoots); ok {
+				return root, rel, nil
+			}
+		}
+	}
+	return "", "", errno.WorkbenchPathForbidden.WithMessage("Path escapes authorized workspace or scratch boundary.")
+}
+
+func matchCleanAbsAgainstRoots(cleanAbs string, realRoots []string) (string, string, bool) {
+	for _, r := range realRoots {
+		if !workspace.IsWithinRoot(r, cleanAbs) {
+			continue
+		}
+		rel, err := filepath.Rel(r, cleanAbs)
+		if err == nil && rel != "." && rel != "" {
+			return r, filepath.ToSlash(rel), true
+		}
+	}
+	return "", "", false
+}
+
+func matchParentAndLeafAgainstRoots(parentReal, leaf string, realRoots []string) (string, string, bool) {
+	for _, r := range realRoots {
+		if !workspace.IsWithinRoot(r, parentReal) {
+			continue
+		}
+		parentRel, err := filepath.Rel(r, parentReal)
+		if err != nil {
+			continue
+		}
+		rel := leaf
+		if parentRel != "." && parentRel != "" {
+			rel = filepath.ToSlash(parentRel) + "/" + leaf
+		}
+		if rel != "" && rel != "." {
+			return r, rel, true
+		}
+	}
+	return "", "", false
 }
 
 func resolveProbeHTTPURL(waitHTTP string, waitPort *int) (string, error) {
@@ -1315,9 +1360,18 @@ func resolveEffectiveFileMode(ext string, line *int, explicit string) string {
 }
 
 func relativeOrAbsolutePath(resolved, wtRoot string) string {
-	if workspace.IsWithinRoot(wtRoot, resolved) {
-		if rel, err := filepath.Rel(wtRoot, resolved); err == nil && rel != "." && rel != "" {
-			return filepath.ToSlash(rel)
+	roots := make([]string, 0, 2)
+	if wtRoot != "" {
+		if realRoot, err := workspace.CanonicalizePath(wtRoot); err == nil && realRoot != "" {
+			roots = append(roots, realRoot)
+		}
+		roots = append(roots, wtRoot)
+	}
+	for _, root := range roots {
+		if workspace.IsWithinRoot(root, resolved) {
+			if rel, err := filepath.Rel(root, resolved); err == nil && rel != "." && rel != "" {
+				return filepath.ToSlash(rel)
+			}
 		}
 	}
 	return resolved

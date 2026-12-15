@@ -46,40 +46,46 @@ func scanUnixLsof(
 	pids := sortedPIDKeys(pidToTerm)
 	var out []RawListeningSocket
 	for _, batch := range chunkInts(pids, batchSize) {
-		runCtx, cancel := context.WithTimeout(ctx, timeout)
-		cmd := exec.CommandContext(runCtx, exe, "-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p", joinIntCSV(batch), "-F", "pcn")
-		var stdout bytes.Buffer
-		cmd.Stdout = &stdout
-		guard, gErr := proc.NewTreeGuard()
-		if gErr == nil {
-			guard.ConfigureCmd(cmd)
-		}
-		startErr := cmd.Start()
-		if startErr != nil {
-			if guard != nil {
-				_ = guard.Close()
-			}
-			cancel()
+		sockets, ok := runUnixLsofBatch(ctx, exe, batch, timeout)
+		if !ok {
 			return nil, false
 		}
-		if guard != nil && cmd.Process != nil {
-			_ = guard.Attach(cmd.Process.Pid)
-		}
-		waitErr := cmd.Wait()
-		if guard != nil {
-			_ = guard.Close()
-		}
-		cancel()
-		if waitErr != nil {
-			if !isExitCodeOne(waitErr, nil) {
-				return nil, false
-			}
-		}
-		if strings.TrimSpace(stdout.String()) != "" {
-			out = append(out, ParseLsofOutput(stdout.String())...)
-		}
+		out = append(out, sockets...)
 	}
 	return out, true
+}
+
+func runUnixLsofBatch(
+	ctx context.Context,
+	exe string,
+	batch []int,
+	timeout time.Duration,
+) ([]RawListeningSocket, bool) {
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(runCtx, exe, "-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-p", joinIntCSV(batch), "-F", "pcn")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+
+	guard, gErr := proc.NewTreeGuard()
+	if gErr == nil {
+		guard.ConfigureCmd(cmd)
+		defer func() { _ = guard.Close() }()
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, false
+	}
+	if guard != nil && cmd.Process != nil {
+		_ = guard.Attach(cmd.Process.Pid)
+	}
+	if waitErr := cmd.Wait(); waitErr != nil && !isExitCodeOne(waitErr, nil) {
+		return nil, false
+	}
+	if strings.TrimSpace(stdout.String()) == "" {
+		return nil, true
+	}
+	return ParseLsofOutput(stdout.String()), true
 }
 
 func scanUnixSSFallback(

@@ -936,33 +936,63 @@ func (s *FileService) validateRenameEndpoints(
 		}
 		return "", err
 	}
-	isLink, _ := workspace.IsSymlinkOrReparsePoint(srcTarget.LogicalPath)
-	if !isLink {
-		if _, cErr := ResolveWorkspacePath(root, rawSrc, false); cErr != nil {
-			return "", cErr
-		}
+	isLink, lErr := workspace.IsSymlinkOrReparsePoint(srcTarget.LogicalPath)
+	if lErr != nil {
+		return "", errno.HardBlockedL3.WithMessage("Failed to inspect source path.").
+			WithDetails(map[string]string{"path": srcTarget.RelPosix}).WithCause(lErr)
+	}
+	if isLink {
+		return "", errno.HardBlockedL3.WithMessage("Renaming symlinks or NTFS junctions is forbidden.").
+			WithDetails(map[string]string{"path": srcTarget.RelPosix})
+	}
+	if _, cErr := ResolveWorkspacePath(root, rawSrc, false); cErr != nil {
+		return "", cErr
 	}
 	if err := ensureParentDirExistsInRoot(osRoot, dstRel, dstTarget.RelPosix); err != nil {
 		return "", err
 	}
-	if dstInfo, dErr := osRoot.Lstat(dstRel); dErr == nil {
-		if !overwrite {
-			return "", errno.Conflict.WithMessage(fmt.Sprintf("Destination path %q already exists.", dstTarget.RelPosix)).
-				WithDetails(map[string]string{"dst_path": dstTarget.RelPosix})
-		}
-		dstIsLink, _ := workspace.IsSymlinkOrReparsePoint(dstTarget.LogicalPath)
-		if dstInfo.IsDir() && !dstIsLink {
-			return "", errno.Conflict.WithMessage(fmt.Sprintf("Cannot overwrite existing directory %q.", dstTarget.RelPosix)).
-				WithDetails(map[string]string{"dst_path": dstTarget.RelPosix})
-		}
-	}
-	if isLink {
-		return "symlink", nil
+	if err := validateRenameDestination(osRoot, dstTarget, dstRel, overwrite); err != nil {
+		return "", err
 	}
 	if srcInfo.IsDir() {
 		return "dir", nil
 	}
 	return "file", nil
+}
+
+func validateRenameDestination(
+	osRoot *os.Root,
+	dstTarget LogicalNoFollowTarget,
+	dstRel string,
+	overwrite bool,
+) error {
+	dstInfo, dErr := osRoot.Lstat(dstRel)
+	if dErr != nil {
+		if errors.Is(dErr, os.ErrNotExist) {
+			return nil
+		}
+		return errno.HardBlockedL3.WithMessage("Failed to inspect destination path.").
+			WithDetails(map[string]string{"dst_path": dstTarget.RelPosix}).WithCause(dErr)
+	}
+	dstIsLink, dlErr := workspace.IsSymlinkOrReparsePoint(dstTarget.LogicalPath)
+	if dlErr != nil {
+		return errno.HardBlockedL3.WithMessage("Failed to inspect destination path.").
+			WithDetails(map[string]string{"dst_path": dstTarget.RelPosix}).WithCause(dlErr)
+	}
+	if dstIsLink {
+		return errno.HardBlockedL3.WithMessage(
+			fmt.Sprintf("Overwriting symlink or NTFS junction %q is forbidden.", dstTarget.RelPosix),
+		).WithDetails(map[string]string{"dst_path": dstTarget.RelPosix})
+	}
+	if !overwrite {
+		return errno.Conflict.WithMessage(fmt.Sprintf("Destination path %q already exists.", dstTarget.RelPosix)).
+			WithDetails(map[string]string{"dst_path": dstTarget.RelPosix})
+	}
+	if dstInfo.IsDir() {
+		return errno.Conflict.WithMessage(fmt.Sprintf("Cannot overwrite existing directory %q.", dstTarget.RelPosix)).
+			WithDetails(map[string]string{"dst_path": dstTarget.RelPosix})
+	}
+	return nil
 }
 
 // DeletePath safely deletes a file, symlink/junction, or directory inside worktreeID (HTTP-193).
@@ -1007,7 +1037,11 @@ func (s *FileService) DeletePathAt(ctx context.Context, root string, in DeletePa
 		return err
 	}
 
-	isLink, _ := workspace.IsSymlinkOrReparsePoint(target.LogicalPath)
+	isLink, lErr := workspace.IsSymlinkOrReparsePoint(target.LogicalPath)
+	if lErr != nil {
+		return errno.HardBlockedL3.WithMessage("Failed to inspect path for deletion.").
+			WithDetails(map[string]string{"path": target.RelPosix}).WithCause(lErr)
+	}
 	if isLink {
 		// Remove ONLY the symlink or Windows NTFS Directory Junction itself,
 		// never following into external targets.
@@ -1091,6 +1125,33 @@ func deleteDirectoryInRoot(
 	return nil
 }
 
+type deleteEntryClass uint8
+
+const (
+	deleteEntrySkip deleteEntryClass = iota
+	deleteEntryUnlink
+	deleteEntryDescendDir
+)
+
+func classifyDeleteEntryNoFollow(childAbs, childRel string, entry os.DirEntry) (deleteEntryClass, error) {
+	isLink, lErr := workspace.IsSymlinkOrReparsePoint(childAbs)
+	if lErr != nil {
+		if errors.Is(lErr, os.ErrNotExist) {
+			return deleteEntrySkip, nil
+		}
+		return deleteEntrySkip, errno.HardBlockedL3.WithMessage("Failed to inspect directory entry for deletion.").
+			WithDetails(map[string]string{"path": childRel}).WithCause(lErr)
+	}
+	if isLink {
+		// Never descend into symlinks or Windows NTFS junctions; unlink only the entry itself.
+		return deleteEntryUnlink, nil
+	}
+	if entry.IsDir() {
+		return deleteEntryDescendDir, nil
+	}
+	return deleteEntryUnlink, nil
+}
+
 func collectDirTreeNoFollow(rootReal, rootRel string, maxNodes int) ([]string, []string, error) {
 	files := make([]string, 0, 16)
 	dirs := []string{rootRel}
@@ -1113,17 +1174,15 @@ func collectDirTreeNoFollow(rootReal, rootRel string, maxNodes int) ([]string, [
 				).WithDetails(map[string]string{"max_delete_nodes": strconv.Itoa(maxNodes)})
 			}
 			childRel := curRel + "/" + entry.Name()
-			childAbs := filepath.Join(curAbs, entry.Name())
-			isLink, _ := workspace.IsSymlinkOrReparsePoint(childAbs)
-			if isLink {
-				// Never descend into symlinks or Windows NTFS junctions; unlink only the entry itself.
-				files = append(files, childRel)
-				continue
+			class, cErr := classifyDeleteEntryNoFollow(filepath.Join(curAbs, entry.Name()), childRel, entry)
+			if cErr != nil {
+				return nil, nil, cErr
 			}
-			if entry.IsDir() {
+			switch class {
+			case deleteEntryDescendDir:
 				dirs = append(dirs, childRel)
 				stack = append(stack, childRel)
-			} else {
+			case deleteEntryUnlink:
 				files = append(files, childRel)
 			}
 		}

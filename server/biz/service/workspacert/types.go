@@ -180,10 +180,13 @@ const (
 // SearchEngine identifies the backend engine that executed a workspace search.
 type SearchEngine string
 
-// Supported search engine identifiers.
+// Supported search engine identifiers (aligned with frozen OpenAPI SearchEngine enum: "rg" | "python").
 const (
-	SearchEngineRG SearchEngine = "rg"
-	SearchEngineGo SearchEngine = "go"
+	SearchEngineRG     SearchEngine = "rg"
+	SearchEnginePython SearchEngine = "python"
+	// SearchEngineGo aliases SearchEnginePython ("python") so the pure-Go
+	// fallback preserves zero-drift compatibility with docs/openapi.json.
+	SearchEngineGo SearchEngine = SearchEnginePython
 )
 
 // SearchSubmatch records a rune-indexed match span within a content line.
