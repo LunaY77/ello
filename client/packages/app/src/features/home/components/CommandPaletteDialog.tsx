@@ -385,6 +385,16 @@ export function CommandPaletteDialog({
     }
   }, [bots, chip, close, queryClient, shell, t]);
 
+  const [focusInputSeq, setFocusInputSeq] = useState(0);
+
+  useEffect(() => {
+    if (open && focusInputSeq > 0) {
+      inputRef.current?.focus();
+    }
+  }, [focusInputSeq, open]);
+
+  const dndEnabled = dnd.enabled;
+
   // 组装 5 大有序分组
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase();
@@ -425,7 +435,7 @@ export function CommandPaletteDialog({
             setChip({ kind: 'bot', bot });
             setQuery('');
             setActiveIndex(0);
-            inputRef.current?.focus();
+            setFocusInputSeq((seq) => seq + 1);
           },
         });
       }
@@ -709,7 +719,7 @@ export function CommandPaletteDialog({
           />
         ),
         onSelect: () => {
-          const next = !dnd.enabled;
+          const next = !dndEnabled;
           setDnd({ enabled: next });
           toast(t(next ? 'palette.dndOn' : 'palette.dndOff'));
           close();
@@ -744,7 +754,7 @@ export function CommandPaletteDialog({
     cachedSessions,
     chip,
     close,
-    dnd.enabled,
+    dndEnabled,
     effectiveSessions,
     handleOpenProject,
     handleQuickNewChat,

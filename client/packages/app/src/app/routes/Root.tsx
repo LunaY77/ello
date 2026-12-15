@@ -600,13 +600,44 @@ export default function RootRoute() {
     getWorkbenchActions().resetSplitRatio(resolvedSpaceKey);
   }, [resolvedSpaceKey]);
 
-  const activeBotsNode: ReactNode =
-    resolvedSpaceKey && parsedSpace && activeSpaceLayout ? (
+  const [lastBotsSpaceKey, setLastBotsSpaceKey] = useState<SpaceKey | null>(
+    resolvedSpaceKey,
+  );
+  useEffect(() => {
+    if (isBotsRoute && resolvedSpaceKey) {
+      setLastBotsSpaceKey(resolvedSpaceKey);
+    }
+  }, [isBotsRoute, resolvedSpaceKey]);
+
+  const keptSpaceKey = isBotsRoute ? resolvedSpaceKey : lastBotsSpaceKey;
+  const keptParsedSpace = useMemo(
+    () => (keptSpaceKey ? parseSpaceKey(keptSpaceKey) : null),
+    [keptSpaceKey],
+  );
+  const keptSpaceLayout = useMemo(() => {
+    if (!keptSpaceKey || !keptParsedSpace) return null;
+    if (keptSpaceKey === resolvedSpaceKey && activeSpaceLayout) {
+      return activeSpaceLayout;
+    }
+    return (
+      spaces[keptSpaceKey] ?? createDefaultBotSpaceLayout(keptParsedSpace.id)
+    );
+  }, [
+    activeSpaceLayout,
+    keptParsedSpace,
+    keptSpaceKey,
+    resolvedSpaceKey,
+    spaces,
+  ]);
+
+  // w-0 inert 保活：离开 Bots 工作区切至 Mission Control/Automations/Connectors/Settings 时保留全部 Bot Space 子树
+  const botsWorkspaceNode: ReactNode =
+    keptSpaceKey && keptParsedSpace && keptSpaceLayout ? (
       <BotSpaceWorkspace
-        spaceKey={resolvedSpaceKey}
-        spaceKind={parsedSpace.kind}
-        botId={parsedSpace.id}
-        layout={activeSpaceLayout}
+        spaceKey={keptSpaceKey}
+        spaceKind={keptParsedSpace.kind}
+        botId={keptParsedSpace.id}
+        layout={keptSpaceLayout}
         draggingTab={draggingTab}
         onClearDraggingTab={clearDraggingTab}
         onFocusPane={handleFocusPane}
@@ -615,15 +646,9 @@ export default function RootRoute() {
         onSetSplitRatio={handleSetSplitRatio}
         onResetSplitRatio={handleResetSplitRatio}
       />
-    ) : (
+    ) : isBotsRoute ? (
       outlet
-    );
-
-  // w-0 inert 保活：离开 Bots 工作区切至 Mission Control/Automations/Connectors/Settings 时保留全部 Bot Space 子树
-  const lastBotsNodeRef = useRef<ReactNode>(null);
-  if (isBotsRoute) {
-    lastBotsNodeRef.current = activeBotsNode;
-  }
+    ) : null;
 
   const spaceTabBarNode =
     resolvedSpaceKey && parsedSpace && activeSpaceLayout ? (
@@ -672,9 +697,7 @@ export default function RootRoute() {
       >
         <div className="flex h-full min-h-0 flex-col">
           <StageReadyBanner />
-          <div className="min-h-0 flex-1">
-            {isBotsRoute ? activeBotsNode : lastBotsNodeRef.current}
-          </div>
+          <div className="min-h-0 flex-1">{botsWorkspaceNode}</div>
         </div>
       </AppShell>
 

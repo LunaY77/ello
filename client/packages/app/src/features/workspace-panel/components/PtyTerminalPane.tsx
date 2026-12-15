@@ -48,6 +48,10 @@ import {
   type PtyLogEntry,
   type PtyTransport,
 } from '../model/pty-transport';
+import {
+  attachXtermWebgl,
+  type XtermWebglController,
+} from '../model/pty-webgl';
 
 import {
   createTerminalFileLinkProvider,
@@ -378,11 +382,12 @@ export function PtyTerminalPane({
     if (host.clientWidth === 0 || host.clientHeight === 0) return;
     try {
       fitAddon.fit();
-      if (term.cols > 0 && term.rows > 0) {
-        transportRef.current?.resize(term.cols, term.rows);
-      }
     } catch {
       // Ignore zero-size container while drawer animates/collapses
+      return;
+    }
+    if (term.cols > 0 && term.rows > 0) {
+      transportRef.current?.resize(term.cols, term.rows);
     }
   }, [poolKey]);
 
@@ -596,6 +601,7 @@ export function PtyTerminalPane({
     let term: XTerm | null = null;
     let fitAddon: FitAddon | null = null;
     let searchAddon: SearchAddon | null = null;
+    let webglController: XtermWebglController | null = null;
     let resizeObserver: ResizeObserver | null = null;
     let themeObserver: MutationObserver | null = null;
     let searchResultSub: { dispose: () => void } | null = null;
@@ -680,6 +686,7 @@ export function PtyTerminalPane({
         });
 
         term.open(xtermHostRef.current);
+        webglController = attachXtermWebgl(term);
         termRef.current = term;
         fitAddonRef.current = fitAddon;
         searchAddonRef.current = searchAddon;
@@ -725,6 +732,8 @@ export function PtyTerminalPane({
           attributeFilter: ['class'],
         });
       } catch {
+        webglController?.dispose();
+        webglController = null;
         term?.dispose();
         term = null;
         termRef.current = null;
@@ -785,6 +794,8 @@ export function PtyTerminalPane({
       themeObserver?.disconnect();
       transport.dispose();
       transportRef.current = null;
+      webglController?.dispose();
+      webglController = null;
       termRef.current = null;
       fitAddonRef.current = null;
       searchAddonRef.current = null;

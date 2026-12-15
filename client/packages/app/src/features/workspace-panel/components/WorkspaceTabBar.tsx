@@ -186,9 +186,12 @@ export function WorkspaceTabBar({
 }: WorkspaceTabBarProps) {
   const { t, pick } = useI18n();
   const trackRef = useRef<HTMLDivElement>(null);
-  const tabWidthsRef = useRef<Map<string, number>>(new Map());
   const dragSessionRef = useRef<PointerDragSession | null>(null);
   const suppressClickRef = useRef(false);
+
+  const [tabWidths, setTabWidths] = useState<ReadonlyMap<string, number>>(
+    () => new Map(),
+  );
 
   const [trackWidth, setTrackWidth] = useState(0);
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -243,12 +246,18 @@ export function WorkspaceTabBar({
     const el = trackRef.current;
     if (!el) return;
     const wraps = el.querySelectorAll<HTMLElement>('[data-dynamic-tab-id]');
-    for (const wrap of wraps) {
-      const id = wrap.dataset.dynamicTabId;
-      if (id && wrap.offsetWidth > 0) {
-        tabWidthsRef.current.set(id, wrap.offsetWidth);
+    setTabWidths((prev) => {
+      let changed = false;
+      const next = new Map(prev);
+      for (const wrap of wraps) {
+        const id = wrap.dataset.dynamicTabId;
+        if (id && wrap.offsetWidth > 0 && next.get(id) !== wrap.offsetWidth) {
+          next.set(id, wrap.offsetWidth);
+          changed = true;
+        }
       }
-    }
+      return changed ? next : prev;
+    });
   }, [tabs, trackWidth, effectiveActiveTab]);
 
   // Clear keyboard grab if the grabbed tab was closed externally.
@@ -291,10 +300,10 @@ export function WorkspaceTabBar({
         tabs,
         effectiveActiveTab,
         trackWidth,
-        tabWidthsRef.current,
+        tabWidths,
         (tab) => estimateTabWidth(getTabLabel(tab).label, false),
       ),
-    [tabs, effectiveActiveTab, trackWidth, getTabLabel],
+    [tabs, effectiveActiveTab, trackWidth, tabWidths, getTabLabel],
   );
 
   const computeDropIndicator = useCallback(

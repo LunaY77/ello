@@ -71,12 +71,9 @@ export const ElloVisualCard = memo(function ElloVisualCard({
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   const effectiveRevision = revisionOverride ?? fetchedRevision;
-  const governorRef = useRef<VisualHeightGovernor>(
-    new VisualHeightGovernor(getCachedVisualHeight(effectiveRevision) ?? 120),
-  );
-  const [height, setHeight] = useState<number>(
-    () => governorRef.current.currentHeight,
-  );
+  const initialHeight = getCachedVisualHeight(effectiveRevision) ?? 120;
+  const governorRef = useRef<VisualHeightGovernor | null>(null);
+  const [height, setHeight] = useState<number>(initialHeight);
 
   // 拉取会话隔离目录下的视觉 HTML
   useEffect(() => {
@@ -178,6 +175,9 @@ export const ElloVisualCard = memo(function ElloVisualCard({
         data.type === 'ello-visual:height' &&
         typeof data.height === 'number'
       ) {
+        governorRef.current ??= new VisualHeightGovernor(
+          getCachedVisualHeight(effectiveRevision) ?? 120,
+        );
         const next = governorRef.current.update(data.height);
         setHeight(next.height);
         setCachedVisualHeight(effectiveRevision, next.height);

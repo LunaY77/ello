@@ -705,10 +705,9 @@ export function Sidebar({
       onNavigate?.();
       toast.success(t('bot.freshHomeDone'));
     } catch (error: unknown) {
+      const errorText = describeError(error).text;
       setBusyReset((prev) =>
-        prev
-          ? { ...prev, submitting: false, error: describeError(error).text }
-          : null,
+        prev ? { ...prev, submitting: false, error: errorText } : null,
       );
     }
   }, [busyReset, onNavigate, queryClient, shell, t]);

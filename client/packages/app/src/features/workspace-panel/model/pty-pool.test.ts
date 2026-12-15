@@ -1,10 +1,68 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('@xterm/xterm', () => {
+  class MockXTerm {
+    options: Record<string, unknown> = {};
+    rows = 24;
+    cols = 80;
+    opened = false;
+    disposed = false;
+    addons: Array<{ activate: (term: unknown) => void; dispose: () => void }> =
+      [];
+
+    loadAddon = vi.fn(
+      (addon: { activate: (term: unknown) => void; dispose: () => void }) => {
+        this.addons.push(addon);
+        addon.activate(this);
+      },
+    );
+    registerLinkProvider = vi.fn(() => ({ dispose: vi.fn() }));
+    onSelectionChange = vi.fn(() => ({ dispose: vi.fn() }));
+    onData = vi.fn(() => ({ dispose: vi.fn() }));
+    attachCustomKeyEventHandler = vi.fn();
+    open = vi.fn(() => {
+      this.opened = true;
+    });
+    write = vi.fn();
+    clear = vi.fn();
+    refresh = vi.fn();
+    getSelection = vi.fn(() => '');
+    dispose = vi.fn(() => {
+      this.disposed = true;
+    });
+  }
+  return { Terminal: MockXTerm };
+});
+
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class MockFitAddon {
+    activate = vi.fn();
+    dispose = vi.fn();
+    fit = vi.fn();
+  },
+}));
+
+vi.mock('@xterm/addon-search', () => ({
+  SearchAddon: class MockSearchAddon {
+    activate = vi.fn();
+    dispose = vi.fn();
+    onDidChangeResults = vi.fn(() => ({ dispose: vi.fn() }));
+  },
+}));
+
+vi.mock('@xterm/addon-web-links', () => ({
+  WebLinksAddon: class MockWebLinksAddon {
+    activate = vi.fn();
+    dispose = vi.fn();
+  },
+}));
+
 import {
   acquirePtyEntry,
   attachPtyEntry,
   destroyAllPtyEntries,
   destroyPtyEntriesByPrefix,
+  destroyPtyEntry,
   detachPtyEntry,
   hasPtyPoolEntry,
   PTY_RESIZE_THROTTLE_MS,
@@ -12,6 +70,7 @@ import {
   sendPtyPoolInput,
 } from './pty-pool';
 import { createPtyTransport } from './pty-transport';
+import { attachXtermWebgl, type XtermWebglAddonLike } from './pty-webgl';
 
 import { getPrefsState } from '@/store/prefs';
 
@@ -212,5 +271,258 @@ describe('pty-transport connecting queue & fallback', () => {
     expect(modes).toEqual(['connecting', 'mock']);
     expect(logs.join('\n')).toContain('42 passed');
     transport.dispose();
+  });
+});
+
+function createFakeWebglAddon(opts?: { throwOnActivate?: boolean }) {
+  let contextLossListener: (() => void) | null = null;
+  const subDispose = vi.fn<() => void>(() => {
+    contextLossListener = null;
+  });
+  const activate = vi.fn<XtermWebglAddonLike['activate']>(() => {
+    if (opts?.throwOnActivate) {
+      throw new Error('WebGL2 not supported null');
+    }
+  });
+  const dispose = vi.fn<() => void>();
+  const onContextLoss = vi.fn<XtermWebglAddonLike['onContextLoss']>(
+    (listener) => {
+      contextLossListener = listener;
+      return { dispose: subDispose };
+    },
+  );
+  const addon: XtermWebglAddonLike & {
+    activate: typeof activate;
+    dispose: typeof dispose;
+    onContextLoss: typeof onContextLoss;
+    triggerContextLoss: () => void;
+    subDispose: typeof subDispose;
+  } = {
+    activate,
+    dispose,
+    onContextLoss,
+    triggerContextLoss: () => {
+      contextLossListener?.();
+    },
+    subDispose,
+  };
+  return addon;
+}
+
+function createFakeDomNode() {
+  const node: {
+    className: string;
+    innerHTML: string;
+    parentNode: unknown;
+    parentElement: { clientWidth: number; clientHeight: number } | null;
+    clientWidth: number;
+    clientHeight: number;
+    children: unknown[];
+    appendChild: (child: {
+      parentNode: unknown;
+      parentElement: unknown;
+    }) => void;
+    removeChild: (child: {
+      parentNode: unknown;
+      parentElement: unknown;
+    }) => void;
+    remove: () => void;
+  } = {
+    className: '',
+    innerHTML: '',
+    parentNode: null,
+    parentElement: null,
+    clientWidth: 800,
+    clientHeight: 400,
+    children: [],
+    appendChild(child) {
+      child.parentNode = node;
+      child.parentElement = node;
+      node.children.push(child);
+    },
+    removeChild(child) {
+      if (child.parentNode === node) {
+        child.parentNode = null;
+        child.parentElement = null;
+      }
+      node.children = node.children.filter((item) => item !== child);
+    },
+    remove() {
+      node.parentNode = null;
+      node.parentElement = null;
+    },
+  };
+  return node;
+}
+
+describe('attachXtermWebgl & pty-pool WebGL lifecycle', () => {
+  it('loads WebglAddon cleanly and disposes addon + listener idempotently on cleanup', () => {
+    const addon = createFakeWebglAddon();
+    const loadAddon = vi.fn((a: { activate: (t: unknown) => void }) => {
+      a.activate({});
+    });
+    const onFallback = vi.fn();
+
+    const controller = attachXtermWebgl(
+      { loadAddon } as unknown as Parameters<typeof attachXtermWebgl>[0],
+      { createAddon: () => addon, onFallback },
+    );
+
+    expect(loadAddon).toHaveBeenCalledWith(addon);
+    expect(addon.onContextLoss).toHaveBeenCalledTimes(1);
+    expect(controller.active).toBe(true);
+    expect(onFallback).not.toHaveBeenCalled();
+
+    controller.dispose();
+    controller.dispose();
+
+    expect(controller.active).toBe(false);
+    expect(addon.subDispose).toHaveBeenCalledTimes(1);
+    expect(addon.dispose).toHaveBeenCalledTimes(1);
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it('silently falls back without console.error when WebglAddon construction or loadAddon throws', () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+
+    // Case 1: constructor throws
+    const onFallbackCtor = vi.fn();
+    const ctrl1 = attachXtermWebgl(
+      { loadAddon: vi.fn() },
+      {
+        createAddon: () => {
+          throw new Error('WebGL disabled in headless Chromium');
+        },
+        onFallback: onFallbackCtor,
+      },
+    );
+    expect(ctrl1.active).toBe(false);
+    expect(onFallbackCtor).toHaveBeenCalledWith('init-error');
+
+    // Case 2: loadAddon / activate throws (e.g. WebGL2 unavailable)
+    const failingAddon = createFakeWebglAddon({ throwOnActivate: true });
+    const onFallbackLoad = vi.fn();
+    const ctrl2 = attachXtermWebgl(
+      {
+        loadAddon: (a: { activate: (t: unknown) => void }) => {
+          a.activate({});
+        },
+      } as unknown as Parameters<typeof attachXtermWebgl>[0],
+      {
+        createAddon: () => failingAddon,
+        onFallback: onFallbackLoad,
+      },
+    );
+    expect(ctrl2.active).toBe(false);
+    expect(failingAddon.dispose).toHaveBeenCalledTimes(1);
+    expect(onFallbackLoad).toHaveBeenCalledWith('init-error');
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+
+    consoleErrorSpy.mockRestore();
+  });
+
+  it('auto-disposes and falls back when WebGL fires onContextLoss', () => {
+    const addon = createFakeWebglAddon();
+    const onFallback = vi.fn();
+
+    const controller = attachXtermWebgl(
+      {
+        loadAddon: (a: { activate: (t: unknown) => void }) => {
+          a.activate({});
+        },
+      } as unknown as Parameters<typeof attachXtermWebgl>[0],
+      { createAddon: () => addon, onFallback },
+    );
+
+    expect(controller.active).toBe(true);
+    addon.triggerContextLoss();
+
+    expect(controller.active).toBe(false);
+    expect(addon.subDispose).toHaveBeenCalledTimes(1);
+    expect(addon.dispose).toHaveBeenCalledTimes(1);
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(onFallback).toHaveBeenCalledWith('context-loss');
+
+    // Subsequent unmount cleanup is an idempotent no-op
+    controller.dispose();
+    expect(addon.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases WebGL context on detach, re-attaches on attach, respects context-loss fallback, and disposes on destroy', () => {
+    const fakeDocument = {
+      documentElement: {},
+      createElement: () => createFakeDomNode(),
+    };
+    class FakeMutationObserver {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+    vi.stubGlobal('document', fakeDocument);
+    vi.stubGlobal('MutationObserver', FakeMutationObserver);
+
+    const createdAddons: ReturnType<typeof createFakeWebglAddon>[] = [];
+    const createWebglAddon = vi.fn(() => {
+      const addon = createFakeWebglAddon();
+      createdAddons.push(addon);
+      return addon;
+    });
+
+    acquirePtyEntry('terminal:webgl:1', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: true,
+      createWebglAddon,
+    });
+
+    const host = createFakeDomNode() as unknown as HTMLElement;
+    const listener = {};
+
+    // First attach mounts xterm and activates WebGL
+    const snap1 = attachPtyEntry('terminal:webgl:1', host, listener);
+    expect(snap1?.xtermMounted).toBe(true);
+    expect(snap1?.webglActive).toBe(true);
+    expect(createWebglAddon).toHaveBeenCalledTimes(1);
+
+    // Detach releases WebGL context slot without destroying PTY entry
+    detachPtyEntry('terminal:webgl:1', host, listener);
+    expect(createdAddons[0]?.dispose).toHaveBeenCalledTimes(1);
+    expect(hasPtyPoolEntry('terminal:webgl:1')).toBe(true);
+
+    // Re-attach allocates a fresh WebGL context for the now-visible terminal
+    const snap2 = attachPtyEntry('terminal:webgl:1', host, listener);
+    expect(snap2?.webglActive).toBe(true);
+    expect(createWebglAddon).toHaveBeenCalledTimes(2);
+
+    // GPU context loss disposes WebGL and permanently falls back to default renderer for this entry
+    createdAddons[1]?.triggerContextLoss();
+    expect(createdAddons[1]?.dispose).toHaveBeenCalledTimes(1);
+
+    detachPtyEntry('terminal:webgl:1', host, listener);
+    const snapAfterLoss = attachPtyEntry('terminal:webgl:1', host, listener);
+    expect(snapAfterLoss?.webglActive).toBe(false);
+    expect(createWebglAddon).toHaveBeenCalledTimes(2);
+
+    // Second terminal verifies destroyPtyEntry disposes active WebGL context
+    const createdDestroyAddons: ReturnType<typeof createFakeWebglAddon>[] = [];
+    acquirePtyEntry('terminal:webgl:2', {
+      cwd: '~/code/ello',
+      branch: 'dev',
+      terminalPrefs: getPrefsState().terminal,
+      supportsXterm: true,
+      createWebglAddon: () => {
+        const addon = createFakeWebglAddon();
+        createdDestroyAddons.push(addon);
+        return addon;
+      },
+    });
+    const host2 = createFakeDomNode() as unknown as HTMLElement;
+    const snapDestroy = attachPtyEntry('terminal:webgl:2', host2, {});
+    expect(snapDestroy?.webglActive).toBe(true);
+
+    destroyPtyEntry('terminal:webgl:2');
+    expect(createdDestroyAddons[0]?.dispose).toHaveBeenCalledTimes(1);
   });
 });

@@ -591,6 +591,46 @@ function pickBestSearchMatch(
   return null;
 }
 
+function resolveWorkspaceFileTarget(
+  worktreeId: string | null,
+  normalizedInput: string,
+  bootstrapWorktrees: readonly { id: string; path: string }[],
+): {
+  targetWorktreeId: string | null;
+  targetPath: string;
+  isExternalAbsolute: boolean;
+} {
+  if (!normalizedInput) {
+    return {
+      targetWorktreeId: worktreeId,
+      targetPath: '',
+      isExternalAbsolute: false,
+    };
+  }
+  if (normalizedInput.startsWith('/')) {
+    for (const wt of bootstrapWorktrees) {
+      const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
+      if (wtRoot && normalizedInput.startsWith(`${wtRoot}/`)) {
+        return {
+          targetWorktreeId: wt.id,
+          targetPath: normalizedInput.slice(wtRoot.length + 1),
+          isExternalAbsolute: false,
+        };
+      }
+    }
+    return {
+      targetWorktreeId: null,
+      targetPath: normalizedInput,
+      isExternalAbsolute: true,
+    };
+  }
+  return {
+    targetWorktreeId: worktreeId,
+    targetPath: normalizedInput.replace(/^\.\//, ''),
+    isExternalAbsolute: false,
+  };
+}
+
 /**
  * 统一的工作区文件读取 Hook（带三层自动兜底）：
  * 1. 若为绝对路径，优先匹配已加载 Worktree 根目录并还原为对应 `worktreeId + relativePath`；
@@ -614,37 +654,11 @@ export function useResolvedWorkspaceFile(
   const bootstrapWorktrees = useBootstrapWorktrees();
   const normalizedInput = (filePath ?? '').trim().replaceAll('\\', '/');
 
-  const mapped = useMemo(() => {
-    if (!normalizedInput) {
-      return {
-        targetWorktreeId: worktreeId,
-        targetPath: '',
-        isExternalAbsolute: false,
-      };
-    }
-    if (normalizedInput.startsWith('/')) {
-      for (const wt of bootstrapWorktrees) {
-        const wtRoot = wt.path.replaceAll('\\', '/').replace(/\/+$/, '');
-        if (wtRoot && normalizedInput.startsWith(`${wtRoot}/`)) {
-          return {
-            targetWorktreeId: wt.id,
-            targetPath: normalizedInput.slice(wtRoot.length + 1),
-            isExternalAbsolute: false,
-          };
-        }
-      }
-      return {
-        targetWorktreeId: null,
-        targetPath: normalizedInput,
-        isExternalAbsolute: true,
-      };
-    }
-    return {
-      targetWorktreeId: worktreeId,
-      targetPath: normalizedInput.replace(/^\.\//, ''),
-      isExternalAbsolute: false,
-    };
-  }, [bootstrapWorktrees, normalizedInput, worktreeId]);
+  const mapped = resolveWorkspaceFileTarget(
+    worktreeId,
+    normalizedInput,
+    bootstrapWorktrees,
+  );
 
   const primaryQuery = useWorktreeFile(
     mapped.targetWorktreeId,
