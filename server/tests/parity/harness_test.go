@@ -78,6 +78,23 @@ type liveServerOpts struct {
 	ExtraArgs      []string
 }
 
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type liveServer struct {
 	BaseURL   string
 	Addr      string
@@ -86,7 +103,7 @@ type liveServer struct {
 	DataDir   string
 	DBPath    string
 	cmd       *exec.Cmd
-	stderrBuf *bytes.Buffer
+	stderrBuf *lockedBuffer
 	waitDone  chan struct{}
 	stopOnce  sync.Once
 }
@@ -141,8 +158,8 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 	if err != nil {
 		t.Fatalf("StdoutPipe: %v", err)
 	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderrBuf := &lockedBuffer{}
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start ello-server: %v", err)
@@ -213,7 +230,7 @@ func startRealElloServer(t *testing.T, opts liveServerOpts) *liveServer {
 		DataDir:   dataDir,
 		DBPath:    dbPath,
 		cmd:       cmd,
-		stderrBuf: &stderrBuf,
+		stderrBuf: stderrBuf,
 		waitDone:  waitDone,
 	}
 	t.Cleanup(func() {

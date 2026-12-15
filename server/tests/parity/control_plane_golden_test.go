@@ -100,6 +100,29 @@ func TestGoldenHealthBootstrapAndSettingsOptimisticLock(t *testing.T) {
 		t.Fatalf("expected UNAUTHORIZED, got %s", string(raw))
 	}
 
+	// P0-1: Public port MUST NOT expose /internal/v1/* or unauthenticated M0 /v1/bots stubs.
+	unexposedChecks := []struct {
+		method string
+		path   string
+		body   any
+	}{
+		{http.MethodPost, "/internal/v1/ask", map[string]any{}},
+		{http.MethodPost, "/internal/v1/memory/search", map[string]any{}},
+		{http.MethodGet, "/v1/bots", nil},
+		{http.MethodPost, "/v1/bots", map[string]any{}},
+		{http.MethodGet, "/v1/bots/bot_1", nil},
+	}
+	for _, chk := range unexposedChecks {
+		rUnauth, bUnauth := doHTTPJSON(t, chk.method, srv.BaseURL+chk.path, "", nil, chk.body)
+		if rUnauth.StatusCode != http.StatusNotFound {
+			t.Fatalf("unauthenticated %s %s on public port = %d, want 404 (%s)", chk.method, chk.path, rUnauth.StatusCode, string(bUnauth))
+		}
+		rAuth, bAuth := doHTTPJSON(t, chk.method, srv.BaseURL+chk.path, srv.APIToken, nil, chk.body)
+		if rAuth.StatusCode != http.StatusNotFound {
+			t.Fatalf("authenticated %s %s on public port = %d, want 404 (%s)", chk.method, chk.path, rAuth.StatusCode, string(bAuth))
+		}
+	}
+
 	// Authenticated GET /v1/health and GET /v1/bootstrap.
 	resp, raw = doHTTPJSON(t, http.MethodGet, srv.BaseURL+"/v1/health", srv.APIToken, nil, nil)
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Request-ID") == "" {
@@ -241,6 +264,50 @@ func TestGoldenPairingEd25519DevicesAndRoleIsolation(t *testing.T) {
 	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/auth/stream-ticket?channel=host_bridge", nodeDev.GetDeviceToken(), nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("execution_node stream-ticket(host_bridge) = %d, want 200 (%s)", resp.StatusCode, string(raw))
+	}
+	var nodeBridgeTicket authmodel.StreamTicketResponse
+	if err := json.Unmarshal(raw, &nodeBridgeTicket); err != nil {
+		t.Fatalf("unmarshal node host_bridge ticket: %v", err)
+	}
+
+	resp, raw = doHTTPJSON(t, http.MethodPost, srv.BaseURL+"/v1/auth/stream-ticket?channel=events", uiDev.GetDeviceToken(), nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ui_client stream-ticket(events) = %d, want 200 (%s)", resp.StatusCode, string(raw))
+	}
+	var uiEventsTicket authmodel.StreamTicketResponse
+	if err := json.Unmarshal(raw, &uiEventsTicket); err != nil {
+		t.Fatalf("unmarshal ui events ticket: %v", err)
+	}
+
+	// P0-2: WebSocket strict cross-role isolation (4403 Forbidden) and auth errors (4401 Unauthorized).
+	assertWSCloseCode(t, srv.Addr, "/v1/ws", nodeDev.GetDeviceToken(), 4403, "execution_node Bearer on /v1/ws")
+	assertWSCloseCode(t, srv.Addr, "/v1/ws?ticket="+nodeBridgeTicket.GetTicket(), "", 4403, "execution_node host_bridge ticket on /v1/ws")
+	assertWSCloseCode(t, srv.Addr, "/v1/hosts/bridge", uiDev.GetDeviceToken(), 4403, "ui_client Bearer on /v1/hosts/bridge")
+	assertWSCloseCode(t, srv.Addr, "/v1/hosts/bridge?ticket="+uiEventsTicket.GetTicket(), "", 4403, "ui_client events ticket on /v1/hosts/bridge")
+	assertWSCloseCode(t, srv.Addr, "/v1/ws", "", constants.WSCloseDeviceRevoked, "unauthenticated /v1/ws")
+	assertWSCloseCode(t, srv.Addr, "/v1/hosts/bridge", "bad-token", constants.WSCloseDeviceRevoked, "invalid token /v1/hosts/bridge")
+
+	// execution_node Bearer MUST still connect and echo on /v1/hosts/bridge.
+	nodeWS := dialAuthenticatedWS(t, srv.Addr, "/v1/hosts/bridge", nodeDev.GetDeviceToken())
+	defer func() { _ = nodeWS.Close() }()
+	if err := nodeWS.WriteMessage(websocket.TextMessage, []byte("node-bridge-ok")); err != nil {
+		t.Fatalf("nodeWS write: %v", err)
+	}
+	_ = nodeWS.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, got, err := nodeWS.ReadMessage(); err != nil || string(got) != "node-bridge-ok" {
+		t.Fatalf("nodeWS echo = (%q, %v), want node-bridge-ok", string(got), err)
+	}
+}
+
+func assertWSCloseCode(t *testing.T, addr, path, bearerToken string, wantCode int, desc string) {
+	t.Helper()
+	conn := dialAuthenticatedWS(t, addr, path, bearerToken)
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, err := conn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) || closeErr.Code != wantCode {
+		t.Fatalf("%s: got err=%v, want WebSocket close code %d", desc, err, wantCode)
 	}
 }
 

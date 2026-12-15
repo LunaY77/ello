@@ -19,25 +19,134 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/network/standard"
+	"github.com/gorilla/websocket"
 
 	"github.com/LunaY77/ello/server/biz/dal"
 	"github.com/LunaY77/ello/server/biz/dal/adapters"
 	authhandler "github.com/LunaY77/ello/server/biz/handler/auth"
 	"github.com/LunaY77/ello/server/biz/handler/realtime"
 	"github.com/LunaY77/ello/server/biz/mw"
-	"github.com/LunaY77/ello/server/biz/router"
 	authrouter "github.com/LunaY77/ello/server/biz/router/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
 	"github.com/LunaY77/ello/server/pkg/configs"
 	"github.com/LunaY77/ello/server/pkg/constants"
+	"github.com/LunaY77/ello/server/pkg/errno"
 	"github.com/LunaY77/ello/server/pkg/netguard"
 	"github.com/LunaY77/ello/server/pkg/tracer"
 )
 
 const (
-	wsCloseForbidden     = 4403
-	defaultReadyWaitTime = 5 * time.Second
+	wsCloseForbidden      = 4403
+	defaultReadyWaitTime  = 5 * time.Second
+	localAdminWSDeviceKey = "__local_admin__"
 )
+
+type wsTrackSlotKey struct{}
+
+type wsTrackSlot struct {
+	deviceID string
+}
+
+// wsShutdownTracker tracks active WebSocket handlers and their device keys so
+// graceful shutdown can immediately send 1001 Going Away to every live WS
+// connection (including local-admin sockets) and wait for all read/write loops
+// to exit cleanly.
+type wsShutdownTracker struct {
+	mu      sync.Mutex
+	closing bool
+	devices map[string]int
+	wg      sync.WaitGroup
+}
+
+func newWSShutdownTracker() *wsShutdownTracker {
+	return &wsShutdownTracker{
+		devices: make(map[string]int),
+	}
+}
+
+func (t *wsShutdownTracker) isClosing() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closing
+}
+
+func (t *wsShutdownTracker) register(deviceID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closing {
+		return false
+	}
+	t.devices[deviceID]++
+	return true
+}
+
+func (t *wsShutdownTracker) release(deviceID string) {
+	if deviceID == "" {
+		return
+	}
+	t.mu.Lock()
+	if rem := t.devices[deviceID] - 1; rem <= 0 {
+		delete(t.devices, deviceID)
+	} else {
+		t.devices[deviceID] = rem
+	}
+	t.mu.Unlock()
+}
+
+func (t *wsShutdownTracker) snapshotDeviceIDs() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	ids := make([]string, 0, len(t.devices))
+	for id := range t.devices {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (t *wsShutdownTracker) CloseAll(ctx context.Context, hub *realtime.Hub) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.closing = true
+	ids := make([]string, 0, len(t.devices))
+	for id := range t.devices {
+		ids = append(ids, id)
+	}
+	t.mu.Unlock()
+
+	if hub != nil {
+		for _, id := range ids {
+			hub.KickDevice(id, websocket.CloseGoingAway, "Server shutting down")
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		t.wg.Wait()
+		close(done)
+	}()
+
+	// Re-kick any connection that had passed authenticateWSUpgrade just before
+	// entering Hub.registerWS so shutdown finishes promptly without leaking.
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if hub == nil {
+				continue
+			}
+			for _, id := range t.snapshotDeviceIDs() {
+				hub.KickDevice(id, websocket.CloseGoingAway, "Server shutting down")
+			}
+		}
+	}
+}
 
 // DrainState tracks whether ello-server is draining write traffic during shutdown.
 type DrainState struct {
@@ -95,6 +204,7 @@ type ServerRuntime struct {
 	databasePath   string
 	readyFile      string
 	readyWriter    io.Writer
+	wsTracker      *wsShutdownTracker
 	shutdownTracer func(context.Context) error
 	started        atomic.Bool
 	shutdownOnce   sync.Once
@@ -208,7 +318,8 @@ func wireRuntimeSubsystems(
 	store := adapters.NewAuthStoreAdapter(pair, nil)
 	idemStore := adapters.NewIdempotencyStoreAdapter(pair, dal.DefaultIdempotencyTTL)
 	drain := &DrainState{}
-	publishToHub := makeHubPublisher(hub, redactor)
+	wsTracker := newWSShutdownTracker()
+	store.SetOnCommittedChange(makeHubPublisher(hub, redactor))
 
 	deviceSvc := authsvc.NewDeviceAuthService(authsvc.DeviceAuthConfig{
 		APIToken:           apiToken,
@@ -219,13 +330,12 @@ func wireRuntimeSubsystems(
 		RevocationNotifier: hub,
 		SecretRegistrar:    redactor,
 		EndpointProvider:   func() string { return pairingEndpoint },
-		OnChangeEvent:      publishToHub,
 	})
-	settingsSvc := authsvc.NewSettingsService(store, store.CommittedChangeBridge(), nil, publishToHub)
+	settingsSvc := authsvc.NewSettingsService(store, store.CommittedChangeBridge(), nil, nil)
 	eventsSvc := authsvc.NewEventsService(store)
 	bootstrapSvc := authsvc.NewBootstrapService(Version, store, settingsSvc, drain, nil)
 
-	h := buildHertzServer(opts, ln, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, hub, drain, idemStore, errWriter)
+	h := buildHertzServer(opts, ln, redactor, deviceSvc, settingsSvc, eventsSvc, bootstrapSvc, hub, wsTracker, drain, idemStore, errWriter)
 
 	rt := &ServerRuntime{
 		Hertz:          h,
@@ -246,10 +356,11 @@ func wireRuntimeSubsystems(
 		databasePath:   opts.Config.Database.Path,
 		readyFile:      opts.ReadyFile,
 		readyWriter:    opts.ReadyWriter,
+		wsTracker:      wsTracker,
 		shutdownTracer: shutdownTracer,
 	}
 	h.OnShutdown = append(h.OnShutdown, func(shutdownCtx context.Context) {
-		rt.cleanupResources(shutdownCtx)
+		rt.closeRealtime(shutdownCtx)
 	})
 	return rt, nil
 }
@@ -263,6 +374,7 @@ func buildHertzServer(
 	eventsSvc *authsvc.EventsService,
 	bootstrapSvc *authsvc.BootstrapService,
 	hub *realtime.Hub,
+	wsTracker *wsShutdownTracker,
 	drain *DrainState,
 	idemStore mw.IdempotencyStore,
 	errWriter io.Writer,
@@ -308,7 +420,10 @@ func buildHertzServer(
 		mw.BodyLimit(mw.BodyLimitConfig{DefaultMaxBytes: maxBody}),
 	)
 
-	router.GeneratedRegister(h)
+	// Explicitly mount ONLY authenticated public M1-A control-plane routes on
+	// the public listener; never expose /internal/v1/* or unauthenticated M0
+	// stub routes here.
+	authrouter.Register(h)
 
 	h.GET("/healthz", func(_ context.Context, c *app.RequestContext) {
 		c.JSON(http.StatusOK, map[string]any{"ok": true, "version": Version})
@@ -319,13 +434,68 @@ func buildHertzServer(
 		mw.RequireRole(mw.RoleLocalAdmin, mw.RoleUIClient),
 		hub.CancelHandler(),
 	)
-	h.GET("/v1/ws", hub.DeviceWSHandler(makeWSAuthenticator(deviceSvc, "events", false)))
-	h.GET("/v1/hosts/bridge", hub.DeviceWSHandler(makeWSAuthenticator(deviceSvc, "host_bridge", true)))
+	h.GET("/v1/ws", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "events", false)))
+	h.GET("/v1/hosts/bridge", wrapTrackedWSHandler(hub, wsTracker, makeWSAuthenticator(deviceSvc, "host_bridge", true)))
 	return h
+}
+
+func wrapTrackedWSHandler(
+	hub *realtime.Hub,
+	tracker *wsShutdownTracker,
+	authFn realtime.WSAuthenticator,
+) app.HandlerFunc {
+	inner := hub.DeviceWSHandler(makeTrackedWSAuth(tracker, authFn))
+	return func(ctx context.Context, c *app.RequestContext) {
+		if tracker == nil {
+			inner(ctx, c)
+			return
+		}
+		tracker.wg.Add(1)
+		defer tracker.wg.Done()
+		slot := &wsTrackSlot{}
+		defer func() {
+			if slot.deviceID != "" {
+				tracker.release(slot.deviceID)
+			}
+		}()
+		inner(context.WithValue(ctx, wsTrackSlotKey{}, slot), c)
+	}
+}
+
+func makeTrackedWSAuth(
+	tracker *wsShutdownTracker,
+	authFn realtime.WSAuthenticator,
+) realtime.WSAuthenticator {
+	return func(r *http.Request) (string, int, string) {
+		if tracker != nil && tracker.isClosing() {
+			return "", websocket.CloseGoingAway, "Server shutting down"
+		}
+		devID, closeCode, reason := authFn(r)
+		if closeCode != 0 && closeCode != constants.WSCloseNormal {
+			return devID, closeCode, reason
+		}
+		trackedID := devID
+		if trackedID == "" {
+			trackedID = localAdminWSDeviceKey
+		}
+		if tracker == nil {
+			return trackedID, constants.WSCloseNormal, ""
+		}
+		if !tracker.register(trackedID) {
+			return "", websocket.CloseGoingAway, "Server shutting down"
+		}
+		if slot, ok := r.Context().Value(wsTrackSlotKey{}).(*wsTrackSlot); ok && slot != nil {
+			slot.deviceID = trackedID
+		}
+		return trackedID, constants.WSCloseNormal, ""
+	}
 }
 
 func makeHubPublisher(hub *realtime.Hub, redactor *adapters.SecretRedactorAdapter) func(authsvc.ChangeEventRecord) {
 	return func(rec authsvc.ChangeEventRecord) {
+		if rec.Entity == "device" && rec.Action == dal.ChangeActionDeleted && rec.EntityID != "" {
+			hub.KickDevice(rec.EntityID, constants.WSCloseDeviceRevoked, "Device revoked")
+		}
 		var rev *int64
 		if rec.Revision != nil {
 			v := int64(*rec.Revision)
@@ -360,10 +530,20 @@ func resolveGlobalSSEEventName(entity, action string) string {
 func makeWSAuthenticator(deviceSvc *authsvc.DeviceAuthService, channel string, requireHostBridge bool) realtime.WSAuthenticator {
 	return func(r *http.Request) (string, int, string) {
 		principal, err := authenticateWSRequest(r, deviceSvc, channel)
-		if err != nil || principal == nil {
+		if err != nil {
+			if errors.Is(err, errno.Forbidden) {
+				return "", wsCloseForbidden, "Forbidden"
+			}
 			return "", constants.WSCloseDeviceRevoked, "Unauthorized"
 		}
-		if requireHostBridge && !principal.CanConnectHostBridge() {
+		if principal == nil {
+			return "", constants.WSCloseDeviceRevoked, "Unauthorized"
+		}
+		if requireHostBridge {
+			if !principal.CanConnectHostBridge() {
+				return "", wsCloseForbidden, "Forbidden"
+			}
+		} else if !principal.CanManageControlPlane() {
 			return "", wsCloseForbidden, "Forbidden"
 		}
 		return principal.DeviceID, constants.WSCloseNormal, ""
@@ -422,8 +602,9 @@ func (rt *ServerRuntime) Serve(ctx context.Context) error {
 	}
 }
 
-// Shutdown drains write traffic, terminates Hertz, cancels all active SSE/WS
-// streams, closes SQLite WriterDB/ReaderDB pools, and flushes OTel telemetry.
+// Shutdown drains write traffic, terminates Hertz, closes all active WS
+// connections (1001 Going Away) and SSE streams, closes SQLite WriterDB/ReaderDB
+// pools, and flushes OTel telemetry.
 func (rt *ServerRuntime) Shutdown(ctx context.Context) error {
 	rt.Drain.SetDraining(true)
 	var err error
@@ -432,16 +613,24 @@ func (rt *ServerRuntime) Shutdown(ctx context.Context) error {
 	} else if rt.Listener != nil {
 		_ = rt.Listener.Close()
 	}
+	rt.closeRealtime(ctx)
 	rt.cleanupResources(ctx)
 	return err
 }
 
+func (rt *ServerRuntime) closeRealtime(ctx context.Context) {
+	rt.Drain.SetDraining(true)
+	if rt.Hub != nil {
+		rt.Hub.CancelAllStreams()
+	}
+	if rt.wsTracker != nil {
+		rt.wsTracker.CloseAll(ctx, rt.Hub)
+	}
+}
+
 func (rt *ServerRuntime) cleanupResources(ctx context.Context) {
 	rt.shutdownOnce.Do(func() {
-		rt.Drain.SetDraining(true)
-		if rt.Hub != nil {
-			rt.Hub.CancelAllStreams()
-		}
+		rt.closeRealtime(ctx)
 		if rt.DB != nil {
 			_ = rt.DB.Close()
 		}
@@ -516,7 +705,7 @@ func validateListenAddress(addr string, allowPublic, refusePublic bool) error {
 	}
 	classifier := netguard.NewNetworkClassifier()
 	if !classifier.AllowListenHost(host, netguard.ListenPolicy{
-		AllowRemote:  true,
+		AllowRemote:  false,
 		AllowPublic:  allowPublic,
 		RefusePublic: refusePublic,
 	}) {

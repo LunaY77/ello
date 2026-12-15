@@ -5,13 +5,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	authmodel "github.com/LunaY77/ello/server/biz/model/public/auth"
 	authsvc "github.com/LunaY77/ello/server/biz/service/auth"
@@ -34,6 +38,7 @@ func TestEnsureAPITokenSecurityAndPersistence(t *testing.T) {
 	// Reject dangerous Windows/NTFS paths and invalid whitespace tokens.
 	badPaths := []string{
 		`\\?\C:\temp\api.token`,
+		`C:api.token`,
 		filepath.Join(dir, "api.token:stream"),
 		filepath.Join(dir, "api.token."),
 		filepath.Join(dir, "CON.token"),
@@ -49,15 +54,68 @@ func TestEnsureAPITokenSecurityAndPersistence(t *testing.T) {
 	}
 }
 
+// TestEnsureAPITokenConcurrentColdStartConverges verifies P0-3: 12 concurrent
+// goroutines racing on first-boot api.token creation converge on the exact same
+// persisted token with zero overwrite conflicts or errors.
+func TestEnsureAPITokenConcurrentColdStartConverges(t *testing.T) {
+	const (
+		rounds  = 5
+		workers = 12
+	)
+	for round := range rounds {
+		tokPath := filepath.Join(t.TempDir(), "api.token")
+		start := make(chan struct{})
+		tokens := make([]string, workers)
+		errs := make([]error, workers)
+		var wg sync.WaitGroup
+		for i := range workers {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				tokens[idx], errs[idx] = ensureAPIToken(tokPath, "")
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		diskRaw, err := os.ReadFile(tokPath)
+		if err != nil {
+			t.Fatalf("round %d: read persisted api.token: %v", round, err)
+		}
+		diskToken := strings.TrimSpace(string(diskRaw))
+		if len(diskToken) < 32 {
+			t.Fatalf("round %d: unexpected persisted token %q", round, diskToken)
+		}
+		for i := range workers {
+			if errs[i] != nil {
+				t.Fatalf("round %d worker %d error: %v", round, i, errs[i])
+			}
+			if tokens[i] != diskToken {
+				t.Fatalf("round %d worker %d token = %q, want disk token %q", round, i, tokens[i], diskToken)
+			}
+		}
+	}
+}
+
 func TestValidateListenAddressRefusesPublicByDefault(t *testing.T) {
 	if err := validateListenAddress("127.0.0.1:0", false, true); err != nil {
 		t.Fatalf("loopback rejected: %v", err)
 	}
+	if err := validateListenAddress("0.0.0.0:18421", false, true); err != nil {
+		t.Fatalf("wildcard rejected: %v", err)
+	}
 	if err := validateListenAddress("192.168.1.10:18421", false, true); err != nil {
 		t.Fatalf("LAN rejected: %v", err)
 	}
+	if err := validateListenAddress("100.64.1.10:18421", false, true); err != nil {
+		t.Fatalf("Tailscale rejected: %v", err)
+	}
 	if err := validateListenAddress("203.0.113.10:18421", false, true); err == nil {
 		t.Fatal("expected public bind host to be rejected when refusePublic=true")
+	}
+	if err := validateListenAddress("203.0.113.10:18421", false, false); err == nil {
+		t.Fatal("expected public bind host to be rejected when allowPublic=false even if refusePublic=false")
 	}
 	if err := validateListenAddress("203.0.113.10:18421", true, true); err == nil {
 		t.Fatal("expected refusePublic=true to override allowPublic=true")
@@ -166,6 +224,14 @@ func TestElloServerCLIMigrateAndOfflineDevicesSubcommands(t *testing.T) {
 	if err != nil || !strings.Contains(outAll, exResp.GetDeviceId()) {
 		t.Fatalf("expected --all list to include revoked device, got: %s (err=%v)", outAll, err)
 	}
+
+	// P1-3: --offline=false MUST NOT be silently ignored and fall back to SQLite.
+	if _, err := execCLI("--db", dbPath, "--data-dir", dir, "devices", "list", "--offline=false"); err == nil {
+		t.Fatal("expected devices list --offline=false to return an explicit error")
+	}
+	if _, err := execCLI("--db", dbPath, "--data-dir", dir, "devices", "revoke", "--offline=false", exResp.GetDeviceId()); err == nil {
+		t.Fatal("expected devices revoke --offline=false to return an explicit error")
+	}
 }
 
 func TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains(t *testing.T) {
@@ -191,18 +257,56 @@ func TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains(t *testing.T) {
 	}
 
 	readyFile := filepath.Join(dir, "ready.json")
-	var readyBuf bytes.Buffer
+	readyReader, readyWriter := io.Pipe()
+	defer func() {
+		_ = readyReader.Close()
+		_ = readyWriter.Close()
+	}()
+
 	rt, err := NewServerRuntime(context.Background(), RuntimeOptions{
 		Config:        cfg,
 		DataDir:       dir,
 		TokenOverride: "shutdown-admin-token",
 		RefusePublic:  true,
 		ReadyFile:     readyFile,
-		ReadyWriter:   &readyBuf,
+		ReadyWriter:   readyWriter,
 	})
 	if err != nil {
 		t.Fatalf("NewServerRuntime: %v", err)
 	}
+
+	// Pair a ui_client device so we can verify active WS teardown on shutdown.
+	codeResp, err := rt.Devices.CreatePairingCode(context.Background(), &authmodel.CreatePairingCodeRequest{
+		Role: "ui_client",
+	})
+	if err != nil {
+		t.Fatalf("CreatePairingCode: %v", err)
+	}
+	parsedPair, err := authsvc.ParsePairingURI(codeResp.GetUri())
+	if err != nil {
+		t.Fatalf("ParsePairingURI: %v", err)
+	}
+	exResp, err := rt.Devices.ExchangePairingCode(context.Background(), &authmodel.PairingExchangeRequest{
+		Code:       parsedPair.Code,
+		Challenge:  authsvc.B64URLEncodeNoPad([]byte("shutdown-chal-12")),
+		DeviceName: "Shutdown WS Client",
+		Platform:   "macos",
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("ExchangePairingCode: %v", err)
+	}
+
+	readyCh := make(chan ReadyEvent, 1)
+	go func() {
+		sc := bufio.NewScanner(readyReader)
+		for sc.Scan() {
+			var ev ReadyEvent
+			if json.Unmarshal(sc.Bytes(), &ev) == nil && ev.Event == "server_listening" {
+				readyCh <- ev
+				return
+			}
+		}
+	}()
 
 	serveCtx, cancelServe := context.WithCancel(context.Background())
 	serveDone := make(chan error, 1)
@@ -210,16 +314,36 @@ func TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains(t *testing.T) {
 		serveDone <- rt.Serve(serveCtx)
 	}()
 
-	// Wait for ready file creation without fixed sleep.
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, statErr := os.Stat(readyFile); statErr == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	// Wait deterministically on the ReadyWriter pipe (zero fixed sleep).
+	select {
+	case <-readyCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for server_listening on ReadyWriter")
 	}
 	if _, statErr := os.Stat(readyFile); statErr != nil {
-		t.Fatalf("ready file not written: %v", statErr)
+		t.Fatalf("ready file not written before server_listening: %v", statErr)
+	}
+
+	// Open a live paired-device WS connection on /v1/ws and confirm echo works.
+	wsHdr := http.Header{}
+	wsHdr.Set("Authorization", "Bearer "+exResp.GetDeviceToken())
+	wsConn, wsResp, err := websocket.DefaultDialer.Dial("ws://"+rt.Addr+"/v1/ws", wsHdr)
+	if wsResp != nil && wsResp.Body != nil {
+		_ = wsResp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("dial /v1/ws: %v", err)
+	}
+	defer func() { _ = wsConn.Close() }()
+	if err := wsConn.WriteMessage(websocket.TextMessage, []byte("ping-before-shutdown")); err != nil {
+		t.Fatalf("ws write: %v", err)
+	}
+	_ = wsConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, got, err := wsConn.ReadMessage(); err != nil || string(got) != "ping-before-shutdown" {
+		t.Fatalf("ws echo = (%q, %v)", string(got), err)
+	}
+	if !rt.Hub.HasDeviceConnections(exResp.GetDeviceId()) {
+		t.Fatal("expected Hub.HasDeviceConnections=true while WS is open")
 	}
 
 	// Open a live Global SSE stream, then trigger graceful shutdown.
@@ -240,6 +364,14 @@ func TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains(t *testing.T) {
 
 	cancelServe()
 
+	// Active WS MUST receive 1001 Going Away immediately during graceful shutdown.
+	_ = wsConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, _, wsCloseErr := wsConn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(wsCloseErr, &closeErr) || closeErr.Code != websocket.CloseGoingAway {
+		t.Fatalf("expected WS close code 1001 Going Away on shutdown, got: %v", wsCloseErr)
+	}
+
 	sseClosed := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(io.Discard, br)
@@ -258,5 +390,9 @@ func TestServerRuntimeGracefulShutdownCancelsActiveSSEAndDrains(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Serve did not exit after cancel")
+	}
+
+	if rt.Hub.HasDeviceConnections(exResp.GetDeviceId()) {
+		t.Fatal("expected Hub.HasDeviceConnections=false after graceful shutdown")
 	}
 }

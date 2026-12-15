@@ -143,7 +143,7 @@ func newDevicesCmd(gopts *globalCLIOptions, stdout io.Writer) *cobra.Command {
 		Use:   "list",
 		Short: "List paired devices directly from local SQLite",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runDevicesList(cmd.Context(), cmd, gopts, includeRevoked, stdout)
+			return runDevicesList(cmd.Context(), cmd, gopts, includeRevoked, offlineList, stdout)
 		},
 	}
 	listCmd.Flags().BoolVar(&includeRevoked, "all", false, "Include revoked devices")
@@ -156,7 +156,7 @@ func newDevicesCmd(gopts *globalCLIOptions, stdout io.Writer) *cobra.Command {
 		Short: "Emergency-revoke a paired device directly in local SQLite",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runDevicesRevoke(cmd.Context(), cmd, gopts, args[0], stdout)
+			return runDevicesRevoke(cmd.Context(), cmd, gopts, args[0], offlineRevoke, stdout)
 		},
 	}
 	revokeCmd.Flags().BoolVar(&offlineRevoke, "offline", true, "Write revocation directly to local SQLite")
@@ -251,8 +251,12 @@ func runDevicesList(
 	cmd *cobra.Command,
 	gopts *globalCLIOptions,
 	includeRevoked bool,
+	offline bool,
 	stdout io.Writer,
 ) error {
+	if !offline {
+		return errors.New("ello-server devices list only supports direct-SQLite --offline=true mode; use the ello CLI for online daemon requests")
+	}
 	cfg, err := loadEffectiveConfig(cmd, gopts)
 	if err != nil {
 		return err
@@ -287,8 +291,12 @@ func runDevicesRevoke(
 	cmd *cobra.Command,
 	gopts *globalCLIOptions,
 	deviceID string,
+	offline bool,
 	stdout io.Writer,
 ) error {
+	if !offline {
+		return errors.New("ello-server devices revoke only supports direct-SQLite --offline=true mode; use the ello CLI for online daemon requests")
+	}
 	cfg, err := loadEffectiveConfig(cmd, gopts)
 	if err != nil {
 		return err

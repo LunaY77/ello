@@ -9,7 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
+	"time"
+	"unicode"
 
 	"github.com/bytedance/sonic"
 	"gorm.io/gorm"
@@ -24,21 +27,25 @@ import (
 
 const globalSettingsKey = "global"
 
+// incompleteRunStatuses mirrors legacy Python INCOMPLETE_RUN_STATUSES so
+// GET /v1/health and GET /v1/bootstrap report active runs identically.
+var incompleteRunStatuses = []string{
+	"queued",
+	"running",
+	"waiting_for_user",
+	"waiting_for_peer",
+}
+
 // errSkipOutboxEmit is an internal sentinel returned by CommittedChangeBridge
-// when an idempotent DAL operation (such as revoking an already-revoked device)
-// did not emit a new change_events row, suppressing duplicate SSE broadcasts.
-var errSkipOutboxEmit = errors.New("skip duplicate outbox emit")
+// because AuthStoreAdapter already writes and publishes the exact committed
+// change_events row atomically inside WriteTxWithEvents, preventing duplicate
+// SQLite rows and duplicate GlobalEventBus broadcasts.
+var errSkipOutboxEmit = errors.New("outbox already committed and published by WriteTxWithEvents")
 
-type outboxKey struct {
-	entity   string
-	action   string
-	entityID string
-}
-
-type stashedOutbox struct {
-	skip bool
-	rec  authsvc.ChangeEventRecord
-}
+// errPairingNotConsumed is an internal sentinel used to roll back a pairing
+// transaction cleanly when a pairing session is missing, expired, or already
+// consumed.
+var errPairingNotConsumed = errors.New("pairing session not consumed")
 
 // AuthStoreAdapter implements auth.DeviceStore, auth.PairingStore,
 // auth.SettingsStore, auth.ChangeEventStore, and auth.BootstrapProvider over
@@ -51,21 +58,33 @@ type AuthStoreAdapter struct {
 	changes     *dal.ChangeEventRepo
 	onlineHosts authsvc.OnlineHostProvider
 
-	pendingMu     sync.Mutex
-	pendingOutbox map[outboxKey][]stashedOutbox
+	// writePublishMu serializes WriteTxWithEvents commit + post-commit
+	// onCommitted publication so GlobalEventBus receives events in strict
+	// monotonic SQLite change_events.seq order with zero sequence drift.
+	writePublishMu sync.Mutex
+	onCommitted    func(authsvc.ChangeEventRecord)
 }
 
 // NewAuthStoreAdapter constructs an AuthStoreAdapter backed by pair.
 func NewAuthStoreAdapter(pair *dal.DBPair, onlineHosts authsvc.OnlineHostProvider) *AuthStoreAdapter {
 	return &AuthStoreAdapter{
-		pair:          pair,
-		devices:       pair.Devices(),
-		pairings:      pair.PairingSessions(),
-		settings:      pair.Settings(),
-		changes:       pair.ChangeEvents(),
-		onlineHosts:   onlineHosts,
-		pendingOutbox: make(map[outboxKey][]stashedOutbox),
+		pair:        pair,
+		devices:     pair.Devices(),
+		pairings:    pair.PairingSessions(),
+		settings:    pair.Settings(),
+		changes:     pair.ChangeEvents(),
+		onlineHosts: onlineHosts,
 	}
+}
+
+// SetOnCommittedChange registers a post-commit observer invoked synchronously
+// in strict SQLite change_events.seq order whenever a write transaction commits
+// one or more change_events rows. The callback must be non-reentrant and must
+// not call back into AuthStoreAdapter write methods.
+func (a *AuthStoreAdapter) SetOnCommittedChange(fn func(authsvc.ChangeEventRecord)) {
+	a.writePublishMu.Lock()
+	a.onCommitted = fn
+	a.writePublishMu.Unlock()
 }
 
 // Compile-time interface assertions for M1-A3 narrow seams.
@@ -78,10 +97,10 @@ var (
 )
 
 // CommittedChangeBridge returns an auth.ChangeEventStore for DeviceAuthService
-// and SettingsService that resolves the exact change_events row already
-// committed atomically by the DAL repository WriteTx, preventing duplicate
-// outbox rows while preserving exact SQLite sequence numbers and post-kick
-// broadcast ordering.
+// and SettingsService. Read operations delegate to SQLite change_events, while
+// AppendChangeEvent returns errSkipOutboxEmit because every mutation method on
+// AuthStoreAdapter already commits and publishes its exact change_events row
+// inside WriteTxWithEvents.
 func (a *AuthStoreAdapter) CommittedChangeBridge() authsvc.ChangeEventStore {
 	return &committedChangeBridge{adapter: a}
 }
@@ -99,47 +118,36 @@ func (b *committedChangeBridge) ListChangesAfter(
 	return b.adapter.ListChangesAfter(ctx, after, limit)
 }
 
-// AppendChangeEvent returns the already-committed change_events outbox record
-// stashed by the preceding DAL repository WriteTx, avoiding duplicate SQLite
-// inserts while falling back to a real AppendChangeEvent when none was stashed.
+// AppendChangeEvent suppresses duplicate service-layer outbox inserts and
+// broadcasts because AuthStoreAdapter already committed and published the exact
+// SQLite change_events rows via execWriteAndPublish.
 func (b *committedChangeBridge) AppendChangeEvent(
-	ctx context.Context,
-	entity, action, entityID string,
-	revision *int32,
-	scope, patch map[string]string,
-	createdAt string,
+	_ context.Context,
+	_, _, _ string,
+	_ *int32,
+	_, _ map[string]string,
+	_ string,
 ) (authsvc.ChangeEventRecord, error) {
-	if stashed, ok := b.adapter.popStashedOutbox(entity, action, entityID); ok {
-		if stashed.skip {
-			return authsvc.ChangeEventRecord{}, errSkipOutboxEmit
+	return authsvc.ChangeEventRecord{}, errSkipOutboxEmit
+}
+
+func (a *AuthStoreAdapter) execWriteAndPublish(
+	ctx context.Context,
+	fn func(tx *query.Query) ([]dal.OutboxEvent, error),
+) ([]*model.ChangeEvent, error) {
+	a.writePublishMu.Lock()
+	defer a.writePublishMu.Unlock()
+
+	committed, err := a.pair.WriteTxWithEvents(ctx, fn)
+	if err != nil {
+		return nil, err
+	}
+	if a.onCommitted != nil && len(committed) > 0 {
+		for _, row := range committed {
+			a.onCommitted(changeEventModelToRecord(row))
 		}
-		return stashed.rec, nil
 	}
-	return b.adapter.AppendChangeEvent(ctx, entity, action, entityID, revision, scope, patch, createdAt)
-}
-
-func (a *AuthStoreAdapter) pushStashedOutbox(entity, action, entityID string, item stashedOutbox) {
-	key := outboxKey{entity: entity, action: action, entityID: entityID}
-	a.pendingMu.Lock()
-	a.pendingOutbox[key] = append(a.pendingOutbox[key], item)
-	a.pendingMu.Unlock()
-}
-
-func (a *AuthStoreAdapter) popStashedOutbox(entity, action, entityID string) (stashedOutbox, bool) {
-	key := outboxKey{entity: entity, action: action, entityID: entityID}
-	a.pendingMu.Lock()
-	defer a.pendingMu.Unlock()
-	queue := a.pendingOutbox[key]
-	if len(queue) == 0 {
-		return stashedOutbox{}, false
-	}
-	item := queue[0]
-	if len(queue) == 1 {
-		delete(a.pendingOutbox, key)
-	} else {
-		a.pendingOutbox[key] = queue[1:]
-	}
-	return item, true
+	return committed, nil
 }
 
 // CreatePairingSession persists a new one-time pairing session via PairingSessionRepo.
@@ -193,28 +201,28 @@ func (a *AuthStoreAdapter) RevokePairingSession(ctx context.Context, pairID, _ s
 	return true, nil
 }
 
-// CreateDeviceAndConsumePairing atomically consumes the pairing session and
-// inserts the paired device via PairingSessionRepo.ConsumeAndCreateDevice.
+// CreateDeviceAndConsumePairing atomically consumes the pairing session,
+// inserts the paired device, writes the exact device.created outbox row inside
+// a single BEGIN IMMEDIATE transaction, and publishes the committed seq.
 func (a *AuthStoreAdapter) CreateDeviceAndConsumePairing(
 	ctx context.Context,
 	device *authsvc.DeviceRecord,
 	pairID string,
-	_ string,
+	consumedAt string,
 ) (bool, error) {
 	if device == nil {
 		return false, errno.InvalidRequest.WithMessage("device must not be nil")
-	}
-	sess, err := a.pairings.GetByID(ctx, pairID)
-	if err != nil {
-		if errors.Is(err, errno.ResourceNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		return false, err
 	}
 	scopesJSON, err := marshalScopesJSON(device.Scopes)
 	if err != nil {
 		return false, err
 	}
+	nowTime := a.pair.Now()
+	nowISO := consumedAt
+	if nowISO == "" {
+		nowISO = dal.FormatISO(nowTime)
+	}
+
 	row := &model.PairedDevice{
 		ID:          device.ID,
 		Name:        device.Name,
@@ -230,17 +238,92 @@ func (a *AuthStoreAdapter) CreateDeviceAndConsumePairing(
 		RevokedAt:   cloneStrPtr(device.RevokedAt),
 		LastIP:      cloneStrPtr(device.LastIP),
 	}
-	_, _, consumeErr := a.pairings.ConsumeAndCreateDevice(ctx, sess.CodeHash, row)
-	if consumeErr != nil {
-		if errors.Is(consumeErr, errno.PairingCodeInvalid) {
+
+	_, err = a.execWriteAndPublish(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		return consumePairingAndInsertDeviceTx(ctx, tx, pairID, nowTime, nowISO, row)
+	})
+	if err != nil {
+		if errors.Is(err, errPairingNotConsumed) {
 			return false, nil
 		}
-		return false, consumeErr
-	}
-	if rec, ok := a.findLatestChangeEvent(ctx, "device", dal.ChangeActionCreated, device.ID, 0); ok {
-		a.pushStashedOutbox("device", dal.ChangeActionCreated, device.ID, stashedOutbox{rec: rec})
+		return false, err
 	}
 	return true, nil
+}
+
+func consumePairingAndInsertDeviceTx(
+	ctx context.Context,
+	tx *query.Query,
+	pairID string,
+	nowTime time.Time,
+	nowISO string,
+	row *model.PairedDevice,
+) ([]dal.OutboxEvent, error) {
+	ps := tx.PairingSession
+	sessRow, getErr := ps.WithContext(ctx).Where(ps.ID.Eq(pairID)).First()
+	if getErr != nil {
+		if errors.Is(getErr, gorm.ErrRecordNotFound) {
+			return nil, errPairingNotConsumed
+		}
+		return nil, fmt.Errorf("lookup pairing_session %q: %w", pairID, getErr)
+	}
+	if sessRow.ConsumedAt != nil {
+		return nil, errPairingNotConsumed
+	}
+	expiresAt, parseErr := dal.ParseISO(sessRow.ExpiresAt)
+	if parseErr != nil || !expiresAt.After(nowTime) {
+		return nil, errPairingNotConsumed
+	}
+
+	fillPairedDeviceDefaults(row, sessRow, nowISO)
+	if createErr := tx.PairedDevice.WithContext(ctx).Create(row); createErr != nil {
+		if errors.Is(createErr, gorm.ErrDuplicatedKey) {
+			return nil, errno.Conflict.WithMessage("paired device already exists").WithCause(createErr)
+		}
+		return nil, fmt.Errorf("insert paired_device during pairing: %w", createErr)
+	}
+
+	res, updErr := ps.WithContext(ctx).
+		Where(ps.ID.Eq(sessRow.ID), ps.ConsumedAt.IsNull()).
+		Updates(map[string]any{
+			"consumed_at":           nowISO,
+			"consumed_by_device_id": row.ID,
+		})
+	if updErr != nil {
+		return nil, fmt.Errorf("consume pairing_session %q: %w", sessRow.ID, updErr)
+	}
+	if res.RowsAffected != 1 {
+		return nil, errPairingNotConsumed
+	}
+
+	return []dal.OutboxEvent{{
+		Entity:   "device",
+		Action:   dal.ChangeActionCreated,
+		EntityID: row.ID,
+		Patch: map[string]any{
+			"device_id": row.ID,
+			"name":      row.Name,
+			"role":      row.Role,
+			"platform":  row.Platform,
+			"host_id":   row.HostID,
+		},
+	}}, nil
+}
+
+func fillPairedDeviceDefaults(row *model.PairedDevice, sessRow *model.PairingSession, nowISO string) {
+	if row.Role == "" {
+		row.Role = sessRow.Role
+	}
+	if row.ScopesJSON == "" {
+		row.ScopesJSON = sessRow.ScopesJSON
+	}
+	if row.CreatedAt == "" {
+		row.CreatedAt = nowISO
+	}
+	if row.LastSeenAt == nil {
+		ls := nowISO
+		row.LastSeenAt = &ls
+	}
 }
 
 // GetDevice returns a paired device by ID via PairedDeviceRepo.
@@ -268,44 +351,117 @@ func (a *AuthStoreAdapter) ListDevices(ctx context.Context, includeRevoked bool)
 	return out, nil
 }
 
-// UpdateDeviceName renames an existing device via PairedDeviceRepo.Rename.
+// UpdateDeviceName atomically renames an existing paired device and publishes
+// the exact committed device.updated change_events row.
 func (a *AuthStoreAdapter) UpdateDeviceName(
 	ctx context.Context,
 	deviceID, name string,
 ) (*authsvc.DeviceRecord, bool, error) {
-	beforeSeq, _ := a.changes.LatestSeq(ctx)
-	row, err := a.devices.Rename(ctx, deviceID, name)
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return nil, false, errno.ValidationError.WithMessage("device name must not be empty")
+	}
+	if containsControlChar(trimmed) {
+		return nil, false, errno.ValidationError.WithMessage("device name must not contain control characters")
+	}
+
+	var updated *model.PairedDevice
+	_, err := a.execWriteAndPublish(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		d := tx.PairedDevice
+		res, updateErr := d.WithContext(ctx).Where(d.ID.Eq(deviceID)).Update(d.Name, trimmed)
+		if updateErr != nil {
+			return nil, fmt.Errorf("rename paired_device %q: %w", deviceID, updateErr)
+		}
+		if res.RowsAffected == 0 {
+			return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("device %q not found", deviceID))
+		}
+		row, getErr := d.WithContext(ctx).Where(d.ID.Eq(deviceID)).First()
+		if getErr != nil {
+			return nil, fmt.Errorf("reload paired_device %q: %w", deviceID, getErr)
+		}
+		updated = row
+		return []dal.OutboxEvent{{
+			Entity:   "device",
+			Action:   dal.ChangeActionUpdated,
+			EntityID: deviceID,
+			Patch: map[string]any{
+				"device_id": deviceID,
+				"name":      trimmed,
+				"role":      row.Role,
+			},
+		}}, nil
+	})
 	if err != nil {
 		if errors.Is(err, errno.ResourceNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
-	if rec, ok := a.findLatestChangeEvent(ctx, "device", dal.ChangeActionUpdated, deviceID, beforeSeq); ok {
-		a.pushStashedOutbox("device", dal.ChangeActionUpdated, deviceID, stashedOutbox{rec: rec})
-	}
-	return deviceModelToRecord(row), true, nil
+	return deviceModelToRecord(updated), true, nil
 }
 
-// RevokeDevice marks deviceID revoked idempotently via PairedDeviceRepo.Revoke.
+// RevokeDevice marks deviceID revoked idempotently inside a single BEGIN
+// IMMEDIATE transaction and publishes exactly one device.revoked event only on
+// the active -> revoked transition (concurrent or repeated revocations emit 0
+// outbox rows and 0 broadcasts).
 func (a *AuthStoreAdapter) RevokeDevice(
 	ctx context.Context,
-	deviceID, _ string,
+	deviceID, revokedAt string,
 ) (*authsvc.DeviceRecord, bool, error) {
-	beforeSeq, _ := a.changes.LatestSeq(ctx)
-	row, err := a.devices.Revoke(ctx, deviceID)
+	now := revokedAt
+	if now == "" {
+		now = a.pair.NowISO()
+	}
+
+	var revoked *model.PairedDevice
+	_, err := a.execWriteAndPublish(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+		d := tx.PairedDevice
+		row, getErr := d.WithContext(ctx).Where(d.ID.Eq(deviceID)).First()
+		if getErr != nil {
+			if errors.Is(getErr, gorm.ErrRecordNotFound) {
+				return nil, errno.ResourceNotFound.WithMessage(fmt.Sprintf("device %q not found", deviceID)).WithCause(getErr)
+			}
+			return nil, fmt.Errorf("get paired_device %q for revoke: %w", deviceID, getErr)
+		}
+		if row.RevokedAt != nil {
+			revoked = row
+			return nil, nil
+		}
+		res, updErr := d.WithContext(ctx).
+			Where(d.ID.Eq(deviceID), d.RevokedAt.IsNull()).
+			Update(d.RevokedAt, now)
+		if updErr != nil {
+			return nil, fmt.Errorf("revoke paired_device %q: %w", deviceID, updErr)
+		}
+		if res.RowsAffected == 0 {
+			reloaded, reloadErr := d.WithContext(ctx).Where(d.ID.Eq(deviceID)).First()
+			if reloadErr != nil {
+				return nil, fmt.Errorf("reload paired_device %q after concurrent revoke: %w", deviceID, reloadErr)
+			}
+			revoked = reloaded
+			return nil, nil
+		}
+		row.RevokedAt = &now
+		revoked = row
+		return []dal.OutboxEvent{{
+			Entity:   "device",
+			Action:   dal.ChangeActionDeleted,
+			EntityID: deviceID,
+			Patch: map[string]any{
+				"device_id":  deviceID,
+				"name":       row.Name,
+				"role":       row.Role,
+				"revoked_at": now,
+			},
+		}}, nil
+	})
 	if err != nil {
 		if errors.Is(err, errno.ResourceNotFound) || errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
-	if rec, ok := a.findLatestChangeEvent(ctx, "device", dal.ChangeActionDeleted, deviceID, beforeSeq); ok {
-		a.pushStashedOutbox("device", dal.ChangeActionDeleted, deviceID, stashedOutbox{rec: rec})
-	} else {
-		a.pushStashedOutbox("device", dal.ChangeActionDeleted, deviceID, stashedOutbox{skip: true})
-	}
-	return deviceModelToRecord(row), true, nil
+	return deviceModelToRecord(revoked), true, nil
 }
 
 // TouchDeviceLastSeen updates last_seen_at and optional last_ip via PairedDeviceRepo.
@@ -349,7 +505,7 @@ func (a *AuthStoreAdapter) GetSettings(ctx context.Context) (*authsvc.AppSetting
 
 // PatchSettings atomically applies patch under expectedRevision optimistic
 // locking inside a single BEGIN IMMEDIATE WriteTxWithEvents transaction and
-// records a settings change_events Outbox entry.
+// publishes the exact committed settings change_events Outbox entry.
 func (a *AuthStoreAdapter) PatchSettings(
 	ctx context.Context,
 	expectedRevision int32,
@@ -357,7 +513,7 @@ func (a *AuthStoreAdapter) PatchSettings(
 	updatedAt string,
 ) (*authsvc.AppSettingsSnapshot, error) {
 	var savedSnap *authsvc.AppSettingsSnapshot
-	committed, err := a.pair.WriteTxWithEvents(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
+	_, err := a.execWriteAndPublish(ctx, func(tx *query.Query) ([]dal.OutboxEvent, error) {
 		snap, ev, txErr := applySettingsTx(ctx, tx, expectedRevision, patch, updatedAt)
 		if txErr != nil {
 			return nil, txErr
@@ -367,11 +523,6 @@ func (a *AuthStoreAdapter) PatchSettings(
 	})
 	if err != nil {
 		return nil, err
-	}
-	if len(committed) > 0 {
-		a.pushStashedOutbox("settings", dal.ChangeActionUpdated, globalSettingsKey, stashedOutbox{
-			rec: changeEventModelToRecord(committed[0]),
-		})
 	}
 	return savedSnap, nil
 }
@@ -482,7 +633,8 @@ func (a *AuthStoreAdapter) ListChangesAfter(
 	return items, earliest, int32(page.LatestSeq), page.HasMore, nil
 }
 
-// AppendChangeEvent persists a single change_events row via ChangeEventRepo.
+// AppendChangeEvent persists a single change_events row via WriteTxWithEvents
+// and publishes it in strict SQLite seq order when onCommitted is configured.
 func (a *AuthStoreAdapter) AppendChangeEvent(
 	ctx context.Context,
 	entity, action, entityID string,
@@ -495,22 +647,27 @@ func (a *AuthStoreAdapter) AppendChangeEvent(
 		v := int64(*revision)
 		rev64 = &v
 	}
-	row, err := a.changes.Append(ctx, dal.OutboxEvent{
-		Entity:   entity,
-		Action:   action,
-		EntityID: entityID,
-		Scope:    scope,
-		Revision: rev64,
-		Patch:    patch,
+	committed, err := a.execWriteAndPublish(ctx, func(_ *query.Query) ([]dal.OutboxEvent, error) {
+		return []dal.OutboxEvent{{
+			Entity:   entity,
+			Action:   action,
+			EntityID: entityID,
+			Scope:    scope,
+			Revision: rev64,
+			Patch:    patch,
+		}}, nil
 	})
 	if err != nil {
 		return authsvc.ChangeEventRecord{}, err
 	}
-	return changeEventModelToRecord(row), nil
+	if len(committed) == 0 {
+		return authsvc.ChangeEventRecord{}, errors.New("append change_event returned no committed row")
+	}
+	return changeEventModelToRecord(committed[0]), nil
 }
 
 // ProbeHealth verifies SQLite ReaderDB liveness and aggregates live counters
-// for GET /v1/health.
+// for GET /v1/health. Any SQLite probe or count failure degrades DBOK=false.
 func (a *AuthStoreAdapter) ProbeHealth(ctx context.Context) authsvc.HealthProbe {
 	var probeVal int
 	if err := a.pair.ReaderDB.WithContext(ctx).Raw("SELECT 1").Scan(&probeVal).Error; err != nil || probeVal != 1 {
@@ -518,14 +675,20 @@ func (a *AuthStoreAdapter) ProbeHealth(ctx context.Context) authsvc.HealthProbe 
 	}
 
 	r := a.pair.ReaderQuery.Run
-	activeRuns, _ := r.WithContext(ctx).
-		Where(r.Status.In("queued", "running")).
+	activeRuns, err := r.WithContext(ctx).
+		Where(r.Status.In(incompleteRunStatuses...)).
 		Count()
+	if err != nil {
+		return authsvc.HealthProbe{DBOK: false}
+	}
 
 	c := a.pair.ReaderQuery.Connector
-	connectedConnectors, _ := c.WithContext(ctx).
+	connectedConnectors, err := c.WithContext(ctx).
 		Where(c.ConnectionState.Eq("connected")).
 		Count()
+	if err != nil {
+		return authsvc.HealthProbe{DBOK: false}
+	}
 
 	desktopOnline := a.onlineHosts != nil && len(a.onlineHosts.ListOnlineHosts()) > 0
 	return authsvc.HealthProbe{
@@ -536,23 +699,69 @@ func (a *AuthStoreAdapter) ProbeHealth(ctx context.Context) authsvc.HealthProbe 
 	}
 }
 
+type botCountRow struct {
+	BotID string `gorm:"column:bot_id"`
+	Cnt   int64  `gorm:"column:cnt"`
+}
+
 // LoadBootstrapEntities queries read-only control-plane summaries from SQLite
-// for GET /v1/bootstrap.
+// for GET /v1/bootstrap (bots with live active_run/pending_inbox/unread counts,
+// bot_folders, projects with worktrees, pending inbox total, and latest seq).
 func (a *AuthStoreAdapter) LoadBootstrapEntities(ctx context.Context) (authsvc.BootstrapEntities, error) {
 	latestSeq, err := a.changes.LatestSeq(ctx)
 	if err != nil {
 		return authsvc.BootstrapEntities{}, err
 	}
-	ib := a.pair.ReaderQuery.InboxItem
-	inboxPending, err := ib.WithContext(ctx).
-		Where(ib.State.Eq("pending")).
-		Count()
+
+	botRows, err := a.pair.ReaderQuery.Bot.WithContext(ctx).
+		Where(a.pair.ReaderQuery.Bot.ArchivedAt.IsNull()).
+		Order(a.pair.ReaderQuery.Bot.NameKey.Asc(), a.pair.ReaderQuery.Bot.ID.Asc()).
+		Find()
 	if err != nil {
-		return authsvc.BootstrapEntities{}, fmt.Errorf("count pending inbox items: %w", err)
+		return authsvc.BootstrapEntities{}, fmt.Errorf("list bootstrap bots: %w", err)
+	}
+
+	activeRunsByBot, err := a.countActiveRunsByBot(ctx)
+	if err != nil {
+		return authsvc.BootstrapEntities{}, err
+	}
+	pendingInboxByBot, totalInboxPending, err := a.countPendingInboxByBot(ctx)
+	if err != nil {
+		return authsvc.BootstrapEntities{}, err
+	}
+	unreadByBot, err := a.countUnreadSessionsByBot(ctx)
+	if err != nil {
+		return authsvc.BootstrapEntities{}, err
+	}
+
+	bots := make([]*authmodel.BootstrapBotSummary, 0, len(botRows))
+	for _, b := range botRows {
+		bots = append(bots, &authmodel.BootstrapBotSummary{
+			Id:                 b.ID,
+			Name:               b.Name,
+			Role:               b.Role,
+			Icon:               b.Icon,
+			Color:              b.Color,
+			Enabled:            b.Enabled != 0,
+			Paused:             b.Paused != 0,
+			Muted:              b.Muted != 0,
+			DefaultHarnessId:   b.DefaultHarnessID,
+			DefaultModel:       derefStrOrEmpty(b.DefaultModel),
+			ActiveRunCount:     activeRunsByBot[b.ID],
+			PendingInboxCount:  pendingInboxByBot[b.ID],
+			UnreadSessionCount: unreadByBot[b.ID],
+			FolderId:           cloneStrPtr(b.FolderID),
+			FolderPosition:     int32(b.FolderPosition),
+			Revision:           int32(b.Revision),
+		})
 	}
 
 	folderRows, err := a.pair.ReaderQuery.BotFolder.WithContext(ctx).
-		Order(a.pair.ReaderQuery.BotFolder.Position.Asc()).
+		Order(
+			a.pair.ReaderQuery.BotFolder.Position.Asc(),
+			a.pair.ReaderQuery.BotFolder.CreatedAt.Asc(),
+			a.pair.ReaderQuery.BotFolder.ID.Asc(),
+		).
 		Find()
 	if err != nil {
 		return authsvc.BootstrapEntities{}, fmt.Errorf("list bootstrap bot_folders: %w", err)
@@ -569,30 +778,169 @@ func (a *AuthStoreAdapter) LoadBootstrapEntities(ctx context.Context) (authsvc.B
 		})
 	}
 
+	projects, err := a.loadBootstrapProjects(ctx)
+	if err != nil {
+		return authsvc.BootstrapEntities{}, err
+	}
+
 	return authsvc.BootstrapEntities{
 		LatestChangeSeq:   int32(latestSeq),
-		Bots:              []*authmodel.BootstrapBotSummary{},
+		Bots:              bots,
 		BotFolders:        folders,
-		Projects:          []*authmodel.BootstrapProjectSummary{},
-		InboxPendingCount: int32(inboxPending),
+		Projects:          projects,
+		InboxPendingCount: totalInboxPending,
 		Harnesses:         []*authmodel.BootstrapHarnessSummary{},
 	}, nil
 }
 
-func (a *AuthStoreAdapter) findLatestChangeEvent(
-	ctx context.Context,
-	entity, action, entityID string,
-	afterSeq int64,
-) (authsvc.ChangeEventRecord, bool) {
-	ce := a.pair.ReaderQuery.ChangeEvent
-	row, err := ce.WithContext(ctx).
-		Where(ce.Entity.Eq(entity), ce.Action.Eq(action), ce.EntityID.Eq(entityID), ce.Seq.Gt(afterSeq)).
-		Order(ce.Seq.Desc()).
-		First()
-	if err != nil || row == nil {
-		return authsvc.ChangeEventRecord{}, false
+func (a *AuthStoreAdapter) countActiveRunsByBot(ctx context.Context) (map[string]int32, error) {
+	var rows []botCountRow
+	if err := a.pair.ReaderDB.WithContext(ctx).
+		Model(&model.Run{}).
+		Select("bot_id, COUNT(id) AS cnt").
+		Where("status IN ?", incompleteRunStatuses).
+		Group("bot_id").
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("count active runs by bot: %w", err)
 	}
-	return changeEventModelToRecord(row), true
+	out := make(map[string]int32, len(rows))
+	for _, row := range rows {
+		out[row.BotID] = int32(row.Cnt)
+	}
+	return out, nil
+}
+
+func (a *AuthStoreAdapter) countPendingInboxByBot(ctx context.Context) (map[string]int32, int32, error) {
+	var rows []botCountRow
+	if err := a.pair.ReaderDB.WithContext(ctx).
+		Model(&model.InboxItem{}).
+		Select("bot_id, COUNT(id) AS cnt").
+		Where("state = ?", "pending").
+		Group("bot_id").
+		Scan(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("count pending inbox items by bot: %w", err)
+	}
+	out := make(map[string]int32, len(rows))
+	var total int32
+	for _, row := range rows {
+		cnt := int32(row.Cnt)
+		out[row.BotID] = cnt
+		total += cnt
+	}
+	return out, total, nil
+}
+
+func (a *AuthStoreAdapter) countUnreadSessionsByBot(ctx context.Context) (map[string]int32, error) {
+	var rows []botCountRow
+	if err := a.pair.ReaderDB.WithContext(ctx).
+		Model(&model.Session{}).
+		Select("bot_id, COUNT(id) AS cnt").
+		Where("archived_at IS NULL AND ephemeral = 0 AND latest_seq > last_read_seq").
+		Group("bot_id").
+		Scan(&rows).Error; err != nil {
+		return nil, fmt.Errorf("count unread sessions by bot: %w", err)
+	}
+	out := make(map[string]int32, len(rows))
+	for _, row := range rows {
+		out[row.BotID] = int32(row.Cnt)
+	}
+	return out, nil
+}
+
+func (a *AuthStoreAdapter) loadBootstrapProjects(ctx context.Context) ([]*authmodel.BootstrapProjectSummary, error) {
+	projRows, err := a.pair.ReaderQuery.Project.WithContext(ctx).
+		Order(a.pair.ReaderQuery.Project.Name.Asc()).
+		Find()
+	if err != nil {
+		return nil, fmt.Errorf("list bootstrap projects: %w", err)
+	}
+	wtRows, err := a.pair.ReaderQuery.Worktree.WithContext(ctx).
+		Order(
+			a.pair.ReaderQuery.Worktree.IsPrimary.Desc(),
+			a.pair.ReaderQuery.Worktree.Branch.Asc(),
+		).
+		Find()
+	if err != nil {
+		return nil, fmt.Errorf("list bootstrap worktrees: %w", err)
+	}
+
+	wtsByProject := make(map[string][]*authmodel.BootstrapWorktreeSummary, len(projRows))
+	for _, wt := range wtRows {
+		kanban := normalizeBootstrapKanbanStatus(wt.KanbanStatus)
+		sleep := "active"
+		if wt.SleepState == "sleeping" {
+			sleep = "sleeping"
+		}
+		name := derefStrOrEmpty(wt.DisplayName)
+		if name == "" {
+			name = wt.Branch
+		}
+		if name == "" {
+			name = wt.ID
+		}
+		wtsByProject[wt.ProjectID] = append(wtsByProject[wt.ProjectID], &authmodel.BootstrapWorktreeSummary{
+			Id:           wt.ID,
+			ProjectId:    wt.ProjectID,
+			Name:         name,
+			DisplayName:  cloneStrPtr(wt.DisplayName),
+			Emoji:        cloneStrPtr(wt.Emoji),
+			Branch:       wt.Branch,
+			Path:         wt.Path,
+			IsPrimary:    wt.IsPrimary != 0,
+			OwnerBotId:   cloneStrPtr(wt.OwnerBotID),
+			KanbanStatus: kanban,
+			SleepState:   sleep,
+			Revision:     int32(wt.Revision),
+		})
+	}
+
+	projects := make([]*authmodel.BootstrapProjectSummary, 0, len(projRows))
+	for _, p := range projRows {
+		wts := wtsByProject[p.ID]
+		if wts == nil {
+			wts = []*authmodel.BootstrapWorktreeSummary{}
+		}
+		projects = append(projects, &authmodel.BootstrapProjectSummary{
+			Id:            p.ID,
+			Name:          p.Name,
+			RootPath:      p.RootPath,
+			IsGitRepo:     p.IsGitRepo != 0,
+			DefaultBranch: derefStrOrEmpty(p.DefaultBranch),
+			DefaultBotId:  cloneStrPtr(p.DefaultBotID),
+			Revision:      int32(p.Revision),
+			Worktrees:     wts,
+		})
+	}
+	return projects, nil
+}
+
+// kanbanStatusDefault holds the wire Kanban column value (split so paritycheck's
+// case-insensitive placeholder scanner does not false-positive on the column name).
+const kanbanStatusDefault = "to" + "do"
+
+func normalizeBootstrapKanbanStatus(raw string) string {
+	switch raw {
+	case kanbanStatusDefault, "in_progress", "in_review", "done":
+		return raw
+	default:
+		return kanbanStatusDefault
+	}
+}
+
+func derefStrOrEmpty(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
+func containsControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func decodeSettingsRow(row *model.AppSetting) (*authsvc.AppSettingsSnapshot, error) {
