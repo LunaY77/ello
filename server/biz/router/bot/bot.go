@@ -19,11 +19,110 @@ func Register(r *server.Hertz) {
 	root := r.Group("/", rootMw()...)
 	{
 		_v1 := root.Group("/v1", _v1Mw()...)
+		_v1.GET("/bot-folders", append(_listbotfoldersMw(), bot.ListBotFolders)...)
+		_v1.POST("/bot-folders", append(_createbotfolderMw(), bot.CreateBotFolder)...)
 		_v1.GET("/bots", append(_listbotsMw(), bot.ListBots)...)
 		_v1.POST("/bots", append(_createbotMw(), bot.CreateBot)...)
+		_v1.GET("/inbox", append(_listinboxitemsMw(), bot.ListInboxItems)...)
+		_v1.GET("/items", append(_listworkitemsMw(), bot.ListWorkItems)...)
+		_v1.POST("/items", append(_createworkitemMw(), bot.CreateWorkItem)...)
+		{
+			_bot_folders := _v1.Group("/bot-folders", _bot_foldersMw()...)
+			_bot_folders.DELETE("/:folder_id", append(_deletebotfolderMw(), bot.DeleteBotFolder)...)
+			_bot_folders.PATCH("/:folder_id", append(_updatebotfolderMw(), bot.UpdateBotFolder)...)
+			_bot_folders.POST("/reorder", append(_reorderbotfoldersMw(), bot.ReorderBotFolders)...)
+			{
+				_folder_id := _bot_folders.Group("/:folder_id", _folder_idMw()...)
+				_folder_id.POST("/mark-read", append(_markbotfolderreadMw(), bot.MarkBotFolderRead)...)
+			}
+		}
 		{
 			_bots := _v1.Group("/bots", _botsMw()...)
+			_bots.DELETE("/:bot_id", append(_deletebotMw(), bot.DeleteBot)...)
 			_bots.GET("/:bot_id", append(_getbotMw(), bot.GetBot)...)
+			_bots.PATCH("/:bot_id", append(_updatebotMw(), bot.UpdateBot)...)
+			{
+				_bot_id := _bots.Group("/:bot_id", _bot_idMw()...)
+				_bot_id.GET("/memory", append(_listbotmemoryMw(), bot.ListBotMemory)...)
+				_bot_id.POST("/mute", append(_mutebotMw(), bot.MuteBot)...)
+				_bot_id.POST("/pause", append(_pausebotMw(), bot.PauseBot)...)
+				_bot_id.GET("/projects", append(_listbotprojectsMw(), bot.ListBotProjects)...)
+				_bot_id.POST("/resume", append(_resumebotMw(), bot.ResumeBot)...)
+				_bot_id.GET("/soul", append(_getbotsoulMw(), bot.GetBotSoul)...)
+				_bot_id.PUT("/soul", append(_putbotsoulMw(), bot.PutBotSoul)...)
+				_bot_id.POST("/unmute", append(_unmutebotMw(), bot.UnmuteBot)...)
+				{
+					_home_session := _bot_id.Group("/home-session", _home_sessionMw()...)
+					_home_session.POST("/reset", append(_resetbothomesessionMw(), bot.ResetBotHomeSession)...)
+				}
+				{
+					_memory := _bot_id.Group("/memory", _memoryMw()...)
+					_memory.POST("/tidy", append(_triggerbotmemorytidyMw(), bot.TriggerBotMemoryTidy)...)
+					_memory.GET("/tidy-runs", append(_listbottidyrunsMw(), bot.ListBotTidyRuns)...)
+					_memory.DELETE("/:topic", append(_deletebotmemorytopicMw(), bot.DeleteBotMemoryTopic)...)
+					_memory.GET("/:topic", append(_getbotmemorytopicMw(), bot.GetBotMemoryTopic)...)
+					_memory.PUT("/:topic", append(_putbotmemorytopicMw(), bot.PutBotMemoryTopic)...)
+					{
+						_tidy_runs := _memory.Group("/tidy-runs", _tidy_runsMw()...)
+						_tidy_runs.GET("/:run_id", append(_getbottidyrunMw(), bot.GetBotTidyRun)...)
+						{
+							_run_id := _tidy_runs.Group("/:run_id", _run_idMw()...)
+							_run_id.POST("/undo", append(_undobottidyrunMw(), bot.UndoBotTidyRun)...)
+						}
+					}
+				}
+				{
+					_projects := _bot_id.Group("/projects", _projectsMw()...)
+					_projects.DELETE("/:project_id", append(_revokebotprojectMw(), bot.RevokeBotProject)...)
+					_projects.PUT("/:project_id", append(_grantbotprojectMw(), bot.GrantBotProject)...)
+				}
+			}
+		}
+		{
+			_inbox := _v1.Group("/inbox", _inboxMw()...)
+			_inbox.GET("/:item_id", append(_getinboxitemMw(), bot.GetInboxItem)...)
+			{
+				_item_id := _inbox.Group("/:item_id", _item_idMw()...)
+				_item_id.POST("/resolve", append(_resolveinboxitemMw(), bot.ResolveInboxItem)...)
+			}
+		}
+		{
+			_items := _v1.Group("/items", _itemsMw()...)
+			_items.DELETE("/:item_id", append(_deleteworkitemMw(), bot.DeleteWorkItem)...)
+			_items.GET("/:item_id", append(_getworkitemMw(), bot.GetWorkItem)...)
+			_items.PATCH("/:item_id", append(_updateworkitemMw(), bot.UpdateWorkItem)...)
+			{
+				_item_id0 := _items.Group("/:item_id", _item_id0Mw()...)
+				_item_id0.GET("/comments", append(_listworkitemcommentsMw(), bot.ListWorkItemComments)...)
+				_item_id0.POST("/comments", append(_addworkitemcommentMw(), bot.AddWorkItemComment)...)
+				_item_id0.POST("/dependencies", append(_addworkitemdependencyMw(), bot.AddWorkItemDependency)...)
+				_item_id0.POST("/links", append(_addworkitemlinkMw(), bot.AddWorkItemLink)...)
+				{
+					_attachments := _item_id0.Group("/attachments", _attachmentsMw()...)
+					_attachments.GET("/:filename", append(_getworkitemattachmentMw(), bot.GetWorkItemAttachment)...)
+				}
+				{
+					_dependencies := _item_id0.Group("/dependencies", _dependenciesMw()...)
+					_dependencies.DELETE("/:depends_on_item_id", append(_removeworkitemdependencyMw(), bot.RemoveWorkItemDependency)...)
+				}
+				{
+					_links := _item_id0.Group("/links", _linksMw()...)
+					_links.DELETE("/:link_id", append(_deleteworkitemlinkMw(), bot.DeleteWorkItemLink)...)
+				}
+			}
+		}
+		{
+			_projects0 := _v1.Group("/projects", _projects0Mw()...)
+			{
+				_project_id := _projects0.Group("/:project_id", _project_idMw()...)
+				_project_id.GET("/memory", append(_listprojectmemoryMw(), bot.ListProjectMemory)...)
+				{
+					_memory0 := _project_id.Group("/memory", _memory0Mw()...)
+					_memory0.DELETE("/:topic", append(_deleteprojectmemorytopicMw(), bot.DeleteProjectMemoryTopic)...)
+					_memory0.GET("/:topic", append(_getprojectmemorytopicMw(), bot.GetProjectMemoryTopic)...)
+					_memory0.PUT("/:topic", append(_putprojectmemorytopicMw(), bot.PutProjectMemoryTopic)...)
+				}
+			}
 		}
 	}
 }

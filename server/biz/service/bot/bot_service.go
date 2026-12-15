@@ -38,7 +38,17 @@ type Service struct {
 	db      *dal.DBPair
 	sandbox *rootSandbox
 	memory  *MemoryService
+	waiters *AskWaiterRegistry
 	logger  *slog.Logger
+}
+
+// SetAskWaiters attaches an optional AskWaiterRegistry so ResetHomeSession
+// with ForceStop=true wakes blocked POST /internal/v1/ask --wait callers
+// immediately after committing ignored inbox transitions.
+func (s *Service) SetAskWaiters(waiters *AskWaiterRegistry) {
+	if s != nil {
+		s.waiters = waiters
+	}
 }
 
 // NewService constructs a Bot Service backed by db and homeDir.
@@ -193,6 +203,18 @@ func buildNewBotRow(
 	if skills == nil {
 		skills = []string{}
 	}
+	enabled := true
+	if in.Enabled != nil {
+		enabled = *in.Enabled
+	}
+	paused := false
+	if in.Paused != nil {
+		paused = *in.Paused
+	}
+	muted := false
+	if in.Muted != nil {
+		muted = *in.Muted
+	}
 	return &model.Bot{
 		ID:                    botID,
 		Name:                  name,
@@ -201,9 +223,9 @@ func buildNewBotRow(
 		Icon:                  d.icon,
 		Color:                 d.color,
 		AvatarRef:             in.AvatarRef,
-		Enabled:               1,
-		Paused:                0,
-		Muted:                 0,
+		Enabled:               boolToInt64(enabled),
+		Paused:                boolToInt64(paused),
+		Muted:                 boolToInt64(muted),
 		DefaultHarnessID:      d.harnessID,
 		DefaultModel:          in.DefaultModel,
 		FallbackModel:         in.FallbackModel,
@@ -350,6 +372,9 @@ func (s *Service) List(ctx context.Context, opts ListBotsOptions) (*Page, error)
 	}
 	if !includePaused {
 		db = db.Where("paused = 0")
+	}
+	if opts.FolderID != nil && strings.TrimSpace(*opts.FolderID) != "" {
+		db = db.Where("folder_id = ?", strings.TrimSpace(*opts.FolderID))
 	}
 	if hasCursor {
 		db = db.Where("(created_at > ?) OR (created_at = ? AND id > ?)", curCreatedAt, curCreatedAt, curID)

@@ -6,44 +6,384 @@ import "api/api.proto";
 
 option go_package = "agentbridge";
 
+// ============================================================================
+// Internal Memory Bridge (INTERNAL-018..020)
+// ============================================================================
+
 // MemorySearchRequest carries a loopback/UDS Agent Bridge memory search query.
 message MemorySearchRequest {
-  string query = 1 [(api.body) = "query", (api.vd) = "len($)>0"];
-  int32 limit = 2 [(api.body) = "limit", (api.vd) = "$>=0 && $<=50"];
+  string query = 1 [(api.body) = "query"];
+  int32 limit = 2 [(api.body) = "limit"];
+  string scope = 3 [(api.body) = "scope"];
 }
 
-// MemoryHit represents a single matched memory snippet.
+// MemoryHit represents a single matched memory snippet (retained for CLI compat).
 message MemoryHit {
-  string path = 1;
-  string snippet = 2;
-  double score = 3;
+  string path = 1 [(api.go_tag) = 'json:"path"'];
+  string snippet = 2 [(api.go_tag) = 'json:"snippet"'];
+  double score = 3 [(api.go_tag) = 'json:"score"'];
 }
 
-// MemorySearchResponse returns ranked memory hits for the calling Agent.
-message MemorySearchResponse {
-  repeated MemoryHit hits = 1;
+// InternalMemorySearchItem describes a matched topic returned by POST /internal/v1/memory/search.
+message InternalMemorySearchItem {
+  string topic = 1 [(api.go_tag) = 'json:"topic"'];
+  string description = 2 [(api.go_tag) = 'json:"description"'];
+  string type = 3 [(api.go_tag) = 'json:"type"'];
+  string revision = 4 [(api.go_tag) = 'json:"revision"'];
+  string uri = 5 [(api.go_tag) = 'json:"uri"'];
+  string scope = 6 [(api.go_tag) = 'json:"scope"'];
 }
+
+// MemorySearchResponse returns ranked memory hits/items for the calling Agent.
+message MemorySearchResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string scope = 2 [(api.go_tag) = 'json:"scope"'];
+  repeated InternalMemorySearchItem items = 3 [(api.go_tag) = 'json:"items"'];
+  repeated MemoryHit hits = 4 [(api.go_tag) = 'json:"hits,omitempty"'];
+}
+
+// InternalMemoryReadRequest reads a full topic in the calling Run's memory scope.
+message InternalMemoryReadRequest {
+  string topic = 1 [(api.body) = "topic"];
+  string scope = 2 [(api.body) = "scope"];
+}
+
+// InternalMemoryReadResponse returns the full topic content for POST /internal/v1/memory/read.
+message InternalMemoryReadResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string scope = 2 [(api.go_tag) = 'json:"scope"'];
+  string topic = 3 [(api.go_tag) = 'json:"topic"'];
+  map<string, string> data = 4 [(api.go_tag) = 'json:"data"'];
+}
+
+// InternalMemoryWriteRequest writes or updates a memory topic under optional expected_revision.
+message InternalMemoryWriteRequest {
+  string topic = 1 [(api.body) = "topic"];
+  string content = 2 [(api.body) = "content"];
+  optional string expected_revision = 3 [(api.body) = "expected_revision"];
+  string scope = 4 [(api.body) = "scope"];
+}
+
+// InternalMemoryWriteResponse returns the written topic metadata for POST /internal/v1/memory/write.
+message InternalMemoryWriteResponse {
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string scope = 2 [(api.go_tag) = 'json:"scope"'];
+  string topic = 3 [(api.go_tag) = 'json:"topic"'];
+  map<string, string> data = 4 [(api.go_tag) = 'json:"data"'];
+}
+
+// ============================================================================
+// Internal Ask User / Choice Inbox Bridge (INTERNAL-001)
+// ============================================================================
 
 // AskUserRequest submits a structured question card from an Agent to the owner.
 message AskUserRequest {
-  string question = 1 [(api.body) = "question", (api.vd) = "len($)>0"];
+  string question = 1 [(api.body) = "question"];
   repeated string options = 2 [(api.body) = "options"];
+  optional string recommended = 3 [(api.body) = "recommended"];
+  optional string note = 4 [(api.body) = "note"];
+  bool wait = 5 [(api.body) = "wait"];
+  optional double timeout_seconds = 6 [(api.body) = "timeout_seconds"];
 }
 
-// AskUserResponse returns the created Inbox card identifier.
+// AskUserResponse returns the created or resolved choice Inbox card state.
 message AskUserResponse {
-  string inbox_item_id = 1;
-  string status = 2;
+  bool ok = 1 [(api.go_tag) = 'json:"ok"'];
+  string inbox_item_id = 2 [(api.go_tag) = 'json:"inbox_item_id"'];
+  string status = 3 [(api.go_tag) = 'json:"status"'];
+  optional bool approved = 4;
+  optional string choice = 5;
+  optional string note = 6;
+}
+
+// ============================================================================
+// Internal Bot Creation Offer Bridge (INTERNAL-002)
+// ============================================================================
+
+// InternalBotOfferToolsConfig aligns proposed tool capability toggles.
+message InternalBotOfferToolsConfig {
+  bool web = 1 [(api.go_tag) = 'json:"web"'];
+  bool browser = 2 [(api.go_tag) = 'json:"browser"'];
+  bool terminal = 3 [(api.go_tag) = 'json:"terminal"'];
+}
+
+// InternalBotCreateOfferProposal is the normalized pending Bot offer payload.
+message InternalBotCreateOfferProposal {
+  string name = 1 [(api.go_tag) = 'json:"name"'];
+  string role = 2 [(api.go_tag) = 'json:"role"'];
+  optional string avatar_ref = 3;
+  string initial_soul = 4 [(api.go_tag) = 'json:"initial_soul"'];
+  string default_harness_id = 5 [(api.go_tag) = 'json:"default_harness_id"'];
+  optional string default_model = 6;
+  string default_effort = 7 [(api.go_tag) = 'json:"default_effort"'];
+  bool default_fast = 8 [(api.go_tag) = 'json:"default_fast"'];
+  string default_permission_mode = 9 [(api.go_tag) = 'json:"default_permission_mode"'];
+  repeated string project_ids = 10 [(api.go_tag) = 'json:"project_ids"'];
+  InternalBotOfferToolsConfig tools_config = 11 [(api.go_tag) = 'json:"tools_config"'];
+  repeated string connector_ids = 12 [(api.go_tag) = 'json:"connector_ids"'];
+}
+
+// InternalBotOfferRequest submits a pending Bot creation proposal card without silently creating a Bot.
+message InternalBotOfferRequest {
+  string name = 1 [(api.body) = "name"];
+  string role = 2 [(api.body) = "role"];
+  optional string avatar_ref = 3 [(api.body) = "avatar_ref"];
+  string initial_soul = 4 [(api.body) = "initial_soul"];
+  optional string default_harness_id = 5 [(api.body) = "default_harness_id"];
+  optional string default_model = 6 [(api.body) = "default_model"];
+  string default_effort = 7 [(api.body) = "default_effort"];
+  bool default_fast = 8 [(api.body) = "default_fast"];
+  string default_permission_mode = 9 [(api.body) = "default_permission_mode"];
+  repeated string project_ids = 10 [(api.body) = "project_ids"];
+  optional InternalBotOfferToolsConfig tools_config = 11 [(api.body) = "tools_config"];
+  repeated string connector_ids = 12 [(api.body) = "connector_ids"];
+}
+
+// InternalBotOfferResponse is returned with HTTP 201 Created by POST /internal/v1/bots/offer.
+message InternalBotOfferResponse {
+  string offer_id = 1 [(api.go_tag) = 'json:"offer_id"'];
+  string session_id = 2 [(api.go_tag) = 'json:"session_id"'];
+  string node_id = 3 [(api.go_tag) = 'json:"node_id"'];
+  int64 seq = 4 [(api.go_tag) = 'json:"seq"'];
+  string proposer_bot_id = 5 [(api.go_tag) = 'json:"proposer_bot_id"'];
+  string proposer_bot_name = 6 [(api.go_tag) = 'json:"proposer_bot_name"'];
+  InternalBotCreateOfferProposal proposal = 7 [(api.go_tag) = 'json:"proposal"'];
+  string status = 8 [(api.go_tag) = 'json:"status"'];
+  optional string created_bot_id = 9;
+  string offered_at = 10 [(api.go_tag) = 'json:"offered_at"'];
+}
+
+// ============================================================================
+// Internal Work Items Bridge (INTERNAL-008..013)
+// ============================================================================
+
+// InternalWorkItemProgressSummary mirrors WorkItemProgressSummary for internal CLI bindings.
+message InternalWorkItemProgressSummary {
+  int32 total = 1 [(api.go_tag) = 'json:"total"'];
+  int32 done = 2 [(api.go_tag) = 'json:"done"'];
+  int32 in_progress = 3 [(api.go_tag) = 'json:"in_progress"'];
+  int32 needs_you = 4 [(api.go_tag) = 'json:"needs_you"'];
+  int32 waiting = 5 [(api.go_tag) = 'json:"waiting"'];
+  int32 cancelled = 6 [(api.go_tag) = 'json:"cancelled"'];
+}
+
+// InternalWorkItemView mirrors WorkItemView for internal Agent Bridge responses.
+message InternalWorkItemView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  optional string parent_item_id = 2;
+  int64 depth = 3 [(api.go_tag) = 'json:"depth"'];
+  string owner_bot_id = 4 [(api.go_tag) = 'json:"owner_bot_id"'];
+  string owner_bot_name = 5 [(api.go_tag) = 'json:"owner_bot_name"'];
+  optional string origin_bot_id = 6;
+  optional string origin_bot_name = 7;
+  optional string project_id = 8;
+  optional string worktree_id = 9;
+  optional string worktree_branch = 10;
+  optional string session_id = 11;
+  optional string swarm_task_id = 12;
+  string title = 13 [(api.go_tag) = 'json:"title"'];
+  string description = 14 [(api.go_tag) = 'json:"description"'];
+  string done_means = 15 [(api.go_tag) = 'json:"done_means"'];
+  string status = 16 [(api.go_tag) = 'json:"status"'];
+  optional string waiting_note = 17;
+  string priority = 18 [(api.go_tag) = 'json:"priority"'];
+  int32 pending_inbox_count = 19 [(api.go_tag) = 'json:"pending_inbox_count"'];
+  repeated string pending_inbox_ids = 20 [(api.go_tag) = 'json:"pending_inbox_ids"'];
+  repeated string blocked_by_item_ids = 21 [(api.go_tag) = 'json:"blocked_by_item_ids"'];
+  InternalWorkItemProgressSummary progress = 22 [(api.go_tag) = 'json:"progress"'];
+  int64 revision = 23 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 24 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 25 [(api.go_tag) = 'json:"updated_at"'];
+  optional string closed_at = 26;
+}
+
+// InternalWorkItemCommentView mirrors WorkItemCommentView for internal Agent Bridge responses.
+message InternalWorkItemCommentView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  string author_kind = 3 [(api.go_tag) = 'json:"author_kind"'];
+  optional string author_bot_id = 4;
+  string body = 5 [(api.go_tag) = 'json:"body"'];
+  repeated string attachments = 6 [(api.go_tag) = 'json:"attachments"'];
+  string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// InternalWorkItemLinkView mirrors WorkItemLinkView for internal Agent Bridge responses.
+message InternalWorkItemLinkView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  string item_id = 2 [(api.go_tag) = 'json:"item_id"'];
+  string link_kind = 3 [(api.go_tag) = 'json:"link_kind"'];
+  string target_ref = 4 [(api.go_tag) = 'json:"target_ref"'];
+  optional string inbox_item_id = 5;
+  string label = 6 [(api.go_tag) = 'json:"label"'];
+  string created_at = 7 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// InternalWorkItemDependencyView mirrors WorkItemDependencyView for internal responses.
+message InternalWorkItemDependencyView {
+  string item_id = 1 [(api.go_tag) = 'json:"item_id"'];
+  string depends_on_item_id = 2 [(api.go_tag) = 'json:"depends_on_item_id"'];
+  string created_at = 3 [(api.go_tag) = 'json:"created_at"'];
+}
+
+// InternalWorkItemDetailView extends InternalWorkItemView with children, dependencies, and links.
+message InternalWorkItemDetailView {
+  string id = 1 [(api.go_tag) = 'json:"id"'];
+  optional string parent_item_id = 2;
+  int64 depth = 3 [(api.go_tag) = 'json:"depth"'];
+  string owner_bot_id = 4 [(api.go_tag) = 'json:"owner_bot_id"'];
+  string owner_bot_name = 5 [(api.go_tag) = 'json:"owner_bot_name"'];
+  optional string origin_bot_id = 6;
+  optional string origin_bot_name = 7;
+  optional string project_id = 8;
+  optional string worktree_id = 9;
+  optional string worktree_branch = 10;
+  optional string session_id = 11;
+  optional string swarm_task_id = 12;
+  string title = 13 [(api.go_tag) = 'json:"title"'];
+  string description = 14 [(api.go_tag) = 'json:"description"'];
+  string done_means = 15 [(api.go_tag) = 'json:"done_means"'];
+  string status = 16 [(api.go_tag) = 'json:"status"'];
+  optional string waiting_note = 17;
+  string priority = 18 [(api.go_tag) = 'json:"priority"'];
+  int32 pending_inbox_count = 19 [(api.go_tag) = 'json:"pending_inbox_count"'];
+  repeated string pending_inbox_ids = 20 [(api.go_tag) = 'json:"pending_inbox_ids"'];
+  repeated string blocked_by_item_ids = 21 [(api.go_tag) = 'json:"blocked_by_item_ids"'];
+  InternalWorkItemProgressSummary progress = 22 [(api.go_tag) = 'json:"progress"'];
+  int64 revision = 23 [(api.go_tag) = 'json:"revision"'];
+  string created_at = 24 [(api.go_tag) = 'json:"created_at"'];
+  string updated_at = 25 [(api.go_tag) = 'json:"updated_at"'];
+  optional string closed_at = 26;
+  repeated InternalWorkItemView children = 27 [(api.go_tag) = 'json:"children"'];
+  repeated InternalWorkItemDependencyView dependencies = 28 [(api.go_tag) = 'json:"dependencies"'];
+  repeated InternalWorkItemLinkView links = 29 [(api.go_tag) = 'json:"links"'];
+}
+
+// InternalListWorkItemsRequest lists work items visible inside the caller Run scope.
+message InternalListWorkItemsRequest {
+  string status = 1 [(api.query) = "status"];
+  string parent_item_id = 2 [(api.query) = "parent_item_id"];
+  bool root_only = 3 [(api.query) = "root_only"];
+  string q = 4 [(api.query) = "q"];
+  string cursor = 5 [(api.query) = "cursor"];
+  int32 limit = 6 [(api.query) = "limit"];
+}
+
+// InternalWorkItemListResponse returns keyset-paginated scoped work items.
+message InternalWorkItemListResponse {
+  repeated InternalWorkItemView items = 1 [(api.go_tag) = 'json:"items"'];
+  optional string next_cursor = 2;
+  bool has_more = 3 [(api.go_tag) = 'json:"has_more"'];
+}
+
+// InternalCreateWorkItemRequest creates a work item from an active Agent Run.
+message InternalCreateWorkItemRequest {
+  string idempotency_key = 1 [(api.header) = "Idempotency-Key"];
+  optional string owner = 2 [(api.body) = "owner"];
+  optional string owner_bot_id = 3 [(api.body) = "owner_bot_id"];
+  optional string parent_item_id = 4 [(api.body) = "parent_item_id"];
+  optional string project_id = 5 [(api.body) = "project_id"];
+  optional string worktree_id = 6 [(api.body) = "worktree_id"];
+  optional string session_id = 7 [(api.body) = "session_id"];
+  optional string swarm_task_id = 8 [(api.body) = "swarm_task_id"];
+  string title = 9 [(api.body) = "title"];
+  string description = 10 [(api.body) = "description"];
+  string done_means = 11 [(api.body) = "done_means"];
+  string status = 12 [(api.body) = "status"];
+  optional string waiting_note = 13 [(api.body) = "waiting_note"];
+  string priority = 14 [(api.body) = "priority"];
+  repeated string depends_on_item_ids = 15 [(api.body) = "depends_on_item_ids"];
+}
+
+// InternalGetWorkItemRequest fetches a work item detail inside caller Run scope.
+message InternalGetWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+}
+
+// InternalUpdateWorkItemRequest updates a scoped work item under expected_revision.
+message InternalUpdateWorkItemRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  int64 expected_revision = 2 [(api.body) = "expected_revision"];
+  optional string title = 3 [(api.body) = "title"];
+  optional string description = 4 [(api.body) = "description"];
+  optional string done_means = 5 [(api.body) = "done_means"];
+  optional string status = 6 [(api.body) = "status"];
+  optional string waiting_note = 7 [(api.body) = "waiting_note"];
+  optional string priority = 8 [(api.body) = "priority"];
+  optional string owner = 9 [(api.body) = "owner"];
+  optional string owner_bot_id = 10 [(api.body) = "owner_bot_id"];
+  optional string parent_item_id = 11 [(api.body) = "parent_item_id"];
+  optional string project_id = 12 [(api.body) = "project_id"];
+  optional string worktree_id = 13 [(api.body) = "worktree_id"];
+  optional string session_id = 14 [(api.body) = "session_id"];
+  optional string swarm_task_id = 15 [(api.body) = "swarm_task_id"];
+}
+
+// InternalAddWorkItemCommentRequest appends a bot-authored comment to a scoped work item.
+message InternalAddWorkItemCommentRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string idempotency_key = 2 [(api.header) = "Idempotency-Key"];
+  string body = 3 [(api.body) = "body"];
+  repeated string attachments = 4 [(api.body) = "attachments"];
+}
+
+// InternalAddWorkItemLinkRequest binds an external resource or inbox link to a scoped work item.
+message InternalAddWorkItemLinkRequest {
+  string item_id = 1 [(api.path) = "item_id"];
+  string link_kind = 2 [(api.body) = "link_kind"];
+  string target_ref = 3 [(api.body) = "target_ref"];
+  optional string inbox_item_id = 4 [(api.body) = "inbox_item_id"];
+  string label = 5 [(api.body) = "label"];
 }
 
 // AgentBridgeService exposes local-only Agent Bridge routes under /internal/v1.
 // These routes MUST NEVER be exported into public OpenAPI specifications.
 service AgentBridgeService {
+  // INTERNAL-001
+  rpc AskUser(AskUserRequest) returns (AskUserResponse) {
+    option (api.post) = "/internal/v1/ask";
+  }
+
+  // INTERNAL-002
+  rpc CreateBotOffer(InternalBotOfferRequest) returns (InternalBotOfferResponse) {
+    option (api.post) = "/internal/v1/bots/offer";
+  }
+
+  // INTERNAL-008..013
+  rpc InternalListWorkItems(InternalListWorkItemsRequest) returns (InternalWorkItemListResponse) {
+    option (api.get) = "/internal/v1/items";
+  }
+
+  rpc InternalCreateWorkItem(InternalCreateWorkItemRequest) returns (InternalWorkItemView) {
+    option (api.post) = "/internal/v1/items";
+  }
+
+  rpc InternalGetWorkItem(InternalGetWorkItemRequest) returns (InternalWorkItemDetailView) {
+    option (api.get) = "/internal/v1/items/:item_id";
+  }
+
+  rpc InternalUpdateWorkItem(InternalUpdateWorkItemRequest) returns (InternalWorkItemView) {
+    option (api.patch) = "/internal/v1/items/:item_id";
+  }
+
+  rpc InternalAddWorkItemComment(InternalAddWorkItemCommentRequest) returns (InternalWorkItemCommentView) {
+    option (api.post) = "/internal/v1/items/:item_id/comments";
+  }
+
+  rpc InternalAddWorkItemLink(InternalAddWorkItemLinkRequest) returns (InternalWorkItemLinkView) {
+    option (api.post) = "/internal/v1/items/:item_id/links";
+  }
+
+  // INTERNAL-018..020
+  rpc ReadMemory(InternalMemoryReadRequest) returns (InternalMemoryReadResponse) {
+    option (api.post) = "/internal/v1/memory/read";
+  }
+
   rpc SearchMemory(MemorySearchRequest) returns (MemorySearchResponse) {
     option (api.post) = "/internal/v1/memory/search";
   }
 
-  rpc AskUser(AskUserRequest) returns (AskUserResponse) {
-    option (api.post) = "/internal/v1/ask";
+  rpc WriteMemory(InternalMemoryWriteRequest) returns (InternalMemoryWriteResponse) {
+    option (api.post) = "/internal/v1/memory/write";
   }
 }
