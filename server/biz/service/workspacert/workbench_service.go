@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/LunaY77/ello/server/biz/dal"
@@ -41,6 +42,7 @@ type WorkbenchServiceConfig struct {
 	AckWaitTimeout   time.Duration
 	ProbeInterval    time.Duration
 	HTTPClient       *http.Client
+	ShellResolver    func(requestedShell, configDefault string) (string, error)
 }
 
 type reusableTerminalRef struct {
@@ -64,6 +66,7 @@ type WorkbenchService struct {
 	ackWait       time.Duration
 	probeInterval time.Duration
 	httpClient    *http.Client
+	shellResolver func(requestedShell, configDefault string) (string, error)
 	cmdSeq        atomic.Uint64
 
 	ackMu      sync.Mutex
@@ -115,6 +118,10 @@ func NewWorkbenchService(cfg WorkbenchServiceConfig) *WorkbenchService {
 			},
 		}
 	}
+	shellResolver := cfg.ShellResolver
+	if shellResolver == nil {
+		shellResolver = ResolveShell
+	}
 	return &WorkbenchService{
 		db:            cfg.DB,
 		elloHome:      elloHome,
@@ -126,6 +133,7 @@ func NewWorkbenchService(cfg WorkbenchServiceConfig) *WorkbenchService {
 		ackWait:       ackWait,
 		probeInterval: probeInt,
 		httpClient:    client,
+		shellResolver: shellResolver,
 		ackWaiters:    make(map[string]chan WorkbenchAckRecord),
 		ackHistory:    make(map[string]WorkbenchAckRecord),
 		browserTabs:   make(map[string]int),
@@ -309,33 +317,50 @@ func validateTerminalRunProbeParams(
 	return waitHTTPURL, waitRe, timeout, level, nil
 }
 
+func (s *WorkbenchService) tryReuseWorkbenchTerminal(
+	ctx context.Context,
+	caller WorkbenchCallerScope,
+	ownerScope, termName string,
+	leaseLevel proc.LeaseLevel,
+	itemID string,
+) (string, int, proc.LeaseSnapshot, bool) {
+	ref, ok := s.findReusableTerminal(ownerScope, termName)
+	if !ok {
+		return "", 0, proc.LeaseSnapshot{}, false
+	}
+	snap, err := s.terminals.GetTerminal(ctx, ref.terminalID)
+	if err != nil || snap.Status != "running" {
+		return "", 0, proc.LeaseSnapshot{}, false
+	}
+	ls, err := s.leases.CreateOrReuse(proc.LeaseSpec{
+		LeaseID:    ref.leaseID,
+		Level:      leaseLevel,
+		OwnerScope: ownerScope,
+		SessionID:  caller.SessionID,
+		RunID:      caller.RunID,
+		ItemID:     itemID,
+	})
+	if err != nil {
+		return "", 0, proc.LeaseSnapshot{}, false
+	}
+	return ref.terminalID, snap.PGID, ls, true
+}
+
 func (s *WorkbenchService) acquireOrSpawnWorkbenchTerminal(
 	ctx context.Context,
 	caller WorkbenchCallerScope,
 	ownerScope, wtID, wtRoot, termName string,
 	leaseLevel proc.LeaseLevel,
 	req SpaceTerminalRunRequest,
-) (termID string, pgid int, leaseSnap proc.LeaseSnapshot, reused bool, err error) {
+) (string, int, proc.LeaseSnapshot, bool, error) {
 	if req.Reuse {
-		if ref, ok := s.findReusableTerminal(ownerScope, termName); ok {
-			snap, gErr := s.terminals.GetTerminal(ctx, ref.terminalID)
-			if gErr == nil && snap.Status == "running" {
-				ls, lErr := s.leases.CreateOrReuse(proc.LeaseSpec{
-					LeaseID:    ref.leaseID,
-					Level:      leaseLevel,
-					OwnerScope: ownerScope,
-					SessionID:  caller.SessionID,
-					RunID:      caller.RunID,
-					ItemID:     req.ItemID,
-				})
-				if lErr == nil {
-					return ref.terminalID, snap.PGID, ls, true, nil
-				}
-			}
+		if tid, pgid, ls, ok := s.tryReuseWorkbenchTerminal(ctx, caller, ownerScope, termName, leaseLevel, req.ItemID); ok {
+			return tid, pgid, ls, true, nil
 		}
 	}
 
-	leaseSnap, err = s.leases.CreateOrReuse(proc.LeaseSpec{
+	leaseCreated := !s.hasActiveLease(ownerScope, req.LeaseID)
+	leaseSnap, err := s.leases.CreateOrReuse(proc.LeaseSpec{
 		LeaseID:    req.LeaseID,
 		Level:      leaseLevel,
 		OwnerScope: ownerScope,
@@ -349,12 +374,19 @@ func (s *WorkbenchService) acquireOrSpawnWorkbenchTerminal(
 		}
 		return "", 0, proc.LeaseSnapshot{}, false, errno.ValidationError.WithMessage(err.Error())
 	}
+	createdLeaseID := leaseSnap.LeaseID
+	committed := false
+	defer func() {
+		if !committed && leaseCreated {
+			_, _ = s.leases.ReclaimLease(context.WithoutCancel(ctx), createdLeaseID, ownerScope, "terminal_spawn_rollback")
+		}
+	}()
 
 	effWTID := wtID
 	if effWTID == "" {
 		effWTID = "botws_" + caller.BotID
 	}
-	resolvedShell, err := ResolveShell("", s.terminals.DefaultShell())
+	resolvedShell, err := s.shellResolver("", s.terminals.DefaultShell())
 	if err != nil {
 		return "", 0, proc.LeaseSnapshot{}, false, err
 	}
@@ -374,23 +406,82 @@ func (s *WorkbenchService) acquireOrSpawnWorkbenchTerminal(
 	if req.WaitPort != nil {
 		ports = []int{*req.WaitPort}
 	}
-	createdTermID := snap.ID
-	_, err = s.leases.AttachTerminal(leaseSnap.LeaseID, proc.TerminalAttachment{
-		TerminalID: createdTermID,
-		Name:       termName,
-		PID:        snap.PID,
-		Ports:      ports,
-		StopHook: func(stopCtx context.Context) error {
-			_, _ = s.terminals.DeleteTerminal(stopCtx, createdTermID)
-			return nil
-		},
-	})
-	if err != nil {
-		_, _ = s.terminals.DeleteTerminal(context.WithoutCancel(ctx), createdTermID)
+	if err := s.attachWorkbenchTerminalLease(createdLeaseID, termName, snap, ports); err != nil {
+		_, _ = s.terminals.DeleteTerminal(context.WithoutCancel(ctx), snap.ID)
 		return "", 0, proc.LeaseSnapshot{}, false, err
 	}
-	s.recordNamedTerm(ownerScope, termName, leaseSnap.LeaseID, createdTermID)
-	return createdTermID, snap.PGID, leaseSnap, false, nil
+	s.recordNamedTerm(ownerScope, termName, createdLeaseID, snap.ID)
+	committed = true
+	return snap.ID, snap.PGID, leaseSnap, false, nil
+}
+
+func (s *WorkbenchService) hasActiveLease(ownerScope, leaseID string) bool {
+	if leaseID == "" {
+		return false
+	}
+	for _, existing := range s.leases.List(ownerScope, false) {
+		if existing.LeaseID == leaseID {
+			return true
+		}
+	}
+	return false
+}
+
+// attachWorkbenchTerminalLease binds a spawned PTY terminal to its lease. If
+// the child process exits before or during TreeGuard attachment (e.g.
+// syscall.ESRCH or os.ErrProcessDone), it degrades to PID=0 attachment so
+// TerminalRun flows into waitForProbes and reports a structured
+// WorkbenchProbeFailed with redacted tail_output, exit_code, and rollback.
+func (s *WorkbenchService) attachWorkbenchTerminalLease(
+	leaseID, termName string,
+	snap *TerminalSnapshot,
+	ports []int,
+) error {
+	createdTermID := snap.ID
+	stopHook := func(stopCtx context.Context) error {
+		_, _ = s.terminals.DeleteTerminal(stopCtx, createdTermID)
+		return nil
+	}
+	attachPID := snap.PID
+	if snap.Status != "running" || attachPID <= 1 || attachPID == os.Getpid() {
+		attachPID = 0
+	}
+	_, err := s.leases.AttachTerminal(leaseID, proc.TerminalAttachment{
+		TerminalID: createdTermID,
+		Name:       termName,
+		PID:        attachPID,
+		Ports:      ports,
+		StopHook:   stopHook,
+	})
+	if err == nil || attachPID == 0 {
+		return err
+	}
+	if !s.isPrematureAttachExit(createdTermID, attachPID, err) {
+		return err
+	}
+	_, err = s.leases.AttachTerminal(leaseID, proc.TerminalAttachment{
+		TerminalID: createdTermID,
+		Name:       termName,
+		PID:        0,
+		Ports:      ports,
+		StopHook:   stopHook,
+	})
+	return err
+}
+
+func (s *WorkbenchService) isPrematureAttachExit(terminalID string, pid int, attachErr error) bool {
+	if errors.Is(attachErr, proc.ErrLeaseNotFound) ||
+		errors.Is(attachErr, proc.ErrLeaseReleased) ||
+		errors.Is(attachErr, proc.ErrLeaseScopeForbidden) {
+		return false
+	}
+	if errors.Is(attachErr, syscall.ESRCH) || errors.Is(attachErr, os.ErrProcessDone) {
+		return true
+	}
+	if term, err := s.terminals.GetManagedTerminal(terminalID); err == nil && term.Status() != "running" {
+		return true
+	}
+	return pid > 0 && !proc.IsProcessAlive(pid)
 }
 
 // BrowserOpen validates a browser URL (http(s) or bound-worktree local .html)

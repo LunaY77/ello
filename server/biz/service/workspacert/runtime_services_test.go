@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -50,6 +52,89 @@ func shellEchoSleepCmd(marker string) (shell string, args []string) {
 		return "cmd.exe", []string{"/d", "/c", "echo " + marker + " & ping -n 10 127.0.0.1 >NUL"}
 	}
 	return "/bin/sh", []string{"-c", "echo " + marker + "; sleep 10"}
+}
+
+type workbenchShellCmdBuilder struct {
+	shellKind string
+}
+
+func newWorkbenchShellCmdBuilder(t *testing.T, defaultShell string) workbenchShellCmdBuilder {
+	t.Helper()
+	resolved, err := workspacert.ResolveShell("", defaultShell)
+	if err != nil {
+		t.Fatalf("ResolveShell failed: %v", err)
+	}
+	norm := strings.ReplaceAll(resolved, `\`, "/")
+	base := norm
+	if idx := strings.LastIndex(norm, "/"); idx >= 0 {
+		base = norm[idx+1:]
+	}
+	switch strings.ToLower(base) {
+	case "pwsh.exe", "powershell.exe", "pwsh", "powershell":
+		return workbenchShellCmdBuilder{shellKind: "powershell"}
+	case "cmd.exe", "cmd":
+		return workbenchShellCmdBuilder{shellKind: "cmd"}
+	default:
+		return workbenchShellCmdBuilder{shellKind: "posix"}
+	}
+}
+
+func (b workbenchShellCmdBuilder) keepAlive(marker string) string {
+	switch b.shellKind {
+	case "powershell":
+		return fmt.Sprintf("Write-Output '%s'; Start-Sleep -Seconds 30", marker)
+	case "cmd":
+		return fmt.Sprintf("echo %s & ping -n 30 127.0.0.1 >NUL", marker)
+	default:
+		return fmt.Sprintf("echo %s; sleep 30", marker)
+	}
+}
+
+func (b workbenchShellCmdBuilder) crashExit(marker string, code int) string {
+	switch b.shellKind {
+	case "powershell":
+		return fmt.Sprintf("Write-Output '%s'; exit %d", marker, code)
+	case "cmd":
+		return fmt.Sprintf("echo %s & exit %d", marker, code)
+	default:
+		return fmt.Sprintf("echo %s; exit %d", marker, code)
+	}
+}
+
+type stubTreeGuard struct {
+	attachErrFn func(pid int) error
+	attachCalls *atomic.Int32
+	closed      atomic.Bool
+}
+
+func (g *stubTreeGuard) ConfigureCmd(_ *exec.Cmd) {}
+
+func (g *stubTreeGuard) Attach(pid int) error {
+	if g.attachCalls != nil {
+		g.attachCalls.Add(1)
+	}
+	if g.attachErrFn != nil {
+		return g.attachErrFn(pid)
+	}
+	return nil
+}
+
+func (g *stubTreeGuard) AssignedPIDs() []int { return nil }
+func (g *stubTreeGuard) IsOpen() bool        { return !g.closed.Load() }
+
+func (g *stubTreeGuard) Terminate(_ context.Context, _ time.Duration) (proc.StopSignal, error) {
+	g.closed.Store(true)
+	return proc.StopSignalNone, nil
+}
+
+func (g *stubTreeGuard) CloseWithoutKill() error {
+	g.closed.Store(true)
+	return nil
+}
+
+func (g *stubTreeGuard) Close() error {
+	g.closed.Store(true)
+	return nil
 }
 
 // TestTerminalServiceLifecycleAndEnvFilter covers HTTP-155..157, HTTP-189..190,
@@ -484,10 +569,8 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 	defer srv.Close()
 	srvPort := srv.Listener.Addr().(*net.TCPAddr).Port
 
-	keepAliveCmd := "echo READY_WB_187 & ping -n 15 127.0.0.1 >NUL"
-	if runtime.GOOS != "windows" {
-		keepAliveCmd = "echo READY_WB_187; sleep 15"
-	}
+	shellCmds := newWorkbenchShellCmdBuilder(t, termSvc.DefaultShell())
+	keepAliveCmd := shellCmds.keepAlive("READY_WB_187")
 	stageRes, err := wbSvc.Stage(ctx, caller, workspacert.SpaceStageRequest{
 		Cmd:         keepAliveCmd,
 		Name:        "dev-server",
@@ -529,11 +612,9 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 		t.Fatalf("Cleanup failed: (%+v, %v)", cleanRes, err)
 	}
 
-	// Premature crash during probe rolls back lease and redacts secrets in tail_output.
-	crashCmd := "echo FAIL_wb_top_secret_value_888 & exit 2"
-	if runtime.GOOS != "windows" {
-		crashCmd = "echo FAIL_wb_top_secret_value_888; exit 2"
-	}
+	// Premature crash during probe rolls back lease, preserves exact exit_code=2,
+	// redacts secrets in tail_output, and leaves zero active leases in ListSpace.
+	crashCmd := shellCmds.crashExit("FAIL_wb_top_secret_value_888", 2)
 	_, probeErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
 		Cmd:         crashCmd,
 		Name:        "crashing-srv",
@@ -544,14 +625,227 @@ func TestWorkbenchServiceAllEndpointsAndRollback(t *testing.T) {
 		t.Fatalf("expected WorkbenchProbeFailed on premature exit, got %v", probeErr)
 	}
 	var eno errno.ErrNo
-	if errors.As(probeErr, &eno) {
-		if strings.Contains(eno.Details["tail_output"], "wb_top_secret_value_888") {
-			t.Fatalf("secret leaked in probe tail_output: %q", eno.Details["tail_output"])
+	if !errors.As(probeErr, &eno) {
+		t.Fatalf("expected errno.ErrNo details on premature exit, got %T (%v)", probeErr, probeErr)
+	}
+	if eno.Details["exit_code"] != "2" {
+		t.Fatalf("expected exit_code=2 in probe failure details, got %+v", eno.Details)
+	}
+	if strings.Contains(eno.Details["tail_output"], "wb_top_secret_value_888") {
+		t.Fatalf("secret leaked in probe tail_output: %q", eno.Details["tail_output"])
+	}
+	if eno.Details["rolled_back"] != "true" {
+		t.Fatalf("expected rolled_back=true in probe failure details: %+v", eno.Details)
+	}
+	listAfterCrash, err := wbSvc.ListSpace(ctx, caller, "", "")
+	if err != nil || len(listAfterCrash.Leases) != 0 {
+		t.Fatalf("expected zero active leases after premature-exit rollback, got (%+v, %v)", listAfterCrash, err)
+	}
+}
+
+// TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup verifies that:
+// (1) a child process that exits before or during LeaseManager.AttachTerminal
+// (returning syscall.ESRCH) degrades to PID=0 attachment so waitForProbes
+// reports WorkbenchProbeFailed with exit_code=2 and zero leaked leases;
+// (2) ResolveShell, CreateTerminal, and non-exit AttachTerminal failure paths
+// reclaim newly created leases cleanly without disturbing pre-existing leases.
+func TestWorkbenchServicePrematureAttachESRCHAndLeaseCleanup(t *testing.T) {
+	mw.RegisterGoPoolPanicHandler(nil)
+	ctx := context.Background()
+	root := t.TempDir()
+	elloHome := t.TempDir()
+	db := openTestDB(t)
+	_, wtID, botID, sessID := seedWorktreeAndSession(t, db, root)
+
+	caller := workspacert.WorkbenchCallerScope{
+		RunID:      "run_wb_esrch",
+		SessionID:  sessID,
+		BotID:      botID,
+		WorktreeID: wtID,
+		Harness:    "native",
+	}
+	reg := eventbus.NewInMemorySecretRegistry(0, 0, "wb_esrch_secret_999")
+	redactor := eventbus.NewSecretRedactor(eventbus.WithRegistry(reg))
+
+	// 1. Simulated ESRCH during AttachTerminal degrades cleanly to PID=0 ->
+	// WorkbenchProbeFailed with exit_code=2, redacted output, and zero leases.
+	t.Run("premature_exit_esrch_degrades_to_probe_failed", func(t *testing.T) {
+		termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{DB: db})
+		defer func() { _ = termSvc.Close() }()
+		shellCmds := newWorkbenchShellCmdBuilder(t, termSvc.DefaultShell())
+
+		var attachCalls atomic.Int32
+		esrchLeases := proc.NewLeaseManager(
+			proc.WithTermGrace(200*time.Millisecond),
+			proc.WithGuardFactory(func() (proc.TreeGuard, error) {
+				return &stubTreeGuard{
+					attachCalls: &attachCalls,
+					attachErrFn: func(pid int) error {
+						return fmt.Errorf("resolve pgid for pid %d: %w", pid, syscall.ESRCH)
+					},
+				}, nil
+			}),
+		)
+		wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+			DB:            db,
+			ElloHome:      elloHome,
+			Terminals:     termSvc,
+			Leases:        esrchLeases,
+			Redactor:      redactor,
+			ProbeInterval: 25 * time.Millisecond,
+		})
+
+		_, probeErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+			Cmd:         shellCmds.crashExit("EARLY_wb_esrch_secret_999", 2),
+			Name:        "early-exit-esrch",
+			WaitPattern: "NEVER_PRINTED",
+			Timeout:     5 * time.Second,
+		})
+		if !errors.Is(probeErr, errno.WorkbenchProbeFailed) {
+			t.Fatalf("expected WorkbenchProbeFailed on ESRCH premature exit, got %v", probeErr)
+		}
+		var eno errno.ErrNo
+		if !errors.As(probeErr, &eno) {
+			t.Fatalf("expected errno.ErrNo, got %T (%v)", probeErr, probeErr)
+		}
+		if eno.Details["exit_code"] != "2" {
+			t.Fatalf("expected exit_code=2, got %+v", eno.Details)
 		}
 		if eno.Details["rolled_back"] != "true" {
-			t.Fatalf("expected rolled_back=true in probe failure details: %+v", eno.Details)
+			t.Fatalf("expected rolled_back=true, got %+v", eno.Details)
 		}
-	}
+		if strings.Contains(eno.Details["tail_output"], "wb_esrch_secret_999") {
+			t.Fatalf("secret leaked in tail_output: %q", eno.Details["tail_output"])
+		}
+		listRes, err := wbSvc.ListSpace(ctx, caller, "", "")
+		if err != nil || len(listRes.Leases) != 0 {
+			t.Fatalf("expected zero active leases after ESRCH rollback, got (%+v, %v)", listRes, err)
+		}
+	})
+
+	// 2. Non-exit AttachTerminal error cleans up both spawned terminal and new lease.
+	t.Run("attach_non_exit_error_reclaims_lease_and_terminal", func(t *testing.T) {
+		termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{DB: db})
+		defer func() { _ = termSvc.Close() }()
+		shellCmds := newWorkbenchShellCmdBuilder(t, termSvc.DefaultShell())
+
+		simErr := errors.New("simulated non-exit tree guard bind failure")
+		failLeases := proc.NewLeaseManager(
+			proc.WithTermGrace(200*time.Millisecond),
+			proc.WithGuardFactory(func() (proc.TreeGuard, error) {
+				return &stubTreeGuard{
+					attachErrFn: func(_ int) error { return simErr },
+				}, nil
+			}),
+		)
+		wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+			DB:            db,
+			ElloHome:      elloHome,
+			Terminals:     termSvc,
+			Leases:        failLeases,
+			ProbeInterval: 25 * time.Millisecond,
+		})
+
+		_, runErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+			Cmd:     shellCmds.keepAlive("ATTACH_FAIL_CLEANUP"),
+			Name:    "attach-fail-srv",
+			Timeout: 5 * time.Second,
+		})
+		if !errors.Is(runErr, simErr) {
+			t.Fatalf("expected simulated attach error, got %v", runErr)
+		}
+		listRes, err := wbSvc.ListSpace(ctx, caller, "", "")
+		if err != nil || len(listRes.Leases) != 0 {
+			t.Fatalf("expected zero active leases after attach failure, got (%+v, %v)", listRes, err)
+		}
+		terms, err := termSvc.ListTerminals(ctx, wtID, true)
+		if err != nil || len(terms.Items) != 0 {
+			t.Fatalf("expected spawned terminal cleaned up after attach failure, got (%+v, %v)", terms, err)
+		}
+	})
+
+	// 3. ResolveShell failure reclaims newly created lease (zero leaked leases).
+	t.Run("resolve_shell_failure_reclaims_lease", func(t *testing.T) {
+		termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{DB: db})
+		defer func() { _ = termSvc.Close() }()
+
+		wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+			DB:        db,
+			ElloHome:  elloHome,
+			Terminals: termSvc,
+			Leases:    proc.NewLeaseManager(proc.WithTermGrace(200 * time.Millisecond)),
+			ShellResolver: func(_, _ string) (string, error) {
+				return "", errno.InvalidParameter.WithMessage("simulated shell unavailable")
+			},
+		})
+
+		_, runErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+			Cmd:  "echo noop",
+			Name: "bad-shell",
+		})
+		if !errors.Is(runErr, errno.InvalidParameter) {
+			t.Fatalf("expected InvalidParameter from ResolveShell failure, got %v", runErr)
+		}
+		listRes, err := wbSvc.ListSpace(ctx, caller, "", "")
+		if err != nil || len(listRes.Leases) != 0 {
+			t.Fatalf("expected zero active leases after ResolveShell failure, got (%+v, %v)", listRes, err)
+		}
+	})
+
+	// 4. CreateTerminal failure reclaims newly created lease without touching an
+	// already-active caller lease passed via req.LeaseID.
+	t.Run("create_terminal_failure_reclaims_new_lease_only", func(t *testing.T) {
+		termSvc := workspacert.NewTerminalService(workspacert.TerminalServiceConfig{DB: db})
+		defer func() { _ = termSvc.Close() }()
+
+		wbSvc := workspacert.NewWorkbenchService(workspacert.WorkbenchServiceConfig{
+			DB:        db,
+			ElloHome:  elloHome,
+			Terminals: termSvc,
+			Leases:    proc.NewLeaseManager(proc.WithTermGrace(200 * time.Millisecond)),
+		})
+
+		_, runErr := wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+			Cmd:  "echo noop",
+			Name: "bad-cwd",
+			Cwd:  "../outside",
+		})
+		if !errors.Is(runErr, errno.HardBlockedL3) {
+			t.Fatalf("expected HardBlockedL3 from CreateTerminal escaping cwd, got %v", runErr)
+		}
+		listRes, err := wbSvc.ListSpace(ctx, caller, "", "")
+		if err != nil || len(listRes.Leases) != 0 {
+			t.Fatalf("expected zero active leases after CreateTerminal failure, got (%+v, %v)", listRes, err)
+		}
+
+		// Pre-existing active lease must NOT be reclaimed when a subsequent spawn fails.
+		existing, err := wbSvc.LeaseManager().CreateOrReuse(proc.LeaseSpec{
+			LeaseID:    "lease_existing_keep",
+			Level:      proc.LeaseLevelSession,
+			OwnerScope: caller.BotID + ":" + caller.SessionID,
+			SessionID:  caller.SessionID,
+			RunID:      caller.RunID,
+		})
+		if err != nil {
+			t.Fatalf("seed existing lease: %v", err)
+		}
+		_, runErr = wbSvc.TerminalRun(ctx, caller, workspacert.SpaceTerminalRunRequest{
+			Cmd:     "echo noop",
+			Name:    "bad-cwd-reuse-lease",
+			Cwd:     "../outside",
+			LeaseID: existing.LeaseID,
+		})
+		if !errors.Is(runErr, errno.HardBlockedL3) {
+			t.Fatalf("expected HardBlockedL3 with existing lease, got %v", runErr)
+		}
+		listRes, err = wbSvc.ListSpace(ctx, caller, "", "")
+		if err != nil || len(listRes.Leases) != 1 || listRes.Leases[0].LeaseID != existing.LeaseID {
+			t.Fatalf("expected pre-existing lease preserved after CreateTerminal failure, got (%+v, %v)", listRes, err)
+		}
+		if _, err := wbSvc.Cleanup(ctx, caller, workspacert.SpaceCleanupRequest{LeaseID: existing.LeaseID}); err != nil {
+			t.Fatalf("cleanup existing lease: %v", err)
+		}
+	})
 }
 
 // TestWorkbenchAckTimeoutSynctest verifies ACK waiter timeout deterministically
